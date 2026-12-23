@@ -37,3 +37,99 @@ export async function stubBitcoind(seen, tip, committeeSec, { unspentSats = null
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return { url: `http://127.0.0.1:${server.address().port}`, sent, close: () => new Promise((r) => server.close(r)) };
 }
+
+/**
+ * A bitcoind whose chain moves, for a service run several times over one bond: `seen`'s blocks up to its census height, then what is sent and mined. It takes a
+ * transaction only while its inputs are unspent, answers batches, and gives a mined block the median time `mine` says, not its header's (the headers keep the
+ * fixture's clock, so the round's beacon stays). `watch(method, params, 'before' | 'after')` is called around each call; true: that call gets no answer.
+ */
+export async function movingBitcoind(seen, committeeSec, { bondSats, mineOnSend = false }) {
+  const { firstHeight } = seen, SPENDABLE = 21;
+  const bodies = seen.blocks.slice(0, SPENDABLE).map((b) => b.transactions);
+  const clock = bodies.map(() => committeeSec);
+  const idOf = (raw) => toHex([...parseTransaction(raw).txid].reverse());
+  const inputOf = (x) => `${toHex([...x.previousTxid].reverse())}:${x.previousVout}`;
+  const mempool = new Map(), sent = [];
+  let view, index;
+  const read = () => {
+    view = chainOf(bodies.map((transactions) => ({ transactions })), firstHeight, { timeOf: (at) => committeeSec + Math.max(0, at - 10) });
+    index = { at: new Map(), spent: new Map() };
+    bodies.forEach((raws, i) => { for (const raw of raws) { const id = idOf(raw); index.at.set(id, { raw, height: firstHeight + i }); if (i >= SPENDABLE) for (const x of parseTransaction(raw).inputs) index.spent.set(inputOf(x), id); } });
+  };
+  read();
+  const tip = () => firstHeight + bodies.length - 1;
+  const hashAt = (h) => h.toString(16).padStart(64, '0'), heightOf = (hash) => parseInt(hash, 16);
+  const pooled = (outpoint) => [...mempool].find(([, raw]) => parseTransaction(raw).inputs.some((x) => inputOf(x) === outpoint))?.[0];
+  const output = (txid, vout, withMempool) => {
+    const mined = index.at.get(txid), raw = mined?.raw || (withMempool ? mempool.get(txid) : null), key = `${txid}:${vout}`;
+    const o = raw && parseTransaction(raw).outputs[vout];
+    if (!o || o.script[0] === 0x6a || index.spent.has(key) || (withMempool && pooled(key))) return null;
+    // the fixture's bonds are too small for the losses of the round
+    return { value: Number(mined && mined.height < firstHeight + SPENDABLE ? bondSats : o.value) / 1e8, scriptPubKey: { hex: toHex(o.script) }, confirmations: mined ? tip() - mined.height + 1 : 0 };
+  };
+  const compact = (n) => (n < 0xfd ? [n] : [0xfd, n & 255, n >> 8]);
+  const refusal = (raw) => {
+    if (mempool.has(idOf(raw))) return 'txn-already-in-mempool';
+    for (const x of parseTransaction(raw).inputs) {
+      if (pooled(inputOf(x))) return 'txn-mempool-conflict';
+      if (!output(...inputOf(x).split(':'), true)) return 'missing-inputs';
+    }
+    return null;
+  };
+  const chain = {
+    sent, watch: () => false,
+    /** `n` blocks, the first with what the mempool holds; `afterS`: how far the median time moves with the first */
+    mine(n = 1, { afterS = 0 } = {}) {
+      for (let i = 0; i < n; i++) { bodies.push([COINBASE, ...mempool.values()]); mempool.clear(); clock.push(clock.at(-1) + (i ? 0 : afterS)); }
+      read();
+    },
+    /** what no block took is gone */
+    forget() { mempool.clear(); },
+    isSent: (txid) => sent.some((raw) => idOf(raw) === txid),
+  };
+  const answers = {
+    getblockcount: tip,
+    getbestblockhash: () => hashAt(tip()),
+    getblockhash: ([h]) => hashAt(h),
+    getblockheader: ([hash]) => ({ height: heightOf(hash), mediantime: clock[heightOf(hash) - firstHeight] }),
+    getblock: ([hash, verbosity]) => {
+      const b = view.blocks[heightOf(hash) - firstHeight];
+      return verbosity === 1 ? { tx: b.transactions.map(idOf) } : toHex(Uint8Array.from([...b.header, ...compact(b.transactions.length), ...b.transactions.flatMap((t) => [...t])]));
+    },
+    gettxout: ([txid, vout, withMempool = true]) => output(txid, vout, withMempool),
+    getrawtransaction: ([txid]) => { const raw = mempool.get(txid); if (!raw) throw new Error('No such mempool transaction'); return toHex(raw); },
+    gettxspendingprevout: ([list]) => list.map((x) => { const by = pooled(`${x.txid}:${x.vout}`); return { txid: x.txid, vout: x.vout, ...(by ? { spendingtxid: by } : {}) }; }),
+    testmempoolaccept: ([[hex]]) => { const raw = fromHex(hex), why = refusal(raw); return [{ txid: idOf(raw), allowed: !why, ...(why ? { 'reject-reason': why } : {}) }]; },
+    decoderawtransaction: ([hex]) => ({ txid: idOf(fromHex(hex)) }),
+    sendrawtransaction: ([hex]) => {
+      const raw = fromHex(hex), why = refusal(raw);
+      if (why) throw new Error(why);
+      mempool.set(idOf(raw), raw); sent.push(raw);
+      if (mineOnSend) chain.mine();
+      return idOf(raw);
+    },
+    // an address of the stand-in stake-lock tool is 32 bytes of hex
+    validateaddress: ([address]) => ({ isvalid: true, scriptPubKey: `5120${address}` }),
+  };
+  const answer = ({ method, params, id }) => {
+    try {
+      if (!answers[method]) throw new Error(`the stand-in has no ${method}`);
+      return { id, result: answers[method](params), error: null };
+    } catch (e) { return { id, result: null, error: { code: -5, message: e.message } }; }
+  };
+  const server = createServer((req, res) => {
+    let body = ''; req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      const asked = JSON.parse(body), one = !Array.isArray(asked) && asked;
+      if (one && chain.watch(one.method, one.params, 'before')) return;
+      const said = one ? answer(one) : asked.map(answer);
+      if (one && chain.watch(one.method, one.params, 'after')) return;
+      res.end(JSON.stringify(said));
+    });
+  });
+  server.keepAliveTimeout = 120000;
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  chain.url = `http://127.0.0.1:${server.address().port}`;
+  chain.close = () => new Promise((r) => { server.closeAllConnections(); server.close(r); });
+  return chain;
+}
