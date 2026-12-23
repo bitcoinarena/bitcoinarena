@@ -1359,6 +1359,15 @@ export function openStore(path = ':memory:') {
     CREATE INDEX IF NOT EXISTS pocket_rounds_until ON pocket_rounds (until_ms);
     CREATE INDEX IF NOT EXISTS pocket_rounds_by_seat ON pocket_rounds (seat);
 
+    -- A LOCK THIS SEAT VERIFIED ONLY WHEN ANOTHER SEAT OF THE ROUND SHOWED IT (kanban #6149, pocket-locked.js): what its statement of the player's
+    -- locks names from then on. The round's settlement never reads it.
+    CREATE TABLE IF NOT EXISTS pocket_locks_shown (
+      round_id    BLOB NOT NULL,
+      player      BLOB NOT NULL,
+      amount_msat TEXT NOT NULL,
+      PRIMARY KEY (round_id, player)
+    );
+
     -- THE LAST PAGE FILE THIS NODE SIGNED (kanban #4894, ruling 14786 point 4): a bond withdrawal waits out 30 days after it; one row, written at most once a minute
     CREATE TABLE IF NOT EXISTS served_file_last (
       k     INTEGER PRIMARY KEY CHECK (k = 1),

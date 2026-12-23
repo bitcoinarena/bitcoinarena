@@ -211,6 +211,39 @@ export function pocketTicketStands(ticket, sigs, { seats, need, verify }) {
     : { ok: false, id, seats: [...good], why: `the pocket ticket is signed by ${good.size} of the round's seats, ${need} are needed` };
 }
 
+/**
+ * WHAT A PLAYER LOCKED IN A ROUND (spec ruling 19517 on kanban #6149): "player P locked X msat in round R" on this network, signed by the seats that
+ * sign the round's pocket tickets, each only for locks it verified with the federation itself and only after the round's entry close. X = 0 is a
+ * statement too. A claim on a slashed hoster pays the ticket less X; of two statements for one (P, R) the larger X counts.
+ */
+export const POCKET_LOCKED_TAG = 'ARENA/v1/PocketLocked';
+export function pocketLockedDigest({ networkId, round, player, amountMsat }) {
+  const m = new Uint8Array(32 * 3 + 8);
+  m.set(b32(networkId, 'network'), 0); m.set(b32(round, 'round'), 32); m.set(b32(player, 'player'), 64);
+  new DataView(m.buffer).setBigUint64(96, u64P(amountMsat, 'locked amount'));
+  return taggedHash(POCKET_LOCKED_TAG, m);
+}
+/**
+ * DOES A STATEMENT STAND: `locked` { amountMsat (decimal string), sigs: [{ seat hex, sig hex }] } for (network, round, player) under the seats and the
+ * threshold of the ticket (as pocketTicketStands). One signature a seat is read, and no more than `need` are kept. { ok, amountMsat (string), sigs }.
+ */
+export function pocketLockedStands(locked, { networkId, round, player, hoster, seats, need, verify }) {
+  const amountMsat = String(locked?.amountMsat ?? '');
+  if (!/^(0|[1-9]\d{0,18})$/.test(amountMsat)) return { ok: false, why: 'a statement of what was locked names its amount as a decimal string' };
+  const id = pocketLockedDigest({ networkId, round, player, amountMsat }), not = toHex(b32(hoster, 'hoster'));
+  const left = new Set((seats || []).map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k)))), sigs = [];
+  left.delete(not);
+  for (const s of Array.isArray(locked.sigs) ? locked.sigs : []) {
+    if (sigs.length === need) break;
+    const seat = String(s?.seat || '').toLowerCase(), sig = String(s?.sig || '').toLowerCase();
+    if (!left.delete(seat) || !/^[0-9a-f]{128}$/.test(sig)) continue;
+    let good = false; try { good = verify(fromHex(sig), id, fromHex(seat)) === true; } catch { good = false; }
+    if (good) sigs.push({ seat, sig });
+  }
+  return need > 0 && sigs.length >= need ? { ok: true, amountMsat, sigs, why: null }
+    : { ok: false, why: `what was locked is signed by ${sigs.length} of the round's seats, ${need} are needed` };
+}
+
 /** THE SESSION KEY'S SCOPE (ruling 14792 point 3), signed by the player's identity key. `origin` (kanban #5086 ruling: the hoster origin the
  *  frame takes asks from, scheme://host[:port]) is signed too when the scope names one: a length byte and its UTF-8 after the four fields. */
 export function pocketScopeDigest({ session, ticketId, mostMsat, expiryMs, origin = null }) {

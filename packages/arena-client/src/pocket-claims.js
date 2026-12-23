@@ -12,6 +12,9 @@
 //      P2TR output of a key of the seed (pocketPayoutScript). One claim per ticket - a seat answers 200 for a claim it already holds.
 //      WHICH SEATS (kanban #6149): only the seats of the slash's census take a claim for it, so they are asked for (GET /slash-seats), seven at a
 //      time until two took it (one may say so and drop it); where none is named, every seat the page knows, as before.
+//      WHAT WAS LOCKED (spec ruling 19517 on #6149): the claim carries the round's seats' statement of what the player locked, asked for as it is filed
+//      (POST /pocket-locked to the seats that signed the ticket). Without one it is filed all the same: the seats gather it and the claim waits,
+//      which its row says (`waits`).
 // Below protocol 42 no seat signs a ticket, so there is nothing to claim and nothing is sent.
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { playerSecretFor, identitySecretFor } from '../../arena-protocol/src/player-key.js';
@@ -24,6 +27,30 @@ const getJson = async (fetcher, url, ms) => {
   const t = setTimeout(() => ctl && ctl.abort(), ms);
   try { const r = await fetcher(url, ctl ? { signal: ctl.signal } : {}); return r && r.status === 200 ? await r.json() : null; } catch { return null; } finally { clearTimeout(t); }
 };
+
+/** A POST's { status, body }, or { status: null, why } where nothing answered. */
+const postJson = async (fetcher, url, body, ms) => {
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const t = setTimeout(() => ctl && ctl.abort(), ms);
+  try {
+    const r = await fetcher(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body, ...(ctl && { signal: ctl.signal }) });
+    let j = null; try { j = await r.json(); } catch { j = null; }
+    return { status: r.status, body: j };
+  } catch (e) { return { status: null, why: String((e && e.message) || e) }; } finally { clearTimeout(t); }
+};
+
+/** The largest amount a threshold of the seats that signed a ticket sign as locked by its player: { amountMsat, sigs }, or null. The claim door checks it. */
+async function lockedOf(fetcher, bases, { ticket, sigs }, need, ms) {
+  const signers = new Set(sigs.map((x) => x.seat)), by = new Map();
+  const body = JSON.stringify({ round: toHex(ticket.round), player: toHex(ticket.player) });
+  await Promise.all(bases.filter((s) => signers.has(String(s.pubkey || '').toLowerCase())).map(async (s) => {
+    const { status, body: j } = await postJson(fetcher, `${s.base}/pocket-locked`, body, ms);
+    if (status !== 200 || !j || !/^\d{1,19}$/.test(String(j.amountMsat)) || !/^[0-9a-f]{128}$/.test(String(j.sig))) return;
+    by.set(String(j.amountMsat), [...(by.get(String(j.amountMsat)) || []), { seat: String(s.pubkey).toLowerCase(), sig: j.sig }]);
+  }));
+  const [best] = [...by].filter(([, said]) => said.length >= need).sort(([a], [b]) => (BigInt(a) > BigInt(b) ? -1 : 1));
+  return best ? { amountMsat: best[0], sigs: best[1] } : null;
+}
 
 const CLAIM_SEATS_AT_ONCE = 7, CENSUS_SEATS_MOST = 128;
 /** The census seats of a slash as the page's own seats name them: node hex -> base. Empty where none does. */
@@ -38,7 +65,7 @@ async function censusOf(fetcher, bases, proof, slashed, ms) {
   }));
   return seats;
 }
-/** One claim to the seats of its slash. -> the seats' answers [{ status, why }] */
+/** One claim to the seats of its slash. -> the seats' answers [{ status, why, waits }] */
 async function postClaim(fetcher, bases, census, body, ms) {
   const own = bases.map((s) => ({ node: String(s.pubkey || '').toLowerCase(), base: s.base }));
   const inCensus = own.filter((s) => census.has(s.node)), named = new Set(own.map((s) => s.node));
@@ -48,13 +75,8 @@ async function postClaim(fetcher, bases, census, body, ms) {
   const answers = [], step = census.size ? CLAIM_SEATS_AT_ONCE : order.length;
   for (let i = 0; i < order.length && answers.filter((a) => a.status === 200 || a.status === 201).length < 2; i += step) {
     answers.push(...await Promise.all(order.slice(i, i + step).map(async (s) => {
-      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
-      const t = setTimeout(() => ctl && ctl.abort(), ms);
-      try {
-        const r = await fetcher(`${s.base}/slash-claim`, { method: 'POST', headers: { 'content-type': 'application/json' }, body, ...(ctl && { signal: ctl.signal }) });
-        let j = null; try { j = await r.json(); } catch { j = null; }
-        return { status: r.status, why: j && j.why };
-      } catch (e) { return { status: null, why: String((e && e.message) || e) }; } finally { clearTimeout(t); }
+      const { status, body: j, why } = await postJson(fetcher, `${s.base}/slash-claim`, body, ms);
+      return { status, why: why || (j && j.why), waits: j && j.waits };
     })));
   }
   return answers;
@@ -63,7 +85,7 @@ async function postClaim(fetcher, bases, census, body, ms) {
 /**
  * `seed` the player's seed (32 bytes); `curve` { pointX, signSchnorr, verify }; `seats` [{ base, pubkey hex }] census seats to ask (never the
  * slashed node alone); `need(roundHex)` the threshold of a ticket's round (default: a majority of the seats that answered for it is not enough -
- * the caller names it; 5 for a 7-seat round). -> { slashes, claims: [{ node, slash, ticket, status, why }] }.
+ * the caller names it; 5 for a 7-seat round). -> { slashes, claims: [{ node, slash, ticket, status, why, waits? }] }.
  */
 export async function claimPocketsAfterSlash({ seed, curve, seats, fetcher = fetch, need = () => 5, ms = 8000 }) {
   if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new Error('claims are made by the login page\'s own seed');
@@ -107,13 +129,14 @@ export async function claimPocketsAfterSlash({ seed, curve, seats, fetcher = fet
       for (let o = 0; o < 256 && !player; o++) { const sk = playerSecretFor(seed, t.ticket.round, o); if (toHex(curve.pointX(sk)) === toHex(t.ticket.player)) player = sk; }
       if (!player && toHex(curve.pointX(identitySecretFor(seed))) === toHex(t.ticket.player)) player = identitySecretFor(seed);
       if (!player) { claims.push({ node, ticket: id, status: null, why: 'that ticket\'s player key is not one this seed makes' }); continue; }
+      const locked = await lockedOf(fetcher, bases, t, need(toHex(t.ticket.round)), ms);
       for (const slash of proofs) {
         const sig = toHex(curve.signSchnorr(slashClaimDigest({ slashId: slash, payTo }), player));
-        const body = JSON.stringify({ slash, ticket: t.json, sigs: t.sigs, payTo, sig });
+        const body = JSON.stringify({ slash, ticket: t.json, sigs: t.sigs, payTo, sig, ...(locked && { locked }) });
         if (!censuses.has(slash)) censuses.set(slash, await censusOf(fetcher, bases, slash, node, ms));
         const answers = await postClaim(fetcher, bases, censuses.get(slash), body, ms);
         const took = answers.find((a) => a.status === 201 || a.status === 200);
-        claims.push({ node, slash, ticket: id, status: took ? took.status : (answers[0] && answers[0].status), why: took ? null : [...new Set(answers.map((a) => a.why).filter(Boolean))].slice(0, 2).join(' | ') || 'no seat took it' });
+        claims.push({ node, slash, ticket: id, status: took ? took.status : (answers[0] && answers[0].status), why: took ? null : [...new Set(answers.map((a) => a.why).filter(Boolean))].slice(0, 2).join(' | ') || 'no seat took it', ...(took && took.waits && { waits: took.waits }) });
       }
     }
   }

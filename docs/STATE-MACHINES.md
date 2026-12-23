@@ -2345,18 +2345,37 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   id, time); a claim keeps the stamp of a census seat other than the slashed node (not before the offence, not ahead of the clock).
 - Whose stamp counts (spec ruling on #6149, served-file-census.js): the census at the block holding the first SLASH marker, read by every seat
   alike. A seat of it stamps also after it left; the slashed key never does; a seat that joined later refuses a claim without a stamp ("ask
-  another seat"), and the page takes it to the seats GET /slash-seats names. This holds for a marker at or above SLASH_CENSUS_FROM of the
-  network; below it, by the seats a seat knows now. A census not readable yet: 503, ask again.
+  another seat"), and the page takes it to the seats GET /slash-seats names. A census not readable yet: 503, ask again. A reorg that moves
+  the marker to another block gives another census: every claim held for the slash is then judged again, and a stamp that no longer counts
+  is replaced by this seat's own if it is in the new census. Otherwise the claim is void here until a seat of the new census passes on its own.
 - A seat that does not hold the ticket's round asks a census seat that signed the ticket, and takes it only if the round id binds it (a series
-  round: only as a series held here derives it) and names its seats from its own draw. A seat that heard a ticket keeps its round 61 days past
+  round: only as a series held here derives it) and its seats stand by its own draw: a round some reserve seats sit on comes with its seating
+  certificate, which this seat checks. So a ticket signed with a reserve seat's key stands at every holder or at none. A seat that heard a ticket keeps its round 61 days past
   the ticket's expiry (pocket_rounds, at most 100,000 rounds per gossiping seat).
 - Two claims for one ticket (kanban #6149): the earlier stamped time is kept, and of two stamped at the same time the lower payTo. Every
   seat passes on each claim it keeps, whoever sent it, at most once a second per ticket, so the seats converge and the passing ends.
 - A signing request (fallback and every payout) carries the claims the asker's list rests on. A holder takes each through the claim
   door's checks, and requires of its own only what it has held for 2 minutes: a claim shown to it just before it signs does not stop the
   payout. What the asker's list lacks or has worse it passes on, and does not sign (served-file-claims.js, model spec/tla/slash-claims).
-  A request that names a ticket twice or more than 2,001 claims is not signed. From SLASH_CENSUS_FROM on, a claim under its dust floor is in no
+  A request that names a ticket twice or more than 2,001 claims is not signed. A claim under its dust floor is in no
   list and no request, and one spend pays at most 1,000 claims (the rest in the next batch).
+- WHAT WAS LOCKED (spec ruling 19517, pocket-locked.js, model spec/tla/slash-locked): a claim is worth the ticket's amount less what the
+  round's seats sign as locked by that player. No holder reads it from its own entries.
+  - Statement: a threshold of the round's seats (the hoster's key never counts) over one digest of network, round, player and amount,
+    tag ARENA/v1/PocketLocked. A seat signs only after the entry close plus its grace, and only what it verified with the federation; 0 is
+    a statement too. Of two statements the larger amount counts, whichever claim row wins, so a holder may exchange one without the other.
+  - States of a claim: waiting (no statement: in no list, named in `waiting` of GET /slash-payout) -> stated -> paid or shared. Stated with
+    all of it locked: nothing is owed, and the row stays, so a repeat is answered the same. Waiting at the closing list: left out, named.
+  - The page asks at filing; else the seat that took the claim, and each holder that sits on the round, asks at once, then after a minute and
+    twice as long each time up to an hour, over restarts too (at most 8 gatherings at once).
+  - Seats that verified different things: a seat that signed less is shown the lock of one that signed more, asks the federation itself,
+    keeps the amount (pocket_locks_shown) and signs it from then on. Only another seat's signed word starts such a lookup, at most 4 at
+    once, and for one player and one showing seat not again for a minute after a failure.
+  - LIMIT, silence: three of seven seats silent until the window closes, or two when the hoster itself sat on the round. The claim is left out.
+  - LIMIT, split: a lock some seats verified and others did not, already gone from the federation (settled or refunded), with too few seats on
+    either amount. The claim waits and is left out at the close.
+  - Locks, entries and tickets of a round are not pruned while a ticket's round is kept (61 days past its expiry), longer than the 31 days a
+    slash can need them.
 - THE CLOSING list (window over) is built and signed only from the window's end plus 4 minutes by the seat's own clock, fallback and payout: no
   batch follows it, and the chain's time may run ahead. A wrong clock delays that seat only, by as much as it is wrong.
 - One claim per claim key and per round key on a slash, across every batch: paid claims are judged first, then the rest in order of
