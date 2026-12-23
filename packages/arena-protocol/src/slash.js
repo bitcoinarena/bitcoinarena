@@ -141,7 +141,7 @@ export function resultMoved({ signed, replayed } = {}) {
  *
  * Three name ONE entry, and it is not always the one harmed (kanban #975). A result that LOWERED that player harmed them. A result
  * that raised them harmed everybody else, and paying the named player would hand a committee's friend the slash for the lie told
- * in their favour - so they get nothing and the other FINANCIALLY ACTIVATED entries are named. A doubled result says nothing about
+ * in their favour - so they get nothing and the other players' FINANCIALLY ACTIVATED entries are named. A doubled result says nothing about
  * which way it went, so it is read the same way: a player it lowered is shown by the replay's proof, not this one.
  * The others harmed the whole paying field, so they name every activated entry (§22A's fee base),
  * and `OPERATOR_PLAYED` drops the operator's own, which §5A.13 voids. Being named is not being paid: each gets its real loss
@@ -163,7 +163,8 @@ export function affectedEntries({ offence, playerPubkey, entries = [], signed, r
   if (NAMES_ONE_ENTRY.includes(offence)) {
     const one = entries.find((e) => e && hex(e.playerPubkey) === hex(playerPubkey));
     if (!one) return { ok: false, why: 'that proof names a player the round has no entry for' };
-    const others = entries.filter((e) => e && e.activated && e !== one);
+    // no entry of the named player, who may have two: one made up for them would otherwise name them as harmed (kanban #6136)
+    const others = entries.filter((e) => e && e.activated && hex(e.playerPubkey) !== hex(playerPubkey));
     if (offence === TWO_RESULTS) return { ok: true, affected: others };
     const moved = resultMoved({ signed, replayed });
     if (!moved) return { ok: false, why: 'who a false result harmed needs both the signed result and the replay' };
