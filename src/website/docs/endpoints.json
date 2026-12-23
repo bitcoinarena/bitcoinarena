@@ -8446,7 +8446,7 @@
   "params": "query round (hex 32)",
   "auth": "none; only when seating is on (ARENA_SEATING=1)",
   "returns": "200 JSON {equivocations[]}; 400",
-  "purpose": "Proofs of two seatings for one round.",
+  "purpose": "Proofs of two seatings for one round. A name here is not proof of an offence; an honest switch to the leading list can look the same.",
   "audience": "node-to-node",
   "line": 19161,
   "summary": "Seating equivocation proofs",

@@ -2,7 +2,7 @@
  "openapi": "3.0.3",
  "info": {
   "title": "Bitcoin Arena node API",
-  "version": "2026-12-18",
+  "version": "2026-12-23",
   "description": "Every request a Bitcoin Arena node (`arena-node`) answers, generated from `packages/arena-node/src/server.js` by `src/website/docs/gen-docs.py`. Concepts and guides: https://docs.bitcoinarena.io/"
  },
  "servers": [
@@ -14088,7 +14088,7 @@
      "Nodes"
     ],
     "summary": "Seating equivocation proofs",
-    "description": "Proofs of two seatings for one round.\n\nAccess: none; only when seating is on (ARENA_SEATING=1)\n\nReturns: 200 JSON {equivocations[]}; 400\n\nSource: `packages/arena-node/src/server.js` line 19161.",
+    "description": "Proofs of two seatings for one round. A name here is not proof of an offence; an honest switch to the leading list can look the same.\n\nAccess: none; only when seating is on (ARENA_SEATING=1)\n\nReturns: 200 JSON {equivocations[]}; 400\n\nSource: `packages/arena-node/src/server.js` line 19161.",
     "operationId": "get_seating_equivocation",
     "parameters": [
      {
