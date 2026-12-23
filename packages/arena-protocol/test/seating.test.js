@@ -8,7 +8,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { drawnForRole } from '../src/sortition.js';
 import { signPresent, verifyPresent, decodePresent, seatedFrom, signSeating, encodeSeatingCertificate, verifySeating,
   seatingEquivocation, seatingCloseMs, seatedThreshold, seatingId, signSeen, decodeSeatingCertificate, seatingSignedTwice, verifyJustification,
-  encodeJustification, decodeJustification, signSeatingBound, seatingSignedId, justificationHash, seatingLater } from '../src/seating.js';
+  encodeJustification, decodeJustification, signSeatingBound, seatingSignedId, justificationHash, seatingLater, listsOfRound, certificateLists } from '../src/seating.js';
 import { toHex } from '../src/hash.js';
 
 const nodes = Array.from({ length: 9 }, (_, i) => { const secret = new Uint8Array(32).fill(i + 1); return { secret, pubkey: schnorr.getPublicKey(secret) }; });
@@ -384,4 +384,13 @@ test('kanban #6477: a silent step joins the two seatings whatever their order, a
   // a silent step on another node's SEEN does not stand, and joins nothing
   const forged = { ...past, signature: silent(S, drawn[2], drawn[5]).signature };
   assert.equal(seatingSignedTwice(cert22(S), { node: M, seated: onto, signature: sigBound(onto, M, forged), justification: forged }, check22).ok, true);
+});
+
+test('kanban #6617: the lists of a SEEN name nodes of the round, each once - those of a certificate\'s groups and of every silent step it carries', () => {
+  const [a, b, gone, none] = ['aa', 'bb', 'cc', 'dd'].map((x) => x.repeat(32));
+  const ok = (present, leftOut) => listsOfRound([{ present: [a], leftOut: [] }, { present, leftOut }], new Set([a, b]), new Set([gone]));
+  assert.deepEqual([ok([a, b, gone], [gone]), ok([a, none], []), ok([a], [none]), ok([a], [b]), ok([a, a], []), ok([], [gone, gone])], [true, false, false, false, false, false]);
+  const step = (tag, prior) => ({ silent: true, present: [tag], leftOut: [], ...(prior ? { prior: { justification: prior } } : {}) });
+  const lists = certificateLists({ seen: [{ present: [a], leftOut: [] }], justifications: [{ justification: step(b, step(gone, { seated: [] })) }] });
+  assert.deepEqual(lists.map((l) => l.present[0]), [a, b, gone]);
 });

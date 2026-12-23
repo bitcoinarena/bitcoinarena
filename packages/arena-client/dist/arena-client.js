@@ -15860,6 +15860,20 @@ function seatingLater(rank, a, b) {
   return moved > 0 || (moved === 0 && seatingBefore(rank, b.seated.map(toHex), a.seated.map(toHex)));
 }
 
+// ---- WHAT A SEEN MAY NAME (kanban #6617) ----
+/** The present and left-out lists a justification carries: those of its silent steps. */
+const justificationLists = (j) => justificationChain(j).filter((s) => s.silent);
+/** Every present and left-out list a decoded certificate carries: of its SEEN groups and of its justifications. */
+const certificateLists = ({ seen, justifications }) => [...(seen || []), ...(justifications || []).flatMap((x) => justificationLists(x.justification))];
+/**
+ * DO THE LISTS NAME ONLY NODES OF THE ROUND, each once? An honest one holds present the drawn nodes and the left-out ones that came back, and names
+ * left out only nodes the census left out. `drawn` and `out`: anything with has(key hex). Lists of keys, hex or bytes.
+ */
+function listsOfRound(lists, drawn, out) {
+  const only = (keys, of) => { const hex = keys.map((k) => (typeof k === 'string' ? k : toHex(k))); return new Set(hex).size === hex.length && hex.every(of); };
+  return lists.every((l) => only(l.present, (k) => drawn.has(k) || out.has(k)) && only(l.leftOut, (k) => out.has(k)));
+}
+
 // ---- THE JUDGE (kanban #744, #746, #6477) ----
 // AN EQUIVOCATION IS TWO SEATINGS THE RULES DO NOT CONNECT (kanban #6477, RULED 2026-12-23): a node is named only for two signatures on two seatings
 // of which neither comes before the other in the #738 order and that no justified step joins. A step joins when the node's own signature binds it:
@@ -23914,7 +23928,8 @@ function seatVoice(answers, keyOf) {
 // A SEAT'S ANSWER IS READ UP TO A BOUND (kanban #2740, #1489 r6-census-1): GET /census, /committee and /seating were read whole (json, arrayBuffer,
 // text), bounded only by READ_MS - one seat streaming 64 MiB of whitespace made the tab hold all of it before the honest providers were asked
 // (a phone's tab froze; the join never finished). Each is read chunk by chunk up to its cap, the stream cancelled past it (that seat refused).
-const CENSUS_ANSWER_MAX = 4 * 1024 * 1024, COMMITTEE_ANSWER_MAX = 64 * 1024, SEATING_ANSWER_MAX = 256 * 1024;
+const CENSUS_ANSWER_MAX = 4 * 1024 * 1024, COMMITTEE_ANSWER_MAX = 64 * 1024;
+const SEATING_ANSWER_MAX = 256 * 1024;
 // the reader itself now lives in reread.js, shared with join.js fetchRound (kanban #3848)
 // a test's stand-in answer with no stream and no arrayBuffer is read by its own json()/text()
 const jsonUpTo = async (r, max) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.json === 'function' ? r.json() : JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max))));
