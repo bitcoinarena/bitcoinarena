@@ -550,8 +550,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // as a restarted seat holds it; one held before entry close stands
     if (!held && retryExpired({ rid, contract: check.contract })) return { ok: false, why: 'a retry of that round ran and its entry close has passed: no certificate of it stands (kanban #5182)' };
     // TOO LARGE FOR A PAGE WITH KEYS OF NO NODE IN IT (kanban #6617): a member that posts its own certificate with such lists is refused before a signature
-    // is checked, and the honest one is kept after it. A small one, as a seat of an older build may have made, is taken, and so is any most drawn seats hold
-    // (`supersede`): one member cannot make that, and a seat that left their seating would name another committee than they do
+    // is checked, and the honest one is kept after it. A small one, as a seat of an older build may have made, is taken, and so, at a seat that holds a certificate, is one most drawn
+    // seats hold (`supersede`, the confirm read; a seat holding none never takes it): one member cannot make that, and a seat that left their seating would name another committee than they do
     if (!supersede && bytes.length > SEATING_CERT_READ_MOST) {
       let lists = null; try { lists = certificateLists(decodeSeatingCertificate(bytes)); } catch { /* verifySeating says why */ }
       if (lists && !listsOfRound(lists, new Set(check.drawn.map(toHex)), outOf(rid, check.posted)))
