@@ -207,7 +207,7 @@ async function proofOf(name, listers) {
   return { why };
 }
 
-async function handle(name, listers, held = new Set(), last = false) {
+async function handle(name, listers) {
   // THE COMPLETE PROOF BY ITS HASH (kanban #1065): the bytes that hash to the name a seat listed are the proof, whoever hands them. Everything a seat could say about the round is in them
   const { bytes: proofBytes, row, why } = await proofOf(name, listers);
   if (!proofBytes) return { done: false, why };
@@ -317,10 +317,6 @@ async function handle(name, listers, held = new Set(), last = false) {
   // AN OFFENCE THAT PAYS NO PLAYER, with no correction of the round to follow, waits for no node: all the slash asks of the entries is one of the
   // accused's player, which is handed to it as the judge named it (kanban #6136)
   const pays = canOwe(verdict) || truth.length;
-  // IT SPENDS THE BOND A PAYING SLASH NEEDS (kanban #6136): one that pays nobody is looked at after every other proof of the pass, and held
-  // while this node has a judged slash that can pay players waiting or just sent
-  if (last && held.has(node)) return { done: false, why: 'held: this node has a slash that can pay players waiting or just sent, and this one would spend its bond' };
-  if (pays) held.add(node); else if (!last) return { later: true };
   if (pays) heard ||= await readRound();
   // AN EARLIER PROOF CORRECTED THE ROUND, so an empty list from every node is not the round: paying nobody waits for one that lists it
   if (truth.length && heard.run.empty) return { done: false, why: 'every node drawn for the round answers and none lists an entry, yet an earlier proof of the round corrected one' };
@@ -810,14 +806,11 @@ async function pass() {
     say({ seat, proof: s.proof.slice(0, 16), node: s.node.slice(0, 16), abandoned: s.proofRef.slice(0, 16), ...r });
     if (r.done) { state.handled[s.proof] = { at: Date.now(), ...r }; delete state.intents[s.proof]; keep(); }
   }
-  const queue = [...found].sort(([a], [b]) => (a < b ? -1 : 1));
-  const held = new Set(Object.values(state.intents).filter((v) => v.players?.length).map((v) => v.node));
-  for (const [name, listers, last] of queue) {
+  for (const [name, listers] of [...found].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const [seat, s] = listers.entries().next().value;
     // A SLASH RECORDED BEFORE ITS BROADCAST AND FOUND ON THE CHAIN OR IN THE MEMPOOL IS POSTED (kanban #1232)
     if (await resumeKept(seat, s, 'slash')) continue;
-    let r; try { r = await handle(name, listers, held, last); } catch (e) { r = { done: false, why: e.message }; }
-    if (r.later) { queue.push([name, listers, true]); continue; }
+    let r; try { r = await handle(name, listers); } catch (e) { r = { done: false, why: e.message }; }
     say({ seat, proof: name.slice(0, 16), node: (r.node || s.node || '').slice(0, 16), ...r });
     // the offence the published event names (kanban #1000, #986): what the judgement found, in `r`, never read off the list a proof came from
     if (r.done) { state.handled[name] = { at: Date.now(), ...r }; delete state.intents[name]; keep(); }

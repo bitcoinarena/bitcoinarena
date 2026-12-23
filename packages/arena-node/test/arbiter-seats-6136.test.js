@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { sevenSignerNodes, object, wait, b32, WINDOW_MS } from './window-fixture.js';
+import { sevenSignerNodes, object, wait, b32, WINDOW_MS, loaded, bedFrom, playFor, LOSER, GENESIS_HASH } from './window-fixture.js';
 import { testNow } from './test-clock.js';
 import { stubBitcoind, COINBASE } from './stub-bitcoind.js';
 import { seatDoors } from './arbiter-seats-fixture.js';
@@ -19,7 +19,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { decodeRoundContract, decodeEntryContract, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { encodePlayerResult, decodePlayerResult, joinSignedResult, splitSignedResult, resultId } from '../../arena-protocol/src/result.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
-import { encodeSlashProof, encodeFraudProof, orderedResultIds, joinDoubleSlashEvidence, readEvidence, decodeFraudProof, fraudProofHash } from '../../arena-protocol/src/slash.js';
+import { encodeSlashProof, encodeFraudProof, joinSlashEvidence, orderedResultIds, joinDoubleSlashEvidence, readEvidence, decodeFraudProof, fraudProofHash } from '../../arena-protocol/src/slash.js';
 import { auditEligible } from '../../arena-protocol/src/auditor.js';
 import { checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf } from '../../arena-protocol/src/address-announcement.js';
 import { peerEndpointRefusal } from '../src/address-book.js';
@@ -31,10 +31,20 @@ import { windowsOf } from '../../arena-protocol/src/window.js';
 import { deriveCensus } from '../../arena-protocol/src/census.js';
 import { bondSetFor } from '../src/curve.js';
 import { runId } from '../src/verdict.js';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { init, step } from '../../nextblock/src/sim.js';
+import { hash as stateHash } from '../../nextblock/src/state.js';
+import { CORE } from '../../nextblock/src/adapter.js';
+import { seedWordForEntry } from '../../arena-protocol/src/seed.js';
+import { batchId } from '../../arena-protocol/src/batch.js';
+import { encodeCheckpoint, checkpointId, joinSigned, NO_PREVIOUS } from '../../arena-protocol/src/checkpoint.js';
+import { encodeCheckpointReceipt, receiptId, joinSignedReceipt } from '../../arena-protocol/src/receipt.js';
+import { encodeTranscript, decodeTranscript, transcriptHashFor } from '../../arena-protocol/src/transcript.js';
+import { buildObjectionBundle } from '../src/objection-bundle.js';
 
 // ARBITER_TOOL: the same cases against another copy of the service (the base of a change)
 const TOOL = process.env.ARBITER_TOOL || fileURLToPath(new URL('../tools/arbiter.mjs', import.meta.url));
-let w, rows, players, proofId, listing, doubled, rival, unjudged, view, contract, dir, runs = 0;
+let w, rows, players, proofId, listing, doubled, puppet, view, contract, dir, runs = 0;
 const proofs = new Map();   // proof name -> its bytes, off the holder
 
 before(async () => {
@@ -84,32 +94,40 @@ before(async () => {
   rows.stranger = settled({ ...other(0xee), stakeMsat: 100_000_000n }, 'DELIVERED', contract.minScore + 50, w.others.slice(0, 2));
   players = Object.fromEntries([['A', A], ['B', B], ['C', C]].map(([name, e]) => [toHex(e.playerPubkey), name]));
 
-  // two results one signer signed about one transcript (5A.3 row 1), the second scored `more` higher: the pair and its proof's record
-  const doubleBy = (secret, more) => {
-    const key = schnorr.getPublicKey(secret), advert = w.adverts.get(toHex(key));
-    const one = { ...shape, nodePubkey: key }, two = { ...one, score: one.score + more };
-    const signed = (r) => joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), secret));
-    const { named, other: second } = orderedResultIds(resultId(one), resultId(two));
-    const [low, high] = toHex(resultId(one)) === toHex(named) ? [one, two] : [two, one];
-    const record = joinDoubleSlashEvidence(encodeSlashProof({ roundId: rid, playerPubkey: one.playerPubkey, nodePubkey: key, transcriptHash: second, signedResultId: named, bondTxid: advert.bondTxid, bondVout: advert.bondVout }), signed(low), signed(high));
-    return { key, pair: [signed(one), signed(two)], record, filed: w.holder.round.fraudProof(rid, null, record) };
-  };
-  // AN OFFENCE THAT PAYS NO PLAYER: a sixth signer
-  const sixth = doubleBy(w.others[5], 7);
-  w.holder.round.putDoubleResult(rid, eid, sixth.key, ...sixth.pair);
-  assert.equal(w.holder.round.fileDoubleResult(rid, eid, sixth.key, sixth.filed.id, sixth.record), 1);
-  doubled = toHex(sixth.filed.id);
+  // AN OFFENCE THAT PAYS NO PLAYER: a sixth signer signed two results about one transcript (5A.3 row 1)
+  const twice = w.others[5], key = schnorr.getPublicKey(twice), advert = w.adverts.get(toHex(key));
+  const one = { ...shape, nodePubkey: key }, two = { ...one, score: one.score + 7 };
+  const signed = (r) => joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), twice));
+  const { named, other: second } = orderedResultIds(resultId(one), resultId(two));
+  const [low, high] = toHex(resultId(one)) === toHex(named) ? [one, two] : [two, one];
+  const record = joinDoubleSlashEvidence(encodeSlashProof({ roundId: rid, playerPubkey: one.playerPubkey, nodePubkey: key, transcriptHash: second, signedResultId: named, bondTxid: advert.bondTxid, bondVout: advert.bondVout }), signed(low), signed(high));
+  w.holder.round.putDoubleResult(rid, eid, key, signed(one), signed(two));
+  const filed = w.holder.round.fraudProof(rid, null, record);
+  assert.equal(w.holder.round.fileDoubleResult(rid, eid, key, filed.id, record), 1);
+  doubled = toHex(filed.id);
   await serve(doubled);
-  // THE SAME BY THE NODE THE FIRST PROOF ACCUSES, its id below that proof's, so ascending ids look at it first
-  const accused = w.others.find((secret) => toHex(schnorr.getPublicKey(secret)) === listing.node);
-  for (let more = 1; !rival || rival > proofId; more++) {
-    const { filed } = doubleBy(accused, more);
-    rival = toHex(filed.id); if (rival < proofId) proofs.set(rival, filed.bytes);
-  }
-  // the first proof less its objection: it hashes to its own name, and the judge refuses it
-  const { evidence, contract: bytes, entry } = decodeFraudProof(proofs.get(proofId));
-  const bare = encodeFraudProof({ evidence, contract: bytes, entry });
-  unjudged = toHex(fraudProofHash(bare)); proofs.set(unjudged, bare);
+
+  // THE SAME SIGNER'S PROOF AGAINST ITSELF, for a player of its own no seat lists: its receipt, its false result, the puppet's objection
+  const session = ed25519.utils.randomSecretKey();
+  const Z = { ...other(0x77), sessionPubkey: ed25519.getPublicKey(session), joinTick: 0 }, zid = entryId(Z);
+  const seed = w.slot.randomnessFor({ contract }).hash, who = { ...LOSER, key: Z.playerPubkey }, { words } = playFor(who, seed);
+  const input = { roundId: rid, entryId: zid, previousHash: GENESIS_HASH, firstTick: 0, ticks: Array.from({ length: who.ticks }, (_, i) => words(i)), liquidations: [], loads: bedFrom(0) };
+  const run = loaded(init(seedWordForEntry(Z, seed)));
+  for (let i = 0; i < who.ticks; i++) step(run, ...words(i));
+  const mark = { roundId: rid, entryId: zid, tick: who.ticks, stateHash: fromHex(stateHash(run)), inputChainHash: batchId(input), previousHash: NO_PREVIOUS, sessionPubkey: Z.sessionPubkey };
+  const receipt = { checkpointId: checkpointId(mark), receivedAtMs: 1234n, nodePubkey: key };
+  const receipts = joinSignedReceipt(encodeCheckpointReceipt(receipt), schnorr.sign(receiptId(receipt), twice));
+  const transcript = encodeTranscript({ roundId: rid, entryId: zid, batches: [input], marks: [joinSigned(encodeCheckpoint(mark), ed25519.sign(checkpointId(mark), session))] });
+  const transcriptHash = transcriptHashFor(decodeTranscript(transcript), contract.protocolVersion);
+  const lie = { ...shape, playerPubkey: Z.playerPubkey, transcriptHash, nodePubkey: key, outcome: 'DELIVERED', score: 1234 };
+  const replayed = CORE.result(run);
+  const { bundle } = await buildObjectionBundle({ base: '', roundId: rid, entryId: zid, signedRunId: runId(lie), playerPubkey: Z.playerPubkey,
+    claimed: { outcome: replayed.outcome || 'FAILED', score: replayed.score || 0 }, transcript, receipts, protocolVersion: contract.protocolVersion });
+  const evidence = joinSlashEvidence(encodeSlashProof({ roundId: rid, playerPubkey: Z.playerPubkey, nodePubkey: key, transcriptHash, signedResultId: resultId(lie), bondTxid: advert.bondTxid, bondVout: advert.bondVout }),
+    signed(lie));
+  const bytes = encodeFraudProof({ evidence, contract: new Uint8Array(w.holder.round.get(rid).contract), entry: encodeEntryContract(Z), bundle });
+  puppet = toHex(fraudProofHash(bytes));
+  proofs.set(puppet, bytes);
 });
 after(async () => { await w.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -120,7 +138,7 @@ const json = (value) => [200, JSON.stringify(value)];
  * The service run once. `lies[i]` overrides seat i's doors: rows (its GET /audit-run entries), audit, slashes, proof, announcements
  * (each the whole [status, body], null for no answer).
  */
-async function service(lies = {}, { slashes = { slashes: [listing] }, name = proofId, handled = {}, intents = {}, aliases = () => [], routes = () => [], spent = false } = {}) {
+async function service(lies = {}, { slashes = { slashes: [listing] }, name = proofId, handled = {}, aliases = () => [], routes = () => [], spent = false } = {}) {
   const doors = await seatDoors(w, async (i, path, announcements) => {
     const lie = lies[i] || {};
     if (path === '/slashes') return 'slashes' in lie ? lie.slashes : json(slashes);
@@ -132,7 +150,7 @@ async function service(lies = {}, { slashes = { slashes: [listing] }, name = pro
   // a bond large enough that no loss here is cut to it
   const chain = await stubBitcoind(view, view.firstHeight + 20, Math.floor(Number(contract.committeeTimeMs) / 1000), { unspentSats: 1_000_000n, spent });
   const state = join(dir, `state-${runs++}.json`);
-  writeFileSync(state, JSON.stringify({ handled, intents }));
+  writeFileSync(state, JSON.stringify({ handled }));
   try {
     const ran = await new Promise((done) => execFile(process.execPath, [TOOL, '--once'], { timeout: 90000, env: { ...process.env, ARENA_ARBITER_NETWORK: 'regtest', ARENA_ARBITER_SEATS: [...doors.bases, ...aliases(doors.bases)].join(','),
       ARENA_BITCOIND_URL: chain.url, ARENA_BITCOIND_COOKIE: join(dir, 'cookie'), ARENA_ARBITER_PORT: '0', ARENA_ARBITER_STATE: state, ARENA_ARBITER_LOOKBACK: '20', ARENA_ROUTE_MAP: routes(doors.bases).join(','),
@@ -143,7 +161,7 @@ async function service(lies = {}, { slashes = { slashes: [listing] }, name = pro
       // a spent bond is the one end that closes a proof with nothing posted
       if (spent) return { closed: kept?.why || ran.out };
       assert.equal(kept, undefined, `a proof that posted nothing is closed:\n${ran.out}`);
-      return { why: ran.out.split('\n').find((l) => l.includes('"why"')) || ran.out, out: ran.out };
+      return { why: ran.out.split('\n').find((l) => l.includes('"why"')) || ran.out };
     }
     assert.equal(chain.sent.length, 1, ran.out);
     const tx = parseTransaction(fromHex(chain.sent[0]));
@@ -342,24 +360,15 @@ test('an offence that pays no player does not wait for an entry few seats list, 
   });
 });
 
-test('a slash that pays nobody is held off the bond a paying one needs', { concurrency: true, timeout: 120000 }, async (t) => {
-  const want = await honest();
-  const both = (paying) => ({ slashes: [{ ...listing, proof: paying }], doubleSlashes: [{ ...listing, proof: rival }] });
-  const lineOf = (got) => got.out?.split('\n').find((l) => l.includes(rival.slice(0, 16)) && l.includes('"why"'));
-  await t.test('the paying proof waits for the round: nothing is posted, and the log says held', async () => {
-    const got = await pooled(() => service(dishonest(7, { audit: [503, ''] }), { slashes: both(proofId) }));
-    assert.match(lineOf(got) || JSON.stringify(got), /held: this node has a slash that can pay players/);
+test('an offence that pays no player is posted although its node made a proof for a puppet player, which waits', { concurrency: true, timeout: 120000 }, async (t) => {
+  const waiting = { ...listing, proof: puppet }, pair = { ...listing, proof: doubled };
+  await t.test('the puppet proof is judged and waits', async () => {
+    const got = await pooled(() => service({}, { slashes: { slashes: [waiting] }, name: puppet }));
+    assert.match(got.why || JSON.stringify(got), /names a player the round has no entry for/);
   });
-  await t.test('the paying proof is ready: it is posted, and nothing else', async () => {
-    assert.deepEqual(await pooled(() => service({}, { slashes: both(proofId) })), want);
-  });
-  await t.test('an intent kept for a paying slash that no seat lists holds it too', async () => {
-    const intents = { ['ff'.repeat(32)]: { node: listing.node, players: [{}] } };
-    const got = await pooled(() => service({}, { slashes: { doubleSlashes: both(proofId).doubleSlashes }, name: rival, intents }));
-    assert.match(lineOf(got) || JSON.stringify(got), /held: this node has a slash that can pay players/);
-  });
-  await t.test('a proof the judge refuses holds nothing', async () => {
-    const got = await pooled(() => service({}, { slashes: both(unjudged), name: rival }));
+  await t.test('one seat lists it beside the two results', async () => {
+    const lie = { slashes: json({ slashes: [waiting], doubleSlashes: [pair] }) };
+    const got = await pooled(() => service({ 0: lie }, { slashes: { doubleSlashes: [pair] }, name: doubled }));
     assert.deepEqual([got.paid, got.kept?.offence], [{}, 'TWO_RESULTS'], got.why);
   });
 });
