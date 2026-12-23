@@ -471,12 +471,14 @@ async function paymentsWalk(env) {
 // THE OLDER TRANSACTIONS TOO (2026-10-24: "You should do that for each tx"): besides the newest READ_BACK_MS, each minute reads one
 // older window, walking back from where it stopped (KV 'backfill') until the nodes' 14 days; then it stops
 const BACKFILL_UNTIL_MS = 14 * 24 * 3600000, BACKFILL_ROWS = 200;
+// the orders' page of the walk, as large as the minute's own read: a busy day's window holds more than 200 a seat, and each window is read once
+const BACKFILL_ORDERS = 500;
 async function backfill(env) {
   const t0 = Date.now();
   let at = Number(await stateGet(env, 'backfill')) || t0 - READ_BACK_MS;
   if (at <= t0 - BACKFILL_UNTIL_MS) return;
   const from = at - READ_BACK_MS;
-  const n = await readWindow(env, from, BACKFILL_ROWS, at);
+  const n = await readWindow(env, from, BACKFILL_ORDERS, at);
   await statePut(env, 'backfill', String(from));
   console.log(JSON.stringify({ backfill: { from: new Date(from).toISOString(), to: new Date(at).toISOString(), ...n } }));
 }
