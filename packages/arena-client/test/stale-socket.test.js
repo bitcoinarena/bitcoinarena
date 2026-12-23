@@ -28,6 +28,7 @@ const HOLD_MS = 6000;   // past the server's default 5 s keep-alive
 async function serving(body, type) {
   const s = createServer((req, res) => { res.setHeader('content-type', type); res.end(body); });
   await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  s.keepAliveTimeout = 5000;   // Node's default, the subject here: tools/test-keep-alive.mjs raises it at listen (kanban #5828)
   return {
     url: `http://127.0.0.1:${s.address().port}/x`,
     close: async () => { s.closeAllConnections(); await new Promise((r) => s.close(r)); },
