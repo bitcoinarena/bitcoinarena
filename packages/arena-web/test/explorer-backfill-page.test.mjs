@@ -73,3 +73,33 @@ test('the marking routes take 500 keys under the same limit: both codes, taking 
   db.prepare('INSERT INTO admin_ips (ip, at_ms) VALUES (?, ?)').run('192.0.2.7', Date.now());
   assert.equal((await post('/api/mark-ip', { kind: 'bot', keys: keys(2001) }, { 'cf-connecting-ip': '192.0.2.7' })).status, 200);
 });
+
+const run = async (env) => { const waits = []; await worker.scheduled({ cron: '* * * * *' }, env, { waitUntil: (p) => waits.push(p) }); await Promise.all(waits); };
+const cursor = (db) => Number(db.prepare("SELECT v FROM state WHERE k = 'backfill'").get()?.v);
+
+test('700 orders of one window: the walk stays on it until every seat\'s page is through, then goes on', async (t) => {
+  const { db, env } = store();
+  seats(t, 700);
+  t.mock.method(console, 'log', () => {});
+  await run(env);
+  const held = cursor(db);
+  await run(env);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM txs').get().n, 700);
+  assert.equal(cursor(db), held - 3 * H);
+});
+
+test('a seat whose page is always full and never gets further holds the walk for 18 runs, not for good', async (t) => {
+  const { db, env } = store();
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(String(url));
+    if (!/\/guardian-3\/txs$/.test(u.pathname)) return new Response('{}', { status: 404 });
+    return new Response(JSON.stringify({ txs: Array.from({ length: Number(u.searchParams.get('limit')) }, () => ({ storedMs: Number(u.searchParams.get('since')) + 1 })) }));
+  });
+  t.mock.method(console, 'log', () => {});
+  await run(env);
+  const held = cursor(db);
+  for (let i = 2; i <= 17; i++) await run(env);
+  assert.equal(cursor(db), held);
+  await run(env);
+  assert.equal(cursor(db), held - 3 * H);
+});
