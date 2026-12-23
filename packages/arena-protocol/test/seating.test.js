@@ -8,7 +8,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { drawnForRole } from '../src/sortition.js';
 import { signPresent, verifyPresent, decodePresent, seatedFrom, signSeating, encodeSeatingCertificate, verifySeating,
   seatingEquivocation, seatingCloseMs, seatedThreshold, seatingId, signSeen, decodeSeatingCertificate, seatingSignedTwice, verifyJustification,
-  encodeJustification, decodeJustification, signSeatingBound, seatingSignedId, justificationHash, seatingBrings, seatingCopies, seatingLater, seatingMoved, seatingStanding, listsOfRound, certificateLists } from '../src/seating.js';
+  encodeJustification, decodeJustification, signSeatingBound, seatingSignedId, justificationHash, seatingBrings, seatingCopies, seatingLater, seatingMoved, seatingProofs, seatingStanding, SEATING_SIGNATURES_MOST, listsOfRound, certificateLists } from '../src/seating.js';
 import { toHex } from '../src/hash.js';
 
 const nodes = Array.from({ length: 9 }, (_, i) => { const secret = new Uint8Array(32).fill(i + 1); return { secret, pubkey: schnorr.getPublicKey(secret) }; });
@@ -401,8 +401,22 @@ test('kanban #6477: one certificate carries every step to its seating, and stand
   assert.equal(v.ok, true, v.why);
   assert.deepEqual(hexes(v.seating.justifications.map((x) => x.nodePubkey)), hexes(at(0, 1, 2)));
   assert.deepEqual(standing(l, ...kept), standing(...held));
-  assert.deepEqual([copies[0], copyOf(E), l].map((c) => seatingBrings(c, [l, ...kept])), [false, false, false]);
-  assert.deepEqual([seatingBrings(copyOf(E, [5], L, drawn[3]), [l, ...kept]), seatingBrings(copyOf(E), [l]), seatingBrings(copies[0], [copyOf(E)])], [true, true, false], 'a step, a seating, and a step from a seating nobody holds');
+  assert.deepEqual([copies[0], copyOf(E), l].map((c) => seatingBrings(c, [l, ...kept])), [0, 0, 0]);
+  assert.deepEqual([seatingBrings(copyOf(E, [5], L, drawn[3]), [l, ...kept]), seatingBrings(copyOf(E), [l]), seatingBrings(copies[0], [copyOf(E)])], [2, 2, 1], 'a step, a seating, and a step from a seating nobody holds');
+});
+
+test('kanban #6477: a step from a seating not held is kept and counts once that one comes; of a member that signs one seating over and over a few are kept', () => {
+  const l = copyOf(L), first = seatingCopies([copyOf(E, [0], L, drawn[3]), copyOf(E, [1, 2], L, drawn[3])], [copyOf(E)]);
+  assert.equal(first.length, 1);
+  assert.deepEqual(standing(...first, l), hexes(E));
+  // member 0 signs E again and again, each time bound to a step from another list
+  const froms = [at(0, 1, 2, 3, 4), at(0, 1, 2, 3, 5), at(0, 1, 2, 3, 6), at(0, 1, 2, 3, 7), at(0, 1, 2, 3, 8), at(0, 1, 3, 4, 5)];
+  const many = froms.map((from) => copyOf(E, [0], from, drawn[3])), kept = seatingCopies([...first, ...many], first);
+  assert.equal(kept.length, SEATING_SIGNATURES_MOST);
+  for (const c of kept) { const v = verifySeating(encodeSeatingCertificate(c), check22); assert.equal(v.ok, true, v.why); }
+  assert.deepEqual([seatingBrings(copyOf(E, [0], at(0, 1, 3, 4, 6), drawn[3]), kept), seatingBrings(copyOf(E, [4], at(0, 1, 3, 4, 6), drawn[3]), kept)], [0, 1], 'member 0 is told no more, member 4 is');
+  const all = seatingCopies([...kept, ...first], [...kept, l]);
+  assert.deepEqual([all.length, seatingProofs([l, ...all]).length, standing(l, ...all)], [SEATING_SIGNATURES_MOST, 2, hexes(E)], 'the step from L is in the first, and only that one is handed on');
 });
 
 test('kanban #6477: two seatings neither of which comes before the other, signed with no justification, name who signed both', () => {

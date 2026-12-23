@@ -16,11 +16,11 @@ const signer = (i) => (m) => schnorr.sign(m, nodes[i].secret, new Uint8Array(32)
 const keysOf = (list) => [...list].map((i) => nodes[Number(i)].pubkey);
 const sorted = (keys) => [...keys].sort((a, b) => (toHex(a) < toHex(b) ? -1 : 1));
 const seatingOf = (rid, list) => ({ roundId: rid, role: ROLE, seated: keysOf(list) });
-const seenOf = (rid, list, i) => { const present = sorted(keysOf(list)); return { present, leftOut: [], signature: signSeen({ roundId: rid, role: ROLE, seating: seatingId(seatingOf(rid, list)), present, leftOut: [] }, signer(i)) }; };
-/** The complete certificate of `list` (seat numbers) in which each of `steppers` signed bound to its own step from `from`, past `silent`. */
-function certOf(rid, list, steppers = [], from = null, silent = null) {
+const seenOf = (rid, list, i, leftOut = []) => { const present = sorted(keysOf(list)); return { present, leftOut, signature: signSeen({ roundId: rid, role: ROLE, seating: seatingId(seatingOf(rid, list)), present, leftOut }, signer(i)) }; };
+/** The complete certificate of `list` (seat numbers) in which each of `steppers` signed bound to its own step from `from`, past `silent`; `leftOut`: what the step lists as left out. */
+function certOf(rid, list, steppers = [], from = null, silent = null, leftOut = []) {
   const seating = seatingOf(rid, list), present = sorted(seating.seated);
-  const why = new Map(steppers.map((i) => [i, { silent: true, of: keysOf(from), member: nodes[silent].pubkey, ...seenOf(rid, from, i) }]));
+  const why = new Map(steppers.map((i) => [i, { silent: true, of: keysOf(from), member: nodes[silent].pubkey, ...seenOf(rid, from, i, leftOut) }]));
   return encodeSeatingCertificate({ ...seating,
     signatures: [...list].map(Number).map((i) => ({ nodePubkey: nodes[i].pubkey, signature: signSeatingBound(seating, signer(i), why.has(i) ? encodeJustification(why.get(i)) : null) })),
     seen: [{ present, leftOut: [], signatures: [...list].map(Number).map((i) => ({ nodePubkey: nodes[i].pubkey, signature: seenOf(rid, list, i).signature })) }],
@@ -52,6 +52,48 @@ test('#6477: six of six stepped from S to S2 - S2 stands at every seat, in eithe
   const parts = idle(), copies = [[0, 1], [2, 4], [5, 6]].map((who) => certOf(parts.rid, S2, who, S, 3));
   assert.deepEqual(bothOrders(parts, [certOf(parts.rid, S), ...copies]), [S2, S2]);
   for (const i of [0, 1]) assert.deepEqual([parts.stands(i), decodeSeatingCertificate(fromHex(parts.agents.get(i).certOf(parts.rid, ROLE))).justifications.length], [true, 6], 'the one it answers carries all six');
+});
+
+// S before S2 in no order at all: a seat that is handed the copies first knows the steps they carry when S comes
+const orders = (xs) => (xs.length < 2 ? [xs] : xs.flatMap((x, i) => orders(xs.filter((_, j) => j !== i)).map((rest) => [x, ...rest])));
+for (const [to, from, silent, who] of [[S2, S, 3, [[0, 1], [2, 4], [5, 6]]], [E, L, 3, [[0], [1], [2]]]]) {
+  test(`#6477: ${from} and three copies of ${to} with a part of the steps each - one certificate in all 24 orders, over a restart between any two`, () => {
+    const { rid } = idle(), names = [from, ...who.map((w) => `${to} by ${w}`)], certs = [certOf(rid, from), ...who.map((w) => certOf(rid, to, w, from, silent))];
+    const answers = new Map(), page = decodeSeatingCertificate(certs[0]);
+    for (const order of orders([0, 1, 2, 3])) for (const restart of [0, 1, 2, 3]) {
+      const net = seats({ down: ALL }), said = `${order.map((i) => names[i]).join(', ')}${restart ? `, restarted after ${restart}` : ''}`;
+      net.boot(0);
+      order.forEach((i, n) => { if (restart && n === restart) net.boot(0); post(net, 0, certs[i]); });
+      const answer = net.agents.get(0).certOf(net.rid, ROLE), c = decodeSeatingCertificate(fromHex(answer));
+      assert.deepEqual([net.certOf(0), net.stands(0), c.justifications.length, rowsOf(net, 0)], [to, true, who.flat().length, 1], said);
+      assert.deepEqual(seatingStanding(rank, [page, c]).seated, c.seated, `the page, given ${from} and this answer: ${said}`);
+      answers.set(answer, said);
+    }
+    assert.equal(answers.size, 1, `the same bytes: ${[...answers.values()].join(' | ')}`);
+  });
+}
+
+test('#6477: a member that signs one seating again and again makes a seat keep three more copies of it, and the rest are not checked', () => {
+  let checks = 0;
+  const net = seats({ down: ALL, onVerify: () => { checks++; } });
+  net.boot(0);
+  post(net, 0, certOf(net.rid, E));
+  ['012345', '01234', '01235', '01237'].forEach((from) => assert.deepEqual(post(net, 0, certOf(net.rid, E, [0], from, 3)), { ok: true, kept: false }));
+  assert.deepEqual([net.certOf(0), net.stands(0), rowsOf(net, 0)], [E, true, 3]);
+  const before = checks;
+  for (const from of ['01238', '01345', '01347', '01348', '01357', '01358']) assert.deepEqual(post(net, 0, certOf(net.rid, E, [0], from, 3)), { ok: true, kept: false });
+  assert.deepEqual([checks, rowsOf(net, 0)], [before, 3]);
+  post(net, 0, certOf(net.rid, E, [1, 2], L, 3)); post(net, 0, certOf(net.rid, L));
+  assert.equal(net.certOf(0), L, 'two of five so far');
+  post(net, 0, certOf(net.rid, E, [0], L, 3));
+  assert.equal(net.certOf(0), E, 'its step between the two seatings held counts all the same');
+});
+
+test('#6477: a step from a seating not held that lists keys of no node of the round is not kept (#6617)', () => {
+  const net = idle();
+  post(net, 0, certOf(net.rid, E));
+  const k = post(net, 0, certOf(net.rid, E, [0], L, 3, [new Uint8Array(32).fill(0x77)]));
+  assert.deepEqual([k.ok, /#6617/.test(k.why), rowsOf(net, 0)], [false, true, 0], k.why);
 });
 
 test('#6477: the lone step of member 0 moves nobody, whichever copy a seat is handed', () => {
@@ -141,11 +183,11 @@ test('#6477: a page that reads one more copy, from a member that withholds steps
   for (const extra of [cert(E), cert(E, [0], L, 3), cert(L)]) assert.deepEqual(seatingStanding(rank, [extra, held]).seated, held.seated);
 });
 
-test('#6477: a stranger\'s copies add no row and are checked within its budget (#7026) only', () => {
+for (const held of [[L, E], [E]]) test(`#6477: a stranger's copies add no row and are checked within its budget (#7026) only, at a seat that holds ${held.join(' and ')}`, () => {
   let checks = 0;
   const net = seats({ down: ALL, onVerify: () => { checks++; } });
   net.boot(0);
-  post(net, 0, certOf(net.rid, L)); post(net, 0, certOf(net.rid, E));
+  for (const list of held) post(net, 0, certOf(net.rid, list));
   const rows = rowsOf(net, 0), STRANGER = { from: '203.0.113.1' };
   let before = checks;
   const junk = decodeSeatingCertificate(certOf(net.rid, E));
@@ -155,5 +197,5 @@ test('#6477: a stranger\'s copies add no row and are checked within its budget (
   for (let n = 0; n < 60; n++) { const k = post(net, 0, claims(n), STRANGER); assert.deepEqual([k.ok, k.status], [false, undefined], k.why); }
   before = checks;
   for (let n = 60; n < 200; n++) assert.equal(post(net, 0, claims(n), STRANGER).status, 429);
-  assert.deepEqual([checks, rowsOf(net, 0), net.certOf(0)], [before, rows, L]);
+  assert.deepEqual([checks, rowsOf(net, 0), net.certOf(0)], [before, rows, held[0]]);
 });

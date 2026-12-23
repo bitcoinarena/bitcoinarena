@@ -32,7 +32,7 @@ import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, seriesRoundIdOf } from '../../arena-protocol/src/contracts.js';
 import { slotsForRole } from '../../arena-protocol/src/sortition.js';
 import { signPresent, verifyPresent, decodePresent, seatedFrom, signSeating, seatingId, encodeSeatingCertificate, verifySeating,
-  seatingEquivocation, seatingCloseMs, decodeSeatingCertificate, SEATING_ROLES, signSeen, seenId, seatingListsPresent, seatingBefore as comesBefore, seatingLater, seatingBrings, seatingCopies, seatingMoved, seatingStanding, listsOfRound, justificationLists, certificateLists,
+  seatingEquivocation, seatingCloseMs, decodeSeatingCertificate, SEATING_ROLES, signSeen, seenId, seatingListsPresent, seatingBefore as comesBefore, seatingLater, seatingBrings, seatingCopies, seatingMoved, seatingProofs, seatingStanding, listsOfRound, justificationLists, certificateLists,
   encodeJustification, decodeJustification, verifyJustification, justificationChain, justificationSteps, JUSTIFICATION_DEPTH, SILENT_AFTER_MS,
   SEATING_LEAD_MS, signSeatingBound, seatingSignedId, justificationHash, checkSeatingPresigs, seatingIdBelow, leadsSeating, seatedThreshold } from '../../arena-protocol/src/seating.js';
 import { pocketTicketRateLimit } from './pocket-door.js';
@@ -509,8 +509,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (at) listReseat(at.anchorHex, role, at.index, rid, seated);
   };
   // THE OTHER COMPLETE SEATINGS OF A 22 ROUND AND WHAT THEIR SIGNATURES SAY (kanban #6477): seat_copies holds the certificates beside the one that stands
-  // (seat_certs) - each seating's, and one more copy only for a step the first cannot carry (seatingCopies). A certificate needs every member's
-  // signature and a copy a step nobody showed before, so no stranger adds a row; they go with the round (transcript-prune.js) or its attempt
+  // (seat_certs) - each seating's, and one more of a seating a member signed twice (seatingCopies). A step whose other seating nobody holds yet is kept too:
+  // it counts when that one comes, so what is known here does not depend on what came first. A certificate needs every member's signature and a copy a
+  // valid step not held, so no stranger adds a row, and a member that signs one seating over and over at most SEATING_SIGNATURES_MOST - 1 of each
+  // seating; they go with the round (transcript-prune.js) or its attempt
   const copiesOf = (rid, role) => db.prepare('SELECT cert FROM seat_copies WHERE round_id = ? AND role = ? ORDER BY rowid').all(rid, role).map((r) => decodeSeatingCertificate(new Uint8Array(r.cert)));
   const listOf = (c) => c.seated.map(toHex).join(',');
   /**
@@ -530,19 +532,20 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const kept = [...groups.values()].flatMap((copies) => seatingCopies(copies, held)), first = (c) => kept.find((x) => listOf(x) === listOf(c));
     // neither the steps nor the draw's order connects the two: the pair is kept as the proof it is, and seats the round all the same (#4891 rule 4)
     const apart = another && !seatingMoved(heldCert, cert, kept) && !comesBefore(rank, heldCert.seated.map(toHex), cert.seated.map(toHex)) && !comesBefore(rank, cert.seated.map(toHex), heldCert.seated.map(toHex));
+    const rival = groups.size > 1;   // with one seating held there is nothing to decide, read again or hand on
     let stands = first(seatingStanding(rank, kept));
     const stays = listOf(stands) !== listOf(heldCert) && !(supersede && !apart) && seatsEntries(rid, role, check.contract);
     if (stays) stands = first(heldCert);
     const now = encodeSeatingCertificate(stands), seated = stands.seated.map(seatedHexOf), moves = listOf(stands) !== listOf(heldCert);
     replaceCert(rid, role, now, seated, check.contract, { write: Buffer.compare(Buffer.from(now), Buffer.from(old)) !== 0, rows: () => {
-      db.prepare('UPDATE seat_certs SET confirmed = 0 WHERE round_id = ? AND role = ?').run(rid, role);
+      if (rival) db.prepare('UPDATE seat_certs SET confirmed = 0 WHERE round_id = ? AND role = ?').run(rid, role);
       db.prepare('DELETE FROM seat_copies WHERE round_id = ? AND role = ?').run(rid, role);
       for (const c of kept) if (c !== stands) db.prepare('INSERT INTO seat_copies (round_id, role, cert) VALUES (?, ?, ?)').run(rid, role, encodeSeatingCertificate(c));
       if (!apart) return;
       db.prepare('INSERT OR IGNORE INTO seat_equivocations (round_id, role, a, b) VALUES (?, ?, ?, ?)').run(rid, role, old, bytes);
       db.prepare('INSERT OR IGNORE INTO seat_lower_stands (round_id, role) VALUES (?, ?)').run(rid, role);
     } });
-    readAgain(rid, role, index);   // what is new here is handed on by the next read (confirmRead)
+    if (rival) readAgain(rid, role, index);   // what is new here is handed on by the next read (confirmRead)
     const said = `[seating] ${toHex(rid).slice(0, 16)} ${role}:`;
     if (moves) {
       log(`${said} the seating of ${seated.length} takes the place of the one held - it stands by the signatures held here (kanban #6477)`);
@@ -583,11 +586,13 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // THE SAME SEATING AS THE ONE HELD, WHATEVER ITS SIGNATURES (kanban #4169, audit #4138 q90-outsider-census-1, bypass of #3254): a re-post of
     // the held seating with fresh junk in a seated member's slot missed both shortcuts (a new hash each time) and cost a draw and 7 Schnorr
     // checks per stranger's POST. The held certificate already certifies this round, role and seated list: nothing a post of it can change
-    // BUT A STEP NOT SEEN BEFORE (kanban #6477): with two complete seatings held, a copy of either is read when it says a member stepped between them and
-    // nothing held here says so. The same answer, unchecked, for a copy of a seating that does not stand
+    // BUT A STEP NOT SEEN BEFORE (kanban #6477): a copy is read when it says a member stepped and nothing held here says so, though the seating at the other
+    // end is not held yet. The same answer, unchecked, for a copy of a seating that does not stand
+    let brings = 2;
     if (held) { try {
       const c = decodeSeatingCertificate(bytes), mine = decodeSeatingCertificate(new Uint8Array(held.cert));
-      if (toHex(c.roundId) === toHex(rid) && c.role === role && !seatingBrings(c, [mine, ...copiesOf(rid, role)])) {
+      if (toHex(c.roundId) === toHex(rid) && c.role === role) brings = seatingBrings(c, [mine, ...copiesOf(rid, role)]);
+      if (!brings) {
         if (listOf(c) !== listOf(mine)) return { ok: false, superseded: true, why: SUPERSEDED };
         if (index !== null) { const posted = contractOf(rid, index); if (posted) noteReseat(rid, role, decodeSeated(held.cert), posted); }
         return { ok: true, kept: false };
@@ -628,6 +633,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       if (lists && !listsOfRound(lists, new Set(check.drawn.map(toHex)), outOf(rid, check.posted)))
         return { ok: false, why: `that certificate of ${bytes.length} bytes is larger than a page reads and lists keys of no node of the round (kanban #6617)` };
     }
+    // NOR IS A STEP FROM A SEATING NOBODY HOLDS that lists such keys, whatever its size (kanban #6477): taken into the certificate this seat answers, the
+    // steps of two members would make it larger than a page reads
+    if (brings === 1 && !listsOfRound((decodeSeatingCertificate(bytes).justifications || []).flatMap((x) => justificationLists(x.justification)), new Set(check.drawn.map(toHex)), outOf(rid, check.posted)))
+      return { ok: false, why: 'a step of that certificate leaves a seating not held here and lists keys of no node of the round (kanban #6617)' };
     if (from !== undefined && refusedBy.full(from)) return { ok: false, status: 429, why: 'too many refused seating certificates from this address: ask again in a minute' };
     judged = true;
     const v = verifySeating(bytes, check);
@@ -1667,33 +1676,32 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       if (!k.ok) log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: the seating most drawn seats hold refused here: ${k.why}`);
       break;
     }
-    if ([...shown.values()].some((x) => x.seen && x.list !== standing()) || copiesOf(w.t.rid, w.role).length) {
-      for (const [b, x] of shown) {
-        if (!x.seen || spent.has(b)) continue;
-        const k = keepCert(w.t.rid, w.role, fromHex(x.cert), { index: w.index ?? null });
-        if (judged && !k.ok) spent.add(b);
-      }
-      // read on while a drawn seat gave no answer: it may hold the other seating, confirmed, and ask nobody itself
-      if (!handOn(w, key, shown, answers)) return;
+    for (const [b, x] of shown) {
+      if (!x.seen || spent.has(b)) continue;
+      const k = keepCert(w.t.rid, w.role, fromHex(x.cert), { index: w.index ?? null });
+      if (judged && !k.ok) spent.add(b);
     }
-    if (most()) confirm(key);
+    // read on while a drawn seat gave no answer: it may hold the other seating, confirmed, and ask nobody itself
+    if (handOn(w, key, shown, answers) && most()) confirm(key);
   }
   // WHAT A SEAT WAS HANDED (kanban #6477): `${rid}:${role}|${seat}` -> { state, tries, taken }, state the hash of all the certificates handed. They change only with a
   // seating or a step not held before, and the same ones go to a seat once - again only while it does not take them in, HAND_TRIES times: so it ends
   const handed = new Map(), HAND_TRIES = 8;
-  /** With two complete seatings of a round held: every certificate of them, by POST /seating, to each seat that answered (`shown`), less the one it showed.
+  /** With two complete seatings of a round held: the certificates that say which stands (seatingProofs), by POST /seating, to each seat that answered (`shown`), less the one it showed.
    * Has every drawn seat answered, or been handed them before? */
   function handOn(w, key, shown, answers) {
     const others = copiesOf(w.t.rid, w.role);
     if (!others.length) return true;
-    const all = [fromHex(certOf(w.t.rid, w.role)), ...others.map((c) => encodeSeatingCertificate(c))], state = toHex(sha256(Buffer.concat(all)));
+    const held = [decodeSeatingCertificate(fromHex(certOf(w.t.rid, w.role))), ...others];
+    if (held.every((c) => listOf(c) === listOf(held[0]))) return true;
+    const all = seatingProofs(held).map((c) => encodeSeatingCertificate(c)), state = toHex(sha256(Buffer.concat(all)));
     for (const [b, { cert, list }] of shown) {
       const to = `${key}|${b}`, had = handed.get(to), was = had && had.state === state ? had : { state, tries: 0, taken: false };
       if (was.taken || was.tries >= HAND_TRIES || rests(b)) continue;
       const now = { state, tries: was.tries + 1, taken: true };
       handed.delete(to); handed.set(to, now);
       if (handed.size > 20000) handed.delete(handed.keys().next().value);
-      // the seating it did not show first: steps between two seatings say nothing to a seat that holds one of them (seatingBrings)
+      // the seating it did not show first: a step from a seating it does not hold yet is taken by a bound (SEATING_SIGNATURES_MOST), one between two it holds always
       const showed = (c) => decodeSeated(c).join(',') === list, posts = all.filter((c) => toHex(c) !== cert).sort((x, y) => showed(x) - showed(y));
       (async () => {
         for (const c of posts) {

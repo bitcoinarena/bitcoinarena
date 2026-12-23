@@ -480,20 +480,49 @@ function strictlyOrdered(list) { return list.every((x, i) => i === 0 || presigOr
 // ---- WHICH OF TWO COMPLETE SEATINGS STANDS (kanban #6477, RULED 2026-12-23) ----
 // BY THE SIGNATURES HELD, NOT BY ONE COPY: two certificates of one seating may carry two signatures of one member, one of them bound to a step and one
 // not. So a step counts from every certificate held (`held`), and seats that hold the same signatures name the same seating.
-/** The steps between seatings of `held` that the signatures in certificate `c` carry, each `node|to|from`: a chain holds the signer's signatures before too. */
+/** Every step `to|from` a signature over the seating `to` carries with justification `j`: a chain holds the signer's signatures before too. */
+function stepsOf(to, j) {
+  const path = [to, ...justificationChain(j).map((s) => listOf(s.of))];
+  return new Set(path.flatMap((on, i) => path.slice(i + 1).filter((from) => from !== on).map((from) => `${on}|${from}`)));
+}
+/** Is a step one between two seatings of `lists`? */
+const between = (lists) => (s) => s.split('|').every((l) => lists.has(l));
+const within = (a, b) => [...a].every((x) => b.has(x));
+const listsOf = (held) => new Set(held.map((x) => listOf(x.seated)));
+/** The steps between seatings of `held` that the signatures in certificate `c` carry, each `node|to|from`. */
 export function seatingSteps(c, held) {
-  const among = new Set(held.map((x) => listOf(x.seated))), out = new Set();
-  for (const x of c.justifications || []) {
-    const path = [listOf(c.seated), ...justificationChain(x.justification).map((s) => listOf(s.of))];
-    path.forEach((to, i) => { if (among.has(to)) for (const from of path.slice(i + 1)) if (from !== to && among.has(from)) out.add(`${toHex(x.nodePubkey)}|${to}|${from}`); });
+  const among = between(listsOf(held));
+  return new Set((c.justifications || []).flatMap((x) => [...stepsOf(listOf(c.seated), x.justification)].filter(among).map((s) => `${toHex(x.nodePubkey)}|${s}`)));
+}
+/** Each member's signatures { x, why, steps } in `copies` of one seating, less those whose steps another of its signatures carries. The set does not depend on their order. */
+function signaturesOf(copies) {
+  const out = new Map(copies[0].seated.map((k) => [toHex(k), []]));
+  for (const c of copies) {
+    const justified = new Map((c.justifications || []).map((x) => [toHex(x.nodePubkey), x]));
+    for (const x of c.signatures) {
+      const k = toHex(x.nodePubkey), mine = out.get(k), why = justified.get(k) || null, steps = stepsOf(listOf(c.seated), why && why.justification);
+      if (!mine || mine.some((y) => within(steps, y.steps))) continue;
+      out.set(k, [...mine.filter((y) => !within(y.steps, steps)), { x, why, steps }]);
+    }
   }
   return out;
 }
-/** Does certificate `c` say anything `held` does not: a seating none of them is of, or a step between their seatings none of them carries? */
+/**
+ * OF ONE MEMBER'S SIGNATURES OVER ONE SEATING, HOW MANY ARE KEPT for steps from seatings nobody holds yet. An honest member signs a seating once. Past this
+ * a signature is taken only for a step between seatings held.
+ */
+export const SEATING_SIGNATURES_MOST = 4;
+/**
+ * WHAT CERTIFICATE `c` SAYS THAT `held` DOES NOT: 2, a seating none of them is of, or a step between their seatings; 1, only a step to or from a seating
+ * nobody holds yet, which counts once that one comes; 0, nothing.
+ */
 export function seatingBrings(c, held) {
-  if (!held.some((x) => listOf(x.seated) === listOf(c.seated))) return true;
+  const list = listOf(c.seated), copies = held.filter((x) => listOf(x.seated) === list);
+  if (!copies.length) return 2;
   const known = new Set(held.flatMap((x) => [...seatingSteps(x, held)]));
-  return [...seatingSteps(c, held)].some((s) => !known.has(s));
+  if ([...seatingSteps(c, held)].some((s) => !known.has(s))) return 2;
+  const kept = signaturesOf(copies);
+  return [...signaturesOf([c])].some(([k, sigs]) => kept.get(k).length < SEATING_SIGNATURES_MOST && sigs.some((x) => !kept.get(k).some((y) => within(x.steps, y.steps)))) ? 1 : 0;
 }
 /**
  * WHICH WAY THE MEMBERS THAT BOTH SEATINGS SEAT WENT: 1 to `a`, -1 to `b`, 0 undecided. More than half of them stepped there, and not more than half back.
@@ -526,30 +555,34 @@ export function seatingStanding(rank, held) {
     || one.reduce((a, b) => (seatingIdBelow(toHex(seatingId(b)), toHex(seatingId(a))) ? b : a));
 }
 /**
- * THE FEWEST CERTIFICATES THAT CARRY EVERY STEP `copies` (certificates of one seating, the first complete) do: the first of them with, for each member, its
- * signature that carries the most steps between seatings of `held`; then those that carry a step it still lacks. Every signature binds its own
- * justification, so a certificate stands with either. A copy without SEEN is a signature held loose: it is taken in, never answered.
+ * THE CERTIFICATES THAT CARRY EVERY STEP `copies` (certificates of one seating, the first complete) do, a seating not in `held` at the other end or not. The
+ * first has each member's signature with the most steps between seatings of `held`, the next one its next signature, if it signed twice. Every signature
+ * binds its own justification, so a certificate stands with either. A copy without SEEN is a signature held loose: it is taken in, never answered.
  */
 export function seatingCopies(copies, held) {
-  const [first] = copies, sigs = new Map(), why = new Map(), most = new Map();
-  for (const c of copies) {
-    const steps = [...seatingSteps(c, held)], justified = new Map((c.justifications || []).map((x) => [toHex(x.nodePubkey), x]));
-    for (const x of c.signatures) {
-      const k = toHex(x.nodePubkey), n = steps.filter((s) => s.startsWith(`${k}|`)).length;
-      if (most.has(k) && n <= most.get(k)) continue;
-      most.set(k, n); sigs.set(k, x);
-      if (justified.has(k)) why.set(k, justified.get(k)); else why.delete(k);
-    }
-  }
-  const whole = { ...first, signatures: [...sigs.values()], justifications: why.size ? [...why.values()] : null };
-  const known = seatingSteps(whole, held), more = [];
-  for (const c of copies) {
-    const lacks = [...seatingSteps(c, held)].filter((s) => !known.has(s));
-    if (!c.seen || !lacks.length) continue;
-    more.push(c);
+  const among = between(listsOf(held)), counts = (x) => [...x.steps].filter(among), text = (x) => [...x.steps].sort().join();
+  const kept = [...signaturesOf(copies).values()].map((sigs) => {
+    const known = new Set();
+    return sigs.sort((a, b) => counts(b).length - counts(a).length || a.steps.size - b.steps.size || (text(a) < text(b) ? -1 : 1)).filter((x, i) => {
+      const adds = counts(x).some((s) => !known.has(s));
+      for (const s of counts(x)) known.add(s);
+      return adds || i < SEATING_SIGNATURES_MOST;
+    });
+  });
+  return Array.from({ length: Math.max(...kept.map((sigs) => sigs.length)) }, (_, i) => {
+    const row = kept.map((sigs) => sigs[i] || sigs[0]), why = row.flatMap((x) => x.why || []);
+    return { ...copies[0], signatures: row.map((x) => x.x), justifications: why.length ? why : null };
+  });
+}
+/** Of the certificates `held`, those that say which seating stands: one of each seating, and one more for each step between them that those before it lack. */
+export function seatingProofs(held) {
+  const lists = new Set(), known = new Set();
+  return held.filter((c) => {
+    const list = listOf(c.seated), lacks = [...seatingSteps(c, held)].filter((s) => !known.has(s)), first = !lists.has(list);
+    lists.add(list);
     for (const s of lacks) known.add(s);
-  }
-  return [whole, ...more];
+    return first || lacks.length > 0;
+  });
 }
 
 // ---- WHAT A SEEN MAY NAME (kanban #6617) ----
