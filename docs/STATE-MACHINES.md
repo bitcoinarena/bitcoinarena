@@ -2343,11 +2343,22 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   It pays the amount minus the locked stake.
 - One row per ticket id. Its claim time is never the claimer's number: the first seat stamps its own time and signs (slash id, ticket
   id, time); a claim keeps the stamp of a census seat other than the slashed node (not before the offence, not ahead of the clock).
+- Whose stamp counts (spec ruling on #6149, served-file-census.js): the census at the block holding the first SLASH marker, read by every seat
+  alike. A seat of it stamps also after it left; the slashed key never does; a seat that joined later refuses a claim without a stamp ("ask
+  another seat"), and the page takes it to the seats GET /slash-seats names. This holds for a marker at or above SLASH_CENSUS_FROM of the
+  network; below it, by the seats a seat knows now. A census not readable yet: 503, ask again.
+- A seat that does not hold the ticket's round asks a census seat that signed the ticket, and takes it only if the round id binds it (a series
+  round: only as a series held here derives it) and names its seats from its own draw. A seat that heard a ticket keeps its round 61 days past
+  the ticket's expiry (pocket_rounds, at most 100,000 rounds per gossiping seat).
 - Two claims for one ticket (kanban #6149): the earlier stamped time is kept, and of two stamped at the same time the lower payTo. Every
   seat passes on each claim it keeps, whoever sent it, at most once a second per ticket, so the seats converge and the passing ends.
 - A signing request (fallback and every payout) carries the claims the asker's list rests on. A holder takes each through the claim
   door's checks, and requires of its own only what it has held for 2 minutes: a claim shown to it just before it signs does not stop the
   payout. What the asker's list lacks or has worse it passes on, and does not sign (served-file-claims.js, model spec/tla/slash-claims).
+  A request that names a ticket twice or more than 2,001 claims is not signed. From SLASH_CENSUS_FROM on, a claim under its dust floor is in no
+  list and no request, and one spend pays at most 1,000 claims (the rest in the next batch).
+- THE CLOSING list (window over) is built and signed only from the window's end plus 4 minutes by the seat's own clock, fallback and payout: no
+  batch follows it, and the chain's time may run ahead. A wrong clock delays that seat only, by as much as it is wrong.
 - One claim per claim key and per round key on a slash, across every batch: paid claims are judged first, then the rest in order of
   (claim time, ticket id).
 - Payout (#5239 R3): SLASH_PAYOUT_RULE = 'in-order'. A claim: waiting -> paid (in full, in claim order, while the escrow covers it) or

@@ -26,7 +26,7 @@ const ALREADY = /txn-same-nonwitness-data-in-mempool|already in (the )?(mempool|
 
 /**
  * `payoutOf(proofHex, escrowMsat, paid, { nowMs, asked })` -> { due: [{ ticket, payTo, msat, claimKey, player }], reservesMsat|null, claims,
- * deferred? } or null: the server's list under the rule, `paid` what earlier spends carried here ([{ ticket, claimKey, player }]; a row from before
+ * notBeforeMs?, deferred? } or null: the server's list under the rule, `paid` what earlier spends carried here ([{ ticket, claimKey, player }]; a row from before
  * keeps bare ticket ids), `nowMs` the cut-off (chain time). `claims.take(proofHex, claims)` and `claims.refusal(proofHex, restsOn, took)` a holder's
  * two steps with the asker's claims (server.js takeAskedClaims). `chainTimeAt(height)` the median time of a block in ms (kanban #5247). Everything else as slash-release-run
  * hands its runs.
@@ -96,6 +96,8 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
     const got = payoutOf(ctx.proofHex, w.cur.value * 1000n, w.paid, { nowMs: atMs, asked });
     if (!got) return { ok: false, why: 'no standing slash of that proof here' };
     if (got.deferred) return { ok: false, why: got.deferred };
+    // THE CLOSING LIST BY THIS SEAT'S CLOCK TOO (kanban #6149): the cut-off is chain time, which may run ahead, and no batch follows a closing one
+    if (got.notBeforeMs && now() < got.notBeforeMs) return { ok: false, due: false, closingWaits: true, why: `the closing payout waits until ${new Date(got.notBeforeMs).toISOString()} by this seat's clock` };
     const out = w.cur.firstLeg ? ctx.first : ctx.change;
     const spend = servedFilePayoutSpend({ escrow: { txid: fromHex(w.cur.txid).reverse(), vout: w.cur.vout, value: w.cur.value, leafHash: w.cur.firstLeg ? out.leaves.fallback : out.leafHash,
       sequence: w.cur.firstLeg ? clocks.fallbackBlocks : 0xfffffffd, script: out.script }, proofId: fromHex(ctx.proofHex), due: got.due, reservesMsat: got.reservesMsat, change: ctx.change, reserves: ctx.reserves, feeSats });
@@ -162,7 +164,9 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
     if (!cut.ok) return cut;
     // THE ASKER'S CLAIMS FIRST (kanban #6149): a holder that was down when one came takes it here, before it builds
     const took = claims && Array.isArray(request.claims) ? await claims.take(ctx.proofHex, request.claims) : null;
+    if (took?.refused) return { ok: false, why: took.why };
     const b = build(ctx, w, cut.atMs, took?.asked);
+    if (b.closingWaits) return { ok: false, why: b.why };
     if (!b.ok || b.outputsId !== String(request.outputsId)) {
       const why = took && claims.refusal(ctx.proofHex, b.claims || [], took);
       return { ok: false, why: why || (b.ok ? 'this seat\'s own list builds other outputs' : b.why) };

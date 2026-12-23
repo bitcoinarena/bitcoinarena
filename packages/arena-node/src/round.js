@@ -73,12 +73,18 @@ import { KNOWN_GOOD_GAMES } from '../../arena-protocol/src/known-games.js';   //
 import { pluginForRound, hostedPlugins, runLengthFits, takeRunLength } from './plugins.js';
 import { LOCK_SET_MAX_ENTRIES } from '../../arena-protocol/src/lock-set.js';   // spec ruling #5227 point 3: what a round can seat
 import { POCKET_HEARD_SEATS, POCKET_HEARD_PER_SEAT } from '../../arena-protocol/src/pocket.js';   // spec ruling #5239 B; #5247
+import { SERVED_FILE_WINDOW_MS, SLASH_CLAIM_WINDOW_MS } from '../../arena-protocol/src/served-file.js';
 import { protocolMostOf } from './game-protocol-most.js';   // kanban #4912
 import { dayRoundOf, dayEntryFits } from '../../arena-protocol/src/day-round.js';   // kanban #3990
 import { chainIndex } from './finality.js';
 import { withinTolerance } from '../../arena-protocol/src/window.js';
 import { decodeRerunResult, splitSignedRerun } from '../../arena-protocol/src/rerun.js';
 import { statesBefore } from './send-state.js';
+
+/** After a ticket expires: 30 days for its slash (served-file.js SERVED_FILE_WINDOW_MS), 30 for claims, and a day. A slash later than that asks a signer for the round. */
+export const POCKET_ROUND_KEPT_MS = SERVED_FILE_WINDOW_MS + SLASH_CLAIM_WINDOW_MS + 24 * 3600 * 1000;
+/** The most rounds one seat's gossip keeps here: about 1600 new rounds a day over the 68 days a mark runs. */
+export const POCKET_ROUNDS_PER_SEAT = 100000;
 
 /**
  * 5-of-7 unless the round's contract is the 2-slot test genesis.
@@ -3828,8 +3834,16 @@ export class Round {
       if (got) this.db.prepare('UPDATE pocket_tickets_heard SET seats = ? WHERE hoster = ? AND id = ?').run(JSON.stringify(seats), hoster, id);
       else this.db.prepare('INSERT INTO pocket_tickets_heard (hoster, id, round_id, player, amount_msat, expiry_ms, seats, heard_ms, first_seat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(hoster, id, roundId, player, String(amountMsat), Number(expiryMs), JSON.stringify(seats), nowMs, seat);
+      this.keepPocketRound(roundId, Number(expiryMs) + POCKET_ROUND_KEPT_MS, seat);
       return { seats: seats.length, fresh: true };
     })();
+  }
+
+  /** A claim of a heard ticket needs its round here (kanban #6149): kept, once held, until that ticket can no longer be claimed. */
+  keepPocketRound(roundId, untilMs, seat) {
+    if (this.db.prepare('UPDATE pocket_rounds SET until_ms = MAX(until_ms, ?) WHERE round_id = ?').run(untilMs, roundId).changes) return;
+    if (Number(this.db.prepare('SELECT COUNT(*) AS n FROM pocket_rounds WHERE seat = ?').get(seat).n) >= POCKET_ROUNDS_PER_SEAT) return;
+    this.db.prepare('INSERT INTO pocket_rounds (round_id, until_ms, seat) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM rounds WHERE round_id = ?)').run(roundId, untilMs, seat, roundId);
   }
 
   /**

@@ -302,12 +302,13 @@ export function pruneUnusedRounds({ db, nowMs = Date.now(), afterRowid = 0, batc
   // THE USED IDS READ AT MOST ONCE PER PASS (kanban #705, profiled on test host seat 4 2026-10-26 12:55Z: 90 % of its loop, the seat silent
   // for minutes): a lookup per round and marker table was a full scan of each of the 17 tables without a round_id index - 17,000 scans
   // a pass. And not even that where the caller keeps them (`used` from readUsedRounds, kanban #2859): the marks made since are folded in.
+  const present = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
+  if (present.has('pocket_rounds')) db.prepare('DELETE FROM pocket_rounds WHERE until_ms <= ?').run(nowMs);   // kanban #6149: a mark whose claims are over
   let kept = used;
   if (!kept || kept.tables !== usedMarkerTables(db).join(',')) kept = readUsedRounds(db);
   else for (const m of db.prepare(`SELECT round_id FROM temp.${MARKS}`).iterate()) kept.ids.add(idKey(m.round_id));
   if (kept === used) db.exec(`DELETE FROM temp.${MARKS}`);
   const usedIds = kept.ids;
-  const present = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
   const dels = [...COMMITTEE_TABLES.filter((t) => t !== 'rounds' && present.has(t)), ...TRANSCRIPT_TABLES.filter((t) => present.has(t)), 'rounds']
     .map((t) => db.prepare(`DELETE FROM ${t} WHERE round_id = ?`));
   // kanban #4671: a deadline VOID (no mark) goes with its round, after the rounds row (store.js market_states_terminal_delete lets only that go)

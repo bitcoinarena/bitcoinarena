@@ -7,5 +7,7 @@ packages/arena-node/src/served-file-claims.js function take(proofHex, claim) {
 packages/arena-node/src/served-file-claims.js function claims(proofHex
 packages/arena-node/src/served-file-claims.js function refusal(
 packages/arena-node/src/server.js const takeSlashClaim = async
+packages/arena-node/src/server.js const roundOfTicket = async
+packages/arena-node/src/served-file-census.js export function createSlashCensus
 packages/arena-node/src/server.js const takeAskedClaims = async
 packages/arena-node/src/served-file-payout-run.js async function check(request) {

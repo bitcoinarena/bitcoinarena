@@ -7,10 +7,18 @@ CONSTANTS
   Versions,    \* 2..n: a version is (stamped time, payTo); lower is better; v \div 2 is its time, so two versions share a time
   Sends,       \* how many claims the claimant and the dishonest seats send
   Rounds,      \* how many signing rounds
-  Rule         \* "base": today. "literal": pass on every change, a holder signs only if it holds nothing the asker's list lacks.
+  Rule,        \* "base": today. "literal": pass on every change, a holder signs only if it holds nothing the asker's list lacks.
                \* "settled": the same, but a holder requires only what it has held for the settle window
+  Lists,       \* whose stamps a seat takes. "one": the census at the marker, the same at every seat. "differ": each by what it read last
+  Round        \* the ticket's round. "all": every seat holds it. "lacking": one does not. "fetched": one does not and asks a signer
 
 NONE == 100    \* no claim held: worse than every version
+
+\* an odd version carries the stamp of a seat that left the census: by "differ" one seat still takes it, the others no longer
+Odd == CHOOSE s \in Seats : TRUE
+CanTake(s, v) ==
+  /\ (Lists = "differ" /\ v % 2 = 1) => s = Odd
+  /\ (Round = "lacking") => s # Odd
 
 VARIABLES
   book,        \* seat -> the version it keeps
@@ -35,8 +43,8 @@ Init ==
 
 \* takeSlashClaim at seat s. today: passed on only when the seat had none and the sender did not write `relayed`
 Take(s, v, relayed) ==
-  LET keep == Better(v, book[s])
-      pass == IF Rule = "base" THEN book[s] = NONE /\ ~relayed ELSE keep
+  LET keep == CanTake(s, v) /\ Better(v, book[s])
+      pass == IF Rule = "base" THEN CanTake(s, v) /\ book[s] = NONE /\ ~relayed ELSE keep
   IN /\ book' = IF keep THEN [book EXCEPT ![s] = v] ELSE book
      /\ new' = IF pass THEN new \cup {<<p, v>> : p \in Seats \ {s}} ELSE new
 
@@ -51,7 +59,7 @@ Deliver(m) ==
   /\ m \in old \cup new
   /\ LET s == m[1]
          v == m[2]
-         keep == Better(v, book[s])
+         keep == CanTake(s, v) /\ Better(v, book[s])
          more == IF keep /\ Rule # "base" THEN {<<p, v>> : p \in Seats \ {s}} ELSE {}
      IN /\ book' = IF keep THEN [book EXCEPT ![s] = v] ELSE book
         /\ old' = old \ {m}
@@ -76,13 +84,13 @@ Ask(s) ==
 \* asker's and its own; "base": its own book alone
 Built(h) ==
   CASE Rule = "base" -> book[h]
-    [] Rule = "literal" -> IF req.list < book[h] THEN req.list ELSE book[h]
-    [] Rule = "settled" -> IF req.list <= settled[h] THEN req.list ELSE settled[h]
+    [] Rule = "literal" -> IF CanTake(h, req.list) /\ req.list < book[h] THEN req.list ELSE book[h]
+    [] Rule = "settled" -> IF CanTake(h, req.list) /\ req.list <= settled[h] THEN req.list ELSE settled[h]
 
 Check(h) ==
   /\ req # NoReq /\ h \in req.waiting
   /\ LET signs == Built(h) = req.list
-         took == Rule # "base" /\ req.list < book[h]     \* the holder takes the asker's claim, and passes it on
+         took == Rule # "base" /\ CanTake(h, req.list) /\ req.list < book[h]     \* the holder takes the asker's claim, and passes it on
      IN /\ refused' = (refused \/ ~signs)
         /\ signedMeanwhile' = (signedMeanwhile \/ (signs /\ meanwhile))
         /\ book' = IF took THEN [book EXCEPT ![h] = req.list] ELSE book

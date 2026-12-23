@@ -10,6 +10,16 @@ import { slashClaimOrder } from '../../arena-protocol/src/served-file.js';
 export const SLASH_CLAIM_SETTLE_MS = 120000;
 /** A changed claim is passed on at once, then at most once in this gap, with what is held by then. */
 export const SLASH_CLAIM_PASS_GAP_MS = 1000;
+/**
+ * The most claims one payout spend pays: about 43 kvB of spend, under the 100 kvB bitcoind relays; what is owed past it is paid by the next
+ * batch. Its signing request carries at most twice that and one, about 4 MB of claims of seven signatures, under the 8 MiB a door reads.
+ */
+export const SLASH_CLAIMS_PER_SPEND = 1000;
+/**
+ * THE CLOSING PAYOUT WAITS THIS LONG PAST THE WINDOW'S END BY THE HOLDER'S OWN CLOCK: after it no batch follows, so every claim a seat took before the
+ * end must be held by then: the settle window, and the two minutes the taking seat's clock may run behind.
+ */
+export const SLASH_CLOSE_WAIT_MS = SLASH_CLAIM_SETTLE_MS + 120000;
 
 const versionOf = (c) => ({ atMs: c.atMs, payTo: c.payTo, sig: c.sig });
 /** A kept claim as POST /slash-claim and a signing request carry it. */
@@ -94,6 +104,12 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
     });
   }
 
+  /** The held claim that `claim` ({ payTo, sig, stamp }) is, word for word, or null. */
+  function same(proofHex, id, claim) {
+    const c = held(proofHex, id);
+    return c && c.stamp && c.payTo === claim.payTo && c.sig === claim.sig && c.stamp.seat === claim.stamp.seat && c.stamp.atMs === claim.stamp.atMs && c.stamp.sig === claim.stamp.sig ? c : null;
+  }
+
   const wire = (proofHex, ids) => [...new Set(ids)].map((id) => held(proofHex, id)).filter((c) => c && c.stamp).map(wireOf);
 
   /**
@@ -109,5 +125,5 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
   }
 
   const stop = () => { stopped = true; for (const p of passing.values()) if (p.timer) clearTimeout(p.timer); };
-  return { take, known, claims, wire, refusal, stop };
+  return { take, known, same, claims, wire, refusal, stop };
 }

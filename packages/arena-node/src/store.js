@@ -1349,6 +1349,16 @@ export function openStore(path = ':memory:') {
     );
     CREATE INDEX IF NOT EXISTS pocket_tickets_heard_open ON pocket_tickets_heard (hoster, expiry_ms);
 
+    -- THE ROUNDS OF HEARD TICKETS, kept until a claim of one can no longer be filed (kanban #6149): its round_id column marks a round used
+    -- (transcript-prune.js usedMarkerTables); seat: the census seat whose gossip made the mark (its marks are capped)
+    CREATE TABLE IF NOT EXISTS pocket_rounds (
+      round_id BLOB PRIMARY KEY,
+      until_ms INTEGER NOT NULL,
+      seat     TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS pocket_rounds_until ON pocket_rounds (until_ms);
+    CREATE INDEX IF NOT EXISTS pocket_rounds_by_seat ON pocket_rounds (seat);
+
     -- THE LAST PAGE FILE THIS NODE SIGNED (kanban #4894, ruling 14786 point 4): a bond withdrawal waits out 30 days after it; one row, written at most once a minute
     CREATE TABLE IF NOT EXISTS served_file_last (
       k     INTEGER PRIMARY KEY CHECK (k = 1),

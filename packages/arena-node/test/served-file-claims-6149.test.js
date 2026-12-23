@@ -9,6 +9,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { openStore } from '../src/store.js';
+import { Round, POCKET_ROUNDS_PER_SEAT } from '../src/round.js';
+import { pruneUnusedRounds } from '../src/transcript-prune.js';
+import { seriesTemplate, seriesRound, seriesIndexAt } from '../../arena-protocol/src/series.js';
+import { HOSTED } from './plugins/hosted.js';
 import { serve } from '../src/server.js';
 import { tweakPoint } from '../src/curve.js';
 import { createCensusSigner } from '../src/census-sign.js';
@@ -36,13 +40,14 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const payToOf = (n) => `5120${toHex(taggedHash('ARENA/test/PayTo', new TextEncoder().encode(String(n))))}`;
 
 /** One player's pocket ticket at the slashed hoster, and what that player and a dishonest seat can sign over it. */
-function ticketBook() {
+function ticketBook(base = T0) {
   const tickets = new Map();
   return {
-    stands: (json) => tickets.get(json.id) || null,
+    read: 0,
+    stands(json) { this.read++; return tickets.get(json.id) || null; },
     open(name, amountMsat = 20_000_000n) {
       const player = key(`player-${name}`), id = toHex(taggedHash('ARENA/test/Ticket', new TextEncoder().encode(name)));
-      tickets.set(id, { id, hoster: SLASHED.hex, round: 'cd'.repeat(32), player: player.hex, amountMsat, issuedMs: T0 - 7200e3, expiryMs: T0 + 3600e3 });
+      tickets.set(id, { id, hoster: SLASHED.hex, round: 'cd'.repeat(32), player: player.hex, amountMsat, issuedMs: base - 7200e3, expiryMs: base + 3600e3 });
       /** A claim as a body: `payTo` signed by the player; `by` a seat key that stamps it `atMs`. */
       return (payTo, { by = null, atMs = 0, ...extra } = {}) => ({ slash: PROOF, ticket: { id }, sigs: [], payTo,
         sig: toHex(schnorr.sign(slashClaimDigest({ slashId: PROOF, payTo }), player.sk)),
@@ -51,15 +56,19 @@ function ticketBook() {
   };
 }
 
-/** `n` honest seats that are each other's census, with the two dishonest seats' keys in it (nothing answers at theirs). `cut(i, j)`: i cannot reach j. */
-async function seats(n, { settleMs } = {}) {
-  const tickets = ticketBook(), cuts = new Set(), all = [];
+/**
+ * `n` honest seats that are each other's census, with the two dishonest seats' keys in it (nothing answers at theirs). `cut(i, j)`: i cannot reach j.
+ * `censusAt(i, height, all)` what seat i reads as the census at a height, `ruleFrom` the marker height the census rule starts at, `marker` the slash's.
+ */
+async function seats(n, { settleMs, censusAt, ruleFrom, marker, slash = { confirmed: T0 }, base = T0 } = {}) {
+  const tickets = ticketBook(base), cuts = new Set(), all = [];
   for (let i = 0; i < n; i++) {
     const d = await serve(openStore(':memory:'), { port: 0, servedFileGiven: {
-      claimSettleMs: settleMs,
+      claimSettleMs: settleMs, censusRuleFrom: ruleFrom,
+      ...(censusAt && { censusAt: (height) => censusAt(i, height, all) }),
       peers: () => [...all.filter((_, j) => j !== i && !cuts.has(`${i}>${j}`)).map((s) => ({ node: s.hex, base: s.base })), ...DISHONEST.map((k) => ({ node: k.hex, base: 'http://127.0.0.1:1' }))],
-      slashOf: (p) => (p === PROOF ? { id: PROOF, node: SLASHED.hex, offenceMs: T0 - 3600e3, slashMs: T0, confirmedMs: T0, escrowMsat: ESCROW_MSAT } : null),
-      ticketStands: tickets.stands } });
+      slashOf: (p) => (p === PROOF ? { id: PROOF, node: SLASHED.hex, offenceMs: slash.confirmed - 3600e3, slashMs: slash.confirmed, confirmedMs: slash.confirmed, escrowMsat: ESCROW_MSAT, ...(marker !== undefined && { markerHeight: marker }) } : null),
+      ticketStands: (json) => tickets.stands(json) } });
     all.push({ d, hex: toHex(d.round.pubkey), base: `http://127.0.0.1:${d.port}` });
   }
   const post = async (i, body) => {
@@ -107,7 +116,7 @@ const censusOf = () => {
  * The slashed hoster's bond started on chain, and every seat of `s` a holder of the census key with the real release run over its own claims. A
  * holder asked for its share runs `check`, as on a seat. `asked[i]` what seat i answered each ask.
  */
-function holders(s) {
+function holders(s, { nowOf = () => Date.now } = {}) {
   const clocks = { holdBlocks: 1, returnBlocks: 36, fallbackBlocks: 24 };
   const census = censusOf(), censusHex = toHex(census.key);
   const BOND = 1_000_000n, MATURITY = 600, START_HEIGHT = 400;
@@ -133,7 +142,7 @@ function holders(s) {
   const advert = { bondScriptTemplateVersion: 3, censusKey: census.key, ownerPubkey: SLASHED.pub, bondMaturityHeight: MATURITY };
   const entries = [{ pubkey: SLASHED.pub, txid: bond.txid, vout: bond.vout, bondSats: String(BOND), script: fromHex(`5120${'84'.repeat(32)}`), hold: { txid: toHex(startTxid), vout: 0, height: START_HEIGHT }, advert },
     ...s.all.map((x, i) => ({ pubkey: x.d.round.pubkey, txid: b32(10 + i), vout: 0, bondSats: String(BOND), advert }))];
-  const runs = [], signers = [], asked = s.all.map(() => []), down = new Set();
+  const runs = [], signers = [], dbs = [], asked = s.all.map(() => []), down = new Set();
   const urlOf = (k) => `http://holder-${k}`;
   const answer = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
   const fetchFn = async (url, init) => {
@@ -147,12 +156,12 @@ function holders(s) {
   s.all.forEach((x, i) => {
     const shares = { shares: new Map([[i + 1, census.share(i + 1)]]) };
     const hooks = x.d.servedFileHooks;
-    runs.push(createSlashRelease({ key: x.d.round.pubkey, secret: x.d.round.identity.secret, networkId: NETWORK_ID_REGTEST, clocks, db: new DatabaseSync(':memory:'), tweakPoint,
+    runs.push(createSlashRelease({ key: x.d.round.pubkey, secret: x.d.round.identity.secret, networkId: NETWORK_ID_REGTEST, clocks, db: (dbs[i] = new DatabaseSync(':memory:')), tweakPoint,
       tipHeight: async () => chain.tip, entriesAtTip: async () => entries, rawTx: async (t) => (t === startHex ? startRaw : t === toHex([...feeCoin.txid].reverse()) ? feeFunding : null),
       unspent: async () => true, txOut, send, fetchProof: async () => PROOF_BYTES, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'SERVED_FOREIGN_FILE' } }), { read: () => ({ ok: true, kind: 'served-file' }) }),
       panelsOf: () => ({ ok: false }), seatsOf: async () => [], federations: async () => [], urlOf, fetchFn, stepMs: 0,
       heldKey: (k) => (toHex(k) === censusHex ? shares : null), thresholdOf: (k) => (k === censusHex ? 3 : null), holdersOf: async () => s.all.map((y) => ({ key: y.hex, shares: 1 })),
-      signer: () => signers[i], chainTimeAt: async () => Date.now(), servedFilePayoutOf: hooks.payoutOf, servedFileClaims: hooks.claims }));
+      signer: () => signers[i], now: nowOf(i), chainTimeAt: async () => Date.now(), servedFilePayoutOf: hooks.payoutOf, servedFileClaims: hooks.claims }));
     signers.push(createCensusSigner({ key: x.d.round.pubkey, work: censusKeyWork, held: (k) => (toHex(k) === censusHex ? shares : null), rosterOf: () => ({ total: 4, threshold: 3 }),
       check: (request) => runs[i].checkOther(request) }));
   });
@@ -163,7 +172,7 @@ function holders(s) {
   const clear = () => { for (const a of asked) a.length = 0; };
   /** Every holder reads the start before its fallback opens. */
   const read = async () => { const open = chain.tip; chain.tip = START_HEIGHT; for (const r of runs) await r.pass(); chain.tip = open; };
-  return { chain, asked, down, read, fallback, payout, clear };
+  return { chain, asked, down, read, fallback, payout, clear, entries, dbs };
 }
 const paid = (tx, ...payTos) => { assert.ok(tx, 'nothing was signed and sent'); for (const p of payTos) assert.ok(tx.outputs.includes(p), `the spend pays ${p.slice(4, 10)}`); };
 /** Seat `down` misses what `during` does: nothing reaches it. */
@@ -357,6 +366,249 @@ describe('the claims against a slashed hoster', { concurrency: true }, () => {
   });
 });
 
+describe('the census of a slash (spec ruling on #6149)', { concurrency: true }, () => {
+  const MARKER = 400;
+  /** The census at the marker: these seats of `all` (by number), the two dishonest keys and the slashed node itself. */
+  const members = (all, numbers) => [...numbers.map((i) => ({ node: all[i].hex, base: all[i].base })), ...DISHONEST.map((k) => ({ node: k.hex, base: 'http://127.0.0.1:1' })), { node: SLASHED.hex, base: 'http://127.0.0.1:1' }];
+  const at = (numbers) => (_, height, all) => (height === MARKER ? members(all, numbers) : []);
+  const why = 'this node is not in the census of this slash - ask another seat';
+
+  test('a seat that left after the marker stamps: every holder takes the claim and it is paid', async () => {
+    const s = await seats(4, { marker: MARKER, censusAt: at([0, 1, 2, 3]) });
+    try {
+      // seat 0 has left: no seat lists it any more, so what it is told reaches nobody and only it sends
+      for (const j of [1, 2, 3]) s.cuts.add(`${j}>0`);
+      assert.equal((await s.post(0, s.tickets.open('a')(payToOf(1)))).status, 201);
+      assert.equal((await s.agree('stamped by a seat that left')).length, 1);
+      paid(await holders(s).fallback(1), payToOf(1));
+    } finally { await s.close(); }
+  });
+
+  test('a seat that joined after the marker refuses a claim without a stamp with that reason, hands none on, and takes the stamped one', async () => {
+    const s = await seats(4, { marker: MARKER, censusAt: at([0, 1, 2]) });
+    try {
+      const a = s.tickets.open('a');
+      const refused = await s.post(3, a(payToOf(1)));
+      assert.deepEqual([refused.status, refused.why], [409, why]);
+      await wait(300);
+      assert.deepEqual([0, 1, 2, 3].map((i) => s.bookOf(i).length), [0, 0, 0, 0], 'nothing unstamped was handed on');
+      assert.equal((await s.post(1, a(payToOf(1)))).status, 201);
+      assert.equal((await s.agree('stamped elsewhere')).length, 1, 'the joined seat holds it too');
+      // and no census seat takes a stamp by the seat that joined
+      const late = s.tickets.open('late'), body = late(payToOf(2));
+      const stamped = await s.post(0, late(payToOf(2), { by: { hex: s.all[3].hex, sk: s.all[3].d.round.identity.secret }, atMs: Date.now() }));
+      assert.equal(stamped.why, 'that stamp is not by a seat of the census of this slash');
+      assert.equal((await s.post(0, body)).status, 201);
+    } finally { await s.close(); }
+  });
+
+  test('a stamp of the slashed key is refused at every seat, though the census at the marker names it', async () => {
+    const s = await seats(4, { marker: MARKER, censusAt: at([0, 1, 2, 3]) });
+    try {
+      const body = s.tickets.open('a')(payToOf(1), { by: SLASHED, atMs: Date.now() - 1000 });
+      for (const i of [0, 1, 2, 3]) assert.equal((await s.post(i, body)).why, 'the slashed node does not stamp claims on its own slash');
+    } finally { await s.close(); }
+  });
+
+  test('four holders that read their census at different times build the same list, and one that cannot read it yet says to ask again', async () => {
+    // what each seat would call its census NOW differs (a seat came, one left); the census AT THE MARKER is one
+    let readable = false;
+    const s = await seats(4, { marker: MARKER, censusAt: (i, height, all) => (i === 3 && !readable ? null : members(all, [0, 1, 2])) });
+    try {
+      for (const j of [1, 2, 3]) s.cuts.add(`${j}>0`);
+      const a = s.tickets.open('a'), body = a(payToOf(1));
+      const unstamped = await s.post(3, body);
+      assert.deepEqual([unstamped.status, unstamped.why], [503, 'the census of this slash cannot be read here yet: ask again']);
+      assert.equal((await s.post(0, body)).status, 201);
+      await s.quiet();
+      assert.equal(s.bookOf(3).length, 0, 'never another census in its place');
+      readable = true;
+      s.cuts.clear();
+      // told again (a second stamp by another census seat), it reads the census now
+      const b = s.tickets.open('b');
+      assert.equal((await s.post(1, b(payToOf(2)))).status, 201);
+      await s.quiet();
+      const w = holders(s);
+      paid(await w.fallback(1), payToOf(1), payToOf(2));
+      assert.deepEqual(s.bookOf(3), s.bookOf(0));
+      assert.deepEqual(await s.listOf(3), await s.listOf(0));
+    } finally { await s.close(); }
+  });
+
+  test('a marker below the start height is judged as before: by the seats a seat knows now, a joined one takes claims', async () => {
+    const s = await seats(4, { marker: MARKER, ruleFrom: MARKER + 1, censusAt: at([0, 1, 2]) });
+    try {
+      assert.equal((await s.post(3, s.tickets.open('a')(payToOf(1)))).status, 201);
+      assert.equal((await s.agree('below the start')).length, 1);
+      assert.deepEqual(await (await fetch(`${s.all[0].base}/slash-seats?proof=${PROOF}`)).json(), { ok: true, seats: [] });
+    } finally { await s.close(); }
+    const from = await seats(4, { marker: MARKER, ruleFrom: MARKER, censusAt: at([0, 1, 2]) });
+    try {
+      assert.equal((await from.post(3, from.tickets.open('a')(payToOf(1)))).why, why, 'at the start height the ruling holds');
+      const named = await (await fetch(`${from.all[3].base}/slash-seats?proof=${PROOF}`)).json();
+      assert.deepEqual(named.seats.map((x) => x.node).sort(), [...[0, 1, 2].map((i) => from.all[i].hex), ...DISHONEST.map((k) => k.hex)].sort(), 'the census, never the slashed node');
+    } finally { await from.close(); }
+  });
+});
+
+test('a seat with a census key reads the census of the slash at the marker height, once its key scan has passed it', async () => {
+  const seat = key('census-seat'), other = key('census-other'), asked = [];
+  let scanned = 399, secondIn = false;
+  const censusKey = { network: 'regtest', everyMs: 1e9, tipHeight: async () => 1000, blockHashAt: async (h) => `hash-${h}`, censusEntriesAt: async (h) => { asked.push(h); return [seat.pub, other.pub, ...(secondIn ? [d.round.pubkey] : [])].map((pubkey) => ({ pubkey })); },
+    scan: { scannedTo: () => scanned, standing: () => [], pass: async () => {}, readDead: async () => {} } };
+  const tickets = ticketBook();
+  const d = await serve(openStore(':memory:'), { port: 0, censusKey, servedFileGiven: { peers: () => [], ticketStands: (json) => tickets.stands(json),
+    slashOf: () => ({ id: PROOF, node: SLASHED.hex, offenceMs: T0 - 3600e3, slashMs: T0, confirmedMs: T0, escrowMsat: ESCROW_MSAT, markerHeight: 400 }) } });
+  try {
+    const post = async () => { const r = await fetch(`http://127.0.0.1:${d.port}/slash-claim`, { method: 'POST', body: JSON.stringify(tickets.open('a')(payToOf(1))) }); return [r.status, (await r.json()).why]; };
+    const named = async () => (await fetch(`http://127.0.0.1:${d.port}/slash-seats?proof=${PROOF}`)).status;
+    assert.deepEqual([await post(), await named(), asked], [[503, 'the census of this slash cannot be read here yet: ask again'], 503, []]);
+    scanned = 400;
+    assert.deepEqual(await post(), [409, 'this node is not in the census of this slash - ask another seat']);
+    assert.deepEqual([asked, (await (await fetch(`http://127.0.0.1:${d.port}/slash-seats?proof=${PROOF}`)).json()).seats.map((x) => x.node)], [[400], [seat.hex, other.hex]]);
+  } finally { await d.close(); }
+});
+
+describe('the closing payout', { concurrency: true }, () => {
+  const WINDOW = 30 * 24 * 3600e3;
+  /** Window open while the fallback pays `a` and `b` is claimed; then its end is `ago` ms past, by every clock. */
+  async function ended(ago, nowOf) {
+    const base = Date.now() - WINDOW, slash = { confirmed: base + 300e3 };
+    const s = await seats(4, { slash, base, settleMs: 300 }), w = holders(s, { nowOf });
+    // both claims stamped a quarter of an hour ago, so they stay inside the window when its end moves
+    const before = { by: DISHONEST[0], atMs: Date.now() - 900e3 };
+    await s.post(0, s.tickets.open('a')(payToOf(1), before));
+    await s.quiet();
+    paid(await w.fallback(0), payToOf(1));
+    await s.post(0, s.tickets.open('b')(payToOf(2), before));
+    await s.quiet();
+    slash.confirmed = Date.now() - WINDOW - ago;
+    w.clear();
+    return { s, w };
+  }
+
+  test('is not signed before the window\'s end plus four minutes by the holder\'s own clock, and is after it', async () => {
+    const soon = await ended(60e3);
+    try {
+      assert.equal(await soon.w.payout(0), null, 'the chain says the window is over; a claim taken just before may not be everywhere yet');
+      assert.deepEqual(soon.w.asked.slice(1).map((x) => x.length), [0, 0, 0], 'no holder was even asked');
+    } finally { await soon.s.close(); }
+    const late = await ended(10 * 60e3);
+    try {
+      paid(await late.w.payout(0), payToOf(2));
+      assert.deepEqual([1, 2, 3].map((i) => late.w.asked[i][0]), ['signs', 'signs', 'signs']);
+    } finally { await late.s.close(); }
+  });
+
+  test('a fast clock at the asker does not close early: every holder says it waits', async () => {
+    const { s, w } = await ended(60e3, (i) => (i === 0 ? () => Date.now() + 3600e3 : Date.now));
+    try {
+      assert.equal(await w.payout(0), null);
+      for (const i of [1, 2, 3]) assert.match(w.asked[i][0] || '', /^the closing payout waits until .* by this seat's clock$/);
+    } finally { await s.close(); }
+  });
+});
+
+describe('the reads of a slash', { concurrency: true }, () => {
+  test('a reorg that moves the marker moves the height every holder keeps for the slash', async () => {
+    const s = await seats(2);
+    try {
+      const w = holders(s);
+      await w.read();
+      const heightAt = () => w.dbs.map((db) => db.prepare('SELECT height FROM slash_holds').get().height);
+      const [was] = heightAt();
+      w.entries[0].hold.height = was + 3;
+      w.chain.tip += 3;
+      await w.read();
+      assert.deepEqual(heightAt(), [was + 3, was + 3]);
+    } finally { await s.close(); }
+  });
+});
+
+describe('what one request may make a holder do', { concurrency: true }, () => {
+  test('a claim the door already holds is answered without its ticket being read again; another payTo is read', async () => {
+    const s = await seats(2);
+    try {
+      const a = s.tickets.open('a');
+      await s.post(0, a(payToOf(1), { by: DISHONEST[0], atMs: Date.now() - 1000 }));
+      await s.quiet();
+      const held = { slash: PROOF, ...JSON.parse(s.all[1].d.round.db.prepare('SELECT body FROM served_file_claims').get().body) };
+      const before = s.tickets.read;
+      const again = await s.post(1, held);
+      assert.deepEqual([again.status, again.ticket, s.tickets.read - before], [200, held.ticket.id, 0]);
+      const other = await s.post(1, { ...held, payTo: payToOf(2) });
+      assert.equal(other.why, 'the claim is not signed by that ticket\'s claim key');
+    } finally { await s.close(); }
+  });
+
+  test('a request that names a ticket twice is refused before any claim is read, and so is one longer than a payout carries', async () => {
+    const s = await seats(2);
+    try {
+      await s.post(0, s.tickets.open('a')(payToOf(1)));
+      await s.quiet();
+      const hooks = s.all[1].d.servedFileHooks, held = hooks.payoutOf(PROOF, ESCROW_MSAT, [], {}).claims[0];
+      for (const named of [[held, held], [held, { ...held, payTo: payToOf(2) }]]) {
+        const took = await hooks.claims.take(PROOF, named);
+        assert.deepEqual([took.refused, took.why, took.asked.size], [true, 'the request names a ticket twice', 0]);
+      }
+      const many = await hooks.claims.take(PROOF, Array.from({ length: 2002 }, (_, i) => ({ ...held, id: String(i) })));
+      assert.deepEqual([many.refused, many.why], [true, 'the request carries more claims than a payout does']);
+      const other = await hooks.claims.take(PROOF, [{ ...held, id: 'ff'.repeat(32), payTo: payToOf(3) }]);
+      assert.equal(other.why && other.asked.size === 0, true, 'a claim is taken under its own ticket only');
+    } finally { await s.close(); }
+  });
+
+  test('a claim of dust is in no list and in no request, and takes no room from the claims after it', async () => {
+    const s = await seats(2, { settleMs: 300 });
+    try {
+      const dust = s.tickets.open('dust', 200_000n), good = s.tickets.open('good');
+      await s.post(0, dust(payToOf(1)));
+      await wait(5);
+      await s.post(0, good(payToOf(2)));
+      await s.quiet();
+      await wait(400);
+      const list = s.all[0].d.servedFileHooks.payoutOf(PROOF, ESCROW_MSAT, [], {});
+      assert.deepEqual(list.due.map((d) => d.payTo), [payToOf(2)]);
+      assert.deepEqual(list.claims.map((c) => c.payTo), [payToOf(2)]);
+    } finally { await s.close(); }
+  });
+
+  test('1,500 claims: one payout pays 1,000 and is not the closing one, its request stays under the door\'s 8 MiB, and no piece of a holder\'s check holds the loop 100 ms', async () => {
+    const s = await seats(2);
+    try {
+      const open = Array.from({ length: 1500 }, (_, n) => s.tickets.open(`many-${n}`, 500_000n));
+      const at0 = Date.now() - 30000;
+      for (let n = 0; n < open.length; n += 50) await Promise.all(open.slice(n, n + 50).map((c, j) => s.post(0, c(payToOf(n + j), { by: DISHONEST[0], atMs: at0 + n + j }))));
+      await s.quiet();
+      const [a, b] = s.all.map((x) => x.d.servedFileHooks);
+      const list = a.payoutOf(PROOF, ESCROW_MSAT, [], {});
+      assert.equal(list.due.length, 1000);
+      assert.equal(list.reservesMsat, null);
+      const bytes = JSON.stringify(list.claims).length;
+      assert.ok(bytes < 8 * 1024 * 1024, `${bytes} bytes`);
+      // a holder that holds none of them
+      const c = await seats(1);
+      try {
+        for (let n = 0; n < 1500; n++) c.tickets.open(`many-${n}`, 500_000n);
+        let worst = 0, last = performance.now();
+        const beat = setInterval(() => { const now = performance.now(); worst = Math.max(worst, now - last - 5); last = now; }, 5);
+        const hooks = c.all[0].d.servedFileHooks;
+        const request = list.claims.map((x) => ({ ...x }));
+        const t0 = performance.now();
+        const took = await hooks.claims.take(PROOF, request);
+        const first = performance.now() - t0;
+        clearInterval(beat);
+        console.log(`6149 measured: ${request.length} claims in a request, ${bytes} bytes; a holder that had none took ${took.asked.size} in ${Math.round(first)} ms, longest hold ${Math.round(worst)} ms (${took.why})`);
+        const times = [];
+        for (let i = 0; i < 3; i++) { const t = performance.now(); b.payoutOf(PROOF, ESCROW_MSAT, [], {}); times.push(Math.round(performance.now() - t)); }
+        console.log(`6149 measured: the list of 1,500 claims built in ${times.join(', ')} ms`);
+        assert.ok(worst < 100, `the loop was held ${Math.round(worst)} ms`);
+        assert.ok(Math.min(...times) < 100, `a list takes ${times} ms`);
+      } finally { await c.close(); }
+    } finally { await s.close(); }
+  });
+});
+
 test('the cost of passing on: messages between 7 seats for 100 claims a player files at every seat, and for 1,000 variants of one claim', async () => {
   const real = globalThis.fetch;
   let messages = 0;
@@ -409,4 +661,157 @@ test('a real pocket ticket is passed on with only what counts in it: its fields,
     assert.deepEqual(got[0].sigs, sigs);
     assert.equal(pocketTicketStands(pocketTicketFromJson(got[0].ticket), got[0].sigs, { seats: signers.map((k) => k.pub), need: 5, verify: (a, b, c) => schnorr.verify(a, b, c) }).ok, true);
   } finally { await d.close(); sink.close(); }
+});
+
+/** A protocol 42 round of seven seats, and a ticket of it with those seats' signatures as a claim body names it. */
+function realRound(tag, hoster = SLASHED) {
+  const signers = Array.from({ length: 7 }, (_, i) => key(`${tag}-seat-${i}`));
+  const contract = encodeRoundContract({ ...contractFor(signers.map((k) => k.pub), 600000n, ['http://127.0.0.1:1']), protocolVersion: 42 });
+  const rid = roundId(decodeRoundContract(contract));
+  const player = key(`${tag}-player`), payTo = payToOf(1);
+  const ticket = { hoster: hoster.pub, round: rid, player: player.pub, claimKey: player.pub, amountMsat: 20_000_000n, expiryMs: BigInt(T0 + 3600e3), issuedMs: BigInt(T0 - 7200e3) };
+  const id = pocketTicketId(ticket);
+  const sigs = signers.map((k) => ({ seat: k.hex, sig: toHex(schnorr.sign(id, k.sk)) }));
+  const claim = (named = sigs.slice(0, 5)) => JSON.stringify({ slash: PROOF, payTo, sig: toHex(schnorr.sign(slashClaimDigest({ slashId: PROOF, payTo }), player.sk)), ticket: pocketTicketToJson(ticket), sigs: named });
+  return { signers, contract, rid, sigs, claim };
+}
+/** A door that holds no round of its own, its peers the given ones. */
+async function bareSeat(peers, options = {}) {
+  const d = await serve(openStore(':memory:'), { port: 0, ...options, servedFileGiven: { peers,
+    slashOf: () => ({ id: PROOF, node: SLASHED.hex, offenceMs: T0 - 3600e3, slashMs: T0, confirmedMs: T0, escrowMsat: ESCROW_MSAT }) } });
+  return { d, post: async (body) => { const r = await fetch(`http://127.0.0.1:${d.port}/slash-claim`, { method: 'POST', body }); return { status: r.status, ...(await r.json()) }; } };
+}
+
+describe('a real pocket ticket at a seat without its round', { concurrency: true }, () => {
+  /** What answers at the signers' base: the bytes given for GET /round, and how often it was asked. */
+  async function door(bytes) {
+    const asked = [];
+    const server = createServer((req, res) => { if (req.url.startsWith('/round?')) asked.push(req.url); res.writeHead(bytes ? 200 : 404); res.end(bytes ? Buffer.from(bytes) : ''); });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    return { asked, base: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
+  }
+
+  const drawn = (d, t) => { d.roster.committeeFor = () => ({ ok: true, committee: t.signers.map((k) => ({ pubkey: k.pub })) }); };
+
+  test('it asks a census seat that signed for the round, and takes the claim', async () => {
+    const t = realRound('fetched'), signer = await door(t.contract);
+    const s = await bareSeat(() => t.signers.map((k) => ({ node: k.hex, base: signer.base })));
+    drawn(s.d, t);
+    try {
+      const r = await s.post(t.claim());
+      assert.equal(r.status, 201, r.why);
+      assert.equal(signer.asked.length, 1);
+    } finally { await s.d.close(); signer.close(); }
+  });
+
+  test('the peer\'s copy names no seats: a ticket the drawn committee did not sign stays refused, whatever nodes the copy lists', async () => {
+    const t = realRound('forged'), dishonest = t.signers[6];
+    const fake = Array.from({ length: 4 }, (_, i) => key(`forged-${i}`));
+    const nodes = [dishonest, ...fake].map((k) => k.pub);
+    const copy = encodeRoundContract({ ...decodeRoundContract(t.contract), nodes, gameVerifySlots: nodes.length, settlementSlots: nodes.length });
+    const relisted = encodeRoundContract({ ...decodeRoundContract(t.contract), nodes });
+    for (const served of [relisted, copy]) {
+      const signer = await door(served);
+      const s = await bareSeat(() => [{ node: dishonest.hex, base: signer.base }]);
+      s.d.roster.committeeFor = () => ({ ok: true, committee: t.signers.slice(0, 6).concat(key('forged-honest')).map((k) => ({ pubkey: k.pub })) });
+      const id = pocketTicketId(pocketTicketFromJson(JSON.parse(t.claim()).ticket));
+      const sigs = [dishonest, ...fake].map((k) => ({ seat: k.hex, sig: toHex(schnorr.sign(id, k.sk)) }));
+      try {
+        assert.equal((await s.post(t.claim(sigs))).status, 409);
+        assert.equal(signer.asked.length, 1);
+      } finally { await s.d.close(); signer.close(); }
+    }
+  });
+
+  test('another round in its place is not taken, a seat that has none is not asked again at once, and no signature of a census seat asks nobody', async () => {
+    // (another census height: another round. Other nodes alone would be the same round, 2026.0.2)
+    const t = realRound('refused'), wrong = await door(encodeRoundContract({ ...decodeRoundContract(t.contract), censusHeight: 900001 })), none = await door(null);
+    const bases = [wrong.base, none.base];
+    const s = await bareSeat(() => t.signers.map((k, i) => ({ node: k.hex, base: bases[i % 2] })));
+    try {
+      drawn(s.d, t);
+      for (let again = 0; again < 2; again++) assert.equal((await s.post(t.claim())).status, 409);
+      assert.deepEqual([wrong.asked.length, none.asked.length], [3, 2], 'the five signers once each: at most three a claim, none twice within a minute');
+      const before = wrong.asked.length + none.asked.length;
+      const stranger = realRound('unsigned');
+      assert.equal((await s.post(stranger.claim(stranger.sigs.slice(0, 5)))).status, 409, 'signed by keys that are no census seat here');
+      assert.equal((await s.post(t.claim(t.sigs.map((x) => ({ seat: x.seat, sig: '00'.repeat(64) }))))).status, 409);
+      assert.equal(wrong.asked.length + none.asked.length, before);
+    } finally { await s.d.close(); wrong.close(); none.close(); }
+  });
+
+  test('a round of a series is taken only as a series held here derives it: its id names the series and the index alone', async () => {
+    const t = realRound('series');
+    const template = seriesTemplate({ ...decodeRoundContract(t.contract), blockTicks: 4920 }, seriesIndexAt(NETWORK_ID_REGTEST, Date.now()) + 3);   // not running yet: no round of it is written
+    const derived = { ...seriesRound(template, 700), nodes: t.signers.map((k) => k.pub) };
+    const rid = roundId(derived), ticket = { ...pocketTicketFromJson(JSON.parse(t.claim()).ticket), round: rid };
+    const sigs = t.signers.slice(0, 5).map((k) => ({ seat: k.hex, sig: toHex(schnorr.sign(pocketTicketId(ticket), k.sk)) }));
+    const body = JSON.stringify({ ...JSON.parse(t.claim()), ticket: pocketTicketToJson(ticket), sigs });
+    const run = async (served, series) => {
+      const signer = await door(encodeRoundContract(served));
+      const s = await bareSeat(() => t.signers.map((k) => ({ node: k.hex, base: signer.base })), { series, plugins: HOSTED });
+      drawn(s.d, t);
+      try { return [(await s.post(body)).status, signer.asked.length > 0]; } finally { await s.d.close(); signer.close(); }
+    };
+    assert.equal(toHex(roundId({ ...derived, censusHeight: 900001 })), toHex(rid), 'the id does not see the change');
+    assert.deepEqual(await run(derived, [template]), [201, true]);
+    assert.deepEqual(await run({ ...derived, censusHeight: 900001 }, [template]), [409, true], 'not what the series derives');
+    assert.deepEqual(await run(derived, []), [409, true], 'a series not held here');
+  });
+
+  test('two signatures of a seat are read and no more: a claim cannot hold the loop with signatures that do not count', async () => {
+    const t = realRound('junk'), s = await bareSeat(() => []);
+    s.d.round.get = () => ({ contract: t.contract });
+    try {
+      const junk = { seat: t.signers[0].hex, sig: '00'.repeat(64) };
+      assert.equal((await s.post(t.claim([junk, junk, ...t.sigs.slice(0, 5)]))).status, 409, 'the third signature of that seat is not read: four count');
+      assert.equal((await s.post(t.claim([junk, ...t.sigs.slice(0, 5)]))).status, 201);
+    } finally { await s.d.close(); }
+  });
+});
+
+describe('the round of a ticket a seat only heard', () => {
+  const DAY = 86400e3;
+  /** A seat that holds one round and heard one of its tickets, running for another hour. */
+  function heardSeat({ holds = true } = {}) {
+    let now = T0;
+    const db = openStore(':memory:'), round = new Round(db, () => now), t = realRound('kept');
+    const columns = db.prepare('PRAGMA table_info(rounds)').all().filter((x) => x.notnull && x.dflt_value === null).map((x) => x.name);
+    const names = [...new Set(['round_id', 'contract', 'opened_ms', ...columns])];
+    if (holds) db.prepare(`INSERT INTO rounds (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...names.map((n) => ({ round_id: t.rid, contract: t.contract, opened_ms: T0 })[n] ?? 0));
+    const hear = (seat, id = 7) => round.hearPocketTicket({ hoster: SLASHED.pub, roundId: t.rid, player: b32(8), id: b32(id), amountMsat: 20_000_000n, expiryMs: T0 + 3600e3, seat });
+    const held = () => !!db.prepare('SELECT 1 FROM rounds WHERE round_id = ?').get(t.rid);
+    const prune = (days) => { pruneUnusedRounds({ db, nowMs: T0 + days * DAY }); return held(); };
+    const marks = () => db.prepare('SELECT COUNT(*) AS n FROM pocket_rounds').get().n;
+    /** A day on, other gossip comes: the seat drops its heard rows that expired, as a seat does (round.js hearPocketTicket). */
+    const later = () => { now = T0 + DAY; round.hearPocketTicket({ hoster: SLASHED.pub, roundId: b32(5), player: b32(8), id: b32(6), amountMsat: 1n, expiryMs: T0 + 2 * DAY, seat: 'ab'.repeat(32) }); };
+    return { db, hear, later, prune, marks, contract: t.contract };
+  }
+
+  test('it is kept while that ticket can be claimed, 61 days past its expiry, and goes after', () => {
+    const s = heardSeat();
+    s.hear('ab'.repeat(32));
+    s.later();
+    assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM pocket_tickets_heard WHERE round_id = ?').get(roundId(decodeRoundContract(s.contract))).n, 0, 'the heard row is gone');
+    assert.deepEqual([2, 29, 60].map((d) => s.prune(d)), [true, true, true]);
+    assert.equal(s.prune(63), false);
+    assert.equal(s.marks(), 0);
+    console.log(`6149 measured: a kept round is its contract of ${s.contract.length} bytes and a mark of one row`);
+  });
+
+  test('gossip of a round the seat does not hold leaves nothing, and one seat marks no more rounds than its cap', () => {
+    const none = heardSeat({ holds: false });
+    none.hear('ab'.repeat(32));
+    assert.equal(none.marks(), 0);
+    const s = heardSeat(), full = 'cd'.repeat(32), insert = s.db.prepare('INSERT INTO pocket_rounds (round_id, until_ms, seat) VALUES (?, ?, ?)');
+    s.db.exec('BEGIN');
+    for (let i = 0; i < POCKET_ROUNDS_PER_SEAT; i++) { const id = Buffer.alloc(32); id.writeUInt32BE(i); insert.run(id, T0 + 70 * DAY, full); }
+    s.db.exec('COMMIT');
+    const t0 = performance.now();
+    s.hear(full);
+    console.log(`6149 measured: a mark at a seat's cap of ${POCKET_ROUNDS_PER_SEAT} rounds refused in ${Math.round(performance.now() - t0)} ms`);
+    assert.equal(s.marks(), POCKET_ROUNDS_PER_SEAT);
+    s.hear('ef'.repeat(32));
+    assert.equal(s.marks(), POCKET_ROUNDS_PER_SEAT + 1, 'another seat\'s gossip still marks it');
+  });
 });

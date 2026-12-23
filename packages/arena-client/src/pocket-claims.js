@@ -10,6 +10,8 @@
 //   3. it posts one claim per ticket (POST /slash-claim): the signature of the ticket's player key - the claim key (ruling 16257/16263 on
 //      #5092): the entry's round key the wallet frame made from this seed, never held by the node page - over (slash id, payout script); the payout script is a
 //      P2TR output of a key of the seed (pocketPayoutScript). One claim per ticket - a seat answers 200 for a claim it already holds.
+//      WHICH SEATS (kanban #6149): only the seats of the slash's census take a claim for it, so they are asked for (GET /slash-seats), seven at a
+//      time until two took it (one may say so and drop it); where none is named, every seat the page knows, as before.
 // Below protocol 42 no seat signs a ticket, so there is nothing to claim and nothing is sent.
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { playerSecretFor, identitySecretFor } from '../../arena-protocol/src/player-key.js';
@@ -22,6 +24,41 @@ const getJson = async (fetcher, url, ms) => {
   const t = setTimeout(() => ctl && ctl.abort(), ms);
   try { const r = await fetcher(url, ctl ? { signal: ctl.signal } : {}); return r && r.status === 200 ? await r.json() : null; } catch { return null; } finally { clearTimeout(t); }
 };
+
+const CLAIM_SEATS_AT_ONCE = 7, CENSUS_SEATS_MOST = 128;
+/** The census seats of a slash as the page's own seats name them: node hex -> base. Empty where none does. */
+async function censusOf(fetcher, bases, proof, slashed, ms) {
+  const seats = new Map();
+  await Promise.all(bases.map(async (s) => {
+    const j = await getJson(fetcher, `${s.base}/slash-seats?proof=${proof}`, ms);
+    for (const x of (j && Array.isArray(j.seats) ? j.seats.slice(0, CENSUS_SEATS_MOST) : [])) {
+      const node = String(x && x.node), base = String((x && x.base) || '').replace(/\/+$/, '');
+      if (HEX64.test(node) && node !== slashed && !seats.has(node)) seats.set(node, /^https?:\/\//.test(base) ? base : null);
+    }
+  }));
+  return seats;
+}
+/** One claim to the seats of its slash. -> the seats' answers [{ status, why }] */
+async function postClaim(fetcher, bases, census, body, ms) {
+  const own = bases.map((s) => ({ node: String(s.pubkey || '').toLowerCase(), base: s.base }));
+  const inCensus = own.filter((s) => census.has(s.node)), named = new Set(own.map((s) => s.node));
+  const order = census.size
+    ? [...inCensus, ...[...census].filter(([node, base]) => base && !named.has(node)).map(([node, base]) => ({ node, base })), ...own.filter((s) => !census.has(s.node))]
+    : own;
+  const answers = [], step = census.size ? CLAIM_SEATS_AT_ONCE : order.length;
+  for (let i = 0; i < order.length && answers.filter((a) => a.status === 200 || a.status === 201).length < 2; i += step) {
+    answers.push(...await Promise.all(order.slice(i, i + step).map(async (s) => {
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const t = setTimeout(() => ctl && ctl.abort(), ms);
+      try {
+        const r = await fetcher(`${s.base}/slash-claim`, { method: 'POST', headers: { 'content-type': 'application/json' }, body, ...(ctl && { signal: ctl.signal }) });
+        let j = null; try { j = await r.json(); } catch { j = null; }
+        return { status: r.status, why: j && j.why };
+      } catch (e) { return { status: null, why: String((e && e.message) || e) }; } finally { clearTimeout(t); }
+    })));
+  }
+  return answers;
+}
 
 /**
  * `seed` the player's seed (32 bytes); `curve` { pointX, signSchnorr, verify }; `seats` [{ base, pubkey hex }] census seats to ask (never the
@@ -44,6 +81,7 @@ export async function claimPocketsAfterSlash({ seed, curve, seats, fetcher = fet
   const claims = [];
   if (!slashes.size) return { slashes: 0, claims };
   const payoutKey = curve.pointX(pocketPayoutSecret(seed)), payTo = toHex(pocketPayoutScript(payoutKey));
+  const censuses = new Map();   // proof id -> censusOf
   for (const [node, proofs] of slashes) {
     const secret = pocketClaimSecret(seed, fromHex(node)), claimHex = toHex(curve.pointX(secret));
     // 2. this player's tickets at that node, each with every seat's signature
@@ -58,7 +96,7 @@ export async function claimPocketsAfterSlash({ seed, curve, seats, fetcher = fet
         if (HEX64.test(String(t.seat)) && /^[0-9a-f]{128}$/.test(String(t.sig))) byId.get(id).sigs.push({ seat: String(t.seat), sig: String(t.sig) });
       }
     }));
-    // 3. one claim per ticket and slash, to every seat asked (the seats gossip it too)
+    // 3. one claim per ticket and slash, to the seats of the slash (they gossip it too)
     for (const [id, t] of byId) {
       const seatsOfTicket = t.sigs.map((x) => x.seat);
       const st = pocketTicketStands(t.ticket, t.sigs, { seats: seatsOfTicket, need: need(toHex(t.ticket.round)), verify: curve.verify });
@@ -72,10 +110,8 @@ export async function claimPocketsAfterSlash({ seed, curve, seats, fetcher = fet
       for (const slash of proofs) {
         const sig = toHex(curve.signSchnorr(slashClaimDigest({ slashId: slash, payTo }), player));
         const body = JSON.stringify({ slash, ticket: t.json, sigs: t.sigs, payTo, sig });
-        const answers = await Promise.all(bases.map(async (s) => {
-          try { const r = await fetcher(`${s.base}/slash-claim`, { method: 'POST', headers: { 'content-type': 'application/json' }, body }); let j = null; try { j = await r.json(); } catch { j = null; } return { status: r.status, why: j && j.why }; }
-          catch (e) { return { status: null, why: String((e && e.message) || e) }; }
-        }));
+        if (!censuses.has(slash)) censuses.set(slash, await censusOf(fetcher, bases, slash, node, ms));
+        const answers = await postClaim(fetcher, bases, censuses.get(slash), body, ms);
         const took = answers.find((a) => a.status === 201 || a.status === 200);
         claims.push({ node, slash, ticket: id, status: took ? took.status : (answers[0] && answers[0].status), why: took ? null : [...new Set(answers.map((a) => a.why).filter(Boolean))].slice(0, 2).join(' | ') || 'no seat took it' });
       }

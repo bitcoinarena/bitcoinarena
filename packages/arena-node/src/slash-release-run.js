@@ -118,7 +118,12 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
   const starts = new Map();                       // start display hex -> what was read of it
   async function readStart(e) {
     const start = display(e.hold.txid);
-    if (starts.has(start) && starts.get(start).bytes) return starts.get(start);
+    const had = starts.get(start);
+    if (had?.bytes) {
+      // a reorg may move the marker: the slash's census and its window are read at its block now, as at a seat that reads it first (kanban #6149)
+      if (had.height !== e.hold.height) { had.height = e.hold.height; db.prepare('UPDATE slash_holds SET height = ? WHERE start = ?').run(had.height, start); }
+      return had;
+    }
     const raw = await rawTx(start, e.hold.height);
     if (!raw) return null;
     const tx = parseTransaction(raw);
@@ -144,8 +149,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     db.prepare('INSERT OR IGNORE INTO slash_holds (start, height, round_id, proof_id, node, bond, seen_ms) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(start, e.hold.height, info.read && info.read.roundId ? toHex(info.read.roundId) : null, info.proofId ? toHex(info.proofId) : null, toHex(e.pubkey), `${toHex(e.txid)}:${e.vout}`, now());
     if (info.read && info.read.roundId && !db.prepare('SELECT round_id FROM slash_holds WHERE start = ?').get(start).round_id) db.prepare('UPDATE slash_holds SET round_id = ?, proof_id = ? WHERE start = ?').run(toHex(info.read.roundId), toHex(info.proofId), start);
-    db.prepare('UPDATE slash_holds SET census_key = ?, rate = ?, hold_value = ?, hold_script = ?, slash_height = ? WHERE start = ?')
-      .run(toHex(e.advert.censusKey), Number(info.rate), Number(tx.outputs[0].value), tx.outputs[0].script, info.slashHeight, start);
+    db.prepare('UPDATE slash_holds SET height = ?, census_key = ?, rate = ?, hold_value = ?, hold_script = ?, slash_height = ? WHERE start = ?')
+      .run(info.height, toHex(e.advert.censusKey), Number(info.rate), Number(tx.outputs[0].value), tx.outputs[0].script, info.slashHeight, start);
     return info;
   }
 
@@ -477,12 +482,15 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
   function servedFileClaimsIn(info, holdSats, asked) {
     if (!info.read || info.read.kind !== 'served-file') return { table: {} };
     const got = servedFilePayoutOf(toHex(info.proofId), holdSats * 1000n, [], { asked });
+    // after the window's end the table divides the hold among all claims, so it waits as a closing payout does (served-file-payout-run.js build)
+    if (got?.notBeforeMs && now() < got.notBeforeMs) return { wait: `the closing payout waits until ${new Date(got.notBeforeMs).toISOString()} by this seat's clock` };
     return { table: got?.due.length ? { ...fallbackClaims(got.due), marginMsat: 0n } : {}, claims: got?.claims };
   }
   function buildRoundless({ e, info, hold, asked = null }) {
     const escrow = slashEscrowOutput({ censusKey: e.advert.censusKey, fallbackBlocks: clocks.fallbackBlocks }, { tweakPoint });
     const outpoint = { txid: fromHex(e.hold.txid), vout: 0, value: BigInt(e.bondSats) };
     const known = servedFileClaimsIn(info, outpoint.value, asked);
+    if (known.wait) return { ok: false, why: known.wait, wait: true, quiet: true };
     const built = slashHoldSpend({ path: 'fallback', hold, outpoint, panels: null, proofId: info.proofId, slashHeight: info.slashHeight, rate: info.rate, clocks,
       table: { ...roundlessTableInputs({ networkId, bond: { txid: e.txid, vout: e.vout }, filer: info.filer, escrowScript: escrow.script, marginMsat: carrierMarginMsat }), ...known.table } });
     return built.ok ? { ...built, carriers: [], outpoint, claims: known.claims } : { ...built, claims: known.claims };
@@ -556,6 +564,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     if (verdict.verdict !== true) return { ok: false, why: verdict.verdict === false ? `the proof does not hold here: ${verdict.why}` : `this seat cannot judge that proof yet: ${verdict.why}` };
     // a served-file fallback pays claims: the asker's first, as at a payout (served-file-payout-run.js check)
     const took = info.read.kind === 'served-file' && servedFileClaims && Array.isArray(request.claims) ? await servedFileClaims.take(toHex(info.proofId), request.claims) : null;
+    if (took?.refused) return { ok: false, why: took.why };
     const b = await fallbackBuild({ e, info, hold: got.hold, verdict, entries, asked: took?.asked });
     if (!b.ok) return b;
     if (toHex(b.tableId) !== String(request.tableId)) {

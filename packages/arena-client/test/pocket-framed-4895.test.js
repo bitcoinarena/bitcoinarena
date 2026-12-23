@@ -165,3 +165,35 @@ test('#4895 after a slash the login page finds its open tickets by claim key and
   assert.ok(!c.sigs.some((x) => x.seat === hoster), 'never the slashed hoster\'s word');
   await assert.rejects(claimPocketsAfterSlash({ seed: new Uint8Array(3), curve, seats, fetcher: fetcherOf(true) }), /own seed/);
 });
+
+test('#6149 the claim goes to the seats of the slash\'s census: a seat that joined later refuses, and a seat the page only learns from GET /slash-seats takes it', async () => {
+  const s = seatRounds();
+  const f = frame({ s });
+  await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '120000', session: 'ab'.repeat(32), order: 0 });
+  const SLASH = 'cd'.repeat(32), hoster = SEATS[0].hex;
+  const own = s.list.map((x) => ({ base: x.endpoint, pubkey: x.pubkey }));
+  // nine seats only the census names: none takes it but the last two, so the page has to go past its first seven
+  const others = Array.from({ length: 9 }, (_, i) => ({ node: toHex(new Uint8Array(32).fill(0x40 + i)), base: `https://census${i}.testnet.example` }));
+  const run = async ({ census, takes }) => {
+    const posted = [];
+    const fetcher = async (url, init) => {
+      const u = new URL(url), base = `${u.protocol}//${u.host}`, at = s.rounds.get(base);
+      const json = (status, body) => ({ ok: status === 200, status, json: async () => body });
+      if (u.pathname === '/served-file-proofs') return json(200, { proofs: at ? [{ node: hoster, proof: SLASH, slashed: true }] : [] });
+      if (u.pathname === '/pocket-tickets') return json(200, pocketTicketsOfClaim(u.searchParams.get('claim'), { round: at.r, sign: (d) => schnorr.sign(d, at.s.sk) }).body);
+      if (u.pathname === '/slash-seats') return census && at ? json(200, { ok: true, seats: [...census, { node: hoster, base: 'https://slashed.testnet.example' }] }) : json(404, {});
+      posted.push(base);
+      return takes(base) ? json(201, { ok: true }) : json(409, { why: 'this node is not in the census of this slash - ask another seat' });
+    };
+    const r = await claimPocketsAfterSlash({ seed: SEED, curve, seats: own, fetcher });
+    return { r, posted };
+  };
+  const late = await run({ census: others, takes: (base) => /census[78]\./.test(base) });
+  assert.equal(late.r.claims[0].status, 201, late.r.claims[0].why);
+  assert.deepEqual(late.posted.filter((b) => b.includes('census')), others.map((x) => x.base), 'every census seat until two took it');
+  assert.ok(!late.posted.includes('https://slashed.testnet.example'), 'never the slashed node');
+  const quick = await run({ census: others, takes: (base) => base.includes('census') });
+  assert.equal(quick.posted.length, 7, 'the first seven census seats took it: no more asked');
+  const none = await run({ census: null, takes: () => true });
+  assert.deepEqual(none.posted.slice().sort(), own.map((x) => x.base).sort(), 'no census named: every seat the page knows, as before');
+});
