@@ -13,6 +13,7 @@ import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { encodePlayerResult, decodePlayerResult, splitSignedResult, resultId, joinSignedResult } from '../../arena-protocol/src/result.js';
 import { DELIVERED } from '../../arena-protocol/src/payout.js';
 import { AUDIT_LEAD_MS } from '../../arena-protocol/src/auditor.js';
+import { auditRunMaxBytes } from '../../arena-protocol/src/audit-answers.js';
 
 const h = (...parts) => taggedHash('test/made-up-6091', new TextEncoder().encode(parts.join(':')));
 const RID = h('round'), CONTRACT = { gameVerifySlots: 7, protocolVersion: 39 };
@@ -47,8 +48,9 @@ const netOf = (answer, extra = {}) => {
     decodeEntry: (b) => ({ roundId: RID, playerPubkey: players.get(toHex(b)), id: b }), entryIdOf: (e) => e.id,
     agreedRunsOf: (a) => { seen.checked.push(...a.entries.flatMap((x) => x.results.map((r) => `${toHex(x.entryId)}:${toHex(r)}`))); return agreedRunsOf(a); },
     decodeResult: (b) => { const r = decodePlayerResult(splitSignedResult(b).body); return { result: r, runId: runId(r) }; },
-    fetcher: async (url) => {
+    fetcher: async (url, init) => {
       const body = answer(URLS.findIndex((u) => url.startsWith(`${u}/`)), new URL(url).pathname);
+      if (typeof body === 'function') return body(init);
       return body === null ? new Response('', { status: 503 }) : new Response(typeof body === 'string' ? body : JSON.stringify({ entries: body }));
     },
     log: (m) => seen.log.push(m), ...extra,
@@ -108,6 +110,36 @@ for (const [name, lie] of Object.entries(LIES)) {
     assert.deepEqual(got, EXPECTED[name]);
   });
 }
+
+// the honest rows from a seat that gives no answer: too large by its own word, first sent after the first-byte allowance (kanban #5872), or with
+// one of them twice
+const CUT = {
+  'is too large': () => new Response(JSON.stringify({ entries: honest() }), { headers: { 'content-length': String(auditRunMaxBytes(SIGNERS.length) + 1) } }),
+  'is too slow': ({ signal }) => new Promise((resolve, reject) => {
+    const late = setTimeout(() => resolve(Response.json({ entries: honest() })), 10_000);
+    signal.addEventListener('abort', () => { clearTimeout(late); reject(signal.reason); }, { once: true });
+  }),
+  'names an entry twice': () => Response.json({ entries: [...honest(), honest()[0]] }),
+};
+for (const [how, cut] of Object.entries(CUT)) {
+  test(`a seat whose answer ${how} is a silent seat for the majority`, { timeout: 30_000 }, async () => {
+    for (const name of ['a made-up entry with a player\'s genuine results', 'every entry left out']) {
+      const got = await Promise.all(range(4).map(async (f) => (await Promise.all(range(4).map(async (n) => {
+        const r = await read((i) => (i < f ? LIES[name]() : i >= 7 - n ? cut : honest()));
+        if (r) assert.deepEqual(r, truth(ROUND), `${f} dishonest, ${n} cut: another set or another run`);
+        return r ? 'R' : '.';
+      }))).join('')));
+      assert.deepEqual(got, EXPECTED[name], `${name}: not the table of as many silent seats`);
+    }
+  });
+}
+
+test('another player\'s or another round\'s genuine results count for no entry, however many seats hand them', async () => {
+  const elsewhere = range(7).map((i) => { const r = { ...resultOf(A, i), roundId: h('another round') };
+    return toHex(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), SIGNERS[i].secret))); });
+  for (const [whose, results] of [['another player\'s', all(B)], ['another round\'s', elsewhere]])
+    assert.equal(await read(() => [row(A, results), row(A2), row(B)]), null, `${whose} results gave the entry a run`);
+});
 
 test('seeded rounds: with three seats at most dishonest or silent the honest round is read, past that it is read or waits', async () => {
   let x = 6091;
