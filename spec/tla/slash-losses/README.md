@@ -1,6 +1,6 @@
 # The losses of a slash: several signers read one round and must sign one table
 
-Kanban #6109. Mirrors commit `17e6a27171`. `node/` = `packages/arena-node/src/`.
+Kanban #6109. Mirrors commit `71e9106af6` (kanban #6136 moved the reading's decision into `tableReading`, unchanged). `node/` = `packages/arena-node/src/`.
 
 When a server is slashed, each signer asks the round's seats how the round settled (GET /audit-run), computes who lost what,
 builds the payout table and signs it. A signature given is served for good. A seat may be dishonest: it may list entries that
@@ -37,9 +37,9 @@ every scenario named `r1`.
 | `Answered`, `Listing` | `node/arbiter.js` `joinAuditRuns` | who listed what |
 | `Majority`, `Counted`, `Heard` | `node/arbiter.js` `settledEntries` | an entry counts by a majority of the round's seats or by its FINAL signatures; too few answers: wait |
 | `Unsure`, `HasRun` | `node/arbiter.js` `settledEntries` | every other listed entry, with its run when five signed it and no counted entry accounts for it |
-| `OpenWait` | `node/server.js` `slashLossesFor`, `canMove` | an unsure entry that can move money either way makes the table wait, before the lock check |
+| `OpenWait` | `node/arbiter.js` `tableReading`, `canMove` | an unsure entry that can move money either way makes the table wait, before the lock check |
 | `LocksGone`, `kept` | `node/server.js` `namedRoundSettled` | a counted loser's lock must be gone; what is remembered is the lock, not the round |
-| `Same` | `node/server.js` `slashLossesFor` | the other unsure entries: the same table with and without them |
+| `Same` | `node/arbiter.js` `tableReading` | the other unsure entries: the same table with and without them |
 | `signed` | `node/slash-release-run.js` `release` | a proposal, once signed, stays served |
 
 `Rule`: `union` is the code before #6109; `answered` counts by a majority of the seats that answered; `round` by a majority of the round's
