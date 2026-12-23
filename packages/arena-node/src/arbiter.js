@@ -452,12 +452,13 @@ export const runsFirst = (list) => [...list.filter((e) => e.outcome), ...list.fi
  * hidden by another, so the table waits for each of them: it has a run, or the proof's rows or claims name its player, or it could be the lost entry itself. The
  * rest are compared. `owedBy(entries)` is asked once those waits are past: { ok: true, owedOf(list) - what a table of `list` owes, slashLosses' answer }, or
  * { ok: false, why }, a wait of the caller's own. Answers { ok: true, entries, owed, chosen (player hex -> the entry a table names) }, or { ok: false, why,
- * because - why the entry it names could matter }.
+ * because - why each entry it waits for could matter }. `corrected`: an earlier proof of the round corrected a result, so a table can owe whatever this offence is.
  */
-export async function tableReading({ verdict, read, owedBy }) {
-  // an offence that pays no player asks for none of this: its table is empty whatever the entries are
-  const unsure = canOwe(verdict) ? read.filter((e) => e.unsure) : [], entries = runsFirst(unsure.length ? read.filter((e) => !e.unsure) : read);
+export async function tableReading({ verdict, read, owedBy, corrected = false }) {
+  // an offence that pays no player, with no correction to follow, asks for none of this: its table is empty whatever the entries are
+  const unsure = canOwe(verdict) || corrected ? read.filter((e) => e.unsure) : [], entries = runsFirst(unsure.length ? read.filter((e) => !e.unsure) : read);
   const waitsOn = (e, because) => ({ ok: false, why: `the losses depend on an entry few of the round's seats list - ${e.unsure}`, because });
+  const short = (e) => e.entryId.slice(0, 16);
   const playerOf = (e) => toHex(e.playerPubkey), playersOf = (list) => new Set(list.map(playerOf));
   const truth = new Set((verdict.truth || []).map((t) => toHex(t.pubkey))), claimed = new Set((verdict.spends || []).filter((s) => s.kind === 'claim').map((s) => String(s.lock.refund_pk).toLowerCase()));
   const paying = playersOf(entries.filter((e) => e.activated)), withRun = playersOf(entries.filter((e) => e.outcome));
@@ -469,8 +470,8 @@ export async function tableReading({ verdict, read, owedBy }) {
     if (player === lost && !withRun.has(player)) return 'it could be the lost entry';
     return claimed.has(toHex(refundKeyOf(e.playerPubkey))) && (truth.size > 0 || !paying.has(player)) ? 'the proof claims its player\'s lock' : null;
   };
-  const open = unsure.find(canMove);
-  if (open) return waitsOn(open, canMove(open));
+  const open = unsure.filter(canMove);
+  if (open.length) return waitsOn(open[0], open.map((e) => `${canMove(e)} (${short(e)})`).join(', '));
   const by = await owedBy(entries);
   if (!by.ok) return by;
   const owed = by.owedOf(entries);
@@ -479,7 +480,7 @@ export async function tableReading({ verdict, read, owedBy }) {
   const rowsOf = (o, list) => { const named = chosenOf(list); return o.ok ? [...o.losses].map(([k, v]) => `${k} ${v} ${named.get(k)?.entryId}`).sort().join() : o.why; };
   for (const more of unsure.length ? [unsure.filter((e) => !e.activated), unsure] : []) {
     const list = runsFirst(read.filter((e) => !e.unsure || more.includes(e)));
-    if (rowsOf(by.owedOf(list), list) !== rowsOf(owed, entries)) return waitsOn(more[0], 'the table is another one with the entries few seats list');
+    if (rowsOf(by.owedOf(list), list) !== rowsOf(owed, entries)) return waitsOn(more[0], `the table is another one with the entries few seats list (${more.map(short).join(', ')})`);
   }
   return { ok: true, entries, owed, chosen: chosenOf(entries) };
 }

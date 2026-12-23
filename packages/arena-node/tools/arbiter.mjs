@@ -322,16 +322,17 @@ async function handle(name, listers) {
   const rule = payoutRuleOfRound(contract, hostedPlugins(await loadApps()));
   if (!rule.ok) return { done: false, why: rule.why };
   let entries = pays ? heard.entries : [{ playerPubkey: verdict.playerPubkey }], chosen = null;
-  // AN ENTRY FEW NODES LIST MAY BE MADE UP OR AN HONEST PLAYER'S (kanban #6136): a proof that shows the loss by itself waits for one as a seat's table does,
-  // only where it could matter; a slash that follows a correction an earlier proof made waits for every one
-  if (pays && !truth.length) {
-    const got = await tableReading({ verdict, read: entries, owedBy: () => ({ ok: true,
-      owedOf: (list) => slashLosses({ verdict, entries: list, contract, roundId: rid, signed, payoutShares: rule.payoutShares }) }) });
+  // AN ENTRY FEW NODES LIST MAY BE MADE UP OR AN HONEST PLAYER'S (kanban #6136): it is waited for only where it could matter, as a seat's table does, by the
+  // first proof of a round and by a later one, whose losses are read with the results the earlier ones corrected. What those paid is paid: only what is
+  // still owed can make two tables differ
+  if (pays) {
+    const owedOf = (list) => {
+      const owed = slashLosses({ verdict, entries: list, contract, roundId: rid, signed, truth, payoutShares: rule.payoutShares });
+      return owed.ok ? { ...owed, losses: new Map([...owed.losses].map(([key, msat]) => [key, msat - (paid.get(key) || 0n)]).filter(([, left]) => left > 0n)) } : owed;
+    };
+    const got = await tableReading({ verdict, read: entries, corrected: truth.length > 0, owedBy: () => ({ ok: true, owedOf }) });
     if (!got.ok) return { done: false, why: `${got.why}; it could matter: ${got.because}` };
     ({ entries, chosen } = got);
-  } else if (pays) {
-    const unsure = entries.find((e) => e.unsure);
-    if (unsure) return { done: false, why: unsure.unsure };
   }
   const slash = buildSlash({ verdict, bond, advert: accused.advert, contract, roundId: rid, slashHeight: census.tip, tipHeight: census.tip,
     entries, signed, truth, paid, payoutShares: rule.payoutShares, set, feeSats: PATH_B_FEE_SATS });

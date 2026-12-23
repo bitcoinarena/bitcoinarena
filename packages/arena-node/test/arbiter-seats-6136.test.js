@@ -45,7 +45,7 @@ import { buildObjectionBundle } from '../src/objection-bundle.js';
 
 // ARBITER_TOOL: the same cases against another copy of the service (the base of a change)
 const TOOL = process.env.ARBITER_TOOL || fileURLToPath(new URL('../tools/arbiter.mjs', import.meta.url));
-let w, rows, players, proofId, listing, doubled, puppet, view, contract, dir, runs = 0;
+let w, rows, players, proofId, listing, allListed, doubled, puppet, view, contract, dir, runs = 0;
 const proofs = new Map();   // proof name -> its bytes, off the holder
 
 before(async () => {
@@ -67,10 +67,11 @@ before(async () => {
   while (Date.now() < stop && w.holder.round.slashProofs(rid, eid).length < 5) await wait(100);
   const base = `http://127.0.0.1:${w.holder.port}`;
   const list = await (await fetch(`${base}/slashes`)).json();
-  listing = [...list.slashes].sort((a, b) => (a.proof < b.proof ? -1 : 1))[0];
+  allListed = [...list.slashes].sort((a, b) => (a.proof < b.proof ? -1 : 1));
+  listing = allListed[0];
   proofId = listing.proof;
   const serve = async (id) => proofs.set(id, new Uint8Array(await (await fetch(`${base}/slash/${id}`)).arrayBuffer()));
-  await serve(proofId);
+  for (const x of allListed) await serve(x.proof);
   dir = mkdtempSync(join(tmpdir(), 'arbiter-6136-'));
   writeFileSync(join(dir, 'cookie'), 'u:p');
 
@@ -88,12 +89,17 @@ before(async () => {
       return toHex(joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), secret))); });
     return row(entry, results, final(entry, body(results[0]), by));
   };
-  const A = other(0x11), B = other(0x22), A2 = { ...A, stakeLockOutpoint: { txid: b32(0x12), outIdx: 0n }, feeLockOutpoint: { txid: b32(0x12), outIdx: 1n } };
+  const A = other(0x11), B = other(0x22);
+  // a second entry of the winner whose id sorts before the first one's, so which of them a table names does not turn on this run's ids
+  let A2; for (let n = 0n; !A2 || toHex(entryId(A2)) > toHex(entryId(A)); n++) A2 = { ...A, stakeLockOutpoint: { txid: b32(0x12), outIdx: n }, feeLockOutpoint: { txid: b32(0x12), outIdx: 1n } };
   const falseRun = held.map(body).find((r) => r.outcome === 'DELIVERED');
   rows = { A: settled(A, 'DELIVERED', contract.minScore + 10), B: settled(B, 'FAILED', 0), C: row(C, held, final(C, falseRun)) };
   rows.A2 = settled(A2, 'DELIVERED', contract.minScore + 9);   // a second run of the winner, signed as the first
   // a stranger's entry with a large stake, its result and FINAL signed by the two dishonest seats' own keys and no other
-  rows.stranger = settled({ ...other(0xee), stakeMsat: 100_000_000n }, 'DELIVERED', contract.minScore + 50, w.others.slice(0, 2));
+  const stranger = (n) => settled({ ...other(n), stakeMsat: 100_000_000n }, 'DELIVERED', contract.minScore + 50, w.others.slice(0, 2));
+  rows.stranger = stranger(0xee);
+  rows.stranger2 = stranger(0xef);
+  rows.D = settled(other(0x33), 'DELIVERED', contract.minScore + 3);   // a loser nobody else lists: with no FINAL shown it is a run five signed
   players = Object.fromEntries([['A', A], ['B', B], ['C', C]].map(([name, e]) => [toHex(e.playerPubkey), name]));
 
   // AN OFFENCE THAT PAYS NO PLAYER: a sixth signer signed two results about one transcript (5A.3 row 1)
@@ -140,7 +146,7 @@ const json = (value) => [200, JSON.stringify(value)];
  * The service run once. `lies[i]` overrides seat i's doors: rows (its GET /audit-run entries), audit, slashes, proof, announcements
  * (each the whole [status, body], null for no answer).
  */
-async function service(lies = {}, { slashes = { slashes: [listing] }, name = proofId, handled = {}, aliases = () => [], routes = () => [], spent = false } = {}) {
+async function service(lies = {}, { slashes = { slashes: [listing] }, name = proofId, handled = {}, aliases = () => [], routes = () => [], spent = false, every = false } = {}) {
   const doors = await seatDoors(w, async (i, path, announcements) => {
     const lie = lies[i] || {};
     if (path === '/slashes') return 'slashes' in lie ? lie.slashes : json(slashes);
@@ -158,7 +164,15 @@ async function service(lies = {}, { slashes = { slashes: [listing] }, name = pro
       ARENA_BITCOIND_URL: chain.url, ARENA_BITCOIND_COOKIE: join(dir, 'cookie'), ARENA_ARBITER_PORT: '0', ARENA_ARBITER_STATE: state, ARENA_ARBITER_LOOKBACK: '20', ARENA_ROUTE_MAP: routes(doors.bases).join(','),
       ARENA_APPS: new URL('../../nextblock/plugin/nextblock.js', import.meta.url).href } }, (err, out, errOut) => done({ err, out: String(out), errOut: String(errOut) })));
     assert.equal(ran.err, null, `${ran.out}\n${ran.errOut}`);
-    const kept = JSON.parse(readFileSync(state, 'utf8')).handled[name];
+    const all = JSON.parse(readFileSync(state, 'utf8')).handled;
+    if (every) {
+      const posted = Object.values(all).filter((v) => v.posted), rowsPaid = posted.flatMap((v) => v.players);
+      assert.equal(chain.sent.length, posted.length, ran.out);
+      const paid = {};
+      for (const p of rowsPaid) paid[players[p.key]] = (paid[players[p.key]] || 0) + Number(p.msat);
+      return { slashed: posted.length, paid };
+    }
+    const kept = all[name];
     if (!chain.sent.length) {
       // a spent bond is the one end that closes a proof with nothing posted
       if (spent) return { closed: kept?.why || ran.out };
@@ -237,17 +251,40 @@ test('an entry few seats list that could change the result is waited for, and th
     const got = await ask([rows.A, rows.B, bare], [rows.A, rows.B]);
     assert.match(got.why || JSON.stringify(got), new RegExp(`entry ${bare.id.slice(0, 16)}: 2 seats list it.*; it could matter: the table is another one`));
   });
-  await t.test('after a slash of the round corrected the false run, any such entry', async () => {
+  await t.test('it has a run, after a slash of the round corrected the false run', async () => {
     const earlier = { round: toHex(w.rid), posted: 'ab'.repeat(32), done: true, settled: true, players: [], truth: [{ key: toHex(decodeEntryContract(fromHex(rows.C.entry)).playerPubkey), outcome: 'FAILED', score: 0 }] };
-    const got = await ask([...honestRows(), rows.stranger], honestRows(), { ['00'.repeat(32)]: earlier });
-    assert.match(got.why || JSON.stringify(got), /entry [0-9a-f]{16}: 2 seats list it, 4 are needed/);
+    const run = { ...rows.A2, finals: [] };
+    const got = await ask([...honestRows(), run], honestRows(), { ['00'.repeat(32)]: earlier });
+    assert.match(got.why || JSON.stringify(got), new RegExp(`entry ${run.id.slice(0, 16)}: 2 seats list it.*; it could matter: it has a run \\(${run.id.slice(0, 16)}\\)`));
   });
+  // the log names every entry the wait is for, not the one its first words are about
+  const names = (why, reason, ids) => { const said = why.split('; it could matter: ')[1] || why; assert.ok(said.startsWith(reason), why); for (const id of ids) assert.ok(said.includes(id.slice(0, 16)), why); };
+  await t.test('two have a run', async () => {
+    const two = [{ ...rows.A2, finals: [] }, { ...rows.D, finals: [] }];
+    const got = await ask([...honestRows(), ...two], honestRows());
+    names(got.why || JSON.stringify(got), 'it has a run', two.map((x) => x.id));
+  });
+  await t.test('the table is another one with two', async () => {
+    const two = [bare, { ...madeUp(rows.C, 6), results: [] }];
+    const got = await ask([rows.A, rows.B, ...two], [rows.A, rows.B]);
+    names(got.why || JSON.stringify(got), 'the table is another one', two.map((x) => x.id));
+  });
+});
+
+test('five false signers and one made-up entry: every one of the five bonds is slashed, and the winner gets the loss once', { concurrency: true, timeout: 400000 }, async (t) => {
+  const forms = { 'of a stranger': [rows.stranger], 'of the loser': [madeUp(rows.B, 1)], 'of the winner': [madeUp(rows.A, 2)], 'two of strangers, signed by two': [rows.stranger, rows.stranger2] };
+  const five = (more) => pooled(() => service(dishonest(2, { rows: (r) => [...r, ...more] }), { slashes: { slashes: allListed }, every: true }));
+  assert.equal(allListed.length, 5);
+  await Promise.all(Object.entries(forms).map(([form, more]) => t.test(form, async () => {
+    const got = await five(more);
+    assert.deepEqual([got.slashed, got.paid], [5, { A: 190000 }]);
+  })));
 });
 
 test('of a winner\'s two entries with a run, the payout names the one a seat\'s table names', { timeout: 120000 }, async () => {
   const got = await pooled(() => service(dishonest(7, { rows: (r) => [...r, rows.A2] })));
   const row = got.kept?.players.map((p) => JSON.parse(p)).find((p) => players[p.key] === 'A');
-  assert.equal(row?.entry, [rows.A.id, rows.A2.id].sort().at(-1), got.why || JSON.stringify(got));
+  assert.equal(row?.entry, rows.A.id, got.why || JSON.stringify(got));
 });
 
 test('one seat that lists the proof and hands nothing usable beside it does not block it', { concurrency: true, timeout: 120000 }, async (t) => {
@@ -379,10 +416,16 @@ test('an offence that pays no player does not wait for an entry few seats list, 
       { slashes: { doubleSlashes: [{ ...listing, proof: doubled }] }, name: doubled }));
     assert.deepEqual([got.paid, got.kept?.offence, got.kept?.entry], [{}, 'TWO_RESULTS', null], got.why);
   });
-  await t.test('the same after a slash of the round corrected the false run', async () => {
-    const earlier = { round: toHex(w.rid), posted: 'ab'.repeat(32), done: true, settled: true, players: [], truth: [{ key: toHex(decodeEntryContract(new Uint8Array(w.holder.round.entry(w.runs.dissents.eid))).playerPubkey), outcome: 'FAILED', score: 0 }] };
-    const got = await ask({ ['00'.repeat(32)]: earlier });
-    assert.match(got.why || JSON.stringify(got), /entry [0-9a-f]{16}: 1 seats list it, 4 are needed/);
+  const corrected = () => ({ ['00'.repeat(32)]: { round: toHex(w.rid), posted: 'ab'.repeat(32), done: true, settled: true, players: [], truth: [{ key: toHex(decodeEntryContract(fromHex(rows.B.entry)).playerPubkey), outcome: 'DELIVERED', score: contract.minScore + 2000 }] } });
+  await t.test('after a correction it pays, and the made-up entry changes nothing', async () => {
+    const [got, want] = [await ask(corrected()), await pooled(() => service({}, { slashes: { doubleSlashes: [{ ...listing, proof: doubled }] }, name: doubled, handled: corrected() }))];
+    assert.ok(want.paid?.B > 0, JSON.stringify(want));
+    assert.deepEqual(got.paid, want.paid, got.why);
+  });
+  await t.test('after a correction an entry with a run is waited for, and no table takes it in', async () => {
+    const run = { ...rows.A2, finals: [] };
+    const got = await pooled(() => service({ 0: { rows: (r) => [...r, run] } }, { slashes: { doubleSlashes: [{ ...listing, proof: doubled }] }, name: doubled, handled: corrected() }));
+    assert.match(got.why || JSON.stringify(got), /1 seats list it, 4 are needed.*; it could matter: it has a run/);
   });
 });
 
