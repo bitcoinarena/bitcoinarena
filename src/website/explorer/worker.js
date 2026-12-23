@@ -17,7 +17,7 @@
 //   GET /api/played       played rounds per day, week and month, per game, real players apart from the owner and our bots (kanban #1090)
 //   GET /api/totals       every round since the first one this explorer holds, per game: rounds, rounds settled, entries (kanban #1197; a count that only grows)
 //   POST /api/mark        entry keys that are the owner's or a bot's, with the admin code (kanban #1090); the owner's address is kept (kanban #1414);
-//                         bot entries alone with the mark code (the setting MARK_SHA256, kanban #6975)
+//                         bot entries alone with the mark code (the setting MARK_SHA256, kanban #6975); kind 'none' takes a mark back, admin code only
 //   GET  /api/admin-ip    { admin }: whether the caller's address sent the admin code within 48 hours (kanban #1414, #1420)
 //   POST /api/mark-ip     entry keys of a browser on an admin address, marked as the owner's without the code - only entries held here, never
 //                         over another mark, with the address recorded (kanban #1414, #1420)
@@ -714,7 +714,7 @@ async function adminIp(env, request) {
 async function putMarks(env, keys, kind) {
   const at = Date.now();
   for (let i = 0; i < keys.length; i += 50)
-    await env.DB.batch(keys.slice(i, i + 50).map((k) => env.DB.prepare('INSERT INTO marked (key, kind, at_ms) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, at_ms = excluded.at_ms').bind(k, kind, at)));
+    await env.DB.batch(keys.slice(i, i + 50).map((k) => env.DB.prepare('INSERT INTO marked (key, kind, at_ms) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, at_ms = excluded.at_ms, by_ip = NULLIF(by_ip, \'mark-code\')').bind(k, kind, at)));
   await dropPlayed(env);   // kanban #1680: the counts after a mark are read fresh
 }
 const keysOf = (b) => [...new Set((Array.isArray(b && b.keys) ? b.keys : []).map((k) => String(k).toLowerCase()).filter((k) => hex64.test(k)))].slice(0, 500);
@@ -771,6 +771,11 @@ async function markByIp(env, request) {
 // of their own, not the admin code. Its hash is the Worker's setting MARK_SHA256, never a constant here; with none set there is no such code. It opens this one door,
 // for kind 'bot' alone - 'owner' would keep the caller's address as the admin's, which then marks without any code and shows the admin's flag - and it changes no
 // mark that stands. The admin code does everything it did.
+// WHAT IT MARKED IS TOLD APART AND BOUNDED: its rows name it (by_ip, migration 0008), so they can be found and undone, and it adds at most MARK_NEW_A_DAY keys
+// a day (UTC) that had no mark - entry ids and keys are public, and with marking alone a holder of the code could hide real players. The admin takes a mark back
+// at the same door (kind 'none'); a job that still has the key in its files marks it again.
+const MARK_BY = 'mark-code';
+export const MARK_NEW_A_DAY = 2000;
 const sameHex = (a, b) => { let d = a.length ^ b.length; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i % (b.length || 1)); return d === 0; };
 /** Which code is this: 'admin', 'mark' or null. */
 async function codeOf(env, code) {
@@ -779,10 +784,30 @@ async function codeOf(env, code) {
   if (sameHex(h, env.ADMIN_SHA256 || ADMIN_SHA256)) return 'admin';
   return /^[0-9a-f]{64}$/.test(mark) && sameHex(h, mark) ? 'mark' : null;
 }
-async function addMarks(env, keys, kind) {
-  const at = Date.now();
-  for (let i = 0; i < keys.length; i += 50)
-    await env.DB.batch(keys.slice(i, i + 50).map((k) => env.DB.prepare('INSERT INTO marked (key, kind, at_ms) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING').bind(k, kind, at)));
+/** The mark code's marks of the keys that have none, within the day's bound: all of them, or none and why. */
+async function addMarks(env, keys, kind, now = Date.now()) {
+  const held = new Set();
+  for (let i = 0; i < keys.length; i += 50) {
+    const part = keys.slice(i, i + 50);
+    for (const r of (await env.DB.prepare(`SELECT key FROM marked WHERE key IN (${part.map(() => '?').join(',')})`).bind(...part).all()).results || []) held.add(r.key);
+  }
+  const fresh = keys.filter((k) => !held.has(k));
+  if (!fresh.length) return { ok: true, added: 0 };
+  const day = Math.floor(now / DAY_MS) * DAY_MS;
+  const today = Number((await env.DB.prepare('SELECT COUNT(*) AS n FROM marked WHERE by_ip = ? AND at_ms >= ?').bind(MARK_BY, day).first()).n);
+  if (today + fresh.length > MARK_NEW_A_DAY) return { ok: false, why: `the mark code adds at most ${MARK_NEW_A_DAY} new marks a day (UTC): ${today} today, ${fresh.length} more asked - nothing of this request was marked` };
+  for (let i = 0; i < fresh.length; i += 50)
+    await env.DB.batch(fresh.slice(i, i + 50).map((k) => env.DB.prepare('INSERT INTO marked (key, kind, at_ms, by_ip) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO NOTHING').bind(k, kind, now, MARK_BY)));
+  await dropPlayed(env);
+  return { ok: true, added: fresh.length };
+}
+/** The admin takes marks back (kind 'none'), those waiting for their entry too. */
+async function dropMarks(env, keys) {
+  await pendingTable(env);
+  for (let i = 0; i < keys.length; i += 50) {
+    const part = keys.slice(i, i + 50), q = part.map(() => '?').join(',');
+    await env.DB.batch(['marked', 'mark_pending'].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE key IN (${q})`).bind(...part)));
+  }
   await dropPlayed(env);
 }
 async function mark(env, request) {
@@ -792,10 +817,12 @@ async function mark(env, request) {
   if (who === 'mark') {
     if (b.kind !== 'bot') return json({ ok: false, why: 'that code marks bots only' }, { status: 403 });
     const keys = keysOf(b);
-    await addMarks(env, keys, 'bot');
+    const added = await addMarks(env, keys, 'bot');
+    if (!added.ok) return json({ ok: false, why: added.why }, { status: 429 });
     return json({ ok: true, marked: keys.length, kind: 'bot' });
   }
-  if (!['owner', 'bot'].includes(b.kind)) return json({ ok: false, why: 'kind is owner or bot' }, { status: 400 });
+  if (b.kind === 'none') { const keys = keysOf(b); await dropMarks(env, keys); return json({ ok: true, unmarked: keys.length, kind: 'none' }); }
+  if (!['owner', 'bot'].includes(b.kind)) return json({ ok: false, why: 'kind is owner, bot or none' }, { status: 400 });
   // entry ids (transaction ids) or player keys, 64 hex each
   const keys = keysOf(b);
   await putMarks(env, keys, b.kind);

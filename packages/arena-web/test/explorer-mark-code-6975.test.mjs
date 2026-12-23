@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import worker from '../../../src/website/explorer/worker.js';
+import worker, { MARK_NEW_A_DAY } from '../../../src/website/explorer/worker.js';
 
 const SRC = readFileSync(new URL('../../../src/website/explorer/worker.js', import.meta.url), 'utf8');
 const MIG = new URL('../../../src/website/explorer/migrations/', import.meta.url);
@@ -34,7 +34,7 @@ test('#6975 the mark code marks a bot, and nothing of the admin\'s: no owner mar
   const { db, env } = store();
   assert.deepEqual((await mark(env, ` ${MARK}\n`, 'bot', [hex(1), hex(2)])).json, { ok: true, marked: 2, kind: 'bot' });
   for (const kind of ['owner', 'admin', '', undefined]) assert.equal((await mark(env, MARK, kind, [hex(3)])).status, 403, String(kind));
-  assert.deepEqual(marks(db), [[hex(1), 'bot', null], [hex(2), 'bot', null]]);
+  assert.deepEqual(marks(db), [[hex(1), 'bot', 'mark-code'], [hex(2), 'bot', 'mark-code']], 'its rows name it');
   assert.equal(admins(db), 0, 'the caller\'s address is not kept as the admin\'s');
   assert.equal((await ask(env, '/api/mark-ip', { method: 'POST', body: { keys: [hex(4)], code: MARK } })).status, 403);
   assert.deepEqual((await ask(env, '/api/admin-ip')).json, { ok: true, admin: false });
@@ -57,6 +57,31 @@ test('#6975 the admin code does all it did: owner and bot, over a mark, and its 
   assert.equal(admins(db), 1);
   assert.deepEqual((await ask(env, '/api/admin-ip')).json, { ok: true, admin: true });
   assert.equal((await ask(env, '/api/mark-ip', { method: 'POST', body: { keys: [hex(5)] } })).status, 200);
+});
+
+test('#6975 the mark code adds at most its day\'s bound of new marks; a key already marked costs nothing; the admin code has no bound', async () => {
+  const { db, env } = store();
+  const many = (from, n) => Array.from({ length: n }, (_, i) => hex(from + i));
+  for (let i = 0; i < 4; i++) assert.equal((await mark(env, MARK, 'bot', many(1000 + i * 500, i < 3 ? 500 : 499))).status, 200);
+  const over = await mark(env, MARK, 'bot', many(9000, 2));
+  assert.equal(over.status, 429); assert.match(over.json.why, new RegExp(`at most ${MARK_NEW_A_DAY} new marks a day .* 1999 today, 2 more`));
+  assert.equal(marks(db).length, 1999, 'nothing of the refused request');
+  assert.equal((await mark(env, MARK, 'bot', many(1000, 500))).status, 200, 'the job posts all it holds every run');
+  assert.equal((await mark(env, MARK, 'bot', [hex(9000)])).status, 200);
+  assert.equal((await mark(env, MARK, 'bot', [hex(9001)])).status, 429);
+  assert.equal((await mark(env, ADMIN, 'bot', [hex(9001)])).status, 200);
+  db.prepare('UPDATE marked SET at_ms = at_ms - 86400000').run();
+  assert.equal((await mark(env, MARK, 'bot', [hex(9002)])).status, 200, 'a new day');
+});
+
+test('#6975 the admin takes a mark back at the same door; the mark code cannot; an admin mark over one of its marks is the admin\'s', async () => {
+  const { db, env } = store();
+  await mark(env, MARK, 'bot', [hex(1), hex(2)]);
+  assert.equal((await mark(env, MARK, 'none', [hex(1)])).status, 403);
+  assert.deepEqual((await mark(env, ADMIN, 'none', [hex(1)])).json, { ok: true, unmarked: 1, kind: 'none' });
+  assert.deepEqual(marks(db).map(([k]) => k), [hex(2)]);
+  await mark(env, ADMIN, 'owner', [hex(2)]);
+  assert.deepEqual(marks(db), [[hex(2), 'owner', null]]);
 });
 
 test('#6975 no setting, an empty or a broken one: there is no mark code; a wrong code and none are refused', async () => {
@@ -86,6 +111,7 @@ test('#6975 every other door answers the same with either code and without one',
 test('#6975 one door reads a code: the two hashes are named in one function, and only /api/mark asks it', () => {
   const body = SRC.replace(/^\s*\/\/.*$/gm, '');
   assert.equal(body.split('codeOf(env,').length - 1, 2, 'declared once, asked once');
+  assert.equal(body.split("b.kind === 'none'").length - 1, 1);
   assert.equal(body.split('env.ADMIN_SHA256').length - 1, 1); assert.equal(body.split('env.MARK_SHA256').length - 1, 1);
   assert.equal(body.split(/\bb\.code\b|b && b\.code/).length - 1, 1);
   assert.doesNotMatch(body, /MARK_SHA256\s*=\s*['"]/, 'no constant in the repo');
