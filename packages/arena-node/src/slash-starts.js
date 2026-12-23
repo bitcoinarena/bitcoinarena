@@ -92,7 +92,7 @@ export function createSlashStarts({ me, db, tipHeight, txOut, rawTx, spenderOf, 
   }
   const refused = new Map();                      // `${start}:${height}` a peer named and the chain did not show -> the tip then
   let askedWindow = null, nextPeer = 0;
-  const has = (s) => rowOf(s.start)?.height === s.height;
+  const has = (s) => rowOf(s.start)?.height === s.height || !!db.prepare('SELECT 1 FROM slash_ended WHERE start = ?').get(s.start);
   /** Once in 6 blocks eight peers, the next eight the next time, are asked which starts they have read; those this seat has no row of, or at another height, are read off its own chain. */
   async function readMissed(tip) {
     const window = Math.floor(tip / ASK_BLOCKS), others = peers().filter((k) => k !== me && urlOf(k));
@@ -111,8 +111,9 @@ export function createSlashStarts({ me, db, tipHeight, txOut, rawTx, spenderOf, 
       }
     }
   }
-  /** GET /slash-releases?names=1: the starts this seat has rows of, newest first. An older seat answers with its newest 64 and all it built for them, which reads the same. */
-  const named = () => db.prepare('SELECT start, height FROM slash_holds ORDER BY height DESC, start LIMIT ?').all(STARTS_NAMED);
+  /** GET /slash-releases?names=1: the starts this seat has rows of, and those that are over and paid somebody (slash-keep.js), newest first. An older seat answers with its newest 64 and all it built for them, which reads the same. */
+  const named = () => db.prepare(`SELECT start, height FROM slash_holds UNION SELECT e.start, e.height FROM slash_ended e JOIN slash_confirmed c ON c.start = e.start
+    ORDER BY height DESC, start LIMIT ?`).all(STARTS_NAMED);
 
   return { place, follow, readMissed, named };
 }

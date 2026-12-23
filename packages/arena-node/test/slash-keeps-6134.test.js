@@ -14,6 +14,10 @@ import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { tweakPoint } from '../src/curve.js';
 import { createSlashRelease } from '../src/slash-release-run.js';
+import { keptUntil } from '../src/slash-keep.js';
+import { askInTurn } from '../src/peer-read.js';
+import { openStore } from '../src/store.js';
+import { pruneRelayed, pruneTranscripts } from '../src/transcript-prune.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const person = (n) => { const secret = taggedHash('ARENA/test/SlashKeeps', Uint8Array.from([n])); return { secret, key: schnorr.getPublicKey(secret), hex: toHex(schnorr.getPublicKey(secret)) }; };
@@ -54,7 +58,7 @@ const bondOf = (n, node = person(40 + n)) => {
 const spendHold = (start) => txOf([[start.txid, 0]], [{ value: BOND - 500n, script: p2tr(0x76) }]);
 
 /** Seats beside one chain. `census(h)` is what main.js censusEntriesAt answers: each bond unspent or started at that height. */
-function seatsOn(c, bonds, { seats = range(3).map((i) => person(1 + i)), doors = new Map(), entriesAt = undefined } = {}) {
+function seatsOn(c, bonds, { seats = range(3).map((i) => person(1 + i)), doors = new Map(), store = () => new DatabaseSync(':memory:') } = {}) {
   const urlOf = (k) => `http://seat-${k}`, runs = new Map(), dbs = new Map(), asked = [], logs = [], censusReads = [];
   const censusOf = (h) => [...bonds.flatMap(({ made, node }) => {
     if (!c.all(h).some((t) => t.txid === made.txid)) return [];
@@ -70,9 +74,9 @@ function seatsOn(c, bonds, { seats = range(3).map((i) => person(1 + i)), doors =
     return u.pathname === '/slash-release' ? answer(runs.get(k).served(u.searchParams.get('start'))) : answer({}, 404);
   };
   const start = (p) => {
-    if (!dbs.has(p.hex)) dbs.set(p.hex, new DatabaseSync(':memory:'));
+    if (!dbs.has(p.hex)) dbs.set(p.hex, store());
     runs.set(p.hex, createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db: dbs.get(p.hex), tweakPoint, tipHeight: async () => c.tip, entriesAtTip: async () => censusOf(c.tip),
-      entriesAt: entriesAt === undefined ? async (h) => { censusReads.push(h); return censusOf(h); } : entriesAt, rawTx: c.rawTx, txOut: c.txOut, unspent: async (t, v) => !!(await c.txOut(t, v)), spenderOf: c.spenderOf,
+      entriesAt: async (h) => { censusReads.push(h); return censusOf(h); }, rawTx: c.rawTx, txOut: c.txOut, unspent: async (t, v) => !!(await c.txOut(t, v)), spenderOf: c.spenderOf,
       fetchProof: async (id) => bonds.find((b) => toHex(b.proofId) === toHex(id))?.proofBytes ?? null, judge: Object.assign(async () => ({ verdict: null, why: 'not judged here' }), { read: () => ({ ok: true, roundId: ROUND, contract: { censusHeight: 90 } }) }),
       panelsOf: () => ({ ok: false }), lossesFor: async () => ({ ok: false }), send: async () => { throw new Error('nothing is sent here'); }, urlOf, fetchFn, log: (l) => logs.push(l) }));
   };
@@ -174,4 +178,74 @@ test('an older seat, which answers with all it built, names its starts just as w
   const late = person(20), fresh = seatsOn(c, [bond], { seats: [late], doors: new Map([[w.seats[0].hex, () => ({ node: 'x', starts: w.run(w.seats[0]).list() })]]) });
   await fresh.pass();
   assert.deepEqual(fresh.rows(late), [[first.txid, 110, RID]]);
+});
+
+// ---- UNTIL WHEN (slash-keep.js; the closings' own moments: slash-held-run.test.js) ----
+test('the rule of each kind, from what the chain says of the round\'s bonds', () => {
+  const DAY31 = 31 * 86400, h = (closed, emptied, spentSec) => ({ closed, emptied, spentSec }), open = h(0, 0, 100), closed = h(1, 0, 100), over = h(1, 1, 100), unspent = h(0, 0, null);
+  for (const [round, transcripts, entryProofs, start] of [[[open], true, true, true], [[closed], false, true, true], [[over], false, false, false], [[over, unspent], true, true, true], [[over, closed], false, true, true]]) {
+    assert.deepEqual([keptUntil.transcripts(round), keptUntil.entryProofs(round), keptUntil.start(round[0], round, 100 + DAY31 + 1)], [transcripts, entryProofs, start]);
+  }
+  assert.deepEqual([keptUntil.start(over, [over], 100 + DAY31), keptUntil.start(over, [over], 100 + DAY31 + 1)], [true, false]);
+});
+
+const blob = (n) => Buffer.alloc(32, n), NOW = 1000;
+/** A seat's store of the slashed round past its claim window: entry 1 has three signatures, 2 three and five FINALs, 3 two signatures, 4 a signature and two re-runs. Round 9 has no slash. */
+function slashedStore() {
+  const c = chainAt(100), bond = bondOf(1), first = bond.startBy(1), db = openStore(':memory:'), p = person(1);
+  c.mine(bond.made, first.coin); c.skip(109); c.mine(first);
+  const w = seatsOn(c, [bond], { seats: [p], store: () => db });
+  const rounds = [[Buffer.from(ROUND), [1, 2, 3, 4]], [blob(9), [5]]], signed = { 1: 3, 2: 3, 3: 2, 4: 1, 5: 3 };
+  for (const [rid, entries] of rounds) {
+    db.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(rid, Buffer.from([1]));
+    for (const n of entries) {
+      db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(blob(n), rid, Buffer.from([n]));
+      db.prepare('INSERT INTO lag_refused_marks (checkpoint_id, round_id, refused_ms, entry_id, tick) VALUES (?, ?, 0, ?, 1)').run(blob(200 + n), rid, blob(n));
+      for (const t of range(3)) db.prepare('INSERT INTO ticks (round_id, entry_id, tick, words) VALUES (?, ?, ?, ?)').run(rid, blob(n), t, Buffer.from([t]));
+      for (const k of range(signed[n])) db.prepare('INSERT INTO results (round_id, entry_id, node_pubkey, result_id, bytes, seen_ms) VALUES (?, ?, ?, ?, ?, 0)').run(rid, blob(n), blob(60 + k), blob(70 + k), Buffer.from([0]));
+      const relayed = Buffer.concat([Buffer.from([9, 0, 1]), rid, Buffer.alloc(40, n)]);
+      db.prepare('INSERT INTO relayed (hash, bytes, seen_ms, entry_id, round_id) VALUES (?, ?, 0, ?, ?)').run(blob(100 + n), relayed, blob(n), rid);
+    }
+  }
+  for (const k of range(5)) db.prepare('INSERT INTO final_sigs (round_id, entry_id, run_id, signer_pubkey, bytes, seen_ms) VALUES (?, ?, ?, ?, ?, 0)').run(Buffer.from(ROUND), blob(2), blob(80), blob(60 + k), Buffer.from([0]));
+  for (const k of range(2)) db.prepare('INSERT INTO reruns (round_id, entry_id, signer_node_pubkey, bytes, seen_ms) VALUES (?, ?, ?, ?, 0)').run(Buffer.from(ROUND), blob(4), blob(60 + k), Buffer.from([0]));
+  for (const id of [Buffer.from(bond.proofId), blob(111)]) db.prepare('INSERT INTO relayed (hash, bytes, seen_ms, round_id) VALUES (?, ?, 0, ?)').run(id, Buffer.from([1, 2, 3]), Buffer.from(ROUND));
+  const prune = () => { const r = pruneTranscripts({ db, nowMs: NOW, keptUntil: () => NOW }); pruneRelayed({ db, nowMs: NOW, keptUntil: () => NOW }); return r; };
+  const left = () => ({ runs: db.prepare('SELECT DISTINCT entry_id FROM ticks ORDER BY entry_id').all().map((r) => r.entry_id[0]), marks: db.prepare('SELECT COUNT(*) AS n FROM lag_refused_marks').get().n,
+    copies: db.prepare('SELECT hash FROM relayed WHERE entry_id IS NOT NULL ORDER BY hash').all().map((r) => r.hash[0] - 100), proofs: db.prepare('SELECT hash FROM relayed WHERE entry_id IS NULL').all().map((r) => toHex(new Uint8Array(r.hash))) });
+  return { db, w, p, bond, prune, left };
+}
+
+test('§34\'s exception: past the claim window the runs stay that three seats signed and no five FINALs name, from the fraud proof read until the round\'s last escrow is closed', async () => {
+  const { db, w, p, bond, prune, left } = slashedStore();
+  await w.pass();
+  assert.deepEqual(w.rows(p).map((r) => r[2]), [RID]);
+  prune();
+  assert.deepEqual(left(), { runs: [1, 4], marks: 2, copies: [1, 4], proofs: [toHex(bond.proofId)] });
+  assert.deepEqual(prune(), { pruned: [], kept: 1, rows: 0 }, 'the next one has nothing to delete and says so');
+  db.exec('UPDATE slash_holds SET closed = 1, emptied = 0');
+  prune();
+  assert.deepEqual(left(), { runs: [], marks: 0, copies: [], proofs: [toHex(bond.proofId)] }, 'closed: the fraud proof stays with its start row');
+  db.exec('DELETE FROM slash_holds');
+  prune();
+  assert.deepEqual(left().proofs, []);
+});
+
+test('a store without a slash is pruned as before, also one that has no table of slashes', async () => {
+  for (const noTable of [false, true]) {
+    const { db, w, prune, left } = slashedStore();
+    if (noTable) db.exec('DROP TABLE slash_holds'); else assert.equal(w.db(w.seats[0]).prepare('SELECT COUNT(*) AS n FROM slash_holds').get().n, 0);
+    prune();
+    assert.deepEqual(left(), { runs: [], marks: 0, copies: [], proofs: [] });
+  }
+});
+
+test('what the first 32 seats keep back, the next 32 are asked for', async () => {
+  const ask = askInTurn(32), seats = range(50), asked = [];
+  const from40 = async (k) => { asked.push(k); if (k === 3) throw new Error('no answer'); return k === 40 ? 'the proof' : null; };
+  assert.equal(await ask(seats, from40), null);
+  assert.deepEqual(asked, range(32));
+  assert.equal(await ask(seats, from40), 'the proof');
+  assert.deepEqual(asked.slice(32), range(9).map((i) => 32 + i));
+  assert.equal(await askInTurn(32)([], from40), null);
 });

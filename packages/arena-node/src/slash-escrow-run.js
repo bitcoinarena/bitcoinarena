@@ -28,6 +28,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { gatherCensusSignature } from './census-sign.js';
 import { isStandardPegInScript } from './pegin-script.js';
+import { createSlashKeep } from './slash-keep.js';
 import { CLOSINGS_PER_MEMBER, DEEP_BLOCKS, PROOF_IDS_READ, closingHeight, closingIn, createSlashHeld, holdsRest, proofIdsIn } from './slash-held-run.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -324,7 +325,17 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
   const held = createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entriesAtTip, txOut, rawTx, spenderOf, fetchProof, judge, confirmedOf, contextOf, walk, signersOf, cannotClose, urlOf, fetchFn, getJson,
     lossesOn, roundRules, ownProofs, log });
   /** Its turn to close, for an escrow that holds a part and has no closing yet; null where there is none to build. */
-  const turnOf = async (ctx, w) => (holdsRest(ctx.table) && !w.rows.some((r) => closingIn(new Uint8Array(r.outputs))) ? held.mayClose(ctx) : null);
+  const turnOf = async (ctx, w) => (holdsRest(ctx.table) && !closingRow(w.rows) ? held.mayClose(ctx) : null);
+  const closingRow = (rows) => rows.find((r) => closingIn(new Uint8Array(r.outputs)));
+  /** How far the escrow of a confirmed table is, 6 blocks deep: `closed` its closing is there, or none is due; `emptied` nothing is left, or less than a spend's fee. Null: not read here. */
+  async function escrowLeft(start, tip) {
+    const ctx = await contextOf(start), w = ctx && await walk(ctx);
+    if (!w) return null;
+    const deep = (row) => !!row && Number.isInteger(row.height) && tip - row.height + 1 >= DEEP_BLOCKS;
+    const closed = !holdsRest(ctx.table) || deep(closingRow(w.rows));
+    return { closed, emptied: w.done ? deep(w.rows[w.rows.length - 1]) : closed && !!w.cur && holdsRest(ctx.table) && cannotClose(ctx, { ...w, rows: [] }) };
+  }
+  const keep = createSlashKeep({ db, secAt: held.secAt, readSpender: held.readSpender, holdLeft: held.holdLeft, escrowLeft, log });
   const closesAt = (turn, w) => closingHeight(turn.close, w.cur.confHeight);
 
   // ---- BUILDING, AT A NAMED HEIGHT ----
@@ -536,6 +547,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
       // A BUILD THAT WAITED (a reserve key not read yet, kanban #1129) has not checked this window: the next pass builds its own again, at the same height
       if (done.some((r) => r.escrow === w.cur.name && r.wait)) checked.delete(w.cur.name);
     }
+    await keep.sweep(tip).catch((e) => log(`[slash] what is over was not looked for at ${tip}: ${e.message}`));
     return done;
   }
 
@@ -578,10 +590,12 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     const props = db.prepare('SELECT * FROM slash_escrow_props WHERE start = ? ORDER BY made_ms, rowid').all(start);
     const closing = new Set(props.filter((r) => closingIn(new Uint8Array(r.outputs)))), newest = new Map([...closing].map((r) => [`${r.escrow}:${r.path}`, r]));
     const outputsOf = (r) => (closing.has(r) && newest.get(`${r.escrow}:${r.path}`) !== r ? null : toHex(new Uint8Array(r.outputs)));
-    if (!c && !props.length) return null;
+    // THE SPENDS STAY WHEN THE ESCROW IS OVER: a seat that was away reads the closing from them
+    const conf = c ? null : db.prepare('SELECT table_id FROM slash_confirmed WHERE start = ?').get(start), rows = c || conf ? chainOf(c ? c.tableId : conf.table_id) : [];
+    if (!c && !props.length && !rows.length) return null;
     return {
-      tableId: c ? c.tableId : props[0].table_id,
-      spends: c ? chainOf(c.tableId).map((r) => ({ escrow: r.escrow_in, path: r.path, txid: r.txid, outputs: toHex(new Uint8Array(r.outputs)) })) : [],
+      tableId: c ? c.tableId : conf ? conf.table_id : props[0].table_id,
+      spends: rows.map((r) => ({ escrow: r.escrow_in, path: r.path, txid: r.txid, outputs: toHex(new Uint8Array(r.outputs)) })),
       proposals: props.map((r) => ({ escrow: r.escrow, path: r.path, outputsId: r.outputs_id, loadHeight: r.load_height, outputs: outputsOf(r), txid: r.txid, sent: r.sent,
         own: r.signature ? { node: me, signature: toHex(new Uint8Array(r.signature)) } : null,
         signatures: db.prepare('SELECT node, signature FROM slash_escrow_sigs WHERE escrow = ? AND outputs_id = ?').all(r.escrow, r.outputs_id).map((x) => ({ node: x.node, signature: toHex(new Uint8Array(x.signature)) })) })),
@@ -593,9 +607,11 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
    * escrow's close waits for that closing, which does not wait for it; one that started before it goes first, and the closing takes off what its table paid.
    */
   async function closedEntries(start, startedAt) {
+    const over = db.prepare('SELECT c.table_id FROM slash_ended e JOIN slash_confirmed c ON c.start = e.start WHERE e.start = ?').get(start);
+    if (over) { const row = closingRow(chainOf(over.table_id)); return row ? closingIn(new Uint8Array(row.outputs)).entries : []; }
     const ctx = await contextOf(start), w = ctx && await walk(ctx);
     if (!ctx || w.wait) return undefined;
-    const row = w.rows.find((r) => closingIn(new Uint8Array(r.outputs)));
+    const row = closingRow(w.rows);
     if (row) return await tipHeight() - row.height + 1 >= DEEP_BLOCKS ? closingIn(new Uint8Array(row.outputs)).entries : undefined;
     const { height } = await held.closeOf(ctx.h.height);
     return w.done || height === null || startedAt <= height || cannotClose(ctx, w) ? [] : undefined;

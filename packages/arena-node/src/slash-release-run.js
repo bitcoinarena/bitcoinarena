@@ -32,6 +32,7 @@ import { gatherCensusSignature } from './census-sign.js';
 import { answersUpTo } from './peer-read.js';
 import { createSlashEscrow } from './slash-escrow-run.js';
 import { createSlashStarts } from './slash-starts.js';
+import { roundBonds } from './slash-keep.js';
 import { DEEP_BLOCKS, NAMED_OFFENCES, holdsRest, ofHeldVersion } from './slash-held-run.js';
 import { createLiquidationEscrow } from './liquidation-escrow-run.js';
 import { createServedFilePayout } from './served-file-payout-run.js';   // kanban #4894
@@ -253,11 +254,10 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   async function paidBefore(info, byNode = false) {
     const rid = toHex(info.read.roundId), mine = toHex(info.proofId);
     const me = String(info.read.nodePubkey ? toHex(info.read.nodePubkey) : '').toLowerCase();
-    const earlier = byNode && me
-      ? db.prepare('SELECT start, height, proof_id FROM slash_holds WHERE round_id = ? AND (height < ? OR (height = ? AND (lower(node) < ? OR (lower(node) = ? AND proof_id < ?))))').all(rid, info.height, info.height, me, me, mine)
-      : db.prepare('SELECT start, height, proof_id FROM slash_holds WHERE round_id = ? AND (height < ? OR (height = ? AND proof_id < ?))').all(rid, info.height, info.height, mine);
+    const bonds = roundBonds(db, rid), nodeOf = (h) => String(h.node).toLowerCase();
+    const earlier = bonds.filter((h) => h.height < info.height || (h.height === info.height && (byNode && me ? nodeOf(h) < me || (nodeOf(h) === me && h.proof_id < mine) : h.proof_id < mine)));
     // PAST ITS RETURN HEIGHT A HOLD GETS NO TABLE where another bond of the round holds a part (kanban #6134): that escrow's closing waits for this hold until 6 blocks after it and no longer
-    if (await tipHeight() >= info.height + clocks.returnBlocks) for (const r of db.prepare('SELECT start FROM slash_holds WHERE round_id = ? AND start <> ?').all(rid, info.start)) {
+    if (await tipHeight() >= info.height + clocks.returnBlocks) for (const r of bonds.filter((h) => h.start !== info.start)) {
       const conf = await confirmedOf(r.start);
       if (conf && holdsRest(conf.table)) return undefined;
     }
@@ -266,7 +266,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     for (const r of earlier) {
       // A TABLE THAT HOLDS A PART COUNTS ONCE THE CHAIN HAS IT, and its closing beside it (kanban #6134); what a peer says of one is no payment
       const conf = await confirmedOf(r.start);
-      if (conf && ofHeldVersion(conf.table)) {
+      if (conf && (ofHeldVersion(conf.table) || r.ended)) {
         if (!conf.deep) return undefined;
         const closed = holdsRest(conf.table) ? await escrow.closedEntries(r.start, info.height) : [];
         if (!closed) return undefined;

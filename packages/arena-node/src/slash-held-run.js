@@ -23,6 +23,7 @@ import { entryFederation } from '../../arena-protocol/src/contracts.js';
 import { compareBytes } from '../../arena-protocol/src/bytes.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { readAuditRun } from './arbiter.js';
+import { roundBonds } from './slash-keep.js';
 import { schnorr } from './schnorr.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -134,14 +135,16 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
   }
 
   // ---- THE ROUND'S PROOFS ----
-  const bondsOf = (rid) => db.prepare('SELECT * FROM slash_holds WHERE round_id = ? ORDER BY height, proof_id').all(rid);
+  const bondsOf = (rid) => roundBonds(db, rid);
   /** The round's door: its first bond whose escrow holds a part, that bond's close, and who may prove an entry. Null where this seat reads none, or no committee of the round. */
   async function doorOf(rid) {
+    let first = null;                             // the start of an escrow that is over: its close is still the round's
     for (const h of bondsOf(rid)) {
+      if (h.ended) { if (first === null && holdsRest((await confirmedOf(h.start)).table)) first = h.height; continue; }
       const ctx = await contextOf(h.start);
       if (!ctx || !holdsRest(ctx.table)) continue;
       const rules = roundRules(ctx.contract, ctx.roundId);
-      return rules.committee.length ? { rid, ctx, rules, close: await closeOf(h.height) } : null;
+      return rules.committee.length ? { rid, ctx, rules, close: await closeOf(first ?? h.height) } : null;
     }
     return null;
   }
@@ -280,7 +283,7 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
   /** Every pass over an escrow that holds a part: hand in until the close, take what the others held in the 6 blocks after it, and read how the round's holds were left. */
   async function tend(ctx, fresh) {
     const tip = await tipHeight();
-    if (readAt.get(ctx.start) !== tip) for (const h of [...bondsOf(toHex(ctx.roundId)), ...roundless(ctx, tip)]) await readSpender(h, tip).then(() => unreadable.delete(h.start), (e) => sayUnread(h, tip, e));
+    if (readAt.get(ctx.start) !== tip) for (const h of [...bondsOf(toHex(ctx.roundId)).filter((x) => !x.ended), ...roundless(ctx, tip)]) await readSpender(h, tip).then(() => unreadable.delete(h.start), (e) => sayUnread(h, tip, e));
     readAt.set(ctx.start, tip);
     const door = await doorOf(toHex(ctx.roundId));
     if (!door) return;
@@ -291,7 +294,13 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
   const unspent = async (h) => { const o = await txOut(h.start, 0); return !!o && o.confirmations > 0; };
   const holdRow = (start) => db.prepare('SELECT * FROM slash_holds WHERE start = ?').get(start);
   /** WHAT SPENT A HOLD THAT NO TABLE HERE SPENT, 6 deep: looked for a few blocks at a time, kept, and read again until it is 100 deep. A reorg that took it back drops it. */
+  const spentReadAt = new Map();                  // start -> the tip it was last read at without a fault
   async function readSpender({ start }, tip) {
+    if (spentReadAt.get(start) === tip) return;
+    await lookForSpender(start, tip);
+    spentReadAt.set(start, tip);
+  }
+  async function lookForSpender(start, tip) {
     const h = holdRow(start), keep = (txid, height, table, clear) => db.prepare('UPDATE slash_holds SET spent_txid = ?, spent_height = ?, spent_table = ?, unspent_height = ? WHERE start = ?').run(txid, height, table, clear, start);
     if (await unspent(h)) { if (h.spent_txid || !(h.unspent_height >= tip - 2 * DEEP_BLOCKS)) keep(null, null, null, Math.max(h.height, tip - DEEP_BLOCKS)); return; }
     if (h.spent_txid && tip - h.spent_height >= 100) return;
@@ -318,11 +327,11 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     const said = arbitrationCommitmentIn(tx.outputs);
     return !!said && said.hint.length === 32;
   }
-  /** How a hold was left: { unspent } | { table: confirmedOf's, height } | { unread: a table this seat lacks, height } | { back: with its owner, or nobody named as paid } | null: not read yet. */
+  /** How a hold was left: { unspent } | { table: confirmedOf's, height } | { unread: a table this seat lacks, height } | { back: with its owner, or nobody named as paid, height } | null: not read yet. */
   async function holdLeft({ start }) {
     if (await unspent({ start })) return { unspent: true };
     const { spent_height: height, spent_table: names } = holdRow(start);
-    if (names === 0) return { back: true };
+    if (names === 0) return { back: true, height };
     const table = await confirmedOf(start);
     return table ? { table, height: table.height } : names ? { unread: true, height } : null;
   }
@@ -373,15 +382,15 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     const bonds = bondsOf(toHex(ctx.roundId)).sort((a, b) => a.height - b.height || (a[byTurn] < b[byTurn] ? -1 : a[byTurn] > b[byTurn] ? 1 : 0));
     const mine = bonds.findIndex((h) => h.start === ctx.start), tables = [], closings = [];
     for (const [i, h] of bonds.entries()) {
-      const left = await holdLeft(h), conf = left && left.table;
+      const left = h.ended ? { table: await confirmedOf(h.start) } : await holdLeft(h), conf = left && left.table;
       if (left && left.unspent) { if (stands(h)) return wait(`the hold ${h.start.slice(0, 16)} of that round may still be paid out`); continue; }
       if (!conf) { if (h.height <= close.height && !(left && left.back)) return wait(left ? `the table that spent the hold ${h.start.slice(0, 16)} of that round is not read here` : `what spent the hold ${h.start.slice(0, 16)} of that round is not known here`); continue; }
       if (!deep(conf.height)) return wait(`the table of the hold ${h.start.slice(0, 16)} is not ${DEEP_BLOCKS} blocks deep`);
       tables.push(conf);
       if (!holdsRest(conf.table) || !conf.table.outputs.some((o) => o.pays === 'escrow')) continue;
-      const other = await contextOf(h.start);
-      if (!other) return wait(`the escrow of the hold ${h.start.slice(0, 16)} cannot be read here`);
-      const w = await walk(other);
+      const other = h.ended ? null : await contextOf(h.start);
+      if (!other && !h.ended) return wait(`the escrow of the hold ${h.start.slice(0, 16)} cannot be read here`);
+      const w = other ? await walk(other) : { done: true, rows: db.prepare('SELECT * FROM slash_escrow_chain WHERE table_id = ? ORDER BY seq').all(conf.tableId) };
       const at = w.rows.find((r) => closingIn(new Uint8Array(r.outputs)));
       if (at) {
         if (!deep(at.height)) return wait(`the closing of the hold ${h.start.slice(0, 16)} is not ${DEEP_BLOCKS} blocks deep`);
@@ -454,5 +463,5 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     return { ok: true, closing: { first: first ? first.id : null, proofs: names.map((id) => fromHex(id)), entriesFor }, lockTime: turn.close.sec - 1 };
   }
 
-  return { closeOf, takeEntryProof, proofsOf, tend, ended, waitsOf, mayClose, closingOf };
+  return { closeOf, secAt, readSpender, holdLeft, takeEntryProof, proofsOf, tend, ended, waitsOf, mayClose, closingOf };
 }

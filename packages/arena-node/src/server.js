@@ -33,7 +33,7 @@ import { blockRandom, blockRandomReady } from '../../arena-protocol/src/block-ra
 import { servedNodes, mergeServedRounds, servedFinalFacts, servedNodesOfFacts, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX, undrawnRootTaken } from '../../arena-protocol/src/served-nodes.js';
 import { decodePurchase, purchaseSigned } from '../../arena-protocol/src/purchase.js';
 import { itemOf } from '../../arena-protocol/src/items.js';
-import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo } from './peer-read.js';
+import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo, askInTurn } from './peer-read.js';
 import { fillListedGaps } from './listed-no-gap.js';   // kanban #5952   // kanban #1540, #1723
 // EVERY PEER ANSWER THIS MODULE READS IS READ UP TO A BOUND (kanban #2637, a bypass of #1469): `fetch` in server.js is the process's fetch
 // (looked up at each call, so main.js's routed fetch and a test's stand-in both still apply) with its answers capped at PEER_ANSWER_BYTES
@@ -8335,17 +8335,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     } finally { ownPassing = false; }
   };
   // A PROOF FETCHED BY ITS HASH, from this seat's relay or any seat of the census: the bytes that hash to it are the proof, so the first that do are all there is to read (kanban #1065)
+  const proofAsked = askInTurn(32);
   const proofBytesFetched = async (id) => {
     const idHex = toHex(id), held = round.relayGet(Buffer.from(idHex, 'hex'));
     if (held && toHex(fraudProofHash(held)) === idHex) return held;
     if (!censusUrls) await entriesAtTipForStart().catch(() => null);
-    for (const u of (censusUrls || []).slice(0, 32)) {
-      try {
-        const r = await fetch(`${u}/slash/${idHex}`, { signal: AbortSignal.timeout(8000) });
-        const bytes = r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
-        if (bytes && toHex(fraudProofHash(bytes)) === idHex) { round.relayPut(Buffer.from(idHex, 'hex'), bytes); return bytes; }
-      } catch { /* the next seat */ }
-    }
+    const got = await proofAsked(censusUrls || [], async (u) => {
+      const r = await fetch(`${u}/slash/${idHex}`, { signal: AbortSignal.timeout(8000) });
+      const bytes = r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+      return bytes && toHex(fraudProofHash(bytes)) === idHex ? bytes : null;
+    });
+    if (got) { round.relayPut(Buffer.from(idHex, 'hex'), got); return got; }
     console.log(`[hold] no seat serves proof ${idHex.slice(0, 16)}`);
     return null;
   };

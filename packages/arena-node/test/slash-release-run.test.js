@@ -494,6 +494,18 @@ test('kanban #6134: a later table pays nothing an earlier bond\'s closing pays: 
   assert.deepEqual(decodeSlashPayoutTable(fromHex(seat.served(startHex).release.table)).entries.map((e) => [toHex(e.playerPubkey), e.lossMsat]), [[player.hex, 100_000_000n]], '300,000 sat lost, 200,000 paid by the closing');
 });
 
+test('kanban #6134: what an earlier bond paid is taken off also once its row has gone and only its table and its closing are kept', async () => {
+  const w = world({ tip: () => START_HEIGHT + 10, txOut: async () => ({ confirmations: 1 }) });
+  for (const db of w.dbs.values()) {
+    putEarlier(db, true);
+    db.prepare('INSERT INTO slash_ended (start, height, round_id, proof_id, node) SELECT start, height, round_id, proof_id, node FROM slash_holds WHERE start = ?').run(EARLIER.start);
+    db.prepare('DELETE FROM slash_holds WHERE start = ?').run(EARLIER.start);
+  }
+  const seat = w.runs.get(A[0].hex);
+  await seat.pass();
+  assert.deepEqual(decodeSlashPayoutTable(fromHex(seat.served(startHex).release.table)).entries.map((e) => e.lossMsat), [100_000_000n]);
+});
+
 test('kanban #6243: an earlier bond whose start a reorg took back pays nothing: the later table pays the whole loss, and waits for no table of it', async () => {
   const bondTxid = 'b7'.repeat(32); let tip = START_HEIGHT + 1, back = false;
   const w = world({ tip: () => tip, txOut: async (txid) => (txid === EARLIER.start ? (back ? null : { confirmations: tip - EARLIER.height + 1 }) : txid === bondTxid && !back ? null : { confirmations: 1 }) });
