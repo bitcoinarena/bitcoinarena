@@ -10,22 +10,74 @@ import { decodeRoundContract, decodeEntryContract, entryFederation } from '../..
 import { runsPocketRule, networkOf } from '../../arena-protocol/src/constants.js';
 import { lockFieldsFromJson } from '../../arena-protocol/src/stake-lock.js';
 import { namedClaimKeys, arenaLockContractId, arenaLockMatchesEntry, lockStallBlocks } from '../../arena-protocol/src/arena-lock.js';
-import { pocketLockedDigest, pocketLockedStands } from '../../arena-protocol/src/pocket.js';
+import { pocketLockedDigest, pocketLockedAskDigest, pocketLockedStands } from '../../arena-protocol/src/pocket.js';
+import { rateCallerOf } from './pocket-door.js';
 
-/** The locks shown to this seat that it checks with a federation at once, and how long it takes none again from a seat whose lock for that player failed. */
-const SHOWN_AT_ONCE = 4, SHOWN_AGAIN_MS = 60000;
+/**
+ * The locks one seat shows that are checked with a federation at once, how many of its may fail in a minute, and how long it is not taken at its word
+ * again for a player whose lock failed. Each is counted per showing seat, so one that makes locks up takes no lookup from the others.
+ */
+const SHOWN_AT_ONCE = 4, SHOWN_FAIL_MOST = 60, SHOWN_AGAIN_MS = 60000;
+/** What one seat of the census may ask here in a minute: a gathering asks a seat at most four times (SHOWN_AMOUNTS and one), and STATEMENTS_GAP_MS spaces them. */
+export const SEAT_ASKS_PER_MINUTE = 1200;
+/** An ask signed longer ago than this counts as a stranger's, and an address that sent so many badly signed ones has no more read in that minute. */
+const ASK_FRESH_MS = 120000, BAD_ASKS_PER_MINUTE = 60;
+/** The gap between two gatherings of one seat, how many run at once, and how long one goes on without a seat that did not answer in time. */
+export const STATEMENTS_GAP_MS = 200;
+const STATEMENTS_AT_ONCE = 8, SILENT_MS = 30000;
+/** A seat that is busy is asked again after what it named, but no sooner than this. */
+const BUSY_LEAST_MS = 5000;
 /** The amounts one gathering shows to the seats that signed less: two dishonest seats can name two that no federation holds. */
 const SHOWN_AMOUNTS = 3;
 
 const isHex = (x, bytes) => typeof x === 'string' && x.length === bytes * 2 && /^[0-9a-f]*$/.test(x);
 const amountOf = (stake, fee) => [stake, fee].reduce((sum, f) => sum + (f ? BigInt(f.amountMsat) : 0n), 0n);
 
+/** So many a minute for each key: `left(key)` how long until it has one again (0: now), `take(key)` uses one. */
+export function minuteBudget(most, { now = Date.now, keys = 4096 } = {}) {
+  const used = new Map();
+  const of = (key) => { const u = used.get(key); return u && now() - u.fromMs < 60000 ? u : null; };
+  return {
+    left(key) { const u = of(key); return u && u.n >= most ? u.fromMs + 60000 - now() : 0; },
+    take(key) {
+      const u = of(key);
+      if (u) { u.n++; return; }
+      used.delete(key);
+      if (used.size >= keys) used.delete(used.keys().next().value);
+      used.set(key, { fromMs: now(), n: 1 });
+    },
+  };
+}
+
+/**
+ * WHOSE ASK IT IS at POST /pocket-locked: a census seat's own, signed for this seat, has a budget by its key; any other counts by its address (`stranger`,
+ * an address limiter). `isSeat(key hex)`. -> { ok } or { ok: false, againMs }
+ */
+export function createAskDoor({ me, isSeat, stranger, verify, now = Date.now }) {
+  const seats = minuteBudget(SEAT_ASKS_PER_MINUTE, { now }), bad = minuteBudget(BAD_ASKS_PER_MINUTE, { now });
+  return function admits(address, o) {
+    const who = rateCallerOf(address);
+    const a = o?.asker, seat = String(a?.seat || '').toLowerCase();
+    if (a && !bad.left(who) && isHex(seat, 32) && isHex(a.sig, 64) && isHex(o.round, 32) && isHex(o.player, 32) && Number.isSafeInteger(a.atMs) && Math.abs(now() - a.atMs) <= ASK_FRESH_MS && isSeat(seat)) {
+      if (verify(fromHex(a.sig), pocketLockedAskDigest({ to: me, round: o.round, player: o.player, atMs: a.atMs }), fromHex(seat))) {
+        const againMs = seats.left(seat);
+        if (!againMs) seats.take(seat);
+        return againMs ? { ok: false, againMs } : { ok: true };
+      }
+      bad.take(who);
+    }
+    return stranger.allow(address) ? { ok: true } : { ok: false, againMs: 60000 };
+  };
+}
+
 /**
  * `round` the seat's Round, `sign(digest)` its key, `portOf(federation id)` the federation's port or null, `verify(sig, digest, key)`.
  */
 export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetch, now = Date.now, askMs = 5000 }) {
   const me = toHex(round.pubkey);
-  const checking = new Set(), failed = new Map();   // "round:player" being checked; "round:player:seat" -> when what that seat showed last failed
+  // "round:player" being checked -> the seat that showed it; "round:player:seat" -> when what that seat showed last failed; each seat's failures of a minute
+  const checking = new Map(), failed = new Map(), failures = minuteBudget(SHOWN_FAIL_MOST, { now });
+  const silent = new Map();   // seat -> when it last did not answer in time
 
   /** The most this seat verified for that player in that round, and the entry and locks it rests on (none where another seat showed them). */
   function verified(rid, player) {
@@ -59,11 +111,12 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
 
   async function takeShown(contract, rid, player, shown) {
     const seat = String(shown.seat || ''), key = `${toHex(rid)}:${toHex(player)}`, from = `${key}:${seat}`;
-    if (checking.has(key) || checking.size >= SHOWN_AT_ONCE || now() - failed.get(from) < SHOWN_AGAIN_MS) return;
+    if (checking.has(key) || now() - failed.get(from) < SHOWN_AGAIN_MS || failures.left(seat)) return;
+    if ([...checking.values()].filter((s) => s === seat).length >= SHOWN_AT_ONCE) return;
     // only another seat of the round has a lock looked up at the federation, so no stranger does
     if (seat === me || !contract.nodes.some((k) => toHex(k) === seat) || !isHex(shown.sig, 64) || !/^\d{1,19}$/.test(String(shown.amountMsat)) || !shown.lock) return;
     if (!verify(fromHex(shown.sig), pocketLockedDigest({ networkId: contract.networkId, round: rid, player, amountMsat: shown.amountMsat }), fromHex(seat))) return;
-    checking.add(key);
+    checking.set(key, seat);
     let good = false;
     try { good = await holds(contract, rid, player, shown); } catch { good = false; } finally { checking.delete(key); }
     if (good) {
@@ -72,6 +125,7 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
     }
     if (failed.size >= 4096) failed.delete(failed.keys().next().value);
     failed.set(from, now());
+    failures.take(seat);
   }
 
   /**
@@ -92,25 +146,38 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
   }
 
   /**
-   * The statement with the largest amount the round's seats sign now. `t` { round, player, hoster (hex), networkId, seats (keys), need }, `bases` seat hex ->
-   * its address. -> { amountMsat, sigs } or null
+   * The statement with the largest amount the round's seats sign now. `t` { round, player, hoster (hex), networkId, seatings: [{ nodes, need, seating? }] },
+   * `bases` seat hex -> its address. Every seat of any seating is asked, and it stands where one seating bears it.
+   * -> { locked: { amountMsat, sigs, seating? } or null, againMs? }: `againMs` where a seat was too busy to answer
    */
   async function gather(t, bases) {
-    const about = { networkId: t.networkId, round: t.round, player: t.player, hoster: t.hoster, seats: t.seats, need: t.need, verify };
-    const seats = [...new Set(t.seats.map((k) => toHex(k)))].filter((k) => k !== t.hoster && (k === me || bases.get(k)));
+    const about = { networkId: t.networkId, round: t.round, player: t.player, hoster: t.hoster, verify };
+    const seats = [...new Set(t.seatings.flatMap((s) => s.nodes.map((k) => (typeof k === 'string' ? k : toHex(k)))))]
+      .filter((k) => k !== t.hoster && (k === me || (bases.get(k) && !(now() - silent.get(k) < SILENT_MS))));
     const words = new Map(), said = new Map();   // seat -> its last word; amount -> every seat's signature over it
+    let againMs = 0;
+    const answer = async (seat, o, waitMs) => {
+      if (seat === me) return (await word(o)).body;
+      const atMs = Math.floor(now()), sig = toHex(sign(pocketLockedAskDigest({ to: seat, round: t.round, player: t.player, atMs })));
+      const r = await fetchFn(`${bases.get(seat)}/pocket-locked`, { method: 'POST', body: JSON.stringify({ ...o, asker: { seat: me, atMs, sig } }), signal: AbortSignal.timeout(waitMs) });
+      const got = await r.json();
+      silent.delete(seat);
+      // busy is no answer and no silence: it says when to come back
+      if (r.status === 429) againMs = Math.max(againMs, BUSY_LEAST_MS, Math.min(Number(got.againMs) || 0, 60000));
+      return got;
+    };
     const ask = async (seat, shown) => {
       try {
-        const o = { round: t.round, player: t.player, ...(shown && { shown }) };
-        const got = seat === me ? (await word(o)).body : await (await fetchFn(`${bases.get(seat)}/pocket-locked`, { method: 'POST', body: JSON.stringify(o), signal: AbortSignal.timeout(shown ? 4 * askMs : askMs) })).json();
+        const got = await answer(seat, { round: t.round, player: t.player, ...(shown && { shown }) }, shown ? 4 * askMs : askMs);
         if (!got.ok || !/^\d{1,19}$/.test(String(got.amountMsat)) || !verify(fromHex(String(got.sig)), pocketLockedDigest({ ...about, amountMsat: got.amountMsat }), fromHex(seat))) return;
         words.set(seat, { ...got, seat });
         said.set(got.amountMsat, [...(said.get(got.amountMsat) || []), { seat, sig: got.sig }]);
-      } catch { /* a silent seat */ }
+      } catch (e) { if (e?.name === 'TimeoutError' && !shown) silent.set(seat, now()); }
     };
     const best = () => {
-      const stand = [...said].map(([amountMsat, sigs]) => pocketLockedStands({ amountMsat, sigs }, about)).filter((s) => s.ok).sort((a, b) => (BigInt(a.amountMsat) > BigInt(b.amountMsat) ? -1 : 1));
-      return stand.length ? { amountMsat: stand[0].amountMsat, sigs: stand[0].sigs } : null;
+      const stand = [...said].flatMap(([amountMsat, sigs]) => t.seatings.map(({ nodes, need, seating }) => ({ ...pocketLockedStands({ amountMsat, sigs }, { ...about, seats: nodes, need }), seating })))
+        .filter((s) => s.ok).sort((a, b) => (BigInt(a.amountMsat) > BigInt(b.amountMsat) ? -1 : 1));
+      return stand.length ? { amountMsat: stand[0].amountMsat, sigs: stand[0].sigs, ...(stand[0].seating && { seating: stand[0].seating }) } : null;
     };
     await Promise.all(seats.map((s) => ask(s)));
     const larger = (a, b) => BigInt(a.amountMsat) > BigInt(b?.amountMsat ?? -1);
@@ -121,35 +188,44 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
       shown.add(w.amountMsat);
       await Promise.all(seats.filter((s) => larger(w, words.get(s))).map((s) => ask(s, { seat: w.seat, amountMsat: w.amountMsat, sig: w.sig, lock: w.lock })));
     }
-    return best();
+    return { locked: best(), ...(againMs && { againMs }) };
   }
 
   return { word, gather, verifiedMsat: (rid, player) => verified(rid, player).msat };
 }
 
 /**
- * WHO GATHERS A STATEMENT AGAIN, AND WHEN: `seek(proof hex, ticket id)` -> null once there is nothing left to gather, or the earliest time to try again.
- * A minute after the first try, then twice as long each time up to an hour, at most eight at once.
+ * WHO GATHERS A STATEMENT AGAIN, AND WHEN: `seek(proof hex, ticket id)` -> null once there is nothing left to gather, the earliest time to try again, or
+ * { againMs } where a seat was busy: then after that, however often. Else a minute after the first try, then twice as long each time up to an hour.
+ * One starts every STATEMENTS_GAP_MS at most, so a seat's asks stay under what every other seat gives it (SEAT_ASKS_PER_MINUTE).
  */
-export function createStatementSeeker({ seek, firstMs = 60000, mostMs = 3600000, now = Date.now }) {
+export function createStatementSeeker({ seek, firstMs = 60000, mostMs = 3600000, gapMs = STATEMENTS_GAP_MS, now = Date.now }) {
   const due = new Map();   // ticket id -> { proofHex, atMs, tries, busy }
-  let busy = 0, stopped = false;
+  let busy = 0, stopped = false, startedMs = -Infinity, soon = null;
   async function run(id, d) {
     d.busy = true; busy++;
     const next = await Promise.resolve(seek(d.proofHex, id)).catch(() => 0);
     busy--; d.busy = false;
     if (next === null) due.delete(id);
+    else if (next.againMs) d.atMs = now() + next.againMs;
     else { d.atMs = Math.max(next, now() + Math.min(mostMs, firstMs * 2 ** d.tries)); d.tries = next > now() ? 0 : d.tries + 1; }
     kick();
   }
   function kick() {
-    if (stopped) return;
-    for (const [id, d] of due) { if (busy >= 8) return; if (!d.busy && d.atMs <= now()) run(id, d); }
+    if (stopped || soon || busy >= STATEMENTS_AT_ONCE) return;
+    for (const [id, d] of due) {
+      if (d.busy || d.atMs > now()) continue;
+      const waitMs = startedMs + gapMs - now();
+      if (waitMs > 0) { soon = setTimeout(() => { soon = null; kick(); }, waitMs); if (soon.unref) soon.unref(); return; }
+      startedMs = now();
+      run(id, d);
+      if (busy >= STATEMENTS_AT_ONCE) return;
+    }
   }
   const timer = setInterval(kick, Math.min(5000, firstMs));
   if (timer.unref) timer.unref();
   return {
     want(proofHex, id) { if (!due.has(id)) due.set(id, { proofHex, atMs: now(), tries: 0, busy: false }); kick(); },
-    stop() { stopped = true; clearInterval(timer); },
+    stop() { stopped = true; clearInterval(timer); clearTimeout(soon); },
   };
 }

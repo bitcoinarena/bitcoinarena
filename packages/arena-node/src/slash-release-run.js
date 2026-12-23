@@ -536,7 +536,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     const request = { kind: 'fallback', start: info.start, proof: toHex(info.bytes), tableId: toHex(b.tableId), ...(b.claims && { claims: b.claims }) };
     const own = heldKey(e.advert.censusKey) ? signer() : null;
     const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: e.advert.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), own, fetchFn });
-    if (!got.ok) return got;
+    if (!got.ok) { if (b.claims && servedFileClaims) await servedFileClaims.learn(toHex(info.proofId), got.refused || []); return got; }
     const { raw, txid } = signedHoldSpend({ spend: b.spend, witness: fallbackWitness({ hold, signature: got.signature }) });
     let sent;
     try { sent = String(await send(toHex(raw))); } catch (e2) {
@@ -568,8 +568,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     const b = await fallbackBuild({ e, info, hold: got.hold, verdict, entries, asked: took?.asked });
     if (!b.ok) return b;
     if (toHex(b.tableId) !== String(request.tableId)) {
-      const why = took && servedFileClaims.refusal(toHex(info.proofId), b.claims || [], took);
-      return { ok: false, why: why || `this seat's own table is ${toHex(b.tableId).slice(0, 16)}, not ${String(request.tableId).slice(0, 16)}` };
+      const refusal = took && servedFileClaims.refusal(toHex(info.proofId), b.claims || [], took);
+      return { ok: false, ...(refusal || { why: `this seat's own table is ${toHex(b.tableId).slice(0, 16)}, not ${String(request.tableId).slice(0, 16)}` }) };
     }
     keepSpend(info.start, 'fallback', b, null);
     return { ok: true, digest: b.digest, publicKey: e.advert.censusKey };

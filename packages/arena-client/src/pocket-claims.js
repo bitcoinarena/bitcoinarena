@@ -14,7 +14,9 @@
 //      time until two took it (one may say so and drop it); where none is named, every seat the page knows, as before.
 //      WHAT WAS LOCKED (spec ruling 19517 on #6149): the claim carries the round's seats' statement of what the player locked, asked for as it is filed
 //      (POST /pocket-locked to the seats that signed the ticket). Without one it is filed all the same: the seats gather it and the claim waits,
-//      which its row says (`waits`).
+//      which its row says (`state`).
+//   4. it asks the seats how each claim stands (GET /slash-payout?ticket=), also without filing (`file: false`), so the player reads that a claim waits
+//      or was left out whenever the page is opened again: nothing about it is kept in the browser.
 // Below protocol 42 no seat signs a ticket, so there is nothing to claim and nothing is sent.
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { playerSecretFor, identitySecretFor } from '../../arena-protocol/src/player-key.js';
@@ -82,12 +84,50 @@ async function postClaim(fetcher, bases, census, body, ms) {
   return answers;
 }
 
+const TICKETS_PER_ASK = 64;
+/** What a claim comes to, the worst first: of two states as many seats name, the player is told the worse. */
+const CLAIM_STATES = ['left out', 'waiting', 'small', 'nothing lost', 'behind', 'listed'];
+/** How the seats say the claims on one slash stand: ticket id -> the state most of them name. A ticket no seat holds a claim for is not in it. */
+async function statesOf(fetcher, bases, proof, tickets, ms) {
+  const said = new Map();   // ticket -> state -> how many seats
+  for (let i = 0; i < tickets.length; i += TICKETS_PER_ASK) {
+    const some = tickets.slice(i, i + TICKETS_PER_ASK);
+    await Promise.all(bases.map(async (s) => {
+      const j = await getJson(fetcher, `${s.base}/slash-payout?proof=${proof}&ticket=${some.join(',')}`, ms);
+      for (const { ticket, state } of new Map((j && Array.isArray(j.claims) ? j.claims : []).map((c) => [c && c.ticket, c || {}])).values()) {
+        if (!some.includes(ticket) || !CLAIM_STATES.includes(state)) continue;
+        if (!said.has(ticket)) said.set(ticket, new Map());
+        said.get(ticket).set(state, (said.get(ticket).get(state) || 0) + 1);
+      }
+    }));
+  }
+  return new Map([...said].map(([ticket, by]) => [ticket, [...by].sort((a, b) => b[1] - a[1] || CLAIM_STATES.indexOf(a[0]) - CLAIM_STATES.indexOf(b[0]))[0][0]]));
+}
+
+/** What the page tells the player about its claims (`r` claimPocketsAfterSlash's answer). A claim that waits or was left out is never called taken or paid. */
+export function claimWords(r) {
+  if (!r.slashes) return 'No node is slashed for a foreign file.';
+  const n = (state) => r.claims.filter((c) => c.state === state).length, open = r.claims.filter((c) => !c.state);
+  const of = (count, one, many) => (count === 1 ? `1 claim ${one}` : `${count} claims ${many}`);
+  const lines = [
+    n('listed') && `${of(n('listed'), 'is', 'are')} in the payout: paid on chain to your wallet's payout key at its turn.`,
+    n('behind') && `${of(n('behind'), 'is', 'are')} held by the seats and not in the payout now: another claim of yours or an earlier one comes first.`,
+    n('waiting') && `${of(n('waiting'), 'waits and is', 'wait and are')} not paid yet: too few seats of the round have signed what you locked there. The seats keep asking them; look here again later.`,
+    n('left out') && `${of(n('left out'), 'was', 'were')} left out of the payout and not paid: too few seats of the round signed what you locked there before the claims closed.`,
+    n('nothing lost') && `${of(n('nothing lost'), 'is', 'are')} worth nothing: all of the ticket reached the round.`,
+    n('small') && `${of(n('small'), 'is', 'are')} too small to be paid on chain.`,
+    open.length && (open.every((c) => c.unfiled) ? `${open.length} ticket(s) of yours at a slashed node are not claimed yet.` : `${of(open.length, 'was', 'were')} not taken: ${open.find((c) => c.why)?.why || 'no seat answered'}`),
+  ].filter(Boolean);
+  return lines.join(' ') || 'No open ticket of yours at a slashed node.';
+}
+
 /**
  * `seed` the player's seed (32 bytes); `curve` { pointX, signSchnorr, verify }; `seats` [{ base, pubkey hex }] census seats to ask (never the
  * slashed node alone); `need(roundHex)` the threshold of a ticket's round (default: a majority of the seats that answered for it is not enough -
- * the caller names it; 5 for a 7-seat round). -> { slashes, claims: [{ node, slash, ticket, status, why, waits? }] }.
+ * the caller names it; 5 for a 7-seat round). `file` false: nothing is filed, only read. -> { slashes, claims: [{ node, slash, ticket, status, why, state?,
+ * unfiled? }] }: `state` one of CLAIM_STATES, `unfiled` a ticket no seat holds a claim for.
  */
-export async function claimPocketsAfterSlash({ seed, curve, seats, fetcher = fetch, need = () => 5, ms = 8000 }) {
+export async function claimPocketsAfterSlash({ seed, curve, seats, fetcher = fetch, need = () => 5, ms = 8000, file = true }) {
   if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new Error('claims are made by the login page\'s own seed');
   const bases = (seats || []).filter((s) => s && s.base);
   // 1. the slashes: a proof any seat holds with slashed true (each seat judged it itself, version 42 in force)
@@ -107,8 +147,8 @@ export async function claimPocketsAfterSlash({ seed, curve, seats, fetcher = fet
   for (const [node, proofs] of slashes) {
     const secret = pocketClaimSecret(seed, fromHex(node)), claimHex = toHex(curve.pointX(secret));
     // 2. this player's tickets at that node, each with every seat's signature
-    const byId = new Map();
-    await Promise.all(bases.filter((s) => String(s.pubkey || '').toLowerCase() !== node).map(async (s) => {
+    const byId = new Map(), others = bases.filter((s) => String(s.pubkey || '').toLowerCase() !== node);
+    await Promise.all(others.map(async (s) => {
       const j = await getJson(fetcher, `${s.base}/pocket-tickets?claim=${claimHex}`, ms);
       for (const t of (j && Array.isArray(j.tickets) ? j.tickets : [])) {
         let tk; try { tk = pocketTicketFromJson(t.ticket); } catch { continue; }
@@ -118,6 +158,13 @@ export async function claimPocketsAfterSlash({ seed, curve, seats, fetcher = fet
         if (HEX64.test(String(t.seat)) && /^[0-9a-f]{128}$/.test(String(t.sig))) byId.get(id).sigs.push({ seat: String(t.seat), sig: String(t.sig) });
       }
     }));
+    if (!file) {
+      for (const slash of proofs) {
+        const states = await statesOf(fetcher, others, slash, [...byId.keys()], ms);
+        for (const id of byId.keys()) claims.push({ node, slash, ticket: id, status: null, why: null, ...(states.has(id) ? { state: states.get(id) } : { unfiled: true }) });
+      }
+      continue;
+    }
     // 3. one claim per ticket and slash, to the seats of the slash (they gossip it too)
     for (const [id, t] of byId) {
       const seatsOfTicket = t.sigs.map((x) => x.seat);
@@ -136,8 +183,13 @@ export async function claimPocketsAfterSlash({ seed, curve, seats, fetcher = fet
         if (!censuses.has(slash)) censuses.set(slash, await censusOf(fetcher, bases, slash, node, ms));
         const answers = await postClaim(fetcher, bases, censuses.get(slash), body, ms);
         const took = answers.find((a) => a.status === 201 || a.status === 200);
-        claims.push({ node, slash, ticket: id, status: took ? took.status : (answers[0] && answers[0].status), why: took ? null : [...new Set(answers.map((a) => a.why).filter(Boolean))].slice(0, 2).join(' | ') || 'no seat took it', ...(took && took.waits && { waits: took.waits }) });
+        claims.push({ node, slash, ticket: id, status: took ? took.status : (answers[0] && answers[0].status), why: took ? null : [...new Set(answers.map((a) => a.why).filter(Boolean))].slice(0, 2).join(' | ') || 'no seat took it', ...(took && { state: took.waits ? 'waiting' : 'listed' }) });
       }
+    }
+    // 4. how each stands: a claim filed again after the window's end is refused at the door, and was paid or left out all the same
+    for (const slash of proofs) {
+      const mine = claims.filter((c) => c.slash === slash && c.node === node), states = await statesOf(fetcher, others, slash, mine.map((c) => c.ticket), ms);
+      for (const c of mine) if (states.has(c.ticket)) c.state = states.get(c.ticket);
     }
   }
   return { slashes: slashes.size, claims, payTo };

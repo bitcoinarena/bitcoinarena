@@ -2349,15 +2349,23 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   another seat"), and the page takes it to the seats GET /slash-seats names. A census not readable yet: 503, ask again. A reorg that moves
   the marker to another block gives another census: every claim held for the slash is then judged again, and a stamp that no longer counts
   is replaced by this seat's own if it is in the new census. Otherwise the claim is void here until a seat of the new census passes on its own.
+  The judging gives the loop back every 20 ms. A claim taken while the marker moves is judged again before it is kept (503 if it moves on).
 - A seat that does not hold the ticket's round asks a census seat that signed the ticket, and takes it only if the round id binds it (a series
-  round: only as a series held here derives it) and its seats stand by its own draw: a round some reserve seats sit on comes with its seating
-  certificate, which this seat checks. So a ticket signed with a reserve seat's key stands at every holder or at none. A seat that heard a ticket keeps its round 61 days past
-  the ticket's expiry (pocket_rounds, at most 100,000 rounds per gossiping seat).
+  round: only as a series held here derives it). A seat that heard a ticket keeps its round 61 days past the ticket's expiry (pocket_rounds, at
+  most 100,000 rounds per gossiping seat).
+- WHOSE SIGNATURES COUNT (ticket-seats.js): nothing in a round names its seating. A table's round sits by the table's first certificate or by any
+  check-in up to its own index, whichever stood when its entries came. An honest seat signs only for a round it sits on, so a ticket, and a
+  statement, stands where a threshold of ONE seating signed it, and every seating the draw bears counts: the draw's first seats, each one a
+  certificate shows, a table's early reseat as this seat drew it. No certificate replaces another, and none is preferred for being newer. A claim
+  carries the certificate its ticket stands under, and its statement's where that is another, so every holder judges the same bytes. What a
+  holder cannot judge it asks of every drawn seat that signed, each at most once a minute. A round this seat holds itself stands by its row too.
+  - LIMIT: a round seated by an early reseat has no certificate: a holder that does not write that table refuses its ticket.
 - Two claims for one ticket (kanban #6149): the earlier stamped time is kept, and of two stamped at the same time the lower payTo. Every
   seat passes on each claim it keeps, whoever sent it, at most once a second per ticket, so the seats converge and the passing ends.
 - A signing request (fallback and every payout) carries the claims the asker's list rests on. A holder takes each through the claim
   door's checks, and requires of its own only what it has held for 2 minutes: a claim shown to it just before it signs does not stop the
-  payout. What the asker's list lacks or has worse it passes on, and does not sign (served-file-claims.js, model spec/tla/slash-claims).
+  payout. What the asker's list lacks or has worse it hands back in the refusal (at most 16 claims, the asker takes them through its own door and
+  asks again next time) and passes on, and does not sign (served-file-claims.js, model spec/tla/slash-claims).
   A request that names a ticket twice or more than 2,001 claims is not signed. A claim under its dust floor is in no
   list and no request, and one spend pays at most 1,000 claims (the rest in the next batch).
 - WHAT WAS LOCKED (spec ruling 19517, pocket-locked.js, model spec/tla/slash-locked): a claim is worth the ticket's amount less what the
@@ -2367,15 +2375,20 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
     a statement too. Of two statements the larger amount counts, whichever claim row wins, so a holder may exchange one without the other.
   - States of a claim: waiting (no statement: in no list, named in `waiting` of GET /slash-payout) -> stated -> paid or shared. Stated with
     all of it locked: nothing is owed, and the row stays, so a repeat is answered the same. Waiting at the closing list: left out, named.
+  - What the player reads (pocket-claims.js claimWords, from GET /slash-payout?ticket= at each opening of wallet.html, the state most seats name):
+    listed, waiting and not paid yet, left out and not paid, behind another claim, too small, nothing lost, not claimed yet.
   - The page asks at filing; else the seat that took the claim, and each holder that sits on the round, asks at once, then after a minute and
-    twice as long each time up to an hour, over restarts too (at most 8 gatherings at once).
+    twice as long each time up to an hour, over restarts too (at most 8 gatherings at once, one started every 0.2 s).
+  - A census seat's ask is signed for the seat it asks and counted against its own 1,200 a minute; every other ask against its address (60). 429
+    names `againMs`: the seat is busy, not silent, and is asked again then, without the longer waits. A seat that did not answer in 5 s is
+    left out of the gatherings of the next 30 s.
   - Seats that verified different things: a seat that signed less is shown the lock of one that signed more, asks the federation itself,
-    keeps the amount (pocket_locks_shown) and signs it from then on. Only another seat's signed word starts such a lookup, at most 4 at
-    once, and for one player and one showing seat not again for a minute after a failure.
+    keeps the amount (pocket_locks_shown) and signs it from then on. Only another seat's signed word starts such a lookup, for each
+    showing seat at most 4 at once and 60 failed ones a minute, and for one player and one showing seat not again for a minute after a failure.
   - LIMIT, silence: three of seven seats silent until the window closes, or two when the hoster itself sat on the round. The claim is left out.
   - LIMIT, split: a lock some seats verified and others did not, already gone from the federation (settled or refunded), with too few seats on
     either amount. The claim waits and is left out at the close.
-  - Locks, entries and tickets of a round are not pruned while a ticket's round is kept (61 days past its expiry), longer than the 31 days a
+  - Locks, entries, amounts shown (pocket_locks_shown) and tickets of a round are not pruned while a ticket's round is kept (61 days past its expiry), longer than the 31 days a
     slash can need them.
 - THE CLOSING list (window over) is built and signed only from the window's end plus 4 minutes by the seat's own clock, fallback and payout: no
   batch follows it, and the chain's time may run ahead. A wrong clock delays that seat only, by as much as it is wrong.

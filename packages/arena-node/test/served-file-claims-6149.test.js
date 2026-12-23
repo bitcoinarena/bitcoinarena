@@ -25,8 +25,8 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { encodeRoundContract, encodeEntryContract, decodeEntryContract, decodeRoundContract, roundId, entryId } from '../../arena-protocol/src/contracts.js';
 import { contractFor } from './window-fixture.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
-import { slashClaimDigest, slashClaimTimeDigest } from '../../arena-protocol/src/served-file.js';
-import { pocketTicketId, pocketTicketToJson, pocketTicketFromJson, pocketTicketStands, pocketLockedDigest } from '../../arena-protocol/src/pocket.js';
+import { slashClaimDigest, slashClaimTimeDigest, slashPayoutDigest } from '../../arena-protocol/src/served-file.js';
+import { pocketTicketId, pocketTicketToJson, pocketTicketFromJson, pocketTicketStands, pocketLockedDigest, pocketLockedAskDigest } from '../../arena-protocol/src/pocket.js';
 import { arenaLockFor, arenaLockContractId, arenaLockFieldsToJson, fallbackAfterFor, namedClaimKeys } from '../../arena-protocol/src/arena-lock.js';
 import { encodeSeatingCertificate, seatingId, signSeatingBound, signSeen } from '../../arena-protocol/src/seating.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -325,7 +325,7 @@ describe('the claims against a slashed hoster', { concurrency: true }, () => {
       await missing(s, 0, () => s.post(1, b(payToOf(2))));
       assert.equal(s.bookOf(0).length, 1, 'the asker missed it');
       assert.equal(await w.fallback(0), null);
-      for (const i of [1, 2, 3]) assert.match(w.asked[i][0], /^this seat holds a claim your list leaves out or has worse \(ticket [0-9a-f]{16}\), passed on$/);
+      for (const i of [1, 2, 3]) assert.match(w.asked[i][0], /^this seat holds a claim your list leaves out or has worse \(ticket [0-9a-f]{16}\)$/);
       await s.quiet();
       assert.equal(s.bookOf(0).length, 2, 'the asker has it now');
       paid(await w.fallback(0), payToOf(1), payToOf(2));
@@ -809,9 +809,11 @@ describe('the round of a ticket a seat only heard', () => {
     const s = heardSeat();
     s.hear('ab'.repeat(32));
     s.later();
+    const shown = () => s.db.prepare('SELECT COUNT(*) AS n FROM pocket_locks_shown').get().n;
+    s.db.prepare('INSERT INTO pocket_locks_shown (round_id, player, amount_msat) VALUES (?, ?, ?)').run(roundId(decodeRoundContract(s.contract)), b32(8), '20000000');
     assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM pocket_tickets_heard WHERE round_id = ?').get(roundId(decodeRoundContract(s.contract))).n, 0, 'the heard row is gone');
-    assert.deepEqual([2, 29, 60].map((d) => s.prune(d)), [true, true, true]);
-    assert.equal(s.prune(63), false);
+    assert.deepEqual([2, 29, 60].map((d) => [s.prune(d), shown()]), [[true, 1], [true, 1], [true, 1]]);
+    assert.deepEqual([s.prune(63), shown()], [false, 0], 'what another seat showed of a lock goes with its round');
     assert.equal(s.marks(), 0);
     console.log(`6149 measured: a kept round is its contract of ${s.contract.length} bytes and a mark of one row`);
   });
@@ -836,18 +838,19 @@ describe('the round of a ticket a seat only heard', () => {
 /**
  * A round of protocol 42 whose seven seats are the first `inRound` of four real seats and scripted ones, a player's ticket of it at the slashed hoster, and the
  * four as holders of its claim. A scripted seat of `says` answers POST /pocket-locked with that amount in msat (null: it is silent); with `learns`
- * it signs a larger amount shown to it. `fed` is what the federation holds: "txid:index" of an outpoint -> a contract id.
+ * it signs a larger amount shown to it. `fed` is what the federation holds: "txid:index" of an outpoint -> a contract id; one in `hung` it answers for only at the close.
+ * `table` true: the round is number 20 of a table (rock-paper-scissors) whose series every seat holds.
  */
-async function lockedWorld({ inRound = 2, says = Array(5).fill(0n), learns = false, closesMs = T0 - 1000, settleMs = 300, slash = { confirmed: T0 }, name = 'locked' } = {}) {
-  const all = [], cuts = new Set(), fed = new Map(), asks = { federation: 0, words: 0 };
+async function lockedWorld({ inRound = 2, says = Array(5).fill(0n), learns = false, closesMs = T0 - 1000, settleMs = 300, slash = { confirmed: T0 }, table = false, name = 'locked' } = {}) {
+  const all = [], cuts = new Set(), fed = new Map(), hung = new Set(), releases = [], heldSeries = [], asks = { federation: 0, words: 0 };
   const scripted = says.map((_, i) => key(`${name}-scripted-${i}`)), amounts = [...says];
-  const port = { arenaStatus: async (o) => { asks.federation++; const id = fed.get(`${toHex(o.txid)}:${o.outIdx}`); return { blockCount: 100, stored: id ? { contractId: id } : null }; } };
-  let contract, cert = null;
+  const port = { arenaStatus: async (o) => { asks.federation++; const at = `${toHex(o.txid)}:${o.outIdx}`, id = fed.get(at); if (hung.has(at)) await new Promise((r) => { releases.push(r); }); return { blockCount: 100, stored: id ? { contractId: id } : null }; } };
+  let contract, certs = () => null;   // certs(i) { cert, index } what scripted seat i hands over as the round's seating
   const server = createServer((req, res) => {
     let b = ''; req.on('data', (x) => { b += x; }); req.on('end', () => {
       const [, at, door] = /^\/(\d)\/([a-z-]+)/.exec(req.url), i = Number(at), say = (status, body) => { res.writeHead(status); res.end(body); };
       if (door === 'round') return contract ? say(200, Buffer.from(contract)) : say(404, '');
-      if (door === 'seating') return cert ? say(200, JSON.stringify({ cert: toHex(cert), index: 0 })) : say(404, '');
+      if (door === 'seating') { const c = certs(i); return c ? say(200, JSON.stringify({ cert: toHex(c.cert), index: c.index })) : say(404, ''); }
       if (door !== 'pocket-locked' || amounts[i] === null) return say(503, '');
       asks.words++;
       const o = JSON.parse(b);
@@ -859,15 +862,19 @@ async function lockedWorld({ inRound = 2, says = Array(5).fill(0n), learns = fal
   const scriptedAt = (i) => `http://127.0.0.1:${server.address().port}/${i}`;
   const census = (i = -1) => [...all.filter((_, j) => j !== i).map((s) => ({ node: s.hex, base: s.base })), ...scripted.map((k, j) => ({ node: k.hex, base: scriptedAt(j) }))];
   for (let i = 0; i < 4; i++) {
-    const d = await serve(openStore(':memory:'), { port: 0, servedFileGiven: { claimSettleMs: settleMs, lockedRetryMs: 300, portOf: () => port,
+    const d = await serve(openStore(':memory:'), { port: 0, ...(table && { series: heldSeries, plugins: HOSTED }), servedFileGiven: { claimSettleMs: settleMs, lockedRetryMs: 300, portOf: () => port,
       censusAt: () => census(), peers: () => census(i).filter((p) => !cuts.has(`${i}>${all.findIndex((s) => s.hex === p.node)}`)),
       slashOf: (p) => (p === PROOF ? { id: PROOF, node: SLASHED.hex, offenceMs: slash.confirmed - 3600e3, slashMs: slash.confirmed, confirmedMs: slash.confirmed, escrowMsat: ESCROW_MSAT } : null) } });
     all.push({ d, hex: toHex(d.round.pubkey), base: `http://127.0.0.1:${d.port}`, sk: d.round.identity.secret, pub: d.round.pubkey });
   }
   const seated = [...all.slice(0, inRound), ...scripted].slice(0, 7);
-  contract = encodeRoundContract({ ...contractFor(seated.map((k) => k.pub), 600000n, ['http://127.0.0.1:1']), protocolVersion: 42, entryCloseMs: BigInt(closesMs) });
+  const base = { ...contractFor(seated.map((k) => k.pub), 600000n, ['http://127.0.0.1:1']), protocolVersion: 42, entryCloseMs: BigInt(closesMs) };
+  // a series not running yet, and handed over only now, so that no seat writes its rounds
+  const template = table && seriesTemplate({ ...base, gameId: RPS_TABLE }, seriesIndexAt(NETWORK_ID_REGTEST, Date.now()) + 3);
+  if (table) heldSeries.push(template);
+  contract = encodeRoundContract(table ? { ...seriesRound(template, 20), nodes: base.nodes } : base);
   const c = decodeRoundContract(contract), rid = roundId(c);
-  const draw = (keys) => { for (const x of all) x.d.roster.committeeFor = (id) => (toHex(id) === toHex(rid) ? { ok: true, committee: keys.slice(0, 7).map((k) => ({ pubkey: k.pub })), drawn: keys.map((k) => ({ pubkey: k.pub })) } : { ok: false }); };
+  const draw = (keys) => { for (const x of all) x.d.roster.committeeFor = (id) => (table || toHex(id) === toHex(rid) ? { ok: true, committee: keys.slice(0, 7).map((k) => ({ pubkey: k.pub })), drawn: keys.map((k) => ({ pubkey: k.pub })) } : { ok: false }); };
   draw(seated);
   const player = key(`${name}-player`), networkId = c.networkId;
   const wordOf = (k, msat, over = {}) => ({ seat: k.hex, sig: toHex(schnorr.sign(pocketLockedDigest({ networkId, round: rid, player: player.pub, amountMsat: msat, ...over }), k.sk)) });
@@ -896,6 +903,12 @@ async function lockedWorld({ inRound = 2, says = Array(5).fill(0n), learns = fal
   const payTo = payToOf(name), tid = pocketTicketId(ticket);
   const claim = (extra = {}, by = seated.slice(-5)) => ({ slash: PROOF, payTo, sig: toHex(schnorr.sign(slashClaimDigest({ slashId: PROOF, payTo }), player.sk)), ticket: pocketTicketToJson(ticket),
     sigs: by.map((k) => ({ seat: k.hex, sig: toHex(schnorr.sign(tid, k.sk)) })), ...extra });
+  /** Another player's ticket of the round, as a claim that comes with the statement of what it locked. */
+  const claimOfAnother = (tag, lockedMsat) => {
+    const p = key(tag), t = { ...ticket, player: p.pub, claimKey: p.pub }, id = pocketTicketId(t), to = payToOf(tag), by = seated.slice(-5);
+    return { payTo: to, body: { slash: PROOF, payTo: to, sig: toHex(schnorr.sign(slashClaimDigest({ slashId: PROOF, payTo: to }), p.sk)), ticket: pocketTicketToJson(t),
+      sigs: by.map((k) => ({ seat: k.hex, sig: toHex(schnorr.sign(id, k.sk)) })), locked: statement(lockedMsat, by, { player: p.pub }) } };
+  };
   const json = async (i, path, body) => { const r = await fetch(`${all[i].base}${path}`, body && { method: 'POST', body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) }; };
   const post = (i, body) => json(i, '/slash-claim', body);
   const views = () => Promise.all(all.map(async (_, i) => { const l = await json(i, `/slash-payout?proof=${PROOF}`); return { due: l.due.map((x) => `${x.payTo.slice(4, 10)} ${x.msat}`), waiting: l.waiting }; }));
@@ -910,9 +923,11 @@ async function lockedWorld({ inRound = 2, says = Array(5).fill(0n), learns = fal
     for (let i = 1; i < 4; i++) assert.deepEqual(v[i], v[0], `seat ${i} shows another list than seat 0`);
     return v[0];
   };
-  const close = async () => { await Promise.all(all.map((s) => s.d.close())); server.close(); };
-  return { all, seated, scripted, amounts, cuts, fed, asks, contract, rid, player, payTo, draw, wordOf, statement, lockOf, enter, holdAtFederation, claim, json, post, agree, views, close, setCert: (x) => { cert = x; } };
+  const close = async () => { for (const r of releases) r(); await Promise.all(all.map((s) => s.d.close())); server.close(); };
+  return { all, seated, scripted, amounts, cuts, fed, hung, asks, contract, rid, template, ticketId: toHex(tid), claimOfAnother, player, payTo, draw, wordOf, statement, lockOf, enter, holdAtFederation, claim, json, post, agree, views, close, setCert: (cert) => { certs = () => ({ cert, index: 0 }); }, setCerts: (of) => { certs = of; } };
 }
+/** A game whose rounds sit at tables (known-games.js): a table's seats are drawn once and seated again by check-ins. */
+const RPS_TABLE = fromHex('a75f54fd4f978a29ab6d39d9ef85c7adbe0576614634c679ae33d3e1c06164ea');
 const dueOf = (w, msat) => [`${w.payTo.slice(4, 10)} ${msat}`];
 
 describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }, () => {
@@ -935,8 +950,13 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
       const l = w.lockOf(20_000_000n);
       for (const i of [0, 1]) w.enter(i, l);
       for (const i of [0, 1, 2, 3]) await w.post(i, w.claim());
-      await w.agree((v) => !v.waiting.length);
-      for (const i of [0, 1, 2, 3]) assert.deepEqual([(await w.post(i, w.claim())).status, (await w.views())[i]], [409, { due: [], waiting: [] }]);
+      const other = w.claimOfAnother('locked-whole-other', 0n), due = [`${other.payTo.slice(4, 10)} 20000000`];
+      assert.equal((await w.post(1, other.body)).status, 201);
+      await w.agree((v) => !v.waiting.length && v.due.length);
+      for (const i of [0, 1, 2, 3]) assert.deepEqual([(await w.post(i, w.claim())).status, (await w.views())[i]], [409, { due, waiting: [] }]);
+      const tx = await holders(w).fallback(2);
+      paid(tx, other.payTo);
+      assert.ok(!tx.outputs.includes(w.payTo), 'and nothing to the player that lost nothing');
     } finally { await w.close(); }
   });
 
@@ -968,10 +988,18 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
       const asked = w.asks.words;
       const day = 86400e3;
       slash.confirmed = T0 - 30 * day - 600e3;
-      assert.match((await w.views())[0].waiting[0].why, /^left out of the closing payout/);
+      const stateAt = async (i) => (await w.json(i, `/slash-payout?proof=${PROOF}&ticket=${w.ticketId}`)).claims;
+      for (const i of [0, 1, 2, 3]) {
+        const list = await w.json(i, `/slash-payout?proof=${PROOF}&ticket=${w.ticketId}`);
+        assert.match(list.waiting[0].why, /^left out of the closing payout/);
+        assert.deepEqual([list.due, list.reservesMsat, list.claims], [[], String(ESCROW_MSAT), [{ ticket: w.ticketId, state: 'left out' }]], 'the closing list pays nobody and all of it to the reserves');
+        assert.ok(schnorr.verify(fromHex(list.sig), slashPayoutDigest({ slashId: PROOF, due: [], reservesMsat: ESCROW_MSAT }), fromHex(list.signer)), 'signed so');
+      }
       slash.confirmed = T0;
+      assert.deepEqual(await stateAt(0), [{ ticket: w.ticketId, state: 'waiting' }]);
       w.amounts[1] = 0n; w.amounts[2] = 0n;
       assert.deepEqual((await w.agree((v) => v.due.length)).due, dueOf(w, 20_000_000), 'nobody filed it again');
+      assert.deepEqual(await stateAt(3), [{ ticket: w.ticketId, state: 'listed' }]);
       console.log(`6149 measured: ${asked} asks answered while it waited, retries every 0.3 s here`);
     } finally { await w.close(); }
   });
@@ -1057,6 +1085,8 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
       const run = holders(late);
       assert.equal(await run.fallback(0), null);
       assert.match(run.asked[1][0], /^this seat holds a claim your list leaves out or has worse/);
+      assert.deepEqual((await late.views())[0].due, dueOf(late, 15_000_000), 'nobody can pass it on to the asker: it took the larger statement from the refusal');
+      paid(await run.fallback(0), late.payTo);
       const hooks = late.all[1].d.servedFileHooks, held = hooks.payoutOf(PROOF, ESCROW_MSAT, [], {}).claims[0];
       assert.equal((await hooks.claims.take(PROOF, [{ ...held, locked: { ...held.locked, amountMsat: '7' } }])).why, 'what a claim says was locked is not signed by its round\'s seats');
     } finally { await late.close(); }
@@ -1076,6 +1106,27 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
       assert.equal(w.asks.federation, 1, 'a seat whose lock failed is not looked up again within a minute');
       const codes = await Promise.all(Array.from({ length: 80 }, () => w.json(0, '/pocket-locked', about).then((r) => r.status)));
       assert.ok(codes.filter((x) => x === 429).length >= 20, `${codes.filter((x) => x === 429).length} of 80 refused`);
+      const atMs = Date.now(), ask = { to: w.all[0].hex, ...about, atMs }, by = w.scripted[0], asker = { seat: by.hex, atMs, sig: toHex(schnorr.sign(pocketLockedAskDigest(ask), by.sk)) };
+      assert.equal((await w.json(0, '/pocket-locked', { ...about, asker })).status, 200, 'a census seat\'s signed ask from that same address is answered');
+      assert.equal((await w.json(0, '/pocket-locked', { ...about, asker: { ...asker, seat: w.scripted[1].hex } })).status, 429, 'under another seat\'s name it is a stranger\'s');
+    } finally { await w.close(); }
+  });
+
+  test('a seat that shows made-up locks the federation is slow to deny takes no lookup from another seat\'s good one', async () => {
+    const w = await lockedWorld();
+    try {
+      const [liar, honest] = w.scripted, round = toHex(w.rid), msat = 15_000_000n, asked = [];
+      for (let n = 0; n < 5; n++) {
+        const of = key(`made-up-${n}`), l = w.lockOf(msat, { of, tag: `made-up-${n}` });
+        w.hung.add(`${toHex(l.outpoint.txid)}:0`);
+        asked.push(w.json(0, '/pocket-locked', { round, player: of.hex, shown: { seat: liar.hex, amountMsat: String(msat), sig: w.wordOf(liar, msat, { player: of.pub }).sig, lock: l.shown } }).catch(() => null));
+      }
+      for (const end = Date.now() + 5000; w.asks.federation < 4 && Date.now() < end;) await wait(20);
+      await wait(200);
+      assert.equal(w.asks.federation, 4, 'four of its lookups at once, the fifth none');
+      const good = w.lockOf(msat);
+      w.holdAtFederation(good);
+      assert.equal((await w.json(0, '/pocket-locked', { round, player: w.player.hex, shown: { seat: honest.hex, amountMsat: String(msat), sig: w.wordOf(honest, msat).sig, lock: good.shown } })).amountMsat, String(msat));
     } finally { await w.close(); }
   });
 });
@@ -1101,11 +1152,11 @@ test('a seat\'s word on a round full of strangers\' entries does not hold the lo
 
 describe('a round a reserve seat sat on (kanban #6149)', { concurrency: true }, () => {
   /** The seating certificate of these seats, as a protocol 42 round's seated seats sign it. */
-  const certify = (w, seats) => {
-    const s = { roundId: w.rid, role: 'settlement', seated: seats.map((k) => k.pub) };
+  const certify = (w, seats, rid = w.rid) => {
+    const s = { roundId: rid, role: 'settlement', seated: seats.map((k) => k.pub) };
     const seating = seatingId(s), signed = (k) => (d) => schnorr.sign(d, k.sk), present = seats.map((k) => k.pub);
     return encodeSeatingCertificate({ ...s, signatures: seats.map((k) => ({ nodePubkey: k.pub, signature: signSeatingBound(s, signed(k)) })),
-      seen: [{ present, leftOut: [], signatures: seats.map((k) => ({ nodePubkey: k.pub, signature: signSeen({ roundId: w.rid, role: 'settlement', seating, present, leftOut: [] }, signed(k)) })) }] });
+      seen: [{ present, leftOut: [], signatures: seats.map((k) => ({ nodePubkey: k.pub, signature: signSeen({ roundId: rid, role: 'settlement', seating, present, leftOut: [] }, signed(k)) })) }] });
   };
 
   test('a ticket and a statement with the reserve\'s signature stand at every holder alike: at one without the round, by its certificate', async () => {
@@ -1119,6 +1170,26 @@ describe('a round a reserve seat sat on (kanban #6149)', { concurrency: true }, 
       assert.deepEqual(doors.map((x) => x === 201 || x === 200), [true, true, true, true], String(doors));
       assert.deepEqual((await w.agree()).due, dueOf(w, 15_000_000));
       paid(await holders(w).fallback(2), w.payTo);
+    } finally { await w.close(); }
+  });
+
+  test('a table seated again by a check-in: one seat that still hands the first certificate stops nobody, and every holder counts the later seat', async () => {
+    const w = await lockedWorld({ table: true, name: 'table' });
+    try {
+      const old = key('table-seated-first'), at = (index) => roundId(seriesRound(w.template, index));
+      w.draw([...w.seated.slice(0, 6), old, w.seated[6], key('table-reserve')]);
+      const first = { cert: certify(w, [...w.seated.slice(0, 6), old], at(0)), index: 0 }, later = { cert: certify(w, w.seated, at(10)), index: 10 };
+      // the ticket is signed by seats of both seatings, the statement needs the seat that came with the check-in
+      const ticketBy = w.seated.slice(0, 5), said = { locked: w.statement(5_000_000n, w.seated.slice(-5)) };
+      w.setCerts((i) => (i === 0 ? first : null));
+      assert.ok((await w.post(2, w.claim({}, ticketBy))).ok, 'a holder without the round takes the claim');
+      assert.match((await w.post(2, w.claim(said, ticketBy))).waits || '', /^this claim waits/, 'all it was handed is the first certificate');
+      w.setCerts((i) => (i === 0 ? first : later));
+      for (const i of [3, 0, 1]) { const r = await w.post(i, w.claim(said, ticketBy)); assert.ok(r.ok && !r.waits, `seat ${i}: ${r.why || r.waits}`); }
+      assert.deepEqual((await w.agree((v) => v.due.length)), { due: dueOf(w, 15_000_000), waiting: [] });
+      const run = holders(w);
+      paid(await run.fallback(3), w.payTo);
+      assert.deepEqual([0, 1, 2].map((i) => run.asked[i][0]).filter(Boolean).filter((x) => x !== 'signs'), [], 'and nobody refuses it');
     } finally { await w.close(); }
   });
 
@@ -1153,5 +1224,25 @@ test('a reorg that moves the marker: a claim whose stamp is by no seat of the ne
     assert.ok(!book.some((line) => line.split(' ')[1] === '5'), `no claim keeps the stamp of a seat outside the census: ${book}`);
     await wait(400);
     paid(await w.fallback(1), payToOf(1), payToOf(2));
+  } finally { await s.close(); }
+});
+
+test('a claim judged while the marker moves is judged by the new census, without a restart (kanban #6149)', async () => {
+  const D = DISHONEST[0];
+  let at = 100;
+  const s = await seats(2, { markerOf: () => at, censusAt: (i, height, all) => [...all.map((x) => ({ node: x.hex, base: x.base })), ...(height === 100 ? [{ node: D.hex, base: null }] : [])] });
+  try {
+    const a = s.tickets.open('a'), stands = s.tickets.stands.bind(s.tickets);
+    let moved = false;
+    s.tickets.stands = async (json) => {
+      if (!moved) {
+        moved = true; at = 101;
+        await fetch(`${s.all[0].base}/slash-seats?proof=${PROOF}`).then((r) => r.arrayBuffer());   // any ask judges the claims held by the new census: this one is not held yet
+      }
+      return stands(json);
+    };
+    const r = await s.post(0, a(payToOf(1), { by: D, atMs: T0 + 5 }));
+    assert.deepEqual([moved, r.status, r.why], [true, 409, 'that stamp is not by a seat of the census of this slash']);
+    assert.deepEqual(s.bookOf(0), []);
   } finally { await s.close(); }
 });

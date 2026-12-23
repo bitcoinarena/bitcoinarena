@@ -49,4 +49,5 @@ what it reads must come from the round's seats: five of seven sign one amount X.
 - A hoster that sat on the round: its key never counts, so six seats are left, and two silent ones are enough for the limit.
 - What makes the shown lock the player's own (key, round, entry, amount) and that no other signature reads as a statement (node tests).
 - The order of two claims for one ticket, the census and the round a holder lacks: `../slash-claims`.
+- Which seats are the round's, where its table was seated twice: `../slash-seating`. Here every holder knows them.
 - Time: the entry close, the retries and the closing payout are clock rules (node tests).

@@ -208,13 +208,14 @@ import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../
 import { servedFileHeader, servedFileStands, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
   servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE, slashClaimTimeDigest, slashWindowFromMs, SLASH_CLAIM_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { payoutDustSats } from '../../arena-protocol/src/served-file-payout.js';   // kanban #5392
-import { createSlashClaimBook, SLASH_CLAIMS_PER_SPEND, SLASH_CLOSE_WAIT_MS } from './served-file-claims.js';
+import { createSlashClaimBook, CLAIMS_IN_REFUSAL, SLASH_CLAIMS_PER_SPEND, SLASH_CLOSE_WAIT_MS } from './served-file-claims.js';
 import { createSlashCensus } from './served-file-census.js';
-import { createPocketLocked, createStatementSeeker } from './pocket-locked.js';
+import { createPocketLocked, createStatementSeeker, createAskDoor } from './pocket-locked.js';
+import { createTicketSeats } from './ticket-seats.js';
 import { pocketTicketAsk, pocketTicketsOfClaim, pocketTicketRateLimit, pocketTicketHeard } from './pocket-door.js';   // kanban #4895
 import { pocketProbePass } from './pocket-probe.js';   // spec ruling #5239 R2
 import { pocketTicketToJson } from '../../arena-protocol/src/pocket.js';   // spec ruling #5239 B
-import { runsPocketRule, namesNoDraw } from '../../arena-protocol/src/constants.js';   // kanban #4895: protocol 42
+import { runsPocketRule } from '../../arena-protocol/src/constants.js';   // kanban #4895: protocol 42
 import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
@@ -372,7 +373,7 @@ import { startRoundCensusFill } from './round-census.js';
 import { presenceWindow, censusTimeMs, withoutAbsent } from '../../arena-protocol/src/presence.js';
 import { stallsOut } from '../../arena-protocol/src/stall.js';
 import { censusRootOf } from '../../arena-protocol/src/census.js';
-import { decodeSeatingCertificate, encodeSeatingCertificate, signPresent, SEATING_ROLES, seatingCloseMs, verifySeating, seatingListsPresent } from '../../arena-protocol/src/seating.js';
+import { decodeSeatingCertificate, encodeSeatingCertificate, signPresent, SEATING_ROLES, seatingCloseMs } from '../../arena-protocol/src/seating.js';
 import { attemptTimingOf, claimKeyFormedLate, DKG_VOID_BEFORE_ENTRY_CLOSE_MS, marketKeyWindowFromMs, runsTwoZeroClock } from './dkg-attempts.js';
 import { receiptsNeeded as roundThreshold, donationKeysForNetworkId } from '../../arena-protocol/src/genesis.js';
 import { authorityAt, donationSetSignedBy, donationSetInForce, encodeDonationSetBody, encodeAuthorityRotation, donationSetBodyId, authorityRotationId } from '../../arena-protocol/src/authority.js';
@@ -8577,7 +8578,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   // what a served-file payout or fallback reads of this seat's claims (and a test, on the daemon it serves)
   const servedFileHooks = { payoutOf: (p, escrowMsat, paid, o) => servedFilePayoutDueHere(p, escrowMsat, paid, o),
-    claims: { take: (p, named) => takeAskedClaims(p, named), refusal: (p, restsOn, took) => slashClaims.refusal(p, restsOn, took) } };
+    claims: { take: (p, named) => takeAskedClaims(p, named), refusal: (p, restsOn, took) => slashClaims.refusal(p, restsOn, took), learn: (p, refused) => learnRefusedClaims(p, refused) } };
   slashRelease = holdWatch ? createSlashRelease({ servedFilePayoutOf: servedFileHooks.payoutOf, servedFileClaims: servedFileHooks.claims,
     chainTimeAt: typeof blockTimeAt === 'function' ? blockTimeAt : null, asker: censusAsker, key: round.pubkey, secret: round.identity.secret, networkId: censusKey.networkId, clocks: holdClocksOf(censusKey.networkId), db: round.db, tweakPoint,
     tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
@@ -8927,14 +8928,19 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   });
   /** This seat's stamp on a claim at `atMs`: { atMs, stamp }. */
   const stampClaim = (proofHex, ticketId, atMs) => ({ atMs, stamp: { seat: toHex(round.pubkey), atMs, sig: toHex(schnorr.sign(slashClaimTimeDigest({ slashId: proofHex, ticketId, atMs }), round.identity.secret)) } });
-  const stampsJudgedBy = new Map();   // proof id -> the census its claims' stamps were last judged by
+  const stampsJudgedBy = new Map();   // proof id -> { id, done }: the census its claims' stamps were last judged by, and the promise of that judging
   /** The census of a slash { id, seats }, or null; the claims held are judged again when it is another one than before (a reorg moved the marker). */
   const stampCensus = async (slash) => {
     const census = await slashCensus(slash);
-    if (!census || stampsJudgedBy.get(slash.id) === census.id) return census;
-    stampsJudgedBy.set(slash.id, census.id);
+    if (!census) return census;
+    const was = stampsJudgedBy.get(slash.id);
+    if (was?.id === census.id) { await was.done; return census; }
     const me = toHex(round.pubkey), counts = (seat) => seat !== String(slash.node).toLowerCase() && census.seats.has(seat);
-    slashClaims.rejudge(slash.id, census.id, { stands: (c) => counts(c.stamp?.seat), restamp: (c) => (counts(me) ? stampClaim(slash.id, c.ticket.id, Date.now()) : null) });
+    const judging = { id: census.id, done: null };
+    stampsJudgedBy.set(slash.id, judging);
+    judging.done = slashClaims.rejudge(slash.id, census.id, { stands: (c) => counts(c.stamp?.seat), restamp: (c) => (counts(me) ? stampClaim(slash.id, c.ticket.id, Date.now()) : null),
+      wanted: () => stampsJudgedBy.get(slash.id) === judging });
+    try { await judging.done; } catch (e) { if (stampsJudgedBy.get(slash.id) === judging) stampsJudgedBy.delete(slash.id); throw e; }   // judged again at the next ask
     return census;
   };
   /** Where the seats of a slash and of a ticket's round answer: node hex -> base. */
@@ -9022,18 +9028,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // ticket. Only a census key's signature makes this seat ask anyone. What a peer hands over is taken only as far as the ticket's round id binds
   // it: it hashes to that id, or it is a round of a series held here exactly as the series derives it (a series round's id hashes only series and
   // index). The id never binds `nodes` (2026.0.2), so only this seat's own draw names the seats of a fetched round.
-  const ticketRounds = new Map(), ticketSeats = new Map(), signerUnanswered = new Map();   // round id hex -> contract; -> its seated keys; "what:round:seat" -> when that seat last had none
+  const ticketRounds = new Map(), signerUnanswered = new Map();   // round id hex -> contract; "round:seat" -> when that seat last had none
   const keepSome = (map, key, value, most) => { if (map.size >= most) map.delete(map.keys().next().value); map.set(key, value); };
   const fetchedRound = (c, rid) => {
     if (toHex(roundIdOf(c)) !== rid) return null;
     const past = c.seriesId instanceof Uint8Array ? pastSeries.get(toHex(c.seriesId)) : null;
     return seriesRoundCheck(c, past ? [past] : series).ok ? c : null;
   };
-  /** The census seats that signed a ticket, at most three, to ask for `what` of its round: one the caller goes past had none, and is not asked again for a minute. */
-  const signersToAsk = function* (P, t, sigs, seatBases, what) {
+  /** The census seats that signed a ticket, at most three, to ask for its round: one the caller goes past had none, and is not asked again for a minute. */
+  const signersToAsk = function* (P, t, sigs, seatBases) {
     const bases = seatBases(), id = P.pocketTicketId(t), rid = toHex(t.round), tried = new Set();
     for (const s of Array.isArray(sigs) ? sigs.slice(0, 32) : []) {
-      const seat = String(s?.seat || '').toLowerCase(), base = bases.get(seat), key = `${what}:${rid}:${seat}`;
+      const seat = String(s?.seat || '').toLowerCase(), base = bases.get(seat), key = `${rid}:${seat}`;
       if (!base || tried.has(seat) || seat === toHex(t.hoster) || Date.now() - signerUnanswered.get(key) < 60000) continue;
       let signed = false; try { signed = verifyBip340(fromHex(String(s.sig)), id, fromHex(seat)) === true; } catch { signed = false; }
       if (!signed) continue;
@@ -9047,7 +9053,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const rid = toHex(t.round), row = round.get(t.round);
     if (row) return { contract: decodeRoundContract(new Uint8Array(row.contract)) };
     if (ticketRounds.has(rid)) return { contract: ticketRounds.get(rid), fetched: true };
-    for (const base of signersToAsk(P, t, sigs, seatBases, 'round')) {
+    for (const base of signersToAsk(P, t, sigs, seatBases)) {
       try {
         const r = await fetch(`${base}/round?id=${rid}`, { signal: AbortSignal.timeout(3000) });
         if (!r.ok) { await dropSeatBody(r); continue; }
@@ -9057,27 +9063,25 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
     return null;
   };
+  // WHO SAT (ticket-seats.js): the seatings a ticket and a statement are judged by, read as the round's own seats read them
+  const ticketSeats = createTicketSeats({
+    committeeFor: (rid, contract) => roster.committeeFor(rid, 'settlement', { posted: contract }),
+    templateOf: (contract) => { const sid = toHex(contract.seriesId); return pastSeries.get(sid) || series.find((x) => toHex(seriesId(x)) === sid) || null; },
+    ownSeating: (anchorId, rid) => { const cert = seating ? seating.certOf(anchorId, 'settlement', rid) : null; return cert && { cert, index: seating.certRoundOf(rid, 'settlement') }; },
+    reseatsOf: (anchorId) => (earlyReseat ? earlyReseat.reseatsOf(toHex(anchorId)).map((r) => r.seated.settlement.map((k) => fromHex(k))) : []),
+    ask: async (base, anchorId, rid) => {
+      const r = await fetch(`${base}/seating?round=${toHex(anchorId)}&role=settlement&at=${toHex(rid)}`, { signal: AbortSignal.timeout(3000) });
+      if (!r.ok) { await dropSeatBody(r); return null; }
+      return seatJson(r, SEAT_RECORD_BYTES);
+    },
+    verify: verifyBip340,
+  });
   /**
-   * WHO SAT, WHERE A RESERVE WAS SEATED (kanban #6149): the draw's first seats are not the round's seats then, and a seat that was not there knows only
-   * the draw. A seating certificate says it, checked as the round's own seats check it: every seated node drawn here and signing it. A table's
-   * rounds are seated by its first round or by a check-in, which the series held here derives. -> the seated keys, or null.
+   * A pocket ticket with its seat signatures, verified: the ticket object with `wire` { ticket, sigs, seating? } as it is passed on, `locked` the
+   * statement beside it if it stands, `about` the round's seatings, or null. `brought` the seating certificates that came along, `every` true to ask
+   * the round's signers for more.
    */
-  const seatedByCertificate = (contract, rid, { cert, index }) => {
-    const bytes = fromHex(String(cert)), certRid = decodeSeatingCertificate(bytes).roundId, anchor = tableAnchorOf(contract);
-    let of = contract;
-    if (toHex(certRid) !== rid) {
-      const sid = anchor && toHex(contract.seriesId), template = sid && (pastSeries.get(sid) || series.find((x) => toHex(seriesId(x)) === sid));
-      if (!template || !Number.isSafeInteger(index) || index < 0 || index > contract.roundIndex) return null;
-      of = seriesRound(template, index);
-      if (toHex(roundIdOf(of)) !== toHex(certRid)) return null;
-    }
-    const draw = roster.committeeFor(certRid, 'settlement', { posted: of });
-    if (!draw.ok) return null;
-    const v = verifySeating(bytes, { roundId: certRid, role: 'settlement', drawn: (draw.drawn || draw.committee).map((e) => e.pubkey), slots: slotsForRole(of, 'settlement'), verify: verifyBip340, listsPresent: seatingListsPresent(of) });
-    return v.ok ? v.seating.seated : null;
-  };
-  /** A pocket ticket with its seat signatures, verified: the ticket object with `wire` { ticket, sigs } as it is passed on, or null. */
-  const servedFileTicket = async (json, sigs, stated, seatBases = () => new Map()) => {
+  const servedFileTicket = async (json, sigs, stated, seatBases = () => new Map(), { brought = [], every = false } = {}) => {
     if (servedFileGiven && servedFileGiven.ticketStands) {
       const given = await servedFileGiven.ticketStands(json, sigs);
       if (!given) return null;
@@ -9090,39 +9094,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const rid = t.round, ridHex = toHex(rid);
       const { contract, fetched } = (await roundOfTicket(P, t, sigs, seatBases)) || {};
       if (!contract || !runsPocketRule(contract.protocolVersion)) return null;   // kanban #4895: a ticket of a 42+ round only
-      // the round's seats: as its contract names them (the seats the pocket door lets sign, pocket-door.js) and as its game committee is drawn here
-      const drawn = roster.committeeFor(rid, 'game', { posted: contract });
-      const committee = drawn.ok ? drawn.committee.map((e) => e.pubkey || e) : [];
-      const judge = (nodes) => {
-        const seats = [...nodes, ...committee], need = P.pocketThreshold({ ...contract, nodes });
-        const counted = [];   // the signatures that count, each seat's once: it asks no more of a seat that has one
-        const verify = (sig, digest, seat) => { const ok = verifyBip340(sig, digest, seat); if (ok === true) counted.push({ seat: toHex(seat), sig: toHex(sig) }); return ok; };
-        // two signatures a seat at most and 32 in all, so no claim holds the loop with signatures that do not count
-        const allowed = new Set(seats.map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k)))), times = new Map();
-        const some = (Array.isArray(sigs) ? sigs : []).filter((s) => { const k = String(s?.seat || '').toLowerCase(), n = times.get(k) || 0; times.set(k, n + 1); return allowed.has(k) && n < 2; }).slice(0, 32);
-        if (!P.pocketTicketStands(t, some, { seats, need, verify }).ok) return null;
-        const said = stated ? P.pocketLockedStands(stated, { networkId: contract.networkId, round: rid, player: t.player, hoster: t.hoster, seats, need, verify: verifyBip340 }) : null;
-        return { seats, need, counted, locked: said?.ok ? { amountMsat: said.amountMsat, sigs: said.sigs } : null };
-      };
-      let got = judge(ticketSeats.get(ridHex) || (fetched && namesNoDraw(contract) ? committee : contract.nodes || []));
-      if (namesNoDraw(contract) && !ticketSeats.has(ridHex) && (!got || (stated && !got.locked))) {
-        const anchor = tableAnchorOf(contract);
-        for (const base of signersToAsk(P, t, sigs, seatBases, 'seating')) {
-          try {
-            const r = await fetch(`${base}/seating?round=${anchor ? toHex(anchor.anchorId) : ridHex}&role=settlement&at=${ridHex}`, { signal: AbortSignal.timeout(3000) });
-            if (!r.ok) { await dropSeatBody(r); continue; }
-            const seated = seatedByCertificate(contract, ridHex, JSON.parse(Buffer.from(await seatBody(r, SEAT_RECORD_BYTES)).toString('utf8')));
-            const again = seated && judge(seated);
-            if (again) { keepSome(ticketSeats, ridHex, seated, 1024); got = again; break; }
-          } catch { /* the next signer */ }
-        }
-      }
+      const about = { networkId: contract.networkId, round: ridHex, player: toHex(t.player), hoster: toHex(t.hoster) };
+      const got = await ticketSeats.stands(contract, rid, { ticket: t, sigs, stated, about, named: fetched ? null : contract.nodes, brought, bases: seatBases }, { every });
       if (!got) return null;
       // the ticket's signed issue time goes with it: the claim rule needs it (spec ruling #5226 comment 15743, review finding 2, kanban #5247)
-      return { id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: ridHex, player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs),
-        issuedMs: Number(t.issuedMs), claimKey: toHex(t.claimKey), locked: got.locked, about: { networkId: contract.networkId, seats: got.seats.map((k) => (typeof k === 'string' ? fromHex(k) : k)), need: got.need },
+      return { id: toHex(P.pocketTicketId(t)), hoster: about.hoster, round: ridHex, player: about.player, amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs),
+        issuedMs: Number(t.issuedMs), claimKey: toHex(t.claimKey), locked: got.says, about: { ...about, seatings: got.seatings },
         // only the fields and signatures that count, so no claimant makes a signing request too large to send
-        wire: { ticket: P.pocketTicketToJson(t), sigs: got.counted } };
+        wire: { ticket: P.pocketTicketToJson(t), sigs: got.bears.counted, ...(got.bears.seating && { seating: got.bears.seating }) } };
     } catch { return null; }
   };
   // WHAT A CLAIM'S PLAYER LOCKED (spec ruling 19517, pocket-locked.js): never this seat's own entries, which a seat outside the round has none of and a
@@ -9134,17 +9113,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (Date.now() > slashWindowFromMs(slash) + SLASH_CLAIM_WINDOW_MS + SLASH_CLOSE_WAIT_MS) return null;
     const own = pocketLocked.verifiedMsat(fromHex(c.ticket.round), fromHex(c.ticket.player));
     if (c.locked && own <= BigInt(c.locked.amountMsat)) return null;
-    const census = await stampCensus(slash), t = await servedFileTicket(c.raw.ticket, c.raw.sigs, null, () => slashBases(census));
+    const census = await stampCensus(slash), brought = [c.raw.seating, c.locked?.seating];
+    const t = await servedFileTicket(c.raw.ticket, c.raw.sigs, null, () => slashBases(census), { brought, every: true });
     if (!t?.about) return null;
-    const me = toHex(round.pubkey), sits = t.about.seats.some((k) => toHex(k) === me);
+    const me = toHex(round.pubkey), sits = t.about.seatings.some((s) => s.nodes.some((k) => toHex(k) === me));
     if (!sits && (c.locked || c.stamp?.seat !== me)) return null;
     const closed = t.expiryMs + Number(round.entryCloseGraceMs ?? 0);
     if (round.now() <= closed) return closed + 1000;
-    const locked = await pocketLocked.gather({ ...t.about, round: t.round, player: t.player, hoster: t.hoster }, slashBases(census));
+    const { locked, againMs } = await pocketLocked.gather(t.about, slashBases(census));
     const now = slashClaims.held(proofHex, id);
     if (locked && now) slashClaims.take(proofHex, { ...now, locked });
     const said = slashClaims.held(proofHex, id)?.locked;
-    return said && (!sits || own <= BigInt(said.amountMsat)) ? null : 0;
+    return said && (!sits || own <= BigInt(said.amountMsat)) ? null : againMs ? { againMs } : 0;
   };
   const statements = createStatementSeeker({ seek: seekStatement, firstMs: servedFileGiven?.lockedRetryMs });
   // the claims held from before a restart, and each minute whether a reorg moved a marker
@@ -9161,6 +9141,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   if (slashClaimsTimer.unref) slashClaimsTimer.unref();
   // kanban #5391: a claim's time is never the claimant's number - this seat's clock or a census seat's signed stamp (kanban #5247, takeSlashClaim)
   const takeSlashClaim = async (b) => {
+    // a marker that moves while the claim is judged gives the slash another census: judged again by that one
+    for (let i = 0; i < 3; i++) { const r = await judgeSlashClaim(b); if (r) return r; }
+    return { status: 503, body: { ok: false, why: 'the block of the slash marker is moving: ask again' } };
+  };
+  /** One claim judged and kept: { status, body }, or null where the census it was judged by is no longer the slash's. */
+  const judgeSlashClaim = async (b) => {
     const proofHex = String((b && b.slash) || '').toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(proofHex) || !b.ticket || !/^([0-9a-f]{2}){2,80}$/.test(String(b.payTo || '')) || !/^[0-9a-f]{128}$/.test(String(b.sig || '')))
       return { status: 400, body: { ok: false, why: 'JSON { slash: proof id, ticket, sigs, payTo (script hex), sig (the claim key over slash id and payTo) }' } };
@@ -9175,7 +9161,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const me = toHex(round.pubkey), slashed = String(slash.node).toLowerCase();
     if ((b.stamp === undefined || b.stamp === null) && (!census.seats.has(me) || me === slashed))
       return { status: 409, body: { ok: false, why: 'this node is not in the census of this slash - ask another seat' } };
-    const found = await servedFileTicket(b.ticket, b.sigs || [], b.locked, () => slashBases(census));
+    const found = await servedFileTicket(b.ticket, b.sigs || [], b.locked, () => slashBases(census), { brought: [b.seating, b.locked?.seating] });
     const { wire, locked, about, ...t } = found || {};
     if (!found) return { status: 409, body: { ok: false, why: 'that pocket ticket does not stand under its round\'s seats here' } };
     // ONE AGREED CLAIM TIME (review of #5226 findings 1 and 6, kanban #5247): never the claimer's own number - this seat's time, or the time a census
@@ -9202,6 +9188,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const st = slashClaimStands({ claim, slash, verify: verifyBip340 });
     if (!st.ok) return { status: 409, body: { ok: false, why: st.why } };
     if (!stamp) stamp = stampClaim(proofHex, t.id, atMs).stamp;
+    if (stampsJudgedBy.get(proofHex)?.id !== census.id) return null;
     const { fresh } = slashClaims.take(proofHex, { ...claim, stamp, census: census.id, locked, ticket: { ...t, amountMsat: String(t.amountMsat) }, raw: wire });
     // judged by what is held now: a statement kept with the claim before counts too. A claim that comes to nothing is kept all the same, so that
     // every seat holds the larger statement whichever one it was shown
@@ -9225,8 +9212,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   /**
    * A HOLDER ASKED TO SIGN TAKES THE CLAIMS THE ASKER'S LIST RESTS ON (kanban #6149): one it has verified is known, any other goes through the claim
-   * door's own checks, and the first that does not pass ends it. -> { asked: ticket id -> the version named, why: that refusal or null, refused: the
-   * request itself is none to sign }
+   * door's own checks, and the first that does not pass ends it. -> { asked: ticket id -> the version named, why: that refusal or null, ticket: the
+   * claim it is about where this seat holds it, refused: the request itself is none to sign }
    */
   const takeAskedClaims = async (proofHex, named) => {
     const asked = new Map(), ids = named.map((c) => String(c?.id));
@@ -9244,7 +9231,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // the door dates a claim without a stamp itself, and takes no body over 64 KiB
         if (!c?.stamp || JSON.stringify(c).length > 65536) return { asked, why: 'a claim without its stamp, or larger than the claim door takes' };
         const r = await takeSlashClaim({ ...c, slash: proofHex });
-        if (!r.body.ok) return { asked, why: r.body.why };
+        if (!r.body.ok) return { asked, why: r.body.why, ticket: r.body.ticket ?? null };
         if (r.body.ticket !== id) return { asked, why: 'the request names a claim under another ticket', refused: true };
         if (r.said !== lockedMsat) return { asked, why: 'what a claim says was locked is not signed by its round\'s seats' };
         v = { atMs: r.body.atMs, payTo: String(c.payTo), sig: String(c.sig), lockedMsat };
@@ -9253,6 +9240,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       asked.set(id, v);
     }
     return { asked, why: null };
+  };
+  /** The asker's side of a refusal: the claims the holders handed back go through the claim door's own checks, one that does not stand stops no other. */
+  const learnRefusedClaims = async (proofHex, refused) => {
+    for (const c of refused.flatMap((r) => (r.claims || []).slice(0, CLAIMS_IN_REFUSAL)))
+      if (c?.stamp && JSON.stringify(c).length <= 65536 && !(await keptSlashClaim({ ...c, slash: proofHex }))) await takeSlashClaim({ ...c, slash: proofHex }).catch(() => null);
   };
   /**
    * The list SLASH_PAYOUT_RULE gives these claims. Every claim of the book was verified when it was taken, so none is verified again. A claim without a
@@ -9268,7 +9260,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const got = slashPayoutDue({ slash, claims, escrowMsat, paid, nowMs, lockedMsat: (t) => lockedOf.get(t.id), verify: () => true });
     const over = got.reservesMsat !== null, payable = got.due.filter((d) => !dust(d.msat, d.payTo));
     const more = payable.length > SLASH_CLAIMS_PER_SPEND;
-    return { ...got, over, waiting: all.filter((c) => c.lockedMsat === null && !done.has(c.ticket.id)).map((c) => c.ticket.id),
+    return { ...got, over, all, payable: new Set(payable.map((d) => d.ticket)), waiting: all.filter((c) => c.lockedMsat === null && !done.has(c.ticket.id)).map((c) => c.ticket.id),
       ...(more && { due: payable.slice(0, SLASH_CLAIMS_PER_SPEND), reservesMsat: null }), restsOn: got.restsOn.slice(0, SLASH_CLAIMS_PER_SPEND + 1) };
   };
   /**
@@ -9286,7 +9278,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const keyless = paid.filter((p) => !p?.claimKey).map((p) => String(p?.ticket ?? p).toLowerCase());
     return { ...got, claims: slashClaims.wire(proofHex, [...got.restsOn, ...keyless]), ...(got.over && { notBeforeMs: slashWindowFromMs(slash) + SLASH_CLAIM_WINDOW_MS + SLASH_CLOSE_WAIT_MS }) };
   };
-  const slashPayoutNow = (proofHex, nowMs = Date.now()) => {
+  /** How a claim stands here, for the page of its player: the states pocket-claims.js tells apart. */
+  const claimStateOf = ({ over, all, payable }, ticket) => {
+    const c = all.find((x) => x.ticket.id === ticket);
+    if (!c) return null;
+    if (c.lockedMsat === null) return over ? 'left out' : 'waiting';
+    const owed = c.ticket.amountMsat - c.lockedMsat;
+    if (owed <= 0n) return 'nothing lost';
+    return payable.has(ticket) ? 'listed' : owed / 1000n < payoutDustSats(String(c.payTo)) ? 'small' : 'behind';
+  };
+  const slashPayoutNow = (proofHex, { nowMs = Date.now(), tickets = [] } = {}) => {
     const slash = servedFileSlashOf(proofHex);
     if (!slash || (slash.markerMs == null && typeof blockTimeAt === 'function')) return null;
     const got = slashList(slash, null, slash.escrowMsat, [], nowMs);
@@ -9294,6 +9295,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const digest = slashPayoutDigest({ slashId: proofHex, due: got.due, reservesMsat: got.reservesMsat ?? 0n });
     return { slash: proofHex, rule: got.rule, due, reservesMsat: got.reservesMsat === null ? null : String(got.reservesMsat), waitUntilMs: got.waitUntilMs, proRata: !!got.proRata,
       waiting: got.waiting.slice(0, SLASH_CLAIMS_PER_SPEND).map((ticket) => ({ ticket, why: got.over ? 'left out of the closing payout: fewer than a threshold of its round\'s seats signed what was locked' : CLAIM_WAITS })),
+      ...(tickets.length && { claims: tickets.map((ticket) => ({ ticket, state: claimStateOf(got, ticket) })).filter((c) => c.state) }),
       signer: toHex(round.pubkey), sig: toHex(schnorr.sign(digest, round.identity.secret)) };
   };
   /** GET /slash-seats?proof=: the seats a page takes a claim to, the census of the slash. { status, body } */
@@ -9491,7 +9493,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // over the ticket id) }. Signed only by a seat of the round, for a paid round of 40+ whose entry is open, for at most the round's stake and fees,
   // while the unexpired tickets this seat signed for that hoster (every round) plus this one are at most the hoster's bond in the round's census -
   // the bond a SERVED_FOREIGN_FILE slash (#4894) takes whole. The player's own earlier ticket of the same round is replaced, not added. { status, body }.
-  const pocketTicketRate = pocketTicketRateLimit(process.env.ARENA_POCKET_TICKETS_PER_MINUTE), pocketLockedRate = pocketTicketRateLimit(process.env.ARENA_POCKET_TICKETS_PER_MINUTE);
+  const pocketTicketRate = pocketTicketRateLimit(process.env.ARENA_POCKET_TICKETS_PER_MINUTE), 
+    pocketLockedAsk = createAskDoor({ me: toHex(round.pubkey), isSeat: (seat) => servedFilePeers().some((p) => String(p.node).toLowerCase() === seat),
+      stranger: pocketTicketRateLimit(process.env.ARENA_POCKET_TICKETS_PER_MINUTE), verify: verifyBip340, now: () => round.now() });
   const takePocketTicketAsk = (o) => pocketTicketAsk(o, { round, censusFor: (rid) => roster.censusFor(rid), sign: (d) => schnorr.sign(d, round.identity.secret),
     // spec 14838 point 4: no ticket for a hoster this seat holds a slashable SERVED_FOREIGN_FILE proof against
     barred: (hex) => round.servedFileProofs({ limit: 500, slashableOnly: true }).some((p) => toHex(p.nodePubkey) === hex) });
@@ -20290,8 +20294,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // WHAT A PLAYER LOCKED IN A ROUND (spec ruling 19517, pocket-locked.js), signed by this seat of it
       if (url.pathname === '/pocket-locked' && req.method === 'POST') {
         let who; try { who = askerAddress(req); } catch { who = String((req.socket && req.socket.remoteAddress) || ''); }
-        if (!pocketLockedRate.allow(who)) return json(res, 429, { ok: false, why: 'too many asks from this address: ask again in a minute' });
-        let b; try { b = JSON.parse(Buffer.from(await read(req, 32768)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'JSON { round, player, shown? }'); }
+        let b; try { b = JSON.parse(Buffer.from(await read(req, 32768)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'JSON { round, player, shown?, asker? }'); }
+        const door = pocketLockedAsk(who, b);
+        if (!door.ok) return json(res, 429, { ok: false, againMs: door.againMs, why: 'too many asks from this seat or address: ask again after againMs' });
         const r = await pocketLocked.word(b);
         return json(res, r.status, r.body);
       }
@@ -20301,8 +20306,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       if (url.pathname === '/slash-payout' && req.method === 'GET') {
         const p = String(url.searchParams.get('proof') || '').toLowerCase();
-        if (!/^[0-9a-f]{64}$/.test(p)) return text(res, 400, 'GET /slash-payout?proof=<proof id>');
-        const got = slashPayoutNow(p);
+        if (!/^[0-9a-f]{64}$/.test(p)) return text(res, 400, 'GET /slash-payout?proof=<proof id>[&ticket=<ticket id>,...]');
+        const tickets = String(url.searchParams.get('ticket') || '').toLowerCase().split(',').filter((t) => /^[0-9a-f]{64}$/.test(t)).slice(0, 64);
+        const got = slashPayoutNow(p, { tickets });
         return got ? json(res, 200, got) : text(res, 404, 'no SERVED_FOREIGN_FILE slash of that proof stands here');
       }
       if (url.pathname === '/served-file-proofs' && req.method === 'GET') {

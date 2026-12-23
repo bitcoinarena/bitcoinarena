@@ -28,7 +28,7 @@ const ALREADY = /txn-same-nonwitness-data-in-mempool|already in (the )?(mempool|
  * `payoutOf(proofHex, escrowMsat, paid, { nowMs, asked })` -> { due: [{ ticket, payTo, msat, claimKey, player }], reservesMsat|null, claims,
  * notBeforeMs?, deferred? } or null: the server's list under the rule, `paid` what earlier spends carried here ([{ ticket, claimKey, player }]; a row from before
  * keeps bare ticket ids), `nowMs` the cut-off (chain time). `claims.take(proofHex, claims)` and `claims.refusal(proofHex, restsOn, took)` a holder's
- * two steps with the asker's claims (server.js takeAskedClaims). `chainTimeAt(height)` the median time of a block in ms (kanban #5247). Everything else as slash-release-run
+ * two steps with the asker's claims (server.js takeAskedClaims), `claims.learn(proofHex, refused)` the asker's with what the holders handed back. `chainTimeAt(height)` the median time of a block in ms (kanban #5247). Everything else as slash-release-run
  * hands its runs.
  */
 export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf,
@@ -133,7 +133,11 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
       if (!threshold) continue;
       const request = { kind: 'served-file-payout', start: ctx.start, escrow: w.cur.name, outputsId: b.outputsId, atHeight: tip, ...(b.claims && { claims: b.claims }) };
       const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: ctx.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), own: heldKey(ctx.censusKey) ? signer() : null, fetchFn });
-      if (!got.ok) { log(`[served-file] the payout of ${ctx.start.slice(0, 16)} was not signed: ${got.why}`); done.push({ start: ctx.start, ok: false, why: got.why }); continue; }
+      if (!got.ok) {
+        if (claims) await claims.learn(ctx.proofHex, got.refused);   // the next pass builds with them
+        log(`[served-file] the payout of ${ctx.start.slice(0, 16)} was not signed: ${got.why}`); done.push({ start: ctx.start, ok: false, why: got.why });
+        continue;
+      }
       const witness = w.cur.firstLeg ? escrowWitness({ escrow: ctx.first, path: 'fallback', signature: got.signature }) : scriptPathWitness({ stack: [got.signature], script: ctx.change.leaf, controlBlock: ctx.change.controlBlock });
       const raw = serializeSpend({ ...b.tx, witnesses: [witness] });
       const txid = keep(ctx, w, b);
@@ -168,8 +172,8 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
     const b = build(ctx, w, cut.atMs, took?.asked);
     if (b.closingWaits) return { ok: false, why: b.why };
     if (!b.ok || b.outputsId !== String(request.outputsId)) {
-      const why = took && claims.refusal(ctx.proofHex, b.claims || [], took);
-      return { ok: false, why: why || (b.ok ? 'this seat\'s own list builds other outputs' : b.why) };
+      const refusal = took && claims.refusal(ctx.proofHex, b.claims || [], took);
+      return { ok: false, ...(refusal || { why: b.ok ? 'this seat\'s own list builds other outputs' : b.why }) };
     }
     keep(ctx, w, b);
     return { ok: true, digest: b.digest, publicKey: ctx.censusKey };

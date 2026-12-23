@@ -224,6 +224,17 @@ export function pocketLockedDigest({ networkId, round, player, amountMsat }) {
   return taggedHash(POCKET_LOCKED_TAG, m);
 }
 /**
+ * A SEAT'S OWN ASK FOR SUCH A SIGNATURE: signed with its node key, for the seat it asks (`to`), at its clock, so that seat counts it against the asking
+ * seat and not against the address it came from.
+ */
+export const POCKET_LOCKED_ASK_TAG = 'ARENA/v1/PocketLockedAsk';
+export function pocketLockedAskDigest({ to, round, player, atMs }) {
+  const m = new Uint8Array(32 * 3 + 8);
+  m.set(b32(to, 'asked seat'), 0); m.set(b32(round, 'round'), 32); m.set(b32(player, 'player'), 64);
+  new DataView(m.buffer).setBigUint64(96, u64P(atMs, 'ask time'));
+  return taggedHash(POCKET_LOCKED_ASK_TAG, m);
+}
+/**
  * DOES A STATEMENT STAND: `locked` { amountMsat (decimal string), sigs: [{ seat hex, sig hex }] } for (network, round, player) under the seats and the
  * threshold of the ticket (as pocketTicketStands). One signature a seat is read, and no more than `need` are kept. { ok, amountMsat (string), sigs }.
  */

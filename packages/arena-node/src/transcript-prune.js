@@ -119,7 +119,9 @@ export const COMMITTEE_TABLES = Object.freeze(['rounds', 'signer_nodes', 'round_
   'seat_attempts',
   // a loose handout (kanban #4199, audit #4138 q91-longrun-entry-1): POST /handout is free and open, so one stranger's handout kept any round
   // from the prune forever; a handout an entry used or a lock shows marks the round by that entry or lock table, never by itself
-  'handouts']);
+  'handouts',
+  // what another seat showed of a player's lock (kanban #6149, pocket-locked.js): the ticket or the claim marks the round, this row goes with it
+  'pocket_locks_shown']);
 // kanban #4744 (audit #4535 c1-longrun-play-1): a run's per-tick events (Round.batch writes them; Round.transcript serves them) are
 // transcript rows too - before, nothing deleted them, so every run (and any stranger's free entries) grew the seat's disk for good and
 // a pruned run still served its orphan events. Never a mark of use: an entry row marks its round.

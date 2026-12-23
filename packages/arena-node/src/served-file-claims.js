@@ -22,12 +22,32 @@ export const SLASH_CLAIMS_PER_SPEND = 1000;
  */
 export const SLASH_CLOSE_WAIT_MS = SLASH_CLAIM_SETTLE_MS + 120000;
 
+/** The most claims a refusal hands back. */
+export const CLAIMS_IN_REFUSAL = 16;
+
 /** What a claim's statement names, in msat as a string, or null: it waits for one. */
 const lockedOf = (c) => c.locked?.amountMsat ?? null;
 const more = (a, b) => a !== null && (b === null || BigInt(a) > BigInt(b));
 const versionOf = (c) => ({ atMs: c.atMs, payTo: c.payTo, sig: c.sig, lockedMsat: lockedOf(c) });
-/** A kept claim as POST /slash-claim and a signing request carry it. */
-const wireOf = (c) => ({ id: c.ticket.id, ticket: c.raw.ticket, sigs: c.raw.sigs, payTo: c.payTo, sig: c.sig, stamp: c.stamp, ...(c.locked && { locked: c.locked }) });
+/**
+ * The most bytes of seating certificates one signing request carries: with the claims themselves it stays under the 8 MiB a door reads. A claim past it
+ * goes without; a holder has it from when it was passed on, or asks the seats that signed it (ticket-seats.js).
+ */
+const CERTS_PER_REQUEST = 1536 * 1024;
+/** How long judging the claims again holds the loop before it gives it back. */
+const REJUDGE_SLICE_MS = 20;
+
+/**
+ * A kept claim as POST /slash-claim and a signing request carry it, with the certificates of the seatings its ticket and its statement stand under: the
+ * statement's only where it is another one.
+ */
+const wireOf = (c) => {
+  const { seating, ...said } = c.locked || {};
+  return { id: c.ticket.id, ticket: c.raw.ticket, sigs: c.raw.sigs, ...(c.raw.seating && { seating: c.raw.seating }), payTo: c.payTo, sig: c.sig, stamp: c.stamp,
+    ...(c.locked && { locked: { ...said, ...(seating && seating.cert !== c.raw.seating?.cert && { seating }) } }) };
+};
+const certBytes = (w) => (w.seating?.cert.length || 0) + (w.locked?.seating?.cert.length || 0);
+const withoutCerts = ({ seating: _seating, ...w }) => { if (!w.locked) return w; const { seating: _of, ...locked } = w.locked; return { ...w, locked }; };
 
 export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_MS, gapMs = SLASH_CLAIM_PASS_GAP_MS, now = Date.now, fetchFn = fetch }) {
   // ticket id -> the versions this run kept, oldest first. A ticket without an entry has been held since before the run.
@@ -73,7 +93,7 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
 
   /**
    * Keeps a verified claim if its ticket is new here, or it beats the one held for this slash, and passes it on. `claim.ticket.id` the ticket id,
-   * `claim.locked` its statement or null: the larger of two is kept, whichever claim brought it.
+   * `claim.locked` its statement or null: the larger of two is kept, whichever claim brought it, and a certificate the one held lacks.
    */
   function take(proofHex, claim) {
     const id = claim.ticket.id, body = JSON.stringify(claim);
@@ -85,10 +105,11 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
     const was = held(proofHex, id);
     if (!was) return { fresh: false };
     const better = was.void || slashClaimOrder(claim, was) < 0, stated = more(lockedOf(claim), lockedOf(was));
-    if (!better && !stated) return { fresh: false };
+    const shown = !!claim.raw?.seating && !was.raw?.seating;
+    if (!better && !stated && !shown) return { fresh: false };
     if (was.void) history.delete(id);
     else if (!history.has(id)) history.set(id, [{ ...versionOf(was), seenMs: 0 }]);
-    const next = { ...(better ? claim : was), locked: (stated ? claim : was).locked };
+    const next = { ...(better ? claim : was), locked: (stated ? claim : was).locked, raw: (better && claim.raw?.seating) || shown ? claim.raw : was.raw };
     write(id, next);
     note(id, next);
     passOn(proofHex, id);
@@ -99,12 +120,18 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
   /**
    * THE CLAIMS OF A SLASH JUDGED AGAIN when its marker moved to another block, so another census (kanban #6149). `stands(claim)`: its stamp is by a
    * seat of the census `id`. One whose stamp is not is stamped again by this seat (`restamp(claim)` -> { atMs, stamp }, or null where this seat is
-   * none of that census); until some seat has, it is void: in no list, and any claim that stands takes its place.
+   * none of that census); until some seat has, it is void: in no list, and any claim that stands takes its place. The loop is given back every
+   * REJUDGE_SLICE_MS; `wanted()` false ends it: a newer census is judging.
    */
-  function rejudge(proofHex, id, { stands, restamp }) {
-    for (const c of rowsOf(proofHex)) {
-      if (c.census === id) continue;
-      const ok = stands(c), again = ok ? null : restamp(c), ticket = c.ticket.id;
+  async function rejudge(proofHex, id, { stands, restamp, wanted = () => true }) {
+    const tickets = db.prepare('SELECT ticket_id FROM served_file_claims WHERE proof_id = ? ORDER BY at_ms, ticket_id').all(proofHex).map((r) => r.ticket_id);
+    let since = now();
+    for (const ticket of tickets) {
+      if (now() - since > REJUDGE_SLICE_MS) { await new Promise((r) => setImmediate(r)); since = now(); }
+      // read here, not before the wait: a claim taken meanwhile is another one, judged by the census it came under
+      const c = wanted() ? held(proofHex, ticket) : null;
+      if (!c || c.census === id) continue;
+      const ok = stands(c), again = ok ? null : restamp(c);
       write(ticket, { ...c, ...again, census: id, void: !ok && !again });
       if (ok) continue;
       history.delete(ticket);
@@ -136,26 +163,33 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
     });
   }
 
-  /** The held claim that `claim` ({ payTo, sig, stamp, locked }) is, word for word and with no larger statement, or null. */
+  /** The held claim that `claim` ({ payTo, sig, stamp, locked, seating }) is, word for word, with no larger statement and no certificate this seat lacks, or null. */
   function same(proofHex, id, claim) {
     const c = held(proofHex, id);
     const said = claim.locked ? String(claim.locked.amountMsat) : null;
     if (said !== null && (!/^\d{1,19}$/.test(said) || (c && more(said, lockedOf(c))))) return null;
+    if (claim.seating && !c?.raw.seating) return null;
     return c && c.stamp && !c.void && c.payTo === claim.payTo && c.sig === claim.sig && c.stamp.seat === claim.stamp.seat && c.stamp.atMs === claim.stamp.atMs && c.stamp.sig === claim.stamp.sig ? c : null;
   }
 
-  const wire = (proofHex, ids) => [...new Set(ids)].map((id) => held(proofHex, id)).filter((c) => c && c.stamp).map(wireOf);
+  const wire = (proofHex, ids) => {
+    let certs = 0;
+    return [...new Set(ids)].map((id) => held(proofHex, id)).filter((c) => c && c.stamp).map(wireOf)
+      .map((w) => (certs + certBytes(w) > CERTS_PER_REQUEST ? withoutCerts(w) : ((certs += certBytes(w)), w)));
+  };
 
   /**
-   * Why a holder does not sign the asker's list, or null where its claims say nothing. `restsOn` the holder's, `asked` and `why` takeAskedClaims'.
-   * What the asker's list left out or has worse is passed on, so the asker builds with it next time, unless it went out within the settle window: a
-   * door anyone may ask sends no more than that.
+   * Why a holder does not sign the asker's list: { why, claims }, or null where its claims say nothing. `restsOn` the holder's, `asked`, `why` and `ticket`
+   * takeAskedClaims'. `claims` are the ones the asker has worse or not at all, at most CLAIMS_IN_REFUSAL: it takes them from the answer itself and builds
+   * with them next time. They are passed on to every seat too, unless they went out within the settle window: a door anyone may ask sends no more than that.
    */
-  function refusal(proofHex, restsOn, { asked, why }) {
-    if (why) return `a claim of your list does not stand here: ${why}`;
-    const ids = restsOn.filter((c) => { const a = asked.get(c.id); return !a || slashClaimOrder({ atMs: c.stamp.atMs, payTo: c.payTo }, a) < 0 || more(lockedOf(c), a.lockedMsat); }).map((c) => c.id);
+  function refusal(proofHex, restsOn, { asked, why, ticket = null }) {
+    const ids = why ? [ticket].filter(Boolean)
+      : restsOn.filter((c) => { const a = asked.get(c.id); return !a || slashClaimOrder({ atMs: c.stamp.atMs, payTo: c.payTo }, a) < 0 || more(lockedOf(c), a.lockedMsat); }).map((c) => c.id);
     for (const id of ids) if (!(now() - passing.get(id)?.sentMs < settleMs)) passOn(proofHex, id);
-    return ids.length ? `this seat holds a claim your list leaves out or has worse (ticket ${ids[0].slice(0, 16)}), passed on` : null;
+    const claims = wire(proofHex, ids.slice(0, CLAIMS_IN_REFUSAL));
+    if (why) return { why: `a claim of your list does not stand here: ${why}`, claims };
+    return ids.length ? { why: `this seat holds a claim your list leaves out or has worse (ticket ${ids[0].slice(0, 16)})`, claims } : null;
   }
 
   const stop = () => { stopped = true; for (const p of passing.values()) if (p.timer) clearTimeout(p.timer); };
