@@ -17,6 +17,7 @@
  *           e. the the test host's 15-min load above HW_LOAD_MAX (12)
  *           h. each federation's guardians (HW_FEDERATIONS, kanban #6960): no session completed for 15 min, or fewer than 5 run
  *           i. once an hour each host's swap and largest processes (HW_MEM_HOSTS, kanban #6949)
+ *           k. our timed jobs: one whose last three runs failed (live timers only, HW_TIMERS_SKIP leaves some out, kanban #6973)
  *           j. once an hour each seated gateway claim at its seat: proof, e-cash, renewal (HW_CLAIMS, kanban #6969)
  *           c2. per game, today's and tomorrow's held series read by the game's pinned client, the first round seated 30 min before its
  *              start, no grid held back and no round refused for its client (kanban #5114, tools/health-watcher-playable.mjs)
@@ -51,6 +52,7 @@ import { readGateway } from '../src/hosts.js';
 import { netMoves } from '../src/gateway-loss.js';
 import { federationsConfig, readFederations, assessFederations, federationsLine } from './health-watcher-federations.mjs';   // kanban #6960
 import { hostMemConfig, readHostMem, hostMemDue, assessHostMem, hostMemLine } from './health-watcher-hostmem.mjs';   // kanban #6949
+import { timersConfig, readTimerJobs, assessTimerJobs, timerJobsLine } from './health-watcher-timers.mjs';   // kanban #6973
 import { claimsConfig, readClaims, claimsDue, assessClaims, claimsLine } from './health-watcher-claims.mjs';   // kanban #6969
 import { openWindows, applyPlanned, autoWindow, rollsIn } from './health-watcher-planned.mjs';
 import { botsConfig, gatherBots, botProblems, signalSend, BOT_KEYS } from './health-watcher-bots.mjs';   // kanban #3893
@@ -115,6 +117,7 @@ export function config(env = process.env, argv = []) {
     wallet: walletConfig(env),                          // the posting wallet's days of postings (./health-watcher-wallet.mjs, #4475)
     federations: federationsConfig(env),                // h. the federations' guardians (./health-watcher-federations.mjs, #6960)
     hostMem: hostMemConfig(env),                        // i. the hosts' swap and largest processes (./health-watcher-hostmem.mjs, #6949)
+    timers: timersConfig(env),                          // k. our timed jobs (./health-watcher-timers.mjs, #6973)
     claims: claimsConfig(env),                          // j. the seated gateway claims (./health-watcher-claims.mjs, #6969)
     pubs: pubsConfig(env, H),
     bots: botsConfig(env),                              // g. the testnet LNDs and the test bots' top-ups (./health-watcher-bots.mjs, kanban #3893)                           // f. the round publications on both chains (./health-watcher-pubs.mjs)
@@ -219,6 +222,8 @@ export async function gather(io, cfg, state, nowMs) {
   // i. swap and process memory (kanban #6949), read only: the hosts due this pass
   const due = io.hostMem ? hostMemDue(cfg.hostMem, state.hostMem, nowMs) : [];
   f.hostMem = due.length ? await io.hostMem(due).catch((e) => due.map((h) => ({ ...h, error: e.message }))) : null;
+  // k. the units of our live timers (kanban #6973), read only
+  f.timerJobs = io.timerJobs && cfg.timers.on ? await io.timerJobs(cfg.timers).catch((e) => ({ error: e.message })) : null;
   // j. the seated gateway claims (kanban #6969), read only: the seats due this pass
   const claimSeats = io.claims ? claimsDue(cfg.claims, state.gwClaims, nowMs) : [];
   f.claims = claimSeats.length ? await io.claims(claimSeats).catch((e) => claimSeats.map((x) => ({ ...x, error: e.message }))) : null;
@@ -446,6 +451,9 @@ export function assess(f, prev, cfg) {
 
   // i. THE HOSTS' MEMORY (kanban #6949)
   assessHostMem(f.hostMem, cfg.hostMem, problems, streak, st, nowMs, cfg.confirm);
+
+  // k. OUR TIMED JOBS (kanban #6973)
+  assessTimerJobs(f.timerJobs, cfg.timers, problems, streak, st, nowMs, cfg.confirm);
 
   // j. THE GATEWAY CLAIMS (kanban #6969)
   assessClaims(f.claims, cfg.claims, problems, streak, st, nowMs, cfg.confirm);
@@ -714,6 +722,7 @@ export function realIo(cfg) {
     wallet: (c, nowMs) => readWallet((cmd, args, timeout) => run(cmd, args, { timeout }), c, nowMs),
     federations: (c) => readFederations(run, c),   // kanban #6960
     hostMem: (hosts) => readHostMem(run, hosts),   // kanban #6949
+    timerJobs: (c) => readTimerJobs(run, c),   // kanban #6973
     claims: (seats) => readClaims(globalThis.fetch, seats),   // kanban #6969
     chainLook: async (chain, opts) => parseLook(await onChain(chain, lookScript(cliOf(chain), opts), 300000)),
     publicHttp: cfg.pubs.esplora.length ? publicHttp : undefined,
@@ -796,6 +805,7 @@ export function report(r, cfg) {
     ...(r.facts.wallet ? { wallet: walletLine(r.facts.wallet, cfg.wallet) } : {}),
     ...(r.facts.federations ? { federations: federationsLine(r.facts.federations) } : {}),
     ...(r.facts.hostMem ? { hostMem: hostMemLine(r.facts.hostMem) } : {}),
+    ...(r.facts.timerJobs ? { timerJobs: timerJobsLine(r.facts.timerJobs) } : {}),
     ...(r.facts.claims ? { claims: claimsLine(r.facts.claims, cfg.claims) } : {}),
     ...(r.facts.mem ? { mem: `${r.facts.mem.availMb} MB available, swap ${r.facts.mem.swapFreeMb}/${r.facts.mem.swapTotalMb} MB free` } : {}),
     // kanban #5114: one line per game and day - readable by its pinned client, seated 30 min before its start
