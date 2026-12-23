@@ -21,8 +21,7 @@ import { schnorr } from './schnorr.js';
 import { BOND_TEMPLATE_V3, holdOutputKey, panelThreshold } from '../../arena-protocol/src/bond-script.js';
 import { arbitrationCommitmentIn, holdSlashSpend } from '../../arena-protocol/src/arbitration-tx.js';
 import { CARRIER_PEG_IN_USES, carrierPegInId, fallbackCarriers } from '../../arena-protocol/src/census-key.js';
-import { decodeSlashPayoutTable, fraudProofHash, slashDistribution, slashPayoutTableId, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY } from '../../arena-protocol/src/slash.js';
-const NAMED_OFFENCES = [OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY];
+import { decodeSlashPayoutTable, fraudProofHash, slashDistribution, slashPayoutTableId } from '../../arena-protocol/src/slash.js';
 import { carrierSlices, fallbackWitness, releaseWitness, signedHoldSpend, slashEscrowOutput, slashHoldSpend, startFeeRate } from '../../arena-protocol/src/slash-release.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { carrierMarginOf, carrierPayoutFeeOf } from '../../arena-protocol/src/slash-presig.js';
@@ -32,6 +31,7 @@ import { fromHex, taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { gatherCensusSignature } from './census-sign.js';
 import { answersUpTo } from './peer-read.js';
 import { createSlashEscrow } from './slash-escrow-run.js';
+import { NAMED_OFFENCES, holdsRest } from './slash-held-run.js';
 import { createLiquidationEscrow } from './liquidation-escrow-run.js';
 import { createServedFilePayout } from './served-file-payout-run.js';   // kanban #4894
 import { fallbackClaims } from '../../arena-protocol/src/served-file-payout.js';
@@ -80,7 +80,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   federations = async () => [], retired = [], portFor = async () => null, scriptOf, reserveKeyOf = () => null, keepReserveRow = () => {}, urlOf = () => null, heldKey = () => null,
   thresholdOf = () => null, holdersOf = async () => [], signer = () => null, send, claimsOf = async () => null, stepMs = 600000, fetchFn = fetch, now = Date.now, log = () => {},
   txOut = async (txid, vout) => ((await unspent(txid, vout)) ? { confirmations: 1 } : null), federationsAt = async () => federations(), carrierMarginMsat = carrierMarginOf(networkId),
-  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null }) {
+  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null, lossesOn, roundRules, ownProofs }) {
   // kanban #4756: every answer a holder or peer gives this run (/census-sign, /slash-pegin, /slash-release, ...) is read up to a cap, whatever
   // fetch the caller handed in (server.js hands none: the default fetch caps no body)
   fetchFn = answersUpTo(fetchFn);
@@ -235,16 +235,25 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
       ? db.prepare('SELECT start, height, proof_id FROM slash_holds WHERE round_id = ? AND (height < ? OR (height = ? AND (lower(node) < ? OR (lower(node) = ? AND proof_id < ?))))').all(rid, info.height, info.height, me, me, mine)
       : db.prepare('SELECT start, height, proof_id FROM slash_holds WHERE round_id = ? AND (height < ? OR (height = ? AND proof_id < ?))').all(rid, info.height, info.height, mine);
     const paid = new Map();
+    const pays = (entries) => { for (const e of entries) { const k = toHex(e.playerPubkey); paid.set(k, (paid.get(k) || 0n) + e.lossMsat); } };
     for (const r of earlier) {
+      // A TABLE THAT HOLDS A PART COUNTS ONCE THE CHAIN HAS IT, and its closing beside it (kanban #6134); what a peer says of one is no payment
+      const conf = await confirmedOf(r.start);
+      if (conf && holdsRest(conf.table)) {
+        const closed = conf.table.outputs.some((o) => o.pays === 'escrow') ? await escrow.closedEntries(r.start) : [];
+        if (!closed) return undefined;
+        pays([...conf.table.entries, ...closed]);
+        continue;
+      }
       const kept = spendOf(r.start, 'release') || spendOf(r.start, 'fallback');
       let bytes = kept ? new Uint8Array(kept.tbl) : null;
       if (!bytes) {
         for (const k of peers.filter((k) => k !== me).slice(0, 32)) {
-          try { const s = await getJson(`${urlOf(k)}/slash-release?start=${r.start}`); const t = s.release || s.fallback; if (t && t.table) { bytes = fromHex(t.table); break; } } catch { /* the next */ }
+          try { const s = await getJson(`${urlOf(k)}/slash-release?start=${r.start}`); const t = s.release || s.fallback; if (t && t.table && !holdsRest(decodeSlashPayoutTable(fromHex(t.table)))) { bytes = fromHex(t.table); break; } } catch { /* the next */ }
         }
       }
       if (!bytes) return undefined;
-      for (const e of decodeSlashPayoutTable(bytes).entries) { const k = toHex(e.playerPubkey); paid.set(k, (paid.get(k) || 0n) + e.lossMsat); }
+      pays(decodeSlashPayoutTable(bytes).entries);
     }
     return paid;
   }
@@ -739,7 +748,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     fetchFn, send, portFor, scriptOf, federationsAt, reserveKeyOf, claimsOf, now, stepMs, log, confirmedOf, fallbackRank, getJson, marginMsat: carrierMarginMsat,
     payoutFeeMsat: carrierPayoutFeeMsat });
   const escrow = createSlashEscrow({ asker, secret, me, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, fetchProof, judge, panelsOf, seatsOf, holdersOf, heldKey, thresholdOf, signer, urlOf,
-    fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers: () => peers, fallbackRank, getJson, payOn });
+    fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers: () => peers, fallbackRank, getJson, payOn,
+    chainTimeAt, lossesOn, roundRules, ownProofs });
   // A SERVED_FOREIGN_FILE ESCROW PAYS THE STAKES BACK (kanban #4894, served-file-payout-run.js), on this run's reads
   const servedFile = createServedFilePayout({ asker, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
     payoutOf: servedFilePayoutOf, now, log, chainTimeAt });
@@ -836,5 +846,5 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   // A CarrierPegIn names a table: a round's escrow's, or a roundless one's (the liquidation's)
   const takeCarrierPegIn = async (tableId, rec) => { const r = await escrow.takeCarrierPegIn(tableId, rec); return r.ok || r.status !== 503 ? r : liquidation.takeCarrierPegIn(tableId, rec); };
   const servedCarriers = (tableId) => { const a = escrow.servedCarriers(tableId); return a.carriers.length ? a : liquidation.servedCarriers(tableId); };
-  return { pass, carry, checkFallback, checkEscrow: escrow.checkEscrow, checkOther, served, tableById, list, ownPegIn, confirmedOf, takeCarrierPegIn, servedCarriers, liquidation, servedFile };
+  return { pass, carry, checkFallback, checkEscrow: escrow.checkEscrow, checkOther, served, tableById, list, ownPegIn, confirmedOf, takeCarrierPegIn, servedCarriers, takeEntryProof: escrow.takeEntryProof, entryProofsOf: escrow.proofsOf, liquidation, servedFile };
 }

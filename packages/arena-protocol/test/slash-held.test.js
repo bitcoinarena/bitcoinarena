@@ -137,6 +137,7 @@ test('no proof: four FINALs, one seat five times, a stranger, one signed early, 
   assert.match(stands(finalsProof({ finals: [...four, finalBy(seats[5], e, run, windowsOf(contract).finalAfterMs - 1n)] })).why, /4 of 5/);
   assert.match(stands(finalsProof({ result: resultOf(2) })).why, /another player's/);
   assert.match(stands(finalsProof(), { roundId: b32(7) }).why, /another round/);
+  assert.match(stands(finalsProof({ entry: entryOf(1, b32(7)) })).why, /that entry is of another round/, 'though the run and its FINALs are of this one');
   assert.match(stands(finalsProof({ finals: seats.slice(0, 5).map((s) => finalBy(s, entryOf(2), run)) })).why, /0 of 5/, 'FINALs on another entry');
 });
 

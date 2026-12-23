@@ -276,6 +276,7 @@ import { createSlashStarter } from './slash-start-run.js';
 import { createProofJudge } from './proof-judge.js';
 import { canOwe, coreForRound, joinAuditRuns, readAuditRun, settledEntries, slashLosses } from './arbiter.js';
 import { createSlashRelease } from './slash-release-run.js';
+import { entriesAsRead, entryProofsOf } from './slash-held-run.js';
 import { slashHoldsOnDoubleSign, OFFENCES, FORFEIT_OF_LOST_ENTRY } from '../../arena-protocol/src/slash.js';
 import { lockActions as lockActionsOf, CLAIM as CLAIM_ACTION } from '../../arena-protocol/src/lock-action.js';
 import { bondPresigDigest, holdClocksOf } from '../../arena-protocol/src/slash-presig.js';
@@ -8290,6 +8291,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
     return [...keys];
   };
+  const ownAuditRun = (rid) => (!round.get(Buffer.from(rid)) ? null : { entries: auditEntries(new Uint8Array(rid)).map((e) => ({ id: toHex(e.entryId), entry: toHex(new Uint8Array(round.entry(e.entryId))),
+    results: round.results(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))), reruns: round.reruns(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))),
+    finals: round.entryFinalSigs(Buffer.from(rid), e.entryId).map((r) => toHex(r)) })) });
   /** HOW THE ROUND SETTLED, asked of every key drawn for it (GET /audit-run), each answer parsed by readAuditRun and joined with who said what: settledEntries counts it */
   const settledRunOf = async (contract, rid) => {
     const ridHex = toHex(rid);
@@ -8297,9 +8301,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // wide round, and past the ceiling the seat counts as no answer (the ceiling replaces the door's 8 MiB on these answers, capAnswer)
     const keys = roundSeatKeys(contract, rid), runFetch = auditRunFetch(fetch, keys.length);
     const answerOf = async (k) => {
-      if (k === toHex(round.pubkey)) return !round.get(Buffer.from(rid)) ? null : { entries: auditEntries(new Uint8Array(rid)).map((e) => ({ id: toHex(e.entryId), entry: toHex(new Uint8Array(round.entry(e.entryId))),
-        results: round.results(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))), reruns: round.reruns(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))),
-        finals: round.entryFinalSigs(Buffer.from(rid), e.entryId).map((r) => toHex(r)) })) };
+      if (k === toHex(round.pubkey)) return ownAuditRun(rid);
       const u = urlOfSeat(k);
       if (!u) return null;
       try { const r = await runFetch(`${u}/audit-run?round=${ridHex}`, { signal: AbortSignal.timeout(15000) }); return r.ok ? await r.json() : null; }
@@ -8329,6 +8331,32 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
     return { settled: true };
   };
+  const entriesInOrder = (list) => [...list.filter((e) => e.outcome), ...list.filter((e) => !e.outcome)];
+  const entryIdsOf = (list) => new Map([...list].sort((a, b) => !!a.outcome - !!b.outcome).map((e) => [toHex(e.playerPubkey), e.entryId]));
+  /** A judged proof's losses over any list of its round's entries, `run` the round's rows: { ok, signed, owedOf(list, settled) } */
+  const lossesIn = ({ contract, rid, held, run }) => {
+    // AN AUDIT'S PROOF NAMES A RUN, NOT A SIGNED RESULT: that run's outcome and score come off the round's results for the entry, as the arbitration set reads them
+    let signed = held.signed;
+    if (held.offence === AUDIT_CONTRADICTED && held.proof && held.proof.entryId) {
+      const row = run.entries.find((e) => e.id === toHex(held.proof.entryId));
+      for (const r of (row && row.results) || []) { try { const b = decodePlayerResult(splitSignedResult(fromHex(r)).body); if (toHex(runIdOf(b)) === held.contradictedRunId) signed = { outcome: b.outcome, score: b.score }; } catch { /* not a result */ } }
+    }
+    const rule = payoutRuleOfRound(contract, hosted);
+    if (!rule.ok) return { ok: false, why: rule.why };
+    return { ok: true, signed, owedOf: (list, settled) => slashLosses({ verdict: held, entries: list, contract, roundId: rid, signed, payoutShares: rule.payoutShares, settled }) };
+  };
+  /** The same over the entries an escrow's closing names (kanban #6134, slash-held-run.js): a record no seat shows is a wait, a complete set the rule cannot read is `unreadable` */
+  const slashLossesOver = async ({ contract, rid, held, entries, shown, settled }) => {
+    if (!held || !held.offence) return { ok: true, losses: new Map(), entryIds: new Map() };
+    const run = await settledRunOf(contract, rid);
+    const read = entriesAsRead({ entries, rows: run.entries, shown, contract, rid });
+    if (!read.ok) return read;
+    const reads = lossesIn({ contract, rid, held, run });
+    if (!reads.ok) return reads;
+    if (held.offence === AUDIT_CONTRADICTED && !reads.signed) return { ok: false, why: 'the contradicted run\'s result is not shown here' };
+    const list = entriesInOrder(read.entries), owed = reads.owedOf(list, settled);
+    return owed.ok ? { ok: true, losses: owed.losses, entryIds: new Map([...entryIdsOf(list)].map(([k, id]) => [k, fromHex(id)])) } : { ok: false, unreadable: true, why: owed.why };
+  };
   const slashLossesFor = async ({ contract, rid, held, tip = null, capAt = null }) => {
     if (!held || !held.offence) return { ok: true, losses: new Map(), entryIds: new Map() };
     const committee = roundSeatKeys(contract, rid).map(fromHex);
@@ -8338,9 +8366,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // THE READING HANDED TO THE TABLE (kanban #6109), here and nowhere else: `entries` count, `unsure` ones may be an honest player's that few seats hold and are
     // never taken as absent. One that can move money either way may be hidden by another, so the table waits for each of them: it has a run, or the proof's rows
     // or claims name its player, or it could be the lost entry itself. The rest are compared below. A player may have two entries: one with a run goes first
-    const inOrder = (list) => [...list.filter((e) => e.outcome), ...list.filter((e) => !e.outcome)];
     // an offence that pays no player asks for none of this: its table is empty whatever the entries are
-    const unsure = canOwe(held) ? read.filter((e) => e.unsure) : [], entries = inOrder(unsure.length ? read.filter((e) => !e.unsure) : read);
+    const unsure = canOwe(held) ? read.filter((e) => e.unsure) : [], entries = entriesInOrder(unsure.length ? read.filter((e) => !e.unsure) : read);
     const waitsOn = (e) => ({ ok: false, why: `the losses depend on an entry few of the round's seats list - ${e.unsure}` });
     const playerOf = (e) => toHex(e.playerPubkey), playersOf = (list) => new Set(list.map(playerOf));
     const truth = new Set((held.truth || []).map((t) => toHex(t.pubkey))), claimed = new Set((held.spends || []).filter((s) => s.kind === 'claim').map((s) => String(s.lock.refund_pk).toLowerCase()));
@@ -8362,21 +8389,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!st.settled && (tip === null || capAt === null || tip < capAt)) return { ok: false, why: `the round's remaining locks are not settled yet: ${st.why}${capAt !== null ? `; the table waits until height ${capAt}` : ''}` };
       settled = st.settled;
     }
-    // AN AUDIT'S PROOF NAMES A RUN, NOT A SIGNED RESULT: that run's outcome and score come off the round's results for the entry, as the arbitration set reads them
-    let signed = held.signed;
-    if (held.offence === AUDIT_CONTRADICTED && held.proof && held.proof.entryId) {
-      const row = run.entries.find((e) => e.id === toHex(held.proof.entryId));
-      for (const r of (row && row.results) || []) { try { const b = decodePlayerResult(splitSignedResult(fromHex(r)).body); if (toHex(runIdOf(b)) === held.contradictedRunId) signed = { outcome: b.outcome, score: b.score }; } catch { /* not a result */ } }
-    }
-    const rule = payoutRuleOfRound(contract, hosted);
-    if (!rule.ok) return { ok: false, why: rule.why };
-    const owedOf = (list) => slashLosses({ verdict: held, entries: list, contract, roundId: rid, signed, payoutShares: rule.payoutShares, settled });
+    const reads = lossesIn({ contract, rid, held, run });
+    if (!reads.ok) return reads;
+    const owedOf = (list) => reads.owedOf(list, settled);
     const owed = owedOf(entries);
-    const entryIdsOf = (list) => new Map([...list].sort((a, b) => !!a.outcome - !!b.outcome).map((e) => [toHex(e.playerPubkey), e.entryId]));
     // One with a stake turns a forfeit's rule, whichever it is; one without only takes from its own player. So these two readings stand for every other
     const rowsOf = (o, list) => { const ids = entryIdsOf(list); return o.ok ? [...o.losses].map(([k, v]) => `${k} ${v} ${ids.get(k)}`).sort().join() : o.why; };
     for (const more of unsure.length ? [unsure.filter((e) => !e.activated), unsure] : []) {
-      const list = inOrder(read.filter((e) => !e.unsure || more.includes(e)));
+      const list = entriesInOrder(read.filter((e) => !e.unsure || more.includes(e)));
       if (rowsOf(owedOf(list), list) !== rowsOf(owed, entries)) return waitsOn(more[0]);
     }
     if (!owed.ok) return owed;
@@ -8429,7 +8449,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     chainTimeAt: typeof blockTimeAt === 'function' ? blockTimeAt : null, asker: censusAsker, key: round.pubkey, secret: round.identity.secret, networkId: censusKey.networkId, clocks: holdClocksOf(censusKey.networkId), db: round.db, tweakPoint,
     tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
     fetchProof: (id) => proofBytesFetched(id), judge: judgeProofBytes, panelsOf: (contract, rid) => roster.slashPanelsFor(rid, { posted: contract }), seatsOf: async (contract, rid) => roundSeatKeys(contract, rid),
-    lossesFor: slashLossesFor, handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
+    lossesFor: slashLossesFor, lossesOn: slashLossesOver, roundRules: (contract, rid) => { const f = pluginForRound(contract, hosted); return { committee: roundSeatKeys(contract, rid).map(fromHex), headToHead: f.ok && f.headToHead === true }; },
+    ownProofs: async (contract, rid) => entryProofsOf((ownAuditRun(rid) || { entries: [] }).entries, lockSets.certified(rid)), handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
     portFor: (fid) => portOfFederation(fromHex(fid)), scriptOf: (address) => addressScript(address, HRP_OF[censusKey.network] || 'tb'),
     reserveKeyOf: (fid) => reserveKeyFor(fid), keepReserveRow: (row) => round.putDonationOutputs([row]), urlOf: urlOfSeat,
     heldKey: (k) => new CensusKeyStore(round.db).held(k), thresholdOf: censusKey.scan.thresholdOf, holdersOf: (k, h) => censusKey.scan.holdersAt(k, h), signer: () => (slashStarter ? slashStarter.signer : null),
@@ -20334,6 +20355,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let body; try { body = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that is not JSON'); }
         const took = await slashRelease.takeCarrierPegIn(carriersAt[1], body);
         return took.ok ? json(res, 200, took) : text(res, took.status || 409, took.why);
+      }
+      // THE PROOFS THAT AN ENTRY STOOD IN A SLASHED ROUND (kanban #6134): anyone hands one in until the close of the escrow that holds a part for it, and any signer reads them
+      if (slashRelease && url.pathname === '/slash-entry-proofs' && (req.method === 'GET' || req.method === 'POST')) {
+        const rid = String(url.searchParams.get('round') || '').toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(rid)) return text(res, 400, 'name a round: ?round=<its id>');
+        if (req.method === 'GET') return json(res, 200, await slashRelease.entryProofsOf(rid));
+        let proof; try { proof = fromHex(String(JSON.parse(Buffer.from(await read(req)).toString('utf8')).proof)); } catch (e) { refusedBody(e); return text(res, 400, 'an entry proof is JSON { proof } in hex'); }
+        const took = await slashRelease.takeEntryProof(rid, proof);
+        return took.ok ? json(res, 200, took) : text(res, took.status, took.why);
       }
       const slashed = /^\/slash\/([0-9a-f]{64})$/.exec(url.pathname);
       // ONLY A PROOF ABOUT A ROUND THIS SEAT HOLDS (kanban #1816, audit #1489 round 6 gossip: a bypass of #1532 - the door checked only
