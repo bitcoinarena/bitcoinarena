@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// ONE CASE OF timer-fails.test.js IN A PROCESS OF ITS OWN (kanban #6881): `node timer-fails-child.js "<place>, once|for ever"`. What the seat
+// ONE CASE OF timer-fails*.test.js IN A PROCESS OF ITS OWN (kanban #6881): `node timer-fails-child.js "<place>, once|for ever"`. What the seat
 // leaves unhandled ends this process, as it ends a seat's. The last line is `RESULT {json}`.
 import assert from 'node:assert/strict';
 import http from 'node:http';
