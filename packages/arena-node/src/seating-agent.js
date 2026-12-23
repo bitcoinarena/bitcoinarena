@@ -477,9 +477,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // REPLACEMENTS REFUSED FOR GOOD (kanban #2083): entries never leave a round, so a replacement refused for them is refused again without its signatures checked
   const refusedLate = new Set();
   let lastCanonicalKey = null;
-  const refusedCerts = new Map(), REFUSED_CERTS_MOST = 20000;   // kanban #3254: canonical certificate -> its refusal
-  // kanban #3254: a refusal of a canonical certificate is answered again from refusedCerts while the held certificate stays the one it was refused
-  // against (the key names it); "cannot draw that round yet" is not kept - it may change
+  const refusedCerts = new Map(), REFUSED_CERTS_MOST = 20000;   // kanban #3254: what a certificate was judged on -> its refusal
+  // kanban #3254: a refusal is answered again from refusedCerts while the held certificate stays the one it was refused against (the key names it);
+  // "cannot draw that round yet" and "holds yet" are not kept - they may change
   // ONE CERTIFICATE KEPT OR REPLACED IN ONE TRANSACTION (kanban #4963, #5101, #4932): the replace branches below wrote seat_certs, the reseat row and
   // (#4891 rule 4) the equivocation and its "the lower list hash stands" flag one autocommit at a time, so a throw or a crash between them left a flag
   // without its certificate - after a restart this seat seated another list than the seats that hold both. The rows land together or none do; the
@@ -501,7 +501,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   const keepCert = (rid, role, bytes, opts = {}) => {
     lastCanonicalKey = null;
     const r = keepCertOnce(rid, role, bytes, opts);
-    if (r && r.ok === false && lastCanonicalKey && !/cannot draw that round yet|takes its place once|of no node of the round/.test(String(r.why))) {
+    if (r && r.ok === false && lastCanonicalKey && !/cannot draw that round yet|holds yet|takes its place once|of no node of the round/.test(String(r.why))) {
       refusedCerts.set(lastCanonicalKey, r);
       if (refusedCerts.size > REFUSED_CERTS_MOST) refusedCerts.delete(refusedCerts.keys().next().value);
     }
@@ -529,13 +529,16 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // CANONICAL BEFORE ANY SIGNATURE IS CHECKED, AND A REFUSAL ANSWERED ONCE (kanban #3254, audit r20 census-1): a held certificate re-posted with one
     // junk (key, signature) pair missed the byte-for-byte shortcut and was drawn and verified again (7 Schnorr checks), and a refused one was refused
     // from scratch on every repost (7 + 14). The seated members' signatures in seated order are compared with the held bytes first, and a
-    // canonical form refused for a bad signature is answered from REFUSED_CERTS_MOST kept refusals while the held certificate stays the same
+    // certificate refused is answered from REFUSED_CERTS_MOST kept refusals while the held certificate stays the same
+    // THE KEY COVERS WHAT CAN MAKE A REFUSAL (kanban #7026): keyed by the seated's signatures alone, a stranger's copy with a broken SEEN, justification
+    // or presig, posted first, refused the honest certificate after it - the seat's own too. So what follows the signatures is in the key, as sent
     let canonicalKey = null;
     try {
       const d = decodeSeatingCertificate(bytes), by = new Map(d.signatures.map((x) => [toHex(x.nodePubkey), x.signature]));
       const canon = encodeSeatingCertificate({ roundId: d.roundId, role: d.role, seated: d.seated, signatures: d.seated.map((k) => ({ nodePubkey: k, signature: by.get(toHex(k)) || new Uint8Array(64) })) });
       if (held && Buffer.compare(Buffer.from(held.cert), Buffer.from(canon)) === 0) return { ok: true, kept: false };
-      canonicalKey = `${toHex(rid)}:${role}:${supersede ? 's' : '-'}:${held ? toHex(seatingIdOfCert(held.cert)) : '-'}:${toHex(sha256(canon))}`;   // kanban #3296: the hash, not the ~65 KB canonical bytes (a stranger's padded junk filled the heap)
+      const rest = bytes.subarray(canon.length + (d.signatures.length - d.seated.length) * 96);   // SEEN, justifications, presigs: 96 bytes per signature before them
+      canonicalKey = `${toHex(rid)}:${role}:${supersede ? 's' : '-'}:${held ? toHex(seatingIdOfCert(held.cert)) : '-'}:${toHex(sha256(Buffer.concat([canon, rest])))}`;   // kanban #3296: the hash, not the ~65 KB canonical bytes (a stranger's padded junk filled the heap)
       const was = refusedCerts.get(canonicalKey);
       lastCanonicalKey = canonicalKey;
       if (was) return was;

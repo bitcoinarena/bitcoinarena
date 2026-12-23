@@ -1,0 +1,65 @@
+// kanban #7026: a copy of a round's certificate with a broken SEEN, justification or presig was refused under the key the honest one shares
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A member's signatures are read off GET /seating-batch before the certificate is out, so a stranger posts such a copy to every seat first
+// (POST /seating needs no bond). The refusal was remembered by the seated's signatures alone (#3254): the seat then refused the honest
+// certificate, a peer's and the one it built itself.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { seatingAgent } from '../src/seating-agent.js';
+import { decodeSeatingCertificate, encodeSeatingCertificate } from '../../arena-protocol/src/seating.js';
+import { fromHex } from '../../arena-protocol/src/hash.js';
+import { ROLE, hex, seats } from './seating-seen-fixture.js';
+
+// seat 0 holds one template-3 bond, and seat 6 signs its first seating to nobody: the others take the silent step past it
+const bond = { txid: 'aa'.repeat(32), vout: 0, digest: new Uint8Array(32).fill(7) };
+let holdsRead = true;
+const holdsOf = () => (holdsRead ? { ok: true, plan: new Map([[hex[0], [bond]]]) } : { ok: false, why: 'the census is not read' });
+let checks = 0;
+const round = () => seats({ dishonest: { 6: () => ({ sig: null, relay: [] }) }, agentOf: () => (o) => seatingAgent({ ...o, holdsOf }), onVerify: () => { checks++; } });
+/** As server.js POST /seating hands a body on. */
+const post = (net, i, bytes) => { const d = decodeSeatingCertificate(bytes); return net.agents.get(i).keepCert(d.roundId, d.role, encodeSeatingCertificate(d)); };
+
+const reference = round();
+await reference.run();
+const honest = fromHex(reference.agents.get(0).certOf(reference.rid, ROLE));
+
+const spoiled = (change) => { const d = decodeSeatingCertificate(honest); change(d); return encodeSeatingCertificate(d); };
+/** `bytes` with one more (key, signature) pair of a node it does not seat. */
+const padded = (bytes, n) => { const d = decodeSeatingCertificate(bytes); return encodeSeatingCertificate({ ...d, signatures: [...d.signatures, { nodePubkey: new Uint8Array(32).fill(n + 1), signature: new Uint8Array(64).fill(n) }] }); };
+const flip = (bytes) => { const b = Uint8Array.from(bytes); b[0] ^= 1; return b; };
+const COPIES = {
+  SEEN: spoiled((d) => { d.seen[0].signatures[0].signature = flip(d.seen[0].signatures[0].signature); }),
+  justification: spoiled((d) => { d.justifications[0].justification.signature = flip(d.justifications[0].justification.signature); }),
+  presig: spoiled((d) => { d.presigs[0].signature = flip(d.presigs[0].signature); }),
+};
+
+for (const [part, copy] of Object.entries(COPIES)) {
+  test(`#7026: after a copy with a broken ${part}, the honest certificate of a peer stands`, () => {
+    const net = round();
+    for (const i of net.honest) {
+      assert.equal(post(net, i, copy).ok, false, `seat ${i} refuses the broken copy`);
+      const before = checks;
+      assert.equal(post(net, i, copy).ok, false);
+      assert.equal(post(net, i, padded(copy, i)).ok, false);
+      assert.equal(checks, before, `seat ${i} checks that copy once, whatever other signatures are on it (#3254)`);
+      assert.deepEqual(post(net, i, honest), { ok: true, kept: true }, `seat ${i} takes the honest one`);
+    }
+  });
+
+  test(`#7026: after a copy with a broken ${part}, every seat builds and keeps its own`, async () => {
+    const net = round();
+    for (const i of net.honest) assert.equal(post(net, i, copy).ok, false);
+    await net.run();
+    for (const i of net.honest) assert.equal(net.certOf(i), reference.certOf(0), `seat ${i}\n${net.trail()}`);
+  });
+}
+
+test('#7026: a refusal because the holds could not be read is not remembered', () => {
+  const net = round();
+  holdsRead = false;
+  const early = post(net, 0, honest);
+  holdsRead = true;
+  assert.match(String(early.why), /cannot read that round's holds yet/);
+  assert.deepEqual(post(net, 0, honest), { ok: true, kept: true });
+});
