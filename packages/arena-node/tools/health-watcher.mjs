@@ -20,6 +20,7 @@
  *           k. our timed jobs: one whose last three runs failed (live timers only, HW_TIMERS_SKIP leaves some out, kanban #6973)
  *           l. the explorer (HW_EXPLORER_URL, kanban #6980): no entry stored while the seats hold newer ones, or its list not answering
  *           j. once an hour each seated gateway claim at its seat: proof, e-cash, renewal (HW_CLAIMS, kanban #6969)
+ *           m. each guardian database in RAM (HW_MIRRORS, kanban #6966): its mirror on disk not written for 5 min
  *           c2. per game, today's and tomorrow's held series read by the game's pinned client, the first round seated 30 min before its
  *              start, no grid held back and no round refused for its client (kanban #5114, tools/health-watcher-playable.mjs)
  *           g. our Lightning gateways (HW_GATEWAYS, kanban #2773): each one's payment log and balance judged by src/gateway-loss.js -
@@ -56,6 +57,7 @@ import { hostMemConfig, readHostMem, hostMemDue, assessHostMem, hostMemLine } fr
 import { timersConfig, readTimerJobs, assessTimerJobs, timerJobsLine } from './health-watcher-timers.mjs';   // kanban #6973
 import { explorerConfig, readExplorer, assessExplorer, explorerLine } from './health-watcher-explorer.mjs';   // kanban #6980
 import { claimsConfig, readClaims, claimsDue, assessClaims, claimsLine } from './health-watcher-claims.mjs';   // kanban #6969
+import { mirrorsConfig, readMirrors, assessMirrors, mirrorsLine } from './health-watcher-mirrors.mjs';   // kanban #6966
 import { openWindows, applyPlanned, autoWindow, rollsIn } from './health-watcher-planned.mjs';
 import { botsConfig, gatherBots, botProblems, signalSend, BOT_KEYS } from './health-watcher-bots.mjs';   // kanban #3893
 import { walletConfig, readWallet, assessWallet, walletLine } from './health-watcher-wallet.mjs';   // kanban #4475
@@ -122,6 +124,7 @@ export function config(env = process.env, argv = []) {
     timers: timersConfig(env),                          // k. our timed jobs (./health-watcher-timers.mjs, #6973)
     explorer: explorerConfig(env),                      // l. the explorer (./health-watcher-explorer.mjs, #6980)
     claims: claimsConfig(env),                          // j. the seated gateway claims (./health-watcher-claims.mjs, #6969)
+    mirrors: mirrorsConfig(env),                        // m. the mirrors of the guardian databases in RAM (./health-watcher-mirrors.mjs, #6966)
     pubs: pubsConfig(env, H),
     bots: botsConfig(env),                              // g. the testnet LNDs and the test bots' top-ups (./health-watcher-bots.mjs, kanban #3893)                           // f. the round publications on both chains (./health-watcher-pubs.mjs)
     // g. "name,base,password file[,dead-notes file]" per gateway, separated by ";" (kanban #2773)
@@ -232,6 +235,8 @@ export async function gather(io, cfg, state, nowMs) {
   // j. the seated gateway claims (kanban #6969), read only: the seats due this pass
   const claimSeats = io.claims ? claimsDue(cfg.claims, state.gwClaims, nowMs) : [];
   f.claims = claimSeats.length ? await io.claims(claimSeats).catch((e) => claimSeats.map((x) => ({ ...x, error: e.message }))) : null;
+  // m. when each guardian database in RAM was last mirrored to disk (kanban #6966), read only
+  f.mirrors = io.mirrors && cfg.mirrors.groups.length ? await io.mirrors(cfg.mirrors).catch((e) => cfg.mirrors.groups.map((x) => ({ name: x.name, error: e.message }))) : null;
   return f;
 }
 const dedupeGames = (gs) => [...new Map(gs.map((g) => [String(g.id).toLowerCase(), g])).values()];
@@ -465,6 +470,9 @@ export function assess(f, prev, cfg) {
 
   // j. THE GATEWAY CLAIMS (kanban #6969)
   assessClaims(f.claims, cfg.claims, problems, streak, st, nowMs, cfg.confirm);
+
+  // m. THE MIRRORS (kanban #6966)
+  assessMirrors(f.mirrors, cfg.mirrors, problems, streak, st, nowMs, cfg.confirm);
 
   // e. LOAD
   if (l15 > cfg.loadMax) {
@@ -732,6 +740,7 @@ export function realIo(cfg) {
     hostMem: (hosts) => readHostMem(run, hosts),   // kanban #6949
     timerJobs: (c) => readTimerJobs(run, c),   // kanban #6973
     claims: (seats) => readClaims(globalThis.fetch, seats),   // kanban #6969
+    mirrors: (c) => readMirrors(run, c),   // kanban #6966
     chainLook: async (chain, opts) => parseLook(await onChain(chain, lookScript(cliOf(chain), opts), 300000)),
     publicHttp: cfg.pubs.esplora.length ? publicHttp : undefined,
     chainCalls: async (chain, calls) => {
@@ -816,6 +825,7 @@ export function report(r, cfg) {
     ...(r.facts.timerJobs ? { timerJobs: timerJobsLine(r.facts.timerJobs) } : {}),
     ...(r.facts.explorer ? { explorer: explorerLine(r.facts.explorer, cfg.explorer, r.facts.nowMs) } : {}),
     ...(r.facts.claims ? { claims: claimsLine(r.facts.claims, cfg.claims) } : {}),
+    ...(r.facts.mirrors ? { mirrors: mirrorsLine(r.facts.mirrors) } : {}),
     ...(r.facts.mem ? { mem: `${r.facts.mem.availMb} MB available, swap ${r.facts.mem.swapFreeMb}/${r.facts.mem.swapTotalMb} MB free` } : {}),
     // kanban #5114: one line per game and day - readable by its pinned client, seated 30 min before its start
     playable: playableLines(r.facts),
