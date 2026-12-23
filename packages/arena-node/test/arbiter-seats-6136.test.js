@@ -230,14 +230,17 @@ test('the honest round: the winner is paid what the false run took, and 1 to 3 s
   });
 });
 
-test('one and two dishonest seats of seven: the honest amounts', { concurrency: true, timeout: 170000 }, async (t) => {
-  const want = await honest();
-  await Promise.all(Object.entries(FORMS).flatMap(([form, lie]) => [1, 2].map((f) => t.test(`${f}: ${form}`, async () => {
-    const got = await pooled(() => service(dishonest(f, lie)));
-    t.diagnostic(`${f} dishonest, ${form}: ${got.paid ? JSON.stringify(got.paid) : 'waits'}`);
-    assert.deepEqual(got, want);
-  }))));
-});
+// two tests, one after the other: each form waits for a place in `pooled` on its own clock, and 24 at once ran out of it on a slow machine
+for (const [f, title] of [[1, 'one dishonest seat of seven: the honest amounts'], [2, 'two dishonest seats of seven: the honest amounts']]) {
+  test(title, { concurrency: true, timeout: 120000 }, async (t) => {
+    const want = await honest();
+    await Promise.all(Object.entries(FORMS).map(([form, lie]) => t.test(`${f}: ${form}`, async () => {
+      const got = await pooled(() => service(dishonest(f, lie)));
+      t.diagnostic(`${f} dishonest, ${form}: ${got.paid ? JSON.stringify(got.paid) : 'waits'}`);
+      assert.deepEqual(got, want);
+    })));
+  });
+}
 
 test('an entry few seats list that could change the result is waited for, and the log says why it could', { concurrency: true, timeout: 120000 }, async (t) => {
   const bare = { ...rows.C, results: [], finals: [] };
