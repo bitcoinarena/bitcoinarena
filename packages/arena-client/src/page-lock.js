@@ -30,8 +30,7 @@ import { refundKeyOf, lockFieldsToJson, lockFieldsFromJson } from '../../arena-p
 import { decodeHandout, handoutId } from '../../arena-protocol/src/handout.js';
 import { lockFromClient } from './lock-result.js';
 import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
-import { roundLocks, playerFor, sharesNeededFor, sourceKey, keptRoundContract, keepRoundContract, round404Until, noteRound404, clearRound404, forgetRounds, seriesTemplateOf } from './join.js';
-import { seriesRoundCheck } from '../../arena-protocol/src/series.js';
+import { roundLocks, playerFor, sharesNeededFor, sourceKey, keptRoundContract, keepRoundContract, round404Until, noteRound404, clearRound404, forgetRounds } from './join.js';
 import { seatsOf, seatVoice, hostOf } from './seat-identity.js';
 import { bindsIdentity } from '../../arena-protocol/src/identity-proof.js';   // kanban #3800
 import { encodeRoundContract, decodeRoundContract, roundId, custodyFieldsAreValid, entryId } from '../../arena-protocol/src/contracts.js';
@@ -4113,10 +4112,10 @@ const owedNewest = (rounds, cap) => {
   if (n <= cap) return heap.sort((a, b) => a.i - b.i).map((y) => y.x);
   return heap.sort((a, b) => -older(a, b)).map((y) => y.x);
 };
-const owedRead = (read, ms = SEAT_READ_MS) => {
-  const signal = AbortSignal.timeout(ms);
+const owedRead = (read) => {
+  const signal = AbortSignal.timeout(SEAT_READ_MS);
   let t;
-  const late = new Promise((resolve) => { t = setTimeout(() => resolve(null), ms); });
+  const late = new Promise((resolve) => { t = setTimeout(() => resolve(null), SEAT_READ_MS); });
   return Promise.race([read(signal).catch(() => null), late]).finally(() => clearTimeout(t));
 };
 // THE SITE A NODE URL IS COUNTED BY IN THE OWED SCAN (kanban #1966): one machine or one domain is one site, however it is spelled
@@ -4291,19 +4290,6 @@ export async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fe
     return null;
   };
   const order = nodes.slice();
-  // ONE TEMPLATE LOOKUP A SERIES AND SCAN, EVERY SEAT AT ONCE, EACH WITHIN OWED_NEXT_MS (kanban #7024): asked seat after seat inside each round
-  // read, one seat that never answered held every read past SEAT_READ_MS. A seat that was silent that long is left out of this scan's later lookups.
-  const templates = new Map(), mute = new Set();
-  const templateOf = (sid) => templates.get(sid) || templates.set(sid, Promise.any(nodes.filter((n) => !mute.has(n)).map(async (n) => {
-    const at = Date.now(), t = await owedRead((signal) => seriesTemplateOf(sid, [n], (u, o) => fetcher(u, { ...o, signal })), OWED_NEXT_MS);
-    if (t) return t;
-    if (Date.now() - at >= OWED_NEXT_MS) mute.add(n);
-    throw new Error('no template');
-  })).catch(() => null)).get(sid);
-  // The two copies of an unchecked round come from two SEATS (kanban #7024): only a proven census key is one, at however many addresses
-  let seatIds = null;
-  const seatIdOf = () => seatIds || (seatIds = seatsOf(nodes, { keys: bonded ? [...bonded] : [], verify: verifySig, fetcher, ms: OWED_NEXT_MS, bound: true, ask: true })
-    .then((seats) => new Map(seats.filter((x) => x.key).flatMap((x) => x.urls.map((u) => [u, x.id])))));
   const slow = (node) => { const k = order.indexOf(node); if (k >= 0 && k < order.length - 1) { order.splice(k, 1); order.push(node); } };
   const good = (node) => { const k = order.indexOf(node); if (k > 0) { order.splice(k, 1); order.unshift(node); } };
   const readContract = async (id) => {
@@ -4317,7 +4303,7 @@ export async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fe
     const listedBy = (listed.get(id) && listed.get(id).nodes) || null;
     let doneFlag = false;
     const run = new Promise((resolve) => {
-      const asked = new Set(), copies = new Map();
+      const asked = new Set();
       let open = 0, done = false, t = null;
       const finish = (val) => { if (done) return; done = true; clearTimeout(t); resolve(val); };
       const nextSeat = () => (listedBy && order.find((n) => !asked.has(n) && !round404Until(id, n) && listedBy.has(n)))
@@ -4339,21 +4325,13 @@ export async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fe
             if (r.status === 404) noteRound404(id, node);
             return null;
           }
-          const bytes = await bytesUpTo(r, OWED_ROUND_BYTES_MAX), c = decodeRoundContract(bytes);
-          if (toHex(roundId(c)) !== id || !roundLocks(c)) return null;
-          // A series round's id covers only its series and index: a copy its series does not derive is not taken. With no template from any seat
-          // (a restarted one serves none of a series closed a day ago) the terms are one seat's word: taken for this scan only once a second
-          // proven seat serves the very same bytes, and never kept for a join (kanban #7024)
-          const t = c.seriesId && await templateOf(toHex(c.seriesId));
-          if (t && !seriesRoundCheck(c, [t]).ok) return null;
-          if (c.seriesId && !t) {
-            const seat = (await seatIdOf()).get(node), first = copies.get(toHex(bytes));
-            if (!first && seat) copies.set(toHex(bytes), seat);
-            if (!seat || !first || first === seat) return null;
+          const c = decodeRoundContract(await bytesUpTo(r, OWED_ROUND_BYTES_MAX));
+          if (toHex(roundId(c)) === id && roundLocks(c)) {
+            clearRound404(id, node);
+            keepRoundContract(id, c, node);
+            return c;
           }
-          clearRound404(id, node);
-          if (!c.seriesId || t) keepRoundContract(id, c, node);
-          return c;
+          return null;
         }).then((c) => {
           answered = true; open -= 1;
           const fast = !timedOut && Date.now() - askedAt <= OWED_FAST_MS;
