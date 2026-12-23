@@ -43,14 +43,15 @@ let lobbies = 0;
 
 /**
  * Seven seats, asked in this order, the first the home seat. `how[i]`: undefined takes it; { slow: ms }; 'refuses'; { refuses: words };
- * 'silent'; 'keeps' (answers 201 and holds nothing). `mirrors` are listed nodes that sit in no committee; `twice` lists a seat under two paths.
+ * 'silent'; 'keeps' (answers 201 and holds nothing); 'junk' (answers 201 with another id). `mirrors` are listed nodes that sit in no committee;
+ * `twice` lists a seat under two paths; `noProof`: no /identity answers; `socketMs`: how long the first seat's play socket takes to open.
  */
-function world(how = [], { mirrors = 0, twice = [] } = {}) {
+function world(how = [], { mirrors = 0, twice = [], noProof = false, socketMs = 0 } = {}) {
   const n = ++lobbies, stamp = Date.now() + n;
   const contract = contractOf(stamp), rid = roundId(contract);
   const urls = SECRETS.map((_, i) => `https://seat${i}.lobby${n}.example`);
-  const w = { n, contract, rid, rhex: toHex(rid), how: [...how], urls, posts: [], identity: [], held: urls.map(() => new Map()), stoodAt: urls.map(() => null),
-    taken: new Set(), t0: 0 };
+  const w = { n, contract, rid, rhex: toHex(rid), how: [...how], urls, socketMs, posts: [], identity: [], held: urls.map(() => new Map()),
+    stoodAt: urls.map(() => null), taken: new Set(), t0: 0 };
   w.nodes = [urls[0], ...twice.map((i) => `${urls[i]}/b`), ...Array.from({ length: mirrors }, (_, i) => `https://mirror${i}.lobby${n}.example`), ...urls.slice(1)];
   w.fetch = async (url, opts = {}) => {
     const u = new URL(url), i = urls.indexOf(u.origin), door = u.pathname.replace(/^\/b(?=\/)/, '');
@@ -58,6 +59,7 @@ function world(how = [], { mirrors = 0, twice = [] } = {}) {
     if (i < 0) return door === '/entry' ? (w.posts.push(sameUrl(u.origin)), answer(404, 'this node holds no such round')) : answer(404);
     if (door === '/identity') {
       w.identity.push(u.origin);
+      if (noProof) return answer(503);
       const nonce = fromHex(u.searchParams.get('nonce'));
       return answer(200, JSON.stringify({ node: toHex(KEYS[i]), sig: toHex(schnorr.sign(identityProofDigest(nonce), SECRETS[i])),
         at: u.host, atSig: toHex(schnorr.sign(identityBoundDigest(nonce, u.host), SECRETS[i])) }));
@@ -72,6 +74,7 @@ function world(how = [], { mirrors = 0, twice = [] } = {}) {
       if (h === 'refuses') return answer(400, CLOSED(stamp + i));
       if (h?.refuses) return answer(409, h.refuses);
       if (h === 'keeps') return answer(201, fromHex(id));
+      if (h === 'junk') return answer(201, b32(9));
       if (h === 'deaf') { w.held[i].set(id, bytes); w.stoodAt[i] ??= Date.now() - w.t0; return gone; }   // took it, the answer never comes
       if (h?.slow) await Promise.race([sleep(h.slow), gone]);
       w.held[i].set(id, bytes);
@@ -89,7 +92,30 @@ const storageOf = () => { const m = new Map(); return { getItem: (k) => (m.has(k
 
 // one fetch for every world, by the lobby in the host: the cases wait side by side
 const worlds = new Map();
-globalThis.fetch = (url, opts) => worlds.get(/lobby(\d+)\./.exec(String(url))[1]).fetch(url, opts);
+const worldOf = (url) => worlds.get(/lobby(\d+)\./.exec(String(url))[1]);
+globalThis.fetch = (url, opts) => worldOf(url).fetch(url, opts);
+
+/** A play socket: it opens, and closing one still opening says error and then close, as a browser's does. */
+class Socket extends EventTarget {
+  static made = [];
+  constructor(url) {
+    super();
+    this.url = url;
+    this.open = false;
+    this.closed = false;
+    this.opening = setTimeout(() => { this.open = true; this.dispatchEvent(new Event('open')); }, url.includes('//seat0.') ? worldOf(url).socketMs : 0);
+    Socket.made.push(this);
+  }
+  send() {}
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    clearTimeout(this.opening);
+    setTimeout(() => { if (!this.open) this.dispatchEvent(new Event('error')); this.dispatchEvent(new Event('close')); }, 0);
+  }
+}
+globalThis.WebSocket = Socket;
+const playAt = (base) => `${base.replace(/^http/, 'ws')}/play`;
 
 const LOCK_TXID = b32(0x27), PLAYER = b32(0x32);
 const FIELDS = { paymentImage: { kind: 'point', bytes: new Uint8Array(33).fill(2) }, amountMsat: 1000000n, claimPk: new Uint8Array(33).fill(3),
@@ -128,6 +154,8 @@ const libOf = (t, window) => ({
     client.deliverTo(discovery.nodes);
     client.stakeLock = { fields: FIELDS, needed: 5, onNamed: (eid) => bindLockEntry(t.vault, { ...t.who, entryId: eid }) };
     t.client = client;
+    // as the in-page bridge does: the play socket is opened before the join
+    if (t.socketFirst) { client.onDrop = () => { t.drops++; }; t.opened = client.connectFirst(); }
     return client;
   } },
 });
@@ -180,7 +208,8 @@ test('#7028 the home seat refuses, ignores or hides the entry, alone or with a s
       const ms = await stands(t, within);
       assert.equal(t.handedOff.length, 1);
       assert.equal(t.handedOff[0].entryIdHex, [...idsAt(t.w)][0]);
-      if (how[0] !== 'keeps') assert.notEqual(t.client.base, t.w.urls[0], 'a seat that did not take it is not the home seat');
+      // the run goes to the home seat over the socket and to the others as peers
+      if (how[0] !== 'keeps') assert.ok(honest(t.w).map((i) => t.w.urls[i]).includes(t.client.base), 'the home seat from here took it');
       console.log(`  ${name}: stood after ${ms} ms`);
     });
   }
@@ -197,6 +226,65 @@ test('#7028 what nodes of no seat say is no refusal of the round: the honest sea
   const t = tab(world(['refuses', 'silent', ...Array(5).fill({ slow: 500 })], { mirrors: 3 }));
   await play(t);
   await stands(t, HEAD_MS + 2500);
+});
+
+// no seat proves its key: every address is asked, and none is a seat of the round but the home seat
+test('#7028 no proof of any seat: the refusals of the other nodes end nothing, the honest seats\' answer is waited for', async () => {
+  const t = tab(world(['refuses', ...Array(6).fill({ slow: 500 })], { mirrors: 3, noProof: true }));
+  await play(t);
+  await stands(t, 2500);
+  assert.equal(t.handedOff.length, 1);
+  assert.equal(t.client.base, t.w.urls[0], 'an address that proved no seat never becomes the home seat');
+});
+
+test('#7028 a 201 with another id is no answer: the other seats are asked, a slow honest home seat is still waited for', { concurrency: true }, async (s) => {
+  s.test('from the home seat', async () => {
+    const t = tab(world(['junk']));
+    await play(t);
+    await stands(t, 1500);
+    assert.equal(t.handedOff.length, 1);
+    assert.equal(t.client.base, t.w.urls[1]);
+  });
+  s.test('from a seat asked beside a slow home seat', async () => {
+    const t = tab(world([{ slow: 5000 }, 'junk']));
+    await play(t);
+    await stands(t, HEAD_MS + 2500, honest(t.w).slice(1));
+    while (!t.w.held[0].size) await sleep(200);
+    assert.equal(idsAt(t.w).size, 1);
+    assert.equal(t.handedOff.length, 1);
+    assert.ok(honest(t.w).slice(1).map((i) => t.w.urls[i]).includes(t.client.base), 'the home seat from here took it');
+  });
+});
+
+test('#7028 the play socket goes where the home seat goes', { concurrency: true }, async (s) => {
+  for (const [name, how, opts] of [
+    ['open, the home seat takes 5 s', [{ slow: 5000 }], {}],
+    ['still opening, the home seat refuses', ['refuses'], { socketMs: 60000 }],
+  ]) {
+    s.test(name, async () => {
+      const t = Object.assign(tab(world(how, opts)), { socketFirst: true, drops: 0 });
+      await play(t);
+      await t.opened;
+      assert.notEqual(t.client.base, t.w.urls[0]);
+      assert.equal(t.client.sock.url, playAt(t.client.base));
+      const home = Socket.made.filter((x) => x.url === playAt(t.w.urls[0]));
+      assert.deepEqual(home.map((x) => x.closed), [true]);
+      assert.equal(t.drops, 0, 'a socket the client closed itself is no drop');
+    });
+  }
+});
+
+test('#7028 honest seats refuse and one address says it took it: no join is shown, their reason is', async () => {
+  const t = tab(world(['refuses', 'keeps', ...Array(5).fill('refuses')]));
+  await assert.rejects(play(t), /the node refused the entry: that round's entry closed/);
+  assert.equal(t.handedOff.length, 0);
+});
+
+test('#7028 one seat takes it and the rest are not seated yet: the join stands', async () => {
+  const t = tab(world(['refuses', undefined, ...Array(5).fill({ refuses: 'that round is not seated yet' })]));
+  await play(t);
+  assert.equal(t.handedOff.length, 1);
+  assert.equal(t.client.base, t.w.urls[1]);
 });
 
 test('#7028 a home seat that answers in time: each seat is posted to once, nobody is asked who they are', async () => {
