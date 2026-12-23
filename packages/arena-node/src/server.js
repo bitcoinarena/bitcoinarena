@@ -1793,7 +1793,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           if (was !== got.why) { attestedWhy.set(k, got.why); console.log(`[outcome] ${k.slice(0, 16)} not settled yet: ${got.why}`); }
         } else attestedWait.clear(k);
       });
-    }, { threw: () => { anyWaiting = true; } });
+    }, { threw: () => { anyWaiting = true; }, of: ({ k }) => k });
     attestedSweep = setInterval(timerPass('attested sweep', async () => {
       // one sweep at a time: a sweep still settling is not started again on top of itself
       if (sweeping) return;
@@ -4059,7 +4059,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // A RE-OFFER GOES ONLY WHERE NO ANSWER IS KEPT (kanban #2353, #2357, refute of #2267/#1862): `only` names the peers this
   // call may reach; the record then keeps every other peer's earlier answer instead of being overwritten.
   const reoffers = new Map();               // entry hex -> re-offers left (kanban #2527)
-  function reofferSoon(f) {
+  // A TRY THAT THREW IS GIVEN BACK, AFTER TWICE THE WAIT (kanban #6881): a full disk throws only once the mark was posted, and a peer is not posted to
+  // every 2.5 s for it
+  function reofferSoon(f, waitMs = FIRST_MARK_STAKE_REOFFER_MS) {
     const key = toHex(f.c.entryId);
     const left = reoffers.has(key) ? reoffers.get(key) : FIRST_MARK_REOFFERS;
     if (left <= 0) return;
@@ -4069,7 +4071,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const r = round.get(f.c.roundId);
       if (!r || r.state === CLOSED) return undefined;   // a closed round takes no mark
       return forwardFirstMark(f);
-    }, { threw: () => { reoffers.set(key, left); reofferSoon(f); } }), FIRST_MARK_STAKE_REOFFER_MS);
+    }, { threw: () => { reoffers.set(key, left); reofferSoon(f, Math.min(waitMs * 2, FIRST_MARK_REOFFER_MS)); }, of: () => toHex(f.c.roundId) }), waitMs);
     if (t.unref) t.unref();
   }
 
@@ -4140,12 +4142,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // takes the mark. An honest client sends its marks again and re-offers the first this way (afterMarkTaken); a player who
     // left out POST /lock there and walked away after its first mark sends nothing more, and that one refusal, kept, made
     // the walk-away VOID (stake and fee lock back) instead of FORFEIT. A few tries, a few seconds apart, while the round is open.
-    if (held && !voided && said.some((s) => s.answer === 'refused' && String(s.why || '').startsWith(STAKE_NOT_SEEN))) reofferSoon({ bytes, c });
+    const again = held && !voided && said.some((s) => s.answer === 'refused' && String(s.why || '').startsWith(STAKE_NOT_SEEN));
     // A PEER REFUSED THIS FIRST MARK AS A CONFLICT (409): it may hold another one
     // - pull its proof, and on two first marks gather the shares while the signer nodes
     // are up. Not on a 404 (a signer node that has not taken the entry yet holds no
     // mark of it): measured, payout-second-signer node pulled twice per run for nothing.
     if (said.some((s) => ((s.answer === 'refused' || s.answer === 'player-refused') && s.status === 409) || s.answer === 'FORFEIT')) gatherOnProof(c.roundId, c.entryId, { pull: true });
+    if (again) reofferSoon({ bytes, c });   // last: a throw after it would set a second timer beside this one (kanban #6881)
     return said;
   }
 
@@ -6931,7 +6934,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       ({ waitMs, had } = runAgainIn(said, { waitMs, had, everyMs: CLAIM_KEY_EVERY_MS, maxMs: CLAIM_KEY_MAX_WAIT_MS }));
       later();
     };
-    const run = timerPass('claim key run', attempt, { threw: () => { waitMs = Math.min(waitMs * 2, CLAIM_KEY_MAX_WAIT_MS); later(); } });
+    const run = timerPass('claim key run', attempt, { threw: () => { waitMs = Math.min(waitMs * 2, CLAIM_KEY_MAX_WAIT_MS); later(); }, of: () => toHex(rid) });
     const later = () => { const t = setTimeout(run, waitMs); if (t.unref) t.unref(); };
     run();
     return true;   // kanban #4473: a run started (claimKeyAgain logs only then)
@@ -7567,6 +7570,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   let headToHeadReadyGo = () => {};
   const headToHeadReadyAt = new Promise((go) => { headToHeadReadyGo = go; });
   const closingNow = new Map();
+  // the rounds whose close logic runs or ran here and did not throw, until the start's walk is over: walked again, it passes over them (kanban #6881)
+  let closedHere = new Set();
   // THE ROUNDS WHOSE MEMBERS THIS SEAT'S CLOSE HAS LEARNED (kanban #2295): only these are signed by verifier.retry / retryClose for a
   // head-to-head round - a player's checkpoint receipt over /play no longer signs a round this seat is short of (#1755, #1071)
   const membersSettled = new Set();
@@ -7587,6 +7592,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const p = (headToHeadReady ? closeLogic(roundIdBytes) : headToHeadReadyAt.then(() => closeLogic(roundIdBytes)))
       .finally(() => { if (closingNow.get(key) === p) closingNow.delete(key); });
     closingNow.set(key, p);
+    closedHere?.add(key);
+    if (closedHere?.size > 20000) closedHere.delete(closedHere.values().next().value);
     stakes = p;
     return p;
   }
@@ -7632,6 +7639,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       .then((money) => { runAgain.returned(toHex(roundIdBytes), money.threw); return money; })
       .catch((e) => {
         const key = toHex(roundIdBytes);
+        closedHere?.delete(key);
         runAgain.failed(key, e, { name: key.slice(0, 16), run: () => afterClose(roundIdBytes) });
         return { ok: false, why: e.message };
       });
@@ -7928,8 +7936,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
     };
     const missed = (rounds, e) => {
-      timerFailed('the start\'s walk', e);
+      timerFailed('the start\'s walk', e, rounds[0]?.key);
       for (const { rid, key } of rounds) { seen.add(key); again.push({ rid, key }); }
+    };
+    // WALKED AGAIN, A ROUND CLOSED HERE MEANWHILE IS NOT RUN A SECOND TIME: its close logic ran and its watch stands. It is still picked for the next start
+    let walks = 0;
+    const ranHere = (key) => {
+      if (walks < 2 || !closedHere.has(key)) return false;
+      seen.add(key);
+      picked.push(key);
+      return true;
     };
     const look = async (rid, key, undecided) => {
       if (!round.signerNodes(rid).some((s) => toHex(s) === self)) return;
@@ -7944,7 +7960,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!headToHeadReady) await headToHeadReadyAt;
         let inWindow = false;
         try { const c = headToHeadRound(rid); inWindow = !!c && c.stakeMsat !== 0n && BigInt(round.now()) < BigInt(windowsOf(c).finalAfterMs); } catch { inWindow = false; }
-        if (inWindow) {
+        if (inWindow && !ranHere(key)) {
           console.log(`[close] ${key.slice(0, 16)} closed with no entry held inside its result window: running its close logic again (kanban #3811)`);
           seen.add(key);
           picked.push(key);
@@ -7952,7 +7968,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         }
         return;
       }
-      if (!short.length) return;
+      if (!short.length || ranHere(key)) return;
       const gone = await lapses.check(rid, held);
       if (shuttingDown) return;   // kanban #4784: a closed server's walk keeps no mark and runs no close
       seen.add(key);
@@ -7986,6 +8002,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     let waitMs = finality.maxEveryMs ?? 5000;
     const walkOn = timerPass('the start\'s walk', async () => {
       try {
+        walks++;
         lapses ??= lapseCheck(walkStart);
         const rounds = again;
         again = [];
@@ -8001,7 +8018,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!shuttingDown && (!whole || again.length)) {
           setTimeout(walkOn, waitMs).unref();
           waitMs = Math.min(waitMs * 2, 3600000);
-        }
+        } else closedHere = null;   // no walk comes after this one
       }
     });
     await walkOn();
@@ -8774,13 +8791,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if ((round.lateLockSettlement(rid, eid) || {}).state !== 'ACCEPTED') return;
     const got = await settlements.sendLate(rid, eid).catch((e) => [{ ok: false, why: e.message }]);
     for (const g of got) if (!g.already) console.log(`[winnings] late ${toHex(eid).slice(0, 16)} ${JSON.stringify(g).slice(0, 200)}`);
-  });
+  }, { of: ({ roundId: rid }) => toHex(rid) });
   const settleLateEntry = timerPass('late settlement', async ({ roundId: rid, entryId: eid }) => {
     const after = settlements.lockAfterSettlement(rid, eid);
     if (after.why !== 'claimed in the round\'s second settlement, not built yet' && !(round.lateLockSettlement(rid, eid) || {}).state) return;
     const got = await settlements.settleLate(rid, eid).catch((e) => ({ ok: false, why: e.message }));
     if (got.ok && !got.kept) console.log(`[settle] ${toHex(rid).slice(0, 16)} late ${toHex(eid).slice(0, 16)}: ${got.state} - ${got.why}`);
-  });
+  }, { of: ({ roundId: rid }) => toHex(rid) });
   const lateTimer = setInterval(timerPass('late sweep', async () => {
     if (sweepingLate) return;
     sweepingLate = true;
@@ -9524,7 +9541,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           }
         }).catch((e) => console.error(`[door] ${key.slice(0, 16)}: ${e.message}`));
       }
-    });
+    }, { of: toHex });
     const doorSweep = timerPass('door sweep', () => timed('door sweep', () => {
       const nowMs = round.now();
       for (const roundId of openHeld()) atTheDoor(roundId, nowMs);
@@ -9553,7 +9570,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (entered) console.log(`[close] ${key.slice(0, 16)} is over at ${h.endMs}: closed by this signer node`);
         else quietClosed += 1;
       } catch (e) {
-        timerFailed('close sweep', e);
+        timerFailed('close sweep', e, key);
         runAgain.failed(key, e, { name: key.slice(0, 16), stays: true, quiet: true,
           run: () => { if (!closeIfOver(roundId, BigInt(round.now()))) runAgain.returned(key); } });
         return true;
@@ -10324,7 +10341,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const sign = Number(round.now()) < cut - PEER_READ_MS;   // a signing pass ends (its peer reads bounded) before the cut
         carryCancelReady({ round, roundIdBytes: new Uint8Array(rid), peers: settlementPeers(new Uint8Array(rid)), sign })
           .catch((e) => console.error(`[cancel] ready pass: ${e.message}`)).finally(next);
-      }, { threw: next }), Math.max(250, Math.min(wake - now, until - now)));
+      }, { threw: next, of: () => k }), Math.max(250, Math.min(wake - now, until - now)));
       if (t && typeof t.unref === 'function') t.unref();
     };
     next();
@@ -10929,7 +10946,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       makeClaimKey(rid);
       awaitingBeacon.delete(hex);
-    });
+    }, { of: (hex) => hex });
     const assignLater = setInterval(timerPass('assign posted rounds', () => timed('assign posted rounds', () => {
       assigns = 0;
       for (const hex of [...awaitingBeacon]) {

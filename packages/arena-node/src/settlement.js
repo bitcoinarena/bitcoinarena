@@ -4152,7 +4152,7 @@ export class LockSettlement {
       this.settle(roundIdBytes)
         .then((got) => console.log(`[settle] ${toHex(roundIdBytes).slice(0, 16)} asked the federation (${n}): ${got.state || (got.ok ? 'ok' : 'not yet')} - ${String(got.why || '').slice(0, 140)}`))
         .catch(() => {});
-    }, { threw: () => this.confirmSoon(roundIdBytes, { everyMs, most }) }), everyMs);
+    }, { threw: () => this.confirmSoon(roundIdBytes, { everyMs, most }), of: () => toHex(roundIdBytes) }), everyMs);
     if (t.unref) t.unref();
     this.retryTimers.add(t);
   }

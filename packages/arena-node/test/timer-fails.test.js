@@ -45,6 +45,21 @@ test('a pass that fails says it once an hour for each place and fault, and nothi
   assert.equal(await pass('adds', async (a, b) => a + b)(2, 3), 5);
 });
 
+test('a pass that fails names its round and the first line of its stack that is ours', async () => {
+  const lines = [];
+  const { pass, failed } = timerPasses({ stopped: () => false, say: (line) => lines.push(line) });
+  const thrown = (message, ...stack) => Object.assign(new Error(message), { stack: [`Error: ${message}`, ...stack].join('\n') });
+  const e = thrown('locked', '    at get (node:internal/sqlite.js:1:2)', '    at x (file:///seat/node_modules/a/b.js:3:4)', '    at Round.close (file:///seat/src/round.js:2804:10)', '    at file:///seat/src/server.js:9:1');
+  await pass('sweep', async () => { throw e; }, { of: (rid) => rid })('ab'.repeat(32));
+  pass('asks', () => { throw thrown('full', '    at file:///seat/src/server.js:9:1'); })();
+  failed('walk', thrown('gone'), 'cd'.repeat(32));
+  assert.deepEqual(lines, [
+    '[timer] sweep abababababababab: locked (round.js:2804) - goes on with its next pass',
+    '[timer] asks: full (server.js:9) - goes on with its next pass',
+    '[timer] walk cdcdcdcdcdcdcdcd: gone - goes on with its next pass',
+  ]);
+});
+
 test('a shutdown inside a pass: its failure is not said and nothing is put back', async () => {
   const lines = [];
   let stopped = false, back = 0;

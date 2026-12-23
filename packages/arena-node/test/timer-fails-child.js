@@ -33,8 +33,13 @@ console.log = (...a) => { lines.push(a.join(' ')); log(...a); };
 // three timers without a knob: the assigning of posted rounds (5 s), the return to the census (30 s), a first mark's re-offer (2.5 s)
 const { setInterval: realInterval, setTimeout: realTimeout } = globalThis;
 let inReoffer = false;
+const reofferWaits = [];
 globalThis.setInterval = (fn, ms, ...rest) => realInterval(fn, ms === 5000 || ms === 30000 ? 100 : ms, ...rest);
-globalThis.setTimeout = (fn, ms, ...rest) => (ms === 2500 ? realTimeout(() => { inReoffer = true; try { fn(); } finally { inReoffer = false; } }, 100) : realTimeout(fn, ms, ...rest));
+globalThis.setTimeout = (fn, ms, ...rest) => {
+  if (!new Error().stack.includes('at reofferSoon ')) return realTimeout(fn, ms, ...rest);
+  reofferWaits.push(ms);
+  return realTimeout(() => { inReoffer = true; try { fn(); } finally { inReoffer = false; } }, 100);
+};
 const until = async (ok, ms = 60000) => { for (const stop = performance.now() + ms; performance.now() < stop; await wait(20)) if (ok()) return true; return ok(); };
 const said = (text) => lines.filter((l) => l.includes(text)).length;
 
@@ -95,18 +100,35 @@ async function peer() {
   return { asked, url, servedFileGiven: { peers: () => [{ base: url, node: 'ab'.repeat(32) }] } };
 }
 
-// Each place: { d, fault, done, others }: the seat, the read that fails, how often the interrupted work was done, and the work beside it.
+/** The start's walk while its list does not read, until a round that is over (b) was closed here and its close logic ran once - and threw, when `threw`. */
+async function closedMeanwhile(threw) {
+  const db = store(), [a, b] = rounds(db, { state: CLOSED, entered: true }), closes = closesOf(), { settleRound } = Verifier.prototype, { eachClosedRound } = Round.prototype;
+  db.prepare('UPDATE rounds SET state = ?, closed_ms = NULL WHERE round_id = ?').run(OPEN, b.rid);
+  Verifier.prototype.settleRound = async (rid) => { const got = await settleRound(rid); if (threw && b.is(rid) && closes(b) === 1) throw new Error(LOCKED); return got; };
+  const fault = { threw: 0 };
+  Round.prototype.eachClosedRound = function (...args) { if (closes(b)) return eachClosedRound.apply(this, args); fault.threw = 1; throw new Error(LOCKED); };
+  // `everyMs`: a close that threw is run again by the walk, not before it by its own retry
+  const d = await seat(db, { closeAtEnd: { everyMs: 100 }, finality: { everyMs: 60000, maxEveryMs: 100 } });
+  const again = (r) => said(`[close] ${r.key.slice(0, 16)} closed with`);
+  return { d, fault, done: () => again(a), others: () => (closes(b) > (threw ? 1 : 0) ? closes(b) : 0), marked: () => again(b) };
+}
+
+// Each place: { d, fault, done, others }: the seat, the read that fails, how often the interrupted work was done, and the work beside it. The close
+// sweep's rounds come once the seat stands: a round it holds before is taken by the start's own first pass, not by the timer.
 const PLACES = {
   'close sweep': async () => {
-    const db = store(), [a, b] = rounds(db), closes = closesOf();
-    const fault = breaks(Round.prototype, 'close', { when: a.is });
+    const db = store(), closes = closesOf();
     const d = await seat(db, { closeAtEnd: { everyMs: 100 }, finality: { everyMs: 100, closeTurnMs: 200 } });
+    const [a, b] = rounds(db), fault = breaks(d.round, 'close', { when: a.is });
     return { d, fault, done: () => closes(a), others: () => closes(b) };
   },
   'close sweep the entries of a round': async () => {
-    const db = store(), [a, b] = rounds(db), closes = closesOf();
-    const fault = breaksQuery(db, 'SELECT 1 FROM entries WHERE round_id = ? LIMIT 1', 'get', a.is);
+    let a = null;
+    const db = store(), closes = closesOf();
+    const fault = breaksQuery(db, 'SELECT 1 FROM entries WHERE round_id = ? LIMIT 1', 'get', (rid) => !!a?.is(rid));
     const d = await seat(db, { closeAtEnd: { everyMs: 100 }, finality: { everyMs: 100, closeTurnMs: 200 } });
+    const [first, b] = rounds(db);
+    a = first;
     return { d, fault, done: () => closes(a), others: () => closes(b) };
   },
   'door sweep': async () => {
@@ -165,7 +187,7 @@ const PLACES = {
       : Promise.resolve(++offers === 1 ? Response.json({ why: `${STAKE_NOT_SEEN}a test` }, { status: 409 }) : Response.json({})));
     const fault = breaks(w.a.round, 'get', { when: () => inReoffer });
     for (const m of run.messages.slice(0, 2)) await say(w.a.port, m);
-    return { d: w.a, fault, done: () => Math.max(0, offers - 1) };
+    return { d: w.a, fault, least: 6, done: () => Math.max(0, offers - 1), marked: () => reofferWaits.slice(0, times === 1 ? 2 : 7) };
   },
   'cancel READY': async () => {
     const { asked, url } = await peer();
@@ -234,10 +256,12 @@ const PLACES = {
     return { d, fault: breaks(d.dkg, 'signerNodeFor', { when: () => ran() > 0 }), done: keyOf };
   },
   'series file': async () => {
-    let read = 0;
+    let read = 0, up = false;   // the file is there once the seat stands: its start reads none
     const fault = { threw: 0 };
     const file = { length: 1, * [Symbol.iterator]() { if (fault.threw < times) { fault.threw++; throw new Error(LOCKED); } read = 1; } };
-    return { d: await seat(store(), { seriesReload: () => file, seriesEveryMs: 100 }), fault, done: () => read };
+    const d = await seat(store(), { seriesReload: () => (up ? file : null), seriesEveryMs: 100 });
+    up = true;
+    return { d, fault, done: () => read };
   },
   'the start\'s walk': async () => {
     const db = store(), [a, b] = rounds(db, { state: CLOSED, entered: true }), closes = closesOf();
@@ -246,6 +270,8 @@ const PLACES = {
     const marked = () => (d.round.startMark('close-resume')?.picked || []).filter((k) => k === a.key || k === b.key).length;
     return { d, fault, done: () => said(`[close] ${a.key.slice(0, 16)} closed with`), others: () => Math.min(closes(b), said(`[close] ${b.key.slice(0, 16)} closed with`)), marked };
   },
+  'the start\'s walk a round closed meanwhile': () => closedMeanwhile(false),
+  'the start\'s walk a close that threw meanwhile': () => closedMeanwhile(true),
   'the start\'s walk its list': async () => {
     const db = store(), [a, b] = rounds(db, { state: CLOSED, entered: true });
     closesOf();
@@ -269,10 +295,12 @@ async function late(list, method, state) {
 }
 /** 200 rounds that are over while the store is locked for two seconds: what the sweep costs meanwhile, and each closed once after it. */
 async function longLock() {
-  const db = store(), all = rounds(db, { many: 200 }), closes = closesOf(), { close } = Round.prototype;
+  const db = store(), closes = closesOf(), { close } = Round.prototype;
   let tries = 0, locked = true;
   Round.prototype.close = function (rid) { if (!locked) return close.call(this, rid); tries++; throw new Error(LOCKED); };
   const d = await seat(db, { closeAtEnd: { everyMs: 100 }, finality: { everyMs: 100, closeTurnMs: 500 } });
+  const all = rounds(db, { many: 200 });
+  await until(() => tries > 0);
   await wait(2000);
   locked = false;
   await until(() => all.every((r) => closes(r) > 0));
@@ -297,8 +325,8 @@ if (names === 'a long lock') {
   console.log(`RESULT ${JSON.stringify(await longLock())}`);
   process.exit(0);
 }
-const { d, fault, done, others = () => 1, marked } = await PLACES[names]();
-await until(() => (times === 1 ? done() > 0 : fault.threw >= 3) && others() > 0);
+const { d, fault, done, others = () => 1, marked, least = 3 } = await PLACES[names]();
+await until(() => (times === 1 ? done() > 0 : fault.threw >= least) && others() > 0);
 await wait(700);   // what would be done twice is done by now
 const alive = (await fetch(`http://127.0.0.1:${d.port}/identity`)).status === 200;
 const result = { threw: times === 1 ? fault.threw : fault.threw >= 3, done: done(), others: others(), said: errors.filter((l) => l.startsWith('[timer]') && l.includes(LOCKED)).length, alive,
