@@ -16,7 +16,7 @@ const bond = { txid: 'aa'.repeat(32), vout: 0, digest: new Uint8Array(32).fill(7
 let holdsRead = true;
 const holdsOf = () => (holdsRead ? { ok: true, plan: new Map([[hex[0], [bond]]]) } : { ok: false, why: 'the census is not read' });
 let checks = 0;
-const round = () => seats({ dishonest: { 6: () => ({ sig: null, relay: [] }) }, agentOf: () => (o) => seatingAgent({ ...o, holdsOf }), onVerify: () => { checks++; } });
+const round = (drawOf = (roster) => roster) => seats({ dishonest: { 6: () => ({ sig: null, relay: [] }) }, agentOf: () => (o) => seatingAgent({ ...o, roster: drawOf(o.roster), holdsOf }), onVerify: () => { checks++; } });
 /** As server.js POST /seating hands a body on. */
 const post = (net, i, bytes) => { const d = decodeSeatingCertificate(bytes); return net.agents.get(i).keepCert(d.roundId, d.role, encodeSeatingCertificate(d)); };
 
@@ -61,5 +61,13 @@ test('#7026: a refusal because the holds could not be read is not remembered', (
   const early = post(net, 0, honest);
   holdsRead = true;
   assert.match(String(early.why), /cannot read that round's holds yet/);
+  assert.deepEqual(post(net, 0, honest), { ok: true, kept: true });
+});
+
+test('#6337: a certificate refused on the draw of a block that was taken back stands once the seat draws again', () => {
+  let oldBlock = true;
+  const net = round((roster) => ({ ...roster, committeeFor: (rid, role) => { const d = roster.committeeFor(rid, role); return d.ok && oldBlock ? { ok: true, drawn: d.drawn.slice(2) } : d; } }));
+  assert.match(String(post(net, 0, honest).why), /which the draw did not draw/);
+  oldBlock = false;
   assert.deepEqual(post(net, 0, honest), { ok: true, kept: true });
 });

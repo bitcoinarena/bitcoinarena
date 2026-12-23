@@ -532,19 +532,20 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // certificate refused is answered from REFUSED_CERTS_MOST kept refusals while the held certificate stays the same
     // THE KEY COVERS WHAT CAN MAKE A REFUSAL (kanban #7026): keyed by the seated's signatures alone, a stranger's copy with a broken SEEN, justification
     // or presig, posted first, refused the honest certificate after it - the seat's own too. So what follows the signatures is in the key, as sent
+    // AND THE DRAW (kanban #6337): a certificate refused on the draw of a block that is taken back is judged again on the next one
+    const check = checkFor(rid, role, index);
+    if (!check || check.refused) return { ok: false, why: `this node cannot draw that round yet${check ? `: ${check.refused}` : ''}` };
     let canonicalKey = null;
     try {
       const d = decodeSeatingCertificate(bytes), by = new Map(d.signatures.map((x) => [toHex(x.nodePubkey), x.signature]));
       const canon = encodeSeatingCertificate({ roundId: d.roundId, role: d.role, seated: d.seated, signatures: d.seated.map((k) => ({ nodePubkey: k, signature: by.get(toHex(k)) || new Uint8Array(64) })) });
       if (held && Buffer.compare(Buffer.from(held.cert), Buffer.from(canon)) === 0) return { ok: true, kept: false };
       const rest = bytes.subarray(canon.length + (d.signatures.length - d.seated.length) * 96);   // SEEN, justifications, presigs: 96 bytes per signature before them
-      canonicalKey = `${toHex(rid)}:${role}:${supersede ? 's' : '-'}:${held ? toHex(seatingIdOfCert(held.cert)) : '-'}:${toHex(sha256(Buffer.concat([canon, rest])))}`;   // kanban #3296: the hash, not the ~65 KB canonical bytes (a stranger's padded junk filled the heap)
+      canonicalKey = `${toHex(rid)}:${role}:${supersede ? 's' : '-'}:${held ? toHex(seatingIdOfCert(held.cert)) : '-'}:${toHex(sha256(Buffer.concat([canon, rest, ...check.drawn])))}`;   // kanban #3296: the hash, not the ~65 KB canonical bytes (a stranger's padded junk filled the heap)
       const was = refusedCerts.get(canonicalKey);
       lastCanonicalKey = canonicalKey;
       if (was) return was;
     } catch { /* it does not decode: verifySeating says why */ }
-    const check = checkFor(rid, role, index);
-    if (!check || check.refused) return { ok: false, why: `this node cannot draw that round yet${check ? `: ${check.refused}` : ''}` };
     // A RETRY'S FIRST CERTIFICATE AFTER ENTRY CLOSE, from a peer too (kanban #5201, #5182 c15295: "an attempt's certificate stands before entry close,
     // never after it"): certify() builds none, and none a peer hands by its batch answer or POST /seating is kept. The attempt is read from the store,
     // as a restarted seat holds it; one held before entry close stands
