@@ -1,6 +1,9 @@
-sync a6d3b7a59f
+sync 13e15298a2
 packages/arena-protocol/src/seating.js export function seatingSteps(c, held) {
+packages/arena-protocol/src/seating.js function signaturesOf(copies) {
 packages/arena-protocol/src/seating.js export function seatingBrings(c, held) {
+packages/arena-protocol/src/seating.js export function seatingCopies(copies, held) {
+packages/arena-protocol/src/seating.js export function seatingProofs(held) {
 packages/arena-protocol/src/seating.js export function seatingMoved(a, b, held = [a, b]) {
 packages/arena-protocol/src/seating.js export function seatingLater(rank, a, b, held = [a, b]) {
 packages/arena-protocol/src/seating.js export function seatingStanding(rank, held) {

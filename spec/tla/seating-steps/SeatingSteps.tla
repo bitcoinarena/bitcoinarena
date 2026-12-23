@@ -12,17 +12,19 @@ CONSTANTS
   Far,            \* the seats out of reach until Back
   Confirmed,      \* the model starts with L held and confirmed at every seat
   Rule            \* "code"; "copies" (before the ruling: the two certificates at hand decide by which has more steps);
-                  \* "stops" (as "code", but a seat stops reading once most name its seating)
+                  \* "stops" (as "code", but a seat stops reading once most name its seating);
+                  \* "drops" (as "code", but a step counts as nothing while the seating it leaves is not held)
 
 VARIABLES
   cur,            \* [seat -> the seating it names]
   has,            \* [seat -> the seatings it was shown a certificate of]
   st,             \* [seat -> the steps <<member, to>> in what it holds]
+  shown,          \* [seat -> the steps in every copy it was ever shown]
   conf,           \* [seat -> it reads no more]
   told,           \* <<s, t>>: s handed t all it holds now
   up, gives
 
-vars == <<cur, has, st, conf, told, up, gives>>
+vars == <<cur, has, st, shown, conf, told, up, gives>>
 
 Other(x) == IF x = "E" THEN "L" ELSE "E"
 Signed == (ToE \X {"E"}) \cup (ToL \X {"L"})
@@ -47,26 +49,30 @@ Init ==
        /\ cur = [s \in Seats |-> first[s].to]
        /\ has = [s \in Seats |-> {first[s].to}]
        /\ st = [s \in Seats |-> first[s].st]
+       /\ shown = st
   /\ conf = [s \in Seats |-> Confirmed]
   /\ told = {}
   /\ up = Seats \ Far
   /\ gives = 0
 
-\* seat s takes in `seatings` and `steps`: nothing changes unless they bring a seating or, with both held, a step
+\* seat s takes in `seatings` and `steps`: nothing changes unless they bring a seating or a step. With one seating held there is nothing to read again
 Takes(s, seatings, steps) ==
   LET h == has[s] \cup seatings
-      brings == h # has[s] \/ (Both(s) /\ ~(steps \subseteq st[s]))
+      brings == h # has[s] \/ (~(steps \subseteq st[s]) /\ (Rule = "drops" => Both(s)))
       all == st[s] \cup steps
-  IN IF ~brings THEN UNCHANGED <<cur, has, st, conf, told>>
-     ELSE /\ has' = [has EXCEPT ![s] = h]
+  IN /\ shown' = [shown EXCEPT ![s] = @ \cup steps]
+     /\ IF ~brings THEN UNCHANGED <<cur, has, st, conf, told>>
+        ELSE
+          /\ has' = [has EXCEPT ![s] = h]
           /\ st' = [st EXCEPT ![s] = all]
-          /\ cur' = [cur EXCEPT ![s] = Ruled(all)]
-          /\ conf' = [conf EXCEPT ![s] = FALSE]
+          /\ cur' = [cur EXCEPT ![s] = IF h = {"E", "L"} THEN Ruled(all) ELSE @]
+          /\ conf' = [conf EXCEPT ![s] = @ /\ h # {"E", "L"}]
           /\ told' = {p \in told : p[1] # s}
 
 \* before the ruling a seat held one certificate and compared the other with it; a copy of the seating it holds said nothing
 TakesCopy(s, c) ==
   /\ has' = [has EXCEPT ![s] = @ \cup {c.to}]
+  /\ shown' = [shown EXCEPT ![s] = @ \cup c.st]
   /\ IF c.to # cur[s] /\ Counted(st[s] \cup c.st) = c.to
      THEN cur' = [cur EXCEPT ![s] = c.to] /\ st' = [st EXCEPT ![s] = c.st]
      ELSE UNCHANGED <<cur, st>>
@@ -88,14 +94,14 @@ HandTold(s, t) ==
   /\ Rule # "copies" /\ Asks(s, t) /\ ~conf[s] /\ Both(s) /\ <<s, t>> \notin told
   /\ has[s] \subseteq has[t] /\ st[s] \subseteq st[t]
   /\ told' = told \cup {<<s, t>>}
-  /\ UNCHANGED <<cur, has, st, conf, up, gives>>
+  /\ UNCHANGED <<cur, has, st, shown, conf, up, gives>>
 Confirm(s) ==
   /\ s \in up /\ ~conf[s]
   /\ 2 * Cardinality({t \in up : cur[t] = cur[s]}) > Cardinality(Seats)
-  /\ Rule = "code" /\ Both(s) => \A t \in Seats \ {s} : <<s, t>> \in told
+  /\ Rule # "stops" /\ Both(s) => \A t \in Seats \ {s} : <<s, t>> \in told
   /\ conf' = [conf EXCEPT ![s] = TRUE]
-  /\ UNCHANGED <<cur, has, st, told, up, gives>>
-Back == up # Seats /\ up' = Seats /\ UNCHANGED <<cur, has, st, conf, told, gives>>
+  /\ UNCHANGED <<cur, has, st, shown, told, up, gives>>
+Back == up # Seats /\ up' = Seats /\ UNCHANGED <<cur, has, st, shown, conf, told, gives>>
 
 Next == Back \/ \E s \in Seats : Give(s) \/ Confirm(s) \/ \E t \in Seats : Read(s, t) \/ Hand(s, t) \/ HandTold(s, t)
 Fair == /\ WF_vars(Back)
@@ -105,7 +111,8 @@ Spec == Init /\ [][Next]_vars /\ Fair
 P1_OneSeating == <>[](\A s, t \in Seats : cur[s] = cur[t])
 P2_LoneMovesNobody ==
   Cardinality(ToE) < 2 /\ Cardinality(ToL) < 2 => \A s \in Seats : Both(s) => cur[s] = Undecided
-P3_SameHeldSameSeating == \A s, t \in Seats : has[s] = has[t] /\ st[s] = st[t] => cur[s] = cur[t]
+\* what a seat was shown counts, whatever came first
+P3_SameShownSameSeating == \A s, t \in Seats : Both(s) /\ Both(t) /\ shown[s] = shown[t] => cur[s] = cur[t]
 P4_Settles == <>[](\A s \in Seats : conf[s])
 
 W_NoStepMajority == \A s \in Seats : Both(s) => cur[s] = Undecided
