@@ -36,12 +36,12 @@ function movedClock(fetching, answering) {
     for (let t = next(); t && t.at <= end; t = next()) await fire(t);
     ahead += Math.max(0, end - now());
   };
-  // one one-shot timer after another until `p` settles: an ask whose answer waits for the faucet's own timers. Never a repeating one: no answer waits
-  // for a sweep's next turn, and firing it while the request is still on its way would move the clock by minutes
+  // one timer after another until `p` settles: an ask whose answer waits for the faucet's own timers. A repeating one (the sweep) fires on its turn, on the
+  // way to a one-shot one, never for its own sake: no answer waits for it, and alone it would move the clock by minutes while the request is on its way
   const during = async (p) => {
     let done = false;
     p.then(() => { done = true; }, () => { done = true; });
-    for (await settle(); !done; ) { const t = next((x) => !x.every); await (t ? fire(t) : settle()); }
+    for (await settle(); !done; ) await (next((x) => !x.every) ? fire(next()) : settle());
     return p;
   };
   return { now, timers, pass, during, advance: (ms) => { ahead += ms; }, drop: () => due.clear() };
