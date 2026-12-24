@@ -108,12 +108,12 @@ async function seats(n, { settleMs, censusAt, marker, markerOf = () => marker, s
 const b32 = (n) => new Uint8Array(32).fill(n);
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const toScalar = (b) => BigInt(`0x${toHex(b)}`) % N;
-// THE CENSUS KEY: a polynomial of degree 2 under an even key, so 3 of the holders' 4 shares sign
-const censusOf = () => {
+// THE CENSUS KEY: a polynomial under an even key, so `threshold` of the holders' shares sign, one each
+const censusOf = (threshold) => {
   const seed = key('census').sk;
   let a0 = toScalar(seed);
   if (secp256k1.getPublicKey(seed, true)[0] === 3) a0 = N - a0;
-  const co = [a0, toScalar(key('c1').sk), toScalar(key('c2').sk)];
+  const co = [a0, ...Array.from({ length: threshold - 1 }, (_, i) => toScalar(key(`c${i + 1}`).sk))];
   return { key: schnorr.getPublicKey(seed), share: (x) => co.reduce((sum, c, i) => (sum + c * BigInt(x) ** BigInt(i)) % N, 0n) };
 };
 
@@ -121,9 +121,9 @@ const censusOf = () => {
  * The slashed hoster's bond started on chain, and every seat of `s` a holder of the census key with the real release run over its own claims. A
  * holder asked for its share runs `check`, as on a seat. `asked[i]` what seat i answered each ask.
  */
-function holders(s, { nowOf = () => Date.now, sends = (ask) => ask } = {}) {
+function holders(s, { nowOf = () => Date.now, sends = (ask) => ask, threshold = 3 } = {}) {
   const clocks = { holdBlocks: 1, returnBlocks: 36, fallbackBlocks: 24 };
-  const census = censusOf(), censusHex = toHex(census.key);
+  const census = censusOf(threshold), censusHex = toHex(census.key);
   const BOND = 1_000_000n, MATURITY = 600, START_HEIGHT = 400;
   const hold = holdOutputKey({ ownerKey: SLASHED.pub, censusKey: census.key, panelA: [], panelB: [], bondMaturity: MATURITY, ...clocks }, { tweakPoint });
   const bond = { txid: b32(0x81), vout: 1 }, feeCoin = { txid: b32(0x82), value: 700n, script: fromHex(`5120${'83'.repeat(32)}`) };
@@ -132,7 +132,8 @@ function holders(s, { nowOf = () => Date.now, sends = (ask) => ask } = {}) {
   const startRaw = serializeSpend({ ...startTx, witnesses: [[new Uint8Array(64), new Uint8Array(65), slashStartLeaf(SLASHED.pub, census.key), new Uint8Array(65)], [new Uint8Array(64)]] });
   const startTxid = parseTransaction(startRaw).txid, startHex = toHex([...startTxid].reverse());
   const feeFunding = serializeSpend({ version: 2, locktime: 0, inputs: [{ txid: b32(9), vout: 0, sequence: 0 }], outputs: [{ value: 700n, script: feeCoin.script }], witnesses: [[new Uint8Array(64)]] });
-  const chain = { tip: START_HEIGHT + clocks.fallbackBlocks - 1, utxo: new Map([[`${startHex}:0`, { at: START_HEIGHT, script: toHex(hold.script), sats: BOND }]]), sent: [] };
+  const chain = { tip: START_HEIGHT + clocks.fallbackBlocks - 1, utxo: new Map([[`${startHex}:0`, { at: START_HEIGHT, script: toHex(hold.script), sats: BOND }]]), sent: [],
+    timeAt: (height) => Date.now() - (chain.tip - height) * 600e3 };
   const txOut = async (txid, vout) => { const u = chain.utxo.get(`${txid}:${vout}`); return u && u.at <= chain.tip ? { confirmations: chain.tip - u.at + 1, script: u.script, sats: u.sats } : null; };
   const send = async (hex) => {
     const tx = parseTransaction(fromHex(hex)), txid = toHex([...tx.txid].reverse());
@@ -165,15 +166,15 @@ function holders(s, { nowOf = () => Date.now, sends = (ask) => ask } = {}) {
       tipHeight: async () => chain.tip, entriesAtTip: async () => entries, rawTx: async (t) => (t === startHex ? startRaw : t === toHex([...feeCoin.txid].reverse()) ? feeFunding : null),
       unspent: async () => true, txOut, send, fetchProof: async () => PROOF_BYTES, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'SERVED_FOREIGN_FILE' } }), { read: () => ({ ok: true, kind: 'served-file' }) }),
       panelsOf: () => ({ ok: false }), seatsOf: async () => [], federations: async () => [], urlOf, fetchFn, stepMs: 0,
-      heldKey: (k) => (toHex(k) === censusHex ? shares : null), thresholdOf: (k) => (k === censusHex ? 3 : null), holdersOf: async () => s.all.map((y) => ({ key: y.hex, shares: 1 })),
-      signer: () => signers[i], now: nowOf(i), chainTimeAt: async () => Date.now(), servedFilePayoutOf: hooks.payoutOf, servedFileClaims: hooks.claims }));
-    signers.push(createCensusSigner({ key: x.d.round.pubkey, work: censusKeyWork, held: (k) => (toHex(k) === censusHex ? shares : null), rosterOf: () => ({ total: 4, threshold: 3 }),
+      heldKey: (k) => (toHex(k) === censusHex ? shares : null), thresholdOf: (k) => (k === censusHex ? threshold : null), holdersOf: async () => s.all.map((y) => ({ key: y.hex, shares: 1 })),
+      signer: () => signers[i], now: nowOf(i), chainTimeAt: async (height) => (chain.timeOf ? chain.timeOf(i, height) : chain.timeAt(height)), servedFilePayoutOf: hooks.payoutOf, servedFileClaims: hooks.claims }));
+    signers.push(createCensusSigner({ key: x.d.round.pubkey, work: censusKeyWork, held: (k) => (toHex(k) === censusHex ? shares : null), rosterOf: () => ({ total: s.all.length, threshold }),
       check: (request) => runs[i].checkOther(request) }));
   });
   /** Seat i files the fallback: the sent one, or null. */
   const fallback = async (i) => { const before = chain.sent.length; const done = await runs[i].pass(); return chain.sent.length > before ? chain.sent.at(-1) : (asked.refused = done, null); };
-  /** Seat i asks for the next payout batch once the escrow's leaf has opened. */
-  const payout = async (i) => { chain.tip += clocks.fallbackBlocks; const before = chain.sent.length; await runs[i].servedFile.pass(); return chain.sent.length > before ? chain.sent.at(-1) : null; };
+  /** Seat i asks for the next payout batch, at `height`, once the escrow's leaf has opened. */
+  const payout = async (i, height = chain.tip + clocks.fallbackBlocks) => { chain.tip = height; const before = chain.sent.length; await runs[i].servedFile.pass(); return chain.sent.length > before ? chain.sent.at(-1) : null; };
   const clear = () => { for (const a of asked) a.length = 0; };
   /** Every holder reads the start before its fallback opens. */
   const read = async () => { const open = chain.tip; chain.tip = START_HEIGHT; for (const r of runs) await r.pass(); chain.tip = open; };
@@ -530,9 +531,9 @@ test('a seat with a census key reads the census of the slash at the marker heigh
 describe('the closing payout', { concurrency: true }, () => {
   const WINDOW = 30 * 24 * 3600e3;
   /** Window open while the fallback pays `a` and `b` is claimed; then its end is `ago` ms past, by every clock. */
-  async function ended(ago, nowOf, { need = 0, also = async () => {} } = {}) {
+  async function ended(ago, nowOf, { n = 4, need = 0, also = async () => {} } = {}) {
     const base = Date.now() - WINDOW, slash = { confirmed: base + 300e3 };
-    const s = await seats(4, { slash, base, settleMs: 300, need }), w = holders(s, { nowOf });
+    const s = await seats(n, { slash, base, settleMs: 300, need }), w = holders(s, { nowOf, ...(need && { threshold: need }) });
     // both claims stamped a quarter of an hour before its end moves, so they stay inside the window
     const before = { by: DISHONEST[0], atMs: Date.now() - ago - 900e3 };
     await s.post(0, s.tickets.open('a')(payToOf(1), before));
@@ -543,8 +544,16 @@ describe('the closing payout', { concurrency: true }, () => {
     await s.quiet();
     slash.confirmed = Date.now() - WINDOW - ago;
     w.clear();
-    return { s, w };
+    return { s, w, before, endMs: slash.confirmed + WINDOW };
   }
+  /** The window closes at the block of the next payout: -> that height. The chain's time runs on from there, whatever the seats' clocks say. */
+  const closesNext = ({ w, endMs }) => {
+    const closed = w.chain.tip + 24;
+    w.chain.timeAt = (height) => endMs + (height - closed) * 600e3;
+    return closed;
+  };
+  const LEFT_OUT = 'left out of the closing payout: fewer holders than a payout takes can tell which seats its round had';
+  const waitingAt = async (s, i) => (await (await fetch(`${s.all[i].base}/slash-payout?proof=${PROOF}`)).json()).waiting;
 
   test('is not signed before the window\'s end plus four minutes by the holder\'s own clock, and is after it', async () => {
     const soon = await ended(60e3);
@@ -567,25 +576,68 @@ describe('the closing payout', { concurrency: true }, () => {
     } finally { await s.close(); }
   });
 
-  test('#6149 a claim two of four holders cannot judge holds it back for one day, and is then left out and named', async () => {
-    for (const [ago, closes] of [[10 * 60e3, false], [25 * 3600e3, true]]) {
-      let odd;
-      const { s, w } = await ended(ago, undefined, { need: 3, also: async (seat, before) => {
-        odd = seat.tickets.open('odd')(payToOf(3), before);
-        for (const i of [1, 2]) seat.unread.add(`${i}:${odd.ticket.id}`);
-        await seat.post(0, odd);
-      } });
-      try {
-        assert.equal(await w.payout(0), null, 'the asker does not know yet');
-        w.clear();
-        const tx = await w.payout(0);
-        if (!closes) { assert.equal(tx, null); assert.deepEqual(w.asked.map((x) => x.length), [0, 0, 0, 0], 'the asker waits by itself'); continue; }
-        paid(tx, payToOf(2));
-        assert.ok(!tx.outputs.includes(payToOf(3)));
-        const list = await (await fetch(`${s.all[0].base}/slash-payout?proof=${PROOF}`)).json();
-        assert.deepEqual(list.waiting, [{ ticket: odd.ticket.id, why: 'left out of the closing payout: fewer holders than a payout takes can tell which seats its round had' }]);
-      } finally { await s.close(); }
-    }
+  test('#6149 one claim has three of the five words a payout needs: the rest is paid, and 144 blocks after the window closed the closing goes out without it, named', async () => {
+    let odd;
+    const { s, w, endMs } = await ended(10 * 60e3, undefined, { n: 7, need: 5, also: async (all, before) => {
+      odd = all.tickets.open('odd')(payToOf(3), before);
+      for (const i of [1, 2, 3, 4]) all.unread.add(`${i}:${odd.ticket.id}`);
+      await all.post(0, odd);
+    } });
+    try {
+      const closed = closesNext({ w, endMs });
+      assert.equal(await w.payout(0, closed), null, 'the asker does not know yet');
+      assert.deepEqual((await waitingAt(s, 0)).map((c) => c.ticket), [odd.ticket.id]);
+      w.clear();
+      assert.equal(await w.payout(0, closed + 143), null);
+      assert.deepEqual(w.asked.map((x) => x.length), Array(7).fill(0), 'the asker waits by itself');
+      const tx = await w.payout(0, closed + 144);
+      paid(tx, payToOf(2));
+      assert.ok(!tx.outputs.includes(payToOf(3)));
+      assert.deepEqual(await waitingAt(s, 0), [{ ticket: odd.ticket.id, why: LEFT_OUT }]);
+    } finally { await s.close(); }
+  });
+
+  test('#6149 two claims too few can judge wait one day together, also where the second comes up at its end', async () => {
+    const odd = [];
+    const file = async (all, name, payTo, before) => {
+      const claim = all.tickets.open(name)(payTo, before);
+      for (const i of [1, 2]) all.unread.add(`${i}:${claim.ticket.id}`);
+      odd.push(claim.ticket.id);
+      assert.ok((await all.post(0, claim)).ok);
+    };
+    const { s, w, before, endMs } = await ended(10 * 60e3, undefined, { need: 3, also: (all, at) => file(all, 'odd', payToOf(3), at) });
+    try {
+      const closed = closesNext({ w, endMs });
+      assert.equal(await w.payout(0, closed), null);
+      await file(s, 'odd2', payToOf(4), before);
+      await s.quiet();
+      await wait(400);
+      assert.equal(await w.payout(0, closed + 143), null);
+      assert.deepEqual((await waitingAt(s, 0)).map((c) => c.ticket), [odd[0]], 'nobody was asked about the second yet');
+      assert.equal(await w.payout(0, closed + 144), null, 'the holders name the second');
+      const tx = await w.payout(0, closed + 144);
+      paid(tx, payToOf(2));
+      assert.ok(![3, 4].some((n) => tx.outputs.includes(payToOf(n))));
+      assert.deepEqual((await waitingAt(s, 0)).map((c) => [c.ticket, c.why]).sort(), odd.map((id) => [id, LEFT_OUT]).sort());
+    } finally { await s.close(); }
+  });
+
+  test('#6149 a holder does not sign the closing list before that day is over, however early the asker\'s chain says so', async () => {
+    let odd;
+    const { s, w, endMs } = await ended(10 * 60e3, undefined, { need: 3, also: async (all, before) => {
+      odd = all.tickets.open('odd')(payToOf(3), before);
+      for (const i of [1, 2]) all.unread.add(`${i}:${odd.ticket.id}`);
+      await all.post(0, odd);
+    } });
+    try {
+      const closed = closesNext({ w, endMs }), honest = w.chain.timeAt;
+      await w.payout(0, closed);
+      await s.all[3].d.servedFileHooks.claims.learn(PROOF, [{ unjudged: [odd.ticket.id] }]);
+      w.clear();
+      w.chain.timeOf = (i, height) => honest(i === 0 ? height + 144 : height);
+      await w.payout(0, closed + 100);
+      assert.match(w.asked[3][0], /^the closing payout waits for a claim too few holders can judge, until 144 blocks after the claims window closed$/);
+    } finally { await s.close(); }
   });
 });
 

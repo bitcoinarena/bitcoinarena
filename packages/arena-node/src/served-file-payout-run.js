@@ -15,6 +15,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { SLASH_PAYOUT_BATCH_BLOCKS } from '../../arena-protocol/src/served-file.js';   // spec ruling #5239 R3
 import { gatherCensusSignature } from './census-sign.js';
+import { closingWait } from './served-file-claims.js';
 
 const display = (internal) => toHex(Uint8Array.from(fromHex(internal)).reverse());
 /**
@@ -26,7 +27,7 @@ const ALREADY = /txn-same-nonwitness-data-in-mempool|already in (the )?(mempool|
 
 /**
  * `payoutOf(proofHex, escrowMsat, paid, { nowMs, asked })` -> { due: [{ ticket, payTo, msat, claimKey, player }], reservesMsat|null, claims,
- * notBeforeMs?, deferred? } or null: the server's list under the rule, `paid` what earlier spends carried here ([{ ticket, claimKey, player }]; a row from before
+ * closing?, deferred? } or null: the server's list under the rule, `paid` what earlier spends carried here ([{ ticket, claimKey, player }]; a row from before
  * keeps bare ticket ids), `nowMs` the cut-off (chain time). `claims.take(proofHex, claims)`, `claims.unborne(proofHex, restsOn, took)` and
  * `claims.refusal(proofHex, restsOn, took)` a holder's steps with the asker's claims (server.js takeAskedClaims, bearInsisted),
  * `claims.learn(proofHex, refused)` the asker's with what the holders handed back. `chainTimeAt(height)` the median time of a block in ms (kanban #5247).
@@ -89,16 +90,16 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
    * named in its request, so every holder judges the window's end at the same moment. A run with no chain time reader (tests) takes its clock.
    */
   async function cutOffAt(height) {
-    if (typeof chainTimeAt !== 'function') return { ok: true, atMs: now() };
+    if (typeof chainTimeAt !== 'function') return { ok: true, height, atMs: now() };
     let ms = null; try { ms = Number(await chainTimeAt(height)); } catch { ms = null; }
-    return Number.isFinite(ms) && ms > 0 ? { ok: true, atMs: ms } : { ok: false, why: `the median time of block ${height} cannot be read here` };
+    return Number.isFinite(ms) && ms > 0 ? { ok: true, height, atMs: ms } : { ok: false, why: `the median time of block ${height} cannot be read here` };
   }
-  function build(ctx, w, atMs, asked = null) {
-    const got = payoutOf(ctx.proofHex, w.cur.value * 1000n, w.paid, { nowMs: atMs, asked });
+  async function build(ctx, w, cut, asked = null) {
+    const got = payoutOf(ctx.proofHex, w.cur.value * 1000n, w.paid, { nowMs: cut.atMs, asked });
     if (!got) return { ok: false, why: 'no standing slash of that proof here' };
     if (got.deferred) return { ok: false, why: got.deferred };
-    // THE CLOSING LIST BY THIS SEAT'S CLOCK TOO (kanban #6149): the cut-off is chain time, which may run ahead, and no batch follows a closing one
-    if (got.notBeforeMs && now() < got.notBeforeMs) return { ok: false, due: false, closingWaits: true, why: `the closing payout waits until ${new Date(got.notBeforeMs).toISOString()} by this seat's clock` };
+    const waits = await closingWait(got.closing, { height: cut.height, timeAt: chainTimeAt, now });   // kanban #6149: no batch follows a closing one
+    if (waits) return { ok: false, due: false, closingWaits: true, why: waits };
     const out = w.cur.firstLeg ? ctx.first : ctx.change;
     const spend = servedFilePayoutSpend({ escrow: { txid: fromHex(w.cur.txid).reverse(), vout: w.cur.vout, value: w.cur.value, leafHash: w.cur.firstLeg ? out.leaves.fallback : out.leafHash,
       sequence: w.cur.firstLeg ? clocks.fallbackBlocks : 0xfffffffd, script: out.script }, proofId: fromHex(ctx.proofHex), due: got.due, reservesMsat: got.reservesMsat, change: ctx.change, reserves: ctx.reserves, feeSats });
@@ -127,7 +128,7 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
       if (!w.cur || !opens(w, tip)) continue;
       const cut = await cutOffAt(tip);
       if (!cut.ok) { log(`[served-file] the payout of ${ctx.start.slice(0, 16)} waits: ${cut.why}`); continue; }
-      const b = build(ctx, w, cut.atMs);
+      const b = await build(ctx, w, cut);
       if (!b.ok) { if (b.due !== false) log(`[served-file] the payout of ${ctx.start.slice(0, 16)} waits: ${b.why}`); continue; }
       const holders = (await holdersOf(toHex(ctx.censusKey), ctx.h.height)).map((x) => x.key);
       const threshold = thresholdOf(toHex(ctx.censusKey));
@@ -170,10 +171,10 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
     // THE ASKER'S CLAIMS FIRST (kanban #6149): a holder that was down when one came takes it here, before it builds
     const took = claims && Array.isArray(request.claims) ? await claims.take(ctx.proofHex, request.claims) : null;
     if (took?.refused) return { ok: false, why: took.why };
-    let b = build(ctx, w, cut.atMs, took?.asked);
+    let b = await build(ctx, w, cut, took?.asked);
     const another = () => !b.ok || b.outputsId !== String(request.outputsId);
     // it insists on a claim only with the words of enough holders: one that has none leaves its list, and it builds again
-    while (took && another() && await claims.unborne(ctx.proofHex, b.claims || [], took)) b = build(ctx, w, cut.atMs, took.asked);
+    while (took && another() && await claims.unborne(ctx.proofHex, b.claims || [], took)) b = await build(ctx, w, cut, took.asked);
     if (b.closingWaits) return { ok: false, why: b.why };
     if (another()) {
       const refusal = took && claims.refusal(ctx.proofHex, b.claims || [], took);

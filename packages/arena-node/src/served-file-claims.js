@@ -28,10 +28,32 @@ export const SLASH_CLOSE_WAIT_MS = SLASH_CLAIM_SETTLE_MS + 120000;
 /** The most claims a refusal hands back, and the most it names that the holder cannot judge. */
 export const CLAIMS_IN_REFUSAL = 16;
 /**
- * A CLAIM ALONE IS LEFT OUT OF THE CLOSING LIST ONLY AFTER A DAY OF ASKING, and the closing waits for that: no batch follows it, and honest holders
- * can be down for an hour. It is asked for again after a minute, then twice as long each time up to an hour.
+ * WHILE A CLAIM IS ALONE THE CLOSING PAYOUT WAITS A DAY, ONCE FOR THE SLASH (spec ruling 19779 point 1): this many blocks after the claims window closed,
+ * however many claims are alone and whenever they came to be. Then they are left out for good. No batch follows it, and honest holders can be down for
+ * an hour.
  */
-export const SLASH_ALONE_CLOSE_MS = 24 * 3600e3;
+export const SLASH_ALONE_CLOSE_BLOCKS = 144;
+/**
+ * Has that day passed at `height`? Counted by the chain's median time, as the window is: the block that many below has one at or after the window's end
+ * `endMs`, so every seat says the same at one height. `timeAt(height)` in ms; a block that cannot be read: no. Without a chain it is a day by the clock.
+ */
+export async function aloneDayPassed({ endMs, height, timeAt, now = Date.now }) {
+  if (typeof timeAt !== 'function') return now() >= endMs + SLASH_ALONE_CLOSE_BLOCKS * 600e3;
+  try { return Number(await timeAt(height - SLASH_ALONE_CLOSE_BLOCKS)) >= endMs; } catch { return false; }
+}
+/**
+ * WHY A LIST THAT CLOSES A SLASH IS NOT BUILT OR SIGNED YET, or null: `closing` the server's { endMs, alone } of a list past the window, else none. By
+ * this seat's own clock too, as the chain's time may run ahead.
+ */
+export async function closingWait(closing, { height, timeAt, now }) {
+  if (!closing) return null;
+  const opensMs = closing.endMs + SLASH_CLOSE_WAIT_MS;
+  if (now() < opensMs) return `the closing payout waits until ${new Date(opensMs).toISOString()} by this seat's clock`;
+  return !closing.alone || await aloneDayPassed({ endMs: closing.endMs, height, timeAt, now }) ? null
+    : `the closing payout waits for a claim too few holders can judge, until ${SLASH_ALONE_CLOSE_BLOCKS} blocks after the claims window closed`;
+}
+
+/** A claim alone is asked for again after a minute, then twice as long each time up to an hour. */
 const aloneAgainMs = ({ tries }) => Math.min(3600e3, 60e3 * 2 ** tries);
 
 /** What a claim's statement names, in msat as a string, or null: it waits for one. */
@@ -156,15 +178,15 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
   const rowsOf = (proofHex) => db.prepare('SELECT body FROM served_file_claims WHERE proof_id = ? ORDER BY at_ms, ticket_id').all(proofHex).map((r) => JSON.parse(r.body));
 
   /**
-   * What the holders said to a held claim at that statement: `words` that decide it, or null, and it is alone from its first time on. -> false where
-   * another claim or statement is held by now.
+   * What the holders said to a held claim at that statement: `words` that decide it, or null, and it is alone. -> false where another
+   * claim or statement is held by now.
    */
   function borne(proofHex, id, lockedMsat, words) {
     const c = held(proofHex, id);
     if (!c || c.void || lockedOf(c) !== lockedMsat) return false;
     if (c.words) return !!words;
     const { alone, ...rest } = c;
-    write(id, words ? { ...rest, words } : { ...rest, alone: { sinceMs: alone?.sinceMs ?? now(), atMs: now(), tries: (alone?.tries ?? -1) + 1 } });
+    write(id, words ? { ...rest, words } : { ...rest, alone: { atMs: now(), tries: (alone?.tries ?? -1) + 1 } });
     if (words) passOn(proofHex, id);
     return true;
   }

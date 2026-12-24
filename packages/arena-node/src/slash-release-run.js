@@ -34,6 +34,7 @@ import { answersUpTo } from './peer-read.js';
 import { createSlashEscrow } from './slash-escrow-run.js';
 import { createLiquidationEscrow } from './liquidation-escrow-run.js';
 import { createServedFilePayout } from './served-file-payout-run.js';   // kanban #4894
+import { closingWait } from './served-file-claims.js';
 import { fallbackClaims } from '../../arena-protocol/src/served-file-payout.js';
 import { roundlessTableInputs } from '../../arena-protocol/src/liquidation-escrow.js';
 import { keyedPay, payoutOf, PAYOUT } from './keyed-payout.js';
@@ -479,17 +480,18 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
    */
   // A SERVED_FOREIGN_FILE FALLBACK PAYS THE CLAIMS ITS HOLDERS KNOW (owner decision 2026-12-14, kanban #4894): each as its own output, no carrier
   // margin; the rest to the escrow, where later claims are paid (served-file-payout-run.js)
-  function servedFileClaimsIn(info, holdSats, asked) {
+  async function servedFileClaimsIn(info, holdSats, asked) {
     if (!info.read || info.read.kind !== 'served-file') return { table: {} };
     const got = servedFilePayoutOf(toHex(info.proofId), holdSats * 1000n, [], { asked });
     // after the window's end the table divides the hold among all claims, so it waits as a closing payout does (served-file-payout-run.js build)
-    if (got?.notBeforeMs && now() < got.notBeforeMs) return { wait: `the closing payout waits until ${new Date(got.notBeforeMs).toISOString()} by this seat's clock` };
+    const wait = got?.closing ? await closingWait(got.closing, { height: await tipHeight(), timeAt: chainTimeAt, now }) : null;
+    if (wait) return { wait };
     return { table: got?.due.length ? { ...fallbackClaims(got.due), marginMsat: 0n } : {}, claims: got?.claims };
   }
-  function buildRoundless({ e, info, hold, asked = null }) {
+  async function buildRoundless({ e, info, hold, asked = null }) {
     const escrow = slashEscrowOutput({ censusKey: e.advert.censusKey, fallbackBlocks: clocks.fallbackBlocks }, { tweakPoint });
     const outpoint = { txid: fromHex(e.hold.txid), vout: 0, value: BigInt(e.bondSats) };
-    const known = servedFileClaimsIn(info, outpoint.value, asked);
+    const known = await servedFileClaimsIn(info, outpoint.value, asked);
     if (known.wait) return { ok: false, why: known.wait, wait: true, quiet: true };
     const built = slashHoldSpend({ path: 'fallback', hold, outpoint, panels: null, proofId: info.proofId, slashHeight: info.slashHeight, rate: info.rate, clocks,
       table: { ...roundlessTableInputs({ networkId, bond: { txid: e.txid, vout: e.vout }, filer: info.filer, escrowScript: escrow.script, marginMsat: carrierMarginMsat }), ...known.table } });

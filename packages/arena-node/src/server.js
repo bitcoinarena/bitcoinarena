@@ -208,7 +208,7 @@ import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../
 import { servedFileHeader, servedFileStands, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
   servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE, slashClaimTimeDigest, slashWindowFromMs, SLASH_CLAIM_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { payoutDustSats } from '../../arena-protocol/src/served-file-payout.js';   // kanban #5392
-import { createSlashClaimBook, CLAIMS_IN_REFUSAL, SLASH_ALONE_CLOSE_MS, SLASH_CLAIMS_PER_SPEND, SLASH_CLOSE_WAIT_MS } from './served-file-claims.js';
+import { createSlashClaimBook, CLAIMS_IN_REFUSAL, aloneDayPassed, SLASH_CLAIMS_PER_SPEND, SLASH_CLOSE_WAIT_MS } from './served-file-claims.js';
 import { createClaimWords } from './claim-words.js';
 import { createSlashCensus } from './served-file-census.js';
 import { createPocketLocked, createStatementSeeker, createAskDoor } from './pocket-locked.js';
@@ -9157,11 +9157,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return got.includes(false) && !got.includes(true);
   };
   const bearing = new Set();
-  /** The claims alone of a slash asked for again, one round at a time, until its closing can wait for them no longer. */
-  const bearAlone = (proofHex, slash) => {
-    if (bearing.has(proofHex) || Date.now() > slashWindowFromMs(slash) + SLASH_CLAIM_WINDOW_MS + SLASH_CLOSE_WAIT_MS + 2 * SLASH_ALONE_CLOSE_MS) return;
+  /** The claims alone of a slash asked for again, one round at a time, until its closing waits for them no longer. */
+  const bearAlone = async (proofHex, slash) => {
+    if (bearing.has(proofHex)) return;
     bearing.add(proofHex);
-    bearClaims(proofHex, slashClaims.aloneDue(proofHex)).catch(() => {}).finally(() => bearing.delete(proofHex));
+    try {
+      const due = slashClaims.aloneDue(proofHex), endMs = slashWindowFromMs(slash) + SLASH_CLAIM_WINDOW_MS;
+      const closed = due.length && Date.now() >= endMs && await aloneDayPassed({ endMs, height: typeof chainTip === 'function' ? Number(await chainTip()) : NaN, timeAt: blockTimeAt });
+      if (!closed) await bearClaims(proofHex, due);
+    } catch { /* the next minute asks */ } finally { bearing.delete(proofHex); }
   };
   // the claims held from before a restart, and each minute whether a reorg moved a marker and which claims alone are to be asked for again
   const slashClaimsPass = async (first = false) => {
@@ -9335,8 +9339,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   /**
    * What the escrow of a slash pays now (served-file-payout-run.js): the list under SLASH_PAYOUT_RULE, `paid` the tickets earlier spends carried,
-   * `claims` those the list rests on, to send with a signing request, `notBeforeMs` when a closing list may be signed. `asked` a holder's:
-   * takeAskedClaims' map.
+   * `claims` those the list rests on, to send with a signing request, `closing` of a list past the window: its end, and whether a claim is alone
+   * (served-file-claims.js closingWait). `asked` a holder's: takeAskedClaims' map.
    */
   // `nowMs` the cut-off the payout run read off the chain (the median time of the block it judges at - cross-family review finding 3, kanban #5247)
   const servedFilePayoutDueHere = (proofHex, escrowMsat, paid = [], { nowMs = Date.now(), asked = null } = {}) => {
@@ -9346,10 +9350,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const got = slashList(slash, asked, escrowMsat, paid, nowMs);
     // a payment the fallback made carries no claim key: a holder that never had its claim reads the key off it
     const keyless = paid.filter((p) => !p?.claimKey).map((p) => String(p?.ticket ?? p).toLowerCase());
-    // a claim alone is left out for good here, so only after a day of asking for it, and never later than a day past the closing
-    const closesMs = slashWindowFromMs(slash) + SLASH_CLAIM_WINDOW_MS + SLASH_CLOSE_WAIT_MS;
-    const notBeforeMs = got.apart.reduce((ms, c) => Math.max(ms, Math.min(c.alone.sinceMs, closesMs) + SLASH_ALONE_CLOSE_MS), closesMs);
-    return { ...got, claims: slashClaims.wire(proofHex, [...got.restsOn, ...keyless]), ...(got.over && { notBeforeMs }) };
+    return { ...got, claims: slashClaims.wire(proofHex, [...got.restsOn, ...keyless]),
+      ...(got.over && { closing: { endMs: slashWindowFromMs(slash) + SLASH_CLAIM_WINDOW_MS, alone: got.apart.length > 0 } }) };
   };
   /** How a claim stands here, for the page of its player: the states pocket-claims.js tells apart. */
   const claimStateOf = ({ over, all, payable }, ticket) => {
