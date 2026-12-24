@@ -1502,7 +1502,7 @@ const handler = (req, res) => {
           if (had && !UNPOSTED.has(had.id)) return send(200, firstAnswer(had));
           if (had) {
             UNPOSTED.delete(had.id);   // one try at a time; put back if it fails again
-            const d1 = feedbackDecide({ nowMs: Date.now(), ...b, ip, signed: true }, []);
+            const d1 = feedbackDecide({ ...b, ip, signed: true, nowMs: Date.now() }, []);
             if (!d1.ok) { UNPOSTED.add(had.id); return send(200, d1); }
             try {
               const token = readFileSync(env.FAUCET_CHAT_TOKEN_FILE, 'utf8').trim();
@@ -1511,7 +1511,7 @@ const handler = (req, res) => {
             } catch { UNPOSTED.add(had.id); return send(200, { ...firstAnswer(had), posted: false }); }   // kept already (kanban #1985): its chat post is tried again on the next send
             return send(200, firstAnswer(had));
           }
-          const pre = feedbackDecide({ nowMs: Date.now(), ...b, ip, signed: true }, REPORTS);
+          const pre = feedbackDecide({ ...b, ip, signed: true, nowMs: Date.now() }, REPORTS);
           if (!pre.ok) return send(200, pre);
           // DECIDED AND COUNTED AT ONCE (kanban #2158, #2226): a signed report's slot is taken here, before its first await (the address checks),
           // so a burst sent together no longer decides against the same count; given back when the report is not taken after all
@@ -1541,7 +1541,7 @@ const handler = (req, res) => {
         // DECIDED AND COUNTED AT ONCE (kanban #2158, #2226): the report was put into REPORTS only after the address check and the chat post came back,
         // so a burst of requests sent together all decided against the same count - one /64 got 1522 reports (and chat posts) past its 50, and the
         // day was closed. The slot is taken here, before any await, and given back when the report is not taken after all. Counted once (#1426).
-        const d = feedbackDecide({ nowMs: Date.now(), ...b, ip, signed: !!b0.event }, own ? REPORTS.filter((x) => x !== own) : REPORTS);   // its own slot is not counted twice
+        const d = feedbackDecide({ ...b, ip, signed: !!b0.event, nowMs: Date.now() }, own ? REPORTS.filter((x) => x !== own) : REPORTS);   // its own slot is not counted twice
         if (!d.ok) giveBack();
         if (!d.ok) return send(200, d);
         // held from here (kanban #1808) - a replayed signed event (kept:false) too, so a burst of one event is counted as well

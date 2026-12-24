@@ -14,7 +14,10 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { schnorr } from '@noble/curves/secp256k1.js';
 import { FEEDBACK_PER_IP_PER_DAY, DAY_MS } from '../src/faucet.js';
+import { eventId } from '../src/nostr-relay.js';
+import { FEEDBACK_KIND } from '../src/feedback-store.js';
 import { faucetFixture } from './faucet-fixture.js';
 
 const FAUCET = fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url));
@@ -74,6 +77,11 @@ test('#2284: an address that sent its day\'s reports is still refused after the 
   const faucet = await faucetFixture(dir, env(dir)), second = await faucetFixture(other, env(other));
   const send = async (i, ip = '10.7.7.7', at = faucet) => (await (await fetch(`${at.url}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip },
     body: JSON.stringify({ text: `the lobby froze again after the second round, report ${i}` }) })).json());
+  const post = async (body) => (await (await fetch(`${faucet.url}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.7.7.7' }, body: JSON.stringify(body) })).json());
+  const secret = new Uint8Array(32).fill(5);
+  const event = { pubkey: Buffer.from(schnorr.getPublicKey(secret)).toString('hex'), created_at: Math.floor(Date.now() / 1000), kind: FEEDBACK_KIND, tags: [['t', 'bug']],
+    content: JSON.stringify({ happened: 'the lobby froze again after the second round, a signed report' }) };
+  event.id = eventId(event); event.sig = Buffer.from(schnorr.sign(Buffer.from(event.id, 'hex'), secret)).toString('hex');
   try {
     for (let i = 0; i < FEEDBACK_PER_IP_PER_DAY; i++) assert.equal((await send(i)).ok, true, `report ${i} taken`);
     // kanban #7570: a second faucet in this process counts for itself
@@ -83,6 +91,12 @@ test('#2284: an address that sent its day\'s reports is still refused after the 
     console.log('  FACTS #2284 restart:', JSON.stringify({ again, other: others.ok }));
     assert.notEqual(again.ok, true, 'after the restart the same address had its whole day\'s report budget again');
     assert.equal(others.ok, true, 'another address is still taken');
+    // kanban #7580: a report is counted on the faucet's own day. Each is sent with a day in its body and then without one; neither is taken
+    for (const report of [{ text: 'the lobby froze again after the second round, one more' }, { event }]) {
+      const kind = report.event ? 'signed' : 'unsigned';
+      assert.equal((await post({ ...report, nowMs: 0 })).ok, false, `${kind}, with a day in the body`);
+      assert.equal((await post(report)).ok, false, `${kind}, without it`);
+    }
     // kanban #7570: the limits follow the clock the faucet was given - a day later the address has one day's reports again, and no more
     faucet.advance(DAY_MS);
     const nextDay = [];
