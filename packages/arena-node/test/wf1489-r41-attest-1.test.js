@@ -123,16 +123,31 @@ test('r41-attest-1: the leader withholds the certificate - the four honest signe
     for (const d of t.w.nodes) d.orderBook.gossipSignatures = false;
     const two = await t.batch(3);
     const cert = await t.sign(two.L, two.signers, two.A);
+    assert.equal((await t.post(two.L, '/batch-certificate', cert)).status, 201);
     for (const d of two.honest) await t.post(d, '/batch-void', { k: String(two.k), proof: [two.A.record, two.Bs.record] });
     const before = t.tallyOf(two.honest, two.k);
     skipTo(Number(windowsOf(t.w.c).finalAfterMs + GATHER_DEADLINE_MS) + 1000);
     const late = [];
     for (const d of two.honest) { const r = await t.post(d, '/batch-certificate', cert); late.push(r.status); }
+    // nor does an order of k come in after G at a seat that lacks it, however the certificate reaches it; before G it does (#5395)
+    const X = two.honest[5], order = two.A.record.orders[1], entryOf = X.round.entry.bind(X.round), nowOf = X.orderBook.now;
+    let lacks = true, replays = 0;
+    X.round.entry = (id) => (lacks && toHex(id) === order ? null : entryOf(id));
+    X.orderBook.replayOrder = async () => { replays += 1; lacks = false; return { ok: true }; };
+    await X.orderBook.sync(t.w.rid, { force: true });
+    const signed = JSON.parse((await t.post(two.honest[4], '/batch-signature', { record: two.A.record, sigs: cert.sigs.slice(1) })).text);
     const after2 = t.tallyOf(two.honest, two.k);
     const evidence2 = two.honest.map((d) => d.orderBook.leaderEquivocated(t.w.rid, two.k));
     console.log('  MEASURED (past G):', JSON.stringify({ k: two.k, before: before.tally, late, after: after2.tally, evidence: evidence2 }));
     assert.deepEqual(before.tally, { VOID: 6 }, 'a proof with no certificate voids k everywhere');
     assert.deepEqual(after2.tally, { VOID: 6 }, 'a certificate after G changes nothing');
+    assert.equal(replays, 0, 'no order of a batch void for good is fetched');
+    assert.equal(signed.certified, false, 'the signature door does not call a void batch certified');
+    // the same read a moment before G fetches the order: the path runs, and only G stops it
+    X.orderBook.now = () => Number(windowsOf(t.w.c).finalAfterMs + GATHER_DEADLINE_MS) - 1000;
+    await X.orderBook.sync(t.w.rid, { force: true });
+    X.orderBook.now = nowOf;
+    assert.equal(replays, 1, 'before G the order is fetched');
     assert.ok(late.every((s) => s === 200), `a VOID-by-proof seat answers a valid certificate 200, never 409: ${late}`);
     assert.ok(evidence2.every(Boolean));
   } finally { await t.w.close(); }
