@@ -27,7 +27,7 @@ test('no seat lists the first proof any more: the paying one waits to the end of
   holds('the day begins with the first pass that hears enough seats');
   s.chain.mine(1, { afterS: DAY });
   await s.run();
-  assert.match(s.out, /no seat has listed its proof for a day after its hold/);
+  assert.match(s.out, /in a whole day of passes after its hold no seat that answered listed its proof.*are then not paid\. Start the seat that holds the proof now/);
   await s.run();
   assert.deepEqual([s.paid(), s.slashes().length, s.held()], [PAID, 1, []], s.out);
   assert.ok(s.state().events[`slash:${a.below}`], 'its slash event is published');

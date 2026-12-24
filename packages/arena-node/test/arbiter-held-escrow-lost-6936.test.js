@@ -40,8 +40,23 @@ test('lost after the escrow was spent and before the player was paid: an alert s
   await s.run({ stopTool: { mode: 'pay', when: 'before' } });
   s.loseState(); s.listed = [...mine, ...second()];
   await s.run();
-  assert.match(s.out, /"alert":"its escrow is spent, and neither this state nor its client shows its players paid/);
-  assert.match(s.out, /"client":"it made no payout for that slash","players":\[\{"key":"[0-9a-f]{64}","msat":"190000","federation":"[0-9a-f]{64}"\}\]/);
+  assert.match(s.out, /"alert":"its escrow is spent, and neither this state nor its client shows these players paid/);
+  assert.match(s.out, /"client":\{"[0-9a-f]{64}":"it made no payout for that slash"\},"players":\[\{"key":"[0-9a-f]{64}","msat":"190000","federation":"[0-9a-f]{64}"\}\]/);
   assert.doesNotMatch(s.out, /"paidBefore"|"payoutAccepted"/);
   assert.deepEqual([s.paid(), s.slashes().length], [NOTHING, 2], s.out);
+});
+
+test('lost between the payouts of two federations: the alert names the players of the one whose client shows no payout, and nobody else', { timeout: 110000 }, async (t) => {
+  const mine = of(accused[4], 'pays'), [[name]] = mine, other = 'ee'.repeat(32), s = await stage(t, { listed: mine });
+  await s.run({ stopTool: { mode: 'pay', when: 'after' } });
+  assert.deepEqual(s.paid(), PAID, s.out);
+  s.loseState();
+  await s.run();
+  assert.match(s.out, /"paidBefore":1/);
+  // the round has one federation: the row read again after the loss gets a second player, of a federation the client made no payout in
+  s.rewriteState(({ handled: { [name]: v } }) => { delete v.settled; v.players.push({ ...v.players[0], federation: other }); });
+  await s.run();
+  const alerts = s.out.split('\n').filter((l) => l.includes('"alert":"its escrow is spent')).map((l) => JSON.parse(l.slice(l.indexOf('{'))));
+  assert.deepEqual(alerts.map((x) => [x.client, x.players.map((p) => p.federation)]), [[{ [other]: 'it made no payout for that slash' }, [other]]], s.out);
+  assert.deepEqual(s.paid(), PAID, s.out);
 });
