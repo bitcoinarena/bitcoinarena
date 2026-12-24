@@ -519,8 +519,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   const listOf = (c) => c.seated.map(toHex).join(',');
   /**
    * A CHECKED CERTIFICATE BESIDE THE ONE HELD (kanban #6477, RULED 2026-12-23): another seating, or a copy that carries a step not seen before. Everything
-   * held is weighed again - the certificates, and the signatures this seat gathered itself - and the seating that stands is a function of that set
-   * (seatingStanding), whatever came first. Money already on the table keeps its committee (#2083); `supersede` (most drawn seats hold it) as #2245.
+   * held is weighed again - the certificates, with the signatures this seat gathered itself that fit into one - and the seating that stands is a function of
+   * the certificates kept (seatingStanding), whatever came first: what counts here is what is handed on. Money already on the table keeps its committee
+   * (#2083); `supersede` (most drawn seats hold it) as #2245.
    * A certificate made here obeys the size rule of a posted one (#6617).
    */
   const weigh = (rid, role, { bytes, cert, old, heldCert, check, rank, index, supersede }) => {
@@ -536,11 +537,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       if (justification && verifyJustification(justification, { ...drawnNow, signer: nodePubkey, onto: seated }).ok) groups.get(listOf({ seated }))?.push({ seated, signatures: [{ nodePubkey, signature }], justifications: [{ nodePubkey, justification }] });
     const nodesDrawn = new Set(check.drawn.map(toHex)), out = outOf(rid, check.posted);
     const fits = (c) => seatingBytes(c) <= SEATING_CERT_READ_MOST || listsOfRound(certificateLists(c), nodesDrawn, out);
-    const all = [...groups.values()].flat(), kept = [...groups.values()].flatMap((copies) => seatingCopies(copies, held, fits)), first = (c) => kept.find((x) => listOf(x) === listOf(c));
+    const kept = [...groups.values()].flatMap((copies) => seatingCopies(copies, held, fits)), first = (c) => kept.find((x) => listOf(x) === listOf(c));
     // neither the steps nor the draw's order connects the two: the pair is kept as the proof it is, and seats the round all the same (#4891 rule 4)
-    const apart = another && !seatingMoved(heldCert, cert, all) && !comesBefore(rank, heldCert.seated.map(toHex), cert.seated.map(toHex)) && !comesBefore(rank, cert.seated.map(toHex), heldCert.seated.map(toHex));
+    const apart = another && !seatingMoved(heldCert, cert, kept) && !comesBefore(rank, heldCert.seated.map(toHex), cert.seated.map(toHex)) && !comesBefore(rank, cert.seated.map(toHex), heldCert.seated.map(toHex));
     const rival = groups.size > 1;   // with one seating held there is nothing to decide, read again or hand on
-    let stands = first(seatingStanding(rank, kept, all));
+    let stands = first(seatingStanding(rank, kept));
     const stays = listOf(stands) !== listOf(heldCert) && !(supersede && !apart) && seatsEntries(rid, role, check.contract);
     if (stays) stands = first(heldCert);
     const now = encodeSeatingCertificate(stands), seated = stands.seated.map(seatedHexOf), moves = listOf(stands) !== listOf(heldCert);
@@ -585,7 +586,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // the draw and asks nobody before it, so a seat that was blind takes what it missed at its next tick
   const readOnceJudged = (rid, role) => {
     const key = `${toHex(rid)}:${role}`;
-    if (!certs.get(key) || !confirmed.has(key)) return;
+    if (!certs.get(key) || pending.has(key)) return;   // one confirmed before a restart is in neither set
     const at = db.prepare('SELECT idx FROM seat_reseats WHERE round_id = ? AND role = ?').get(rid, role);
     db.prepare('UPDATE seat_certs SET confirmed = 0 WHERE round_id = ? AND role = ?').run(rid, role);
     readAgain(rid, role, at ? Number(at.idx) : null);

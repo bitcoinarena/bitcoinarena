@@ -587,19 +587,19 @@ export function seatingLater(rank, a, b, held = [a, b]) {
   if (!part(x, y) && !part(y, x) && (seatingBefore(rank, y, x) || seatingBefore(rank, x, y))) return seatingBefore(rank, y, x);
   return seatingIdBelow(toHex(seatingId(a)), toHex(seatingId(b)));
 }
-/** THE SEATING THAT STANDS among the decoded 22 certificates `held`: the later of every pair; where three or more go round in a circle, the lowest list hash.
- * `said`: all that is held, signatures without a certificate too. */
-export function seatingStanding(rank, held, said = held) {
+/** THE SEATING THAT STANDS among the decoded 22 certificates `held`: the later of every pair; where three or more go round in a circle, the lowest list hash. */
+export function seatingStanding(rank, held) {
   const one = [...new Map(held.map((c) => [listOf(c.seated), c])).values()];
-  return one.find((a) => one.every((b) => a === b || seatingLater(rank, a, b, said)))
+  return one.find((a) => one.every((b) => a === b || seatingLater(rank, a, b, held)))
     || one.reduce((a, b) => (seatingIdBelow(toHex(seatingId(b)), toHex(seatingId(a))) ? b : a));
 }
 /**
  * THE CERTIFICATES THAT CARRY EVERY STEP `copies` (certificates of one seating) do, a seating not in `held` at the other end or not. The first has each
  * member's signature with the most steps between seatings of `held`, the next one its next signature, if it signed twice. Every signature binds its own
- * justification, so a certificate stands with either. A copy without SEEN is a signature held loose: it is taken in, never answered.
+ * justification, so a certificate stands with either. A copy without SEEN is a signature held loose: it is taken in, never answered alone.
  * NONE IS MADE THAT DOES NOT FIT (`fits`, kanban #6617): the SEEN is the shortest a copy has, the smaller justifications go in first, and a signature that
- * fits no more stays in the copy it came in, which stands beside them as it came. One held loose is then in no certificate.
+ * fits no more stays in the copy it came in, which stands beside them as it came. One held loose that fits no more is as if it was never held: it could be
+ * handed to nobody, and a signature of a certificate whose steps it has too must not go with it.
  */
 export function seatingCopies(copies, held, fits = () => true) {
   const among = between(listsOf(held)), counts = (x) => [...x.steps].filter(among).length, text = (x) => [...x.steps].sort().join();
@@ -632,6 +632,7 @@ export function seatingCopies(copies, held, fits = () => true) {
     const next = { ...rows[0], set: new Set() };
     if (put(next)) rows.push(next);
     else if (x.of.seen) rows.push({ ...asItCame(x.of), set: new Set(rows[0].at.keys()) });
+    else return seatingCopies(copies.filter((c) => c !== x.of), held, fits);
   }
   return rows.map(made);
 }

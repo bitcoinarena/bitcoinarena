@@ -35,6 +35,17 @@ const post = (net, i, cert, opts) => net.agents.get(i).keepCert(net.rid, ROLE, c
 const one = (options = {}) => { const net = seats({ down: ALL, ...options }); net.boot(0); return net; };
 /** Every certificate seat `i` holds, the one it answers first. */
 const heldBy = (net, i) => ['seat_certs', 'seat_copies'].flatMap((t) => net.dbs.get(i).prepare(`SELECT cert FROM ${t}`).all().map((r) => new Uint8Array(r.cert)));
+/** Seat `i` holds member `k`'s signature over `list`, bound to `step`, as it gathers one itself: in no certificate. */
+function gathered(net, i, k, list, step) {
+  const seating = { roundId: net.rid, role: ROLE, seated: keysOf(list) }, why = encodeJustification(step);
+  net.dbs.get(i).prepare('INSERT INTO seat_sigs (round_id, role, seating, node, signature, justification, seated) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(net.rid, ROLE, toHex(seatingId(seating)), hex[k], signSeatingBound(seating, signer(k), why), why, JSON.stringify(seating.seated.map(toHex)));
+}
+/** Seat `seat` cannot draw the round while `on`. */
+function blindable(seat) {
+  const eyes = { on: false, agentOf: (i) => (i !== seat ? seatingAgent : (o) => seatingAgent({ ...o, roster: { ...o.roster, committeeFor: (...a) => (eyes.on ? { ok: false, why: 'no chain view' } : o.roster.committeeFor(...a)) } })) };
+  return eyes;
+}
 const steppers = (certs, list) => [...new Set(certs.map(decodeSeatingCertificate).filter((c) => toHex(seatingId(c)) === list).flatMap((c) => (c.justifications || []).map((x) => hex.indexOf(toHex(x.nodePubkey)))))].sort();
 function readable(net, i) {
   for (const c of heldBy(net, i)) {
@@ -116,20 +127,32 @@ test('#6477: nine honest seats of a census of 1,000 left out put the steps toget
 });
 
 test('#6477: a seat that cannot draw the round while the steps are handed on takes them as soon as it can', async () => {
-  const BLIND = 8;
-  let blind = false;
-  const agentOf = (i) => (i !== BLIND ? seatingAgent : (o) => seatingAgent({ ...o, roster: { ...o.roster, committeeFor: (...a) => (blind ? { ok: false, why: 'no chain view' } : o.roster.committeeFor(...a)) } }));
-  const net = seats({ agentOf });
+  const BLIND = 8, blind = blindable(BLIND), net = seats({ agentOf: blind.agentOf });
   for (const i of ALL) post(net, i, certOf(net.rid, L));
   await net.run(130000);   // past the start, all nine confirmed L and none reads it again
   assert.equal(net.one, L, net.trail());
-  blind = true;
+  blind.on = true;
   assert.equal(post(net, BLIND, certOf(net.rid, E)).status, 425);
   post(net, 0, certOf(net.rid, E, steps(net.rid, [0, 1, 2], L, 3)));
-  await net.run(200000);
+  await net.run(500000);   // the others hand it the steps for the sixth time at some 450 s, and for the seventh at some 770 s
   assert.deepEqual(ALL.map(net.certOf), ALL.map((i) => (i === BLIND ? L : E)));
-  blind = false;
-  await net.run(220000);
+  blind.on = false;
+  await net.run(520000);
+  assert.equal(net.certOf(BLIND), E, net.trail());
+});
+
+test('#6477: and one restarted since it confirmed, long after the start, with nobody to hand it the steps', async () => {
+  const BLIND = 8, blind = blindable(BLIND), net = seats({ agentOf: blind.agentOf, cut: (from, to) => blind.alone && to === BLIND });
+  for (const i of ALL) post(net, i, certOf(net.rid, L));
+  await net.run(130000);
+  assert.equal(net.one, L, net.trail());
+  net.at = 730000;   // over 10 minutes after the start: a seat reads only the rounds it did not confirm
+  net.boot(BLIND);
+  blind.alone = blind.on = true;
+  for (const i of ALL) assert.equal(post(net, i, certOf(net.rid, E, steps(net.rid, [0, 1, 2], L, 3))).status, i === BLIND ? 425 : undefined);
+  assert.deepEqual(ALL.map(net.certOf), ALL.map((i) => (i === BLIND ? L : E)));
+  blind.on = false;
+  await net.run(740000);
   assert.equal(net.certOf(BLIND), E, net.trail());
 });
 
@@ -159,12 +182,33 @@ test('#6477: a seat that has no room for what it is handed for over a minute is 
 });
 
 test('#6477: a signature held loose, or a copy, that the draw of now does not allow goes into no certificate', () => {
-  const net = one(), of = '1023456', seating = { roundId: net.rid, role: ROLE, seated: keysOf(E) }, why = encodeJustification(stepOf(net.rid, 0, of, 3));   // seat 1 before seat 0: the order of a draw taken back
+  const net = one(), of = '1023456';   // seat 1 before seat 0: the order of a draw taken back
   post(net, 0, certOf(net.rid, E));
-  net.dbs.get(0).prepare('INSERT INTO seat_sigs (round_id, role, seating, node, signature, justification, seated) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(net.rid, ROLE, toHex(seatingId(seating)), hex[0], signSeatingBound(seating, signer(0), why), why, JSON.stringify(seating.seated.map(toHex)));
+  gathered(net, 0, 0, E, stepOf(net.rid, 0, of, 3));
   net.dbs.get(0).prepare('INSERT INTO seat_copies (round_id, role, cert) VALUES (?, ?, ?)').run(net.rid, ROLE, certOf(net.rid, E, { 1: stepOf(net.rid, 1, of, 3) }));
   post(net, 0, certOf(net.rid, E, steps(net.rid, [2], L, 3)));
   readable(net, 0);
-  assert.deepEqual(steppers(heldBy(net, 0), toHex(seatingId(seating))), [2]);
+  assert.deepEqual(steppers(heldBy(net, 0), toHex(seatingId(decodeSeatingCertificate(certOf(net.rid, E))))), [2]);
+});
+
+test('#6477: two seats that hold the same certificates name one seating, though member 0 gave one of them a signature that fits into none', () => {
+  const { rid } = one(), id = toHex(seatingId(decodeSeatingCertificate(certOf(rid, E)))), two = steps(rid, [1, 2], L, 3), three = steps(rid, [0, 1, 2], L, 3);
+  // how many made-up keys member 0 can list in its SEEN of the certificate with these steps, and a page still reads it
+  const room = (why) => Math.floor((SEATING_CERT_READ_MOST - certOf(rid, E, why, { 0: made(1) }).length) / 32);
+  const step = stepOf(rid, 0, L, 3), before = stepOf(rid, 0, S, 4);
+  const longer = { ...step, prior: { signature: signSeatingBound({ roundId: rid, role: ROLE, seated: keysOf(L) }, signer(0), encodeJustification(before)), justification: before } };   // from S to L, then to E
+  const seatsWith = (certs, loose) => {
+    const net = one(); net.boot(1);
+    gathered(net, 0, 0, E, loose);
+    for (const i of [0, 1]) for (const c of [...certs, certOf(rid, L)]) { post(net, i, c); readable(net, i); }
+    return { net, said: () => [0, 1].map((i) => [net.certOf(i), steppers(heldBy(net, i), id)]) };
+  };
+  const only = seatsWith([certOf(rid, E, two, { 0: made(room(two)) })], step);
+  assert.deepEqual(only.said(), [[L, [1, 2]], [L, [1, 2]]], 'its step is in no certificate: two of the five they share');
+  const covered = seatsWith([certOf(rid, E, two, { 0: made(room(three) - 1) }), certOf(rid, E, three, { 0: made(room(three)) })], longer);
+  assert.deepEqual(covered.said(), [[E, [0, 1, 2]], [E, [0, 1, 2]]], 'its step in a certificate counts, whatever else it signed');
+  const { net, said } = seatsWith([certOf(rid, E, two)], step);
+  assert.deepEqual(said(), [[E, [0, 1, 2]], [L, [1, 2]]], 'one that fits goes into the certificate');
+  for (const c of heldBy(net, 0)) post(net, 1, c);
+  assert.deepEqual(said(), [[E, [0, 1, 2]], [E, [0, 1, 2]]], 'and is handed on with it');
 });
