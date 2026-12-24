@@ -1,6 +1,6 @@
 # The escrow of a slash that paid nobody: held 30 days for a proof that pays
 
-Kanban #6936. Mirrors commit `4c0beb1342`. `tool/` = `packages/arena-node/tools/arbiter.mjs`, `node/` = `packages/arena-node/src/arbiter.js`.
+Kanban #6936. Mirrors commit `78cde870ed`. `tool/` = `packages/arena-node/tools/arbiter.mjs`, `node/` = `packages/arena-node/src/arbiter.js`.
 
 **Not run yet.** The model was written while no run was allowed. Every "holds" and "violates" below is a prediction until TLC has printed it.
 
@@ -52,9 +52,10 @@ they wait for nobody. One is kept as posted, or its record is dropped, as soon a
 - **L5, a copy with a refused slash.** The copy is from between the record of a slash and the mempool's refusal; since then its players were paid from another bond.
 - **L6, unlisted.** The state is lost, and no seat lists the proof of a slash any more. Its escrow stays held, with no end, until that proof is listed and read.
   **Without that proof the escrow is never paid out**, neither to the players that slash owes nor to the reserves, and another proof of that bond that would pay
-  players waits as long: A is not paid (`L6_limit_unlisted`). No length of time and no silence of the seats ends it: a rule that takes such an escrow up after a
-  while lets a guess decide over the money of the players that slash owes. The log says the escrow once a day and GET /status lists it, with how much it holds and
-  what it waits for: start the seat that holds the proof.
+  players waits as long: A is not paid (`L6_limit_unlisted`). No length of time ends it, and while the proof is missing no silence of the seats does: a rule that
+  takes such an escrow up after a while lets a guess decide over the money of the players that slash owes. When the missing proof is listed at last after the 30
+  days, the waiting proof of that bond gets the one pass in which it is read: if its round's seats do not answer then, the reserves get the escrow (kanban #7425).
+  The log says the escrow once a day and GET /status lists it, with how much it holds and what it waits for: start the seat that holds the proof.
 - **L7, read and unlisted.** The state is lost, the proof of a slash found again was read and could not be finished, and then no seat lists it any more. The round's other
   paying slashes wait for it until it is listed and finished, or until the next start. To drop it at once would let one pass without listings pay a loss twice.
 - **Not a state's fault, and not modelled:** the first proof of a bond that pays a player takes the whole escrow. A second one, about another loss, gets nothing.
