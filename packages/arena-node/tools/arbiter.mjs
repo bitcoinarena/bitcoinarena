@@ -852,7 +852,14 @@ async function resumeKept(seat, s, kind) {
   // ITS BOND SPENT BY ANOTHER, OR THE SLASH REORGED OUT (kanban #4820): never booked as posted; kept, and the operator told every pass
   // unless a slash that paid nobody took the bond, or this proof's own from before a lost state file: handled as such (kanban #6936)
   if (r.step === 'lost' && kind === 'slash' && (slashOn(intent.bond) || onChain.get(bondKey(intent.bond))?.proof === s.proof)) { delete state.intents[s.proof]; keep(); return false; }
-  if (r.step === 'lost') { say({ seat, proof: s.proof.slice(0, 16), alert: `its recorded slash ${intent.txid.slice(0, 16)} is not on the chain: ${r.why}` }); return true; }
+  if (r.step === 'lost') {
+    // ANOTHER SLASH RECORDED HERE TOOK THE BOND AND IS NOT BOOKED YET: a peer may still mine this one in its place, so its players are counted this pass as well, and
+    // no other proof pays them meanwhile. A bond a stranger's transaction took is not waited for: nothing would end that wait
+    const rivals = Object.entries(state.intents).filter(([id, x]) => id !== s.proof && x.bond && bondKey(x.bond) === bondKey(intent.bond));
+    if (intent.players?.length) for (const [, x] of rivals) if (await intentLanded(rpc, x.txid, 1)) unsettled.set(s.proof, { round: intent.round, spent: false });
+    say({ seat, proof: s.proof.slice(0, 16), alert: `its recorded slash ${intent.txid.slice(0, 16)} is not on the chain: ${r.why}` });
+    return true;
+  }
   if (r.step === 'wait') { if (intent.players?.length) unsettled.set(s.proof, { round: intent.round, spent: false }); say({ seat, proof: s.proof.slice(0, 16), waiting: `its recorded slash ${intent.txid.slice(0, 16)} is not taken (${r.why}): sent again next pass` }); return true; }
   delete state.intents[s.proof]; keep();
   return false;
