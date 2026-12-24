@@ -7,6 +7,8 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { chainOf } from '../../arena-protocol/tools/chainview.js';
 
 export const COINBASE = fromHex(`01000000010000000000000000000000000000000000000000000000000000000000000000ffffffff0151ffffffff0100000000000000000151${'00'.repeat(4)}`);
+/** How long before the fixture's clock the blocks were that these bitcoinds have pruned: longer than this set's slashes are looked for. */
+const PRUNED_S = 40 * 24 * 3600;
 
 /** A bitcoind that answers what the service asks, off the fixture's own chain; its tip is the census height, so a LOOKBACK of 20 stays on that chain. */
 export async function stubBitcoind(seen, tip, committeeSec, { unspentSats = null, spent = false } = {}) {
@@ -23,7 +25,7 @@ export async function stubBitcoind(seen, tip, committeeSec, { unspentSats = null
     getbestblockhash: () => hashAt(tip),
     getblockchaininfo: () => ({ pruneheight: view.firstHeight }),
     getblockhash: ([h]) => hashAt(h),
-    getblockheader: ([hash, verbose = true]) => (verbose ? { mediantime: committeeSec } : toHex(view.blocks[parseInt(hash, 16) - view.firstHeight].header)),
+    getblockheader: ([hash, verbose = true]) => (verbose ? { mediantime: parseInt(hash, 16) < view.firstHeight ? committeeSec - PRUNED_S : committeeSec } : toHex(view.blocks[parseInt(hash, 16) - view.firstHeight].header)),
     getblock: ([hash]) => { const b = view.blocks[parseInt(hash, 16) - view.firstHeight]; return toHex(Uint8Array.from([...b.header, ...compact(b.transactions.length), ...b.transactions.flatMap((t) => [...t])])); },
     gettxout: ([txid, vout]) => { const o = !spent && outputs.has(txid) ? outputs.get(txid).outputs[vout] : null; if (!o) return null; return { value: Number(unspentSats ?? o.value) / 1e8, scriptPubKey: { hex: toHex(o.script) } }; },
     testmempoolaccept: () => [{ allowed: true }],
@@ -43,7 +45,8 @@ export async function stubBitcoind(seen, tip, committeeSec, { unspentSats = null
 /**
  * A bitcoind whose chain moves, for a service run several times over one bond: `seen`'s blocks up to its census height, then what is sent and mined. It takes a
  * transaction only while its inputs are unspent, answers batches, and gives a mined block the median time `mine` says, not its header's (the headers keep the
- * fixture's clock, so the round's beacon stays). `watch(method, params, 'before' | 'after')` is called around each call; true: that call gets no answer.
+ * fixture's clock, so the round's beacon stays). `watch(method, params, 'before' | 'after')` is called around each call; true: that call gets no answer,
+ * 'cut': nor does its connection stay open.
  * `refuses(raw)` true keeps a transaction out of the mempool; `reads` counts by height how often a whole block was asked for.
  */
 export async function movingBitcoind(seen, committeeSec, { bondSats, mineOnSend = false }) {
@@ -98,7 +101,7 @@ export async function movingBitcoind(seen, committeeSec, { bondSats, mineOnSend 
     getbestblockhash: () => hashAt(tip()),
     getblockchaininfo: () => ({ pruneheight: firstHeight }),
     getblockhash: ([h]) => hashAt(h),
-    getblockheader: ([hash, verbose = true]) => { const i = heightOf(hash) - firstHeight; return verbose ? { height: heightOf(hash), mediantime: clock[i] } : toHex(view.blocks[i].header); },
+    getblockheader: ([hash, verbose = true]) => { const i = heightOf(hash) - firstHeight; return verbose ? { height: heightOf(hash), mediantime: clock[i] ?? committeeSec - PRUNED_S } : toHex(view.blocks[i].header); },
     getblock: ([hash, verbosity]) => {
       const b = view.blocks[heightOf(hash) - firstHeight];
       if (verbosity !== 1) chain.reads.set(heightOf(hash), (chain.reads.get(heightOf(hash)) || 0) + 1);
@@ -129,9 +132,10 @@ export async function movingBitcoind(seen, committeeSec, { bondSats, mineOnSend 
     let body = ''; req.on('data', (d) => { body += d; });
     req.on('end', () => {
       const asked = JSON.parse(body), one = !Array.isArray(asked) && asked;
-      if (one && chain.watch(one.method, one.params, 'before')) return;
+      const lost = (when) => { const how = one && chain.watch(one.method, one.params, when); if (how === 'cut') req.socket.destroy(); return how; };
+      if (lost('before')) return;
       const said = one ? answer(one) : asked.map(answer);
-      if (one && chain.watch(one.method, one.params, 'after')) return;
+      if (lost('after')) return;
       res.end(JSON.stringify(said));
     });
   });

@@ -20,14 +20,18 @@
 //     federations with room, read from the seats (GET /federations, GET /reserves): what more than half of them say.
 // A slash that pays nobody spends the bond another proof may pay players from: its escrow is held 30 days of the chain's median time from its block, whether or not
 // such a proof is known, and a proof of that bond complete by then pays its players from it (kanban #6936, holdOf). GET /status lists the escrows held
-// (`escrowsHeld`, null before the first pass is over); the log says each one once a day, and the end of its hold.
+// (`escrowsHeld`, null until a pass has read the chain); the log says each one once a day, and the end of its hold.
 // The first proof of a bond that pays a player takes the whole escrow, as the first paying slash of a bond always did: a second one finds it paid.
 // A loss is paid once. After the state file is lost or put back from a copy, this set's slashes of the last 35 days are found again on the chain. What stays:
 //   L1  an escrow the lost state spent: its players are counted as paid. The set's own client is asked, and an alert says so where it shows no payout
 //   L2  a paying slash every mempool dropped is not sent again, as before #6936: each pass says that its escrow is not seen
 //   L3  an escrow the lost state spent, whose proof cannot be read when another bond's is: that bond pays the loss again
-//   L4  a slash older than those days is not found: a proof of its bond is closed as spent
+//   L4  a slash older than those days, in a block a pruned node no longer has (said), or in one a reorg of over 100 blocks brought is not found: a proof
+//       of its bond is closed as spent, and another bond pays that loss again
 //   L5  a copy from between a slash's record and the mempool's refusal of it: the slash is sent, and pays a loss another bond paid since
+//   L6  a slash whose proof no seat lists any more: its escrow, and a proof against the same bond that pays, wait for the end of the 30 days; then that proof is paid
+//       from it, or else the reserves (unlisted). They wait on while a seat lists the first proof and none hands it out, and where its escrow is spent already
+//   L7  a slash found again whose proof was read, could not be finished and is listed no more: the round's other paying slashes wait for it until the next start or the end of L6
 // A proof against a contradicted AUDIT (kanban #724, #725; GET /slashes `auditSlashes`, its record at GET /audit-slash-proofs) is judged
 // the same way by arbiter.js judgeAuditProof - the objection replayed here, the AUDIT's signature and VRF draw checked against the round's
 // census less its drawn nodes and its players (GET /audit-run) - and paid as every slash.
@@ -284,9 +288,10 @@ async function handle(name, listers, last = false) {
   if (own) unsettled.set(name, { round, spent: ownSpent });
   // ONE LOSS, ONCE, WHERE THIS STATE DOES NOT KNOW WHAT A SLASH PAID (kanban #6936): one on the chain from before a lost state file, or one sent and not answered. Its
   // proof is read first, and of those on the chain the ones whose escrow is spent before the others: what they owe is counted as paid. This proof's own slash with its
-  // escrow unspent waits for the spent ones alone, or two such slashes would wait for each other
+  // escrow unspent waits for the spent ones and the recorded ones alone, or two found on the chain would wait for each other. A recorded one waits for none: each
+  // pass resumes it before any proof is read (resumeKept)
   const unread = seen && !own && !state.handled[seen.proof];
-  const uncounted = () => [...unsettled].find(([id, x]) => id !== name && x.round === round && (!own || x.spent));
+  const uncounted = () => [...unsettled].find(([id, x]) => id !== name && x.round === round && (!own || x.spent || state.intents[id]));
   if (!last && !ownSpent && !taken?.v.gone && (own || unread || uncounted() || Object.values(state.handled).some((v) => v.gone && !v.claim && !v.players?.length))) return { later: true };
   if (unread) return { done: false, node, why: `the bond was taken by the slash of proof ${seen.proof}, which this state does not hold: that proof is read first` };
   if (!taken && !own && !out) return { done: true, why: 'the bond is spent already' };
@@ -788,7 +793,7 @@ function arbiterEvents() {
     const s1 = stampEvent(body, kept); changed = changed || s1.changed; out.push(s1.event);
   }
   for (const [proof, v] of Object.entries(state.handled || {})) {
-    if (!v.posted || v.gone) continue;   // `gone`: the seats may hold the event of before the state file was lost, which says more
+    if (!v.posted || v.gone || v.unlisted) continue;   // the seats may hold the event of before the state file was lost, which says more
     const body = slashEvent({ network, proof, v });
     const kept = state.events[`slash:${proof}`] = state.events[`slash:${proof}`] || {};
     if (!Number.isFinite(kept.firstMs) && Number.isFinite(v.at)) kept.firstMs = v.at;
@@ -856,7 +861,8 @@ const listedRows = (list) => (Array.isArray(list) ? list : []).flatMap((x) => {
   if (Number.isSafeInteger(x?.since)) row.since = x.since;
   return row.proof ? [row] : [];
 });
-const slashesOnChain = slashReader({ rpc, set, kept: state.slashes ||= {}, keep, cache });
+const slashesOnChain = slashReader({ rpc, set, kept: state.slashes ||= {}, keep,
+  pruned: ({ from, first }) => say({ alert: `this node has pruned blocks ${from} to ${first - 1}: a slash of this set in them that this state does not hold is not found` }) });
 // WHAT THIS STATE HOLDS AS POSTED, HELD TO THE CHAIN (kanban #6936): a slash the mempool dropped may still confirm from a peer's, so the bond may go to another
 // slash of this set than the one kept, or to the same proof's other transaction. A row the chain does not bear out is taken back, and its proof is read again.
 // The first time, for a state file older than what this arbiter did: an escrow's spend is recorded before it is sent, so one spent with no stage kept was spent later
@@ -897,17 +903,21 @@ async function holdOf(proof, v) {
   return null;
 }
 // AN ESCROW SPENT BY A STATE THIS ARBITER LOST (kanban #6936): its own client of the federation still knows what it paid under that slash's name (payOutSlash's key).
-// A client or a tool that cannot say is not a yes
+// A client or a tool that cannot say is not a yes. A payout the tool knows as accepted and does not find is one: the guardians drop a contract its player collected,
+// and a share paid in part is another contract than the one asked for
+const ACCEPTED = /the payout transaction \S+ was accepted, and \d+ of its \d+ payouts were found/;
 async function sayGone(proof, v) {
   const players = (v.claim ? state.handled[v.claim] : v)?.players || [];
   if (!due(`gone ${proof} ${players.length}`)) return;
-  let paid = players.length > 0;
+  let paid = players.length > 0, shown = true;
   for (const federation of new Set(players.map((p) => p.federation))) {
     const list = players.filter((p) => p.federation === federation).map((p) => ({ key: toHex(refundKeyOf(fromHex(p.key))), msat: p.msat }));
-    try { paid &&= (await portOf(federation).payoutsSent(list, `slash-arb:${proof}:0:${federation}`)).found; } catch { paid = false; }
+    try { paid &&= (await portOf(federation).payoutsSent(list, `slash-arb:${proof}:0:${federation}`)).found; }
+    catch (e) { shown = false; paid &&= ACCEPTED.test(e.message); }
   }
   if (paid) { v.settled = true; keep(); }
-  say({ proof: proof.slice(0, 16), ...(paid ? { paidBefore: players.length, why: 'its escrow was spent by a state this arbiter lost, and its client shows the players paid' }
+  say({ proof: proof.slice(0, 16), ...(paid ? { paidBefore: players.length, why: `its escrow was spent by a state this arbiter lost, and its client ${shown ? 'shows the players paid'
+    : 'had that slash\'s payout accepted and no longer finds these shares in it: collected, paid in part, or paid out before their proof came. Nothing more is owed from it'}` }
     : players.length ? { alert: 'its escrow is spent, and neither this state nor its client shows its players paid: they may be unpaid, and nobody is paid from it again' }
       : { alert: 'its escrow is spent and this state does not say for whom: no proof it holds is owed from it, and nobody is paid from it again' }) });
 }
@@ -926,9 +936,10 @@ async function pass() {
   // THE PROOFS OF A ROUND IN ASCENDING PROOF ID (§5A.3): the first pays each loss, a later one only what is still owed
   // every seat that lists a proof is kept beside it: one that then hands nothing usable does not stand in for the rest (kanban #6136)
   const found = new Map(), abandoned = [];
+  let answered = 0;
   for (const seat of seats) {
     try {
-      const list = await get(`${seat}/slashes`);
+      const list = await get(`${seat}/slashes`); answered++;
       for (const s of [list.slashes, list.auditSlashes, list.doubleSlashes, list.tableSlashes].flatMap(listedRows)) {
         if (state.handled[s.proof]) continue;
         const listers = found.get(s.proof) || found.set(s.proof, new Map()).get(s.proof);
@@ -972,10 +983,15 @@ async function pass() {
   const sent = new Set(Object.values(state.handled).map((v) => v.posted));
   for (const x of onChain.values()) {
     if (sent.has(x.txid) || !(await rpc('gettxout', [x.txid, 1, true]).catch(() => true))) continue;
+    if (chainRead && answered * 2 > seats.length && !found.has(x.proof) && !state.intents[x.proof] && (await slashHold(rpc, x.txid).catch(() => null))?.over) {
+      state.handled[x.proof] = { at: Date.now(), done: true, posted: x.txid, bond: x.bond, slashHeight: x.slashHeight, escrowSats: x.escrowSats, players: [], unlisted: true }; unsettled.delete(x.proof); keep();
+      say({ proof: x.proof.slice(0, 16), slash: x.txid, why: 'this state did not hold that slash, no seat lists its proof and its hold is over: its escrow pays a proof of the same bond, or the reserves' });
+      continue;
+    }
     held.push({ slash: x.proof, sats: x.escrowSats, until: null, why: 'this state does not hold that slash: it stays unspent until its proof is listed and read' });
     if (due(`held ${x.proof}`)) say({ escrowHeld: held.at(-1) });
   }
-  escrowsHeld = held;
+  if (chainRead) escrowsHeld = held;
   await publishEvents().catch((e) => say({ eventsError: e.message }));
 }
 // THE SLASH'S PAYOUTS (GET /slash-payouts?round=), for a page to collect its player's: each a pre-expired lock at txid:outIdx

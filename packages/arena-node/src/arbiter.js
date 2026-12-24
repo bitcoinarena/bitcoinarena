@@ -49,7 +49,7 @@ import { liquidationSchedule } from '../../arena-protocol/src/federation-slash.j
 import { splitSignedResult, decodePlayerResult, resultId } from '../../arena-protocol/src/result.js';
 import { arbitrationSpend, arbitrationSighash, arbitrationWitness, arbitrationTransaction, arbitrationCommitmentIn, escrowOutput, escrowSpend, escrowSplitSpend } from '../../arena-protocol/src/arbitration-tx.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
-import { bondOutputKey, bondInternalKey, slashLeaf, tapLeafHash, controlBlockFor, bondMaturityOf } from '../../arena-protocol/src/bond-script.js';
+import { bondOutputKey, bondInternalKey, slashLeaf, tapLeafHash, TAPLEAF_VERSION, controlBlockFor, bondMaturityOf } from '../../arena-protocol/src/bond-script.js';
 import { decodeObjectionBundle } from '../../arena-protocol/src/objection.js';
 import { transcriptHash, transcriptHashFor, decodeTranscript } from '../../arena-protocol/src/transcript.js';
 import { checkObjectionBundle } from './objection-check.js';
@@ -57,7 +57,7 @@ import { resultOfAnother, runId, verifiedFinal } from './verdict.js';
 import { entryForSlash } from './slash-owing.js';
 import { REMAINDER_FEE_MARGIN_MSAT } from './liquidation-claims.js';
 import { tweakPoint, combine, pointFromScalar } from './curve.js';
-import { blocksOver } from './chain-rpc.js';
+import { blocksOver, blockOfHash } from './chain-rpc.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { keyedPay, payoutOf, PAYOUT, runPayouts } from './keyed-payout.js';
 import { nonceGen, bondSigningContext, bondPartialSign, MusigError } from './musig2.js';
@@ -473,40 +473,52 @@ export const SLASH_SCAN_S = SLASH_HOLD_S + 5 * 24 * 3600;
 export const SLASH_SCAN_TOP = 100;
 const SLASH_SCAN_STEP = 32;
 /**
- * THE SLASHES OF THIS SET AS ITS CHAIN SHOWS THEM (kanban #6936): path B of a bond - its script is this set's slash leaf, so k members signed it - with the
- * commitment to its proof and this set's escrow. One into a federation's liquidation escrow (buildAbandonedSlash) is none: its hint names that federation.
+ * THE SLASHES OF THIS SET AS ITS CHAIN SHOWS THEM (kanban #6936): path B of a bond - a taproot script path through this set's slash leaf, so k members signed it - with
+ * the commitment to its proof and this set's escrow. One into a federation's liquidation escrow (buildAbandonedSlash) is none: its hint names that federation.
  * `kept` { next, found } is the caller's state, written by `keep` after each step: a block below `next` is read once, and a stop goes on where it was.
+ * `pruned({ from, first })`: the blocks from `from` up to `first` were to be read, and this node no longer has them.
  * Answers () -> bondKey -> { bond: { txid, vout }, proof, txid, slashHeight, escrowSats }, ids in display order.
  */
-export function slashReader({ rpc, set, kept, keep = () => {}, cache = null }) {
+export function slashReader({ rpc, set, kept, keep = () => {}, pruned = () => {} }) {
   const escrow = escrowOutput({ arbitrationKeys: set.keys, k: set.k }, { tweakPoint, combine }), script = toHex(escrow.script), leaf = toHex(escrow.leafScript);
   const shown = (txid) => toHex([...txid].reverse());
   const slashIn = (raw) => {
     if (!Buffer.from(raw.buffer, raw.byteOffset, raw.length).includes(escrow.script)) return [];
-    const t = parseTransaction(raw), c = arbitrationCommitmentIn(t.outputs), [input] = t.inputs, spentBy = t.witnesses[0]?.at(-2);
-    if (!c || new TextDecoder().decode(c.hint) !== SLASH_HINT || !spentBy || toHex(spentBy) !== leaf || !t.outputs[1] || toHex(t.outputs[1].script) !== script) return [];
+    const t = parseTransaction(raw), c = arbitrationCommitmentIn(t.outputs), [input] = t.inputs, [spentBy, control] = t.witnesses[0]?.slice(-2) ?? [];
+    // the last item is a control block. A v0 output's script could stand there too, with the leaf as mere data before it, but none that begins with this byte runs
+    if (!control || (control[0] & 0xfe) !== TAPLEAF_VERSION) return [];
+    if (!c || new TextDecoder().decode(c.hint) !== SLASH_HINT || toHex(spentBy) !== leaf || !t.outputs[1] || toHex(t.outputs[1].script) !== script) return [];
     return [{ bond: { txid: shown(input.previousTxid), vout: input.previousVout }, proof: toHex(c.proofId), txid: shown(t.txid), slashHeight: c.slashHeight, escrowSats: String(t.outputs[1].value) }];
   };
-  const read = async (from, to, options) => (await blocksOver(rpc, from, to, options)).blocks.flatMap((b) => b.transactions.flatMap(slashIn));
+  const slashesOf = (block) => block.transactions.flatMap(slashIn);
+  // by hash, and every height's hash asked each time: a block another branch replaced is out at once
+  let newest = new Map();
+  const readNewest = async (from, tip) => {
+    const now = new Map();
+    for (let h = from; h <= tip; h++) { const hash = await rpc('getblockhash', [h]); now.set(hash, newest.get(hash) ?? slashesOf(await blockOfHash(rpc, hash))); }
+    newest = now;
+    return [...now.values()].flat();
+  };
   // the first block of those days, by the median time, which never falls from one block to the next
-  const start = async (low, tip) => {
+  const start = async (tip) => {
     const afterS = await medianTimeAt(rpc, tip) - SLASH_SCAN_S;
-    let high = tip;
+    let low = 0, high = tip;
     while (low < high) { const mid = Math.floor((low + high) / 2); if (await medianTimeAt(rpc, mid) > afterS) high = mid; else low = mid + 1; }
     return low;
   };
   return async () => {
     const tip = Number(await rpc('getblockcount'));
     if (!(kept.next > tip - SLASH_SCAN_TOP)) {
-      const first = Number((await rpc('getblockchaininfo', [])).pruneheight || 0);   // what a pruned node no longer has cannot be read
-      Object.assign(kept, { next: Math.max(first, kept.next ?? await start(first, tip)), found: kept.found || [] });
+      const first = Number((await rpc('getblockchaininfo', [])).pruneheight || 0), from = kept.next ?? await start(tip);
+      if (first > from) pruned({ from, first });
+      Object.assign(kept, { next: Math.max(first, from), found: kept.found || [] });
     }
     while (kept.next <= tip - SLASH_SCAN_TOP) {
       const to = Math.min(tip - SLASH_SCAN_TOP, kept.next + SLASH_SCAN_STEP - 1);
-      kept.found.push(...await read(kept.next, to));   // not through the cache: nothing asks for them again
+      kept.found.push(...(await blocksOver(rpc, kept.next, to)).blocks.flatMap(slashesOf));
       kept.next = to + 1; keep();
     }
-    return new Map([...kept.found, ...await read(kept.next, tip, { cache })].map((x) => [bondKey(x.bond), x]));
+    return new Map([...kept.found, ...await readNewest(kept.next, tip)].map((x) => [bondKey(x.bond), x]));
   };
 }
 
@@ -1204,7 +1216,7 @@ export async function serveArbiter({ set, allow, port = 0, host = '127.0.0.1', p
     if (req.method === 'GET' && url.pathname === '/status')
       // kanban #4492 (RULED comment 13863 point 4): a proven theft whose cap is unread holds its escrow in the set's client, named here
       return answer(200, { network: set.network, k: set.k, members: set.members.map((m) => toHex(m.key)), posted, theftHeld: (() => { try { return theftHeld(); } catch { return []; } })(), 
-        escrowsHeld: escrowsHeld(), ...(escrowsHeld() ? {} : { escrowsHeldWhy: 'not known yet: the first pass is not over' }) });
+        escrowsHeld: escrowsHeld(), ...(escrowsHeld() ? {} : { escrowsHeldWhy: 'not known yet: no pass has read this set\'s slashes off the chain' }) });
     // THE SLASH'S PAYOUTS: every share this set locked to a wronged player - round, entry, the player's refund
     // key, msat, and the pre-expired lock's outpoint - for one round with ?round=, else all; a page collects its own
     if (req.method === 'GET' && url.pathname === '/slash-payouts') {

@@ -4,7 +4,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { slashReader, arbitrationMembers, bondKey, SLASH_SCAN_S, SLASH_HOLD_S } from '../src/arbiter.js';
-import { blockCache } from '../src/chain-rpc.js';
 import { tweakPoint, combine } from '../src/curve.js';
 import { escrowOutput } from '../../arena-protocol/src/arbitration-tx.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -14,15 +13,16 @@ const set = arbitrationMembers('regtest'), escrow = escrowOutput({ arbitrationKe
 const SPACING_S = 600, DAY = 24 * 3600 / SPACING_S, TIP = 12000;
 const le = (n, size) => Array.from({ length: size }, (_, i) => Number((BigInt(n) >> BigInt(8 * i)) & 0xffn));
 const sized = (bytes) => [...(bytes.length < 0xfd ? [bytes.length] : [0xfd, ...le(bytes.length, 2)]), ...bytes];
-/** A slash of the bond `n` for the proof `n`, as this set signs one, its hint `hint`. */
-const slash = (n, hint = 'arena') => Uint8Array.from([...le(2, 4), 0, 1, 1, ...Array(32).fill(n), ...le(0, 4), 0, ...le(0xffffffff, 4),
+const CONTROL = [0xc1, ...Array(64).fill(7)];
+/** A slash of the bond `n` for the proof `n`, as this set signs one, its hint `hint`; `last` what its witness ends with. */
+const slash = (n, { hint = 'arena', last = CONTROL } = {}) => Uint8Array.from([...le(2, 4), 0, 1, 1, ...Array(32).fill(n), ...le(0, 4), 0, ...le(0xffffffff, 4),
   2, ...le(0, 8), ...sized([0x6a, ...sized([...Array(32).fill(n), 0, 0, 0, n, ...Buffer.from(hint)])]), ...le(100000 + n, 8), ...sized(escrow.script),
-  3, 1, 0, ...sized(escrow.leafScript), 1, 0, ...le(0, 4)]);
+  3, 1, 0, ...sized(escrow.leafScript), ...sized(last), ...le(0, 4)]);
 
-/** A chain of a block every ten minutes, `slashes` by height; `reads` the heights whole blocks were asked for. */
+/** A chain of a block every ten minutes, `slashes` by height, on `branch` above the height `fork`; `reads` the heights whole blocks were asked for. */
 function chainWith(slashes, { pruneheight = 0 } = {}) {
-  const c = { tip: TIP, slashes, branch: 'a', fails: () => false, reads: [] };
-  const hashAt = (h) => `${h > TIP - 5 ? c.branch : '0'}${h.toString(16).padStart(63, '0')}`, heightOf = (hash) => parseInt(hash.slice(1), 16);
+  const c = { tip: TIP, slashes, branch: 'a', fork: TIP - 5, fails: () => false, reads: [] };
+  const hashAt = (h) => `${h > c.fork ? c.branch : '0'}${h.toString(16).padStart(63, '0')}`, heightOf = (hash) => parseInt(hash.slice(1), 16);
   const answers = {
     getblockcount: () => c.tip, getbestblockhash: () => hashAt(c.tip), getblockhash: ([h]) => hashAt(h),
     getblockheader: ([hash]) => ({ mediantime: 1_700_000_000 + heightOf(hash) * SPACING_S }), getblockchaininfo: () => ({ pruneheight }),
@@ -37,7 +37,7 @@ function chainWith(slashes, { pruneheight = 0 } = {}) {
   c.rpc = async (method, params = []) => answers[method](params);
   return c;
 }
-const reader = (c, kept, keep) => slashReader({ rpc: c.rpc, set, kept, keep, cache: blockCache() });
+const reader = (c, kept, keep, pruned) => slashReader({ rpc: c.rpc, set, kept, keep, pruned });
 const proofs = (found) => [...found.values()].map((x) => parseInt(x.proof.slice(0, 2), 16)).sort((a, b) => a - b);
 
 test('with nothing kept, a slash is found for as long as its escrow can be held and five days more, and each block is read once', async () => {
@@ -67,15 +67,32 @@ test('stopped on the way, it goes on where it was', async () => {
   assert.ok(Math.min(...c.reads) > TIP - 11 * DAY, 'the blocks before the stop are not read again');
 });
 
-test('a pruned node gives what it has', async () => {
-  const c = chainWith({ [TIP - 3 * DAY]: [slash(1)], [TIP - 20 * DAY]: [slash(2)] }, { pruneheight: TIP - 10 * DAY });
-  assert.deepEqual(proofs(await reader(c, {})()), [1]);
-  assert.deepEqual(proofs(await reader(c, { next: 5, found: [] })()), [1], 'an old copy goes on from there too');
+test('a pruned node gives what it has, and says what it no longer has', async () => {
+  const first = TIP - 10 * DAY, said = [];
+  const c = chainWith({ [TIP - 3 * DAY]: [slash(1)], [TIP - 20 * DAY]: [slash(2)] }, { pruneheight: first }), told = (x) => said.push(x);
+  assert.deepEqual(proofs(await reader(c, {}, undefined, told)()), [1]);
+  assert.deepEqual(proofs(await reader(c, { next: 5, found: [] }, undefined, told)()), [1], 'an old copy goes on from there too');
+  assert.deepEqual(said, [{ from: TIP - 35 * DAY + 1, first }, { from: 5, first }]);
+  const enough = chainWith({}, { pruneheight: TIP - 36 * DAY });
+  await reader(enough, {}, undefined, told)();
+  assert.equal(said.length, 2, 'nothing is said where it has all that is looked for');
 });
 
 test('a slash whose block another branch replaced is gone, and one into a liquidation escrow is none', async () => {
-  const c = chainWith({ [TIP - 2]: [slash(1), slash(2, 'f'.repeat(32))] }), slashes = reader(c, {});
+  const c = chainWith({ [TIP - 2]: [slash(1), slash(2, { hint: 'f'.repeat(32) })] }), slashes = reader(c, {});
   assert.deepEqual(proofs(await slashes()), [1]);
   c.branch = 'b'; c.slashes = {};
   assert.deepEqual(proofs(await slashes()), []);
+});
+
+test('another branch from 70 blocks down: what it holds is read by the same reader at once', async () => {
+  const c = chainWith({ [TIP - 60]: [slash(1)] }), slashes = reader(c, {});
+  assert.deepEqual(proofs(await slashes()), [1]);
+  c.fork = TIP - 70; c.branch = 'b'; c.slashes = { [TIP - 50]: [slash(2)] };
+  assert.deepEqual(proofs(await slashes()), [2]);
+});
+
+test('an output of another kind, spent with the slash leaf as mere data in its witness, is no slash', async () => {
+  const c = chainWith({ [TIP - 2]: [slash(1, { last: [0x51] })], [TIP - 200]: [slash(2, { last: [0x51] }), slash(3)] });
+  assert.deepEqual(proofs(await reader(c, {})()), [3]);
 });
