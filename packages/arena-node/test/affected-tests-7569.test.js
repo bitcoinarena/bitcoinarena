@@ -146,16 +146,22 @@ test('#7569: a record older than base takes no less than one made at base', () =
   assert.deepEqual([...chosen.keys()].sort(), [t('give'), t('take')]);
 });
 
-test('#7569: the order puts the change and its direct tests first, then the most evidence a second', () => {
+test('#7569: the order puts the change first, then the most evidence a second, direct evidence counting most', () => {
   const base = { ...BASE, [t('far')]: `import '../src/b.js';`, [t('named')]: `import '../src/b.js'; // take`, [t('limits-unit')]: '' };
   const head = { ...base, ...change('n < MOST', 'n <= MOST'), [t('other')]: `// edited`, [`${S}/limits.js`]: `export const MOST = 6;\n` };
-  const tests = { ...RECORD.tests, [t('far')]: entry(['take'], { s: 30 }), [t('named')]: entry(['take']), [t('limits-unit')]: entry(['take'], { s: 60 }) };
+  const tests = { ...RECORD.tests, [t('far')]: entry(['take'], { s: 30 }), [t('named')]: entry(['take'], { s: 2 }), [t('limits-unit')]: entry(['take'], { s: 60 }), [t('words')]: entry([], { loaded: [], tree: true }) };
   const made = repo({ base, head }), record = { commit: 'base', tests };
   const { chosen, pr } = choose({ repo: made, base: 'base', head: 'head', record, core: false });
   const ranked = order(features({ repo: made, head: 'head', record, chosen, pr })).map((p) => p.slice(T.length + 1, -'.test.js'.length));
-  // other: edited itself. take imports a changed file and limits-unit is named after one, take the cheaper. named mentions the function and
-  // far only ran it, at length.
-  assert.deepEqual(ranked, ['other', 'take', 'limits-unit', 'named', 'far']);
+  // other: edited itself. take imports a changed file, words runs git over the tree, named mentions the changed function, limits-unit is
+  // named after a changed file and takes a minute, far only ran the function.
+  assert.deepEqual(ranked, ['other', 'take', 'words', 'named', 'limits-unit', 'far']);
+});
+
+test('#7569: a comparison of a changed bundle comes before the edited tests', () => {
+  const none = { s: 1, self: false, compares: false, fresh: false, reads: false, imports: 0, stem: false, ran: 0, names: 0 };
+  const found = new Map([['edited', { ...none, self: true, s: 90 }], ['evidence', { ...none, reads: true, ran: 1 }], ['bytes', { ...none, compares: true, s: 40 }]]);
+  assert.deepEqual(order(found), ['bytes', 'edited', 'evidence']);
 });
 
 test('#7569: a budget takes the best that fit and passes over what is too long', () => {

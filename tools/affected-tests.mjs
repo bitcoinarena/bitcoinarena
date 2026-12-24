@@ -46,7 +46,6 @@ export const FRESHNESS = [
   'packages/arena-web/test/site-protocol-5030.test.mjs',
 ];
 const CORE_SHARE = 0.9;
-const WIDE = 0.25, FEW = 5;   // a function more than a quarter of the tests run is told apart only by its few most direct tests
 const BUILT = /^packages\/[^/]+\/dist\//;
 const SDK = 'arena-sdk/';
 
@@ -421,9 +420,9 @@ const stemOf = (path) => posix.basename(path).replace(/(\.(test|spec))?\.[^.]+$/
 
 /**
  * What speaks for each chosen test turning red, for order(): Map test -> features.
- *  self: the change touches it. fresh: a freshness test of a changed bundle. reads: it reads or names a changed file.
- *  imports: changed sources it imports itself. stem: it is named after a changed file. names: changed names its text mentions, each the
- *  rarer the more. ran: the changed functions it ran, each worth 1 / the tests that ran it. focus: the part of what it ran that changed.
+ *  self: the change touches it. compares: it compares a built file of a changed bundle. fresh: it uses one. reads: it reads or names a
+ *  changed file. imports: changed sources it imports itself. stem: it is named after a changed file. ran: the changed functions it ran,
+ *  each worth 1 / the tests that ran it. names: the changed names its text mentions, each the rarer the more.
  */
 export function features({ repo, head, record, chosen, pr }) {
   const changed = pr.changes.map((c) => c.path), sources = changed.filter((p) => !suiteOf(p));
@@ -442,19 +441,10 @@ export function features({ repo, head, record, chosen, pr }) {
   const imports = new Map();
   for (const path of sources) if (isJs(path)) for (const { file } of pr.b.importersOf(path)) if (chosen.has(file)) imports.set(file, (imports.get(file) ?? 0) + 1);
 
-  const df = new Map();
-  for (const t of Object.values(record.tests)) for (const f of t.fns) if (pr.keys.has(f)) df.set(f, (df.get(f) ?? 0) + 1);
+  const ranBy = new Map();   // changed function -> the tests that ran it
+  for (const [t, e] of Object.entries(record.tests)) for (const f of e.fns) if (pr.keys.has(f)) ranBy.get(f)?.push(t) ?? ranBy.set(f, [t]);
   const bundle = changed.some((p) => BUNDLE_INPUT.test(p));
   const stems = sources.map(stemOf).filter((s) => s.length >= 4 && s !== 'index');
-
-  // the few most direct tests of a function that nearly every boot runs: they name it, are named after its file, or run little else
-  const few = new Set(), recorded = Object.keys(record.tests).length;
-  for (const [id, n] of df) {
-    if (n <= recorded * WIDE) continue;
-    const [path, key] = id.split('#'), name = bareName(key), stem = stemOf(path);
-    const direct = (t) => (mentions.get(t)?.has(name) ? 4 : 0) + (stemOf(t).includes(stem) ? 2 : 0) + 1 / (1 + record.tests[t].fns.length);
-    tests.filter((t) => record.tests[t]?.fns.includes(id)).sort((x, y) => direct(y) - direct(x)).slice(0, FEW).forEach((t) => few.add(t));
-  }
 
   return new Map(tests.map((t) => {
     const e = record.tests[t], why = chosen.get(t);
@@ -464,22 +454,25 @@ export function features({ repo, head, record, chosen, pr }) {
       self: touched.has(t),
       // not from `why`: a test taken for another reason first is a freshness test all the same
       fresh: bundle && (FRESHNESS.includes(t) || !!e?.built || [...(e?.loaded ?? []), ...(e?.reads ?? [])].some((p) => BUILT.test(p))),
-      reads: /^it (reads|lists|names)/.test(why) || (e?.reads ?? []).some((p) => touched.has(p)),
+      compares: bundle && (FRESHNESS.includes(t) || (e?.reads ?? []).some((p) => BUILT.test(p))),
+      reads: /^it (reads|lists|names)/.test(why) || !!e?.tree || (e?.reads ?? []).some((p) => touched.has(p)),   // git or python over the tree reads it all
       imports: imports.get(t) ?? 0,
       stem: stems.some((s) => stemOf(t).includes(s)),
       names: [...(mentions.get(t) ?? [])].reduce((n, w) => n + 1 / mentioning.get(w), 0),
-      ran: ran.reduce((n, f) => n + 1 / df.get(f), 0),
-      focus: ran.length / Math.max(1, e?.fns.length ?? 0),
-      few: few.has(t),
+      ran: ran.reduce((n, f) => n + 1 / ranBy.get(f).length, 0),
     }];
   }));
 }
 
-/** The chosen tests, the likeliest to turn red first. The rule was picked by replaying past reds: what the change touches, then the
- *  freshness tests of a changed bundle, then tests that read, import or are named after a changed file, then the few most direct of a
- *  function nearly all run; within each, the most evidence a second. */
+/** The chosen tests, the likeliest to turn red first. The rule was picked by replaying past reds: the comparisons of a changed bundle, then
+ *  the test files the change touches, then the most evidence a second. Reading, importing or being named after a changed file is the
+ *  evidence that counts; the functions run and the names mentioned settle the order among those, and a function that nearly all run
+ *  weighs next to nothing, so only its direct tests come early. */
 export function order(found) {
-  const rank = ([t, f]) => [f.self, f.fresh, f.reads || f.imports > 0 || f.stem, f.few, (f.ran + f.names) / ((f.s ?? 5) + 0.3), -(f.s ?? 5)].map(Number);
+  const rank = ([, f]) => {
+    const s = f.s ?? 5, direct = f.fresh || f.reads || f.imports > 0 || f.stem;
+    return [f.compares, f.self, f.compares ? 0 : (f.ran + f.names + direct) / (s + 0.3), -s].map(Number);
+  };
   return [...found].map((x) => [x[0], rank(x)])
     .sort((x, y) => { const i = x[1].findIndex((v, k) => v !== y[1][k]); return i < 0 ? x[0].localeCompare(y[0]) : y[1][i] - x[1][i]; })
     .map(([t]) => t);
