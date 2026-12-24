@@ -148,10 +148,11 @@ test('#5213 (16071 1): #4080 signs k late under a higher batch only SIGNED holdi
 // Ruling 16071 1 (iii): #4080 never applies to a k its own leader skipped. The leader holds k+1 only SIGNED with nothing of k in it, so (i) and (ii)
 // hold; its skip alone refuses the late k - with the skip row gone, the same seat signs the same set late.
 test('#5213 (16071 1 iii): #4080 never signs late a k its leader skipped; the same late set signs at that seat once the skip is gone', { timeout: 170000 }, async () => {
-  const { w, B, rid, leaderOf, order, received, firstReceived, untilCutoff, forge, skippedEverywhere } = await world();
+  const { w, B, rid, leaderOf, order, received, firstReceived, untilCutoff, forge, skippedEverywhere } = await world({ B: 3000 });
   try {
     const R = await order(0, YES, 52000n);
-    skipBy(2 * B);
+    // T goes out just after a boundary, so every seat takes it within one interval - 3000 ms, as a busy machine needs 1.5 s to reach the last one
+    skipTo((Math.floor(testNow() / B) + 3) * B + 20);
     const T = await order(1, NO, 50000n);
     const k = Math.floor(firstReceived(T) / B) - 1;   // cutoff(k) = (k + 1) * B <= T < cutoff(k + 1)
     assert.ok(received(R) < (k + 1) * B && received(T) < (k + 2) * B, 'setup: R before cutoff(k), T after it and before cutoff(k+1)');
