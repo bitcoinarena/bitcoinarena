@@ -68,5 +68,6 @@ console.log('{}');
     assert.equal(unsureAfterFirst.length, 1, 'the first welcome is kept as unsure: its payer may still pay it');
     assert.ok(welcomes.length <= 1, `one account holds ${welcomes.length} welcomes in the book (two payments of 3,000 sat SUCCEEDED)`);
     assert.notEqual(facts.second, 'paid', 'a second welcome was paid while the first one was still in flight');
+    assert.equal(facts.second, 'your welcome is still on its way: try again in a few minutes');   // #1834: said as on its way, not as had
   } finally { child.close(); }
 });

@@ -45,6 +45,7 @@ console.log('{}');
     const booked = (b.players || []).filter((p) => p.account === VICTIM);
     const real = await child.during(ask(VICTIM, `lntb30u1pfresh${'q'.repeat(40)}`));
     console.log('  MEASURED #1489 sm1-faucet-1:', JSON.stringify({ folded, replay, victimRows: booked, unsure: (b.unsure || []).length, realWelcome: real }));
+    assert.equal(replay.why, 'that invoice was already used: make a new one');   // the door itself, not only the sweep's own check
     assert.equal(booked.length, 0, 'a welcome nobody paid is booked for the account: the old invoice (paid 3 days ago, folded) was taken again and the sweep booked it "paid after all"');
     assert.equal(real.ok, true, 'the account is refused its real welcome');
   } finally { child.close(); }
