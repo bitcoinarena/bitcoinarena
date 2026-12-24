@@ -1,6 +1,6 @@
 # Which of two complete seatings stands
 
-Kanban #6477, ruled 2026-12-23. Mirrors commit `13e15298a2`. **Not run yet**: no result below is measured. `COVERS` names the mirrored code.
+Kanban #6477, ruled 2026-12-23. Mirrors commit `f00d38e87f`. **Not run yet**: no result below is measured. `COVERS` names the mirrored code.
 
 Two seatings E and L of one round are both complete. Members of both may have signed again, bound to a step from one to the other. The one more than
 half of the members both seat stepped to stands; with no such majority, or one each way, the draw's order or the lower list hash decides
@@ -15,7 +15,8 @@ half of the members both seat stepped to stands; with no such majority, or one e
 | `P3_SameShownSameSeating` | Seats that were shown both seatings and the same steps name the same one, whatever came first. | the players, as `P1` |
 | `P4_Settles` | In the end no seat reads or hands on. | the seats' load |
 
-`P3` asks whether a seat keeps what it is shown, `P1` whether the seats come to hold the same. `X2` is the rule of commit `ba370354be`.
+`P3` holds by construction in every `F` scenario: under the code's rule a seat holds exactly what it was shown, and the seating is a function of that. It is
+there for `X2`, where a seat drops a step, and proves nothing else. `P1` asks whether the seats come to hold the same. `X2` is the rule of commit `ba370354be`.
 
 ## Action to code
 
@@ -38,7 +39,10 @@ half of the members both seat stepped to stands; with no such majority, or one e
 
 - Three or more complete seatings, a chain of steps in one signature, and a member that went to and fro.
 - A round that took entries keeps its seating (#2083), and most drawn seats' seating taken by `supersede` there.
-- The bound on signatures of one member over one seating (`SEATING_SIGNATURES_MOST`): the members here sign a seating once with a step.
+- The bound of 4 signatures of one member over one seating (`SEATING_SIGNATURES_MOST`): the members here sign a seating once with a step. So no result
+  here says that seats still agree once a member passes the bound.
+- Sizes and costs: what a post costs, the size rule (#6617), and a step that does not fit into the certificate a seat answers and goes beside it.
+- A seat that confirms before its hand was taken: `Confirm` waits for a hand taken, the code for a certificate handed to every seat that answered.
 - The budget on `POST /seating` (#7026) and the 8 tries of `handOn`: a hand that failed is made again here.
 - A restart (`seat_certs` and `seat_copies` are kept, what was handed is handed once more), the prune, a new attempt, a reorg.
 - The page (`packages/arena-client/src/committee.js`): it asks `seatingStanding` over the certificates the seats answer.
