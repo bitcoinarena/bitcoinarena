@@ -511,7 +511,10 @@ export function slashReader({ rpc, set, kept, keep = () => {}, pruned = () => {}
     if (!(kept.next > tip - SLASH_SCAN_TOP)) {
       const first = Number((await rpc('getblockchaininfo', [])).pruneheight || 0), from = kept.next ?? await start(tip);
       if (first > from) pruned({ from, first });
+      // where those days began is written at once: on a chain with fewer blocks than SLASH_SCAN_TOP no step below writes it, and a later start would begin later
+      const fresh = kept.next === undefined;
       Object.assign(kept, { next: Math.max(first, from), found: kept.found || [] });
+      if (fresh) keep();
     }
     while (kept.next <= tip - SLASH_SCAN_TOP) {
       const to = Math.min(tip - SLASH_SCAN_TOP, kept.next + SLASH_SCAN_STEP - 1);

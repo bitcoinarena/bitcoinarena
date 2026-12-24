@@ -32,7 +32,9 @@
 //   L5  a copy from between a slash's record and the mempool's refusal of it: the slash is sent, and pays a loss another bond paid since
 //   L6  a slash whose proof no seat lists any more: its escrow stays held, with no end, until that proof is listed and read. WITHOUT THAT PROOF THE ESCROW IS NEVER
 //       PAID OUT, neither to the players that slash owes nor to the reserves, and another proof of that bond that would pay players waits as long. No length of time
-//       and no silence of the seats decides over it. The log says the escrow once a day and GET /status lists it, with what it waits for: start the seat that holds the proof
+//       decides over it, and while the proof is missing no silence of the seats does. When the missing proof is listed at last after the 30 days, the waiting proof
+//       of that bond gets the one pass in which it is read: if its round's seats do not answer then, the reserves get the escrow (kanban #7425). The log says the
+//       escrow once a day and GET /status lists it, with what it waits for: start the seat that holds the proof
 //   L7  a slash found again whose proof was read, could not be finished and is listed no more: the round's other paying slashes wait for it until it is listed and
 //       finished, or until the next start
 // A proof against a contradicted AUDIT (kanban #724, #725; GET /slashes `auditSlashes`, its record at GET /audit-slash-proofs) is judged
