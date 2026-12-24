@@ -46,19 +46,19 @@ console.log('{}');
   chmodSync(fake, 0o755);
   const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`,
-    FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '1200', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' });
+    FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '1200', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' }, { clock: true, lncli: true });
   const book = () => { try { return JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { return {}; } };
   const ACCOUNT = 'cd'.repeat(32);
   try {
     const ask = async (invoice) => (await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.9' },
       body: JSON.stringify({ kind: 'welcome', account: ACCOUNT, invoice }) })).json();
-    const first = await ask(INV1);
-    await new Promise((ok) => setTimeout(ok, 700));   // two sweeps: the first payment is still IN_FLIGHT, kept in unsure
+    const first = await child.during(ask(INV1));
+    await child.pass(700);   // two sweeps: the first payment is still IN_FLIGHT, kept in unsure
     const unsureAfterFirst = (book().unsure || []).map((u) => u.hash.slice(0, 8));
-    const second = await ask(INV2);
+    const second = await child.during(ask(INV2));
     // the first payment now goes through after all
     writeFileSync(spec, JSON.stringify({ hang: [h(INV1)], state: { [h(INV1)]: 'SUCCEEDED', [h(INV2)]: 'SUCCEEDED' } }));
-    await new Promise((ok) => setTimeout(ok, 1200));
+    await child.pass(1200);
     const welcomes = (book().players || []).filter((p) => p.account === ACCOUNT && p.kind === 'welcome');
     let paid = []; try { paid = readFileSync(paysLog, 'utf8').trim().split('\n').filter(Boolean); } catch { paid = []; }
     const facts = { first: first.ok ? 'paid' : first.why, unsureAfterFirst, second: second.ok ? 'paid' : second.why,

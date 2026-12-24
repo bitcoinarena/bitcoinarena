@@ -22,7 +22,6 @@ const key = (n) => { const secret = new Uint8Array(32).fill(n); return { secret,
 const signed = (k, kind, tags, content = '') => { const e = { pubkey: k.pubkey, created_at: Math.floor(Date.now() / 1000), kind, tags, content };
   e.id = eventId(e); e.sig = hex(schnorr.sign(Buffer.from(e.id, 'hex'), k.secret)); return e; };
 const PRIVATE = 'https://arena-fb-private.example';
-const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 // one payment as lnd's listpayments prints it: one settled HTLC over three hops
 const payment = (i, hash, status) => {
@@ -67,7 +66,8 @@ if (a.includes('listpayments')) {
     const p = await faucetFixture(dir, { FAUCET_CHAT_URL: `http://127.0.0.1:${chat.address().port}`, FAUCET_CHAT_CHANNEL: '6',
         FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'), FAUCET_FEEDBACK_DB: db, FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOOK: join(dir, 'book.json'),
         FAUCET_LNCLI: lncli, FAUCET_BOUNTY_PAYER: `${dir}|127.0.0.1:1`, FAUCET_PUBLIC_BASE: 'https://testnet.example/api/faucet', FAUCET_BOUNTY_ORIGINS: PRIVATE,
-        FAUCET_BOUNTY_NETWORK: 'mainnet' }, { now: () => Date.now() + offsetMs, timers: { setInterval: (fn, ms) => setInterval(fn, ms === 60000 ? 300 : ms), setTimeout, clearInterval } });
+        FAUCET_BOUNTY_NETWORK: 'mainnet' }, { clock: true, lncli: true });
+    p.advance(offsetMs);
     return { p, base: p.url };
   };
   const stop = async (f) => { f.p.close(); };
@@ -82,11 +82,11 @@ if (a.includes('listpayments')) {
     assert.equal(admin.approve(ev.id, 2000, { played: () => true, by: 'admin' }).ok, true);
     const k1 = admin.createReward(ev.id, { network: 'mainnet' }).reward.k1;
     admin.close();
-    const first = await (await fetch(`${f.base}/lnurlw/${k1}/callback?k1=${k1}&pr=lnbc2000x1${'c'.repeat(40)}`)).json();
+    const first = await (await f.p.during(fetch(`${f.base}/lnurlw/${k1}/callback?k1=${k1}&pr=lnbc2000x1${'c'.repeat(40)}`))).json();
     await stop(f);
     // the same faucet 200 s later (or simply 3 minutes on): settle reads the payment, which SUCCEEDED
     f = await start(200000);
-    await sleep(3000);
+    await f.p.pass(61000);   // settle runs each minute
     admin = openFeedbackStore(db);
     const facts = { first: first.status, reward: admin.reward(k1).state, report: admin.report(ev.id).state, payments: count + 1, listBytes: Number((await import('node:fs')).readFileSync(join(dir, 'listpayments-bytes.txt'), 'utf8')) };
     admin.close();

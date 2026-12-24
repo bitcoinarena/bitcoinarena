@@ -41,7 +41,7 @@ console.log('{}');
   const start = async (payers) => {
     const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
       FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake,
-      FAUCET_PAYERS: payers.map((p) => `${dir}|${p}`).join(','), FAUCET_PAY_WAIT_MS: '600', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' });
+      FAUCET_PAYERS: payers.map((p) => `${dir}|${p}`).join(','), FAUCET_PAY_WAIT_MS: '600', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' }, { clock: true, lncli: true });
     const port = Number(new URL(child.url).port);
     return { port, child };
   };
@@ -50,16 +50,15 @@ console.log('{}');
   // 1. one payer: its payinvoice times out with the HTLC in flight - the welcome is booked pending, payer 0
   let s = await start(['127.0.0.1:1']);
   let first, rowsBefore;
-  try { first = await ask(s.port, `lntb30u1p${'q'.repeat(40)}`); rowsBefore = (book().players || []).map((r) => ({ pending: !!r.pending, payers: r.payers })); }
+  try { first = await s.child.during(ask(s.port, `lntb30u1p${'q'.repeat(40)}`)); rowsBefore = (book().players || []).map((r) => ({ pending: !!r.pending, payers: r.payers })); }
   finally { s.child.close(); }
-  await new Promise((ok) => setTimeout(ok, 300));
   // 2. restarted with a second payer listed first: index 0 is now another lnd
   s = await start(['127.0.0.1:2', '127.0.0.1:1']);
   let rowsAfter, again;
   try {
-    await new Promise((ok) => setTimeout(ok, 12000));   // a sweep pass (trackpayment of the old payer runs into its 10 s timeout)
+    await s.child.pass(12000);   // a sweep pass (trackpayment of the old payer runs into its 10 s timeout)
     rowsAfter = (book().players || []).map((r) => ({ pending: !!r.pending, payers: r.payers }));
-    again = await ask(s.port, `lntb30u1p${'z'.repeat(40)}`);
+    again = await s.child.during(ask(s.port, `lntb30u1p${'z'.repeat(40)}`));
   } finally { s.child.close(); }
   const pays = readFileSync(join(dir, 'pays.log'), 'utf8').trim().split('\n');
   console.log('  MEASURED sm4-faucet-2:', JSON.stringify({ first, rowsBefore, rowsAfter, again, pays }));

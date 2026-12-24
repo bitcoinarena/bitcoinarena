@@ -8,16 +8,13 @@
 // Also checked here (expected to hold): the same welcome across a restart of the faucet, and the honest retry once the first payment FAILED.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const h = (s) => createHash('sha256').update(s).digest('hex');
-const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 function rig(sweepMs) {
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-a44-refute-84-'));
@@ -44,22 +41,20 @@ if (a.includes('listpayments')) { console.log(JSON.stringify({ payments: Object.
 console.log('{}');
 `);
   chmodSync(fake, 0o755);
-  const port = 20000 + Math.floor(Math.random() * 9000);
   let child = null;
-  const env = { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const env = { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`,
     FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '1200', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: String(sweepMs) };
   const start = async () => {
-    child = spawn(process.execPath, [FAUCET], { stdio: 'ignore', env });
-    for (let i = 0; i < 80; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); return; } catch { await sleep(100); } }
+    child = await faucetFixture(dir, env, { clock: true, lncli: true });
   };
-  const stop = async () => { if (child) { child.kill(); await new Promise((ok) => child.once('exit', ok)); child = null; } };
+  const stop = async () => { if (child) { child.close(); child = null; } };
   const book = () => { try { return JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { return {}; } };
   const setSpec = (s) => writeFileSync(spec, JSON.stringify(s));
-  const ask = async (account, invoice, ip = '198.51.100.9') => (await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': ip },
+  const ask = async (account, invoice, ip = '198.51.100.9') => (await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': ip },
     body: JSON.stringify({ kind: 'welcome', account, invoice }) })).json();
   const paid = () => { try { return readFileSync(paysLog, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
-  return { start, stop, book, setSpec, ask, paid };
+  return { start, stop, book, setSpec, ask, paid, drive: (p) => child.during(p), pass: (ms) => child.pass(ms) };
 }
 
 const ACCOUNT = 'cd'.repeat(32);
@@ -70,7 +65,7 @@ test('#1489 a44-refute-84 (1): 500 failed throw-away welcomes push the account\'
   r.setSpec({ hang: [h(INV1)], state: { [h(INV1)]: 'IN_FLIGHT' }, failAll: false, fail: [] });
   await r.start();
   try {
-    const first = await r.ask(ACCOUNT, INV1);
+    const first = await r.drive(r.ask(ACCOUNT, INV1));
     const unsureMine = () => (r.book().unsure || []).some((u) => u.account === ACCOUNT && u.kind === 'welcome');
     const before = unsureMine();
     // 500 throw-away accounts, invoices no payer can route: each FAILS at once and is parked in `unsure`
@@ -84,7 +79,7 @@ test('#1489 a44-refute-84 (1): 500 failed throw-away welcomes push the account\'
       if (Date.now() - t0 > 90000) break;
     }
     const after = unsureMine();
-    const second = await r.ask(ACCOUNT, INV2);
+    const second = await r.drive(r.ask(ACCOUNT, INV2));
     const facts = { first: first.why || 'paid', unsureBefore: before, unsureAfterFlood: after, floodMs: Date.now() - t0, unsureRows: (r.book().unsure || []).length,
       second: second.ok ? 'paid' : second.why, secondPaymentsMade: r.paid().filter((x) => x === h(INV2)).length };
     console.log('  FACTS a44-refute-84 (1):', JSON.stringify(facts));
@@ -98,9 +93,9 @@ test('#1489 a44-refute-84 (2): an unsure welcome still blocks the same account a
   r.setSpec({ hang: [h(INV1)], state: { [h(INV1)]: 'IN_FLIGHT' } });
   await r.start();
   try {
-    const first = await r.ask(ACCOUNT, INV1);
+    const first = await r.drive(r.ask(ACCOUNT, INV1));
     await r.stop(); await r.start();
-    const second = await r.ask(ACCOUNT, INV2);
+    const second = await r.drive(r.ask(ACCOUNT, INV2));
     console.log('  FACTS a44-refute-84 (2):', JSON.stringify({ first: first.why, second: second.ok ? 'paid' : second.why }));
     assert.notEqual(second.ok, true);
   } finally { await r.stop(); }
@@ -111,11 +106,11 @@ test('#1489 a44-refute-84 (3): honest path - once the first payment FAILED and t
   r.setSpec({ hang: [h(INV1)], state: { [h(INV1)]: 'IN_FLIGHT' } });
   await r.start();
   try {
-    const first = await r.ask(ACCOUNT, INV1);
-    const meanwhile = await r.ask(ACCOUNT, INV2);
+    const first = await r.drive(r.ask(ACCOUNT, INV1));
+    const meanwhile = await r.drive(r.ask(ACCOUNT, INV2));
     r.setSpec({ hang: [h(INV1)], state: { [h(INV1)]: 'FAILED' } });
-    let unsure = 1; for (let i = 0; i < 40 && unsure; i++) { await sleep(150); unsure = (r.book().unsure || []).length; }
-    const again = await r.ask(ACCOUNT, INV2);
+    let unsure = 1; for (let i = 0; i < 40 && unsure; i++) { await r.pass(150); unsure = (r.book().unsure || []).length; }
+    const again = await r.drive(r.ask(ACCOUNT, INV2));
     const facts = { first: first.why, meanwhile: meanwhile.ok ? 'paid' : meanwhile.why, unsureLeft: unsure, again: again.ok ? 'paid' : again.why,
       welcomes: (r.book().players || []).filter((p) => p.account === ACCOUNT && p.kind === 'welcome').length };
     console.log('  FACTS a44-refute-84 (3):', JSON.stringify(facts));

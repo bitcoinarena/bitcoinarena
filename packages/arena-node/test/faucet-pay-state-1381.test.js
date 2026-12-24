@@ -36,9 +36,9 @@ console.log('{}');
   chmodSync(fake, 0o755);
   const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_FEEDBACK_DB: join(dir, 'fb.db'),
-    FAUCET_PAYERS: Object.keys(payers).filter((k) => k !== 'destination').map((rpc) => `${dir}|${rpc}`).join(','), FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200' });
+    FAUCET_PAYERS: Object.keys(payers).filter((k) => k !== 'destination').map((rpc) => `${dir}|${rpc}`).join(','), FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200' }, { clock: true, lncli: true });
   try {
-    const r = await fetch(`${child.url}/player`, { method: 'POST', body: JSON.stringify({ kind: 'welcome', account: 'cd'.repeat(32), invoice: `lntb5u1p${'q'.repeat(40)}` }) });
+    const r = await child.during(fetch(`${child.url}/player`, { method: 'POST', body: JSON.stringify({ kind: 'welcome', account: 'cd'.repeat(32), invoice: `lntb5u1p${'q'.repeat(40)}` }) }));
     const out = await r.json();
     let pays = []; try { pays = readFileSync(join(dir, 'pays.log'), 'utf8').trim().split('\n'); } catch { pays = []; }
     return Object.defineProperty(out, 'pays', { value: pays, enumerable: false });

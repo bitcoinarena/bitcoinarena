@@ -17,7 +17,6 @@ import { join } from 'node:path';
 import { faucetFixture } from './faucet-fixture.js';
 
 const h = (s) => createHash('sha256').update(s).digest('hex');
-const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const ACCOUNT = 'cd'.repeat(32);
 const INV1 = `lntb30u1p${'q'.repeat(40)}`, INV2 = `lntb30u1p${'z'.repeat(40)}`;
 
@@ -48,16 +47,16 @@ console.log('{}');
   const env = { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_PAYERS: payerEntry,
     FAUCET_PAY_WAIT_MS: '2000', FAUCET_PAY_SETTLE_MS: '1000', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '400' };
-  const child = await faucetFixture(dir, env);
+  const child = await faucetFixture(dir, env, { clock: true, lncli: true });
   const book = () => JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8'));
   const unsureOf = () => (book().unsure || []).filter((u) => u.account === ACCOUNT && u.kind === 'welcome').length;
   try {
-    await sleep(2500);   // a few sweeps while the payer's lnd is down
+    await child.pass(2500);   // a few sweeps while the payer's lnd is down
     const afterDownSweeps = unsureOf();
-    const second = await (await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
-      body: JSON.stringify({ kind: 'welcome', account: ACCOUNT, invoice: INV2 }) })).json();
+    const second = await (await child.during(fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
+      body: JSON.stringify({ kind: 'welcome', account: ACCOUNT, invoice: INV2 }) }))).json();
     writeFileSync(spec, JSON.stringify({ down: false }));   // lnd is back: the first payment SUCCEEDED
-    await sleep(2500);
+    await child.pass(2500);
     const welcomes = (book().players || []).filter((p) => p.account === ACCOUNT && p.kind === 'welcome');
     const paidHashes = (() => { try { return readFileSync(paysLog, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } })();
     const facts = { afterDownSweeps, second: second.ok ? 'paid' : second.why, secondPaidByFaucet: paidHashes.includes(h(INV2)), firstSucceededAtLnd: true,

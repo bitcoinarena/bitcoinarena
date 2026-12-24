@@ -40,7 +40,7 @@ console.log('{}');
   const start = async (payers) => {
     const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
       FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_REFILL_TOKEN_FILE: join(dir, 'token'),
-      FAUCET_PAYERS: payers.map((p) => `${dir}|${p}`).join(','), FAUCET_PAY_WAIT_MS: '600', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' });
+      FAUCET_PAYERS: payers.map((p) => `${dir}|${p}`).join(','), FAUCET_PAY_WAIT_MS: '600', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' }, { clock: true, lncli: true });
     const port = Number(new URL(child.url).port);
     return { port, child };
   };
@@ -48,16 +48,15 @@ console.log('{}');
   // 1. one payer: payinvoice runs into the faucet's 15 s with the HTLC in flight - the refill is answered and booked pending, payers [0]
   let s = await start(['127.0.0.1:1']);
   let first, rowsBefore;
-  try { first = await refill(s.port); rowsBefore = (book().refills || []).map((r) => ({ pending: !!r.pending, payers: r.payers })); }
+  try { first = await s.child.during(refill(s.port)); rowsBefore = (book().refills || []).map((r) => ({ pending: !!r.pending, payers: r.payers })); }
   finally { s.child.close(); }
-  await new Promise((ok) => setTimeout(ok, 300));
   // 2. restarted with a second payer listed first: index 0 is now another lnd
   s = await start(['127.0.0.1:2', '127.0.0.1:1']);
   let rowsAfter, again;
   try {
-    await new Promise((ok) => setTimeout(ok, 3000));   // sweep passes: index 0 is the new lnd, it answers at once
+    await s.child.pass(3000);   // sweep passes: index 0 is the new lnd, it answers at once
     rowsAfter = (book().refills || []).map((r) => ({ pending: !!r.pending, payers: r.payers }));
-    again = await refill(s.port);
+    again = await s.child.during(refill(s.port));
   } finally { s.child.close(); }
   const pays = readFileSync(join(dir, 'pays.log'), 'utf8').trim().split('\n');
   console.log('  MEASURED sm1-faucet-31:', JSON.stringify({ first, rowsBefore, rowsAfter, again, pays }));

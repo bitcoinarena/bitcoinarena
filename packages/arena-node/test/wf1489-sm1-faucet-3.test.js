@@ -23,16 +23,20 @@ test('#1489 sm1-faucet-3: a send that answered after the RPC timeout is not paid
     const answer = (result) => { if (!res.destroyed) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ result, error: null, id: j.id })); } };
     if (j.method === 'getbalances') return answer({ mine: { trusted: 1 } });
     if (j.method === 'sendtoaddress') {
-      // bitcoind sends at once (the wallet commits the transaction); the FIRST answer comes back after 32 s
+      // bitcoind sends at once (the wallet commits the transaction); the FIRST answer comes after the faucet's 30 s signal
       sends.push(j.params.address);
       const txid = String(sends.length).repeat(64).slice(0, 64);
-      return sends.length === 1 ? setTimeout(() => answer(txid), 32000) : answer(txid);
+      return answer(txid);
     }
     return answer(null);
   }); });
   await new Promise((r) => rpc.listen(0, '127.0.0.1', r));
+  // the faucet's first send ends as its 30 s signal ends it, once bitcoind has it, without the 30 s
+  let late = true;
+  const slow = async (url, init) => { const r = await fetch(url, { ...init, signal: undefined }); if (!late || !String(init?.body).includes('"sendtoaddress"')) return r;
+    late = false; await r.text(); throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
   const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
-    FAUCET_RPC_URL: `http://127.0.0.1:${rpc.address().port}/wallet/faucet`, FAUCET_COOKIE: join(dir, 'cookie') });
+    FAUCET_RPC_URL: `http://127.0.0.1:${rpc.address().port}/wallet/faucet`, FAUCET_COOKIE: join(dir, 'cookie') }, { fetch: slow });
   try {
     const ask = async () => { const r = await fetch(`${child.url}/faucet`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
       body: JSON.stringify({ address: 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx', sats: 1500000 }) }); return { status: r.status, ...(await r.json()) }; };

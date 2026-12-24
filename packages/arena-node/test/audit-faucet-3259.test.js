@@ -17,24 +17,24 @@ import { faucetFixture } from './faucet-fixture.js';
 
 
 test('#1489-r21-faucet-3 a stranger\'s running node checks do not refuse an honest operator\'s node check', { timeout: 60000 }, async () => {
-  // the faucet's own (honest) seat: each read takes 1.5 s, as a live check over every seat takes ~30 s
+  // the faucet's own (honest) seat: each read takes a while, as a live check over every seat takes ~30 s (0.15 s here, the pauses below to match)
   const seat = createServer((req, res) => { setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(req.url.startsWith('/network-games') ? '{"seats":[]}' : '{}'); }, 1500); }).listen(0, '127.0.0.1');
+    res.end(req.url.startsWith('/network-games') ? '{"seats":[]}' : '{}'); }, 150); }).listen(0, '127.0.0.1');
   await once(seat, 'listening');
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-r21-faucet-3-'));
   const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: '/bin/false', FAUCET_BOUNTY_ORIGINS: 'https://bounty.test',
     FAUCET_SEASON_SEATS: `http://127.0.0.1:${seat.address().port}`, FAUCET_FEEDBACK_EXCLUDED: join(dir, 'none') });
   try {
-    await new Promise((ok) => setTimeout(ok, 2000));   // the start-up season read is done
+    await new Promise((ok) => setTimeout(ok, 200));   // the start-up season read is done
     const ask = (node, ip) => fetch(`${child.url}/feedback/node-check?node=${node}`, { headers: { origin: 'https://bounty.test', 'x-forwarded-for': ip } })
       .then(async (r) => ({ status: r.status, j: await r.json() }));
     // the stranger: a random node key from one /64 of its /48, the next /64 as soon as the last check ends
     const stranger = (async () => { const out = []; for (let i = 1; i <= 4; i++) out.push(await ask(String(i).repeat(64).slice(0, 64), `2001:db8:77:${i}::1`)); return out; })();
-    await new Promise((ok) => setTimeout(ok, 300));
+    await new Promise((ok) => setTimeout(ok, 30));
     // the honest operator asks a few times for its own node, from its own address, while the stranger goes on
     const honest = [];
-    for (let i = 0; i < 4; i++) { honest.push(await ask('ab'.repeat(32), '198.51.100.20')); if (honest.at(-1).status !== 429) break; await new Promise((ok) => setTimeout(ok, 1500)); }
+    for (let i = 0; i < 4; i++) { honest.push(await ask('ab'.repeat(32), '198.51.100.20')); if (honest.at(-1).status !== 429) break; await new Promise((ok) => setTimeout(ok, 150)); }
     const s = await stranger;
     const refused = honest.filter((x) => x.status === 429).length;
     console.log('  MEASURED:', JSON.stringify({ strangerChecks: s.map((x) => x.status), honestAsks: honest.map((x) => `${x.status} ${x.j.why || ''}`.trim()), honestRefused: refused }));

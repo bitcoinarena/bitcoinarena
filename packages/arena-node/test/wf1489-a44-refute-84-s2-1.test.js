@@ -17,7 +17,6 @@ import { join } from 'node:path';
 import { faucetFixture } from './faucet-fixture.js';
 
 const h = (s) => createHash('sha256').update(s).digest('hex');
-const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 function rig() {
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-a44-refute-84-s2-'));
@@ -60,7 +59,7 @@ console.log('{}');
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`,
     FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '1200', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '500' };
   const start = async () => {
-    child = await faucetFixture(dir, env);
+    child = await faucetFixture(dir, env, { clock: true, lncli: true });
   };
   const stop = async () => { if (child) { child.close(); child = null; } };
   const book = () => { try { return JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { return {}; } };
@@ -68,7 +67,7 @@ console.log('{}');
   const ask = async (account, invoice, ip = '198.51.100.9') => (await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': ip },
     body: JSON.stringify({ kind: 'welcome', account, invoice }) })).json();
   const paid = () => { try { return readFileSync(paysLog, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
-  return { start, stop, book, setSpec, ask, paid };
+  return { start, stop, book, setSpec, ask, paid, drive: (p) => child.during(p), pass: (ms) => child.pass(ms) };
 }
 
 const ACCOUNT = 'ab'.repeat(32);
@@ -81,14 +80,14 @@ async function run(alias, { out }) {
   r.setSpec({ hang: [h(INV1)], htlc: out ? [h(INV1)] : [], state: { [h(INV1)]: 'IN_FLIGHT' }, alias });
   await r.start();
   try {
-    const first = await r.ask(ACCOUNT, INV1);
+    const first = await r.drive(r.ask(ACCOUNT, INV1));
     const mine = () => ({ unsure: (r.book().unsure || []).some((u) => u.account === ACCOUNT && u.kind === 'welcome'),
       pending: (r.book().players || []).some((p) => p.account === ACCOUNT && p.kind === 'welcome' && p.pending) });
     const before = mine();
     // a few sweeps (each trackpayment of a payment still in flight runs to the faucet's 10 s timeout)
-    await sleep(13000);
+    await r.pass(13000);
     const afterSweep = mine();
-    const second = await r.ask(ACCOUNT, INV2);   // the page's "try again in a few minutes", a new invoice
+    const second = await r.drive(r.ask(ACCOUNT, INV2));   // the page's "try again in a few minutes", a new invoice
     return { alias, first: first.ok ? 'paid' : first.why, before, afterSweep, second: second.ok ? 'paid' : second.why,
       secondPayments: r.paid().filter((x) => x === h(INV2)).length, lndSaysFirst: 'IN_FLIGHT' };
   } finally { await r.stop(); }

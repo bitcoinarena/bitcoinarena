@@ -18,12 +18,15 @@ test('#1489 a45-s2 a report the chat posted but answered after the 10 s timeout 
   writeFileSync(join(dir, 'token'), 'chat-token');
   let posts = 0;
   // the message is in the channel as soon as its body is in; the answer comes after the faucet's 10 s
-  const chat = createServer((req, res) => { req.resume(); req.on('end', () => { posts += 1; setTimeout(() => { try { res.writeHead(200); res.end('{}'); } catch {} }, 10500); }); });
+  const chat = createServer((req, res) => { req.resume(); req.on('end', () => { posts += 1; res.writeHead(200); res.end('{}'); }); });
+  // so the faucet's post ends as its 10 s signal ends it, once the channel has the message, without the 10 s
+  const late = async (url, init) => { const r = await fetch(url, { ...init, signal: undefined }); if (!String(url).includes('/api/channels/')) return r;
+    await r.text(); throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
   await new Promise((ok) => chat.listen(0, '127.0.0.1', ok));
   const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_WORKER_KEY: KEY,
     FAUCET_CHAT_URL: `http://127.0.0.1:${chat.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
-    FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_FOUNDING_STATE: join(dir, 'founding-state.json') });
+    FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_FOUNDING_STATE: join(dir, 'founding-state.json') }, { fetch: late });
   try {
     const send = async (n) => { const r = await fetch(`${child.url}/feedback`, { method: 'POST',
       headers: { 'content-type': 'application/json', 'x-arena-ip': '203.0.113.67', 'x-arena-worker': KEY },

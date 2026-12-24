@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { faucetFixture } from './faucet-fixture.js';
 
-const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 // spec: { <rpcserver>: { pay: 'hang'|'ok'|'no'|'inflight', track: { <invoice-prefix>: 'NONE'|'SUCCEEDED'|'FAILED'|'IN_FLIGHT' } } }
 function rig(nPayers) {
@@ -57,7 +56,7 @@ console.log('{}');
   const spec = (s) => writeFileSync(specFile, JSON.stringify(s));
   let faucet;   // the one the helper opened last
   const start = async () => {
-    return (faucet = await faucetFixture(dir, env));
+    return (faucet = await faucetFixture(dir, env, { clock: true, lncli: true }));
   };
   const ask = (kind, account, invoice) => fetch(`${faucet.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.9' },
     body: JSON.stringify({ kind, account, invoice }) }).then((r) => r.json(), (e) => ({ ok: false, why: `no answer: ${e.message}` }));
@@ -65,7 +64,7 @@ console.log('{}');
     .then((r) => r.json(), (e) => ({ ok: false, why: `no answer: ${e.message}` }));
   const lines = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8').trim().split('\n').filter(Boolean) : []);
   const book = () => JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8'));
-  const waitFor = async (f, n) => { for (let i = 0; i < 200 && lines(f).length < n; i++) await sleep(50); };
+  const waitFor = async (f, n) => { for (let i = 0; i < 200 && lines(f).length < n; i++) await faucet.pass(50); };
   return { rpcs, spec, start, ask, refill, lines, book, waitFor };
 }
 const INV1 = `lntb30u1p${'q'.repeat(40)}`, INV2 = `lntb30u1p${'z'.repeat(40)}`;
@@ -78,11 +77,11 @@ test('s2-1 retry: the bot POSTs the same invoice again after it was paid - the p
   r.spec({ [a]: { pay: 'ok' }, [b]: { pay: 'ok' } });
   const c = await r.start();
   try {
-    const one = await r.refill(INV1);
+    const one = await c.during(r.refill(INV1));
     assert.equal(one.ok, true, JSON.stringify(one));
     const before = today(r.book());
-    const again = await r.refill(INV1);   // the bot never saw the first answer (its fetch timed out) and asks again
-    await sleep(800);
+    const again = await c.during(r.refill(INV1));   // the bot never saw the first answer (its fetch timed out) and asks again
+    await c.pass(800);
     const bk = r.book();
     console.log('  MEASURED s2-1', JSON.stringify({ one, again, before, after: today(bk), refills: bk.refills, paid: r.lines('paid.log').length }));
     assert.equal(r.lines('paid.log').length, 1, 'paid once');
@@ -98,10 +97,10 @@ test('s2-2 concurrent retry: a second POST of the same invoice while the first i
     const first = r.refill(INV2);
     await r.waitFor('pays.log', 1);
     r.spec({ [a]: { pay: 'busy' }, [b]: { pay: 'ok' } });   // payer a: "payment is in transition"; payer b's try fails at the destination
-    const second = await r.refill(INV2);
+    const second = await c.during(r.refill(INV2));
     r.spec({ [a]: { pay: 'slowok' }, [b]: { pay: 'ok' } });
-    const one = await first;
-    await sleep(800);
+    const one = await c.during(first);
+    await c.pass(800);
     const bk = r.book();
     console.log('  MEASURED s2-2', JSON.stringify({ one, second, after: today(bk), refills: bk.refills, paid: r.lines('paid.log').length }));
     assert.equal(r.lines('paid.log').length, 1, 'paid once');

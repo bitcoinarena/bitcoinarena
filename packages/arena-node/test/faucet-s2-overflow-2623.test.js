@@ -34,7 +34,7 @@ test('#2623 overflow: past the Season 1 budget a report waits for Season 2 and i
   const faucet = await faucetFixture(dir, { FAUCET_CHAT_URL: `http://127.0.0.1:${chatServer.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
       FAUCET_FEEDBACK_DB: db, FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_BOUNTY_ORIGINS: PRIVATE,
       FAUCET_ADMIN_SHA256: createHash('sha256').update(ADMIN).digest('hex'), FAUCET_BOUNTY_S2_DB: s2db, FAUCET_BOUNTY_S2_BASES: STAGE,
-      FAUCET_REWARD_RULES: JSON.stringify({ weeklyBudgetSats: 3000 }), FAUCET_BOUNTY_S2_START: new Date(startMs).toISOString(), FAUCET_BOUNTY_S2_SWEEP_MS: '500' });
+      FAUCET_REWARD_RULES: JSON.stringify({ weeklyBudgetSats: 3000 }), FAUCET_BOUNTY_S2_START: new Date(startMs).toISOString(), FAUCET_BOUNTY_S2_SWEEP_MS: '500' }, { clock: true });
   const base = faucet.url;
   const j = (p, o) => fetch(`${base}${p}`, o).then(async (r) => ({ status: r.status, ...(await r.json()) }));
   const act = (b) => j('/feedback/admin/act', { method: 'POST', headers: { 'content-type': 'application/json', 'x-arena-admin': ADMIN }, body: JSON.stringify(b) });
@@ -57,7 +57,7 @@ test('#2623 overflow: past the Season 1 budget a report waits for Season 2 and i
     assert.equal(r2now.report.state, 'new', 'not approved under Season 1');
     assert.ok(r2now.moves.some((m) => /Season 2/.test(m.note || '')), 'the ticket says it moved to Season 2');
 
-    for (let i = 0; i < 40 && Date.now() < startMs + 3000; i++) { const r = await reportOf(r2); if (r.report.state === 'accepted') break; await new Promise((x) => setTimeout(x, 300)); }
+    for (let i = 0; i < 40 && faucet.now() < startMs + 3000; i++) { const r = await reportOf(r2); if (r.report.state === 'accepted') break; await faucet.pass(300); }
     const after = await reportOf(r2);
     assert.equal(after.report.state, 'accepted', 'approved on its own once Season 2 runs');
     assert.equal(after.report.amountSats, 300, 'by the Season 2 rules: medium 2,000, no bonus; 15 % without a played round by a proven human (#2784)');
