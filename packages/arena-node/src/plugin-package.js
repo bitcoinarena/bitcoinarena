@@ -21,6 +21,7 @@ import { decodeManifest, encodeManifest, gameIdOf } from '../../arena-protocol/s
 import { gameInfoJson } from '../../arena-protocol/src/game-info.js';
 import { checkPackage, packageWindow, TREE_ENTRY, PACKAGE_FORMAT_V1, PACKAGE_FORMAT_V2 } from './plugin-check.js';
 import { trialRun, TRIAL_MS, trialThreadsLingering, coreRulesOf } from './plugin-trial.js';
+import { outOfTime } from './plugins.js';
 /** THE FIRST LOAD OF EACH OF AN ADOPTED PACKAGE'S CORES (kanban #2058, #2078): no longer than the trial that passed it, load and meta ask together. */
 export const REGISTER_MS = TRIAL_MS;
 // ONE TRIAL BUDGET PER PACKAGE, NOT PER CORE (kanban #4129, audit #1489 r80-hosting-1, bypass of #2824): MAX_PACKAGE_CORES (32) assumed tiny cores,
@@ -138,7 +139,7 @@ export function markTrialPassed(at, pkg) {
 // `assets` (kanban #3975): plugin-check.js checkPackage's mode - 'all' for a package taken in to host, 'listed' at a start, 'none' to judge
 // `accept` (kanban #4019): the caller's own verdict on the checked package (an update's), asked before any core is trialed - a version that is
 // no update of what it would replace costs no trial run
-export function verifyPackage(pkg, { verify, want = null, parentOf, trialedAt = null, assets = 'listed', hosting = false, accept = null } = {}) {
+export function verifyPackage(pkg, { verify, want = null, parentOf, trialedAt = null, assets = 'listed', hosting = false, accept = null, trial = trialRun } = {}) {
   // kanban #3872: an installed package.json keeps no bodies; with its directory named, they are read back from its files (then checked by hash)
   if (trialedAt) { try { pkg = withBodiesFromDisk(trialedAt, pkg); } catch (e) { return { ok: false, why: `its files on disk: ${e.message}`, checks: [] }; } }
   const r = checkPackage(pkg, { verify, want, parentOf, assets, hosting });   // kanban #4019: `hosting` - taken in to host
@@ -157,7 +158,7 @@ export function verifyPackage(pkg, { verify, want = null, parentOf, trialedAt = 
     // kanban #3085: a tree core runs from its entry with all its files
     const core = Array.isArray(c.files) ? { files: new Map(c.files.map((f) => [f.path, Buffer.from(f.body, 'base64').toString('utf8')])), entry: c.entry }
       : Buffer.from(c.source, 'base64').toString('utf8');
-    const t = trialRun(core, manifest, { ms: Math.min(TRIAL_MS, left), name: coreNameOf(c), configs: Array.isArray(c.configs) ? c.configs : [] });
+    const t = trial(core, manifest, { ms: Math.min(TRIAL_MS, left), name: coreNameOf(c), configs: Array.isArray(c.configs) ? c.configs : [] });
     r.checks.push({ check: `core ${c.hash.slice(0, 12)}… runs in the sandbox`, ok: t.ok, detail: t.ok ? `${t.cases} move combinations, each answered the same twice` : t.why });
     // `trial` (kanban #1880, #1913): the verdict on these signed bytes, which a seat may remember; `retry`: none yet (try again)
     if (!t.ok && left < TRIAL_MS && until - Date.now() <= 0) return { ...outOfBudget, checks: r.checks };   // cut by the package's budget, not its own
@@ -299,13 +300,45 @@ export async function registrationFromPackage(at, pkg, { title = null, within = 
  * (its directory renamed .removed-…) is not. Answers { registrations, refused: [{ dir, why }] }.
  */
 const INSTALLED_RETRIES = 3, LINGER_WAIT_MS = 15000;   // kanban #2711
+const lingerGone = async () => {
+  const until = Date.now() + LINGER_WAIT_MS;
+  while (trialThreadsLingering() > 0 && Date.now() < until) await new Promise((ok) => setTimeout(ok, 50));   // 2.0: the trial's own names (#1694)
+};
+const gameNameOf = (pkg) => { try { return decodeManifest(fromHex(String(pkg.manifest))).gameName; } catch { return 'a game'; } };
+// ONE INSTALLED PACKAGE, CHECKED AND REGISTERED AS A START DOES IT: { registration, load } or { why }
+async function loadOne(id, at, pkg, { verify, parentOf, trial, retries, unloadable = () => false, keep = () => {} }) {
+  let v = verifyPackage(pkg, { verify, want: id, trialedAt: at, parentOf, trial });   // kanban #3679: a kept verdict on the same bytes, same trial
+  // "NO VERDICT YET" IS NOT A REFUSAL (kanban #2711, #1489 r4-hosting-7): one package's trial that overran inside an uninterruptible
+  // builtin leaves its thread lingering, and every package checked after it got { retry } - refused for the life of the process, so one
+  // slow (or ground-to-sort-first) package dropped every installed game after it at each start. Now the start waits for the lingering
+  // trial thread to end (bounded) and checks that package again.
+  for (let tries = 0; !v.ok && v.retry && tries < retries; tries++) {
+    await lingerGone();
+    v = verifyPackage(pkg, { verify, want: id, parentOf, trial });
+  }
+  if (!v.ok) return { why: v.why };
+  keep(pkg);
+  if (!v.trialKept) markTrialPassed(at, pkg);   // kanban #3679: this version's trial passed here; the next start does not run it again
+  // the title this seat wrote itself (kanban #1541, #1716, #1780): never package.json's, which an older build kept as a seat relayed it
+  const load = !(unloadable() && v.trialKept);   // kanban #3679: only a version whose trial result was kept is left unloaded (#4626)
+  try { return { registration: await registrationFromPackage(at, pkg, { title: seatTitleAt(at), load }), load }; } catch (e) { return { why: e.message }; }
+}
+const packageAt = (at) => withBodiesFromDisk(at, JSON.parse(readFileSync(join(at, 'package.json'), 'utf8')));
+/** An installed version a start refused for time, asked once more (kanban #7586, late-games.js): { registration } or { why }. */
+export async function loadLate(at, id, { verify, parentOf, trial }) {
+  await lingerGone();
+  let pkg;
+  try { pkg = packageAt(at); } catch (e) { return { why: `its files on disk: ${e.message}` }; }
+  return loadOne(id, at, pkg, { verify, parentOf, trial, retries: 0 });
+}
+
 // SUPERSEDED VERSIONS LEFT UNLOADED (kanban #3679, ruled in #3706): `keepUnloaded(ids)` answers which of `ids` - installed versions another
 // installed version of the same game (name and developer key) supersedes, whose trial passed at an earlier start - may stay unloaded
 // (version-idle.js idleVersions: no open round, no series, everything final and settled, 24 h). Those are checked as every version is
 // (signatures, chain, every file's hash) and hosted, but their cores are not loaded at start. Nothing on disk is moved or removed.
 // `load: false` (kanban #4626): a caller that needs only the ids (arena-installer apps.js hostedGameIdsOf, the seat's 30-minute games check)
 // loads no core whose trial passed here - each version is checked as above and handed unloaded; one with no kept trial is loaded as before
-export async function loadInstalled(dir, { verify, keepUnloaded = null, load: loadCores = true } = {}) {
+export async function loadInstalled(dir, { verify, keepUnloaded = null, load: loadCores = true, trial } = {}) {
   const registrations = [], refused = [], unloaded = [];
   if (!dir || !existsSync(dir)) return { registrations, refused, unloaded };
   const found = [];
@@ -313,7 +346,7 @@ export async function loadInstalled(dir, { verify, keepUnloaded = null, load: lo
     if (!/^[0-9a-f]{64}$/.test(id)) continue;
     const at = join(dir, id);
     // kanban #3872: package.json keeps no bodies; they are read back from the files (a missing or changed one is refused here or by the hash checks)
-    try { found.push({ id, at, pkg: withBodiesFromDisk(at, JSON.parse(readFileSync(join(at, 'package.json'), 'utf8'))) }); } catch (e) { refused.push({ dir: at, why: e.message }); }
+    try { found.push({ id, at, pkg: packageAt(at) }); } catch (e) { refused.push({ dir: at, why: e.message }); }
   }
   let idle = new Set();
   if (typeof keepUnloaded === 'function') {
@@ -335,22 +368,11 @@ export async function loadInstalled(dir, { verify, keepUnloaded = null, load: lo
     try { for (const h of [...packageWindow(pkg.ancestors).window, String(pkg.manifest)]) { const m = decodeKept(h); checked.set(toHex(gameIdOf(m)), m); } } catch { /* nothing kept */ }
   };
   for (const { id, at, pkg } of order) {
-    let v = verifyPackage(pkg, { verify, want: id, trialedAt: at, parentOf });   // kanban #3679: a kept verdict on the same bytes, same trial
-    // "NO VERDICT YET" IS NOT A REFUSAL (kanban #2711, #1489 r4-hosting-7): one package's trial that overran inside an uninterruptible
-    // builtin leaves its thread lingering, and every package checked after it got { retry } - refused for the life of the process, so one
-    // slow (or ground-to-sort-first) package dropped every installed game after it at each start. Now the start waits for the lingering
-    // trial thread to end (bounded) and checks that package again.
-    for (let tries = 0; !v.ok && v.retry && tries < INSTALLED_RETRIES; tries++) {
-      const until = Date.now() + LINGER_WAIT_MS;
-      while (trialThreadsLingering() > 0 && Date.now() < until) await new Promise((ok) => setTimeout(ok, 50));   // 2.0: the trial's own names (#1694)
-      v = verifyPackage(pkg, { verify, want: id });
-    }
-    if (!v.ok) { refused.push({ dir: at, why: v.why }); continue; }
-    keepChecked(pkg);
-    if (!v.trialKept) markTrialPassed(at, pkg);   // kanban #3679: this version's trial passed here; the next start does not run it again
-    // the title this seat wrote itself (kanban #1541, #1716, #1780): never package.json's, which an older build kept as a seat relayed it
-    const load = !((idle.has(id) || !loadCores) && v.trialKept);   // kanban #3679: only a version whose trial result was kept is left unloaded (#4626)
-    try { registrations.push(await registrationFromPackage(at, pkg, { title: seatTitleAt(at), load })); if (!load) unloaded.push(id); } catch (e) { refused.push({ dir: at, why: e.message }); }
+    const got = await loadOne(id, at, pkg, { verify, parentOf, trial, retries: INSTALLED_RETRIES, unloadable: () => idle.has(id) || !loadCores, keep: keepChecked });
+    // `late`: refused for time only, asked again while the node runs (kanban #7586)
+    if (!got.registration) { refused.push({ dir: at, why: got.why, id, name: gameNameOf(pkg), late: outOfTime(got.why) }); continue; }
+    registrations.push(got.registration);
+    if (!got.load) unloaded.push(id);
   }
   return { registrations, refused, unloaded };
 }

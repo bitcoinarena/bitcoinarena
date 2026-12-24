@@ -359,3 +359,19 @@ test('views walking the same heights at once ask each height once, not once per 
   for (const v of views) assert.equal(v.blocks.length, 100);
   assert.equal(cache.hashInFlight.size, 0, 'a finished ask stayed in flight');
 });
+
+test('kanban #7586: one connect to bitcoind that ran out of time is tried once more; a second, or any other fault, fails at once', async () => {
+  const late = () => Object.assign(new TypeError('fetch failed'), { cause: { code: 'EARENA_CONNECT_TIMEOUT' } });
+  const refused = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+  const ask = async (faults) => {
+    let calls = 0;
+    const fetcher = async () => { const f = faults[calls++]; if (f) throw f; return new Response(JSON.stringify({ result: 7, error: null })); };
+    const got = await bitcoindRpc({ url: 'http://x/', fetcher, readCookie: () => 'u:p' })('getblockcount').catch((e) => e);
+    return { got, calls };
+  };
+  assert.deepEqual(await ask([late()]), { got: 7, calls: 2 });
+  const twice = await ask([late(), late()]);
+  assert.equal(twice.calls, 2);
+  assert.equal(twice.got.sourceFault, true, String(twice.got));
+  assert.equal((await ask([refused])).calls, 1);
+});

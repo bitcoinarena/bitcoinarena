@@ -386,6 +386,7 @@ import { carriesName } from './published-transcript.js';
 import { decodeTranscript, checkTranscript, transcriptHash as hashOfTranscriptObj } from '../../arena-protocol/src/transcript.js';   // the relay door's check (kanban #1532, #2242)
 import { federationIsBonded } from '../../arena-protocol/src/federation.js';
 import { hostedPlugins, pluginForRound, advertisedAppsCheck, payoutRuleOfRound, runLengthFitsAsync, noteRunLength, setDayLevelSource } from './plugins.js';
+import { lateGames, askAgain } from './late-games.js';
 import { gameMarkets, gameMarketSweep, heldOutcomes, gameVoidOf, gameEvidenceOf, attestedTable, marketFinalityOf, marketStateOf, marketDeadlineOf, VALUE_HELD_OUTCOME, DEADLINE_VOID_GRACE_MS } from './game-market.js';
 import { isHeadToHead, marketOfRound, isGameMarket, isScalar, isDrawnAttest, GAME_MARKET_REFUND } from '../../arena-protocol/src/manifest.js';
 import { decodeValueAttestation, valueAttestationStands, valueAttestationBodyId, isValueAttestationBytes } from '../../arena-protocol/src/scalar.js';
@@ -1142,6 +1143,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // WHERE THE PLUGIN STORE KEEPS INSTALLED GAMES (main.js: <db>.plugins), loaded at start; installed
   // networks are kept in its networks/ directory
   pluginsDir = null,
+  // the installed games loadInstalled refused for time only (kanban #7586): asked again while the node runs
+  lateInstalled = [],
   appDevKeysDir = null,                        //: the game developers' keys its owner installed (app-dev-keys.js, kanban #582) - it signs their apps' new splits
   // THE CHAIN THIS SEAT READS, as its genesis names it ('bitcoin-regtest', 'bitcoin-testnet4'; main.js from ARENA_DONATION_NETWORK):
   // a network package for another chain is refused (network-check.js). Null: this seat takes no network package.
@@ -1323,7 +1326,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   let bondWarned = false;   //: a foreign bond proof is said once
   // THE GAMES THIS NODE HOSTS (M3 R1), made once: the round store opens only rounds of them, and the door,
   // the replay and the ghosts resolve each round's game and core through the same registry.
-  const hosted = hostedPlugins(plugins);
+  const hosted = hostedPlugins(plugins, { againMs: 5000 });
   noteNextblockGames(hosted);   // kanban #2991: a staked round of any hosted Next Block version takes no practice ticks
   // GET /season's boards, kept per query: { at, json }, 32 at most
   const seasonKept = new Map();
@@ -1834,16 +1837,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       console.error(`[games] hosting ${apps.unadvertised.join(', ')}, which this node's advertisement does not name: not drawn for it until an advertisement update names it`);
   }
   const replayCoreFile = (hex) => (replayCores && /^[0-9a-f]{64}$/.test(hex) ? joinPath(replayCores, `${hex}.js`) : null);
-  if (replayCores) {
+  // EVERY CORE IT INSTALLED, each its own game's replay bundle (a round's replay page is its plugin's)
+  const keepReplayCores = (games) => {
+    if (!replayCores) return;
     try {
       mkdirSync(replayCores, { recursive: true });
-      // EVERY CORE IT INSTALLED, each its own game's replay bundle (a round's replay page is its plugin's)
-      for (const p of hosted.values()) for (const [hash, core] of p.cores) {
+      for (const p of games) for (const [hash, core] of p.cores) {
         const own = replayCoreFile(hash);
         if (core.replayFile && !existsSync(own) && existsSync(core.replayFile)) writeFileSync(own, readFileSync(core.replayFile));
       }
     } catch (e) { console.error(`[replay] cannot keep this node's core in ${replayCores}: ${e.message}`); }
-  }
+  };
+  keepReplayCores(hosted.values());
   const round = new Round(db, undefined, { plugins: hosted });
   round.entryCloseGraceMs = entryCloseGraceMs === null || entryCloseGraceMs === undefined ? null : BigInt(entryCloseGraceMs);
   // AN OBJECTION'S CHECK DOES NOT OUTLIVE ITS PROCESS (kanban #1173): its pending row held the entry SUSPENDED while the replay ran; the replay is gone
@@ -3018,6 +3023,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   if (networkAppsTimer.unref) networkAppsTimer.unref();
   const autoUpdateTimer = setInterval(() => { autoUpdate().catch((e) => console.error(`[plugins] automatic update: ${e.message}`)); }, Number(process.env.ARENA_AUTO_UPDATE_MS || 600000));
   if (autoUpdateTimer.unref) autoUpdateTimer.unref();
+  let lateAskTimer = null;
+  const late = lateGames({ hosted, installed: lateInstalled, verify: verifyEd25519,
+    onHosted: (g) => { noteNextblockGames(new Map([[toHex(g.gameId), g]])); keepReplayCores([g]); } });
+  if (late.length) askAgain(late, { wait: (ms) => new Promise((ok) => { lateAskTimer = setTimeout(() => ok(!shuttingDown), ms); lateAskTimer.unref(); }) })
+    .catch((e) => console.error(`[games] asking again: ${e.message}`));
   // THE DONATION SET A ROUND NAMES, AS THIS SIGNER NODE CAN STAND BEHIND IT (M3.2 6e):
   // one of the handed sets whose recipients hash to the id the round's contract
   // names, for the round's network, in force at the round's census height, and
@@ -22283,6 +22293,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         clearTimeout(attestedBoot);
         signer.close().catch(() => {});
         clearInterval(autoUpdateTimer);
+        clearTimeout(lateAskTimer);
         clearInterval(recordTimer);
         clearInterval(emergencyPull); clearTimeout(emergencyFirstPull); clearInterval(departureScan);
         clearInterval(networkAppsTimer);

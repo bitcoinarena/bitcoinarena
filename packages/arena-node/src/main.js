@@ -175,6 +175,7 @@ for (const at of (process.env.ARENA_APPS || '').split(',').map((x) => x.trim()).
 // AND THE GAMES ITS OWNER INSTALLED FROM OTHER SEATS (plugin-package.js): each package checked again -
 // manifest, donation set, every file's hash, the scan - before it is loaded; a refused one is said and left out
 const pluginsDir = process.env.ARENA_PLUGINS_DIR || `${path}.plugins`;
+let lateInstalled = [];
 {
   const { loadInstalled } = await import('./plugin-package.js');
   const { verifyEd25519 } = await import('./ed25519.js');
@@ -186,6 +187,7 @@ const pluginsDir = process.env.ARENA_PLUGINS_DIR || `${path}.plugins`;
     for (const [id, why] of r.why) console.log(`[games] ${id.slice(0, 16)} stays loaded: ${why}`); return r.idle; };
   const got = await loadInstalled(pluginsDir, { verify: verifyEd25519, keepUnloaded });
   for (const r of got.refused) console.error(`[games] installed game refused: ${r.dir}: ${r.why}`);
+  lateInstalled = got.refused.filter((r) => r.late);   // kanban #7586
   if (got.unloaded.length) console.log(`[games] ${got.unloaded.length} superseded version(s) kept, unloaded until needed: ${got.unloaded.map((x) => x.slice(0, 16)).join(', ')}`);
   for (const g of got.registrations) if (!apps.some((x) => Buffer.from(x.gameId).equals(Buffer.from(g.gameId)))) apps.push(g);
 }
@@ -228,7 +230,7 @@ const syncOption = (() => {
     return { oprf: oprfKeyPair({ seed: new Uint8Array(Buffer.from(seed, 'hex')) }), limits: { createsPerAddressDay: syncCreatesPerDay(process.env.ARENA_SYNC_CREATES_PER_DAY, process.env.ARENA_DONATION_NETWORK) } };
   } catch (e) { console.error(`[sync] no sync service: ${e.message}`); return null; }
 })();
-const options = { port, host, publicEndpoint: process.env[`ARENA_WSS_${port}`] || null, sync: syncOption, funded: fundingFromEnv(process.env), plugins: apps, owner: ownerFiles, operator: operatorFiles, pluginsDir, ...(fed.given ? { stakeLocks: fed.stakeLocks } : {}) };
+const options = { port, host, publicEndpoint: process.env[`ARENA_WSS_${port}`] || null, sync: syncOption, funded: fundingFromEnv(process.env), plugins: apps, owner: ownerFiles, operator: operatorFiles, pluginsDir, lateInstalled, ...(fed.given ? { stakeLocks: fed.stakeLocks } : {}) };
 if (ln.given) options.lightning = ln.lightning;
 // HOSTING STANDING (§25B.6, protocol 41, kanban #3982): the seat's hosting book (server.js opens it on this node's store) answers whether a hosting
 // root stands; every census of a round of 41 this process derives - the roster's and the duty poster's - asks it through this holder. Until the

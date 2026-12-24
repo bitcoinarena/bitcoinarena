@@ -12,7 +12,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadInstalled, installPackage } from '../src/plugin-package.js';
@@ -53,4 +53,73 @@ test('an honest installed game is hosted at start even when the installed game b
   const hosted = registrations.map((r) => toHex(r.gameId));
   assert.ok(hosted.includes(honest.id), `the honest installed game was left out at start: ${(refused.find((r) => r.dir.endsWith(honest.id)) || {}).why}`);
   for (let t = Date.now(); lingeringCores() && Date.now() - t < 60000;) await new Promise((r) => setTimeout(r, 50));
+});
+
+// kanban #7586: the trial and the clock are the test's own
+const HELD = 'an earlier trial\'s core thread is still ending: tried again later';
+const SLOW = 'the trial did not finish within 1500 ms';
+const WRONG = 'it answers [0,0] differently twice';
+const tagged = (tag) => pkgOf(HONEST.replace('name: "honest"', `name: "${tag}"`), { name: `late-${tag}` });
+// `answers`: tag -> the verdicts its trials get in turn, the last one for good; null passes
+function givenTrial(answers) {
+  const asked = [];
+  const trial = (source) => {
+    const tag = Object.keys(answers).find((t) => String(source).includes(`name: "${t}"`));
+    asked.push(tag);
+    const why = answers[tag].length > 1 ? answers[tag].shift() : answers[tag][0];
+    return why ? { ok: false, retry: why === HELD, cases: 0, why } : { ok: true, cases: 9 };
+  };
+  return { trial, times: (tag) => asked.filter((t) => t === tag).length };
+}
+
+test('#7586: a game a start refused only for time is asked again while the node runs; one refused for what it is stays refused', async () => {
+  const { lateGames, askAgain, LATE_PAUSES_MS, LATE_GAP_MS } = await import('../src/late-games.js');
+  const held = tagged('held'), never = tagged('never'), turns = tagged('turns'), wrong = tagged('wrong');
+  const dir = mkdtempSync(join(tmpdir(), 'w7586-'));
+  for (const g of [held, never, turns, wrong]) installPackage(dir, g.pkg, g.id);
+  // the start asks a held-back game four times (kanban #2711), any other once
+  const { trial, times } = givenTrial({ held: [HELD, HELD, HELD, HELD, null], never: [SLOW], turns: [SLOW, WRONG], wrong: [WRONG] });
+  const { registrations, refused } = await loadInstalled(dir, { verify: verifyEd25519, trial });
+  assert.equal(registrations.length, 0);
+  assert.deepEqual(refused.filter((r) => r.late).map((r) => r.id).sort(), [held.id, never.id, turns.id].sort());
+  const hosted = new Map(), taken = [], waits = [], logs = [];
+  await askAgain(lateGames({ hosted, installed: refused.filter((r) => r.late), verify: verifyEd25519, trial, onHosted: (g) => taken.push(toHex(g.gameId)) }),
+    { wait: async (ms) => { waits.push(ms); return true; }, log: (l) => logs.push(l) });
+  assert.deepEqual([...hosted.keys()], [held.id]);
+  assert.deepEqual(taken, [held.id]);
+  assert.equal(times('never'), 1 + LATE_PAUSES_MS.length, 'asked a set number of times');
+  assert.equal(times('turns'), 2, 'refused for what it is when asked again: not asked after that');
+  assert.equal(times('wrong'), 1, 'refused for what it is at the start: never asked again');
+  const [p1, p2, p3, p4] = LATE_PAUSES_MS;
+  assert.deepEqual(waits, [p1, LATE_GAP_MS, LATE_GAP_MS, p2, p3, p4], 'one at a time, with a gap, after growing pauses');
+  assert.match(logs[0], /off for time only: .*asked again in \d+ s, ask 1 of 4/);
+  assert.ok(!logs[0].includes('late-wrong'), logs[0]);
+  assert.match(logs.at(-1), /all asked 4 times, off until the next start: late-never /);
+});
+
+test('#7586: the one another game\'s thread held back is asked first; a closing node, a removed game and a hosted one run no trial', async () => {
+  const { lateGames, askAgain } = await import('../src/late-games.js');
+  const order = [];
+  const game = (name, why) => ({ id: name.repeat(64), name, why, ask: async () => { order.push(name); return { ok: true }; } });
+  const two = [game('a', SLOW), game('b', HELD)];
+  await askAgain(two, { wait: async () => true, log: () => {} });
+  assert.deepEqual(order, ['b', 'a']);
+  let waited = 0;
+  await askAgain(two, { wait: async () => { waited++; return false; }, log: () => {} });
+  assert.deepEqual([waited, order.length], [1, 2], 'the node is closing: nothing more is asked');
+
+  const removed = tagged('removed'), taken = tagged('taken');
+  const dir = mkdtempSync(join(tmpdir(), 'w7586-gone-'));
+  const at = installPackage(dir, removed.pkg, removed.id);
+  installPackage(dir, taken.pkg, taken.id);
+  const { trial, times } = givenTrial({ removed: [SLOW], taken: [SLOW] });
+  const { refused } = await loadInstalled(dir, { verify: verifyEd25519, trial });
+  const hosted = new Map(), logs = [];
+  const games = lateGames({ hosted, installed: refused, verify: verifyEd25519, trial });
+  renameSync(at, `${at}.removed-by-the-operator`);
+  hosted.set(taken.id, {});   // an update or the owner took it meanwhile
+  await askAgain(games, { wait: async () => true, log: (l) => logs.push(l) });
+  assert.deepEqual([times('removed'), times('taken')], [1, 1], 'only the start asked');
+  assert.ok(logs.some((l) => l.includes('removed from this seat meanwhile')), logs.join('\n'));
+  assert.equal(hosted.has(removed.id), false);
 });

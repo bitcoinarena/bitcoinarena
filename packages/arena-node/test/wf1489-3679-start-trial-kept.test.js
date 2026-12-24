@@ -11,7 +11,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -19,6 +19,7 @@ import * as P from '../src/plugin-package.js';
 const { packageOf, installPackage, loadInstalled, verifyPackage } = P, TRIAL_MARK_FILE = P.TRIAL_MARK_FILE || 'trial-passed.json';   // the base build exports no mark
 import { readFileSync } from 'node:fs';
 import { verifyEd25519 } from '../src/ed25519.js';
+import { hostedPlugins } from '../src/plugins.js';
 import { testDonationSet, testDevKey } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-protocol/src/manifest.js';
@@ -76,4 +77,43 @@ test('#3679 a kept mark stands only for the same bytes: another key, or a core c
   writeFileSync(join(at, `core-${core}.mjs`), 'export const DECIDE = { name: "x", decide() { return {}; } };\n');
   const after = await loadInstalled(dir, { verify: verifyEd25519 });
   assert.equal(after.registrations.length, 0, 'a core changed on disk under a kept mark is still refused');
+});
+
+const LATE_LOAD = 'the core did not stop within 10000 ms (loading): its thread was ended';
+
+test('#7586: a version a slow start refused is hosted when asked again, and keeps its mark like any other', async () => {
+  const { lateGames, askAgain } = await import('../src/late-games.js');
+  const g = version(1, NO_PARENT), dir = mkdtempSync(join(tmpdir(), 'r1h1-late-')), id = toHex(g.gameId);
+  const at = installPackage(dir, packageOf(g), id);
+  const slow = () => ({ ok: false, cases: 0, why: 'it fails on [0,0]: the core did not stop within 970 ms (decide): its thread was ended, and it is not run again' });
+  const { refused } = await loadInstalled(dir, { verify: verifyEd25519, trial: slow });
+  assert.equal(refused[0].late, true, refused[0].why);
+  assert.equal(existsSync(join(at, TRIAL_MARK_FILE)), false);
+  const hosted = new Map();
+  await askAgain(lateGames({ hosted, installed: refused, verify: verifyEd25519, trial: () => ({ ok: true, cases: 9 }) }), { wait: async () => true, log: () => {} });
+  assert.deepEqual([...hosted.keys()], [id]);
+  const next = await loadInstalled(dir, { verify: verifyEd25519, trial: () => { throw new Error('the trial ran again'); } });
+  assert.equal(next.registrations.length, 1, JSON.stringify(next.refused));
+});
+
+test('#7586 point 4: a start whose only game ran out of time loads it once more before the node leaves', () => {
+  const g = version(1, NO_PARENT), slept = [], sleep = (ms) => slept.push(ms);
+  let asks = 0;
+  const load = () => { if (++asks === 1) throw new Error(LATE_LOAD); };
+  assert.equal(hostedPlugins([g], { log: () => {}, againMs: 7, sleep, load }).size, 1);
+  assert.deepEqual(slept, [7]);
+  asks = 0;
+  assert.throws(() => hostedPlugins([g], { log: () => {}, sleep, load }), /no game this node can host/);
+  assert.throws(() => hostedPlugins([g], { log: () => {}, againMs: 7, sleep, load: () => { throw new Error('no such export'); } }), /no such export/);
+  assert.deepEqual(slept, [7], 'not asked for, or a refusal for what the core is: no wait');
+});
+
+test('#7586: a game left out of the hosted list for time joins it later, its parent being one the node hosts', async () => {
+  const { lateGames, askAgain } = await import('../src/late-games.js');
+  const first = version(1, NO_PARENT), second = version(2, first.gameId);
+  const load = (core) => { if (core.url.endsWith('/d2.mjs')) throw new Error(LATE_LOAD); };
+  const hosted = hostedPlugins([first, second], { log: () => {}, load });
+  assert.deepEqual([hosted.size, hosted.late.length], [1, 1]);
+  await askAgain(lateGames({ hosted, verify: verifyEd25519 }), { wait: async () => true, log: () => {} });
+  assert.deepEqual([...hosted.keys()].sort(), [toHex(first.gameId), toHex(second.gameId)].sort());
 });

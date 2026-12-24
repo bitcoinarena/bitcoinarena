@@ -26,13 +26,19 @@ import { verifyEd25519 } from './ed25519.js';
 import { gameInfoStands, gameInfoJson } from '../../arena-protocol/src/game-info.js';
 import { sandboxFor, sandboxChecked } from './core-sandbox.js';
 
+// WHAT A SLOW MACHINE REFUSES AND A LATER ASK MAY NOT (kanban #7586): a deadline of the sandbox or of the trial, or another trial's thread
+// still running. A core that spins reads the same, so the asking is bounded (late-games.js)
+const OUT_OF_TIME = /did not (?:stop|finish|compile) within \d+ ms|compile was stopped by the machine|an earlier trial's core thread is still ending|did not all pass within \d+ ms/;
+export const outOfTime = (why) => OUT_OF_TIME.test(String(why));
+const sleepNow = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+
 /**
  * THE GAMES A NODE HOSTS, by game_id (hex): the registrations its launcher handed it, each checked here once - a
  * manifest that is not a game, or a core or config installed for it that its manifest does not list, is refused with
  * the reason, and the node does not start on it. A map already made by this function is handed back as it is. None
  * given hosts none (§0A.4: nothing is implied; the reference launcher hands nextblock).
  */
-export function hostedPlugins(registrations = [], { verify = verifyEd25519, log = (l) => console.warn(l), donors = [] } = {}) {
+export function hostedPlugins(registrations = [], { verify = verifyEd25519, log = (l) => console.warn(l), donors = [], againMs = 0, sleep = sleepNow, load = sandboxChecked } = {}) {
   if (registrations instanceof Map) return registrations;
   // A PACKAGE'S CONFIGS GET BACK WHAT THE PACKAGE FORMAT DROPS (kanban #3371, audit hosting a6-3-1): a version taken from a package (owner install,
   // autoUpdate) has every config as {} (#1814: only the signed manifest's hashes), so Next Block's worldShared and de2f263d's committeeBeforeMs
@@ -45,7 +51,8 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
     for (const [h, cfg] of (c && c.configs) || []) if (cfg && typeof cfg === 'object' && Object.keys(cfg).length && !donated.has(`${ch}|${h}`)) donated.set(`${ch}|${h}`, cfg);
   for (const p of registrations) for (const [ch, c] of coresOf(p))
     for (const [h, cfg] of [...((c && c.configs) || [])]) if (cfg && typeof cfg === 'object' && !Object.keys(cfg).length && donated.has(`${ch}|${h}`)) c.configs.set(h, donated.get(`${ch}|${h}`));
-  const byId = new Map(registrations.map((p) => { try { return [toHex(p.gameId), p.manifest]; } catch { return [null, null]; } }));
+  // donors: a game taken in while the node runs may name a parent the node hosts (kanban #7586)
+  const byId = new Map([...donors, ...registrations].map((p) => { try { return [toHex(p.gameId), p.manifest]; } catch { return [null, null]; } }));
   // AN INSTALLED UPDATE CARRIES ITS ANCESTORS' MANIFESTS: its parent stands even when no longer hosted
   for (const p of registrations) for (const a of (p && p.ancestors) || []) { try { const k = toHex(gameIdOf(a)); if (!byId.has(k)) byId.set(k, a); } catch { /* not a manifest */ } }
   const out = new Map();
@@ -53,12 +60,22 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
   // Up/Down app's app.json left out btc-updown-v20, v21 names v20's manifest as its parent, and the new node stopped at "that game is
   // not one this node can host" on every start): a registration that does not stand is refused with its reason and logged, the rest
   // are hosted - hosting less is never unsafe. Nothing that stands: the node does not start, as before.
-  const refused = [];
-  for (const p of registrations) {
-    try { hostOne(p); } catch (e) { refused.push(e.message); log(`[games] left out: ${e.message}`); }
+  const left = new Map();   // registration -> why it is not hosted
+  const host = (p) => {
+    try { hostOne(p); left.delete(p); } catch (e) { left.set(p, e.message); log(`[games] left out: ${e.message}`); }
+  };
+  const lateOnes = () => [...left].filter(([, why]) => outOfTime(why)).map(([p, why]) => ({ p, why }));
+  for (const p of registrations) host(p);
+  // kanban #7586: before the node leaves with no game, the ones that only ran out of time are loaded once more
+  if (againMs && !out.size && lateOnes().length) {
+    log(`[games] no game loaded in time: loading once more in ${againMs / 1000} s`);
+    sleep(againMs);
+    for (const { p } of lateOnes()) host(p);
   }
+  const refused = [...left.values()];
   if (registrations.length && !out.size) throw new Error(`no game this node can host: ${refused.join('; ')}`);
   Object.defineProperty(out, 'refused', { value: Object.freeze(refused) });
+  Object.defineProperty(out, 'late', { value: Object.freeze(lateOnes()) });
   return out;
   // A HOSTED CLIENT'S ASSETS (kanban #3975, spec §25B.3): a registration's `assets` ([{ url, type, hash? }], a file: URL each) read and hashed
   // here, and every asset its clients name ("/asset/<hash>", plugin-check.js assetRefsOf) must be one of them: a node hosts a game only with all.
@@ -113,7 +130,7 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
       // with no network, file system or clock - the only way this node ever runs it. One that does not is not hosted.
       // kanban #3679: a version a start left unloaded is loaded when first needed (loadKept), not here
       if (!p.unloaded) {
-        try { sandboxChecked(core); }   // kanban #2688: the check keeps no thread
+        try { load(core); }   // kanban #2688: the check keeps no thread
         catch (e) { throw new Error(`game "${p.manifest.gameName}": core ${hash.slice(0, 16)} does not load in its sandbox: ${e.message}`); }
       }
     }
