@@ -14,10 +14,10 @@
 import { DEADLINE_VOID_GRACE_MS } from '../src/game-market.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lockRound, openLockRound, lockAndPlay, closeRound, standing } from './lock-round-fixture.js';
+import { lockRound, openLockRound, lockAndPlay, standing } from './lock-round-fixture.js';
 import { marketExpiryBlocks } from '../../arena-protocol/src/lock-expiry.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { testAttestedGame, attestorSign } from './plugins/sign.js';
 import { encodeAttestation, pariMutuelTable } from '../../arena-protocol/src/attested.js';
@@ -69,7 +69,7 @@ test('nobody right: nothing is claimed, the fees neither, every stake back at on
   try {
     // NOBODY PICKED "below 90k"
     const { played } = await marketRound(w, [0, 1]);
-    await closeRound(w);
+    await closePickRound(w);
     await attestBoth(w, 2);
     skipTo(Number((await outcome(w.a, w.rid)).finalAtMs) + 100);
     // REFUND THE FEES TOO (2026-10-09): nothing is claimed - no stake lock, no fee lock - and every stake
@@ -89,7 +89,7 @@ test('nobody right: nothing is claimed, the fees neither, every stake back at on
 
     // A CONTRADICTION INSIDE THE WINDOW
     const { r: r2, played: r2Played } = await marketRound(w, [0, 1], { open: true });
-    await closeRound(r2);
+    await closePickRound(r2);
     await attestBoth(r2, 0);
     const contra = await post(r2.a, r2.rid, signedBy({ roundId: r2.rid, outcome: 1, observedAtMs: r2.c.entryCloseMs + 2n }, [A1, A2]));
     // AN ATTESTOR POSTS TO EVERY SEAT: each seat decides the refund on its own record
@@ -111,7 +111,7 @@ test('nobody right: nothing is claimed, the fees neither, every stake back at on
 
     // NO ATTESTATION AT ALL
     const { r: r3 } = await marketRound(w, [0, 2], { open: true });
-    await closeRound(r3);
+    await closePickRound(r3);
     const held3 = await r3.a.settlements.settle(r3.rid);
     console.log('  NO OUTCOME:', JSON.stringify({ settle: held3.state, why: held3.why }));
     assert.equal(held3.state, 'HELD');
