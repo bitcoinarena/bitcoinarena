@@ -14,6 +14,7 @@ import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { RPS, RPS_CORE_HASH, RPS_CONFIG_HASH, RPS_GAME_ID } from './plugins/rps/index.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { CLOSED } from '../src/store.js';
 import { LOCK_SET_VERSION } from '../../arena-protocol/src/constants.js';
 import { LOCK_SET_WINDOW_MS } from '../../arena-protocol/src/lock-set.js';
 
@@ -54,6 +55,8 @@ test('kanban #3915: an RPS round with no entry makes no peer request at its clos
     const closed = w.nodes.map((d) => d.round.get(w.rid).state);
     const asked = peerAsks();
     console.log('  FACTS (#3915 empty round):', JSON.stringify({ asked, closed }));
+    // the close happened: a round no seat ever closed would ask nobody either
+    assert.deepEqual(closed, w.nodes.map(() => CLOSED));
     for (const d of PEER_DOORS) assert.equal(asked[d], 0, `an empty round asked its peers ${asked[d]} times at ${d}`);
   } finally { await w.close(); }
 });
