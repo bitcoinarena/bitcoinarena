@@ -104,3 +104,19 @@ test('a deal() that fails leaves nothing in flight: both overlapping callers get
     assert.equal(c.minePuts[0].length, 1);
   } finally { await c.close(); }
 });
+
+// no peer runs here: a peer's relay of this seat's signed deal would bring it back too, but only if a peer holds it and has not relayed it yet
+test('a seat whose own deal was stored but not taken takes it on its next deal()', async () => {
+  const c = await twoSeats();
+  try {
+    const [a] = c.seats;
+    const remember = a.round.rememberContribution.bind(a.round);
+    let failed = false;
+    a.round.rememberContribution = (row) => { if (failed) return remember(row); failed = true; throw new Error('disk I/O error'); };
+    await assert.rejects(a.dkg.deal(c.nodes), /disk I\/O error/);
+    const next = await a.dkg.deal(c.nodes);
+    assert.equal(next.again, true);
+    const own = a.round.contributionsOf(a.dkg.epochFor(c.nodes).epochId).filter((r) => Buffer.from(r.dealer).equals(Buffer.from(a.round.pubkey)));
+    assert.deepEqual(own.map((r) => Buffer.from(r.bytes).toString('hex')), c.minePuts[0]);
+  } finally { await c.close(); }
+});

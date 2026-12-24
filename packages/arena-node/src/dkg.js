@@ -443,8 +443,11 @@ export class Dkg {
   /** deal()'s body, run by one call at a time per epoch. */
   async dealOnce(signerNodes, where, given) {
     const held = this.round.epoch(where.epochId);
-    if (held && held.mine)
+    if (held && held.mine) {
+      // the deal is stored before this seat takes its own: a failed write or a stop between the two left it out of the seat's table
+      if (!this.round.contributionsOf(where.epochId).some((r) => same(r.dealer, this.round.pubkey))) await this.take(held.mine);
       return { ok: true, contribution: decodeContribution(held.mine), again: true };
+    }
 
     // THE COMMITTEE'S OWN THRESHOLD (M3.3-28): 2 of 2, 5 of 7 - the rule the
     // stake follows (`receiptsNeeded`). One `needed` of 5 for every committee
