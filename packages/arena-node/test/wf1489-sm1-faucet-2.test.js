@@ -58,7 +58,7 @@ test('#1489 sm1-faucet-22: a Season 2 approval and a rejection land in both stor
     assert.equal(bobOk.ok, true, JSON.stringify(bobOk));
     const rejectBusy = await held(() => act({ action: 'reject', id: b.id, reason: 'not reproducible on the newest version' }));
     const rejectAgain = await act({ action: 'reject', id: b.id, reason: 'not reproducible on the newest version' });
-    faucet.close(); await new Promise((r) => setTimeout(r, 300));
+    faucet.close();
     const F = openFeedbackStore(db), S = openBountySeason(s2db, { startMs: Date.now() - 3600000 });
     const annReport = F.report(a.id).state, annApproval = S.approval(a.id);
     const bobReport = F.report(b.id).state, bobApproval = S.approval(b.id);

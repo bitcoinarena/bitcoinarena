@@ -45,7 +45,7 @@ test('#2639 after the Week 1 cutoff a report waits for Week 2, whatever the Week
   let faucet = await faucetFixture(dir, env(Date.now() + 3600000));
   try {
     const before = await report(key(1), 'This report came in while Week 1 was still running, so it is approved in Week 1 as always');
-    faucet.close(); await new Promise((r) => setTimeout(r, 300));
+    faucet.close();
     const cutoff = Date.now();
     faucet = await faucetFixture(dir, env(cutoff));
     await new Promise((r) => setTimeout(r, 20));
