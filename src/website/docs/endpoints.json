@@ -14709,21 +14709,14 @@
  {
   "method": "GET",
   "path": "/slash-releases",
-  "params": "query names (1, optional)",
+  "params": "none",
   "auth": "none",
-  "returns": "200 JSON { node, starts: [{ start, height, round_id, proof_id, node, bond, release?, fallback?, carried[] }] }, with names=1 { node, starts: [{ start, height }] }",
-  "purpose": "Every slash start this seat has read (the newest 64), each with what /slash-release answers for it. With `names=1` only the start and its height, for the newest 1024: a seat that missed one reads it off its own chain from there (kanban #6134).",
+  "returns": "200 JSON { node, starts: [{ start, height, round_id, proof_id, node, bond, release?, fallback?, carried[] }] }",
+  "purpose": "Every slash start this seat has read (the newest 64), each with what /slash-release answers for it.",
   "audience": "operator/monitoring",
   "line": 20039,
   "summary": "Every start this seat has read",
-  "query": [
-   {
-    "name": "names",
-    "required": false,
-    "type": "string",
-    "description": "1: only each start and its height."
-   }
-  ],
+  "query": [],
   "body": null,
   "responses": [
    {

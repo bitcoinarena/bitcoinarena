@@ -45,6 +45,7 @@ import { tipHeaderView } from './tip-view.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
 import { bitcoindRpc, chainSources, blocksOver, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
 import { openArenaIndex, syncArenaIndex, indexServesCensus, displayHash } from './arena-index.js';
+import { startsAmong } from './slash-starts.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 import { chainBeacon } from './beacon-source.js';
 import { lightningFromEnv } from './node-start.js';
@@ -461,6 +462,22 @@ if (url) {
       }
     }
     return blocksOver(call, from, to, { cache: blocksKept });
+  };
+  // THE TRANSACTIONS OF A SLASH START'S SHAPE IN THE BLOCKS `from`..`to` (kanban #6134, slash-starts.js): a seat lists the starts it missed off its own chain, so no peer names one to it.
+  // Out of the index where it serves a census of those heights and holds them under bitcoind's own block at `to`: it keeps every spend of a bond, so this is one query. Else out of whole
+  // blocks, from blocksKept or read into it, resting the minute after a failed block read as every block reader does. Throws where the blocks are not to be had. Its own failed read gives
+  // the other readers no minute of rest: a seat on a pruned node, which fails here at every asking, must not hold its own census reads up by it.
+  let startsFailed = null;             // { atMs, error }: this reader's last failed block read
+  const slashStartsIn = async (from, to) => {
+    if (arenaIndex && indexServesCensus(arenaIndex.network, from) && from >= arenaIndex.firstHeight) {
+      const top = arenaIndex.top(), held = top && top.height >= to ? arenaIndex.headerAt(to) : null;
+      const kept = held && String(await call('getblockhash', [to])) === displayHash(held.hash) ? arenaIndex.range(from, to, { check: false }) : null;
+      if (kept && kept.ok) return startsAmong(kept.transactions.filter((t) => t.kinds.includes('spend')));
+    }
+    if (startsFailed && Date.now() - startsFailed.atMs < blockRestMs) throw startsFailed.error;
+    if (Date.now() - blocksFailedAtMs < blockRestMs) throw new Error('a block read failed less than a minute ago');
+    const view = await blocksOver(call, from, to, { cache: blocksKept }).catch((error) => { startsFailed = { atMs: Date.now(), error }; throw error; });
+    return startsAmong(view.blocks.flatMap((b, i) => b.transactions.map((raw) => ({ height: from + i, raw }))));
   };
   // THE CHAIN'S CENSUS AT A HEIGHT, KEPT ACROSS A RESTART (2026-10-20: "the bonds take a long time to show up, if they show up at all";
   // measured all day: a restarted seat read 2,017 blocks again for every census height it was asked - minutes under load, while its
@@ -964,7 +981,7 @@ if (url) {
         if (got.ok) { evidenceKept.set(name, got); if (evidenceKept.size > 8) evidenceKept.delete(evidenceKept.keys().next().value); }
         return got;
       };
-      options.censusKey = { scan: censusKeyScan, network: net, networkId, firstHeight: here, foundingWindow, censusConfirmations, tipHeight, blockHashAt, censusEntriesAt, censusEvidenceAt,
+      options.censusKey = { scan: censusKeyScan, network: net, networkId, firstHeight: here, foundingWindow, censusConfirmations, tipHeight, blockHashAt, censusEntriesAt, censusEvidenceAt, startsIn: slashStartsIn,
         rawTxAt: async (height, txid) => fromHex(String(await call('getrawtransaction', [txid, 0, await blockHashAt(height)]))),
         post: createCensusKeyPoster({ call, walletCall: wallets, env: process.env }), feeCoin: createFeeCoin({ call, walletCall: wallets, env: process.env }), everyMs: Number(process.env.ARENA_CENSUS_KEY_EVERY_MS || 10000) };
     }

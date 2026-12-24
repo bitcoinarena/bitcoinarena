@@ -78,7 +78,7 @@ export const roundBonds = (db, rid) => [...db.prepare('SELECT * FROM slash_holds
  */
 export function createSlashKeep({ db, secAt, readSpender, holdLeft, escrowLeft, log }) {
   for (const col of ['closed INTEGER', 'emptied INTEGER', 'over INTEGER']) { try { db.exec(`ALTER TABLE slash_holds ADD COLUMN ${col}`); } catch { /* there already */ } }
-  // A START WHOSE ROW HAS GONE: enough to find its table by its round, and to know it when a peer still names it
+  // A START WHOSE ROW HAS GONE: enough to find its table by its round, and to know it when this seat lists its chain for starts again (slash-starts.js)
   const entryBytes = slashEntryBytes(db);
   db.exec('CREATE TABLE IF NOT EXISTS slash_ended (start TEXT PRIMARY KEY, height INTEGER NOT NULL, round_id TEXT, proof_id TEXT, node TEXT NOT NULL)');
 

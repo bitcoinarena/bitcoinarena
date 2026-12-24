@@ -16,7 +16,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { tweakPoint } from '../src/curve.js';
 import { createSlashRelease } from '../src/slash-release-run.js';
 import { KEPT_FOR_GOOD, keptUntil, slashEntryBytes } from '../src/slash-keep.js';
-import { createSlashStarts } from '../src/slash-starts.js';
+import { createSlashStarts, startsAmong } from '../src/slash-starts.js';
 import { askInTurn } from '../src/peer-read.js';
 import { openStore } from '../src/store.js';
 import { pruneRelayed, pruneTranscripts, pruneUnusedRounds } from '../src/transcript-prune.js';
@@ -33,10 +33,10 @@ const txOf = (inputs, outputs, witnesses = inputs.map(() => [new Uint8Array(64)]
   return { raw, tx: parseTransaction(raw), txid: display(parseTransaction(raw).txid) };
 };
 
-/** One chain: `mine(...txs)` puts them in the next block, `back(n)` takes the last n blocks away. */
+/** One chain: `mine(...txs)` puts them in the next block, `back(n)` takes the last n blocks away. `pruned`: why its node hands out no block; `scanned`: how far the seat's scan of the census keys has come. */
 function chainAt(height) {
   const blocks = [], c = {
-    first: height + 1, get tip() { return height + blocks.length; }, read: [],
+    first: height + 1, get tip() { return height + blocks.length; }, read: [], pruned: null, scanned: Infinity,
     mine: (...txs) => { blocks.push(txs); return c.tip; }, skip: (to) => { while (c.tip < to) c.mine(); }, back: (n) => blocks.splice(-n),
     all: (to = c.tip) => blocks.flatMap((txs, i) => txs.map((t) => ({ ...t, height: height + 1 + i }))).filter((t) => t.height <= to),
     spender: (txid, vout, to) => c.all(to).find((t) => t.tx.inputs.some((i) => display(i.previousTxid) === txid && i.previousVout === vout)),
@@ -59,9 +59,9 @@ const bondOf = (n, node = person(40 + n)) => {
 };
 const spendHold = (start) => txOf([[start.txid, 0]], [{ value: BOND - 500n, script: p2tr(0x76) }]);
 
-/** Seats beside one chain. `census(h)` is what main.js censusEntriesAt answers: each bond unspent or started at that height. */
+/** Seats beside one chain. `censusOf(h)` is what main.js censusEntriesAt answers: each bond unspent or started at that height; `startsIn` what it lists off whole blocks. */
 function seatsOn(c, bonds, { seats = range(3).map((i) => person(1 + i)), doors = new Map(), store = () => new DatabaseSync(':memory:') } = {}) {
-  const urlOf = (k) => `http://seat-${k}`, runs = new Map(), dbs = new Map(), asked = [], logs = [], censusReads = [];
+  const urlOf = (k) => `http://seat-${k}`, runs = new Map(), dbs = new Map(), asked = [], logs = [], censusReads = [], listed = [];
   const censusOf = (h) => [...bonds.flatMap(({ made, node }) => {
     if (!c.all(h).some((t) => t.txid === made.txid)) return [];
     const by = c.spender(made.txid, 1, h), hold = by && !c.spender(by.txid, 0, h) && by.tx.outputs[0].value === BOND ? { txid: toHex(by.tx.txid), vout: 0, height: by.height } : null;
@@ -72,20 +72,21 @@ function seatsOn(c, bonds, { seats = range(3).map((i) => person(1 + i)), doors =
     asked.push([k, u.pathname]);
     if (doors.has(k)) return answer(doors.get(k)(u));
     if (!runs.has(k)) return answer({}, 404);
-    if (u.pathname === '/slash-releases') return answer({ node: k, starts: u.searchParams.get('names') === '1' ? runs.get(k).startsNamed() : runs.get(k).list() });
+    if (u.pathname === '/slash-releases') return answer({ node: k, starts: runs.get(k).list() });
     return u.pathname === '/slash-release' ? answer(runs.get(k).served(u.searchParams.get('start'))) : answer({}, 404);
   };
   const start = (p) => {
     if (!dbs.has(p.hex)) dbs.set(p.hex, store());
     runs.set(p.hex, createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db: dbs.get(p.hex), tweakPoint, tipHeight: async () => c.tip, entriesAtTip: async () => censusOf(c.tip),
-      entriesAt: async (h) => { censusReads.push(h); return censusOf(h); }, rawTx: c.rawTx, txOut: c.txOut, unspent: async (t, v) => !!(await c.txOut(t, v)), spenderOf: c.spenderOf,
+      startsIn: async (from, to) => { listed.push([from, to]); if (c.pruned) throw new Error(c.pruned); return startsAmong(c.all(to).filter((t) => t.height >= from)); },
+      entriesAt: async (h) => { censusReads.push(h); return h > c.scanned ? null : censusOf(h); }, rawTx: c.rawTx, txOut: c.txOut, unspent: async (t, v) => !!(await c.txOut(t, v)), spenderOf: c.spenderOf,
       fetchProof: async (id) => bonds.find((b) => toHex(b.proofId) === toHex(id))?.proofBytes ?? null, judge: Object.assign(async () => ({ verdict: null, why: 'not judged here' }), { read: () => ({ ok: true, roundId: ROUND, contract: { censusHeight: 90 } }) }),
       panelsOf: () => ({ ok: false }), lossesFor: async () => ({ ok: false }), send: async () => { throw new Error('nothing is sent here'); }, urlOf, fetchFn, log: (l) => logs.push(l) }));
   };
   for (const p of seats) start(p);
   const rows = (p) => dbs.get(p.hex).prepare('SELECT start, height, round_id FROM slash_holds ORDER BY start').all().map((r) => [r.start, r.height, r.round_id]);
-  return { seats, start, rows, asked, logs, censusReads, db: (p) => dbs.get(p.hex), run: (p) => runs.get(p.hex),
-    /** A pass, and what it asked the peers for beside it. */
+  return { c, seats, start, rows, asked, logs, censusReads, listed, db: (p) => dbs.get(p.hex), run: (p) => runs.get(p.hex),
+    /** A pass, and the listing of the chain beside it. */
     pass: async (list = seats) => { for (const p of list) { await runs.get(p.hex).pass(); await runs.get(p.hex).readMissed(); } } };
 }
 /** A bond at block 101, started by filer 1 at block 110. */
@@ -118,7 +119,7 @@ test('#6243: another filer\'s start mined in its place takes the row\'s place, a
     if (spent) c.mine(spendHold(other));
     c.mine();
     await w.pass();
-    // WITH THE HOLD SPENT THE CENSUS NAMES IT NO MORE: the old row goes, and the new start comes from a peer that saw it (below)
+    // WITH THE HOLD SPENT THE CENSUS NAMES IT NO MORE: the old row goes, and the new start is listed off the chain once a round asks (below)
     for (const p of w.seats) assert.deepEqual(w.rows(p), spent ? [] : [[other.txid, 110, RID]], `spent ${spent}`);
     if (spent) continue;
     c.back(2); c.mine(); c.mine(); c.mine();
@@ -149,113 +150,135 @@ test('a seat that cannot read what spent the bond keeps the row as it is', async
   assert.deepEqual(w.rows(p), [[first.txid, 110, RID]]);
 });
 
-test('a seat with empty tables gets the starts it missed from a peer, spent holds too, and reads each off its own chain', async () => {
-  for (const spent of [false, true]) {
-    const { c, w, bond, first } = await started({ spent });
-    const late = person(20), fresh = seatsOn(c, spent ? [bond] : [], { seats: [late], doors: new Map([[w.seats[0].hex, () => ({ starts: w.run(w.seats[0]).startsNamed() })]]) });
-    await fresh.pass();
-    assert.deepEqual(fresh.rows(late), spent ? [[first.txid, 110, RID]] : [], spent ? 'the hold is spent and in no census at the tip' : 'a bond its own census does not know is none');
-  }
-});
-
-test('what a dishonest peer names writes no row, costs one census a liar an asking, and hides no start an honest one names', async () => {
-  const { c, w, bond, first } = await started({ spent: true });
+// ---- THE STARTS A SEAT MISSED (slash-starts.js): listed off its own chain, held against its own census; no peer names one ----
+/**
+ * Two bonds of the round, made at block 101. The first is started at 110 and its hold spent at 111: it lived one block, and no census but block 110's shows it. The second is started at
+ * 112. Block 113 has a transaction that is no start and one of a start's shape that spends no bond. Then a seat with a new store, beside peers that answer as `doors` say.
+ */
+function missed(doors = new Map()) {
+  const c = chainAt(100), [a, b] = [bondOf(1), bondOf(2)], first = a.startBy(1), second = b.startBy(1), late = person(20);
   const plain = txOf([[toHex(b32(0xee)), 0]], [{ value: 5n, script: p2tr(3) }]);
-  const forged = txOf([[toHex(b32(0xef)), 0]], [{ value: BOND, script: p2tr(0x75) }, arbitrationCommitment(bond.proofId, 100, new TextEncoder().encode('arena'))], [[new Uint8Array(64), new Uint8Array(65), slashStartLeaf(person(66).key, census.key), new Uint8Array(65)]]);
-  c.mine(plain, forged);
-  const lies = [null, 7, { start: 'zz', height: 1 }, { start: 'aa'.repeat(32), height: -1 }, { start: 'aa'.repeat(32), height: 1e9 }, { start: plain.txid, height: c.tip }, { start: forged.txid, height: c.tip }, { start: first.txid, height: 105 },
-    ...range(500).map((i) => ({ start: toHex(taggedHash('ARENA/test/Lie', Uint8Array.of(i & 255, i >> 8))), height: 110 }))];
-  const late = person(20), liars = range(8).map((i) => person(21 + i).hex), honest = w.seats[0].hex;
-  const fresh = seatsOn(c, [bond], { seats: [late], doors: new Map([...liars.map((k) => [k, () => ({ starts: lies })]), [honest, () => ({ starts: w.run(w.seats[0]).startsNamed() })]]) });
-  await fresh.pass();
-  assert.deepEqual(fresh.rows(late), []);
-  assert.ok(fresh.censusReads.length >= 1 && fresh.censusReads.length <= liars.length, `${fresh.censusReads.length} censuses read for eight liars with 503 made-up starts each`);
-  c.skip(c.tip + 6); await fresh.pass();
-  assert.deepEqual(fresh.rows(late), [[first.txid, 110, RID]], 'the ninth peer is asked the next time');
-});
-
-test('an older seat, which answers with all it built, names its starts just as well', async () => {
-  const { c, w, bond, first } = await started({ spent: true });
-  const late = person(20), fresh = seatsOn(c, [bond], { seats: [late], doors: new Map([[w.seats[0].hex, () => ({ node: 'x', starts: w.run(w.seats[0]).list() })]]) });
-  await fresh.pass();
-  assert.deepEqual(fresh.rows(late), [[first.txid, 110, RID]]);
-});
-
-test('a peer that does not answer holds no pass up', async () => {
-  const { c, w, bond } = await started();
-  const fresh = seatsOn(c, [bond], { seats: [person(20)], doors: new Map([[w.seats[0].hex, () => new Promise(() => {})]]) });
-  await fresh.run(fresh.seats[0]).pass();
-  assert.ok(fresh.asked.some(([, path]) => path === '/slash-releases'), 'asked, and not waited for');
-  assert.equal(fresh.rows(fresh.seats[0]).length, 1, 'the start its own census names is read');
-});
-
-// ---- MAY THIS SEAT LACK A START (slash-starts.js lacksStart): one peer that names it is enough, and the chain answers ----
-const WAITS = /peers have not told it yet/, UNHELD = /has not held against its own chain yet/, UNREAD = /cannot read off its own chain/;
-const named = (i, height = 110 + i) => ({ start: toHex(b32(0xa0 + i)), height }), S = named(0);
-const peersOf = (n, naming, says = [S]) => new Map(range(n).map((i) => [`p${i}`, i < naming ? says : []]));
-/** This seat's census of a block: the bonds those starts started in it. */
-const shows = (...starts) => async (h) => starts.filter((s) => s.height === h).map((s) => ({ advert: {}, hold: { txid: toHex(fromHex(s.start).reverse()), height: h } }));
-/** A seat beside peers that each name a list (a function: what it names now; null: no answer), asked at each of `tips`. `census(height, nth read)` is its own; a start it shows gets its row. */
-async function asks(lists, { rows = [], tips = [600], census = async () => null } = {}) {
-  const db = new DatabaseSync(':memory:'), logs = [], reads = [];
-  db.exec('CREATE TABLE slash_holds (start TEXT PRIMARY KEY, height INTEGER, over INTEGER); CREATE TABLE slash_ended (start TEXT PRIMARY KEY, height INTEGER); CREATE TABLE slash_confirmed (start TEXT PRIMARY KEY)');
-  const row = (table, start, height) => db.prepare(`INSERT INTO ${table} (start, height) VALUES (?, ?)`).run(start, height);
-  for (const [table, s] of rows) row(table, s.start, s.height);
-  const s = createSlashStarts({ me: 'me', db, tipHeight: async () => tips[0], txOut: async () => null, entriesAt: async (h) => { reads.push(h); return census(h, reads.length); }, peers: () => ['me', ...lists.keys()], urlOf: (k) => `http://${k}`,
-    readStart: async (e) => { row('slash_holds', toHex(fromHex(e.hold.txid).reverse()), e.hold.height); }, log: (l) => logs.push(l),
-    getJson: async (url) => { const said = lists.get(new URL(url).host); if (!said) throw new Error('no answer'); return { starts: typeof said === 'function' ? said() : said }; } });
-  const before = s.lacksStart(100, 200, tips[0]);
-  for (const tip of tips) await s.readMissed(tip);
-  return { before, lacks: (from = 100, to = 200, tip = tips.at(-1)) => s.lacksStart(from, to, tip), logs, reads, held: () => db.prepare('SELECT start FROM slash_holds ORDER BY height').all().map((r) => r.start) };
+  const forged = txOf([[toHex(b32(0xef)), 0]], [{ value: BOND, script: p2tr(0x75) }, arbitrationCommitment(a.proofId, 100, new TextEncoder().encode('arena'))], [[new Uint8Array(64), new Uint8Array(65), slashStartLeaf(person(66).key, census.key), new Uint8Array(65)]]);
+  c.mine(a.made, b.made, first.coin, second.coin); c.skip(109); c.mine(first); c.mine(spendHold(first)); c.mine(second); c.mine(plain, forged); c.skip(125);
+  const w = seatsOn(c, [a, b], { seats: [late], doors });
+  return { c, w, late, first, second, forged, rows: () => w.rows(late), lacks: (from = 90, to = 112) => w.run(late).lacksStart(from, to) };
 }
+const inOrder = (...rows) => rows.sort((x, y) => (x[0] < y[0] ? -1 : 1));
+const NOT_LISTED = /this seat has not read its own chain for the slash starts of blocks 90 to \d+ yet/, NOT_READ = /the slash start [0-9a-f]{16} of block \d+ is not read here yet/;
+const namesNoStart = (w) => assert.ok(w.asked.every(([, path]) => path !== '/slash-releases'), 'no peer is asked which starts there are');
 
-test('a seat waits until its peers have answered, and again when their lists are older than 12 blocks', async () => {
-  const quiet = await asks(peersOf(8, 0));
-  assert.match(quiet.before, WAITS);
-  assert.deepEqual([quiet.lacks(), quiet.lacks(100, 200, 612)], [null, null]);
-  assert.match(quiet.lacks(100, 200, 613), WAITS, 'a machine that slept');
-  assert.match((await asks(peersOf(8, 8, null), { tips: [600, 606, 612] })).lacks(), WAITS, 'however often nobody answers');
-  assert.equal((await asks(peersOf(1, 0))).lacks(), null, 'the only peer there is');
-  const alone = await asks(new Map());
-  assert.match(alone.before, WAITS, 'before the first pass it does not know its peers');
-  assert.equal(alone.lacks(), null, 'nobody to ask');
+test('a seat with a new store lists the starts it missed off its own chain once a round asks, one whose hold lived a single block too', async () => {
+  const { w, first, second, rows, lacks } = missed();
+  await w.pass();
+  assert.deepEqual([rows(), w.listed], [[[second.txid, 112, RID]], []], 'the census at the tip shows the second alone, and no block is listed before a round asks');
+  assert.match(await lacks(), NOT_LISTED);
+  assert.deepEqual(w.listed, [], 'not at the asking, where it is more than the last blocks');
+  await w.pass();
+  assert.deepEqual([await lacks(), rows(), w.listed, w.censusReads], [null, inOrder([first.txid, 110, RID], [second.txid, 112, RID]), [[90, 119]], [110, 113]], 'one read of the chain, and a census for each block with a start it had no row of');
+  for (const h of [126, 127]) { w.c.skip(h); await w.pass(); }
+  assert.deepEqual([await lacks(90, 127), w.listed, w.censusReads], [null, [[90, 119], [120, 120], [121, 121], [122, 127]], [110, 113]], 'then a block a block, the last six at the asking, and no census more');
+  namesNoStart(w);
 });
 
-test('a start that one peer of eight names stops this seat until its own chain shows it; silence of the others proves nothing', async () => {
-  for (const naming of [1, 3, 8]) {
-    const blind = await asks(peersOf(8, naming));
-    assert.match(blind.lacks(), UNREAD, `${naming} of 8 name it, and this seat's census of that block cannot be read`);
-    assert.equal(blind.lacks(111, 200), null, 'one that started at another time is of no matter');
-    assert.equal(blind.logs.filter((l) => UNREAD.test(l)).length, 1, 'said once in the log');
-    const sees = await asks(peersOf(8, naming), { census: shows(S) });
-    assert.deepEqual([sees.lacks(), sees.held(), sees.reads], [null, [S.start], [110]], `${naming} of 8: read once, and its row is there`);
-  }
-  for (const table of ['slash_holds', 'slash_ended']) assert.equal((await asks(peersOf(8, 8), { rows: [[table, S]] })).lacks(), null, table);
+test('no list of a peer decides anything: wrong heights, made-up starts, silence, 3 of 8 and all of them leave every answer, row and read as with no peer at all', async () => {
+  const peers = range(8).map((i) => person(21 + i).hex), ref = missed(), silent = () => { throw new Error('no answer'); };
+  const lies = { starts: [null, 7, { start: 'zz', height: 1 }, { start: ref.first.txid, height: 105 }, { start: ref.second.txid, height: 300 }, { start: ref.forged.txid, height: 113 },
+    ...range(500).map((i) => ({ start: toHex(taggedHash('ARENA/test/Lie', Uint8Array.of(i & 255, i >> 8))), height: 100 + (i % 20) }))] };
+  /** What a new seat answers, keeps and reads beside peers that answer so. */
+  const read = async (doors = new Map()) => {
+    const m = missed(doors);
+    await m.w.pass();
+    const before = await m.lacks();
+    await m.w.pass();
+    namesNoStart(m.w);
+    return [before, await m.lacks(), m.rows(), m.w.listed, m.w.censusReads];
+  };
+  const alone = await read();
+  assert.deepEqual(alone.slice(1), [null, inOrder([ref.first.txid, 110, RID], [ref.second.txid, 112, RID]), [[90, 119]], [110, 113]]);
+  const ways = { 'all 8 lie': () => () => lies, '3 of 8 lie': (i) => () => (i < 3 ? lies : { starts: [] }), 'nobody answers': () => silent, 'all 8 name nothing': () => () => ({ starts: [] }) };
+  for (const [name, door] of Object.entries(ways)) assert.deepEqual(await read(new Map(peers.map((k, i) => [k, door(i)]))), alone, name);
 });
 
-test('a start the chain refuses stops nothing, however many name it, and whoever names one loses what else he named', async () => {
-  const all = await asks(peersOf(8, 8), { census: async () => [] });
-  assert.deepEqual([all.lacks(), all.held(), all.reads], [null, [], [110]], 'eight name it; one census says no for all of them');
-  const lies = range(1000).map((i) => ({ start: toHex(taggedHash('ARENA/test/Lie', Uint8Array.of(i & 255, i >> 8))), height: 100 + (i % 100) })), T = named(7, 150);
-  const mixed = await asks(new Map([['liar', lies], ['honest', [T]], ...range(6).map((i) => [`p${i}`, []])]), { census: shows(T) });
-  assert.deepEqual([mixed.lacks(), mixed.held(), mixed.reads.length], [null, [T.start], 2], 'a thousand made-up starts cost one census, and the true one beside them is read in the same asking');
-  let asked = 0;
-  const fresh = () => { asked++; return range(1000).map((i) => ({ start: toHex(taggedHash('ARENA/test/Lie2', Uint8Array.of(asked, i & 255, i >> 8))), height: 100 + (i % 100) })); };
-  const again = await asks(new Map([['liar', fresh], ...range(7).map((i) => [`p${i}`, []])]), { census: async () => [], tips: [600, 606, 612, 618] });
-  assert.deepEqual([again.lacks(), again.reads.length], [null, 4], 'new made-up starts at every asking: one census an asking, and nothing waits between two askings');
+test('a start found while the scan of the census keys is behind its block is not taken for none: the seat waits, says so once, and reads it when the scan is there', async () => {
+  const { c, w, first, second, rows, lacks } = missed();
+  await w.pass();
+  c.scanned = 105;
+  await lacks();
+  for (let i = 0; i < 3; i++) await w.pass();
+  assert.match(await lacks(), new RegExp(`this seat cannot read the slash start ${first.txid.slice(0, 16)} of block 110 yet: its scan of the census keys has not come that far`));
+  assert.equal(await lacks(111, 112), null, 'a start of another time is of no matter');
+  assert.deepEqual([rows(), w.logs.filter((l) => l.includes(`cannot read the slash start ${first.txid.slice(0, 16)}`)).length], [[[second.txid, 112, RID]], 1]);
+  c.scanned = Infinity;
+  await w.pass();
+  assert.deepEqual([await lacks(), rows()], [null, inOrder([first.txid, 110, RID], [second.txid, 112, RID])]);
 });
 
-test('what a peer named stays until it is read: the fifth start of a list, and one whose block could not be read the first time', async () => {
-  const five = range(5).map((i) => named(i)), one = (tips) => asks(new Map([['knows', five], ...range(7).map((i) => [`p${i}`, []])]), { census: shows(...five), tips });
-  const first = await one([600]);
-  assert.deepEqual([first.held(), first.reads], [five.slice(0, 4).map((s) => s.start), [110, 111, 112, 113]], 'four of one peer at an asking');
-  assert.match(first.lacks(), UNHELD, 'the fifth is named and not read: nothing of its time is signed');
-  assert.equal(first.lacks(100, 113), null);
-  const second = await one([600, 606]);
-  assert.deepEqual([second.lacks(), second.held().length, second.reads.length], [null, 5, 5]);
-  const late = (tips) => asks(peersOf(8, 1), { census: (h, nth) => (nth === 1 ? null : shows(S)(h)), tips });
-  assert.match((await late([600])).lacks(), UNREAD);
-  assert.deepEqual([(await late([600, 606])).lacks(), (await late([600, 606])).held()], [null, [S.start]], 'read again 6 blocks later');
+test('a start a reorg takes off stops nothing once it is gone, and mined again it is read where it is then', async () => {
+  const c = chainAt(100), bond = bondOf(1), first = bond.startBy(1), late = person(20);
+  c.mine(bond.made, first.coin); c.skip(109); c.mine(first); c.mine(spendHold(first)); c.skip(113);
+  const w = seatsOn(c, [bond], { seats: [late] }), lacks = (to) => w.run(late).lacksStart(90, to);
+  assert.match(await lacks(113), NOT_LISTED);
+  await w.pass();
+  assert.match(await lacks(113), NOT_READ, 'found in the last blocks, at the asking');
+  c.back(4); c.skip(113);
+  await w.pass();
+  assert.deepEqual([await lacks(113), w.rows(late)], [null, []], 'the census of block 110 shows no started bond any more');
+  c.mine(first); c.mine(spendHold(first));
+  assert.match(await lacks(115), NOT_READ);
+  await w.pass();
+  assert.deepEqual([await lacks(115), w.rows(late)], [null, [[first.txid, 114, RID]]]);
+});
+
+test('a seat whose Bitcoin node does not hand out the blocks takes no start it could not look for as none: it waits, says why once, and goes on when it can read them', async () => {
+  const { c, w, first, second, rows, lacks } = missed(), PRUNED = 'Block not available (pruned data)';
+  c.pruned = PRUNED;
+  for (let i = 0; i < 3; i++) { await lacks(); await w.pass(); }
+  assert.match(await lacks(), /this seat cannot read its own chain for the slash starts of blocks 90 to 112 \(Block not available \(pruned data\)\): it signs nothing of that round until its Bitcoin node hands those blocks out/);
+  assert.deepEqual([rows(), w.logs.filter((l) => /cannot read the blocks 90 to 119 of its own chain for slash starts/.test(l)).length], [[[second.txid, 112, RID]], 1]);
+  c.pruned = null;
+  await w.pass();
+  assert.deepEqual([await lacks(), rows()], [null, inOrder([first.txid, 110, RID], [second.txid, 112, RID])]);
+  c.pruned = PRUNED;
+  assert.match(await lacks(90, 125), /this seat cannot read the blocks 120 to 125 of its own chain for slash starts \(Block not available/, 'the last blocks, read at the asking, alike');
+  c.pruned = null;
+  assert.equal(await lacks(90, 125), null);
+});
+
+/** The starts module alone, beside a chain that is a list of { start, height } and a census that shows `shown` of them. */
+function lister({ chain, shown = chain, ended = [] }) {
+  const db = new DatabaseSync(':memory:'), listed = [], censuses = [];
+  db.exec('CREATE TABLE slash_holds (start TEXT PRIMARY KEY, height INTEGER); CREATE TABLE slash_ended (start TEXT PRIMARY KEY, height INTEGER)');
+  const row = (table, s) => db.prepare(`INSERT INTO ${table} (start, height) VALUES (?, ?)`).run(s.start, s.height);
+  ended.forEach((s) => row('slash_ended', s));
+  const s = createSlashStarts({ db, tipHeight: async () => 0, txOut: async () => null, startsIn: async (from, to) => { listed.push([from, to]); return chain.filter((x) => x.height >= from && x.height <= to); },
+    entriesAt: async (h) => { censuses.push(h); return shown.filter((x) => x.height === h).map((x) => ({ advert: {}, hold: { txid: toHex(fromHex(x.start).reverse()), height: h } })); },
+    readStart: async (e) => { row('slash_holds', { start: toHex(fromHex(e.hold.txid).reverse()), height: e.hold.height }); } });
+  return { ...s, listed, censuses, held: () => db.prepare('SELECT start FROM slash_holds ORDER BY height').all().map((r) => r.start) };
+}
+const at = (i, height) => ({ start: toHex(taggedHash('ARENA/test/Start', Uint8Array.of(i & 255, i >> 8))), height });
+
+test('a long range is listed 288 blocks at a read; a thousand made-up starts in one block cost one census; an ended start costs none; a lower block asked about later is listed too', async () => {
+  const S = at(1, 110), over = at(2, 120), T = at(3, 997), fakes = range(1000).map((i) => at(10 + i, 150)), nine = range(9).map((i) => at(2000 + i, 400 + i));
+  const s = lister({ chain: [S, over, ...fakes, ...nine, T], shown: [S, over, ...nine, T], ended: [over] });
+  assert.match(await s.lacksStart(100, 997), /has not read its own chain for the slash starts of blocks 100 to 997 yet/);
+  await s.readMissed(1000);
+  assert.deepEqual([s.listed, s.censuses, s.held().length], [[[100, 387], [388, 675], [676, 963], [964, 994]], [110, 150, ...range(6).map((i) => 400 + i)], 7], 'eight censuses a pass');
+  assert.match(await s.lacksStart(100, 997), /the slash start [0-9a-f]{16} of block 40[67] is not read here yet/);
+  assert.equal(await s.lacksStart(100, 405), null, 'what is read is enough for a round that closed before');
+  await s.readMissed(1000);
+  assert.deepEqual([await s.lacksStart(100, 997), s.held().length, s.censuses.slice(8)], [null, 11, [406, 407, 408, 997]], 'the one of block 997 was found at the asking, in the last blocks');
+  assert.match(await s.lacksStart(50, 997), /blocks 50 to 997 yet/);
+  await s.readMissed(1000);
+  assert.deepEqual([await s.lacksStart(50, 997), s.listed.at(-1)], [null, [995, 997]]);
+  assert.ok(s.listed.some(([from, to]) => from === 50 && to === 99));
+});
+
+test('whole blocks are read for a start by its leaf: the start and what has its shape, nothing else', () => {
+  const bond = bondOf(1), start = bond.startBy(1), forged = txOf([[toHex(b32(0xef)), 0]], [{ value: 1n, script: p2tr(0x75) }], [[new Uint8Array(64), slashStartLeaf(person(66).key, census.key), new Uint8Array(33)]]);
+  const untaproot = txOf([[toHex(b32(0xe1)), 0]], [{ value: 1n, script: fromHex(`0014${'11'.repeat(20)}`) }], [[new Uint8Array(64), slashStartLeaf(person(66).key, census.key), new Uint8Array(33)]]);
+  const noLeaf = txOf([[toHex(b32(0xe2)), 0]], [{ value: 1n, script: p2tr(0x75) }], [[new Uint8Array(64), new Uint8Array(68).fill(68), new Uint8Array(33)]]);
+  const txs = [bond.made, start.coin, start, spendHold(start), forged, untaproot, noLeaf].map((t, i) => ({ height: 200 + i, raw: t.raw }));
+  assert.deepEqual(startsAmong(txs), [{ start: start.txid, height: 202 }, { start: forged.txid, height: 204 }]);
 });
 
 // ---- UNTIL WHEN (slash-keep.js; the closings' own moments: slash-held-run.test.js) ----

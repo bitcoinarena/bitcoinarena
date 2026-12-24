@@ -8334,17 +8334,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (slashStarter) await slashStarter.sweep().catch((e) => console.error(`[slash] the repaid fee was not swept: ${e.message}`));
     } finally { ownPassing = false; }
   };
-  // A PROOF FETCHED BY ITS HASH, from this seat's relay or any seat of the census: the bytes that hash to it are the proof, so the first that do are all there is to read (kanban #1065)
+  // A PROOF FETCHED BY ITS HASH, from this seat's relay or any seat of the census: the bytes that hash to it are the proof, so the first that do are all there is to read (kanban #1065). `first()` answers the doors asked before the census' turn: who signed a slash's start has its proof (kanban #6134)
   const proofAsked = askInTurn(32);
-  const proofBytesFetched = async (id) => {
+  const proofBytesFetched = async (id, first = null) => {
     const idHex = toHex(id), held = round.relayGet(Buffer.from(idHex, 'hex'));
     if (held && toHex(fraudProofHash(held)) === idHex) return held;
     if (!censusUrls) await entriesAtTipForStart().catch(() => null);
-    const got = await proofAsked(censusUrls || [], async (u) => {
-      const r = await fetch(`${u}/slash/${idHex}`, { signal: AbortSignal.timeout(8000) });
-      const bytes = r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+    const ask = async (u) => {
+      const r = await fetch(`${u}/slash/${idHex}`, { signal: AbortSignal.timeout(8000) }), bytes = r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
       return bytes && toHex(fraudProofHash(bytes)) === idHex ? bytes : null;
-    });
+    };
+    const before = first ? (await first().catch(() => [])).slice(0, 16) : [], got = await askInTurn(16)(before, ask) || await proofAsked((censusUrls || []).filter((u) => !before.includes(u)), ask);
     if (got) { round.relayPut(Buffer.from(idHex, 'hex'), got); return got; }
     console.log(`[hold] no seat serves proof ${idHex.slice(0, 16)}`);
     return null;
@@ -8597,8 +8597,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   slashRelease = holdWatch ? createSlashRelease({ servedFilePayoutOf: (p, escrowMsat, paid, o) => servedFilePayoutDueHere(p, escrowMsat, paid, o),
     chainTimeAt: typeof blockTimeAt === 'function' ? blockTimeAt : null, asker: censusAsker, key: round.pubkey, secret: round.identity.secret, networkId: censusKey.networkId, clocks: holdClocksOf(censusKey.networkId), db: round.db, tweakPoint,
-    tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, entriesAt: censusKey.censusEntriesAt, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
-    fetchProof: (id) => proofBytesFetched(id), judge: judgeProofBytes, panelsOf: (contract, rid) => roster.slashPanelsFor(rid, { posted: contract }), seatsOf: async (contract, rid) => roundSeatKeys(contract, rid),
+    tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, startsIn: censusKey.startsIn, entriesAt: async (h) => (censusKey.scan.scannedTo() >= h ? censusKey.censusEntriesAt(h) : null), rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
+    fetchProof: (id, first) => proofBytesFetched(id, first), judge: judgeProofBytes, panelsOf: (contract, rid) => roster.slashPanelsFor(rid, { posted: contract }), seatsOf: async (contract, rid) => roundSeatKeys(contract, rid),
     lossesFor: slashLossesFor, lossesOn: slashLossesOver, roundRules: (contract, rid) => { const f = pluginForRound(contract, hosted); return { committee: roundSeatKeys(contract, rid).map(fromHex), headToHead: f.ok && f.headToHead === true }; },
     spenderOf: chainSpenderOf, ownProofs: async (contract, rid) => entryProofsOf((ownAuditRun(rid) || { entries: [] }).entries, lockSets.certified(rid)), handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
     portFor: (fid) => portOfFederation(fromHex(fid)), scriptOf: (address) => addressScript(address, HRP_OF[censusKey.network] || 'tb'),
@@ -21245,7 +21245,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!/^[0-9a-f]{64}$/.test(start)) return text(res, 400, 'name a start: ?start=<its txid>');
         return json(res, 200, slashRelease.served(start));
       }
-      if (slashRelease && req.method === 'GET' && url.pathname === '/slash-releases') return json(res, 200, { node: toHex(round.pubkey), starts: url.searchParams.get('names') === '1' ? slashRelease.startsNamed() : slashRelease.list() });
+      if (slashRelease && req.method === 'GET' && url.pathname === '/slash-releases') return json(res, 200, { node: toHex(round.pubkey), starts: slashRelease.list() });
       if (slashRelease && req.method === 'GET' && url.pathname.startsWith('/slash-table/')) {
         const t = slashRelease.tableById(url.pathname.slice('/slash-table/'.length));
         if (!t) return text(res, 404, 'no such table here');

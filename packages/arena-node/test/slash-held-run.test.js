@@ -200,7 +200,6 @@ function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, l
     if (u.pathname === '/census-sign/commit') return answer(await s.signer.takeCommit(body));
     if (u.pathname === '/census-sign/share') return answer(await s.signer.takeShare(body));
     if (u.pathname === '/slash-release') return answer(s.run.served(u.searchParams.get('start')));
-    if (u.pathname === '/slash-releases') return answer({ starts: s.run.startsNamed() });
     if (u.pathname === '/slash-entry-proofs' && u.searchParams.has('entry')) return answer(s.run.entryBytesOf(u.searchParams.get('round'), u.searchParams.get('entry')));
     if (u.pathname === '/slash-entry-proofs' && init.method === 'POST') { const t = await s.run.takeEntryProof(u.searchParams.get('round'), fromHex(body.proof), { toAll: body.toAll }); return answer(t, t.ok ? 200 : t.status); }
     if (u.pathname === '/slash-entry-proofs') { const said = await s.run.entryProofsOf(u.searchParams.get('round'), u.searchParams.get('id')); return answer(said, said ? 200 : 404); }
@@ -226,8 +225,9 @@ function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, l
   };
   /** The hourly prune with the round's claim window long over: a fraud proof goes as soon as the seat's own rule lets it. */
   const prune = (p) => { const needs = slashNeeds(dbs.get(p.hex)), shelf = shelves.get(p.hex); for (const id of shelf) if (!needs.proof(fromHex(id))) shelf.delete(id); };
-  /** What a seat reads the starts it missed off: its census of a start's block, and the start itself. */
-  const startsRead = { rawTx: async (txid) => new Map(bonds.flatMap(startOf)).get(txid) ?? c.rawTx(txid),
+  /** What a seat reads the starts it missed off: the starts in a range of its chain's blocks (`live.blind`: why its node does not hand them out), its census of a start's block, and the start itself. */
+  const startsRead = { startsIn: async (from, to) => { if (live.blind) throw new Error(live.blind); return bonds.filter((b) => b.start >= from && b.start <= to).map((b) => ({ start: b.hex, height: b.start })); },
+    rawTx: async (txid) => new Map(bonds.flatMap(startOf)).get(txid) ?? c.rawTx(txid),
     entriesAt: async (h) => bonds.filter((b) => b.start === h).map((b) => ({ pubkey: fromHex(b.node), txid: b.table.bondTxid, vout: 1, bondSats: String(BOND), script: b.script, hold: { txid: toHex(fromHex(b.hex).reverse()), vout: 0, height: h }, advert: { censusKey: dealt.publicKey } })) };
   const start = (p) => {
     const db = dbs.get(p.hex) || new DatabaseSync(':memory:'), s = {};
@@ -618,7 +618,6 @@ test('the entry proofs stay until the round\'s closing is 6 blocks deep, the sta
     assert.deepEqual([w.count(p, 'slash_confirmed'), w.count(p, 'slash_tables'), w.count(p, 'slash_escrow_chain')], [1, 1, 1]);
     const said = w.run(p).served(b.hex);
     assert.deepEqual([said.confirmed.table, said.escrow.spends.length], [toHex(b.bytes), 1], 'still read at its door');
-    assert.deepEqual(w.run(p).startsNamed().map((s) => [s.start, s.height]), [[b.hex, b.start]]);
   }
   w.start(A[0]); await at(last + 2);
   assert.equal(w.count(A[0], 'slash_holds'), 0, 'and not read again after a restart');
@@ -704,22 +703,25 @@ test('a seat with a new store reads a round whose first bond has ended as the ol
   }
 });
 
-test('a seat with a new store signs nothing for a late bond before its peers have told it of the one that ended', async () => {
+test('a seat with a new store signs nothing for a late bond while its own chain does not show it the starts before, and asks no peer which there were', async () => {
   const { w, late, fresh, up, close } = await newSeatLate({ knows: true });
-  for (const p of up) w.doors.set(p.hex, (u) => (u.pathname === '/slash-releases' ? null : undefined));
+  w.live.blind = 'Block not available (pruned data)';
   await toBuilt(w, close, up);
-  for (let i = 0; i < 13; i++) {                  // every peer asked, and nobody has said a word
+  for (let i = 0; i < 13; i++) {
     w.c.mine();
-    assert.match(waits((await w.passAll(1, up)).filter((r) => r.by === fresh.hex)), /peers have not told it yet which slashes it missed/);
+    assert.match(waits((await w.passAll(1, up)).filter((r) => r.by === fresh.hex)), /this seat (has not read|cannot read) its own chain for the slash starts of blocks 300 to \d+/);
   }
   assert.deepEqual([signedAt(w, fresh, late), w.c.mempool.length], [[], 0]);
-  for (const p of up) w.doors.delete(p.hex);
+  assert.equal(w.logs.filter((l) => /cannot read the blocks 300 to \d+ of its own chain for slash starts \(Block not available/.test(l)).length, 1, 'said once in the log');
+  assert.match(w.run(fresh).served(late.hex).waits.join(' '), /This seat signs no closing of that round: this seat cannot read its own chain for the slash starts .*pruned data/);
+  assert.ok(!w.asked.includes('GET /slash-releases'));
+  w.live.blind = null;
   await overBlocks(w, 9, up);
   assert.equal(w.c.mempool.length, 1);
   assert.ok(signedAt(w, fresh, late).includes(w.c.mempool[0].txid));
 });
 
-test('a slash of today, with a version 1 table, keeps its row for good as on 2.0: the lists and a carrier that pays later still find it; its fraud proof goes', async () => {
+test('a slash of today, with a version 1 table, keeps its row for good as on 2.0: the list and a carrier that pays later still find it; its fraud proof goes', async () => {
   const b = bondOf(1, { version: 1, over: { outputs: [{ value: ESCROW, script: scriptOfAddress('done'), pays: 'reserves' }] } }), w = world({ bonds: [b] });
   let over = w.c.tip; while (w.c.timeOf(over) - w.c.timeOf(b.at) <= 31 * 86400) over++;
   w.c.skip(over - 1); await w.passAll();
@@ -727,7 +729,7 @@ test('a slash of today, with a version 1 table, keeps its row for good as on 2.0
   for (const h of [over, over + 1000]) {
     w.c.skip(h); await w.passAll();
     assert.deepEqual([w.count(A[0], 'slash_holds'), w.count(A[0], 'slash_ended'), w.hasFraudProof(A[0], b)], [1, 0, false]);
-    assert.deepEqual([w.run(A[0]).list().map((r) => [r.start, r.round_id]), w.run(A[0]).startsNamed().map((s) => s.start)], [[[b.hex, RID]], [b.hex]]);
+    assert.deepEqual(w.run(A[0]).list().map((r) => [r.start, r.round_id]), [[b.hex, RID]]);
   }
 });
 

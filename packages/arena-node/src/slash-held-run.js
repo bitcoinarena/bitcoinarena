@@ -117,7 +117,7 @@ export function entriesAsRead({ entries, rows, shown, contract, rid }) {
 /**
  * Made by slash-escrow-run.js with its own reads: `contextOf(start)` a confirmed escrow, `walk(ctx)` its spends on the chain, `spendsOf(rows)` them read, `signersOf(ctx)`, `cannotClose(ctx, w)` whether what is
  * left cannot pay a closing's fee. From the seat: `chainTimeAt(height)` a block's median time in ms; `roundRules(contract, rid)` -> { committee, headToHead }; `ownProofs(contract, rid)`
- * the entry proofs this seat's own round store makes; `lacksStart(from, to, tip)` why a start of those blocks may be missing here, or null (slash-starts.js); `rawTx(txid, near height)`; `spenderOf(txid, vout, from, to)` -> { txid, height } of what spent it in those blocks, or null;
+ * the entry proofs this seat's own round store makes; `lacksStart(from, to)` why a start of those blocks may be missing here, or null (slash-starts.js); `rawTx(txid, near height)`; `spenderOf(txid, vout, from, to)` -> { txid, height } of what spent it in those blocks, or null;
  * `lossesOn({ contract, rid, held, entries: [{ entryId, runId (hex or null), finalProven }], shown (decoded proofs, or kept bytes), settled })` ->
  * { ok, losses, entryIds } as lossesFor, { ok: false, unreadable: true } where the rule cannot say the loss of that whole set, { ok: false } where this seat lacks a record, with `missing`
  * where it is an entry's; `bytes` as entriesAsRead's.
@@ -358,10 +358,10 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
   const pastReturn = (h, tip) => tip >= h.height + clocks.returnBlocks + DEEP_BLOCKS;
   const roundless = (contract, until) => db.prepare('SELECT * FROM slash_holds WHERE round_id IS NULL AND over IS NULL AND height BETWEEN ? AND ?').all(Number(contract.censusHeight), until);
   const proofAsked = new Map();                   // start -> the tip at which nobody had its fraud proof
-  /** The round a hold's fraud proof names, hex; null for one of no round; undefined while no seat asked has the proof. */
-  async function provenRound(h, tip) {
+  /** The round a hold's fraud proof names, hex; null for one of no round; undefined while no seat asked has the proof. The doors of `first` are asked before every other seat's. */
+  async function provenRound(h, tip, first) {
     if (!h.proof_id || proofAsked.get(h.start) === tip) return undefined;
-    const bytes = await fetchProof(fromHex(h.proof_id)), read = bytes && toHex(fraudProofHash(bytes)) === h.proof_id ? judge.read(bytes) : null;
+    const bytes = await fetchProof(fromHex(h.proof_id), first), read = bytes && toHex(fraudProofHash(bytes)) === h.proof_id ? judge.read(bytes) : null;
     if (read && read.ok) return read.roundId ? toHex(read.roundId) : null;
     proofAsked.set(h.start, tip);
     return undefined;
@@ -370,12 +370,12 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
    * The holds up to `until` whose round this seat does not know, each with how it was `left` (holdLeft): it could be a round of `contract`'s time. The table that spent one names its round,
    * and every seat keeps that for good, where the fraud proof of an older slash is gone; else the proof does. One whose round is read is given it here, or has none; one that is back paid nobody.
    */
-  async function unreadHolds(contract, until) {
+  async function unreadHolds(contract, until, first = null) {
     const out = [], tip = await tipHeight(), none = toHex(roundlessRoundId());
     for (const h of roundless(contract, until)) {
       const left = await holdLeft(h);
       if (left && left.back) continue;
-      const rid = left && left.table ? toHex(left.table.table.roundId) : await provenRound(h, tip);
+      const rid = left && left.table ? toHex(left.table.table.roundId) : await provenRound(h, tip, first);
       if (rid === undefined) out.push({ ...h, left });
       else if (rid && rid !== none) db.prepare('UPDATE slash_holds SET round_id = ? WHERE start = ?').run(rid, h.start);
     }
@@ -442,11 +442,11 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     const unlisted = ((await entriesAtTip()) || []).find((e) => e.hold && e.hold.height >= Number(ctx.contract.censusHeight) && stands({ height: e.hold.height })
       && !db.prepare('SELECT 1 FROM slash_holds WHERE start = ?').get(toHex(fromHex(e.hold.txid).reverse())));
     if (unlisted) return wait('a started bond this seat has not read may be of that round');
-    const lacks = lacksStart(Number(ctx.contract.censusHeight), close.height, tip);
+    const lacks = await lacksStart(Number(ctx.contract.censusHeight), close.height);
     startless.set(ctx.start, lacks);
     if (lacks) return wait(lacks);
     // SPENT, AND NEITHER ITS TABLE NOR ITS PROOF READ: waited for without end, as for a hold known to be of this round. What it paid is not known
-    for (const h of await unreadHolds(ctx.contract, close.height)) {
+    for (const h of await unreadHolds(ctx.contract, close.height, async () => othersOf(ctx).map(urlOf))) {
       if (!h.left || !h.left.unspent || stands(h)) return wait(`the hold ${h.start.slice(0, 16)} may be of that round: this seat cannot read its proof${h.left && h.left.unread ? ', nor the table that spent it' : ''}`);
     }
     const turnName = (h) => [h.node, h.proof_id, h.start].join(':');
