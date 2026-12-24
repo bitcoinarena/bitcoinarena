@@ -97,6 +97,14 @@ export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = 
     spoil(bytes);
     return { ...sig, signature: toHex(signSeatingBound({ roundId: rid, role: ROLE, seated: sig.seated.map(fromHex) }, signer(i), bytes)), justification: toHex(bytes) };
   };
+  /** Seat `i`'s signature with its SEEN over `list` ('0124567'); `past`: { from, member }, its silent step from the seating it signed first. */
+  net.signOver = (i, list, past = null) => {
+    const keys = (l) => [...l].map((k) => nodes[k].pubkey), sorted = (l) => keys(l).map(toHex).sort();
+    const seenOf = (l) => signSeen({ roundId: rid, role: ROLE, seating: seatingId({ roundId: rid, role: ROLE, seated: keys(l) }), present: sorted(l).map(fromHex), leftOut: [] }, signer(i));
+    const why = past ? encodeJustification({ silent: true, of: keys(past.from), present: sorted(past.from).map(fromHex), leftOut: [], member: nodes[past.member].pubkey, signature: seenOf(past.from) }) : null;
+    return { node: hex[i], seated: keys(list).map(toHex), signature: toHex(signSeatingBound({ roundId: rid, role: ROLE, seated: keys(list) }, signer(i), why)),
+      ...(why ? { justification: toHex(why) } : {}), seen: { present: sorted(list), leftOut: [], signature: toHex(seenOf(list)) } };
+  };
   net.trail = () => net.logs.map((l, i) => `seat ${i}: ` + l.filter((x) => /signed|back on|certificate|joined|followed|refused/.test(x)).map((x) => x.replace(/\[seating\] \w+ game: /, '')).join(' | ')).join('\n');
   return net;
 }
