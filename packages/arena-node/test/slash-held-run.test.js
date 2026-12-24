@@ -225,10 +225,10 @@ function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, l
   };
   /** The hourly prune with the round's claim window long over: a fraud proof goes as soon as the seat's own rule lets it. */
   const prune = (p) => { const needs = slashNeeds(dbs.get(p.hex)), shelf = shelves.get(p.hex); for (const id of shelf) if (!needs.proof(fromHex(id))) shelf.delete(id); };
-  /** What a seat reads the starts it missed off: the starts in a range of its chain's blocks (`live.blind`: why its node does not hand them out), its census of a start's block, and the start itself. */
+  /** What a seat reads the starts it missed off: the starts in a range of its chain's blocks (`live.blind`: why its node does not hand them out), the started bonds of its census of a start's block, and the start itself. */
   const startsRead = { startsIn: async (from, to) => { if (live.blind) throw new Error(live.blind); return bonds.filter((b) => b.start >= from && b.start <= to).map((b) => ({ start: b.hex, height: b.start })); },
     rawTx: async (txid) => new Map(bonds.flatMap(startOf)).get(txid) ?? c.rawTx(txid),
-    entriesAt: async (h) => bonds.filter((b) => b.start === h).map((b) => ({ pubkey: fromHex(b.node), txid: b.table.bondTxid, vout: 1, bondSats: String(BOND), script: b.script, hold: { txid: toHex(fromHex(b.hex).reverse()), vout: 0, height: h }, advert: { censusKey: dealt.publicKey } })) };
+    startedAt: async (h) => bonds.filter((b) => b.start === h).map((b) => ({ pubkey: fromHex(b.node), txid: b.table.bondTxid, vout: 1, bondSats: String(BOND), script: b.script, hold: { txid: toHex(fromHex(b.hex).reverse()), vout: 0, height: h }, advert: { censusKey: dealt.publicKey } })) };
   const start = (p) => {
     const db = dbs.get(p.hex) || new DatabaseSync(':memory:'), s = {};
     if (!shelves.has(p.hex)) shelves.set(p.hex, new Set(byProof.keys()));
@@ -712,7 +712,7 @@ test('a seat with a new store signs nothing for a late bond while its own chain 
     assert.match(waits((await w.passAll(1, up)).filter((r) => r.by === fresh.hex)), /this seat (has not read|cannot read) its own chain for the slash starts of blocks 300 to \d+/);
   }
   assert.deepEqual([signedAt(w, fresh, late), w.c.mempool.length], [[], 0]);
-  assert.equal(w.logs.filter((l) => /cannot read the blocks 300 to \d+ of its own chain for slash starts \(Block not available/.test(l)).length, 1, 'said once in the log');
+  assert.equal(w.logs.filter((l) => /cannot read the blocks \d+ to \d+ of its own chain for slash starts \(Block not available/.test(l)).length, 2, 'said once in the log for the older blocks, and once for the newer ones');
   assert.match(w.run(fresh).served(late.hex).waits.join(' '), /This seat signs no closing of that round: this seat cannot read its own chain for the slash starts .*pruned data/);
   assert.ok(!w.asked.includes('GET /slash-releases'));
   w.live.blind = null;

@@ -65,7 +65,7 @@ const nameOf = (txidDisplay, vout) => `${txidDisplay}:${vout}`;
  */
 export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, rawTx = async () => null, spenderOf = null, fetchProof, judge, panelsOf, seatsOf, holdersOf, heldKey, thresholdOf,
   signer, urlOf, fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers, fallbackRank, getJson, askPeers, payOn,
-  generationAt = () => null, lacksStart = () => null, chainTimeAt = null, lossesOn = async () => ({ ok: false, why: 'this seat reads no losses' }), roundRules = () => ({ committee: [] }), ownProofs = async () => [] }) {
+  generationAt = () => null, startedAtTip, lacksStart = () => null, chainTimeAt = null, lossesOn = async () => ({ ok: false, why: 'this seat reads no losses' }), roundRules = () => ({ committee: [] }), ownProofs = async () => [] }) {
   db.exec(`CREATE TABLE IF NOT EXISTS slash_escrow_chain (table_id TEXT NOT NULL, seq INTEGER NOT NULL, start TEXT NOT NULL, escrow_in TEXT NOT NULL, value INTEGER NOT NULL, path TEXT NOT NULL,
       outputs BLOB NOT NULL, txid TEXT NOT NULL, PRIMARY KEY (table_id, seq));
     CREATE TABLE IF NOT EXISTS slash_escrow_props (escrow TEXT NOT NULL, outputs_id TEXT NOT NULL, table_id TEXT NOT NULL, start TEXT NOT NULL, path TEXT NOT NULL, load_height INTEGER NOT NULL,
@@ -351,7 +351,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
   /** What is left in an escrow cannot pay the smallest closing: it stays there, and blocks no other bond of the round. */
   const cannotClose = (ctx, w) => slashEscrowSpend({ ...spendInputs(ctx, w, ctx.panels ? 'release' : 'fallback'), loadHeight: 0, closing: NO_CLOSING }).spent === true;
   const held = createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entriesAtTip, txOut, rawTx, spenderOf, fetchProof, judge, confirmedOf, contextOf, walk, spendsOf, signersOf, cannotClose, urlOf, fetchFn, getJson,
-    lacksStart, lossesOn, roundRules, ownProofs, log });
+    startedAtTip, lacksStart, lossesOn, roundRules, ownProofs, log });
   /** Its turn to close, for an escrow that holds a part and has no closing yet; null where there is none to build. */
   const turnOf = async (ctx, w) => (holdsRest(ctx.table) && !closingRow(w.rows) ? held.mayClose(ctx) : null);
   const closingRow = (rows) => rows.find((r) => closingIn(new Uint8Array(r.outputs)));

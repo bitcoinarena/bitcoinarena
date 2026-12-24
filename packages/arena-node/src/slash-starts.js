@@ -6,6 +6,7 @@
 // chain: a start spends a bond through a leaf that only the census key's threshold signs, so the blocks show every one, for good, and this seat's own census of a block says which of them started a bond. No peer is asked which there are.
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
+import { BOND_TEMPLATE_V3 } from '../../arena-protocol/src/bond-script.js';
 
 const display = (internalHex) => toHex(fromHex(internalHex).reverse());
 /** Blocks on each side of a row's height read for a start that is no longer in that block. */
@@ -14,12 +15,14 @@ const MOVED_BLOCKS = 12;
 const SETTLED_BLOCKS = 100;
 /** A block this deep is listed once and remembered (as slash-held-run.js reads a hold's spend and a close); a block less deep may still be another, and is listed at each asking. */
 const DEEP_BLOCKS = 6;
-/** Blocks listed at one read, and blocks whose found starts are held against this seat's census at one pass: each of those costs a census of that block. */
+/** Blocks listed at one read at most, and blocks whose found starts are held against this seat's census at one pass: each of those costs a census of that block. */
 const LIST_BLOCKS = 288, CENSUSES_A_PASS = 8;
 /** A slash start spends its bond by the start leaf, `<node key> CHECKSIGVERIFY <census key> CHECKSIG`, into a taproot output that holds the bond (census.js slashStartOf). */
 const isStartLeaf = (b, i) => b[i] === 0x20 && b[i + 33] === 0xad && b[i + 34] === 0x20 && b[i + 67] === 0xac;
+/** The script a taproot script spend ran: the item before the control block, the annex left aside, as the census reads it. */
+const leafOf = (stack = []) => { const items = stack.length > 2 && stack[stack.length - 1][0] === 0x50 ? stack.slice(0, -1) : stack; return items[items.length - 2]; };
 /** Whether a transaction has the shape of a slash start. Every start has it; whether it started a bond, this seat's census of its block says. */
-const startLike = (tx) => (tx.witnesses?.[0] || []).some((x) => x.length === 68 && isStartLeaf(x, 0)) && tx.outputs[0]?.script.length === 34 && tx.outputs[0].script[0] === 0x51 && tx.outputs[0].script[1] === 0x20;
+const startLike = (tx) => { const leaf = leafOf(tx.witnesses?.[0]), hold = tx.outputs[0]; return !!leaf && leaf.length === 68 && isStartLeaf(leaf, 0) && !!hold && hold.script.length === 34 && hold.script[0] === 0x51 && hold.script[1] === 0x20; };
 /** Whether those bytes carry a start leaf at all: a whole block is walked without parsing what cannot be a start. */
 function carriesStartLeaf(raw) {
   for (let i = raw.indexOf(68); i >= 0 && i + 68 < raw.length; i = raw.indexOf(68, i + 1)) if (isStartLeaf(raw, i + 1)) return true;
@@ -27,13 +30,25 @@ function carriesStartLeaf(raw) {
 }
 /** What `startsIn` answers: the transactions of a start's shape among `txs` [{ height, raw }], as [{ start, height }]. */
 export const startsAmong = (txs) => txs.flatMap(({ height, raw }) => { const tx = carriesStartLeaf(raw) ? parseTransaction(raw) : null; return tx && startLike(tx) ? [{ start: display(toHex(tx.txid)), height }] : []; });
+/**
+ * THE STARTED BONDS OF A CENSUS, WHATEVER IT MAKES OF THEIR NODES (kanban #6134): the entries with a hold, and those the census left out while the bond stands: its node stepped out
+ * (serving = false), declares no role, speaks another version, sums below the floor. A census is about who serves; a slash is about the bond, and its players are owed whatever the node
+ * says of itself after. A left-out bond stands where it carries its hold, its advertisement and its script: the census gives a script only to a bond whose template, maturity and key it
+ * checked. Read by this one function at the tip and at a start's own block, so a seat that was up and one that comes later read the same bond the same way.
+ */
+export const startedIn = ({ entries = [], excluded = [] }) => [...entries, ...excluded].filter((e) => e.hold && e.advert && e.advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3 && e.script);
+/**
+ * A CENSUS OF A BLOCK THE SCAN OF THE CENSUS KEYS HAS NOT REACHED leaves out every bond under a key not read yet: no census to take a missing start from. `read(height)` where the scan
+ * has come that far, null until then.
+ */
+export const whereScanned = (scannedTo, read) => async (height) => { const to = scannedTo(); return to !== null && to >= height ? read(height) : null; };
 
 /**
  * Made by slash-release-run.js with its reads. `startsIn(from, to)` the transactions of a start's shape in those blocks of this seat's own chain, [{ start, height }], throwing while it cannot
- * read them; `entriesAt(height)` this seat's census of a block, null while it cannot be read or its scan of the census keys has not come that far; `readStart(e)` reads a census entry's
- * start and writes its row; `moved(start, height)` and `gone(start)` tell the run what became of one. Without `startsIn` a seat reads the starts at the tip alone.
+ * read them; `startedAt(height)` the started bonds of this seat's census of a block (startedIn), null while it cannot be read or its scan of the census keys has not come that far;
+ * `readStart(e)` reads one of them and writes its row; `moved(start, height)` and `gone(start)` tell the run what became of one. Without `startsIn` a seat reads the starts at the tip alone.
  */
-export function createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn = null, entriesAt, readStart, moved = () => {}, gone = () => {}, log = () => {} }) {
+export function createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn = null, startedAt, readStart, moved = () => {}, gone = () => {}, log = () => {} }) {
   // THE TIP AT WHICH THE CHAIN LAST HELD A START WHERE ITS ROW SAYS, once its bond has left the census: a seat that was away through a reorg looks again, however old the row is
   try { db.exec('ALTER TABLE slash_holds ADD COLUMN placed_height INTEGER'); } catch { /* there already */ }
   const rowOf = (start) => db.prepare('SELECT * FROM slash_holds WHERE start = ?').get(start);
@@ -87,39 +102,53 @@ export function createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn = 
 
   // ---- THE STARTS THIS SEAT MISSED ----
   const known = (start) => !!rowOf(start) || !!db.prepare('SELECT 1 FROM slash_ended WHERE start = ?').get(start);
-  let listed = null;                              // { from, to, wanted }: the blocks listed and remembered, and the lowest block asked about. Nothing is listed before a round that holds back asks
-  let blind = null;                               // why the chain could not be listed at the last try
+  let wanted = null;                              // the lowest block a round has asked about. Nothing is listed before a round that holds back asks
+  let kept = null;                                // { from, to }: the blocks listed and remembered, all 6 deep. They begin 6 below the tip and grow both ways
+  const blind = { up: null, down: null };         // why the newer blocks, and why the older ones, could not be listed at the last try
   const found = new Map();                        // a listed start with neither a row nor an end here -> its block, until this seat's census of that block has said whether it started a bond
   const unread = new Set();                       // those of `found` this seat could not read when it tried
-  const cannot = 'its scan of the census keys has not come that far, or its Bitcoin node does not hand out blocks or transactions that old (a pruned one, or the installer\'s Electrum connection)';
+  const cannot = 'its scan of the census keys has not come that far, or its Bitcoin node does not hand out that block';
 
   /** The starts of those blocks with neither a row nor an end here, into `found`. Throws while the chain cannot be read. */
   async function list(from, to) {
     for (const s of await startsIn(from, to)) if (s.height >= from && s.height <= to && !known(s.start)) found.set(s.start, s.height);
   }
+  const reads = { up: LIST_BLOCKS, down: LIST_BLOCKS };   // blocks at the next read each way: halved after a read that failed, doubled after one that did not
   /**
-   * Beside each pass: the blocks asked about are listed, 288 at a read, down to the lowest asked about and up to 6 below the tip, and the found starts of up to eight blocks are held against
-   * this seat's census of their block. One the census shows gets its row, also with no fraud proof to be had: its round is then unknown, and it blocks as any hold of unknown round does
-   * (slash-held-run.js unreadHolds). One the census does not show started no bond. One this seat cannot read stays, and is read again at the next pass.
+   * The remembered blocks grown one way, as far as `next(blocks at a read)` says. A read that fails ends that way alone and is said once; it is tried again with half the blocks, so the
+   * remembered ones come to stand at the very block this seat cannot read.
+   */
+  async function grow(way, next) {
+    let [from, to] = next(reads[way]);
+    try {
+      for (; from <= to; [from, to] = next(reads[way])) { await list(from, to); kept = { from: Math.min(from, kept.from), to: Math.max(to, kept.to) }; reads[way] = Math.min(LIST_BLOCKS, reads[way] * 2); }
+      blind[way] = null;
+    } catch (e) {
+      reads[way] = Math.max(1, reads[way] >> 1);
+      if (!blind[way]) log(`[slash] this seat cannot read the blocks ${from} to ${to} of its own chain for slash starts (${e.message}): until it can, it signs no table and no closing of a round that reaches into them`);
+      blind[way] = String(e.message);
+    }
+  }
+  /**
+   * Beside each pass. The remembered blocks begin 6 below the tip, grow up with it, and grow down to the lowest block asked about: so a block the chain may still replace is never
+   * remembered, and an old block this seat cannot read keeps no newer round waiting. Then the found starts of up to eight blocks are held against this seat's census of their block. One
+   * the census shows gets its row, also with no fraud proof to be had: its round is then unknown, and it blocks as any hold of unknown round does (slash-held-run.js unreadHolds). One the
+   * census does not show started no bond. One whose census or bytes this seat cannot read stays, behind the others, and is read again at the next pass.
    */
   async function listMissed(tip) {
-    if (typeof startsIn !== 'function' || !listed) return;
-    const next = () => (listed.wanted < listed.from ? [Math.max(listed.wanted, listed.from - LIST_BLOCKS), listed.from - 1] : [listed.to + 1, Math.min(tip - DEEP_BLOCKS, listed.to + LIST_BLOCKS)]);
-    let [from, to] = next();
-    try {
-      for (; from <= to; [from, to] = next()) { await list(from, to); Object.assign(listed, { from: Math.min(from, listed.from), to: Math.max(to, listed.to) }); blind = null; }
-    } catch (e) {
-      if (!blind) log(`[slash] this seat cannot read the blocks ${from} to ${to} of its own chain for slash starts (${e.message}): until it can, it signs no table and no closing of a round of that time`);
-      blind = String(e.message);
-    }
+    if (typeof startsIn !== 'function' || wanted === null) return;
+    const deep = tip - DEEP_BLOCKS;
+    kept ??= { from: deep + 1, to: deep };
+    await grow('up', (n) => [kept.to + 1, Math.min(deep, kept.to + n)]);
+    await grow('down', (n) => [Math.max(wanted, kept.from - n), kept.from - 1]);
     for (const start of [...found.keys()].filter(known)) { found.delete(start); unread.delete(start); }   // the pass has read it at the tip since: no census for it
     for (const height of [...new Set(found.values())].slice(0, CENSUSES_A_PASS)) {
-      const entries = await Promise.resolve(entriesAt(height)).catch(() => null);
+      const started = await Promise.resolve(startedAt(height)).catch(() => null);
       for (const start of [...found].filter(([, h]) => h === height).map(([s]) => s)) {
-        const e = entries && entries.find((x) => x.hold && x.advert && display(x.hold.txid) === start);
+        const e = started && started.find((x) => display(x.hold.txid) === start);
         if (e && !known(start)) await readStart(e).catch(() => null);
         found.delete(start);
-        if (entries && (!e || known(start))) { unread.delete(start); continue; }
+        if (started && (!e || known(start))) { unread.delete(start); continue; }
         if (!unread.has(start)) log(`[slash] this seat cannot read the slash start ${start.slice(0, 16)} of block ${height} yet (${cannot}): until it can, it signs no table and no closing of a round of that time`);
         unread.add(start);
         found.set(start, height);                 // behind the others
@@ -131,16 +160,16 @@ export function createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn = 
   const readMissed = (tip) => (listing ??= listMissed(tip).catch((e) => log(`[slash] the chain was not listed for missed starts: ${e.message}`)).finally(() => { listing = null; }));
   /**
    * WHY THIS SEAT MAY LACK A START between two heights; null where it does not. A new store has to know what an ended bond of a round paid before it reads a later one, and a start whose
-   * hold lived one block is in no census but that block's. So the seat lists those blocks of its own chain: the deep ones beside its passes, the last ones here, at the asking. It may lack a
-   * start while they are not listed to their end, or cannot be read, and while a start found there has no row. A start it did not find there does not exist: no peer is asked.
+   * hold lived one block is in no census but that block's. So the seat lists those blocks of its own chain: the deep ones beside its passes, the last ones, at most 12, here at the asking.
+   * It may lack a start while they are not listed to their end, or cannot be read, and while a start found there has no row. A start it did not find there does not exist: no peer is asked.
    */
   async function lacksStart(from, to) {
     if (typeof startsIn !== 'function') return null;
-    listed ??= { from, to: from - 1, wanted: from };
-    listed.wanted = Math.min(listed.wanted, from);
-    const tail = listed.to + 1;
-    if (listed.from > from || tail < to - 2 * DEEP_BLOCKS + 1) {
-      return blind ? `this seat cannot read its own chain for the slash starts of blocks ${from} to ${to} (${blind}): it signs nothing of that round until its Bitcoin node hands those blocks out`
+    wanted = Math.min(wanted ?? from, from);
+    const down = !!kept && kept.from <= from, tail = down ? Math.max(from, kept.to + 1) : from;
+    if (to - tail >= 2 * DEEP_BLOCKS) {
+      const why = kept ? blind[down ? 'up' : 'down'] : null;
+      return why ? `this seat cannot read its own chain for the slash starts of blocks ${from} to ${to} (${why}): it signs nothing of that round until its Bitcoin node hands those blocks out`
         : `this seat has not read its own chain for the slash starts of blocks ${from} to ${to} yet`;
     }
     try { if (tail <= to) await list(tail, to); } catch (e) { return `this seat cannot read the blocks ${tail} to ${to} of its own chain for slash starts (${e.message})`; }

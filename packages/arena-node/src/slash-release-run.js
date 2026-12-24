@@ -79,15 +79,18 @@ export const fallbackRank = (proofId, keys, me) => [...keys].sort((a, b) => (toH
  * `federations()` the reserves' view, [{ federation, status, reserveKey, reserveSats, exposureCapSats, reservePending }] (`reservePending`: its guardian seats stand, so it has a key, and this seat has not read it yet); `retired` hex; `portFor(fid hex)` a stake-lock port or null; `scriptOf(address)`;
  * `reserveKeyOf(fid hex)` 33 bytes or null, or a promise of them (the seat's is async); `keepReserveRow(row)`.
  * `urlOf(key hex)`; `heldKey(publicKey, epoch)` CensusKeyStore's; `thresholdOf(key hex, height)`; `holdersOf(key hex, height)` -> [{ key, shares }]; `generationAt(key hex, height)` the scan's; `signer()` this node's census signer or null.
- * `startsIn(from, to)` the transactions of a slash start's shape in those blocks of this seat's own chain, and `entriesAt(height)` its census of an earlier block: for a start it missed
- * (slash-starts.js); without `startsIn` starts are read at the tip alone. `fetchProof(id, first)`: `first()` answers the doors to ask before every other seat's.
+ * `startedAtTip()` the started bonds at the tip, whatever the census makes of their nodes (slash-starts.js startedIn); without it those among `entriesAtTip()`, which stays the census:
+ * peers, carriers and addresses are its entries alone. `startsIn(from, to)` the transactions of a slash start's shape in those blocks of this seat's own chain, and `startedAt(height)`
+ * the started bonds of its census of an earlier block: for a start it missed (slash-starts.js); without `startsIn` starts are read at the tip alone. `prevoutsOf(txid display hex, height)`
+ * what each input of a transaction in that block spent, [{ value, script }], for a fee coin too old to read by itself. `fetchProof(id, first)`: `first()` answers the doors to ask before
+ * every other seat's.
  * `chainTimeAt`, `lossesOn`, `roundRules`, `ownProofs`, `spenderOf`: for an escrow that holds a part (slash-held-run.js). `send(hex)`. `claimsOf(fid hex)` the one claims ledger of a liquidating federation, for a slash with no round (liquidation-escrow-run.js).
  */
 export function createSlashRelease({ servedFilePayoutOf = () => null, asker = null, key, secret, networkId, clocks, db, tweakPoint, tipHeight, entriesAtTip, rawTx, unspent, fetchProof, judge, panelsOf, seatsOf = () => [], lossesFor, handles = () => true,
   federations = async () => [], retired = [], portFor = async () => null, scriptOf, reserveKeyOf = () => null, keepReserveRow = () => {}, urlOf = () => null, heldKey = () => null,
   thresholdOf = () => null, holdersOf = async () => [], signer = () => null, send, claimsOf = async () => null, stepMs = 600000, fetchFn = fetch, now = Date.now, log = () => {},
   txOut = async (txid, vout) => ((await unspent(txid, vout)) ? { confirmations: 1 } : null), federationsAt = async () => federations(), carrierMarginMsat = carrierMarginOf(networkId),
-  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null, lossesOn, roundRules, ownProofs, spenderOf = null, startsIn = null, entriesAt = null, generationAt }) {
+  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null, lossesOn, roundRules, ownProofs, spenderOf = null, startsIn = null, startedAt = null, startedAtTip = null, prevoutsOf = null, generationAt }) {
   // kanban #4756: every answer a holder or peer gives this run (/census-sign, /slash-pegin, /slash-release, ...) is read up to a cap, whatever
   // fetch the caller handed in (server.js hands none: the default fetch caps no body)
   fetchFn = answersUpTo(fetchFn);
@@ -125,23 +128,42 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
 
   // ---- THE START, READ ONCE: its proof, its slash height, its fee input, the round ----
   const starts = new Map();                       // start display hex -> what was read of it
+  const feeUnread = new Set();                    // the starts whose fee inputs this seat could not read, as said in its log
+  /**
+   * What a start's fee inputs spent, [{ value, script }]: from the transactions they spend where this seat's node has them (its index, or the 12 blocks before the start), else from the
+   * start's own block, which names what each of its inputs spent. Null where it can read neither.
+   */
+  async function feeCoins(start, tx, height) {
+    const coins = [];
+    for (const input of tx.inputs.slice(1)) {
+      const prev = await rawTx(toHex([...input.previousTxid].reverse()), height);
+      if (!prev) break;
+      coins.push(parseTransaction(prev).outputs[input.previousVout]);
+    }
+    if (coins.length === tx.inputs.length - 1) return coins;
+    const spent = typeof prevoutsOf === 'function' ? await Promise.resolve(prevoutsOf(start, height)).catch(() => null) : null;
+    return Array.isArray(spent) && spent.length === tx.inputs.length && spent.slice(1).every((o) => o && typeof o.value === 'bigint' && o.script instanceof Uint8Array) ? spent.slice(1) : null;
+  }
+  /** A start can be built on when its proof and its fee inputs are read. */
+  const whole = (info) => !!info && !!info.bytes && info.rate !== null;
   async function readStart(e) {
     const start = display(e.hold.txid);
     startRows.place(start, e.hold.height);
-    if (starts.has(start) && starts.get(start).bytes) return starts.get(start);
+    const before = starts.get(start);
+    if (whole(before)) return before;
     const raw = await rawTx(start, e.hold.height);
     if (!raw) return null;
     const tx = parseTransaction(raw);
     const said = arbitrationCommitmentIn(tx.outputs);
-    const prevouts = [{ value: BigInt(e.bondSats), script: e.script }];
-    for (const input of tx.inputs.slice(1)) {
-      const prev = await rawTx(toHex([...input.previousTxid].reverse()), e.hold.height);
-      if (!prev) return null;
-      prevouts.push(parseTransaction(prev).outputs[input.previousVout]);
-    }
+    // A FEE COIN THIS SEAT CANNOT READ STOPS NO ROUND (kanban #6134): the row is written without the fee rate. The start then counts for its round as every other, and this seat builds
+    // neither its table nor a spend of its escrow until it has read the coin, which it tries at every pass. Whoever files a start picks the coin, and nobody checks its age
+    const coins = await feeCoins(start, tx, e.hold.height);
+    if (!coins && !feeUnread.has(start)) { feeUnread.add(start); log(`[slash] start ${start.slice(0, 16)}: this seat cannot read what its fee input spent (no transaction index, and its Bitcoin node names no previous outputs of block ${e.hold.height}). It builds no table and no escrow spend for that start; the start counts for its round all the same`); }
+    const prevouts = coins && [{ value: BigInt(e.bondSats), script: e.script }, ...coins];
     const info = { start, raw, tx, height: e.hold.height, holdScript: tx.outputs[0].script, proofId: said ? said.proofId : null, slashHeight: said ? said.slashHeight : null,
-      rate: startFeeRate({ startRaw: raw, prevouts }), filer: prevouts[1] ? { script: prevouts[1].script, sats: prevouts[1].value } : null, bytes: null, read: null };
-    if (info.proofId) {
+      rate: prevouts ? startFeeRate({ startRaw: raw, prevouts }) : null, filer: prevouts && prevouts[1] ? { script: prevouts[1].script, sats: prevouts[1].value } : null, bytes: null, read: null };
+    if (before && before.bytes && before.start === start) Object.assign(info, { bytes: before.bytes, read: before.read });
+    else if (info.proofId) {
       // WHO SIGNED THE START HAS JUDGED ITS PROOF: the census key's holders of that height are asked for it before every other seat
       const bytes = await fetchProof(info.proofId, async () => (await holdersOf(toHex(e.advert.censusKey), e.hold.height)).filter((h) => h.key !== me).map((h) => urlOf(h.key)).filter(Boolean));
       if (bytes && same(fraudProofHash(bytes), info.proofId)) {
@@ -155,8 +177,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     db.prepare('INSERT OR IGNORE INTO slash_holds (start, height, round_id, proof_id, node, bond, seen_ms) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(start, e.hold.height, info.read && info.read.roundId ? toHex(info.read.roundId) : null, info.proofId ? toHex(info.proofId) : null, toHex(e.pubkey), `${toHex(e.txid)}:${e.vout}`, now());
     if (info.read && info.read.roundId && !db.prepare('SELECT round_id FROM slash_holds WHERE start = ?').get(start).round_id) db.prepare('UPDATE slash_holds SET round_id = ?, proof_id = ? WHERE start = ?').run(toHex(info.read.roundId), toHex(info.proofId), start);
-    db.prepare('UPDATE slash_holds SET census_key = ?, rate = ?, hold_value = ?, hold_script = ?, slash_height = ? WHERE start = ?')
-      .run(toHex(e.advert.censusKey), Number(info.rate), Number(tx.outputs[0].value), tx.outputs[0].script, info.slashHeight, start);
+    db.prepare('UPDATE slash_holds SET census_key = ?, rate = COALESCE(?, rate), hold_value = ?, hold_script = ?, slash_height = ? WHERE start = ?')
+      .run(toHex(e.advert.censusKey), info.rate === null ? null : Number(info.rate), Number(tx.outputs[0].value), tx.outputs[0].script, info.slashHeight, start);
     return info;
   }
 
@@ -188,7 +210,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     return null;
   }
 
-  const startRows = createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn, entriesAt, readStart, log,
+  const startRows = createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn, startedAt, readStart, log,
     moved: (start, height) => { if (starts.has(start)) starts.get(start).height = height; }, gone: (start) => { starts.delete(start); } });
 
   /** The hold output a start made, by the start's display txid: what a carrier's peg-in names (#1130). */
@@ -585,10 +607,10 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   async function checkFallback(request) {
     const entries = await entriesAtTip();
     if (!entries) return { ok: false, why: 'this seat reads no census at the tip yet' };
-    const e = entries.find((x) => x.hold && display(x.hold.txid) === String(request.start));
+    const e = (await startedNow(entries)).find((x) => display(x.hold.txid) === String(request.start));
     if (!e) return { ok: false, why: 'no started bond of this census has that start' };
     const info = await readStart(e);
-    if (!info || !info.bytes) return { ok: false, why: 'this seat cannot read that start or its proof' };
+    if (!whole(info)) return { ok: false, why: info && info.bytes ? 'this seat cannot read what that start\'s fee input spent' : 'this seat cannot read that start or its proof' };
     if (toHex(info.bytes) !== String(request.proof)) return { ok: false, why: 'that is not the proof the start names' };
     if ((await tipHeight()) < info.height + clocks.fallbackBlocks - 1) return { ok: false, why: 'that hold\'s fallback has not opened yet' };
     const got = holdOf(e, info);
@@ -787,6 +809,12 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   }
 
   // ---- ONE PASS ----
+  /**
+   * THE STARTED BONDS AT THE TIP, WHATEVER THE CENSUS MAKES OF THEIR NODES (kanban #6134, slash-starts.js startedIn): a node that steps out, drops its role or falls below the floor after
+   * its bond was started leaves the census, and its hold stays what its players are paid from. A seat without that read takes the started bonds among the census' entries.
+   */
+  const heldNow = async (entries) => (startedAtTip && await startedAtTip()) || (entries || (await entriesAtTip()) || []).filter((e) => e.hold);
+  const startedNow = async (entries) => (await heldNow(entries)).filter((e) => e.advert && e.advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3);
   let passing = false;
   let peers = [];                                 // the census' node keys at the last pass: whom an earlier table is asked of
   // WHAT A SLASH LEFT IN ESCROW (RULED 2026-11-03, kanban #1085): slash-escrow-run.js, on this run's reads
@@ -796,7 +824,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     payoutFeeMsat: carrierPayoutFeeMsat });
   const escrow = createSlashEscrow({ asker, secret, me, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, fetchProof, judge, panelsOf, seatsOf, holdersOf, heldKey, thresholdOf, signer, urlOf,
     fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers: () => peers, fallbackRank, getJson, askPeers, payOn,
-    generationAt, lacksStart: startRows.lacksStart, chainTimeAt, lossesOn, roundRules, ownProofs, rawTx, spenderOf });
+    generationAt, startedAtTip: () => heldNow(), lacksStart: startRows.lacksStart, chainTimeAt, lossesOn, roundRules, ownProofs, rawTx, spenderOf });
   // A SERVED_FOREIGN_FILE ESCROW PAYS THE STAKES BACK (kanban #4894, served-file-payout-run.js), on this run's reads
   const servedFile = createServedFilePayout({ asker, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
     payoutOf: servedFilePayoutOf, now, log, chainTimeAt });
@@ -810,11 +838,11 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
       const entries = await entriesAtTip();
       if (!entries) return done;
       peers = [...new Set(entries.map((e) => toHex(e.pubkey)))];
-      const started = entries.filter((e) => e.hold && e.advert && e.advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3);
+      const started = await startedNow(entries);
       await startRows.follow(started, tip);
       startRows.readMissed(tip);                  // beside this pass: a start it finds is there for the next one
       const read = [];
-      for (const e of started) { const info = await readStart(e).catch((x) => { log(`[slash] start ${display(e.hold.txid).slice(0, 16)} not read: ${x.message}`); return null; }); if (info && info.bytes) read.push({ e, info }); }
+      for (const e of started) { const info = await readStart(e).catch((x) => { log(`[slash] start ${display(e.hold.txid).slice(0, 16)} not read: ${x.message}`); return null; }); if (whole(info)) read.push({ e, info }); }
       read.sort((x, y) => x.info.height - y.info.height || (toHex(x.info.proofId) < toHex(y.info.proofId) ? -1 : 1));
       for (const { e, info } of read) {
         const got = holdOf(e, info);

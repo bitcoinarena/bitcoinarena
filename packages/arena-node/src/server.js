@@ -276,6 +276,7 @@ import { createSlashStarter } from './slash-start-run.js';
 import { createProofJudge } from './proof-judge.js';
 import { chosenOf, overEntries, runsFirst, tableReading, coreForRound, joinAuditRuns, readAuditRun, settledEntries, slashLosses } from './arbiter.js';
 import { createSlashRelease } from './slash-release-run.js';
+import { whereScanned } from './slash-starts.js';
 import { entriesAsRead, entryProofsOf } from './slash-held-run.js';
 import { slashHoldsOnDoubleSign, OFFENCES, FORFEIT_OF_LOST_ENTRY } from '../../arena-protocol/src/slash.js';
 import { lockActions as lockActionsOf, CLAIM as CLAIM_ACTION } from '../../arena-protocol/src/lock-action.js';
@@ -8597,7 +8598,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   slashRelease = holdWatch ? createSlashRelease({ servedFilePayoutOf: (p, escrowMsat, paid, o) => servedFilePayoutDueHere(p, escrowMsat, paid, o),
     chainTimeAt: typeof blockTimeAt === 'function' ? blockTimeAt : null, asker: censusAsker, key: round.pubkey, secret: round.identity.secret, networkId: censusKey.networkId, clocks: holdClocksOf(censusKey.networkId), db: round.db, tweakPoint,
-    tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, startsIn: censusKey.startsIn, entriesAt: async (h) => (censusKey.scan.scannedTo() >= h ? censusKey.censusEntriesAt(h) : null), rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
+    tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, startsIn: censusKey.startsIn, startedAt: whereScanned(censusKey.scan.scannedTo, censusKey.censusStartedAt), startedAtTip: censusKey.censusStartedAt ? async () => censusKey.censusStartedAt(await censusKey.tipHeight()) : null, prevoutsOf: censusKey.prevoutsAt ? (txid, h) => censusKey.prevoutsAt(h, txid) : null, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
     fetchProof: (id, first) => proofBytesFetched(id, first), judge: judgeProofBytes, panelsOf: (contract, rid) => roster.slashPanelsFor(rid, { posted: contract }), seatsOf: async (contract, rid) => roundSeatKeys(contract, rid),
     lossesFor: slashLossesFor, lossesOn: slashLossesOver, roundRules: (contract, rid) => { const f = pluginForRound(contract, hosted); return { committee: roundSeatKeys(contract, rid).map(fromHex), headToHead: f.ok && f.headToHead === true }; },
     spenderOf: chainSpenderOf, ownProofs: async (contract, rid) => entryProofsOf((ownAuditRun(rid) || { entries: [] }).entries, lockSets.certified(rid)), handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),

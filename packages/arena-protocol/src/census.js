@@ -1551,6 +1551,9 @@ export function resolveCensus(entries, { contract, resolve, verifyAdvert, bond, 
     // WHO STILL NAMES A KEY (5A.3B "Retired"): an unspent bond or a hold output, whatever the rest of this census makes of its node. A floor, a version or serving = false keeps a node
     // out of a census and takes no bond off a key. The body read here is the one the bond's own script was built from
     if (named.epoch !== undefined) { const k = toHex(read.advert.censusKey); namedKeys[k] = (namedKeys[k] || 0) + 1; }
+    // AND A BOND LEFT OUT FROM HERE ON IS LEFT OUT FOR WHAT ITS NODE SAYS, NOT FOR WHAT IT IS (kanban #6134): template, maturity and key are checked, so its script goes with it as with a
+    // counted one. A slash started on it is read by that (the seat's startedIn), whatever the node's advertisement says since. Not in any leaf or root
+    const stands = { ...heldOut, ...(read.advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3 ? { script: read.tx.outputs[e.vout].script } : {}) };
 
     // AND THE AMOUNT IS THE CHAIN'S. This was the entry's own claim, measured:
     // an output worth 60000 sats, an entry claiming 100000000000, accepted -
@@ -1569,7 +1572,7 @@ export function resolveCensus(entries, { contract, resolve, verifyAdvert, bond, 
     if (!sumsBonds(contract) && bondSats < contract.bondMinSats) {
       excluded.push({
         ...e,
-        ...heldOut,
+        ...stands,
         why: `that bond is ${bondSats} where this round's floor is ${contract.bondMinSats}`,
       });
       continue;
@@ -1579,10 +1582,10 @@ export function resolveCensus(entries, { contract, resolve, verifyAdvert, bond, 
     // role this census is for, or speaks no version this software does, is a
     // node that has not said it can serve the round it is being counted into.
     const roles = read.advert.roles || [];
-    if (!roles.length) { excluded.push({ ...e, ...heldOut, why: 'that advertisement declares no role' }); continue; }
+    if (!roles.length) { excluded.push({ ...e, ...stands, why: 'that advertisement declares no role' }); continue; }
     // STEPPED OUT (§5A.3 "advertisement declares serving = true"): with updates to come, the newest one decides below
     if (!versionAfterUpdates && read.advert.serving === false) {
-      excluded.push({ ...e, ...heldOut, notServing: true, why: 'that advertisement says serving = false: its node stepped out of the census, its bond untouched' });
+      excluded.push({ ...e, ...stands, notServing: true, why: 'that advertisement says serving = false: its node stepped out of the census, its bond untouched' });
       continue;
     }
 
@@ -1594,7 +1597,7 @@ export function resolveCensus(entries, { contract, resolve, verifyAdvert, bond, 
     if (!versionAfterUpdates && !versions.includes(contract.protocolVersion)) {
       excluded.push({
         ...e,
-        ...heldOut,
+        ...stands,
         // PROTOCOL TOO OLD, BY NAME (scope 3): a node left out for the version it speaks, as the page shows it
         tooOld: true, speaks: versions,
         why: `that advertisement speaks ${versions.map(protocolVersionName).join(', ') || 'no version'} and this `

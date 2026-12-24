@@ -117,13 +117,13 @@ export function entriesAsRead({ entries, rows, shown, contract, rid }) {
 /**
  * Made by slash-escrow-run.js with its own reads: `contextOf(start)` a confirmed escrow, `walk(ctx)` its spends on the chain, `spendsOf(rows)` them read, `signersOf(ctx)`, `cannotClose(ctx, w)` whether what is
  * left cannot pay a closing's fee. From the seat: `chainTimeAt(height)` a block's median time in ms; `roundRules(contract, rid)` -> { committee, headToHead }; `ownProofs(contract, rid)`
- * the entry proofs this seat's own round store makes; `lacksStart(from, to)` why a start of those blocks may be missing here, or null (slash-starts.js); `rawTx(txid, near height)`; `spenderOf(txid, vout, from, to)` -> { txid, height } of what spent it in those blocks, or null;
+ * the entry proofs this seat's own round store makes; `startedAtTip()` the started bonds at the tip, whatever the census makes of their nodes; `lacksStart(from, to)` why a start of those blocks may be missing here, or null (slash-starts.js); `rawTx(txid, near height)`; `spenderOf(txid, vout, from, to)` -> { txid, height } of what spent it in those blocks, or null;
  * `lossesOn({ contract, rid, held, entries: [{ entryId, runId (hex or null), finalProven }], shown (decoded proofs, or kept bytes), settled })` ->
  * { ok, losses, entryIds } as lossesFor, { ok: false, unreadable: true } where the rule cannot say the loss of that whole set, { ok: false } where this seat lacks a record, with `missing`
  * where it is an entry's; `bytes` as entriesAsRead's.
  */
 export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entriesAtTip, txOut, rawTx, spenderOf, fetchProof, judge, confirmedOf, contextOf, walk, spendsOf, signersOf, cannotClose, urlOf, fetchFn, getJson,
-  lacksStart = () => null, lossesOn, roundRules, ownProofs, log }) {
+  startedAtTip = async () => ((await entriesAtTip()) || []).filter((e) => e.hold), lacksStart = () => null, lossesOn, roundRules, ownProofs, log }) {
   db.exec(`CREATE TABLE IF NOT EXISTS slash_entry_proofs (round TEXT NOT NULL, id TEXT NOT NULL, bytes BLOB NOT NULL, seen_height INTEGER NOT NULL, handed INTEGER NOT NULL, PRIMARY KEY (round, id))`);
   const entryBytes = slashEntryBytes(db);
   // WHAT SPENT A HOLD: its transaction, its height and whether it names a table; `unspent_height` the last block up to which nothing did
@@ -439,7 +439,7 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     const held = await heldOf(ctx);
     if (!held) return wait('this seat cannot judge the slash of that escrow yet');
     const stands = (h) => h.height <= close.height && !pastReturn(h, tip);
-    const unlisted = ((await entriesAtTip()) || []).find((e) => e.hold && e.hold.height >= Number(ctx.contract.censusHeight) && stands({ height: e.hold.height })
+    const unlisted = (await startedAtTip()).find((e) => e.hold.height >= Number(ctx.contract.censusHeight) && stands({ height: e.hold.height })
       && !db.prepare('SELECT 1 FROM slash_holds WHERE start = ?').get(toHex(fromHex(e.hold.txid).reverse())));
     if (unlisted) return wait('a started bond this seat has not read may be of that round');
     const lacks = await lacksStart(Number(ctx.contract.censusHeight), close.height);
