@@ -132,6 +132,7 @@ test('r41-attest-1: the leader withholds the certificate - the four honest signe
     // nor does an order of k come in after G at a seat that lacks it, however the certificate reaches it; before G it does (#5395)
     const X = two.honest[5], order = two.A.record.orders[1], entryOf = X.round.entry.bind(X.round), nowOf = X.orderBook.now;
     let lacks = true, replays = 0;
+    X.orderBook.peersFor = () => [`http://127.0.0.1:${two.L.port}`];   // the one seat that holds the certificate: a read ends once a threshold answered
     X.round.entry = (id) => (lacks && toHex(id) === order ? null : entryOf(id));
     X.orderBook.replayOrder = async () => { replays += 1; lacks = false; return { ok: true }; };
     await X.orderBook.sync(t.w.rid, { force: true });
