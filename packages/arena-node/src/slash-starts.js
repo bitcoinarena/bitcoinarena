@@ -23,6 +23,8 @@ export const HINTS_PER_PEER = 4;
 /** A hint that showed no start is read again after so many blocks: this seat's node may not have had the block. */
 const HINT_REST_BLOCKS = 144;
 const HINTS_REMEMBERED = 4096;
+/** So many peers' lists before this seat says that it has missed no start; fewer, but one at least, once it has asked every peer there is. */
+const LISTS_WANTED = 4;
 /** A slash start spends its bond by the start leaf, which is this long, and names its proof. */
 const START_LEAF_BYTES = 68;
 const looksLikeAStart = (tx) => (tx.witnesses?.[0] || []).some((x) => x.length === START_LEAF_BYTES) && !!arbitrationCommitmentIn(tx.outputs);
@@ -90,30 +92,54 @@ export function createSlashStarts({ me, db, tipHeight, txOut, rawTx, spenderOf, 
     if (!raw || !looksLikeAStart(parseTransaction(raw))) return null;
     return ((await entriesAt(height)) || []).find((e) => e.hold && e.advert && display(e.hold.txid) === start) || null;
   }
+  const othersNow = () => peers().filter((k) => k !== me && urlOf(k));
   const refused = new Map();                      // `${start}:${height}` a peer named and the chain did not show -> the tip then
-  let askedWindow = null, nextPeer = 0;
-  const has = (s) => rowOf(s.start)?.height === s.height || !!db.prepare('SELECT 1 FROM slash_ended WHERE start = ?').get(s.start);
+  const heard = new Map();                        // peer -> the starts it named when it last answered, the newest eight peers
+  let askedWindow = null, nextPeer = 0, askedPeers = 0;
+  const isOver = (start) => !!db.prepare('SELECT 1 FROM slash_ended WHERE start = ?').get(start), has = (s) => rowOf(s.start)?.height === s.height || isOver(s.start);
   /** Once in 6 blocks eight peers, the next eight the next time, are asked which starts they have read; those this seat has no row of, or at another height, are read off its own chain. */
-  async function readMissed(tip) {
-    const window = Math.floor(tip / ASK_BLOCKS), others = peers().filter((k) => k !== me && urlOf(k));
+  async function askMissed(tip) {
+    const window = Math.floor(tip / ASK_BLOCKS), others = othersNow();
     if (typeof entriesAt !== 'function' || !others.length || window === askedWindow) return;
     askedWindow = window;
     const asked = Array.from({ length: Math.min(PEERS_AT_ONCE, others.length) }, (_, i) => others[(nextPeer + i) % others.length]);
     nextPeer = (nextPeer + asked.length) % others.length;
-    const lists = await Promise.all(asked.map((k) => getJson(`${urlOf(k)}/slash-releases?names=1`, AbortSignal.timeout(8000)).then((s) => (Array.isArray(s.starts) ? s.starts.slice(0, STARTS_NAMED) : []), () => [])));
+    const lists = await Promise.all(asked.map((k) => getJson(`${urlOf(k)}/slash-releases?names=1`, AbortSignal.timeout(8000)).then((s) => s.starts.slice(0, STARTS_NAMED).filter((x) => x && /^[0-9a-f]{64}$/.test(x.start) && Number.isInteger(x.height) && x.height >= 0)).catch(() => null)));
+    for (const [i, list] of lists.entries()) if (list) {
+      heard.delete(asked[i]);
+      heard.set(asked[i], new Map(list.map((s) => [s.start, s.height])));
+      if (heard.size > PEERS_AT_ONCE) heard.delete(heard.keys().next().value);
+    }
     if (refused.size > HINTS_REMEMBERED) refused.clear();
-    for (const list of lists) {
-      const lacks = list.filter((s) => s && /^[0-9a-f]{64}$/.test(s.start) && Number.isInteger(s.height) && s.height >= 0 && s.height <= tip && !has(s) && !(tip - refused.get(`${s.start}:${s.height}`) < HINT_REST_BLOCKS));
+    for (const list of lists.filter(Boolean)) {
+      const lacks = list.filter((s) => s.height <= tip && !has(s) && !(tip - refused.get(`${s.start}:${s.height}`) < HINT_REST_BLOCKS));
       for (const hint of lacks.slice(0, HINTS_PER_PEER)) {
         const e = has(hint) ? null : await startedAt(hint.start, hint.height).catch(() => null);
         if (e) await readStart(e).catch(() => null);
         if (!has(hint)) refused.set(`${hint.start}:${hint.height}`, tip);
       }
     }
+    askedPeers += asked.length;
   }
-  /** GET /slash-releases?names=1: the starts this seat has rows of, and those that are over and paid somebody (slash-keep.js), newest first. An older seat answers with its newest 64 and all it built for them, which reads the same. */
-  const named = () => db.prepare(`SELECT start, height FROM slash_holds UNION SELECT e.start, e.height FROM slash_ended e JOIN slash_confirmed c ON c.start = e.start
+  let asking = null;
+  /** One asking at a time, beside the pass that starts it: eight doors that do not answer and a census for each hint must not hold a release up. Answers the asking that runs. */
+  const readMissed = (tip) => (asking ??= askMissed(tip).catch((e) => log(`[slash] the peers were not asked for missed starts: ${e.message}`)).finally(() => { asking = null; }));
+  /**
+   * WHY THIS SEAT MAY LACK A START between two heights, null where it does not: it has not heard enough peers since it started, or at least half of those it heard name one it has no row of. A
+   * new store has to know what an ended bond of a round paid before it reads a later one. Half, and not one: a made-up start named again and again would else stop this seat for good.
+   */
+  function lacksStart(from, to) {
+    const others = othersNow();
+    if (typeof entriesAt !== 'function' || !others.length) return null;
+    if (heard.size < LISTS_WANTED && !(heard.size && askedPeers >= others.length)) return 'this seat\'s peers have not told it yet which slashes it missed';
+    const named = new Map();
+    for (const list of heard.values()) for (const [start, height] of list) if (height >= from && height <= to) named.set(start, (named.get(start) || 0) + 1);
+    const lacks = [...named].find(([start, n]) => 2 * n >= heard.size && !rowOf(start) && !isOver(start));
+    return lacks ? `its peers name the slash start ${lacks[0].slice(0, 16)}, which this seat has not read` : null;
+  }
+  /** GET /slash-releases?names=1: the starts this seat has rows of, but for those that are over and paid nobody, and those whose row has gone (slash-keep.js), newest first. An older seat answers with its newest 64 and all it built for them, which reads the same. */
+  const named = () => db.prepare(`SELECT start, height FROM slash_holds h WHERE h.over IS NULL OR EXISTS (SELECT 1 FROM slash_confirmed c WHERE c.start = h.start) UNION SELECT e.start, e.height FROM slash_ended e JOIN slash_confirmed c ON c.start = e.start
     ORDER BY height DESC, start LIMIT ?`).all(STARTS_NAMED);
 
-  return { place, follow, readMissed, named };
+  return { place, follow, readMissed, lacksStart, named };
 }

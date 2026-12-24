@@ -18,6 +18,7 @@
 // a complete set of entries whose loss the rule itself cannot say.
 import { FORFEIT_OF_LOST_ENTRY, OFF_TABLE_CLAIM, SLASH_TABLE_HELD_VERSION, decodeSlashEscrowOutputs, fraudProofHash, slashEscrowOutputsId, slashOffenceId } from '../../arena-protocol/src/slash.js';
 import { closingPaid } from '../../arena-protocol/src/slash-release.js';
+import { roundlessRoundId } from '../../arena-protocol/src/liquidation-escrow.js';
 import { ENTRY_PROOF_MAX_FINALS, PROVEN_BY_FINALS, PROVEN_BY_LOCK_SET, decodeSlashEntryProof, encodeSlashEntryProof, entryProofStands } from '../../arena-protocol/src/slash-entry-proof.js';
 import { arbitrationCommitmentIn } from '../../arena-protocol/src/arbitration-tx.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
@@ -34,8 +35,6 @@ import { schnorr } from './schnorr.js';
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const DAY_SEC = 86400;
 export const SLASH_CLOSE_SEC = 30 * DAY_SEC;
-/** A hold spent by a table whose fraud proof this seat has not read stops blocking a round's closings this long after its spend. */
-const UNREAD_SPENT_SEC = 31 * DAY_SEC;
 /** Blocks read at each new block, per hold, in search of what spent it. */
 const SPENDER_BLOCKS = 36;
 /** Starts, spends and the close are read this many blocks deep. */
@@ -57,6 +56,8 @@ export function closingHeight({ height, tip }, confHeight) {
 const UNREAD_BLOCKS_SAID = 3;
 /** The most proof ids a door lists, a reader takes of a list and a closing names: each entry of the largest round (256) by both kinds of proof, twice over. */
 export const PROOF_IDS_READ = 1024;
+/** Proofs whose entry is remembered, some 200 bytes each: those of eight of the largest rounds. */
+const ENTRIES_REMEMBERED = 8 * PROOF_IDS_READ;
 /** What one signer's answers may take in all while a closing waits for the proofs it names. */
 const LEARN_MS = 20000;
 /** Proofs asked of one door at once. */
@@ -116,13 +117,13 @@ export function entriesAsRead({ entries, rows, shown, contract, rid }) {
 /**
  * Made by slash-escrow-run.js with its own reads: `contextOf(start)` a confirmed escrow, `walk(ctx)` its spends on the chain, `spendsOf(rows)` them read, `signersOf(ctx)`, `cannotClose(ctx, w)` whether what is
  * left cannot pay a closing's fee. From the seat: `chainTimeAt(height)` a block's median time in ms; `roundRules(contract, rid)` -> { committee, headToHead }; `ownProofs(contract, rid)`
- * the entry proofs this seat's own round store makes; `rawTx(txid, near height)`; `spenderOf(txid, vout, from, to)` -> { txid, height } of what spent it in those blocks, or null;
+ * the entry proofs this seat's own round store makes; `lacksStart(from, to)` why a start of those blocks may be missing here, or null (slash-starts.js); `rawTx(txid, near height)`; `spenderOf(txid, vout, from, to)` -> { txid, height } of what spent it in those blocks, or null;
  * `lossesOn({ contract, rid, held, entries: [{ entryId, runId (hex or null), finalProven }], shown (decoded proofs, or kept bytes), settled })` ->
  * { ok, losses, entryIds } as lossesFor, { ok: false, unreadable: true } where the rule cannot say the loss of that whole set, { ok: false } where this seat lacks a record, with `missing`
  * where it is an entry's; `bytes` as entriesAsRead's.
  */
 export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entriesAtTip, txOut, rawTx, spenderOf, fetchProof, judge, confirmedOf, contextOf, walk, spendsOf, signersOf, cannotClose, urlOf, fetchFn, getJson,
-  lossesOn, roundRules, ownProofs, log }) {
+  lacksStart = () => null, lossesOn, roundRules, ownProofs, log }) {
   db.exec(`CREATE TABLE IF NOT EXISTS slash_entry_proofs (round TEXT NOT NULL, id TEXT NOT NULL, bytes BLOB NOT NULL, seen_height INTEGER NOT NULL, handed INTEGER NOT NULL, PRIMARY KEY (round, id))`);
   const entryBytes = slashEntryBytes(db);
   // WHAT SPENT A HOLD: its transaction, its height and whether it names a table; `unspent_height` the last block up to which nothing did
@@ -299,7 +300,7 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
   /** Every pass over an escrow that holds a part: hand in until the close, take what the others held in the 6 blocks after it, and read how the round's holds were left. */
   async function tend(ctx, fresh) {
     const tip = await tipHeight();
-    if (readAt.get(ctx.start) !== tip) for (const h of [...bondsOf(toHex(ctx.roundId)).filter((x) => !x.ended), ...roundless(ctx, tip)]) await readSpender(h, tip).then(() => unreadable.delete(h.start), (e) => sayUnread(h, tip, e));
+    if (readAt.get(ctx.start) !== tip) for (const h of [...bondsOf(toHex(ctx.roundId)).filter((x) => !x.ended), ...roundless(ctx.contract, tip)]) await readSpender(h, tip).then(() => unreadable.delete(h.start), (e) => sayUnread(h, tip, e));
     readAt.set(ctx.start, tip);
     const door = await doorOf(toHex(ctx.roundId));
     if (!door) return;
@@ -353,15 +354,28 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     return table ? { table, height: table.height } : names ? { unread: true, height } : null;
   }
   const pastReturn = (h, tip) => tip >= h.height + clocks.returnBlocks + DEEP_BLOCKS;
-  const roundless = (ctx, until) => db.prepare('SELECT * FROM slash_holds WHERE round_id IS NULL AND height BETWEEN ? AND ?').all(Number(ctx.contract.censusHeight), until);
-  /** The holds up to `until` whose round this seat does not know: it could be this one. One whose fraud proof reads is given its round here, or has none. */
-  async function unreadHolds(ctx, until) {
-    const out = [];
-    for (const h of roundless(ctx, until)) {
-      const bytes = h.proof_id ? await fetchProof(fromHex(h.proof_id)) : null;
-      const read = bytes && toHex(fraudProofHash(bytes)) === h.proof_id ? judge.read(bytes) : null;
-      if (!read || !read.ok) out.push(h);
-      else if (read.roundId) db.prepare('UPDATE slash_holds SET round_id = ? WHERE start = ?').run(toHex(read.roundId), h.start);
+  const roundless = (contract, until) => db.prepare('SELECT * FROM slash_holds WHERE round_id IS NULL AND over IS NULL AND height BETWEEN ? AND ?').all(Number(contract.censusHeight), until);
+  const proofAsked = new Map();                   // start -> the tip at which nobody had its fraud proof
+  /** The round a hold's fraud proof names, hex; null for one of no round; undefined while no seat asked has the proof. */
+  async function provenRound(h, tip) {
+    if (!h.proof_id || proofAsked.get(h.start) === tip) return undefined;
+    const bytes = await fetchProof(fromHex(h.proof_id)), read = bytes && toHex(fraudProofHash(bytes)) === h.proof_id ? judge.read(bytes) : null;
+    if (read && read.ok) return read.roundId ? toHex(read.roundId) : null;
+    proofAsked.set(h.start, tip);
+    return undefined;
+  }
+  /**
+   * The holds up to `until` whose round this seat does not know, each with how it was `left` (holdLeft): it could be a round of `contract`'s time. The table that spent one names its round,
+   * and every seat keeps that for good, where the fraud proof of an older slash is gone; else the proof does. One whose round is read is given it here, or has none; one that is back paid nobody.
+   */
+  async function unreadHolds(contract, until) {
+    const out = [], tip = await tipHeight(), none = toHex(roundlessRoundId());
+    for (const h of roundless(contract, until)) {
+      const left = await holdLeft(h);
+      if (left && left.back) continue;
+      const rid = left && left.table ? toHex(left.table.table.roundId) : await provenRound(h, tip);
+      if (rid === undefined) out.push({ ...h, left });
+      else if (rid && rid !== none) db.prepare('UPDATE slash_holds SET round_id = ? WHERE start = ?').run(rid, h.start);
     }
     return out;
   }
@@ -426,9 +440,11 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     const unlisted = ((await entriesAtTip()) || []).find((e) => e.hold && e.hold.height >= Number(ctx.contract.censusHeight) && stands({ height: e.hold.height })
       && !db.prepare('SELECT 1 FROM slash_holds WHERE start = ?').get(toHex(fromHex(e.hold.txid).reverse())));
     if (unlisted) return wait('a started bond this seat has not read may be of that round');
-    for (const h of await unreadHolds(ctx, close.height)) {
-      const left = await holdLeft(h);
-      if (!left || (left.unspent ? stands(h) : !left.back && await secAt(tip, tip) - await secAt(left.height, tip) <= UNREAD_SPENT_SEC)) return wait(`the hold ${h.start.slice(0, 16)} may be of that round: this seat cannot read its proof`);
+    const lacks = lacksStart(Number(ctx.contract.censusHeight), close.height);
+    if (lacks) return wait(lacks);
+    // SPENT, AND NEITHER ITS TABLE NOR ITS PROOF READ: waited for without end, as for a hold known to be of this round. What it paid is not known
+    for (const h of await unreadHolds(ctx.contract, close.height)) {
+      if (!h.left || !h.left.unspent || stands(h)) return wait(`the hold ${h.start.slice(0, 16)} may be of that round: this seat cannot read its proof${h.left && h.left.unread ? ', nor the table that spent it' : ''}`);
     }
     const turnName = (h) => [h.node, h.proof_id, h.start].join(':');
     const bonds = bondsOf(toHex(ctx.roundId)).sort((a, b) => a.height - b.height || (turnName(a) < turnName(b) ? -1 : 1));
@@ -489,7 +505,7 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
   const owedBy = (loss) => new Map([...loss.losses].map(([k, msat]) => [k, { entryId: loss.entryIds.get(k), msat }]));
 
   // ---- THE BYTES OF THE ENTRIES THE FIRST CLOSING FIXED (ruling B, #6134 comment 19744) ----
-  const bytesHeld = (rid, { entryId, runId }) => entryBytes.of(rid).some((b) => toHex(b.entryId) === entryId && (runId === null || (b.runId && toHex(b.runId) === runId)));
+  const bytesHeld = (rid, { entryId, runId }) => entryBytes.of(rid, entryId).some((b) => (runId === null || (b.runId && toHex(b.runId) === runId)));
   /** An entry's contract and result from outside, `want` the entry as the first closing fixed it: kept where they are the bytes its two hashes name. Null, or why not. */
   function keepEntryBytes(rid, want, { entry, result }) {
     const [read] = readAuditRun({ entries: [{ id: want.entryId, entry: toHex(entry) }] }, fromHex(rid))?.entries ?? [];
@@ -511,8 +527,17 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     const why = want ? known ? null : keepEntryBytes(rid, want, { entry, result }) : `the round's first closing names no entry ${id.slice(0, 16)}`;
     return why ? { ok: false, status: 409, why } : { ok: true, kept: !known };
   }
+  const entryOfProof = new Map();                 // a proof's id -> its entry's: the id is the hash of the bytes, so this never changes
+  /** The proofs kept of a round's entry `id`. Anybody may ask, and a round has up to a thousand of up to nine signatures: each is decoded once to learn its entry, then only those asked for. */
+  const proofsOfEntry = (rid, id) => rowsOf(rid).flatMap((r) => {
+    if (entryOfProof.has(r.id) && entryOfProof.get(r.id) !== id) return [];
+    const p = decodeSlashEntryProof(bytesOf(rid, r.id)), of = toHex(p.entryId);
+    if (entryOfProof.size >= ENTRIES_REMEMBERED) entryOfProof.clear();
+    entryOfProof.set(r.id, of);
+    return of === id ? [p] : [];
+  });
   /** GET /slash-entry-proofs?round=&entry=: that entry's contract and results, as this seat keeps them. */
-  const entryBytesOf = (rid, id) => ({ round: rid, entry: id, bytes: [...entryBytes.of(rid), ...rowsOf(rid).map((r) => decodeSlashEntryProof(bytesOf(rid, r.id)))].filter((b) => toHex(b.entryId) === id)
+  const entryBytesOf = (rid, id) => ({ round: rid, entry: id, bytes: [...entryBytes.of(rid, id), ...proofsOfEntry(rid, id)]
     .map((b) => ({ run: b.runId ? toHex(b.runId) : null, contract: toHex(b.entry), result: b.runId ? toHex(b.result) : null })) });
   const bytesAsked = new Map();                   // `${escrow's start}:${signer}` -> the tip it was last asked at
   /** `wants` asked of every other signer's door, each once a block, a few doors at a time. Whether anything was learnt. */
@@ -612,5 +637,5 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     return { ok: true, lockTime, closing: { first: null, offence: offenceOf(turn.held), proofs: names.map((id) => fromHex(id)), proven, missing: [], entries: loss.ok ? entriesOwed(owedBy(loss), turn.pays) : [] } };
   }
 
-  return { closeOf, secAt, readSpender, holdLeft, takeEntryProof, proofsOf, takeEntryBytes, entryBytesOf, holdsMissing, tend, ended, waitsOf, mayClose, closingOf };
+  return { closeOf, secAt, readSpender, holdLeft, takeEntryProof, proofsOf, takeEntryBytes, entryBytesOf, holdsMissing, tend, ended, waitsOf, unreadHolds, mayClose, closingOf };
 }

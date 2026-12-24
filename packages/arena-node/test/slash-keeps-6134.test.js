@@ -16,6 +16,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { tweakPoint } from '../src/curve.js';
 import { createSlashRelease } from '../src/slash-release-run.js';
 import { KEPT_FOR_GOOD, keptUntil, slashEntryBytes } from '../src/slash-keep.js';
+import { createSlashStarts } from '../src/slash-starts.js';
 import { askInTurn } from '../src/peer-read.js';
 import { openStore } from '../src/store.js';
 import { pruneRelayed, pruneTranscripts, pruneUnusedRounds } from '../src/transcript-prune.js';
@@ -83,7 +84,9 @@ function seatsOn(c, bonds, { seats = range(3).map((i) => person(1 + i)), doors =
   };
   for (const p of seats) start(p);
   const rows = (p) => dbs.get(p.hex).prepare('SELECT start, height, round_id FROM slash_holds ORDER BY start').all().map((r) => [r.start, r.height, r.round_id]);
-  return { seats, start, rows, asked, logs, censusReads, db: (p) => dbs.get(p.hex), run: (p) => runs.get(p.hex), pass: async (list = seats) => { for (const p of list) await runs.get(p.hex).pass(); } };
+  return { seats, start, rows, asked, logs, censusReads, db: (p) => dbs.get(p.hex), run: (p) => runs.get(p.hex),
+    /** A pass, and what it asked the peers for beside it. */
+    pass: async (list = seats) => { for (const p of list) { await runs.get(p.hex).pass(); await runs.get(p.hex).readMissed(); } } };
 }
 /** A bond at block 101, started by filer 1 at block 110. */
 async function started({ spent = false, ...o } = {}) {
@@ -181,6 +184,38 @@ test('an older seat, which answers with all it built, names its starts just as w
   assert.deepEqual(fresh.rows(late), [[first.txid, 110, RID]]);
 });
 
+test('a peer that does not answer holds no pass up', async () => {
+  const { c, w, bond } = await started();
+  const fresh = seatsOn(c, [bond], { seats: [person(20)], doors: new Map([[w.seats[0].hex, () => new Promise(() => {})]]) });
+  await fresh.run(fresh.seats[0]).pass();
+  assert.ok(fresh.asked.some(([, path]) => path === '/slash-releases'), 'asked, and not waited for');
+  assert.equal(fresh.rows(fresh.seats[0]).length, 1, 'the start its own census names is read');
+});
+
+test('a seat says that it may lack a start until enough peers have answered, and while half of them name one it cannot read; what fewer name stops nothing', async () => {
+  const S = 'ab'.repeat(32), made = async (lists, { rows = [], tips = [600] } = {}) => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE slash_holds (start TEXT PRIMARY KEY, height INTEGER, over INTEGER); CREATE TABLE slash_ended (start TEXT PRIMARY KEY, height INTEGER); CREATE TABLE slash_confirmed (start TEXT PRIMARY KEY)');
+    for (const [table, start] of rows) db.prepare(`INSERT INTO ${table} (start, height) VALUES (?, 110)`).run(start);
+    const s = createSlashStarts({ me: 'me', db, tipHeight: async () => 600, txOut: async () => null, rawTx: async () => null, entriesAt: async () => null, peers: () => ['me', ...lists.keys()], urlOf: (k) => `http://${k}`, readStart: async () => null,
+      getJson: async (url) => { const said = lists.get(new URL(url).host); if (!said) throw new Error('no answer'); return { starts: said }; } });
+    const before = s.lacksStart(100, 200);
+    for (const tip of tips) await s.readMissed(tip);
+    return { before, s };
+  };
+  const peers = (n, named, says = [{ start: S, height: 110 }]) => new Map(range(n).map((i) => [`p${i}`, i < named ? says : []]));
+  const all = await made(peers(8, 0));
+  assert.match(all.before, /peers have not told it yet/);
+  assert.equal(all.s.lacksStart(100, 200), null);
+  const half = (await made(peers(8, 4))).s;
+  assert.match(half.lacksStart(100, 200), /name the slash start abababababababab, which this seat has not read/);
+  assert.equal(half.lacksStart(111, 200), null, 'one that started at another time is of no matter');
+  assert.equal((await made(peers(8, 3))).s.lacksStart(100, 200), null);
+  for (const table of ['slash_holds', 'slash_ended']) assert.equal((await made(peers(8, 8), { rows: [[table, S]] })).s.lacksStart(100, 200), null, table);
+  assert.match((await made(peers(8, 8, null), { tips: [600, 606, 612] })).s.lacksStart(100, 200), /peers have not told it yet/, 'however often nobody answers');
+  assert.equal((await made(peers(1, 0))).s.lacksStart(100, 200), null, 'the only peer there is');
+});
+
 // ---- UNTIL WHEN (slash-keep.js; the closings' own moments: slash-held-run.test.js) ----
 test('the rule of each kind, from what the chain says of the round\'s bonds', () => {
   const DAY31 = 31 * 86400, h = (closed, emptied, spentSec, closing = false) => ({ closed, emptied, spentSec, closing }), open = h(0, 0, 100), closed = h(1, 0, 100, true), over = h(1, 1, 100, true), unspent = h(0, 0, null), returned = h(1, 1, 100);
@@ -228,7 +263,11 @@ test('§34\'s exception: past the claim window the runs stay that three seats si
   db.exec('UPDATE slash_holds SET closed = 1, emptied = 0');
   prune();
   assert.deepEqual(left(), { runs: [], marks: 0, copies: [], proofs: [toHex(bond.proofId)] }, 'closed: the fraud proof stays with its start row');
-  db.exec('DELETE FROM slash_holds');
+  const over = 'INSERT INTO slash_ended (start, height, round_id, proof_id, node) SELECT start, height, round_id, proof_id, node FROM slash_holds';
+  db.exec(`${over}; DELETE FROM slash_holds`);
+  prune();
+  assert.deepEqual(left().proofs, [toHex(bond.proofId)], 'and when that has gone: a seat with a new store reads the round with it');
+  db.exec('DELETE FROM slash_ended');
   prune();
   assert.deepEqual(left().proofs, []);
 });

@@ -128,7 +128,9 @@ A second offence (`Read2`) costs a 2, b 1 and u nothing.
 - A loss that cannot be read at a closing. `NoTable` has the case for a table.
 - The proof by a claimed lock in a round without runs. For the order of events it is one more `Third` entry.
 - How long a seat keeps what a slash needs. Of the table "What a seat keeps" the model has the tables and closings (`TableRead`, and `E2` for a seat that has none) and the entry proofs a signer has or lacks (`Show`, `HandOn`, `inTime`, `pulled`).
-  It takes as given that the start row, the fraud proof, the transcripts, the census key and its shares are there as long as an escrow is open. `slash-keeps-6134.test.js` and `slash-held-run.test.js` check the rows and
+  It takes as given that the start row, the fraud proof, the transcripts, the census key and its shares are there as long as an escrow is open.
+  A seat whose store is new after the round's first bond has ended is not in it: `E2` has a signer that lacks the rows and reads the chain at once. What such a seat must first ask its peers for (that there was a bond, its fraud proof,
+  the block of its closing) only makes it wait, and tests of `slash-held-run.test.js` and `slash-keeps-6134.test.js` have it. `slash-keeps-6134.test.js` and `slash-held-run.test.js` check the rows and
   proofs, `census-key-held-6134.test.js` and `census-key-run.test.js` the key.
 - Different holders for table and closing, a census key that is reshared or lost. The key's life has no order of events of its own: it is a function of the chain at one height, the same at every node.
 - A loss with unsettled locks where signers' clients disagree at the cap: then there is no table and the hold-all follows.

@@ -4,6 +4,7 @@
 // as long as the real encoders make it and every signature 64 zero bytes. A store's size is its pages after VACUUM, less those of the store without a slash.
 //
 //   node tools/slash-keep-size.mjs [entries 256] [runs three seats signed that no five FINALs name: 256] [ticks of a run 1800]
+// The fraud proof is FRAUD_PROOF bytes long, more than one of a false run has.
 import { randomBytes } from 'node:crypto';
 import { encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
@@ -22,6 +23,7 @@ import { openStore } from '../src/store.js';
 import { tweakPoint } from '../src/curve.js';
 
 const [ENTRIES = 256, RUNS = 256, TICKS = 1800] = process.argv.slice(2).map(Number);
+const FRAUD_PROOF = 1024;
 const id = () => new Uint8Array(randomBytes(32)), zeros = (n) => new Uint8Array(n), range = (n) => Array.from({ length: n }, (_, i) => i), hex = () => toHex(id());
 const G = Uint8Array.from([0x02, ...Buffer.from('79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798', 'hex')]);
 
@@ -56,6 +58,7 @@ function slash(db) {
   db.prepare("INSERT INTO slash_confirmed (start, path, table_id, txid, height) VALUES (?, 'release', ?, ?, 1)").run(start, tableId, txid);
   db.prepare("INSERT INTO slash_escrow_chain (table_id, seq, start, escrow_in, value, path, outputs, txid, height) VALUES (?, 0, ?, ?, 990000, 'release', ?, ?, 1)").run(tableId, start, `${txid}:1`, outputs, hex());
   db.prepare("INSERT INTO slash_escrow_props (escrow, outputs_id, table_id, start, path, load_height, outputs, txid, made_ms) VALUES (?, ?, ?, ?, 'release', 1, ?, ?, 1)").run(`${txid}:1`, toHex(slashEscrowOutputsId(closing)), tableId, start, outputs, hex());
+  db.prepare('INSERT INTO relayed (hash, bytes, seen_ms, round_id) VALUES (?, ?, 0, ?)').run(proofId, zeros(FRAUD_PROOF), round);
   return { round, rid, start, proofId, entries };
 }
 const transcript = (db, { round, entries }) => {

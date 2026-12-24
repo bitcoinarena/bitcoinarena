@@ -129,7 +129,7 @@ test('a fallback carries the same OP_RETURN fields and a table of the same forma
 
 // ---- THE RUN: eight panel members, each with its own store, reading each other at their doors ----
 function world({ lossesOk = true, federationsOf = async () => federations, tip = () => START_HEIGHT + 1, cut = () => false, serve = (k, body) => body, handles = undefined, logs = null,
-  portOf = null, hang = () => false, txOut = undefined, chainTimeAt = null, strangers = new Map() } = {}) {
+  portOf = null, hang = () => false, txOut = undefined, chainTimeAt = null, strangers = new Map(), rules = contract } = {}) {
   let lossReads = 0;
   const members = [...A, ...B];
   const runs = new Map();
@@ -163,7 +163,7 @@ function world({ lossesOk = true, federationsOf = async () => federations, tip =
     if (portOf) Object.assign(port, portOf(p, port, paid));
     runs.set(p.hex, createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db: dbs.get(p.hex), tweakPoint,
       tipHeight: async () => tip(), entriesAtTip: async () => entries, rawTx, unspent: async () => true, txOut, chainTimeAt,
-      fetchProof: async () => proofBytes, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'X' } }), { read: () => ({ ok: true, roundId, contract }) }),
+      fetchProof: async () => proofBytes, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'X' } }), { read: () => ({ ok: true, roundId, contract: rules }) }),
       panelsOf: () => ({ ok: true, ...panels }), ...(handles ? { handles } : {}), ...(logs ? { log: (l) => logs.push(l) } : {}), lossesFor: async () => (lossReads++, (typeof lossesOk === 'function' ? lossesOk(p.hex) : lossesOk) ? { ok: true, losses: new Map([[player.hex, LOSS]]), entryIds: new Map([[player.hex, b32(0x31)]]) } : { ok: false, why: 'no seat answers' }),
       federations: federationsOf, portFor: async () => port, scriptOf: (address) => fromHex(`5120${toHex(taggedHash('ARENA/test/Address', new TextEncoder().encode(address)))}`),
       reserveKeyOf: async (fid) => reserveKey(fid), keepReserveRow: (row) => kept.push({ carrier: p.hex, row }), urlOf, send: async (hex) => { sent.push({ by: p.hex, hex }); if (hang(p.hex)) return new Promise(() => {}); return toHex([...parseTransaction(fromHex(hex)).txid].reverse()); }, fetchFn: fetchOf(p.hex) }));
@@ -504,6 +504,28 @@ test('kanban #6134: what an earlier bond paid is taken off also once its row has
   const seat = w.runs.get(A[0].hex);
   await seat.pass();
   assert.deepEqual(decodeSlashPayoutTable(fromHex(seat.served(startHex).release.table)).entries.map((e) => e.lossMsat), [100_000_000n]);
+});
+
+test('kanban #6134: in a round of 44 no table is built while an earlier hold, spent, may be of that round; one still unspent has paid nobody and holds nothing up', async () => {
+  for (const [version, spent, built] of [[44, true, false], [44, false, true], [42, true, true]]) {
+    const tip = START_HEIGHT + 1, w = world({ tip: () => tip, rules: { ...contract, protocolVersion: version }, txOut: async (txid) => (txid !== EARLIER.start ? { confirmations: 1 } : spent ? null : { confirmations: tip - EARLIER.height + 1 }) });
+    for (const db of w.dbs.values()) {
+      putEarlier(db, false);
+      db.prepare('UPDATE slash_holds SET round_id = NULL, spent_txid = ?, spent_height = ?, spent_table = ? WHERE start = ?').run(...(spent ? ['e4'.repeat(32), EARLIER.height + 2, 1] : [null, null, null]), EARLIER.start);
+    }
+    const seat = w.runs.get(A[0].hex), said = await seat.pass();
+    assert.equal(!!seat.served(startHex).release, built, `version ${version}, ${spent ? 'spent' : 'unspent'}: ${said.map((r) => r.why).filter(Boolean).join()}`);
+  }
+});
+
+test('kanban #6134: a carrier that pays on after the slash is over keeps its reserve row all the same', async () => {
+  const w = world(), first = A[0].hex, db = w.dbs.get(first);
+  for (let i = 0; i < 2; i++) for (const p of w.members) await w.runs.get(p.hex).pass();
+  db.exec("INSERT OR IGNORE INTO slash_tables (table_id, bytes) SELECT table_id, tbl FROM slash_spends WHERE path = 'release'");
+  db.prepare("INSERT OR IGNORE INTO slash_confirmed (start, path, table_id, txid, height) SELECT start, path, table_id, txid, ? FROM slash_spends WHERE path = 'release'").run(START_HEIGHT + 1);
+  db.exec('INSERT INTO slash_ended (start, height, round_id, proof_id, node) SELECT start, height, round_id, proof_id, node FROM slash_holds; DELETE FROM slash_holds');
+  await w.runs.get(first).carry();
+  assert.ok(w.kept.some((k) => k.carrier === first && k.row.item === 'slash' && toHex(k.row.roundId) === toHex(roundId)));
 });
 
 test('kanban #6243: an earlier bond whose start a reorg took back pays nothing: the later table pays the whole loss, and waits for no table of it', async () => {

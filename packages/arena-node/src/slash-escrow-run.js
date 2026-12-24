@@ -55,17 +55,17 @@ function proposalsIn(said, inName) {
   });
 }
 const outpointOf = (s) => { const [txid, vout] = String(s).split(':'); return { txid: fromHex(txid).reverse(), vout: Number(vout) }; };
-/** The spends of `inName` a door read on the chain. */
+/** The spend of `inName` a door read on the chain, with the block it says holds it. One a door: each may cost this seat the reading of a block. */
 const spendsIn = (said, inName) => (said && said.escrow && Array.isArray(said.escrow.spends) ? said.escrow.spends : [])
-  .flatMap((s) => { try { return s.escrow === inName && ['release', 'fallback'].includes(s.path) ? [{ path: s.path, bytes: fromHex(s.outputs) }] : []; } catch { return []; } });
+  .flatMap((s) => { try { return s.escrow === inName && ['release', 'fallback'].includes(s.path) ? [{ path: s.path, bytes: fromHex(s.outputs), height: s.height }] : []; } catch { return []; } }).slice(0, 1);
 const nameOf = (txidDisplay, vout) => `${txidDisplay}:${vout}`;
 
 /**
- * Made by slash-release-run.js with its own reads: `confirmedOf(start)` the release or fallback that confirmed, `peers()` the census' keys, `fallbackRank`, and the run's deps.
+ * Made by slash-release-run.js with its own reads: `confirmedOf(start)` the release or fallback that confirmed, `peers()` the census' keys, `askPeers(name, start, read)` the first of them whose door gives `read` something, `fallbackRank`, and the run's deps.
  */
 export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, rawTx = async () => null, spenderOf = null, fetchProof, judge, panelsOf, seatsOf, holdersOf, heldKey, thresholdOf,
-  signer, urlOf, fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers, fallbackRank, getJson, payOn,
-  generationAt = () => null, chainTimeAt = null, lossesOn = async () => ({ ok: false, why: 'this seat reads no losses' }), roundRules = () => ({ committee: [] }), ownProofs = async () => [] }) {
+  signer, urlOf, fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers, fallbackRank, getJson, askPeers, payOn,
+  generationAt = () => null, lacksStart = () => null, chainTimeAt = null, lossesOn = async () => ({ ok: false, why: 'this seat reads no losses' }), roundRules = () => ({ committee: [] }), ownProofs = async () => [] }) {
   db.exec(`CREATE TABLE IF NOT EXISTS slash_escrow_chain (table_id TEXT NOT NULL, seq INTEGER NOT NULL, start TEXT NOT NULL, escrow_in TEXT NOT NULL, value INTEGER NOT NULL, path TEXT NOT NULL,
       outputs BLOB NOT NULL, txid TEXT NOT NULL, PRIMARY KEY (table_id, seq));
     CREATE TABLE IF NOT EXISTS slash_escrow_props (escrow TEXT NOT NULL, outputs_id TEXT NOT NULL, table_id TEXT NOT NULL, start TEXT NOT NULL, path TEXT NOT NULL, load_height INTEGER NOT NULL,
@@ -126,22 +126,37 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     return { ...built, txid: display(toHex(parseTransaction(serializeSpend({ ...built.tx, witnesses: [[new Uint8Array(64)]] })).txid)), decoded: o };
   }
 
-  /** A spend of the escrow `inName` the chain holds: one of this seat's own proposals, or one a signer serves, whose txid has a confirmed output. */
-  async function findSpend(ctx, inName, value) {
+  /**
+   * The first of `cands` that the chain holds as a spend of the escrow `inName`: its txid has a confirmed output, or, once all of them are spent, the block a door names for it spent that
+   * escrow by that txid. Whoever comes long after a closing sees none of its outputs any more: the carriers have moved them on.
+   */
+  async function onChain(ctx, inName, value, cands) {
+    const tip = await tipHeight(), [txid, vout] = inName.split(':'), spentBy = new Map();   // height -> the txid that spent it there
+    for (const c of cands) {
+      const t = await txOfOutputs(ctx, inName, value, c.path, c.bytes);
+      if (!t) continue;
+      const found = (height) => ({ path: c.path, bytes: c.bytes, txid: t.txid, decoded: t.decoded, height });
+      for (let i = 1; i < t.tx.outputs.length; i++) {
+        const got = await txOut(t.txid, i).catch(() => null);
+        if (got && got.confirmations > 0) return found(tip - got.confirmations + 1);
+      }
+      if (typeof spenderOf !== 'function' || !Number.isInteger(c.height) || c.height < 0 || c.height > tip) continue;
+      if (!spentBy.has(c.height)) spentBy.set(c.height, ((await spenderOf(txid, Number(vout), c.height, c.height).catch(() => null)) || {}).txid);
+      if (spentBy.get(c.height) === t.txid) return found(c.height);
+    }
+    return null;
+  }
+  const askedWide = new Map();                    // an escrow -> the tip at which seats that sign nothing of it were last asked
+  /** A spend of the escrow `inName` the chain holds: one of this seat's own proposals, or one a signer serves. `wide`: else one that any other seat has kept, asked once a block; its signers may be long gone. */
+  async function findSpend(ctx, inName, value, { wide = false } = {}) {
     const cands = db.prepare('SELECT path, outputs FROM slash_escrow_props WHERE escrow = ?').all(inName).map((r) => ({ path: r.path, bytes: new Uint8Array(r.outputs) }));
     for (const k of signersOf(ctx).filter((x) => x !== me)) {
       try { const s = await getJson(`${urlOf(k)}/slash-release?start=${ctx.start}`); cands.push(...spendsIn(s, inName), ...proposalsIn(s, inName).filter((p) => p.bytes)); } catch { /* the next */ }
     }
-    const tip = await tipHeight();
-    for (const c of cands) {
-      const t = await txOfOutputs(ctx, inName, value, c.path, c.bytes);
-      if (!t) continue;
-      for (let i = 1; i < t.tx.outputs.length; i++) {
-        const got = await txOut(t.txid, i).catch(() => null);
-        if (got && got.confirmations > 0) return { path: c.path, bytes: c.bytes, txid: t.txid, decoded: t.decoded, height: tip - got.confirmations + 1 };
-      }
-    }
-    return null;
+    const found = await onChain(ctx, inName, value, cands), tip = await tipHeight();
+    if (found || !wide || askedWide.get(inName) === tip) return found;
+    askedWide.set(inName, tip);
+    return askPeers(`escrow:${inName}`, ctx.start, (s) => onChain(ctx, inName, value, spendsIn(s, inName)));
   }
 
   /**
@@ -192,7 +207,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
       const inName = nameOf(cur.txid, cur.vout);
       const got = await txOut(cur.txid, cur.vout).catch(() => null);
       if (got && got.confirmations > 0) return { rows, cur: { ...cur, name: inName, confHeight: tip - got.confirmations + 1 } };
-      const next = await findSpend(ctx, inName, cur.value);
+      const next = await findSpend(ctx, inName, cur.value, { wide: true });
       if (!next) return { rows, wait: `the escrow ${inName.slice(0, 16)} is not confirmed here and no spend of it is known` };
       db.prepare('INSERT OR IGNORE INTO slash_escrow_chain (table_id, seq, start, escrow_in, value, path, outputs, txid, height) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(ctx.tableId, rows.length, ctx.start, inName, Number(cur.value), next.path, next.bytes, next.txid, next.height);
@@ -334,7 +349,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
   /** What is left in an escrow cannot pay the smallest closing: it stays there, and blocks no other bond of the round. */
   const cannotClose = (ctx, w) => slashEscrowSpend({ ...spendInputs(ctx, w, ctx.panels ? 'release' : 'fallback'), loadHeight: 0, closing: NO_CLOSING }).spent === true;
   const held = createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entriesAtTip, txOut, rawTx, spenderOf, fetchProof, judge, confirmedOf, contextOf, walk, spendsOf, signersOf, cannotClose, urlOf, fetchFn, getJson,
-    lossesOn, roundRules, ownProofs, log });
+    lacksStart, lossesOn, roundRules, ownProofs, log });
   /** Its turn to close, for an escrow that holds a part and has no closing yet; null where there is none to build. */
   const turnOf = async (ctx, w) => (holdsRest(ctx.table) && !closingRow(w.rows) ? held.mayClose(ctx) : null);
   const closingRow = (rows) => rows.find((r) => closingIn(new Uint8Array(r.outputs)));
@@ -612,7 +627,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     if (!c && !props.length && !rows.length) return null;
     return {
       tableId: c ? c.tableId : conf ? conf.table_id : props[0].table_id,
-      spends: rows.map((r) => ({ escrow: r.escrow_in, path: r.path, txid: r.txid, outputs: toHex(new Uint8Array(r.outputs)) })),
+      spends: rows.map((r) => ({ escrow: r.escrow_in, path: r.path, txid: r.txid, outputs: toHex(new Uint8Array(r.outputs)), height: r.height })),
       proposals: props.map((r) => ({ escrow: r.escrow, path: r.path, outputsId: r.outputs_id, loadHeight: r.load_height, outputs: outputsOf(r), txid: r.txid, sent: r.sent,
         own: r.signature ? { node: me, signature: toHex(new Uint8Array(r.signature)) } : null,
         signatures: db.prepare('SELECT node, signature FROM slash_escrow_sigs WHERE escrow = ? AND outputs_id = ?').all(r.escrow, r.outputs_id).map((x) => ({ node: x.node, signature: toHex(new Uint8Array(x.signature)) })) })),
@@ -634,5 +649,5 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     return w.done || height === null || startedAt <= height || cannotClose(ctx, w) ? [] : undefined;
   }
 
-  return { pass, carry, checkEscrow, takeCarrierPegIn, servedCarriers, served, waitsOf: held.waitsOf, closedEntries, takeEntryProof: held.takeEntryProof, proofsOf: held.proofsOf, takeEntryBytes: held.takeEntryBytes, entryBytesOf: held.entryBytesOf };
+  return { pass, carry, checkEscrow, takeCarrierPegIn, servedCarriers, served, waitsOf: held.waitsOf, unreadHolds: held.unreadHolds, closedEntries, takeEntryProof: held.takeEntryProof, proofsOf: held.proofsOf, takeEntryBytes: held.takeEntryBytes, entryBytesOf: held.entryBytesOf };
 }

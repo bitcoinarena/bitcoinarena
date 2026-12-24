@@ -18,6 +18,7 @@
 // seat to seat; its own federation records for the reserves' load, with a reserve key not read yet waited for until the start's confirmation + slash_fallback_blocks / 4 (#1340), and
 // from then on the whole reserves' part in the escrow (#1130). Two signers that read the same build the same bytes; where they do not, the fallback is the way out.
 import { schnorr } from './schnorr.js';
+import { runsSlashHeld } from '../../arena-protocol/src/constants.js';
 import { BOND_TEMPLATE_V3, holdOutputKey, panelThreshold } from '../../arena-protocol/src/bond-script.js';
 import { arbitrationCommitmentIn, holdSlashSpend } from '../../arena-protocol/src/arbitration-tx.js';
 import { CARRIER_PEG_IN_USES, carrierPegInId, fallbackCarriers } from '../../arena-protocol/src/census-key.js';
@@ -252,7 +253,13 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   // A NAMED CLAIM'S BONDS PAY IN ASCENDING NODE KEY (RULED 2026-11-06, kanban #1146 B): the proof names five, all started at one height, and the first bond by node
   // key pays each loss, the next only what is still owed. Every other offence keeps proof id order within a height.
   async function paidBefore(info, byNode = false) {
-    const rid = toHex(info.read.roundId), mine = toHex(info.proofId);
+    const rid = toHex(info.read.roundId), mine = toHex(info.proofId), { contract } = info.read;
+    // A SEAT WHOSE STORE IS NEW does not know of an earlier bond before its peers have named it, nor its round before the proof or the table is read (kanban #6134): in a round that holds back
+    // it waits for both. A hold still unspent has paid nobody, and whoever slashes a bond of his own under a proof nobody can read must not hold this table up until the return
+    if (runsSlashHeld(contract.protocolVersion)) {
+      if (startRows.lacksStart(Number(contract.censusHeight), info.height)) return undefined;
+      if ((await escrow.unreadHolds(contract, info.height)).some((h) => !(h.left && h.left.unspent))) return undefined;
+    }
     const me = String(info.read.nodePubkey ? toHex(info.read.nodePubkey) : '').toLowerCase();
     const bonds = roundBonds(db, rid), nodeOf = (h) => String(h.node).toLowerCase();
     const earlier = bonds.filter((h) => h.height < info.height || (h.height === info.height && (byNode && me ? nodeOf(h) < me || (nodeOf(h) === me && h.proof_id < mine) : h.proof_id < mine)));
@@ -266,7 +273,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     for (const r of earlier) {
       // A TABLE THAT HOLDS A PART COUNTS ONCE THE CHAIN HAS IT, and its closing beside it (kanban #6134); what a peer says of one is no payment
       const conf = await confirmedOf(r.start);
-      if (conf && (ofHeldVersion(conf.table) || r.ended)) {
+      if (conf && (ofHeldVersion(conf.table) || r.ended || r.over)) {
         if (!conf.deep) return undefined;
         const closed = holdsRest(conf.table) ? await escrow.closedEntries(r.start, info.height) : [];
         if (!closed) return undefined;
@@ -605,17 +612,17 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   /** Every table this seat signed for a hold: its senders may show it to nobody, and it may confirm all the same (kanban #6134). */
   const signedTables = (start) => [...db.prepare('SELECT tbl FROM slash_release_props WHERE start = ? ORDER BY made_ms').all(start).map((r) => ['release', new Uint8Array(r.tbl)]),
     ...db.prepare('SELECT t.bytes FROM slash_fallback_given g JOIN slash_tables t ON t.table_id = g.table_id WHERE g.start = ?').all(start).map((r) => ['fallback', new Uint8Array(r.bytes)])];
-  /** The tables a door names for a hold: the one it read confirmed, its own two, and those it signed for others. */
-  const tablesServed = (s) => [s.confirmed && [s.confirmed.path, s.confirmed.table], ...['release', 'fallback'].map((path) => s[path] && [path, s[path].table]),
+  /** The tables a door names for a hold: the one it read confirmed, with the block it says holds it, its own two, and those it signed for others. */
+  const tablesServed = (s) => [s.confirmed && [s.confirmed.path, s.confirmed.table, s.confirmed.height], ...['release', 'fallback'].map((path) => s[path] && [path, s[path].table]),
     ...(s.release && Array.isArray(s.release.proposals) ? s.release.proposals.slice(0, SERVED_PROPOSALS_READ).map((p) => p && ['release', p.table]) : [])]
-    .filter((x) => x && ['release', 'fallback'].includes(x[0])).map(([path, table]) => [path, fromHex(table)]);
+    .filter((x) => x && ['release', 'fallback'].includes(x[0])).map(([path, table, height]) => [path, fromHex(table), height]);
   async function confirmedOf(start) {
     const kept = db.prepare('SELECT c.*, t.bytes FROM slash_confirmed c JOIN slash_tables t ON t.table_id = c.table_id WHERE c.start = ?').get(start);
     if (kept) { const bytes = new Uint8Array(kept.bytes); return { path: kept.path, txid: kept.txid, tableId: kept.table_id, table: decodeSlashPayoutTable(bytes), bytes, height: kept.height, deep: true }; }
     const h = db.prepare('SELECT * FROM slash_holds WHERE start = ?').get(start);
     if (!h || !h.hold_script || !h.proof_id || h.slash_height === null || h.slash_height === undefined) return null;
     const tip = await tipHeight();
-    const atChain = async (path, bytes) => {
+    const atChain = async (path, bytes, said) => {
       let table; try { table = decodeSlashPayoutTable(bytes); } catch { return null; }
       const tableId = slashPayoutTableId(table);
       if (toHex(table.proofId) !== h.proof_id) return null;
@@ -627,9 +634,12 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
         const got = await txOut(txid, i + 1).catch(() => null);
         if (got && got.confirmations > 0 && (got.script === undefined || got.script === toHex(o.script)) && (got.sats === undefined || BigInt(got.sats) === o.value)) return { path, txid, tableId: toHex(tableId), table, bytes, height: tip - got.confirmations + 1 };
       }
-      return null;
+      // ALL OF THEM SPENT LONG AGO: the block the door names says whether that transaction spent the hold
+      if (typeof spenderOf !== 'function' || !Number.isInteger(said) || said < h.height || said > tip) return null;
+      const by = await spenderOf(start, 0, said, said).catch(() => null);
+      return by && by.txid === txid ? { path, txid, tableId: toHex(tableId), table, bytes, height: said } : null;
     };
-    const firstAt = async (list) => { for (const [path, bytes] of list) { const got = await atChain(path, bytes); if (got) return got; } return null; };
+    const firstAt = async (list) => { for (const [path, bytes, said] of list) { const got = await atChain(path, bytes, said); if (got) return got; } return null; };
     const had = shallow.get(start);
     let found = await firstAt([...(had ? [[had.path, had.bytes]] : []), ...['release', 'fallback'].flatMap((path) => { const s = spendOf(start, path); return s ? [[path, new Uint8Array(s.tbl)]] : []; })]);
     // ITS OUTPUTS ARE ALL SPENT BEFORE IT IS 6 DEEP: the block it was read in still says what spent the hold
@@ -729,7 +739,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
         if (r) {
           carried = owed;
           state.reserves = { key: r.key, msat: String(r.msat), outIdx: outIdxOf(r.key), marginOwedMsat: String(owed) };
-          const roundId = (db.prepare('SELECT round_id FROM slash_holds WHERE start = ?').get(startHex) || {}).round_id;
+          const roundId = (db.prepare('SELECT round_id FROM slash_holds WHERE start = ? UNION ALL SELECT round_id FROM slash_ended WHERE start = ?').get(startHex, startHex) || {}).round_id;   // a carrier may pay on long after the slash is over
           if (state.reserves.outIdx !== null && roundId) keepReserveRow({ outpoint: { txid: fromHex(paid.txid), outIdx: BigInt(state.reserves.outIdx) }, entryId: fromHex(startHex), roundId: fromHex(roundId),
             federationId: peg.federation, recipientPk: reserveKey, amountMsat: r.msat, contractId: (paid.payouts.find((y) => y.refundPk === r.key) || {}).contractId || 'slash', senderOnContract: false, image: null, item: 'slash' });
         }
@@ -783,8 +793,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     fetchFn, send, portFor, scriptOf, federationsAt, reserveKeyOf, claimsOf, now, stepMs, log, confirmedOf, fallbackRank, getJson, marginMsat: carrierMarginMsat,
     payoutFeeMsat: carrierPayoutFeeMsat });
   const escrow = createSlashEscrow({ asker, secret, me, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, fetchProof, judge, panelsOf, seatsOf, holdersOf, heldKey, thresholdOf, signer, urlOf,
-    fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers: () => peers, fallbackRank, getJson, payOn,
-    generationAt, chainTimeAt, lossesOn, roundRules, ownProofs, rawTx, spenderOf });
+    fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers: () => peers, fallbackRank, getJson, askPeers, payOn,
+    generationAt, lacksStart: startRows.lacksStart, chainTimeAt, lossesOn, roundRules, ownProofs, rawTx, spenderOf });
   // A SERVED_FOREIGN_FILE ESCROW PAYS THE STAKES BACK (kanban #4894, served-file-payout-run.js), on this run's reads
   const servedFile = createServedFilePayout({ asker, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
     payoutOf: servedFilePayoutOf, now, log, chainTimeAt });
@@ -800,7 +810,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
       peers = [...new Set(entries.map((e) => toHex(e.pubkey)))];
       const started = entries.filter((e) => e.hold && e.advert && e.advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3);
       await startRows.follow(started, tip);
-      await startRows.readMissed(tip);
+      startRows.readMissed(tip);                  // beside this pass: a start it finds is there for the next one
       const read = [];
       for (const e of started) { const info = await readStart(e).catch((x) => { log(`[slash] start ${display(e.hold.txid).slice(0, 16)} not read: ${x.message}`); return null; }); if (info && info.bytes) read.push({ e, info }); }
       read.sort((x, y) => x.info.height - y.info.height || (toHex(x.info.proofId) < toHex(y.info.proofId) ? -1 : 1));
@@ -844,8 +854,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   /** GET /slash-release?start=: what this node built for that start, its own signature on the release and those it holds, and what it carried. */
   function served(start) {
     const out = { node: me, start };
-    const kept = db.prepare('SELECT c.path, t.bytes FROM slash_confirmed c JOIN slash_tables t ON t.table_id = c.table_id WHERE c.start = ?').get(start), read = kept || shallow.get(start);
-    if (read) out.confirmed = { path: read.path, table: toHex(new Uint8Array(read.bytes)) };
+    const kept = db.prepare('SELECT c.path, c.height, t.bytes FROM slash_confirmed c JOIN slash_tables t ON t.table_id = c.table_id WHERE c.start = ?').get(start), read = kept || shallow.get(start);
+    if (read) out.confirmed = { path: read.path, table: toHex(new Uint8Array(read.bytes)), height: read.height };
     for (const path of ['release', 'fallback']) {
       const s = spendOf(start, path);
       if (!s) continue;
@@ -888,5 +898,5 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   // A CarrierPegIn names a table: a round's escrow's, or a roundless one's (the liquidation's)
   const takeCarrierPegIn = async (tableId, rec) => { const r = await escrow.takeCarrierPegIn(tableId, rec); return r.ok || r.status !== 503 ? r : liquidation.takeCarrierPegIn(tableId, rec); };
   const servedCarriers = (tableId) => { const a = escrow.servedCarriers(tableId); return a.carriers.length ? a : liquidation.servedCarriers(tableId); };
-  return { pass, carry, startsNamed: startRows.named, checkFallback, checkEscrow: escrow.checkEscrow, checkOther, served, tableById, list, ownPegIn, confirmedOf, takeCarrierPegIn, servedCarriers, takeEntryProof: escrow.takeEntryProof, entryProofsOf: escrow.proofsOf, takeEntryBytes: escrow.takeEntryBytes, entryBytesOf: escrow.entryBytesOf, liquidation, servedFile };
+  return { pass, carry, startsNamed: startRows.named, readMissed: async () => startRows.readMissed(await tipHeight()), checkFallback, checkEscrow: escrow.checkEscrow, checkOther, served, tableById, list, ownPegIn, confirmedOf, takeCarrierPegIn, servedCarriers, takeEntryProof: escrow.takeEntryProof, entryProofsOf: escrow.proofsOf, takeEntryBytes: escrow.takeEntryBytes, entryBytesOf: escrow.entryBytesOf, liquidation, servedFile };
 }

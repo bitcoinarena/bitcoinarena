@@ -10,7 +10,7 @@
 // window (no rules block) keeps its transcript: there is no window to end. The round itself, its entries, receipts and results stay.
 //
 // THE ONE EXCEPTION TO §34 (kanban #6134, slash-keep.js): in a round with a slashed bond the transcript of a run a proof of that slash may rest on stays until the round's last escrow is
-// closed, and a slash's fraud proof as long as its start row.
+// closed, and a slash's fraud proof as long as slash-keep.js says, after a version 2 table for good.
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { slashNeeds } from './slash-keep.js';
