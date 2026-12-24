@@ -1,0 +1,55 @@
+# Past the silent grace, with two bad members
+
+Kanban #6984, #6985. **Not run yet**: no result below is measured; the last column is what each scenario is expected to give. `COVERS` names the mirrored code.
+
+At close + 75 s a seat may leave a member that did not sign its seating. A dishonest member can sign a seating nobody can go to, and two reserves can wait
+for each other. At commit `70bc968ee5` either one leaves the round without a certificate.
+
+## Properties
+
+| Name | What it means | Whom it harms |
+|---|---|---|
+| `P1_Certificate` | Some honest seat ends with every signature and SEEN of a seating. | the players: the round takes no entries |
+| `P2_BeforeStart` | It takes at most `MostWaits` waits of 12 s after the grace. Three fit before the start. | the players, as `P1` |
+| `P3_NoneWithoutReason` | A seat leaves a member only of its first seating, or of one it signed a wait ago. | an honest slow member |
+
+## Action to code (`packages/arena-node/src/seating-agent.js`)
+
+| In the model | Code | What is mirrored |
+|---|---|---|
+| `BaseTo` | `canNeverStand`, `resign` at `70bc968ee5` | a #738 reason hides the silent step, also when no move follows from it |
+| `Top`, `Omitted`, `Path` | `pastGrace` | the seating that follows from the signatures held |
+| `CodeTo`, `Excused` | `stepPast`, `takeUp`, `silentStep` | the seating taken, and that a silent step allows it |
+| `HandsOn`, `Reads` | `relayOf`, `relayedOverMine`, `relayedForUnsigned` | which signatures go from seat to seat |
+| `JoinTo` | `joinLate` | a reserve signs once every other member did |
+| `Wait` | `SILENT_STEP_MS` | see below |
+
+## Bounds and assumptions
+
+- Five seats of seven drawn, threshold 3. `Lead` is 3, not threshold - 1 = 2: in the code the four others always count two honest ones, and here two bad ones would do.
+- `Wait` passes once no tick changes anything: 12 s are longer than the honest seats need to hear each other. A slower net is not in the model.
+- The model starts when the grace ends, every honest member having signed the first seating and heard the others, and stops at the first certificate.
+  What follows, also of two certificates, is `../seating-seen` and `../seating-steps`.
+- `Offers`: what a bad member may sign. It gives each to any honest seat at any time after the grace; `AtClose` is held by all from the start.
+
+## Not modelled
+
+- Before the grace: #738's moves, and a seating with a dead seat whose PRESENT is held (`seating-bad-members-6984.test.js`).
+- A seat that followed the leading list (#4891): it makes no silent step, before and after this change.
+- Which bytes a silent step carries, its cap of 8, a restart, the start of the round, seats of two versions.
+
+## Scenarios
+
+| Scenario | Expected | What it is |
+|---|---|---|
+| `B1_base_later_seating_dead_seat_6984` | violates `P1_Certificate` | 70bc968ee5: a member signs a seating with a dead seat in it |
+| `B2_base_two_reserves_6985` | violates `P1_Certificate` | 70bc968ee5: two members silent, two reserves enter together |
+| `F1_later_seating_dead_seat` | holds | as B1, with no wait |
+| `F1_reached` | violates `W_OnlyFirst` | F1 reaches a step past the member |
+| `F2_two_reserves` | holds | as B2, with one wait |
+| `F2_reached` | violates `W_NoWait` | F2 reaches that wait |
+| `F3_silent_first_reserve` | holds | a member and the first reserve silent |
+| `F4_two_sign_at_any_time` | holds | two members sign the first seating and those past the other |
+| `F4_reached` | violates `W_SeatsTogether` | F4 reaches seats on different seatings |
+| `F5_two_sign_without_seen` | holds | the same, and no signature over a later seating has a SEEN |
+| `X1_handed_on_over_the_current_seating` | violates `P2_BeforeStart` | as F4, but a seat that moved hands on nothing over the seating it left. A guess: if it holds, handing on is not needed for F4 |
