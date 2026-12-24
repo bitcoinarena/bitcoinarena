@@ -17535,8 +17535,8 @@ function validClaims({ slash, claims, lockedMsat = () => 0n, verify, taken = nul
 
 // THE SLASH MARK (spec 14807 point 1, kept by 14810): the slash start that spends the bond carries in its OP_RETURN hint
 //   'ARN' || 0x01 (SLASH) || offence code (1 byte; SERVED_FOREIGN_FILE = 0x01) || the barred node key (32, x-only)  = 37 bytes
-// so every seat reads the bar off the chain alike (census.js barredByMarks): a start is a path-B spend of that node's own template-3 bond,
-// which Bitcoin only takes with the census key's threshold signature - a mark anywhere else is no mark.
+// so every seat reads the bar off the chain alike (census.js barredByMarks): it bars only when input 0 spends a template-3 bond
+// of the very key it names through that bond's slash leaf, a bond the census knows (kanban #7118) - a mark anywhere else is ignored.
 const SLASH_MARK_PREFIX = Object.freeze([0x41, 0x52, 0x4e, 0x01]);
 const SLASH_OFFENCE_CODE = Object.freeze({ SERVED_FOREIGN_FILE: 0x01 });
 const SLASH_MARK_BYTES = 37;
@@ -18770,27 +18770,60 @@ function slashMarkOf(outputs) {
 }
 
 /**
- * THE KEYS A SLASH MARK BARS (kanban #4894, spec 14807 point 1): every transaction confirmed SLASH_MARK_DEPTH deep at `censusHeight` whose
- * OP_RETURN hint is a SERVED_FOREIGN_FILE slash mark and whose input 0 is a path-B spend (the slash-start leaf) by the very node key it names -
- * Bitcoin took that spend only with the census key's signature, so nobody else can bar a key. -> Set of node key hex.
+ * A MARKED START AS ITS OWN BYTES SAY IT (kanban #7118): { key, censusKey, bond } in hex, `bond` the outpoint input 0 spends, or null. The
+ * transaction carries a SERVED_FOREIGN_FILE mark and its input 0 shows, under leaf version 0xc0, the slash leaf of the key the mark names.
+ * These are bytes anybody can write: only the spent output says whether Bitcoin ran that leaf (barredByMarks).
  */
-function barredByMarks(blocks, censusHeight) {
+function markedStartOf(tx) {
+  const mark = slashMarkOf(tx.outputs);
+  if (!mark || mark.offence !== SLASH_OFFENCE_CODE.SERVED_FOREIGN_FILE) return null;
+  const input = tx.inputs[0], stack = tx.witnesses && tx.witnesses[0];
+  if (!input || !stack) return null;
+  const items = stack.length > 2 && stack[stack.length - 1][0] === 0x50 ? stack.slice(0, -1) : stack;
+  const control = items[items.length - 1], leaf = items[items.length - 2];
+  if (!leaf || leaf.length !== 68 || (control[0] & 0xfe) !== TAPLEAF_VERSION) return null;
+  const censusKey = leaf.slice(35, 67);
+  if (toHex(slashStartLeaf(mark.key, censusKey)) !== toHex(leaf)) return null;
+  return { key: toHex(mark.key), censusKey: toHex(censusKey), bond: `${toHex(input.previousTxid)}:${input.previousVout}` };
+}
+
+/**
+ * THE KEYS A SLASH MARK BARS (kanban #4894, #7118, spec 14807 point 1): a mark bars a key only when its transaction, SLASH_MARK_DEPTH deep at
+ * `censusHeight`, spends as input 0 a template-3 bond of that key through the bond's slash leaf. `bondAt(outpoint)` answers the bond this
+ * census knows there, spent or not, or null (bondsSeen); an outpoint it does not know bars nobody. Such a bond's output key commits to its
+ * two leaves and to no key anybody can sign with, so Bitcoin ran the slash leaf and checked the node's signature and the census key's.
+ * -> Set of node key hex.
+ */
+function barredByMarks(blocks, censusHeight, network, bondAt) {
   const out = new Set();
   for (const block of blocks || []) {
     if (!(block.height <= censusHeight - SLASH_MARK_DEPTH + 1)) continue;
-    for (const raw of block.transactions) {
-      const tx = parsedTx(raw);
-      const mark = slashMarkOf(tx.outputs);
-      if (!mark || mark.offence !== SLASH_OFFENCE_CODE.SERVED_FOREIGN_FILE) continue;
-      const stack = tx.witnesses && tx.witnesses[0];
-      if (!stack) continue;
-      const items = stack.length > 2 && stack[stack.length - 1][0] === 0x50 ? stack.slice(0, -1) : stack;
-      const leaf = items[items.length - 2];
-      if (!leaf || leaf.length !== 68 || toHex(slashStartLeaf(mark.key, leaf.slice(35, 67))) !== toHex(leaf)) continue;
-      out.add(toHex(mark.key));
+    for (const start of bondsAndStartsIn(block.transactions, network).starts) {
+      const advert = (bondAt(start.bond) || {}).advert;
+      if (!advert || advert.bondScriptTemplateVersion !== BOND_TEMPLATE_V3) continue;
+      if (toHex(advert.nodePubkey) === start.key && toHex(advert.censusKey) === start.censusKey) out.add(start.key);
     }
   }
   return out;
+}
+
+/**
+ * THE BOND AT AN OUTPOINT, AMONG THE BONDS THE SCAN SAW (kanban #7118): a slashed bond is spent, so it is looked for in what the scan left out
+ * too, and held to the resolver every bond passes - its body, its output key rebuilt, its maturity, a standing census key - without a view,
+ * which would leave it out for the spend, and without the round's floor. Answers `(outpoint) -> the resolved entry | null`.
+ */
+function bondsSeen(scanned, { contract, resolve, verifyAdvert, bond }) {
+  let seen = null;
+  return (outpoint) => {
+    if (!seen) {
+      seen = new Map();
+      for (const e of [...scanned.entries, ...scanned.excluded]) if (Number.isInteger(e.height)) seen.set(`${toHex(e.txid)}:${e.vout}`, e);
+    }
+    const e = seen.get(outpoint);
+    if (!e) return null;
+    const r = resolveCensus([e], { contract: { ...contract, bondMinSats: 0n }, resolve, verifyAdvert, bond, versionAfterUpdates: true });
+    return (r.ok && r.eligible[0]) || null;
+  };
 }
 
 /**
@@ -18841,7 +18874,7 @@ function censusReadsStep(view, network, at = 0, budgetMs = 15, now = () => Date.
       const txs = blocks[i] && blocks[i].transactions;
       if (!Array.isArray(txs)) return blocks.length;
       merkleKept(txs);
-      keptForBlock(txs, `candidates:${network}`, () => candidatesInBlock({ transactions: txs }, network));
+      bondsAndStartsIn(txs, network);
       keptForBlock(txs, `updates:${network}`, () => updatesInBlock(txs, network));
       i++;
       if (now() - t0 >= budgetMs) break;
@@ -18922,20 +18955,22 @@ function candidatesIn(blocks, censusHeight, network) {
     if (block.height > censusHeight) continue;
     // ONE READING PER BLOCK AND NETWORK (kanban #4063): what a block's transactions pay the marker for does not change; each entry is a
     // fresh object per census, as before
-    for (const c of keptForBlock(block.transactions, `candidates:${network}`, () => candidatesInBlock(block, network))) found.push({ ...c });
+    for (const c of bondsAndStartsIn(block.transactions, network).bonds) found.push({ ...c });
   }
   return found;
 }
-function candidatesInBlock(block, network) {
-  const found = [];
-  for (const raw of block.transactions) {
+/** What one block's transactions say of bonds, read in one walk and kept: { bonds } as bondCandidateOf, { starts } as markedStartOf (kanban #7118). */
+const bondsAndStartsIn = (transactions, network) => keptForBlock(transactions, `candidates:${network}`, () => {
+  const bonds = [], starts = [];
+  for (const raw of transactions) {
     let tx;
     try { tx = parsedOnce(raw); } catch { continue; }
-    const bond = bondCandidateOf(tx, network);
-    if (bond) found.push(bond);
+    const bond = bondCandidateOf(tx, network), start = markedStartOf(tx);
+    if (bond) bonds.push(bond);
+    if (start) starts.push(start);
   }
-  return found;
-}
+  return { bonds, starts };
+});
 
 /**
  * ONE TRANSACTION, AS SCAN READS IT (candidatesIn, and the seat's index - arena-index.js, kanban #925 - which keeps every
@@ -19793,13 +19828,13 @@ function deriveCensus(views, { contract, candidates, resolve, verifyAdvert, bond
     eligible = eligible.filter((e) => !wantsPresig(e));
   }
 
-  // A KEY A SLASH MARK BARS (kanban #4894, spec 14807 point 1): a SERVED_FOREIGN_FILE slash start 6 deep at the census height takes
-  // its node out of every census for good - the slashed bond and every later bond of that key. Read off the chain, so every seat draws alike.
+  // A KEY A SLASH MARK BARS (kanban #4894, spec 14807 point 1): a SERVED_FOREIGN_FILE slash start of its own bond, 6 deep at the census
+  // height, takes its node out of every census for good - the slashed bond and every later bond of that key. Read off the chain, so every seat draws alike.
   // VERSION 42 (kanban #4895, owner 2026-12-16: the pocket ships in protocol 42 with #5109): a census of a round of 42+ only; 40 and
   // 41 draw as they always did, so a seat of this build and one of the release before draw one committee for every round below 42.
   const barredOut = [];
   if (runsPocketRule(contract.protocolVersion)) {
-    const barred = barredByMarks(chain.blocks, contract.censusHeight);
+    const barred = barredByMarks(chain.blocks, contract.censusHeight, network, bondsSeen(scanned, { contract, resolve, verifyAdvert, bond }));
     if (barred.size) {
       for (const e of eligible) if (barred.has(toHex(e.pubkey))) barredOut.push({ ...e, why: 'its node key is barred by a SERVED_FOREIGN_FILE slash mark' });
       eligible = eligible.filter((e) => !barred.has(toHex(e.pubkey)));
@@ -39289,6 +39324,8 @@ async function readJoin(named, fetcher) {
     federation: named.federation,
     chain: {
       headers: headerSources(named.chainFrom).map((u) => httpProvider(u.replace(/\/+$/, '') + '/headers', { tag: sourceKey(u) })),
+      // what picks the bonds below: a list naming other seats than the committee has them read again before a lock (seated-list.js, kanban #6990)
+      seatsRead: contract.nodes, bond: named.bond,
       // EVERY COMMITTEE SEAT FOUND, UP TO COMMITTEE_BONDS_ASKED, each with the /bond it answered; the named bond when none did
       bonds: await (async () => {
         const found = await committeeBonds({ bond: named.bond, nodes: named.nodes, committee: contract.nodes, fetcher, enough: COMMITTEE_BONDS_ASKED });
@@ -48225,6 +48262,59 @@ function scrubLogLine(line) {
   for (const [re, by] of KEYS) s = s.replace(re, by);
   for (const [a, b] of wordRunSpans(s).reverse()) s = s.slice(0, a) + '[words]' + s.slice(b);
   return s;
+}
+
+// ---- arena-client/src/seated-list.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// AN ARENA-LOCK ROUND'S `nodes` IS ONE SEAT'S WORD (kanban #6990). The id of a draw-free round leaves the list out, so the copy fetchRound kept
+// may swap, add, drop or double a seat. Both the lock's claim keys (the list, in the encoder's ascending order) and the bonds the session is
+// proved with were taken from it: both are set right here, before a lock.
+
+
+
+
+
+
+
+
+const SEATED_COPY_MAX = 64 * 1024;   // a round's bytes, as fetchRound takes them
+const SEATED_COPY_ASK_MS = 6000;
+
+/**
+ * Writes the seats this client derived (`seated`) into `named.round.nodes`, in place: the deposit, the lock and the game client all hold that
+ * object. A kept list naming other seats is replaced only when a threshold of the round's nodes serve a copy that names the derived ones: on
+ * fewer no entry would stand, and lockStake refuses the list left as it was. Where the join's bonds were picked by a list naming other seats,
+ * they are read again and the session is opened as far as it goes without an entry; what cannot be read or proved throws, and nothing is locked.
+ */
+async function takeSeatedList(named, seated, { curve, localOk = false, fetcher = fetch } = {}) {
+  const { round, roundIdHex, nodes, chain, advert } = named;
+  if (!namedClaims(round)) return;
+  const names = (keys) => keys.map(toHex).sort().join();
+  const want = names(seated);
+  if (names(round.nodes) !== want) {
+    const asked = [...new Set(nodes.map((u) => String(u).replace(/\/+$/, '')))].map(async (u) => {
+      try {
+        const r = await fetcher(`${u}/round?id=${roundIdHex}`, { signal: AbortSignal.timeout(SEATED_COPY_ASK_MS) });
+        return r.ok && names(decodeRoundContract(await bytesUpTo(r, SEATED_COPY_MAX)).nodes) === want;
+      } catch { return false; }
+    });
+    if ((await Promise.all(asked)).filter(Boolean).length < namedClaimKeys({ ...round, nodes: seated }).threshold) return;
+  }
+  const list = [...seated].sort(compareBytes);
+  if (names(chain.seatsRead) !== want) {
+    const found = await committeeBonds({ bond: chain.bond, nodes, committee: list, fetcher, enough: COMMITTEE_BONDS_ASKED });
+    const bonds = found.length ? found.slice(0, COMMITTEE_BONDS_ASKED).map((b) => bondProvider(b.where, { fetcher, body: b.body }))
+      : [bondProvider(chain.bond, { fetcher })];
+    const contract = { ...round, nodes: list };
+    const session = await Client.at({ headers: chain.headers, bonds, committee: list, nodes,
+      signedAdvert: advert && advert.signedAdvert ? fromHex(advert.signedAdvert) : undefined },
+    { core: { hash: () => new Uint8Array(32) }, sign: async () => new Uint8Array(64), verify: curve.verify, contract, roundIdGiven: fromHex(roundIdHex), localOk });
+    await session.openRound(contract);
+    chain.bonds = bonds;
+    chain.seatsRead = list;
+  }
+  round.nodes = list;
 }
 
 // ---- arena-protocol/src/trusted-guardian-keys.js
@@ -59550,7 +59640,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          censusEndpoints: censusEndpoints, mergeNodes: mergeNodes,
          gatherHints: gatherHints, hintLobbySearch: hintLobbySearch, hintsOfAnswer: hintsOfAnswer, checkedAnnouncements: checkedAnnouncements, fetchAnnouncements: fetchAnnouncements, seatEndpointsOf: seatEndpointsOf, BOOTSTRAP_HINTS: BOOTSTRAP_HINTS, BOOTSTRAP_HINTS_AT: BOOTSTRAP_HINTS_AT, BOOTSTRAP_OPERATORS_NEEDED: BOOTSTRAP_OPERATORS_NEEDED,
          SIGNER_ANSWER_MS: SIGNER_ANSWER_MS,
-         lobbyOnePerKind: lobbyOnePerKind, phraseWalletEntries: phraseWalletEntries, forgetPhrase: forgetPhrase, clientCommittee: clientCommittee, roundAttestors: roundAttestors, clientSettlementSignerNodes: clientSettlementSignerNodes, checkedCensusFor: checkedCensusFor, tooOldFor: tooOldFor, newestCheckedCensus: newestCheckedCensus, federationStatus: federationStatus, approvalFacts: approvalFacts, approvalWords: approvalWords, depositFederation: depositFederation, withdrawFederation: withdrawFederation, safeFederation: safeFederation, custodySummary: custodySummary, custodySays: custodySays, entryWarnings: entryWarnings, warningsSay: warningsSay, federationStatuses: federationStatuses, moveSays: moveSays, migrateFromDraining: migrateFromDraining, MIGRATE_DUST_MSAT: MIGRATE_DUST_MSAT, migratePlayerWallet: migratePlayerWallet, evacuatePlayerWallet: evacuatePlayerWallet, movePlayerWallet: movePlayerWallet, moveCanMsat: moveCanMsat, swapQuote: swapQuote, swapForRound: swapForRound, swapPlayerWalletForRound: swapPlayerWalletForRound, ledgerFederations: ledgerFederations, rememberedInvite: rememberedInvite, federationSays: federationSays, loadSays: loadSays, alarmSays: alarmSays, loadRefusesDeposit: loadRefusesDeposit, pickFederation: pickFederation, moveOffer: moveOffer, FEDERATION_ALLOWS: FEDERATION_ALLOWS, federationIsKnown: federationIsKnown, knownFederation: knownFederation, guardianRowsOf: guardianRowsOf, federationConfirmed: federationConfirmed, confirmFederation: confirmFederation, forgetFederation: forgetFederation, confirmedFederations: confirmedFederations, inviteNamesFederation: inviteNamesFederation, lobbyKeepJoined: lobbyKeepJoined, lobbyRowsAt: lobbyRowsAt, lobbyKeepWhenUnanswered: lobbyKeepWhenUnanswered, lobbyRowOffered: lobbyRowOffered, lobbyRowNotOffered: lobbyRowNotOffered, unplayableWindowLine: unplayableWindowLine, fetchKeylessFederations: fetchKeylessFederations, keylessFundsLine: keylessFundsLine, gatewayUrlsOfView: gatewayUrlsOfView, settledWords: settledWords, onStorageFull: onStorageFull, inactiveFederations: inactiveFederations, nextRoundLine: nextRoundLine, inHoursMinutes: inHoursMinutes, lobbyStakeSats: lobbyStakeSats, SERIES_JOIN_LEAD_MS: SERIES_JOIN_LEAD_MS, FUNDED_JOIN_LEAD_MS: FUNDED_JOIN_LEAD_MS, JOIN_LEAD_MS: JOIN_LEAD_MS, createTrustedGuardianKeys: createTrustedGuardianKeys,
+         lobbyOnePerKind: lobbyOnePerKind, phraseWalletEntries: phraseWalletEntries, forgetPhrase: forgetPhrase, clientCommittee: clientCommittee, roundAttestors: roundAttestors, clientSettlementSignerNodes: clientSettlementSignerNodes, takeSeatedList: takeSeatedList, checkedCensusFor: checkedCensusFor, tooOldFor: tooOldFor, newestCheckedCensus: newestCheckedCensus, federationStatus: federationStatus, approvalFacts: approvalFacts, approvalWords: approvalWords, depositFederation: depositFederation, withdrawFederation: withdrawFederation, safeFederation: safeFederation, custodySummary: custodySummary, custodySays: custodySays, entryWarnings: entryWarnings, warningsSay: warningsSay, federationStatuses: federationStatuses, moveSays: moveSays, migrateFromDraining: migrateFromDraining, MIGRATE_DUST_MSAT: MIGRATE_DUST_MSAT, migratePlayerWallet: migratePlayerWallet, evacuatePlayerWallet: evacuatePlayerWallet, movePlayerWallet: movePlayerWallet, moveCanMsat: moveCanMsat, swapQuote: swapQuote, swapForRound: swapForRound, swapPlayerWalletForRound: swapPlayerWalletForRound, ledgerFederations: ledgerFederations, rememberedInvite: rememberedInvite, federationSays: federationSays, loadSays: loadSays, alarmSays: alarmSays, loadRefusesDeposit: loadRefusesDeposit, pickFederation: pickFederation, moveOffer: moveOffer, FEDERATION_ALLOWS: FEDERATION_ALLOWS, federationIsKnown: federationIsKnown, knownFederation: knownFederation, guardianRowsOf: guardianRowsOf, federationConfirmed: federationConfirmed, confirmFederation: confirmFederation, forgetFederation: forgetFederation, confirmedFederations: confirmedFederations, inviteNamesFederation: inviteNamesFederation, lobbyKeepJoined: lobbyKeepJoined, lobbyRowsAt: lobbyRowsAt, lobbyKeepWhenUnanswered: lobbyKeepWhenUnanswered, lobbyRowOffered: lobbyRowOffered, lobbyRowNotOffered: lobbyRowNotOffered, unplayableWindowLine: unplayableWindowLine, fetchKeylessFederations: fetchKeylessFederations, keylessFundsLine: keylessFundsLine, gatewayUrlsOfView: gatewayUrlsOfView, settledWords: settledWords, onStorageFull: onStorageFull, inactiveFederations: inactiveFederations, nextRoundLine: nextRoundLine, inHoursMinutes: inHoursMinutes, lobbyStakeSats: lobbyStakeSats, SERIES_JOIN_LEAD_MS: SERIES_JOIN_LEAD_MS, FUNDED_JOIN_LEAD_MS: FUNDED_JOIN_LEAD_MS, JOIN_LEAD_MS: JOIN_LEAD_MS, createTrustedGuardianKeys: createTrustedGuardianKeys,
          isLateJoinRound: isLateJoinRound, lateJoinTick: lateJoinTick, runTicksForEntry: runTicksForEntry, entryOpenUntilMs: entryOpenUntilMs, lateJoinLastEntryMs: lateJoinLastEntryMs, LATE_JOIN_JOIN_MS: LATE_JOIN_JOIN_MS,
          hostingOriginOf: hostingOriginOf, hostingOrigins: hostingOrigins, provenHostingOrigins: provenHostingOrigins,
          handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_AUTO_MS: HANDOFF_AUTO_MS, HANDOFF_AUTO_RUNNING_MS: HANDOFF_AUTO_RUNNING_MS, handoffNoticeTimes: handoffNoticeTimes, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, confirmAnswer: confirmAnswer, askedEntryVerdict: askedEntryVerdict, confirmOrderMost: confirmOrderMost, confirmCostSats: confirmCostSats, confirmAllowanceSet: confirmAllowanceSet, confirmAllowanceOf: confirmAllowanceOf, confirmAllowanceCovers: confirmAllowanceCovers, confirmAllowanceSpend: confirmAllowanceSpend, CONFIRM_ALLOWANCE_KEY: CONFIRM_ALLOWANCE_KEY, CONFIRM_PRICE_SCALE: CONFIRM_PRICE_SCALE, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,

@@ -17,6 +17,7 @@ import { bondKeyOf } from './bond-withdraw.js';
 import { createCensusSigner, gatherCensusSignature, rosterOfRecord } from './census-sign.js';
 import { answersUpTo } from './peer-read.js';
 import { slashMark, SLASH_OFFENCE_CODE } from '../../arena-protocol/src/served-file.js';
+import { slashMarkOf } from '../../arena-protocol/src/census.js';
 import { arbitrationCommitmentIn } from '../../arena-protocol/src/arbitration-tx.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -75,6 +76,8 @@ export function createSlashStarter({ asker = null, key, network, db, store, thre
     if (!c.ok) return c;
     // kanban #4894: a SERVED_FOREIGN_FILE start carries the SLASH mark of its node, or a holder signs nothing (the census bar is read from it)
     if (said.kind === 'served-file') { const m = arbitrationCommitmentIn(tx.outputs); if (!m || toHex(m.hint) !== toHex(startHintOf(said, entry.pubkey))) return { ok: false, why: 'a SERVED_FOREIGN_FILE start carries the SLASH mark naming its node key' }; }
+    // kanban #7118: the census bars a key on that mark alone, so a start for any other offence carries none
+    else if (slashMarkOf(tx.outputs)) return { ok: false, why: 'only a SERVED_FOREIGN_FILE start carries a SLASH mark' };
     const height = slashHeightIsValid({ slashHeight: c.slashHeight, censusHeight: said.floorHeight, tipHeight: await tipHeight() });
     if (!height.ok) return height;
     const j = await judge(bytes);

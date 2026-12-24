@@ -5765,6 +5765,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             if (!warned.ok) throw new Error(warned.why);
           }
           signerNodes = await joinStep('clientSettlementSignerNodes', () => prepRound(named.roundIdHex, named.round, named.nodes).signer);
+          // the kept copy may list other seats than the committee just built, and picked the bonds: a round's id leaves `nodes` out (kanban #6990)
+          await ARENACLIENT.takeSeatedList(named, signerNodes.signerNodes, { curve: window.ARENA_CURVE, localOk: !!(ARENACLIENT.localHostName && ARENACLIENT.localHostName(location.hostname)) });
           // THE ROUND'S SEATS BY KEY, for its certified lock set (protocol 28, kanban #2561): the reveal waits for a certificate they signed
           try { const rc = window.ARENA_ROUND_COMMITTEE = window.ARENA_ROUND_COMMITTEE || {}; rc[named.roundIdHex] = signerNodes.signerNodes.map((k) => (typeof k === 'string' ? k : ARENACLIENT.toHex(k)));
             const ks = Object.keys(rc); if (ks.length > 64) delete rc[ks[0]]; } catch { /* the reveal then asks two seats to agree */ }
