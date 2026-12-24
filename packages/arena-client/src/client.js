@@ -306,7 +306,7 @@ export async function postEntry(url, body, { fetcher = (...a) => fetch(...a), tr
     const said = entryWords(r.bytes);
     // AND A SEAT WHOSE SEATING CERTIFICATE IS STILL ON ITS WAY (the owner's report 2026-11-10 08:54Z, round 0ff01991: the six seats had signed the seating,
     // the certificate reached them after the entry, which came 9 s before the close; the join ended with the stake locked) - asked again the same 8 s
-    if (n + 1 >= tries || !/publish the handout first|that round is not seated yet/.test(said)) throw new Error(`the node refused the entry: ${said}`);
+    if (n + 1 >= tries || !/publish the handout first|that round is not seated yet/.test(said)) throw Object.assign(new Error(`the node refused the entry: ${said}`), { status: r.status });
     await new Promise((res) => setTimeout(res, waitMs));
   }
 }
@@ -409,19 +409,24 @@ const entryWords = (bytes) => new TextDecoder().decode(bytes.subarray(0, 4096)).
 export const ENTRY_HELD_WAIT_MS = 60000;
 const ENTRY_HELD_EVERY_MS = 1000;
 async function entryHeldAnywhere(mine, seats, { until, enough, fetcher = (...a) => fetch(...a) } = {}) {
-  const id = toHex(mine);
+  const id = toHex(mine), held = new Set(), reading = new Set();
+  const read = async (seat) => {
+    reading.add(seat);
+    try {
+      const r = await fetcher(`${String(seat).replace(/\/+$/, '')}/entry?id=${id}`, { signal: AbortSignal.timeout(Math.min(ENTRY_ANSWER_MS, until - Date.now())) });
+      if (r.status !== 200) return;
+      agrees(mine, entryId(decodeEntryContract(await bytesCapped(r, ENTRY_ANSWER_BYTES_MAX))), 'entry');   // kanban #4027: read to a bound
+      held.add(seat);
+    } catch { /* not held, as far as this seat says */ } finally { reading.delete(seat); }
+  };
   while (Date.now() < until) {
-    const held = await Promise.all(seats.map(async (seat) => {
-      try {
-        const r = await fetcher(`${String(seat).replace(/\/+$/, '')}/entry?id=${id}`, { signal: AbortSignal.timeout(ENTRY_ANSWER_MS) });
-        if (r.status !== 200) return false;
-        return agrees(mine, entryId(decodeEntryContract(await bytesCapped(r, ENTRY_ANSWER_BYTES_MAX))), 'entry');   // kanban #4027: read to a bound
-      } catch { return false; }
-    }));
-    if (enough(seats.filter((_, i) => held[i]))) return true;
-    await new Promise((res) => setTimeout(res, ENTRY_HELD_EVERY_MS));
+    // a read that stalls holds up no other seat's next one (kanban #7028)
+    const next = new Promise((res) => setTimeout(res, ENTRY_HELD_EVERY_MS));
+    await Promise.race([Promise.all(seats.filter((s) => !held.has(s) && !reading.has(s)).map(read)), next]);
+    if (enough([...held])) return true;
+    await next;
   }
-  return false;
+  return enough([...held]);
 }
 
 // HOW LONG THE JOIN WAITS for the play socket of a new home seat to open, and how long it asks who holds an entry three seats refuse and fewer

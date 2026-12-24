@@ -7,10 +7,12 @@ import { seatsOf, seatVoice } from './seat-identity.js';
 
 export const ENTRY_HOME_HEAD_MS = 3000;
 const ENTRY_SEAT_PROOF_MS = 2000;
+const ENTRY_SEATS_HEAD_MS = 15000;   // one answer's time (client.js ENTRY_ANSWER_MS)
 // two seats of seven may lie: three that say the same hold an honest one, and five proven seats hold three honest ones
 const ENOUGH = 3, FULL_TABLE = 5;
 export const TOOK = 'took', REFUSES = 'refuses';
-const entryRefused = (e) => /^the node refused the entry/.test(String(e && e.message));
+// a 5xx is a seat that cannot answer now (restarting, busy): silence
+const entryRefused = (e) => /^the node refused the entry/.test(String(e && e.message)) && !(e.status >= 500);
 const entryNotReady = (e) => /publish the handout first|that round is not seated yet/.test(e.message);   // behind on the round: no word on the entry
 const reasonWithoutTimes = (e) => e.message.replace(/\d+/g, '');   // seats give one reason with their own times in it
 
@@ -99,11 +101,12 @@ export class EntryVotes {
       const watch = (url) => {
         const mayBeHome = url === home || seatUrls.has(url);
         open++;
-        this.ask(url, mayBeHome ? undefined : 1).then(() => {
+        // one address of a seat is asked again while the seat is not ready, any other once
+        this.ask(url, url === home || this.seats.some((s) => s.urls[0] === url) ? undefined : 1).then(() => {
           open--;
           if (done || mayBeHome) return done || end(resolve, url);
-          // a proven seat that takes it too is the one the run goes to: it has `headMs`
-          if (!held) { held = true; wait = setTimeout(() => { if (!agreed()) end(resolve, home); }, headMs); }
+          // a proven seat that takes it too is the one the run goes to: it has `headMs`, or one answer's time where enough of them are proven
+          if (!held) { held = true; wait = setTimeout(() => { if (!agreed()) end(resolve, home); }, this.full ? ENTRY_SEATS_HEAD_MS : headMs); }
           settle();
         }, (error) => {
           open--; if (url === home) homeError = error;
