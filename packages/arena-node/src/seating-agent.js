@@ -496,7 +496,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   let lastCanonicalKey = null;
   // ASKED TOO OFTEN (kanban #7026): every copy with another junk tail is judged anew. A caller of POST /seating (`from`) whose certificates were
   // checked and refused REFUSED_A_MINUTE times in a minute gets no further check. What the seat reads or builds itself names no caller
-  const REFUSED_A_MINUTE = 60;
+  const REFUSED_A_MINUTE = 60, TOO_MANY = Object.freeze({ ok: false, status: 429, why: 'too many refused seating certificates from this address: ask again in a minute' });
   const refusedBy = pocketTicketRateLimit(REFUSED_A_MINUTE, { now: () => Number(nowMs()) });
   let judged = false;
   const refusedCerts = new Map(), REFUSED_CERTS_MOST = 20000;   // kanban #3254: what a certificate was judged on -> its refusal
@@ -592,11 +592,21 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (r.status === NOT_YET) readOnceJudged(rid, role);
     return r;
   };
+  /** Is a certificate held here that waits for no read? One confirmed before a restart is in neither set. */
+  const readNoMore = (rid, role) => { const key = `${toHex(rid)}:${role}`; return !!certs.get(key) && !pending.has(key); };
+  /** Did each node certificate `c` seats sign it for this round and role? The draw is not asked, so a stranger's own keys pass. */
+  const signedByAll = (rid, role, c) => {
+    const seating = { roundId: rid, role, seated: c.seated }, by = new Map(c.signatures.map((x) => [toHex(x.nodePubkey), x.signature]));
+    const why = new Map((c.justifications || []).map((x) => [toHex(x.nodePubkey), x.justification]));
+    return c.seated.every((k) => {
+      const h = toHex(k), j = why.get(h);
+      try { return by.has(h) && verify(by.get(h), c.seen ? seatingSignedId(seating, justificationHash(j ? encodeJustification(j) : null)) : seatingId(seating), k); } catch { return false; }
+    });
+  };
   // A CERTIFICATE THIS SEAT COULD NOT JUDGE YET (kanban #6477): the one it holds is read against the drawn seats' again, over a restart too. The read waits for
   // the draw and asks nobody before it, so a seat that was blind takes what it missed at its next tick
   const readOnceJudged = (rid, role) => {
-    const key = `${toHex(rid)}:${role}`;
-    if (!certs.get(key) || pending.has(key)) return;   // one confirmed before a restart is in neither set
+    if (!readNoMore(rid, role)) return;
     const at = db.prepare('SELECT idx FROM seat_reseats WHERE round_id = ? AND role = ?').get(rid, role);
     db.prepare('UPDATE seat_certs SET confirmed = 0 WHERE round_id = ? AND role = ?').run(rid, role);
     readAgain(rid, role, at ? Number(at.idx) : null);
@@ -636,6 +646,12 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // or presig, posted first, refused the honest certificate after it - the seat's own too. So what follows the signatures is in the key, as sent
     // AND THE DRAW (kanban #6337): a certificate refused on the draw of a block that is taken back is judged again on the next one
     const check = checkFor(rid, role, index);
+    // ONE THAT WOULD HAVE THE HELD ONE READ AGAIN HAS ITS SIGNATURES CHECKED WITHOUT THE DRAW (kanban #7421): any junk made this seat ask every drawn seat
+    // once more. A seating held is more than half of the round's seats, so none has more members than twice that
+    if ((!check || check.refused) && mine && readNoMore(rid, role)) {
+      if (from !== undefined && refusedBy.full(from)) return TOO_MANY;
+      if (c.seated.length > 2 * mine.seated.length || !signedByAll(rid, role, c)) { judged = true; return { ok: false, why: 'a node that seating seats did not sign it' }; }
+    }
     if (!check || check.refused) return { ok: false, status: NOT_YET, why: `this node cannot draw that round yet${check ? `: ${check.refused}` : ''}` };
     { const by = new Map(c.signatures.map((x) => [toHex(x.nodePubkey), x.signature]));
       const canon = encodeSeatingCertificate({ roundId: c.roundId, role: c.role, seated: c.seated, signatures: c.seated.map((k) => ({ nodePubkey: k, signature: by.get(toHex(k)) || new Uint8Array(64) })) });
@@ -645,7 +661,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       const was = refusedCerts.get(canonicalKey);
       lastCanonicalKey = canonicalKey;
       if (was) return was; }
-    if (from !== undefined && refusedBy.full(from)) return { ok: false, status: 429, why: 'too many refused seating certificates from this address: ask again in a minute' };
+    if (from !== undefined && refusedBy.full(from)) return TOO_MANY;
     // A RETRY'S FIRST CERTIFICATE AFTER ENTRY CLOSE, from a peer too (kanban #5201, #5182 c15295: "an attempt's certificate stands before entry close,
     // never after it"): certify() builds none, and none a peer hands by its batch answer or POST /seating is kept. The attempt is read from the store,
     // as a restarted seat holds it; one held before entry close stands
