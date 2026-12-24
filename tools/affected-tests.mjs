@@ -4,7 +4,8 @@
 // THE TEST FILES A CHANGE CAN AFFECT (kanban #7569), from a record of which test file runs what (affected-record.mjs). Prints them one per
 // line; stderr says why each one. In doubt it takes more. ci.yml still runs everything: this is for the runs before it.
 //
-//     node tools/affected-tests.mjs <base> <head> [--map file]      the selection
+//     node tools/affected-tests.mjs <base> <head> [--map file]      the selection, the likeliest to turn red first
+//       --budget <minutes>: only the best that fit into that much serial test time; stderr says how many it leaves out
 //     node tools/affected-tests.mjs --all [head]                    the full set, for a release or a merge to the release line
 //     node tools/affected-tests.mjs --check [head] [--map file]     which test files the record does not have (they run)
 //   --suite <name> keeps one suite's files (arena-node, arena-client, ...; perf: arena-node's speed guards, which arena-node then leaves
@@ -45,6 +46,7 @@ export const FRESHNESS = [
   'packages/arena-web/test/site-protocol-5030.test.mjs',
 ];
 const CORE_SHARE = 0.9;
+const WIDE = 0.25, FEW = 5;   // a function more than a quarter of the tests run is told apart only by its few most direct tests
 const BUILT = /^packages\/[^/]+\/dist\//;
 const SDK = 'arena-sdk/';
 
@@ -198,7 +200,7 @@ export function analyse(repo, from, to) {
   const a = tree(repo, from), b = tree(repo, to);
   const changes = repo.changes(from, to);
   for (const ref of [from, to]) repo.load?.(ref, changes.map((c) => c.path).filter(isJs));
-  const keys = new Map(), whole = new Map(), named = new Map(), spreadSeen = new Set();
+  const keys = new Map(), whole = new Map(), named = new Map(), spreadSeen = new Set(), names = new Set();
   const addKey = (path, key, why) => { if (!keys.has(`${path}#${key}`)) keys.set(`${path}#${key}`, why); };
   const addWhole = (path, why) => { if (!whole.has(path)) whole.set(path, why); };
 
@@ -256,7 +258,7 @@ export function analyse(repo, from, to) {
     const bindings = (o) => new Map(o.top.flatMap((s) => s.imports.map((x) => [x.local, `${x.imported} from ${s.from}`])));
     const sources = (o) => new Set(o.top.filter((s) => s.kind === 'import').map((s) => s.from));
     const was = bindings(before), now = bindings(after);
-    for (const local of new Set([...was.keys(), ...now.keys()])) if (was.get(local) !== now.get(local)) spread(path, local, `${local}, imported by ${path}, changed`);
+    for (const local of new Set([...was.keys(), ...now.keys()])) if (was.get(local) !== now.get(local)) (names.add(local), spread(path, local, `${local}, imported by ${path}, changed`));
     for (const [spec, o, tr] of [...[...sources(after)].filter((s) => !sources(before).has(s)).map((s) => [s, after, b]),
       ...[...sources(before)].filter((s) => !sources(after).has(s)).map((s) => [s, before, a])]) {
       if (spec.startsWith('node:')) continue;
@@ -274,7 +276,7 @@ export function analyse(repo, from, to) {
       if (s.kind === 'import') continue;
       if (s.kind === 'effect') { addWhole(path, module); continue; }
       if (s.kind === 'reexport' && s.exported.includes('*')) addWhole(path, module);
-      for (const name of new Set([...s.names, ...s.exported])) spread(path, name, `${name} of ${path} changed`);
+      for (const name of new Set([...s.names, ...s.exported])) { names.add(name); spread(path, name, `${name} of ${path} changed`); }
     }
     const gone = [...exportsOf(before)].filter((n) => !exportsOf(after).has(n));
     for (const { file, bindings: used } of gone.length ? b.importersOf(path) : []) {
@@ -283,6 +285,7 @@ export function analyse(repo, from, to) {
 
     for (const key of new Set([...before.keys.keys(), ...after.keys.keys()])) {
       const x = before.keys.get(key), y = after.keys.get(key), name = bareName(key);
+      if (x?.text !== y?.text) names.add(name);
       if (x && y) {
         if (x.text !== y.text) addKey(path, key, `function changed: ${path}#${key}`);
       } else if (x) {
@@ -297,7 +300,7 @@ export function analyse(repo, from, to) {
       }
     }
   }
-  return { changes, keys, whole, named, a, b };
+  return { changes, keys, whole, named, names, a, b };
 }
 
 /** The tests that in the least time run 90 % of all recorded functions: greedy, by new functions per second. */
@@ -410,28 +413,105 @@ export function choose({ repo, base, head, record, core = true }) {
   }
   if (pr.changes.length) for (const [t, e] of Object.entries(record.tests)) if (e.tree) take(t, 'it runs git or python over the tree');
   if (core) for (const t of coreSet(record.tests)) take(t, 'core set');
-  return { chosen, everything: null };
+  return { chosen, everything: null, pr };
+}
+
+const WORD = /[A-Za-z_$][\w$]*/g;
+const stemOf = (path) => posix.basename(path).replace(/(\.(test|spec))?\.[^.]+$/, '');
+
+/**
+ * What speaks for each chosen test turning red, for order(): Map test -> features.
+ *  self: the change touches it. fresh: a freshness test of a changed bundle. reads: it reads or names a changed file.
+ *  imports: changed sources it imports itself. stem: it is named after a changed file. names: changed names its text mentions, each the
+ *  rarer the more. ran: the changed functions it ran, each worth 1 / the tests that ran it. focus: the part of what it ran that changed.
+ */
+export function features({ repo, head, record, chosen, pr }) {
+  const changed = pr.changes.map((c) => c.path), sources = changed.filter((p) => !suiteOf(p));
+  const touched = new Set(changed);
+  const tests = [...chosen.keys()];
+  repo.load?.(head, tests);
+
+  const mentions = new Map(), mentioning = new Map();
+  const wanted = new Set([...pr.names].filter((n) => n.length >= 4));
+  for (const t of repo.files(head).filter(suiteOf)) {
+    if (!wanted.size) break;
+    const found = new Set((repo.read(head, t)?.match(WORD) ?? []).filter((w) => wanted.has(w)));
+    for (const w of found) mentioning.set(w, (mentioning.get(w) ?? 0) + 1);
+    if (chosen.has(t)) mentions.set(t, found);
+  }
+  const imports = new Map();
+  for (const path of sources) if (isJs(path)) for (const { file } of pr.b.importersOf(path)) if (chosen.has(file)) imports.set(file, (imports.get(file) ?? 0) + 1);
+
+  const df = new Map();
+  for (const t of Object.values(record.tests)) for (const f of t.fns) if (pr.keys.has(f)) df.set(f, (df.get(f) ?? 0) + 1);
+  const bundle = changed.some((p) => BUNDLE_INPUT.test(p));
+  const stems = sources.map(stemOf).filter((s) => s.length >= 4 && s !== 'index');
+
+  // the few most direct tests of a function that nearly every boot runs: they name it, are named after its file, or run little else
+  const few = new Set(), recorded = Object.keys(record.tests).length;
+  for (const [id, n] of df) {
+    if (n <= recorded * WIDE) continue;
+    const [path, key] = id.split('#'), name = bareName(key), stem = stemOf(path);
+    const direct = (t) => (mentions.get(t)?.has(name) ? 4 : 0) + (stemOf(t).includes(stem) ? 2 : 0) + 1 / (1 + record.tests[t].fns.length);
+    tests.filter((t) => record.tests[t]?.fns.includes(id)).sort((x, y) => direct(y) - direct(x)).slice(0, FEW).forEach((t) => few.add(t));
+  }
+
+  return new Map(tests.map((t) => {
+    const e = record.tests[t], why = chosen.get(t);
+    const ran = (e?.fns ?? []).filter((f) => pr.keys.has(f));
+    return [t, {
+      s: e?.s ?? null,
+      self: touched.has(t),
+      // not from `why`: a test taken for another reason first is a freshness test all the same
+      fresh: bundle && (FRESHNESS.includes(t) || !!e?.built || [...(e?.loaded ?? []), ...(e?.reads ?? [])].some((p) => BUILT.test(p))),
+      reads: /^it (reads|lists|names)/.test(why) || (e?.reads ?? []).some((p) => touched.has(p)),
+      imports: imports.get(t) ?? 0,
+      stem: stems.some((s) => stemOf(t).includes(s)),
+      names: [...(mentions.get(t) ?? [])].reduce((n, w) => n + 1 / mentioning.get(w), 0),
+      ran: ran.reduce((n, f) => n + 1 / df.get(f), 0),
+      focus: ran.length / Math.max(1, e?.fns.length ?? 0),
+      few: few.has(t),
+    }];
+  }));
+}
+
+/** The chosen tests, the likeliest to turn red first. The rule was picked by replaying past reds: what the change touches, then the
+ *  freshness tests of a changed bundle, then tests that read, import or are named after a changed file, then the few most direct of a
+ *  function nearly all run; within each, the most evidence a second. */
+export function order(found) {
+  const rank = ([t, f]) => [f.self, f.fresh, f.reads || f.imports > 0 || f.stem, f.few, (f.ran + f.names) / ((f.s ?? 5) + 0.3), -(f.s ?? 5)].map(Number);
+  return [...found].map((x) => [x[0], rank(x)])
+    .sort((x, y) => { const i = x[1].findIndex((v, k) => v !== y[1][k]); return i < 0 ? x[0].localeCompare(y[0]) : y[1][i] - x[1][i]; })
+    .map(([t]) => t);
+}
+
+/** The best of an ordered list that fit into `seconds` of serial time: one too long is passed over, a shorter one after it still goes in. */
+export function fit(list, seconds, timeOf) {
+  const known = list.map(timeOf).filter((s) => s !== undefined).sort((a, b) => a - b);
+  const usual = known[known.length >> 1] ?? 5;   // a file the record has no time for counts as a middling one
+  let left = seconds;
+  return list.filter((t) => { const s = timeOf(t) ?? usual; if (s > left) return false; left -= s; return true; });
 }
 
 /** One part of a list of test files: a suite's, and of those shard k of n by position. */
 export function split(list, { suite = null, shard = null } = {}) {
   const guards = new Set(PERF_GUARDS.map((f) => `packages/arena-node/test/${f}`));
   const nameOf = (t) => (guards.has(t) ? 'perf' : suiteOf(t).dir.slice('packages/'.length));
-  const part = suite === null ? [...list] : list.filter((t) => nameOf(t) === suite);
-  part.sort();
+  const part = suite === null ? [...list] : list.filter((t) => nameOf(t) === suite);   // in the order given
   if (!shard) return part;
   const [k, n] = shard;
   if (!(Number.isInteger(k) && Number.isInteger(n) && n > 0 && k >= 0 && k < n)) throw new Error(`no shard ${k} of ${n}`);
   return part.filter((_, i) => i % n === k);
 }
 
-const USAGE = 'usage: node tools/affected-tests.mjs (<base> <head> | --all [head] | --check [head]) [--map file] [--suite name] [--shard k n]';
+const USAGE = 'usage: node tools/affected-tests.mjs (<base> <head> [--budget minutes] | --all [head] | --check [head]) [--map file] [--suite name] [--shard k n]';
 
 export function main(argv, { repo = gitRepo(ROOT), resolve = commitOf, out = (s) => process.stdout.write(s), err = (s) => console.error(s) } = {}) {
   const value = (flag, n = 1) => { const i = argv.indexOf(flag); return i < 0 ? null : argv.splice(i, n + 1).slice(1); };
   const map = value('--map')?.[0], suite = value('--suite')?.[0], shard = value('--shard', 2)?.map(Number);
   const all = value('--all', 0) !== null, check = value('--check', 0) !== null;
-  if ((all || check) ? argv.length > 1 : argv.length !== 2) { err(USAGE); return 2; }
+  const asked = value('--budget'), budget = asked === null ? null : Number(asked[0]);
+  if (((all || check) ? argv.length > 1 : argv.length !== 2) || (asked !== null && !(budget > 0 && !all && !check))) { err(USAGE); return 2; }
   const revs = (all || check) ? [argv[0] ?? 'HEAD'] : argv;
   const commits = revs.map(resolve), head = commits.at(-1);
 
@@ -444,7 +524,7 @@ export function main(argv, { repo = gitRepo(ROOT), resolve = commitOf, out = (s)
     err(`no record: ${map}: ${e.message}`);
   }
 
-  const files = repo.files(head), present = files.filter(suiteOf);
+  const files = repo.files(head), present = files.filter(suiteOf).sort();
   const print = (list) => out(split(list, { suite, shard }).map((t) => `${t}\n`).join(''));
   const lost = orphans(files);
   const end = () => {
@@ -461,14 +541,21 @@ export function main(argv, { repo = gitRepo(ROOT), resolve = commitOf, out = (s)
     err(`${present.length} test files: ${present.length - missing.length} in the record, ${missing.length} not in it (printed; they run)`);
     return end();
   }
-  const { chosen, everything } = choose({ repo, base: commits[0], head, record });
-  const list = split([...chosen.keys()], { suite, shard });
+  const { chosen, everything, pr } = choose({ repo, base: commits[0], head, record });
+  if (everything) {
+    const list = split([...chosen.keys()].sort(), { suite, shard });
+    out(list.map((t) => `${t}\n`).join(''));
+    err(`${everything}: all ${list.length} test files${budget === null ? '' : '; nothing to order them by, so no budget is applied'}`);
+    return end();
+  }
+  const ranked = split(order(features({ repo, head, record, chosen, pr })), { suite, shard });
+  const list = budget === null ? ranked : fit(ranked, budget * 60, (t) => record.tests[t]?.s);
   out(list.map((t) => `${t}\n`).join(''));
-  if (everything) { err(`${everything}: all ${list.length} test files`); return end(); }
   for (const t of list) err(`${t}: ${chosen.get(t)}`);
   const seconds = list.reduce((n, t) => n + (record.tests[t]?.s ?? 0), 0);
   const unknown = list.filter((t) => !record.tests[t]).length;
   err(`${list.length} test files, ${Math.round(seconds)} s recorded${unknown ? ` (${unknown} without a time)` : ''}; record made at ${record.commit.slice(0, 10)}`);
+  if (budget !== null) err(`${budget} min budget: ${ranked.length - list.length} of ${ranked.length} chosen test files left out; the pull request's run takes them all`);
   return end();
 }
 

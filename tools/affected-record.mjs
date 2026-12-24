@@ -61,12 +61,14 @@ function outlineOf(path) {
 }
 
 /** What the processes of one test file left behind: V8's coverage files and the hook's logs. */
-function collect(coverage, logs) {
+export function collect(coverage, logs) {
   const fns = new Set(), loaded = new Set(), reads = new Set(), dirs = new Set(), covered = new Set();
   let built = false, tree = false, lost = 0;
   const prefix = pathToFileURL(ROOT + sep).href;
   for (const file of existsSync(coverage) ? readdirSync(coverage) : []) {
-    covered.add(/^coverage-(\d+)-/.exec(file)?.[1]);
+    const pid = /^coverage-(\d+)-.*\.json$/.exec(file)?.[1];
+    if (!pid) continue;   // the page tests leave files of their own in V8's folder
+    covered.add(pid);
     let json;
     try { json = JSON.parse(readFileSync(join(coverage, file), 'utf8')); } catch { lost++; continue; }
     for (const script of json.result) {
@@ -168,12 +170,13 @@ async function main(argv) {
   await Promise.all(Array.from({ length: jobs }, async () => {
     while (next < files.length && Date.now() / 1000 < until) {
       const path = files[next++];
-      const { entry: t, output } = await recordOne(path);
+      // one file the recorder cannot read must not end the record: its entry says nothing was seen, so it always runs
+      const { entry: t, output } = await recordOne(path).catch((e) => ({ entry: { s: 0, ok: false, lost: 1, built: false, tree: false, ...Object.fromEntries(LISTS.map((k) => [k, []])) }, output: String(e.stack) }));
       const file = resultFile(dir, path);
       if (!t.ok) writeFileSync(file.replace(/json$/, 'log'), output);
       writeFileSync(`${file}.part`, JSON.stringify({ commit, path, entry: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, LISTS.includes(k) ? [...v] : v])) }));
       renameSync(`${file}.part`, file);
-      console.log(`${++done}/${files.length} ${t.ok ? 'ok ' : 'RED'} ${t.s}s ${t.fns.size} functions${t.lost ? `, ${t.lost} processes without coverage` : ''} ${path}`);
+      console.log(`${++done}/${files.length} ${t.ok ? 'ok ' : 'RED'} ${t.s}s ${t.fns.size ?? 0} functions${t.lost ? `, ${t.lost} processes without coverage` : ''} ${path}`);
     }
   }));
   console.log(`recorded ${done} of ${files.length} test files in ${Math.round((Date.now() - started) / 1000)} s`);

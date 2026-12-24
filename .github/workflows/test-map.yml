@@ -54,8 +54,14 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           node tools/affected-record.mjs --dir "$RUNNER_TEMP/results" --shard "$SHARD" "$SHARDS" --jobs 3
-          node tools/affected-record.mjs --out "$RUNNER_TEMP/part-$SHARD.json.gz" --dir "$RUNNER_TEMP/results"
+      # what was recorded is kept when the step above stops: a file the record misses runs in every selection
+      - name: pack
+        if: ${{ !cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: node tools/affected-record.mjs --out "$RUNNER_TEMP/part-$SHARD.json.gz" --dir "$RUNNER_TEMP/results"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
+        if: ${{ !cancelled() }}
         with:
           name: test-map-part-${{ matrix.shard }}
           path: ${{ runner.temp }}/part-${{ matrix.shard }}.json.gz
@@ -63,6 +69,7 @@ jobs:
 
   map:
     needs: record
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0

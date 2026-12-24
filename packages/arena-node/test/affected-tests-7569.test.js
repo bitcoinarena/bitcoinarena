@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { byEndOf, keyOfRange, orphans, outline } from '../../../tools/affected-lib.mjs';
-import { FRESHNESS, choose, coreSet, main, specifiers } from '../../../tools/affected-tests.mjs';
+import { collect } from '../../../tools/affected-record.mjs';
+import { FRESHNESS, choose, coreSet, features, fit, main, order, specifiers } from '../../../tools/affected-tests.mjs';
 
 const S = 'packages/arena-node/src', T = 'packages/arena-node/test';
 const t = (name) => `${T}/${name}.test.js`;
@@ -145,6 +146,26 @@ test('#7569: a record older than base takes no less than one made at base', () =
   assert.deepEqual([...chosen.keys()].sort(), [t('give'), t('take')]);
 });
 
+test('#7569: the order puts the change and its direct tests first, then the most evidence a second', () => {
+  const base = { ...BASE, [t('far')]: `import '../src/b.js';`, [t('named')]: `import '../src/b.js'; // take`, [t('limits-unit')]: '' };
+  const head = { ...base, ...change('n < MOST', 'n <= MOST'), [t('other')]: `// edited`, [`${S}/limits.js`]: `export const MOST = 6;\n` };
+  const tests = { ...RECORD.tests, [t('far')]: entry(['take'], { s: 30 }), [t('named')]: entry(['take']), [t('limits-unit')]: entry(['take'], { s: 60 }) };
+  const made = repo({ base, head }), record = { commit: 'base', tests };
+  const { chosen, pr } = choose({ repo: made, base: 'base', head: 'head', record, core: false });
+  const ranked = order(features({ repo: made, head: 'head', record, chosen, pr })).map((p) => p.slice(T.length + 1, -'.test.js'.length));
+  // other: edited itself. take imports a changed file and limits-unit is named after one, take the cheaper. named mentions the function and
+  // far only ran it, at length.
+  assert.deepEqual(ranked, ['other', 'take', 'limits-unit', 'named', 'far']);
+});
+
+test('#7569: a budget takes the best that fit and passes over what is too long', () => {
+  const s = { a: 50, b: 40, c: 10 };
+  assert.deepEqual(fit(['a', 'b', 'c', 'd'], 60, (x) => s[x]), ['a', 'c']);
+  assert.deepEqual(fit(['a', 'b', 'c', 'd'], 100, (x) => s[x]), ['a', 'b', 'c']);
+  const said = [], record = { repo: repo({ base: BASE, head: BASE }), resolve: (x) => x, out: () => {}, err: (x) => said.push(x) };
+  for (const bad of [['base', 'head', '--budget', 'soon'], ['--all', '--budget', '5']]) assert.equal(main(bad, record), 2, bad.join(' '));
+});
+
 test('#7569: the core set is the cheapest tests that run nine tenths of the recorded functions', () => {
   const run = (s, from, to) => ({ s, fns: Array.from({ length: to - from }, (_, i) => `f${from + i}`) });
   assert.deepEqual(coreSet({ slowAll: run(100, 0, 20), half: run(1, 0, 10), rest: run(1, 10, 18), one: run(1, 18, 19), dup: run(1, 0, 5) }), ['half', 'rest']);
@@ -186,6 +207,16 @@ test('#7569: V8\'s ranges map to the function keys a diff names', () => {
   assert.equal(key('take()', '(x) => x); }'), 'Pool>take');
   assert.equal(key('(x) => x', '=> x'), 'Pool>take');
   assert.equal(key('() => () => 2', '=> 2'), 'f');
+});
+
+test('#7569: a file a test leaves among the coverage files is not read as coverage', () => {
+  const work = mkdtempSync(join(tmpdir(), 'affected-cov-'));
+  for (const d of ['cov', 'log']) mkdirSync(join(work, d));
+  writeFileSync(join(work, 'cov', 'blwp-page-slices-1-0.json'), '{"url":"file:///x","pieces":[]}');
+  writeFileSync(join(work, 'cov', 'coverage-7-1-0.json'), '{"result":[]}');
+  writeFileSync(join(work, 'log', '7.log'), 'S\nR data.txt\n');
+  const { reads, lost } = collect(join(work, 'cov'), join(work, 'log'));
+  assert.deepEqual([[...reads], lost], [['data.txt'], 0]);
 });
 
 test('#7569: the hook records a killed child and a worker with no environment, and a read of text but not a load', () => {
