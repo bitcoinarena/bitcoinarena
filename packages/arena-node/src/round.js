@@ -1219,15 +1219,15 @@ export class Round {
    * verify is refused with or without a ticket. No ticket known here: the entry is taken, and its lock is in no statement (pocket-locked.js).
    */
   #pocketEntryRefusal(contract, asks, id, proof) {
-    if (!runsPocketRule(asks.protocolVersion) || !(BigInt(asks.stakeMsat || 0n) > 0n) || this.playerSigned(id, contract.playerPubkey, proof)) return null;
+    if (!runsPocketRule(asks.protocolVersion) || !(BigInt(asks.stakeMsat || 0n) > 0n) || this.entrySignedByPlayer(id, contract.playerPubkey, proof)) return null;
     if (playerSigOf(proof)) return 'the player\'s signature over that entry does not verify (ARENA/v1/PocketEntry, kanban #6149)';
-    return this.pocketTicketNames(contract.roundId, contract.playerPubkey) && !this.playerSigned(id, contract.playerPubkey)
+    return this.pocketTicketNames(contract.roundId, contract.playerPubkey) && !this.entrySignedByPlayer(id, contract.playerPubkey)
       ? 'your wallet at the login page did not sign this entry, and its stake comes from your wallet\'s pocket. A stake that is locked already goes back to your '
         + 'wallet when its lock runs out. This page may be too old: reload it before you join another round (ARENA/v1/PocketEntry, kanban #6149)' : null;
   }
 
   /** Did the player sign this entry himself? By the proof given, else by the one kept with it. */
-  playerSigned(entryIdBytes, playerPubkey, proof = this.entryProof(entryIdBytes)) {
+  entrySignedByPlayer(entryIdBytes, playerPubkey, proof = this.entryProof(entryIdBytes)) {
     return pocketEntryHolds({ entryId: entryIdBytes, playerPubkey, sig: playerSigOf(proof), verify: verifyNode });
   }
 
@@ -1239,7 +1239,7 @@ export class Round {
 
   /** Does this seat hold a lock of that player in that round that he did not sign for? */
   lockedUnsigned(roundIdBytes, playerPubkey) {
-    return this.entriesOfKey(roundIdBytes, playerPubkey).some(({ entryId: id }) => (this.stakeLock(id) || this.feeLock(id)) && !this.playerSigned(id, playerPubkey));
+    return this.entriesOfKey(roundIdBytes, playerPubkey).some(({ entryId: id }) => (this.stakeLock(id) || this.feeLock(id)) && !this.entrySignedByPlayer(id, playerPubkey));
   }
 
   // a copy that came first without the player's signature gives way to the one that has it: anybody can hand an entry on without its tail

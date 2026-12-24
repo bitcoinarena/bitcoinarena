@@ -38,7 +38,7 @@ only where the player signed its entry.
 |---|---|
 | `Sign` | `node/pocket-locked.js` `word`, `verified` |
 | `Verify` | `node/round.js` `putStakeLock` (`Late`), `node/pocket-locked.js` `takeShown`, `holds` (`Shown`) |
-| `Own`, `by` | `node/round.js` `playerSigned`, `packages/arena-protocol/src/entry-proof.js` `pocketEntryHolds` |
+| `Own`, `by` | `node/round.js` `entrySignedByPlayer`, `packages/arena-protocol/src/entry-proof.js` `pocketEntryHolds` |
 | `Stands` | `packages/arena-protocol/src/pocket.js` `pocketLockedStands` |
 | `Take`, `Deliver` | `node/pocket-locked.js` `gather`, `node/server.js` `takeSlashClaim`, `node/served-file-claims.js` `take`, `passOn` |
 | `Tick` | `node/served-file-claims.js` `note`, `settled` |

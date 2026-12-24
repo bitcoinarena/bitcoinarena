@@ -87,7 +87,7 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
     let best = { msat: 0n };
     for (const { entryId } of round.entriesOfKey(rid, player)) {
       const stake = round.stakeLock(entryId)?.fields ?? null, fee = round.feeLock(entryId)?.fields ?? null, msat = amountOf(stake, fee);
-      if (msat > best.msat && round.playerSigned(entryId, player)) best = { msat, lock: { entry: toHex(round.entry(entryId)), playerSig: toHex(playerSigOf(round.entryProof(entryId))), stake, fee } };
+      if (msat > best.msat && round.entrySignedByPlayer(entryId, player)) best = { msat, lock: { entry: toHex(round.entry(entryId)), playerSig: toHex(playerSigOf(round.entryProof(entryId))), stake, fee } };
     }
     const row = round.db.prepare('SELECT amount_msat FROM pocket_locks_shown WHERE round_id = ? AND player = ?').get(rid, player);
     return row && BigInt(row.amount_msat) > best.msat ? { msat: BigInt(row.amount_msat) } : best;

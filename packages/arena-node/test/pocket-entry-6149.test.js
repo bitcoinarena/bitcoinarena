@@ -53,7 +53,7 @@ test('a seat that signed the ticket refuses an entry without the player\'s signa
   assert.match(s.hand(e, PLAYER, dayEntryPlayerDigest), /does not verify/, 'a day round\'s consent, which the frame gives for any id, is none');
   assert.equal(s.round.entry(entryId(e)), null, 'nothing was kept');
   assert.equal(s.hand(e, PLAYER), 'taken');
-  assert.equal(s.round.playerSigned(entryId(e), PLAYER.pub), true);
+  assert.equal(s.round.entrySignedByPlayer(entryId(e), PLAYER.pub), true);
   assert.equal(s.hand(e), 'taken', 'and the same entry again: the signature is kept with it');
 });
 
@@ -72,9 +72,9 @@ test('a seat that heard the ticket with the player\'s own signature asks for his
 test('the signature that comes after the entry: a stripped copy taken first is made whole by the player\'s own', () => {
   const s = seat(), e = s.entry();
   assert.equal(s.hand(e), 'taken', 'no ticket known yet');
-  assert.equal(s.round.playerSigned(entryId(e), PLAYER.pub), false);
+  assert.equal(s.round.entrySignedByPlayer(entryId(e), PLAYER.pub), false);
   assert.equal(s.hand(e, PLAYER), 'taken');
-  assert.equal(s.round.playerSigned(entryId(e), PLAYER.pub), true);
+  assert.equal(s.round.entrySignedByPlayer(entryId(e), PLAYER.pub), true);
   s.hand(e);
   assert.equal(s.round.entryProof(entryId(e)).length, 128, 'and a stripped copy does not take it away again');
 });
