@@ -1,6 +1,6 @@
 # Past the silent grace, with two bad members
 
-Kanban #6984, #6985. Mirrors commit `26fdcbc7b2`. **Not run yet**: no result below is measured; the last column is what each scenario is expected to give. `COVERS` names the mirrored code.
+Kanban #6984, #6985. Mirrors commit `bfd23c2cef`. **Not run yet**: no result below is measured; the last column is what each scenario is expected to give. `COVERS` names the mirrored code.
 
 At close + 75 s a seat may leave a member that did not sign its seating. A dishonest member can sign a seating nobody can go to, and two reserves can wait
 for each other. At commit `70bc968ee5` either one leaves the round without a certificate.
