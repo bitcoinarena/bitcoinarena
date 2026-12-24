@@ -89,3 +89,18 @@ test('overlapping deal() calls share one deal per epoch: the members named in an
     assert.equal(c.minePuts[0].length, 2, 'one stored deal for each of the two epochs');
   } finally { await c.close(); }
 });
+
+test('a deal() that fails leaves nothing in flight: both overlapping callers get the failure and the next call deals', async () => {
+  const c = await twoSeats();
+  try {
+    const [a] = c.seats;
+    const random = a.dkg.random;
+    let failed = false;
+    a.dkg.random = (n) => { if (failed) return random(n); failed = true; throw new Error('random source failed'); };
+    const both = await Promise.allSettled([a.dkg.deal(c.nodes), a.dkg.deal(c.nodes)]);
+    assert.deepEqual(both.map((r) => r.reason?.message), ['random source failed', 'random source failed']);
+    const next = await a.dkg.deal(c.nodes);
+    assert.equal(next.ok, true, next.why);
+    assert.equal(c.minePuts[0].length, 1);
+  } finally { await c.close(); }
+});
