@@ -53,20 +53,28 @@ test('#1985: with the chat unreachable a signed report is answered kept once, an
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-sm5-faucet-2b-'));
   const dead = createServer(); await new Promise((r) => dead.listen(0, '127.0.0.1', r)); const deadPort = dead.address().port; await new Promise((r) => dead.close(r));
   writeFileSync(join(dir, 'token'), 'x');
+  // the chat is the dead port until it is up; a post to it then arrives and is counted
+  const chat = { up: false, got: 0 };
   const faucet = await faucetFixture(dir, { FAUCET_CHAT_URL: `http://127.0.0.1:${deadPort}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
-    FAUCET_FEEDBACK_DB: join(dir, 'feedback.db'), FAUCET_FEEDBACK_MINE_URLS: MINE });
+    FAUCET_FEEDBACK_DB: join(dir, 'feedback.db'), FAUCET_FEEDBACK_MINE_URLS: MINE }, { fetch: async (...a) => (chat.up ? (chat.got++, new Response('{}')) : fetch(...a)) });
   const base = faucet.url;
   try {
     const post = async (body) => { const r = await fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.0.0.8' }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) }; };
     const bob = key(4);
     const ev = signed(bob, FEEDBACK_KIND, [['t', 'bug'], ['build', 'UI 633']], JSON.stringify({ happened: 'The market price froze after the second block and never moved again', expected: 'a live price' }));
     const a = await post({ event: ev });
+    chat.up = true;
     const again = await post({ event: ev });   // the same event resent: the store already holds it
+    const afterAgain = chat.got;
+    await post({ event: ev });
+    const afterThird = chat.got;
+    chat.up = false;
     const unsigned = await post({ text: 'The board shows the wrong count of rounds in the lobby list today', build: 'UI 633' });
     const mine = await (await fetch(`${base}/feedback/mine`, { headers: { authorization: `Nostr ${Buffer.from(JSON.stringify(signed(bob, HTTP_AUTH_KIND, [['u', MINE], ['method', 'GET']]))).toString('base64')}` } })).json();
     console.log('  MEASURED #1985:', JSON.stringify({ a: [a.status, a.label, a.kept], again: [again.status, again.label, again.kept], unsigned: [unsigned.status, unsigned.why], kept: (mine.reports || []).map((r) => r.label) }));
     assert.deepEqual([a.status, a.ok, a.label, a.kept], [200, true, 'Feedback #001', true]);
     assert.deepEqual([again.status, again.ok, again.label, again.kept], [200, true, 'Feedback #001', false]);
+    assert.deepEqual([afterAgain, afterThird], [1, 1], 'kanban #2456: a resend sends the chat post that failed, and no resend posts it twice');
     assert.equal(unsigned.status, 502);
     assert.deepEqual((mine.reports || []).map((r) => r.label), ['Feedback #001']);
   } finally { faucet.close(); }
