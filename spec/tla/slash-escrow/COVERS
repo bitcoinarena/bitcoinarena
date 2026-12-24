@@ -1,11 +1,10 @@
-sync a977c51f58
+sync 4c0beb1342
 packages/arena-node/tools/arbiter.mjs function slashOn(bond)
 packages/arena-node/tools/arbiter.mjs async function handle(name, listers
 packages/arena-node/tools/arbiter.mjs async function payFrom(
 packages/arena-node/tools/arbiter.mjs async function resumeKept(
 packages/arena-node/tools/arbiter.mjs async function checkPosted()
 packages/arena-node/tools/arbiter.mjs async function holdOf(
-packages/arena-node/tools/arbiter.mjs async function unreadEscrow(
 packages/arena-node/tools/arbiter.mjs async function pass()
 packages/arena-node/src/arbiter.js export function slashReader(
 packages/arena-node/src/arbiter.js export async function slashHold(
