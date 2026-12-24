@@ -188,6 +188,6 @@ P5_KeepsReserve == \A i \in Honest \cap S : \A s \in mine[i] : \A k \in Honest \
 \* witnesses
 W_OnlyFirst == \A i \in Honest : mine[i] \subseteq {S}
 W_ReserveWaitsForAll == \A i \in Honest \ S : \A s \in mine[i] : \A k \in s \cap Honest : s \in mine[k]
-W_NoneOffered == \A i \in Honest : \A s \in mine[i] : s \notin {o[2] : o \in O_AnyLater}
+W_NoneKeeps2 == \A i \in Honest : {1, 2, 3, 5, 6} \notin mine[i]
 W_SeatsTogether == \A i, j \in Honest : cur[i] = {} \/ cur[j] = {} \/ cur[i] = cur[j]
 =============================================================================

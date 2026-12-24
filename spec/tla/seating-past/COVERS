@@ -1,4 +1,4 @@
-sync d17d23d162
+sync 3d8309e559
 packages/arena-node/src/seating-agent.js function pastGrace(w) {
 packages/arena-node/src/seating-agent.js function stepPast(w, {
 packages/arena-node/src/seating-agent.js function takeUp(w, next, {

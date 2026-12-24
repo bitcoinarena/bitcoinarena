@@ -1,6 +1,6 @@
 # Past the silent grace, with two bad members
 
-Kanban #6984, #6985. Mirrors commit `d17d23d162`. Run on 2026-12-24 with TLC 1.7.4, one worker: each scenario
+Kanban #6984, #6985. Mirrors commit `3d8309e559`. Run on 2026-12-24 with TLC 1.7.4, one worker: each scenario
 that holds was searched to its end. `COVERS` names the mirrored code.
 
 At close + 75 s a seat may leave a member that did not sign its seating. A dishonest member can sign a seating nobody can go to, and two reserves can wait
@@ -76,7 +76,7 @@ for each other. At commit `70bc968ee5` either one leaves the round without a cer
 | `F4_two_sign_at_any_time` | holds | 39,936 | 19 s | two members never sign the first seating; each signs the one past the other, at any time |
 | `F4_reached` | violates `W_SeatsTogether` | 2 | 1 s | F4 reaches seats on different seatings |
 | `F4b_first_signature_late` | holds | 104,715 | 56 s | one member signs the first seating at any time, the other the one past it; the last reserve is down |
-| `F4b_reached` | violates `W_NoneOffered` | 39 | 1 s | F4b reaches an honest seat that signed the seating a bad member offers |
+| `F4b_reached` | violates `W_NoneKeeps2` | 39 | 1 s | F4b reaches an honest seat that left member 4 and kept member 2, whose first signature came late |
 | `F4c_first_signature_late_other_member` | holds | 104,715 | 53 s | as F4b, with the two members changed round |
 | `F5_two_sign_without_seen` | holds | 39,936 | 20 s | the same, and no signature over a later seating has a SEEN |
 | `F6_two_lure_a_reserve` | holds | 159,744 | 80 s | two members sign a seating with both reserves in and three honest members out |
