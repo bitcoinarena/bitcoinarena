@@ -1,10 +1,11 @@
 # Which of two complete seatings stands
 
-Kanban #6477, ruled 2026-12-23. Mirrors commit `e76292aec8`. **Not run yet**: no result below is measured. `COVERS` names the mirrored code.
+Kanban #6477, ruled 2026-12-23. Mirrors commit `14986a8f48`. **Not run yet**: no result below is measured. `COVERS` names the mirrored code.
 
 Two seatings E and L of one round are both complete. Members of both may have signed again, bound to a step from one to the other. The one more than
 half of the members both seat stepped to stands; with no such majority, or one each way, the draw's order or the lower list hash decides
-(`Undecided`). Two certificates of one seating may carry different steps. So a seat counts every step it holds and hands on what it holds.
+(`Undecided`). Two certificates of one seating may carry different steps. So a seat counts every step in the
+certificates it holds, and hands those on. A signature it gathered itself counts once it stands in one of them.
 
 ## Properties
 
@@ -16,7 +17,8 @@ half of the members both seat stepped to stands; with no such majority, or one e
 | `P4_Settles` | In the end no seat reads or hands on. | the seats' load |
 
 `P3` holds by construction in every `F` scenario: under the code's rule a seat holds exactly what it was shown, and the seating is a function of that. It is
-there for `X2`, where a seat drops a step, and proves nothing else. `P1` asks whether the seats come to hold the same. `X2` is the rule of commit `ba370354be`.
+there for `X2`, where a seat drops a step, and `X3`, where one counts a step that is in no certificate, and proves nothing else. `P1` asks whether the
+seats come to hold the same. `X2` is the rule of commit `ba370354be`, `X3` that of `e76292aec8`.
 
 ## Action to code
 
@@ -41,6 +43,7 @@ there for `X2`, where a seat drops a step, and proves nothing else. `P1` asks wh
 - A round that took entries keeps its seating (#2083), and most drawn seats' seating taken by `supersede` there.
 - The bound of 4 signatures of one member over one seating (`SEATING_SIGNATURES_MOST`): the members here sign a seating once with a step. So no result
   here says that seats still agree once a member passes the bound.
+- How a signature that a seat gathered itself gets into a certificate, or does not: under the code's rule it is not there until it does (`seatingCopies`).
 - Sizes and costs: what a post costs, the size rule (#6617), and a step that does not fit into the certificate a seat answers and goes beside it.
 - A seat that confirms before its hand was taken: `Confirm` waits for a hand taken. The code confirms while the post is under way and reads again when it
   was not taken, and it confirms for good once the 8 tries are used up.
@@ -64,4 +67,5 @@ there for `X2`, where a seat drops a step, and proves nothing else. `P1` asks wh
 | `F3_both_ways` | holds | not run yet | two of three step each way |
 | `F4_far_seat` | holds | not run yet | all confirmed L; the steps to E come while a seat is out of reach |
 | `X2_drops_steps_from_no_seating` | violates `P3_SameShownSameSeating` | not run yet | as F2, but a copy shown before the seating its steps leave says nothing, and that step is lost |
+| `X3_counts_loose_step` | violates `P3_SameShownSameSeating` | not run yet | one step in the certificates, and one seat counts a second step that is in none |
 | `X1_stops_at_most` | violates `P1_OneSeating` | not run yet | as F4, but a seat stops reading once most name its seating: the one out of reach is never handed E |

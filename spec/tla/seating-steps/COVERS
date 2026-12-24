@@ -1,4 +1,4 @@
-sync e76292aec8
+sync 14986a8f48
 packages/arena-protocol/src/seating.js export function seatingSteps(c, held) {
 packages/arena-protocol/src/seating.js function signaturesOf(copies) {
 packages/arena-protocol/src/seating.js export function seatingBrings(c, held) {
@@ -6,7 +6,7 @@ packages/arena-protocol/src/seating.js export function seatingCopies(copies, hel
 packages/arena-protocol/src/seating.js export function seatingProofs(held) {
 packages/arena-protocol/src/seating.js export function seatingMoved(a, b, held = [a, b]) {
 packages/arena-protocol/src/seating.js export function seatingLater(rank, a, b, held = [a, b]) {
-packages/arena-protocol/src/seating.js export function seatingStanding(rank, held, said = held) {
+packages/arena-protocol/src/seating.js export function seatingStanding(rank, held) {
 packages/arena-node/src/seating-agent.js const weigh = (rid, role, {
 packages/arena-node/src/seating-agent.js function confirmRead(w, answers, spent = new Set()) {
 packages/arena-node/src/seating-agent.js function handOn(w, key, shown, answers) {

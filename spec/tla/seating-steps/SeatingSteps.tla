@@ -13,7 +13,8 @@ CONSTANTS
   Confirmed,      \* the model starts with L held and confirmed at every seat
   Rule            \* "code"; "copies" (before the ruling: the two certificates at hand decide by which has more steps);
                   \* "stops" (as "code", but a seat stops reading once most name its seating);
-                  \* "drops" (as "code", but a step counts as nothing while the seating it leaves is not held)
+                  \* "drops" (as "code", but a step counts as nothing while the seating it leaves is not held);
+                  \* "loose" (as "code", but seat 1 also counts a step of member 3 to E that is in no certificate, so nobody is ever handed it)
 
 VARIABLES
   cur,            \* [seat -> the seating it names]
@@ -55,6 +56,8 @@ Init ==
   /\ up = Seats \ Far
   /\ gives = 0
 
+Loose(s) == IF Rule = "loose" /\ s = 1 THEN {<<3, "E">>} ELSE {}
+
 \* seat s takes in `seatings` and `steps`: nothing changes unless they bring a seating or a step. With one seating held there is nothing to read again
 Takes(s, seatings, steps) ==
   LET h == has[s] \cup seatings
@@ -65,7 +68,7 @@ Takes(s, seatings, steps) ==
         ELSE
           /\ has' = [has EXCEPT ![s] = h]
           /\ st' = [st EXCEPT ![s] = all]
-          /\ cur' = [cur EXCEPT ![s] = IF h = {"E", "L"} THEN Ruled(all) ELSE @]
+          /\ cur' = [cur EXCEPT ![s] = IF h = {"E", "L"} THEN Ruled(all \cup Loose(s)) ELSE @]
           /\ conf' = [conf EXCEPT ![s] = @ /\ h # {"E", "L"}]
           /\ told' = {p \in told : p[1] # s}
 
