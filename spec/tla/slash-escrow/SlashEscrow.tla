@@ -14,7 +14,8 @@ CONSTANTS
   Drops,       \* proofs whose slash the mempool may drop; together at most MaxDrops times
   MaxDrops,
   Peers,       \* a dropped slash may still be mined, by a peer that kept it
-  Loss,        \* "never", "lost" (the state file) or "copy" (an older copy is put back): once
+  Loss,        \* "never", "lost" (the state file), "unlisted" (the same while N's escrow is unspent, and no seat lists N after it) or "copy" (an older copy is
+               \* put back): once
   LateLoss     \* a slash over 30 days old is older than the 35 days of blocks the service reads after a loss, too
 
 VARIABLES
@@ -76,7 +77,8 @@ Landed(t) == LET b == Bond(t.p) IN pool[b] = t \/ blk[b] = t
 EscrowSeen(p, n) == Landed(Tx(p, n)) /\ ~spent[Bond(p)]
 
 \* ---- the outside
-Come(p) == /\ p \in All \ came /\ came' = came \cup {p}
+Unlisted == Loss = "unlisted" /\ losses = 1
+Come(p) == /\ p \in All \ came /\ ~(Unlisted /\ p = "N") /\ came' = came \cup {p}
            /\ due' = (due \/ p = "Q" \/ (p = "P" /\ ~Puppet /\ 1 \notin aged))
            /\ UNCHANGED <<inside, pool, blk, peers, aged, spent, ledger, drops>>
 Mine(b) == /\ pool[b] # NoTx /\ blk' = [blk EXCEPT ![b] = pool[b]] /\ pool' = [pool EXCEPT ![b] = NoTx]
@@ -87,18 +89,19 @@ Drop(b) == /\ pool[b].p \in Drops /\ drops < MaxDrops /\ drops' = drops + 1
 PeersMine(t) == /\ Peers /\ ~InBlock(Bond(t.p)) /\ peers' = peers \ {t}
                 /\ blk' = [blk EXCEPT ![Bond(t.p)] = t] /\ pool' = [pool EXCEPT ![Bond(t.p)] = NoTx]
                 /\ UNCHANGED <<inside, came, due, aged, spent, ledger, drops>>
-\* 30 days pass: longer than the few passes a listed proof needs
-Age(b) == /\ InBlock(b) /\ b \notin aged /\ (due => Paid \/ Gone)
+\* 30 days pass: longer than the few passes a listed proof needs, but for P where nobody lists N: it waits for just this
+Age(b) == /\ InBlock(b) /\ b \notin aged /\ (due => Paid \/ Gone \/ Unlisted)
           /\ aged' = aged \cup {b} /\ UNCHANGED <<inside, came, due, pool, blk, peers, spent, ledger, drops>>
 
 \* ---- a stop, and what may happen to the state file while the service is down
-Down == pc' = "idle" /\ mem' = Fresh /\ cur' = NoCur /\ UNCHANGED <<outside, due, fails, drops>>
-Stop == stops < Stops /\ stops' = stops + 1 /\ Down /\ UNCHANGED <<st, copy, losses>>
+Down == pc' = "idle" /\ mem' = Fresh /\ cur' = NoCur /\ UNCHANGED <<pool, blk, peers, aged, spent, ledger, due, fails, drops>>
+Stop == stops < Stops /\ stops' = stops + 1 /\ Down /\ UNCHANGED <<came, st, copy, losses>>
 Keep == Loss = "copy" /\ losses = 0 /\ copy = Empty /\ st # Empty /\ copy' = st /\ UNCHANGED <<outside, st, pc, mem, cur, due, bounds>>
 Reload(s) == /\ losses = 0 /\ losses' = 1
              /\ st' = s /\ copy' = Empty /\ Down /\ UNCHANGED stops
-Lose == \/ Loss = "lost" /\ st # Empty /\ Reload(Empty)
-        \/ Loss = "copy" /\ copy # Empty /\ Reload(copy)
+Lose == \/ Loss = "lost" /\ st # Empty /\ Reload(Empty) /\ UNCHANGED came
+        \/ Loss = "unlisted" /\ blk[1].p = "N" /\ ~spent[1] /\ Reload(Empty) /\ came' = came \ {"N"}
+        \/ Loss = "copy" /\ copy # Empty /\ Reload(copy) /\ UNCHANGED came
 
 \* ---- the service: one action is at most one write of the state file or one transaction sent
 Quiet == UNCHANGED <<pool, spent, ledger, fails>>
@@ -180,8 +183,9 @@ List ==
 \* handle, up to the bond: looked at again after the others, closed, not yet, or read on
 Closed(p, s) == [s EXCEPT !.row[p] = [NoRow EXCEPT !.k = "closed"], !.int[p] = NoInt]
 Settled(p) == [Popped EXCEPT !.unset[p] = "no"]
-\* a slash of the round whose payment this state does not count yet. One found on the chain with its escrow unspent waits for the spent ones alone
-Uncounted(m, p, own) == \E q \in All \ {p} : m.unset[q] = "spent" \/ (m.unset[q] = "open" /\ ~own)
+\* a slash of the round whose payment this state does not count yet. One found on the chain with its escrow unspent waits for the spent and the recorded ones alone
+Uncounted(m, p, own) == \E q \in All \ {p} :
+  m.unset[q] = "spent" \/ (m.unset[q] = "open" /\ (~own \/ (Rule # "norecord" /\ st.int[q].n # 0)))
 Look ==
   /\ UNCHANGED kept
   /\ pc = "queue" /\ mem.queue # <<>> /\ ~Resuming
@@ -276,10 +280,15 @@ Pay ==
           [] r.stage = "pending" -> stage("sent") /\ UNCHANGED <<mem, spent, ledger>>
           [] whom \notin ledger[b] -> ledger' = [ledger EXCEPT ![b] = @ \cup {whom}] /\ UNCHANGED <<st, mem, spent>>
           [] OTHER -> stage("done") /\ mem' = Popped /\ UNCHANGED <<spent, ledger>>
+\* a slash on the chain that this state does not hold and no seat lists: taken up when its hold is over, as one that paid nobody
+TakenUp(p) == /\ Rule # "nottakenup" /\ mem.chain[Bond(p)].p = p /\ st.row[p].k = "none" /\ st.int[p].n = 0 /\ p \notin came
+              /\ Bond(p) \in aged /\ ~spent[Bond(p)]
 EndPass ==
   /\ UNCHANGED kept
   /\ pc = "pay" /\ mem.queue = <<>> /\ pc' = "idle"
-  /\ mem' = [mem EXCEPT !.chain = Fresh.chain, !.rest = {}] /\ UNCHANGED <<st, cur>> /\ Quiet
+  /\ st' = [st EXCEPT !.row = [p \in All |-> IF TakenUp(p) THEN [NoRow EXCEPT !.k = "posted", !.n = mem.chain[Bond(p)].n] ELSE st.row[p]]]
+  /\ mem' = [mem EXCEPT !.chain = Fresh.chain, !.rest = {}, !.unset = [p \in All |-> IF TakenUp(p) THEN "no" ELSE mem.unset[p]]]
+  /\ UNCHANGED cur /\ Quiet
 
 Works == \/ Begin \/ ResumeLanded \/ ResumeSend \/ ResumeRefused \/ ResumeLost \/ List \/ Look \/ ActFails \/ Act \/ SecondWrite
          \/ Send \/ Sent \/ ToPay \/ Pay \/ EndPass
@@ -304,4 +313,6 @@ W_NeverHeldUnasked == ~("P" \notin came /\ stops = Stops /\ pc = "pay" /\ st.row
 W_NeverHeldToTheEnd == ~(1 \in aged /\ "P" \in came /\ ledger[1] = {"reserves"} /\ "A" \in ledger[2])
 W_NeverMinedByAPeer == ~(drops = MaxDrops /\ peers = {} /\ st.row["N"].claim /\ "A" \in ledger[1])
 W_NeverReadAgain == ~(losses = 1 /\ Gone /\ Paid /\ st.row["P"].k # "none" /\ st.row["Q"].stage = "done")
+W_NeverGivenUpAndMined == ~(fails = Fails /\ blk[1].p = "P" /\ st.row["P"].k = "posted" /\ ~st.row["P"].pays /\ "A" \in ledger[2])
+W_NeverPaidUnlisted == ~(Unlisted /\ 1 \in aged /\ st.row["N"].claim /\ "A" \in ledger[1])
 =============================================================================
