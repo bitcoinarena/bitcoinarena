@@ -6,6 +6,9 @@
 // exceeded". This runs node with the given arguments and TMPDIR set to a fresh folder of its own, and removes that folder when node ends -
 // passed, failed or stopped - so every test's os.tmpdir() lands in it without each file cleaning up after itself.
 //
+// A KILLED RUN LEAVES ITS FOLDER BEHIND, so each run first removes up to 8 folders of runs that are gone. A run's folder names its pid
+// namespace and then, by pid and start time, the wrapper and its node; it is removed only when none of those is alive. A folder without
+// that record, of another user or namespace, or reached through a link is never touched. Linux only.
 //
 // THE APPS ARE PLACED FIRST (kanban #3919): this tree tracks no app (kanban #575); a test that imports packages/nextblock, rock-paper-scissors,
 // btc-updown or hello-world reads the copy tools/fetch-apps.mjs places at the pin of apps.lock.json. A tree that skipped that step (a fresh
@@ -14,7 +17,7 @@
 // cloned is skipped, as fetch-apps does (kanban #5180); an app already at its pin costs one small file read. ARENA_TEST_APPS=0 skips the step.
 //
 //     node ../../tools/test-tmp.mjs --test --test-timeout=120000 test/*.test.js        (every package's `npm test`)
-import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, readlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, readlinkSync, lstatSync, appendFileSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename, relative, resolve, isAbsolute } from 'node:path';
@@ -47,13 +50,18 @@ if (process.env.ARENA_TEST_APPS !== '0' && existsSync(join(ROOT, 'apps.lock.json
   }
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'arena-test-'));
-const tidy = () => rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+const PREFIX = 'arena-test-', RECORD = '.arena-runner';
+const pidSpace = ownPidSpace();
+sweep(tmpdir(), 8);
+const dir = mkdtempSync(join(tmpdir(), PREFIX));
+if (pidSpace) recordOwner(dir, process.pid, `${pidSpace}\n`);
+const tidy = () => removeRun(dir);
 // kanban #3919: and a node home of its own - on a machine that runs a real node (~/.arena-node/arena.conf with instance=4) every test read
 // that node's instance and port offset, and 44 installer tests saw 'arena-node--4.service' where they expect 'arena-node.service'
 const home = join(dir, 'arena-home');
 const NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./test-keep-alive.mjs', import.meta.url)}`;
 const child = spawn(process.execPath, process.argv.slice(2), { stdio: 'inherit', env: { ...process.env, NODE_OPTIONS, TMPDIR: dir, TMP: dir, TEMP: dir, ARENA_HOME: process.env.ARENA_HOME || home } });
+if (pidSpace && child.pid) recordOwner(dir, child.pid);
 // Ctrl-C reaches the child through the terminal; a signal sent to this process alone is passed on, and the folder goes once node ends
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
 child.on('error', (e) => { tidy(); console.error(e.message); process.exit(1); });
@@ -66,17 +74,59 @@ child.on('exit', async (code, signal) => {
   process.exit(stopped.length ? code || 1 : code ?? (signal ? 1 : 0));
 });
 
+/** This process's pid namespace, or null where /proc does not speak of it (not Linux, or a namespace without a /proc of its own): then
+ *  nothing is recorded and nothing swept. */
+function ownPidSpace() {
+  try { return readlinkSync('/proc/self') === String(process.pid) ? readlinkSync('/proc/self/ns/pid') : null; } catch { return null; }
+}
+function recordOwner(folder, pid, head = '') {
+  try { appendFileSync(join(folder, RECORD), `${head}${pid} ${statOf(pid).start}\n`); } catch { /* a full disk: the folder is then left alone */ }
+}
+/** True unless the process that started then is surely gone: an unreadable /proc entry counts as alive. */
+function alive(pid, start) {
+  try { const p = statOf(pid); return p.start === start && p.state !== 'Z'; } catch (e) { return e.code !== 'ENOENT' && e.code !== 'ESRCH'; }
+}
+/** A run of this user and pid namespace, none of whose recorded processes is alive. lstat: a link is no run's folder and no run's record. */
+function abandoned(folder) {
+  const at = lstatSync(folder), record = join(folder, RECORD);
+  if (!at.isDirectory() || at.uid !== process.getuid() || !lstatSync(record).isFile()) return false;
+  // whole lines only: a record cut short names a start time that no process has
+  const [, space, owners] = /^(pid:\[\d+\])\n((?:\d+ \d+\n)+)$/.exec(readFileSync(record, 'utf8')) ?? [];
+  return space === pidSpace && !owners.trim().split('\n').some((line) => alive(...line.split(' ')));
+}
+function sweep(root, most) {
+  if (!pidSpace) return;
+  let names = [];
+  try { names = readdirSync(root).filter((name) => name.startsWith(PREFIX)); } catch {}
+  for (const name of names) {
+    if (!most) return;
+    try {
+      if (!abandoned(join(root, name))) continue;
+      removeRun(join(root, name));
+      most--;
+    } catch { /* no record, removed by another run, or not removable: never this run's failure */ }
+  }
+}
+/** The record goes last: a removal cut short leaves a folder the next run still knows. */
+function removeRun(folder) {
+  const remove = (path) => rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+  if (lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) for (const name of readdirSync(folder)) if (name !== RECORD) remove(join(folder, name));
+  remove(folder);
+}
+
 function say(line) { process.stderr.write(`[hang-guard] ${line}\n`); }
 function seconds(name, otherwise) { const v = process.env[name]; return v && Number(v) >= 0 ? Number(v) : otherwise; }
-/** Every process: pid -> its state, parent and start time (clock ticks since boot: a pid used again is another process). */
+/** A process's state, parent and start time (clock ticks since boot: a pid used again is another process). */
+function statOf(pid) {
+  const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'), f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  return { state: f[0], ppid: Number(f[1]), start: f[19] };
+}
+/** Every process, by pid. */
 function processes() {
   const all = new Map();
   for (const pid of readdirSync('/proc')) {
     if (!/^\d+$/.test(pid)) continue;
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'), f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      all.set(Number(pid), { state: f[0], ppid: Number(f[1]), start: f[19] });
-    } catch { /* it ended meanwhile */ }
+    try { all.set(Number(pid), statOf(pid)); } catch { /* it ended meanwhile */ }
   }
   return all;
 }

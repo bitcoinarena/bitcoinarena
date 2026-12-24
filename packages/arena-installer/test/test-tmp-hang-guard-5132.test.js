@@ -5,11 +5,14 @@
 // Three fixtures: one ends, one leaves a listening server open after its test passes (#5164), one awaits forever with a seat that ignores
 // SIGTERM.
 //
+// And a run whose wrapper was killed leaves its folder: the next run removes it, and nothing else.
+//
 //     (from packages/arena-installer) node --test test/test-tmp-hang-guard-5132.test.js
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { spawn, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readlinkSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -108,3 +111,70 @@ for (const [how, flags, env] of [['--test-isolation=none', ['--test-isolation=no
     assert.doesNotMatch(r.text, /hang-guard/);
   });
 }
+
+/** A temporary folder for wrappers to sweep, and the next run over it. */
+function sweptFolder(t) {
+  const tmp = mkdtempSync(join(tmpdir(), 'sweep-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const env = { ...process.env, ARENA_TEST_APPS: '0', TMPDIR: tmp };
+  return { tmp, env, nextRun: () => execFileSync(process.execPath, [WRAPPER, '-e', '0'], { env, timeout: 30_000 }) };
+}
+/** A record as the wrapper writes it, with owners that are not there unless one is named. */
+const record = (...owners) => `${readlinkSync('/proc/self/ns/pid')}\n${(owners.length ? owners : ['999999999 1']).map((o) => `${o}\n`).join('')}`;
+function runFolder(tmp, name, text) {
+  const folder = join(tmp, name);
+  mkdirSync(folder);
+  if (text !== undefined) writeFileSync(join(folder, '.arena-runner'), text);
+  return folder;
+}
+
+test('a run removes the folder of a killed run, and keeps one whose wrapper or node is alive', { skip: !linux }, async (t) => {
+  const { env, nextRun } = sweptFolder(t);
+  const p = spawn(process.execPath, [WRAPPER, '-e', "console.log(require('node:os').tmpdir()); setInterval(() => {}, 1000)"],
+    { env, detached: true, stdio: ['ignore', 'pipe', 'inherit'], timeout: 60_000 });
+  const killAll = () => { try { process.kill(-p.pid, 'SIGKILL'); } catch {} };
+  t.after(killAll);
+  const folder = String((await once(p.stdout, 'data', { signal: AbortSignal.timeout(30_000) }))[0]).trim();
+  nextRun();
+  assert.ok(existsSync(folder), 'a live run keeps its folder');
+  const wrapperGone = once(p, 'exit');
+  p.kill('SIGKILL');
+  await wrapperGone;
+  nextRun();
+  assert.ok(existsSync(folder), 'its node still runs');
+  const nodeGone = once(p, 'close');   // node holds the pipe
+  killAll();
+  await nodeGone;
+  assert.ok(existsSync(folder), 'a killed run leaves its folder');
+  nextRun();
+  assert.equal(existsSync(folder), false);
+});
+
+test('a run removes only what it can tell for a dead run of this user and pid namespace, and follows no link', { skip: !linux }, (t) => {
+  const { tmp, nextRun } = sweptFolder(t);
+  const me = `${process.pid} ${readFileSync('/proc/self/stat', 'utf8').split(') ').at(-1).split(' ')[19]}`;
+  runFolder(tmp, 'arena-test-no-record');
+  runFolder(tmp, 'arena-test-empty-record', '');
+  runFolder(tmp, 'arena-test-cut-record', record().slice(0, -1));
+  runFolder(tmp, 'arena-test-namespace', record().replace(/pid:\[\d+\]/, 'pid:[1]'));
+  runFolder(tmp, 'arena-test-one-alive', record('999999999 1', me));
+  runFolder(tmp, 'other-program', record());
+  const target = runFolder(tmp, 'target', record());
+  symlinkSync(target, join(tmp, 'arena-test-link'));
+  symlinkSync(join(target, '.arena-runner'), join(runFolder(tmp, 'arena-test-linked-record'), '.arena-runner'));
+  const kept = readdirSync(tmp).sort();
+  symlinkSync(target, join(runFolder(tmp, 'arena-test-dead', record()), 'link'));
+  runFolder(tmp, 'arena-test-pid-used-again', record(`${process.pid} 1`));
+  nextRun();
+  assert.deepEqual(readdirSync(tmp).sort(), kept);
+  assert.deepEqual(readdirSync(target), ['.arena-runner'], 'what a link pointed to is untouched');
+});
+
+test('one run removes at most 8 folders', { skip: !linux }, (t) => {
+  const { tmp, nextRun } = sweptFolder(t);
+  for (let i = 0; i < 10; i++) runFolder(tmp, `arena-test-${i}`, record());
+  nextRun();
+  assert.equal(readdirSync(tmp).length, 2);
+  nextRun();
+  assert.deepEqual(readdirSync(tmp), []);
+});
