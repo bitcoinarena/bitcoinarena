@@ -158,7 +158,7 @@ test('a seat with empty tables gets the starts it missed from a peer, spent hold
   }
 });
 
-test('what a dishonest peer names writes no row, costs four reads an asking, and hides no start an honest one names', async () => {
+test('what a dishonest peer names writes no row, costs one census a liar an asking, and hides no start an honest one names', async () => {
   const { c, w, bond, first } = await started({ spent: true });
   const plain = txOf([[toHex(b32(0xee)), 0]], [{ value: 5n, script: p2tr(3) }]);
   const forged = txOf([[toHex(b32(0xef)), 0]], [{ value: BOND, script: p2tr(0x75) }, arbitrationCommitment(bond.proofId, 100, new TextEncoder().encode('arena'))], [[new Uint8Array(64), new Uint8Array(65), slashStartLeaf(person(66).key, census.key), new Uint8Array(65)]]);
@@ -167,12 +167,9 @@ test('what a dishonest peer names writes no row, costs four reads an asking, and
     ...range(500).map((i) => ({ start: toHex(taggedHash('ARENA/test/Lie', Uint8Array.of(i & 255, i >> 8))), height: 110 }))];
   const late = person(20), liars = range(8).map((i) => person(21 + i).hex), honest = w.seats[0].hex;
   const fresh = seatsOn(c, [bond], { seats: [late], doors: new Map([...liars.map((k) => [k, () => ({ starts: lies })]), [honest, () => ({ starts: w.run(w.seats[0]).startsNamed() })]]) });
-  let raws = 0; const rawTx = c.rawTx; c.rawTx = async (t) => { raws++; return rawTx(t); };
-  fresh.start(late);
   await fresh.pass();
   assert.deepEqual(fresh.rows(late), []);
-  assert.ok(raws <= 8 * 4, `${raws} reads for eight liars`);
-  assert.ok(fresh.censusReads.length <= 2, `${fresh.censusReads.length} censuses read`);
+  assert.ok(fresh.censusReads.length >= 1 && fresh.censusReads.length <= liars.length, `${fresh.censusReads.length} censuses read for eight liars with 503 made-up starts each`);
   c.skip(c.tip + 6); await fresh.pass();
   assert.deepEqual(fresh.rows(late), [[first.txid, 110, RID]], 'the ninth peer is asked the next time');
 });
@@ -192,28 +189,73 @@ test('a peer that does not answer holds no pass up', async () => {
   assert.equal(fresh.rows(fresh.seats[0]).length, 1, 'the start its own census names is read');
 });
 
-test('a seat says that it may lack a start until enough peers have answered, and while half of them name one it cannot read; what fewer name stops nothing', async () => {
-  const S = 'ab'.repeat(32), made = async (lists, { rows = [], tips = [600] } = {}) => {
-    const db = new DatabaseSync(':memory:');
-    db.exec('CREATE TABLE slash_holds (start TEXT PRIMARY KEY, height INTEGER, over INTEGER); CREATE TABLE slash_ended (start TEXT PRIMARY KEY, height INTEGER); CREATE TABLE slash_confirmed (start TEXT PRIMARY KEY)');
-    for (const [table, start] of rows) db.prepare(`INSERT INTO ${table} (start, height) VALUES (?, 110)`).run(start);
-    const s = createSlashStarts({ me: 'me', db, tipHeight: async () => 600, txOut: async () => null, rawTx: async () => null, entriesAt: async () => null, peers: () => ['me', ...lists.keys()], urlOf: (k) => `http://${k}`, readStart: async () => null,
-      getJson: async (url) => { const said = lists.get(new URL(url).host); if (!said) throw new Error('no answer'); return { starts: said }; } });
-    const before = s.lacksStart(100, 200);
-    for (const tip of tips) await s.readMissed(tip);
-    return { before, s };
-  };
-  const peers = (n, named, says = [{ start: S, height: 110 }]) => new Map(range(n).map((i) => [`p${i}`, i < named ? says : []]));
-  const all = await made(peers(8, 0));
-  assert.match(all.before, /peers have not told it yet/);
-  assert.equal(all.s.lacksStart(100, 200), null);
-  const half = (await made(peers(8, 4))).s;
-  assert.match(half.lacksStart(100, 200), /name the slash start abababababababab, which this seat has not read/);
-  assert.equal(half.lacksStart(111, 200), null, 'one that started at another time is of no matter');
-  assert.equal((await made(peers(8, 3))).s.lacksStart(100, 200), null);
-  for (const table of ['slash_holds', 'slash_ended']) assert.equal((await made(peers(8, 8), { rows: [[table, S]] })).s.lacksStart(100, 200), null, table);
-  assert.match((await made(peers(8, 8, null), { tips: [600, 606, 612] })).s.lacksStart(100, 200), /peers have not told it yet/, 'however often nobody answers');
-  assert.equal((await made(peers(1, 0))).s.lacksStart(100, 200), null, 'the only peer there is');
+// ---- MAY THIS SEAT LACK A START (slash-starts.js lacksStart): one peer that names it is enough, and the chain answers ----
+const WAITS = /peers have not told it yet/, UNHELD = /has not held against its own chain yet/, UNREAD = /cannot read off its own chain/;
+const named = (i, height = 110 + i) => ({ start: toHex(b32(0xa0 + i)), height }), S = named(0);
+const peersOf = (n, naming, says = [S]) => new Map(range(n).map((i) => [`p${i}`, i < naming ? says : []]));
+/** This seat's census of a block: the bonds those starts started in it. */
+const shows = (...starts) => async (h) => starts.filter((s) => s.height === h).map((s) => ({ advert: {}, hold: { txid: toHex(fromHex(s.start).reverse()), height: h } }));
+/** A seat beside peers that each name a list (a function: what it names now; null: no answer), asked at each of `tips`. `census(height, nth read)` is its own; a start it shows gets its row. */
+async function asks(lists, { rows = [], tips = [600], census = async () => null } = {}) {
+  const db = new DatabaseSync(':memory:'), logs = [], reads = [];
+  db.exec('CREATE TABLE slash_holds (start TEXT PRIMARY KEY, height INTEGER, over INTEGER); CREATE TABLE slash_ended (start TEXT PRIMARY KEY, height INTEGER); CREATE TABLE slash_confirmed (start TEXT PRIMARY KEY)');
+  const row = (table, start, height) => db.prepare(`INSERT INTO ${table} (start, height) VALUES (?, ?)`).run(start, height);
+  for (const [table, s] of rows) row(table, s.start, s.height);
+  const s = createSlashStarts({ me: 'me', db, tipHeight: async () => tips[0], txOut: async () => null, entriesAt: async (h) => { reads.push(h); return census(h, reads.length); }, peers: () => ['me', ...lists.keys()], urlOf: (k) => `http://${k}`,
+    readStart: async (e) => { row('slash_holds', toHex(fromHex(e.hold.txid).reverse()), e.hold.height); }, log: (l) => logs.push(l),
+    getJson: async (url) => { const said = lists.get(new URL(url).host); if (!said) throw new Error('no answer'); return { starts: typeof said === 'function' ? said() : said }; } });
+  const before = s.lacksStart(100, 200, tips[0]);
+  for (const tip of tips) await s.readMissed(tip);
+  return { before, lacks: (from = 100, to = 200, tip = tips.at(-1)) => s.lacksStart(from, to, tip), logs, reads, held: () => db.prepare('SELECT start FROM slash_holds ORDER BY height').all().map((r) => r.start) };
+}
+
+test('a seat waits until its peers have answered, and again when their lists are older than 12 blocks', async () => {
+  const quiet = await asks(peersOf(8, 0));
+  assert.match(quiet.before, WAITS);
+  assert.deepEqual([quiet.lacks(), quiet.lacks(100, 200, 612)], [null, null]);
+  assert.match(quiet.lacks(100, 200, 613), WAITS, 'a machine that slept');
+  assert.match((await asks(peersOf(8, 8, null), { tips: [600, 606, 612] })).lacks(), WAITS, 'however often nobody answers');
+  assert.equal((await asks(peersOf(1, 0))).lacks(), null, 'the only peer there is');
+  const alone = await asks(new Map());
+  assert.match(alone.before, WAITS, 'before the first pass it does not know its peers');
+  assert.equal(alone.lacks(), null, 'nobody to ask');
+});
+
+test('a start that one peer of eight names stops this seat until its own chain shows it; silence of the others proves nothing', async () => {
+  for (const naming of [1, 3, 8]) {
+    const blind = await asks(peersOf(8, naming));
+    assert.match(blind.lacks(), UNREAD, `${naming} of 8 name it, and this seat's census of that block cannot be read`);
+    assert.equal(blind.lacks(111, 200), null, 'one that started at another time is of no matter');
+    assert.equal(blind.logs.filter((l) => UNREAD.test(l)).length, 1, 'said once in the log');
+    const sees = await asks(peersOf(8, naming), { census: shows(S) });
+    assert.deepEqual([sees.lacks(), sees.held(), sees.reads], [null, [S.start], [110]], `${naming} of 8: read once, and its row is there`);
+  }
+  for (const table of ['slash_holds', 'slash_ended']) assert.equal((await asks(peersOf(8, 8), { rows: [[table, S]] })).lacks(), null, table);
+});
+
+test('a start the chain refuses stops nothing, however many name it, and whoever names one loses what else he named', async () => {
+  const all = await asks(peersOf(8, 8), { census: async () => [] });
+  assert.deepEqual([all.lacks(), all.held(), all.reads], [null, [], [110]], 'eight name it; one census says no for all of them');
+  const lies = range(1000).map((i) => ({ start: toHex(taggedHash('ARENA/test/Lie', Uint8Array.of(i & 255, i >> 8))), height: 100 + (i % 100) })), T = named(7, 150);
+  const mixed = await asks(new Map([['liar', lies], ['honest', [T]], ...range(6).map((i) => [`p${i}`, []])]), { census: shows(T) });
+  assert.deepEqual([mixed.lacks(), mixed.held(), mixed.reads.length], [null, [T.start], 2], 'a thousand made-up starts cost one census, and the true one beside them is read in the same asking');
+  let asked = 0;
+  const fresh = () => { asked++; return range(1000).map((i) => ({ start: toHex(taggedHash('ARENA/test/Lie2', Uint8Array.of(asked, i & 255, i >> 8))), height: 100 + (i % 100) })); };
+  const again = await asks(new Map([['liar', fresh], ...range(7).map((i) => [`p${i}`, []])]), { census: async () => [], tips: [600, 606, 612, 618] });
+  assert.deepEqual([again.lacks(), again.reads.length], [null, 4], 'new made-up starts at every asking: one census an asking, and nothing waits between two askings');
+});
+
+test('what a peer named stays until it is read: the fifth start of a list, and one whose block could not be read the first time', async () => {
+  const five = range(5).map((i) => named(i)), one = (tips) => asks(new Map([['knows', five], ...range(7).map((i) => [`p${i}`, []])]), { census: shows(...five), tips });
+  const first = await one([600]);
+  assert.deepEqual([first.held(), first.reads], [five.slice(0, 4).map((s) => s.start), [110, 111, 112, 113]], 'four of one peer at an asking');
+  assert.match(first.lacks(), UNHELD, 'the fifth is named and not read: nothing of its time is signed');
+  assert.equal(first.lacks(100, 113), null);
+  const second = await one([600, 606]);
+  assert.deepEqual([second.lacks(), second.held().length, second.reads.length], [null, 5, 5]);
+  const late = (tips) => asks(peersOf(8, 1), { census: (h, nth) => (nth === 1 ? null : shows(S)(h)), tips });
+  assert.match((await late([600])).lacks(), UNREAD);
+  assert.deepEqual([(await late([600, 606])).lacks(), (await late([600, 606])).held()], [null, [S.start]], 'read again 6 blocks later');
 });
 
 // ---- UNTIL WHEN (slash-keep.js; the closings' own moments: slash-held-run.test.js) ----

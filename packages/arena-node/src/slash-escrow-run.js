@@ -179,6 +179,8 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     const e = await txOut(t, Number(v)).catch(() => null);
     if (e && e.confirmations > 0) return false;
     const other = await findSpend(ctx, row.escrow_in, BigInt(row.value)).catch(() => null);
+    // ALL IT PAID HAS MOVED ON, and the block a door names still holds it, 100 deep: no pass reads that block for it again
+    if (other && other.txid === row.txid && await tipHeight() - other.height + 1 >= 100) settled.add(row.txid);
     return !(other && other.txid !== row.txid);
   }
 

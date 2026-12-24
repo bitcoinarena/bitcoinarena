@@ -186,7 +186,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     return null;
   }
 
-  const startRows = createSlashStarts({ me, db, tipHeight, txOut, rawTx, spenderOf, entriesAt, peers: () => peers, urlOf, getJson, readStart, log,
+  const startRows = createSlashStarts({ me, db, tipHeight, txOut, spenderOf, entriesAt, peers: () => peers, urlOf, getJson, readStart, log,
     moved: (start, height) => { if (starts.has(start)) starts.get(start).height = height; }, gone: (start) => { starts.delete(start); } });
 
   /** The hold output a start made, by the start's display txid: what a carrier's peg-in names (#1130). */
@@ -257,7 +257,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     // A SEAT WHOSE STORE IS NEW does not know of an earlier bond before its peers have named it, nor its round before the proof or the table is read (kanban #6134): in a round that holds back
     // it waits for both. A hold still unspent has paid nobody, and whoever slashes a bond of his own under a proof nobody can read must not hold this table up until the return
     if (runsSlashHeld(contract.protocolVersion)) {
-      if (startRows.lacksStart(Number(contract.censusHeight), info.height)) return undefined;
+      if (startRows.lacksStart(Number(contract.censusHeight), info.height, await tipHeight())) return undefined;
       if ((await escrow.unreadHolds(contract, info.height)).some((h) => !(h.left && h.left.unspent))) return undefined;
     }
     const me = String(info.read.nodePubkey ? toHex(info.read.nodePubkey) : '').toLowerCase();
@@ -308,7 +308,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     const owed = await lossesFor({ contract, rid: roundId, held: verdict.held, tip: await tipHeight(), capAt: reserveCapOf(info) });
     if (!owed.ok) return { ok: false, why: `the losses cannot be read yet: ${owed.why}`, wait: true };
     const paid = await paidBefore(info, NAMED_OFFENCES.includes(verdict.held && verdict.held.offence));
-    if (!paid) return { ok: false, why: 'an earlier slash of that round has no table this node can read yet', wait: true };
+    if (!paid) return { ok: false, why: (runsSlashHeld(contract.protocolVersion) && startRows.lacksStart(Number(contract.censusHeight), info.height, await tipHeight())) || 'an earlier slash of that round has no table this node can read yet', wait: true };
     const playersFed = toHex(contract.federationId);
     const open = (await federations()).filter((f) => f && f.status === 'OPEN');
     // A RESERVE KEY THIS SEAT HAS NOT READ YET IS NOT "NO RESERVE KEY" (kanban #1129, measured 11-04 on the slash-release regtest): a federation whose guardian seats

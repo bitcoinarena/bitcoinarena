@@ -117,7 +117,7 @@ export function entriesAsRead({ entries, rows, shown, contract, rid }) {
 /**
  * Made by slash-escrow-run.js with its own reads: `contextOf(start)` a confirmed escrow, `walk(ctx)` its spends on the chain, `spendsOf(rows)` them read, `signersOf(ctx)`, `cannotClose(ctx, w)` whether what is
  * left cannot pay a closing's fee. From the seat: `chainTimeAt(height)` a block's median time in ms; `roundRules(contract, rid)` -> { committee, headToHead }; `ownProofs(contract, rid)`
- * the entry proofs this seat's own round store makes; `lacksStart(from, to)` why a start of those blocks may be missing here, or null (slash-starts.js); `rawTx(txid, near height)`; `spenderOf(txid, vout, from, to)` -> { txid, height } of what spent it in those blocks, or null;
+ * the entry proofs this seat's own round store makes; `lacksStart(from, to, tip)` why a start of those blocks may be missing here, or null (slash-starts.js); `rawTx(txid, near height)`; `spenderOf(txid, vout, from, to)` -> { txid, height } of what spent it in those blocks, or null;
  * `lossesOn({ contract, rid, held, entries: [{ entryId, runId (hex or null), finalProven }], shown (decoded proofs, or kept bytes), settled })` ->
  * { ok, losses, entryIds } as lossesFor, { ok: false, unreadable: true } where the rule cannot say the loss of that whole set, { ok: false } where this seat lacks a record, with `missing`
  * where it is an entry's; `bytes` as entriesAsRead's.
@@ -289,14 +289,16 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     log(`[slash-escrow] ${u.why}`);
   }
   const readAt = new Map();                       // an open escrow's start -> the tip its round's holds were last read at
-  /** What a person has to do before a closing of that start's round can go on, while the round has an escrow open here: for GET /slash-release. */
+  const startless = new Map();                    // an escrow's start -> why a start of its round's time may be missing here, as its turn was last asked (slash-starts.js)
+  /** What a person has to do before a closing of that start's round can go on, and a start of its time this seat may lack, while the round has an escrow open here: for GET /slash-release. */
   function waitsOf(start) {
     const { round_id: rid } = holdRow(start) || {};
     if (!rid || ![...readAt.keys()].some((s) => holdRow(s)?.round_id === rid)) return [];
-    return [...unreadable].filter(([s, u]) => { const h = u.why && holdRow(s); return h && (!h.round_id || h.round_id === rid); }).map(([, u]) => u.why);
+    return [...[...unreadable].filter(([s, u]) => { const h = u.why && holdRow(s); return h && (!h.round_id || h.round_id === rid); }).map(([, u]) => u.why),
+      ...[...startless].filter(([s, why]) => why && holdRow(s)?.round_id === rid).map(([, why]) => `This seat signs no closing of that round: ${why}.`)];
   }
   /** That start's escrow is spent to its end: nothing of it waits any more. */
-  const ended = (start) => { readAt.delete(start); };
+  const ended = (start) => { readAt.delete(start); startless.delete(start); };
   /** Every pass over an escrow that holds a part: hand in until the close, take what the others held in the 6 blocks after it, and read how the round's holds were left. */
   async function tend(ctx, fresh) {
     const tip = await tipHeight();
@@ -440,7 +442,8 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     const unlisted = ((await entriesAtTip()) || []).find((e) => e.hold && e.hold.height >= Number(ctx.contract.censusHeight) && stands({ height: e.hold.height })
       && !db.prepare('SELECT 1 FROM slash_holds WHERE start = ?').get(toHex(fromHex(e.hold.txid).reverse())));
     if (unlisted) return wait('a started bond this seat has not read may be of that round');
-    const lacks = lacksStart(Number(ctx.contract.censusHeight), close.height);
+    const lacks = lacksStart(Number(ctx.contract.censusHeight), close.height, tip);
+    startless.set(ctx.start, lacks);
     if (lacks) return wait(lacks);
     // SPENT, AND NEITHER ITS TABLE NOR ITS PROOF READ: waited for without end, as for a hold known to be of this round. What it paid is not known
     for (const h of await unreadHolds(ctx.contract, close.height)) {
