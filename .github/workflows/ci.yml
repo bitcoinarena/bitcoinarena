@@ -24,12 +24,57 @@ env:
   SHARDS: 8   # arena-node's test files are split into this many jobs (the matrix below names each one)
 
 jobs:
+  # THE SAME TREE IS NOT TESTED TWICE (operator 12-25, tools/same-tree.mjs): a pull request's run records the tree it tests (in checks), and
+  # a push whose tree a finished one of them tested starts no test job and names that run, red when that run was. The test jobs run unless
+  # this job named a run, so they run when it is skipped or failed to look.
+  tree:
+    if: github.event_name == 'push'
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      stands_on: ${{ steps.find.outputs.stands_on }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2   # a merge's parents: the second one is the pull request's head
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: a finished test of this tree
+        id: find
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/same-tree.mjs
+
   checks:
+    needs: [tree]
+    if: ${{ !cancelled() && needs.tree.outputs.stands_on == '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
           persist-credentials: false
+      # the tree this run tests, a pull request merged into its base: its name is what a push asks for (tools/same-tree.mjs)
+      - name: the tree this run tests
+        id: tested
+        if: github.event_name == 'pull_request'
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          echo "$tree" > "$RUNNER_TEMP/tested-tree"
+      - name: record it
+        if: github.event_name == 'pull_request'
+        continue-on-error: true   # without the record a push tests again
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
+        with:
+          name: tested-tree-${{ steps.tested.outputs.tree }}
+          path: ${{ runner.temp }}/tested-tree
+          overwrite: true   # a re-run of this job
+          retention-days: 14
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
         with:
           node-version: 24.24.0
@@ -59,6 +104,8 @@ jobs:
         run: node --test --test-timeout=120000 test/bundle-fresh.test.js
 
   suite:
+    needs: [tree]
+    if: ${{ !cancelled() && needs.tree.outputs.stands_on == '' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -93,6 +140,8 @@ jobs:
         run: npm test
 
   node:
+    needs: [tree]
+    if: ${{ !cancelled() && needs.tree.outputs.stands_on == '' }}
     timeout-minutes: 45
     runs-on: ubuntu-latest
     strategy:
@@ -128,6 +177,8 @@ jobs:
   # THE SPEED GUARDS (kanban #5149, operator decision B): the arena-node files that bound the wall-clock time of some work fail on a shard
   # runner busy with the shard's other files, with no bug. They run here, on a runner of their own, one file at a time; no rerun.
   perf:
+    needs: [tree]
+    if: ${{ !cancelled() && needs.tree.outputs.stands_on == '' }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
