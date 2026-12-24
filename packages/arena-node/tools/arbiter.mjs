@@ -30,14 +30,11 @@
 //   L4  a slash older than those days, in a block a pruned node no longer has (said), or in one a reorg of over 100 blocks brought is not found: a proof
 //       of its bond is closed as spent, and another bond pays that loss again
 //   L5  a copy from between a slash's record and the mempool's refusal of it: the slash is sent, and pays a loss another bond paid since
-//   L6  a slash whose proof no seat lists any more (unreadEscrow): its escrow is held for the 30 days and then for a whole day in which no pass finds the proof listed
-//       and more than half of the seats answer in each. That day counts only while this service looks: after two hours of its own clock with no pass that read the
-//       chain and the hold it starts again, so a service that was off takes nothing up in its first pass. ONE THAT NEVER RUNS A DAY THROUGH HOLDS THE ESCROW, AND
-//       ANOTHER PROOF OF THAT BOND, FOR EVER. After that day another proof of that bond is paid from it, or else the reserves, AND THE PLAYERS THIS SLASH OWES ARE NOT PAID:
-//       start the seat that holds the proof before the date the log and GET /status give, which moves on when the day starts again. The alert of the take-up says it
-//       once more: listed again while the escrow is unspent and no other proof has it, the proof is read and paid. The escrow waits on while half of the seats are
-//       silent, or while one lists the proof and none hands it out; where it is spent already the other proof stays open
-//   L7  a slash found again whose proof was read, could not be finished and is listed no more: the round's other paying slashes wait for it until the next start or the end of L6
+//   L6  a slash whose proof no seat lists any more: its escrow stays held, with no end, until that proof is listed and read. WITHOUT THAT PROOF THE ESCROW IS NEVER
+//       PAID OUT, neither to the players that slash owes nor to the reserves, and another proof of that bond that would pay players waits as long. No length of time
+//       and no silence of the seats decides over it. The log says the escrow once a day and GET /status lists it, with what it waits for: start the seat that holds the proof
+//   L7  a slash found again whose proof was read, could not be finished and is listed no more: the round's other paying slashes wait for it until it is listed and
+//       finished, or until the next start
 // A proof against a contradicted AUDIT (kanban #724, #725; GET /slashes `auditSlashes`, its record at GET /audit-slash-proofs) is judged
 // the same way by arbiter.js judgeAuditProof - the objection replayed here, the AUDIT's signature and VRF draw checked against the round's
 // census less its drawn nodes and its players (GET /audit-run) - and paid as every slash.
@@ -299,7 +296,7 @@ async function handle(name, listers, last = false) {
   const unread = seen && !own && !state.handled[seen.proof];
   const uncounted = () => [...unsettled].find(([id, x]) => id !== name && x.round === round && (!own || x.spent || state.intents[id]));
   if (!last && !ownSpent && !taken?.v.gone && (own || unread || uncounted() || Object.values(state.handled).some((v) => v.gone && !v.claim && !v.players?.length))) return { later: true };
-  if (unread) return { done: false, node, why: `the bond was taken by the slash of proof ${seen.proof}, which this state does not hold: that proof is read first` };
+  if (unread) return { done: false, node, why: `the bond was taken by the slash of proof ${seen.proof}, which this state does not hold. That proof is read first: this one waits until a seat lists it and it is read to its end, for ever if none does` };
   if (!taken && !own && !out) return { done: true, why: 'the bond is spent already' };
   if (taken?.v.claim) return { done: true, why: `the bond is spent already: the escrow of slash ${taken.name.slice(0, 16)} is claimed for the players of proof ${taken.v.claim.slice(0, 16)}` };
   if (taken?.v.stages?.length) return taken.v.stages[0].pending ? { done: false, node, why: `the escrow of slash ${taken.name.slice(0, 16)} is being spent` }
@@ -430,7 +427,7 @@ async function payFrom({ name: slash, v }, { name, node, round, entry, offence, 
   }
   if (!players.length) return { done: true, why: 'the bond is spent already, and this proof owes no player' };
   if (!(await rpc('gettxout', [v.posted, 1, true]))) return { done: false, node, why: `the escrow of slash ${slash.slice(0, 16)} is not seen on the chain` };
-  Object.assign(v, owes, { players, claim: name, node: v.node ?? node }); delete v.unlisted;
+  Object.assign(v, owes, { players, claim: name });
   const paid = { done: true, paidFrom: slash, offence, node, round, entry, playersMsat: owes.playersMsat, truth };
   state.handled[name] = { at: Date.now(), ...paid }; keep();
   return paid;
@@ -799,7 +796,7 @@ function arbiterEvents() {
     const s1 = stampEvent(body, kept); changed = changed || s1.changed; out.push(s1.event);
   }
   for (const [proof, v] of Object.entries(state.handled || {})) {
-    if (!v.posted || v.gone || v.unlisted) continue;   // the seats may hold the event of before the state file was lost, which says more
+    if (!v.posted || v.gone) continue;   // `gone`: the seats may hold the event of before the state file was lost, which says more
     const body = slashEvent({ network, proof, v });
     const kept = state.events[`slash:${proof}`] = state.events[`slash:${proof}`] || {};
     if (!Number.isFinite(kept.firstMs) && Number.isFinite(v.at)) kept.firstMs = v.at;
@@ -933,29 +930,6 @@ async function sayGone(proof, v) {
       client: Object.fromEntries(unpaid), players: players.filter((p) => unpaid.has(p.federation)).map(({ key, msat, federation }) => ({ key, msat, federation })) }
       : { alert: 'its escrow is spent and this state does not say for whom: no proof it holds is owed from it, and nobody is paid from it again' }) });
 }
-/** How long no seat may list the proof of a slash this state does not hold before its escrow is taken up, by the chain's median time from the end of its hold. */
-const UNLISTED_S = 24 * 3600;
-/** That day counts only while this service looks: two looks further apart than this, by its own clock, start it again. */
-const LOOK_GAP_MS = 2 * 3600 * 1000;
-/**
- * THE ESCROW OF A SLASH FOUND ON THE CHAIN WHOSE PROOF THIS STATE HAS NOT READ (kanban #6936). `listed`: a seat lists that proof, or its slash is recorded here; `heard`: more
- * than half of the seats gave their listing; `seen` { sinceS, atMs }: since when no look has found it listed, and when the last look was, if that left one. A look is a pass
- * that read the hold and found the proof unlisted. Answers null when the escrow is to be taken up, else { held, seen }.
- */
-async function unreadEscrow(x, { listed, heard, seen }) {
-  const held = { slash: x.proof, sats: x.escrowSats };
-  if (listed) return { held: { ...held, until: null, why: 'this state does not hold that slash as posted. A seat lists its proof, or a slash of it is recorded here with no answer yet, and the proof is not read to its end: the escrow is held meanwhile' } };
-  const hold = await slashHold(rpc, x.txid).catch((e) => ({ why: e.message }));
-  if (!hold || hold.why) return { seen, held: { ...held, until: null, why: hold?.why || 'its escrow has no confirmation yet, or is spent' } };
-  const looking = Math.abs(Date.now() - seen?.atMs) <= LOOK_GAP_MS;
-  const sinceS = hold.over && heard ? (looking ? seen.sinceS : hold.nowS) : undefined;
-  const untilS = (sinceS ?? Math.max(hold.untilS, hold.nowS)) + UNLISTED_S;
-  return hold.nowS >= untilS ? null : { seen: sinceS === undefined ? undefined : { sinceS, atMs: Date.now() }, held: { ...held, until: new Date(untilS * 1000).toISOString(),
-    why: 'this state does not hold that slash, and no seat that answers lists its proof. Its escrow is held to the date given at least. The last day before that date counts only while this service looks: '
-    + 'it starts again after a pass that hears half of the seats or fewer, and after two hours in which no pass read the chain and this escrow, so a service that never runs a day through holds the escrow for ever. '
-    + 'After that day another proof of that bond or the reserves get the escrow, and the players this slash owes are not paid. '
-    + 'Start the seat that holds the proof: while it is listed the escrow waits, and its players are paid once it is read to its end' } };
-}
 async function pass() {
   await learnGuardianKeys().catch((e) => say({ guardianKeysError: e.message }));
   await payLiquidations().catch((e) => say({ liquidationsError: e.message }));
@@ -971,13 +945,11 @@ async function pass() {
   // THE PROOFS OF A ROUND IN ASCENDING PROOF ID (§5A.3): the first pays each loss, a later one only what is still owed
   // every seat that lists a proof is kept beside it: one that then hands nothing usable does not stand in for the rest (kanban #6136)
   const found = new Map(), abandoned = [];
-  let answered = 0;
   for (const seat of seats) {
     try {
-      const list = await get(`${seat}/slashes`); answered++;
+      const list = await get(`${seat}/slashes`);
       for (const s of [list.slashes, list.auditSlashes, list.doubleSlashes, list.tableSlashes].flatMap(listedRows)) {
-        const v = state.handled[s.proof];
-        if (v?.unlisted && !v.stages?.length) { delete state.handled[s.proof]; keep(); } else if (v) continue;   // taken up unread, and its escrow is still there
+        if (state.handled[s.proof]) continue;
         const listers = found.get(s.proof) || found.set(s.proof, new Map()).get(s.proof);
         listers.set(seat, s);
       }
@@ -1015,26 +987,21 @@ async function pass() {
     let r; try { r = await payOut(proof, v); } catch (e) { r = { why: e.message }; }
     if (r.why) say({ proof: proof.slice(0, 16), payouts: r.why });
   }
-  // one on the chain that this state does not hold is known too: its proof is paid from it once a seat lists it
+  // one on the chain that this state does not hold is known too: its proof is paid from it once a seat lists it, and until then nobody is. No time and no silence
+  // of the seats ends that: what would be taken up unread may owe players
   if (chainRead) {
-    const sent = new Set(Object.values(state.handled).map((v) => v.posted)), unlisted = {};
+    const sent = new Set(Object.values(state.handled).map((v) => v.posted));
     for (const x of onChain.values()) {
       if (sent.has(x.txid) || !(await rpc('gettxout', [x.txid, 1, true]).catch(() => true))) continue;
       const listed = found.has(x.proof) || !!state.intents[x.proof];
-      const r = await unreadEscrow(x, { listed, heard: answered * 2 > seats.length, seen: state.unlisted?.[x.txid] });
-      if (!r) {
-        state.handled[x.proof] = { at: Date.now(), done: true, posted: x.txid, bond: x.bond, slashHeight: x.slashHeight, escrowSats: x.escrowSats, players: [], unlisted: true }; unsettled.delete(x.proof);
-        say({ alert: 'this state did not hold that slash, and in a whole day of passes after its hold no seat that answered listed its proof. From the next pass on its escrow goes to another proof of that bond, '
-          + 'or else to the reserves, and the players this slash owes are then not paid. Start the seat that holds the proof now: listed while the escrow is unspent and no other proof has it, it is still read and paid', proof: x.proof, slash: x.txid });
-        continue;
-      }
-      if (r.seen) unlisted[x.txid] = r.seen;
-      held.push(r.held);
-      if (due(`held ${x.proof} ${listed}`)) say({ escrowHeld: r.held });
+      held.push({ slash: x.proof, sats: x.escrowSats, until: null, why: listed
+        ? 'this state does not hold that slash as posted. A seat lists its proof, or a slash of it is recorded here with no answer yet, and the proof is not read to its end: the escrow is held meanwhile'
+        : 'this state does not hold that slash, and no seat that answers lists its proof. The escrow stays held until that proof is listed and read to its end: without it the escrow is never paid out, '
+          + 'and another proof of that bond waits as long. Start the seat that holds the proof' });
+      if (due(`held ${x.proof} ${listed}`)) say({ escrowHeld: held.at(-1) });
     }
-    if (JSON.stringify(unlisted) !== JSON.stringify(state.unlisted ?? {})) { state.unlisted = unlisted; keep(); }   // one taken up was in it, so its row is written here too
+    escrowsHeld = held;
   }
-  if (chainRead) escrowsHeld = held;
   await publishEvents().catch((e) => say({ eventsError: e.message }));
 }
 // THE SLASH'S PAYOUTS (GET /slash-payouts?round=), for a page to collect its player's: each a pre-expired lock at txid:outIdx

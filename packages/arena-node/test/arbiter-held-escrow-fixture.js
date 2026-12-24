@@ -93,14 +93,14 @@ export async function heldEscrow(options) {
   let stages = 0;
 
   /**
-   * One stage, over any number of runs. `listed` are the [proof, node] every seat lists, `silent` how many seats give no answer about the round, `deaf` how many
-   * give no listing, `refused` a proof whose slash the mempool does not take; all may change between runs. With `mineOnSend` a transaction is in a block as soon as it is sent.
+   * One stage, over any number of runs. `listed` are the [proof, node] every seat lists, `silent` how many seats give no answer about the round, `refused` a proof
+   * whose slash the mempool does not take; all three may change between runs. With `mineOnSend` a transaction is in a block as soon as it is sent.
    */
-  async function stage(t, { listed, silent = 0, deaf = 0, refused = null, mineOnSend = true }) {
+  async function stage(t, { listed, silent = 0, refused = null, mineOnSend = true }) {
     const at = join(dir, `stage-${stages++}`), state = join(at, 'state.json'), client = join(at, 'client');
     mkdirSync(client, { recursive: true });
     const chain = await movingBitcoind(round.view, Math.floor(Number(round.contract.committeeTimeMs) / 1000), { bondSats: BOND_SATS, mineOnSend });
-    const s = { chain, listed, silent, deaf, refused,
+    const s = { chain, listed, silent, refused,
       state: () => JSON.parse(readFileSync(state, 'utf8')),
       keepCopy: () => copyFileSync(state, `${state}.old`),
       putBackCopy: () => copyFileSync(`${state}.old`, state),
@@ -108,7 +108,7 @@ export async function heldEscrow(options) {
       loseState: () => renameSync(state, `${state}.lost`) };
     chain.refuses = (raw) => !!s.refused && proofIn(raw) === s.refused;
     const doors = await seatDoors(w, async (i, path, announcements) => {
-      if (path === '/slashes') return i < s.deaf ? [503, ''] : json({ slashes: s.listed.map(([proof, node]) => ({ proof, node })) });
+      if (path === '/slashes') return json({ slashes: s.listed.map(([proof, node]) => ({ proof, node })) });
       if (path.startsWith('/slash/') && round.proofs.has(path.slice(7))) return [200, Buffer.from(round.proofs.get(path.slice(7)))];
       if (path === '/address-announcements') return json({ announcements });
       if (path.startsWith('/audit-run')) return i < s.silent ? [503, ''] : json({ entries: [round.rows.A, round.rows.B, round.rows.C] });

@@ -457,15 +457,14 @@ async function medianTimeAt(rpc, height) {
 export const SLASH_HOLD_S = 30 * 24 * 3600;
 /**
  * WHEN THAT ENDS, by the chain's median time from the slash's own block, so neither a restart nor a lost state file moves it. Answers
- * { untilS, nowS, over }, or null while the slash `txid` has no confirmed, unspent escrow.
+ * { untilS, over }, or null while the slash `txid` has no confirmed, unspent escrow.
  */
 export async function slashHold(rpc, txid) {
   const o = await rpc('gettxout', [txid, 1, false]);
   if (!o || !(o.confirmations >= 1)) return null;
   const tip = Number(await rpc('getblockcount'));
   const untilS = await medianTimeAt(rpc, tip - o.confirmations + 1) + SLASH_HOLD_S;
-  const nowS = await medianTimeAt(rpc, tip);
-  return { untilS, nowS, over: nowS >= untilS };
+  return { untilS, over: await medianTimeAt(rpc, tip) >= untilS };
 }
 
 /** How far back this set's slashes are looked for: as long as an escrow is held, and five days in which an arbiter that was down still finds one unspent. */
