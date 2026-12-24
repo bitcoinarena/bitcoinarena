@@ -118,7 +118,7 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
   // since 38abec6c5 (#2688) every node starts its own sandboxed cores - seven of them take 6-7 s on an idle machine and far more in a
   // full parallel run, which ate a 4 s or even a 40 s lead and closed the entries before the first handout. The time the nodes took
   // to start is added to `endMs` of a round of more than two nodes; the round's own times (w.c) and `w.endMs` are the ones to skip to.
-  // A 2-of-2 round keeps the caller's end: its two nodes start in well under its lead, and tests that stand two such rounds on one clock
+  // A 2-of-2 round keeps the caller's end; `countsFrom` below covers a slow start. Tests that stand two such rounds on one clock
   // (hosted-apps) settle the second inside the first's window only at the old times.
   const booting = testNow();
   // kanban #3919, #5132: a round that fails to open closes its nodes, or their servers hold the test file open
