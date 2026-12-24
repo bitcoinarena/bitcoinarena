@@ -27,9 +27,10 @@ const ALREADY = /txn-same-nonwitness-data-in-mempool|already in (the )?(mempool|
 /**
  * `payoutOf(proofHex, escrowMsat, paid, { nowMs, asked })` -> { due: [{ ticket, payTo, msat, claimKey, player }], reservesMsat|null, claims,
  * notBeforeMs?, deferred? } or null: the server's list under the rule, `paid` what earlier spends carried here ([{ ticket, claimKey, player }]; a row from before
- * keeps bare ticket ids), `nowMs` the cut-off (chain time). `claims.take(proofHex, claims)` and `claims.refusal(proofHex, restsOn, took)` a holder's
- * two steps with the asker's claims (server.js takeAskedClaims), `claims.learn(proofHex, refused)` the asker's with what the holders handed back. `chainTimeAt(height)` the median time of a block in ms (kanban #5247). Everything else as slash-release-run
- * hands its runs.
+ * keeps bare ticket ids), `nowMs` the cut-off (chain time). `claims.take(proofHex, claims)`, `claims.unborne(proofHex, restsOn, took)` and
+ * `claims.refusal(proofHex, restsOn, took)` a holder's steps with the asker's claims (server.js takeAskedClaims, bearInsisted),
+ * `claims.learn(proofHex, refused)` the asker's with what the holders handed back. `chainTimeAt(height)` the median time of a block in ms (kanban #5247).
+ * Everything else as slash-release-run hands its runs.
  */
 export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf,
   fetchFn = fetch, send, confirmedOf, payoutOf, claims = null, now = Date.now, log = () => {}, feeSats = 1000n, chainTimeAt = null }) {
@@ -169,9 +170,12 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
     // THE ASKER'S CLAIMS FIRST (kanban #6149): a holder that was down when one came takes it here, before it builds
     const took = claims && Array.isArray(request.claims) ? await claims.take(ctx.proofHex, request.claims) : null;
     if (took?.refused) return { ok: false, why: took.why };
-    const b = build(ctx, w, cut.atMs, took?.asked);
+    let b = build(ctx, w, cut.atMs, took?.asked);
+    const another = () => !b.ok || b.outputsId !== String(request.outputsId);
+    // it insists on a claim only with the words of enough holders: one that has none leaves its list, and it builds again
+    while (took && another() && await claims.unborne(ctx.proofHex, b.claims || [], took)) b = build(ctx, w, cut.atMs, took.asked);
     if (b.closingWaits) return { ok: false, why: b.why };
-    if (!b.ok || b.outputsId !== String(request.outputsId)) {
+    if (another()) {
       const refusal = took && claims.refusal(ctx.proofHex, b.claims || [], took);
       return { ok: false, ...(refusal || { why: b.ok ? 'this seat\'s own list builds other outputs' : b.why }) };
     }

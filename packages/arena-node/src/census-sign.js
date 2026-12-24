@@ -205,7 +205,7 @@ export function createCensusSigner({ key, check, held, work = censusKeyInWorker,
 /**
  * THE FILER'S SIDE: asks holders until the threshold of shares has committed, then each of those for its share, and answers { ok, signature } or { ok: false, why, refused }. A share that does not add up shows in the
  * signature, which is checked here before anything is sent. `urls` the seats to ask, `own` this node's signer or null, `request` as `check` reads it. A holder that refuses is named in `refused`, with its reason
- * and what it handed back (`claims`, a served-file payout's).
+ * and what it handed back (`claims` and `unjudged`, a served-file payout's).
  *
  * ONE LYING HOLDER DOES NOT STOP THE KEY (kanban #4650): a holder could commit like any other and then answer no share or a junk one, and the whole try failed - every
  * try, since the next one asked the same holders. Now a try that fails on a share is made again, with fresh commits, without the holder that broke it: one that gave
@@ -266,7 +266,7 @@ async function gatherOnce({ request, digest, publicKey, threshold, urls, own, fe
   const take = (who, c) => {
     if (c && c.ok && c.bind !== CENSUS_SIGN_BIND) { refused.push({ who: who || 'this node', why: 'that holder does not bind its shares into the signature (kanban #1155): it needs the update' }); return; }
     const fresh = c && c.ok && Array.isArray(c.xs) && c.xs.length && new Set(c.xs).size === c.xs.length && c.xs.every((x) => Number.isInteger(x) && x > 0 && !taken.has(x));
-    if (fresh && !said.some((x) => x.node === c.node)) { said.push({ ...c, ask: who }); have += c.xs.length; for (const x of c.xs) taken.add(x); } else if (c && !c.ok) refused.push({ who: who || 'this node', why: c.why, ...(Array.isArray(c.claims) && { claims: c.claims }) });
+    if (fresh && !said.some((x) => x.node === c.node)) { said.push({ ...c, ask: who }); have += c.xs.length; for (const x of c.xs) taken.add(x); } else if (c && !c.ok) refused.push({ who: who || 'this node', why: c.why, ...(Array.isArray(c.claims) && { claims: c.claims }), ...(Array.isArray(c.unjudged) && { unjudged: c.unjudged }) });
   };
   // A SESSION THIS FILER WILL NOT USE IS HANDED BACK (kanban #1187): a share asked with no signers ends it at the holder, so a try that comes to nothing leaves nothing open there
   const unused = [];

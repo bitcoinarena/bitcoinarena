@@ -6,19 +6,21 @@
 // the larger amount from then on. That ends only while the federation still holds the lock: a lock some seats never saw and that is gone leaves the
 // claim waiting (docs/STATE-MACHINES.md names what that costs).
 // ONLY THE PLAYER'S OWN LOCK (spec rulings 19753 and 19760): anybody can lock money that refunds to a player's key. A lock counts here only where the
-// player's round key signed its entry (entry-proof.js pocketEntryHolds), and a lock shown to another seat comes with that signature.
+// player's round key signed its entry (entry-proof.js pocketEntryHolds), and a lock shown to another seat comes with that signature, and with the
+// showing seat's own over the lock: whoever shows that seat's word again with another lock costs it nothing.
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, decodeEntryContract, entryFederation, entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
 import { pocketEntryHolds, playerSigOf } from '../../arena-protocol/src/entry-proof.js';
 import { runsPocketRule, networkOf } from '../../arena-protocol/src/constants.js';
 import { lockFieldsFromJson } from '../../arena-protocol/src/stake-lock.js';
 import { namedClaimKeys, arenaLockContractId, arenaLockMatchesEntry, lockStallBlocks } from '../../arena-protocol/src/arena-lock.js';
-import { pocketLockedDigest, pocketLockedAskDigest, pocketLockedStands } from '../../arena-protocol/src/pocket.js';
+import { pocketLockedDigest, pocketLockedAskDigest, pocketLockShownDigest, pocketLockedStands } from '../../arena-protocol/src/pocket.js';
 import { rateCallerOf } from './pocket-door.js';
 
 /**
  * The locks one seat shows that are checked with a federation at once, how many of its may fail in a minute, and how long it is not taken at its word
- * again for a player whose lock failed. Each is counted per showing seat, so one that makes locks up takes no lookup from the others.
+ * again for a player whose lock failed. Each is counted per showing seat, once it signed that lock, so one that makes locks up takes no lookup from
+ * the others.
  */
 const SHOWN_AT_ONCE = 4, SHOWN_FAIL_MOST = 60, SHOWN_AGAIN_MS = 60000;
 /** What one seat of the census may ask here in a minute: a gathering asks a seat at most four times (SHOWN_AMOUNTS and one), and STATEMENTS_GAP_MS spaces them. */
@@ -119,7 +121,8 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
     if ([...checking.values()].filter((s) => s === seat).length >= SHOWN_AT_ONCE) return;
     // only another seat of the round has a lock looked up at the federation, so no stranger does
     if (seat === me || !contract.nodes.some((k) => toHex(k) === seat) || !isHex(shown.sig, 64) || !/^\d{1,19}$/.test(String(shown.amountMsat)) || !shown.lock) return;
-    if (!verify(fromHex(shown.sig), pocketLockedDigest({ networkId: contract.networkId, round: rid, player, amountMsat: shown.amountMsat }), fromHex(seat))) return;
+    const about = { networkId: contract.networkId, round: rid, player, amountMsat: shown.amountMsat };
+    if (!isHex(shown.lockSig, 64) || !verify(fromHex(shown.sig), pocketLockedDigest(about), fromHex(seat)) || !verify(fromHex(shown.lockSig), pocketLockShownDigest({ ...about, lock: shown.lock }), fromHex(seat))) return;
     checking.set(key, seat);
     let good = false;
     try { good = await holds(contract, rid, player, shown); } catch { good = false; } finally { checking.delete(key); }
@@ -134,7 +137,7 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
 
   /**
    * POST /pocket-locked { round, player, shown? }: this seat's word on what that player locked. `shown` another seat's word with its lock: a seat that
-   * has less asks the federation first. { status, body: { ok, seat, amountMsat, sig, lock? } or { ok: false, why, untilMs? } }
+   * has less asks the federation first. { status, body: { ok, seat, amountMsat, sig, lock?, lockSig? } or { ok: false, why, untilMs? } }
    */
   async function word(o) {
     if (!isHex(o?.round, 32) || !isHex(o?.player, 32)) return { status: 400, body: { ok: false, why: 'JSON { round, player (64 hex each), shown? }' } };
@@ -145,8 +148,9 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
     if (now() <= untilMs) return { status: 409, body: { ok: false, untilMs, why: 'that round still takes locks: what was locked is signed after its entry close' } };
     let own = verified(rid, player);
     if (o.shown && /^\d{1,19}$/.test(String(o.shown.amountMsat)) && BigInt(o.shown.amountMsat) > own.msat) { await takeShown(contract, rid, player, o.shown); own = verified(rid, player); }
-    const amountMsat = String(own.msat);
-    return { status: 200, body: { ok: true, seat: me, amountMsat, sig: toHex(sign(pocketLockedDigest({ networkId: contract.networkId, round: rid, player, amountMsat }))), ...(own.lock && { lock: own.lock }) } };
+    const about = { networkId: contract.networkId, round: rid, player, amountMsat: String(own.msat) };
+    return { status: 200, body: { ok: true, seat: me, amountMsat: about.amountMsat, sig: toHex(sign(pocketLockedDigest(about))),
+      ...(own.lock && { lock: own.lock, lockSig: toHex(sign(pocketLockShownDigest({ ...about, lock: own.lock }))) }) } };
   }
 
   /**
@@ -190,7 +194,7 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
       const have = best();
       if (shown.has(w.amountMsat) || shown.size >= SHOWN_AMOUNTS || (have && !larger(w, have))) continue;
       shown.add(w.amountMsat);
-      await Promise.all(seats.filter((s) => larger(w, words.get(s))).map((s) => ask(s, { seat: w.seat, amountMsat: w.amountMsat, sig: w.sig, lock: w.lock })));
+      await Promise.all(seats.filter((s) => larger(w, words.get(s))).map((s) => ask(s, { seat: w.seat, amountMsat: w.amountMsat, sig: w.sig, lock: w.lock, lockSig: w.lockSig })));
     }
     return { locked: best(), ...(againMs && { againMs }) };
   }
@@ -200,19 +204,20 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
 
 /**
  * WHO GATHERS A STATEMENT AGAIN, AND WHEN: `seek(proof hex, ticket id)` -> null once there is nothing left to gather, the earliest time to try again, or
- * { againMs } where a seat was busy: then after that, however often. Else a minute after the first try, then twice as long each time up to an hour.
+ * { againMs } where a seat was busy: then after that, and twice as long each time in a row it is. Else a minute after the first try, then twice as long
+ * each time. Neither wait is over an hour.
  * One starts every STATEMENTS_GAP_MS at most, so a seat's asks stay under what every other seat gives it (SEAT_ASKS_PER_MINUTE).
  */
 export function createStatementSeeker({ seek, firstMs = 60000, mostMs = 3600000, gapMs = STATEMENTS_GAP_MS, now = Date.now }) {
-  const due = new Map();   // ticket id -> { proofHex, atMs, tries, busy }
+  const due = new Map();   // ticket id -> { proofHex, atMs, tries, putOff, busy }
   let busy = 0, stopped = false, startedMs = -Infinity, soon = null;
   async function run(id, d) {
     d.busy = true; busy++;
     const next = await Promise.resolve(seek(d.proofHex, id)).catch(() => 0);
     busy--; d.busy = false;
     if (next === null) due.delete(id);
-    else if (next.againMs) d.atMs = now() + next.againMs;
-    else { d.atMs = Math.max(next, now() + Math.min(mostMs, firstMs * 2 ** d.tries)); d.tries = next > now() ? 0 : d.tries + 1; }
+    else if (next.againMs) d.atMs = now() + Math.min(mostMs, next.againMs * 2 ** d.putOff++);
+    else { d.atMs = Math.max(next, now() + Math.min(mostMs, firstMs * 2 ** d.tries)); d.tries = next > now() ? 0 : d.tries + 1; d.putOff = 0; }
     kick();
   }
   function kick() {
@@ -229,7 +234,7 @@ export function createStatementSeeker({ seek, firstMs = 60000, mostMs = 3600000,
   const timer = setInterval(kick, Math.min(5000, firstMs));
   if (timer.unref) timer.unref();
   return {
-    want(proofHex, id) { if (!due.has(id)) due.set(id, { proofHex, atMs: now(), tries: 0, busy: false }); kick(); },
+    want(proofHex, id) { if (!due.has(id)) due.set(id, { proofHex, atMs: now(), tries: 0, putOff: 0, busy: false }); kick(); },
     stop() { stopped = true; clearInterval(timer); clearTimeout(soon); },
   };
 }

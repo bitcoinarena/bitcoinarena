@@ -224,6 +224,17 @@ export function pocketLockedDigest({ networkId, round, player, amountMsat }) {
   return taggedHash(POCKET_LOCKED_TAG, m);
 }
 /**
+ * THE LOCK A SEAT SHOWS BESIDE ITS WORD, signed by that seat over the word and the lock's own bytes: its word alone is public, and anybody could
+ * show it again with a made-up lock. `lock` { entry, playerSig, stake, fee } as it travels.
+ */
+export const POCKET_LOCK_SHOWN_TAG = 'ARENA/v1/PocketLockShown';
+export function pocketLockShownDigest({ networkId, round, player, amountMsat, lock }) {
+  const word = pocketLockedDigest({ networkId, round, player, amountMsat }), shown = new TextEncoder().encode(JSON.stringify([lock.entry, lock.playerSig, lock.stake, lock.fee]));
+  const m = new Uint8Array(32 + shown.length);
+  m.set(word, 0); m.set(shown, 32);
+  return taggedHash(POCKET_LOCK_SHOWN_TAG, m);
+}
+/**
  * A SEAT'S OWN ASK FOR SUCH A SIGNATURE: signed with its node key, for the seat it asks (`to`), at its clock, so that seat counts it against the asking
  * seat and not against the address it came from.
  */

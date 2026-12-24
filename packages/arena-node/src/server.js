@@ -208,7 +208,8 @@ import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../
 import { servedFileHeader, servedFileStands, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
   servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE, slashClaimTimeDigest, slashWindowFromMs, SLASH_CLAIM_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { payoutDustSats } from '../../arena-protocol/src/served-file-payout.js';   // kanban #5392
-import { createSlashClaimBook, CLAIMS_IN_REFUSAL, SLASH_CLAIMS_PER_SPEND, SLASH_CLOSE_WAIT_MS } from './served-file-claims.js';
+import { createSlashClaimBook, CLAIMS_IN_REFUSAL, SLASH_ALONE_CLOSE_MS, SLASH_CLAIMS_PER_SPEND, SLASH_CLOSE_WAIT_MS } from './served-file-claims.js';
+import { createClaimWords } from './claim-words.js';
 import { createSlashCensus } from './served-file-census.js';
 import { createPocketLocked, createStatementSeeker, createAskDoor } from './pocket-locked.js';
 import { createTicketSeats } from './ticket-seats.js';
@@ -8578,7 +8579,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   // what a served-file payout or fallback reads of this seat's claims (and a test, on the daemon it serves)
   const servedFileHooks = { payoutOf: (p, escrowMsat, paid, o) => servedFilePayoutDueHere(p, escrowMsat, paid, o),
-    claims: { take: (p, named) => takeAskedClaims(p, named), refusal: (p, restsOn, took) => slashClaims.refusal(p, restsOn, took), learn: (p, refused) => learnRefusedClaims(p, refused) } };
+    claims: { take: (p, named) => takeAskedClaims(p, named), unborne: (p, restsOn, took) => bearInsisted(p, restsOn, took), refusal: (p, restsOn, took) => slashClaims.refusal(p, restsOn, took), learn: (p, refused) => learnRefusedClaims(p, refused) } };
   slashRelease = holdWatch ? createSlashRelease({ servedFilePayoutOf: servedFileHooks.payoutOf, servedFileClaims: servedFileHooks.claims,
     chainTimeAt: typeof blockTimeAt === 'function' ? blockTimeAt : null, asker: censusAsker, key: round.pubkey, secret: round.identity.secret, networkId: censusKey.networkId, clocks: holdClocksOf(censusKey.networkId), db: round.db, tweakPoint,
     tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
@@ -9076,6 +9077,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     },
     verify: verifyBip340,
   });
+  const ticketFields = (P, t) => ({ id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs),
+    // the ticket's signed issue time goes with it: the claim rule needs it (spec ruling #5226 comment 15743, review finding 2, kanban #5247)
+    issuedMs: Number(t.issuedMs), claimKey: toHex(t.claimKey) });
   /**
    * A pocket ticket with its seat signatures, verified: the ticket object with `wire` { ticket, sigs, seating? } as it is passed on, `locked` the
    * statement beside it if it stands, `about` the round's seatings, or null. `brought` the seating certificates that came along, `every` true to ask
@@ -9097,9 +9101,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const about = { networkId: contract.networkId, round: ridHex, player: toHex(t.player), hoster: toHex(t.hoster) };
       const got = await ticketSeats.stands(contract, rid, { ticket: t, sigs, stated, about, named: fetched ? null : contract.nodes, brought, bases: seatBases }, { every });
       if (!got) return null;
-      // the ticket's signed issue time goes with it: the claim rule needs it (spec ruling #5226 comment 15743, review finding 2, kanban #5247)
-      return { id: toHex(P.pocketTicketId(t)), hoster: about.hoster, round: ridHex, player: about.player, amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs),
-        issuedMs: Number(t.issuedMs), claimKey: toHex(t.claimKey), locked: got.says, about: { ...about, seatings: got.seatings },
+      return { ...ticketFields(P, t), locked: got.says, about: { ...about, seatings: got.seatings },
         // only the fields and signatures that count, so no claimant makes a signing request too large to send
         wire: { ticket: P.pocketTicketToJson(t), sigs: got.bears.counted, ...(got.bears.seating && { seating: got.bears.seating }) } };
     } catch { return null; }
@@ -9127,11 +9129,45 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return said && (!sits || own <= BigInt(said.amountMsat)) ? null : againMs ? { againMs } : 0;
   };
   const statements = createStatementSeeker({ seek: seekStatement, firstMs: servedFileGiven?.lockedRetryMs });
-  // the claims held from before a restart, and each minute whether a reorg moved a marker
+  // WHERE THE HOLDERS CANNOT JUDGE A CLAIM ALIKE (claim-words.js): the shares of each census key that holds money of the slash, and its holders' words
+  const claimWords = createClaimWords({ me: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret), verify: verifyBip340,
+    bearersOf: async (proofHex) => {
+      if (servedFileGiven?.bearersOf) return servedFileGiven.bearersOf(proofHex);
+      if (typeof censusKey?.scan?.holdersAt !== 'function') return [];
+      const rows = round.db.prepare('SELECT census_key, MIN(height) AS height FROM slash_holds WHERE proof_id = ? AND census_key IS NOT NULL GROUP BY census_key').all(proofHex);
+      const keys = await Promise.all(rows.map(async (r) => ({ shares: new Map((await censusKey.scan.holdersAt(r.census_key, Number(r.height))).map((h) => [h.key, h.shares])), need: censusKey.scan.thresholdOf(r.census_key) })));
+      return keys.filter((k) => k.need > 0 && k.shares.size);
+    },
+    basesOf: async (proofHex) => { const slash = servedFileSlashOf(proofHex); return slashBases(slash && await slashCensus(slash)); },
+    post: async (base, body, signal) => seatJson(await fetch(`${base}/slash-claim`, { method: 'POST', body, signal }), SEAT_RECORD_BYTES) });
+  /** Asks the holders for their words on a held claim and keeps what comes of it. -> true: they decide it, false: they do not, null: not known here. */
+  const bearClaim = async (proofHex, c) => {
+    const id = c.ticket.id, lockedMsat = c.locked.amountMsat;
+    const got = await claimWords.gather(proofHex, { id, lockedMsat, claim: slashClaims.wireOf(c), own: !c.byWords }).catch(() => null);
+    return got && slashClaims.borne(proofHex, id, lockedMsat, got.words) ? !!got.words : null;
+  };
+  const bearClaims = async (proofHex, list) => {
+    const got = [];
+    for (let i = 0; i < list.length; i += CLAIMS_IN_REFUSAL) got.push(...await Promise.all(list.slice(i, i + CLAIMS_IN_REFUSAL).map((c) => bearClaim(proofHex, c))));
+    return got;
+  };
+  /** A holder about to refuse asks for the words it may insist on a claim with. True: some have none, so its list is another one now. */
+  const bearInsisted = async (proofHex, restsOn, { asked, why }) => {
+    const got = why ? [] : await bearClaims(proofHex, slashClaims.unborne(proofHex, restsOn, asked));
+    return got.includes(false) && !got.includes(true);
+  };
+  const bearing = new Set();
+  /** The claims alone of a slash asked for again, one round at a time, until its closing can wait for them no longer. */
+  const bearAlone = (proofHex, slash) => {
+    if (bearing.has(proofHex) || Date.now() > slashWindowFromMs(slash) + SLASH_CLAIM_WINDOW_MS + SLASH_CLOSE_WAIT_MS + 2 * SLASH_ALONE_CLOSE_MS) return;
+    bearing.add(proofHex);
+    bearClaims(proofHex, slashClaims.aloneDue(proofHex)).catch(() => {}).finally(() => bearing.delete(proofHex));
+  };
+  // the claims held from before a restart, and each minute whether a reorg moved a marker and which claims alone are to be asked for again
   const slashClaimsPass = async (first = false) => {
     for (const { proof_id: proofHex } of round.db.prepare('SELECT DISTINCT proof_id FROM served_file_claims WHERE at_ms > ?').all(Date.now() - 2 * SLASH_CLAIM_WINDOW_MS)) {
       const slash = await servedFileSlashReady(proofHex);
-      if (slash && !slash.markerUnread) await stampCensus(slash);
+      if (slash && !slash.markerUnread) { await stampCensus(slash); bearAlone(proofHex, slash); }
       if (first) for (const c of slashClaims.claims(proofHex)) statements.want(proofHex, c.ticket.id);
     }
   };
@@ -9161,7 +9197,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const me = toHex(round.pubkey), slashed = String(slash.node).toLowerCase();
     if ((b.stamp === undefined || b.stamp === null) && (!census.seats.has(me) || me === slashed))
       return { status: 409, body: { ok: false, why: 'this node is not in the census of this slash - ask another seat' } };
-    const found = await servedFileTicket(b.ticket, b.sigs || [], b.locked, () => slashBases(census), { brought: [b.seating, b.locked?.seating] });
+    const judged = await servedFileTicket(b.ticket, b.sigs || [], b.locked, () => slashBases(census), { brought: [b.seating, b.locked?.seating] });
+    const words = Array.isArray(b.words) ? await wordsOf(proofHex, b) : null;
+    // what this seat cannot judge stands on the holders' words
+    const byWords = !!words && judged?.locked?.amountMsat !== words.lockedMsat;
+    const found = byWords ? { ...words.ticket, wire: { ticket: words.json, sigs: [] }, locked: { amountMsat: words.lockedMsat, sigs: [] } } : judged;
     const { wire, locked, about, ...t } = found || {};
     if (!found) return { status: 409, body: { ok: false, why: 'that pocket ticket does not stand under its round\'s seats here' } };
     // ONE AGREED CLAIM TIME (review of #5226 findings 1 and 6, kanban #5247): never the claimer's own number - this seat's time, or the time a census
@@ -9189,16 +9229,31 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!st.ok) return { status: 409, body: { ok: false, why: st.why } };
     if (!stamp) stamp = stampClaim(proofHex, t.id, atMs).stamp;
     if (stampsJudgedBy.get(proofHex)?.id !== census.id) return null;
-    const { fresh } = slashClaims.take(proofHex, { ...claim, stamp, census: census.id, locked, ticket: { ...t, amountMsat: String(t.amountMsat) }, raw: wire });
+    const { fresh } = slashClaims.take(proofHex, { ...claim, stamp, census: census.id, locked, ticket: { ...t, amountMsat: String(t.amountMsat) }, raw: wire,
+      ...(words && { words: words.list }), ...(byWords && { byWords }) });
     // judged by what is held now: a statement kept with the claim before counts too. A claim that comes to nothing is kept all the same, so that
     // every seat holds the larger statement whichever one it was shown
-    const kept = slashClaims.held(proofHex, t.id)?.locked ?? null, said = locked?.amountMsat ?? null;
+    const now = slashClaims.held(proofHex, t.id), kept = now?.locked ?? null, said = locked?.amountMsat ?? null;
     if (about && (!kept || pocketLocked.verifiedMsat(fromHex(t.round), fromHex(t.player)) > BigInt(kept.amountMsat))) statements.want(proofHex, t.id);
     const owed = kept && t.amountMsat - BigInt(kept.amountMsat);
     if (kept && owed <= 0n) return { status: 409, said, body: { ok: false, ticket: t.id, why: 'all of that ticket reached its round\'s lock: nothing was lost to the node' } };
-    return { status: fresh ? 201 : 200, said, body: { ok: true, ticket: t.id, stakeMsat: kept && String(owed), rule: SLASH_PAYOUT_RULE, atMs, ...(!kept && { waits: CLAIM_WAITS }) } };
+    return { status: fresh ? 201 : 200, said, body: { ok: true, ticket: t.id, stakeMsat: kept && String(owed), rule: SLASH_PAYOUT_RULE, atMs, ...(!kept && { waits: CLAIM_WAITS }), ...ownWord(b, proofHex, now, said) } };
+  };
+  /** This seat's word on a claim it judged itself, where it is asked for one (claim-words.js), over the very statement the asker holds. */
+  const ownWord = (b, proofHex, c, said) => (b.word === true && c?.locked && !c.byWords && c.locked.amountMsat === said ? { word: claimWords.word(proofHex, c.ticket.id, said) } : {});
+  /** The holders' words that came with a claim, if they decide it: { list, lockedMsat, ticket, json } or null. */
+  const wordsOf = async (proofHex, b) => {
+    try {
+      const lockedMsat = String(b.locked.amountMsat);
+      if (!/^\d{1,19}$/.test(lockedMsat)) return null;
+      const P = await import('../../arena-protocol/src/pocket.js'), t = servedFileGiven?.ticketRead ? null : P.pocketTicketFromJson(b.ticket);
+      const ticket = t ? ticketFields(P, t) : servedFileGiven.ticketRead(b.ticket), had = slashClaims.held(proofHex, ticket.id);
+      const list = had?.words && had.locked.amountMsat === lockedMsat ? had.words : await claimWords.decisive(proofHex, ticket.id, lockedMsat, b.words);
+      return list && { list, lockedMsat, ticket, json: t ? P.pocketTicketToJson(t) : b.ticket };
+    } catch { return null; }
   };
   const CLAIM_WAITS = 'this claim waits until a threshold of its round\'s seats has signed what was locked: it is in no payout before that';
+  const CLAIM_ALONE = 'fewer holders than a payout takes can tell which seats its round had';
   const servedFileClaimsOf = (proofHex, asked) => slashClaims.claims(proofHex, asked)
     .map((c) => ({ ...c, lockedMsat: c.lockedMsat === null ? null : BigInt(c.lockedMsat), ticket: { ...c.ticket, amountMsat: BigInt(c.ticket.amountMsat) } }));
   /** A claim passed on comes as it is held: answered without a second verification. Null: it is not one, or not word for word. */
@@ -9208,15 +9263,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     let id;
     try { if (servedFileGiven?.ticketStands) id = String(b.ticket.id); else { const P = await import('../../arena-protocol/src/pocket.js'); id = toHex(P.pocketTicketId(P.pocketTicketFromJson(b.ticket))); } } catch { return null; }
     const was = slashClaims.same(proofHex, id, b);
-    return was && { status: 200, body: { ok: true, ticket: id, rule: SLASH_PAYOUT_RULE, atMs: was.atMs } };
+    return was && { status: 200, body: { ok: true, ticket: id, rule: SLASH_PAYOUT_RULE, atMs: was.atMs, ...ownWord(b, proofHex, was, b.locked?.amountMsat) } };
   };
+  const UNJUDGED_MS = 5000;
   /**
    * A HOLDER ASKED TO SIGN TAKES THE CLAIMS THE ASKER'S LIST RESTS ON (kanban #6149): one it has verified is known, any other goes through the claim
-   * door's own checks, and the first that does not pass ends it. -> { asked: ticket id -> the version named, why: that refusal or null, ticket: the
-   * claim it is about where this seat holds it, refused: the request itself is none to sign }
+   * door's own checks. -> { asked: ticket id -> the version named, why: the first refusal or null, ticket: the claim that is about where this seat holds it,
+   * unjudged: the claims that did not pass, at most CLAIMS_IN_REFUSAL and none read later than UNJUDGED_MS after the first, refused: the request itself is
+   * none to sign }
    */
   const takeAskedClaims = async (proofHex, named) => {
-    const asked = new Map(), ids = named.map((c) => String(c?.id));
+    const asked = new Map(), ids = named.map((c) => String(c?.id)), unjudged = [];
+    let why = null, ticket = null, firstMs = 0;
     if (ids.length > 2 * SLASH_CLAIMS_PER_SPEND + 1) return { asked, why: 'the request carries more claims than a payout does', refused: true };
     if (new Set(ids).size !== ids.length) return { asked, why: 'the request names a ticket twice', refused: true };
     const slash = await servedFileSlashReady(proofHex);
@@ -9231,36 +9289,48 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // the door dates a claim without a stamp itself, and takes no body over 64 KiB
         if (!c?.stamp || JSON.stringify(c).length > 65536) return { asked, why: 'a claim without its stamp, or larger than the claim door takes' };
         const r = await takeSlashClaim({ ...c, slash: proofHex });
-        if (!r.body.ok) return { asked, why: r.body.why, ticket: r.body.ticket ?? null };
-        if (r.body.ticket !== id) return { asked, why: 'the request names a claim under another ticket', refused: true };
-        if (r.said !== lockedMsat) return { asked, why: 'what a claim says was locked is not signed by its round\'s seats' };
+        if (r.body.ok && r.body.ticket !== id) return { asked, why: 'the request names a claim under another ticket', refused: true };
+        if (!r.body.ok || r.said !== lockedMsat) {
+          if (!why) { why = r.body.ok ? 'what a claim says was locked is not signed by its round\'s seats' : r.body.why; ticket = r.body.ok ? null : r.body.ticket ?? null; firstMs = Date.now(); }
+          unjudged.push(id);
+          if (unjudged.length >= CLAIMS_IN_REFUSAL || Date.now() - firstMs > UNJUDGED_MS) break;
+          continue;
+        }
         v = { atMs: r.body.atMs, payTo: String(c.payTo), sig: String(c.sig), lockedMsat };
         since = 0;
       }
       asked.set(id, v);
     }
-    return { asked, why: null };
+    return { asked, why, ticket, unjudged };
   };
-  /** The asker's side of a refusal: the claims the holders handed back go through the claim door's own checks, one that does not stand stops no other. */
+  /**
+   * The asker's side of a refusal: the claims the holders handed back go through the claim door's own checks, one that does not stand stops no other. For
+   * one a holder cannot judge the holders are asked for their words: with them every seat takes it, without them it is in no list of the next ask.
+   */
   const learnRefusedClaims = async (proofHex, refused) => {
     for (const c of refused.flatMap((r) => (r.claims || []).slice(0, CLAIMS_IN_REFUSAL)))
       if (c?.stamp && JSON.stringify(c).length <= 65536 && !(await keptSlashClaim({ ...c, slash: proofHex }))) await takeSlashClaim({ ...c, slash: proofHex }).catch(() => null);
+    const named = [...new Set(refused.flatMap((r) => (r.unjudged || []).slice(0, CLAIMS_IN_REFUSAL).map(String)))].map((id) => slashClaims.held(proofHex, id)).filter((c) => c?.locked && !c.void);
+    for (const c of named) if (c.words) slashClaims.tellAgain(proofHex, c.ticket.id);
+    await bearClaims(proofHex, named.filter((c) => !c.words && !c.alone));
   };
   /**
    * The list SLASH_PAYOUT_RULE gives these claims. Every claim of the book was verified when it was taken, so none is verified again. A claim without a
    * statement of what was locked waits: it is not listed and named in `waiting`. One under its script's dust floor is never paid, so it takes no
-   * room from those that are and travels in no request; and one spend pays at most SLASH_CLAIMS_PER_SPEND, the rest in the next batch.
+   * room from those that are and travels in no request; one alone (served-file-claims.js) waits too, named in `apart`; and one spend pays at most
+   * SLASH_CLAIMS_PER_SPEND, the rest in the next batch.
    */
   const slashList = (slash, asked, escrowMsat, paid, nowMs) => {
     const dust = (msat, payTo) => msat / 1000n < payoutDustSats(String(payTo));
     const done = new Set(paid.map((p) => String(p?.ticket ?? p).toLowerCase())), all = servedFileClaimsOf(slash.id, asked);
     const lockedOf = new Map(all.map((c) => [c.ticket.id, c.lockedMsat]));
     // a paid claim stays: its keys are read off it
-    const claims = all.filter((c) => done.has(c.ticket.id) || (c.lockedMsat !== null && !dust(c.ticket.amountMsat - c.lockedMsat, c.payTo)));
+    const claims = all.filter((c) => done.has(c.ticket.id) || (!c.apart && c.lockedMsat !== null && !dust(c.ticket.amountMsat - c.lockedMsat, c.payTo)));
     const got = slashPayoutDue({ slash, claims, escrowMsat, paid, nowMs, lockedMsat: (t) => lockedOf.get(t.id), verify: () => true });
     const over = got.reservesMsat !== null, payable = got.due.filter((d) => !dust(d.msat, d.payTo));
     const more = payable.length > SLASH_CLAIMS_PER_SPEND;
     return { ...got, over, all, payable: new Set(payable.map((d) => d.ticket)), waiting: all.filter((c) => c.lockedMsat === null && !done.has(c.ticket.id)).map((c) => c.ticket.id),
+      apart: all.filter((c) => c.apart && !done.has(c.ticket.id)),
       ...(more && { due: payable.slice(0, SLASH_CLAIMS_PER_SPEND), reservesMsat: null }), restsOn: got.restsOn.slice(0, SLASH_CLAIMS_PER_SPEND + 1) };
   };
   /**
@@ -9276,13 +9346,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const got = slashList(slash, asked, escrowMsat, paid, nowMs);
     // a payment the fallback made carries no claim key: a holder that never had its claim reads the key off it
     const keyless = paid.filter((p) => !p?.claimKey).map((p) => String(p?.ticket ?? p).toLowerCase());
-    return { ...got, claims: slashClaims.wire(proofHex, [...got.restsOn, ...keyless]), ...(got.over && { notBeforeMs: slashWindowFromMs(slash) + SLASH_CLAIM_WINDOW_MS + SLASH_CLOSE_WAIT_MS }) };
+    // a claim alone is left out for good here, so only after a day of asking for it, and never later than a day past the closing
+    const closesMs = slashWindowFromMs(slash) + SLASH_CLAIM_WINDOW_MS + SLASH_CLOSE_WAIT_MS;
+    const notBeforeMs = got.apart.reduce((ms, c) => Math.max(ms, Math.min(c.alone.sinceMs, closesMs) + SLASH_ALONE_CLOSE_MS), closesMs);
+    return { ...got, claims: slashClaims.wire(proofHex, [...got.restsOn, ...keyless]), ...(got.over && { notBeforeMs }) };
   };
   /** How a claim stands here, for the page of its player: the states pocket-claims.js tells apart. */
   const claimStateOf = ({ over, all, payable }, ticket) => {
     const c = all.find((x) => x.ticket.id === ticket);
     if (!c) return null;
-    if (c.lockedMsat === null) return over ? 'left out' : 'waiting';
+    if (c.lockedMsat === null || c.apart) return over ? 'left out' : 'waiting';
     const owed = c.ticket.amountMsat - c.lockedMsat;
     if (owed <= 0n) return 'nothing lost';
     return payable.has(ticket) ? 'listed' : owed / 1000n < payoutDustSats(String(c.payTo)) ? 'small' : 'behind';
@@ -9294,7 +9367,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const due = got.due.map((d) => ({ ticket: d.ticket, payTo: d.payTo, msat: String(d.msat) }));
     const digest = slashPayoutDigest({ slashId: proofHex, due: got.due, reservesMsat: got.reservesMsat ?? 0n });
     return { slash: proofHex, rule: got.rule, due, reservesMsat: got.reservesMsat === null ? null : String(got.reservesMsat), waitUntilMs: got.waitUntilMs, proRata: !!got.proRata,
-      waiting: got.waiting.slice(0, SLASH_CLAIMS_PER_SPEND).map((ticket) => ({ ticket, why: got.over ? 'left out of the closing payout: fewer than a threshold of its round\'s seats signed what was locked' : CLAIM_WAITS })),
+      waiting: [...got.waiting.map((ticket) => ({ ticket, why: got.over ? 'left out of the closing payout: fewer than a threshold of its round\'s seats signed what was locked' : CLAIM_WAITS })),
+        ...got.apart.map((c) => ({ ticket: c.ticket.id, why: `${got.over ? 'left out of the closing payout' : 'this claim waits'}: ${CLAIM_ALONE}` }))].slice(0, SLASH_CLAIMS_PER_SPEND),
       ...(tickets.length && { claims: tickets.map((ticket) => ({ ticket, state: claimStateOf(got, ticket) })).filter((c) => c.state) }),
       signer: toHex(round.pubkey), sig: toHex(schnorr.sign(digest, round.identity.secret)) };
   };

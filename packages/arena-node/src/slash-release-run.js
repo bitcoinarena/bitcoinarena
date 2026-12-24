@@ -565,7 +565,9 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     // a served-file fallback pays claims: the asker's first, as at a payout (served-file-payout-run.js check)
     const took = info.read.kind === 'served-file' && servedFileClaims && Array.isArray(request.claims) ? await servedFileClaims.take(toHex(info.proofId), request.claims) : null;
     if (took?.refused) return { ok: false, why: took.why };
-    const b = await fallbackBuild({ e, info, hold: got.hold, verdict, entries, asked: took?.asked });
+    const built = () => fallbackBuild({ e, info, hold: got.hold, verdict, entries, asked: took?.asked });
+    let b = await built();
+    while (took && b.ok && toHex(b.tableId) !== String(request.tableId) && await servedFileClaims.unborne(toHex(info.proofId), b.claims || [], took)) b = await built();
     if (!b.ok) return b;
     if (toHex(b.tableId) !== String(request.tableId)) {
       const refusal = took && servedFileClaims.refusal(toHex(info.proofId), b.claims || [], took);

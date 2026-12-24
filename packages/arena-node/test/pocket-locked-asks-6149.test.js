@@ -116,6 +116,20 @@ test('200 claims without a statement: eight at once at most, one every gap, and 
   } finally { seeker.stop(); }
 });
 
+test('a seat that is busy every time puts a claim off twice as long each time, up to the longest wait, and an answer starts that again', async () => {
+  let clock = 0;
+  const asked = [], says = [...Array(6).fill({ againMs: 5 }), 0, { againMs: 5 }, null];
+  const seeker = createStatementSeeker({ gapMs: 0, firstMs: 5, mostMs: 60, now: () => clock, seek: async () => { asked.push(clock); return says[asked.length - 1]; } });
+  try {
+    seeker.want('p', 'id');
+    for (const end = Date.now() + 10000; asked.length < says.length && Date.now() < end;) { await wait(1); clock++; }
+    // the seeker looks again every 5 ms, so a wait is at least what is asserted
+    const gaps = asked.slice(1).map((t, i) => t - asked[i]);
+    [5, 10, 20, 40, 60, 60, 5, 5].forEach((least, i) => assert.ok(gaps[i] >= least, `wait ${i}: ${gaps[i]}, not ${least}`));
+    assert.ok(gaps[6] < 60 && gaps[7] < 60, `${gaps} start again`);
+  } finally { seeker.stop(); }
+});
+
 test('1,001 claims judged by another census give the loop back within 100 ms, and one taken meanwhile stays as it is', async () => {
   const db = openStore(':memory:'), book = createSlashClaimBook({ db, peers: () => [] }), proof = 'ab'.repeat(32);
   const claim = (n, census) => ({ ticket: { id: toHex(taggedHash('ARENA/test/Id', new TextEncoder().encode(String(n)))), amountMsat: '1' }, raw: { ticket: { pad: 'x'.repeat(1500) }, sigs: [] }, payTo: '51', sig: '00', atMs: 1000 + n, stamp: { seat: 'gone', atMs: 1000 + n, sig: '00' }, census, locked: null });

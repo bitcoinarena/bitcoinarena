@@ -288,6 +288,14 @@ export function slashClaimTimeDigest({ slashId, ticketId, atMs }) {
   const m = new Uint8Array(72); m.set(id, 0); m.set(t, 32); new DataView(m.buffer).setBigUint64(64, BigInt(atMs));
   return taggedHash(SLASH_CLAIM_TIME_TAG, m);
 }
+/** A CENSUS KEY HOLDER'S WORD THAT A CLAIM STANDS (kanban #6149): it judged the ticket and the statement of what was locked itself. */
+export const SLASH_CLAIM_WORD_TAG = 'ARENA/v1/SlashClaimWord';
+export function slashClaimWordDigest({ slashId, ticketId, lockedMsat }) {
+  const id = fromHex(slashId), t = fromHex(ticketId);
+  if (!sfIs32(id) || !sfIs32(t)) throw new Error('a claim word names a 32-byte slash id and a 32-byte ticket id');
+  const m = new Uint8Array(72); m.set(id, 0); m.set(t, 32); new DataView(m.buffer).setBigUint64(64, BigInt(lockedMsat));
+  return taggedHash(SLASH_CLAIM_WORD_TAG, m);
+}
 /**
  * ONE RULE BETWEEN TWO CLAIMS FOR ONE TICKET (kanban #6149): the one with the earlier stamped time is kept, and of two stamped at the same time the
  * one with the lower payTo. Below 0: `a` beats `b`.
