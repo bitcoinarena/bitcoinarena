@@ -1146,8 +1146,10 @@ export class OrderBook {
     // the settlement's #bookPlan, the share door and the return door read the book without lapsed batches, and the return door hands back the
     // locks that plan leaves unfilled. A certificate of a lapsed k that reaches this seat only now (another seat gathered its threshold before the
     // lapse, #4493) would change that plan after a lock was returned - so it is not taken in; the plan as it stood at G stands. A certificate
-    // this seat already holds still answers as held (above); before G a certificate still wins (#4356)
-    if (cert && cert.record && /^[0-9]{1,15}$/.test(String(cert.record.k)) && this.lapsed(Number(cert.record.k)) && pastG(m.contract, this.now()))
+    // this seat already holds still answers as held (above); before G a certificate still wins (#4356). A k void here by its leader's proof is
+    // not refused here: below it stays void and its valid certificate is answered 200, never 409 (ruling 16238, kanban #5395)
+    if (cert && cert.record && /^[0-9]{1,15}$/.test(String(cert.record.k)) && this.lapsed(Number(cert.record.k)) && pastG(m.contract, this.now())
+      && !(this.#state(Buffer.from(roundIdBytes), Number(cert.record.k)) === BATCH.VOID && this.leaderEquivocated(roundIdBytes, Number(cert.record.k))))
       return refuse(`batch ${cert.record.k} lapsed here and the round is past G: a certificate of it that comes only now is not taken into the book (kanban #5245)`, 409);
     // AT MOST ONE SIGNATURE PER SEAT (kanban #1686): a certificate carrying more signatures than the round has seats is refused before
     // any verify - a stranger's padded list held the seat's event loop for seconds, one BIP-340 verify per junk element.
