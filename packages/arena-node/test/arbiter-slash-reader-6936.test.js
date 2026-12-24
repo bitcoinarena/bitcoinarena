@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { slashReader, arbitrationMembers, bondKey, SLASH_SCAN_S, SLASH_HOLD_S } from '../src/arbiter.js';
+import { blockCache } from '../src/chain-rpc.js';
 import { tweakPoint, combine } from '../src/curve.js';
 import { escrowOutput } from '../../arena-protocol/src/arbitration-tx.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -35,9 +36,11 @@ function chainWith(slashes, { pruneheight = 0 } = {}) {
     },
   };
   c.rpc = async (method, params = []) => answers[method](params);
+  c.rpc.batch = async (asked) => asked.map(([method, params]) => answers[method](params));
   return c;
 }
-const reader = (c, kept, keep, pruned) => slashReader({ rpc: c.rpc, set, kept, keep, pruned });
+// `cache`: the service's shared one, which the reader took before it asked for every hash itself
+const reader = (c, kept, keep, pruned) => slashReader({ rpc: c.rpc, set, kept, keep, pruned, cache: blockCache() });
 const proofs = (found) => [...found.values()].map((x) => parseInt(x.proof.slice(0, 2), 16)).sort((a, b) => a - b);
 
 test('with nothing kept, a slash is found for as long as its escrow can be held and five days more, and each block is read once', async () => {

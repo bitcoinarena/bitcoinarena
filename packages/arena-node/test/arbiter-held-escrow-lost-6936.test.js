@@ -24,13 +24,13 @@ test('lost after the player was paid from the held escrow: that is told, with no
   assert.deepEqual([s.paid(), s.slashes().length, s.held().map((h) => h.slash)], [PAID, 2, [accused[3].pays]], s.out);
 });
 
-test('lost after the player was paid and had collected it: the tool finds no such contract any more, and that is told as paid too', { timeout: 110000 }, async (t) => {
+test('lost after the player was paid and had collected it: the tool finds no such contract any more, and that is told with no alert', { timeout: 110000 }, async (t) => {
   const mine = of(accused[4], 'pays'), s = await stage(t, { listed: mine });
   await s.run();
   assert.deepEqual(s.paid(), PAID, s.out);
   s.collect(); s.loseState();
   await s.run();
-  assert.match(s.out, /"paidBefore":1/);
+  assert.match(s.out, /"payoutAccepted":true/);
   assert.doesNotMatch(s.out, /"alert"/);
   assert.deepEqual([s.paid(), s.slashes().length], [PAID, 1], s.out);
 });
@@ -41,6 +41,7 @@ test('lost after the escrow was spent and before the player was paid: an alert s
   s.loseState(); s.listed = [...mine, ...second()];
   await s.run();
   assert.match(s.out, /"alert":"its escrow is spent, and neither this state nor its client shows its players paid/);
-  assert.doesNotMatch(s.out, /"paidBefore"/);
+  assert.match(s.out, /"client":"it made no payout for that slash","players":\[\{"key":"[0-9a-f]{64}","msat":"190000","federation":"[0-9a-f]{64}"\}\]/);
+  assert.doesNotMatch(s.out, /"paidBefore"|"payoutAccepted"/);
   assert.deepEqual([s.paid(), s.slashes().length], [NOTHING, 2], s.out);
 });

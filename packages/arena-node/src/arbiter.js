@@ -457,14 +457,15 @@ async function medianTimeAt(rpc, height) {
 export const SLASH_HOLD_S = 30 * 24 * 3600;
 /**
  * WHEN THAT ENDS, by the chain's median time from the slash's own block, so neither a restart nor a lost state file moves it. Answers
- * { untilS, over }, or null while the slash `txid` has no confirmed, unspent escrow.
+ * { untilS, nowS, over }, or null while the slash `txid` has no confirmed, unspent escrow.
  */
 export async function slashHold(rpc, txid) {
   const o = await rpc('gettxout', [txid, 1, false]);
   if (!o || !(o.confirmations >= 1)) return null;
   const tip = Number(await rpc('getblockcount'));
   const untilS = await medianTimeAt(rpc, tip - o.confirmations + 1) + SLASH_HOLD_S;
-  return { untilS, over: await medianTimeAt(rpc, tip) >= untilS };
+  const nowS = await medianTimeAt(rpc, tip);
+  return { untilS, nowS, over: nowS >= untilS };
 }
 
 /** How far back this set's slashes are looked for: as long as an escrow is held, and five days in which an arbiter that was down still finds one unspent. */
@@ -494,8 +495,8 @@ export function slashReader({ rpc, set, kept, keep = () => {}, pruned = () => {}
   // by hash, and every height's hash asked each time: a block another branch replaced is out at once
   let newest = new Map();
   const readNewest = async (from, tip) => {
-    const now = new Map();
-    for (let h = from; h <= tip; h++) { const hash = await rpc('getblockhash', [h]); now.set(hash, newest.get(hash) ?? slashesOf(await blockOfHash(rpc, hash))); }
+    const now = new Map(), hashes = await rpc.batch(Array.from({ length: tip - from + 1 }, (_, i) => ['getblockhash', [from + i]]));
+    for (const hash of hashes) now.set(hash, newest.get(hash) ?? slashesOf(await blockOfHash(rpc, hash)));
     newest = now;
     return [...now.values()].flat();
   };
