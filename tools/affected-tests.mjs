@@ -4,10 +4,18 @@
 // THE TEST FILES A CHANGE CAN AFFECT (kanban #7569), from a record of which test file runs what (affected-record.mjs). Prints them one per
 // line; stderr says why each one. In doubt it takes more. ci.yml still runs everything: this is for the runs before it.
 //
-//     node tools/affected-tests.mjs <base> <head> [--map file]      the selection, the likeliest to turn red first
-//       --budget <minutes>: only the best that fit into that much serial test time; stderr says how many it leaves out
-//     node tools/affected-tests.mjs --all [head]                    the full set, for a release or a merge to the release line
-//     node tools/affected-tests.mjs --check [head] [--map file]     which test files the record does not have (they run)
+// HOW TO USE IT. It compares two commits, so commit first; <map> is the map.json.gz of a test-map artifact (gh run download).
+//   after a change:            node tools/affected-tests.mjs <base> HEAD --map <map> --budget 5
+//   before a pull request:     node tools/affected-tests.mjs <base> HEAD --map <map> --budget 15
+//   for a pull request's run:  node tools/affected-tests.mjs <base> HEAD --map <map>      (the whole choice, the core set with it)
+//   before a merge or release: node tools/affected-tests.mjs --all
+// AN OLD RECORD is safe to use: what changed since it was made is followed and new test files run, so it chooses more, not less. Take the
+// newest test-map run's when the choice has grown wide. A MISSING one (no --map, an unreadable file, a commit this clone lacks - fetch it)
+// makes every test file the choice, and no budget applies; make a record with the test-map workflow (by hand, or a push to the branch it
+// names).
+//
+// <base> <head> prints the selection, the likeliest to turn red first; --budget <minutes> keeps only the best that fit into that much
+// serial test time, and stderr says how many it leaves out. --check [head] [--map <map>] prints the test files the record does not have.
 //   --suite <name> keeps one suite's files (arena-node, arena-client, ...; perf: arena-node's speed guards, which arena-node then leaves
 //   out, as in ci.yml), and --shard <k> <n> every n-th of what is left: a selection and the full set split the same way.
 //   Every mode exits 1, naming them, when the tree holds a test file no suite runs.
@@ -28,7 +36,7 @@
 //  7. A record entry from a run that was red, or in which a process left no coverage: it runs when a file it loaded or read changed.
 //  8. A record made at another commit than base: the callers that changed since then are followed too, and test files changed since run.
 //  9. A test that ran git or python in the tree runs on every change: what such a program reads is not seen.
-// 10. The core set: the tests that in the least time run 90 % of all recorded functions.
+// 10. The core set: the tests that in the least time run half of all recorded functions.
 import { execFileSync } from 'node:child_process';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,7 +53,7 @@ export const FRESHNESS = [
   'packages/arena-web/test/dist-fresh.test.mjs',
   'packages/arena-web/test/site-protocol-5030.test.mjs',
 ];
-const CORE_SHARE = 0.9;
+const CORE_SHARE = 0.5;
 const BUILT = /^packages\/[^/]+\/dist\//;
 const SDK = 'arena-sdk/';
 
@@ -302,7 +310,7 @@ export function analyse(repo, from, to) {
   return { changes, keys, whole, named, names, a, b };
 }
 
-/** The tests that in the least time run 90 % of all recorded functions: greedy, by new functions per second. */
+/** The tests that in the least time run `share` of all recorded functions: greedy, by new functions per second. */
 export function coreSet(tests, share = CORE_SHARE) {
   const all = new Set();
   for (const t of Object.values(tests)) for (const f of t.fns) all.add(f);

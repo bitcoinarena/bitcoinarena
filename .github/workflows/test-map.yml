@@ -8,7 +8,7 @@ name: test-map
 on:
   workflow_dispatch:
   push:
-    branches: [worktree-health-199, t2-7569]
+    branches: [worktree-health-199]
 
 permissions:
   contents: read

@@ -172,9 +172,11 @@ test('#7569: a budget takes the best that fit and passes over what is too long',
   for (const bad of [['base', 'head', '--budget', 'soon'], ['--all', '--budget', '5']]) assert.equal(main(bad, record), 2, bad.join(' '));
 });
 
-test('#7569: the core set is the cheapest tests that run nine tenths of the recorded functions', () => {
+test('#7569: the core set is the cheapest tests that run half of the recorded functions, or the share asked', () => {
   const run = (s, from, to) => ({ s, fns: Array.from({ length: to - from }, (_, i) => `f${from + i}`) });
-  assert.deepEqual(coreSet({ slowAll: run(100, 0, 20), half: run(1, 0, 10), rest: run(1, 10, 18), one: run(1, 18, 19), dup: run(1, 0, 5) }), ['half', 'rest']);
+  const tests = { slowAll: run(100, 0, 20), half: run(1, 0, 10), rest: run(1, 10, 18), one: run(1, 18, 19), dup: run(1, 0, 5) };
+  assert.deepEqual(coreSet(tests), ['half']);
+  assert.deepEqual(coreSet(tests, 0.9), ['half', 'rest']);
 });
 
 /** The tool's command line on a made-up tree: its exit code, the files it prints and what it says. */
