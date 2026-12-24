@@ -13,10 +13,15 @@
 // folder is missing or carries another pin's .arena-app.json is placed by fetch-apps with a deadline; an optional app this machine never
 // cloned is skipped, as fetch-apps does (kanban #5180); an app already at its pin costs one small file read. ARENA_TEST_APPS=0 skips the step.
 //
+// OUR SOURCES ARE COMPILED ONCE: every test file is a process of its own, and node's compile cache spares it the compile another one did.
+// Several files share a cache that goes with the run's folder; a single file, run again and again,
+// gets one that stays, in the user's cache folder. Node writes an entry to a temporary file and renames it, and checks the source's hash
+// before using it, so runs at once share a folder safely. ARENA_TEST_COMPILE_CACHE=0 turns it off.
+//
 //     node ../../tools/test-tmp.mjs --test --test-timeout=120000 test/*.test.js        (every package's `npm test`)
-import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, readlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, readlinkSync, lstatSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { join, dirname, basename, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -53,7 +58,7 @@ const tidy = () => rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
 // that node's instance and port offset, and 44 installer tests saw 'arena-node--4.service' where they expect 'arena-node.service'
 const home = join(dir, 'arena-home');
 const NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./test-keep-alive.mjs', import.meta.url)}`;
-const child = spawn(process.execPath, process.argv.slice(2), { stdio: 'inherit', env: { ...process.env, NODE_OPTIONS, TMPDIR: dir, TMP: dir, TEMP: dir, ARENA_HOME: process.env.ARENA_HOME || home } });
+const child = spawn(process.execPath, process.argv.slice(2), { stdio: 'inherit', env: { ...process.env, NODE_OPTIONS, TMPDIR: dir, TMP: dir, TEMP: dir, ARENA_HOME: process.env.ARENA_HOME || home, ...compileCache(process.argv.slice(2), dir) } });
 // Ctrl-C reaches the child through the terminal; a signal sent to this process alone is passed on, and the folder goes once node ends
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
 child.on('error', (e) => { tidy(); console.error(e.message); process.exit(1); });
@@ -65,6 +70,27 @@ child.on('exit', async (code, signal) => {
   if (stopped.length) say(`stopped ${stopped.length} hung test file${stopped.length > 1 ? 's' : ''}: ${stopped.join(' ')}`);
   process.exit(stopped.length ? code || 1 : code ?? (signal ? 1 : 0));
 });
+
+/** The NODE_COMPILE_CACHE this run adds: none when the caller set their own, and none under coverage, which counts a function read from the
+ *  cache less exactly. Game cores are started with an empty environment and get none. */
+function compileCache(args, runDir) {
+  if (process.env.ARENA_TEST_COMPILE_CACHE === '0' || process.env.NODE_COMPILE_CACHE !== undefined) return {};
+  if (process.env.NODE_V8_COVERAGE || args.includes('--experimental-test-coverage')) return {};
+  const files = args.filter((a) => /\.test\.[cm]?js$/.test(a));
+  if (files.length !== 1 || /[*?{[]/.test(files[0])) return { NODE_COMPILE_CACHE: join(runDir, 'compile-cache') };
+  const xdg = process.env.XDG_CACHE_HOME;
+  const kept = join(xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.cache'), 'arena-test-compile-cache');
+  // a test's module in a temporary folder is a new entry on every run: past 256 MiB the whole cache goes
+  emptyIfOver(kept, 256 * 1024 * 1024);
+  return { NODE_COMPILE_CACHE: kept };
+}
+function emptyIfOver(folder, limit) {
+  try {
+    let size = 0;
+    for (const f of readdirSync(folder, { recursive: true })) size += lstatSync(join(folder, f), { throwIfNoEntry: false })?.size ?? 0;
+    if (size > limit) rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+  } catch { /* none yet, or another run is at it: a cache never fails a run */ }
+}
 
 function say(line) { process.stderr.write(`[hang-guard] ${line}\n`); }
 function seconds(name, otherwise) { const v = process.env[name]; return v && Number(v) >= 0 ? Number(v) : otherwise; }
