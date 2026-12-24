@@ -6,7 +6,6 @@
 // step by a seek in the index that leads with round_id: the same ids, and no single call walks the table.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { performance } from 'node:perf_hooks';
 import { openStore } from '../src/store.js';
 
 const id = (n) => { const b = Buffer.alloc(32); b.writeUInt32BE(n, 0); return b; };
@@ -27,29 +26,30 @@ test('the used ids of a table with few rounds and many rows each: the same ids, 
   for (let n = 0; n < 50; n++) { mark.run(null, n); mark.run('text-id', n); mark.run(id(100000 + (n % 5)), n); mark.run(7, n); }
   db.exec('COMMIT');
 
-  // the old path's whole read of the table, timed: what one call cost before
-  let t0 = performance.now();
-  const oneShot = db.prepare('SELECT DISTINCT round_id FROM market_reported ORDER BY round_id LIMIT 2000').all();
-  const wholeMs = performance.now() - t0;
+  // THE WORK OF A CALL, COUNTED: the index rows SQLite steps over, seen by a function put first in the statement's WHERE (given the id's
+  // length, not the id: a blob per row would be copied out to the function 1.2 million times)
+  let visited = 0;
+  db.function('visit', (_id) => { visited += 1; return 1; });
+  const counted = (sql) => (/\bWHERE\b/.test(sql) ? sql.replace(/\bWHERE\b/, 'WHERE visit(length(round_id)) AND') : sql.replace(/ ORDER BY /, ' WHERE visit(length(round_id)) ORDER BY '));
+
+  // the old path's one call, which answers a page of DISTINCT ids: it steps over every row of the table
+  const oneShot = db.prepare(counted('SELECT DISTINCT round_id FROM market_reported ORDER BY round_id LIMIT 2000')).all();
   assert.equal(oneShot.length, ROUNDS);
+  assert.equal(visited, ROUNDS * PER, 'the count sees each row a call steps over');
 
-  t0 = performance.now();
   const once = readUsedRounds(db);
-  const onceMs = performance.now() - t0;
 
-  // every statement on market_reported and every call of it, timed and counted
+  // every statement on market_reported and every call of it: the rows it answered and the rows it stepped over
   const calls = [];
   const prepare = db.prepare.bind(db);
   db.prepare = (sql) => {
-    const st = prepare(sql);
-    if (!/\bFROM market_reported\b/.test(sql)) return st;
-    const timed = (fn) => (...a) => { const s = performance.now(); const out = fn(...a); calls.push({ sql, ms: performance.now() - s, rows: Array.isArray(out) ? out.length : out ? 1 : 0 }); return out; };
-    return { all: timed(st.all.bind(st)), get: timed(st.get.bind(st)), iterate: (...a) => { calls.push({ sql, ms: 0, rows: -1 }); return st.iterate(...a); } };
+    if (!/\bFROM market_reported\b/.test(sql)) return prepare(sql);
+    const st = prepare(counted(sql));
+    const count = (fn) => (...a) => { visited = 0; const out = fn(...a); calls.push({ sql, visited, rows: Array.isArray(out) ? out.length : out ? 1 : 0 }); return out; };
+    return { all: count(st.all.bind(st)), get: count(st.get.bind(st)), iterate: (...a) => { calls.push({ sql, visited: Infinity, rows: -1 }); return st.iterate(...a); } };
   };
   let yields = 0;
-  t0 = performance.now();
   const sliced = await readUsedRoundsSliced(db, { yieldNow: async () => { yields += 1; } });
-  const slicedMs = performance.now() - t0;
   db.prepare = prepare;
 
   assert.equal(sliced.tables, once.tables, 'the same marker tables');
@@ -63,8 +63,8 @@ test('the used ids of a table with few rounds and many rows each: the same ids, 
     assert.ok(/ORDER BY round_id LIMIT \?$/.test(c.sql) || /round_id IS NULL .* LIMIT 1$/.test(c.sql), `every read of the table is capped: ${c.sql}`);
     assert.ok(c.rows >= 0 && c.rows <= 2000, `no call answers more than a page of rows (${c.rows})`);
   }
-  const longest = Math.max(...calls.map((c) => c.ms));
-  t.diagnostic(`rows ${ROUNDS * PER}, rounds ${ROUNDS}: old page call ${wholeMs.toFixed(2)} ms, longest new call ${longest.toFixed(3)} ms, ` +
-    `new sliced read ${slicedMs.toFixed(2)} ms in ${calls.length} calls, one-hold read ${onceMs.toFixed(2)} ms, yields ${yields}`);
-  assert.ok(longest < wholeMs / 5, `no single call walks the table (longest ${longest.toFixed(3)} ms, the whole walk ${wholeMs.toFixed(2)} ms)`);
+  const most = Math.max(...calls.map((c) => c.visited)), all = calls.reduce((n, c) => n + c.visited, 0);
+  t.diagnostic(`rows ${ROUNDS * PER}, rounds ${ROUNDS}: ${calls.length} calls, at most ${most} rows stepped over in one, ${all} in all, yields ${yields}`);
+  assert.ok(calls.some((c) => c.visited > 0), 'the sliced read\'s calls were counted');
+  assert.ok(most <= 2000, `no single call walks the table (the most one stepped over: ${most} of ${ROUNDS * PER} rows)`);
 });
