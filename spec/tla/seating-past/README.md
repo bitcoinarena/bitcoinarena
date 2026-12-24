@@ -43,6 +43,9 @@ for each other. At commit `70bc968ee5` either one leaves the round without a cer
 
 ## Not modelled
 
+- That a second signature without a justification counts for a seating the seat signed only (ruled 2026-12-24, #6985): `Keep` keeps every signature over a
+  seating other than the first one or the signer alone at every seat, signed there or not. The test named "c19973" in `seating-bad-members-6984.test.js` covers it.
+- A first seating signed late, just before the grace ends: every honest member has signed `S` long enough ago. The same file tests it ("shown at close + 74 s").
 - A PRESENT that reached some seats alone (`seating-bad-members-6984.test.js`, "reached half of the seats"): `Held` is the same for all.
 - That a seat hands on the others' signatures over four of its seatings at most, and #738's moves when `stepPast` names no step.
 - Before the grace: #738's moves, and a seating with a dead seat whose PRESENT is held (`seating-bad-members-6984.test.js`).

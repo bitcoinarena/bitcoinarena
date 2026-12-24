@@ -123,6 +123,26 @@ test('#6985 a member signs the seating past a silent one at the last moment: the
     5: (e) => ({ sig: e.at < GRACE_TICK ? e.sig : null, relay: e.at >= WAITED ? [net().signOver(5, '0123457', { from: '0123456', member: 6 })] : [] }) } }), '0123457', WAITED + 2000);
 });
 
+// THE LATEST CERTIFICATE KNOWN: the honest seats sign 0123457, and at close + 74 s member 5's signature over 0123456 brings in member 6. Neither can be left early
+// for signing nothing, so each costs a whole wait, the first one counted from close + 74 s
+test('#6985 a PRESENT and a first signature shown at close + 74 s: two whole waits, and the certificate still stands before the start', async () => {
+  const LATE = 74000;
+  let net = null;
+  net = seats({ cut: (from, to, at) => from === 6 && at < 0, dishonest: {
+    5: (e) => ({ sig: e.at >= LATE ? net.signOver(5, '0123456') : null }),
+    6: (e) => (e.at >= LATE ? { sig: net.signOver(6, '6') } : { sig: null, presents: e.presents.filter((p) => p.node !== hex[6]) }),
+  } });
+  await net.run(LATE - 2000);
+  for (const i of [0, 1, 2, 3, 4]) assert.deepEqual(net.agents.get(i).mySignature(net.rid, ROLE).seated.map((k) => hex.indexOf(k)), [0, 1, 2, 3, 4, 5, 7], net.trail());
+  await net.run(LATE);
+  for (const i of [0, 1, 2, 3, 4]) assert.deepEqual(net.agents.get(i).mySignature(net.rid, ROLE).seated.map((k) => hex.indexOf(k)), [0, 1, 2, 3, 4, 5, 6], net.trail());
+  await net.run();
+  console.log(`  MEASURED: certificate of ${net.one} at close + ${net.one && net.oneAt / 1000} s`);
+  assert.equal(net.one, '0123478', net.trail());
+  assert.ok(net.oneAt < 120000, 'before the start');
+  for (const i of net.honest) assert.equal(net.stands(i), true, `seat ${i}`);
+});
+
 // Seat 7 comes up two seconds before the close and hands its PRESENT to seats 4, 5 and 6 alone
 test('#6985 a reserve whose PRESENT reached half of the seats before the close: past a silent member all go to the seating with it', async () => {
   let net = null;

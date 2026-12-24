@@ -24,7 +24,7 @@ const verify = (s, m, k) => {
 };
 
 /**
- * dishonest: seat -> answer({ sig, relay, at, asker }) -> { sig, relay } as handed to `asker` at `at` ms after the close
+ * dishonest: seat -> answer({ sig, relay, presents, at, asker }) -> { sig, relay, presents (left away: its own) } as handed to `asker` at `at` ms after the close
  * down: seats that never run; cut(from, to, at): `from` does not reach `to`; agentOf(seat): the seat's build; onVerify(seat, signature, at): each signature a seat checks
  * censusOf(seat): { absent, stalled } node keys (hex), as that seat reads the round's census
  */
@@ -49,8 +49,8 @@ export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = 
     const j = JSON.parse(a.batchJsonOf(u.searchParams.get('rounds').split(',')));
     if (dishonest[to] && j.rounds[h]) {
       const r = j.rounds[h];
-      const said = dishonest[to]({ sig: r.sig[ROLE], relay: (r.relay || {})[ROLE] || [], at: net.at, asker: from });
-      j.rounds[h] = { ...r, sig: { [ROLE]: said.sig ?? null }, relay: { [ROLE]: said.relay ?? [] }, cert: {} };
+      const said = dishonest[to]({ sig: r.sig[ROLE], relay: (r.relay || {})[ROLE] || [], presents: r.presents, at: net.at, asker: from });
+      j.rounds[h] = { ...r, sig: { [ROLE]: said.sig ?? null }, relay: { [ROLE]: said.relay ?? [] }, presents: said.presents ?? r.presents, cert: {} };
     }
     return json(j);
   };
