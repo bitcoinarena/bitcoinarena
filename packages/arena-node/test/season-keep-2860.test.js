@@ -8,6 +8,7 @@ import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { execFile } from 'node:child_process';
+import { ServerResponse } from 'node:http';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -69,8 +70,8 @@ test('#2860 GET /season-rounds and /season are kept 5 minutes: the same bytes 4 
 // Read from all 14 seats, 2,702 of 2,716 RPS rounds (90 days) and 2,620 of 2,666 Up/Down rounds (30 days) agree - the boards differed by
 // which seats answered. A seat's GET /season-rounds read (the store, every round signed) held its loop 3-6 s on seat 7 and took 6-14 s from
 // outside, past the asker's 8 s, whenever its 5-minute keep had run out. A keep past 5 minutes (within 30) is now answered at once and read
-// again behind the answer. Here the store read is made slow (1.5 s): the ask 6 minutes later is answered from the keep in well under that,
-// and the next ask carries the round added since. Date is moved with node:test's mock timers.
+// again behind the answer. Here the store read is made slow (1.5 s) and counted: the ask 6 minutes later is answered from the keep before any
+// read has started, and the next ask carries the round added since. Date is moved with node:test's mock timers.
 test('#3702 a seat answers GET /season-rounds from its keep at once past 5 minutes, and reads again behind the answer', async () => {
   const a = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...opts });
   try {
@@ -90,25 +91,27 @@ test('#3702 a seat answers GET /season-rounds from its keep at once past 5 minut
     writeFreeRound(a.round, N + 1, t0 - HOUR);
     mock.timers.enable({ apis: ['Date'], now: t0 + 6 * 60000 });
     const rounds = (t) => JSON.parse(t).rounds.map((x) => x.roundId);
-    // timed from another process, as a peer asks: this test's own fetch shares the seat's loop, which the read behind the answer then holds
+    // asked from another process, as a peer asks: this test's own fetch shares the seat's loop, which the read behind the answer then holds
     // (into a file: through a pipe, curl would wait on this process's loop to take the body)
     const dir = mkdtempSync(join(tmpdir(), 'k3702-')); let nth = 0;
     const curl = (u) => new Promise((ok, no) => { const f = join(dir, `a${++nth}.json`);
       execFile('curl', ['-s', '-m', '20', '-o', f, '-w', '%{time_total}', u], (e, out) => { if (e) return no(e); ok({ body: readFileSync(f, 'utf8'), ms: Number(out) * 1000 }); }); });
+    // how many reads had started when each answer was ended: a read on the request, or one begun ahead of the answer, counts
+    const readsAtEnd = [], end = ServerResponse.prototype.end;
+    mock.method(ServerResponse.prototype, 'end', function (...args) { readsAtEnd.push(reads); return end.apply(this, args); });
     const stale = await curl(base + q);
     console.log(`#3702 6 min later: answered in ${stale.ms.toFixed(0)} ms (the store read takes 1500 ms), ${rounds(stale.body).length} rounds`);
-    assert.ok(stale.ms < 700, `answered in ${stale.ms.toFixed(0)} ms - the kept rounds, not a read on the request`);
+    assert.deepEqual(readsAtEnd, [0], 'the answer was ended before the store was read');
     assert.deepEqual(rounds(stale.body), rounds(first.body), 'the kept rounds');
     for (let i = 0; i < 100 && reads === 0; i++) await new Promise((r) => setTimeout(r, 50));
     assert.equal(reads, 1, 'read again behind the answer, once');
     mock.timers.setTime(t0 + 6 * 60000 + 61000);   // past the door cache (DOOR_SLOW_CACHE_MS, 60 s), inside the new keep
     const next = await curl(base + q);
-    assert.ok(next.ms < 700, `the next ask is answered from the new read (${next.ms.toFixed(0)} ms)`);
     assert.equal(rounds(next.body).length, rounds(first.body).length + 1, 'the round added since is in it');
     assert.equal(reads, 1, 'no further read');
     // past SEASON_STALE_MS (30 min) nothing that old is handed on: read on the request
     mock.timers.setTime(t0 + 6 * 60000 + 31 * 60000);
     await curl(base + q);
     assert.equal(reads, 2, 'a keep over 30 minutes old is read again before the answer');
-  } finally { mock.timers.reset(); await a.close?.(); }
+  } finally { mock.restoreAll(); mock.timers.reset(); await a.close?.(); }
 });
