@@ -1143,8 +1143,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // WHERE THE PLUGIN STORE KEEPS INSTALLED GAMES (main.js: <db>.plugins), loaded at start; installed
   // networks are kept in its networks/ directory
   pluginsDir = null,
-  // the installed games loadInstalled refused for time only (kanban #7586): asked again while the node runs
+  // the installed games loadInstalled refused for time only (kanban #7586): asked again while the node runs; `lateWait(ms)` stands in
+  // for the pauses
   lateInstalled = [],
+  lateWait = null,
   appDevKeysDir = null,                        //: the game developers' keys its owner installed (app-dev-keys.js, kanban #582) - it signs their apps' new splits
   // THE CHAIN THIS SEAT READS, as its genesis names it ('bitcoin-regtest', 'bitcoin-testnet4'; main.js from ARENA_DONATION_NETWORK):
   // a network package for another chain is refused (network-check.js). Null: this seat takes no network package.
@@ -1832,7 +1834,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   if (ownAdvert) {
     const apps = advertisedAppsCheck(ownAdvert, hosted);
-    if (!apps.ok) throw new Error(apps.why);
+    // kanban #7586: an advertised game that is off for time only is asked again while the node runs, so the node starts without it
+    const late = new Set([...lateInstalled.map((r) => r.id), ...(hosted.late || []).map(({ p }) => toHex(gameIdOf(p.manifest)))]);
+    if (!apps.ok && !apps.notHosted.every((g) => late.has(g))) throw new Error(apps.why);
+    if (!apps.ok) console.error(`[games] this node's advertisement names ${apps.notHosted.map((g) => g.slice(0, 16)).join(', ')}, off for time only: started without, and asked again; it plays no round of it until then`);
     if (apps.unadvertised.length)
       console.error(`[games] hosting ${apps.unadvertised.join(', ')}, which this node's advertisement does not name: not drawn for it until an advertisement update names it`);
   }
@@ -3026,8 +3031,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   let lateAskTimer = null;
   const late = lateGames({ hosted, installed: lateInstalled, verify: verifyEd25519,
     onHosted: (g) => { noteNextblockGames(new Map([[toHex(g.gameId), g]])); keepReplayCores([g]); } });
-  if (late.length) askAgain(late, { wait: (ms) => new Promise((ok) => { lateAskTimer = setTimeout(() => ok(!shuttingDown), ms); lateAskTimer.unref(); }) })
-    .catch((e) => console.error(`[games] asking again: ${e.message}`));
+  const pause = (ms) => new Promise((ok) => { lateAskTimer = setTimeout(() => ok(!shuttingDown), ms); lateAskTimer.unref(); });
+  if (late.length) askAgain(late, { wait: lateWait || pause }).catch((e) => console.error(`[games] asking again: ${e.message}`));
   // THE DONATION SET A ROUND NAMES, AS THIS SIGNER NODE CAN STAND BEHIND IT (M3.2 6e):
   // one of the handed sets whose recipients hash to the id the round's contract
   // names, for the round's network, in force at the round's census height, and
@@ -17086,7 +17091,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // AN ENTRY INTO A ROUND OF A GAME THIS NODE DOES NOT HOST: that round was never stored, and the node
         // says which game, from what it refused at /round or in a series of that game
         { const game = refusedGameOf.get(toHex(contract.roundId));
-          if (game) return text(res, 409, `entry refused: this node does not host game ${game.slice(0, 16)} (§0A.4), the game that round plays`); }
+          if (game && !hosted.has(game)) return text(res, 409, `entry refused: this node does not host game ${game.slice(0, 16)} (§0A.4), the game that round plays`); }
         { const why = offerRefusalOfRound(contract.roundId); if (why) return text(res, 409, `entry refused: ${why}`); }
         { const ob = censusObjections.get(toHex(contract.roundId));
           if (ob) return text(res, 409, `entry refused: that round's census is objected - ${ob.why} (§5A.4)`); }

@@ -71,6 +71,11 @@ function givenTrial(answers) {
   };
   return { trial, times: (tag) => asked.filter((t) => t === tag).length };
 }
+// the late check run here, with the test's trial, instead of in its thread
+const lateHere = async (trial) => {
+  const { checkLate } = await import('../src/late-games.js');
+  return (job) => checkLate(job, { trial });
+};
 
 test('#7586: a game a start refused only for time is asked again while the node runs; one refused for what it is stays refused', async () => {
   const { lateGames, askAgain, LATE_PAUSES_MS, LATE_GAP_MS } = await import('../src/late-games.js');
@@ -83,7 +88,7 @@ test('#7586: a game a start refused only for time is asked again while the node 
   assert.equal(registrations.length, 0);
   assert.deepEqual(refused.filter((r) => r.late).map((r) => r.id).sort(), [held.id, never.id, turns.id].sort());
   const hosted = new Map(), taken = [], waits = [], logs = [];
-  await askAgain(lateGames({ hosted, installed: refused.filter((r) => r.late), verify: verifyEd25519, trial, onHosted: (g) => taken.push(toHex(g.gameId)) }),
+  await askAgain(lateGames({ hosted, installed: refused.filter((r) => r.late), verify: verifyEd25519, check: await lateHere(trial), onHosted: (g) => taken.push(toHex(g.gameId)) }),
     { wait: async (ms) => { waits.push(ms); return true; }, log: (l) => logs.push(l) });
   assert.deepEqual([...hosted.keys()], [held.id]);
   assert.deepEqual(taken, [held.id]);
@@ -108,18 +113,62 @@ test('#7586: the one another game\'s thread held back is asked first; a closing 
   await askAgain(two, { wait: async () => { waited++; return false; }, log: () => {} });
   assert.deepEqual([waited, order.length], [1, 2], 'the node is closing: nothing more is asked');
 
-  const removed = tagged('removed'), taken = tagged('taken');
+  const removed = tagged('removed'), taken = tagged('taken'), during = tagged('during');
   const dir = mkdtempSync(join(tmpdir(), 'w7586-gone-'));
   const at = installPackage(dir, removed.pkg, removed.id);
   installPackage(dir, taken.pkg, taken.id);
-  const { trial, times } = givenTrial({ removed: [SLOW], taken: [SLOW] });
+  installPackage(dir, during.pkg, during.id);
+  const { trial } = givenTrial({ removed: [SLOW], taken: [SLOW], during: [SLOW] });
   const { refused } = await loadInstalled(dir, { verify: verifyEd25519, trial });
-  const hosted = new Map(), logs = [];
-  const games = lateGames({ hosted, installed: refused, verify: verifyEd25519, trial });
+  const hosted = new Map(), logs = [], checked = [];
+  // the operator removes `during` while its check runs, and the check still passes
+  const check = async (job) => { checked.push(job.id); renameSync(job.dir, `${job.dir}.removed-meanwhile`); return { ok: true }; };
+  const games = lateGames({ hosted, installed: refused, verify: verifyEd25519, check });
   renameSync(at, `${at}.removed-by-the-operator`);
   hosted.set(taken.id, {});   // an update or the owner took it meanwhile
   await askAgain(games, { wait: async () => true, log: (l) => logs.push(l) });
-  assert.deepEqual([times('removed'), times('taken')], [1, 1], 'only the start asked');
-  assert.ok(logs.some((l) => l.includes('removed from this seat meanwhile')), logs.join('\n'));
-  assert.equal(hosted.has(removed.id), false);
+  assert.deepEqual(checked, [during.id], 'neither the removed game nor the hosted one is checked');
+  assert.equal(logs.filter((l) => l.includes('removed from this seat meanwhile')).length, 2, logs.join('\n'));
+  assert.deepEqual([...hosted.keys()], [taken.id]);
+});
+
+async function refusedForTime(tag) {
+  const game = tagged(tag);
+  const dir = mkdtempSync(join(tmpdir(), 'w7586-seat-'));
+  const at = installPackage(dir, game.pkg, game.id);
+  const { refused } = await loadInstalled(dir, { verify: verifyEd25519, trial: givenTrial({ [tag]: [SLOW] }).trial });
+  return { game, dir, at, refused };
+}
+
+test('#7586: the late check holds no part of the node\'s thread: its event loop turns while the trial and the load run', async () => {
+  const { checkApart } = await import('../src/late-games.js');
+  const { game, at } = await refusedForTime('apart');
+  let turns = 0, on = true;
+  const turn = () => { turns++; if (on) setImmediate(turn); };
+  setImmediate(turn);
+  const got = await checkApart({ dir: at, id: game.id, parents: [] });
+  on = false;
+  assert.equal(got.ok, true, got.why);
+  // a check on this thread waits with Atomics.wait and answers in microtasks: not one turn
+  assert.ok(turns > 100, `${turns} turns of the loop during the check`);
+});
+
+test('#7586: a seat starts though its advertisement names a game off for time, and lists it at GET /games once it passes', async () => {
+  const { openStore } = await import('../src/store.js');
+  const { serve } = await import('../src/server.js');
+  const { game, dir, refused } = await refusedForTime('wired');
+  const serveWith = (hostedGames, lateWait) => serve(openStore(':memory:'), { port: 0, chain: 'bitcoin-regtest', plugins: [], pluginsDir: dir,
+    lateInstalled: refused, lateWait, ownAdvert: { hostedGames } });
+  await assert.rejects(async () => serveWith([new Uint8Array(32)], () => new Promise(() => {})), /it does not host/);
+  let open;
+  const gate = new Promise((ok) => { open = ok; });
+  const node = await serveWith([Buffer.from(game.id, 'hex')], () => gate);
+  try {
+    const listed = async () => (await (await fetch(`http://127.0.0.1:${node.port}/games`)).json()).games.map((g) => g.id);
+    assert.deepEqual(await listed(), []);
+    open(true);
+    let now = [];
+    for (let i = 0; i < 300 && !now.length; i++) { await new Promise((ok) => setTimeout(ok, 100)); now = await listed(); }
+    assert.deepEqual(now, [game.id]);
+  } finally { await node.close(); }
 });

@@ -2,11 +2,16 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A GAME REFUSED ONLY FOR TIME IS ASKED AGAIN (kanban #7586): a slow or busy machine missed a deadline at start and nothing asked
 // again before the next restart. Each is asked a set number of times with growing pauses, one at a time; a refusal for anything
-// but time ends the asking. A passing game goes into the map the node already serves from, as an update does (server.js adoptPackage).
-import { existsSync } from 'node:fs';
+// but time ends the asking. The check runs in a thread of its own, so rounds the node runs are not held. A passing game goes into the
+// map the node already serves from, as an update does (server.js adoptPackage).
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { hostedPlugins, outOfTime } from './plugins.js';
-import { loadLate } from './plugin-package.js';
+import { loadLate, registrationFromPackage, seatTitleAt } from './plugin-package.js';
+import { sandboxChecked } from './core-sandbox.js';
+import { coreRulesOf } from './plugin-trial.js';
+import { verifyEd25519 } from './ed25519.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { gameIdOf } from '../../arena-protocol/src/manifest.js';
 
@@ -17,28 +22,68 @@ const label = (g) => `${g.name} ${g.id.slice(0, 16)}`;
 const heldBack = (g) => Number(/an earlier trial's core thread/.test(String(g.why)));
 
 /**
+ * THE PART THAT BLOCKS, for a thread of its own: an installed version's whole check ({ dir, id, parents }) as a start makes it, or
+ * the load of handed cores ({ cores }). Answers { ok } or { ok: false, why }.
+ */
+export async function checkLate(job, { trial } = {}) {
+  if (job.cores) {
+    try { for (const core of job.cores) sandboxChecked(core); } catch (e) { return { ok: false, why: `it does not load in its sandbox: ${e.message}` }; }
+    return { ok: true };
+  }
+  const parents = new Map(job.parents);
+  const got = await loadLate(job.dir, job.id, { verify: verifyEd25519, trial, parentOf: (parent) => parents.get(toHex(parent)) || null });
+  return got.registration ? { ok: true } : { ok: false, why: got.why };
+}
+
+/** checkLate in a thread that ends with it: its waits for the core threads and the compile child hold that thread, not the node's. */
+export function checkApart(job) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL(import.meta.url), { workerData: { arenaLateGame: job } });
+    worker.once('message', (m) => { resolve(m); worker.terminate(); });
+    worker.once('error', reject);
+    worker.once('exit', (code) => reject(new Error(`the checking thread ended with ${code} before answering`)));
+  });
+}
+
+if (!isMainThread && workerData && workerData.arenaLateGame) {
+  checkLate(workerData.arenaLateGame).then((m) => parentPort.postMessage(m), (e) => parentPort.postMessage({ ok: false, why: e.message }));
+}
+
+/**
  * The start's late refusals, each { id, name, why, ask }: `installed` as loadInstalled refused them, and what hostedPlugins left out
  * of `hosted`. ask() answers { ok } or { ok: false, why }, or throws the refusal.
  */
-export function lateGames({ hosted, installed = [], verify, trial, onHosted = () => {} }) {
+export function lateGames({ hosted, installed = [], verify, check = checkApart, onHosted = () => {} }) {
+  // on the node's thread: file hashes, signatures and the map. `check` has loaded the cores, so none is loaded here
   const host = (registration) => {
     const id = toHex(gameIdOf(registration.manifest));
-    const game = hostedPlugins([registration], { verify, donors: [...hosted.values()], log: () => {} }).get(id);
+    if (hosted.has(id)) return { ok: true };   // taken meanwhile: an update or the owner
+    const game = hostedPlugins([registration], { verify, donors: [...hosted.values()], log: () => {}, load: () => {} }).get(id);
     hosted.set(id, game);
     onHosted(game);
     return { ok: true };
   };
-  const fromDisk = ({ id, dir, name, why }) => ({ id, name, why, ask: async () => {
-    if (hosted.has(id)) return { ok: true };   // taken meanwhile: an update or the owner
-    if (!existsSync(join(dir, 'package.json'))) return { ok: false, why: 'removed from this seat meanwhile' };
-    const got = await loadLate(dir, id, { verify, trial, parentOf: (parent) => hosted.get(toHex(parent))?.manifest || null });
-    if (!got.registration) return { ok: false, why: got.why };
-    // loadLate waits: asked once more, with no await between this and hosted.set
-    return hosted.has(id) ? { ok: true } : host(got.registration);
-  } });
+  const fromDisk = ({ id, dir, name, why }) => {
+    const removed = () => (existsSync(join(dir, 'package.json')) ? null : { ok: false, why: 'removed from this seat meanwhile' });
+    return { id, name, why, ask: async () => {
+      if (hosted.has(id)) return { ok: true };
+      if (removed()) return removed();
+      const got = await check({ dir, id, parents: [...hosted].map(([k, g]) => [k, g.manifest]) });
+      if (!got.ok) return got;
+      if (removed()) return removed();
+      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+      const { unloaded, ...registration } = await registrationFromPackage(dir, pkg, { title: seatTitleAt(dir), load: false });
+      return host(registration);
+    } };
+  };
   const fromStart = ({ p, why }) => {
     const id = toHex(gameIdOf(p.manifest));
-    return { id, name: p.name, why, ask: async () => (hosted.has(id) ? { ok: true } : host(p)) };
+    return { id, name: p.name, why, ask: async () => {
+      if (hosted.has(id)) return { ok: true };
+      const got = await check({ cores: [...p.cores.values()].map((c) => ({ name: c.name, hash: c.hash, sourceHash: c.sourceHash, url: String(c.url),
+        ...(c.root ? { root: String(c.root) } : {}), ...coreRulesOf(p.manifest) })) });
+      return got.ok ? host(p) : got;
+    } };
   };
   return [...installed.map(fromDisk), ...(hosted.late || []).map(fromStart)];
 }

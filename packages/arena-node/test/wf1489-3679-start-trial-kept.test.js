@@ -82,7 +82,7 @@ test('#3679 a kept mark stands only for the same bytes: another key, or a core c
 const LATE_LOAD = 'the core did not stop within 10000 ms (loading): its thread was ended';
 
 test('#7586: a version a slow start refused is hosted when asked again, and keeps its mark like any other', async () => {
-  const { lateGames, askAgain } = await import('../src/late-games.js');
+  const { lateGames, askAgain, checkLate } = await import('../src/late-games.js');
   const g = version(1, NO_PARENT), dir = mkdtempSync(join(tmpdir(), 'r1h1-late-')), id = toHex(g.gameId);
   const at = installPackage(dir, packageOf(g), id);
   const slow = () => ({ ok: false, cases: 0, why: 'it fails on [0,0]: the core did not stop within 970 ms (decide): its thread was ended, and it is not run again' });
@@ -90,7 +90,7 @@ test('#7586: a version a slow start refused is hosted when asked again, and keep
   assert.equal(refused[0].late, true, refused[0].why);
   assert.equal(existsSync(join(at, TRIAL_MARK_FILE)), false);
   const hosted = new Map();
-  await askAgain(lateGames({ hosted, installed: refused, verify: verifyEd25519, trial: () => ({ ok: true, cases: 9 }) }), { wait: async () => true, log: () => {} });
+  await askAgain(lateGames({ hosted, installed: refused, verify: verifyEd25519, check: (job) => checkLate(job, { trial: () => ({ ok: true, cases: 9 }) }) }), { wait: async () => true, log: () => {} });
   assert.deepEqual([...hosted.keys()], [id]);
   const next = await loadInstalled(dir, { verify: verifyEd25519, trial: () => { throw new Error('the trial ran again'); } });
   assert.equal(next.registrations.length, 1, JSON.stringify(next.refused));
