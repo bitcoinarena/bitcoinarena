@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A FAUCET IN THE TEST'S OWN PROCESS (kanban #7570): openFaucet() of tools/faucet.mjs behind a loopback server, with a clock the test moves. Its
-// files go into `dir`, and it sees only the `env` given here, nothing of process.env. restart() closes it and opens it again on the same files.
+// files go into `dir`, and openFaucet sees only the `env` given here. restart() closes it and opens it again on the same files.
 // Closing or restarting it is the death of a process for what is still out: lncli runs are ended, requests being answered are cut, and no answer of
 // an lncli run or of a fetch (its body read by text, json or arrayBuffer) reaches the closed faucet.
 import { execFile } from 'node:child_process';
@@ -12,6 +12,8 @@ import { openFaucet } from '../tools/faucet.mjs';
 /** `deps`: openFaucet's fetch, execFile and timers, for made-up services; the real ones when left out. */
 export async function faucetFixture(dir, env = {}, deps = {}) {
   const files = { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'), FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_FOUNDING_STATE: join(dir, 'founding-state.json') };
+  // src/feedback-store.js reads this one from the process itself, where a faucet of its own has it
+  if (env.FAUCET_TEAM_HOSTS !== undefined) process.env.FAUCET_TEAM_HOSTS = env.FAUCET_TEAM_HOSTS;
   let ahead = 0, faucet = null;
   const now = () => Date.now() + ahead;
   const out = new Set(), asked = new Set();
