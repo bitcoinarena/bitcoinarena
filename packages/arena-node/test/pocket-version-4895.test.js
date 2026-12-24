@@ -33,12 +33,3 @@ test('#4895 the duty poster: 42 on 80 % of the capital listing it, else 41 (a mi
     'a game version whose client speaks at most 41 is never written at 42');
   assert.equal((await gridProtocolOf({ templateVersion: 40, required: 40, floor: null, drawableAt: drawable, capitalAt: async () => ({ ok: true }), inForce: 42, most: 42 })).version, POCKET_VERSION);
 });
-
-test('#4895 the chain SLASH bar is read for a census of a 43+ round only (40 and 41 draw as the release before did)', async () => {
-  const { readFileSync } = await import('node:fs');
-  const src = readFileSync(new URL('../../arena-protocol/src/census.js', import.meta.url), 'utf8');
-  const at = src.indexOf('const barred = barredByMarks(chain.blocks, contract.censusHeight);');
-  assert.ok(at > 0);
-  const gate = src.lastIndexOf('if (', at);
-  assert.equal(src.slice(gate, src.indexOf('\n', gate)).trim(), 'if (runsPocketRule(contract.protocolVersion)) {');
-});

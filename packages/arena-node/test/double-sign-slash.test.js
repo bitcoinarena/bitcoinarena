@@ -31,6 +31,7 @@ import { entriesForSlash } from '../src/slash-owing.js';
 import { tweakPoint, combine } from '../src/curve.js';
 import { eventStands } from '../src/arbitration-events.js';
 import { stubBitcoind } from './stub-bitcoind.js';
+import { holderDoors } from './arbiter-seats-fixture.js';
 
 const set = arbitrationMembers('regtest');
 const signed = (r, secret) => joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), secret));
@@ -253,11 +254,17 @@ test('the arbitration service, run whole: a true pair is judged, posted and publ
     const dir = mkdtempSync(join(tmpdir(), 'arbiter-986-'));
     try {
       writeFileSync(join(dir, 'cookie'), 'u:p');
-      const state = join(dir, 'state.json');
-      const ran = await new Promise((done) => execFile(process.execPath, [new URL('../tools/arbiter.mjs', import.meta.url).pathname, '--once'],
-        { timeout: 90000, env: { ...process.env, ARENA_ARBITER_NETWORK: 'regtest', ARENA_ARBITER_SEATS: base, ARENA_BITCOIND_URL: chain.url, ARENA_BITCOIND_COOKIE: join(dir, 'cookie'),
+      const service = (seat, state) => new Promise((done) => execFile(process.execPath, [new URL('../tools/arbiter.mjs', import.meta.url).pathname, '--once'],
+        { timeout: 90000, env: { ...process.env, ARENA_ARBITER_NETWORK: 'regtest', ARENA_ARBITER_SEATS: seat, ARENA_BITCOIND_URL: chain.url, ARENA_BITCOIND_COOKIE: join(dir, 'cookie'),
           ARENA_ARBITER_PORT: '0', ARENA_ARBITER_STATE: state, ARENA_ARBITER_LOOKBACK: '20', ARENA_ARBITER_PUBLISH: peer.url, ARENA_APPS: new URL('../../nextblock/plugin/nextblock.js', import.meta.url).href } },
         (err, out, errOut) => done({ err, out: String(out), errOut: String(errOut) })));
+
+      // kanban #6136: a pair pays no player, so no node is asked how the round settled, and one that spoils GET /audit-run holds nothing up
+      let asked = 0;
+      const doors = await holderDoors(w, { audit: () => { asked++; return '{'; } });
+      const state = join(dir, 'state.json');
+      const ran = await service(`${base},${doors.bases[0]}`, state).finally(() => doors.close());
+      assert.equal(asked, 0, ran.out);
       assert.equal(ran.err, null, `${ran.out}\n${ran.errOut}`);
       assert.ok(existsSync(state), `the service kept nothing:\n${ran.out}\n${ran.errOut}`);
       const handled = JSON.parse(readFileSync(state, 'utf8')).handled;

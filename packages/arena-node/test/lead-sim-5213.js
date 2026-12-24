@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+import { skipTo, testNow } from './test-clock.js';
+
 // While a simulation runs, the process's setTimeout and clearTimeout are its own (any build of order-batch.js runs on it unchanged).
 const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
 let running = null;
@@ -67,10 +69,13 @@ export class Simulation {
 
   // every timer left fires in simulated time (up to `ms` more); what is still due after that goes back to the real clock
   async stop(ms = 30000) {
-    await this.advance(ms);
-    running = null;
-    for (const x of this.timers.filter((y) => y.live)) x.real = real.setTimeout(x.fn, Math.max(1, x.at - this.t), ...x.args);
-    this.timers = [];
+    try {
+      await this.advance(ms);
+    } finally {
+      running = null;
+      for (const x of this.timers.filter((y) => y.live)) x.real = real.setTimeout(x.fn, Math.max(1, x.at - this.t), ...x.args);
+      this.timers = [];
+    }
   }
 }
 
@@ -127,4 +132,28 @@ export function network(sim, nodes, { latencyMs = 1, serviceMs = {}, delay = () 
   });
   for (const d of nodes) { d.orderBook.fetcher = (u, o) => route(d, u, o); d.orderBook.now = sim.now; }
   return { restore: () => { for (const [d, f, n] of saved) { d.orderBook.fetcher = f; d.orderBook.now = n; } } };
+}
+
+export async function simulateLeads(fixture, run) {
+  const { w, B, k } = fixture;
+  const sim = new Simulation(testNow()).start();
+  const net = network(sim, w.nodes, CALIBRATED);
+  const at = async (ms) => {
+    const delay = ms - sim.now();
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+  };
+  try {
+    await sim.until(run({
+      ...fixture, at, now: sim.now,
+      untilCutoff: (batch) => at((batch + 1) * B + 20),
+      since: () => sim.now() - (k + 1) * B,
+    }));
+  } finally {
+    try {
+      await sim.stop();
+    } finally {
+      net.restore();
+      skipTo(sim.now() + 1);
+    }
+  }
 }
