@@ -4,13 +4,14 @@
 // headers and real transaction bytes; the witnesses carry the leaves and no signature, which a census leaves to Bitcoin.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { schnorr } from '@noble/curves/secp256k1.js';
 import { bondTransaction } from '../../arena-protocol/tools/bond.js';
 import { chainOf } from '../../arena-protocol/tools/chainview.js';
 import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
-import { fallbackLeaf, releaseLeaf, returnLeaf, slashStartLeaf } from '../../arena-protocol/src/bond-script.js';
+import { bond3OutputKey, fallbackLeaf, releaseLeaf, returnLeaf, slashStartLeaf } from '../../arena-protocol/src/bond-script.js';
 import { CENSUS_KEY_HELD_SEC, censusHoldsSpent, censusKeysHeld, censusRunsHeld, keysOfHolds } from '../../arena-protocol/src/census-key-held.js';
 import { chainFactsAt, chainViewOf, holdOfStart } from '../../arena-protocol/src/census.js';
-import { censusKeyPlan } from '../../arena-protocol/src/census-key.js';
+import { censusKeyContract, censusKeyPlan } from '../../arena-protocol/src/census-key.js';
 import { slashEscrowOutput } from '../../arena-protocol/src/slash-release.js';
 import { SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
 import { holdClocksOf } from '../../arena-protocol/src/slash-presig.js';
@@ -20,6 +21,8 @@ import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { openArenaIndex } from '../src/arena-index.js';
 import { tweakPoint } from '../src/curve.js';
+import { censusOfView } from '../src/roster.js';
+import { spentHoldsOf, startedIn } from '../src/slash-starts.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const clocks = holdClocksOf(NETWORK_ID_REGTEST), NODE = b32(0x11), OWNER = b32(0x22), KEY = b32(0x33), KEY_HEX = toHex(KEY), VALUE = 1_000_000n;
@@ -122,6 +125,30 @@ test('each spent hold that still names its key is named by its start, as the cen
   assert.deepEqual([keysOfHolds(spentAt(SPENT + 4)), heldAt(view, SPENT + 4)], [{ [KEY_HEX]: 2 }, 2]);
   const t4 = mined(slash(1, 'release', [underKey], { network: 'testnet4' })), on = (versions) => censusHoldsSpent(t4, { entries: nodes(versions, versions), height: SPENT, network: 'testnet4', clocks, tweakPoint }).length;
   assert.deepEqual([censusHoldsSpent(chain({}), { height: LAST, network: 'regtest', clocks, tweakPoint }), on([25, 42, 44]), on([25, 42])], [[], 1, 0], 'none on a chain without a slash, and none in a census below 44');
+});
+
+test('a seat takes the named starts under a census key that stands: every start the census of its own block shows started is among them, under an older key too, and a stranger\'s under a key of his own is not', () => {
+  const pk = (n) => schnorr.getPublicKey(b32(n)), [older, newer, own] = [0x33, 0x34, 0x35].map(pk), CONF = 6, tip = FIRST + 40;
+  const standing = [{ epoch: 0, publicKey: older, height: 0 }, { epoch: 1, publicKey: newer, height: FIRST + 20 }];
+  /** A bond of a node of its own under `censusKey`, whose output key is the one its advertisement gives, with its start and the spend of its hold. */
+  const slashed = (n, censusKey) => {
+    const nodeKey = pk(0x60 + n), ownerKey = pk(0x70 + n), bondMaturity = 760;
+    const bond = bondTransaction({ nodePubkey: nodeKey, operatorId: 'op', protocolVersions: [22], hostedGames: [NEXTBLOCK_GAME_ID], roles: ['game'], endpoint: 'ws://node', region: 'eu-west', capacityClass: 1, softwareHash: b32(2),
+      settlementCapabilities: 0, lightningCapabilities: 0, bondTxid: b32(0), bondVout: 0, bondScriptTemplateVersion: 3, bondMaturityHeight: bondMaturity, censusKey, ownerPubkey: ownerKey, payoutPubkey: b32(3), guardianOf: [],
+      timestamp: 1788700000000n, guardianCapable: false, guardianEndpoint: '' },
+    { previousTxid: b32(n), value: Number(VALUE), network: 'regtest', outputKey: bond3OutputKey({ nodeKey, ownerKey, censusKey, bondMaturity }, { tweakPoint }).outputKey });
+    const start = spend(bond, 0, slashStartLeaf(nodeKey, censusKey), [taproot(0x70 + n)], { value: VALUE });
+    return { bond, start, ended: spend(start, 0, leaves.release, [taproot(0x61)]), id: toHex(txidOf(start)) };
+  };
+  // the first bond names the key that stood when it was made and is not the newest now; the second the newest; the third a key that never stood
+  const [first, second, strangers] = [slashed(1, older), slashed(2, newer), slashed(3, own)], startAt = new Map([[first.id, FIRST + 12], [second.id, FIRST + 29], [strangers.id, FIRST + 12]]);
+  const view = chain({ [FIRST + 1]: [first.bond, strangers.bond], [FIRST + 12]: [first.start, strangers.start], [FIRST + 15]: [first.ended, strangers.ended], [FIRST + 22]: [second.bond], [FIRST + 29]: [second.start], [FIRST + 32]: [second.ended] }, tip);
+  const census = (height, keys = standing) => { const c = censusOfView(view, censusKeyContract({ networkId: NETWORK_ID_REGTEST, network: 'regtest', height, censusConfirmations: CONF }), { standingKeys: keys }); assert.equal(c.ok, true, c.why); return c; };
+  const walk = censusHoldsSpent(view, { entries: census(tip).entries, height: tip, network: 'regtest', clocks, tweakPoint });
+  assert.deepEqual(walk.map((h) => [h.txid, h.height]).sort(), [...startAt].sort(), 'the walk names all three: it reads no key list');
+  const shown = [...startAt].filter(([id, height]) => startedIn(census(height)).some((e) => e.hold.txid === id)).map(([id]) => id), taken = (keys) => spentHoldsOf({ heldStarts: walk }, keys).map((x) => toHex(fromHex(x.start).reverse())).sort();
+  assert.deepEqual([shown.sort(), taken(standing)], [[first.id, second.id].sort(), [first.id, second.id].sort()], 'what the census of each start\'s block shows started is what the seat takes, no more and no less');
+  assert.deepEqual([taken(standing.slice(0, 1)), startedIn(census(FIRST + 29, standing.slice(0, 1)))], [[first.id], []], 'and a seat that has not read the newer key yet takes what its own census of that block would show');
 });
 
 test('a seat that reads its census from its index names the same keys at every height, through each spend of an escrow, two of them in one block', () => {

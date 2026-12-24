@@ -38,11 +38,11 @@ const txOf = (inputs, outputs, witnesses = inputs.map(() => [new Uint8Array(64)]
  * `scanned`: how far the seat's scan of the census keys has come; `out`: [{ node, from, to }], the blocks at which a node's newest advertisement says serving = false; `noIndex`: its
  * node has no transaction index, so a transaction is found in the 12 blocks below where it is looked for alone; `undo`: its node names what the inputs of a block's transactions spent;
  * `over`: the starts whose slash is long over (its hold spent more than 31 days ago and its escrow closed), which no census names any more; `oldKept`: the censuses are as a build
- * before `heldStarts` kept them; `noCensus`: the blocks whose census does not read.
+ * before `heldStarts` kept them; `noCensus`: the blocks whose census does not read; `standing`: the census keys that stand on it, as the seat's scan of them reads.
  */
 function chainAt(height) {
   const blocks = [], c = {
-    first: height + 1, get tip() { return height + blocks.length; }, read: [], pruned: null, prunedBelow: Infinity, scanned: Infinity, out: [], noIndex: false, undo: false, over: new Set(), oldKept: false, noCensus: new Set(),
+    first: height + 1, get tip() { return height + blocks.length; }, read: [], pruned: null, prunedBelow: Infinity, scanned: Infinity, out: [], noIndex: false, undo: false, over: new Set(), oldKept: false, noCensus: new Set(), standing: [{ epoch: 0, publicKey: census.key, height: 0 }],
     mine: (...txs) => { blocks.push(txs); return c.tip; }, skip: (to) => { while (c.tip < to) c.mine(); }, back: (n) => blocks.splice(-n),
     all: (to = c.tip) => blocks.flatMap((txs, i) => txs.map((t) => ({ ...t, height: height + 1 + i }))).filter((t) => t.height <= to),
     spender: (txid, vout, to) => c.all(to).find((t) => t.tx.inputs.some((i) => display(i.previousTxid) === txid && i.previousVout === vout)),
@@ -53,36 +53,36 @@ function chainAt(height) {
   };
   return c;
 }
-/** A bond, and the starts of it: each filer's has its own fee coin, so its own txid. */
-const bondOf = (n, node = person(40 + n)) => {
+/** A bond under the census key `key`, and the starts of it: each filer's has its own fee coin, so its own txid. */
+const bondOf = (n, node = person(40 + n), key = census) => {
   const made = txOf([[toHex(b32(0xc0 + n)), 0]], [{ value: 1n, script: p2tr(1) }, { value: BOND, script: p2tr(0x74) }]), proofBytes = Uint8Array.of(7, 7, n), proofId = taggedHash('ARENA/v1/SlashProof', proofBytes);
   const startBy = (filer) => {
     const coin = txOf([[toHex(b32(0xd0 + filer)), n]], [{ value: 700n, script: p2tr(0x73) }]);
     const start = txOf([[made.txid, 1], [coin.txid, 0]], [{ value: BOND, script: p2tr(0x75) }, arbitrationCommitment(proofId, 100, new TextEncoder().encode('arena'))],
-      [[new Uint8Array(64), new Uint8Array(65), slashStartLeaf(node.key, census.key), new Uint8Array(65)], [new Uint8Array(64)]]);
+      [[new Uint8Array(64), new Uint8Array(65), slashStartLeaf(node.key, key.key), new Uint8Array(65)], [new Uint8Array(64)]]);
     return { ...start, coin };
   };
-  return { n, node, made, proofBytes, proofId, startBy };
+  return { n, node, key, made, proofBytes, proofId, startBy };
 };
 const spendHold = (start) => txOf([[start.txid, 0]], [{ value: BOND - 500n, script: p2tr(0x76) }]);
 
 /**
- * Seats beside one chain. `censusAt(h)` is the census main.js keeps of a block: each bond unspent or started at that height, among `entries`, or among `excluded` while its node says
- * serving = false, and `heldStarts` the start of each bond whose hold is spent by then and whose slash is not `over`; `startsIn` what main.js lists off whole blocks. The started bonds
- * are read by the seat's own startedIn and the open slashes by its own spentHoldsOf, each behind its own gate of the scan (server.js).
+ * Seats beside one chain. `censusAt(h)` is the census main.js keeps of a block: each bond under a census key that stands, unspent or started at that height, among `entries`, or among `excluded` while its node says
+ * serving = false, and `heldStarts` the start of each bond, under whatever key, whose hold is spent by then and whose slash is not `over`; `startsIn` what main.js lists off whole
+ * blocks. The started bonds are read by the seat's own startedIn and the open slashes by its own spentHoldsOf over the keys that stand, each behind its own gate of the scan (main.js, server.js).
  */
 function seatsOn(c, bonds, { seats = range(3).map((i) => person(1 + i)), doors = new Map(), store = () => new DatabaseSync(':memory:') } = {}) {
   const urlOf = (k) => `http://seat-${k}`, runs = new Map(), dbs = new Map(), asked = [], logs = [], censusReads = [], listed = [];
   const censusAt = (h) => {
-    const stand = bonds.flatMap(({ made, node }) => {
-      if (!c.all(h).some((t) => t.txid === made.txid)) return [];
+    const stand = bonds.flatMap(({ made, node, key }) => {
+      if (!c.all(h).some((t) => t.txid === made.txid) || !c.standing.some((k) => toHex(k.publicKey) === key.hex)) return [];
       const by = c.spender(made.txid, 1, h), hold = by && !c.spender(by.txid, 0, h) && by.tx.outputs[0].value === BOND ? { txid: toHex(by.tx.txid), vout: 0, height: by.height } : null;
       return by && !hold ? [] : [{ pubkey: node.key, txid: made.tx.txid, vout: 1, bondSats: String(BOND), script: p2tr(0x74), ...(hold ? { hold } : {}), advert: { bondScriptTemplateVersion: 3, censusKey: census.key, ownerPubkey: node.key, bondMaturityHeight: 600 } }];
     });
     const out = (e) => c.out.some((o) => o.node.hex === toHex(e.pubkey) && o.from <= h && h <= o.to);
-    const heldStarts = bonds.flatMap(({ made }) => {
+    const heldStarts = bonds.flatMap(({ made, key }) => {
       const by = c.all(h).some((t) => t.txid === made.txid) && c.spender(made.txid, 1, h);
-      return by && by.tx.outputs[0].value === BOND && c.spender(by.txid, 0, h) && !c.over.has(by.txid) ? [{ key: toHex(census.key), txid: toHex(by.tx.txid), height: by.height }] : [];
+      return by && by.tx.outputs[0].value === BOND && c.spender(by.txid, 0, h) && !c.over.has(by.txid) ? [{ key: key.hex, txid: toHex(by.tx.txid), height: by.height }] : [];
     });
     return { ...(c.oldKept ? {} : { heldStarts }), entries: [...stand.filter((e) => !out(e)), ...[...seats.map((s) => s.key), ...[...doors.keys()].map(fromHex)].map((key) => ({ pubkey: key, txid: b32(1), vout: 0, bondSats: String(BOND), advert: {} }))],
       excluded: stand.filter(out).map((e) => ({ ...e, step: 'update', why: 'the newest update of that node says serving = false' })) };
@@ -99,7 +99,7 @@ function seatsOn(c, bonds, { seats = range(3).map((i) => person(1 + i)), doors =
     if (!dbs.has(p.hex)) dbs.set(p.hex, store());
     runs.set(p.hex, createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db: dbs.get(p.hex), tweakPoint, tipHeight: async () => c.tip, entriesAtTip: async () => censusAt(c.tip).entries,
       startedAtTip: async () => startedIn(censusAt(c.tip)), startedAt: whereScanned(() => c.scanned, async (h) => { censusReads.push(h); return c.noCensus.has(h) ? null : startedIn(censusAt(h)); }),
-      spentAtTip: async () => whereScanned(() => c.scanned, async (h) => spentHoldsOf(censusAt(h)))(c.tip),
+      spentAtTip: async () => whereScanned(() => c.scanned, async (h) => spentHoldsOf(censusAt(h), c.standing))(c.tip),
       startsIn: async (from, to) => { listed.push([from, to]); if (c.pruned && from < c.prunedBelow) throw new Error(c.pruned); return startsAmong(c.all(to).filter((t) => t.height >= from)); },
       rawTx: c.rawTx, prevoutsOf: c.prevoutsOf, txOut: c.txOut, unspent: async (t, v) => !!(await c.txOut(t, v)), spenderOf: c.spenderOf,
       fetchProof: async (id) => bonds.find((b) => toHex(b.proofId) === toHex(id))?.proofBytes ?? null, judge: Object.assign(async () => ({ verdict: null, why: 'not judged here' }), { read: () => ({ ok: true, roundId: ROUND, contract: { censusHeight: 90 } }) }),
@@ -322,8 +322,9 @@ test('a seat that was down for the blocks in which a hold was started and spent 
 });
 
 test('a census kept before it named the open slashes says nothing of them, which is not that there are none: the seat asks again and reads the start once a census names it', async () => {
-  assert.deepEqual([spentHoldsOf({ entries: [] }), spentHoldsOf({ entries: [], heldStarts: [] }), spentHoldsOf({ heldStarts: [{ key: 'aa', txid: `01${'00'.repeat(31)}`, height: 7 }] })],
-    [null, [], [{ start: `${'00'.repeat(31)}01`, height: 7 }]]);
+  const stands = [{ epoch: 0, publicKey: fromHex('aa'), height: 0 }], names = (key) => ({ heldStarts: [{ key, txid: `01${'00'.repeat(31)}`, height: 7 }] });
+  assert.deepEqual([spentHoldsOf({ entries: [] }, stands), spentHoldsOf({ entries: [], heldStarts: [] }, stands), spentHoldsOf(names('aa'), stands), spentHoldsOf(names('ab'), stands), spentHoldsOf({ entries: [] }, [])],
+    [null, [], [{ start: `${'00'.repeat(31)}01`, height: 7 }], [], null], 'under a key that stands, and not known is not known whatever stands');
   const { c, w, first, second, rows } = missed(new Map(), { over: false });
   c.oldKept = true;
   for (let i = 0; i < 2; i++) await w.pass();
@@ -331,6 +332,19 @@ test('a census kept before it named the open slashes says nothing of them, which
   c.oldKept = false;
   await w.pass();
   assert.deepEqual([rows(), w.censusReads], [inOrder([first.txid, 110, RID], [second.txid, 112, RID]), [110]], 'the same tip, read again: what did not say is not remembered as none');
+});
+
+test('a hundred starts a stranger made under a key of his own cost a seat no census: the tip\'s census names them, and the seat takes the starts under a census key that stands on its chain alone', async () => {
+  const c = chainAt(100), stranger = person(77), fakes = range(100).map((i) => bondOf(10 + i, person(150), stranger)), bond = bondOf(1), first = bond.startBy(1), late = person(20);
+  const starts = fakes.map((f) => f.startBy(1));
+  c.mine(bond.made, first.coin, ...fakes.map((f) => f.made), ...starts.map((x) => x.coin)); c.skip(109);
+  starts.forEach((x, i) => c.mine(x, ...(i ? [spendHold(starts[i - 1])] : [])));
+  c.mine(spendHold(starts.at(-1))); c.skip(214); c.mine(first); c.mine(spendHold(first)); c.skip(230);
+  const w = seatsOn(c, [...fakes, bond], { seats: [late] });
+  assert.deepEqual([w.censusAt(230).heldStarts.length, new Set(w.censusAt(230).heldStarts.map((x) => x.height)).size, range(100).flatMap((i) => startedIn(w.censusAt(110 + i)))], [101, 101, []],
+    'a hundred blocks with a start that started no bond the census counts, before the true one');
+  await w.pass();
+  assert.deepEqual([w.rows(late), w.censusReads, w.listed], [[[first.txid, 215, RID]], [215], []], 'one pass and one census: of the true start\'s block');
 });
 
 test('the tip\'s census is not asked for its open slashes before the scan of the census keys is at the tip: such a census leaves out bonds, and what it names is not all there is', async () => {
@@ -498,6 +512,19 @@ test('the tip\'s census is asked for its open slashes once at a tip; one it cann
   said.open = [T];
   await s.readMissed(1004);
   assert.deepEqual([s.held(), s.tips.length], [[S.start, not.start, T.start], 9], 'and at that same tip the start is read once it does say');
+});
+
+test('what a block\'s census does not show is remembered only once that block is 6 deep: a start named on one branch, its block read on another, is read when the chain is back', async () => {
+  for (const [tip, read] of [[113, true], [1000, false]]) {
+    const T = at(1, 110), shown = [T];
+    let asked = 0;
+    const s = lister({ chain: [], shown, open: () => { if (!asked++) shown.length = 0; return [T]; } });   // the first time, the chain moves between the tip's census and the block's
+    await s.readMissed(tip);
+    assert.deepEqual([s.held(), s.censuses], [[], [110]], 'the other branch\'s block 110 has no such start');
+    shown.push(T);
+    await s.readMissed(tip + 1);
+    assert.deepEqual([s.held(), s.censuses], read ? [[T.start], [110, 110]] : [[], [110]], `at tip ${tip}: ${read ? 'a reorg can still bring it back, so it is asked again' : 'six deep is final, as for every other read of a slash'}`);
+  }
 });
 
 test('whole blocks are read for a start by its leaf: the start and what has its shape, nothing else', () => {

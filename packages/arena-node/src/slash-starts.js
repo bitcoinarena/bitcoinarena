@@ -48,8 +48,17 @@ export const whereScanned = (scannedTo, read) => async (height) => { const to = 
  * THE SLASHES A CENSUS SHOWS STILL OPEN, BY THEIR STARTS, [{ start, height }]: the bonds whose hold is spent while its key is still named (arena-protocol census-key-held.js
  * censusHoldsSpent, kept beside the census as `heldStarts`). No census shows such a bond among its started ones any more, and a seat with no row of it would never look for it. NULL FOR A
  * CENSUS KEPT BEFORE IT CARRIED THEM: that census says nothing of open slashes, which is not that there are none.
+ *
+ * ONLY UNDER A CENSUS KEY THAT STANDS, `standing` the scan's list [{ publicKey }]. The walk names every bond spent through a start leaf, and anybody can make a bond, a start and a spend
+ * under a key of their own: a census of that block for each, to learn that it started none. A bond the census of its block counts names a key that stood at its confirmation
+ * (census-key.js bondNamesStandingKey), a key that stands leaves the list only with its block, and a reshare keeps the public key: so no start the census shows is left out here.
+ * Read only where the scan is at that census (server.js): before, the list is short of keys.
  */
-export const spentHoldsOf = (census) => (Array.isArray(census.heldStarts) ? census.heldStarts.map((h) => ({ start: display(h.txid), height: h.height })) : null);
+export function spentHoldsOf(census, standing) {
+  if (!Array.isArray(census.heldStarts)) return null;
+  const keysThatStand = new Set(standing.map((k) => toHex(k.publicKey)));
+  return census.heldStarts.filter((h) => keysThatStand.has(h.key)).map((h) => ({ start: display(h.txid), height: h.height }));
+}
 
 /**
  * Made by slash-release-run.js with its reads. `startsIn(from, to)` the transactions of a start's shape in those blocks of this seat's own chain, [{ start, height }], throwing while it cannot
@@ -118,7 +127,7 @@ export function createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn = 
   const found = new Map();                        // a listed start with neither a row nor an end here -> its block, until this seat's census of that block has said whether it started a bond
   const unread = new Set();                       // those of `found` this seat could not read when it tried
   const cannot = 'its scan of the census keys has not come that far, or its Bitcoin node does not hand out that block';
-  const notStarted = new Map();                   // a start the census of its block did not show as a started bond -> that block: the tip's census naming it there again costs no census more
+  const notStarted = new Map();                   // a start the census of its block, 6 deep, did not show as a started bond -> that block: the tip's census naming it there again costs no census more
   let tipTaken = null;                            // the tip whose census last said which slashes are open
 
   /**
@@ -175,7 +184,7 @@ export function createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn = 
         const e = started && started.find((x) => display(x.hold.txid) === start);
         if (e && !known(start)) await readStart(e).catch(() => null);
         found.delete(start);
-        if (started && !e) notStarted.set(start, height);
+        if (started && !e && tip - height >= DEEP_BLOCKS) notStarted.set(start, height);   // less deep, a reorg can still put the start into that block
         if (started && (!e || known(start))) { unread.delete(start); continue; }
         if (!unread.has(start)) log(`[slash] this seat cannot read the slash start ${start.slice(0, 16)} of block ${height} yet (${cannot}): until it can, it signs no table and no closing of a round of that time`);
         unread.add(start);

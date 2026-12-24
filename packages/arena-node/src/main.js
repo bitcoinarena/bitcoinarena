@@ -964,8 +964,9 @@ if (url) {
       // THE STARTED BONDS OF THAT CENSUS, ALSO THOSE IT LEFT OUT FOR WHAT THEIR NODES SAY (kanban #6134, slash-starts.js startedIn): the same census, read for the bond
       const censusStartedAt = async (height) => { const census = await keyCensusAt(height); return census ? startedIn(census) : null; };
       const censusNamedAt = async (height) => { const census = await keyCensusAt(height); return census ? { ...census.heldKeys, ...census.namedKeys } : null; };
-      // THE SLASHES STILL OPEN AT THAT CENSUS, BY THEIR STARTS (kanban #6134, slash-starts.js spentHoldsOf): what a seat with no row of one finds it by
-      const censusSpentAt = async (height) => { const census = await keyCensusAt(height); return census ? spentHoldsOf(census) : null; };
+      // THE SLASHES STILL OPEN AT THAT CENSUS, BY THEIR STARTS (kanban #6134, slash-starts.js spentHoldsOf): what a seat with no row of one finds it by. Those under a census key
+      // that stands alone: a stranger's start under a key of his own is none
+      const censusSpentAt = async (height) => { const census = await keyCensusAt(height); return census ? spentHoldsOf(census, censusKeyScan.standing()) : null; };
       censusKeyScan = createCensusKeyScan({ store: new CensusKeyStore(db), network: net, networkId, firstHeight: here, foundingWindow, censusConfirmations, censusKey0, tipHeight, blockHashAt,
         // THE VIEWS' BLOCKS, AND THEIR MINUTE AFTER A FAILED READ (kanban #925 part 2): the scan takes a block from blocksKept or reads it into it, and reads none
         // within a minute of a failed block read, as every census read holds (blocksFailedAtMs); since regtest's scan starts at block 0 (645f4f62a) it read every
