@@ -1,7 +1,7 @@
 ---------------------------- MODULE SeatingPast ----------------------------
 \* Past the silent grace the honest seats leave the members that do not sign (kanban #6984, #6985). README.md says what is left out and which code
 \* each action is.
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
   Drawn,          \* the drawn seats, numbered in draw order
@@ -32,11 +32,14 @@ VARIABLES
 
 vars == <<cur, mine, due, sg, old, made, waits>>
 
+\* The(e): e itself. TLC works out an operator's argument or a LET again at each use; a value bound as `The({f(x) : x \in {TLCEval(e)}})` once.
+The(s) == CHOOSE x \in s : TRUE
+
 Honest == Drawn \ (Dishonest \cup Down)
 Held == Drawn \ Down
 Rank(k, s) == Cardinality({x \in s : x <= k})
 First(of) == {k \in of : Rank(k, of) <= Slots}
-S == First(Held)
+S == TLCEval(First(Held))
 At(s, n) == CHOOSE k \in s : Rank(k, s) = n
 Before(a, b) == a # b /\ Cardinality(b) >= Cardinality(a) /\ \A n \in 1..Cardinality(a) : At(b, n) <= At(a, n)
 Lowest(s) == CHOOSE x \in s : \A y \in s : y <= x
@@ -50,20 +53,20 @@ Init ==
   /\ made = {}
   /\ waits = 0
 
-Signers(s, g) == {x[1] : x \in {y \in g : y[2] = s}}
-Lacks(i, s, g) == {k \in s \ {i} : <<k, s>> \notin g \/ <<k, s>> \in Bare}
+Signers(s, g) == TLCEval({x[1] : x \in {y \in g : y[2] = s}})
+Lacks(i, s, g) == TLCEval({k \in s \ {i} : <<k, s>> \notin g \/ <<k, s>> \in Bare})
 
 \* ---- what a tick reads: each peer's own signatures, and those it hands on over the seatings it signed
 HandsOn(p) == {x \in sg[p] : x[1] = p \/ (IF Rule \notin {"base", "blind"} THEN x[2] \in mine[p] ELSE x[2] = cur[p])}
 Reads(i, x, p) == mine[i] = {} \/ x[2] = cur[i] \/ (x[2] \in mine[i] /\ Rule # "base") \/ x = <<p, cur[p]>>
-Heard(i) == sg[i] \cup UNION {{x \in HandsOn(p) : Reads(i, x, p)} : p \in Honest \ {i}}
+Heard(i) == TLCEval(sg[i] \cup UNION {{x \in HandsOn(p) : Reads(i, x, p)} : p \in Honest \ {i}})
 
 \* ---- keepSig: of a signer's first signatures (no justification: over S, or over itself alone) one is kept, and each over a seating signed here
 Plain(x) == x[2] \in {S, {x[1]}}
 Keep(i, g, own) ==
-  LET plain(k) == {x \in g : x[1] = k /\ Plain(x)}
+  LET plain(k) == TLCEval({x \in g : x[1] = k /\ Plain(x)})
       one(k) == IF {x \in plain(k) : x \in sg[i]} # {} \/ plain(k) = {} THEN {} ELSE {CHOOSE x \in plain(k) : x[2] \in own \/ \A y \in plain(k) : y[2] \notin own}
-  IN sg[i] \cup {x \in g : ~Plain(x) \/ (Rule # "first" /\ x[2] \in own)} \cup UNION {one(k) : k \in Drawn}
+  IN TLCEval(sg[i] \cup {x \in g : ~Plain(x) \/ (Rule # "first" /\ x[2] \in own)} \cup UNION {one(k) : k \in Drawn})
 
 \* ---- 70bc968ee5: canNeverStand names a #738 reason first and the silent step only without one
 BaseTo(i, g) ==
@@ -80,58 +83,62 @@ Higher(s, t) == Cardinality(s) > Cardinality(t) \/ (Cardinality(s) = Cardinality
 Top(i) == CHOOSE s \in mine[i] : \A t \in mine[i] \ {s} : Higher(s, t)
 Omitted(s) == {k \in Held \ s : k < Lowest(s)}
 RECURSIVE Path(_, _, _, _)
+Late(i, g, s, missing, k) == \E m \in s \ {i} : m < k /\ (m \in missing \/ (Rule # "hurry" /\ <<m, s>> \in g \ old[i]))
+Onward(i, g, s, gone, less, to) ==
+  IF s # Top(i) /\ Cardinality(less \ Omitted(Top(i))) > Slots - Threshold THEN [to |-> s, gone |-> gone]
+  ELSE IF i \notin to \/ Cardinality(to) < Threshold THEN [to |-> {}, gone |-> gone]
+  ELSE Path(i, g, to, less)
+Leaving(i, g, s, gone, lack) ==
+  IF lack = {} THEN [to |-> s, gone |-> gone]
+  ELSE The({The({Onward(i, g, s, gone, less, to) : to \in {TLCEval(First(Held \ less))}}) : less \in {TLCEval(gone \cup lack)}})
 Path(i, g, s, gone) ==
-  LET missing == IF s \in due[i] THEN Lacks(i, s, g) ELSE {}
-      late(k) == \E m \in s \ {i} : m < k /\ (m \in missing \/ (Rule # "hurry" /\ <<m, s>> \in g \ old[i]))
-      lack == {k \in missing : k \in S \/ ~late(k)}
-      to == First(Held \ (gone \cup lack))
-  IN IF lack = {} \/ (s # Top(i) /\ Cardinality((gone \cup lack) \ Omitted(Top(i))) > Slots - Threshold) THEN [to |-> s, gone |-> gone]
-     ELSE IF i \notin to \/ Cardinality(to) < Threshold THEN [to |-> {}, gone |-> gone]
-     ELSE Path(i, g, to, gone \cup lack)
+  The({The({Leaving(i, g, s, gone, lack) : lack \in {TLCEval({k \in missing : k \in S \/ ~Late(i, g, s, missing, k)})}})
+       : missing \in {TLCEval(IF s \in due[i] THEN Lacks(i, s, g) ELSE {})}})
 \* silentStep: a seating signed has a member that did not sign it and that `t` leaves out
 Excused(i, t, g) == t \in mine[i] \/ \E s \in mine[i] : Lacks(i, s, g) \ t # {}
 Others(i, t, g) == Cardinality(Signers(t, g) \ {i})
 Most(all, n(_)) == CHOOSE t \in all : \A u \in all : n(u) <= n(t)
-CodeTo(i, g) ==
-  LET p == Path(i, g, Top(i), Omitted(Top(i)))
-      leads(t) == Others(i, t, g) >= Lead
-      known == {t \in {x[2] : x \in g} : /\ i \in t /\ t \subseteq Held /\ Excused(i, t, g)
-                                        /\ t \cap (IF leads(t) THEN p.gone \ Omitted(Top(i)) ELSE p.gone) = {}}
-      led == {t \in known \ mine[i] : leads(t)}
+Known(i, g, p) ==
+  {t \in {x[2] : x \in g} : /\ i \in t /\ t \subseteq Held /\ Excused(i, t, g)
+                           /\ t \cap (IF Others(i, t, g) >= Lead THEN p.gone \ Omitted(Top(i)) ELSE p.gone) = {}}
+Taken(i, g, p, known) ==
+  LET led == {t \in known \ mine[i] : Others(i, t, g) >= Lead}
       n(t) == Others(i, t, g)
       all(t) == Cardinality(Signers(t, g))
   IN IF p.to \in mine[i] /\ Lacks(i, p.to, g) = {} THEN p.to
      ELSE IF led # {} THEN Most(led, n)
      ELSE IF p.to # {} THEN p.to
      ELSE IF known # {} THEN Most(known, all) ELSE cur[i]
+CodeTo(i, g) == The({The({Taken(i, g, p, known) : known \in {TLCEval(Known(i, g, p))}}) : p \in {TLCEval(Path(i, g, Top(i), Omitted(Top(i))))}})
 
 \* ---- joinLate: a reserve signs the seating every other member of it signed, or Quorum others when it lacks only reserves ranked below
+Unsigned(i, t, g) == t \ ({i} \cup Signers(t, g))
+Joins(i, t, g) == The({lacks = {} \/ (Others(i, t, g) >= Quorum /\ \A k \in lacks : k > i) : lacks \in {Unsigned(i, t, g)}})
 JoinTo(i, g) ==
-  LET lacks(t) == t \ ({i} \cup Signers(t, g))
-      all == {t \in {x[2] : x \in g} : /\ i \in t /\ t \subseteq Held /\ Cardinality(t) >= Threshold
-                                        /\ lacks(t) = {} \/ (Others(i, t, g) >= Quorum /\ \A k \in lacks(t) : k > i)}
-  IN IF all = {} THEN {} ELSE CHOOSE t \in all : \A u \in all : Cardinality(lacks(t)) <= Cardinality(lacks(u))
+  The({IF all = {} THEN {} ELSE CHOOSE t \in all : \A u \in all : Cardinality(Unsigned(i, t, g)) <= Cardinality(Unsigned(i, u, g))
+       : all \in {TLCEval({t \in {x[2] : x \in g} : i \in t /\ t \subseteq Held /\ Cardinality(t) >= Threshold /\ Joins(i, t, g)})}})
 
+To(i, g) == IF cur[i] = {} THEN JoinTo(i, g) ELSE IF Rule = "base" THEN BaseTo(i, g) ELSE CodeTo(i, g)
+Kept(i, g, to) == IF to = {} THEN sg[i] ELSE Keep(i, g, mine[i] \cup {to}) \cup {<<i, to>>}
+Signed(i, to, kept) == [cur |-> to, mine |-> mine[i] \cup ({to} \ {{}}), sg |-> kept, made |-> {t \in {to} \ {{}} : Lacks(i, t, kept) = {}}]
 After(i) ==
-  LET all == Heard(i)
-      g == IF cur[i] = {} THEN all ELSE Keep(i, all, mine[i])
-      to == IF cur[i] = {} THEN JoinTo(i, g) ELSE IF Rule = "base" THEN BaseTo(i, g) ELSE CodeTo(i, g)
-      signs == IF to = {} THEN {} ELSE {to}
-      kept == IF to = {} THEN sg[i] ELSE Keep(i, g, mine[i] \cup signs) \cup ({i} \X signs)
-  IN [cur |-> to, mine |-> mine[i] \cup signs, sg |-> kept, made |-> {t \in signs : Lacks(i, t, kept) = {}}]
-Changes(i) == LET a == After(i) IN a.cur # cur[i] \/ a.mine # mine[i] \/ a.sg # sg[i]
+  The({The({The({TLCEval(Signed(i, to, kept)) : kept \in {TLCEval(Kept(i, g, to))}}) : to \in {TLCEval(To(i, g))}})
+       : g \in {TLCEval(IF cur[i] = {} THEN all ELSE Keep(i, all, mine[i])) : all \in {Heard(i)}}})
+Changes(i) == \E a \in {After(i)} : a.cur # cur[i] \/ a.mine # mine[i] \/ a.sg # sg[i]
 Tick(i) ==
-  /\ made = {} /\ Changes(i)
-  /\ LET a == After(i) IN
+  /\ made = {}
+  /\ \E a \in {After(i)} :
+       /\ a.cur # cur[i] \/ a.mine # mine[i] \/ a.sg # sg[i]
        /\ cur' = [cur EXCEPT ![i] = a.cur] /\ mine' = [mine EXCEPT ![i] = a.mine]
        /\ sg' = [sg EXCEPT ![i] = a.sg] /\ made' = made \cup a.made
   /\ UNCHANGED <<due, old, waits>>
 
 \* a wait is longer than the honest seats need to hear each other: it passes once no tick changes anything
 Quiet == \A i \in Honest : ~Changes(i)
-Asked(i) == IF mine[i] = {} THEN {} ELSE {Path(i, sg[i], Top(i), Omitted(Top(i))).to} \cap mine[i]
+Asked(i) == TLCEval(IF mine[i] = {} THEN {} ELSE {Path(i, sg[i], Top(i), Omitted(Top(i))).to} \cap mine[i])
+Waited == \E i \in Honest : ~(Asked(i) \subseteq due[i]) \/ {x \in sg[i] \ old[i] : x[2] \in Asked(i)} # {}
 Wait ==
-  /\ made = {} /\ Quiet /\ \E i \in Honest : ~(Asked(i) \subseteq due[i]) \/ {x \in sg[i] \ old[i] : x[2] \in Asked(i)} # {}
+  /\ made = {} /\ Quiet /\ Waited
   /\ due' = [i \in Honest |-> due[i] \cup Asked(i)] /\ old' = sg /\ waits' = waits + 1
   /\ UNCHANGED <<cur, mine, sg, made>>
 
@@ -142,6 +149,9 @@ Offer(o, i) ==
 
 Next == Wait \/ (\E i \in Honest : Tick(i)) \/ (\E o \in Offers, i \in Honest : Offer(o, i))
 Spec == Init /\ [][Next]_vars /\ WF_vars(Wait) /\ \A i \in Honest : WF_vars(Tick(i))
+
+\* without fairness, for the large scenarios
+SafeSpec == Init /\ [][Next]_vars
 
 \* ---- what the scenarios offer
 O_None == {}
@@ -159,6 +169,9 @@ O_Any == O_AnyLater \cup {<<2, S>>, <<4, S>>}
 
 \* ---- properties
 P1_Certificate == <>(made # {})
+\* P1 as an invariant. The same where Rule = "code": mine, sg, due and waits only grow, and while they stand still To(i, g) names one seating, so no seat goes
+\* round for ever without a certificate
+P1_NeverStuck == made # {} \/ ~Quiet \/ Waited
 P2_BeforeStart == waits <= MostWaits
 P3_NoneWithoutReason == \A i \in Honest : \A s \in mine[i] \ {S} : i \in S => \E t \in mine[i] : t \ s # {} /\ t \in due[i] \cup {S}
 P4_KeepsWhoSigns == \A i \in Honest : \A s \in mine[i] : Honest \cap S \subseteq s
