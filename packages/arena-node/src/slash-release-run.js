@@ -829,6 +829,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   const servedFile = createServedFilePayout({ asker, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
     payoutOf: servedFilePayoutOf, now, log, chainTimeAt });
   const unhandled = new Set();                    // starts whose offence no loss rule reads: dropped once (pass)
+  const unbuilt = new Set();                      // starts whose hold this seat could not rebuild, as said in its log
   async function pass() {
     if (passing) return [];
     passing = true;
@@ -846,7 +847,9 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
       read.sort((x, y) => x.info.height - y.info.height || (toHex(x.info.proofId) < toHex(y.info.proofId) ? -1 : 1));
       for (const { e, info } of read) {
         const got = holdOf(e, info);
-        if (!got) continue;
+        // A HOLD THIS SEAT CANNOT REBUILD GETS NO RELEASE AND NO FALLBACK FROM IT, AND IT SAYS SO (kanban #6134, #7429): once for a start, and again only if it could rebuild it in between
+        if (!got) { if (!unbuilt.has(info.start)) { unbuilt.add(info.start); log(`[slash] start ${info.start.slice(0, 16)}: this seat cannot rebuild the hold it pays from the bond's own owner key, census key and maturity${info.read.roundId ? ' and the round\'s panels' : ''}. It builds no release and no fallback for it`); } continue; }
+        unbuilt.delete(info.start);
         const onPanel = !!got.panels && [...got.panels.panelA, ...got.panels.panelB].some((k) => toHex(k) === me);
         const holder = !!heldKey(e.advert.censusKey);
         const releaseOpen = got.panels && tip >= info.height + clocks.holdBlocks - 1;

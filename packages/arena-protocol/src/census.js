@@ -1682,8 +1682,12 @@ export const chainCensusContract = ({ networkId, height, bondMinSats, censusConf
 const bondHexOf = (x) => (typeof x === 'string' ? x.toLowerCase() : x ? toHex(x) : '');
 /** A node is its key AND its operator: two operators never merge, even under one key. */
 const nodeKeyOf = (e) => `${bondHexOf(e.pubkey || (e.advert && e.advert.nodePubkey))}|${String((e.advert && e.advert.operatorId) || e.operatorId || '')}`;
-/** Another output's advertisement, with this output's own maturity and template (each output keeps its own lock). */
-const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);
+/**
+ * Another output's advertisement, with this output's own lock: the maturity, census key, owner key and template its own script was built from. THE OWNER KEY TOO (kanban #6134, #7429):
+ * a template-3 bond's path A and its hold's return are the owner key of its own body. With the newest body's key on it, a node that named another owner key after a slash start, or
+ * posted a body of another template, left its started bond with a hold no seat could rebuild, and a round's presig plan with a bond it could not build. In no leaf and no root.
+ */
+const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, ownerPubkey: own.ownerPubkey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);
 
 /**
  * A NODE'S BONDS, SUMMED: census entries grouped by node key and operator id into { pubkey (hex), operatorId, bondSats (bigint, their

@@ -126,6 +126,12 @@ test('#6248: a start mined again at another height has that height at every seat
   }
 });
 
+test('a start whose hold this seat cannot rebuild is said once in its log, not passed over in silence', async () => {
+  const { w, first } = await started();
+  for (let i = 0; i < 3; i++) await w.pass();
+  assert.equal(w.logs.filter((l) => l.includes(`start ${first.txid.slice(0, 16)}: this seat cannot rebuild the hold it pays`)).length, w.seats.length, 'once at each seat, however many passes');
+});
+
 test('#6243: another filer\'s start mined in its place takes the row\'s place, and a start on the chain no more has none', async () => {
   for (const spent of [false, true]) {
     const { c, w, first, other } = await started({ spent });
