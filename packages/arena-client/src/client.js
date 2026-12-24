@@ -409,23 +409,25 @@ const entryWords = (bytes) => new TextDecoder().decode(bytes.subarray(0, 4096)).
 export const ENTRY_HELD_WAIT_MS = 60000;
 const ENTRY_HELD_EVERY_MS = 1000;
 async function entryHeldAnywhere(mine, seats, { until, enough, fetcher = (...a) => fetch(...a) } = {}) {
-  const id = toHex(mine), held = new Set(), reading = new Set();
+  const id = toHex(mine), held = new Set(), reading = new Map();
   const read = async (seat) => {
-    reading.add(seat);
     try {
-      const r = await fetcher(`${String(seat).replace(/\/+$/, '')}/entry?id=${id}`, { signal: AbortSignal.timeout(Math.min(ENTRY_ANSWER_MS, until - Date.now())) });
+      const r = await fetcher(`${String(seat).replace(/\/+$/, '')}/entry?id=${id}`, { signal: AbortSignal.timeout(ENTRY_ANSWER_MS) });
       if (r.status !== 200) return;
       agrees(mine, entryId(decodeEntryContract(await bytesCapped(r, ENTRY_ANSWER_BYTES_MAX))), 'entry');   // kanban #4027: read to a bound
       held.add(seat);
-    } catch { /* not held, as far as this seat says */ } finally { reading.delete(seat); }
+    } catch { /* not held, as far as this seat says */ }
   };
   while (Date.now() < until) {
     // a read that stalls holds up no other seat's next one (kanban #7028)
     const next = new Promise((res) => setTimeout(res, ENTRY_HELD_EVERY_MS));
-    await Promise.race([Promise.all(seats.filter((s) => !held.has(s) && !reading.has(s)).map(read)), next]);
+    for (const s of seats) if (!held.has(s) && !reading.has(s)) reading.set(s, read(s).finally(() => reading.delete(s)));
+    await Promise.race([Promise.all(reading.values()), next]);
     if (enough([...held])) return true;
     await next;
   }
+  // a slow honest seat is heard out before the join is given up
+  while (reading.size && !enough([...held])) await Promise.race(reading.values());
   return enough([...held]);
 }
 

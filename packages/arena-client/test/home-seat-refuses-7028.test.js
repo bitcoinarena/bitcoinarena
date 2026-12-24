@@ -43,14 +43,14 @@ const sameUrl = (u) => u.replace(/\/+$/, '');
 let lobbies = 0;
 
 /**
- * Seven seats, asked in this order, the first the home seat. `how[i]`: undefined takes it; { slow: ms }; 'refuses'; { refuses: words, status };
+ * Seven seats, asked in this order, the first the home seat. `how[i]`: undefined takes it; { slow: ms }; 'refuses'; { refuses: words, status, holds };
  * 'silent'; 'keeps' (answers 201 and holds nothing); 'junk' (answers 201 with another id); { late: ms, then, second }: `then` after a while, at
  * its second path `second` at once. `mirrors` are listed nodes that sit in no committee; `mirrorsSay` is what they answer to an entry ('took': a
  * 201); `twice` lists a seat under two paths, the second before it; `hides`: seats that prove their key at the second path only; `relays`: ms after
- * which a seat that takes the entry has handed it to the others; `stalls`: a seat that never answers GET /entry; `proofs`: 'none' answers /identity 503, 'silent' never answers it; `socketMs`: how long the first
+ * which a seat that takes the entry has handed it to the others; `readMs`: how long GET /entry takes; `stalls`: a seat that never answers it; `proofs`: 'none' answers /identity 503, 'silent' never answers it; `socketMs`: how long the first
  * seat's play socket takes to open, `laterSocketMs` the others'.
  */
-function world(how = [], { mirrors = 0, mirrorsSay = 'this node holds no such round', twice = [], hides = [], relays = 0, stalls = null, proofs = 'given', socketMs = 0, laterSocketMs = 0 } = {}) {
+function world(how = [], { mirrors = 0, mirrorsSay = 'this node holds no such round', twice = [], hides = [], relays = 0, readMs = 0, stalls = null, proofs = 'given', socketMs = 0, laterSocketMs = 0 } = {}) {
   const n = ++lobbies, stamp = Date.now() + n;
   const contract = contractOf(stamp), rid = roundId(contract);
   const urls = SECRETS.map((_, i) => `https://seat${i}.lobby${n}.example`);
@@ -86,6 +86,7 @@ function world(how = [], { mirrors = 0, mirrorsSay = 'this node holds no such ro
       else if (h?.late) { await Promise.race([sleep(h.late), gone]); h = h.then; }
       if (h === 'silent') return gone;
       if (h === 'refuses') return answer(400, CLOSED(stamp + i));
+      if (h?.holds) hold();
       if (h?.refuses) return answer(h.status || 409, h.refuses);
       if (h === 'keeps') return answer(201, fromHex(id));
       if (h === 'junk') return answer(201, b32(9));
@@ -95,6 +96,7 @@ function world(how = [], { mirrors = 0, mirrorsSay = 'this node holds no such ro
       return answer(201, fromHex(id));
     }
     if (door === '/entry' && i === stalls) return new Promise((_, no) => opts.signal?.addEventListener('abort', () => no(opts.signal.reason), { once: true }));
+    if (door === '/entry' && readMs) await sleep(readMs);
     if (door === '/entry') { const b = w.held[i].get(u.searchParams.get('id')); return b ? answer(200, b) : answer(404, 'no such entry'); }
     return answer(201, 'taken');
   };
@@ -447,6 +449,20 @@ test('#7028 the home seat took it while others refuse: the join stands', { concu
     const t = tab(world([{ slow: 5000 }, ...Array(6).fill('refuses')], { relays: 1000, stalls: 1 }));
     await play(t);
     assert.equal(t.handedOff.length, 1);
+  });
+  // three refuse; the home seat and two that answered 503 hold it, and every seat takes 5 s to say what it holds
+  const busy = { refuses: 'busy', status: 503 }, slowReads = [{ slow: 5000 }, 'refuses', 'refuses', 'refuses', { ...busy, holds: true }, { ...busy, holds: true }, busy];
+  s.test('three seats hold it and take 5 s to say so', async () => {
+    const t = tab(world(slowReads, { readMs: 5000 }));
+    await play(t);
+    assert.equal(t.handedOff.length, 1);
+  });
+  s.test('two say they hold it and the third never answers: the refusal shows after one answer\'s time', async () => {
+    const t = tab(world(slowReads, { readMs: 5000, stalls: 5 }));
+    await assert.rejects(play(t), /the node refused the entry: that round's entry closed/);
+    const ms = Date.now() - t.w.t0 - 5000;
+    assert.ok(ms > 14000 && ms < 19000, `the refusal showed ${ms} ms after the home seat's yes`);
+    assert.equal(t.handedOff.length, 0);
   });
   s.test('its answer is lost, one seat refuses and the rest are silent', async () => {
     const t = tab(world(['deaf', 'refuses', ...Array(5).fill('silent')], { relays: 1 }));
