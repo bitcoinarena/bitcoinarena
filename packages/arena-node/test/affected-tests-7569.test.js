@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { byEndOf, keyOfRange, orphans, outline } from '../../../tools/affected-lib.mjs';
-import { collect } from '../../../tools/affected-record.mjs';
+import { collect, unpack } from '../../../tools/affected-record.mjs';
 import { FRESHNESS, choose, coreSet, features, fit, main, order, specifiers } from '../../../tools/affected-tests.mjs';
 
 const S = 'packages/arena-node/src', T = 'packages/arena-node/test';
@@ -40,7 +40,7 @@ const RECORD = {
     [t('take')]: entry(['take', 'outer']),
     [t('give')]: entry(['give']),
     [t('other')]: entry([], { loaded: [`${S}/b.js`] }),
-    [t('words')]: entry([], { loaded: [] }),
+    [t('words')]: entry([], { loaded: [], reads: [`${S}/words.txt`] }),
   },
 };
 
@@ -115,7 +115,7 @@ test('#7569: a test whose record is incomplete runs when a file it loaded change
 
 test('#7569: a test that runs git or python over the tree runs on every change', () => {
   const record = { ...RECORD, tests: { ...RECORD.tests, [t('words')]: entry([], { loaded: [], tree: true }) } };
-  assert.deepEqual(chosenFor(change('n < MOST', 'n <= MOST'), { record }).words, 'it runs git or python over the tree');
+  assert.deepEqual(chosenFor(change('n < MOST', 'n <= MOST'), { record }).words, 'it starts a program that reads the tree');
   assert.deepEqual(chosenFor({}, { record }), {});
 });
 
@@ -159,9 +159,10 @@ test('#7569: the order puts the change first, then the most evidence a second, d
 });
 
 test('#7569: a comparison of a changed bundle comes before the edited tests', () => {
-  const none = { s: 1, self: false, compares: false, fresh: false, reads: false, imports: 0, stem: false, ran: 0, names: 0 };
+  const none = { s: 1, self: false, lacks: false, compares: false, fresh: false, reads: false, imports: 0, stem: false, ran: 0, names: 0 };
   const found = new Map([['edited', { ...none, self: true, s: 90 }], ['evidence', { ...none, reads: true, ran: 1 }], ['bytes', { ...none, compares: true, s: 40 }]]);
-  assert.deepEqual(order(found), ['bytes', 'edited', 'evidence']);
+  found.set('unrecorded', { ...none, lacks: true, s: null });
+  assert.deepEqual(order(found), ['bytes', 'edited', 'unrecorded', 'evidence']);
 });
 
 test('#7569: a budget takes the best that fit and passes over what is too long', () => {
@@ -170,6 +171,28 @@ test('#7569: a budget takes the best that fit and passes over what is too long',
   assert.deepEqual(fit(['a', 'b', 'c', 'd'], 100, (x) => s[x]), ['a', 'b', 'c']);
   const said = [], record = { repo: repo({ base: BASE, head: BASE }), resolve: (x) => x, out: () => {}, err: (x) => said.push(x) };
   for (const bad of [['base', 'head', '--budget', 'soon'], ['--all', '--budget', '5']]) assert.equal(main(bad, record), 2, bad.join(' '));
+});
+
+test('#7569: new files that only a tree-wide test would turn red take that test', () => {
+  // the four changes of the review: a script and a tool that read an environment name, a symlink, an installer file with a missing import
+  const record = { ...RECORD, tests: { ...RECORD.tests, [t('lister')]: entry([], { loaded: [], tree: true }) } };
+  for (const path of ['tools/new-bench.sh', 'packages/arena-node/tools/new-bench.mjs', 'packages/arena-node/perf/data', 'packages/arena-installer/bin/new-tool.mjs']) {
+    const head = { ...BASE, [t('lister')]: '', [path]: 'new' };
+    const { chosen } = choose({ repo: repo({ base: { ...BASE, [t('lister')]: '' }, head }), base: 'base', head: 'head', record, core: false });
+    assert.ok(chosen.has(t('lister')), path);
+  }
+});
+
+test('#7569: a green entry that saw nothing counts as missing, and a test that cannot be recorded always runs', () => {
+  const record = { ...RECORD, tests: { ...RECORD.tests, [t('give')]: entry([], { loaded: [] }), [t('take')]: entry([], { loaded: [], always: true }) } };
+  assert.deepEqual(chosenFor(change('return 0;', 'return 9;', `${S}/a.js`), { record }).give, 'file not in the record');
+  assert.equal(chosenFor({ [`${S}/page.html`]: '<p>two</p>' }, { record }).take, 'always: it cannot be recorded');
+});
+
+test('#7569: a record of another format is refused, and the time of a run stopped at the limit is no time', () => {
+  const map = (format) => ({ format, commit: 'x', names: [], tests: { a: { s: 300.2, ok: false }, b: { s: 12, ok: true } } });
+  assert.throws(() => unpack(map(2)), /format 2/);
+  assert.deepEqual(Object.values(unpack(map(1))).map((x) => x.s), [null, 12]);
 });
 
 test('#7569: the core set is the cheapest tests that run half of the recorded functions, or the share asked', () => {
@@ -225,6 +248,31 @@ test('#7569: a file a test leaves among the coverage files is not read as covera
   writeFileSync(join(work, 'log', '7.log'), 'S\nR data.txt\n');
   const { reads, lost } = collect(join(work, 'cov'), join(work, 'log'));
   assert.deepEqual([[...reads], lost], [['data.txt'], 0]);
+});
+
+test('#7569: every way of starting a program over the tree marks the test, a program elsewhere does not', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'affected-tree-')));
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'affected-outside-')));
+  for (const d of ['tools', 'cov']) mkdirSync(join(root, d));
+  copyFileSync(new URL('../../../tools/affected-record-hook.mjs', import.meta.url), join(root, 'tools/hook.mjs'));
+  const env = { ...process.env, NODE_V8_COVERAGE: join(root, 'cov'), NODE_OPTIONS: `--import=${pathToFileURL(join(root, 'tools/hook.mjs'))}` };
+  delete env.NODE_TEST_CONTEXT;
+  const cases = {
+    [`execFileSync('git', ['--version'])`]: true,
+    [`execSync('true')`]: true,
+    [`spawnSync('sh', ['-c', 'ls ${JSON.stringify(root)}'], { cwd: ${JSON.stringify(outside)} })`]: true,
+    [`execFileSync('git', ['--version'], { cwd: ${JSON.stringify(outside)} })`]: false,
+    [`spawnSync(process.execPath, ['-e', '0'])`]: false,
+  };
+  Object.entries(cases).forEach(([call, marks], i) => {
+    const log = join(root, `log${i}`);
+    mkdirSync(log);
+    writeFileSync(join(root, `${i}.mjs`), `import { execFileSync, execSync, spawnSync } from 'node:child_process';\n${call};`);
+    const run = spawnSync(process.execPath, [`${i}.mjs`], { cwd: root, env: { ...env, ARENA_RECORD: log }, encoding: 'utf8', timeout: 30_000 });
+    assert.equal(run.status, 0, run.stderr);
+    const noted = readdirSync(log).flatMap((f) => readFileSync(join(log, f), 'utf8').split('\n'));
+    assert.equal(noted.includes('T'), marks, `${call} noted ${noted}`);
+  });
 });
 
 test('#7569: the hook records a killed child and a worker with no environment, and a read of text but not a load', () => {

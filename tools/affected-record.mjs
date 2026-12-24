@@ -23,7 +23,10 @@ import { SUITES, byEndOf, isJs, keyOfRange, outline, suiteOf } from './affected-
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOOK = new URL('./affected-record-hook.mjs', import.meta.url).href;
-const TIMEOUT_MS = 300_000;
+export const TIMEOUT_MS = 300_000;
+/** Tests the recorder itself turns red: they assert the environment their children get, which recording changes. They run without it and
+ *  every selection takes them. */
+const UNRECORDABLE = new Set(['packages/arena-node/test/core-process-3557.test.js', 'packages/arena-node/test/prepub-K-15.test.js']);
 const LISTS = ['fns', 'loaded', 'reads', 'dirs'];
 
 export const testFiles = (root = ROOT) => SUITES.flatMap((s) => readdirSync(join(root, s.dir, 'test')).map((f) => `${s.dir}/test/${f}`).filter(suiteOf)).sort();
@@ -38,14 +41,16 @@ export function pack(commit, tests) {
   const id = (n) => ids.get(n) ?? (ids.set(n, names.push(n) - 1), names.length - 1);
   const out = {};
   for (const [path, t] of Object.entries(tests)) {
-    out[path] = { s: t.s, ok: t.ok, lost: t.lost, built: t.built, tree: t.tree, ...Object.fromEntries(LISTS.map((k) => [k, [...t[k]].map(id)])) };
+    out[path] = { s: t.s, ok: t.ok, lost: t.lost, built: t.built, tree: t.tree, always: t.always, ...Object.fromEntries(LISTS.map((k) => [k, [...t[k]].map(id)])) };
   }
   return { format: 1, commit, names, tests: out };
 }
 export function unpack(map) {
+  if (map.format !== 1) throw new Error(`a record of format ${map.format}, not 1`);
   const tests = {};
   for (const [path, t] of Object.entries(map.tests)) {
-    tests[path] = { ...t, ...Object.fromEntries(LISTS.map((k) => [k, (t[k] ?? []).map((i) => map.names[i])])) };
+    // the time of a run that was stopped at the limit says nothing about how long the test takes
+    tests[path] = { ...t, s: t.s >= TIMEOUT_MS / 1000 ? null : t.s, ...Object.fromEntries(LISTS.map((k) => [k, (t[k] ?? []).map((i) => map.names[i])])) };
   }
   return tests;
 }
@@ -107,7 +112,11 @@ export async function recordOne(path) {
   mkdirSync(logs);
   // ARENA_CORE_PROCESS=plain: the same core code in an ordinary child, where coverage can be written (node's permission model and
   // bubblewrap allow no write). A test that asks for a sandbox by name still gets it.
-  const env = { ARENA_CORE_PROCESS: 'plain', ...process.env, ARENA_TEST_APPS: '0', NODE_V8_COVERAGE: coverage, ARENA_RECORD: logs, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${HOOK}`.trim() };
+  const always = UNRECORDABLE.has(path);
+  const recording = { ARENA_CORE_PROCESS: process.env.ARENA_CORE_PROCESS ?? 'plain', NODE_V8_COVERAGE: coverage, ARENA_RECORD: logs, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${HOOK}`.trim() };
+  // the test's temporary files go where this run's go: a run stopped at the limit cannot remove its own
+  mkdirSync(join(work, 't'));
+  const env = { ...process.env, ARENA_TEST_APPS: '0', TMPDIR: join(work, 't'), ...(always ? {} : recording) };
   delete env.NODE_TEST_CONTEXT;
   const started = Date.now();
   const child = spawn(process.execPath, [join(ROOT, 'tools/test-tmp.mjs'), ...suite.flags, '--test', '--test-timeout=120000', relative(suite.dir, path)],
@@ -121,7 +130,8 @@ export async function recordOne(path) {
   const alive = () => { try { process.kill(-child.pid, 0); return true; } catch { return false; } };
   for (let i = 0; i < 30 && alive(); i++) await new Promise((r) => setTimeout(r, 100));
   if (alive()) try { process.kill(-child.pid, 'SIGKILL'); } catch {}
-  const entry = { s: Math.round((Date.now() - started) / 10) / 100, ok: code === 0, ...collect(coverage, logs) };
+  const entry = { s: Math.round((Date.now() - started) / 10) / 100, ok: code === 0, always, ...collect(coverage, logs) };
+  if (entry.s >= TIMEOUT_MS / 1000) entry.s = null;
   rmSync(work, { recursive: true, force: true });
   child.stdout.destroy();
   child.stderr.destroy();

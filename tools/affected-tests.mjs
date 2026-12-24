@@ -35,14 +35,15 @@
 //     built file (npm test builds the bundles before it runs).
 //  7. A record entry from a run that was red, or in which a process left no coverage: it runs when a file it loaded or read changed.
 //  8. A record made at another commit than base: the callers that changed since then are followed too, and test files changed since run.
-//  9. A test that ran git or python in the tree runs on every change: what such a program reads is not seen.
+//  9. A test that started another program over the tree (git, a shell, python, ...) runs on every change: what such a program reads is
+//     not seen. A test the recorder cannot record runs on every change too, and a green entry that saw nothing counts as no entry.
 // 10. The core set: the tests that in the least time run half of all recorded functions.
 import { execFileSync } from 'node:child_process';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bareName, isJs, orphans, outline, suiteOf } from './affected-lib.mjs';
 import { PERF_GUARDS } from '../packages/arena-node/test/perf-guards.mjs';
-import { readMap, unpack } from './affected-record.mjs';
+import { TIMEOUT_MS, readMap, unpack } from './affected-record.mjs';
 
 const ENVIRONMENT = /^(packages\/[^/]+\/(package|package-lock)\.json|tools\/test-tmp\.mjs|tools\/test-keep-alive\.mjs|apps\.lock\.json)$/;
 const BUNDLE_INPUT = /^(packages\/(arena-protocol|arena-client|arena-web)\/(src|tools|dist)\/|packages\/orange-pill-run\/client\/|apps\.lock\.json$|tools\/site-protocol\.mjs$)/;
@@ -56,6 +57,10 @@ export const FRESHNESS = [
 const CORE_SHARE = 0.5;
 const BUILT = /^packages\/[^/]+\/dist\//;
 const SDK = 'arena-sdk/';
+
+/** Whether a record's entry says anything about its test: a green run that saw nothing at all is a fault of the record, not a test that
+ *  depends on nothing. */
+const known = (e) => !!e && !(e.ok && !e.loaded.length && !e.reads.length && !e.dirs?.length && !e.tree && !e.built && !e.always);
 
 /**
  * The repository as the rules need it. A unit test gives its own object of the same calls:
@@ -315,7 +320,7 @@ export function coreSet(tests, share = CORE_SHARE) {
   const all = new Set();
   for (const t of Object.values(tests)) for (const f of t.fns) all.add(f);
   const left = new Set(all), chosen = [];
-  const worth = (path) => { let n = 0; for (const f of tests[path].fns) if (left.has(f)) n++; return n / (0.3 + tests[path].s); };
+  const worth = (path) => { let n = 0; for (const f of tests[path].fns) if (left.has(f)) n++; return n / (0.3 + (tests[path].s ?? TIMEOUT_MS / 1000)); };
   // lazy greedy: a test's worth only falls, so the head of the sorted list is re-weighed until it stays at the head
   const queue = Object.keys(tests).map((path) => ({ path, w: worth(path) })).sort((x, y) => x.w - y.w);
   while (all.size - left.size < Math.ceil(all.size * share - 1e-9) && queue.length) {
@@ -358,7 +363,7 @@ export function choose({ repo, base, head, record, core = true }) {
 
   const touched = new Set(pr.changes.map((c) => c.path));
   for (const c of pr.changes) if (suiteOf(c.path)) take(c.path, 'test file itself changed');
-  for (const t of present) if (!record.tests[t]) take(t, 'file not in the record');
+  for (const t of present) if (!known(record.tests[t])) take(t, 'file not in the record');
   for (const c of drift?.changes ?? []) if (suiteOf(c.path)) take(c.path, 'test file changed since the record');
 
   // who calls a function now that did not when the record was made: the drift's changed functions, by the names they mention
@@ -418,7 +423,12 @@ export function choose({ repo, base, head, record, core = true }) {
     if (e.ok && !e.lost) continue;
     if (!e.loaded.length || [...e.loaded, ...e.reads].some((p) => touched.has(p))) take(t, `record incomplete (${e.ok ? 'a process left no coverage' : 'it was red'})`);
   }
-  if (pr.changes.length) for (const [t, e] of Object.entries(record.tests)) if (e.tree) take(t, 'it runs git or python over the tree');
+  if (pr.changes.length) {
+    for (const [t, e] of Object.entries(record.tests)) {
+      if (e.tree) take(t, 'it starts a program that reads the tree');
+      if (e.always) take(t, 'always: it cannot be recorded');
+    }
+  }
   if (core) for (const t of coreSet(record.tests)) take(t, 'core set');
   return { chosen, everything: null, pr };
 }
@@ -428,7 +438,7 @@ const stemOf = (path) => posix.basename(path).replace(/(\.(test|spec))?\.[^.]+$/
 
 /**
  * What speaks for each chosen test turning red, for order(): Map test -> features.
- *  self: the change touches it. compares: it compares a built file of a changed bundle. fresh: it uses one. reads: it reads or names a
+ *  self: the change touches it. lacks: the record says nothing about it. compares: it compares a built file of a changed bundle. fresh: it uses one. reads: it reads or names a
  *  changed file. imports: changed sources it imports itself. stem: it is named after a changed file. ran: the changed functions it ran,
  *  each worth 1 / the tests that ran it. names: the changed names its text mentions, each the rarer the more.
  */
@@ -460,6 +470,7 @@ export function features({ repo, head, record, chosen, pr }) {
     return [t, {
       s: e?.s ?? null,
       self: touched.has(t),
+      lacks: !known(e),
       // not from `why`: a test taken for another reason first is a freshness test all the same
       fresh: bundle && (FRESHNESS.includes(t) || !!e?.built || [...(e?.loaded ?? []), ...(e?.reads ?? [])].some((p) => BUILT.test(p))),
       compares: bundle && (FRESHNESS.includes(t) || (e?.reads ?? []).some((p) => BUILT.test(p))),
@@ -473,13 +484,13 @@ export function features({ repo, head, record, chosen, pr }) {
 }
 
 /** The chosen tests, the likeliest to turn red first. The rule was picked by replaying past reds: the comparisons of a changed bundle, then
- *  the test files the change touches, then the most evidence a second. Reading, importing or being named after a changed file is the
+ *  the test files the change touches, then those the record says nothing about, then the most evidence a second. Reading, importing or being named after a changed file is the
  *  evidence that counts; the functions run and the names mentioned settle the order among those, and a function that nearly all run
  *  weighs next to nothing, so only its direct tests come early. */
 export function order(found) {
   const rank = ([, f]) => {
     const s = f.s ?? 5, direct = f.fresh || f.reads || f.imports > 0 || f.stem;
-    return [f.compares, f.self, f.compares ? 0 : (f.ran + f.names + direct) / (s + 0.3), -s].map(Number);
+    return [f.compares, f.self, f.lacks, f.compares ? 0 : (f.ran + f.names + direct) / (s + 0.3), -s].map(Number);
   };
   return [...found].map((x) => [x[0], rank(x)])
     .sort((x, y) => { const i = x[1].findIndex((v, k) => v !== y[1][k]); return i < 0 ? x[0].localeCompare(y[0]) : y[1][i] - x[1][i]; })
@@ -488,8 +499,8 @@ export function order(found) {
 
 /** The best of an ordered list that fit into `seconds` of serial time: one too long is passed over, a shorter one after it still goes in. */
 export function fit(list, seconds, timeOf) {
-  const known = list.map(timeOf).filter((s) => s !== undefined).sort((a, b) => a - b);
-  const usual = known[known.length >> 1] ?? 5;   // a file the record has no time for counts as a middling one
+  const times = list.map(timeOf).filter((s) => s != null).sort((a, b) => a - b);
+  const usual = times[times.length >> 1] ?? 5;   // a file the record has no time for counts as a middling one
   let left = seconds;
   return list.filter((t) => { const s = timeOf(t) ?? usual; if (s > left) return false; left -= s; return true; });
 }
@@ -537,7 +548,7 @@ export function main(argv, { repo = gitRepo(ROOT), resolve = commitOf, out = (s)
     return end();
   }
   if (check) {
-    const missing = present.filter((t) => !record?.tests[t]);
+    const missing = present.filter((t) => !known(record?.tests[t]));
     print(missing);
     err(`${present.length} test files: ${present.length - missing.length} in the record, ${missing.length} not in it (printed; they run)`);
     return end();
@@ -554,7 +565,7 @@ export function main(argv, { repo = gitRepo(ROOT), resolve = commitOf, out = (s)
   out(list.map((t) => `${t}\n`).join(''));
   for (const t of list) err(`${t}: ${chosen.get(t)}`);
   const seconds = list.reduce((n, t) => n + (record.tests[t]?.s ?? 0), 0);
-  const unknown = list.filter((t) => !record.tests[t]).length;
+  const unknown = list.filter((t) => record.tests[t]?.s == null).length;
   err(`${list.length} test files, ${Math.round(seconds)} s recorded${unknown ? ` (${unknown} without a time)` : ''}; record made at ${record.commit.slice(0, 10)}`);
   if (budget !== null) err(`${budget} min budget: ${ranked.length - list.length} of ${ranked.length} chosen test files left out; the pull request's run takes them all`);
   return end();

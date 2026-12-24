@@ -91,17 +91,27 @@ function record() {
   // a child under node's permission model may read neither this file nor write its coverage: it is left exactly as the test made it
   const sandboxed = (args) => args.some((a) => /^--(experimental-)?permission$/.test(a));
   const withRecorder = (env) => {
+    // a test of a recorder brings its own: two in one process would each wait for the other to let a signal end it
+    if (env.ARENA_RECORD && env.ARENA_RECORD !== DIR) return env;
     const out = { ...env, NODE_V8_COVERAGE: COVERAGE, ARENA_RECORD: DIR };
     if (!out.NODE_OPTIONS?.includes(HOOK)) out.NODE_OPTIONS = `${out.NODE_OPTIONS ?? ''} ${HOOK}`.trim();
     return out;
   };
+  // programs that go looking for files where they are started
+  const READERS = /^(git|sh|bash|dash|zsh|python3?|find|grep|rg|ls|tar|cp|du|npm|npx|make|xargs|rsync|zip|bwrap|systemd-run)$/;
+  const inTree = (path) => `${path}${sep}`.startsWith(ROOT) && !`${path}${sep}`.startsWith(`${ROOT}.affected${sep}`);
   function seenChild(file, args, cwd) {
     const program = basename(String(file)), dir = cwd instanceof URL ? fileURLToPath(cwd) : String(cwd ?? process.cwd());
-    if (/esbuild/.test(program)) note('B');
-    // git and python work over the tree and V8 sees none of what they read
-    const where = `${program === 'git' && args[1] === '-C' ? resolve(dir, String(args[2])) : resolve(dir)}${sep}`;
-    // the run's own temporary directories may lie in the repository, under .affected/: a test's scratch repository is not the tree
-    if (/^(git|python3?)$/.test(program) && where.startsWith(ROOT) && !where.startsWith(`${ROOT}.affected${sep}`)) note('T');
+    const bundler = /esbuild/.test(program);
+    if (bundler) note('B');
+    // V8 and this file see nothing of what another program reads, or a node child under the permission model: one that is handed a path
+    // into the tree, or that looks around and is started in it, marks the test. The run's own temporary folders, under .affected/, are
+    // not the tree.
+    const unseen = program === 'node' ? sandboxed(args) : !bundler;
+    const where = program === 'git' && args[1] === '-C' ? resolve(dir, String(args[2])) : resolve(dir);
+    const handed = args.slice(1).some((a) => typeof a === 'string' && a.replaceAll(`${ROOT}.affected`, '').includes(ROOT.slice(0, -1)));
+    const ofTheTree = String(file).includes(sep) && inTree(resolve(dir, String(file)));
+    if (unseen && (handed || ofTheTree || (READERS.test(program) && inTree(where)))) note('T');
     for (const a of args.slice(1)) {
       if (typeof a !== 'string' || a.startsWith('-')) continue;
       const path = resolve(dir, a);
@@ -126,8 +136,22 @@ function record() {
   childProcess.spawnSync = function (file, args, options) {
     const list = Array.isArray(args) ? args : [];
     const opts = (Array.isArray(args) ? options : args) ?? {};
-    seenChild(file, [file, ...list], opts.cwd);
+    seenChild(opts.shell ? 'sh' : file, [file, ...list], opts.cwd);
     return spawnSync.call(this, file, list, sandboxed(list) ? opts : { ...opts, env: withRecorder(opts.env ?? process.env) });
+  };
+
+  // execFileSync and execSync start their child without passing the spawnSync above
+  const execFileSync = childProcess.execFileSync;
+  childProcess.execFileSync = function (file, args, options) {
+    const list = Array.isArray(args) ? args : [];
+    const opts = (Array.isArray(args) ? options : args) ?? {};
+    seenChild(opts.shell ? 'sh' : file, [file, ...list], opts.cwd);
+    return execFileSync.call(this, file, list, sandboxed(list) ? opts : { ...opts, env: withRecorder(opts.env ?? process.env) });
+  };
+  const execSync = childProcess.execSync;
+  childProcess.execSync = function (command, options = {}) {
+    seenChild('sh', ['sh', '-c', command], options.cwd);
+    return execSync.call(this, command, { ...options, env: withRecorder(options.env ?? process.env) });
   };
 
   const { Worker, SHARE_ENV } = workerThreads;
