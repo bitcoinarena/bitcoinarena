@@ -5,7 +5,7 @@ packages/arena-node/src/seating-agent.js function resignPastSilent(w, signed, he
 packages/arena-node/src/seating-agent.js function signSeatingOf(w, seated, held, justification = null) {
 packages/arena-node/src/seating-agent.js function joinLate(w, got, {
 packages/arena-node/src/seating-agent.js function relayedOverMine(w, got) {
-packages/arena-node/src/seating-agent.js function keepSig(w, got) {
+packages/arena-node/src/seating-agent.js function keepSig(w, got
 packages/arena-node/src/seating-agent.js function keepSeen(w, id, got) {
 packages/arena-node/src/seating-agent.js async function certify(w) {
 packages/arena-node/src/seating-agent.js function relayOf(rid, role) {

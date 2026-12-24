@@ -1,7 +1,7 @@
 # Past the silent grace, with two bad members
 
-Kanban #6984, #6985. Mirrors commit `ba9cb22e17`. Run on 2026-12-24 with TLC 1.7.4, one worker. `Measured` below
-is what this model gave; two results are not the expected ones, see "Open". `COVERS` names the mirrored code.
+Kanban #6984, #6985. Mirrors commit `d17d23d162`. Run on 2026-12-24 with TLC 1.7.4, one worker: each scenario
+that holds was searched to its end. `COVERS` names the mirrored code.
 
 At close + 75 s a seat may leave a member that did not sign its seating. A dishonest member can sign a seating nobody can go to, and two reserves can wait
 for each other. At commit `70bc968ee5` either one leaves the round without a certificate.
@@ -29,18 +29,6 @@ for each other. At commit `70bc968ee5` either one leaves the round without a cer
 | `JoinTo` | `joinLate` | a reserve signs once every other member did, or five did and only reserves ranked below it are missing (#6985, ruled 2026-12-24) |
 | `Wait` | `SILENT_STEP_MS` | see below |
 
-## Open
-
-- **`F10` violates `P1_NeverStuck`, and the trace shows a gap in the model.** All honest seats hold the five signatures of the first seating, and `made` stays
-  empty. `Tick` runs only when `cur`, `mine` or `sg` changes, so a seating completed by an `Offer` to a seat that then has nothing to change is never
-  recorded. With `a.made # {}` added to `Changes` and `Tick` in a copy, no state down to that depth (8) violates anything; that run did not finish either
-  (2,046,205 states, none violated), so `F10` is not proven. The copy gave the expected verdicts for B1, B2, F1 to F3, F7 to F9, F11, X2, X4, X5 and X7.
-  The gap is still in this model.
-- **`X3` holds, because it does not check the property that breaks.** The reserve signs {2, 4, 6, 7}, without three honest members. With `P4_KeepsWhoSigns`
-  added to its invariants, in the same copy, it is violated after 416 states.
-- `F4` and `X1` hit their time limit without a violation, and `F5` was not run: not proven.
-- `X6` breaks `P1_Certificate` and `P4_KeepsWhoSigns`. TLC names the one it comes to first.
-
 ## Bounds and assumptions
 
 - Five seats of seven drawn, threshold 3. `Lead` is 3, not threshold - 1 = 2: in the code the four others always count two honest ones, and here two bad ones would do.
@@ -53,10 +41,17 @@ for each other. At commit `70bc968ee5` either one leaves the round without a cer
   The code counts from when the path could have come to it, so a seat on another seating meanwhile waits longer here than there.
 - Links are not cut in the model: honest seats hear each other. Cut lines are the last random plans of `seating-bad-members-6984.test.js`.
 - A first signature of a bad member is over the first seating or over itself alone. `Shown` is what it showed one seat before the grace ended.
-- `Offers`: what a bad member may sign. It gives each to any honest seat at any time after the grace; `AtClose` is held by all from the start.
+- `Offers`: what a bad member may sign. It gives each to any honest seat at any time after the grace; `AtClose` is held by all from the start. Not to a seat
+  that signed nothing, unless the seating has that seat in it: the code reads no other there. Nor, under the code's rule, what another honest seat hands
+  that seat already (`Told`): its next tick reads it.
+- **Two offers at a time.** With all four of two bad members free (their first signatures and the later ones, or two first ones each) TLC did not finish in
+  ten minutes. `F4`, `F4b` and `F4c` take one offer of each member (both first signatures make the certificate), `F11` two of one, `F10` and `F10b` one member at any time and the other as `F9` has it.
+  Three or four free at once are not proven.
+- `F4b` and `F4c` have the last reserve down, or they do not finish: `P5` is not asked there. `F4`, `F5`, `F10` and `F11` ask it with both reserves.
 
 ## Not modelled
 
+- Slash_presigs, which checks a seat pays for (#7440, `seating-checked-once-7440.test.js`), and a post at a seat that cannot draw (#7421).
 - That a second signature without a justification counts for a seating the seat signed only (ruled 2026-12-24, #6985): `Keep` keeps every signature over a
   seating other than the first one or the signer alone at every seat, signed there or not. The test named "c19973" in `seating-bad-members-6984.test.js` covers it.
 - A first seating signed late, just before the grace ends: every honest member has signed `S` long enough ago. The same file tests it ("shown at close + 74 s").
@@ -69,28 +64,35 @@ for each other. At commit `70bc968ee5` either one leaves the round without a cer
 
 ## Scenarios
 
-| Scenario | Expected | Measured, distinct states | What it is |
-|---|---|---|---|
-| `B1_base_later_seating_dead_seat_6984` | violates `P1_Certificate` | as expected, 2 states | 70bc968ee5: a member signs a seating with a dead seat in it |
-| `B2_base_two_reserves_6985` | violates `P1_Certificate` | as expected, 312 | 70bc968ee5: two members silent, two reserves enter together |
-| `F1_later_seating_dead_seat` | holds | holds, 1,026 | as B1, with no wait |
-| `F1_reached` | violates `W_OnlyFirst` | as expected, 2 | F1 reaches a step past the member |
-| `F2_two_reserves` | holds | holds, 156 | as B2, with no wait |
-| `F2_reached` | violates `W_ReserveWaitsForAll` | as expected, 23 | F2 reaches a reserve that signed before the one below it |
-| `F3_silent_first_reserve` | holds | holds, 819 | a member and the first reserve silent |
-| `F4_two_sign_at_any_time` | holds | **not proven**, 569,824 in 125 s | two members sign the first seating and those past the other |
-| `F4_reached` | violates `W_SeatsTogether` | as expected, 2 | F4 reaches seats on different seatings |
-| `F5_two_sign_without_seen` | holds | **not run** | the same, and no signature over a later seating has a SEEN |
-| `F6_two_lure_a_reserve` | holds | holds, 159,744 | two members sign a seating with both reserves in and three honest members out |
-| `F7_signed_the_next_one_early` | holds | holds, 272 | one member silent, and an honest seat signed the seating past it at the close |
-| `F8_one_shows_another_first_signature` | holds | holds, 458 | one member shows two seats a first signature over itself alone, the other is silent |
-| `F9_two_show_another_first_signature` | holds | holds, 4,096 | each of two members shows other seats a first signature over itself alone |
-| `F10_first_signatures_at_any_time` | holds | **violates `P1_NeverStuck`**, 1,278,820 | the two show any seat either first signature at any time |
-| `F11_reserve_waits_for_a_late_member` | holds | holds, 34,308 | one silent, the other signs the seating past it at any time |
-| `X1_handed_on_over_the_current_seating` | violates `P2_BeforeStart` | **not proven**, 1,568,196 in 270 s | as F4, but a seat that moved hands on nothing over the seating it left. A guess: if it holds, handing on is not needed for F4 |
-| `X2_reserves_wait_for_each_other` | violates `P2_BeforeStart` | as expected, 33 | as F2 without the ruling: both wait, and the wait passes |
-| `X3_reserve_signs_below_the_threshold` | violates `P2_BeforeStart` | **holds**, 247,424 | as F6, but a reserve signs on one signature fewer and is lost to the seating the others go to |
-| `X4_the_wait_counts_from_its_own_signature` | violates `P4_KeepsWhoSigns` | as expected, 19 | as F7, but the wait counts from the seat's own signature: the fault of `336c5c9cee` |
-| `X5_only_the_first_signature_kept` | violates `P1_Certificate` | as expected, 33 | as F8 with the rule of `a1c038e4d6` |
-| `X6_only_the_first_signature_kept_two` | violates `P4_KeepsWhoSigns` | as expected, 13,770 | as F9 with that rule |
-| `X7_reserve_left_as_the_member_signs` | violates `P5_KeepsReserve` | as expected, 1,289 | as F11, but a reserve is left although the last member above it has only just signed |
+| Scenario | Result | Distinct states | Time | What it is |
+|---|---|---|---|---|
+| `B1_base_later_seating_dead_seat_6984` | violates `P1_Certificate` | 1 | 2 s | 70bc968ee5: a member signs a seating with a dead seat in it |
+| `B2_base_two_reserves_6985` | violates `P1_Certificate` | 312 | 3 s | 70bc968ee5: two members silent, two reserves enter together |
+| `F1_later_seating_dead_seat` | holds | 513 | 3 s | as B1, with no wait |
+| `F1_reached` | violates `W_OnlyFirst` | 2 | 1 s | F1 reaches a step past the member |
+| `F2_two_reserves` | holds | 156 | 1 s | as B2, with no wait |
+| `F2_reached` | violates `W_ReserveWaitsForAll` | 23 | 1 s | F2 reaches a reserve that signed before the one below it |
+| `F3_silent_first_reserve` | holds | 819 | 6 s | a member and the first reserve silent |
+| `F4_two_sign_at_any_time` | holds | 39,936 | 19 s | two members never sign the first seating; each signs the one past the other, at any time |
+| `F4_reached` | violates `W_SeatsTogether` | 2 | 1 s | F4 reaches seats on different seatings |
+| `F4b_first_signature_late` | holds | 104,715 | 56 s | one member signs the first seating at any time, the other the one past it; the last reserve is down |
+| `F4b_reached` | violates `W_NoneOffered` | 39 | 1 s | F4b reaches an honest seat that signed the seating a bad member offers |
+| `F4c_first_signature_late_other_member` | holds | 104,715 | 53 s | as F4b, with the two members changed round |
+| `F5_two_sign_without_seen` | holds | 39,936 | 20 s | the same, and no signature over a later seating has a SEEN |
+| `F6_two_lure_a_reserve` | holds | 159,744 | 80 s | two members sign a seating with both reserves in and three honest members out |
+| `F7_signed_the_next_one_early` | holds | 272 | 2 s | one member silent, and an honest seat signed the seating past it at the close |
+| `F8_one_shows_another_first_signature` | holds | 458 | 4 s | one member shows two seats a first signature over itself alone, the other is silent |
+| `F9_two_show_another_first_signature` | holds | 2,048 | 4 s | each of two members shows other seats a first signature over itself alone |
+| `F10_first_signatures_at_any_time` | holds | 174,472 | 75 s | one member showed the seats different first signatures, the other shows any seat either one at any time |
+| `F10b_first_signatures_at_any_time_other_member` | holds | 174,464 | 75 s | as F10, with the two members changed round |
+| `F11_reserve_waits_for_a_late_member` | holds | 6,655 | 5 s | one silent, the other signs the seating past it at any time |
+| `F12_shown_to_one_seat` | holds | 458 | 1 s | one silent, the other showed its first signature to one seat alone just before the grace ended |
+| `X1_handed_on_over_the_current_seating` | violates `P1_NeverStuck` | 46 | 1 s | as F12, but a seat that moved hands on nothing over the seating it left: the seats go past different members and stay there |
+| `X2_reserves_wait_for_each_other` | violates `P2_BeforeStart` | 33 | 1 s | as F2 without the ruling: both wait, and the wait passes |
+| `X3_reserve_signs_below_the_threshold` | violates `P4_KeepsWhoSigns` | 416 | 2 s | as F6, but a reserve signs on one signature fewer: it signs a seating without three honest members |
+| `X4_the_wait_counts_from_its_own_signature` | violates `P4_KeepsWhoSigns` | 19 | 1 s | as F7, but the wait counts from the seat's own signature: the fault of `336c5c9cee` |
+| `X5_only_the_first_signature_kept` | violates `P1_Certificate` | 33 | 1 s | as F8 with the rule of `a1c038e4d6` |
+| `X6_only_the_first_signature_kept_two` | violates `P4_KeepsWhoSigns` | 8,598 | 47 s | as F9 with that rule |
+| `X7_reserve_left_as_the_member_signs` | violates `P5_KeepsReserve` | 691 | 5 s | as F11, but a reserve is left although the last member above it has only just signed |
+
+`X6` breaks `P1_Certificate` too: TLC names the one it comes to first.

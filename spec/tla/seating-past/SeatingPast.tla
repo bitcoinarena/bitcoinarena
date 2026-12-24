@@ -124,11 +124,11 @@ Signed(i, to, kept) == [cur |-> to, mine |-> mine[i] \cup ({to} \ {{}}), sg |-> 
 After(i) ==
   The({The({The({TLCEval(Signed(i, to, kept)) : kept \in {TLCEval(Kept(i, g, to))}}) : to \in {TLCEval(To(i, g))}})
        : g \in {TLCEval(IF cur[i] = {} THEN all ELSE Keep(i, all, mine[i])) : all \in {Heard(i)}}})
-Changes(i) == \E a \in {After(i)} : a.cur # cur[i] \/ a.mine # mine[i] \/ a.sg # sg[i]
+Changes(i) == \E a \in {After(i)} : a.cur # cur[i] \/ a.mine # mine[i] \/ a.sg # sg[i] \/ a.made # {}
 Tick(i) ==
   /\ made = {}
   /\ \E a \in {After(i)} :
-       /\ a.cur # cur[i] \/ a.mine # mine[i] \/ a.sg # sg[i]
+       /\ a.cur # cur[i] \/ a.mine # mine[i] \/ a.sg # sg[i] \/ a.made # {}
        /\ cur' = [cur EXCEPT ![i] = a.cur] /\ mine' = [mine EXCEPT ![i] = a.mine]
        /\ sg' = [sg EXCEPT ![i] = a.sg] /\ made' = made \cup a.made
   /\ UNCHANGED <<due, old, waits>>
@@ -142,8 +142,12 @@ Wait ==
   /\ due' = [i \in Honest |-> due[i] \cup Asked(i)] /\ old' = sg /\ waits' = waits + 1
   /\ UNCHANGED <<cur, mine, sg, made>>
 
+\* a seat that signed nothing reads only what is over a seating with itself in it
+\* and what another honest seat hands it already is no news: its next tick reads that. Under the code's rule alone, where a seat never stops handing on
+Told(o, i) == Rule = "code" /\ \E p \in Honest \ {i} : o \in sg[p] /\ o[2] \in mine[p] /\ Reads(i, o, p)
 Offer(o, i) ==
-  /\ made = {} /\ o \in Offers \ sg[i] /\ (mine[i] = {} \/ o \in Keep(i, sg[i] \cup {o}, mine[i]))
+  /\ made = {} /\ o \in Offers \ sg[i] /\ ~Told(o, i)
+  /\ (IF mine[i] = {} THEN i \in o[2] ELSE o \in Keep(i, sg[i] \cup {o}, mine[i]))
   /\ sg' = [sg EXCEPT ![i] = @ \cup {o}]
   /\ UNCHANGED <<cur, mine, due, old, made, waits>>
 
@@ -159,13 +163,18 @@ O_Dead == {<<3, {1, 2, 3, 4, 5}>>}
 O_Moved == {<<4, {1, 3, 4, 5, 6}>>}
 O_AnyLater == {<<4, {1, 3, 4, 5, 6}>>, <<2, {1, 2, 3, 5, 6}>>}
 O_Lure == {<<2, {2, 4, 6, 7}>>, <<4, {2, 4, 6, 7}>>}
-O_Alone == {<<2, {2}>>, <<4, {4}>>, <<2, S>>, <<4, S>>}
 O_Second == {<<4, {1, 3, 4, 5, 6}>>, <<4, {3, 4, 5, 6, 7}>>}
 O_Late == {<<4, {1, 3, 4, 5, 6}>>}
 O_Shown1 == {<<1, <<4, S>>>>, <<3, <<4, {4}>>>>, <<5, <<4, {4}>>>>}
 O_Shown2 == {<<1, <<4, {4}>>>>, <<3, <<4, S>>>>, <<5, <<4, S>>>>, <<1, <<2, S>>>>, <<3, <<2, {2}>>>>, <<5, <<2, {2}>>>>}
+O_ShownOne == {<<1, <<4, S>>>>}
 O_Shown3 == {<<i, <<4, S>>>> : i \in Honest \cap S}
-O_Any == O_AnyLater \cup {<<2, S>>, <<4, S>>}
+O_First2 == {<<2, S>>, <<4, {1, 3, 4, 5, 6}>>}
+O_First4 == {<<4, S>>, <<2, {1, 2, 3, 5, 6}>>}
+O_Alone2 == {<<2, {2}>>, <<2, S>>}
+O_Alone4 == {<<4, {4}>>, <<4, S>>}
+O_Mixed2 == {x \in O_Shown2 : x[2][1] = 2}
+O_Mixed4 == {x \in O_Shown2 : x[2][1] = 4}
 
 \* ---- properties
 P1_Certificate == <>(made # {})
@@ -179,5 +188,6 @@ P5_KeepsReserve == \A i \in Honest \cap S : \A s \in mine[i] : \A k \in Honest \
 \* witnesses
 W_OnlyFirst == \A i \in Honest : mine[i] \subseteq {S}
 W_ReserveWaitsForAll == \A i \in Honest \ S : \A s \in mine[i] : \A k \in s \cap Honest : s \in mine[k]
+W_NoneOffered == \A i \in Honest : \A s \in mine[i] : s \notin {o[2] : o \in O_AnyLater}
 W_SeatsTogether == \A i, j \in Honest : cur[i] = {} \/ cur[j] = {} \/ cur[i] = cur[j]
 =============================================================================
