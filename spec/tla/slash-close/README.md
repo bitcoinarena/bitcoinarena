@@ -159,7 +159,7 @@ TLC 1.7.4, one worker. All but one take seconds. `Z4_every_order_all_entries` to
 | `A5_hold_before_the_close` | holds | holds, 91 states | holds, 91 states | Bond 1 a hold-all; bond 2 starts before its close and its table is held back: the closing waits for that hold as well |
 | `A5_hold_before_the_close_reached` | violates R_NoHeldBack | violates R_NoHeldBack, 17 states | violates R_NoHeldBack, 17 states | A paying table is complete and only the dishonest seat knows |
 | `A5_hold_before_the_close_reached2` | violates R_NoPaidClosing | violates R_NoPaidClosing, 55 states | violates R_NoPaidClosing, 55 states | The closing of bond 1 pays |
-| `A5_hold_before_the_closex_earlier` | violates P1_NotMoreThanTheLoss | violates P1_NotMoreThanTheLoss, 85 states | violates P1_NotMoreThanTheLoss, 85 states | If a closing waited for earlier bonds only, it and the held-back table would both pay |
+| `A5_hold_before_the_closex_earlier` | violates P1_NotMoreThanTheLoss | violates P1_NotMoreThanTheLoss, 79 states | violates P1_NotMoreThanTheLoss, 85 states | If a closing waited for earlier bonds only, it and the held-back table would both pay |
 | `A6_shown_to_nobody` | holds | holds, 2,086 states | - | A table of bond 1 lacks one signature for all to see; the dishonest seat adds it, sends the table and shows it to nobody. Those that signed it read it, and both escrows close |
 | `A6_shown_to_nobody_reached` | violates R_NoTableShownToNobody | violates R_NoTableShownToNobody, 37 states | - | Such a table confirms |
 | `A6_shown_to_nobodyx_own` | violates P5_EveryEscrowEnds | violates P5_EveryEscrowEnds, 1,049 states | - | If a seat read only the tables it sent itself and those its peers name as theirs, no honest one would read this one: the round's escrows wait for ever |
@@ -266,26 +266,26 @@ TLC 1.7.4, one worker. All but one take seconds. `Z4_every_order_all_entries` to
 | `Z4_every_order_all_entries_reached` | violates R_NoPaidClosing | violates R_NoPaidClosing, 618,040 states | - | The closing pays u |
 | `Z5_every_order_made_up` | holds | holds, 29,288 states | holds, 190,098 states | Honest signers may be slow or asleep, nothing is done before the clock moves on. Holds block until spent, so the accepted limit D2 is out: a listed, u unsure and proven, m made up |
 | `Z5_every_order_made_up_reached` | violates R_NoSecondTable | violates R_NoSecondTable, 3,534 states | - | Both tables are on the chain |
-| `H1_too_little_money` | holds | not run yet | - | The escrow of bond 1 has less than the players are owed: its closing names the whole sums, and bond 2, slashed for the same offence after it, pays the difference. Nobody has the bytes of u any more |
-| `H1_too_little_money_reached` | violates R_NoShortFirst | not run yet | - | The first closing pays less than it names |
-| `H1_too_little_moneyx_named` | violates P3_PaidInTheEnd | not run yet | - | If what a closing names counted as paid, bond 2 would pay u nothing more |
-| `H1_too_little_moneyx_bytes` | violates P3_PaidInTheEnd | not run yet | - | If a later closing for the same offence needed the bytes as well, u would not be paid once they are gone |
-| `H2_two_offences` | holds | not run yet | - | Bond 2 is slashed later, for an offence that cost a more and b something. Over the entries the first closing fixed it pays a the rest of the larger loss, and b |
-| `H2_two_offences_reached` | violates R_NoLargerLater | not run yet | - | a has more than the first closing paid |
-| `H2_two_offencesx_first` | violates P3_PaidInTheEnd | not run yet | - | If the losses of the first closing were the only ones of the round (19724 before 19740), b would get nothing |
-| `H2_two_offencesx_sum` | violates P1_NotMoreThanTheLoss | not run yet | - | If only what was paid for the same offence came off, a would be paid the sum of two losses for one entry |
-| `H3_one_order` | holds | not run yet | - | Two bonds, two offences, one start height, both closings due at once: all signers put the same bond first |
-| `H3_one_order_reached` | violates R_NoTwoDue | not run yet | - | Both escrows are open and both closings due |
-| `H3_one_orderx_first` | violates P1_NotMoreThanTheLoss | not run yet | - | If the order hung on the offence, each bond's signers could put their own first: both close as the round's first, and a is paid twice |
-| `H3_one_orderx_second` | violates P5_EveryEscrowEnds | not run yet | - | Or each put the other first: both wait for ever |
-| `H4_bytes_gone` | holds | not run yet | - | Nobody has the bytes of b when bond 2 closes, for another offence: the closing names b as missing, pays no player and the escrow ends |
-| `H4_bytes_gone_reached` | violates R_NoMissingClosed | not run yet | - | Such a closing confirms |
-| `H4_bytes_gonex_never` | violates P5_EveryEscrowEnds | not run yet | - | If no signer signed it, the escrow would wait for ever |
-| `H5_bytes_at_one` | holds | not run yet | - | One honest signer has the bytes of b: the others ask before they sign, and all are paid |
-| `H5_bytes_at_one_reached` | violates R_NoLack | not run yet | - | The closing is due and a signer lacks the bytes |
-| `H5_bytes_at_onex_atonce` | violates P3_PaidInTheEnd | not run yet | - | If a signer that lacks them signed without asking, two and the dishonest one would close without b |
-| `H5_bytes_at_onex_any` | violates P3_PaidInTheEnd | not run yet | - | If a signer that has them signed as well, the players would lose what one seat can still show |
-| `H6_bytes_come_late` | holds | not run yet | - | The dishonest seat shows the bytes of b to one signer when others have signed that b is missing: they take them from it and sign the full closing |
-| `H6_bytes_come_late_reached` | violates R_NoSwap | not run yet | - | Both kinds of closing carry a signature |
-| `H6_bytes_come_latex_swap` | violates P5_EveryEscrowEnds | not run yet | - | If a signer stayed with the one it signed first, none of the two would gather its signatures |
-| `L5_limit_bytes_gone` | violates P3_PaidInTheEnd | not run yet | - | The limit ruling 19744 accepts: the offence of bond 2 is closed after the bytes of b are lost everywhere, and pays no player |
+| `H1_too_little_money` | holds | holds, 47 states | - | The escrow of bond 1 has less than the players are owed: its closing names the whole sums, and bond 2, slashed for the same offence after it, pays the difference. Nobody has the bytes of u any more |
+| `H1_too_little_money_reached` | violates R_NoShortFirst | violates R_NoShortFirst, 23 states | - | The first closing pays less than it names |
+| `H1_too_little_moneyx_named` | violates P3_PaidInTheEnd | violates P3_PaidInTheEnd, 47 states | - | If what a closing names counted as paid, bond 2 would pay u nothing more |
+| `H1_too_little_moneyx_bytes` | violates P3_PaidInTheEnd | violates P3_PaidInTheEnd, 47 states | - | If a later closing for the same offence needed the bytes as well, u would not be paid once they are gone |
+| `H2_two_offences` | holds | holds, 47 states | - | Bond 2 is slashed later, for an offence that cost a more and b something. Over the entries the first closing fixed it pays a the rest of the larger loss, and b |
+| `H2_two_offences_reached` | violates R_NoLargerLater | violates R_NoLargerLater, 45 states | - | a has more than the first closing paid |
+| `H2_two_offencesx_first` | violates P3_PaidInTheEnd | violates P3_PaidInTheEnd, 47 states | - | If the losses of the first closing were the only ones of the round (19724 before 19740), b would get nothing |
+| `H2_two_offencesx_sum` | violates P1_NotMoreThanTheLoss | violates P1_NotMoreThanTheLoss, 45 states | - | If only what was paid for the same offence came off, a would be paid the sum of two losses for one entry |
+| `H3_one_order` | holds | holds, 105 states | - | Two bonds, two offences, one start height, both closings due at once: all signers put the same bond first |
+| `H3_one_order_reached` | violates R_NoTwoDue | violates R_NoTwoDue, 87 states | - | Both escrows are open and both closings due |
+| `H3_one_orderx_first` | violates P1_NotMoreThanTheLoss | violates P1_NotMoreThanTheLoss, 200 states | - | If the order hung on the offence, each bond's signers could put their own first: both close as the round's first, and a is paid twice |
+| `H3_one_orderx_second` | violates P5_EveryEscrowEnds | violates P5_EveryEscrowEnds, 89 states | - | Or each put the other first: both wait for ever |
+| `H4_bytes_gone` | holds | holds, 47 states | - | Nobody has the bytes of b when bond 2 closes, for another offence: the closing names b as missing, pays no player and the escrow ends |
+| `H4_bytes_gone_reached` | violates R_NoMissingClosed | violates R_NoMissingClosed, 45 states | - | Such a closing confirms |
+| `H4_bytes_gonex_never` | violates P5_EveryEscrowEnds | violates P5_EveryEscrowEnds, 39 states | - | If no signer signed it, the escrow would wait for ever |
+| `H5_bytes_at_one` | holds | holds, 49 states | - | One honest signer has the bytes of b: the others ask before they sign, and all are paid |
+| `H5_bytes_at_one_reached` | violates R_NoLack | violates R_NoLack, 37 states | - | The closing is due and a signer lacks the bytes |
+| `H5_bytes_at_onex_atonce` | violates P3_PaidInTheEnd | violates P3_PaidInTheEnd, 83 states | - | If a signer that lacks them signed without asking, two and the dishonest one would close without b |
+| `H5_bytes_at_onex_any` | violates P3_PaidInTheEnd | violates P3_PaidInTheEnd, 122 states | - | If a signer that has them signed as well, the players would lose what one seat can still show |
+| `H6_bytes_come_late` | holds | holds, 534 states | - | The dishonest seat shows the bytes of b to one signer when others have signed that b is missing: they take them from it and sign the full closing |
+| `H6_bytes_come_late_reached` | violates R_NoSwap | violates R_NoSwap, 332 states | - | Both kinds of closing carry a signature |
+| `H6_bytes_come_latex_swap` | violates P5_EveryEscrowEnds | violates P5_EveryEscrowEnds, 446 states | - | If a signer stayed with the one it signed first, none of the two would gather its signatures |
+| `L5_limit_bytes_gone` | violates P3_PaidInTheEnd | violates P3_PaidInTheEnd, 47 states | - | The limit ruling 19744 accepts: the offence of bond 2 is closed after the bytes of b are lost everywhere, and pays no player |
