@@ -115,3 +115,36 @@ test('#1489 sm2-faucet-1 (kanban #2533): the start scan settles or frees old pen
     assert.match(readFileSync(join(dir, 'pending.txt'), 'utf8'), new RegExp('cd'.repeat(32)));
   } finally { child.close(); rpc.close(); }
 });
+
+test('a welcome waiting for its next payment poll when the faucet is restarted asks nothing more and books nothing', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf1489-sm2-f1-poll-'));
+  const HASH = 'ab'.repeat(32), asked = [];
+  let paid = false;
+  // a made-up lncli: the payment hangs, and lnd lists it SUCCEEDED once `paid` is set
+  const lncli = (args) => {
+    const cmd = ['decodepayreq', 'getinfo', 'payinvoice', 'listpayments', 'trackpayment'].find((c) => args.includes(c));
+    asked.push(cmd);
+    if (cmd === 'decodepayreq') return { out: JSON.stringify({ num_satoshis: '3000', payment_hash: HASH, destination: 'x', timestamp: String(Math.floor(Date.now() / 1000)), expiry: '3600' }) };
+    if (cmd === 'getinfo') return { out: '{"identity_pubkey":"k"}' };
+    if (cmd === 'payinvoice') return { hang: true };
+    if (cmd === 'listpayments') return { out: JSON.stringify({ payments: paid ? [{ payment_hash: HASH, status: 'SUCCEEDED' }] : [] }) };
+    return { out: '{}' };
+  };
+  const polls = [];   // the faucet's waits for its next poll, held here and ended by the test: the closed faucet's wakes after the restart
+  const timers = { setTimeout: (fn, ms) => (ms === 700 ? (polls.push(fn), { unref() { return this; } }) : setTimeout(fn, ms)), setInterval, clearInterval };
+  const child = await faucetFixture(dir, { FAUCET_LNCLI: 'made-up', FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_PAY_WAIT_MS: '200',
+    FAUCET_PAY_POLL_MS: '700', FAUCET_PAY_SETTLE_MS: '8000' }, { lncli, timers });
+  try {
+    const answered = fetch(`${child.url}/player`, { method: 'POST', body: JSON.stringify({ kind: 'welcome', account: '1'.repeat(64), invoice: `lntb1${'q'.repeat(30)}` }) })
+      .then((r) => r.text(), () => 'cut');
+    while (!polls.length) await new Promise((ok) => setTimeout(ok, 10));
+    await child.restart();
+    paid = true;
+    const since = asked.length;
+    assert.equal(await answered, 'cut');
+    polls[0]();
+    for (let i = 0; i < 5; i++) await new Promise((ok) => setImmediate(ok));   // what that woke has run: lncli and the book's write
+    const rows = JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')).players.map((p) => !!p.pending);
+    assert.deepEqual([asked.slice(since), rows], [[], [true]], 'the closed faucet polled on and booked the welcome as paid');
+  } finally { child.close(); }
+});
