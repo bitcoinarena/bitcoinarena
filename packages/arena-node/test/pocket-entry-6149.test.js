@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { openStore } from '../src/store.js';
+import { openStore, OPEN } from '../src/store.js';
 import { Round, ENTRY_PROOF } from '../src/round.js';
 import { pocketTicketAsk, pocketTicketHeard } from '../src/pocket-door.js';
 import { encodeRoundContract, encodeEntryContract, roundId, entryId } from '../../arena-protocol/src/contracts.js';
@@ -26,7 +26,7 @@ const contractV = (over = {}) => ({ ...contractFor(SEATS.map((s) => s.pub), 6000
 function seat(n = 0, c = contractV()) {
   const round = new Round(openStore(':memory:'), () => NOW), bytes = encodeRoundContract(c), rid = roundId(c), me = SEATS[n];
   Object.defineProperty(round, 'pubkey', { value: me.pub });
-  round.get = (id) => (toHex(id) === toHex(rid) ? { contract: bytes } : null);
+  round.db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, ?, ?)').run(rid, bytes, OPEN, NOW);
   const census = { ok: true, entries: [{ pubkey: HOSTER.pub, bondSats: 5000n }] };
   const ticket = { hoster: HOSTER.pub, round: rid, player: PLAYER.pub, claimKey: key('claim').pub, amountMsat: pocketCapMsat(c), expiryMs: c.entryCloseMs, issuedMs: BigInt(NOW) };
   const playerSig = toHex(schnorr.sign(pocketTicketId(ticket), PLAYER.sk));

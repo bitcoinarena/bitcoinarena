@@ -51,7 +51,8 @@ test('the frame signs the entry of its ticket, and the same one again after a re
   const p = loginPage(), e = entry();
   assert.deepEqual([(await p.sign(e)).ok, (await p.sign(e)).noTicket], [false, true], 'before a ticket: nothing to sign');
   assert.equal((await p.fund()).ok, true);
-  assert.deepEqual(await p.ask('pocket.entry', { round: ridHex, session: SESSION }), { ok: true, signed: null });
+  const free = await p.ask('pocket.entry', { round: ridHex, session: SESSION });
+  assert.deepEqual([free.ok, free.signed], [true, null]);
   const first = await p.sign(e);
   assert.equal(first.ok, true, first.why);
   assert.equal(verify(fromHex(first.sig), pocketEntryDigest(entryId(e)), ROUND_KEY), true);

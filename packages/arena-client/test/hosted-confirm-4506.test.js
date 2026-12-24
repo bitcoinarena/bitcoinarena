@@ -82,11 +82,18 @@ test('#4506 (2) the stake a hosted round asked for goes out with its entry proof
   assert.ok(await webcrypto.subtle.verify({ name: 'Ed25519' }, ed, fromHex(proof), entryProofDigest(entry.id)));   // what a seat's entryProofHolds checks
   // a session key this wallet does not make: no proof (the seat says why)
   assert.equal(await w.ARENA_ASKED_STAKE_PROOF(entry, { round: R, session: 'ab'.repeat(32), index: 0 }), null);
+  // behind it the wallet frame's signature, where a pocket pays this entry (kanban #6149)
+  const pocketProof = vm.runInContext('pocketProof', w), asks = [];
+  w.ARENACLIENT.encodeEntryContract = (e) => e.id;
+  assert.equal(await pocketProof(R, 1, entry, proof, { choice: 'c' }), proof, 'no pocket: the proof as it is');
+  w.ARENA_POCKET_ENTRIES = { sign: async (...a) => { asks.push(a); return '5a'.repeat(64); } };
+  assert.equal(await pocketProof(R, 1, entry, proof, { choice: 'c' }), proof + '5a'.repeat(64));
+  assert.deepEqual(asks, [[R, 1, entry.id, { choice: 'c' }]]);
   // and the asked stake's entry carries it to the seats, the index from the handoff record
   const asked = PAGE.slice(PAGE.indexOf('const askedStake = window.ARENA_STAKE_ASKED'), PAGE.indexOf('const askedStake = window.ARENA_STAKE_ASKED') + 6000);
   assert.match(asked, /const proof = await window\.ARENA_ASKED_STAKE_PROOF\(entry, askedStake\)/);
   // kanban #5374: the stake lock goes out as lockFor (the same lock, with onCommitted/onHeld counting the seats that hold it)
-  assert.match(asked, /ARENACLIENT\.submitPick\(\{ entry, stakeLock: lockFor, nodes: named\.nodes, proof \}\)/);
+  assert.match(asked, /ARENACLIENT\.submitPick\(\{ entry, stakeLock: lockFor, nodes: named\.nodes, proof: await pocketProof\(named\.roundIdHex, player\.order \|\| 0, entry, proof, \{ choice: askedChoice \}\) \}\)/);
   assert.match(PAGE, /window\.ARENA_STAKE_ASKED = \{ round: req\.round, session: req\.session, index: \(rec && rec\.index\) \|\| 0,/);
 });
 

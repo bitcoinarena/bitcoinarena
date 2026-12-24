@@ -5282,7 +5282,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (window.ARENA_POCKET && ARENACLIENT.roundPays(named.round) && Number(named.round.protocolVersion) >= 42 && await window.ARENA_POCKET.framedKeys()) {
         const contractHex = ARENACLIENT.toHex(ARENACLIENT.encodeRoundContract(named.round));
         player = ARENACLIENT.framedPlayer(await window.ARENA_POCKET.key(contractHex, player.order || 0), player.roundId);
-        window.ARENA_POCKET_FRAMED = ARENACLIENT.noteFramedRound(window.ARENA_POCKET_FRAMED, named.roundIdHex, player.order || 0, contractHex);
+        window.ARENA_POCKET_FRAMED = ARENACLIENT.noteFramedRound ? ARENACLIENT.noteFramedRound(window.ARENA_POCKET_FRAMED, named.roundIdHex, player.order || 0, contractHex)
+          : Object.assign(window.ARENA_POCKET_FRAMED || {}, { [named.roundIdHex + ':' + (player.order || 0)]: { contractHex, order: player.order || 0 } });
         try { sessionStorage.setItem('arena.pocket.framed', JSON.stringify(window.ARENA_POCKET_FRAMED)); } catch { /* this visit only */ }
       }
       // WHAT THIS TAB ALREADY DONATED TO THIS ROUND, FROM ITS NOTES, before any
@@ -5701,7 +5702,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               if (!r.ok) throw new Error(r.why);
               // the ticket names the round key this entry is made under (frame-signed entries): another key is not this entry's pocket
               if (player.framed && r.player && r.player !== ARENACLIENT.toHex(player.pubkey)) throw new Error('the wallet funded a pocket for another round key');
-              { const fr = ARENACLIENT.framedRoundOf(window.ARENA_POCKET_FRAMED, named.roundIdHex, player.order || 0);   // kanban #6149: a ticket pays this entry
+              { const fr = ARENACLIENT.framedRoundOf ? ARENACLIENT.framedRoundOf(window.ARENA_POCKET_FRAMED, named.roundIdHex, player.order || 0) : null;   // kanban #6149: a ticket pays this entry
                 if (fr) { fr.funded = true; try { sessionStorage.setItem('arena.pocket.framed', JSON.stringify(window.ARENA_POCKET_FRAMED)); } catch { /* this visit only */ } } }
               window.ARENA_POCKET_ROUNDS = Object.assign(window.ARENA_POCKET_ROUNDS || {}, { [named.roundIdHex]: true });
             }
