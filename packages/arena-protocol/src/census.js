@@ -38,7 +38,7 @@ import {
   paysBondMarker, paysMarkerProgram, provesTransaction,
 } from './chain.js';
 import { decodeAdvert, splitSignedAdvert, advertId, hostsGame } from './advert.js';
-import { BOND_TEMPLATE_V3, maturityStands, slashStartLeaf } from './bond-script.js';
+import { BOND_TEMPLATE_V3, TAPLEAF_VERSION, maturityStands, slashStartLeaf } from './bond-script.js';
 import { bondPresigStands } from './slash-presig.js';
 import { bondNamesStandingKey } from './census-key.js';
 import { boundOperatorOf } from './operator-binding.js';
@@ -950,27 +950,60 @@ export function slashMarkOf(outputs) {
 }
 
 /**
- * THE KEYS A SLASH MARK BARS (kanban #4894, spec 14807 point 1): every transaction confirmed SLASH_MARK_DEPTH deep at `censusHeight` whose
- * OP_RETURN hint is a SERVED_FOREIGN_FILE slash mark and whose input 0 is a path-B spend (the slash-start leaf) by the very node key it names -
- * Bitcoin took that spend only with the census key's signature, so nobody else can bar a key. -> Set of node key hex.
+ * A MARKED START AS ITS OWN BYTES SAY IT (kanban #7118): { key, censusKey, bond } in hex, `bond` the outpoint input 0 spends, or null. The
+ * transaction carries a SERVED_FOREIGN_FILE mark and its input 0 shows, under leaf version 0xc0, the slash leaf of the key the mark names.
+ * These are bytes anybody can write: only the spent output says whether Bitcoin ran that leaf (barredByMarks).
  */
-export function barredByMarks(blocks, censusHeight) {
+function markedStartOf(tx) {
+  const mark = slashMarkOf(tx.outputs);
+  if (!mark || mark.offence !== SLASH_OFFENCE_CODE.SERVED_FOREIGN_FILE) return null;
+  const input = tx.inputs[0], stack = tx.witnesses && tx.witnesses[0];
+  if (!input || !stack) return null;
+  const items = stack.length > 2 && stack[stack.length - 1][0] === 0x50 ? stack.slice(0, -1) : stack;
+  const control = items[items.length - 1], leaf = items[items.length - 2];
+  if (!leaf || leaf.length !== 68 || (control[0] & 0xfe) !== TAPLEAF_VERSION) return null;
+  const censusKey = leaf.slice(35, 67);
+  if (toHex(slashStartLeaf(mark.key, censusKey)) !== toHex(leaf)) return null;
+  return { key: toHex(mark.key), censusKey: toHex(censusKey), bond: `${toHex(input.previousTxid)}:${input.previousVout}` };
+}
+
+/**
+ * THE KEYS A SLASH MARK BARS (kanban #4894, #7118, spec 14807 point 1): a mark bars a key only when its transaction, SLASH_MARK_DEPTH deep at
+ * `censusHeight`, spends as input 0 a template-3 bond of that key through the bond's slash leaf. `bondAt(outpoint)` answers the bond this
+ * census knows there, spent or not, or null (bondsSeen); an outpoint it does not know bars nobody. Such a bond's output key commits to its
+ * two leaves and to no key anybody can sign with, so Bitcoin ran the slash leaf and checked the node's signature and the census key's.
+ * -> Set of node key hex.
+ */
+export function barredByMarks(blocks, censusHeight, network, bondAt) {
   const out = new Set();
   for (const block of blocks || []) {
     if (!(block.height <= censusHeight - SLASH_MARK_DEPTH + 1)) continue;
-    for (const raw of block.transactions) {
-      const tx = parsedTx(raw);
-      const mark = slashMarkOf(tx.outputs);
-      if (!mark || mark.offence !== SLASH_OFFENCE_CODE.SERVED_FOREIGN_FILE) continue;
-      const stack = tx.witnesses && tx.witnesses[0];
-      if (!stack) continue;
-      const items = stack.length > 2 && stack[stack.length - 1][0] === 0x50 ? stack.slice(0, -1) : stack;
-      const leaf = items[items.length - 2];
-      if (!leaf || leaf.length !== 68 || toHex(slashStartLeaf(mark.key, leaf.slice(35, 67))) !== toHex(leaf)) continue;
-      out.add(toHex(mark.key));
+    for (const start of bondsAndStartsIn(block.transactions, network).starts) {
+      const advert = (bondAt(start.bond) || {}).advert;
+      if (!advert || advert.bondScriptTemplateVersion !== BOND_TEMPLATE_V3) continue;
+      if (toHex(advert.nodePubkey) === start.key && toHex(advert.censusKey) === start.censusKey) out.add(start.key);
     }
   }
   return out;
+}
+
+/**
+ * THE BOND AT AN OUTPOINT, AMONG THE BONDS THE SCAN SAW (kanban #7118): a slashed bond is spent, so it is looked for in what the scan left out
+ * too, and held to the resolver every bond passes - its body, its output key rebuilt, its maturity, a standing census key - without a view,
+ * which would leave it out for the spend, and without the round's floor. Answers `(outpoint) -> the resolved entry | null`.
+ */
+function bondsSeen(scanned, { contract, resolve, verifyAdvert, bond }) {
+  let seen = null;
+  return (outpoint) => {
+    if (!seen) {
+      seen = new Map();
+      for (const e of [...scanned.entries, ...scanned.excluded]) if (Number.isInteger(e.height)) seen.set(`${toHex(e.txid)}:${e.vout}`, e);
+    }
+    const e = seen.get(outpoint);
+    if (!e) return null;
+    const r = resolveCensus([e], { contract: { ...contract, bondMinSats: 0n }, resolve, verifyAdvert, bond, versionAfterUpdates: true });
+    return (r.ok && r.eligible[0]) || null;
+  };
 }
 
 /**
@@ -1021,7 +1054,7 @@ export function censusReadsStep(view, network, at = 0, budgetMs = 15, now = () =
       const txs = blocks[i] && blocks[i].transactions;
       if (!Array.isArray(txs)) return blocks.length;
       merkleKept(txs);
-      keptForBlock(txs, `candidates:${network}`, () => candidatesInBlock({ transactions: txs }, network));
+      bondsAndStartsIn(txs, network);
       keptForBlock(txs, `updates:${network}`, () => updatesInBlock(txs, network));
       i++;
       if (now() - t0 >= budgetMs) break;
@@ -1102,20 +1135,22 @@ export function candidatesIn(blocks, censusHeight, network) {
     if (block.height > censusHeight) continue;
     // ONE READING PER BLOCK AND NETWORK (kanban #4063): what a block's transactions pay the marker for does not change; each entry is a
     // fresh object per census, as before
-    for (const c of keptForBlock(block.transactions, `candidates:${network}`, () => candidatesInBlock(block, network))) found.push({ ...c });
+    for (const c of bondsAndStartsIn(block.transactions, network).bonds) found.push({ ...c });
   }
   return found;
 }
-function candidatesInBlock(block, network) {
-  const found = [];
-  for (const raw of block.transactions) {
+/** What one block's transactions say of bonds, read in one walk and kept: { bonds } as bondCandidateOf, { starts } as markedStartOf (kanban #7118). */
+const bondsAndStartsIn = (transactions, network) => keptForBlock(transactions, `candidates:${network}`, () => {
+  const bonds = [], starts = [];
+  for (const raw of transactions) {
     let tx;
     try { tx = parsedOnce(raw); } catch { continue; }
-    const bond = bondCandidateOf(tx, network);
-    if (bond) found.push(bond);
+    const bond = bondCandidateOf(tx, network), start = markedStartOf(tx);
+    if (bond) bonds.push(bond);
+    if (start) starts.push(start);
   }
-  return found;
-}
+  return { bonds, starts };
+});
 
 /**
  * ONE TRANSACTION, AS SCAN READS IT (candidatesIn, and the seat's index - arena-index.js, kanban #925 - which keeps every
@@ -1966,13 +2001,13 @@ export function deriveCensus(views, { contract, candidates, resolve, verifyAdver
     eligible = eligible.filter((e) => !wantsPresig(e));
   }
 
-  // A KEY A SLASH MARK BARS (kanban #4894, spec 14807 point 1): a SERVED_FOREIGN_FILE slash start 6 deep at the census height takes
-  // its node out of every census for good - the slashed bond and every later bond of that key. Read off the chain, so every seat draws alike.
+  // A KEY A SLASH MARK BARS (kanban #4894, spec 14807 point 1): a SERVED_FOREIGN_FILE slash start of its own bond, 6 deep at the census
+  // height, takes its node out of every census for good - the slashed bond and every later bond of that key. Read off the chain, so every seat draws alike.
   // VERSION 42 (kanban #4895, owner 2026-12-16: the pocket ships in protocol 42 with #5109): a census of a round of 42+ only; 40 and
   // 41 draw as they always did, so a seat of this build and one of the release before draw one committee for every round below 42.
   const barredOut = [];
   if (runsPocketRule(contract.protocolVersion)) {
-    const barred = barredByMarks(chain.blocks, contract.censusHeight);
+    const barred = barredByMarks(chain.blocks, contract.censusHeight, network, bondsSeen(scanned, { contract, resolve, verifyAdvert, bond }));
     if (barred.size) {
       for (const e of eligible) if (barred.has(toHex(e.pubkey))) barredOut.push({ ...e, why: 'its node key is barred by a SERVED_FOREIGN_FILE slash mark' });
       eligible = eligible.filter((e) => !barred.has(toHex(e.pubkey)));

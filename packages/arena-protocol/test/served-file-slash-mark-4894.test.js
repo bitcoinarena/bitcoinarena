@@ -10,7 +10,7 @@ import { slashMark, readSlashMark, SLASH_OFFENCE_CODE, SLASH_MARK_DEPTH, SLASH_P
 import * as servedFile from '../src/served-file.js';
 import { barredByMarks } from '../src/census.js';
 import { arbitrationCommitment } from '../src/arbitration-tx.js';
-import { slashStartLeaf } from '../src/bond-script.js';
+import { BOND_TEMPLATE_V2, BOND_TEMPLATE_V3, slashStartLeaf } from '../src/bond-script.js';
 import { serializeSpend } from '../src/bond-spend.js';
 
 const hex = (b) => Buffer.from(b).toString('hex');
@@ -20,10 +20,10 @@ const CENSUS = schnorr.getPublicKey(Uint8Array.from(Buffer.alloc(32, 53)));
 const verify = (s, m, k) => schnorr.verify(s, m, k);
 
 /** A start-shaped spend: input 0 by the path-B leaf of `leafNode`, its OP_RETURN hint `hint`. */
-function startTx({ leafNode = NODE, hint }) {
+function startTx({ leafNode = NODE, hint, leafVersion = 0xc0 }) {
   return serializeSpend({ inputs: [{ txid: new Uint8Array(32).fill(7), vout: 0, sequence: 0xfffffffd }],
     outputs: [{ value: 100000n, script: Uint8Array.from([0x51, 0x20, ...new Uint8Array(32).fill(9)]) }, arbitrationCommitment(new Uint8Array(32).fill(3), 500, hint)],
-    witnesses: [[new Uint8Array(64), new Uint8Array(64), slashStartLeaf(leafNode, CENSUS), Uint8Array.from([0xc0, ...new Uint8Array(32)])]] });
+    witnesses: [[new Uint8Array(64), new Uint8Array(64), slashStartLeaf(leafNode, CENSUS), Uint8Array.from([leafVersion, ...new Uint8Array(32)])]] });
 }
 
 test('#4894 the SLASH mark: 37 bytes in the start\'s OP_RETURN hint, read back', () => {
@@ -34,21 +34,28 @@ test('#4894 the SLASH mark: 37 bytes in the start\'s OP_RETURN hint, read back',
   assert.ok(arbitrationCommitment(new Uint8Array(32), 1, m).script.length <= 83, 'a standard OP_RETURN');
 });
 
-test('#4894 the census bar is read off the chain: a marked start by that node\'s own path-B leaf, 6 deep - nothing else bars', () => {
+test('#4894 #7118 the census bar is read off the chain: a marked start of that node\'s own template-3 bond, 6 deep - nothing else bars', () => {
+  const advert = { bondScriptTemplateVersion: BOND_TEMPLATE_V3, nodePubkey: NODE, censusKey: CENSUS };
+  const barredAt = (h, tx, known = advert) => [...barredByMarks([{ height: 100, transactions: [tx] }], h, 'regtest',
+    (outpoint) => (known && outpoint === `${'07'.repeat(32)}:0` ? { advert: known } : null))];
   const marked = startTx({ hint: slashMark({ key: NODE }) });
-  const blocks = (h, txs) => [{ height: h, transactions: txs }];
   assert.equal(SLASH_MARK_DEPTH, 6);
-  assert.deepEqual([...barredByMarks(blocks(100, [marked]), 105)], [hex(NODE)], '6 deep: barred');
-  assert.equal(barredByMarks(blocks(100, [marked]), 104).size, 0, '5 deep: not yet');
-  // a mark naming another key than the bond's node: no bar (nobody bars a stranger)
-  assert.equal(barredByMarks(blocks(100, [startTx({ hint: slashMark({ key: OTHER }) })]), 200).size, 0);
-  // a mark on a spend that is no path-B start
-  const plain = serializeSpend({ inputs: [{ txid: new Uint8Array(32).fill(7), vout: 0, sequence: 0 }], outputs: [arbitrationCommitment(new Uint8Array(32), 1, slashMark({ key: NODE }))], witnesses: [[new Uint8Array(64)]] });
-  assert.equal(barredByMarks(blocks(100, [plain]), 200).size, 0);
+  assert.deepEqual(barredAt(105, marked), [hex(NODE)], '6 deep: barred');
+  assert.deepEqual(barredAt(104, marked), [], '5 deep: not yet');
+  // the spent output: each of its conditions alone missing
+  assert.deepEqual(barredAt(200, marked, null), [], 'an outpoint this census does not know');
+  assert.deepEqual(barredAt(200, marked, { ...advert, bondScriptTemplateVersion: BOND_TEMPLATE_V2 }), [], 'no template-3 bond');
+  assert.deepEqual(barredAt(200, marked, { ...advert, nodePubkey: OTHER }), [], 'a bond of another key');
+  assert.deepEqual(barredAt(200, marked, { ...advert, censusKey: OTHER }), [], 'a leaf under another census key than the bond\'s');
+  // the spend: each of its conditions alone missing
+  assert.deepEqual(barredAt(200, startTx({ hint: slashMark({ key: OTHER }) })), [], 'a mark naming another key than the leaf\'s');
+  assert.deepEqual(barredAt(200, startTx({ hint: slashMark({ key: NODE }), leafVersion: 0xc2 })), [], 'another leaf version');
+  const keyPath = serializeSpend({ inputs: [{ txid: new Uint8Array(32).fill(7), vout: 0, sequence: 0 }], outputs: [arbitrationCommitment(new Uint8Array(32), 1, slashMark({ key: NODE }))], witnesses: [[new Uint8Array(64)]] });
+  assert.deepEqual(barredAt(200, keyPath), [], 'a key-path spend');
   // another offence code, or the plain 'arena' hint: no bar
   const other = slashMark({ key: NODE }); other[4] = 0x02;
-  assert.equal(barredByMarks(blocks(100, [startTx({ hint: other })]), 200).size, 0);
-  assert.equal(barredByMarks(blocks(100, [startTx({ hint: new TextEncoder().encode('arena') })]), 200).size, 0);
+  assert.deepEqual(barredAt(200, startTx({ hint: other })), []);
+  assert.deepEqual(barredAt(200, startTx({ hint: new TextEncoder().encode('arena') })), []);
 });
 
 test('#4894 #5239 #5080 the rule point: in order at once for 42 (spec ruling #5239 R3), the only rule; the overshoot pro rata at the end', () => {
