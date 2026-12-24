@@ -52,8 +52,10 @@ only where the player signed its entry.
 - A hoster that sat on the round: its key never counts, so six seats are left, and two silent ones are enough for the limit.
 - That the player's signature cannot be made by another, and that the shown lock is of this key, round, entry and amount (node tests).
 - The doors that keep a player from a ticket and a lock he did not sign for. One honest seat never gives both (`node/round.js` `pocketLockRefusal`,
-  `lockedUnsigned`: read and write in one step, node test). A ticket and a lock each need five of seven seats, so three seats would have to give
-  both, and at most two are dishonest.
+  `lockedUnsigned`: read and write in one step, node test). A ticket and a lock each need five of seven seats, so under one seating three seats would
+  have to give both, and at most two are dishonest. A table seated again between the two breaks that: `../slash-reseated`.
 - The order of two claims for one ticket, the census and the round a holder lacks: `../slash-claims`.
-- Which seats are the round's, where its table was seated twice: `../slash-seating`. Here every holder knows them.
+- Which seats are the round's, where its table was seated twice: `../slash-seating`. Here every holder knows them. What the holders do with a claim only
+  some of them can judge: `../slash-disputed`.
+- That a seat's word cannot be shown with a lock that seat did not show (node test).
 - Time: the entry close, the retries and the closing payout are clock rules (node tests).

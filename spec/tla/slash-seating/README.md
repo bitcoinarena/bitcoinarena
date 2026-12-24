@@ -37,4 +37,5 @@ the round learns the seats from a certificate one of the signers hands it, and o
 - A forged certificate: it shows no seating (test/ticket-seats-6149.test.js).
 - Signatures that make a threshold only across two seatings: `Bears` counts one seating, a node test shows it on real signatures.
 - A round reseated between its ticket and its first entry, with the ticket signed by seats that left: a signer hands only the round's own certificate.
+  What the holders do with a claim only some of them can judge is `../slash-disputed`, and an unsigned lock under the other seating `../slash-reseated`.
 - The size of a request: past its bound for certificates a claim goes without (`E2`), and the holder needs one signer's answer.

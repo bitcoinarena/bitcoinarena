@@ -40,6 +40,7 @@ books that differ for good mean no payout.
 
 ## Left out
 
+- A claim one honest holder can judge and another cannot: `../slash-disputed`. Here every seat that holds the round judges alike.
 - What the player locked: the claim carries it, and the larger of two statements is kept whichever claim wins (`../slash-locked`).
 - A reorg that moves the marker: the claims are judged again by the new census (node test).
 - One ticket. The list's order across tickets is `slashPayoutDue`, the same function at every seat.
