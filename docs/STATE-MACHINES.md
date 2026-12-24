@@ -2367,15 +2367,20 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   /slash-claim to whoever asks with `word: true`. The words of holders with enough shares of one census key that holds money of the slash to sign its
   payout decide the claim for everyone: they are the same shares that could sign any payout, so nothing is paid on fewer than before.
   - States of a stated claim: listed (nobody disputed it) -> borne (with the words: every holder takes it, whether it can judge it or not) or alone
-    (asked for, not enough words: in no list, required of nobody, named in `waiting`) -> borne.
-  - Who asks: the asker, for each claim a refusal names as one that holder cannot judge (`unjudged`, at most 16 a refusal); a holder, before it refuses
-    a list that leaves out a claim it holds; and every holder for a claim alone, after a minute and twice as long each time up to an hour. The words
+    (asked for, not enough words: in no list, required of nobody, named in `waiting`) -> borne. A larger statement takes borne and alone back to listed:
+    the words were over the smaller amount.
+  - Who asks: the asker, for each claim a refusal names as one that holder cannot judge (`unjudged`, at most 16 a refusal); a holder, once for each claim,
+    before it refuses a list that leaves out a claim it holds; and every holder for a claim alone, after a minute and twice as long each time up to an hour. The words
     travel with the claim, in a pass-on, a request and a refusal, so a dishonest holder that gives its word to one asker only splits nobody.
   - A claim every honest holder can judge always finds the words while enough of them answer, so no asker can leave it out. While too few answer it can
     be alone for a time.
   - THE CLOSING WAITS ONE DAY FOR THEM (spec ruling 19779), once for a slash however many claims are alone: while one is, the closing list is built and
     signed only from the block whose median time 144 blocks before it is at or past the window's end. That is read from the chain at the list's own
-    cut-off block, so every holder has the same answer. Then the claims still alone are left out for good and named, and the closing goes out.
+    cut-off block, so every holder that holds such a claim has the same answer. Then the claims still alone are left out for good and named, and the
+    closing goes out. GET /slash-payout says "waiting" of them until a day after the window's end by the seat's clock, and "left out" from then on.
+  - LIMIT, the day: only a holder that has such a claim waits. One that cannot judge it and got no words never stored it. Where so many cannot that they
+    alone can sign (7 holders, 5 sign, 1 or 2 can judge it), they can close 4 minutes after the window's end and do not name the claim. It could be paid
+    only if more holders came to judge it within that day.
 - Two claims for one ticket (kanban #6149): the earlier stamped time is kept, and of two stamped at the same time the lower payTo. Every
   seat passes on each claim it keeps, whoever sent it, at most once a second per ticket, so the seats converge and the passing ends.
 - A signing request (fallback and every payout) carries the claims the asker's list rests on. A holder takes each through the claim
