@@ -5,11 +5,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { seatingAgent } from '../src/seating-agent.js';
-import { ROLE, noSeen, seats } from './seating-seen-fixture.js';
+import { ROLE, nodes, noSeen, seats } from './seating-seen-fixture.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
 const GRACE_TICK = 76000;   // the seats tick every 2 s, the grace ends at close + 75 s
 const WAITED = 88000;       // and one SILENT_STEP_MS after that step
+const mulberry32 = (a) => () => { a = (a + 0x6d2b79f5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const nothing = () => ({ sig: null });
 const bare = (e) => ({ ...e, sig: e.sig && noSeen(e.sig) });
 
@@ -31,9 +32,9 @@ test('#6984 a member signs a seating with a dead drawn seat in it: left at close
 });
 
 // seat 1 pushes its PRESENT and answers nobody: each seat leaves it out of its first seating (#979), and holds what it needs to go to the one with it in
-test('#6984 the same, and the dead seat had sent its PRESENT: the others go to that seating first, and leave both when the grace ends', async () => {
+test('#6984 the same, and the dead seat had sent its PRESENT: the others go to that seating first, leave the dead one when the grace ends and the member one wait later', async () => {
   for (const from of [0, 70000]) {
-    await ends((net) => ({ dishonest: { 1: nothing, 3: (e) => ({ sig: e.at >= from ? net().signOver(3, '0123456') : null }) }, cut: (_, to) => to === 1 }), '0245678', GRACE_TICK);
+    await ends((net) => ({ dishonest: { 1: nothing, 3: (e) => ({ sig: e.at >= from ? net().signOver(3, '0123456') : null }) }, cut: (_, to) => to === 1 }), '0245678', WAITED);
   }
 });
 
@@ -45,9 +46,11 @@ test('#6985 two members silent, two reserves enter: the higher one signs on five
   }
 });
 
-test('#6985 the lower reserve does not sign on five while the higher one is missing: the five hold the certificate one wait later', async () => {
-  const net = await ends({ dishonest: { 3: nothing, 5: nothing, 7: nothing } }, '01246', WAITED);
+test('#6985 the lower reserve does not sign on five while the higher one is missing, and nobody leaves a third member', async () => {
+  const net = seats({ dishonest: { 3: nothing, 5: nothing, 7: nothing } });
+  await net.run();
   assert.equal(net.agents.get(8).mySignature(net.rid, ROLE), null, net.trail());
+  for (const i of [0, 1, 2, 4, 6]) assert.equal(net.agents.get(i).mySignature(net.rid, ROLE).seated.length, 7, net.trail());
 });
 
 test('#6985 a reserve shown four valid signatures and one forged does not sign; with the fifth valid it does', async () => {
@@ -75,7 +78,7 @@ test('#6985 a silent member and a silent first reserve: the second reserve takes
 });
 
 test('#6985 a second member goes silent once the seats left the first', async () => {
-  await ends((net) => ({ dishonest: { 3: nothing, 5: () => ({ sig: net().signOver(5, '0123456') }) } }), '012468', WAITED);
+  await ends((net) => ({ dishonest: { 3: nothing, 5: () => ({ sig: net().signOver(5, '0123456') }) } }), '0124678', WAITED);
 });
 
 test('#6985 one member hands nothing and an honest one is reached by a single seat from close + 30 s: the honest one keeps its seat', async () => {
@@ -90,8 +93,7 @@ test('#6985 two members each hand their signature to one other seat as the grace
 test('two dishonest members sign any of the seatings, with a SEEN or without, for any seats, at any time: one certificate at every honest seat before the start', async () => {
   const failed = [];
   await Promise.all(Array.from({ length: 16 }, async (_, seed) => {
-    let a = seed + 1;
-    const rnd = () => { a = (a + 0x6d2b79f5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };   // mulberry32
+    const rnd = mulberry32(seed + 1);
     const over = { 3: ['0123467', 5], 5: ['0124567', 3] }, plan = {};
     for (const x of [3, 5]) plan[x] = Array.from({ length: 9 }, () => ({ first: rnd() * 150000, later: 70000 + rnd() * 60000, seen: [rnd() < 0.7, rnd() < 0.7] }));
     let net = null;
@@ -104,6 +106,23 @@ test('two dishonest members sign any of the seatings, with a SEEN or without, fo
     await net.run();
     if (!net.one || !net.honest.every((i) => net.stands(i))) failed.push(`seed ${seed}: ${net.honest.map((i) => net.certOf(i))}\n${net.trail()}`);
   }));
+  assert.deepEqual(failed, [], failed.join('\n\n'));
+});
+
+// Links cut from the close until close + 90 s, nobody dishonest: even seeds cut the nine in two halves, odd ones cut each direction of each pair or not. A first
+// failure at the close makes a seat try again at 30 s and at 90 s. The MEASURED lines are what 70bc968ee5's seating-agent.js is compared with
+test('links cut for 90 s and no bad member: every seat ends with one certificate of seven before the start', async () => {
+  const failed = [];
+  const plans = await Promise.all(Array.from({ length: 16 }, async (_, seed) => {
+    const rnd = mulberry32(seed + 101), order = nodes.map((_, i) => [rnd(), i]).sort((a, b) => a[0] - b[0]).map(([, i]) => i);
+    const half = new Set(order.slice(0, 4)), pairs = nodes.map(() => nodes.map(() => rnd() < 0.5));
+    const cut = seed % 2 ? (from, to) => pairs[from][to] : (from, to) => half.has(from) !== half.has(to);
+    const net = seats({ cut: (from, to, at) => at >= 0 && at < 90000 && cut(from, to) });
+    await net.run();
+    if (net.one?.length !== 7 || !net.honest.every((i) => net.stands(i))) failed.push(`seed ${seed}: ${net.honest.map((i) => net.certOf(i))}\n${net.trail()}`);
+    return `${seed} ${seed % 2 ? 'pairs' : [...half].sort().join('')}: ${net.one} at ${net.one && net.oneAt / 1000} s`;
+  }));
+  console.log(`  MEASURED: ${plans.join('; ')}`);
   assert.deepEqual(failed, [], failed.join('\n\n'));
 });
 

@@ -11,14 +11,15 @@ for each other. At commit `70bc968ee5` either one leaves the round without a cer
 |---|---|---|
 | `P1_Certificate` | Some honest seat ends with every signature and SEEN of a seating. | the players: the round takes no entries |
 | `P2_BeforeStart` | It takes at most `MostWaits` waits of 12 s after the grace. Three fit before the start. | the players, as `P1` |
-| `P3_NoneWithoutReason` | A seat leaves a member only of its first seating, or of one it signed a wait ago. | an honest slow member |
+| `P3_NoneWithoutReason` | A seat leaves a member only of its first seating, or of one that is due. | an honest slow member |
+| `P4_KeepsWhoSigns` | No honest seat signs a seating without an honest member of the first one. | an honest member, and the round's seven seats |
 
 ## Action to code (`packages/arena-node/src/seating-agent.js`)
 
 | In the model | Code | What is mirrored |
 |---|---|---|
 | `BaseTo` | `canNeverStand`, `resign` at `70bc968ee5` | a #738 reason hides the silent step, also when no move follows from it |
-| `Top`, `Omitted`, `Path` | `pastGrace` | the seating that follows from the signatures held |
+| `Top`, `Omitted`, `Path` | `pastGrace` | the seating that follows from the signatures held, which reserve is not left, and how many at most |
 | `CodeTo`, `Excused` | `stepPast`, `takeUp`, `silentStep` | the seating taken, and that a silent step allows it |
 | `HandsOn`, `Reads` | `relayOf`, `relayedOverMine`, `relayedForUnsigned` | which signatures go from seat to seat |
 | `JoinTo` | `joinLate` | a reserve signs once every other member did, or five did and only reserves ranked below it are missing (#6985, ruled 2026-12-24) |
@@ -32,6 +33,9 @@ for each other. At commit `70bc968ee5` either one leaves the round without a cer
 - `Wait` passes once no tick changes anything: 12 s are longer than the honest seats need to hear each other. A slower net is not in the model.
 - The model starts when the grace ends, every honest member having signed the first seating and heard the others, and stops at the first certificate.
   What follows, also of two certificates, is `../seating-seen` and `../seating-steps`.
+- `Early` is a seating a seat signed at the close and left by #738 (#5860's replay). A seating past the first is due one `Wait` after the path came to it.
+  The code counts from when the path could have come to it, so a seat on another seating meanwhile waits longer here than there.
+- Links are not cut in the model: honest seats hear each other. Cut lines are the last random plans of `seating-bad-members-6984.test.js`.
 - `Offers`: what a bad member may sign. It gives each to any honest seat at any time after the grace; `AtClose` is held by all from the start.
 
 ## Not modelled
@@ -55,6 +59,8 @@ for each other. At commit `70bc968ee5` either one leaves the round without a cer
 | `F4_reached` | violates `W_SeatsTogether` | F4 reaches seats on different seatings |
 | `F5_two_sign_without_seen` | holds | the same, and no signature over a later seating has a SEEN |
 | `F6_two_lure_a_reserve` | holds | two members sign a seating with both reserves in and three honest members out |
+| `F7_signed_the_next_one_early` | holds | one member silent, and an honest seat signed the seating past it at the close |
 | `X1_handed_on_over_the_current_seating` | violates `P2_BeforeStart` | as F4, but a seat that moved hands on nothing over the seating it left. A guess: if it holds, handing on is not needed for F4 |
-| `X2_reserves_wait_for_each_other` | violates `P2_BeforeStart` | as F2 without the ruling: it takes a wait, and five seats |
+| `X2_reserves_wait_for_each_other` | violates `P2_BeforeStart` | as F2 without the ruling: both wait, and the wait passes |
 | `X3_reserve_signs_below_the_threshold` | violates `P2_BeforeStart` | as F6, but a reserve signs on one signature fewer and is lost to the seating the others go to |
+| `X4_the_wait_counts_from_its_own_signature` | violates `P4_KeepsWhoSigns` | as F7, but the wait counts from the seat's own signature: the fault of `336c5c9cee` |

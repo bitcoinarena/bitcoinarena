@@ -94,8 +94,8 @@ export const UNANSWERED_TRIES = 2;
 export const WITHHELD_SIG_MS = Number(process.env.ARENA_WITHHELD_SIG_MS || 30000);
 /**
  * HOW LONG A SEATING SIGNED PAST THE FIRST WAITS FOR ITS MEMBERS (kanban #6984, #6985), protocol 22 on, never before the silent grace ends: six ticks, for
- * every seat to sign it, the reserve to read them all and its signature to come back. Two bad members cost two waits at most, so the certificate stands
- * before the start (close + 120 s).
+ * every seat to sign it, the reserve to read them all and its signature to come back. It counts from the moment the seating before it could be left, however
+ * early this node signed it. Two bad members cost two waits at most, so the certificate stands before the start (close + 120 s).
  */
 export const SILENT_STEP_MS = 12000;
 /** Over how many seatings it signed, beside its current one, a seat hands on the other members' signatures (kanban #6985): the first ones. */
@@ -2276,9 +2276,13 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
    * past a silent member, kept it from leaving a member the rule lets it leave.
    *
    * WHICH SEATING, FROM THE SIGNATURES HELD ALONE, worked out anew each time: from the highest seating this node signed, less every member whose signature
-   * with its SEEN it lacks, on to the seating of the PRESENTs left, for as long as that is one it signed SILENT_STEP_MS ago. One it signed later, but before the
-   * grace ended, is left for a member that signed nothing at all: a dead one another member's signature brought in. A signature that comes late takes its member
-   * back in, and seats that hold the same signatures reach the same seating (relayOf hands them on).
+   * with its SEEN it lacks, on to the seating of the PRESENTs left, for as long as that is one its members had SILENT_STEP_MS to sign: from this node's signature
+   * over it, and past the first also from the moment the one before could be left, since the others had no reason to sign it sooner (#5860's replay: a seat that
+   * had signed the second one at the close left two honest members in the tick they signed it). The first, signed late but before the grace ended, is left for a
+   * member that signed nothing at all: a dead one another member's signature brought in. A signature that comes late takes its member back in, and seats that
+   * hold the same signatures reach the same seating (relayOf hands them on).
+   * WHO IS NOT LEFT: a reserve that waits for a missing member ranked above it (joinLate); and past the first step nobody once more would be left in all than a
+   * seating can lack - so many silent at once is a cut line, and the first seating, signed by all of them, is whole when it heals.
    * -> null before the grace ends; else { to: the seating or null when too few are left, gone: the members left on the way, mine, lacking }
    */
   function pastGrace(w) {
@@ -2298,17 +2302,19 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const held = rows('seat_presents').filter((r) => r.received_ms == null || Number(r.received_ms) <= end).map((r) => r.node).filter((k) => rank.has(k));
     const higher = (a, b) => b.list.length - a.list.length || a.list.map((k, i) => rank.get(k) - rank.get(b.list[i])).find((d) => d) || 0;
     const seating = (list) => ({ id: toHex(seatingId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) })), list });
-    let to = [...mine.values()].sort(higher)[0];
+    const first = [...mine.values()].sort(higher)[0], members = new Set(seatedFrom({ drawn: w.drawnKeys, present: held, slots: w.slots }).map(toHex));
+    let to = first, since = end - SILENT_STEP_MS;
     const last = rank.get(to.list.at(-1));
     let gone = new Set(held.filter((k) => rank.get(k) < last && !to.list.includes(k)));
     for (;;) {
-      const own = mine.get(to.id), waited = !!own && nowMs() >= own.at + SILENT_STEP_MS;
-      const lacks = own && (waited || own.at < end) ? lacking(to).filter((k) => waited || !signers.has(k)) : [];
-      if (!lacks.length) return { to, gone, mine, lacking };
+      const own = mine.get(to.id), until = own ? Math.max(own.at, since) + SILENT_STEP_MS : Infinity, waited = nowMs() >= until;
+      const early = to === first && own.at < end, missing = waited || early ? lacking(to) : [];
+      const lacks = missing.filter((k) => (waited || !signers.has(k)) && (members.has(k) || !missing.some((m) => rank.get(m) < rank.get(k))));
       const less = new Set([...gone, ...lacks]);
+      if (!lacks.length || (to !== first && less.size > w.slots - seatedThreshold(w.slots))) return { to, gone, mine, lacking };
       const list = seatedFrom({ drawn: w.drawnKeys, present: held.filter((k) => !less.has(k)), slots: w.slots }).map(toHex);
       if (!list.includes(me) || list.length < seatedThreshold(w.slots)) return { to: null, gone, mine, lacking };
-      gone = less; to = seating(list);
+      since = early && !lacks.some((k) => signers.has(k)) ? end : until; gone = less; to = seating(list);
     }
   }
   /**
