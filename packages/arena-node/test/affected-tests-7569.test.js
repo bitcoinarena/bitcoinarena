@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// kanban #7569: from a change to the test files it can affect. The choice on made-up repositories and records, and the recording hook on
+// a tree of three small files.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { byEndOf, keyOfRange, orphans, outline } from '../../../tools/affected-lib.mjs';
+import { FRESHNESS, choose, coreSet, main, specifiers } from '../../../tools/affected-tests.mjs';
+
+const S = 'packages/arena-node/src', T = 'packages/arena-node/test';
+const t = (name) => `${T}/${name}.test.js`;
+
+const BASE = {
+  [`${S}/limits.js`]: `export const MOST = 5;\n`,
+  [`${S}/a.js`]: [
+    `import { MOST } from './limits.js';`,
+    `const table = { seat: () => 1 };`,
+    `export function take(n) { return n < MOST; }`,
+    `export function give(n) { return table[n](); }`,
+    `export function idle() { return 0; }`,
+    `export function outer() { return function inner() { return 1; }; }`,
+  ].join('\n'),
+  [`${S}/page.html`]: '<p>one</p>',
+  [t('take')]: `import '../src/a.js';`,
+  [t('give')]: `import '../src/a.js';`,
+  [t('other')]: `import '../src/b.js';`,
+  [t('words')]: `// page.html`,
+};
+
+const entry = (fns, more = {}) => ({ s: 1, ok: true, lost: 0, built: false, fns: fns.map((f) => `${S}/a.js#${f}`), loaded: [`${S}/a.js`, `${S}/limits.js`], reads: [], dirs: [], ...more });
+const RECORD = {
+  commit: 'base',
+  tests: {
+    [t('take')]: entry(['take', 'outer']),
+    [t('give')]: entry(['give']),
+    [t('other')]: entry([], { loaded: [`${S}/b.js`] }),
+    [t('words')]: entry([], { loaded: [] }),
+  },
+};
+
+function repo(commits) {
+  return {
+    changes: (from, to) => [...new Set([...Object.keys(commits[from]), ...Object.keys(commits[to])])].filter((p) => commits[from][p] !== commits[to][p])
+      .map((path) => ({ path, status: !(path in commits[from]) ? 'A' : !(path in commits[to]) ? 'D' : 'M' })),
+    read: (ref, path) => commits[ref][path] ?? null,
+    files: (ref) => Object.keys(commits[ref]),
+    naming: (ref, word) => Object.keys(commits[ref]).filter((p) => commits[ref][p].includes(word)),
+    imports: (ref) => Object.entries(commits[ref]).flatMap(([p, text]) => specifiers(text).map((spec) => [p, spec])),
+  };
+}
+
+/** The tests chosen for BASE with `edit` applied, the core set left out. */
+function chosenFor(edit, { record = RECORD, core = false } = {}) {
+  const head = { ...BASE, ...edit };
+  for (const [path, text] of Object.entries(head)) if (text === null) delete head[path];
+  const { chosen } = choose({ repo: repo({ base: BASE, head }), base: 'base', head: 'head', record, core });
+  return Object.fromEntries([...chosen].map(([path, why]) => [path.slice(T.length + 1, -'.test.js'.length), why]));
+}
+const change = (from, to, file = `${S}/a.js`) => { assert.ok(BASE[file].includes(from), from); return { [file]: BASE[file].replace(from, to) }; };
+const names = (chosen) => Object.keys(chosen).sort();
+
+test('#7569: a changed function takes the tests that ran it; comments and layout take none', () => {
+  assert.deepEqual(chosenFor(change('n < MOST', 'n <= MOST')), { take: `function changed: ${S}/a.js#take` });
+  assert.deepEqual(chosenFor(change('export function take', '// a note\nexport   function take')), {});
+});
+
+test('#7569: a changed constant takes the tests of every function that names it, in the files that import it', () => {
+  assert.deepEqual(names(chosenFor(change('5', '6', `${S}/limits.js`))), ['take']);
+});
+
+test('#7569: top-level code, a value made by a call, and a file that cannot be read take every test that loaded the file', () => {
+  for (const edit of [change('const table', 'register();\nconst table'), change('const table', 'const extra = load();\nconst table'), change('return n < MOST; }', 'return ((;')]) {
+    assert.deepEqual(names(chosenFor(edit)), ['give', 'take']);
+  }
+});
+
+test('#7569: a function no test ran takes those of the function around it, else the whole file', () => {
+  assert.deepEqual(names(chosenFor(change('return 1; }; }', 'return 2; }; }'))), ['take']);
+  assert.deepEqual(names(chosenFor(change('return 0;', 'return 9;'))), ['give', 'take']);
+});
+
+test('#7569: a new function goes with whoever calls it; a new entry of a table that nothing names takes the whole file', () => {
+  const called = chosenFor(change('return n < MOST; }', 'return fits(n); }\nfunction fits(n) { return n < MOST; }'));
+  assert.deepEqual(names(called), ['take']);
+  assert.deepEqual(names(chosenFor(change('seat: () => 1 }', 'seat: () => 1, stake: () => 2 }'))), ['give', 'take']);
+});
+
+test('#7569: a page takes the tests that read it, and the tests that name it when none did', () => {
+  const read = { ...RECORD, tests: { ...RECORD.tests, [t('other')]: entry([], { reads: [`${S}/page.html`] }) } };
+  assert.deepEqual(chosenFor({ [`${S}/page.html`]: '<p>two</p>' }, { record: read }), { other: `it reads ${S}/page.html` });
+  assert.deepEqual(names(chosenFor({ [`${S}/page.html`]: '<p>two</p>' })), ['words']);
+});
+
+test('#7569: a changed or new test file runs, a lock file or no record takes everything', () => {
+  assert.deepEqual(chosenFor({ [t('give')]: '// changed', [t('new')]: '// new' }), { give: 'test file itself changed', new: 'test file itself changed' });
+  const without = { ...RECORD, tests: { [t('take')]: RECORD.tests[t('take')] } };
+  assert.equal(chosenFor({}, { record: without }).give, 'file not in the record');
+  assert.equal(names(chosenFor({ 'packages/arena-node/package-lock.json': '{}' })).length, 4);
+  assert.equal(names(chosenFor({}, { record: null })).length, 4);
+});
+
+test('#7569: a test whose record is incomplete runs when a file it loaded changes', () => {
+  for (const half of [{ ok: false }, { lost: 1 }]) {
+    const record = { ...RECORD, tests: { ...RECORD.tests, [t('give')]: entry([], half) } };
+    assert.deepEqual(names(chosenFor(change('n < MOST', 'n <= MOST'), { record })), ['give', 'take']);
+    assert.deepEqual(chosenFor({ [`${S}/page.html`]: '<p>two</p>' }, { record }).give, undefined);
+  }
+});
+
+test('#7569: a test that runs git or python over the tree runs on every change', () => {
+  const record = { ...RECORD, tests: { ...RECORD.tests, [t('words')]: entry([], { loaded: [], tree: true }) } };
+  assert.deepEqual(chosenFor(change('n < MOST', 'n <= MOST'), { record }).words, 'it runs git or python over the tree');
+  assert.deepEqual(chosenFor({}, { record }), {});
+});
+
+test('#7569: a change under a bundle\'s sources takes the freshness tests and the users of built files', () => {
+  const user = 'packages/arena-client/test/page-copy.test.js', built = { [user]: entry([], { loaded: [], reads: ['packages/arena-client/dist/arena-client.js'] }) };
+  const fresh = Object.fromEntries(FRESHNESS.map((path) => [path, '']));
+  const base = { ...BASE, ...fresh, [user]: '' }, record = { commit: 'base', tests: { ...RECORD.tests, ...built, ...Object.fromEntries(FRESHNESS.map((p) => [p, entry([], { loaded: [] })])) } };
+  const head = { ...base, 'packages/arena-protocol/src/x.js': 'export const x = 1;\n' };
+  const { chosen } = choose({ repo: repo({ base, head }), base: 'base', head: 'head', record, core: false });
+  assert.deepEqual([...chosen.keys()].sort(), [...FRESHNESS, user].sort());
+});
+
+test('#7569: a record older than base follows the callers added since', () => {
+  // at the record, give() did not call take(); at base it does, so give's test now runs take()
+  const base = { ...BASE, ...change('return table[n]();', 'return take(table[n]());') };
+  const head = { ...base, [`${S}/a.js`]: base[`${S}/a.js`].replace('n < MOST', 'n <= MOST') };
+  const commits = repo({ rec: BASE, base, head });
+  const { chosen } = choose({ repo: commits, base: 'base', head: 'head', record: { ...RECORD, commit: 'rec' }, core: false });
+  assert.deepEqual([...chosen.keys()].sort(), [t('give'), t('take')]);
+});
+
+test('#7569: a record older than base takes no less than one made at base', () => {
+  // no test ran idle(), so it takes every test that loaded its file, also when give() began to call it after the record
+  const base = { ...BASE, ...change('return table[n]();', 'return idle() + table[n]();') };
+  const head = { ...base, [`${S}/a.js`]: base[`${S}/a.js`].replace('return 0;', 'return 9;') };
+  const commits = repo({ rec: BASE, base, head });
+  const { chosen } = choose({ repo: commits, base: 'base', head: 'head', record: { ...RECORD, commit: 'rec' }, core: false });
+  assert.deepEqual([...chosen.keys()].sort(), [t('give'), t('take')]);
+});
+
+test('#7569: the core set is the cheapest tests that run nine tenths of the recorded functions', () => {
+  const run = (s, from, to) => ({ s, fns: Array.from({ length: to - from }, (_, i) => `f${from + i}`) });
+  assert.deepEqual(coreSet({ slowAll: run(100, 0, 20), half: run(1, 0, 10), rest: run(1, 10, 18), one: run(1, 18, 19), dup: run(1, 0, 5) }), ['half', 'rest']);
+});
+
+/** The tool's command line on a made-up tree: its exit code, the files it prints and what it says. */
+function run(files, ...argv) {
+  const out = [], err = [];
+  const tree = Object.fromEntries(files.map((f) => [f, '']));
+  const code = main(argv, { repo: repo({ HEAD: tree }), resolve: (rev) => rev, out: (s) => out.push(s), err: (s) => err.push(s) });
+  return { code, files: out.join('').split('\n').filter(Boolean), said: err.join('\n') };
+}
+
+test('#7569: a test file no suite runs makes every mode exit 1 and name it; retired tests and fixtures do not', () => {
+  const stray = 'packages/arena-web/src/new.test.js';
+  const quiet = ['packages/orange-pill-run/test/retired-4061/old.test.js', 'tools/test-tmp-fixtures/ends.test.mjs', t('take')];
+  assert.deepEqual(orphans([...quiet, stray]), [stray]);
+  for (const mode of ['--check', '--all']) {
+    const ok = run(quiet, mode), red = run([...quiet, stray], mode);
+    assert.deepEqual([ok.code, ok.files], [0, [t('take')]]);
+    assert.equal(red.code, 1);
+    assert.ok(red.said.includes(`${stray}: no suite runs this test file`), red.said);
+  }
+});
+
+test('#7569: the full set splits by suite and shard, the speed guards apart', () => {
+  const files = ['packages/arena-client/test/c.test.js', t('a'), t('b'), t('d'), t('audit-4688')];
+  assert.deepEqual(run(files, '--all').files.length, 5);
+  assert.deepEqual(run(files, '--all', '--suite', 'arena-node', '--shard', '0', '2').files, [t('a'), t('d')]);
+  assert.deepEqual(run(files, '--all', '--suite', 'arena-node', '--shard', '1', '2').files, [t('b')]);
+  assert.deepEqual(run(files, '--all', '--suite', 'perf').files, [t('audit-4688')]);
+  assert.deepEqual(run(files, '--all', '--suite', 'arena-client').files, ['packages/arena-client/test/c.test.js']);
+});
+
+test('#7569: V8\'s ranges map to the function keys a diff names', () => {
+  const source = 'class Pool { take() { return [1].map((x) => x); } }\nconst f = () => () => 2;\n';
+  const byEnd = byEndOf(outline(source).fns);
+  const key = (from, to) => keyOfRange(byEnd, source.indexOf(from), source.indexOf(to) + to.length);
+  assert.equal(key('take()', '(x) => x); }'), 'Pool>take');
+  assert.equal(key('(x) => x', '=> x'), 'Pool>take');
+  assert.equal(key('() => () => 2', '=> 2'), 'f');
+});
+
+test('#7569: the hook records a killed child and a worker with no environment, and a read of text but not a load', () => {
+  // the tree itself lies under a .affected/ folder, as a scratch checkout for a record does
+  const root = join(realpathSync(mkdtempSync(join(tmpdir(), 'affected-hook-'))), '.affected/tree');
+  for (const d of ['tools', 'cov', 'log', 'scratch-log', '.affected/t']) mkdirSync(join(root, d), { recursive: true });
+  copyFileSync(new URL('../../../tools/affected-record-hook.mjs', import.meta.url), join(root, 'tools/hook.mjs'));
+  writeFileSync(join(root, 'child.mjs'), `export function inChild() {}\ninChild();\nprocess.stdout.write('ready');\nsetInterval(() => {}, 1000);\n`);
+  writeFileSync(join(root, 'worker.mjs'), `export function inWorker() {}\ninWorker();\n`);
+  writeFileSync(join(root, 'data.txt'), 'data');
+  writeFileSync(join(root, 'text.js'), '// read as text');
+  mkdirSync(join(root, 'sub'));
+  writeFileSync(join(root, 'sub/tool.py'), '');
+  writeFileSync(join(root, 'main.mjs'), `
+    import { spawn, spawnSync } from 'node:child_process';
+    import { Worker } from 'node:worker_threads';
+    import { readFileSync } from 'node:fs';
+    readFileSync(new URL('./data.txt', import.meta.url));
+    readFileSync(new URL('./text.js', import.meta.url));
+    spawnSync('python3', ['tool.py'], { cwd: new URL('./sub', import.meta.url) });
+    await new Promise((done) => new Worker(new URL('./worker.mjs', import.meta.url), { env: {} }).on('exit', done));
+    const child = spawn(process.execPath, [new URL('./child.mjs', import.meta.url).pathname], { env: {}, stdio: ['ignore', 'pipe', 'inherit'] });
+    child.stdout.once('data', () => child.kill('SIGTERM'));
+    child.on('exit', (code, signal) => process.stdout.write(String(signal)));`);
+  const env = { ...process.env, NODE_V8_COVERAGE: join(root, 'cov'), ARENA_RECORD: join(root, 'log'), NODE_OPTIONS: `--import=${pathToFileURL(join(root, 'tools/hook.mjs'))}` };
+  delete env.NODE_TEST_CONTEXT;
+  const run = spawnSync(process.execPath, [join(root, 'main.mjs')], { env, encoding: 'utf8', timeout: 30_000 });
+  assert.equal(run.stdout, 'SIGTERM', run.stderr);   // the signal still ends the child as it did
+  const ran = readdirSync(join(root, 'cov')).flatMap((f) => JSON.parse(readFileSync(join(root, 'cov', f), 'utf8')).result)
+    .flatMap((s) => (s.url.startsWith(pathToFileURL(root).href) ? s.functions.filter((x) => x.ranges[0].count).map((x) => x.functionName) : []));
+  for (const fn of ['inWorker', 'inChild']) assert.ok(ran.includes(fn), `${fn} is missing from ${ran}`);
+  const noted = readdirSync(join(root, 'log')).flatMap((f) => readFileSync(join(root, 'log', f), 'utf8').split('\n'));
+  // a read at the top of a module counts, of a source too; a script is found in the folder it is started in, and python marks the test
+  for (const line of ['R data.txt', 'R text.js', 'R sub/tool.py', 'T']) assert.ok(noted.includes(line), `${line} is missing from ${noted}`);
+  assert.ok(!noted.includes('R worker.mjs') && !noted.includes('R main.mjs'), `a module load counted as a read: ${noted}`);
+  // python in the run's own temporary folders does not work over the tree
+  writeFileSync(join(root, 'scratch.mjs'), `import { spawnSync } from 'node:child_process'; spawnSync('python3', ['-c', ''], { cwd: '.affected/t' });`);
+  spawnSync(process.execPath, ['scratch.mjs'], { cwd: root, env: { ...env, ARENA_RECORD: join(root, 'scratch-log') }, timeout: 30_000 });
+  const scratch = readdirSync(join(root, 'scratch-log')).flatMap((f) => readFileSync(join(root, 'scratch-log', f), 'utf8').split('\n'));
+  assert.ok(scratch.includes('S') && !scratch.includes('T'), `the scratch run noted ${scratch}`);
+});
