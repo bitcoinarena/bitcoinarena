@@ -208,7 +208,7 @@ import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../
 import { servedFileHeader, servedFileStands, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
   servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE, slashClaimTimeDigest, slashWindowFromMs, SLASH_CLAIM_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { payoutDustSats } from '../../arena-protocol/src/served-file-payout.js';   // kanban #5392
-import { createSlashClaimBook, CLAIMS_IN_REFUSAL, aloneDayPassed, SLASH_CLAIMS_PER_SPEND, SLASH_CLOSE_WAIT_MS } from './served-file-claims.js';
+import { createSlashClaimBook, CLAIMS_IN_REFUSAL, aloneDayPassed, SLASH_ALONE_CLOSE_BLOCKS, SLASH_CLAIMS_PER_SPEND, SLASH_CLOSE_WAIT_MS } from './served-file-claims.js';
 import { createClaimWords } from './claim-words.js';
 import { createSlashCensus } from './served-file-census.js';
 import { createPocketLocked, createStatementSeeker, createAskDoor } from './pocket-locked.js';
@@ -9124,7 +9124,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (round.now() <= closed) return closed + 1000;
     const { locked, againMs } = await pocketLocked.gather(t.about, slashBases(census));
     const now = slashClaims.held(proofHex, id);
-    if (locked && now) slashClaims.take(proofHex, { ...now, locked });
+    // the words held are over the statement held
+    if (locked && now) slashClaims.take(proofHex, { ...now, locked, words: undefined, byWords: undefined });
     const said = slashClaims.held(proofHex, id)?.locked;
     return said && (!sits || own <= BigInt(said.amountMsat)) ? null : againMs ? { againMs } : 0;
   };
@@ -9354,10 +9355,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       ...(got.over && { closing: { endMs: slashWindowFromMs(slash) + SLASH_CLAIM_WINDOW_MS, alone: got.apart.length > 0 } }) };
   };
   /** How a claim stands here, for the page of its player: the states pocket-claims.js tells apart. */
-  const claimStateOf = ({ over, all, payable }, ticket) => {
+  const claimStateOf = ({ over, dayOver, all, payable }, ticket) => {
     const c = all.find((x) => x.ticket.id === ticket);
     if (!c) return null;
-    if (c.lockedMsat === null || c.apart) return over ? 'left out' : 'waiting';
+    if (c.lockedMsat === null || c.apart) return (c.apart ? dayOver : over) ? 'left out' : 'waiting';
     const owed = c.ticket.amountMsat - c.lockedMsat;
     if (owed <= 0n) return 'nothing lost';
     return payable.has(ticket) ? 'listed' : owed / 1000n < payoutDustSats(String(c.payTo)) ? 'small' : 'behind';
@@ -9365,12 +9366,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const slashPayoutNow = (proofHex, { nowMs = Date.now(), tickets = [] } = {}) => {
     const slash = servedFileSlashOf(proofHex);
     if (!slash || (slash.markerMs == null && typeof blockTimeAt === 'function')) return null;
-    const got = slashList(slash, null, slash.escrowMsat, [], nowMs);
+    const list = slashList(slash, null, slash.escrowMsat, [], nowMs);
+    // until when a claim alone can still be paid, by the clock: the closing itself counts the blocks (closingWait)
+    const got = { ...list, dayOver: nowMs >= slashWindowFromMs(slash) + SLASH_CLAIM_WINDOW_MS + SLASH_ALONE_CLOSE_BLOCKS * 600e3 };
     const due = got.due.map((d) => ({ ticket: d.ticket, payTo: d.payTo, msat: String(d.msat) }));
     const digest = slashPayoutDigest({ slashId: proofHex, due: got.due, reservesMsat: got.reservesMsat ?? 0n });
     return { slash: proofHex, rule: got.rule, due, reservesMsat: got.reservesMsat === null ? null : String(got.reservesMsat), waitUntilMs: got.waitUntilMs, proRata: !!got.proRata,
       waiting: [...got.waiting.map((ticket) => ({ ticket, why: got.over ? 'left out of the closing payout: fewer than a threshold of its round\'s seats signed what was locked' : CLAIM_WAITS })),
-        ...got.apart.map((c) => ({ ticket: c.ticket.id, why: `${got.over ? 'left out of the closing payout' : 'this claim waits'}: ${CLAIM_ALONE}` }))].slice(0, SLASH_CLAIMS_PER_SPEND),
+        ...got.apart.map((c) => ({ ticket: c.ticket.id, why: `${got.dayOver ? 'left out of the closing payout' : 'this claim waits'}: ${CLAIM_ALONE}` }))].slice(0, SLASH_CLAIMS_PER_SPEND),
       ...(tickets.length && { claims: tickets.map((ticket) => ({ ticket, state: claimStateOf(got, ticket) })).filter((c) => c.state) }),
       signer: toHex(round.pubkey), sig: toHex(schnorr.sign(digest, round.identity.secret)) };
   };

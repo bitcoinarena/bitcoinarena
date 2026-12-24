@@ -127,7 +127,8 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
   /**
    * Keeps a verified claim if its ticket is new here, or it beats the one held for this slash, and passes it on. `claim.ticket.id` the ticket id,
    * `claim.locked` its statement or null: the larger of two is kept, whichever claim brought it, and a certificate or the holders' words the one held
-   * lacks. `claim.byWords`: this seat could not judge it and took it on those words; its own judgement replaces that.
+   * lacks. A larger statement leaves the words over the smaller one behind. `claim.byWords`: this seat could not judge it and took it on those words;
+   * its own judgement replaces that.
    */
   function take(proofHex, claim) {
     const id = claim.ticket.id, body = JSON.stringify(claim);
@@ -140,7 +141,7 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
     if (!was) return { fresh: false };
     const better = was.void || slashClaimOrder(claim, was) < 0, stated = more(lockedOf(claim), lockedOf(was));
     const shown = !!claim.raw?.seating && !was.raw?.seating, alike = lockedOf(claim) === lockedOf(was);
-    const borne = alike && !!claim.words && !was.words, judged = alike && !!was.byWords && !claim.byWords;
+    const borne = alike && !!claim.words && !was.words, judged = (alike || stated) && !!was.byWords && !claim.byWords;
     if (!better && !stated && !shown && !borne && !judged) return { fresh: false };
     if (was.void) history.delete(id);
     else if (!history.has(id)) history.set(id, [{ ...versionOf(was), seenMs: 0 }]);
@@ -243,11 +244,12 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
     return a ? slashClaimOrder(c, a) < 0 || (!c.alone && more(lockedOf(c), a.lockedMsat)) : !c.alone;
   });
   /**
-   * The claims a holder may insist on only with the holders' words, and has none yet: at most CLAIMS_IN_REFUSAL, and none where it holds one it can
-   * insist on already.
+   * The claims a holder may insist on only with the holders' words, and has not asked for them yet: at most CLAIMS_IN_REFUSAL, and none where it holds
+   * one it can hand back already. One alone was asked for and is asked for again by its own time (`aloneDue`), so a check that asks and builds again
+   * takes a claim off this list each time, and ends.
    */
   function unborne(proofHex, restsOn, asked) {
-    const all = beyond(proofHex, restsOn, asked), lacks = all.filter((c) => !c.words && (!asked.has(c.ticket.id) || more(lockedOf(c), asked.get(c.ticket.id).lockedMsat)));
+    const all = beyond(proofHex, restsOn, asked), lacks = all.filter((c) => !c.words && !c.alone && (!asked.has(c.ticket.id) || more(lockedOf(c), asked.get(c.ticket.id).lockedMsat)));
     return lacks.length < all.length ? [] : lacks.slice(0, CLAIMS_IN_REFUSAL);
   }
 
