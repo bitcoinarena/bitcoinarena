@@ -66,18 +66,6 @@ test('#7026: a refusal because the holds could not be read is not remembered', (
   assert.deepEqual(post(net, 0, honest), { ok: true, kept: true });
 });
 
-test('#7440: while the holds cannot be read a certificate costs its sender nothing, and this seat no check', (t) => {
-  const net = round(), HONEST = '203.0.113.4';
-  const sent = () => { const d = decodeSeatingCertificate(honest); return net.agents.get(0).keepCert(d.roundId, d.role, honest, { from: HONEST }); };
-  holdsRead = false;
-  const before = checks, said = Array.from({ length: 65 }, () => sent().status);
-  holdsRead = true;
-  t.diagnostic(`${said.filter((s) => s === 429).length} of 65 refused as too many, ${checks - before} checks`);
-  assert.deepEqual([...new Set(said)], [425]);
-  assert.equal(checks, before);
-  assert.deepEqual(sent(), { ok: true, kept: true });
-});
-
 test('#6337: a certificate refused on the draw of a block that was taken back stands once the seat draws again', () => {
   let oldBlock = true;
   const net = round(({ roster }) => ({ roster: { ...roster, committeeFor: (rid, role) => { const d = roster.committeeFor(rid, role); return d.ok && oldBlock ? { ok: true, drawn: d.drawn.slice(2) } : d; } } }));

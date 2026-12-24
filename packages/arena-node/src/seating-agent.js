@@ -648,16 +648,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const check = checkFor(rid, role, index);
     // ONE THAT WOULD HAVE THE HELD ONE READ AGAIN HAS ITS SIGNATURES CHECKED WITHOUT THE DRAW (kanban #7421): any junk made this seat ask every drawn seat
     // once more. A seating held is more than half of the round's seats, so none has more members than twice that
-    // THE HOLDS ARE READ BEFORE THE SIGNATURES TOO (kanban #7440): that this seat cannot read them yet is no refusal of the sender's, and costs no check
-    let asked = null;
-    if (holdsOf && check && !check.refused) { try { asked = holdsOf(rid, check.contract); } catch (e) { asked = { ok: false, why: e.message }; } }
-    const notYet = !check || check.refused ? `cannot draw that round yet${check ? `: ${check.refused}` : ''}`
-      : holdsOf && !(asked && asked.ok) ? `cannot read that round's holds yet${asked ? `: ${asked.why}` : ''}` : null;
-    if (notYet && mine && readNoMore(rid, role)) {
+    if ((!check || check.refused) && mine && readNoMore(rid, role)) {
       if (from !== undefined && refusedBy.full(from)) return TOO_MANY;
       if (c.seated.length > 2 * mine.seated.length || !signedByAll(rid, role, c)) { judged = true; return { ok: false, why: 'a node that seating seats did not sign it' }; }
     }
-    if (notYet) return { ok: false, status: NOT_YET, why: `this node ${notYet}` };
+    if (!check || check.refused) return { ok: false, status: NOT_YET, why: `this node cannot draw that round yet${check ? `: ${check.refused}` : ''}` };
     { const by = new Map(c.signatures.map((x) => [toHex(x.nodePubkey), x.signature]));
       const canon = encodeSeatingCertificate({ roundId: c.roundId, role: c.role, seated: c.seated, signatures: c.seated.map((k) => ({ nodePubkey: k, signature: by.get(toHex(k)) || new Uint8Array(64) })) });
       if (held && Buffer.compare(Buffer.from(held.cert), Buffer.from(canon)) === 0) return { ok: true, kept: false };
@@ -705,6 +700,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       } }
     // A SEAT REFUSES A SEATING WHOSE MEMBER'S slash_presig DOES NOT VERIFY (5A.3B, kanban #972), and from here it holds them for a slash
     if (holdsOf) {
+      let asked; try { asked = holdsOf(rid, check.contract); } catch (e) { asked = { ok: false, why: e.message }; }
+      if (!asked || !asked.ok) return { ok: false, status: NOT_YET, why: `this node cannot read that round's holds yet${asked ? `: ${asked.why}` : ''}` };
       const p = checkSeatingPresigs(v.seating, asked.plan, (sig, digest, key) => slashPresigVerifies(sig, digest, key, verify));
       if (!p.ok) return p;
       for (const x of v.seating.presigs || []) keepPresig(rid, toHex(x.nodePubkey), toHex(x.txid), x.vout, x.signature);
