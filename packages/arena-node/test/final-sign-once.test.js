@@ -39,11 +39,15 @@ test('own FINAL signed once; the peers asked at ~5, ~10, ~20 s while nothing new
   const realNow = Date.now;
   let ahead = 0;
   Date.now = () => realNow() + ahead;
+  // the FINAL watch sets its 250 ms timer again after each pass (server.js watchRerun): the passes are counted by it
+  const plainTimeout = globalThis.setTimeout;
+  let passes = 0;
+  globalThis.setTimeout = (f, ms, ...rest) => { if (ms === 250) passes += 1; return plainTimeout(f, ms, ...rest); };
   const asked = async (n) => { for (let i = 0; peer.asks.length < n; i++) { assert.ok(i < 400, `ask ${n} never came: ${peer.asks.length}`); await sleep(25); } };
-  /** Ask n + 1 comes `s` seconds after ask n on that clock: a second short of it two ticks run with nothing asked, then it comes. */
+  /** Ask n + 1 comes `s` seconds after ask n on that clock: a second short of it the watch passes with nothing asked, then it comes. */
   const next = async (n, s) => {
     ahead += s * 1000 - 1000;
-    await sleep(600);
+    for (let i = 0, from = passes; passes < from + 3; i++) { assert.ok(i < 400, `the watch stopped passing after ask ${n}`); await sleep(25); }
     assert.equal(peer.asks.length, n, `asked again under ${s} s after ask ${n}`);
     ahead += 1000;
     await asked(n + 1);
@@ -90,5 +94,5 @@ test('own FINAL signed once; the peers asked at ~5, ~10, ~20 s while nothing new
     const theirs = w.holder.round.finalSigs(w.rid, eid, runId).filter((r) => toHex(r.signerPubkey) === toHex(schnorr.getPublicKey(w.others[0])));
     assert.equal(theirs.length, 1, 'the peer\'s new signature taken');
     console.log(`  gaps between asks (s): ${gaps.join(', ')}; asks ${peer.asks.length}`);
-  } finally { Date.now = realNow; await w.close(); await peer.close(); }
+  } finally { Date.now = realNow; globalThis.setTimeout = plainTimeout; await w.close(); await peer.close(); }
 });
