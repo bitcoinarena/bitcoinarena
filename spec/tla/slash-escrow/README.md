@@ -1,6 +1,6 @@
 # The escrow of a slash that paid nobody: held 30 days for a proof that pays
 
-Kanban #6936. Mirrors commit `3fadea083e`. `tool/` = `packages/arena-node/tools/arbiter.mjs`, `node/` = `packages/arena-node/src/arbiter.js`.
+Kanban #6936. Mirrors commit `a977c51f58`. `tool/` = `packages/arena-node/tools/arbiter.mjs`, `node/` = `packages/arena-node/src/arbiter.js`.
 
 **Not run yet.** The model was written while no run was allowed. Every "holds" and "violates" below is a prediction until TLC has printed it.
 
@@ -42,8 +42,8 @@ they wait for nobody. One is kept as posted, or its record is dropped, as soon a
 ## Limits: where a player stays unpaid, or is paid twice
 
 - **L1, gone.** The state is lost after the escrow's spend and before the payout. The chain shows a spent escrow and not for whom. The service counts the players as
-  paid, so that nobody is paid twice. It asks its own client of the federation what that slash paid, and says once a day that they may be unpaid where that shows no
-  payout. A person has to pay them then. A payout that was accepted and is no longer found counts as paid: the player collected it, or it was a share in part.
+  paid, so that nobody is paid twice. It asks its own client of each federation what that slash paid, and says once a day that the players of a federation whose
+  client shows no payout may be unpaid. A person has to pay them then. A payout that was accepted and is no longer found counts as paid: the player collected it, or it was a share in part.
 - **L2, a paying slash every mempool dropped** is not sent again. This is as it was before #6936.
 - **L3, gone and unread.** The state is lost, and the proof the escrow paid cannot be read in the very pass that reads another bond's proof. That bond pays the loss again.
   Waiting for the unread proof would let a proof nobody can read hold back every other slash.
@@ -52,9 +52,12 @@ they wait for nobody. One is kept as posted, or its record is dropped, as soon a
   more than 100 blocks brought.
 - **L5, a copy with a refused slash.** The copy is from between the record of a slash and the mempool's refusal; since then its players were paid from another bond.
 - **L6, unlisted.** The state is lost, and no seat lists the proof of a slash any more. Its escrow, and another proof of the bond that could be paid from it, wait for the
-  30 days and then for a whole day in which no pass finds the proof listed and more than half of the seats answer in each. A listing in between starts the day again. Then
+  30 days and then for a whole day in which no pass finds the proof listed and more than half of the seats answer in each. A listing in between starts the day again. So
+  do two hours, by the service's own clock, with no pass that read the chain and the hold: a service that was off takes nothing up in its first pass. **A service that
+  never runs a day through holds the escrow, and the other proof, for ever.** After that day
   the other proof is paid from the escrow (`G1_unlisted`), or else the reserves. **The players this slash owes itself are then not paid** (`L6_limit_payer_unlisted`). The
-  log and GET /status give the date and say to start the seat that holds the proof. Listed again before the escrow is spent or claimed, it is read and paid (`G2_payer`).
+  log and GET /status give the date, which moves on when the day starts again, and say to start the seat that holds the proof. The alert of the take-up says it once
+  more. Listed again before the escrow is spent or claimed, it is read and paid (`G2_payer`).
   The escrow waits on while half of the seats are silent, or while one lists the proof and none hands it out. Where it is spent already, the other proof stays open.
 - **L7, read and unlisted.** The state is lost, the proof of a slash found again was read and could not be finished, and then no seat lists it any more. The round's other
   paying slashes wait for it until the next start, or until L6 ends it. To drop it at once would let one pass without listings pay a loss twice.
@@ -70,7 +73,7 @@ they wait for nobody. One is kept as posted, or its record is dropped, as soon a
 | `ActFails` | `tool/` `handle`, `readRound`; `proofOf` | too few seats answer, or no seat hands the proof out |
 | `Act` | `tool/` `handle` from the reading on, `payFrom` | what is owed after the earlier rows; `unsettled`; the claim; or the slash recorded |
 | `Send`, `Sent` | `node/` `post`, `tool/` `pass` | sent, then kept as posted; refused, and its record dropped; or no answer |
-| `EndPass`, `Absent`, `Day` | `tool/` `unreadEscrow`, and the last loop of `pass` | since when no pass has found the proof of a slash on the chain listed; taken up a day later |
+| `EndPass`, `Absent`, `Day` | `tool/` `unreadEscrow`, and the last loop of `pass` | since when no pass has found the proof of a slash on the chain listed; taken up a day later. The service's last look, kept beside it, is not in the model |
 | `again` in `List` | `tool/` `pass`, where the listings are read | one taken up is listed again: its row is dropped and the proof is read |
 | `Held` | `tool/` `holdOf`, `node/` `slashHold` | every slash that pays nobody holds its escrow, and the end of the hold |
 | `Pay` | `node/` `payOutSlash` | the stage recorded, the escrow spent, the stage kept, the payout, the end |
@@ -91,7 +94,10 @@ rule before: held only while P waits. `holdslash` is the design that was not tak
 ## Not modelled
 
 - More players, pro rata payment, several federations, what does not fit and is kept, the peg-in's claim.
-- A service that is down for that day: the pass before and the pass after are then all that looked.
+- The service's own clock. In the code the day starts again when two looks are more than two hours apart. The model has no such clock: `Stop` and then `Day` still
+  take the escrow up after a stop of any length. The code takes up in fewer cases than the model, so the invariants `P1_LossOnce` and `P2_EscrowOnce` hold for it as
+  they do here. `P4_HoldEnds` is another matter: it needs a service that runs a day through. One that is started for an hour each morning, or a laptop that sleeps
+  each night, never takes the escrow up, and the escrow and the other proof of that bond wait for ever. `Stops` is 1 here, so no scenario shows that.
 - The scan's own stops: it writes how far it read after each step, and nothing is handled before it is through.
 - A reorg. An escrow's spend the mempool drops or refuses.
 - N waiting for the seats because an earlier proof of the round corrected it. This is as before #6936: a slash then waits for the seats, never for a proof.
