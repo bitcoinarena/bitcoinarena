@@ -574,15 +574,26 @@ test('round 10: the tool exits by its exit code once its output is written: 2 wi
   assert.deepEqual([code, stdout, stderr, summary], [2, '', 'GET actions/runs/1: 404\n', null]);
 });
 
-test('cost: the job runs only when a job it needs did not succeed, a cancelled or skipped one included, and it never fails the run', () => {
+// operator 12-25: not on a draft; a run that stood on another has no test job, so new-reds asks whether that one had failures
+test('cost: the job runs only when a job it needs did not succeed, a cancelled or skipped one included, never on a draft, and it never fails the run', () => {
   const yml = readFileSync(join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   const block = yml.slice(yml.indexOf('\n  new-reds:'));
   const cond = /\n {4}if: \$\{\{ (.+) \}\}/.exec(block)[1], needs = /\n {4}needs: \[(.+)\]/.exec(block)[1].split(', ');
   assert.match(block, /\n {4}continue-on-error: true\n/);
-  const runs = (results) => new Function('cancelled', 'github', 'needs', `return ${cond.replace(/([!=])=/g, '$1==')}`)(() => false, { event_name: 'pull_request' },
-    Object.fromEntries(needs.map((n) => [n, { result: results[n] ?? 'success' }])));
+  const runs = (results, { draft = false, standsOn = '' } = {}) => new Function('cancelled', 'github', 'needs', `return ${cond.replace(/([!=])=/g, '$1==')}`)(
+    () => false, { event_name: 'pull_request', event: { pull_request: { draft } } },
+    Object.fromEntries(needs.map((n) => [n, { result: results[n] ?? 'success', outputs: { stands_on: standsOn } }])));
+  const tests = needs.filter((n) => n !== 'tree');
+  assert.deepEqual(tests, ['checks', 'suite', 'node', 'perf']);
   assert.equal(runs({}), false);
-  for (const n of needs) for (const r of ['failure', 'cancelled', 'skipped']) assert.equal(runs({ [n]: r }), true, `${n} ${r}`);
+  for (const n of tests) for (const r of ['failure', 'cancelled', 'skipped']) assert.equal(runs({ [n]: r }), true, `${n} ${r}`);
+  assert.equal(runs({ node: 'failure' }, { draft: true }), false, 'a draft');
+  const skipped = Object.fromEntries(tests.map((n) => [n, 'skipped']));
+  assert.equal(runs(skipped, { standsOn: '7' }), false, 'stood on a run that passed');
+  assert.equal(runs({ ...skipped, tree: 'failure' }, { standsOn: '7' }), true, 'stood on a run with failures');
+  assert.equal(runs({ tree: 'failure' }), false, 'the lookup failed and every test passed');
+  assert.match(block, /STOOD_ON: \$\{\{ needs\.tree\.outputs\.stands_on \}\}\n/);
+  assert.match(block, /new-reds\.mjs --base-dir "\$RUNNER_TEMP\/base" --run "\$\{STOOD_ON:-\$GITHUB_RUN_ID\}"\n/);
 });
 
 test('a file runs as its job runs it: arena-node\'s command for the shards, a suite\'s build first, checks in the package that holds it', () => {

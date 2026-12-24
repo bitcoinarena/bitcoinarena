@@ -11,6 +11,7 @@ on:
   push:
     branches: [main, worktree-health-199]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]   # ready_for_review: for new-reds, which leaves drafts alone
   workflow_dispatch:
 
 permissions:
@@ -18,7 +19,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}   # a started push run ends and only the newest waiting one follows: each merge used to cancel the run before, 53 of 237 ended. A newer push to a pull request still cancels its older run
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'ready_for_review' }}   # a started push run ends and only the newest waiting one follows: each merge used to cancel the run before, 53 of 237 ended. A newer push to a pull request still cancels its older run; marking it ready waits for that run, to stand on it
 
 env:
   SHARDS: 8   # arena-node's test files are split into this many jobs (the matrix below names each one)
@@ -26,9 +27,10 @@ env:
 jobs:
   # THE SAME TREE IS NOT TESTED TWICE (operator 12-25, tools/same-tree.mjs): a pull request's run records the tree it tests (in checks), and
   # a push whose tree a finished one of them tested starts no test job and names that run, red when that run was. The test jobs run unless
-  # this job named a run, so they run when it is skipped or failed to look.
+  # this job named a run, so they run when it is skipped or failed to look. Marking a pull request ready tests nothing either when a run of
+  # its head has finished, whatever tree that one had: new-reds then reads that run. To start new-reds by hand: to draft and ready again.
   tree:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event.action == 'ready_for_review'
     timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
@@ -48,6 +50,7 @@ jobs:
         id: find
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          ANY_TREE: ${{ github.event.action == 'ready_for_review' }}
         run: node tools/same-tree.mjs
 
   checks:
@@ -205,10 +208,11 @@ jobs:
   # A PR'S REDS NEXT TO THE MERGE BASE'S (kanban #5404): the base line keeps red tests of its own, so this lists every failure of the PR's
   # run as CI printed it, and each failing test's file run alone here and, when it failed here, in a tree of the merge base; the merge
   # base's CI run is shown as its jobs' own failures, matched to no test. Advisory: the list is in the job summary; the job never fails the run.
-  # It runs only when some job it needs did not succeed (failed, cancelled or skipped).
+  # It runs only when some job it needs did not succeed (failed, cancelled or skipped), or the run stood on had failures, and never on a
+  # draft (tools/new-reds.mjs --run reads one by hand).
   new-reds:
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.checks.result != 'success' || needs.suite.result != 'success' || needs.node.result != 'success' || needs.perf.result != 'success') }}
-    needs: [checks, suite, node, perf]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && (needs.tree.outputs.stands_on && needs.tree.result == 'failure' || !needs.tree.outputs.stands_on && (needs.checks.result != 'success' || needs.suite.result != 'success' || needs.node.result != 'success' || needs.perf.result != 'success')) }}
+    needs: [tree, checks, suite, node, perf]
     continue-on-error: true
     timeout-minutes: 45
     runs-on: ubuntu-latest
@@ -249,4 +253,5 @@ jobs:
       - name: new reds against the merge base
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node tools/new-reds.mjs --base-dir "$RUNNER_TEMP/base"
+          STOOD_ON: ${{ needs.tree.outputs.stands_on }}
+        run: node tools/new-reds.mjs --base-dir "$RUNNER_TEMP/base" --run "${STOOD_ON:-$GITHUB_RUN_ID}"

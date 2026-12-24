@@ -28,11 +28,12 @@ test('ci.yml runs on pushes to the release branches and on pull requests', () =>
 });
 
 // operator 12-25: every merge into the 2.0 line cancelled the run before it, so of 237 push runs 53 ended
-test('ci.yml cancels a run in progress for a pull request only: a push waits for it to end', () => {
+test('ci.yml cancels a run in progress for a push to a pull request only: a push to a branch and a pull request marked ready wait for it to end', () => {
   const m = /\nconcurrency:\n {2}group: ci-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: \$\{\{ (.+?) \}\} *\n/.exec(code(wf('ci.yml')));
   assert.ok(m, 'cancel-in-progress is an expression on the event, per ref');
   const cancels = new Function('github', `return ${m[1].replace(/([!=])=/g, '$1==')}`);
-  assert.deepEqual(['push', 'pull_request', 'workflow_dispatch'].map((event_name) => cancels({ event_name })), [false, true, false]);
+  const events = [['push'], ['pull_request', 'synchronize'], ['pull_request', 'ready_for_review'], ['workflow_dispatch']];
+  assert.deepEqual(events.map(([event_name, action]) => cancels({ event_name, event: { action } })), [false, true, false, false]);
 });
 
 test('ci.yml runs npm test in every package that has one, arena-node in shards that cover every test file', () => {
