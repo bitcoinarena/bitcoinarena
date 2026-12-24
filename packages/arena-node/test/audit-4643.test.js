@@ -9,14 +9,12 @@
 // another door for a second.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, openSync, writeSync, closeSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { PLAYER_DAY_CAP_SATS, PLAYER_GRANTS, DAY_MS } from '../src/faucet.js';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const PER_DAY = Math.floor(PLAYER_DAY_CAP_SATS / PLAYER_GRANTS.topup.invoiceSats);
 const hex = (n, w = 64) => n.toString(16).padStart(w, '0');
 const rowOf = (i, atMs) => ({ account: hex(Math.floor(i / 50)), kind: 'topup', ip: `198.51.${(i >> 8) & 255}.${i & 255}`, sats: 300, atMs, hash: hex(i + 1) });
@@ -39,27 +37,26 @@ for (const store of ['json', 'sqlite']) test(`wf20 c0-outsider-faucet-1 (${store
   }
   writeSync(fd, '\n ],\n "unsure": [],\n "refills": []\n}'); closeSync(fd);
   const mb = statSync(bookFile).size / 1e6;
-  const port = 20000 + Math.floor(Math.random() * 10000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: bookFile, ...(store === 'sqlite' ? { FAUCET_BOOK_DB: join(dir, 'book.db') } : {}), FAUCET_PENDING: join(dir, 'pending.txt'),
-    FAUCET_COOKIE: join(dir, 'none'), FAUCET_FEEDBACK_DB: join(dir, 'fb.db'), FAUCET_FOUNDING_FILE: join(dir, 'f.jsonl'), FAUCET_FOUNDING_STATE: join(dir, 'f.json') }, stdio: 'ignore' });
+  const faucet = await faucetFixture(dir, { FAUCET_BOOK: bookFile, ...(store === 'sqlite' ? { FAUCET_BOOK_DB: join(dir, 'book.db') } : {}),
+    FAUCET_COOKIE: join(dir, 'none'), FAUCET_FEEDBACK_DB: join(dir, 'fb.db') });
   try {
-    let up = false;
-    for (let i = 0; i < 100 && !up; i++) { try { await fetch(`http://127.0.0.1:${port}/no-such-door`); up = true; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
-    assert.ok(up, 'faucet did not start');
-    await new Promise((ok) => setTimeout(ok, 3000));   // the start fold has run (nothing to fold: both days are kept)
-    const junk = await (await fetch(`http://127.0.0.1:${port}/faucet`, { method: 'POST', body: '{}' })).json();
+    const junk = await (await fetch(`${faucet.url}/faucet`, { method: 'POST', body: '{}' })).json();
     assert.equal(junk.ok, false, 'a POST with no address is refused');
-    const totals = await (await fetch(`http://127.0.0.1:${port}/player`)).json();
+    const totals = await (await fetch(`${faucet.url}/player`)).json();
     assert.equal(totals.returning.today.grants + 0 >= 0 && totals.returning.grants, n, 'the book (all rows kept) is what the faucet reads');
     // kanban #4643: 60 junk POSTs and 20 GET /faucet (the installer's door) at once - a fast machine parsed 20 in ~550 ms, so 60 + 20 to be sure
-    const posts = [...Array.from({ length: 60 }, () => fetch(`http://127.0.0.1:${port}/faucet`, { method: 'POST', body: '{}' }).then((r) => r.text()).catch(() => null)),
-      ...Array.from({ length: 20 }, () => fetch(`http://127.0.0.1:${port}/faucet`).then((r) => r.text()).catch(() => null))];
-    await new Promise((ok) => setTimeout(ok, 50));
-    const t0 = Date.now();
-    await fetch(`http://127.0.0.1:${port}/no-such-door`).then((r) => r.text());
-    const heldMs = Date.now() - t0;
-    await Promise.all(posts);
-    console.log(`  MEASURED wf20 c0-outsider-faucet-1 (${store}): book ${mb.toFixed(1)} MB, ${n} kept player rows (2 days at the cap); after 60 POST /faucet '{}' + 20 GET /faucet another door answered after ${heldMs} ms (refusal: ${JSON.stringify(junk)})`);
-    assert.ok(heldMs < 1000, `60 junk POST /faucet (refused: no address) and 20 GET /faucet held every other faucet door ${heldMs} ms - each parsed the whole ${mb.toFixed(1)} MB book first (gap in #4163)`);
-  } finally { child.kill(); }
+    // kanban #7570: the faucet shares this process, so a probe of another door is served among the asks, not behind them: the work is counted instead -
+    // every character JSON.parse reads while the batch is answered (a book read parses all of it, from the file or from the store's rows)
+    const parse = JSON.parse;
+    let parsed = 0, answers = [];
+    JSON.parse = (text, ...rest) => { parsed += String(text).length; return parse(text, ...rest); };
+    try {
+      answers = await Promise.all([...Array.from({ length: 60 }, () => fetch(`${faucet.url}/faucet`, { method: 'POST', body: '{}' }).then((r) => r.status)),
+        ...Array.from({ length: 20 }, () => fetch(`${faucet.url}/faucet`).then((r) => r.status))]);
+    } finally { JSON.parse = parse; }
+    console.log(`  MEASURED wf20 c0-outsider-faucet-1 (${store}): book ${mb.toFixed(1)} MB, ${n} kept player rows (2 days at the cap); 60 POST /faucet '{}' + 20 GET /faucet parsed ${(parsed / 1e6).toFixed(1)} MB (refusal: ${JSON.stringify(junk)})`);
+    assert.deepEqual(answers.slice(0, 60), Array(60).fill(200), 'every junk ask was answered');
+    assert.equal(answers.length, 80);
+    assert.ok(parsed < 2 * mb * 1e6, `60 junk POST /faucet (refused: no address) and 20 GET /faucet parsed ${(parsed / 1e6).toFixed(1)} MB - each parsed the whole ${mb.toFixed(1)} MB book first (gap in #4163)`);
+  } finally { faucet.close(); }
 });
