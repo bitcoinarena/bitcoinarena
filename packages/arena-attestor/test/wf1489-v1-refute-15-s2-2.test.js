@@ -45,7 +45,9 @@ const run = async (fakes) => {
   const gid = gameIdOf(m);
   const game = { id: toHex(gid), name: 'btc-updown-15m', manifest: toHex(encodeManifest(m)) };
   const now = BigInt(Date.now());
-  const CLOSE = ((now + 15000n + P - 1n) / P) * P;   // the next grid close at least 15 s ahead
+  // the last grid close already past its reading (kanban #7585; the readings come from the file): the round is due as the daemon
+  // starts, with no minute to wait out
+  const CLOSE = ((now - 2000n) / P) * P;
   const samples = [];
   for (let t = CLOSE - P - 180000n; t <= CLOSE + 90000n; t += 2000n) samples.push({ atMs: String(t), price: '6000000', big: true });
   writeFileSync(join(dir, 'key'), SEED);
@@ -87,7 +89,7 @@ const run = async (fakes) => {
     '--seats', SEATS, '--attestors', toHex(ME.pubkey), '--threshold', '1', '--port', '0', '--sample-ms', '2000',
     '--samples-file', join(dir, 'samples'), '--log', join(dir, 'log.jsonl')], { stdio: ['ignore', 'pipe', 'pipe'] });
   const lines = []; child.stdout.on('data', (d) => lines.push(...String(d).split('\n').filter(Boolean)));
-  const DUE = Number(CLOSE) + 2000;
+  const DUE = Date.now();   // due from the daemon's start
   try {
     while (Date.now() < DUE + 25000 && posts.length === 0) await new Promise((r) => setTimeout(r, 200));
     return { posts, DUE, CLOSE, lines };
