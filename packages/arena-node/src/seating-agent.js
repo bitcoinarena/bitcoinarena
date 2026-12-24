@@ -2283,7 +2283,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
    * hold the same signatures reach the same seating (relayOf hands them on).
    * WHO IS NOT LEFT: a reserve that waits for a missing member ranked above it (joinLate); and past the first step nobody once more would be left in all than a
    * seating can lack - so many silent at once is a cut line, and the first seating, signed by all of them, is whole when it heals.
-   * -> null before the grace ends; else { to: the seating or null when too few are left, gone: the members left on the way, mine, lacking }
+   * -> null before the grace ends; else { to: the seating or null when too few are left, gone: the members left on the way,
+   *    omitted: those its first seating left out already, mine, lacking }
    */
   function pastGrace(w) {
     if (!seatingListsPresent(w.t.contract) || hasCert(w.t.rid, w.role)) return null;
@@ -2305,32 +2306,35 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const first = [...mine.values()].sort(higher)[0], members = new Set(seatedFrom({ drawn: w.drawnKeys, present: held, slots: w.slots }).map(toHex));
     let to = first, since = end - SILENT_STEP_MS;
     const last = rank.get(to.list.at(-1));
-    let gone = new Set(held.filter((k) => rank.get(k) < last && !to.list.includes(k)));
+    const omitted = new Set(held.filter((k) => rank.get(k) < last && !to.list.includes(k)));
+    let gone = omitted;
     for (;;) {
       const own = mine.get(to.id), until = own ? Math.max(own.at, since) + SILENT_STEP_MS : Infinity, waited = nowMs() >= until;
       const early = to === first && own.at < end, missing = waited || early ? lacking(to) : [];
       const lacks = missing.filter((k) => (waited || !signers.has(k)) && (members.has(k) || !missing.some((m) => rank.get(m) < rank.get(k))));
       const less = new Set([...gone, ...lacks]);
-      if (!lacks.length || (to !== first && less.size > w.slots - seatedThreshold(w.slots))) return { to, gone, mine, lacking };
+      if (!lacks.length || (to !== first && less.size > w.slots - seatedThreshold(w.slots))) return { to, gone, omitted, mine, lacking };
       const list = seatedFrom({ drawn: w.drawnKeys, present: held.filter((k) => !less.has(k)), slots: w.slots }).map(toHex);
-      if (!list.includes(me) || list.length < seatedThreshold(w.slots)) return { to: null, gone, mine, lacking };
+      if (!list.includes(me) || list.length < seatedThreshold(w.slots)) return { to: null, gone, omitted, mine, lacking };
       since = early && !lacks.some((k) => signers.has(k)) ? end : until; gone = less; to = seating(list);
     }
   }
   /**
    * THE STEP pastGrace NAMES. A seating that threshold - 1 others signed goes before one still incomplete, so a seat whose view differs joins the others at once;
-   * where too few are left, the one most signed. None seats a member left on the way. -> whether this node's seating is settled for this tick
+   * where too few are left, the one most signed. None seats a member left on the way; but one this node's first seating left out, which says no more than that
+   * its own line to that member failed (#979), is no reason against a seating threshold - 1 others signed: a reserve that had signed so stood alone, and the
+   * others left it. -> whether this node's seating is settled for this tick
    */
-  function stepPast(w, { to, gone, mine, lacking }) {
+  function stepPast(w, { to, gone, omitted, mine, lacking }) {
     if (to && mine.has(to.id) && !lacking(to).length) { takeUp(w, to, { mine, lacking }); return true; }
     const held = new Set(db.prepare('SELECT node FROM seat_presents WHERE round_id = ? AND role = ?').all(w.t.rid, w.role).map((r) => r.node));
     let led = null, most = null;
     for (const { seating: id, n } of db.prepare('SELECT seating, COUNT(*) AS n FROM seat_sigs WHERE round_id = ? AND role = ? GROUP BY seating').all(w.t.rid, w.role)) {
       const list = seatingOf(w, id);
-      if (!list || !list.includes(me) || list.length < seatedThreshold(w.slots) || !list.every((k) => held.has(k) && !gone.has(k))) continue;
-      const x = { id, list, n: Number(n) };
+      const x = { id, list, n: Number(n) }, leads = x.n - Number(mine.has(id)) >= receiptsNeeded(w.slots) - 1;
+      if (!list || !list.includes(me) || list.length < seatedThreshold(w.slots) || !list.every((k) => held.has(k) && (!gone.has(k) || (leads && omitted.has(k))))) continue;
       if (!mine.has(id) && !silentStep(w, list, { mine, lacking })) continue;
-      if (!mine.has(id) && x.n >= receiptsNeeded(w.slots) - 1 && leadsSeating(x, led)) led = x;
+      if (!mine.has(id) && leads && leadsSeating(x, led)) led = x;
       if (leadsSeating(x, most)) most = x;
     }
     const next = led || to || most;

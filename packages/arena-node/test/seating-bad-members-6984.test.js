@@ -81,6 +81,7 @@ test('#6985 a second member goes silent once the seats left the first', async ()
   await ends((net) => ({ dishonest: { 3: nothing, 5: () => ({ sig: net().signOver(5, '0123456') }) } }), '0124678', WAITED);
 });
 
+// Seat 7 cannot reach seat 5 either: at close + 60 s it signs a seating without it, and goes to the one the others signed when the grace ends
 test('#6985 one member hands nothing and an honest one is reached by a single seat from close + 30 s: the honest one keeps its seat', async () => {
   for (const answer of [nothing, bare]) await ends({ dishonest: { 3: answer }, cut: (from, to, at) => at >= 30000 && to === 5 && from !== 0 }, '0124567', WAITED);
 });
@@ -110,8 +111,10 @@ test('two dishonest members sign any of the seatings, with a SEEN or without, fo
 });
 
 // Links cut from the close until close + 90 s, nobody dishonest: even seeds cut the nine in two halves, odd ones cut each direction of each pair or not. A first
-// failure at the close makes a seat try again at 30 s and at 90 s. The MEASURED lines are what 70bc968ee5's seating-agent.js is compared with
-test('links cut for 90 s and no bad member: every seat ends with one certificate of seven before the start', async () => {
+// failure at the close makes a seat try again at 30 s and at 90 s. The MEASURED lines are what 70bc968ee5's seating-agent.js is compared with.
+// NOT SEVEN where one half is three members and both reserves: the reserves sign those five at 30 s, the members when the grace ends. Four seats that died
+// after their PRESENT look the same to them, and such a round has only that certificate
+test('links cut for 90 s and no bad member: every seat ends with one certificate before the start, of seven unless a half of five could end alone', async () => {
   const failed = [];
   const plans = await Promise.all(Array.from({ length: 16 }, async (_, seed) => {
     const rnd = mulberry32(seed + 101), order = nodes.map((_, i) => [rnd(), i]).sort((a, b) => a[0] - b[0]).map(([, i]) => i);
@@ -119,7 +122,8 @@ test('links cut for 90 s and no bad member: every seat ends with one certificate
     const cut = seed % 2 ? (from, to) => pairs[from][to] : (from, to) => half.has(from) !== half.has(to);
     const net = seats({ cut: (from, to, at) => at >= 0 && at < 90000 && cut(from, to) });
     await net.run();
-    if (net.one?.length !== 7 || !net.honest.every((i) => net.stands(i))) failed.push(`seed ${seed}: ${net.honest.map((i) => net.certOf(i))}\n${net.trail()}`);
+    const rest = nodes.map((_, i) => i).filter((i) => !half.has(i)), alone = seed % 2 === 0 && rest.includes(7) && rest.includes(8);
+    if (!(alone ? net.one === rest.join('') : net.one?.length === 7) || !net.honest.every((i) => net.stands(i))) failed.push(`seed ${seed}: ${net.honest.map((i) => net.certOf(i))}\n${net.trail()}`);
     return `${seed} ${seed % 2 ? 'pairs' : [...half].sort().join('')}: ${net.one} at ${net.one && net.oneAt / 1000} s`;
   }));
   console.log(`  MEASURED: ${plans.join('; ')}`);

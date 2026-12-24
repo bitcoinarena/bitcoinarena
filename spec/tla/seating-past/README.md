@@ -41,6 +41,7 @@ for each other. At commit `70bc968ee5` either one leaves the round without a cer
 ## Not modelled
 
 - Before the grace: #738's moves, and a seating with a dead seat whose PRESENT is held (`seating-bad-members-6984.test.js`).
+- A reserve that signed before the grace ended, without a member only its own line failed to reach (`seating-bad-members-6984.test.js`, "reached by a single seat").
 - A seat that followed the leading list (#4891): it makes no silent step, before and after this change.
 - Which bytes a silent step carries, its cap of 8, a restart, the start of the round, seats of two versions.
 

@@ -81,8 +81,10 @@ Others(i, t, g) == Cardinality(Signers(t, g) \ {i})
 Most(all, n(_)) == CHOOSE t \in all : \A u \in all : n(u) <= n(t)
 CodeTo(i, g) ==
   LET p == Path(i, g, Top(i), Omitted(Top(i)))
-      known == {t \in {x[2] : x \in g} : i \in t /\ t \subseteq Held /\ t \cap p.gone = {} /\ Excused(i, t, g)}
-      led == {t \in known \ mine[i] : Others(i, t, g) >= Lead}
+      leads(t) == Others(i, t, g) >= Lead
+      known == {t \in {x[2] : x \in g} : /\ i \in t /\ t \subseteq Held /\ Excused(i, t, g)
+                                        /\ t \cap (IF leads(t) THEN p.gone \ Omitted(Top(i)) ELSE p.gone) = {}}
+      led == {t \in known \ mine[i] : leads(t)}
       n(t) == Others(i, t, g)
       all(t) == Cardinality(Signers(t, g))
   IN IF p.to \in mine[i] /\ Lacks(i, p.to, g) = {} THEN p.to
