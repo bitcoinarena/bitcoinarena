@@ -146,6 +146,7 @@ Read2(S) == [p \in Players |->
 ReadFor(b, S, s) == IF OffenceOf[b] = 1 THEN Read(S, s) ELSE Read2(S)
 \* over all offences of the round an entry is owed the largest loss one of them caused there
 Largest(S, s) == [p \in Players |-> LET x == ReadFor(1, S, s)[p]  y == ReadFor(2, S, s)[p] IN IF x > y THEN x ELSE y]
+NoSpend == [bond |-> 0, kind |-> "none", set |-> {}, proofs |-> {}, held |-> FALSE, settled |-> TRUE, missing |-> {}, owes |-> [p \in Players |-> 0], pays |-> [p \in Players |-> 0]]
 LossBond(b) == IF LossesOf = "first" /\ first.close # NoSpend THEN first.close.bond ELSE b
 Off(b, p) == CASE TakesOff = "named" /\ first.close # NoSpend /\ first.close.owes[p] > paid[p] -> first.close.owes[p]
                [] TakesOff = "same" /\ OffenceOf[1] # OffenceOf[2] /\ first.close # NoSpend /\ first.close.bond # b -> 0
@@ -166,7 +167,6 @@ Proven(s) == Shown(s, "proof") \cup (IF Tied THEN {} ELSE Shown(s, "hung")) \cup
 Used(S) == IF RunDecides THEN S ELSE S \ NoRun
 Heard(s) == Listed \cup Tip \cup Few \cup (IF clock >= 1 THEN LateSeat ELSE {}) \cup Shown(s, "seen") \cup Proven(s)
 
-NoSpend == [bond |-> 0, kind |-> "none", set |-> {}, proofs |-> {}, held |-> FALSE, settled |-> TRUE, missing |-> {}, owes |-> [p \in Players |-> 0], pays |-> [p \in Players |-> 0]]
 \* `set` the entries it reads (a closing: with the proven ones), `proofs` what a table names beside them, `held` whether the rest stays in the escrow,
 \* `missing` the entries a closing names as lost, `owes` what it names for each player, `pays` what the money there is gives them
 Spend(b, k, S, P, h, s, M, owe) == [bond |-> b, kind |-> k, set |-> S, proofs |-> P, held |-> h, settled |-> s, missing |-> M, owes |-> owe,
