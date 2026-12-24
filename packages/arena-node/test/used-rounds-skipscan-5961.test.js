@@ -30,7 +30,7 @@ test('the used ids of a table with few rounds and many rows each: the same ids, 
   // length, not the id: a blob per row would be copied out to the function 1.2 million times)
   let visited = 0;
   db.function('visit', (_id) => { visited += 1; return 1; });
-  const counted = (sql) => (/\bWHERE\b/.test(sql) ? sql.replace(/\bWHERE\b/, 'WHERE visit(length(round_id)) AND') : sql.replace(/ ORDER BY /, ' WHERE visit(length(round_id)) ORDER BY '));
+  const counted = (sql) => (/\bWHERE\b/.test(sql) ? sql.replace(/\bWHERE\b/g, 'WHERE visit(length(round_id)) AND') : sql.replace(/ ORDER BY /, ' WHERE visit(length(round_id)) ORDER BY '));
 
   // the old path's one call, which answers a page of DISTINCT ids: it steps over every row of the table
   const oneShot = db.prepare(counted('SELECT DISTINCT round_id FROM market_reported ORDER BY round_id LIMIT 2000')).all();
