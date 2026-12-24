@@ -2399,7 +2399,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
    * of its own, and it is this node's one signature, so the rule of the ordered seatings (#738) holds as before.
    */
   // everyOther (kanban #1509): a reserve taken in for a withholding or silent member, on a round not yet started, joins only a seating every other member of it
-  // signed - its signature completes the certificate, and no single node can spend it on a seating the others did not move to
+  // signed, or five did and only lower reserves are missing (kanban #6985) - so no single node can spend its signature on a seating the others did not move to
   function joinLate(w, got, { everyOther = false } = {}) {
     if (leftNode(me) || certOf(w.t.rid, w.role) || mySignature(w.t.rid, w.role)) return;
     const held = new Set(db.prepare('SELECT node FROM seat_presents WHERE round_id = ? AND role = ?').all(w.t.rid, w.role).map((r) => r.node));
@@ -2425,7 +2425,12 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       if (!good) continue;
       const e = by.get(id) || by.set(id, { list, n: 0, by: new Set() }).get(id); if (!e.by.has(node)) { e.by.add(node); e.n++; }   // each signer once (kanban #1509)
     }
-    const best = [...by.values()].filter((e) => !everyOther || e.n >= e.list.length - 1).sort((a, b) => b.n - a.n)[0];
+    // OR ONE FIVE OTHERS SIGNED THAT LACKS RESERVES RANKED BELOW THIS ONE ALONE (kanban #6985, RULED 2026-12-24 c19948): two reserves taken in together waited
+    // for each other. Whoever ranks below a reserve is one; a member that signs late (#5854) is none and waits for every other
+    const reserve = !seatedFrom({ drawn: w.drawnKeys, present: held, slots: w.slots }).some((k) => toHex(k) === me);
+    const lacks = (e) => e.list.filter((k) => k !== me && !e.by.has(k));
+    const joins = (e) => !lacks(e).length || (reserve && e.n >= receiptsNeeded(w.slots) && lacks(e).every((k) => r.get(k) > r.get(me)));
+    const best = [...by.values()].filter((e) => !everyOther || joins(e)).sort((a, b) => (everyOther ? lacks(a).length - lacks(b).length : 0) || b.n - a.n)[0];
     if (!best) return;
     signSeatingOf(w, best.list.map(fromHex), [...held]);
     log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: joined late - signed the seating of ${best.list.length} that ${best.n} seated member(s) signed (table's first round, started without its certificate)`);

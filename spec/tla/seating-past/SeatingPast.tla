@@ -9,6 +9,7 @@ CONSTANTS
   Down,           \* drawn seats that answer nothing and gave no PRESENT
   Slots, Threshold,
   Lead,           \* how many others' signatures over a seating make a seat join it at once
+  Quorum,         \* on how many signatures a reserve joins a seating that lacks only reserves ranked below it (9: never)
   Offers,         \* <<dishonest seat, seating>>: what it may sign, for any honest seat, at any time
   AtClose,        \* the offers every honest seat holds when the grace ends
   Bare,           \* the offers that come without a SEEN
@@ -85,15 +86,18 @@ CodeTo(i, g) ==
      ELSE IF p.to # {} THEN p.to
      ELSE IF known # {} THEN Most(known, all) ELSE cur[i]
 
-\* ---- joinLate: a reserve signs the seating every other member of it signed
-JoinTo(i, g) == LET all == {t \in {x[2] : x \in g} : i \in t /\ t \subseteq Held /\ Cardinality(t) >= Threshold /\ t \ {i} \subseteq Signers(t, g)}
-                IN IF all = {} THEN {} ELSE CHOOSE t \in all : TRUE
+\* ---- joinLate: a reserve signs the seating every other member of it signed, or Quorum others when it lacks only reserves ranked below
+JoinTo(i, g) ==
+  LET lacks(t) == t \ ({i} \cup Signers(t, g))
+      all == {t \in {x[2] : x \in g} : /\ i \in t /\ t \subseteq Held /\ Cardinality(t) >= Threshold
+                                        /\ lacks(t) = {} \/ (Others(i, t, g) >= Quorum /\ \A k \in lacks(t) : k > i)}
+  IN IF all = {} THEN {} ELSE CHOOSE t \in all : \A u \in all : Cardinality(lacks(t)) <= Cardinality(lacks(u))
 
 After(i) ==
   LET g == Heard(i)
       to == IF cur[i] = {} THEN JoinTo(i, g) ELSE IF Rule = "base" THEN BaseTo(i, g) ELSE CodeTo(i, g)
       signs == IF to = {} THEN {} ELSE {to}
-      kept == IF to = {} THEN {} ELSE g \cup ({i} \X signs)
+      kept == IF to = {} THEN sg[i] ELSE g \cup ({i} \X signs)
   IN [cur |-> to, mine |-> mine[i] \cup signs, sg |-> kept, made |-> {t \in signs : Lacks(i, t, kept) = {}}]
 Changes(i) == LET a == After(i) IN a.cur # cur[i] \/ a.mine # mine[i] \/ a.sg # sg[i]
 Tick(i) ==
@@ -111,7 +115,7 @@ Wait ==
   /\ UNCHANGED <<cur, mine, sg, made>>
 
 Offer(o, i) ==
-  /\ made = {} /\ o \in Offers \ sg[i] /\ mine[i] # {}
+  /\ made = {} /\ o \in Offers \ sg[i]
   /\ sg' = [sg EXCEPT ![i] = @ \cup {o}]
   /\ UNCHANGED <<cur, mine, due, made, waits>>
 
@@ -122,6 +126,7 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Wait) /\ \A i \in Honest : WF_vars(Tick
 O_None == {}
 O_Dead == {<<3, {1, 2, 3, 4, 5}>>}
 O_AnyLater == {<<4, {1, 3, 4, 5, 6}>>, <<2, {1, 2, 3, 5, 6}>>}
+O_Lure == {<<2, {2, 4, 6, 7}>>, <<4, {2, 4, 6, 7}>>}
 O_Any == O_AnyLater \cup {<<2, S>>, <<4, S>>}
 
 \* ---- properties
@@ -129,7 +134,7 @@ P1_Certificate == <>(made # {})
 P2_BeforeStart == waits <= MostWaits
 P3_NoneWithoutReason == \A i \in Honest : \A s \in mine[i] \ {S} : i \in S => \E t \in mine[i] : t \ s # {} /\ t \in due[i] \cup {S}
 \* witnesses
-W_NoWait == waits = 0
 W_OnlyFirst == \A i \in Honest : mine[i] \subseteq {S}
+W_ReserveWaitsForAll == \A i \in Honest \ S : \A s \in mine[i] : \A k \in s \cap Honest : s \in mine[k]
 W_SeatsTogether == \A i, j \in Honest : cur[i] = {} \/ cur[j] = {} \/ cur[i] = cur[j]
 =============================================================================

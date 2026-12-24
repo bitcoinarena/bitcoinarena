@@ -5,7 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { seatingAgent } from '../src/seating-agent.js';
-import { noSeen, seats } from './seating-seen-fixture.js';
+import { ROLE, noSeen, seats } from './seating-seen-fixture.js';
+import { toHex } from '../../arena-protocol/src/hash.js';
 
 const GRACE_TICK = 76000;   // the seats tick every 2 s, the grace ends at close + 75 s
 const WAITED = 88000;       // and one SILENT_STEP_MS after that step
@@ -36,9 +37,37 @@ test('#6984 the same, and the dead seat had sent its PRESENT: the others go to t
   }
 });
 
-test('#6985 two members silent, two reserves that each wait for the other: the five that signed hold the certificate one wait later', async () => {
-  await ends({ dishonest: { 3: nothing, 5: nothing } }, '01246', WAITED);
-  await ends({ dishonest: { 3: nothing, 5: bare } }, '01246', WAITED);
+// RULED 2026-12-24 (#6985 c19948): a reserve signs once five others signed the same list and only reserves ranked below it are missing
+test('#6985 two members silent, two reserves enter: the higher one signs on five, the lower one after everybody, seven seats at close + 76 s', async () => {
+  for (const second of [nothing, bare]) {
+    const net = await ends({ dishonest: { 3: nothing, 5: second } }, '0124678', GRACE_TICK);
+    for (const [seat, n] of [[7, 5], [8, 6]]) assert.ok(net.logs[seat].some((l) => l.includes(`signed the seating of 7 that ${n} seated member(s) signed`)), net.trail());
+  }
+});
+
+test('#6985 the lower reserve does not sign on five while the higher one is missing: the five hold the certificate one wait later', async () => {
+  const net = await ends({ dishonest: { 3: nothing, 5: nothing, 7: nothing } }, '01246', WAITED);
+  assert.equal(net.agents.get(8).mySignature(net.rid, ROLE), null, net.trail());
+});
+
+test('#6985 a reserve shown four valid signatures and one forged does not sign; with the fifth valid it does', async () => {
+  for (const forged of [true, false]) {
+    let net = null;
+    const checked = [];
+    const sixth = (e) => {
+      if (e.at < GRACE_TICK) return { sig: e.sig };
+      const sig = net.signOver(6, '0124678', { from: '0123456', member: 3 });
+      return { sig: forged ? { ...sig, signature: '00'.repeat(64) } : sig };
+    };
+    net = seats({ dishonest: { 3: nothing, 5: nothing, 6: sixth }, onVerify: (seat, signature) => { if (seat === 7) checked.push(toHex(signature)); } });
+    await net.run();
+    const mine = net.agents.get(7).mySignature(net.rid, ROLE);
+    if (forged) {
+      assert.ok(checked.includes('00'.repeat(64)), 'it was shown the forged one');
+      for (const i of [0, 1, 2, 4]) assert.ok(checked.includes(net.agents.get(i).mySignature(net.rid, ROLE).signature), `and seat ${i}'s\n${net.trail()}`);
+      assert.equal(mine, null, net.trail());
+    } else assert.equal(net.one, '0124678', net.trail());
+  }
 });
 
 test('#6985 a silent member and a silent first reserve: the second reserve takes the seat', async () => {

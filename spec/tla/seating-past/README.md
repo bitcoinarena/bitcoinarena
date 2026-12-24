@@ -21,12 +21,14 @@ for each other. At commit `70bc968ee5` either one leaves the round without a cer
 | `Top`, `Omitted`, `Path` | `pastGrace` | the seating that follows from the signatures held |
 | `CodeTo`, `Excused` | `stepPast`, `takeUp`, `silentStep` | the seating taken, and that a silent step allows it |
 | `HandsOn`, `Reads` | `relayOf`, `relayedOverMine`, `relayedForUnsigned` | which signatures go from seat to seat |
-| `JoinTo` | `joinLate` | a reserve signs once every other member did |
+| `JoinTo` | `joinLate` | a reserve signs once every other member did, or five did and only reserves ranked below it are missing (#6985, ruled 2026-12-24) |
 | `Wait` | `SILENT_STEP_MS` | see below |
 
 ## Bounds and assumptions
 
 - Five seats of seven drawn, threshold 3. `Lead` is 3, not threshold - 1 = 2: in the code the four others always count two honest ones, and here two bad ones would do.
+- `Quorum` is 3, the threshold, for the code's five. One fewer is two here, and both can be bad; in the code four signers count two honest ones at least. So
+  `X3` shows why the threshold is asked, not that four of seven would do the same harm.
 - `Wait` passes once no tick changes anything: 12 s are longer than the honest seats need to hear each other. A slower net is not in the model.
 - The model starts when the grace ends, every honest member having signed the first seating and heard the others, and stops at the first certificate.
   What follows, also of two certificates, is `../seating-seen` and `../seating-steps`.
@@ -46,10 +48,13 @@ for each other. At commit `70bc968ee5` either one leaves the round without a cer
 | `B2_base_two_reserves_6985` | violates `P1_Certificate` | 70bc968ee5: two members silent, two reserves enter together |
 | `F1_later_seating_dead_seat` | holds | as B1, with no wait |
 | `F1_reached` | violates `W_OnlyFirst` | F1 reaches a step past the member |
-| `F2_two_reserves` | holds | as B2, with one wait |
-| `F2_reached` | violates `W_NoWait` | F2 reaches that wait |
+| `F2_two_reserves` | holds | as B2, with no wait |
+| `F2_reached` | violates `W_ReserveWaitsForAll` | F2 reaches a reserve that signed before the one below it |
 | `F3_silent_first_reserve` | holds | a member and the first reserve silent |
 | `F4_two_sign_at_any_time` | holds | two members sign the first seating and those past the other |
 | `F4_reached` | violates `W_SeatsTogether` | F4 reaches seats on different seatings |
 | `F5_two_sign_without_seen` | holds | the same, and no signature over a later seating has a SEEN |
+| `F6_two_lure_a_reserve` | holds | two members sign a seating with both reserves in and three honest members out |
 | `X1_handed_on_over_the_current_seating` | violates `P2_BeforeStart` | as F4, but a seat that moved hands on nothing over the seating it left. A guess: if it holds, handing on is not needed for F4 |
+| `X2_reserves_wait_for_each_other` | violates `P2_BeforeStart` | as F2 without the ruling: it takes a wait, and five seats |
+| `X3_reserve_signs_below_the_threshold` | violates `P2_BeforeStart` | as F6, but a reserve signs on one signature fewer and is lost to the seating the others go to |
