@@ -1,4 +1,4 @@
-sync 26f34c81e4
+sync 3e1f42ecec
 packages/arena-node/src/seating-agent.js function canNeverStand(w, {
 packages/arena-node/src/seating-agent.js function resign(w) {
 packages/arena-node/src/seating-agent.js function resignPastSilent(w, signed, held, never) {
