@@ -1,6 +1,6 @@
 # A seating and a member that holds back its SEEN
 
-Kanban #6174. Mirrors commit `26f34c81e4`; `keepCert`, `confirmRead` and `seatingLater` changed after it (#6477) and the scenarios were not run again yet. `node/` = `packages/arena-node/src/`. `COVERS` names the mirrored code.
+Kanban #6174. Mirrors commit `3e1f42ecec`; all scenarios run again on 2026-12-24. `node/` = `packages/arena-node/src/`. `COVERS` names the mirrored code.
 
 The drawn seats sign one seating S. From protocol 22 its certificate carries every member's signature and every member's SEEN (who it held a PRESENT of).
 A member may hand its signature and hold back its SEEN, from every seat or from some. After the silent grace (close + 75 s) a seat leaves the members it

@@ -1,6 +1,6 @@
 # Which of two complete seatings stands
 
-Kanban #6477, ruled 2026-12-23. Mirrors commit `14986a8f48`. **Not run yet**: no result below is measured. `COVERS` names the mirrored code.
+Kanban #6477, ruled 2026-12-23. Mirrors commit `14986a8f48`; all scenarios run on 2026-12-24. `COVERS` names the mirrored code.
 
 Two seatings E and L of one round are both complete. Members of both may have signed again, bound to a step from one to the other. The one more than
 half of the members both seat stepped to stands; with no such majority, or one each way, the draw's order or the lower list hash decides
@@ -59,13 +59,13 @@ seats come to hold the same. `X2` is the rule of commit `ba370354be`, `X3` that 
 
 | Scenario | Expected | States | What it is |
 |---|---|---|---|
-| `B1_base_lone_step` | violates `P2_LoneMovesNobody` | not run yet | before the ruling: one member's step moves a seat that is handed the copy with it |
-| `F1_lone_step` | holds | not run yet | one member steps, its step in some copies and not in others |
-| `F2_most_step` | holds | not run yet | two of three step, no copy need carry both, and the copies may come before the seating they step from |
-| `F2_reached_apart` | violates `W_NoneApart` | not run yet | F2 reaches two seats that hold both seatings and name different ones for a while |
-| `F2_reached_steps_decide` | violates `W_NoStepMajority` | not run yet | F2 reaches a seat that the steps decide for |
-| `F3_both_ways` | holds | not run yet | two of three step each way |
-| `F4_far_seat` | holds | not run yet | all confirmed L; the steps to E come while a seat is out of reach |
-| `X2_drops_steps_from_no_seating` | violates `P3_SameShownSameSeating` | not run yet | as F2, but a copy shown before the seating its steps leave says nothing, and that step is lost |
-| `X3_counts_loose_step` | violates `P3_SameShownSameSeating` | not run yet | one step in the certificates, and one seat counts a second step that is in none |
-| `X1_stops_at_most` | violates `P1_OneSeating` | not run yet | as F4, but a seat stops reading once most name its seating: the one out of reach is never handed E |
+| `B1_base_lone_step` | violates `P2_LoneMovesNobody` | 30 | before the ruling: one member's step moves a seat that is handed the copy with it |
+| `F1_lone_step` | holds | 2,871 | one member steps, its step in some copies and not in others |
+| `F2_most_step` | holds | 12,753 | two of three step, no copy need carry both, and the copies may come before the seating they step from |
+| `F2_reached_apart` | violates `W_NoneApart` | 1,079 | F2 reaches two seats that hold both seatings and name different ones for a while |
+| `F2_reached_steps_decide` | violates `W_NoStepMajority` | 130 | F2 reaches a seat that the steps decide for |
+| `F3_both_ways` | holds | 74,499 | two of three step each way |
+| `F4_far_seat` | holds | 1,985 | all confirmed L; the steps to E come while a seat is out of reach |
+| `X2_drops_steps_from_no_seating` | violates `P3_SameShownSameSeating` | 9,036 | as F2, but a copy shown before the seating its steps leave says nothing, and that step is lost |
+| `X3_counts_loose_step` | violates `P3_SameShownSameSeating` | 153 | one step in the certificates, and one seat counts a second step that is in none |
+| `X1_stops_at_most` | violates `P1_OneSeating` | 7,614 | as F4, but a seat stops reading once most name its seating: the one out of reach is never handed E |
