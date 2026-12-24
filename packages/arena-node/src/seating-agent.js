@@ -238,7 +238,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   }
   // AND THE SEATED LIST OF EACH SIGNATURE HELD (kanban #746): a signature this node holds is presented to the judge with its seating
   if (!db.prepare('PRAGMA table_info(seat_sigs)').all().some((c) => c.name === 'seated')) db.exec('ALTER TABLE seat_sigs ADD COLUMN seated TEXT');
-  // WHEN THIS NODE FIRST SIGNED EACH SEATING (kanban #6985): seat_signed_at holds the present one's alone
+  // WHEN EACH SIGNATURE WAS MADE HERE, OR ANOTHER NODE'S KEPT (kanban #6985): seat_signed_at holds this node's present one's alone
   if (!db.prepare('PRAGMA table_info(seat_sigs)').all().some((c) => c.name === 'signed_ms')) db.exec('ALTER TABLE seat_sigs ADD COLUMN signed_ms INTEGER');
   // WHETHER A HELD CERTIFICATE WAS CONFIRMED BY MOST OF THE DRAWN SEATS (kanban #2360, #2363): 0 from its first keep until a confirm read sees more than half
   // of the drawn hold its seating, then 1. A column of seat_certs, so it goes with the certificate when the round is pruned (transcript-prune.js) and is no
@@ -1641,7 +1641,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           // (kanban #3919: asked as #738 asks it, before #2140's PRESENTs-held filter - below 22 that filter needs the very PRESENTs this takes, so a
           // seat that signed the seating of 5 never read the other two and never re-signed; a seating no PRESENT can be read for still moves nothing)
           // AND A MEMBER THAT HELD TOO FEW PRESENTs TO SIGN AT ALL (kanban #5854): unsigned, below the threshold, it reads them late the same way
-          if (canNeverStand(w, { late: true }) || shortAtClose(w)) takePresentsAll(said.map(([b, a]) => ({ b, a, w })), { afterClose: true });
+          // AND PAST THE GRACE A RESERVE NOT SIGNED YET (kanban #6985): a seating may seat a node whose PRESENT reached only some seats before the close
+          if (canNeverStand(w, { late: true }) || shortAtClose(w) || (graceOver(w) && !mySignature(w.t.rid, w.role))) takePresentsAll(said.map(([b, a]) => ({ b, a, w })), { afterClose: true });
           // ONCE (kanban #4891 rule 3): a member #738 moved follows no leading list after it (its own #738 chain goes on, #744) - resign writes
           // seat_moved when it signs (kanban #5100: not a diff of this seat's signature before and after it), and followLeading reads it
           // a late first signature (kanban #5854) reads the signatures of this tick, held here only once this node signed
@@ -2270,6 +2271,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (did !== 'again') log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: re-signed the seating of ${list.length} (member ${member.slice(0, 8)} signed another; the seating of ${signed.seated.length} can never stand)`);
   }
 
+  /** Protocol 22 on: is it seating_close + Δ or later, when a silent member may be left? */
+  function graceOver(w) {
+    if (!seatingListsPresent(w.t.contract)) return false;
+    try { return nowMs() >= closeOf(w) + silentAfterMs; } catch { return false; }
+  }
   /**
    * PAST THE MEMBERS THAT DO NOT SIGN (§5A.7, kanban #1332), protocol 22 on, from seating_close + Δ. Until #6984 a seat asked for a silent member only while
    * no member had signed a seating not before its own (#738): one bad signature over a seating nobody can go to, or the others' first signatures after a step
@@ -2281,26 +2287,26 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
    * had signed the second one at the close left two honest members in the tick they signed it). The first, signed late but before the grace ended, is left for a
    * member that signed nothing at all: a dead one another member's signature brought in. A signature that comes late takes its member back in, and seats that
    * hold the same signatures reach the same seating (relayOf hands them on).
-   * WHO IS NOT LEFT: a reserve that waits for a missing member ranked above it (joinLate); and past the first step nobody once more would be left in all than a
-   * seating can lack - so many silent at once is a cut line, and the first seating, signed by all of them, is whole when it heals.
+   * WHO IS NOT LEFT: a reserve that waits for a missing member ranked above it (joinLate), or whose last such member signed less than SILENT_STEP_MS ago; and
+   * past the first step nobody once more would be left in all than a seating can lack - so many silent at once is a cut line, and the first seating, signed by
+   * all of them, is whole when it heals.
    * -> null before the grace ends; else { to: the seating or null when too few are left, gone: the members left on the way,
    *    omitted: those its first seating left out already, mine, lacking }
    */
   function pastGrace(w) {
-    if (!seatingListsPresent(w.t.contract) || hasCert(w.t.rid, w.role)) return null;
-    let end; try { end = closeOf(w) + silentAfterMs; } catch { return null; }
-    if (!(nowMs() >= end)) return null;
+    if (!graceOver(w) || hasCert(w.t.rid, w.role)) return null;
+    const end = closeOf(w) + silentAfterMs;
     const rows = (table) => db.prepare(`SELECT * FROM ${table} WHERE round_id = ? AND role = ?`).all(w.t.rid, w.role);
     const signatures = rows('seat_sigs'), seens = rows('seat_seen'), rank = rankOf(w);
     const signed = new Set(signatures.map((r) => `${r.seating}:${r.node}`)), seen = new Map(seens.map((r) => [`${r.seating}:${r.node}`, r]));
-    const signers = new Set(signatures.map((r) => r.node));
+    const signers = new Set(signatures.map((r) => r.node)), keptAt = new Map(signatures.map((r) => [`${r.seating}:${r.node}`, Number(r.signed_ms || 0)]));
     const lacking = ({ id, list }) => list.filter((k) => k !== me && !(signed.has(`${id}:${k}`) && seen.has(`${id}:${k}`)));
     const mine = new Map(signatures.filter((r) => r.node === me).map((r) => [r.seating, { id: r.seating, list: seatingOf(w, r.seating), signature: new Uint8Array(r.signature),
       justification: r.justification ? decodeJustification(new Uint8Array(r.justification)) : null, seen: seen.get(`${r.seating}:${me}`), at: Number(r.signed_ms || 0) }])
       .filter(([, x]) => x.list));
     if (!mine.size) return null;
-    // a PRESENT that came after the grace seats nobody here: handed to one seat late, it would set that seat apart from the others
-    const held = rows('seat_presents').filter((r) => r.received_ms == null || Number(r.received_ms) <= end).map((r) => r.node).filter((k) => rank.has(k));
+    // every PRESENT held, whenever it came: one that reached some seats alone before the close is read late by the others (tick), so all count the same
+    const held = rows('seat_presents').map((r) => r.node).filter((k) => rank.has(k));
     const higher = (a, b) => b.list.length - a.list.length || a.list.map((k, i) => rank.get(k) - rank.get(b.list[i])).find((d) => d) || 0;
     const seating = (list) => ({ id: toHex(seatingId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) })), list });
     const first = [...mine.values()].sort(higher)[0], members = new Set(seatedFrom({ drawn: w.drawnKeys, present: held, slots: w.slots }).map(toHex));
@@ -2311,9 +2317,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     for (;;) {
       const own = mine.get(to.id), until = own ? Math.max(own.at, since) + SILENT_STEP_MS : Infinity, waited = nowMs() >= until;
       const early = to === first && own.at < end, missing = waited || early ? lacking(to) : [];
-      const lacks = missing.filter((k) => (waited || !signers.has(k)) && (members.has(k) || !missing.some((m) => rank.get(m) < rank.get(k))));
+      const above = (k) => to.list.filter((m) => m !== me && rank.get(m) < rank.get(k));
+      const waits = (k) => above(k).some((m) => missing.includes(m) || nowMs() < (keptAt.get(`${to.id}:${m}`) || 0) + SILENT_STEP_MS);
+      const lacks = missing.filter((k) => (waited || !signers.has(k)) && (members.has(k) || !waits(k)));
       const less = new Set([...gone, ...lacks]);
-      if (!lacks.length || (to !== first && less.size > w.slots - seatedThreshold(w.slots))) return { to, gone, omitted, mine, lacking };
+      if (!lacks.length || (to !== first && less.size - omitted.size > w.slots - seatedThreshold(w.slots))) return { to, gone, omitted, mine, lacking };
       const list = seatedFrom({ drawn: w.drawnKeys, present: held.filter((k) => !less.has(k)), slots: w.slots }).map(toHex);
       if (!list.includes(me) || list.length < seatedThreshold(w.slots)) return { to: null, gone, omitted, mine, lacking };
       since = early && !lacks.some((k) => signers.has(k)) ? end : until; gone = less; to = seating(list);
@@ -2488,8 +2496,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     let list; try { list = got.seated.map((k) => String(k).toLowerCase()); } catch { return false; }
     if (node === me || !list.includes(node) || !list.every((k) => rankOf(w).has(k))) return false;
     const id = toHex(seatingId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }));
-    return !!db.prepare('SELECT 1 FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, me);
+    return signedHere(w, id);
   }
+  /** Did this node sign the seating `id`, as its present one or an earlier one? */
+  const signedHere = (w, id) => !!db.prepare('SELECT 1 FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, me);
   /** Another seated node's signature, kept when it verifies: over the seating this node signed, or (kanban #738) over another one.
    *  Returns 'bad' when a signature check (or its justification's) failed (kanban #5383: the relay's budget). */
   function keepSig(w, got) {
@@ -2529,13 +2539,16 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     rememberSeating(w.t.rid, w.role, id, list);
     // ITS SEEN IS KEPT WITH IT, over another seating than this node's too (kanban #6174): a seat that moves there later would hold the signature alone and,
     // not reaching its signer then, take an honest member for one that withholds its SEEN (canNeverStand)
-    if (held) { keepSeen(w, id, { ...got, node }); return; }
+    if (held) return keepSeen(w, id, { ...got, node });
+    const own = signedHere(w, id);
     // a node's signatures over other seatings, a few at most: an honest one signs one, or two (kanban #738)
     // (kanban #744: one for each step of its chain, at most JUSTIFICATION_DEPTH + 1)
-    if (!mine && db.prepare('SELECT COUNT(*) AS n FROM seat_sigs WHERE round_id = ? AND role = ? AND node = ?').get(w.t.rid, w.role, node).n > JUSTIFICATION_DEPTH) return;
+    if (!own && db.prepare('SELECT COUNT(*) AS n FROM seat_sigs WHERE round_id = ? AND role = ? AND node = ?').get(w.t.rid, w.role, node).n > JUSTIFICATION_DEPTH) return;
     // A 22 ROUND: A SIGNATURE OVER ANOTHER SEATING THAN ONE OF THE NODE'S HELD HERE counts only justified - it left one held for
     // this, or one held left this for it (signatures arrive in any order); an unjustified second signature is not counted
-    if (listsPresent) {
+    // BUT OVER A SEATING THIS NODE SIGNED IT IS KEPT (kanban #6985): a member that showed each seat another first signature had its real one refused for good at
+    // some of them, whoever handed it on, and the seats left different members past the grace. At most one for each seating this node signed
+    if (listsPresent && !own) {
       const others = db.prepare('SELECT seating, justification FROM seat_sigs WHERE round_id = ? AND role = ? AND node = ? AND seating != ?').all(w.t.rid, w.role, node, id);
       // (kanban #744: anywhere on its chain - a node that signed S, S2 and T may reach this one with T before S2)
       const left = (o) => { try { return o.justification ? leftOf(w, decodeJustification(new Uint8Array(o.justification))) : []; } catch { return []; } };
@@ -2546,13 +2559,14 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (!good) return 'bad';
     good = takePresigs(w.t.rid, w.t.contract, node, got.presigs);
     if (!good) return;
-    db.prepare('INSERT OR IGNORE INTO seat_sigs (round_id, role, seating, node, signature, justification, seated) VALUES (?, ?, ?, ?, ?, ?, ?)').run(w.t.rid, w.role, id, node, fromHex(got.signature), justification, JSON.stringify(list));
+    db.prepare('INSERT OR IGNORE INTO seat_sigs (round_id, role, seating, node, signature, justification, seated, signed_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(w.t.rid, w.role, id, node, fromHex(got.signature), justification, JSON.stringify(list), nowMs());
     if (justification) rememberJustificationDraw(rk, sk, draw);
-    keepSeen(w, id, { ...got, node });
+    return keepSeen(w, id, { ...got, node });
   }
   /** The ids of the seatings a justification's chain leaves (kanban #744): its own, then the signer's steps before. */
   function leftOf(w, j) { return justificationChain(j).map((s) => toHex(seatingId({ roundId: w.t.rid, role: w.role, seated: s.of }))); }
-  /** A seated node's SEEN over the seating of a signature held here (a 22 round), kept when it verifies and a certificate can carry it. */
+  /** A seated node's SEEN over the seating of a signature held here (a 22 round), kept when it verifies and a certificate can carry it.
+   *  Returns 'bad' when its check failed: junk ones beside a held signature cost a check each, outside the relay's budget (kanban #6985). */
   function keepSeen(w, id, got) {
     if (!seatingListsPresent(w.t.contract) || !got.seen || !Array.isArray(got.seen.present) || !Array.isArray(got.seen.leftOut) || !got.seen.signature) return;
     if (db.prepare('SELECT 1 FROM seat_seen WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, got.node)) return;
@@ -2562,7 +2576,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (!listsOfRound([{ present, leftOut }], rankOf(w), outOf(w.t.rid))) return;
     let good = false;
     try { good = verify(fromHex(got.seen.signature), seenId({ roundId: w.t.rid, role: w.role, seating: fromHex(id), present, leftOut }), fromHex(got.node)); } catch { good = false; }
-    if (good) db.prepare('INSERT OR IGNORE INTO seat_seen (round_id, role, seating, node, present, left_out, signature) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    if (!good) return 'bad';
+    db.prepare('INSERT OR IGNORE INTO seat_seen (round_id, role, seating, node, present, left_out, signature) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(w.t.rid, w.role, id, got.node, JSON.stringify(present), JSON.stringify(leftOut), fromHex(got.seen.signature));
   }
 

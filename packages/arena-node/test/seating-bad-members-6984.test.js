@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { seatingAgent } from '../src/seating-agent.js';
-import { ROLE, nodes, noSeen, seats } from './seating-seen-fixture.js';
+import { ROLE, hex, nodes, noSeen, seats } from './seating-seen-fixture.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
 const GRACE_TICK = 76000;   // the seats tick every 2 s, the grace ends at close + 75 s
@@ -91,30 +91,60 @@ test('#6985 two members each hand their signature to one other seat as the grace
   await ends({ dishonest: { 3: to(0), 5: to(1) } }, '0123456', GRACE_TICK + 6000);
 });
 
-test('two dishonest members sign any of the seatings, with a SEEN or without, for any seats, at any time: one certificate at every honest seat before the start', async () => {
+// A MEMBER THAT SHOWS SOME SEATS ANOTHER FIRST SIGNATURE: they come to hold its real one too, and all go the same way
+test('#6985 a member shows some seats a first signature over itself alone, and another is silent: one certificate', async () => {
+  await ends((net) => ({ dishonest: { 5: (e) => ({ sig: e.asker > 1 ? net().signOver(5, '5') : e.at >= 10000 ? e.sig : null }), 6: nothing } }), '0123478', WAITED);
+});
+
+test('#6985 two members each show other seats a first signature over themselves alone: the first seating stands, no honest member is left', async () => {
+  await ends((net) => ({ dishonest: {
+    5: (e) => ({ sig: e.asker === 0 ? net().signOver(5, '5') : e.at < GRACE_TICK ? e.sig : net().signOver(5, e.at < WAITED ? '0123457' : '1234578', { from: '0123456', member: 6 }) }),
+    6: (e) => ({ sig: e.asker !== 0 ? net().signOver(6, '6') : e.at >= 10000 ? e.sig : null }),
+  } }), '0123456', GRACE_TICK);
+});
+
+test('#6985 a member signs the seating past a silent one at the last moment: the reserve that waited for it keeps its seat', async () => {
+  await ends((net) => ({ dishonest: { 6: nothing,
+    5: (e) => ({ sig: e.at < GRACE_TICK ? e.sig : null, relay: e.at >= WAITED ? [net().signOver(5, '0123457', { from: '0123456', member: 6 })] : [] }) } }), '0123457', WAITED + 2000);
+});
+
+// Seat 7 comes up two seconds before the close and hands its PRESENT to seats 4, 5 and 6 alone
+test('#6985 a reserve whose PRESENT reached half of the seats before the close: past a silent member all go to the seating with it', async () => {
+  let net = null;
+  net = seats({ dishonest: { 3: nothing }, down: [7], cut: (from, to, at) => at < 0 && from === 7 && ![4, 5, 6].includes(to) });
+  await net.run(118000, (at) => { if (at === -2000) net.boot(7); });
+  assert.equal(net.one, '0124567', net.trail());
+  assert.ok(net.oneAt <= GRACE_TICK + 4000, `at close + ${net.oneAt / 1000} s`);
+  assert.equal(net.certOf(7), '0124567');
+});
+
+test('two dishonest members sign any of the seatings, with a SEEN or without, for any seats, at any time, other seats another first one: one certificate with every honest member of the first seating before the start', async () => {
   const failed = [];
-  await Promise.all(Array.from({ length: 16 }, async (_, seed) => {
+  await Promise.all(Array.from({ length: 32 }, async (_, seed) => {
     const rnd = mulberry32(seed + 1);
     const over = { 3: ['0123467', 5], 5: ['0124567', 3] }, plan = {};
-    for (const x of [3, 5]) plan[x] = Array.from({ length: 9 }, () => ({ first: rnd() * 150000, later: 70000 + rnd() * 60000, seen: [rnd() < 0.7, rnd() < 0.7] }));
+    for (const x of [3, 5]) plan[x] = Array.from({ length: 9 }, () => ({ first: rnd() * 150000, later: 70000 + rnd() * 60000, seen: [rnd() < 0.7, rnd() < 0.7],
+      // what it shows this seat before: nothing, or a first signature over some list with itself in it
+      lure: rnd() < 0.5 ? null : nodes.map((_, i) => i).filter((i) => i === x || rnd() < 0.5).slice(0, 7).join('') }));
     let net = null;
     const answer = (x) => ({ asker, at }) => {
       const p = plan[x][asker], hand = (sig, seen) => (seen ? sig : noSeen(sig));
-      return { sig: at >= p.first && at < 100000 ? hand(net.signOver(x, '0123456'), p.seen[0]) : null,
+      const lure = p.lure && p.lure.includes(x) ? net.signOver(x, p.lure) : null;
+      return { sig: at >= p.first && at < 100000 ? hand(net.signOver(x, '0123456'), p.seen[0]) : lure,
         relay: at >= p.later && at < 100000 ? [hand(net.signOver(x, over[x][0], { from: '0123456', member: over[x][1] }), p.seen[1])] : [] };
     };
     net = seats({ dishonest: { 3: answer(3), 5: answer(5) } });
     await net.run();
-    if (!net.one || !net.honest.every((i) => net.stands(i))) failed.push(`seed ${seed}: ${net.honest.map((i) => net.certOf(i))}\n${net.trail()}`);
+    if (!net.one || ![0, 1, 2, 4, 6].every((i) => net.one.includes(i)) || !net.honest.every((i) => net.stands(i))) failed.push(`seed ${seed}: ${net.honest.map((i) => net.certOf(i))}\n${net.trail()}`);
   }));
   assert.deepEqual(failed, [], failed.join('\n\n'));
 });
 
 // Links cut from the close until close + 90 s, nobody dishonest: even seeds cut the nine in two halves, odd ones cut each direction of each pair or not. A first
 // failure at the close makes a seat try again at 30 s and at 90 s. The MEASURED lines are what 70bc968ee5's seating-agent.js is compared with.
-// NOT SEVEN where one half is three members and both reserves: the reserves sign those five at 30 s, the members when the grace ends. Four seats that died
+// NOT THE FIRST SEATING where one half is three members and both reserves: the reserves sign those five at 30 s, the members when the grace ends. Four seats that died
 // after their PRESENT look the same to them, and such a round has only that certificate
-test('links cut for 90 s and no bad member: every seat ends with one certificate before the start, of seven unless a half of five could end alone', async () => {
+test('links cut for 90 s and no bad member: every seat ends with one certificate before the start, the first seating unless a half of five could end alone', async () => {
   const failed = [];
   const plans = await Promise.all(Array.from({ length: 16 }, async (_, seed) => {
     const rnd = mulberry32(seed + 101), order = nodes.map((_, i) => [rnd(), i]).sort((a, b) => a[0] - b[0]).map(([, i]) => i);
@@ -123,11 +153,29 @@ test('links cut for 90 s and no bad member: every seat ends with one certificate
     const net = seats({ cut: (from, to, at) => at >= 0 && at < 90000 && cut(from, to) });
     await net.run();
     const rest = nodes.map((_, i) => i).filter((i) => !half.has(i)), alone = seed % 2 === 0 && rest.includes(7) && rest.includes(8);
-    if (!(alone ? net.one === rest.join('') : net.one?.length === 7) || !net.honest.every((i) => net.stands(i))) failed.push(`seed ${seed}: ${net.honest.map((i) => net.certOf(i))}\n${net.trail()}`);
+    if (net.one !== (alone ? rest.join('') : '0123456') || !net.honest.every((i) => net.stands(i))) failed.push(`seed ${seed}: ${net.honest.map((i) => net.certOf(i))}\n${net.trail()}`);
     return `${seed} ${seed % 2 ? 'pairs' : [...half].sort().join('')}: ${net.one} at ${net.one && net.oneAt / 1000} s`;
   }));
   console.log(`  MEASURED: ${plans.join('; ')}`);
   assert.deepEqual(failed, [], failed.join('\n\n'));
+});
+
+test('#6985 what one member can make a seat keep and check: one first signature beside those over seatings the seat signed, and junk SEENs within the budget of an answer', async () => {
+  const checks = new Map();
+  let net = null;
+  const lists = ['5', '05', '15', '25', '35', '45', '56', '57', '58', '01257', '34578'];
+  const answer = ({ sig, asker, at }) => ({ sig: at < 0 ? null : at % 4000 ? noSeen(net.signOver(5, '0123456')) : net.signOver(5, lists[(asker + at / 4000) % lists.length]),
+    relay: sig ? Array.from({ length: 37 }, () => ({ ...sig, seen: { ...sig.seen, signature: '00'.repeat(64) } })) : [] });
+  net = seats({ dishonest: { 5: answer, 6: nothing }, onVerify: (seat, _, at) => { const k = `${seat} at ${at}`; checks.set(k, (checks.get(k) || 0) + 1); } });
+  await net.run(60000);
+  const most = Math.max(...[...checks].filter(([k]) => Number(k.split(' at ')[1]) >= 20000).map(([, n]) => n));
+  assert.ok(most >= 1 && most <= 10, `${most} signature checks of one seat in one tick`);
+  await net.run();
+  for (const i of net.honest) {
+    const rows = (node) => net.dbs.get(i).prepare('SELECT COUNT(*) AS n FROM seat_sigs WHERE node = ?').get(node).n;
+    assert.ok(rows(hex[5]) <= 1 + rows(hex[i]), `seat ${i} keeps ${rows(hex[5])} of the member's and signed ${rows(hex[i])}\n${net.trail()}`);
+  }
+  assert.equal(net.one, '0123478', net.trail());
 });
 
 test('what the seats send each other: no request more than past one silent member, and each answer hands on a bounded number of signatures', async () => {
@@ -151,6 +199,8 @@ test('what the seats send each other: no request more than past one silent membe
   const one = await run({ 3: nothing }), two = await run({ 3: nothing, 5: nothing });
   console.log(`  MEASURED: one silent member ${JSON.stringify(one)}; two ${JSON.stringify(two)}`);
   assert.ok(two.before <= one.before, 'until the grace ends');
+  // each seat asks each of eight others once a tick, and hands each the certificate once
+  for (const x of [one, two]) assert.ok(x.after <= 9 * 8 * (7 + 1), `${x.after} requests in the seven ticks past the grace`);
   assert.ok(two.most <= 7 * 4 + 9, `${two.most} signatures handed on in one answer`);
   assert.ok(two.bytes < 100000, `${two.bytes} bytes in one answer`);
 });

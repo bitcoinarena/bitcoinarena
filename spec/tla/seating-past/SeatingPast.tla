@@ -14,8 +14,11 @@ CONSTANTS
   AtClose,        \* the offers every honest seat holds when the grace ends
   Bare,           \* the offers that come without a SEEN
   Early,          \* <<honest seat, seating>>: a seating past the first that it signed at the close and left again
+  Shown,          \* <<honest seat, offer>>: what a dishonest seat showed that seat alone before the grace ended
   Rule,           \* "base": commit 70bc968ee5; "code"; "blind": as "code", but others' signatures are handed on over the current seating alone;
-                  \* "own": as "code", but a seating signed at the close is due when the grace ends
+                  \* "own": as "code", but a seating signed at the close is due when the grace ends;
+                  \* "first": as "code", but of a signer's first signatures a seat keeps the first one it reads alone;
+                  \* "hurry": as "code", but a reserve is left although the last member above it has only just signed
   MostWaits       \* how many waits (SILENT_STEP_MS) fit between the end of the grace and the start
 
 VARIABLES
@@ -23,10 +26,11 @@ VARIABLES
   mine,           \* [honest seat -> every seating it signed]
   due,            \* [honest seat -> those it signed, and could be asked for, a wait ago or longer]
   sg,             \* [honest seat -> the <<signer, seating>> whose signature it holds]
+  old,            \* [honest seat -> those it held a wait ago]
   made,           \* the seatings an honest seat holds every signature and SEEN of
   waits
 
-vars == <<cur, mine, due, sg, made, waits>>
+vars == <<cur, mine, due, sg, old, made, waits>>
 
 Honest == Drawn \ (Dishonest \cup Down)
 Held == Drawn \ Down
@@ -41,7 +45,8 @@ Init ==
   /\ cur = [i \in Honest |-> IF i \in S THEN S ELSE {}]
   /\ mine = [i \in Honest |-> IF i \in S THEN {S} \cup {x[2] : x \in {y \in Early : y[1] = i}} ELSE {}]
   /\ due = [i \in Honest |-> IF Rule = "own" THEN mine[i] ELSE mine[i] \cap {S}]
-  /\ sg = [i \in Honest |-> IF i \in S THEN ((Honest \cap S) \X {S}) \cup AtClose \cup Early ELSE {}]
+  /\ sg = [i \in Honest |-> IF i \in S THEN ((Honest \cap S) \X {S}) \cup AtClose \cup Early \cup {x[2] : x \in {y \in Shown : y[1] = i}} ELSE {}]
+  /\ old = sg
   /\ made = {}
   /\ waits = 0
 
@@ -49,9 +54,16 @@ Signers(s, g) == {x[1] : x \in {y \in g : y[2] = s}}
 Lacks(i, s, g) == {k \in s \ {i} : <<k, s>> \notin g \/ <<k, s>> \in Bare}
 
 \* ---- what a tick reads: each peer's own signatures, and those it hands on over the seatings it signed
-HandsOn(p) == {x \in sg[p] : x[1] = p \/ (IF Rule \in {"code", "own"} THEN x[2] \in mine[p] ELSE x[2] = cur[p])}
+HandsOn(p) == {x \in sg[p] : x[1] = p \/ (IF Rule \notin {"base", "blind"} THEN x[2] \in mine[p] ELSE x[2] = cur[p])}
 Reads(i, x, p) == mine[i] = {} \/ x[2] = cur[i] \/ (x[2] \in mine[i] /\ Rule # "base") \/ x = <<p, cur[p]>>
 Heard(i) == sg[i] \cup UNION {{x \in HandsOn(p) : Reads(i, x, p)} : p \in Honest \ {i}}
+
+\* ---- keepSig: of a signer's first signatures (no justification: over S, or over itself alone) one is kept, and each over a seating signed here
+Plain(x) == x[2] \in {S, {x[1]}}
+Keep(i, g, own) ==
+  LET plain(k) == {x \in g : x[1] = k /\ Plain(x)}
+      one(k) == IF {x \in plain(k) : x \in sg[i]} # {} \/ plain(k) = {} THEN {} ELSE {CHOOSE x \in plain(k) : x[2] \in own \/ \A y \in plain(k) : y[2] \notin own}
+  IN sg[i] \cup {x \in g : ~Plain(x) \/ (Rule # "first" /\ x[2] \in own)} \cup UNION {one(k) : k \in Drawn}
 
 \* ---- 70bc968ee5: canNeverStand names a #738 reason first and the silent step only without one
 BaseTo(i, g) ==
@@ -70,9 +82,10 @@ Omitted(s) == {k \in Held \ s : k < Lowest(s)}
 RECURSIVE Path(_, _, _, _)
 Path(i, g, s, gone) ==
   LET missing == IF s \in due[i] THEN Lacks(i, s, g) ELSE {}
-      lack == {k \in missing : k \in S \/ \A m \in missing : k <= m}
+      late(k) == \E m \in s \ {i} : m < k /\ (m \in missing \/ (Rule # "hurry" /\ <<m, s>> \in g \ old[i]))
+      lack == {k \in missing : k \in S \/ ~late(k)}
       to == First(Held \ (gone \cup lack))
-  IN IF lack = {} \/ (s # Top(i) /\ Cardinality(gone \cup lack) > Slots - Threshold) THEN [to |-> s, gone |-> gone]
+  IN IF lack = {} \/ (s # Top(i) /\ Cardinality((gone \cup lack) \ Omitted(Top(i))) > Slots - Threshold) THEN [to |-> s, gone |-> gone]
      ELSE IF i \notin to \/ Cardinality(to) < Threshold THEN [to |-> {}, gone |-> gone]
      ELSE Path(i, g, to, gone \cup lack)
 \* silentStep: a seating signed has a member that did not sign it and that `t` leaves out
@@ -100,10 +113,11 @@ JoinTo(i, g) ==
   IN IF all = {} THEN {} ELSE CHOOSE t \in all : \A u \in all : Cardinality(lacks(t)) <= Cardinality(lacks(u))
 
 After(i) ==
-  LET g == Heard(i)
+  LET all == Heard(i)
+      g == IF cur[i] = {} THEN all ELSE Keep(i, all, mine[i])
       to == IF cur[i] = {} THEN JoinTo(i, g) ELSE IF Rule = "base" THEN BaseTo(i, g) ELSE CodeTo(i, g)
       signs == IF to = {} THEN {} ELSE {to}
-      kept == IF to = {} THEN sg[i] ELSE g \cup ({i} \X signs)
+      kept == IF to = {} THEN sg[i] ELSE Keep(i, g, mine[i] \cup signs) \cup ({i} \X signs)
   IN [cur |-> to, mine |-> mine[i] \cup signs, sg |-> kept, made |-> {t \in signs : Lacks(i, t, kept) = {}}]
 Changes(i) == LET a == After(i) IN a.cur # cur[i] \/ a.mine # mine[i] \/ a.sg # sg[i]
 Tick(i) ==
@@ -111,20 +125,20 @@ Tick(i) ==
   /\ LET a == After(i) IN
        /\ cur' = [cur EXCEPT ![i] = a.cur] /\ mine' = [mine EXCEPT ![i] = a.mine]
        /\ sg' = [sg EXCEPT ![i] = a.sg] /\ made' = made \cup a.made
-  /\ UNCHANGED <<due, waits>>
+  /\ UNCHANGED <<due, old, waits>>
 
 \* a wait is longer than the honest seats need to hear each other: it passes once no tick changes anything
 Quiet == \A i \in Honest : ~Changes(i)
 Asked(i) == IF mine[i] = {} THEN {} ELSE {Path(i, sg[i], Top(i), Omitted(Top(i))).to} \cap mine[i]
 Wait ==
-  /\ made = {} /\ Quiet /\ \E i \in Honest : ~(Asked(i) \subseteq due[i])
-  /\ due' = [i \in Honest |-> due[i] \cup Asked(i)] /\ waits' = waits + 1
+  /\ made = {} /\ Quiet /\ \E i \in Honest : ~(Asked(i) \subseteq due[i]) \/ {x \in sg[i] \ old[i] : x[2] \in Asked(i)} # {}
+  /\ due' = [i \in Honest |-> due[i] \cup Asked(i)] /\ old' = sg /\ waits' = waits + 1
   /\ UNCHANGED <<cur, mine, sg, made>>
 
 Offer(o, i) ==
-  /\ made = {} /\ o \in Offers \ sg[i]
+  /\ made = {} /\ o \in Offers \ sg[i] /\ (mine[i] = {} \/ o \in Keep(i, sg[i] \cup {o}, mine[i]))
   /\ sg' = [sg EXCEPT ![i] = @ \cup {o}]
-  /\ UNCHANGED <<cur, mine, due, made, waits>>
+  /\ UNCHANGED <<cur, mine, due, old, made, waits>>
 
 Next == Wait \/ (\E i \in Honest : Tick(i)) \/ (\E o \in Offers, i \in Honest : Offer(o, i))
 Spec == Init /\ [][Next]_vars /\ WF_vars(Wait) /\ \A i \in Honest : WF_vars(Tick(i))
@@ -135,6 +149,12 @@ O_Dead == {<<3, {1, 2, 3, 4, 5}>>}
 O_Moved == {<<4, {1, 3, 4, 5, 6}>>}
 O_AnyLater == {<<4, {1, 3, 4, 5, 6}>>, <<2, {1, 2, 3, 5, 6}>>}
 O_Lure == {<<2, {2, 4, 6, 7}>>, <<4, {2, 4, 6, 7}>>}
+O_Alone == {<<2, {2}>>, <<4, {4}>>, <<2, S>>, <<4, S>>}
+O_Second == {<<4, {1, 3, 4, 5, 6}>>, <<4, {3, 4, 5, 6, 7}>>}
+O_Late == {<<4, {1, 3, 4, 5, 6}>>}
+O_Shown1 == {<<1, <<4, S>>>>, <<3, <<4, {4}>>>>, <<5, <<4, {4}>>>>}
+O_Shown2 == {<<1, <<4, {4}>>>>, <<3, <<4, S>>>>, <<5, <<4, S>>>>, <<1, <<2, S>>>>, <<3, <<2, {2}>>>>, <<5, <<2, {2}>>>>}
+O_Shown3 == {<<i, <<4, S>>>> : i \in Honest \cap S}
 O_Any == O_AnyLater \cup {<<2, S>>, <<4, S>>}
 
 \* ---- properties
@@ -142,6 +162,7 @@ P1_Certificate == <>(made # {})
 P2_BeforeStart == waits <= MostWaits
 P3_NoneWithoutReason == \A i \in Honest : \A s \in mine[i] \ {S} : i \in S => \E t \in mine[i] : t \ s # {} /\ t \in due[i] \cup {S}
 P4_KeepsWhoSigns == \A i \in Honest : \A s \in mine[i] : Honest \cap S \subseteq s
+P5_KeepsReserve == \A i \in Honest \cap S : \A s \in mine[i] : \A k \in Honest \ S : (\E x \in s : x > k) => k \in s
 \* witnesses
 W_OnlyFirst == \A i \in Honest : mine[i] \subseteq {S}
 W_ReserveWaitsForAll == \A i \in Honest \ S : \A s \in mine[i] : \A k \in s \cap Honest : s \in mine[k]

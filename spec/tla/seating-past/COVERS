@@ -8,3 +8,5 @@ packages/arena-node/src/seating-agent.js function joinLate(w, got, {
 packages/arena-node/src/seating-agent.js function relayedOverMine(w, got) {
 packages/arena-node/src/seating-agent.js function relayedForUnsigned(w, got, seen) {
 packages/arena-node/src/seating-agent.js function relayOf(rid, role) {
+packages/arena-node/src/seating-agent.js function keepSig(w, got) {
+packages/arena-node/src/seating-agent.js function graceOver(w) {
