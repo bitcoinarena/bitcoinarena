@@ -7,13 +7,11 @@
 // row in book.refills (its day cap counts it). The real tools/faucet.mjs, a fake lncli whose getinfo is slow and gives no key.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const WH = 'a1'.repeat(32), RH = 'b2'.repeat(32);
 
 test('#1489 sm1-faucet-2: a refill paid while a welcome waits on payersFor keeps its row in book.refills', { timeout: 60000 }, async () => {
@@ -29,16 +27,14 @@ else if (a.includes('trackpayment')) { console.log('Payment status: SUCCEEDED');
 else { console.log('{}'); }
 `);
   chmodSync(fake, 0o755);
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
-    FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_REFILL_TOKEN_FILE: join(dir, 'token'), FAUCET_SWEEP_MS: '3600000', FAUCET_FEEDBACK_DB: join(dir, 'fb.db') }, stdio: 'ignore' });
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+    FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_REFILL_TOKEN_FILE: join(dir, 'token'), FAUCET_SWEEP_MS: '3600000', FAUCET_FEEDBACK_DB: join(dir, 'fb.db') });
   const book = () => { try { return JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { return {}; } };
   try {
-    for (let i = 0; i < 60; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
-    const welcome = fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
+    const welcome = fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
       body: JSON.stringify({ kind: 'welcome', account: 'ef'.repeat(32), invoice: `lntb30u1pwelcome${'q'.repeat(40)}` }) }).then((r) => r.json());
     await new Promise((ok) => setTimeout(ok, 600));   // the grant has read the book and waits on getinfo
-    const refill = await (await fetch(`http://127.0.0.1:${port}/refill`, { method: 'POST', body: JSON.stringify({ token: 'refill-token', invoice: `lntb200u1prefill${'q'.repeat(40)}` }) })).json();
+    const refill = await (await fetch(`${child.url}/refill`, { method: 'POST', body: JSON.stringify({ token: 'refill-token', invoice: `lntb200u1prefill${'q'.repeat(40)}` }) })).json();
     const rowsAfterRefill = (book().refills || []).filter((r) => r.hash === RH).length;
     const w = await welcome;
     const b = book();
@@ -46,5 +42,5 @@ else { console.log('{}'); }
     console.log('  MEASURED #1489 sm1-faucet-2:', JSON.stringify({ refill, rowsAfterRefill, welcome: w, refillRowsAfterWelcome: rows.length, players: (b.players || []).length }));
     assert.equal(refill.ok, true, 'the refill was paid');
     assert.equal(rows.length, 1, 'the refill was paid (SUCCEEDED) but its row is gone from book.refills: the welcome\'s stale save wiped it, the day cap no longer counts it');
-  } finally { child.kill(); }
+  } finally { child.close(); }
 });

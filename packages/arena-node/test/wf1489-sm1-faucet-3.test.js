@@ -7,14 +7,12 @@
 // The real tools/faucet.mjs against a fake bitcoind wallet RPC that records every sendtoaddress.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 
 test('#1489 sm1-faucet-3: a send that answered after the RPC timeout is not paid again to the same address', { timeout: 110000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-sm1-faucet-3-'));
@@ -33,17 +31,15 @@ test('#1489 sm1-faucet-3: a send that answered after the RPC timeout is not paid
     return answer(null);
   }); });
   await new Promise((r) => rpc.listen(0, '127.0.0.1', r));
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
-    FAUCET_RPC_URL: `http://127.0.0.1:${rpc.address().port}/wallet/faucet`, FAUCET_COOKIE: join(dir, 'cookie') }, stdio: 'ignore' });
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+    FAUCET_RPC_URL: `http://127.0.0.1:${rpc.address().port}/wallet/faucet`, FAUCET_COOKIE: join(dir, 'cookie') });
   try {
-    for (let i = 0; i < 60; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
-    const ask = async () => { const r = await fetch(`http://127.0.0.1:${port}/faucet`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
+    const ask = async () => { const r = await fetch(`${child.url}/faucet`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
       body: JSON.stringify({ address: 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx', sats: 1500000 }) }); return { status: r.status, ...(await r.json()) }; };
     const first = await ask();
     const again = await ask();
     let book = {}; try { book = JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { book = {}; }
     console.log('  MEASURED #1489 sm1-faucet-3:', JSON.stringify({ first: [first.status, first.ok, first.why], again: [again.status, again.ok, again.why || again.txid], sends: sends.length, booked: (book.paid || []).length }));
     assert.equal(sends.length, 1, `the faucet sent ${sends.length} times to one address: its first send was never booked`);
-  } finally { child.kill(); rpc.close(); }
+  } finally { child.close(); rpc.close(); }
 });

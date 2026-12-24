@@ -10,15 +10,14 @@
 // (here 6 s, i.e. not behind the attacker's 5 x 4 s of holds).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { eventId } from '../src/nostr-relay.js';
 import { FEEDBACK_KIND, openFeedbackStore } from '../src/feedback-store.js';
+import { faucetFixture } from './faucet-fixture.js';
 
 const hex = (b) => Buffer.from(b).toString('hex');
 const key = (n) => { const secret = new Uint8Array(32).fill(n); return { secret, pubkey: hex(schnorr.getPublicKey(secret)) }; };
@@ -57,14 +56,11 @@ esac
 
   const chatServer = createServer((req, res) => { req.resume(); req.on('end', () => { res.writeHead(200); res.end('{}'); }); });
   await new Promise((r) => chatServer.listen(0, '127.0.0.1', r));
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, FAUCET_PORT: String(port), FAUCET_CHAT_URL: `http://127.0.0.1:${chatServer.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
+  const faucet = await faucetFixture(dir, { FAUCET_CHAT_URL: `http://127.0.0.1:${chatServer.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
       FAUCET_FEEDBACK_DB: db, FAUCET_FEEDBACK_MINE_URLS: 'https://testnet.example/api/faucet/feedback/mine', FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOOK: join(dir, 'book.json'),
-      FAUCET_LNCLI: lncli, FAUCET_BOUNTY_PAYER: `${dir}|127.0.0.1:1`, FAUCET_PUBLIC_BASE: 'https://testnet.example/api/faucet', FAUCET_BOUNTY_ORIGINS: 'https://arena-fb-private.example', FAUCET_BOUNTY_NETWORK: 'testnet4' } });
-  const base = `http://127.0.0.1:${port}`;
+      FAUCET_LNCLI: lncli, FAUCET_BOUNTY_PAYER: `${dir}|127.0.0.1:1`, FAUCET_PUBLIC_BASE: 'https://testnet.example/api/faucet', FAUCET_BOUNTY_ORIGINS: 'https://arena-fb-private.example', FAUCET_BOUNTY_NETWORK: 'testnet4' });
+  const base = faucet.url;
   try {
-    for (let i = 0; i < 80; i++) { try { await fetch(`${base}/feedback/mine`); break; } catch { await sleep(100); } }
     // the attacker: five callbacks of his own link at once, each a fresh hold invoice he cancels
     const attack = [1, 2, 3, 4, 5].map((i) => fetch(`${base}/lnurlw/${k1Attacker}/callback?k1=${k1Attacker}&pr=lntb1000x${'hold'}${i}${'q'.repeat(30)}`).then((r) => r.json()));
     await sleep(300);
@@ -83,5 +79,5 @@ esac
     // the remaining concurrent callbacks on the same link are refused immediately while it is paying (the pre-fix >= 2 check witnessed the bug).
     assert.equal(pays.filter((p) => /hold/.test(p)).length, 1, 'only one concurrent hold invoice on the attacker\'s link reaches payinvoice');
     assert.equal(honest.status, 'OK', `the honest reporter's claim is answered OK within a wallet's wait, not behind the attacker's holds (waited ${waitedMs} ms, got ${JSON.stringify(honest)})`);
-  } finally { faucet.kill(); chatServer.close(); }
+  } finally { faucet.close(); chatServer.close(); }
 });

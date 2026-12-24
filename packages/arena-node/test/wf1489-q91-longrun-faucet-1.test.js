@@ -9,13 +9,11 @@
 // SAFE BEHAVIOUR: a payment lnd refused to start (not initiated) does not close the faucet for everyone else; an honest welcome is paid.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const hex = (n, w = 64) => n.toString(16).padStart(w, '0');
 
@@ -39,18 +37,16 @@ esac
 echo '{}'
 `);
   chmodSync(fake, 0o755);
-  const port = 20000 + Math.floor(Math.random() * 9000);
   let child = null;
-  const env = { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const env = { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: '', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`,
     FAUCET_PAY_WAIT_MS: '3000', FAUCET_PAY_SETTLE_MS: '500', FAUCET_PAY_POLL_MS: '100', FAUCET_SWEEP_MS: String(sweepMs) };
   const start = async () => {
-    child = spawn(process.execPath, [FAUCET], { stdio: 'ignore', env });
-    for (let i = 0; i < 100; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); return; } catch { await sleep(100); } }
+    child = await faucetFixture(dir, env);
   };
-  const stop = async () => { if (child) { child.kill(); await new Promise((ok) => child.once('exit', ok)); child = null; } };
+  const stop = async () => { if (child) { child.close(); child = null; } };
   const book = () => { try { return JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { return {}; } };
-  const ask = async (kind, account, invoice, ip) => (await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': ip },
+  const ask = async (kind, account, invoice, ip) => (await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': ip },
     body: JSON.stringify({ kind, account, invoice }) })).json();
   const paid = () => { try { return readFileSync(paysLog, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
   return { start, stop, book, ask, paid };

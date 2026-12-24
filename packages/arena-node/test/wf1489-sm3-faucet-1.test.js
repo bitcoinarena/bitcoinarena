@@ -7,14 +7,12 @@
 // The real tools/faucet.mjs against a fake lncli whose payment hash is the invoice's own (sha256 of it).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const h = (s) => createHash('sha256').update(s).digest('hex');
 
 test('#1489 sm3-faucet-1: a welcome still in flight is not granted a second time to the same account', async () => {
@@ -46,15 +44,13 @@ if (a.includes('listpayments')) {
 console.log('{}');
 `);
   chmodSync(fake, 0o755);
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const child = spawn(process.execPath, [FAUCET], { stdio: 'ignore', env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`,
-    FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '1200', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' } });
+    FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '1200', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' });
   const book = () => { try { return JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { return {}; } };
   const ACCOUNT = 'cd'.repeat(32);
   try {
-    for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
-    const ask = async (invoice) => (await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.9' },
+    const ask = async (invoice) => (await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.9' },
       body: JSON.stringify({ kind: 'welcome', account: ACCOUNT, invoice }) })).json();
     const first = await ask(INV1);
     await new Promise((ok) => setTimeout(ok, 700));   // two sweeps: the first payment is still IN_FLIGHT, kept in unsure
@@ -72,5 +68,5 @@ console.log('{}');
     assert.equal(unsureAfterFirst.length, 1, 'the first welcome is kept as unsure: its payer may still pay it');
     assert.ok(welcomes.length <= 1, `one account holds ${welcomes.length} welcomes in the book (two payments of 3,000 sat SUCCEEDED)`);
     assert.notEqual(facts.second, 'paid', 'a second welcome was paid while the first one was still in flight');
-  } finally { child.kill(); }
+  } finally { child.close(); }
 });

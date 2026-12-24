@@ -9,15 +9,12 @@
 // Invariant: a pending installer row whose send the wallet does not hold is freed (or completed) once the wallet can say so.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const ADDRESS = 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx';
 
 test('#1489 sm2-faucet-1 (kanban #2533): a send bitcoind never took (503) does not book the installer address for good', { timeout: 90000 }, async () => {
@@ -35,13 +32,12 @@ test('#1489 sm2-faucet-1 (kanban #2533): a send bitcoind never took (503) does n
     return answer(null);
   }); });
   await new Promise((r) => rpc.listen(0, '127.0.0.1', r));
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const env = { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const env = { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: `http://127.0.0.1:${rpc.address().port}/wallet/faucet`, FAUCET_COOKIE: join(dir, 'cookie') };
-  const start = async () => { const c = spawn(process.execPath, [FAUCET], { env, stdio: 'ignore' });
-    for (let i = 0; i < 80; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } } return c; };
-  const stop = (c) => new Promise((ok) => { c.once('exit', ok); c.kill('SIGKILL'); });
-  const ask = async () => { const r = await fetch(`http://127.0.0.1:${port}/faucet`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
+  const start = async () => { const c = await faucetFixture(dir, env);
+    return c; };
+  const stop = (c) => c.close();
+  const ask = async () => { const r = await fetch(`${child.url}/faucet`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
     body: JSON.stringify({ address: ADDRESS, sats: 1500000 }) }); return { status: r.status, ...(await r.json()) }; };
   let child = await start();
   try {
@@ -56,7 +52,7 @@ test('#1489 sm2-faucet-1 (kanban #2533): a send bitcoind never took (503) does n
       again: [again.status, again.ok, again.why || again.txid], walletSends: sends.length, bookNow: book.paid }));
     assert.equal(sends.length, 1, `the wallet sent ${sends.length} times; the address was never paid, yet the book keeps it as given: ${JSON.stringify(book.paid)}`);
     assert.equal(again.ok, true, `the installer is refused for an address nothing was sent to: ${again.why}`);
-  } finally { child.kill('SIGKILL'); rpc.close(); }
+  } finally { child.close(); rpc.close(); }
 });
 
 // kanban #7570: a test's restart stands for a process death only if the closed faucet hears nothing more
@@ -103,10 +99,9 @@ test('#1489 sm2-faucet-1 (kanban #2533): the start scan settles or frees old pen
     return answer(null);
   }); });
   await new Promise((r) => rpc.listen(0, '127.0.0.1', r));
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const env = { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const env = { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: `http://127.0.0.1:${rpc.address().port}/wallet/faucet`, FAUCET_COOKIE: join(dir, 'cookie') };
-  const child = spawn(process.execPath, [FAUCET], { env, stdio: 'ignore' });
+  const child = await faucetFixture(dir, env);
   try {
     let book = null;
     for (let i = 0; i < 100; i++) { await new Promise((ok) => setTimeout(ok, 100));
@@ -118,5 +113,5 @@ test('#1489 sm2-faucet-1 (kanban #2533): the start scan settles or frees old pen
     assert.equal(book.paid.some((p) => p.address === NOT), false, 'a pending row the wallet holds no send for is freed');
     assert.equal(book.paid.find((p) => p.address === FRESH).pending, true, 'a row inside the grace is not judged yet');
     assert.match(readFileSync(join(dir, 'pending.txt'), 'utf8'), new RegExp('cd'.repeat(32)));
-  } finally { child.kill('SIGKILL'); rpc.close(); }
+  } finally { child.close(); rpc.close(); }
 });

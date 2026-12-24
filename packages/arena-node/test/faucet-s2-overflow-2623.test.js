@@ -5,17 +5,16 @@
 // note on its ticket, and once Season 2 runs it is approved by the Season 2 rules on its own. A report that fits stays Season 1.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { eventId } from '../src/nostr-relay.js';
 import { FEEDBACK_KIND, HTTP_AUTH_KIND } from '../src/feedback-store.js';
 import { openBountySeason } from '../src/bounty-season.js';
+import { faucetFixture } from './faucet-fixture.js';
 
 const hex = (b) => Buffer.from(b).toString('hex');
 const key = (n) => { const secret = new Uint8Array(32).fill(n); return { secret, pubkey: hex(schnorr.getPublicKey(secret)) }; };
@@ -30,20 +29,17 @@ test('#2623 overflow: past the Season 1 budget a report waits for Season 2 and i
   writeFileSync(join(dir, 'token'), 'x');
   const chatServer = createServer((req, res) => { req.resume(); req.on('end', () => { res.writeHead(200); res.end('{}'); }); });
   await new Promise((r) => chatServer.listen(0, '127.0.0.1', r));
-  const port = 20000 + Math.floor(Math.random() * 9000), db = join(dir, 'feedback.db'), s2db = join(dir, 'season2.db');
+  const db = join(dir, 'feedback.db'), s2db = join(dir, 'season2.db');
   const startMs = Date.now() + 6000;
-  const faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, FAUCET_PORT: String(port), FAUCET_CHAT_URL: `http://127.0.0.1:${chatServer.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
+  const faucet = await faucetFixture(dir, { FAUCET_CHAT_URL: `http://127.0.0.1:${chatServer.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
       FAUCET_FEEDBACK_DB: db, FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_BOUNTY_ORIGINS: PRIVATE,
       FAUCET_ADMIN_SHA256: createHash('sha256').update(ADMIN).digest('hex'), FAUCET_BOUNTY_S2_DB: s2db, FAUCET_BOUNTY_S2_BASES: STAGE,
-      FAUCET_REWARD_RULES: JSON.stringify({ weeklyBudgetSats: 3000 }), FAUCET_BOUNTY_S2_START: new Date(startMs).toISOString(), FAUCET_BOUNTY_S2_SWEEP_MS: '500' } });
-  let err = ''; faucet.stderr.on('data', (d) => { err += d; });
-  const base = `http://127.0.0.1:${port}`;
+      FAUCET_REWARD_RULES: JSON.stringify({ weeklyBudgetSats: 3000 }), FAUCET_BOUNTY_S2_START: new Date(startMs).toISOString(), FAUCET_BOUNTY_S2_SWEEP_MS: '500' });
+  const base = faucet.url;
   const j = (p, o) => fetch(`${base}${p}`, o).then(async (r) => ({ status: r.status, ...(await r.json()) }));
   const act = (b) => j('/feedback/admin/act', { method: 'POST', headers: { 'content-type': 'application/json', 'x-arena-admin': ADMIN }, body: JSON.stringify(b) });
   const reportOf = (id) => j(`/feedback/admin/report/${id}`, { headers: { 'x-arena-admin': ADMIN } });
   try {
-    for (let i = 0; i < 50; i++) { try { await fetch(`${base}/feedback/paid-log`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
     const report = async (k, words) => { const ev = signed(k, FEEDBACK_KIND, [['t', 'bug']], JSON.stringify({ happened: words }));
       const r = await j('/feedback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ event: ev }) }); assert.equal(r.ok, true, JSON.stringify(r)); return ev.id; };
     const r1 = await report(key(1), 'The first report of the week fits the Season 1 budget and is approved as always here');
@@ -69,5 +65,5 @@ test('#2623 overflow: past the Season 1 budget a report waits for Season 2 and i
     assert.equal(after.report.season2.approval.season, 2);
     const late = await act({ action: 'approve', id: r3, severity: 'low', season2: true });
     assert.equal(late.ok, true, JSON.stringify(late));
-  } finally { faucet.kill(); chatServer.close(); if (err.trim()) console.log('  stderr:', err.slice(0, 400)); }
+  } finally { faucet.close(); chatServer.close(); }
 });

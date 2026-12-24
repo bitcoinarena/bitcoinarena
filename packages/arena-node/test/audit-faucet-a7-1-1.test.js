@@ -6,13 +6,11 @@
 // owner never sees it and its bounty is never approved. Safe behaviour: a report in state 'new' is always on the review list.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { eventId } from '../src/nostr-relay.js';
 import { FEEDBACK_KIND } from '../src/feedback-store.js';
@@ -28,15 +26,13 @@ test('audit faucet a7-1-1: an honest report waiting for review stays on the admi
   writeFileSync(join(dir, 'token'), 'x');
   const chat = createServer((req, res) => { req.resume(); req.on('end', () => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); }); });
   await new Promise((r) => chat.listen(0, '127.0.0.1', r));
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const env = { ...process.env, FAUCET_PORT: String(port), FAUCET_CHAT_URL: `http://127.0.0.1:${chat.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
+  const env = { FAUCET_CHAT_URL: `http://127.0.0.1:${chat.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
     FAUCET_FEEDBACK_DB: join(dir, 'feedback.db'), FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOOK: join(dir, 'book.json'),
     FAUCET_ADMIN_SHA256: createHash('sha256').update(ADMIN).digest('hex'), FAUCET_WORKER_KEY: '' };
-  const base = `http://127.0.0.1:${port}`;
   const post = (event, ip) => fetch(`${base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip }, body: JSON.stringify({ event }) }).then((r) => r.json());
-  const faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: 'ignore', env });
+  const faucet = await faucetFixture(dir, env);
+  const base = faucet.url;
   try {
-    for (let i = 0; i < 80; i++) { try { await fetch(`${base}/feedback/paid-log`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
     const honest = signed(keyOf('honest'), JSON.stringify({ happened: 'The settlement of my round never arrived although the round was ACCEPTED at every seat', expected: 'my payout' }));
     const h = await post(honest, '192.0.2.10');
     assert.equal(h.ok && h.kept, true, `the honest report is kept: ${JSON.stringify(h)}`);
@@ -54,11 +50,12 @@ test('audit faucet a7-1-1: an honest report waiting for review stays on the admi
     console.log('FACTS', JSON.stringify(facts));
     assert.equal(kept, 500, 'the stranger\'s reports all pass POST /feedback\'s day limits');
     assert.ok(ids.has(honest.id), `the honest report (state new, waiting for review) is not on the owner's review list any more: ${JSON.stringify(facts)}`);
-  } finally { faucet.kill(); chat.close(); }
+  } finally { faucet.close(); chat.close(); }
 });
 
 // kanban #3573, the store's own rule: the limit bounds only decided reports; every waiting one (new, or accepted with its reward not paid) stays listed
 import { openFeedbackStore } from '../src/feedback-store.js';
+import { faucetFixture } from './faucet-fixture.js';
 test('#3573 list(): every new or accepted report is listed whatever the limit; decided reports keep the newest-first limit', () => {
   const s = openFeedbackStore();
   const t0 = Date.now();
