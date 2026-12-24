@@ -49,7 +49,7 @@ const b32 = (n) => new Uint8Array(32).fill(n);
 const DAY0 = 1796083200000n;
 const DAY = JSON.parse(readFileSync(join(ROOT, 'packages/orange-pill-run/test/fixtures/prototype-day.json'), 'utf8'));
 
-test('#3991 the game script is what the game\'s tree builds', { todo: 'kanban #7568: opr.js is older than the tree since #5866 and #5935 - build it again with tools/hosted-games/opr-build.mjs' }, async () => {
+test('#3991 the game script is what the game\'s tree builds', { todo: 'kanban #7578: opr.js is older than the tree since #5866 and #5935 - build it again with tools/hosted-games/opr-build.mjs' }, async () => {
   assert.equal(sha(await oprScript()), sha(readFileSync(join(ROOT, OPR_SCRIPT))), 'tools/hosted-games/opr.js is built from the tree as it stands: run node tools/hosted-games/opr-build.mjs');
 });
 
