@@ -93,7 +93,10 @@ async function serve(seat, url, body) {
 
 const verifies = (got) => !!(got && got.ok && schnorr.verify(got.signature, MSG, DEAL.groupPublicKey.subarray(1)));
 
-test('wf1489-a45-refute-0-s1-1: a stranger flooding /send-commit cannot push out the asker\'s pair before its share', async () => {
+test('wf1489-a45-refute-0-s1-1: a stranger flooding /send-commit cannot push out the asker\'s pair before its share', async (t) => {
+  // A PAIR ALSO AGES OUT (nonce-pool.js #expire), here after 2 x (400 + 100) ms, and the flood below runs inside each seat's answer: at half a
+  // core every asker's pair was past that before its share. The pool's clock stands still, so only the flood can push a pair out (kanban #7568)
+  t.mock.timers.enable({ apis: ['Date'] });
   let w;
   let flooded = 0;
   const eHex = toHex(ENTRY);
@@ -116,6 +119,7 @@ test('wf1489-a45-refute-0-s1-1: a stranger flooding /send-commit cannot push out
     if (got.ok) break;
   }
   console.log(`  FACTS: stranger drew ${flooded} pairs; passes: ${passes.join(' | ')}`);
+  assert.ok(flooded >= 256, `the stranger drew only ${flooded} pairs`);
   assert.ok(verifies(got), `a stranger's commit flood kept the winner's send unsigned: ${passes.join(' | ')}`);
 });
 
