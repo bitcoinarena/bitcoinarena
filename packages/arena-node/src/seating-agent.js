@@ -1211,23 +1211,31 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     }
     return true;
   }
-  /** A peer's, off the signature it came with: all of them verify or nothing of it is kept, and the signature with it is not counted. */
-  function takePresigs(rid, contract, node, given) {
+  /** The slash_presigs `given` with a signature of `node`, one for each bond this seat's view of the round asks for: { asked, bytes }, null when that is not known here or one is missing. */
+  function presigsGiven(rid, contract, node, given) {
     const asked = askedOf(rid, contract, node);
-    if (!asked) return false;
+    if (!asked) return null;
     const list = Array.isArray(given) ? given : [];
-    const ok = asked.every((b) => {
+    const bytes = asked.map((b) => {
       const p = list.find((x) => x && x.txid === b.txid && Number(x.vout) === b.vout);
-      if (!p || typeof p.signature !== 'string') return false;
-      let sig; try { sig = fromHex(p.signature); } catch { return false; }
-      if (!slashPresigVerifies(sig, b.digest, fromHex(node), verify)) return false;
-      p.bytes = sig;
-      return true;
+      try { return p && typeof p.signature === 'string' ? fromHex(p.signature) : null; } catch { return null; }
     });
-    if (!ok) { log(`[seating] ${toHex(rid).slice(0, 16)}: ${node.slice(0, 8)}'s signature came without a good slash_presig for each of its ${asked.length} template-3 bond(s): not counted`); return false; }
-    for (const b of asked) keepPresig(rid, node, b.txid, b.vout, list.find((x) => x.txid === b.txid && Number(x.vout) === b.vout).bytes);
+    if (bytes.includes(null)) { log(`[seating] ${toHex(rid).slice(0, 16)}: ${node.slice(0, 8)}'s signature came without a slash_presig for each of its ${asked.length} template-3 bond(s): not counted`); return null; }
+    return { asked, bytes };
+  }
+  /** A peer's, off the signature it came with: all of them verify or nothing of it is kept, and the signature with it is not counted. */
+  function takePresigs(rid, node, { asked, bytes }) {
+    if (!asked.every((b, i) => slashPresigVerifies(bytes[i], b.digest, fromHex(node), verify))) {
+      log(`[seating] ${toHex(rid).slice(0, 16)}: ${node.slice(0, 8)}'s signature came without a good slash_presig for each of its ${asked.length} template-3 bond(s): not counted`);
+      return false;
+    }
+    asked.forEach((b, i) => keepPresig(rid, node, b.txid, b.vout, bytes[i]));
     return true;
   }
+  // SLASH_PRESIGS REFUSED HERE, by round, signer and the peer that handed them (kanban #7440) -> { plan, said }: what this seat asked for and the bytes it was
+  // given. That they do not stand proves nothing against the peer: this seat may read the round's bonds or its beacon otherwise. But a seat keeps one
+  // slash_presig a bond, so an honest one hands the same bytes each time: those are not checked again, and only others under the same plan count against it
+  const refusedPresigs = new Map(), REFUSED_PRESIGS_MOST = 20000;
   const certOf = (rid, role) => {
     const r = db.prepare('SELECT cert FROM seat_certs WHERE round_id = ? AND role = ?').get(rid, role);
     return r ? toHex(new Uint8Array(r.cert)) : null;
@@ -1633,14 +1641,14 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
                   continue;
                 }
                 if (!relayedOverMine(w, x)) continue;
-                if (keepSig(w, x) === 'bad') {
+                if (keepSig(w, x, b) === 'bad') {
                   const n = (badOf.get(b) || 0) + 1; badOf.set(b, n);
                   if (n === BAD_VERIFIES_PER_BATCH) log(`[seating] ${BAD_VERIFIES_PER_BATCH} signatures from ${b} do not verify: the rest of its answers is not read this tick`);
                 }
               }
             }
             if (sig && typeof sig === 'object') {
-              if (w.phase === PHASE.CLOSED) keepSig(w, sig);
+              if (w.phase === PHASE.CLOSED) keepSig(w, sig, b);
               if (w.phase === PHASE.JOINING || (w.phase === PHASE.CLOSED && !mySignature(w.t.rid, w.role))) sigs.push(sig);
             }
           } catch (e) { log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: an answer of ${b} refused: ${e.message}`); }
@@ -2517,8 +2525,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   /** Did this node sign the seating `id`, as its present one or an earlier one? */
   const signedHere = (w, id) => !!db.prepare('SELECT 1 FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, me);
   /** Another seated node's signature, kept when it verifies: over the seating this node signed, or (kanban #738) over another one.
-   *  Returns 'bad' when a signature check (or its justification's) failed (kanban #5383: the relay's budget). */
-  function keepSig(w, got) {
+   *  Returns 'bad' when a signature check (or its justification's) failed (kanban #5383: the relay's budget), or `from`, the peer that handed it, gave other
+   *  slash_presigs than those refused before (kanban #7440). */
+  function keepSig(w, got, from = '') {
     const signed = mySignature(w.t.rid, w.role);
     if (!signed || !got.signature || !Array.isArray(got.seated) || !got.node) return;
     const node = String(got.node).toLowerCase();
@@ -2544,9 +2553,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // a held row's justification was verified against the draw remembered for it; skip only identical bytes under the same ordered draw (kanban #5943).
       // Only one held as a certificate carries it is remembered: a row an older version stored as handed is checked each time (kanban #6174)
       const heldAs = (bytes) => !!held && !!held.justification && toHex(new Uint8Array(held.justification)) === bytes;
-      const checked = checkedJustificationDraw.get(rk)?.get(sk) === draw && heldAs(got.justification);
-      if (!checked) {
+      const drawKnown = checkedJustificationDraw.get(rk)?.get(sk) === draw;
+      if (!drawKnown || !heldAs(got.justification)) {
         let j; try { justification = asCarried(w, got.justification); j = decodeJustification(justification); } catch { return; }
+        // ONE SIGNATURE A SEATING IS KEPT, so another justification than the held one's changes nothing here and is not checked (kanban #7440)
+        if (held && (drawKnown || !heldAs(toHex(justification)))) return keepSeen(w, id, { ...got, node });
         if (!verifyJustification(j, { roundId: w.t.rid, role: w.role, drawn: w.drawnKeys, slots: w.slots, verify, signer: fromHex(node), onto: list.map(fromHex) }).ok) return 'bad';
         if (heldAs(toHex(justification))) rememberJustificationDraw(rk, sk, draw);
         leftIds = leftOf(w, j);
@@ -2571,10 +2582,18 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       if (others.length && !others.some((o) => leftIds.includes(o.seating) || left(o).includes(id))) return;
     }
     const signedId = listsPresent ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(justification)) : fromHex(id);
+    const presigs = presigsGiven(w.t.rid, w.t.contract, node, got.presigs);
+    if (!presigs) return;
+    const pk = `${w.ridHex}:${node}:${from}`, plan = presigs.asked.map((b) => toHex(b.digest)).join(), said = presigs.bytes.map(toHex).join();
+    const refused = refusedPresigs.get(pk), again = !!refused && refused.plan === plan;
+    if (again && refused.said === said) return;
     let good = false; try { good = verify(fromHex(got.signature), signedId, fromHex(node)); } catch { good = false; }
     if (!good) return 'bad';
-    good = takePresigs(w.t.rid, w.t.contract, node, got.presigs);
-    if (!good) return;
+    if (!takePresigs(w.t.rid, node, presigs)) {
+      refusedPresigs.delete(pk); refusedPresigs.set(pk, { plan, said });
+      if (refusedPresigs.size > REFUSED_PRESIGS_MOST) refusedPresigs.delete(refusedPresigs.keys().next().value);
+      return again ? 'bad' : undefined;
+    }
     db.prepare('INSERT OR IGNORE INTO seat_sigs (round_id, role, seating, node, signature, justification, seated, signed_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(w.t.rid, w.role, id, node, fromHex(got.signature), justification, JSON.stringify(list), nowMs());
     if (justification) rememberJustificationDraw(rk, sk, draw);
     return keepSeen(w, id, { ...got, node });
