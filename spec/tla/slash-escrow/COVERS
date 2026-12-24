@@ -1,4 +1,4 @@
-sync 78cde870ed
+sync 403812ff88
 packages/arena-node/tools/arbiter.mjs function slashOn(bond)
 packages/arena-node/tools/arbiter.mjs async function handle(name, listers
 packages/arena-node/tools/arbiter.mjs async function payFrom(

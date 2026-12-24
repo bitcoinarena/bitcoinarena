@@ -159,15 +159,17 @@ ResumeRefused ==   \* no answer: sent again next pass; or refused: given up, and
        /\ \/ /\ mem' = [Popped EXCEPT !.unset[p] = IF st.int[p].pays THEN "open" ELSE "no", !.rest = @ \cup {p}] /\ UNCHANGED st
           \/ /\ mem' = After([mem EXCEPT !.unset[p] = "no"]) /\ st' = [st EXCEPT !.int[p] = NoInt]
   /\ UNCHANGED <<pc, cur, pool, spent, ledger>>
-ResumeLost ==      \* another transaction took the bond
+ResumeLost ==      \* another transaction took the bond. One this state recorded too, and has not booked: a peer may still mine this one in its place, so its players count
   /\ UNCHANGED kept
   /\ Resuming
-  /\ LET p == Head1  b == Bond(p) IN
+  /\ LET p == Head1  b == Bond(p)
+         recorded == \E q \in All \ {p} : st.int[q].n # 0 /\ Bond(q) = b /\ Landed(Tx(q, st.int[q].n))
+     IN
        /\ ~Free(b) /\ ~Landed(Tx(p, st.int[p].n))
        /\ \E x \in SlashOn(b) :
             IF x # "-" \/ mem.chain[b].p = p
             THEN mem' = After([mem EXCEPT !.unset[p] = "no"]) /\ st' = [st EXCEPT !.int[p] = NoInt]
-            ELSE mem' = [Popped EXCEPT !.unset[p] = "no", !.rest = @ \cup {p}] /\ UNCHANGED st
+            ELSE mem' = [Popped EXCEPT !.unset[p] = IF Rule # "lostforgot" /\ st.int[p].pays /\ recorded THEN "open" ELSE "no", !.rest = @ \cup {p}] /\ UNCHANGED st
   /\ UNCHANGED <<pc, cur>> /\ Quiet
 
 List ==

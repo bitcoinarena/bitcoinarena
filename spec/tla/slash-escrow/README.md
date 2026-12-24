@@ -1,8 +1,8 @@
 # The escrow of a slash that paid nobody: held 30 days for a proof that pays
 
-Kanban #6936. Mirrors commit `78cde870ed`. `tool/` = `packages/arena-node/tools/arbiter.mjs`, `node/` = `packages/arena-node/src/arbiter.js`.
+Kanban #6936. Mirrors commit `403812ff88`. `tool/` = `packages/arena-node/tools/arbiter.mjs`, `node/` = `packages/arena-node/src/arbiter.js`.
 
-**Not run yet.** The model was written while no run was allowed. Every "holds" and "violates" below is a prediction until TLC has printed it.
+Run with TLC 1.7.4 on one worker at that commit: all 42 scenarios end as their first line expects, and none hit its time cap. The table at the end has the states of each.
 
 A signer may be accused by two proofs. N shows an offence that pays no player: it takes the bond at once. P shows the false result A lost by, and may have to
 wait for the round's seats, or be listed only days after N. The escrow of N's slash is held for 30 days whether P is known or not, and A is paid from it. Q is a proof against another signer of the same round about the same loss, on its own bond.
@@ -38,6 +38,12 @@ What no scenario of `d08733ab45` asked: two lost answers, and a paying slash tha
 twice (`F1x_norecord`). A slash found on the chain now waits for a recorded one too. That wait ends: every pass resumes the recorded ones before it reads a proof, and
 they wait for nobody. One is kept as posted, or its record is dropped, as soon as the service's own bitcoind answers; without that answer nothing is paid at all.
 
+What the first run showed, at `2b211b8400`: `F1_two_answers` and `F2_three_answers` did not hold. P is recorded and sent with no answer, and dropped. N of the same
+bond is recorded and sent, and the service stops before it keeps N as posted. The next start resumes P first: N has the bond and is only recorded, so P rests and
+its players are no longer counted. Q pays A, a peer mines P in N's place, P is kept with its players, and A is paid twice (`F1x_lostforgot`). P now stays counted
+for the pass while another slash recorded here holds its bond. That wait ends too (`P3_NoSlashWaits` in both scenarios): the same pass keeps N as posted, and the
+next one drops P's record.
+
 ## Limits: where a player stays unpaid, or is paid twice
 
 - **L1, gone.** The state is lost after the escrow's spend and before the payout. The chain shows a spent escrow and not for whom. The service counts the players as
@@ -65,7 +71,7 @@ they wait for nobody. One is kept as posted, or its record is dropped, as soon a
 | In the model | Code | What is mirrored |
 |---|---|---|
 | `Begin`, `List`, `Checked`, `Marked` | `tool/` `pass`, `checkPosted`, `node/` `slashReader` | the slashes on the chain are read; after the recorded ones are resumed, a posted row the chain does not bear out is taken back, and the first time after a start an escrow spent with no stage kept is marked; then the listed proofs not handled, those already on the chain first |
-| `Resume...` | `tool/` `resumeKept`, `node/` `resumeSlashIntent`, `resumeIntent` | every recorded slash: landed, sent again, no answer, refused, or its bond taken by another |
+| `Resume...` | `tool/` `resumeKept`, `node/` `resumeSlashIntent`, `resumeIntent` | every recorded slash: landed, sent again, no answer, refused, or its bond taken by another; taken by one recorded here and not kept as posted yet, its players stay counted for the pass |
 | `SlashOn`, `Look`, `Uncounted` | `tool/` `slashOn`, `handle` up to `coreForRound` | what took the bond, read before any seat is asked; `later`, `unsettled` |
 | `ActFails` | `tool/` `handle`, `readRound`; `proofOf` | too few seats answer, or no seat hands the proof out |
 | `Act` | `tool/` `handle` from the reading on, `payFrom` | what is owed after the earlier rows; `unsettled`; the claim; or the slash recorded |
@@ -75,7 +81,7 @@ they wait for nobody. One is kept as posted, or its record is dropped, as soon a
 | `Pay` | `node/` `payOutSlash` | the stage recorded, the escrow spent, the stage kept, the payout, the end |
 | `Stop`, `Lose`, `Keep` | | the service ends at any step; the state file is lost, or an older copy comes back |
 
-`Rule`: `code` is the code. Every other value takes one guard away: `twowrites`, `inturn`, `nocheck`, `noguard`, `ownfirst`, `oldscan`, `nomark`, `nolater`, `noend`, `norecord`. `onlywaiting` is the
+`Rule`: `code` is the code. Every other value takes one guard away: `twowrites`, `inturn`, `nocheck`, `noguard`, `ownfirst`, `oldscan`, `nomark`, `nolater`, `noend`, `norecord`, `lostforgot`. `onlywaiting` is the
 rule before: held only while P waits. `holdslash` is the design that was not taken: the slash itself waits.
 
 ## Bounds and assumptions
@@ -93,7 +99,8 @@ rule before: held only while P waits. `holdslash` is the design that was not tak
 - The scan's own stops: it writes how far it read after each step, and nothing is handled before it is through.
 - A reorg. An escrow's spend the mempool drops or refuses.
 - N waiting for the seats because an earlier proof of the round corrected it. This is as before #6936: a slash then waits for the seats, never for a proof.
-- The owner's own spend of the bond, and slashes of older arbiters that name no bond.
+- The owner's own spend of the bond, and slashes of older arbiters that name no bond. A recorded slash whose bond went to such a stranger's transaction is not
+  waited for: a test of the tool shows that (`arbiter-held-escrow-recorded-6936`), no scenario does.
 - L7. A slash that pays its own players and is listed by nobody after the loss: it is held as N is in `L6_limit_unlisted`, and read as in `D1_lost` once it is listed.
 - What only looks like a slash. The reader takes a taproot script path through the set's own leaf. A miner can still make one from an output of a witness version that has
   no rules yet. It names no real bond, so it moves no money: it is said as a held escrow, and ends as one.
@@ -105,47 +112,49 @@ to expect. Scenarios with the same letter and number have the same constants and
 
 ## Scenarios
 
-The states and steps are added when TLC has run.
+States: the distinct states TLC found, at the commit named at the top. A scenario that violates stops at its first counterexample.
 
-| Scenario | Expected | What it is |
-|---|---|---|
-| `A1_stops` | holds | N's id is the lowest: a stop at any step, a reading or a sending that fails |
-| `A1_stops_reached` | violates W_NeverPaidFromHeld | the same constants: the state A1_stops is about is reached |
-| `A1_unasked_reached` | violates W_NeverHeldUnasked | the same constants: an escrow is held while no proof that pays from it is listed |
-| `A2_stops_P_first` | holds | the same, P read before N |
-| `A2_stops_P_first_reached` | violates W_NeverPaidFromHeld | the same constants: the state A2_stops_P_first is about is reached |
-| `A3_stops_Q_first` | holds | the same, the other bond's proof read first |
-| `A3_stops_Q_first_reached` | violates W_NeverPaidFromHeld | the same constants: the state A3_stops_Q_first is about is reached |
-| `A1x_onlywaiting` | violates P5_CompletePaid | the rule before this one (0c5da979f7): an escrow is held only while a proof waits, and the accused is quick |
-| `A1x_twowrites` | violates P5_CompletePaid | the claim is not in the same write as P's own row |
-| `A1x_inturn` | violates P1_LossOnce | a recorded slash is resumed only when its proof's turn comes |
-| `B1_puppet` | holds | P is the accused's own, for a player no seat lists: never complete |
-| `B1_puppet_reached` | violates W_NeverHeldToTheEnd | the same constants: the state B1_puppet is about is reached |
-| `B1x_holdslash` | violates P3_NoSlashWaits | the slash itself waits for P (the design not taken) |
-| `B1x_noend` | violates P4_HoldEnds | the hold has no end |
-| `C1_dropped` | holds | our mempool drops N's slash, and a peer may still have it mined |
-| `C1_dropped_reached` | violates W_NeverMinedByAPeer | the same constants: the state C1_dropped is about is reached |
-| `C1x_nocheck` | violates P5_CompletePaid | a posted slash is not held to the chain |
-| `D1_lost` | holds | the state file is lost at any step |
-| `D1_lost_reached` | violates W_NeverReadAgain | the same constants: the state D1_lost is about is reached |
-| `D1x_noguard` | violates P1_LossOnce | a claim on a held escrow does not wait for a slash not read again |
-| `D1x_oldscan` | violates P4_HoldEnds | a bond spent by a block this pass has not read closes the proof |
-| `D2_lost_Q_first` | holds | the same, the other bond's proof read first |
-| `D2_lost_Q_first_reached` | violates W_NeverReadAgain | the same constants: the state D2_lost_Q_first is about is reached |
-| `D2x_ownfirst` | violates P1_LossOnce | a slash found on the chain, its escrow unspent, is counted before the spent ones |
-| `E1_copy` | holds | an older copy of the state file is put back |
-| `E1_copy_reached` | violates W_NeverReadAgain | the same constants: the state E1_copy is about is reached |
-| `E1x_nomark` | violates P1_LossOnce | an escrow spent by a later state is not seen as such |
-| `E1x_nolater` | violates P1_LossOnce | no `later`: another bond pays before the proofs of the gone escrow are counted |
-| `F1_two_answers` | holds | two answers lost: P is given up and mined by a peer, Q is recorded with no answer, and read before P |
-| `F1_two_answers_reached` | violates W_NeverGivenUpAndMined | the same constants: the state F1_two_answers is about is reached |
-| `F1x_norecord` | violates P1_LossOnce | the rule of d6731201ce: a slash found on the chain does not wait for a recorded one that got no answer |
-| `F2_three_answers` | holds | the same, P read before Q: that takes a third lost answer |
-| `F2_three_answers_reached` | violates W_NeverGivenUpAndMined | the same constants: the state F2_three_answers is about is reached |
-| `F2x_norecord` | violates P1_LossOnce | the rule of d6731201ce: a slash found on the chain does not wait for a recorded one that got no answer |
-| `L1_limit_gone_unpaid` | violates P5_CompletePaid | LIMIT: the state is lost between the escrow's spend and the payout. The player counts as paid and is not; only the alert says so |
-| `L2_limit_paying_slash_dropped` | violates P3_NoSlashWaits | LIMIT, as before #6936: a slash that pays players is dropped by every mempool, and is not sent again |
-| `L3_limit_unread_while_gone` | violates P1_LossOnce | LIMIT: the state is lost, and the proof the escrow paid cannot be read in the pass that reads another bond's |
-| `L4_limit_late` | violates P1_LossOnce | LIMIT: the state is lost and the slash is older than the 35 days of blocks the service reads |
-| `L5_limit_copy_of_a_refused_slash` | violates P1_LossOnce | LIMIT: the copy is from between the record of a slash and its refusal, and its players were paid from another bond since |
-| `L6_limit_unlisted` | violates P5_CompletePaid | LIMIT: the state is lost while N's escrow is held, and no seat lists N any more. The escrow is never paid out, and P, which waits for N, never pays A |
+| Scenario | Expected | States | What it is |
+|---|---|---|---|
+| `A1_stops` | holds | 21129 | N's id is the lowest: a stop at any step, a reading or a sending that fails |
+| `A1_stops_reached` | violates W_NeverPaidFromHeld | 4145 | the same constants: the state A1_stops is about is reached |
+| `A1_unasked_reached` | violates W_NeverHeldUnasked | 927 | the same constants: an escrow is held while no proof that pays from it is listed |
+| `A2_stops_P_first` | holds | 22122 | the same, P read before N |
+| `A2_stops_P_first_reached` | violates W_NeverPaidFromHeld | 6743 | the same constants: the state A2_stops_P_first is about is reached |
+| `A3_stops_Q_first` | holds | 22110 | the same, the other bond's proof read first |
+| `A3_stops_Q_first_reached` | violates W_NeverPaidFromHeld | 4386 | the same constants: the state A3_stops_Q_first is about is reached |
+| `A1x_onlywaiting` | violates P5_CompletePaid | 15536 | the rule before this one (0c5da979f7): an escrow is held only while a proof waits, and the accused is quick |
+| `A1x_twowrites` | violates P5_CompletePaid | 15291 | the claim is not in the same write as P's own row |
+| `A1x_inturn` | violates P1_LossOnce | 18624 | a recorded slash is resumed only when its proof's turn comes |
+| `B1_puppet` | holds | 3385 | P is the accused's own, for a player no seat lists: never complete |
+| `B1_puppet_reached` | violates W_NeverHeldToTheEnd | 3073 | the same constants: the state B1_puppet is about is reached |
+| `B1x_holdslash` | violates P3_NoSlashWaits | 3312 | the slash itself waits for P (the design not taken) |
+| `B1x_noend` | violates P4_HoldEnds | 2549 | the hold has no end |
+| `C1_dropped` | holds | 25545 | our mempool drops N's slash, and a peer may still have it mined |
+| `C1_dropped_reached` | violates W_NeverMinedByAPeer | 3186 | the same constants: the state C1_dropped is about is reached |
+| `C1x_nocheck` | violates P5_CompletePaid | 14574 | a posted slash is not held to the chain |
+| `D1_lost` | holds | 31526 | the state file is lost at any step |
+| `D1_lost_reached` | violates W_NeverReadAgain | 24010 | the same constants: the state D1_lost is about is reached |
+| `D1x_noguard` | violates P1_LossOnce | 26975 | a claim on a held escrow does not wait for a slash not read again |
+| `D1x_oldscan` | violates P4_HoldEnds | 8608 | a bond spent by a block this pass has not read closes the proof |
+| `D2_lost_Q_first` | holds | 33730 | the same, the other bond's proof read first |
+| `D2_lost_Q_first_reached` | violates W_NeverReadAgain | 25129 | the same constants: the state D2_lost_Q_first is about is reached |
+| `D2x_ownfirst` | violates P1_LossOnce | 26178 | a slash found on the chain, its escrow unspent, is counted before the spent ones |
+| `E1_copy` | holds | 47252 | an older copy of the state file is put back |
+| `E1_copy_reached` | violates W_NeverReadAgain | 22125 | the same constants: the state E1_copy is about is reached |
+| `E1x_nomark` | violates P1_LossOnce | 37657 | an escrow spent by a later state is not seen as such |
+| `E1x_nolater` | violates P1_LossOnce | 38042 | no `later`: another bond pays before the proofs of the gone escrow are counted |
+| `F1_two_answers` | holds | 110772 | two answers lost: P is given up and mined by a peer, Q is recorded with no answer, and read before P. And no slash waits for ever for a recorded one |
+| `F1_two_answers_reached` | violates W_NeverGivenUpAndMined | 43560 | the same constants: the state F1_two_answers is about is reached |
+| `F1x_norecord` | violates P1_LossOnce | 97633 | the rule of d6731201ce: a slash found on the chain does not wait for a recorded one that got no answer |
+| `F1x_lostforgot` | violates P1_LossOnce | 110188 | the rule of 2b211b8400: a recorded paying slash whose bond another recorded slash holds is not counted |
+| `F2_three_answers` | holds | 156263 | the same, P read before Q: that takes a third lost answer |
+| `F2_three_answers_reached` | violates W_NeverGivenUpAndMined | 61458 | the same constants: the state F2_three_answers is about is reached |
+| `F2x_norecord` | violates P1_LossOnce | 153854 | the rule of d6731201ce: a slash found on the chain does not wait for a recorded one that got no answer |
+| `F2x_lostforgot` | violates P1_LossOnce | 150456 | the rule of 2b211b8400: a recorded paying slash whose bond another recorded slash holds is not counted |
+| `L1_limit_gone_unpaid` | violates P5_CompletePaid | 14619 | LIMIT: the state is lost between the escrow's spend and the payout. The player counts as paid and is not; only the alert says so |
+| `L2_limit_paying_slash_dropped` | violates P3_NoSlashWaits | 4987 | LIMIT, as before #6936: a slash that pays players is dropped by every mempool, and is not sent again |
+| `L3_limit_unread_while_gone` | violates P1_LossOnce | 25000 | LIMIT: the state is lost, and the proof the escrow paid cannot be read in the pass that reads another bond's |
+| `L4_limit_late` | violates P1_LossOnce | 11055 | LIMIT: the state is lost and the slash is older than the 35 days of blocks the service reads |
+| `L5_limit_copy_of_a_refused_slash` | violates P1_LossOnce | 68530 | LIMIT: the copy is from between the record of a slash and its refusal, and its players were paid from another bond since |
+| `L6_limit_unlisted` | violates P5_CompletePaid | 10976 | LIMIT: the state is lost while N's escrow is held, and no seat lists N any more. The escrow is never paid out, and P, which waits for N, never pays A |
