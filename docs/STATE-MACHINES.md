@@ -2361,7 +2361,7 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   holder cannot judge it asks of every drawn seat that signed, each at most once a minute. A round this seat holds itself stands by its row too.
   - LIMIT: a round seated by an early reseat has no certificate: a holder that does not write that table cannot judge its ticket. Nor can it
     judge a ticket signed under one check-in's certificate that a later check-in replaced before the first entry, if the signers it asks name the later. Whoever holds such a ticket,
-    the hoster too, can file it on purpose: it costs only that claim (the next point) and at most a day at the closing.
+    the hoster too, can file it on purpose: it costs only that claim (the next point) and one day at the closing, however many such claims there are.
 - A CLAIM THE HOLDERS CANNOT JUDGE ALIKE stops no other (claim-words.js, model spec/tla/slash-disputed). A holder that judged a claim itself says so
   with its key: its word is a signature over slash id, ticket id and the msat its statement names (tag ARENA/v1/SlashClaimWord), given at POST
   /slash-claim to whoever asks with `word: true`. The words of holders with enough shares of one census key that holds money of the slash to sign its
@@ -2372,8 +2372,10 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
     a list that leaves out a claim it holds; and every holder for a claim alone, after a minute and twice as long each time up to an hour. The words
     travel with the claim, in a pass-on, a request and a refusal, so a dishonest holder that gives its word to one asker only splits nobody.
   - A claim every honest holder can judge always finds the words while enough of them answer, so no asker can leave it out. While too few answer it can
-    be alone for a time. The closing list therefore waits for each claim alone until it was asked for during a day, at most a day past the closing's own
-    time, and then leaves it out and names it.
+    be alone for a time.
+  - THE CLOSING WAITS ONE DAY FOR THEM (spec ruling 19779), once for a slash however many claims are alone: while one is, the closing list is built and
+    signed only from the block whose median time 144 blocks before it is at or past the window's end. That is read from the chain at the list's own
+    cut-off block, so every holder has the same answer. Then the claims still alone are left out for good and named, and the closing goes out.
 - Two claims for one ticket (kanban #6149): the earlier stamped time is kept, and of two stamped at the same time the lower payTo. Every
   seat passes on each claim it keeps, whoever sent it, at most once a second per ticket, so the seats converge and the passing ends.
 - A signing request (fallback and every payout) carries the claims the asker's list rests on. A holder takes each through the claim
@@ -2411,9 +2413,10 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   - LIMIT, a table seated again between the ticket and the entries (model spec/tla/slash-reseated): five of the older seating can sign the ticket and
     five of the later one take the unsigned lock, with only the two dishonest seats in both. A replaced seat still signs tickets: its own row names
     it until the later certificate reaches it, and stays as it is where it holds an entry. The player then plays and can claim his whole ticket. It
-    takes two dishonest seats, a check-in at that moment, and three honest seats that take the entry before they hear of the ticket. Two cures, neither
-    built: a ticket that names its seating narrows it and does not close it, as seats the certificate has not reached still sign for the older one; a
-    paid entry that needs the player's signature at every seat, ticket or not, closes it, and needs a new protocol version and new games.
+    takes two dishonest seats, a check-in at that moment, and three honest seats that take the entry before they hear of the ticket.
+    THE CURE (spec ruling 19779, #7234, not built here): from the next protocol version on every paid entry carries the signature of its player key, and
+    every seat asks for it at its door, ticket or not. The pocket is switched on for real entries only at a version that has it in force. Free entries
+    stay as they are. A ticket that names its seating would only narrow it: seats the certificate has not reached still sign for the older one.
   - THE FRAME (wallet-frame.js `pocket.entry`) signs without a tap: an entry of the round and round key of a ticket it holds, a stake no larger than
     the ticket, one entry id a ticket. States of a ticket there: none signed -> signed <id> (written before it signs, under the lock all tabs share,
     kept over a reload) and never back. The same id is signed again however often; another is refused and the signed one named.
@@ -2423,8 +2426,9 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
     another choice after the first was signed: the stake comes back when its lock runs out.
   - OLD PAGE, NEW SEAT: the entry has no signature, every seat that knows the ticket answers 400, and the stake comes back when its lock runs out.
     NEW PAGE, OLD SEAT: taken; the seat does not read the signature. NEW PAGE, OLD LOGIN FRAME: the frame does not know `pocket.entry`, so the page
-    locks nothing and says so. CONDITION for switching the pocket on for real entries (#5092), all three from the pocket's first day: the login page
-    serves the frame that signs entries, every game offers a version whose join asks it to, and the seats that refuse without it are live.
+    locks nothing and says so. CONDITION for switching the pocket on for real entries (#5092), all four from the pocket's first day: the login page
+    serves the frame that signs entries, every game offers a version whose join asks it to, the seats that refuse without it are live, and the
+    protocol version in force is one that asks every paid entry for the player's signature (#7234). If 42 is in force without that, it is the next one.
   - LIMIT, silence: three of seven seats silent until the window closes, or two when the hoster itself sat on the round. The claim is left out.
   - LIMIT, amounts below five: three seats state 20,000 and two state 0 while two are silent. No amount has a threshold, so the claim waits and is
     left out at the close, and named. It takes an entry with the player's signature that some seats never saw. A stranger cannot make one. The page
@@ -2434,7 +2438,8 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   - Locks, entries, amounts shown (pocket_locks_shown) and tickets of a round are not pruned while a ticket's round is kept (61 days past its expiry), longer than the 31 days a
     slash can need them.
 - THE CLOSING list (window over) is built and signed only from the window's end plus 4 minutes by the seat's own clock, fallback and payout: no
-  batch follows it, and the chain's time may run ahead. A wrong clock delays that seat only, by as much as it is wrong.
+  batch follows it, and the chain's time may run ahead. A wrong clock delays that seat only, by as much as it is wrong. With a claim alone it waits
+  the day above as well.
 - One claim per claim key and per round key on a slash, across every batch: paid claims are judged first, then the rest in order of
   (claim time, ticket id).
 - Payout (#5239 R3): SLASH_PAYOUT_RULE = 'in-order'. A claim: waiting -> paid (in full, in claim order, while the escrow covers it) or

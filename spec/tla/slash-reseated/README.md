@@ -21,7 +21,7 @@ come from two seatings, and share only the two dishonest seats.
 | `T1_ticket_reached`, `T1_lock_reached` | as T1 | violate their checks |
 | `T2_two_seatings_both` | built, the table seated again. THE LIMIT the code has | violates `NeverBoth` |
 | `T3_named_both` | cure 1, not built: a ticket names its seating, a seat signs only its own row's | violates `NeverBoth` |
-| `T4_signed_holds` | cure 2, not built: every paid entry needs its player's signature | holds |
+| `T4_signed_holds` | cure 2, ruled for the next protocol version (spec ruling 19779, #7234), not built: every paid entry needs its player's signature | holds |
 | `T4_reseated_ticket_reached` | as T4 | violates its check |
 
 T2 needs all of it at once: a check-in between the ticket and the first entries, two dishonest seats in both seatings, and three honest seats that take

@@ -1,4 +1,4 @@
-sync 9564b7a56d
+sync 9c703e5f4d
 packages/arena-protocol/src/served-file.js export function slashClaimWordDigest
 packages/arena-node/src/claim-words.js async function decisive(
 packages/arena-node/src/claim-words.js async function ask(
@@ -12,7 +12,7 @@ packages/arena-node/src/served-file-claims.js function refusal(
 packages/arena-node/src/served-file-claims.js const wireOf = (c)
 packages/arena-node/src/server.js const bearClaim = async
 packages/arena-node/src/server.js const bearInsisted = async
-packages/arena-node/src/server.js const bearAlone = (
+packages/arena-node/src/server.js const bearAlone = async
 packages/arena-node/src/server.js const ownWord = (
 packages/arena-node/src/server.js const wordsOf = async
 packages/arena-node/src/server.js const takeAskedClaims = async

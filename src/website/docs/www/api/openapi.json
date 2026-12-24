@@ -3456,7 +3456,7 @@
      "Players"
     ],
     "summary": "Join a player into a round",
-    "description": "Joins a player into a round (federation, gateway, fee-lock and donation-output checks for paying rounds).\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none checked at this door; paying entry must be fundable (402 otherwise)\n\nReturns: 201 entry id bytes; 402/409/503 text (409 also: round not seated yet or seated twice when seating is on, census objected, stake over the census-health ceiling off test networks)\n\nSource: `packages/arena-node/src/server.js` line 15975.",
+    "description": "Joins a player into a round (federation, gateway, fee-lock and donation-output checks for paying rounds). From protocol 40 the header x-arena-entry-proof carries the session key's signature over the entry id (64 bytes as hex). A paid entry of protocol 42 or later from a player whose pocket ticket this seat knows also needs the round key's signature behind it (128 bytes, ARENA/v1/PocketEntry); without it the answer is 400 and says what to do.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none checked at this door; paying entry must be fundable (402 otherwise)\n\nReturns: 201 entry id bytes; 402/409/503 text (409 also: round not seated yet or seated twice when seating is on, census objected, stake over the census-health ceiling off test networks)\n\nSource: `packages/arena-node/src/server.js` line 15975.",
     "operationId": "post_entry",
     "requestBody": {
      "required": true,
@@ -11032,11 +11032,11 @@
      "Players"
     ],
     "summary": "What a player locked in a round",
-    "description": "What a player locked in a round, signed by this seat of it (protocol 42, kanban #6149): the amount of the stake and fee locks this seat verified with the federation itself, 0 where it verified none. The signature is over a digest of its own domain (ARENA/v1/PocketLocked: network, round, player, amount). Only after the round's entry close and its grace, and only from a seat of the round. A threshold of the round's seats over one amount is the statement a claim on a slashed node carries (POST /slash-claim). `shown` is another seat's answer with its lock: a seat that verified less asks the federation for that lock first and then signs what it found. Each address may ask as often in a minute as for pocket tickets (ARENA_POCKET_TICKETS_PER_MINUTE).\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none\n\nReturns: 200 JSON {ok, seat, amountMsat, sig, lock?}; 400; 409 with why (untilMs before the entry close); 429\n\nSource: `packages/arena-node/src/server.js` line 20316.",
+    "description": "What a player locked in a round, signed by this seat of it (protocol 42, kanban #6149): the amount of the stake and fee locks this seat verified with the federation itself, 0 where it verified none. Only a lock whose entry the player's round key signed counts (ARENA/v1/PocketEntry, the second 64 bytes of the entry proof); `lock.playerSig` carries that signature to the other seats. The signature is over a digest of its own domain (ARENA/v1/PocketLocked: network, round, player, amount). Only after the round's entry close and its grace, and only from a seat of the round. A threshold of the round's seats over one amount is the statement a claim on a slashed node carries (POST /slash-claim). `shown` is another seat's answer with its lock: a seat that verified less asks the federation for that lock first and then signs what it found. It does so only with `lockSig`, the showing seat's signature over that very lock (ARENA/v1/PocketLockShown). Each address may ask as often in a minute as for pocket tickets (ARENA_POCKET_TICKETS_PER_MINUTE). A census seat signs its ask (`asker`: over this seat, the round, the player and its time, ARENA/v1/PocketLockedAsk, at most two minutes old) and has 1,200 a minute of its own.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none\n\nReturns: 200 JSON {ok, seat, amountMsat, sig, lock?, lockSig?}; 400; 409 with why (untilMs before the entry close); 429\n\nSource: `packages/arena-node/src/server.js` line 20316.",
     "operationId": "post_pocket_locked",
     "requestBody": {
      "required": true,
-     "description": "{round, player (64 hex each), shown (optional: {seat, amountMsat, sig, lock})}, 32 KiB at most.",
+     "description": "{round, player (64 hex each), shown (optional: {seat, amountMsat, sig, lock, lockSig}), asker (optional: {seat, atMs, sig})}, 32 KiB at most.",
      "content": {
       "application/json": {
        "schema": {}
@@ -11045,7 +11045,7 @@
     },
     "responses": {
      "200": {
-      "description": "{ok:true, seat, amountMsat, sig, lock?}: lock is the entry and the lock fields the amount rests on.",
+      "description": "{ok:true, seat, amountMsat, sig, lock?, lockSig?}: lock is the entry and the lock fields the amount rests on, lockSig this seat's signature over them.",
       "content": {
        "application/json": {}
       }
@@ -11057,7 +11057,7 @@
       }
      },
      "429": {
-      "description": "{ok:false, why}: too many asks from this address.",
+      "description": "{ok:false, why, againMs}: too many asks from this seat or address; ask again after againMs.",
       "content": {
        "application/json": {}
       }
@@ -11072,7 +11072,7 @@
      "Players"
     ],
     "summary": "[signed] Ask a seat to sign a pocket ticket",
-    "description": "A pocket ticket (protocol 42, kanban #4895): before the login page's wallet frame funds a node page's pocket for one paid entry, it asks each seat of the round to sign the ticket. A seat signs only for a paid round of protocol 42 or later that it sits on, with the entry still open, for at most the round's stake and fees, and only while the unexpired tickets it knows for that hoster (every round; the ones it signed and the ones other census seats told it of, POST /pocket-ticket-heard) plus this one stay within the hoster's bond in the round's census; past it the answer is \"this host is full, choose another\". The same ticket asked again is signed again and counted once. A hoster this seat holds a slashing SERVED_FOREIGN_FILE proof against gets no ticket. The frame funds only against a threshold of the round's seats. Below 42: refused with belowVersion.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the player's BIP-340 signature (the entry's round key) over the ticket id\n\nReturns: 200 JSON {ok, ticket, id, seat, sig}; 400 malformed or unsigned; 404 no such round; 409 {ok:false, full?, belowVersion?, why}; 503 census not readable yet\n\nSource: `packages/arena-node/src/server.js` line 13132.",
+    "description": "A pocket ticket (protocol 42, kanban #4895): before the login page's wallet frame funds a node page's pocket for one paid entry, it asks each seat of the round to sign the ticket. A seat signs only for a paid round of protocol 42 or later that it sits on, with the entry still open, for at most the round's stake and fees, and only while the unexpired tickets it knows for that hoster (every round; the ones it signed and the ones other census seats told it of, POST /pocket-ticket-heard) plus this one stay within the hoster's bond in the round's census; past it the answer is \"this host is full, choose another\". The same ticket asked again is signed again and counted once. A hoster this seat holds a slashing SERVED_FOREIGN_FILE proof against gets no ticket, and neither does a round key with a lock in that round whose entry it did not sign. The frame funds only against a threshold of the round's seats. Below 42: refused with belowVersion.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the player's BIP-340 signature (the entry's round key) over the ticket id\n\nReturns: 200 JSON {ok, ticket, id, seat, sig}; 400 malformed or unsigned; 404 no such round; 409 {ok:false, full?, belowVersion?, why}; 503 census not readable yet\n\nSource: `packages/arena-node/src/server.js` line 13132.",
     "operationId": "post_pocket_ticket",
     "requestBody": {
      "required": true,
@@ -11106,7 +11106,7 @@
      "Nodes"
     ],
     "summary": "[signed] Hear of a pocket ticket another seat signed",
-    "description": "A pocket ticket another census seat signed (protocol 42, spec ruling #5239): every seat that signs a ticket tells every census seat, so each counts the hoster's tickets of all committees against the same bond. A told ticket counts here once two census seats other than the hoster told it; one that has expired or runs more than 7 days is refused.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the telling seat's BIP-340 signature over the ticket id; the seat must be in the census this node reads and not the hoster\n\nReturns: 200 JSON {ok, id, seats, fresh}; 400 malformed; 409 {ok:false, why}\n\nSource: `packages/arena-node/src/server.js` line 13192.",
+    "description": "A pocket ticket another census seat signed (protocol 42, spec ruling #5239): every seat that signs a ticket tells every census seat, so each counts the hoster's tickets of all committees against the same bond. A told ticket counts here once two census seats other than the hoster told it; one that has expired or runs more than 7 days is refused. With `playerSig`, the player's own signature over the ticket id, this seat also takes no paid entry of that round key without the key's signature (POST /entry).\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the telling seat's BIP-340 signature over the ticket id; the seat must be in the census this node reads and not the hoster\n\nReturns: 200 JSON {ok, id, seats, fresh}; 400 malformed; 409 {ok:false, why}\n\nSource: `packages/arena-node/src/server.js` line 13192.",
     "operationId": "post_pocket_ticket_heard",
     "requestBody": {
      "required": true,
@@ -15619,11 +15619,11 @@
      "Players"
     ],
     "summary": "[signed] Claim stakes back from a slashed node",
-    "description": "A player's claim on a SERVED_FOREIGN_FILE slash (protocol 42, kanban #4894, #4895). The claim is one pocket ticket of a 42+ round at the slashed node, live at the offence time (issued by it, expiring after it), signed by the ticket's player key - the claim key, made and kept in the login page's wallet frame and never handed to the node page - sent within 30 days of the slash's confirmation (the median time of the slash marker's block). The claim's time is this seat's own clock or a census seat's signed stamp, never the claimant's number. payTo must be a standard output script (P2PKH, P2SH, P2WPKH, P2WSH, P2TR). It is worth the ticket's amount less what the player locked in the round, as a threshold of the round's seats signed it (`locked`, from POST /pocket-locked; of two such statements the larger amount counts). A claim without one is kept, but it waits: the seats gather the statement, and until they have it the claim is in no payout (`waits`). A claim still waiting when the window ends is left out; three silent seats of a seven-seat round are enough for that. One claim per ticket; a new claim is passed to the other census seats. Claims are paid at once in the order they came, each in full, while the bond covers them (a payout every 6 blocks); a claim the bond cannot cover waits, with every later one, and at the window's end the waiting claims share what is left pro rata; the rest goes to the reserves (spec ruling #5239, rule 'in-order'). No one is rewarded for the proof. payTo is an output script in hex.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the ticket's player key's BIP-340 signature over (slash id, payTo) - the player key is the claim key (ruling on kanban #5092); the ticket stands under a threshold of its round's seats\n\nReturns: 201 JSON {ok, ticket, stakeMsat, rule, waits?} when new, 200 when held already; 400; 409 with why; 503 census not readable yet\n\nSource: `packages/arena-node/src/server.js` line 19303.",
+    "description": "A player's claim on a SERVED_FOREIGN_FILE slash (protocol 42, kanban #4894, #4895). The claim is one pocket ticket of a 42+ round at the slashed node, live at the offence time (issued by it, expiring after it), signed by the ticket's player key - the claim key, made and kept in the login page's wallet frame and never handed to the node page - sent within 30 days of the slash's confirmation (the median time of the slash marker's block). The claim's time is this seat's own clock or a census seat's signed stamp, never the claimant's number. payTo must be a standard output script (P2PKH, P2SH, P2WPKH, P2WSH, P2TR). It is worth the ticket's amount less what the player locked in the round, as a threshold of the round's seats signed it (`locked`, from POST /pocket-locked; of two such statements the larger amount counts). A claim without one is kept, but it waits: the seats gather the statement, and until they have it the claim is in no payout (`waits`). A claim still waiting when the window ends is left out; three silent seats of a seven-seat round are enough for that. Where some seats that hold the bond cannot tell which seats the round had, the claim is paid once as many of them as a payout takes said it stands (`words`), and is in no payout before; it holds up no other claim. One claim per ticket; a new claim is passed to the other census seats. Claims are paid at once in the order they came, each in full, while the bond covers them (a payout every 6 blocks); a claim the bond cannot cover waits, with every later one, and at the window's end the waiting claims share what is left pro rata; the rest goes to the reserves (spec ruling #5239, rule 'in-order'). No one is rewarded for the proof. payTo is an output script in hex.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the ticket's player key's BIP-340 signature over (slash id, payTo) - the player key is the claim key (ruling on kanban #5092); the ticket stands under a threshold of its round's seats\n\nReturns: 201 JSON {ok, ticket, stakeMsat, rule, waits?, word?} when new, 200 when held already; 400; 409 with why; 503 census not readable yet\n\nSource: `packages/arena-node/src/server.js` line 19303.",
     "operationId": "post_slash_claim",
     "requestBody": {
      "required": true,
-     "description": "{slash (proof id, 64 hex), ticket, sigs (the seats' ticket signatures), payTo (script hex), sig (128 hex), locked (optional: {amountMsat, sigs: [{seat, sig}]})}, 64 KiB at most.",
+     "description": "{slash (proof id, 64 hex), ticket, sigs (the seats' ticket signatures), payTo (script hex), sig (128 hex), locked (optional: {amountMsat, sigs: [{seat, sig}], seating?}), seating (optional: {cert, index}, the seating certificate the signatures stand under, as GET /seating answers it; seats add it when they pass a claim on), words (optional: [{seat, sig}], the words of the bond's holders that the claim stands), word (optional, true: answer this seat's own word, {seat, sig} over the slash, the ticket and the locked amount, ARENA/v1/SlashClaimWord, if it judged the claim itself)}, 64 KiB at most.",
      "content": {
       "application/json": {
        "schema": {}
@@ -15632,7 +15632,7 @@
     },
     "responses": {
      "201": {
-      "description": "{ok:true, ticket, stakeMsat (null while it waits), rule, waits?}.",
+      "description": "{ok:true, ticket, stakeMsat (null while it waits), rule, waits?, word?}.",
       "content": {
        "application/json": {}
       }
@@ -15718,7 +15718,7 @@
      "Players"
     ],
     "summary": "What a slash pays now",
-    "description": "What the bond of a SERVED_FOREIGN_FILE slash pays now under the payout rule (kanban #4894): the claims due (rule 'in-order': in claim order, each in full, while the escrow covers it; pro rata only for the claims still waiting at the window's end), and the reserves' rest once the 30-day claims window has ended. `waiting` names the claims in no payout because the seats of their round have not signed what was locked; in the closing payout they are left out. Signed by this seat's node key.\n\nAccess: none\n\nReturns: 200 JSON {slash, rule, due:[{ticket, payTo, msat}], waiting:[{ticket, why}], reservesMsat, waitUntilMs, proRata, signer, sig}; 400; 404\n\nSource: `packages/arena-node/src/server.js` line 19308.",
+    "description": "What the bond of a SERVED_FOREIGN_FILE slash pays now under the payout rule (kanban #4894): the claims due (rule 'in-order': in claim order, each in full, while the escrow covers it; pro rata only for the claims still waiting at the window's end), and the reserves' rest once the 30-day claims window has ended. `waiting` names the claims in no payout, each with why: the seats of its round have not signed what was locked, or fewer of the bond's holders than a payout takes can tell which seats its round had. In the closing payout they are left out; for claims of the second kind it waits once, until 144 blocks after the claims window closed. With `ticket`, `claims` says how each of those claims stands here: listed (in the payout), waiting (not paid yet), left out (not paid), behind (another claim comes first), small (under the dust floor) or nothing lost; a ticket without a claim here is not in it. Signed by this seat's node key; `claims` is not part of what is signed.\n\nAccess: none\n\nReturns: 200 JSON {slash, rule, due:[{ticket, payTo, msat}], waiting:[{ticket, why}], claims:[{ticket, state}], reservesMsat, waitUntilMs, proRata, signer, sig}; 400; 404\n\nSource: `packages/arena-node/src/server.js` line 19308.",
     "operationId": "get_slash_payout",
     "parameters": [
      {
@@ -15729,11 +15729,20 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "name": "ticket",
+      "in": "query",
+      "required": false,
+      "description": "Ticket ids, 64 hex each, comma-separated, up to 64: how the claim of each stands.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
      "200": {
-      "description": "{slash, rule, due[], waiting[], reservesMsat, waitUntilMs, proRata, signer, sig}.",
+      "description": "{slash, rule, due[], waiting[], claims[]?, reservesMsat, waitUntilMs, proRata, signer, sig}.",
       "content": {
        "application/json": {}
       }
