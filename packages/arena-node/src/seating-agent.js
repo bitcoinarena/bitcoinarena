@@ -578,7 +578,17 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       refusedCerts.set(lastCanonicalKey, r);
       if (refusedCerts.size > REFUSED_CERTS_MOST) refusedCerts.delete(refusedCerts.keys().next().value);
     }
+    if (r.status === NOT_YET) readOnceJudged(rid, role);
     return r;
+  };
+  // A CERTIFICATE THIS SEAT COULD NOT JUDGE YET (kanban #6477): the one it holds is read against the drawn seats' again, over a restart too. The read waits for
+  // the draw and asks nobody before it, so a seat that was blind takes what it missed at its next tick
+  const readOnceJudged = (rid, role) => {
+    const key = `${toHex(rid)}:${role}`;
+    if (!certs.get(key) || !confirmed.has(key)) return;
+    const at = db.prepare('SELECT idx FROM seat_reseats WHERE round_id = ? AND role = ?').get(rid, role);
+    db.prepare('UPDATE seat_certs SET confirmed = 0 WHERE round_id = ? AND role = ?').run(rid, role);
+    readAgain(rid, role, at ? Number(at.idx) : null);
   };
   const keepCertOnce = (rid, role, bytes, { index = null, supersede = false, mostHoldBytes = false, from } = {}) => {
     // ONE HELD ALREADY, byte for byte, is not checked again (2026-10-12 "figure out why CPU usage so high and
@@ -1679,19 +1689,22 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       if (!k.ok) log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: the seating most drawn seats hold refused here: ${k.why}`);
       break;
     }
+    let notYet = false;
     for (const [b, x] of shown) {
       if (!x.seen || spent.has(b)) continue;
       const k = keepCert(w.t.rid, w.role, fromHex(x.cert), { index: w.index ?? null });
       if (judged && !k.ok) spent.add(b);
+      if (k.status === NOT_YET) notYet = true;
     }
-    // read on while a drawn seat gave no answer: it may hold the other seating, confirmed, and ask nobody itself
-    if (handOn(w, key, shown, answers) && most()) confirm(key);
+    // read on while a drawn seat gave no answer or did not take what it was handed: it may hold the other seating, confirmed, and ask nobody itself
+    if (handOn(w, key, shown, answers) && most() && !notYet) confirm(key);
   }
-  // WHAT A SEAT WAS HANDED (kanban #6477): `${rid}:${role}|${seat}` -> { state, tries, taken }, state the hash of all the certificates handed. They change only with a
-  // seating or a step not held before, and the same ones go to a seat once - again only while it does not take them in, HAND_TRIES times: so it ends
+  // WHAT A SEAT WAS HANDED (kanban #6477): `${rid}:${role}|${seat}` -> { state, tries, taken, atMs }, state the hash of all the certificates handed. They change only with a
+  // seating or a step not held before, and the same ones go to a seat once - again only while it does not take them in, HAND_TRIES times: so it ends. Each
+  // try waits twice as long as the one before (CONFIRM_ASK_MS first, 21 minutes in all): eight in a few seconds were over before a seat had its draw back
   const handed = new Map(), HAND_TRIES = 8;
   /** With two complete seatings of a round held: the certificates that say which stands (seatingProofs), by POST /seating, to each seat that answered (`shown`), less the one it showed.
-   * Has every drawn seat answered, or been handed them before? */
+   * Has every drawn seat answered and taken them in, or had all its tries? */
   function handOn(w, key, shown, answers) {
     const others = copiesOf(w.t.rid, w.role);
     if (!others.length) return true;
@@ -1699,9 +1712,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (held.every((c) => listOf(c) === listOf(held[0]))) return true;
     const all = seatingProofs(held).map((c) => encodeSeatingCertificate(c)), state = toHex(sha256(Buffer.concat(all)));
     for (const [b, { cert, list }] of shown) {
-      const to = `${key}|${b}`, had = handed.get(to), was = had && had.state === state ? had : { state, tries: 0, taken: false };
-      if (was.taken || was.tries >= HAND_TRIES || rests(b)) continue;
-      const now = { state, tries: was.tries + 1, taken: true };
+      const to = `${key}|${b}`, had = handed.get(to), was = had && had.state === state ? had : { state, tries: 0, taken: false, atMs: -Infinity };
+      if (was.taken || was.tries >= HAND_TRIES || rests(b) || nowMs() - was.atMs < CONFIRM_ASK_MS * 2 ** (was.tries - 1)) continue;
+      const now = { state, tries: was.tries + 1, taken: true, atMs: nowMs() };
       handed.delete(to); handed.set(to, now);
       if (handed.size > 20000) handed.delete(handed.keys().next().value);
       // the seating it did not show first: a step from a seating it does not hold yet is taken by a bound (SEATING_SIGNATURES_MOST), one between two it holds always
@@ -1716,7 +1729,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         }
       })().catch((e) => log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: ${e.message}`));
     }
-    return w.others.every((b) => answers.get(b) || (handed.get(`${key}|${b}`) || {}).state === state);
+    return w.others.every((b) => {
+      const h = handed.get(`${key}|${b}`);
+      return h && h.state === state ? h.taken || h.tries >= HAND_TRIES : !!answers.get(b);
+    });
   }
 
   /**

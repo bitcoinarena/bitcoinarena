@@ -115,7 +115,7 @@ test('#6477: nine honest seats of a census of 1,000 left out put the steps toget
   }
 });
 
-test('#6477: a seat that cannot draw the round while the steps are handed on is handed them again', async () => {
+test('#6477: a seat that cannot draw the round while the steps are handed on takes them as soon as it can', async () => {
   const BLIND = 8;
   let blind = false;
   const agentOf = (i) => (i !== BLIND ? seatingAgent : (o) => seatingAgent({ ...o, roster: { ...o.roster, committeeFor: (...a) => (blind ? { ok: false, why: 'no chain view' } : o.roster.committeeFor(...a)) } }));
@@ -129,8 +129,33 @@ test('#6477: a seat that cannot draw the round while the steps are handed on is 
   await net.run(200000);
   assert.deepEqual(ALL.map(net.certOf), ALL.map((i) => (i === BLIND ? L : E)));
   blind = false;
-  await net.run(560000);
+  await net.run(220000);
   assert.equal(net.certOf(BLIND), E, net.trail());
+});
+
+test('#6477: a seat that has no room for what it is handed for over a minute is handed it again, and no more once it took it', async () => {
+  const FULL = 8;
+  let full = false, refused = 0;
+  const agentOf = (i) => (o) => {
+    const a = seatingAgent(o), { keepCert } = a;
+    if (i === FULL) a.keepCert = (...args) => { if (!full) return keepCert(...args); refused++; return { ok: false, status: 429, why: 'over its budget' }; };
+    return a;
+  };
+  const net = seats({ agentOf });
+  for (const i of ALL) post(net, i, certOf(net.rid, L));
+  await net.run(130000);
+  assert.equal(net.one, L, net.trail());
+  full = true;
+  post(net, 0, certOf(net.rid, E, steps(net.rid, [0, 1, 2], L, 3)));
+  await net.run(220000);
+  assert.deepEqual(ALL.map(net.certOf), ALL.map((i) => (i === FULL ? L : E)));
+  assert.ok(refused > 8 && refused <= 8 * 8, `${refused} posts from eight seats`);
+  full = false;
+  await net.run(320000);
+  assert.equal(net.certOf(FULL), E, net.trail());
+  full = true; refused = 0;
+  await net.run(500000);
+  assert.equal(refused, 0, 'and no more once it holds it');
 });
 
 test('#6477: a signature held loose, or a copy, that the draw of now does not allow goes into no certificate', () => {
