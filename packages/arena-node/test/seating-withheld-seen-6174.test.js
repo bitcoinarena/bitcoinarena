@@ -59,13 +59,15 @@ test('#6174 a justification held here is not checked again (#5943) until its mem
   net = seats({ dishonest: { [X]: nothing, 5: (e) => ({ sig: e.sig && (e.at <= GRACE_TICK ? over(e, FIRST) : noSeen(over(e, PAST_X))) }) }, onVerify: (seat, signature, at) => checks.push({ seat, signature: toHex(signature), at }) });
   await net.run(82000);
   const held = net.dbs.get(0).prepare('SELECT justification FROM seat_sigs WHERE node = ? AND justification IS NOT NULL').all(hex[5]);
-  assert.equal(held.length, 1, net.trail());
-  const step = toHex(decodeJustification(new Uint8Array(held[0].justification)).signature);
+  // both: its justification leaves no seating held here, but seat 0 signed the second seating itself (RULED 2026-12-24, #6984 c19973, kanban #6985)
+  assert.equal(held.length, 2, net.trail());
+  const [step, second] = held.map((r) => toHex(decodeJustification(new Uint8Array(r.justification)).signature));
+  assert.equal(step, second, 'one silent step under both');
   for (const i of net.honest.filter((n) => n < 7)) {
     const at = checks.filter((c) => c.seat === i && c.signature === step).map((c) => c.at);
     assert.ok(at.some((t) => t <= 2000), `seat ${i} at ${at}`);
     assert.deepEqual(at.filter((t) => t > 2000 && t <= GRACE_TICK), [], `seat ${i} at ${at}`);
-    assert.ok(at.some((t) => t > GRACE_TICK), `seat ${i} at ${at}`);
+    assert.equal(at.filter((t) => t > GRACE_TICK).length, 1, `seat ${i} at ${at}: the second one once, then taken as held`);
   }
 });
 

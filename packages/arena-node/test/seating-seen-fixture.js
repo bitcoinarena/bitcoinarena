@@ -98,7 +98,13 @@ export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = 
     return { ...sig, signature: toHex(signSeatingBound({ roundId: rid, role: ROLE, seated: sig.seated.map(fromHex) }, signer(i), bytes)), justification: toHex(bytes) };
   };
   /** Seat `i`'s signature with its SEEN over `list` ('0124567'); `past`: { from, member }, its silent step from the seating it signed first. */
+  const signedOver = new Map();   // the same bytes each time, so signed once
   net.signOver = (i, list, past = null) => {
+    const key = JSON.stringify([i, list, past]);
+    if (!signedOver.has(key)) signedOver.set(key, signOver(i, list, past));
+    return signedOver.get(key);
+  };
+  const signOver = (i, list, past) => {
     const keys = (l) => [...l].map((k) => nodes[k].pubkey), sorted = (l) => keys(l).map(toHex).sort();
     const seenOf = (l) => signSeen({ roundId: rid, role: ROLE, seating: seatingId({ roundId: rid, role: ROLE, seated: keys(l) }), present: sorted(l).map(fromHex), leftOut: [] }, signer(i));
     const why = past ? encodeJustification({ silent: true, of: keys(past.from), present: sorted(past.from).map(fromHex), leftOut: [], member: nodes[past.member].pubkey, signature: seenOf(past.from) }) : null;

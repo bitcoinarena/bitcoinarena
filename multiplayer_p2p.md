@@ -4570,7 +4570,8 @@ justification the certificate carries for it (none: the empty string's hash).
 A seat counts another node's signature over a seating other than one it
 already holds of that node only with a justification whose chain leaves one
 held (or one held whose chain leaves this one), or when it is over a seating
-the seat itself signed *(RULED 2026-12-24, kanban #6985)*: for that seating
+the seat itself signed *(RULED 2026-12-24, kanban #6985)*, with no
+justification or with one whose chain leaves nothing held: for that seating
 only, handed on like any other it holds, while the node's other signature
 without a justification stays held as evidence. It refuses a signature whose
 justification does not stand or that does not bind it; a certificate carrying
