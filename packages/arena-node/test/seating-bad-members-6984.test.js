@@ -74,7 +74,8 @@ test('#6985 a reserve shown four valid signatures and one forged does not sign; 
 });
 
 test('#6985 a silent member and a silent first reserve: the second reserve takes the seat', async () => {
-  await ends({ dishonest: { 3: nothing, 7: nothing } }, '0124568', WAITED);
+  // two seconds past the wait: the reserve's 12 s count from the last higher-ranked signature kept, and seat 0 reads seat 6's one tick after its own
+  await ends({ dishonest: { 3: nothing, 7: nothing } }, '0124568', WAITED + 2000);
 });
 
 test('#6985 a second member goes silent once the seats left the first', async () => {
@@ -92,8 +93,22 @@ test('#6985 two members each hand their signature to one other seat as the grace
 });
 
 // A MEMBER THAT SHOWS SOME SEATS ANOTHER FIRST SIGNATURE: they come to hold its real one too, and all go the same way
-test('#6985 a member shows some seats a first signature over itself alone, and another is silent: one certificate', async () => {
-  await ends((net) => ({ dishonest: { 5: (e) => ({ sig: e.asker > 1 ? net().signOver(5, '5') : e.at >= 10000 ? e.sig : null }), 6: nothing } }), '0123478', WAITED);
+// RULED 2026-12-24 (#6984 c19973): a second signature without a justification counts over a seating the seat itself signed, and over no other
+test('#6984 c19973: a member shows three seats a first signature over itself alone, the others its true one, with and without a silent member: all hold the true one and one certificate; a second one over a list the seat did not sign counts for nothing', async () => {
+  for (const [silent, seated, by] of [[{}, '0123456', 14000], [{ 6: nothing }, '0123478', WAITED]]) {
+    const shows = (net) => (e) => {
+      if (e.at >= 20000) return { sig: net().signOver(5, '1234578') };
+      return { sig: [2, 3, 4].includes(e.asker) ? net().signOver(5, '5') : e.at >= 10000 ? e.sig : null };
+    };
+    const net = await ends((n) => ({ dishonest: { 5: shows(n), ...silent } }), seated, by);
+    for (const i of [0, 1, 2, 3, 4]) {
+      const kept = net.dbs.get(i).prepare('SELECT seated FROM seat_sigs WHERE role = ? AND node = ?').all(ROLE, hex[5]).map((r) => JSON.parse(r.seated).map((k) => hex.indexOf(k)).join(''));
+      // a certificate of the first seating carries the true one
+      assert.ok(kept.includes('0123456') || net.certOf(i) === '0123456', `seat ${i} keeps ${kept}`);
+      assert.equal(kept.includes('5'), i > 1, `seat ${i} keeps ${kept}: the other first one stays`);
+      assert.ok(!kept.includes('1234578'), `seat ${i} keeps ${kept}`);
+    }
+  }
 });
 
 test('#6985 two members each show other seats a first signature over themselves alone: the first seating stands, no honest member is left', async () => {
