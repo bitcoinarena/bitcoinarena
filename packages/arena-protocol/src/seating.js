@@ -360,6 +360,24 @@ export function encodeSeatingCertificate({ roundId, role, seated, signatures, se
   if (carriesPresigs) w.vec([...presigs].sort(presigOrder), (x, ww) => { ww.bytes32(x.nodePubkey); ww.bytes32(x.txid); ww.u32(x.vout); ww.bytes(x.signature, 65); });
   return w.finish();
 }
+/** The round and role a certificate names, read without the rest of it. */
+export function seatingNamed(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_SEATING) throw new Error('that is not a SEATING');
+  if (!speaksVersion(r.u16())) throw new Error('a SEATING of another protocol version');
+  const roundId = r.bytes32(), role = roleOfSeat(r.u8());
+  if (!role) throw new Error('a SEATING for no role');
+  return { roundId, role };
+}
+/** The length of encodeSeatingCertificate(c), counted and not written. */
+export function seatingBytes({ seated, signatures, seen = null, justifications = null, presigs = null }) {
+  const sum = (list, of) => (list || []).reduce((n, x) => n + of(x), 2), key = () => 32, signed = () => 96;
+  const step = (j) => sum(j.of, key) + sum(j.silent ? j.present : j.seated, key) + 129 + (j.silent ? sum(j.leftOut, key) : 0) + (j.prior ? 64 : 0);
+  const body = 36 + sum(seated, key) + sum(signatures, signed);
+  const lists = seen ? sum(seen, (g) => sum(g.present, key) + sum(g.leftOut, key) + sum(g.signatures, signed)) : 0;
+  const why = (justifications || []).length || (presigs || []).length ? sum(justifications, (x) => justificationChain(x.justification).reduce((n, j) => n + step(j), 32)) : 0;
+  return body + lists + why + ((presigs || []).length ? sum(presigs, () => 133) : 0);
+}
 export function decodeSeatingCertificate(bytes) {
   const r = new Reader(bytes);
   if (r.u8() !== TYPE_SEATING) throw new Error('that is not a SEATING');
@@ -494,33 +512,54 @@ export function seatingSteps(c, held) {
   const among = between(listsOf(held));
   return new Set((c.justifications || []).flatMap((x) => [...stepsOf(listOf(c.seated), x.justification)].filter(among).map((s) => `${toHex(x.nodePubkey)}|${s}`)));
 }
-/** Each member's signatures { x, why, steps } in `copies` of one seating, less those whose steps another of its signatures carries. The set does not depend on their order. */
+/**
+ * Each member's signatures { k, x, why, steps, of: the copy } in `copies` of one seating, less those whose steps another of its signatures carries. The set
+ * does not depend on their order. ONE SIGNATURE OF EACH SEATED KEY in a copy, the last, as verifySeating reads it: a copy padded with thousands costs no more.
+ */
 function signaturesOf(copies) {
   const out = new Map(copies[0].seated.map((k) => [toHex(k), []]));
-  for (const c of copies) {
-    const justified = new Map((c.justifications || []).map((x) => [toHex(x.nodePubkey), x]));
-    for (const x of c.signatures) {
-      const k = toHex(x.nodePubkey), mine = out.get(k), why = justified.get(k) || null, steps = stepsOf(listOf(c.seated), why && why.justification);
-      if (!mine || mine.some((y) => holdsAll(steps, y.steps))) continue;
-      out.set(k, [...mine.filter((y) => !holdsAll(y.steps, steps)), { x, why, steps }]);
+  for (const of of copies) {
+    const last = (list) => new Map((list || []).map((x) => [toHex(x.nodePubkey), x])), signed = last(of.signatures), justified = last(of.justifications), list = listOf(of.seated);
+    for (const [k, mine] of out) {
+      const x = signed.get(k);
+      if (!x) continue;
+      const why = justified.get(k) || null, steps = stepsOf(list, why && why.justification);
+      if (!mine.some((y) => holdsAll(steps, y.steps))) out.set(k, [...mine.filter((y) => !holdsAll(y.steps, steps)), { k, x, why, steps, of }]);
     }
   }
   return out;
 }
 /**
+ * CAN CERTIFICATE `c`'S STEPS STAND BY THEIR COUNTS ALONE? Asked before a list is read: at most one justification for each seated key, and no seating in a
+ * step as long as two of this one. A seating that stands seats more than half of the slots (seatedThreshold), and none seats more than the slots.
+ */
+function stepsInBounds({ seated, justifications }) {
+  const list = justifications || [], most = 2 * seated.length;
+  return list.length <= seated.length && list.every((x) => justificationChain(x.justification).every((s) => s.of.length < most && (s.silent || s.seated.length < most)));
+}
+const seenKeys = (c) => (c.seen || []).reduce((n, g) => n + g.present.length + g.leftOut.length, 0);
+/**
  * OF ONE MEMBER'S SIGNATURES OVER ONE SEATING, HOW MANY ARE KEPT for steps from seatings nobody holds yet. An honest member signs a seating once. Past this
  * a signature is taken only for a step between seatings held.
  */
 export const SEATING_SIGNATURES_MOST = 4;
+/** SEEN lists of more keys than this in all are given up for some of half their length at most: a member that pads its own once does not fix the size. */
+const SEEN_KEYS_LARGE = 512;
 /**
  * WHAT CERTIFICATE `c` SAYS THAT `held` DOES NOT: 2, a seating none of them is of, or a step between their seatings; 1, only a step to or from a seating
- * nobody holds yet, which counts once that one comes; 0, nothing.
+ * nobody holds yet, which counts once that one comes, or much shorter SEEN lists; 0, nothing, or steps that cannot stand (stepsInBounds). `c` is not checked
+ * yet: each of its keys is read a fixed number of times at most.
  */
 export function seatingBrings(c, held) {
-  const list = listOf(c.seated), copies = held.filter((x) => listOf(x.seated) === list);
+  const long = held.filter((x) => x.seated.length === c.seated.length);
+  if (!long.length) return 2;
+  const list = listOf(c.seated), copies = long.filter((x) => listOf(x.seated) === list);
   if (!copies.length) return 2;
+  if (!stepsInBounds(c)) return 0;
+  const shortest = Math.min(...copies.map(seenKeys));
   const known = new Set(held.flatMap((x) => [...seatingSteps(x, held)]));
   if ([...seatingSteps(c, held)].some((s) => !known.has(s))) return 2;
+  if (shortest > SEEN_KEYS_LARGE && 2 * seenKeys(c) <= shortest) return 1;
   const kept = signaturesOf(copies);
   return [...signaturesOf([c])].some(([k, sigs]) => kept.get(k).length < SEATING_SIGNATURES_MOST && sigs.some((x) => !kept.get(k).some((y) => holdsAll(x.steps, y.steps)))) ? 1 : 0;
 }
@@ -548,31 +587,53 @@ export function seatingLater(rank, a, b, held = [a, b]) {
   if (!part(x, y) && !part(y, x) && (seatingBefore(rank, y, x) || seatingBefore(rank, x, y))) return seatingBefore(rank, y, x);
   return seatingIdBelow(toHex(seatingId(a)), toHex(seatingId(b)));
 }
-/** THE SEATING THAT STANDS among the decoded 22 certificates `held`: the later of every pair; where three or more go round in a circle, the lowest list hash. */
-export function seatingStanding(rank, held) {
+/** THE SEATING THAT STANDS among the decoded 22 certificates `held`: the later of every pair; where three or more go round in a circle, the lowest list hash.
+ * `said`: all that is held, signatures without a certificate too. */
+export function seatingStanding(rank, held, said = held) {
   const one = [...new Map(held.map((c) => [listOf(c.seated), c])).values()];
-  return one.find((a) => one.every((b) => a === b || seatingLater(rank, a, b, held)))
+  return one.find((a) => one.every((b) => a === b || seatingLater(rank, a, b, said)))
     || one.reduce((a, b) => (seatingIdBelow(toHex(seatingId(b)), toHex(seatingId(a))) ? b : a));
 }
 /**
- * THE CERTIFICATES THAT CARRY EVERY STEP `copies` (certificates of one seating, the first complete) do, a seating not in `held` at the other end or not. The
- * first has each member's signature with the most steps between seatings of `held`, the next one its next signature, if it signed twice. Every signature
- * binds its own justification, so a certificate stands with either. A copy without SEEN is a signature held loose: it is taken in, never answered.
+ * THE CERTIFICATES THAT CARRY EVERY STEP `copies` (certificates of one seating) do, a seating not in `held` at the other end or not. The first has each
+ * member's signature with the most steps between seatings of `held`, the next one its next signature, if it signed twice. Every signature binds its own
+ * justification, so a certificate stands with either. A copy without SEEN is a signature held loose: it is taken in, never answered.
+ * NONE IS MADE THAT DOES NOT FIT (`fits`, kanban #6617): the SEEN is the shortest a copy has, the smaller justifications go in first, and a signature that
+ * fits no more stays in the copy it came in, which stands beside them as it came. One held loose is then in no certificate.
  */
-export function seatingCopies(copies, held) {
-  const among = between(listsOf(held)), counts = (x) => [...x.steps].filter(among), text = (x) => [...x.steps].sort().join();
-  const kept = [...signaturesOf(copies).values()].map((sigs) => {
+export function seatingCopies(copies, held, fits = () => true) {
+  const among = between(listsOf(held)), counts = (x) => [...x.steps].filter(among).length, text = (x) => [...x.steps].sort().join();
+  const size = (x) => (x.why ? seatingBytes({ seated: [], signatures: [], justifications: [x.why] }) : 0);
+  const kept = [...signaturesOf(copies).values()].flatMap((sigs) => {
     const known = new Set();
-    return sigs.sort((a, b) => counts(b).length - counts(a).length || a.steps.size - b.steps.size || (text(a) < text(b) ? -1 : 1)).filter((x, i) => {
-      const adds = counts(x).some((s) => !known.has(s));
-      for (const s of counts(x)) known.add(s);
+    return sigs.sort((a, b) => counts(b) - counts(a) || a.steps.size - b.steps.size || (text(a) < text(b) ? -1 : 1)).filter((x, i) => {
+      const steps = [...x.steps].filter(among), adds = steps.some((s) => !known.has(s));
+      for (const s of steps) known.add(s);
       return adds || i < SEATING_SIGNATURES_MOST;
-    });
-  });
-  return Array.from({ length: Math.max(...kept.map((sigs) => sigs.length)) }, (_, i) => {
-    const row = kept.map((sigs) => sigs[i] || sigs[0]), why = row.flatMap((x) => x.why || []);
-    return { ...copies[0], signatures: row.map((x) => x.x), justifications: why.length ? why : null };
-  });
+    }).map((x, i) => ({ ...x, i }));
+  }).sort((a, b) => a.i - b.i || Number(counts(b) > 0) - Number(counts(a) > 0) || size(a) - size(b));
+  const made = ({ c, at }) => {
+    const row = c.seated.map((k) => at.get(toHex(k))), why = row.flatMap((x) => x.why || []);
+    return { ...c, signatures: row.map((x) => x.x), justifications: why.length ? why : null };
+  };
+  // a row { c, at: member -> its signature in it, set: the members whose signature stays }
+  const asItCame = (c) => ({ c, at: new Map([...signaturesOf([c])].map(([k, [x]]) => [k, x])), set: new Set() });
+  const rows = [asItCame(copies.filter((c) => c.seen).reduce((a, b) => (seenKeys(b) < seenKeys(a) ? b : a)))];
+  for (const x of kept) {
+    const there = rows.find((r) => holdsAll(x.steps, r.at.get(x.k).steps));
+    if (there) { there.set.add(x.k); continue; }
+    const put = (r) => {
+      const at = new Map(r.at).set(x.k, x);
+      if (r.set.has(x.k) || !fits(made({ c: r.c, at }))) return false;
+      r.at = at; r.set.add(x.k);
+      return true;
+    };
+    if (rows.some(put)) continue;
+    const next = { ...rows[0], set: new Set() };
+    if (put(next)) rows.push(next);
+    else if (x.of.seen) rows.push({ ...asItCame(x.of), set: new Set(rows[0].at.keys()) });
+  }
+  return rows.map(made);
 }
 /** Of the certificates `held`, those that say which seating stands: one of each seating, and one more for each step between them that those before it lack. */
 export function seatingProofs(held) {
@@ -595,7 +656,8 @@ export const certificateLists = ({ seen, justifications }) => [...(seen || []), 
  * left out only nodes the census left out. `drawn` and `out`: anything with has(key hex). Lists of keys, hex or bytes.
  */
 export function listsOfRound(lists, drawn, out) {
-  const only = (keys, of) => { const hex = keys.map((k) => (typeof k === 'string' ? k : toHex(k))); return new Set(hex).size === hex.length && hex.every(of); };
+  // it ends at the first key that is none: a list of thousands is not read to its end
+  const only = (keys, of) => { const read = new Set(); return keys.every((k) => { const hex = typeof k === 'string' ? k : toHex(k); return !read.has(hex) && !!read.add(hex) && of(hex); }); };
   return lists.every((l) => only(l.present, (k) => drawn.has(k) || out.has(k)) && only(l.leftOut, (k) => out.has(k)));
 }
 

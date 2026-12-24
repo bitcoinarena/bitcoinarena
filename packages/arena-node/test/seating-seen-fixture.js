@@ -43,7 +43,7 @@ export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = 
     if (u.pathname === '/presents') { const r = a.takePresents(await body()); return json(r, r.ok ? 201 : 400); }
     if (u.pathname === '/seating') {
       if (dishonest[to] || dishonest[from]) return json({ ok: true }, 201);
-      const b = await body(), r = a.keepCert(rid, decodeSeatingCertificate(b).role, b); return json(r, r.ok ? 201 : 409);
+      const b = await body(), r = a.keepCert(rid, decodeSeatingCertificate(b).role, b); return json(r, r.ok ? 201 : r.status || 409);
     }
     if (u.pathname !== '/seating-batch') return json({}, 404);
     const j = JSON.parse(a.batchJsonOf(u.searchParams.get('rounds').split(',')));

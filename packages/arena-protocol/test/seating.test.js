@@ -8,7 +8,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { drawnForRole } from '../src/sortition.js';
 import { signPresent, verifyPresent, decodePresent, seatedFrom, signSeating, encodeSeatingCertificate, verifySeating,
   seatingEquivocation, seatingCloseMs, seatedThreshold, seatingId, signSeen, decodeSeatingCertificate, seatingSignedTwice, verifyJustification,
-  encodeJustification, decodeJustification, signSeatingBound, seatingSignedId, justificationHash, seatingBrings, seatingCopies, seatingLater, seatingMoved, seatingProofs, seatingStanding, SEATING_SIGNATURES_MOST, listsOfRound, certificateLists } from '../src/seating.js';
+  encodeJustification, decodeJustification, signSeatingBound, seatingSignedId, justificationHash, seatingBrings, seatingBytes, seatingNamed, seatingCopies, seatingLater, seatingMoved, seatingProofs, seatingStanding, SEATING_SIGNATURES_MOST, listsOfRound, certificateLists } from '../src/seating.js';
 import { toHex } from '../src/hash.js';
 
 const nodes = Array.from({ length: 9 }, (_, i) => { const secret = new Uint8Array(32).fill(i + 1); return { secret, pubkey: schnorr.getPublicKey(secret) }; });
@@ -417,6 +417,47 @@ test('kanban #6477: a step from a seating not held is kept and counts once that 
   assert.deepEqual([seatingBrings(copyOf(E, [0], at(0, 1, 3, 4, 6), drawn[3]), kept), seatingBrings(copyOf(E, [4], at(0, 1, 3, 4, 6), drawn[3]), kept)], [0, 1], 'member 0 is told no more, member 4 is');
   const all = seatingCopies([...kept, ...first], [...kept, l]);
   assert.deepEqual([all.length, seatingProofs([l, ...all]).length, standing(l, ...all)], [SEATING_SIGNATURES_MOST, 2, hexes(E)], 'the step from L is in the first, and only that one is handed on');
+});
+
+test('kanban #6477: a certificate\'s length is counted as it is written, and its round and role are read without the rest', () => {
+  const all = at(0, 1, 2, 3, 4, 5, 6), step = silent(E, drawn[0], drawn[4]), chain = { ...step, prior: { signature: new Uint8Array(64), justification: { of: L, seated: E, member: drawn[1], signature: new Uint8Array(64), bound: new Uint8Array(32) } } };
+  const c = decodeSeatingCertificate(cert22(all)), why = [{ nodePubkey: drawn[0], justification: chain }, { nodePubkey: drawn[1], justification: { ...step, leftOut: [new Uint8Array(32)] } }];
+  const presigs = [0, 1].map((vout) => ({ nodePubkey: drawn[0], txid: new Uint8Array(32), vout, signature: new Uint8Array(65) }));
+  for (const x of [decodeSeatingCertificate(cert(all)), c, { ...c, justifications: why }, { ...c, presigs }, { ...c, justifications: why, presigs }]) {
+    const bytes = encodeSeatingCertificate(x);
+    assert.equal(seatingBytes(x), bytes.length);
+    assert.deepEqual(seatingNamed(bytes), { roundId, role: 'game' });
+  }
+  assert.throws(() => seatingNamed(new Uint8Array(40)), /not a SEATING/);
+});
+
+/** `list` that counts each key read from it. */
+const countedList = (list, seen) => new Proxy(list, { get: (t, k) => { if (typeof k === 'string' && /^\d+$/.test(k)) seen.n++; return Reflect.get(t, k); } });
+
+test('kanban #6477: a copy not checked yet is compared at a cost its padding does not raise', () => {
+  const l = copyOf(L), e = copyOf(E), step = copyOf(E, [1], L, drawn[3]), read = { n: 0 };
+  const padded = { ...step, signatures: [...step.signatures, ...Array.from({ length: 5000 }, () => step.signatures[1])] };
+  const from = (of) => ({ ...padded, justifications: [{ ...step.justifications[0], justification: { ...step.justifications[0].justification, of: countedList(of, read) } }] });
+  assert.deepEqual([seatingBrings(from(Array.from({ length: 16000 }, () => drawn[0])), [l, e]), read.n], [0, 0], 'a step from a seating of thousands is not read');
+  assert.equal(seatingBrings(from(L), [e]), 1);
+  const once = read.n;
+  read.n = 0;
+  assert.equal(seatingBrings({ ...from(L), signatures: step.signatures }, [e]), 1);
+  assert.equal(read.n, once, 'five thousand signatures of one key cost what one does');
+  assert.ok(once <= 4 * L.length, `${once} reads of a list of ${L.length}`);
+  assert.equal(seatingBrings({ ...step, justifications: Array.from({ length: 8 }, () => step.justifications[0]) }, [l, e]), 0, 'more justifications than seats');
+  read.n = 0;
+  assert.equal(listsOfRound([{ present: countedList([drawn[0], new Uint8Array(32), ...Array.from({ length: 16000 }, () => drawn[1])], read), leftOut: [] }], new Set(drawn.map(toHex)), new Set()), false);
+  assert.equal(read.n, 2, 'it ends at the first key of no node');
+});
+
+test('kanban #6477: certificates made under a limit keep every step, and none passes it', () => {
+  const l = copyOf(L), copies = [0, 1, 2, 5].map((i) => copyOf(E, [i], L, drawn[3])), held = [l, ...copies], most = seatingBytes(copies[0]) + 40;
+  const kept = seatingCopies(copies, held, (c) => seatingBytes(c) <= most);
+  assert.equal(kept.length, 4);
+  for (const c of kept) { assert.ok(seatingBytes(c) <= most); assert.equal(verifySeating(encodeSeatingCertificate(c), check22).ok, true); }
+  assert.deepEqual(hexes(kept.flatMap((c) => c.justifications.map((x) => x.nodePubkey))), hexes(at(0, 1, 2, 5)));
+  assert.deepEqual(standing(...kept, l), hexes(E));
 });
 
 test('kanban #6477: two seatings neither of which comes before the other, signed with no justification, name who signed both', () => {
