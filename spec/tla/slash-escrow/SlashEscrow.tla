@@ -14,8 +14,8 @@ CONSTANTS
   Drops,       \* proofs whose slash the mempool may drop; together at most MaxDrops times
   MaxDrops,
   Peers,       \* a dropped slash may still be mined, by a peer that kept it
-  Loss,        \* "never", "lost" (the state file), "unlisted" (the same while N's escrow is unspent, and no seat lists N after it) or "copy" (an older copy is
-               \* put back): once
+  Loss,        \* once: "never", "lost" (the state file), "copy" (an older copy is put back), or the state file while the escrow of bond 1 is unspent, and no seat lists
+               \* the proof of its slash any more: "unlisted" (N, for good), "payer" (P, and it may be listed again at any time) or "back" (P, and it is within the day)
   LateLoss     \* a slash over 30 days old is older than the 35 days of blocks the service reads after a loss, too
 
 VARIABLES
@@ -52,11 +52,11 @@ NoTx == [p |-> "-", n |-> 0]
 Tx(p, n) == [p |-> p, n |-> n]
 
 \* k: "none", "posted" (its slash took the bond) or "closed". pays: players are counted under it. claim: P's players are paid from it.
-\* gone: its escrow was spent and the state does not say for whom. stage: the escrow's spend
-NoRow == [k |-> "none", n |-> 0, pays |-> FALSE, claim |-> FALSE, gone |-> FALSE, stage |-> "none"]
+\* gone: its escrow was spent and the state does not say for whom. unl: taken up with its proof not read. stage: the escrow's spend
+NoRow == [k |-> "none", n |-> 0, pays |-> FALSE, claim |-> FALSE, gone |-> FALSE, unl |-> FALSE, stage |-> "none"]
 NoInt == [n |-> 0, pays |-> FALSE]
-Empty == [row |-> [p \in All |-> NoRow], int |-> [p \in All |-> NoInt]]
-Fresh == [chain |-> [b \in Bonds |-> NoTx], compared |-> FALSE, unset |-> [p \in All |-> "no"], rest |-> {}, queue |-> <<>>]
+Empty == [row |-> [p \in All |-> NoRow], int |-> [p \in All |-> NoInt], day |-> "no"]
+Fresh == [chain |-> [b \in Bonds |-> NoTx], compared |-> FALSE, unset |-> [p \in All |-> "no"], rest |-> {}, absent |-> FALSE, queue |-> <<>>]
 NoCur == [taken |-> "-", own |-> FALSE, spent |-> FALSE, n |-> 0, pays |-> FALSE]
 
 Init ==
@@ -77,8 +77,9 @@ Landed(t) == LET b == Bond(t.p) IN pool[b] = t \/ blk[b] = t
 EscrowSeen(p, n) == Landed(Tx(p, n)) /\ ~spent[Bond(p)]
 
 \* ---- the outside
-Unlisted == Loss = "unlisted" /\ losses = 1
-Come(p) == /\ p \in All \ came /\ ~(Unlisted /\ p = "N") /\ came' = came \cup {p}
+Away == IF Loss = "unlisted" THEN "N" ELSE "P"
+Unlisted == Loss \in {"unlisted", "payer", "back"} /\ losses = 1
+Come(p) == /\ p \in All \ came /\ ~(Unlisted /\ Loss = "unlisted" /\ p = "N") /\ came' = came \cup {p}
            /\ due' = (due \/ p = "Q" \/ (p = "P" /\ ~Puppet /\ 1 \notin aged))
            /\ UNCHANGED <<inside, pool, blk, peers, aged, spent, ledger, drops>>
 Mine(b) == /\ pool[b] # NoTx /\ blk' = [blk EXCEPT ![b] = pool[b]] /\ pool' = [pool EXCEPT ![b] = NoTx]
@@ -89,9 +90,12 @@ Drop(b) == /\ pool[b].p \in Drops /\ drops < MaxDrops /\ drops' = drops + 1
 PeersMine(t) == /\ Peers /\ ~InBlock(Bond(t.p)) /\ peers' = peers \ {t}
                 /\ blk' = [blk EXCEPT ![Bond(t.p)] = t] /\ pool' = [pool EXCEPT ![Bond(t.p)] = NoTx]
                 /\ UNCHANGED <<inside, came, due, aged, spent, ledger, drops>>
-\* 30 days pass: longer than the few passes a listed proof needs, but for P where nobody lists N: it waits for just this
+\* 30 days pass: longer than the few passes a listed proof needs, but for a bond whose slash nobody lists: that waits for just this
 Age(b) == /\ InBlock(b) /\ b \notin aged /\ (due => Paid \/ Gone \/ Unlisted)
           /\ aged' = aged \cup {b} /\ UNCHANGED <<inside, came, due, pool, blk, peers, spent, ledger, drops>>
+\* a day passes since the first pass that did not find the proof listed. The state keeps when that was, and the chain's clock does the rest
+Day == /\ st.day = "open" /\ ~(Loss = "back" /\ "P" \notin came)
+       /\ st' = [st EXCEPT !.day = "over"] /\ UNCHANGED <<outside, copy, pc, mem, cur, due, bounds>>
 
 \* ---- a stop, and what may happen to the state file while the service is down
 Down == pc' = "idle" /\ mem' = Fresh /\ cur' = NoCur /\ UNCHANGED <<pool, blk, peers, aged, spent, ledger, due, fails, drops>>
@@ -100,7 +104,7 @@ Keep == Loss = "copy" /\ losses = 0 /\ copy = Empty /\ st # Empty /\ copy' = st 
 Reload(s) == /\ losses = 0 /\ losses' = 1
              /\ st' = s /\ copy' = Empty /\ Down /\ UNCHANGED stops
 Lose == \/ Loss = "lost" /\ st # Empty /\ Reload(Empty) /\ UNCHANGED came
-        \/ Loss = "unlisted" /\ blk[1].p = "N" /\ ~spent[1] /\ Reload(Empty) /\ came' = came \ {"N"}
+        \/ Loss \in {"unlisted", "payer", "back"} /\ blk[1].p = Away /\ ~spent[1] /\ Reload(Empty) /\ came' = came \ {Away}
         \/ Loss = "copy" /\ copy # Empty /\ Reload(copy) /\ UNCHANGED came
 
 \* ---- the service: one action is at most one write of the state file or one transaction sent
@@ -174,10 +178,13 @@ List ==
   /\ UNCHANGED kept
   /\ pc = "resume" /\ mem.queue = <<>>
   /\ LET checked == Checked(st, mem.chain)
-         s == IF mem.compared THEN checked ELSE Marked(checked, mem.chain)
+         known == IF mem.compared THEN checked ELSE Marked(checked, mem.chain)
+         \* one taken up is listed again, its escrow neither claimed nor being spent: it is read after all
+         again(p) == Rule # "final" /\ p \in came /\ known.row[p].unl /\ ~known.row[p].claim /\ known.row[p].stage = "none"
+         s == [known EXCEPT !.row = [p \in All |-> IF again(p) THEN NoRow ELSE known.row[p]]]
          found == {p \in came : s.row[p].k = "none"} \ mem.rest
          lost == {p \in found : mem.chain[Bond(p)].p = p}
-     IN st' = s /\ mem' = [mem EXCEPT !.compared = TRUE, !.queue = Queue(lost) \o Queue(found \ lost)]
+     IN st' = s /\ mem' = [mem EXCEPT !.compared = TRUE, !.absent = Unlisted /\ Away \notin came, !.queue = Queue(lost) \o Queue(found \ lost)]
   /\ pc' = "queue" /\ UNCHANGED cur /\ Quiet
 
 \* handle, up to the bond: looked at again after the others, closed, not yet, or read on
@@ -280,14 +287,16 @@ Pay ==
           [] r.stage = "pending" -> stage("sent") /\ UNCHANGED <<mem, spent, ledger>>
           [] whom \notin ledger[b] -> ledger' = [ledger EXCEPT ![b] = @ \cup {whom}] /\ UNCHANGED <<st, mem, spent>>
           [] OTHER -> stage("done") /\ mem' = Popped /\ UNCHANGED <<spent, ledger>>
-\* a slash on the chain that this state does not hold and no seat lists: taken up when its hold is over, as one that paid nobody
-TakenUp(p) == /\ Rule # "nottakenup" /\ mem.chain[Bond(p)].p = p /\ st.row[p].k = "none" /\ st.int[p].n = 0 /\ p \notin came
-              /\ Bond(p) \in aged /\ ~spent[Bond(p)]
+\* unreadEscrow: a slash on the chain that this state does not hold, its hold over, its proof listed by no seat in this pass. Taken up after a day of such passes, as
+\* one that paid nobody
+Absent == /\ Rule # "nottakenup" /\ mem.absent /\ mem.chain[1].p = Away /\ st.row[Away].k = "none" /\ 1 \in aged /\ ~spent[1]
 EndPass ==
   /\ UNCHANGED kept
   /\ pc = "pay" /\ mem.queue = <<>> /\ pc' = "idle"
-  /\ st' = [st EXCEPT !.row = [p \in All |-> IF TakenUp(p) THEN [NoRow EXCEPT !.k = "posted", !.n = mem.chain[Bond(p)].n] ELSE st.row[p]]]
-  /\ mem' = [mem EXCEPT !.chain = Fresh.chain, !.rest = {}, !.unset = [p \in All |-> IF TakenUp(p) THEN "no" ELSE mem.unset[p]]]
+  /\ LET up == Absent /\ (Rule = "onepass" \/ st.day = "over")
+     IN /\ st' = IF up THEN [st EXCEPT !.row[Away] = [NoRow EXCEPT !.k = "posted", !.n = mem.chain[1].n, !.unl = TRUE], !.day = "no"]
+                 ELSE [st EXCEPT !.day = IF ~Absent THEN "no" ELSE IF st.day = "no" THEN "open" ELSE st.day]
+        /\ mem' = [mem EXCEPT !.chain = Fresh.chain, !.rest = {}, !.absent = FALSE, !.unset[Away] = IF up THEN "no" ELSE @]
   /\ UNCHANGED cur /\ Quiet
 
 Works == \/ Begin \/ ResumeLanded \/ ResumeSend \/ ResumeRefused \/ ResumeLost \/ List \/ Look \/ ActFails \/ Act \/ SecondWrite
@@ -296,7 +305,8 @@ Next == \/ Works \/ Stop \/ Keep \/ Lose
         \/ \E p \in All : Come(p)
         \/ \E b \in Bonds : Mine(b) \/ Drop(b) \/ Age(b)
         \/ \E t \in peers : PeersMine(t)
-Spec == /\ Init /\ [][Next]_vars /\ WF_vars(Works)
+        \/ Day
+Spec == /\ Init /\ [][Next]_vars /\ WF_vars(Works) /\ WF_vars(Day) /\ WF_vars(Loss = "back" /\ Unlisted /\ Come("P"))
         /\ \A b \in Bonds : WF_vars(Mine(b)) /\ WF_vars(Age(b))
 
 \* ---- properties
@@ -306,6 +316,7 @@ P3_NoSlashWaits == ("N" \in came ~> InBlock(1)) /\ ("Q" \in came ~> InBlock(2))
 P4_HoldEnds == \A b \in Bonds : InBlock(b) ~> spent[b]
 P5_CompletePaid == due ~> Paid
 P6_PaidOrSaid == due ~> (Paid \/ Gone)
+P7_ReadAfterAll == (Unlisted /\ pc = "idle" /\ "P" \in came /\ ~spent[1] /\ st.row["P"].stage = "none") ~> (Paid \/ Gone)
 
 \* ---- witnesses: each must be violated, or a scenario that holds shows nothing
 W_NeverPaidFromHeld == ~(stops = Stops /\ st.row["N"].claim /\ "A" \in ledger[1])
@@ -314,5 +325,7 @@ W_NeverHeldToTheEnd == ~(1 \in aged /\ "P" \in came /\ ledger[1] = {"reserves"} 
 W_NeverMinedByAPeer == ~(drops = MaxDrops /\ peers = {} /\ st.row["N"].claim /\ "A" \in ledger[1])
 W_NeverReadAgain == ~(losses = 1 /\ Gone /\ Paid /\ st.row["P"].k # "none" /\ st.row["Q"].stage = "done")
 W_NeverGivenUpAndMined == ~(fails = Fails /\ blk[1].p = "P" /\ st.row["P"].k = "posted" /\ ~st.row["P"].pays /\ "A" \in ledger[2])
+W_NeverBackInTheDay == ~(Unlisted /\ st.day = "open" /\ "P" \in came)
+W_NeverBackAfterTakenUp == ~(st.row["P"].unl /\ "P" \in came /\ ~spent[1])
 W_NeverPaidUnlisted == ~(Unlisted /\ 1 \in aged /\ st.row["N"].claim /\ "A" \in ledger[1])
 =============================================================================
