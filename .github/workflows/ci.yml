@@ -52,7 +52,7 @@ jobs:
 
   checks:
     needs: [tree]
-    if: ${{ !cancelled() && needs.tree.outputs.stands_on == '' }}
+    if: ${{ !cancelled() && !needs.tree.outputs.stands_on }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
@@ -105,7 +105,7 @@ jobs:
 
   suite:
     needs: [tree]
-    if: ${{ !cancelled() && needs.tree.outputs.stands_on == '' }}
+    if: ${{ !cancelled() && !needs.tree.outputs.stands_on }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -141,7 +141,7 @@ jobs:
 
   node:
     needs: [tree]
-    if: ${{ !cancelled() && needs.tree.outputs.stands_on == '' }}
+    if: ${{ !cancelled() && !needs.tree.outputs.stands_on }}
     timeout-minutes: 45
     runs-on: ubuntu-latest
     strategy:
@@ -178,7 +178,7 @@ jobs:
   # runner busy with the shard's other files, with no bug. They run here, on a runner of their own, one file at a time; no rerun.
   perf:
     needs: [tree]
-    if: ${{ !cancelled() && needs.tree.outputs.stands_on == '' }}
+    if: ${{ !cancelled() && !needs.tree.outputs.stands_on }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
