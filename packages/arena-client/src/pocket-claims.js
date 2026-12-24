@@ -112,8 +112,8 @@ export function claimWords(r) {
   const lines = [
     n('listed') && `${of(n('listed'), 'is', 'are')} in the payout: paid on chain to your wallet's payout key at its turn.`,
     n('behind') && `${of(n('behind'), 'is', 'are')} held by the seats and not in the payout now: another claim of yours or an earlier one comes first.`,
-    n('waiting') && `${of(n('waiting'), 'waits and is', 'wait and are')} not paid yet: too few seats of the round have signed what you locked there. The seats keep asking them; look here again later.`,
-    n('left out') && `${of(n('left out'), 'was', 'were')} left out of the payout and not paid: too few seats of the round signed what you locked there before the claims closed.`,
+    n('waiting') && `${of(n('waiting'), 'waits and is', 'wait and are')} not paid yet: too few seats have confirmed your ticket or what you locked with it. The seats keep asking; look here again later.`,
+    n('left out') && `${of(n('left out'), 'was', 'were')} left out of the payout and not paid: too few seats had confirmed your ticket or what you locked with it when the claims closed.`,
     n('nothing lost') && `${of(n('nothing lost'), 'is', 'are')} worth nothing: all of the ticket reached the round.`,
     n('small') && `${of(n('small'), 'is', 'are')} too small to be paid on chain.`,
     open.length && (open.every((c) => c.unfiled) ? `${open.length} ticket(s) of yours at a slashed node are not claimed yet.` : `${of(open.length, 'was', 'were')} not taken: ${open.find((c) => c.why)?.why || 'no seat answered'}`),

@@ -34,6 +34,8 @@ function seat(n = 0, c = contractV()) {
   /** Seat `from` tells this one of the ticket; `sig` the player's own signature that comes with it, if any. */
   const hear = (from, sig) => pocketTicketHeard({ ticket: pocketTicketToJson(ticket), seat: SEATS[from].hex, sig: toHex(schnorr.sign(pocketTicketId(ticket), SEATS[from].sk)), contract: toHex(bytes), ...(sig && { playerSig: sig }) },
     { round, isCensusKey: (k) => SEATS.some((s) => s.hex === k) });
+  /** What another seat's ticket door gossips, at this seat's door. */
+  const told = (gossip) => pocketTicketHeard(gossip, { round, isCensusKey: (k) => SEATS.some((s) => s.hex === k) });
   const entry = (tag = 1, player = PLAYER) => ({ roundId: rid, playerPubkey: player.pub, sessionPubkey: ed25519.getPublicKey(SESSION), stakeMsat: c.stakeMsat, feeMsat: 0n, donationMsat: 0n, joinTick: 0, stakeCommitment: b32(5), vssSharesRef: b32(6),
     worldSecret: b32(tag), stakePoint: Uint8Array.from([2, ...key('point').pub]), feePreimage: b32(0), stakeLockOutpoint: { txid: b32(tag), outIdx: 0n }, feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), federationId: c.federationId });
   /** The entry handed in with its session proof and, `by` given, that key's signature behind it. */
@@ -42,7 +44,7 @@ function seat(n = 0, c = contractV()) {
     try { round.importEntry(encodeEntryContract(e), toHex(id), { proof }); return 'taken'; } catch (x) { return x.code === ENTRY_PROOF ? x.message : `another refusal: ${x.message}`; }
   };
   const lock = (e) => round.putStakeLock({ entryId: entryId(e), roundId: rid, outpoint: e.stakeLockOutpoint, fields: { amountMsat: '100000' }, contractId: toHex(b32(9)), atMs: NOW });
-  return { round, rid, contract: c, ask, hear, playerSig, entry, hand, lock };
+  return { round, rid, contract: c, ask, hear, told, playerSig, entry, hand, lock };
 }
 
 test('a seat that signed the ticket refuses an entry without the player\'s signature, with another key\'s, or with one over other bytes', () => {
@@ -67,6 +69,13 @@ test('a seat that heard the ticket with the player\'s own signature asks for his
     assert.equal(s.hear(0, sig).status, 200);
     assert.equal(s.hand(s.entry()), 'taken', 'a player who asked for no ticket is not shut out by one that is made up');
   }
+});
+
+test('the gossip the ticket door sends carries what a second seat needs to ask for the player\'s signature', () => {
+  const heard = seat(1);
+  assert.equal(heard.told(JSON.parse(JSON.stringify(seat(0).ask().gossip))).status, 200);
+  assert.match(heard.hand(heard.entry()), /did not sign this entry/);
+  assert.equal(heard.hand(heard.entry(), PLAYER), 'taken');
 });
 
 test('the signature that comes after the entry: a stripped copy taken first is made whole by the player\'s own', () => {

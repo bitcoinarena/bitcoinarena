@@ -5282,7 +5282,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (window.ARENA_POCKET && ARENACLIENT.roundPays(named.round) && Number(named.round.protocolVersion) >= 42 && await window.ARENA_POCKET.framedKeys()) {
         const contractHex = ARENACLIENT.toHex(ARENACLIENT.encodeRoundContract(named.round));
         player = ARENACLIENT.framedPlayer(await window.ARENA_POCKET.key(contractHex, player.order || 0), player.roundId);
-        window.ARENA_POCKET_FRAMED = Object.assign(window.ARENA_POCKET_FRAMED || {}, { [named.roundIdHex + ':' + (player.order || 0)]: { contractHex, order: player.order || 0 } });
+        window.ARENA_POCKET_FRAMED = ARENACLIENT.noteFramedRound(window.ARENA_POCKET_FRAMED, named.roundIdHex, player.order || 0, contractHex);
         try { sessionStorage.setItem('arena.pocket.framed', JSON.stringify(window.ARENA_POCKET_FRAMED)); } catch { /* this visit only */ }
       }
       // WHAT THIS TAB ALREADY DONATED TO THIS ROUND, FROM ITS NOTES, before any
@@ -6231,11 +6231,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           ...(hiddenKeyPkcs8 ? { keyPkcs8: hiddenKeyPkcs8 } : {}) });   // kanban #4381: this entry's session key signs its reveal (version 40), kept in this tab beside the move
         { let ownId = null; try { ownId = ARENACLIENT.toHex(ARENACLIENT.entryId(entry)); } catch { /* the seats' id, written once they answered */ }
           rememberHidden(hiddenRecord(ownId)); }
+        // an entry sent again may sit at a seat from the time before, whose answer was lost: its move stays, or nobody could reveal it (kanban #6149)
+        const forgetUnsent = () => { if (!hiddenKept) forgetHidden(named.roundIdHex); };
         try { if (window.ARENA_MADE_ENTRY) window.ARENA_MADE_ENTRY(ARENACLIENT.toHex(ARENACLIENT.entryId(entry))); } catch { /* the move still goes */ }   // kanban #2035
         let proof = null;   // kanban #3824
         try { if (hiddenKeyPkcs8 && typeof window.ARENA_ENTRY_PROOF === 'function') proof = await window.ARENA_ENTRY_PROOF(entry, hiddenKeyPkcs8); } catch { proof = null; }
         try { proof = await pocketProof(named.roundIdHex, player.order || 0, entry, proof, { choice: 'move:' + hidden.move, keep: { salt: ARENACLIENT.toHex(hidden.salt), key: hiddenKeyPkcs8 } }); }   // kanban #6149
-        catch (e) { forgetHidden(named.roundIdHex); window.ARENA_ORDER_BUSY_UNTIL = 0; window.ARENA_JOIN_REFUSED = e.message; return; }
+        catch (e) { forgetUnsent(); window.ARENA_ORDER_BUSY_UNTIL = 0; window.ARENA_JOIN_REFUSED = e.message; return; }
         const all = ARENACLIENT.submitPick({ entry, stakeLock, nodes: named.nodes, onEntries: (x) => entriesIn(x), proof });
         all.then((x) => entriesIn(x), (e) => entriesIn({ entries: [], why: e.message }));
         // THIS TAB'S NAME RECORD, FROM THE TAP UNTIL THE CLOSE (kanban #1263; #1364, measured on UI 590: a move tapped 1.5 s before the close had its entry
@@ -6276,7 +6278,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (!sent.entries.some((x) => x.status === 201)) {
           // WHY, as the seats said it (2026-10-30: "the signer nodes refused the entry: undefined"): what onEntries hands has no `why` of its own
           const saidWhy = sent.why || [...new Set(sent.entries.map((x) => String(x.why || '').trim()).filter(Boolean))].sort((a, b) => (/not accepted/.test(a) ? 1 : 0) - (/not accepted/.test(b) ? 1 : 0)).slice(0, 2).join(' | ') || 'no seat said why';
-          forgetHidden(named.roundIdHex);
+          forgetUnsent();
           window.ARENA_JOIN_REFUSED = 'the seats refused the entry: ' + saidWhy; console.error('[arena] hidden move refused, each seat: ' + JSON.stringify(sent.entries.map((x) => [x.status, String(x.why || '').slice(0, 140)]))); return; }
         // THE SAME TRANSACTION RECORD AS AN ORDER'S (2026-10-24: "Make sure that the other apps also get all these timing fixes"): the tx
         // id in the log, the page's signed timing to the seats (explorer), a slow one's log kept in this browser

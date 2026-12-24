@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { framedRoundOf, collectFramedRound, framedSawFinal, framedHold, FRAMED_AFTER_FINAL_ASKS } from '../src/pocket-lobby.js';
+import { framedRoundOf, noteFramedRound, collectFramedRound, framedSawFinal, framedHold, FRAMED_AFTER_FINAL_ASKS } from '../src/pocket-lobby.js';
 import { walletFrameServer, WALLET_FRAME_PROTO } from '../src/wallet-frame.js';
 import { encodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -25,6 +25,15 @@ test('#5845 a framed round is found by its round and order', () => {
   assert.equal(framedRoundOf(f, RID, 2), null);
   assert.equal(framedRoundOf(null, RID, 0), null);
   assert.equal(framedRoundOf({ [`${RID}:0`]: 'x' }, RID, 0), null);
+});
+
+test('#6149 a join tried again keeps what the tab knows of the framed round: that its ticket was paid for', () => {
+  const f = noteFramedRound(null, RID.toUpperCase(), 0, '00'), row = framedRoundOf(f, RID, 0);
+  row.funded = true;
+  assert.equal(noteFramedRound(f, RID, 0, '00'), f);
+  assert.deepEqual(framedRoundOf(f, RID, 0), { contractHex: '00', order: 0, funded: true });
+  assert.equal(framedRoundOf(f, RID, 0), row, 'the same row, which a collect may be waiting on');
+  assert.deepEqual(framedRoundOf(noteFramedRound(f, RID, 1, '01'), RID, 1), { contractHex: '01', order: 1 }, 'another order of the round is its own');
 });
 
 test('#5845 the round is held open until the frame collects; final asks the frame at once, past its backoff; the amount is kept', async () => {

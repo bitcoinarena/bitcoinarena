@@ -5,6 +5,7 @@
 // entry before it asks, so a join tried again sends the same bytes, and it locks nothing the frame would sign no entry for.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { walletFrameServer, WALLET_FRAME_PROTO, loadPockets, savePockets, pocketLedger } from '../src/wallet-frame.js';
 import { pocketEntries } from '../src/pocket-lobby.js';
@@ -124,4 +125,13 @@ test('the client\'s join carries the signature behind its proof, and a stop is n
   assert.deepEqual(given, [id, bytes]);
   await assert.rejects(entryProofHeadersFor(id, session, async () => { throw Object.assign(new Error('not signed'), { stop: true }); }, bytes), /not signed/);
   assert.equal((await entryProofHeadersFor(id, session, async () => { throw new Error('a day round\'s frame is gone'); }, bytes))[ENTRY_PROOF_HEADER], '01'.repeat(64));
+});
+
+test('the page keeps the hidden move of an entry it sends again, whether the frame does not sign or no seat takes it', () => {
+  const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'), from = page.indexOf('const hiding = hiddenFor(named.roundIdHex)');
+  const branch = page.slice(from, page.indexOf('window.ARENA_HIDDEN = { round: named.roundIdHex', from));
+  const [, body] = /const forgetUnsent = \(\) => \{(.*)\};/.exec(branch), forgets = (hiddenKept) => { let n = 0; new Function('hiddenKept', 'forgetHidden', 'named', body)(hiddenKept, () => { n++; }, { roundIdHex: 'ab' }); return n; };
+  assert.deepEqual([forgets(null), forgets({ entry: {} })], [1, 0]);
+  assert.equal(branch.split('forgetHidden(').length - 1, 1, 'the branch forgets a move nowhere else');
+  assert.equal(branch.split('forgetUnsent();').length - 1, 2);
 });

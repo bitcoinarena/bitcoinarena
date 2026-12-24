@@ -207,6 +207,12 @@ export function framedRoundOf(framed, roundIdHex, order = 0) {
   const r = framed[`${String(roundIdHex).toLowerCase()}:${Number(order) || 0}`];
   return r && typeof r === 'object' && typeof r.contractHex === 'string' ? r : null;
 }
+/** A framed round noted, in place: a join tried again keeps what the row knows (`funded`, how far its collect is). -> the map with it. */
+export function noteFramedRound(framed, roundIdHex, order, contractHex) {
+  const all = framed && typeof framed === 'object' ? framed : {}, n = Number(order) || 0;
+  all[`${String(roundIdHex).toLowerCase()}:${n}`] = Object.assign(framedRoundOf(all, roundIdHex, n) || {}, { contractHex, order: n });
+  return all;
+}
 /** The tab's own look read the round final: the frame is asked on the next step, its backoff started again. */
 export function framedSawFinal(r) {
   if (!r || r.finalSeen) return;
