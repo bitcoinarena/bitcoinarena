@@ -648,11 +648,16 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const check = checkFor(rid, role, index);
     // ONE THAT WOULD HAVE THE HELD ONE READ AGAIN HAS ITS SIGNATURES CHECKED WITHOUT THE DRAW (kanban #7421): any junk made this seat ask every drawn seat
     // once more. A seating held is more than half of the round's seats, so none has more members than twice that
-    if ((!check || check.refused) && mine && readNoMore(rid, role)) {
+    // THE HOLDS ARE READ BEFORE THE SIGNATURES TOO (kanban #7440): that this seat cannot read them yet is no refusal of the sender's, and costs no check
+    let asked = null;
+    if (holdsOf && check && !check.refused) { try { asked = holdsOf(rid, check.contract); } catch (e) { asked = { ok: false, why: e.message }; } }
+    const notYet = !check || check.refused ? `cannot draw that round yet${check ? `: ${check.refused}` : ''}`
+      : holdsOf && !(asked && asked.ok) ? `cannot read that round's holds yet${asked ? `: ${asked.why}` : ''}` : null;
+    if (notYet && mine && readNoMore(rid, role)) {
       if (from !== undefined && refusedBy.full(from)) return TOO_MANY;
       if (c.seated.length > 2 * mine.seated.length || !signedByAll(rid, role, c)) { judged = true; return { ok: false, why: 'a node that seating seats did not sign it' }; }
     }
-    if (!check || check.refused) return { ok: false, status: NOT_YET, why: `this node cannot draw that round yet${check ? `: ${check.refused}` : ''}` };
+    if (notYet) return { ok: false, status: NOT_YET, why: `this node ${notYet}` };
     { const by = new Map(c.signatures.map((x) => [toHex(x.nodePubkey), x.signature]));
       const canon = encodeSeatingCertificate({ roundId: c.roundId, role: c.role, seated: c.seated, signatures: c.seated.map((k) => ({ nodePubkey: k, signature: by.get(toHex(k)) || new Uint8Array(64) })) });
       if (held && Buffer.compare(Buffer.from(held.cert), Buffer.from(canon)) === 0) return { ok: true, kept: false };
@@ -700,8 +705,6 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       } }
     // A SEAT REFUSES A SEATING WHOSE MEMBER'S slash_presig DOES NOT VERIFY (5A.3B, kanban #972), and from here it holds them for a slash
     if (holdsOf) {
-      let asked; try { asked = holdsOf(rid, check.contract); } catch (e) { asked = { ok: false, why: e.message }; }
-      if (!asked || !asked.ok) return { ok: false, status: NOT_YET, why: `this node cannot read that round's holds yet${asked ? `: ${asked.why}` : ''}` };
       const p = checkSeatingPresigs(v.seating, asked.plan, (sig, digest, key) => slashPresigVerifies(sig, digest, key, verify));
       if (!p.ok) return p;
       for (const x of v.seating.presigs || []) keepPresig(rid, toHex(x.nodePubkey), toHex(x.txid), x.vout, x.signature);
@@ -1218,7 +1221,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const list = Array.isArray(given) ? given : [];
     const bytes = asked.map((b) => {
       const p = list.find((x) => x && x.txid === b.txid && Number(x.vout) === b.vout);
-      try { return p && typeof p.signature === 'string' ? fromHex(p.signature) : null; } catch { return null; }
+      return p && typeof p.signature === 'string' && /^[0-9a-f]{130}$/i.test(p.signature) ? fromHex(p.signature) : null;   // 65 bytes: refused ones are remembered
     });
     if (bytes.includes(null)) { log(`[seating] ${toHex(rid).slice(0, 16)}: ${node.slice(0, 8)}'s signature came without a slash_presig for each of its ${asked.length} template-3 bond(s): not counted`); return null; }
     return { asked, bytes };
@@ -1596,6 +1599,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       }
       takePresentsAll(openEntries);
       const spent = new Set();   // kanban #6477: confirmRead
+      const ownBad = new Set();   // the seats of which a signature of their own failed this tick
+      const noteBadSignature = (b) => {
+        const n = (badOf.get(b) || 0) + 1; badOf.set(b, n);
+        if (n === BAD_VERIFIES_PER_BATCH) log(`[seating] ${BAD_VERIFIES_PER_BATCH} signatures from ${b} do not verify: the rest of its answers is not read this tick`);
+      };
       for (const w of work) {
         if (w.phase === PHASE.CONFIRMING) { confirmRead(w, answers, spent); continue; }
         const said = []; const sigs = []; const relayedSeen = new Set();
@@ -1632,23 +1640,17 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
                 if (unsigned) {
                   const k = relayedForUnsigned(w, x, relayedSeen);
                   if (!k) continue;
-                  if (k === 'bad') {
-                    const n = (badOf.get(b) || 0) + 1; badOf.set(b, n);
-                    if (n === BAD_VERIFIES_PER_BATCH) log(`[seating] ${BAD_VERIFIES_PER_BATCH} signatures from ${b} do not verify: the rest of its answers is not read this tick`);
-                    continue;
-                  }
+                  if (k === 'bad') { noteBadSignature(b); continue; }
                   sigs.push(x);
                   continue;
                 }
                 if (!relayedOverMine(w, x)) continue;
-                if (keepSig(w, x, b) === 'bad') {
-                  const n = (badOf.get(b) || 0) + 1; badOf.set(b, n);
-                  if (n === BAD_VERIFIES_PER_BATCH) log(`[seating] ${BAD_VERIFIES_PER_BATCH} signatures from ${b} do not verify: the rest of its answers is not read this tick`);
-                }
+                if (keepSig(w, x, b) === 'bad') noteBadSignature(b);
               }
             }
             if (sig && typeof sig === 'object') {
-              if (w.phase === PHASE.CLOSED) keepSig(w, sig, b);
+              // ITS OWN COUNTS TOO (kanban #7440), but what it relays never costs a seat its own signature: that is read until one of its own failed
+              if (w.phase === PHASE.CLOSED && !(ownBad.has(b) && badOf.get(b) >= BAD_VERIFIES_PER_BATCH) && keepSig(w, sig, b) === 'bad') { ownBad.add(b); noteBadSignature(b); }
               if (w.phase === PHASE.JOINING || (w.phase === PHASE.CLOSED && !mySignature(w.t.rid, w.role))) sigs.push(sig);
             }
           } catch (e) { log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: an answer of ${b} refused: ${e.message}`); }
@@ -2533,11 +2535,12 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const node = String(got.node).toLowerCase();
     if (node === me || !/^[0-9a-f]{64}$/.test(node)) return;
     let list; try { list = got.seated.map((k) => String(k).toLowerCase()); } catch { return; }
+    if (!list.includes(node)) return;   // over this node's own seating too: any key would be a row (kanban #7440)
     const mine = list.join(',') === signed.seated.join(',');
     // ANOTHER SEATING is kept only as a seating looks: drawn nodes in score order, no more than the seats, its signer among them
     if (!mine) {
       const r = rankOf(w);
-      if (!list.length || list.length > w.slots || !list.includes(node) || !list.every((k, i) => r.has(k) && (i === 0 || r.get(list[i - 1]) < r.get(k)))) return;
+      if (list.length > w.slots || !list.every((k, i) => r.has(k) && (i === 0 || r.get(list[i - 1]) < r.get(k)))) return;
     }
     const id = toHex(seatingId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }));
     // A 22 ROUND: A SECOND SIGNATURE'S JUSTIFICATION (kanban #738, RULED 2026-10-28) is checked before anything of it is kept - a
@@ -2548,6 +2551,12 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const rk = `${w.ridHex}:${w.role}`, sk = `${id}:${node}`;
     const draw = listsPresent && got.justification ? drawnHexOf(w) : null;
     const held = db.prepare('SELECT justification FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, node);
+    // ONE NOT HELD HERE IS READ FOR ITS SLASH_PRESIGS FIRST: without them, or with those refused before, nothing of it is checked, its justification neither (kanban #7440)
+    const presigs = held ? null : presigsGiven(w.t.rid, w.t.contract, node, got.presigs);
+    if (!held && !presigs) return;
+    const pk = `${w.ridHex}:${node}:${from}`, plan = presigs?.asked.map((b) => toHex(b.digest)).join(), said = presigs?.bytes.map(toHex).join();
+    const refused = held ? null : refusedPresigs.get(pk), again = !!refused && refused.plan === plan;
+    if (again && refused.said === said) return;
     let justification = null, leftIds = [];
     if (listsPresent && got.justification) {
       // a held row's justification was verified against the draw remembered for it; skip only identical bytes under the same ordered draw (kanban #5943).
@@ -2582,11 +2591,6 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       if (others.length && !others.some((o) => leftIds.includes(o.seating) || left(o).includes(id))) return;
     }
     const signedId = listsPresent ? seatingSignedId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }, justificationHash(justification)) : fromHex(id);
-    const presigs = presigsGiven(w.t.rid, w.t.contract, node, got.presigs);
-    if (!presigs) return;
-    const pk = `${w.ridHex}:${node}:${from}`, plan = presigs.asked.map((b) => toHex(b.digest)).join(), said = presigs.bytes.map(toHex).join();
-    const refused = refusedPresigs.get(pk), again = !!refused && refused.plan === plan;
-    if (again && refused.said === said) return;
     let good = false; try { good = verify(fromHex(got.signature), signedId, fromHex(node)); } catch { good = false; }
     if (!good) return 'bad';
     if (!takePresigs(w.t.rid, node, presigs)) {

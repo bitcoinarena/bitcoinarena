@@ -3,11 +3,14 @@
 // WHAT A PEER HANDS ON IS CHECKED ONCE, OR COUNTS AGAINST IT (kanban #7440): a member's good signature with a slash_presig that does not stand, or with another
 // justification than the one held, was kept nowhere and counted nowhere, so each tick checked it again. A relay whose slash_presigs do not stand here
 // may be honest (it read the round's bonds or its beacon differently): the same bytes from it are not checked twice, and never counted.
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { seatingAgent } from '../src/seating-agent.js';
 import { signSlashPresig } from '../../arena-protocol/src/slash-presig.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { justificationHash, seatingSignedId } from '../../arena-protocol/src/seating.js';
+import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { ROLE, hex, nodes, seats } from './seating-seen-fixture.js';
 
@@ -20,16 +23,16 @@ const good = presigOver(bond.digest);
 const spoiled = (n) => { const b = Buffer.from(good.signature, 'hex'); b.writeUInt32BE(n + 1, 40); return { ...good, signature: b.toString('hex') }; };
 
 /**
- * Member SILENT answers nobody but gives EVIL its signature, and EVIL lists `relayed(net, tick)` to every asker from close + 10 s on.
+ * Member SILENT answers nobody but gives EVIL its signature, and EVIL lists `relayed(net, tick)` to every asker from close + 10 s on, and `own` as its own signature.
  * -> the most checks one honest seat made in one tick, and in all of them, of what EVIL listed
  */
-async function run(relayed, { asks = false, before = () => {}, plan = () => new Map([[hex[SILENT], [bond]]]) } = {}) {
+async function run(relayed, { asks = false, before = () => {}, own = (_, e) => e.sig, early = (e) => e.sig, plan = () => new Map([[hex[SILENT], [bond]]]) } = {}) {
   const seen = new Map();   // seat|at -> checks
   let on = false;
   const holdsOf = () => { const p = plan(net); return p ? { ok: true, plan: p } : { ok: false, why: "the census is not read" }; };
   let net = null;
   const agentOf = () => (o) => seatingAgent({ ...o, ...(asks ? { holdsOf } : {}) });
-  net = seats({ agentOf, dishonest: { [SILENT]: () => ({ sig: null, relay: [] }), [EVIL]: (e) => ({ sig: e.sig, relay: e.at < FROM ? before(net, e) || [] : relayed(net, e) }) },
+  net = seats({ agentOf, dishonest: { [SILENT]: () => ({ sig: null, relay: [] }), [EVIL]: (e) => ({ sig: e.at < FROM ? early(e) : own(net, e), relay: e.at < FROM ? before(net, e) || [] : relayed(net, e) }) },
     onVerify: (seat, _, at) => { if (on && net.honest.includes(seat)) seen.set(`${seat}|${at}`, (seen.get(`${seat}|${at}`) || 0) + 1); } });
   await net.run(FROM - 2000);
   on = true;
@@ -39,6 +42,9 @@ async function run(relayed, { asks = false, before = () => {}, plan = () => new 
   return { net, seen, most: Math.max(0, ...seen.values()), all: Math.max(...all) };
 }
 const kept = (net, i) => net.dbs.get(i).prepare('SELECT COUNT(*) AS n FROM seat_sigs WHERE role = ? AND node = ?').get(ROLE, hex[SILENT]).n;
+/** A good signature of `secret` over the first seating, which does not seat its key. */
+const strangerSignature = (net, _, secret) => { const seated = net.signOver(EVIL, '0123456').seated;
+  return { node: toHex(schnorr.getPublicKey(secret)), seated, signature: toHex(schnorr.sign(seatingSignedId({ roundId: net.rid, role: ROLE, seated: seated.map(fromHex) }, justificationHash(null)), secret)) }; };
 const signature = (net, more) => ({ ...net.signOver(SILENT, '0123456'), ...more });
 
 test('#7440: a good signature whose slash_presig does not stand is checked once, not again each tick', async (t) => {
@@ -100,4 +106,48 @@ test('#7440: another justification than the one held here, or the held one writt
     assert.equal(kept(net, 0), 1);
     assert.equal(all, 0, what);
   }
+});
+
+// ---- what a bad peer could still make a seat pay (review of #7440)
+const presents = (n) => { const k = (n % 127) + 1; return [nodes[8].pubkey, ...[0, 1, 2, 3, 4, 6, 7].filter((_, i) => k & (1 << i)).map((i) => nodes[i].pubkey)].sort((a, b) => (toHex(a) < toHex(b) ? -1 : 1)); };
+
+test('#7440: a slash_presig of another length than one is none: nothing of it is checked or kept, however long', async (t) => {
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc'), nets = [], heap = () => { gc(); gc(); return process.memoryUsage().heapUsed; };
+  const long = { ...good, signature: 'ab'.repeat(500_000) };
+  const bytes = async (presig) => { const before = heap(), { net, all } = await run((n) => [signature(n, { presigs: [presig] })], { asks: true }); nets.push(net); return { all, grown: heap() - before }; };
+  await bytes(long);   // what loads once, and the string itself
+  const short = await bytes(spoiled(0)), huge = await bytes(long), more = huge.grown - short.grown;
+  t.diagnostic(`${huge.all} checks a seat; ${(more / 1e6).toFixed(1)} million bytes more kept by the seats than for one of 130 characters`);
+  assert.equal(huge.all, 0);
+  assert.ok(more < 500_000, `${more} bytes`);
+});
+
+for (const [what, more] of [['with the same refused slash_presig', { presigs: [spoiled(0)] }], ['without a slash_presig', {}]]) {
+  test(`#7440: another justification each time, ${what}, is not checked`, async (t) => {
+    let n = 0;
+    const made = new Map(), step = (x, k) => made.get(k) || made.set(k, x.rebound(SILENT, x.signOver(SILENT, '0123456'), () => {}, presents(k))).get(k);
+    const { net, most, all } = await run((x) => Array.from({ length: 36 }, () => ({ ...step(x, n++ % 127), ...more })), { asks: true });
+    t.diagnostic(`${most} checks a seat in its dearest tick, ${all} in ${TICKS} ticks`);
+    assert.equal(kept(net, 0), 0);
+    assert.equal(all, more.presigs ? 3 : 0, 'the first one whole: its step, the signature and the slash_presig');
+  });
+}
+
+test('#7440: a seat whose relayed signatures spent its budget here still has its own good one read', async () => {
+  const junk = (net) => Array.from({ length: 36 }, (_, i) => signature(net, { signature: Buffer.alloc(64, i + 1).toString('hex') }));
+  // its own comes late, when every tick begins with its junk
+  const { net } = await run(junk, { own: (n) => n.signOver(EVIL, '0123456'), early: () => null });
+  assert.ok(net.logs[0].some((l) => /do not verify: the rest/.test(l)));
+  assert.equal(net.dbs.get(0).prepare('SELECT COUNT(*) AS n FROM seat_sigs WHERE node = ?').get(hex[EVIL]).n, 1);
+});
+
+test('#7440: a signature over this seat\'s seating by a key that is no member of it is not checked and not kept', async (t) => {
+  // a key of its own each tick, its signature good
+  let n = 0;
+  const own = (net, e) => { const secret = new Uint8Array(32).fill(99); new DataView(secret.buffer).setUint32(0, ++n); return strangerSignature(net, e, secret); };
+  const { net } = await run(() => [], { own });
+  const rows = net.dbs.get(0).prepare('SELECT node FROM seat_sigs WHERE role = ?').all(ROLE).filter((r) => !hex.includes(r.node)).length;
+  t.diagnostic(`${rows} rows of strangers' keys after ${TICKS} ticks`);
+  assert.equal(rows, 0);
 });
