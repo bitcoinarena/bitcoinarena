@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { eventId } from '../src/nostr-relay.js';
 import { FEEDBACK_KIND, openFeedbackStore } from '../src/feedback-store.js';
-import { faucetFixture } from './faucet-fixture.js';
+import { faucetFixture, until } from './faucet-fixture.js';
 
 const hex = (b) => Buffer.from(b).toString('hex');
 const key = (n) => { const secret = new Uint8Array(32).fill(n); return { secret, pubkey: hex(schnorr.getPublicKey(secret)) }; };
@@ -28,8 +28,8 @@ const signed = (k, kind, tags, content = '') => { const e = { pubkey: k.pubkey, 
 test('audit faucet a9-1-1: one reporter\'s cancelled hold invoices on his own reward link do not hold every other reporter\'s claim', { timeout: 120000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'audit-faucet-a9-1-1-'));
   // the made-up lncli: a "hold" invoice's payinvoice answers FAILED only once the test lets go (the reporter cancelling), any other is paid at once
-  let letGo, reached;
-  const cancelled = new Promise((ok) => { letGo = ok; }), held = new Promise((ok) => { reached = ok; });
+  let letGo, holding = false;
+  const cancelled = new Promise((ok) => { letGo = ok; });
   const lncli = async (args) => {
     const inv = args.at(-1), h = createHash('sha256').update(inv).digest('hex');
     if (args.includes('state')) return { out: '{"state": "SERVER_ACTIVE"}\n' };
@@ -40,7 +40,7 @@ test('audit faucet a9-1-1: one reporter\'s cancelled hold invoices on his own re
     if (!args.includes('payinvoice')) return {};
     appendFileSync(join(dir, 'pay.log'), `${Date.now()} ${inv}\n`);
     if (!inv.includes('hold')) return { out: `Payment hash: ${h}\nPayment status: SUCCEEDED\n` };
-    reached(); await cancelled;
+    holding = true; await cancelled;
     return { out: `Payment hash: ${h}\nPayment status: FAILED\nFailure reason: FAILURE_REASON_INCORRECT_PAYMENT_DETAILS\n` };
   };
   writeFileSync(join(dir, 'token'), 'x');
@@ -62,7 +62,7 @@ test('audit faucet a9-1-1: one reporter\'s cancelled hold invoices on his own re
   try {
     // the attacker: five callbacks of his own link at once, each a fresh hold invoice he cancels
     const attack = [1, 2, 3, 4, 5].map((i) => fetch(`${base}/lnurlw/${k1Attacker}/callback?k1=${k1Attacker}&pr=lntb1000x${'hold'}${i}${'q'.repeat(30)}`).then((r) => r.json()));
-    await held;   // the first of them is being paid
+    await until('a hold invoice at payinvoice', () => holding);   // the first of them is being paid
     // an honest reporter's wallet claims his own link right after
     const t0 = Date.now();
     const honest = await fetch(`${base}/lnurlw/${k1Honest}/callback?k1=${k1Honest}&pr=lntb1000x${'honest'}${'q'.repeat(30)}`, { signal: AbortSignal.timeout(6000) })

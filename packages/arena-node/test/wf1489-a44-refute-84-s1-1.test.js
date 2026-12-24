@@ -14,7 +14,7 @@ import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { faucetFixture } from './faucet-fixture.js';
+import { faucetFixture, until } from './faucet-fixture.js';
 
 const h = (s) => createHash('sha256').update(s).digest('hex');
 
@@ -80,7 +80,8 @@ test('#1489 a44-refute-84 (1): 500 unsettled throw-away welcomes push the accoun
       let ended = false;
       const batch = Promise.all(junk.slice(i, i + 20).map((inv, n) => r.ask(h(`junk-${i + n}`), inv, i + n < 200 ? '203.0.113.7' : `100.${64 + ((i + n) >> 8)}.${(i + n) & 255}.7`)))
         .then(() => { ended = true; });
-      while (!ended && (r.book().players || []).filter((p) => p.pending).length < 20) await r.pass(1);   // all decided before one ends
+      // all decided before one ends
+      await until('20 grants left in flight', () => ended || (r.book().players || []).filter((p) => p.pending).length >= 20, () => r.pass(1));
       await r.pass(600);
       await batch;
       if (i === 180) overAddress = (await r.drive(r.ask(h('one-more'), `lntb30u1pmore${'m'.repeat(34)}`, '203.0.113.7'))).why || 'paid';

@@ -19,6 +19,12 @@ import { join } from 'node:path';
 import { format } from 'node:util';
 import { openFaucet } from '../tools/faucet.mjs';
 
+/** A test's wait for what should happen next, a turn at a time: past 2000 turns it ends with what never came. A loop with no end of its own outlives
+ *  node's time limit: the test is marked failed, the loop and the open servers keep the process. */
+export async function until(what, seen, turn = () => new Promise((ok) => setTimeout(ok, 5))) {
+  for (let turns = 0; !seen(); turns++) { if (turns === 2000) throw new Error(`never came: ${what}`); await turn(); }
+}
+
 function movedClock(fetching, answering) {
   const due = new Set();
   let ahead = 0, made = 0;
@@ -41,7 +47,8 @@ function movedClock(fetching, answering) {
   const during = async (p) => {
     let done = false;
     p.then(() => { done = true; }, () => { done = true; });
-    for (await settle(); !done; ) await (next((x) => !x.every) ? fire(next()) : settle());
+    await settle();
+    await until('the answer during() waits for', () => done, () => (next((x) => !x.every) ? fire(next()) : settle()));
     return p;
   };
   return { now, timers, pass, during, advance: (ms) => { ahead += ms; }, drop: () => due.clear() };

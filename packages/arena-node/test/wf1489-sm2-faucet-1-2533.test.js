@@ -13,7 +13,7 @@ import { createServer } from 'node:http';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { faucetFixture } from './faucet-fixture.js';
+import { faucetFixture, until } from './faucet-fixture.js';
 
 const ADDRESS = 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx';
 
@@ -59,12 +59,12 @@ test('#1489 sm2-faucet-1 (kanban #2533): a send bitcoind never took (503) does n
 test('a send still out when the faucet is restarted is not booked by the closed faucet', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-sm2-faucet-1c-'));
   writeFileSync(join(dir, 'cookie'), 'user:pass');
-  let answerSend = null, reached; const sending = new Promise((ok) => { reached = ok; });
+  let answerSend = null;
   const rpc = createServer((req, res) => { let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', () => {
     const j = JSON.parse(raw);
     const answer = (result) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ result, error: null, id: j.id })); };
     if (j.method === 'getbalances') return answer({ mine: { trusted: 1 } });
-    if (j.method === 'sendtoaddress') { answerSend = () => new Promise((ok) => { res.on('finish', ok); answer('ab'.repeat(32)); }); return reached(); }
+    if (j.method === 'sendtoaddress') { answerSend = () => new Promise((ok) => { res.on('finish', ok); answer('ab'.repeat(32)); }); return; }
     return answer(j.method === 'listtransactions' ? [] : null);
   }); });
   await new Promise((r) => rpc.listen(0, '127.0.0.1', r));
@@ -72,7 +72,7 @@ test('a send still out when the faucet is restarted is not booked by the closed 
   const book = () => JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')).paid.map((p) => [p.address, p.txid, p.pending]);
   try {
     const asked = fetch(`${faucet.url}/faucet`, { method: 'POST', body: JSON.stringify({ address: ADDRESS, sats: 1500000 }) }).then(() => 'answered', () => 'cut');
-    await sending;
+    await until('the send at bitcoind', () => answerSend);
     await faucet.restart();
     assert.equal(await asked, 'cut', 'the request the closed faucet was answering is cut');
     await answerSend();
@@ -137,7 +137,7 @@ test('a welcome waiting for its next payment poll when the faucet is restarted a
   try {
     const answered = fetch(`${child.url}/player`, { method: 'POST', body: JSON.stringify({ kind: 'welcome', account: '1'.repeat(64), invoice: `lntb1${'q'.repeat(30)}` }) })
       .then((r) => r.text(), () => 'cut');
-    while (!polls.length) await new Promise((ok) => setTimeout(ok, 10));
+    await until('the faucet\'s wait for its next poll', () => polls.length);
     await child.restart();
     paid = true;
     const since = asked.length;

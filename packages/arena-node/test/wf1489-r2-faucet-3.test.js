@@ -11,7 +11,7 @@ import { createServer, get as httpGet, Agent } from 'node:http';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { faucetFixture } from './faucet-fixture.js';
+import { faucetFixture, until } from './faucet-fixture.js';
 
 test('#1489-r2 a burst of GET /faucet does not hold a player\'s welcome', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wf1489r2f3-'));
@@ -29,7 +29,7 @@ test('#1489-r2 a burst of GET /faucet does not hold a player\'s welcome', async 
   try {
     // the stranger: 400 GETs at once
     const flood = Array.from({ length: 400 }, () => getOnce());
-    while (!held.length) await new Promise((r) => setTimeout(r, 10));   // the burst is at bitcoind
+    await until('a balance read of the burst at bitcoind', () => held.length);
     // a player's welcome, asked meanwhile (no e-cash pool, no invoice: answered at once when its turn comes): answered with the burst still unanswered
     // (the signal only ends the test when it is not)
     const w = await fetch(`${base}/player`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'welcome', account: 'acct-1' }),

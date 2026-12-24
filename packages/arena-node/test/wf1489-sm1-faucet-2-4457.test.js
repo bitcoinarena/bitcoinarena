@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { faucetFixture } from './faucet-fixture.js';
+import { faucetFixture, until } from './faucet-fixture.js';
 
 const WH = 'a1'.repeat(32), RH = 'b2'.repeat(32);
 
@@ -33,7 +33,8 @@ else { console.log('{}'); }
   try {
     const welcome = fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
       body: JSON.stringify({ kind: 'welcome', account: 'ef'.repeat(32), invoice: `lntb30u1pwelcome${'q'.repeat(40)}` }) }).then((r) => r.json());
-    while (!existsSync(join(dir, 'asked-key'))) await child.pass(10);   // the grant has read the book and waits on getinfo
+    // the grant has read the book and waits on getinfo
+    await until('the grant\'s getinfo', () => existsSync(join(dir, 'asked-key')), () => child.pass(10));
     const refill = await (await fetch(`${child.url}/refill`, { method: 'POST', body: JSON.stringify({ token: 'refill-token', invoice: `lntb200u1prefill${'q'.repeat(40)}` }) })).json();
     const rowsAfterRefill = (book().refills || []).filter((r) => r.hash === RH).length;
     const w = await child.during(welcome);
