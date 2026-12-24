@@ -8,7 +8,8 @@ import { bondTransaction } from '../../arena-protocol/tools/bond.js';
 import { chainOf } from '../../arena-protocol/tools/chainview.js';
 import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { fallbackLeaf, releaseLeaf, returnLeaf, slashStartLeaf } from '../../arena-protocol/src/bond-script.js';
-import { CENSUS_KEY_HELD_SEC, censusKeysHeld, censusRunsHeld } from '../../arena-protocol/src/census-key-held.js';
+import { CENSUS_KEY_HELD_SEC, censusHoldsSpent, censusKeysHeld, censusRunsHeld, keysOfHolds } from '../../arena-protocol/src/census-key-held.js';
+import { chainFactsAt, chainViewOf, holdOfStart } from '../../arena-protocol/src/census.js';
 import { censusKeyPlan } from '../../arena-protocol/src/census-key.js';
 import { slashEscrowOutput } from '../../arena-protocol/src/slash-release.js';
 import { SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
@@ -106,6 +107,21 @@ test('two slashes under one key are two, and a chain without one names nothing',
   const view = chain({ [FIRST + 1]: [a.bond, b.bond], [FIRST + 5]: [a.start, b.start], [SPENT]: [a.ended], [SPENT + 4]: [b.ended] });
   assert.deepEqual([SPENT, SPENT + 4, LAST + 4, LAST + 5].map((h) => heldAt(view, h)), [1, 2, 2, 1]);
   assert.deepEqual(censusKeysHeld(chain({}), { height: LAST, network: 'regtest', clocks, tweakPoint }), {});
+});
+
+test('each spent hold that still names its key is named by its start, as the census of the start\'s block names that hold: the same txid, that block\'s height; an unspent or retired one is not', () => {
+  const a = slash(1, 'release', [underKey]), b = slash(2, 'release', [taproot(0x62)]);
+  const view = chain({ [FIRST + 1]: [a.bond, b.bond], [FIRST + 5]: [a.start], [FIRST + 9]: [b.start], [SPENT]: [a.ended], [SPENT + 4]: [b.ended] });
+  const spentAt = (height, o = {}) => censusHoldsSpent(view, { height, network: 'regtest', clocks, tweakPoint, ...o });
+  const A = { key: KEY_HEX, txid: toHex(txidOf(a.start)), height: FIRST + 5 }, B = { key: KEY_HEX, txid: toHex(txidOf(b.start)), height: FIRST + 9 };
+  assert.deepEqual([SPENT - 1, SPENT, SPENT + 4, LAST + 4, LAST + 5].map((h) => spentAt(h)), [[], [A], [A, B], [A, B], [A]], 'the second left nothing under the key and goes after its 31 days');
+  for (const [s, named] of [[a, A], [b, B]]) {
+    const hold = holdOfStart(chainFactsAt(chainViewOf(view).blocks, named.height), `${toHex(txidOf(s.bond))}:0`, NODE);
+    assert.deepEqual([hold.txid, hold.height], [named.txid, named.height], 'what a seat joins the two censuses by');
+  }
+  assert.deepEqual([keysOfHolds(spentAt(SPENT + 4)), heldAt(view, SPENT + 4)], [{ [KEY_HEX]: 2 }, 2]);
+  const t4 = mined(slash(1, 'release', [underKey], { network: 'testnet4' })), on = (versions) => censusHoldsSpent(t4, { entries: nodes(versions, versions), height: SPENT, network: 'testnet4', clocks, tweakPoint }).length;
+  assert.deepEqual([censusHoldsSpent(chain({}), { height: LAST, network: 'regtest', clocks, tweakPoint }), on([25, 42, 44]), on([25, 42])], [[], 1, 0], 'none on a chain without a slash, and none in a census below 44');
 });
 
 test('a seat that reads its census from its index names the same keys at every height, through each spend of an escrow, two of them in one block', () => {

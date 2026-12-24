@@ -59,21 +59,27 @@ export const censusRunsHeld = (entries, network) => network === 'regtest'
   || runsSlashHeld(versionInForce(entries, { network, versions: [...SUPPORTED_PROTOCOL_VERSIONS, SLASH_HELD_VERSION] }).version);
 
 /**
- * The keys that spent holds still name in the census at `height`: { key hex: how many holds }, beside that census' namedKeys; none in a census below 44. `view` and `entries` the census'
- * own; `clocks` the network's hold clocks (slash-presig.js holdClocksOf); `tweakPoint` the caller's curve. Where the view is too short for a median time, the hold counts.
+ * THE SPENT HOLDS THAT STILL NAME THEIR KEY in the census at `height`: [{ key (hex), txid (the start's, hex as a census' `hold.txid`), height (the start's block) }]; none in a census
+ * below 44. `view` and `entries` the census' own; `clocks` the network's hold clocks (slash-presig.js holdClocksOf); `tweakPoint` the caller's curve. Where the view is too short for a
+ * median time, the hold counts. A seat reads the starts off this that it has no row of (arena-node slash-starts.js): once a hold is spent, no census shows its bond any more, and this
+ * walk is the one place the chain still says that a slash is open. It reads no block the census has not read.
  */
-export function censusKeysHeld(view, { entries, height, network, clocks, tweakPoint }) {
-  if (!censusRunsHeld(entries, network)) return {};
+export function censusHoldsSpent(view, { entries, height, network, clocks, tweakPoint }) {
+  if (!censusRunsHeld(entries, network)) return [];
   const chain = chainViewOf(view);
   if (!chain.ok) throw new Error(chain.why);
   const facts = chainFactsAt(chain.blocks, height), headers = chain.blocks.map((b) => b.header), secAt = (h) => medianTimePast(headers, chain.firstHeight, h), now = secAt(height);
-  const held = {};
+  const held = [];
   for (const bond of candidatesIn(chain.blocks, height, network)) {
     const outpoint = `${toHex(bond.txid)}:${bond.vout}`, startTxid = slashStartOf(facts, outpoint, bond.pubkey), start = startTxid && spendOf(facts, outpoint);
     const spent = start && start.leaf && spendOf(facts, `${startTxid}:0`);
     if (!spent) continue;
     const censusKey = start.leaf.slice(35, 67), since = secAt(spent.height), script = spent.leaf && escrowScriptOf(spent.leaf, censusKey, clocks, tweakPoint);
-    if (now === null || since === null || now - since <= CENSUS_KEY_HELD_SEC || (script && leftUnspent(facts, spent, script))) held[toHex(censusKey)] = (held[toHex(censusKey)] || 0) + 1;
+    if (now === null || since === null || now - since <= CENSUS_KEY_HELD_SEC || (script && leftUnspent(facts, spent, script))) held.push({ key: toHex(censusKey), txid: startTxid, height: start.height });
   }
   return held;
 }
+/** The keys those holds name: { key hex: how many holds }, beside a census' namedKeys. */
+export const keysOfHolds = (holds) => { const held = {}; for (const h of holds) held[h.key] = (held[h.key] || 0) + 1; return held; };
+/** The keys that spent holds still name in the census at `height`: keysOfHolds over censusHoldsSpent. */
+export const censusKeysHeld = (view, opts) => keysOfHolds(censusHoldsSpent(view, opts));

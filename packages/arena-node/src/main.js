@@ -45,7 +45,7 @@ import { tipHeaderView } from './tip-view.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
 import { bitcoindRpc, chainSources, blocksOver, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
 import { openArenaIndex, syncArenaIndex, indexServesCensus, displayHash } from './arena-index.js';
-import { startedIn, startsAmong } from './slash-starts.js';
+import { spentHoldsOf, startedIn, startsAmong } from './slash-starts.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 import { chainBeacon } from './beacon-source.js';
 import { lightningFromEnv } from './node-start.js';
@@ -78,7 +78,7 @@ import { CensusKeyStore } from './census-key-store.js';
 import { createCensusKeyPoster, createFeeCoin } from './census-key-anchor.js';
 import { censusKeyContract, standingKeysName } from '../../arena-protocol/src/census-key.js';
 import { censusKeyFirstHeight, genesisFor } from '../../arena-protocol/src/genesis.js';
-import { censusKeysHeld } from '../../arena-protocol/src/census-key-held.js';
+import { censusHoldsSpent, keysOfHolds } from '../../arena-protocol/src/census-key-held.js';
 import { holdClocksOf } from '../../arena-protocol/src/slash-presig.js';
 import { tweakPoint } from './curve.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
@@ -951,9 +951,10 @@ if (url) {
       const blockHashAt = async (height) => { try { return String(await call('getblockhash', [height])); } catch { return null; } };
       const tipHeight = async () => Number(await call('getblockcount'));
       const clocks = holdClocksOf(networkId);
-      // UNDER A KIND OF ITS OWN: a census an older build kept says nothing of the keys its spent holds name
+      // UNDER A KIND OF ITS OWN: a census an older build kept says nothing of the keys its spent holds name. ONE WALK FOR THE KEYS AND FOR THE STARTS (`heldStarts`, kanban #6134): a
+      // census kept under this kind before it carried the starts has no such field, which slash-starts.js spentHoldsOf reads as not known, never as none
       const keyCensusRead = (height) => chainCensusKept('censuskey-held', toHexMain(networkId), height, censusKeyContract({ networkId, network: net, height, censusConfirmations }),
-        { hold: false, also: (view, { entries }) => ({ heldKeys: censusKeysHeld(view, { entries, height, network: net, clocks, tweakPoint }) }) });
+        { hold: false, also: (view, { entries }) => { const spent = censusHoldsSpent(view, { entries, height, network: net, clocks, tweakPoint }); return { heldKeys: keysOfHolds(spent), heldStarts: spent }; } });
       const keyCensusAt = async (height) => {
         const census = await keyCensusRead(height);
         if (!census.ok) console.error(`[census-key] no census at ${height}: ${census.why}`);
@@ -963,6 +964,8 @@ if (url) {
       // THE STARTED BONDS OF THAT CENSUS, ALSO THOSE IT LEFT OUT FOR WHAT THEIR NODES SAY (kanban #6134, slash-starts.js startedIn): the same census, read for the bond
       const censusStartedAt = async (height) => { const census = await keyCensusAt(height); return census ? startedIn(census) : null; };
       const censusNamedAt = async (height) => { const census = await keyCensusAt(height); return census ? { ...census.heldKeys, ...census.namedKeys } : null; };
+      // THE SLASHES STILL OPEN AT THAT CENSUS, BY THEIR STARTS (kanban #6134, slash-starts.js spentHoldsOf): what a seat with no row of one finds it by
+      const censusSpentAt = async (height) => { const census = await keyCensusAt(height); return census ? spentHoldsOf(census) : null; };
       censusKeyScan = createCensusKeyScan({ store: new CensusKeyStore(db), network: net, networkId, firstHeight: here, foundingWindow, censusConfirmations, censusKey0, tipHeight, blockHashAt,
         // THE VIEWS' BLOCKS, AND THEIR MINUTE AFTER A FAILED READ (kanban #925 part 2): the scan takes a block from blocksKept or reads it into it, and reads none
         // within a minute of a failed block read, as every census read holds (blocksFailedAtMs); since regtest's scan starts at block 0 (645f4f62a) it read every
@@ -985,7 +988,7 @@ if (url) {
         return got;
       };
       options.censusKey = { scan: censusKeyScan, network: net, networkId, firstHeight: here, foundingWindow, censusConfirmations, tipHeight, blockHashAt, censusEntriesAt, censusEvidenceAt, startsIn: slashStartsIn,
-        rawTxAt: async (height, txid) => fromHex(String(await call('getrawtransaction', [txid, 0, await blockHashAt(height)]))), censusStartedAt,
+        rawTxAt: async (height, txid) => fromHex(String(await call('getrawtransaction', [txid, 0, await blockHashAt(height)]))), censusStartedAt, censusSpentAt,
         // WHAT EACH INPUT OF A TRANSACTION IN THAT BLOCK SPENT, [{ value, script }] (kanban #6134): the block's own record of it, which a node keeps beside every block it has, so it
         // needs no transaction index and the spent coin may be of any age. Null for an input the node names no previous output of (Bitcoin Core before 25 names none)
         prevoutsAt: async (height, txid) => (await call('getrawtransaction', [txid, 2, await blockHashAt(height)])).vin

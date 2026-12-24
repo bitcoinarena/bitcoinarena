@@ -81,7 +81,8 @@ export const fallbackRank = (proofId, keys, me) => [...keys].sort((a, b) => (toH
  * `urlOf(key hex)`; `heldKey(publicKey, epoch)` CensusKeyStore's; `thresholdOf(key hex, height)`; `holdersOf(key hex, height)` -> [{ key, shares }]; `generationAt(key hex, height)` the scan's; `signer()` this node's census signer or null.
  * `startedAtTip()` the started bonds at the tip, whatever the census makes of their nodes (slash-starts.js startedIn); without it those among `entriesAtTip()`, which stays the census:
  * peers, carriers and addresses are its entries alone. `startsIn(from, to)` the transactions of a slash start's shape in those blocks of this seat's own chain, and `startedAt(height)`
- * the started bonds of its census of an earlier block: for a start it missed (slash-starts.js); without `startsIn` starts are read at the tip alone. `prevoutsOf(txid display hex, height)`
+ * the started bonds of its census of an earlier block: for a start it missed (slash-starts.js); without `startsIn` starts are read at the tip alone. `spentAtTip()` the slashes the census
+ * at the tip shows still open, [{ start, height }] or null while not known (slash-starts.js spentHoldsOf): a seat with no row of one reads it. `prevoutsOf(txid display hex, height)`
  * what each input of a transaction in that block spent, [{ value, script }], for a fee coin too old to read by itself. `fetchProof(id, first)`: `first()` answers the doors to ask before
  * every other seat's.
  * `chainTimeAt`, `lossesOn`, `roundRules`, `ownProofs`, `spenderOf`: for an escrow that holds a part (slash-held-run.js). `send(hex)`. `claimsOf(fid hex)` the one claims ledger of a liquidating federation, for a slash with no round (liquidation-escrow-run.js).
@@ -90,7 +91,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   federations = async () => [], retired = [], portFor = async () => null, scriptOf, reserveKeyOf = () => null, keepReserveRow = () => {}, urlOf = () => null, heldKey = () => null,
   thresholdOf = () => null, holdersOf = async () => [], signer = () => null, send, claimsOf = async () => null, stepMs = 600000, fetchFn = fetch, now = Date.now, log = () => {},
   txOut = async (txid, vout) => ((await unspent(txid, vout)) ? { confirmations: 1 } : null), federationsAt = async () => federations(), carrierMarginMsat = carrierMarginOf(networkId),
-  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null, lossesOn, roundRules, ownProofs, spenderOf = null, startsIn = null, startedAt = null, startedAtTip = null, prevoutsOf = null, generationAt }) {
+  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null, lossesOn, roundRules, ownProofs, spenderOf = null, startsIn = null, startedAt = null, startedAtTip = null, spentAtTip = null, prevoutsOf = null, generationAt }) {
   // kanban #4756: every answer a holder or peer gives this run (/census-sign, /slash-pegin, /slash-release, ...) is read up to a cap, whatever
   // fetch the caller handed in (server.js hands none: the default fetch caps no body)
   fetchFn = answersUpTo(fetchFn);
@@ -210,7 +211,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
     return null;
   }
 
-  const startRows = createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn, startedAt, readStart, log,
+  const startRows = createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn, startedAt, spentAtTip, readStart, log,
     moved: (start, height) => { if (starts.has(start)) starts.get(start).height = height; }, gone: (start) => { starts.delete(start); } });
 
   /** The hold output a start made, by the start's display txid: what a carrier's peg-in names (#1130). */

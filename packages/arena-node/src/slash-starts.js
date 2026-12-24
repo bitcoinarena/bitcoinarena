@@ -4,6 +4,8 @@
 // bond in the census, and it is read long after the hold is spent and the bond is gone from there. So each row is held to the chain by itself: a start mined at another height gets that
 // height, and one that is on the chain no more, or whose bond another filer's start spent, has no row. A start this seat missed, because its store is new or it was away, it finds on its own
 // chain: a start spends a bond through a leaf that only the census key's threshold signs, so the blocks show every one, for good, and this seat's own census of a block says which of them started a bond. No peer is asked which there are.
+// What makes it look: a round that holds back asks about its blocks (lacksStart), and the census at the tip names the starts of the slashes still open (spentHoldsOf), so a seat with no
+// row of one reads it, and its round then asks about the rest.
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { BOND_TEMPLATE_V3 } from '../../arena-protocol/src/bond-script.js';
@@ -42,13 +44,21 @@ export const startedIn = ({ entries = [], excluded = [] }) => [...entries, ...ex
  * has come that far, null until then.
  */
 export const whereScanned = (scannedTo, read) => async (height) => { const to = scannedTo(); return to !== null && to >= height ? read(height) : null; };
+/**
+ * THE SLASHES A CENSUS SHOWS STILL OPEN, BY THEIR STARTS, [{ start, height }]: the bonds whose hold is spent while its key is still named (arena-protocol census-key-held.js
+ * censusHoldsSpent, kept beside the census as `heldStarts`). No census shows such a bond among its started ones any more, and a seat with no row of it would never look for it. NULL FOR A
+ * CENSUS KEPT BEFORE IT CARRIED THEM: that census says nothing of open slashes, which is not that there are none.
+ */
+export const spentHoldsOf = (census) => (Array.isArray(census.heldStarts) ? census.heldStarts.map((h) => ({ start: display(h.txid), height: h.height })) : null);
 
 /**
  * Made by slash-release-run.js with its reads. `startsIn(from, to)` the transactions of a start's shape in those blocks of this seat's own chain, [{ start, height }], throwing while it cannot
  * read them; `startedAt(height)` the started bonds of this seat's census of a block (startedIn), null while it cannot be read or its scan of the census keys has not come that far;
- * `readStart(e)` reads one of them and writes its row; `moved(start, height)` and `gone(start)` tell the run what became of one. Without `startsIn` a seat reads the starts at the tip alone.
+ * `spentAtTip()` the slashes the census at the tip shows still open (spentHoldsOf), null while that is not known;
+ * `readStart(e)` reads one of them and writes its row; `moved(start, height)` and `gone(start)` tell the run what became of one. Without `startsIn` and `spentAtTip` a seat reads the
+ * starts at the tip alone.
  */
-export function createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn = null, startedAt, readStart, moved = () => {}, gone = () => {}, log = () => {} }) {
+export function createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn = null, startedAt, spentAtTip = null, readStart, moved = () => {}, gone = () => {}, log = () => {} }) {
   // THE TIP AT WHICH THE CHAIN LAST HELD A START WHERE ITS ROW SAYS, once its bond has left the census: a seat that was away through a reorg looks again, however old the row is
   try { db.exec('ALTER TABLE slash_holds ADD COLUMN placed_height INTEGER'); } catch { /* there already */ }
   const rowOf = (start) => db.prepare('SELECT * FROM slash_holds WHERE start = ?').get(start);
@@ -108,6 +118,20 @@ export function createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn = 
   const found = new Map();                        // a listed start with neither a row nor an end here -> its block, until this seat's census of that block has said whether it started a bond
   const unread = new Set();                       // those of `found` this seat could not read when it tried
   const cannot = 'its scan of the census keys has not come that far, or its Bitcoin node does not hand out that block';
+  const notStarted = new Map();                   // a start the census of its block did not show as a started bond -> that block: the tip's census naming it there again costs no census more
+  let tipTaken = null;                            // the tip whose census last said which slashes are open
+
+  /**
+   * THE OPEN SLASHES OF THE TIP'S CENSUS, into `found`: once at a tip, and no block is read for it. A census that does not say (null: kept before it carried them, not readable, its
+   * scan behind) is asked again at the next pass, and nothing found before is given up for it.
+   */
+  async function takeSpent(tip) {
+    if (typeof spentAtTip !== 'function' || tipTaken === tip) return;
+    const open = await Promise.resolve().then(spentAtTip).catch(() => null);
+    if (!open) return;
+    tipTaken = tip;
+    for (const { start, height } of open) if (notStarted.get(start) !== height) found.set(start, height);   // one with a row or an end here leaves `found` below, before any census
+  }
 
   /** The starts of those blocks with neither a row nor an end here, into `found`. Throws while the chain cannot be read. */
   async function list(from, to) {
@@ -130,17 +154,20 @@ export function createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn = 
     }
   }
   /**
-   * Beside each pass. The remembered blocks begin 6 below the tip, grow up with it, and grow down to the lowest block asked about: so a block the chain may still replace is never
-   * remembered, and an old block this seat cannot read keeps no newer round waiting. Then the found starts of up to eight blocks are held against this seat's census of their block. One
+   * Beside each pass. The open slashes of the tip's census are taken (takeSpent). Once a round has asked, the remembered blocks begin 6 below the tip, grow up with it, and grow down to
+   * the lowest block asked about: so a block the chain may still replace is never remembered, and an old block this seat cannot read keeps no newer round waiting. Then, round or none,
+   * the found starts of up to eight blocks are held against this seat's census of their block. One
    * the census shows gets its row, also with no fraud proof to be had: its round is then unknown, and it blocks as any hold of unknown round does (slash-held-run.js unreadHolds). One the
    * census does not show started no bond. One whose census or bytes this seat cannot read stays, behind the others, and is read again at the next pass.
    */
   async function listMissed(tip) {
-    if (typeof startsIn !== 'function' || wanted === null) return;
-    const deep = tip - DEEP_BLOCKS;
-    kept ??= { from: deep + 1, to: deep };
-    await grow('up', (n) => [kept.to + 1, Math.min(deep, kept.to + n)]);
-    await grow('down', (n) => [Math.max(wanted, kept.from - n), kept.from - 1]);
+    await takeSpent(tip);
+    if (typeof startsIn === 'function' && wanted !== null) {
+      const deep = tip - DEEP_BLOCKS;
+      kept ??= { from: deep + 1, to: deep };
+      await grow('up', (n) => [kept.to + 1, Math.min(deep, kept.to + n)]);
+      await grow('down', (n) => [Math.max(wanted, kept.from - n), kept.from - 1]);
+    }
     for (const start of [...found.keys()].filter(known)) { found.delete(start); unread.delete(start); }   // the pass has read it at the tip since: no census for it
     for (const height of [...new Set(found.values())].slice(0, CENSUSES_A_PASS)) {
       const started = await Promise.resolve(startedAt(height)).catch(() => null);
@@ -148,6 +175,7 @@ export function createSlashStarts({ db, tipHeight, txOut, spenderOf, startsIn = 
         const e = started && started.find((x) => display(x.hold.txid) === start);
         if (e && !known(start)) await readStart(e).catch(() => null);
         found.delete(start);
+        if (started && !e) notStarted.set(start, height);
         if (started && (!e || known(start))) { unread.delete(start); continue; }
         if (!unread.has(start)) log(`[slash] this seat cannot read the slash start ${start.slice(0, 16)} of block ${height} yet (${cannot}): until it can, it signs no table and no closing of a round of that time`);
         unread.add(start);

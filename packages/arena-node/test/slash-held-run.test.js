@@ -225,10 +225,14 @@ function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, l
   };
   /** The hourly prune with the round's claim window long over: a fraud proof goes as soon as the seat's own rule lets it. */
   const prune = (p) => { const needs = slashNeeds(dbs.get(p.hex)), shelf = shelves.get(p.hex); for (const id of shelf) if (!needs.proof(fromHex(id))) shelf.delete(id); };
-  /** What a seat reads the starts it missed off: the starts in a range of its chain's blocks (`live.blind`: why its node does not hand them out), the started bonds of its census of a start's block, and the start itself. */
+  /**
+   * What a seat reads the starts it missed off: the starts in a range of its chain's blocks (`live.blind`: why its node does not hand them out), the started bonds of its census of a start's
+   * block, the start itself, and the slashes the census at its tip shows still open: a hold spent no more than 31 days ago, or whose escrow is unspent (arena-protocol census-key-held.js).
+   */
   const startsRead = { startsIn: async (from, to) => { if (live.blind) throw new Error(live.blind); return bonds.filter((b) => b.start >= from && b.start <= to).map((b) => ({ start: b.hex, height: b.start })); },
     rawTx: async (txid) => new Map(bonds.flatMap(startOf)).get(txid) ?? c.rawTx(txid),
-    startedAt: async (h) => bonds.filter((b) => b.start === h).map((b) => ({ pubkey: fromHex(b.node), txid: b.table.bondTxid, vout: 1, bondSats: String(BOND), script: b.script, hold: { txid: toHex(fromHex(b.hex).reverse()), vout: 0, height: h }, advert: { censusKey: dealt.publicKey } })) };
+    startedAt: async (h) => bonds.filter((b) => b.start === h).map((b) => ({ pubkey: fromHex(b.node), txid: b.table.bondTxid, vout: 1, bondSats: String(BOND), script: b.script, hold: { txid: toHex(fromHex(b.hex).reverse()), vout: 0, height: h }, advert: { censusKey: dealt.publicKey } })),
+    spentAtTip: async () => { const open = []; for (const b of bonds) if (b.spent && b.at <= c.tip && (c.timeOf(c.tip) - c.timeOf(b.at) <= 31 * 86400 || await c.txOut(b.spendTxid, 2))) open.push({ start: b.hex, height: b.start }); return open; } };
   const start = (p) => {
     const db = dbs.get(p.hex) || new DatabaseSync(':memory:'), s = {};
     if (!shelves.has(p.hex)) shelves.set(p.hex, new Set(byProof.keys()));
