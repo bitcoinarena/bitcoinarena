@@ -2,6 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // What affected-record.mjs and affected-tests.mjs share (kanban #7569): the suites CI runs, and the outline of a source file. A record and a
 // diff name a function the same way only because both take the name from outline().
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 
 const acorn = createRequire(new URL('../packages/arena-node/package.json', import.meta.url))('acorn');
@@ -108,11 +109,20 @@ function topStatement(node) {
   return s;
 }
 
+function parse(source) {
+  const tokens = [];
+  for (const sourceType of ['module', 'script']) {
+    tokens.length = 0;
+    try { return { ast: acorn.parse(source, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: true, onToken: tokens }), tokens }; } catch {}
+  }
+  return { ast: null, tokens };
+}
+
 /**
  * A source file as named functions and top-level statements. A function's key is its name with the named functions and classes around it
  * ("serve>route", "Pool>take"); an anonymous function is part of the nearest named one around it, or of the module.
  *
- * fns: every function node { key, start, end, name } (key '' for module code), for matching V8's ranges.
+ * fns: every function node { key, start, end, named } (key '' for module code), for matching V8's ranges.
  * keys: Map key -> { text: its own tokens (no comments), refs: names it mentions, member: called through an object }.
  * top: the top-level statements, each { kind, names, exported, imports, from, text, refs } - text and refs without the named functions.
  * dynamic: the module paths of its import() calls.
@@ -120,12 +130,7 @@ function topStatement(node) {
  * Returns null for a file acorn cannot read.
  */
 export function outline(source) {
-  const tokens = [];
-  let ast;
-  for (const sourceType of ['module', 'script']) {
-    tokens.length = 0;
-    try { ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: true, onToken: tokens }); break; } catch {}
-  }
+  const { ast, tokens } = parse(source);
   if (!ast) return null;
 
   const fns = [], keys = new Map(), ranges = [], dynamic = [];
@@ -158,7 +163,7 @@ export function outline(source) {
         e.member ||= member;
         ranges.push({ start, end: node.end, key: owner });
       }
-      fns.push({ key: owner, start, end: node.end });
+      fns.push({ key: owner, start, end: node.end, named: name !== null });
     }
     // the name a table or a class gives its own entry is not a mention of it
     const defines = (node.type === 'MethodDefinition' || node.type === 'PropertyDefinition' || (node.type === 'Property' && parent?.type === 'ObjectExpression' && !node.shorthand)) && !node.computed;
@@ -192,4 +197,76 @@ export function byEndOf(fns) {
   const m = new Map();
   for (const f of fns) m.get(f.end)?.push(f) ?? m.set(f.end, [f]);
   return m;
+}
+
+const EXITS = new Set(['ReturnStatement', 'ThrowStatement', 'BreakStatement', 'ContinueStatement']);
+const exits = (node) => EXITS.has(node.type) || (!isFunction(node) && children(node).some(exits));
+/** A point of the source that V8's innermost range there counts for this node. */
+const probe = (node) => (node.type === 'BlockStatement' || node.type === 'SwitchCase' ? node.start + 1 : node.start);
+
+/**
+ * The blocks of the functions `keys` of a source: Map key -> { lines, blocks: [{ hash, at, line }] }. A block is what runs or does not run
+ * as one: the function's body, a branch, a loop's body, a case, a handler, a side of ?: or the right of && || ??, a function without a name
+ * inside, and what follows a statement that can leave. hash is of the block's own tokens, those of no block inside it, so it stands for
+ * the same code at another commit; `at` is the offset to ask V8 about. Lines are counted from the source given.
+ */
+export function blocksOf(source, keys) {
+  const o = outline(source), out = new Map();
+  if (!o) return out;
+  const wanted = new Set(keys), named = new Map();
+  for (const f of o.fns) if (f.named && !named.has(f.end)) named.set(f.end, f.key);
+  const { ast, tokens } = parse(source);
+  const spans = [];
+  const lineOf = (at) => source.slice(0, at).split('\n').length;
+
+  function walk(node, key) {
+    const add = (n, at = probe(n), end = n.end) => { if (wanted.has(key)) spans.push({ key, start: n.start, end, at }); };
+    if (isFunction(node)) {
+      const own = named.get(node.end);
+      if (own !== undefined && own !== key) {
+        key = own;
+        // a named function inside takes its tokens out of the one around it, wanted or not
+        spans.push({ key: wanted.has(key) ? key : null, start: node.start, end: node.end, at: probe(node.body), root: true });
+      } else add(node.body);
+    }
+    if (node.type === 'IfStatement') { add(node.consequent); if (node.alternate) add(node.alternate); }
+    else if (/^(For|ForIn|ForOf|While|DoWhile)Statement$/.test(node.type)) add(node.body);
+    else if (node.type === 'SwitchCase') add(node);
+    else if (node.type === 'CatchClause') add(node.body);
+    else if (node.type === 'TryStatement' && node.finalizer) add(node.finalizer);
+    else if (node.type === 'ConditionalExpression') { add(node.consequent); add(node.alternate); }
+    else if (node.type === 'LogicalExpression') add(node.right);
+    const list = node.type === 'BlockStatement' ? node.body : node.type === 'SwitchCase' ? node.consequent : [];
+    for (let i = 1; i < list.length; i++) if (exits(list[i - 1])) add(list[i], list[i].start, list.at(-1).end);
+    for (const c of children(node)) walk(c, key);
+  }
+  walk(ast, '');
+
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  const open = [];
+  let next = 0;
+  for (const t of tokens) {
+    if (t.start === t.end) continue;
+    while (next < spans.length && spans[next].start <= t.start) open.push(spans[next++]);
+    while (open.length && open.at(-1).end <= t.start) open.pop();
+    if (open.length) (open.at(-1).words ??= []).push(source.slice(t.start, t.end));
+  }
+  for (const s of spans) {
+    if (!s.key) continue;
+    const f = out.get(s.key) ?? out.set(s.key, { lines: 0, blocks: [] }).get(s.key);
+    if (s.root) f.lines = Math.max(f.lines, lineOf(s.end) - lineOf(s.start) + 1);
+    // a block all of whose tokens lie in blocks inside it cannot be changed by itself
+    if (s.words) f.blocks.push({ hash: createHash('sha1').update(s.words.join(' ')).digest('hex').slice(0, 10), at: s.at, line: lineOf(s.at) });
+  }
+  return out;
+}
+
+/** The blocks that ran, by V8's ranges of a whole script: the innermost range around a block's point says whether it did. A range of a
+ *  whole function only (no block coverage) counts its blocks as run when it ran. */
+export function ranBlocks(ranges, blocks) {
+  return blocks.filter(({ at }) => {
+    let best = null;
+    for (const r of ranges) if (r.startOffset <= at && at < r.endOffset && (!best || r.endOffset - r.startOffset < best.endOffset - best.startOffset)) best = r;
+    return !!best && best.count > 0;
+  });
 }

@@ -15,6 +15,9 @@ import { fileURLToPath } from 'node:url';
 const DIR = process.env.ARENA_RECORD, COVERAGE = process.env.NODE_V8_COVERAGE;
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..') + sep;
 const HOOK = `--import=${import.meta.url}`;
+// set by the recorder's second pass: every process of the test then counts blocks, which costs a tight loop many times its time
+const BLOCKS = !!process.env.ARENA_RECORD_BLOCKS;
+const OWN = { NODE_V8_COVERAGE: COVERAGE, ARENA_RECORD: DIR, ...(BLOCKS && { ARENA_RECORD_BLOCKS: '1' }) };
 
 if (DIR && COVERAGE) record();
 
@@ -25,7 +28,7 @@ function record() {
     const session = new inspector.Session();
     session.connect();
     session.post('Profiler.enable');
-    session.post('Profiler.startPreciseCoverage', { callCount: false, detailed: false });
+    session.post('Profiler.startPreciseCoverage', { callCount: false, detailed: BLOCKS });
   } catch { /* slower, and as true */ }
 
   const append = fs.appendFileSync, exists = fs.existsSync;
@@ -93,7 +96,7 @@ function record() {
   const withRecorder = (env) => {
     // a test of a recorder brings its own: two in one process would each wait for the other to let a signal end it
     if (env.ARENA_RECORD && env.ARENA_RECORD !== DIR) return env;
-    const out = { ...env, NODE_V8_COVERAGE: COVERAGE, ARENA_RECORD: DIR };
+    const out = { ...env, ...OWN };
     if (!out.NODE_OPTIONS?.includes(HOOK)) out.NODE_OPTIONS = `${out.NODE_OPTIONS ?? ''} ${HOOK}`.trim();
     return out;
   };
@@ -159,7 +162,7 @@ function record() {
     constructor(filename, options = {}) {
       const next = { ...options };
       // a worker given an environment of its own reads neither NODE_V8_COVERAGE nor NODE_OPTIONS from ours
-      if (next.env && next.env !== SHARE_ENV) next.env = { ...next.env, NODE_V8_COVERAGE: COVERAGE, ARENA_RECORD: DIR, NODE_OPTIONS: `${next.env.NODE_OPTIONS ?? ''} ${HOOK}`.trim() };
+      if (next.env && next.env !== SHARE_ENV) next.env = { ...next.env, ...OWN, NODE_OPTIONS: `${next.env.NODE_OPTIONS ?? ''} ${HOOK}`.trim() };
       if (next.execArgv) next.execArgv = [...next.execArgv, HOOK];
       super(filename, next);
     }

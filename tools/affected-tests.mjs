@@ -38,10 +38,12 @@
 //  9. A test that started another program over the tree (git, a shell, python, ...) runs on every change: what such a program reads is
 //     not seen. A test the recorder cannot record runs on every change too, and a green entry that saw nothing counts as no entry.
 // 10. The core set: the tests that in the least time run half of all recorded functions.
+// 11. Where the record has the blocks of a changed function, the order counts for it only the tests that ran a changed block (or have no
+//     blocks recorded), and stderr names a changed block that no test ran. The choice stays by function.
 import { execFileSync } from 'node:child_process';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bareName, isJs, orphans, outline, suiteOf } from './affected-lib.mjs';
+import { bareName, blocksOf, isJs, orphans, outline, suiteOf } from './affected-lib.mjs';
 import { PERF_GUARDS } from '../packages/arena-node/test/perf-guards.mjs';
 import { TIMEOUT_MS, readMap, unpack } from './affected-record.mjs';
 
@@ -130,6 +132,9 @@ export function gitRepo(root) {
 
 const outlined = new Map();   // the same text is the same outline, at whatever commit
 const outlineOnce = (text) => (outlined.has(text) ? outlined : outlined.set(text, outline(text))).get(text);
+
+const blocked = new Map();   // text -> the blocks of each of its functions
+const blocksOnce = (text) => blocked.get(text) ?? blocked.set(text, blocksOf(text, [...(outlineOnce(text)?.keys.keys() ?? [])])).get(text);
 
 /** The outlines and imports of one commit, read once each. */
 function tree(repo, ref) {
@@ -433,6 +438,28 @@ export function choose({ repo, base, head, record, core = true }) {
   return { chosen, everything: null, pr };
 }
 
+/**
+ * The tests that count for a changed function, told apart by its blocks: those that ran a changed block and those with no blocks of it.
+ * null when the record cannot tell (no blocks, or a changed block is newer than the record) or no test ran a changed block: then every
+ * test that ran the function counts. `note` hears of a changed block that no test ran.
+ */
+function byBlocks({ repo, record, pr, id, runners, note }) {
+  const has = new Map(runners.map((t) => [t, new Set((record.tests[t].blocks ?? []).filter((b) => b.startsWith(`${id}#`)))]));
+  const told = runners.filter((t) => has.get(t).size);
+  if (!told.length) return null;
+  const [path, key] = id.split('#');
+  const at = (ref) => blocksOnce(repo.read(ref, path) ?? '').get(key)?.blocks ?? [];
+  const before = at(pr.a.ref), after = at(pr.b.ref), recorded = new Set(at(record.commit).map((b) => b.hash));
+  const count = (list, hash) => list.filter((b) => b.hash === hash).length;
+  const changed = before.filter((b) => count(after, b.hash) < count(before, b.hash));
+  if (!changed.length || changed.some((b) => !recorded.has(b.hash))) return null;
+  const ran = (t, b) => has.get(t).has(`${id}#${b.hash}`);
+  // a claim only when every test of the function was looked into
+  if (told.length === runners.length) for (const b of changed) if (!told.some((t) => ran(t, b))) note(`${path}:${b.line} in ${key}: no test runs this line`);
+  const hit = told.filter((t) => changed.some((b) => ran(t, b)));
+  return hit.length ? [...hit, ...runners.filter((t) => !has.get(t).size)] : null;
+}
+
 const WORD = /[A-Za-z_$][\w$]*/g;
 const stemOf = (path) => posix.basename(path).replace(/(\.(test|spec))?\.[^.]+$/, '');
 
@@ -440,9 +467,10 @@ const stemOf = (path) => posix.basename(path).replace(/(\.(test|spec))?\.[^.]+$/
  * What speaks for each chosen test turning red, for order(): Map test -> features.
  *  self: the change touches it. lacks: the record says nothing about it. compares: it compares a built file of a changed bundle. fresh: it uses one. reads: it reads or names a
  *  changed file. imports: changed sources it imports itself. stem: it is named after a changed file. ran: the changed functions it ran,
- *  each worth 1 / the tests that ran it. names: the changed names its text mentions, each the rarer the more.
+ *  each worth 1 / the tests that ran it, or ran its changed block where the record has blocks. names: the changed names its text mentions,
+ *  each the rarer the more. note: a line for stderr.
  */
-export function features({ repo, head, record, chosen, pr }) {
+export function features({ repo, head, record, chosen, pr, note = () => {} }) {
   const changed = pr.changes.map((c) => c.path), sources = changed.filter((p) => !suiteOf(p));
   const touched = new Set(changed);
   const tests = [...chosen.keys()];
@@ -461,12 +489,12 @@ export function features({ repo, head, record, chosen, pr }) {
 
   const ranBy = new Map();   // changed function -> the tests that ran it
   for (const [t, e] of Object.entries(record.tests)) for (const f of e.fns) if (pr.keys.has(f)) ranBy.get(f)?.push(t) ?? ranBy.set(f, [t]);
+  for (const [id, runners] of ranBy) ranBy.set(id, new Set(byBlocks({ repo, record, pr, id, runners, note }) ?? runners));
   const bundle = changed.some((p) => BUNDLE_INPUT.test(p));
   const stems = sources.map(stemOf).filter((s) => s.length >= 4 && s !== 'index');
 
   return new Map(tests.map((t) => {
     const e = record.tests[t], why = chosen.get(t);
-    const ran = (e?.fns ?? []).filter((f) => pr.keys.has(f));
     return [t, {
       s: e?.s ?? null,
       self: touched.has(t),
@@ -478,7 +506,7 @@ export function features({ repo, head, record, chosen, pr }) {
       imports: imports.get(t) ?? 0,
       stem: stems.some((s) => stemOf(t).includes(s)),
       names: [...(mentions.get(t) ?? [])].reduce((n, w) => n + 1 / mentioning.get(w), 0),
-      ran: ran.reduce((n, f) => n + 1 / ranBy.get(f).length, 0),
+      ran: [...ranBy.values()].reduce((n, who) => n + (who.has(t) ? 1 / who.size : 0), 0),
     }];
   }));
 }
@@ -560,7 +588,7 @@ export function main(argv, { repo = gitRepo(ROOT), resolve = commitOf, out = (s)
     err(`${everything}: all ${list.length} test files${budget === null ? '' : '; nothing to order them by, so no budget is applied'}`);
     return end();
   }
-  const ranked = split(order(features({ repo, head, record, chosen, pr })), { suite, shard });
+  const ranked = split(order(features({ repo, head, record, chosen, pr, note: err })), { suite, shard });
   const list = budget === null ? ranked : fit(ranked, budget * 60, (t) => record.tests[t]?.s);
   out(list.map((t) => `${t}\n`).join(''));
   for (const t of list) err(`${t}: ${chosen.get(t)}`);

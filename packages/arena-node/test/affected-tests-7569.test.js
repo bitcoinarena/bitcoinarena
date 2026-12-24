@@ -9,8 +9,8 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpa
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { byEndOf, keyOfRange, orphans, outline } from '../../../tools/affected-lib.mjs';
-import { collect, unpack } from '../../../tools/affected-record.mjs';
+import { blocksOf, byEndOf, keyOfRange, orphans, outline, ranBlocks } from '../../../tools/affected-lib.mjs';
+import { blockPlan, collect, overlay, pack, unpack } from '../../../tools/affected-record.mjs';
 import { FRESHNESS, choose, coreSet, features, fit, main, order, specifiers } from '../../../tools/affected-tests.mjs';
 
 const S = 'packages/arena-node/src', T = 'packages/arena-node/test';
@@ -238,6 +238,71 @@ test('#7569: V8\'s ranges map to the function keys a diff names', () => {
   assert.equal(key('take()', '(x) => x); }'), 'Pool>take');
   assert.equal(key('(x) => x', '=> x'), 'Pool>take');
   assert.equal(key('() => () => 2', '=> 2'), 'f');
+});
+
+const PICK = [
+  'export function pick(n) {',
+  '  if (n < 0) return none();',
+  '  if (n === 0) {',
+  "    return 'zero';",
+  '  }',
+  '  return [n].map((x) => x > 9 ? big(x) : small(x));',
+  '}',
+].join('\n');
+const blocksOfPick = (source) => blocksOf(source, ['pick']).get('pick').blocks;
+const hashes = (source) => blocksOfPick(source).map((b) => b.hash);
+
+test('#7569: a function\'s blocks keep their names across comments and moved lines, and a change renames one', () => {
+  const was = hashes(PICK);
+  assert.equal(new Set(was).size, was.length);
+  assert.deepEqual(hashes(`\n// a note\n${PICK.replace('  if (n === 0)', '  // why\n  if (n === 0)')}`), was);
+  const now = hashes(PICK.replace("'zero'", "'nought'"));
+  assert.deepEqual([now.length, was.filter((x) => !now.includes(x)).length], [was.length, 1]);
+  assert.equal(blocksOf(PICK, ['pick']).get('pick').lines, 7);
+});
+
+test('#7569: a block ran when the innermost of V8\'s ranges around it did', () => {
+  const at = (text) => PICK.indexOf(text);
+  // pick ran and left at the first return: what follows it, and the branches, did not
+  const ranges = [{ startOffset: 0, endOffset: PICK.length, count: 1 }, { startOffset: at('if (n === 0)'), endOffset: PICK.length, count: 0 }];
+  const ran = ranBlocks(ranges, blocksOfPick(PICK)).map((b) => b.line);
+  assert.deepEqual([...new Set(ran)].sort(), [1, 2]);
+});
+
+const LONG = `export function pick(n) {\n  if (n < 0) return none();\n${'  n += 1;\n'.repeat(40)}  return n;\n}\nexport function short() { return 1; }`;
+const ORDERS = 'packages/arena-node/src/order-batch.js';
+const ran = (count, fn) => Object.fromEntries(Array.from({ length: count }, (_, i) => [t(`${fn}${i}`), { fns: [`${ORDERS}#${fn}`, `${S}/a.js#take`] }]));
+
+test('#7569: the second pass takes the large functions of the order, key and settlement code that enough test files run, not too many', () => {
+  const read = (path) => (path === ORDERS ? LONG : null);
+  const plan = blockPlan({ ...ran(21, 'pick'), ...ran(21, 'short') }, read);
+  assert.deepEqual([[...plan.targets], plan.files.length], [[[ORDERS, ['pick']]], 21]);
+  for (const count of [20, 151]) assert.deepEqual(blockPlan(ran(count, 'pick'), read).files, [], `${count} runners`);
+});
+
+test('#7569: a block pass lays over the record whatever order the parts come in', () => {
+  const whole = { s: 1, ok: true, lost: 0, fns: ['f'], loaded: [], reads: [], dirs: [] }, layer = { layer: true, coarse: false, blocks: ['f#1'] };
+  const read = (tests) => unpack(pack('x', tests));
+  const laid = overlay([read({ a: layer, gone: layer }), read({ a: whole, b: whole })]);
+  assert.deepEqual([Object.keys(laid).sort(), laid.a.fns, laid.a.blocks, laid.b.blocks], [['a', 'b'], ['f'], ['f#1'], []]);
+});
+
+test('#7569: the order counts the tests that ran a changed block, and a block no test ran is said', () => {
+  const file = `${S}/pick.js`, id = `${file}#pick`;
+  const base = { ...BASE, [file]: PICK };
+  const [body, , , zero] = blocksOfPick(PICK);
+  const has = (...list) => entry([], { fns: [id], loaded: [file], blocks: list.map((b) => `${id}#${b.hash}`) });
+  const record = { commit: 'base', tests: { [t('take')]: has(body), [t('give')]: has(body, zero) } };
+  const rank = (from, to) => {
+    const said = [], head = { ...base, [file]: PICK.replace(from, to) };
+    const made = repo({ base, head });
+    const { chosen, pr } = choose({ repo: made, base: 'base', head: 'head', record, core: false });
+    const found = features({ repo: made, head: 'head', record, chosen, pr, note: (line) => said.push(line) });
+    return { said, take: found.get(t('take')).ran, give: found.get(t('give')).ran };
+  };
+  assert.deepEqual(rank("'zero'", "'nought'"), { said: [], take: 0, give: 1 });
+  // no test ran the branch for large numbers: said, and both count as before
+  assert.deepEqual(rank('big(x)', 'huge(x)'), { said: [`${file}:6 in pick: no test runs this line`], take: 0.5, give: 0.5 });
 });
 
 test('#7569: a file a test leaves among the coverage files is not read as coverage', () => {
