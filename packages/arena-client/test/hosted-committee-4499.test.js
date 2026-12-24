@@ -22,7 +22,9 @@ test('ARENA_HOSTED_COMMITTEE and ARENA_COMMITTEE_SEATS find the drawn nodes in t
   const entries = [{ pubkey: k1, advert: { endpoint: 'https://n1.example' } }, { pubkey: k2, advert: { endpoint: 'https://n2.example' } }];
   const w = { ARENA_ANNOUNCED: null, console: { log() {} } };
   w.window = w;
-  const ctx = vm.createContext({ window: w, location: { hostname: 'arena.example' }, console: w.console, setTimeout, Promise, Error,
+  const ctx = vm.createContext({ window: w, location: { hostname: 'arena.example' }, console: w.console, Promise, Error,
+    // the page's own timeouts stay pending once the answer is in: unref'd, they do not hold the file open for their 60 s (kanban #7585)
+    setTimeout: (f, ms) => setTimeout(f, ms).unref(),
     prepRound: () => ({ signer: Promise.resolve({ signerNodes: [k2], derived: { committees: { game: [k1, k2] } } }) }),
     ARENACLIENT: { checkedCensusFor: () => entries, seatEndpointsOf, toHex, localHostName: () => false } });
   vm.runInContext(grab('ARENA_HOSTED_COMMITTEE') + '\n' + grab('ARENA_COMMITTEE_SEATS'), ctx);
