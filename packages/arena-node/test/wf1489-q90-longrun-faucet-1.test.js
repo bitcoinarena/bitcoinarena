@@ -44,15 +44,13 @@ test('q90-longrun-faucet-1: after 10 days of top-ups at the caps, 20 public GET 
     assert.ok(up, 'faucet did not start');
     const one = await (await fetch(`${child.url}/player`)).json();
     assert.equal(one.returning.grants, n, 'the totals read the whole book');
-    // a stranger's 20 GET /player at once, and an unrelated door asked right after them
-    const gets = Array.from({ length: 20 }, () => fetch(`${child.url}/player`).then((r) => r.text()).catch(() => null));
-    await new Promise((ok) => setTimeout(ok, 50));
-    const t0 = Date.now();
-    await fetch(`${child.url}/no-such-door`).then((r) => r.text());
-    const heldMs = Date.now() - t0;
-    await Promise.all(gets);
-    console.log(`book ${mb.toFixed(1)} MB, ${n} rows after ${days} days at the cap; another door answered after ${heldMs} ms`);
-    assert.ok(heldMs < 1000, `20 public GET /player held every other faucet door ${heldMs} ms (book ${mb.toFixed(1)} MB after ${days} days of top-ups at the caps)`);
+    // a stranger's 20 GET /player at once: what holds every other door is the text they parse, so it is counted (the faucet runs in this process)
+    const parse = JSON.parse;
+    let parsed = 0;
+    JSON.parse = (s, ...rest) => { parsed += s.length; return parse(s, ...rest); };
+    try { await Promise.all(Array.from({ length: 20 }, () => fetch(`${child.url}/player`).then((r) => r.text()))); } finally { JSON.parse = parse; }
+    console.log(`book ${mb.toFixed(1)} MB, ${n} rows after ${days} days at the cap; 20 GET /player parsed ${(parsed / 1e6).toFixed(1)} MB`);
+    assert.ok(parsed < mb * 1e6, `20 public GET /player parsed ${(parsed / 1e6).toFixed(1)} MB, more than the whole ${mb.toFixed(1)} MB history once: every other faucet door waits for it`);
   } finally { child.close(); }
 });
 
