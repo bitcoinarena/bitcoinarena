@@ -50,7 +50,7 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     CREATE TABLE IF NOT EXISTS hosting_probes (round_id BLOB NOT NULL, node TEXT NOT NULL, tries INTEGER NOT NULL, misses INTEGER NOT NULL, last_ms INTEGER NOT NULL,
       PRIMARY KEY (round_id, node));
   `);
-  // THE TICK'S READS BY INDEX (kanban #5166): its four sources read by time; each index holds the round id too, so the pass reads the index alone
+  // THE TICK'S READS BY INDEX (kanban #5166): its sources read by time; each index holds the round id too, so the pass reads the index alone
   // (no_quorum's and settle_passes' are in store.js beside the other per-round lookups; hosting_probes is this book's own table)
   db.exec('CREATE INDEX IF NOT EXISTS hosting_probes_by_last ON hosting_probes (last_ms, round_id)');
   // WHAT CAN WAKE A QUIET ROUND (kanban #5166): a round whose only open stage is SETTLEMENT, with nothing to list, is asked again only once its
@@ -61,6 +61,13 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     for (const [ev, row] of [['INSERT', 'NEW'], ['UPDATE', 'NEW'], ['DELETE', 'OLD']]) {
       try { db.exec(`CREATE TRIGGER IF NOT EXISTS stall_touched_${t}_${ev.toLowerCase()} AFTER ${ev} ON ${t} BEGIN INSERT OR IGNORE INTO stall_touched (round_id) VALUES (${row}.round_id); END`); } catch { /* not in this store */ }
     }
+  }
+  // hosting_probes IS NOT READ WHOLE EVERY PASS: it holds every round this seat probed in 7 days. The tick keeps each round's newest last_ms and
+  // reads again only the rounds written or deleted since, which these triggers list. A rowid or a time would not find them: a probe updates its
+  // row in place, and a row can arrive with an old time. TEMP: they see this connection's writes and leave nothing in the file
+  db.exec('CREATE TEMP TABLE IF NOT EXISTS stall_probed (round_id BLOB)');
+  for (const [ev, row] of [['INSERT', 'NEW'], ['UPDATE', 'NEW'], ['DELETE', 'OLD']]) {
+    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS stall_probed_${ev.toLowerCase()} AFTER ${ev} ON main.hosting_probes BEGIN INSERT INTO stall_probed (round_id) VALUES (${row}.round_id); END`);
   }
   // THE HOSTING PROBES (§25B.6 last bullet, kanban #4407): what this seat saw when it probed its round's hoster ranks 1-3 in the entry window
   // (server.js lookAtHosters). A rank that missed at least HOSTING_MISS_OF of at least HOSTING_MISS_OF probes is listed in this seat's HOSTING note
@@ -187,6 +194,7 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
    * settlement passes or settlement rows changing (stall_touched) wake it. A round this seat does not sit in is quiet only as 'closed'.
    */
   const quiet = new Map();
+  let probedMs = null;   // round hex -> newest last_ms of its probes, the rounds of hosting_probes inside the 7 days; null: read the table
   const QUIET_CLOSED = 'closed', QUIET_SETTLEMENT = 'settlement';
   let quietReads = 0;   // contracts read by the tick, for the tests (kanban #5166)
   function quietOf(rid, c, now) {
@@ -207,7 +215,7 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
   async function tick(nowMs = round.now()) {
     const now = BigInt(nowMs);
     // A CLOCK THAT WENT BACK (a test's, or a stepped one): what was quiet was judged at a later moment - judge again
-    if (lastTick !== null && now < lastTick) quiet.clear();
+    if (lastTick !== null && now < lastTick) { quiet.clear(); probedMs = null; }   // the 7 days reach back further too
     // UP SINCE THE LAST PASS, if that was recent: a pass after a restart, or after this process stood still for 5 minutes, starts the clock again
     const upSinceMs = lastTick !== null && now - lastTick <= STALL_TICK_GAP_MS ? lastTick : now;
     lastTick = now;
@@ -224,12 +232,29 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     const seen = new Set();
     for (const [sql, from] of [["SELECT round_id FROM no_quorum WHERE outcome = 'VOID' AND decided_ms > ?", since],
       ['SELECT round_id FROM settle_passes WHERE made_ms > ?', since],
-      ['SELECT round_id FROM final_sigs WHERE seen_ms > ?', Number(now - STALL_FINAL_LOOK_MS)],
-      ['SELECT round_id FROM hosting_probes WHERE last_ms > ?', since]]) {
+      ['SELECT round_id FROM final_sigs WHERE seen_ms > ?', Number(now - STALL_FINAL_LOOK_MS)]]) {
       for (const r of db.prepare(sql).all(from)) {
         const rid = new Uint8Array(r.round_id), k = toHex(rid);
         if (!seen.has(k)) { seen.add(k); rows.push([rid, k]); }
       }
+    }
+    // the fourth source, the probed rounds, from what is kept of it
+    if (probedMs === null) {
+      const all = db.prepare('SELECT round_id, last_ms FROM hosting_probes WHERE last_ms > ? ORDER BY last_ms').all(since);
+      probedMs = new Map(all.map((r) => [toHex(new Uint8Array(r.round_id)), r.last_ms]));   // by time, so a round's newest is set last
+    }
+    const written = db.prepare('SELECT DISTINCT round_id FROM stall_probed').all();
+    if (written.length) {
+      const newest = db.prepare('SELECT MAX(last_ms) AS ms FROM hosting_probes WHERE round_id = ?');
+      for (const r of written) {
+        const k = toHex(new Uint8Array(r.round_id)), { ms } = newest.get(r.round_id);
+        if (ms === null) probedMs.delete(k); else probedMs.set(k, ms);
+      }
+      db.prepare('DELETE FROM stall_probed').run();
+    }
+    for (const [k, ms] of probedMs) {
+      if (ms <= since) probedMs.delete(k);
+      else if (!quiet.has(k) && !seen.has(k)) rows.push([fromHex(k), k]);
     }
     for (const [rid, k] of rows) {
       if (quiet.has(k)) continue;
@@ -238,7 +263,7 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
       const q = quietOf(rid, c, now);
       if (q) quiet.set(k, q);
     }
-    for (const k of quiet.keys()) if (!seen.has(k)) quiet.delete(k);   // out of the sources: no longer walked, nothing kept of it
+    for (const k of quiet.keys()) if (!seen.has(k) && !probedMs.has(k)) quiet.delete(k);   // out of the sources: no longer walked, nothing kept of it
     db.prepare('DELETE FROM stall_notes WHERE close_ms < ?').run(since);
     if (made.length) await hand(made.map((b) => toHex(b)));
     return made;
