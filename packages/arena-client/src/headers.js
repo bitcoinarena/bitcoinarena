@@ -27,7 +27,7 @@
 // guessing which - so the answer is that there is no answer yet, by name. A
 // SHORTER chain is not a disagreement: it is omission, it is the case this
 // design expects, and the longer one simply carries it.
-import { chainWork, blockHashOf, targetOf, previousHashOf } from '../../arena-protocol/src/chain.js';
+import { chainWork, blockHashOf, targetOf, workOf, previousHashOf } from '../../arena-protocol/src/chain.js';
 import { HEADER_BYTES } from '../../arena-protocol/src/chain.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { readWithOneRetry } from './reread.js';
@@ -124,7 +124,54 @@ export function httpProvider(where, { tag, ...rest } = {}) {
   return get;
 }
 
-const tips = (headers) => headers.map((h) => toHex(blockHashOf(h)));
+// A CHAIN IS WALKED ONCE, NOT ONCE PER SEAT AND PER READ (kanban #5985: four equal answers, and every delta read, had all ~13,200
+// headers looked up, added up and written out in hex again). A walk keeps the 80 bytes it walked (its own copy), the header objects chain.js has
+// hashed, their hashes and the work. An answer is taken from it only as far as its bytes are the same, byte for byte; from the first
+// other one on chainWork walks it. Link, mined and work all look only back, so the walked part stands whatever follows it.
+const walkedKept = new Map();   // network key -> the walk of the chain last agreed; replaced whole, never changed
+const sameAt = (h, bytes, at) => {
+  if (!(h instanceof Uint8Array) || h.length !== HEADER_BYTES) return false;
+  for (let i = 0; i < HEADER_BYTES; i++) if (h[i] !== bytes[at + i]) return false;
+  return true;
+};
+// the work of a walk's first `m` headers, summed from whichever end is nearer
+function workBelow(walk, m) {
+  const n = walk.objects.length, low = m <= n / 2;
+  let sum = 0n;
+  for (let i = low ? 0 : m; i < (low ? m : n); i++) sum += workOf(walk.bytes.subarray(i * HEADER_BYTES, (i + 1) * HEADER_BYTES));
+  return low ? sum : walk.work - sum;
+}
+const cutWalk = (walk, m) => (m === walk.objects.length ? walk : {
+  ok: true, bytes: walk.bytes.slice(0, m * HEADER_BYTES), objects: walk.objects.slice(0, m), hashes: walk.hashes.slice(0, m), work: workBelow(walk, m),
+});
+/** What chainWork says of `headers`, with their hashes. `walks` are what to start from, and gains this one when it had to walk. */
+function walkHeaders(headers, walks) {
+  if (!headers.length) return chainWork(headers);
+  let from = null, known = 0;
+  for (const w of walks) {
+    const end = Math.min(headers.length, w.objects.length);
+    let i = 0;
+    // a walk's objects are handed out in answers: each is compared too, so one changed by its holder is walked again
+    while (i < end && sameAt(headers[i], w.bytes, i * HEADER_BYTES)
+      && (headers[i] === w.objects[i] || sameAt(w.objects[i], w.bytes, i * HEADER_BYTES))) i++;
+    if (i > known) { from = w; known = i; }
+    if (known === headers.length) return cutWalk(from, known);
+  }
+  // the walked objects stand in for equal ones: whoever walks the answer again finds them hashed (chain.js keeps that by object)
+  const objects = (known ? from.objects.slice(0, known) : []).concat(Array.from(headers).slice(known));
+  const seen = chainWork(known ? objects.slice(known - 1) : objects);
+  if (!seen.ok) return seen;
+  const bytes = new Uint8Array(objects.length * HEADER_BYTES);
+  if (known) bytes.set(from.bytes.subarray(0, known * HEADER_BYTES));
+  const hashes = known ? from.hashes.slice(0, known) : [];
+  for (let i = known; i < objects.length; i++) {
+    bytes.set(objects[i], i * HEADER_BYTES);
+    hashes.push(toHex(blockHashOf(objects[i])));
+  }
+  const walk = { ok: true, bytes, objects, hashes, work: (known ? workBelow(from, known - 1) : 0n) + seen.work };
+  walks.push(walk);
+  return walk;
+}
 /**
  * A CHAIN THAT IS STILL ARRIVING IS AN ANSWER (kanban #5373, daily play test 2026-12-17 18:28Z: "only 0 of 4 providers gave a chain
  * ... no answer in 10000 ms" in a busy tab while curl read the same 1,033,120 bytes of /headers in 0.6-2.0 s): the wait was for the
@@ -155,7 +202,7 @@ export function keptAgreedChain(key, { nowMs = Date.now(), maxAgeMs = AGREED_KEP
   return had && nowMs - had.at < maxAgeMs ? { at: had.at, chain: had.chain } : null;
 }
 /** for tests: forget every kept chain */
-export function forgetAgreedChains() { agreedKept.clear(); }
+export function forgetAgreedChains() { agreedKept.clear(); walkedKept.clear(); }
 /**
  * HOW FAR BELOW THE PROVEN TIP A DELTA READ STARTS (kanban #5378): a reorganisation up to this deep is still read as a delta (the
  * seat's new blocks link onto a block both hold); a deeper one does not link and is read whole. The same depth as a tip split.
@@ -183,6 +230,9 @@ export const TIP_LAG_BLOCKS = 1;
  *
  * `least` is 2 and is not a tuning knob - it is the whole property. One source
  * is a directory, which is the thing 25.1 exists to remove.
+ *
+ * THE HEADERS ANSWERED ARE READ ONLY: a later answer hands out the same objects (walkedKept). One written into is found by its bytes and
+ * walked again, but an answer still held shows the change.
  */
 export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, anchor, proven, keep, back = DELTA_BACK_BLOCKS } = {}) {
   // AN ANCHOR IS NOT OPTIONAL, and it may not come from the page.
@@ -243,6 +293,7 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
     return { headers: await p(ask, { signal, onProgress }), delta: false, whole: got.length ? 'its new headers do not link onto the proven chain' : 'it holds nothing past the proven chain' };
   };
 
+  const walks = keep && walkedKept.has(keep) ? [walkedKept.get(keep)] : [];
   const answers = await Promise.all(providers.map(async (p, at) => {
     let timer;
     try {
@@ -271,9 +322,9 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
         Promise.resolve().then(() => read(p, stop.signal, onProgress)),
         late,
       ]);
-      const seen = chainWork(headers);
+      const seen = walkHeaders(headers, walks);
       if (!seen.ok) return { at, ok: false, why: seen.why };
-      const hashes = tips(headers);
+      const { hashes } = seen;
       // Checked per source, not only on the winner: a chain that does not hold
       // the anchor is not an inferior answer to the question, it is an answer
       // to a different one, and it must not be weighed at all.
@@ -281,7 +332,7 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
       if (!held)
         return { at, ok: false, why: `this chain does not contain ${anchors.map(toHex).join(' or ')}, the block this client is anchored to`
           + ` (it answered ${headers.length} headers, tip ${hashes[hashes.length - 1]})` };
-      return { at, ok: true, headers, work: seen.work, hashes, anchor: held, delta };
+      return { at, ok: true, headers: seen.objects, work: seen.work, hashes, anchor: held, delta, walk: seen };
     } catch (e) {
       // THE CAUSE, NOT ONLY "fetch failed" (M3.3-27): Node's fetch puts the
       // socket's own words - a reset, a closed keep-alive - in `cause`.
@@ -343,7 +394,11 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
   // kanban #5378: how many answers were delta reads, and the agreed chain kept for the next read
   function done(result) {
     const out = { ...result, deltaReads: good.filter((a) => a.delta).length };
-    if (keep) keepAgreedChain(keep, out);
+    if (keep) {
+      const from = good.find((a) => a.at === out.from);
+      if (from) walkedKept.set(keep, cutWalk(from.walk, out.headers.length));
+      keepAgreedChain(keep, out);
+    }
     return out;
   }
   function weigh(best) {
