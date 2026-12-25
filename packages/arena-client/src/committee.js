@@ -461,7 +461,8 @@ export async function standingKeysFor({ contract, nodes, chain, bond, verify, ge
 // seats answer, so that verdict is taken; any other one, a refusal above all, waits for every seat.
 const ABSENT_ASK_MS = 8000, ABSENT_ANSWER_MAX = 4 * 1024 * 1024;
 const within = (p, ms) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`no answer within ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
-export async function absenceFor(contract, nodes, { fetcher, headers, firstHeight, entries, bond, verify }) {
+// `whenWhole(absence)`: a claimless answer given before the last seat's, once every seat was read and none brought a claim not checked here.
+export async function absenceFor(contract, nodes, { fetcher, headers, firstHeight, entries, bond, verify, whenWhole = () => {} }) {
   const rootHex = toHex(contract.censusRoot);
   const readJson = (url) => within((async () => {
     const r = await readWithOneRetry(fetcher, url, { signal: AbortSignal.timeout(ABSENT_ASK_MS) });
@@ -497,10 +498,27 @@ export async function absenceFor(contract, nodes, { fetcher, headers, firstHeigh
       last = { ...r, from };
     }
     // no claim stood: a seat that said it holds none is believed over the seats whose claims fail; with none such the round is refused
-    if (now.some((s) => s && !isClaim(s))) return { ok: true, absent: [], refused, ...(now.some((s) => !s) ? { partial: true } : {}) };
+    if (now.some((s) => s && !isClaim(s))) {
+      const absence = { ok: true, absent: [], refused };
+      if (now.every(Boolean)) return absence;
+      Promise.all(asked).then(() => { if (said.every((s) => s && (!isClaim(s) || seen.has(JSON.stringify(s.body))))) whenWhole(absence); }).catch(() => {});
+      return { ...absence, partial: true };
+    }
   }
   if (!last) return { ok: true, absent: [], partial: true };    // no seat could be read
   return { ...last, refused };
+}
+/**
+ * absenceFor, asked once per census root: an answer every seat was read for is kept, also when the last seat came after the verdict (else one
+ * seat slower than the grace had every seat asked again at each committee check). What was refused is said by the check that asked.
+ */
+export async function keptAbsenceFor(contract, nodes, opts) {
+  const rootHex = toHex(contract.censusRoot), kept = keptAbsence.get(rootHex);
+  if (kept) return { ...kept, refused: [] };
+  const keep = (a) => { if (a.from || !keptAbsence.has(rootHex)) keptAbsence.set(rootHex, a); };    // "no claim" never in the place of one that stood
+  const absence = await absenceFor(contract, nodes, { ...opts, whenWhole: keep });
+  if (absence.ok && !absence.partial) keep(absence);    // kanban #4642: a claimless answer short of a seat's read is not kept
+  return absence;
 }
 
 /**
@@ -628,14 +646,9 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
   // on that draw. A wrong proof refuses the round. No claim at any node: nothing named, nothing to check - an omission without a claim
   // is a root no honest seat serves.
   if (dropsAbsent(contract)) {
-    const rootHex = toHex(contract.censusRoot);
-    let absence = keptAbsence.get(rootHex);
-    if (!absence) {
-      absence = await absenceFor(contract, nodes, { fetcher, headers: chain.chain.headers, firstHeight: chain.firstHeight, entries: got.checkedCensus ? got.checkedCensus.entries : [],
-        bond: bondRead, verify: curve.verify });
-      if (absence.ok && !absence.partial) keptAbsence.set(rootHex, absence);    // kanban #4642: a claimless answer short of a seat's read is not kept
-      for (const x of absence.refused || []) censusRefused.push(x);
-    }
+    const absence = await keptAbsenceFor(contract, nodes, { fetcher, headers: chain.chain.headers, firstHeight: chain.firstHeight, entries: got.checkedCensus ? got.checkedCensus.entries : [],
+      bond: bondRead, verify: curve.verify });
+    for (const x of absence.refused || []) censusRefused.push(x);
     if (!absence.ok) return { ok: false, why: `the round's census leaves out a node without proof: ${absence.why}`, absentRefused: absence };
     got.absent = absence.absent;
     if (absence.stalled) got.stalled = absence.stalled;
