@@ -174,7 +174,14 @@ test('#7586: a checking thread that ends before it answers is no verdict: the ga
 test('#7586: a seat starts though its advertisement names a game off for time, and lists it at GET /games once it passes', async () => {
   const { openStore } = await import('../src/store.js');
   const { serve } = await import('../src/server.js');
+  const { contractFor, b32 } = await import('./window-fixture.js');
+  const { encodeRoundContract, encodeEntryContract, roundId: roundIdOf } = await import('../../arena-protocol/src/contracts.js');
   const { game, dir, refused } = await refusedForTime('wired');
+  const contract = { ...contractFor([]), gameId: Buffer.from(game.id, 'hex') };
+  const entry = { roundId: roundIdOf(contract), playerPubkey: b32(0x55), sessionPubkey: b32(0x57), stakeCommitment: b32(0x58), stakeMsat: 0n, feeMsat: 0n,
+    donationMsat: 0n, joinTick: 0, worldSecret: b32(0x56), vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32),
+    stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32) };
+  const post = async (node, path, body) => (await (await fetch(`http://127.0.0.1:${node.port}${path}`, { method: 'POST', body })).text()).trim();
   const serveWith = (hostedGames, lateWait) => serve(openStore(':memory:'), { port: 0, chain: 'bitcoin-regtest', plugins: [], pluginsDir: dir,
     lateInstalled: refused, lateWait, ownAdvert: { hostedGames } });
   await assert.rejects(async () => serveWith([new Uint8Array(32)], () => new Promise(() => {})), /it does not host/);
@@ -184,9 +191,13 @@ test('#7586: a seat starts though its advertisement names a game off for time, a
   try {
     const listed = async () => (await (await fetch(`http://127.0.0.1:${node.port}/games`)).json()).games.map((g) => g.id);
     assert.deepEqual(await listed(), []);
+    assert.match(await post(node, '/round', encodeRoundContract(contract)), /^this node does not host game /);
+    assert.match(await post(node, '/entry', encodeEntryContract(entry)), /does not host game/);
     open(true);
     let now = [];
     for (let i = 0; i < 300 && !now.length; i++) { await new Promise((ok) => setTimeout(ok, 100)); now = await listed(); }
     assert.deepEqual(now, [game.id]);
+    const after = await post(node, '/entry', encodeEntryContract(entry));
+    assert.ok(after && !after.includes('does not host'), `the refusal outlived the hosting: ${after}`);
   } finally { await node.close(); }
 });
