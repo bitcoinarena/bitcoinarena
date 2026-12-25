@@ -117,7 +117,7 @@ function storeOf(rows) {
   for (const [n, state, openedMs, closedMs] of rows) put.run(id(n), contract, state, openedMs, closedMs);
   return db;
 }
-const tied = (count) => Array.from({ length: count }, (_, i) => [(i * 7919) % 1009, CLOSED, 100 + Math.floor(i / 5), 200 + Math.floor(i / 5)]);
+const tied = (count) => Array.from({ length: count }, (_, i) => [1 + ((i * 7919) % 1009), CLOSED, 100 + Math.floor(i / 5), 200 + Math.floor(i / 5)]);
 
 test('#5530 closed walk: empty, one row, one full page, ties over a page edge - and a closed round with no close time', () => {
   for (const rows of [[], tied(1), tied(4), tied(8), tied(23), [...tied(9), [2000, CLOSED, 101, null], [2001, OPEN, 101, null]]]) {
