@@ -104,7 +104,7 @@ export const curve = { ...feldmanGroup, tweakPoint };
 // `round`: fields of the round's contract over the fixture's (another game's id, core, config and run length).
 // `alignCloseMs`: the round shifted forward so its entry close lands on that period's grid (a market's own clock), `closeResidueMs` after it;
 // `stakeExpiryFor(contract)`: the round's own lock span (lock-expiry.js), from its final times
-export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPort(), serveOpts = {}, n = 2, endMs = testNow() + 3000, round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null } = {}) {
+export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPort(), serveOpts = {}, n = 2, endMs = testNow() + 3000, round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null, leadMs = null } = {}) {
   const address = lnurl(port);
   // A CHAIN THAT BONDS THE ROUND'S TWO SIGNER NODES (RULED 2026-09-25: a paying round opens only on a node that reads the
   // chain). Both signer nodes are running daemons, so the round's claim key is their own live DKG, as before.
@@ -120,11 +120,13 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
   // to start is added to `endMs` of a round of more than two nodes; the round's own times (w.c) and `w.endMs` are the ones to skip to.
   // A 2-of-2 round keeps the caller's end; `countsFrom` below covers a slow start. Tests that stand two such rounds on one clock
   // (hosted-apps) settle the second inside the first's window only at the old times.
+  // `leadMs` counts the end from the nodes standing at any size, for a test whose entries must still be open however slow they start (kanban #7025).
   const booting = testNow();
   // kanban #3919, #5132: a round that fails to open closes its nodes, or their servers hold the test file open
   try {
     for (let i = 0; i < n; i++) { const d = await mk(); d.round.chainView = CLOCK.chainView(); nodes.push(d); }
-    if (endMs !== null && n > 2) endMs += testNow() - booting;
+    if (leadMs !== null) endMs = testNow() + leadMs;
+    else if (endMs !== null && n > 2) endMs += testNow() - booting;
     const [a, b] = nodes;
     for (const d of nodes) {
       const there = nodes.filter((o) => o !== d).map((o) => `http://127.0.0.1:${o.port}`);
