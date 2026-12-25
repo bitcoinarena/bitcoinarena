@@ -1,0 +1,26 @@
+sync 25280954f3
+packages/arena-node/src/served-file-claims.js function take(proofHex, claim) {
+packages/arena-node/src/served-file-claims.js function borne(
+packages/arena-node/src/served-file-claims.js const aloneDue = (
+packages/arena-node/src/served-file-claims.js function known(
+packages/arena-node/src/served-file-claims.js function claims(proofHex
+packages/arena-node/src/served-file-claims.js const beyond = (
+packages/arena-node/src/served-file-claims.js function unborne(
+packages/arena-node/src/served-file-claims.js function refusal(
+packages/arena-node/src/served-file-claims.js const wireOf = (c)
+packages/arena-node/src/served-file-claims.js export async function closingWait(
+packages/arena-node/src/claim-words.js async function ask(
+packages/arena-node/src/claim-words.js async function decisive(
+packages/arena-node/src/server.js const seekStatement = async
+packages/arena-node/src/server.js const bearClaim = async
+packages/arena-node/src/server.js const bearInsisted = async
+packages/arena-node/src/server.js const bearAlone = async
+packages/arena-node/src/server.js const judgeSlashClaim = async
+packages/arena-node/src/server.js const ownWord = (
+packages/arena-node/src/server.js const wordsOf = async
+packages/arena-node/src/server.js const keptSlashClaim = async
+packages/arena-node/src/server.js const takeAskedClaims = async
+packages/arena-node/src/server.js const learnRefusedClaims = async
+packages/arena-node/src/server.js const slashList = (
+packages/arena-node/src/served-file-payout-run.js async function check(request) {
+packages/arena-node/src/slash-release-run.js async function checkFallback(request) {

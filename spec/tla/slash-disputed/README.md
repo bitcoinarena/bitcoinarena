@@ -37,8 +37,6 @@ cannot be judged at one that does not. Whoever holds such a ticket brings this a
 
 - Holders that do not answer: a claim can then be alone for a while although all could judge it. It is asked for again, and the closing list waits a day
   for it, once for the slash and in the chain's time (`SLASH_ALONE_CLOSE_BLOCKS`). That is a time rule, checked by node tests.
-- A statement of what was locked that grows. NOT MODELLED: here a claim has one amount. A word names the amount, so a larger statement leaves the words
-  and the mark alone behind, and a holder asks once for each amount before it refuses. Two node tests check it: a holder asked with the smaller statement
-  answers, and a claim that takes the larger one keeps no words. `../slash-locked` has the amounts without the words.
+- A statement of what was locked that grows: here a claim has one amount. `../slash-grown` has the amounts with the words and the two versions.
 - The settle window: a holder asks for words only on what it held that long (`../slash-claims`).
 - Several disputed claims: a refusal names 16 at most, so 1,000 of them take that many more asks. Each costs its sender a ticket.
