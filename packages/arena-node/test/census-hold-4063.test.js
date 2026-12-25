@@ -154,3 +154,80 @@ test('the census per-block readings do not keep a parse of every transaction (ka
   assert.match(src, /state\.spentIn\.set\(key, raw\)/, 'the chain facts keep the raw of a spend, not its parse');
   assert.match(src, /tx: parsedTx\(state\.spentIn\.get\(key\)\)/, 'a spend asked for is parsed (kept) when read');
 });
+
+// kanban #5530: a seat keeps up to 512 views of the same blocks, one per round's committee time, and each was read ahead from its first block
+// again: ~11,000 blocks whose readings were already kept with them. Only the blocks after those of a chain already read ahead are read now.
+const readAhead = (view, opts) => roster.warmCensusView(view, 'regtest', opts);
+const freshOf = (view) => ({ firstHeight: view.firstHeight, blocks: view.blocks.map((b) => ({ header: b.header, transactions: b.transactions.slice() })) });
+/** Three other chains read ahead: the facts index keeps three (census.js FACTS_LINEAGES), so this chain's is let go. */
+const loseTheFacts = async () => { for (const first of [1, 2, 3]) await readAhead(chainOf([{ transactions: [filler(9000 + first, 0)] }], first)); };
+
+test('a view of a chain already read ahead reads none of its blocks again; one a block longer reads that block (kanban #5530)', async () => {
+  let reads = 0;
+  const blocks = chain.blocks.map((b) => { const transactions = b.transactions.slice(); return { header: b.header, get transactions() { reads++; return transactions; } }; });
+  const held = blocks.slice(0, BLOCKS - 1);         // what is read ahead is remembered while a view holds the list
+  await readAhead({ firstHeight: FIRST, blocks: held });
+  assert.ok(reads >= BLOCKS - 1, 'the first view reads every block');
+  reads = 0;
+  for (let i = 0; i < 50; i++) await readAhead({ firstHeight: FIRST, blocks: blocks.slice(0, BLOCKS - 1 - (i % 20)) });
+  assert.equal(held.length, BLOCKS - 1);
+  assert.ok(reads < BLOCKS, `${reads} block reads for fifty views of blocks already read ahead`);
+  reads = 0;
+  await readAhead({ firstHeight: FIRST, blocks });
+  assert.equal(held.length, BLOCKS - 1);
+  // the longer list's wrappers read each block once; its readings are asked of the new block alone
+  assert.ok(reads < BLOCKS * 1.5, `${reads} block reads for one new block`);
+});
+
+test('the census of a view read ahead this way is the census of blocks nobody read before (kanban #5530)', async () => {
+  const same = (view, h, says) => assert.equal(JSON.stringify(censusOfView(view, contractAt(h)), rep), JSON.stringify(censusOfView(freshOf(view), contractAt(h)), rep), says);
+  await readAhead(viewTo(TIP));
+  for (const top of [TIP - 1, SPEND_AT, SPEND_AT - 1, FIRST + 900, TIP]) { const view = viewTo(top); await readAhead(view); same(view, top - 3, `a view up to ${top}`); }
+  // another branch from below the spend: it is not on it, and a later bond is spent instead
+  const FORK = SPEND_AT - FIRST - 5, late = bonds.find((b) => b.n === SPENT_NODE + 1);
+  const branch = chainOf(plan.map((p, i) => (i < FORK ? p : { transactions: [filler(20000 + i, 0), ...(i === FORK + 3 ? [spendOf(late.txid, 0)] : [])] })), FIRST);
+  const other = { firstHeight: FIRST, blocks: [...chain.blocks.slice(0, FORK), ...branch.blocks.slice(FORK)] };
+  await readAhead(other);
+  same(other, TIP - 8, 'after a reorganisation');
+  assert.notEqual(JSON.stringify(censusOfView(other, contractAt(TIP - 8)), rep), JSON.stringify(censusOfView(viewTo(TIP), contractAt(TIP - 8)), rep), 'the branches differ');
+  const back = viewTo(TIP); await readAhead(back); same(back, TIP - 8, 'and back');
+  // a read-ahead still under way, and one of blocks read from bitcoind again (other objects of the same blocks)
+  const again = freshOf(viewTo(TIP)), running = readAhead(again, { sliceMs: 0 });
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  const short = { firstHeight: FIRST, blocks: again.blocks.slice(0, 1400) };
+  await readAhead(short); same(short, FIRST + 1390, 'beside a read-ahead still under way');
+  await running;
+  const mixed = { firstHeight: FIRST, blocks: chain.blocks.map((b, i) => (i < 300 ? again.blocks[i] : b)) };
+  await readAhead(mixed); same(mixed, TIP - 8, 'some blocks read again');
+  await loseTheFacts();
+  const after = viewTo(TIP); await readAhead(after); same(after, TIP - 8, 'the chain facts let go since');
+  // a block that does not parse is said by every census that reads it, and by none below it
+  const bad = { firstHeight: FIRST, blocks: chain.blocks.map((b, i) => (i === 1500 ? { header: b.header, transactions: [Uint8Array.of(1, 2, 3)] } : b)) };
+  for (let i = 0; i < 2; i++) { await readAhead(bad); assert.match(censusOfView(bad, contractAt(TIP - 8)).why, /not a transaction/); }
+  const below = { firstHeight: FIRST, blocks: bad.blocks.slice(0, 1500) };
+  await readAhead(below); same(below, FIRST + 1490, 'below the block that does not parse');
+});
+
+test('a view with a block that does not parse is not read on past it (kanban #5530)', async () => {
+  let reads = 0;
+  const broken = [Uint8Array.of(1, 2, 3)];
+  const blocks = chain.blocks.map((b, i) => (i === 600 ? { header: b.header, transactions: broken }
+    : i > 600 ? { header: b.header, get transactions() { reads++; return b.transactions; } } : b));
+  await readAhead({ firstHeight: FIRST, blocks });
+  await loseTheFacts();
+  reads = 0;
+  await readAhead({ firstHeight: FIRST, blocks });
+  assert.ok(reads <= 1, `${reads} blocks after it were read`);
+});
+
+test('chain facts let go are read again in parts, the loop given back between them (kanban #5530)', async () => {
+  const view = viewTo(TIP);
+  await readAhead(view);
+  await loseTheFacts();
+  let turns = 0, on = true;
+  const tick = () => { if (on) { turns++; setImmediate(tick); } };
+  setImmediate(tick);
+  await readAhead(view, { sliceMs: 0 });
+  on = false;
+  assert.ok(turns >= 3, `${turns} turns of the loop while ${BLOCKS} blocks' facts were read`);
+});
