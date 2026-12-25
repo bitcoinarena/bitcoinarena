@@ -17,6 +17,7 @@ import { checkGatewayClaim, gatewayClaimHash } from '../../arena-protocol/src/ga
 import { fromHex } from '../../arena-protocol/src/hash.js';
 import { parseConf, confToRun } from '../../arena-node/src/arena-conf.js';
 import { seatConf } from '../src/state.js';
+import { main } from '../src/bitcoinarena.js';
 
 const AGENT = fileURLToPath(new URL('../bin/custody-agent.mjs', import.meta.url));
 const RELEASE = fileURLToPath(new URL('../../..', import.meta.url));
@@ -84,3 +85,17 @@ for (const network of ['testnet4', 'mainnet']) {
     assert.deepEqual(checkGatewayClaim(seen.claim, verify), { ok: true }, `the ${seatNetwork} seat takes the claim`);
   });
 }
+
+test('the network of a node can be changed and not taken away: a seat with none named does not start', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'tag-5364-conf-')), file = join(home, 'arena.conf'), said = [];
+  try {
+    writeFileSync(file, seatConf({ network: 'testnet4' }, { home, release: RELEASE }));
+    const run = (...args) => main(['config', ...args], { home, io: { out: () => {}, err: (l) => said.push(l) } });
+    const before = readFileSync(file, 'utf8');
+    assert.equal(await run('unset', 'donation_network'), 2);
+    assert.match(said.join(' '), /cannot be unset/);
+    assert.equal(readFileSync(file, 'utf8'), before);
+    assert.equal(await run('set', 'donation_network', 'regtest'), 0);
+    assert.equal(parseConf(readFileSync(file, 'utf8')).values.donation_network, 'regtest');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

@@ -10,6 +10,9 @@ import { tagAt, tagsAccepted, tagSwitch, setTagNetwork, setTagSwitchForTests, TA
 import { dutyTicket } from '../src/duty.js';
 import { foundingId } from '../src/guardian-founding.js';
 import { signGatewayClaim, checkGatewayClaim } from '../src/gateway-claim.js';
+import { signGatewaySeating, standingSeating } from '../src/gateway-seating.js';
+import { signLiquiditySeating, standingLiquiditySeating } from '../src/liquidity-seating.js';
+import { signLiquidityClaim, checkLiquidityClaim } from '../src/liquidity.js';
 
 const NO_NETWORK = /the tag switch's network is not named: call setTagNetwork\('mainnet' \| 'testnet4' \| 'regtest'\) before the first tag use/;
 const secret = new Uint8Array(32).fill(9);
@@ -32,6 +35,14 @@ test('a process that names no network computes no tag: every use refuses, naming
   // a claim's check says so too, not "not signed": a seat with no network would otherwise turn every claim away without a word
   const claim = underPoint('testnet4', () => signGatewayClaim(claimFields, (h) => schnorr.sign(h, secret)));
   refuses(() => checkGatewayClaim(claim, (s, m, k) => schnorr.verify(s, m, k)), 'checking a claim');
+  const sign = (h) => schnorr.sign(h, secret), verify = (x, m, k) => schnorr.verify(x, m, k), me = claimFields.node, federationId = 'ab'.repeat(32), epoch = 1095;
+  const ofFederation = { federationId, epoch, seated: [me], threshold: 1, verify };
+  const seating = underPoint('testnet4', () => signGatewaySeating({ federationId, epoch, seats: [me] }, me, sign));
+  refuses(() => standingSeating({ signed: [seating], ...ofFederation }), 'counting a gateway seating');
+  const list = underPoint('testnet4', () => signLiquiditySeating({ federationId, epoch, providers: [{ node: me, weight: '1' }] }, me, sign));
+  refuses(() => standingLiquiditySeating({ signed: [list], ...ofFederation }), 'counting a liquidity seating');
+  const liquidity = underPoint('testnet4', () => signLiquidityClaim({ node: me, lightningPubkey: `02${'cd'.repeat(32)}`, freeSats: 1, atMs: Date.parse('2026-12-01T00:00:00Z') }, sign));
+  refuses(() => checkLiquidityClaim(liquidity, verify), 'checking a liquidity claim');
 });
 
 // `fn` under `net`'s point as a test's own (setTagSwitchForTests), so the process still names no network after it
