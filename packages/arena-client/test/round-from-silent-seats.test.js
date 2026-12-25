@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fetchRound, forgetRounds } from '../src/join.js';
 import { READ_MS } from '../src/reread.js';
-import { answerWithin } from '../src/lobby.js';
+import { answerWithin, fetchLobby } from '../src/lobby.js';
 import { seriesRound } from '../../arena-protocol/src/series.js';
 import { seriesLineOf } from '../../arena-protocol/src/series-line.js';
 import { decodeRoundContract, encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
@@ -136,11 +136,31 @@ test('when every seat fails at once the read ends at once', async () => {
 });
 
 test('the lobby\'s reads that lost are ended too', async (t) => {
-  const f = fleet((seat) => (seat === 's0' ? SILENT : BYTES));
-  const got = fetchRound(ID, seats(3), { fetcher: answerWithin(f.fetcher) });
-  await settle(); t.mock.timers.tick(1000);
-  assert.equal((await got).from, 'http://s1.test'); await settle();
-  assert.deepEqual([f.ended, f.open], [['s0'], 0]);
+  const f = fleet((seat, path) => (path === '/rounds' ? JSON.stringify({ node: 'c0'.repeat(32), nowMs: String(Date.now()), rounds: [{ id: ID }] }) : seat === 's0' ? SILENT : BYTES));
+  const got = fetchLobby({ nodes: seats(2), fetcher: f.fetcher, verify: () => true });
+  await settle(); await pass(t, 1000);
+  assert.equal((await got).why.contracts, 1); await settle();
+  assert.deepEqual([f.ended, f.asked.slice(2)], [['s0'], ['s0/round', 's1/round']]);
+});
+
+test('a seat whose answer is too long has answered: it is not asked again', async (t) => {
+  const f = fleet((seat) => (seat === 's0' ? BYTES : SILENT)), got = assert.rejects(fetchRound(ID, seats(2), { fetcher: answerWithin(f.fetcher, 10000, 8) }));
+  await settle(); await pass(t, 30000); await got;
+  assert.equal(f.asked.filter((x) => x === 's0/round').length, 1);
+});
+
+test('reads that fail at once do not end the asking while a lost seat may still be asked again', async (t) => {
+  const f = fleet(() => (performance.now() < start + 10000 ? SILENT : BYTES)), start = performance.now();
+  const at = () => performance.now() - start, down = () => at() >= 10000 && at() < 15000;
+  let from = null; fetchRound(ID, seats(2), { fetcher: answerWithin((url, o) => (down() ? Promise.reject(new TypeError('Failed to fetch')) : f.fetcher(url, o))) }).then((g) => { from = g.from; }, () => { from = 'refused'; });
+  await settle(); await pass(t, 17000);
+  assert.match(String(from), /^http/);
+});
+
+test('a seat named twice is asked once', async () => {
+  const f = fleet(() => 500);
+  await assert.rejects(fetchRound(ID, ['http://s0.test', 'http://S0.test/', 'http://s1.test'], { fetcher: f.fetcher }));
+  assert.deepEqual(f.asked, ['s0/round', 's1/round']);
 });
 
 test('a template asked of a silent seat by one caller does not hold up another caller\'s seats', async () => {

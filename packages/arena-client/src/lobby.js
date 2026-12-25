@@ -68,7 +68,7 @@ export const LOBBY_ROUNDS_BYTES_MAX = 8 * 1024 * 1024;
 
 async function bodyUpTo(r, maxBytes) {
   const len = Number(r.headers && typeof r.headers.get === 'function' ? r.headers.get('content-length') : NaN);
-  const over = () => Object.assign(new Error(`its answer is over ${maxBytes} bytes`), { silent: true });
+  const over = () => Object.assign(new Error(`its answer is over ${maxBytes} bytes`), { silent: true, tooLong: true });
   if (Number.isFinite(len) && len > maxBytes) { try { await r.body?.cancel(); } catch { /* gone already */ } throw over(); }
   if (!r.body || typeof r.body.getReader !== 'function') {
     const b = await r.arrayBuffer();
@@ -279,12 +279,12 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
   // and read again after it; a failed read is never kept, so a seat is asked again at once
   const keptFor = LOBBY_KEPT.get(fetcher) || new Map(); LOBBY_KEPT.set(fetcher, keptFor);
   const answer = (status, text) => ({ ok: status >= 200 && status < 300, status, json: async () => JSON.parse(text), text: async () => text });
-  const ask = async (url) => {
+  const ask = async (url, opts) => {
     const k = keptFor.get(url);
     // only a seat's listing is kept: every other ask (a round's contract, binary) goes through as before
-    if (!(rereadMs > 0) || !/\/rounds\?/.test(String(url))) return asked(url);
+    if (!(rereadMs > 0) || !/\/rounds\?/.test(String(url))) return asked(url, opts);
     if (k && Date.now() - k.at < rereadMs) return answer(k.status, k.text);
-    const r = await asked(url);
+    const r = await asked(url, opts);
     if (!r || !r.ok) return r;
     const text = await r.text();
     keptFor.set(url, { at: Date.now(), status: r.status, text });
