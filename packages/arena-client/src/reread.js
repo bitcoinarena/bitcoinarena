@@ -39,7 +39,8 @@ export async function readWithOneRetry(fetcher, url, opts) {
 
 // A SEAT'S ANSWER READ UP TO A BOUND (kanban #2740; moved here from committee.js for kanban #3848 so join.js can use it without a
 // circular import): chunk by chunk, the stream cancelled past `max` (a Content-Length over it refused unread); over = that seat refused.
-export async function bytesUpTo(r, max) {
+// `onBytes(n)`: told each chunk's length as it comes (kanban #5985).
+export async function bytesUpTo(r, max, onBytes = null) {
   const said = Number(r.headers && typeof r.headers.get === 'function' ? r.headers.get('content-length') : NaN);
   if (Number.isFinite(said) && said > max) { try { await r.body?.cancel(); } catch { /* gone */ } throw new Error(`its answer is ${said} bytes, more than ${max}`); }
   const reader = r.body && typeof r.body.getReader === 'function' ? r.body.getReader() : null;
@@ -50,6 +51,7 @@ export async function bytesUpTo(r, max) {
       const { done, value } = await reader.read();
       if (done) break;
       n += value.byteLength;
+      if (onBytes) onBytes(value.byteLength);
       if (n > max) throw new Error(`its answer is more than ${max} bytes`);
       parts.push(value);
     }

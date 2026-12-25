@@ -156,7 +156,7 @@ async function joinWith(forged, nodes = ['https://bad.example', 'https://seat-a.
   };
   const anchorAt = { hash: blockHashOf(headersOf(view)[0]), height: view.firstHeight };
   let got;
-  try { got = await clientCommittee(toHex(rid), contract, nodes, { curve: pageCurve, fetcher, anchorAt, compare: false }); }
+  try { got = await clientCommittee(toHex(rid), contract, nodes, { curve: pageCurve, fetcher, anchorAt, compare: false, order: (x) => x }); }
   catch (e) { got = { ok: false, threw: true, why: `clientCommittee threw: ${e.message}` }; }
   console.log('  MEASURED:', JSON.stringify({ ok: got.ok, threw: !!got.threw, why: got.why || null, censusRefused: got.censusRefused || null }));
   return { got, roster, rid };
