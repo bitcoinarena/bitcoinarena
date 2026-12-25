@@ -5,6 +5,9 @@
 // and lead() refuses. A single seat (role b) that lists a made-up pending batch (no leader signed it, nothing of it exists anywhere) in its
 // proposal makes every leader's lead() refuse - for every batch, for the rest of the market: no order ever trades again.
 // Safe behaviour: a pending batch whose record its own leader did not sign is ignored; the honest orders are certified.
+// SPEC RULING 15957 (kanban #5213): the dishonest seat here is k-1's own leader, so its forged pending k-1 may still be on its way (#4357 D):
+// batch k is SKIPPED ("k-1 pending"), and k+1 - whose previous leader is honest - certifies the orders. The book is one batch late, not frozen.
+// (Before, `bad` was the first seat not leading k: k-1's leader in about 1 run of 6, and then k came out ok:false or empty.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
@@ -36,21 +39,30 @@ test('one seat listing a forged pending batch in its proposal does not stop the 
     // past the cutoff and its grace, as every other lead() test waits (kanban #3919: led right at the cutoff, an order landing in that instant
     // was reported by the seats and not yet ready at the leader - since #4361 the leader then refuses its own set; red in 1 of 4 runs)
     while (testNow() < (k + 1) * B + 20) await wait(5);
-    const leader = w.nodes.find((d) => d.orderBook.leads(w.rid, k));
-    const bad = w.nodes.find((d) => d !== leader);           // the one dishonest seat
+    const leaderOf = (kn) => w.nodes.find((d) => d.orderBook.leads(w.rid, kn));
+    const bad = leaderOf(k - 1);                             // the one dishonest seat: k-1's leader
     const fakeK = String(k - 1);
-    const fakeLeader = toHex(leader.orderBook.leaderOf(w.c, BigInt(fakeK)));
-    const orig = leader.orderBook.fetcher;
-    leader.orderBook.fetcher = async (u, o) => {
-      const r = await orig(u, o);
-      if (!String(u).includes(`:${bad.port}/batch-proposal`) || !r.ok) return r;
-      const body = await r.json();
-      body.pending = [...(body.pending || []), { k: fakeK, batchId: 'ab'.repeat(32), ownSig: '11'.repeat(64),
-        record: { k: fakeK, orders: [], cancels: [], sells: [], leader: fakeLeader, leaderSig: '22'.repeat(64) } }];
-      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
-    };
-    const got = await leader.orderBook.lead(w.rid, k);
-    assert.equal(got.ok, true, `one seat's forged pending batch stopped the book: ${got.why}`);
-    assert.equal(got.certified, true, `batch ${k} was not certified`);
+    const fakeLeader = toHex(bad.round.pubkey);
+    for (const d of w.nodes.filter((x) => x !== bad)) {
+      const orig = d.orderBook.fetcher;
+      d.orderBook.fetcher = async (u, o) => {
+        const r = await orig(u, o);
+        if (!String(u).includes(`:${bad.port}/batch-proposal`) || !r.ok) return r;
+        const body = await r.json();
+        body.pending = [...(body.pending || []), { k: fakeK, batchId: 'ab'.repeat(32), ownSig: '11'.repeat(64),
+          record: { k: fakeK, orders: [], cancels: [], sells: [], leader: fakeLeader, leaderSig: '22'.repeat(64) } }];
+        return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+    }
+    const got = await leaderOf(k).orderBook.lead(w.rid, k);
+    assert.equal(got.ok, false, `batch ${k} was led while k-1 is pending at its leader: ${JSON.stringify(got).slice(0, 200)}`);
+    assert.equal(got.state, 'SKIPPED', `batch ${k} is not SKIPPED: ${got.why}`);
+    assert.match(String(got.why), /^k-1 pending/);
+    assert.ok(w.nodes.every((d) => d.orderBook.batchState(w.rid, k) === 'ABSENT'), `a seat holds a set of the skipped batch ${k}`);
+    while (testNow() < (k + 2) * B + 20) await wait(5);
+    const next = await leaderOf(k + 1).orderBook.lead(w.rid, k + 1);
+    assert.equal(next.ok, true, `one seat's forged pending batch stopped the book: ${next.why}`);
+    assert.equal(next.certified, true, `batch ${k + 1} was not certified`);
+    assert.equal(next.orderIds.length, 2, `batch ${k + 1} does not carry both honest orders`);
   } finally { await w.close(); }
 });

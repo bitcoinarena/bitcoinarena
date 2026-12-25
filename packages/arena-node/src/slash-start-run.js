@@ -17,6 +17,7 @@ import { bondKeyOf } from './bond-withdraw.js';
 import { createCensusSigner, gatherCensusSignature, rosterOfRecord } from './census-sign.js';
 import { answersUpTo } from './peer-read.js';
 import { slashMark, SLASH_OFFENCE_CODE } from '../../arena-protocol/src/served-file.js';
+import { slashMarkOf } from '../../arena-protocol/src/census.js';
 import { arbitrationCommitmentIn } from '../../arena-protocol/src/arbitration-tx.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -75,6 +76,8 @@ export function createSlashStarter({ asker = null, key, network, db, store, thre
     if (!c.ok) return c;
     // kanban #4894: a SERVED_FOREIGN_FILE start carries the SLASH mark of its node, or a holder signs nothing (the census bar is read from it)
     if (said.kind === 'served-file') { const m = arbitrationCommitmentIn(tx.outputs); if (!m || toHex(m.hint) !== toHex(startHintOf(said, entry.pubkey))) return { ok: false, why: 'a SERVED_FOREIGN_FILE start carries the SLASH mark naming its node key' }; }
+    // kanban #7118: the census bars a key on that mark alone, so a start for any other offence carries none
+    else if (slashMarkOf(tx.outputs)) return { ok: false, why: 'only a SERVED_FOREIGN_FILE start carries a SLASH mark' };
     const height = slashHeightIsValid({ slashHeight: c.slashHeight, censusHeight: said.floorHeight, tipHeight: await tipHeight() });
     if (!height.ok) return height;
     const j = await judge(bytes);
@@ -82,10 +85,10 @@ export function createSlashStarter({ asker = null, key, network, db, store, thre
     return { ok: true, digest: c.digest, publicKey: entry.advert.censusKey };
   }
   // ONE SIGNER FOR EVERY ASK OF THIS NODE'S SHARES: a start here, a fallback (slash-release-run.js checkFallback) by its `kind`
-  // THE ROSTER A SIGNING SET IS READ AGAINST (kanban #1155): the record this node's keygen kept, or for key 0, kept without one, the chain's word on that key
-  const rosterOf = (publicKey, held) => rosterOfRecord(publicKey, held) || (held.record && held.record.length ? null : { total: totalOf(toHex(publicKey)), threshold: thresholdOf(toHex(publicKey)) });
+  // THE ROSTER A SIGNING SET IS READ AGAINST (kanban #1155): the record this node's keygen kept, or for key 0's first shares, kept without one, genesis' word, which the chain says at height 0
+  const rosterOf = (publicKey, held) => rosterOfRecord(publicKey, held) || (held.record && held.record.length ? null : { total: totalOf(toHex(publicKey), 0), threshold: thresholdOf(toHex(publicKey), 0) });
   // A SIGNED ASK COUNTS FOR ITS CENSUS NODE (kanban #1386, audit 2 #1204 RES-7): an unsigned one shares a small pool and gives way first
-  const signer = createCensusSigner({ key, held: (publicKey) => store.held(publicKey), rosterOf,
+  const signer = createCensusSigner({ key, held: (publicKey, epoch) => store.held(publicKey, epoch), rosterOf,
     isAsker: async (nodeHex) => ((await entriesAtTip()) || []).some((e) => toHex(e.pubkey) === String(nodeHex).toLowerCase()),
     check: (request) => (request && request.kind && request.kind !== 'start' ? (checkOther ? checkOther(request) : { ok: false, why: `this seat signs no ${request.kind} yet` }) : check(request)) });
 

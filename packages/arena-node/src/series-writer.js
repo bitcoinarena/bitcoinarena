@@ -12,6 +12,7 @@ import { roundId } from '../../arena-protocol/src/contracts.js';
 import { SERIES_WRITE_AHEAD_MS, seriesLeadIsValid, seriesId, seriesRound, seriesRoundsWithin, seriesRunFits, isGridSeries } from '../../arena-protocol/src/series.js';
 import { pluginForRound } from './plugins.js';
 import { seriesPeriodFits } from '../../arena-protocol/src/manifest.js';
+import { transact } from './store.js';
 
 export const SERIES_HORIZON_MS = SERIES_WRITE_AHEAD_MS;       // 72 h on every network (TN24-1405)
 // A GRID'S ROUNDS ARE WRITTEN 3 h AHEAD, not 72 h (2026-10-12: a grid now runs 24 h - 21,600 rounds of 8 s
@@ -35,6 +36,44 @@ export function writeGuarded(w, nowMs, untilMs, log = (l) => console.error(l)) {
     log(`[series] ${toHex(w.id).slice(0, 16)}: not written here (left out until the next start): ${e.message}`);
     return 0;
   }
+}
+
+/**
+ * ONE COMMIT FOR A WRITER PASS, NOT ONE PER ROUND (kanban #5167, measured 2026-12-18 on the testnet4 seats: ~600 series rounds an hour
+ * per seat - 609/h on one seat over 32 min, ~14,600 a day - each opened by its own autocommit INSERT and each assigned by its own
+ * write-in transaction, so two to three commits, each a WAL append and a sync point, per round; ~30 grids written 3 h ahead, a pass
+ * every 60 s adding about one round to each). `pass` runs inside one transaction on `db`, its rounds and their assignments land together.
+ * When the transaction does not land (its BEGIN or COMMIT refused - a busy or full disk), every writer forgets what it remembered as
+ * written, so the next pass asks the store again (`round.has`, one key read) and opens what is missing: nothing is taken for written that
+ * the store does not hold. Answers what `pass` answered, or null when nothing landed.
+ */
+export function writeInOneCommit(db, writers, pass, log = (l) => console.error(l)) {
+  try { return transact(db, pass); } catch (e) {
+    for (const w of writers) if (w && typeof w.forget === 'function') w.forget();
+    log(`[series] the writer's pass was not kept (asked again next pass): ${e && e.message}`);
+    return null;
+  }
+}
+
+/**
+ * EACH SERIES' PART OF THE PASS UNDONE ON ITS OWN (kanban #5167, review of PR #460): inside the pass's one transaction a write-in no longer
+ * rolls back by itself (store.js transact joins the open one), so each series' work runs in its own SAVEPOINT. A throw rolls back that
+ * series' rows of this pass only - its writer forgets its memo and asks the store again next pass - and is said; the other series' rows
+ * stay for the pass's one commit; `onUndo(w)` drops what the caller cached from the undone rows. Answers how many series threw.
+ */
+export function eachSeriesApart(db, writers, fn, log = (l) => console.error(l), onUndo = () => {}) {
+  let threw = 0;
+  for (const w of writers) {
+    db.exec('SAVEPOINT series_pass');
+    try { fn(w); db.exec('RELEASE series_pass'); } catch (e) {
+      threw++;
+      try { db.exec('ROLLBACK TO series_pass'); db.exec('RELEASE series_pass'); } catch { /* a transaction SQLite rolled back already: the pass's COMMIT says so */ }
+      if (typeof w.forget === 'function') w.forget();
+      onUndo(w);
+      log(`[series] ${toHex(w.id).slice(0, 16)}: this pass undone for it (asked again next pass): ${e && e.message}`);
+    }
+  }
+  return threw;
 }
 
 export function seriesWriter(round, template, { horizonMs: given = SERIES_HORIZON_MS } = {}) {
@@ -84,6 +123,8 @@ export function seriesWriter(round, template, { horizonMs: given = SERIES_HORIZO
     }
     return added;
   };
+  // what it remembers as written is dropped when the pass that wrote it did not land (kanban #5167): read from the store again
+  const forget = () => { written.clear(); };
   const ids = () => new Set([...written.values()].map((w) => w.id));
   /** The rounds written that start in [now, now + ms), soonest first: what the node assigns signer nodes to next. */
   const startingWithin = (nowMs, ms) => [...written.values()]
@@ -100,5 +141,5 @@ export function seriesWriter(round, template, { horizonMs: given = SERIES_HORIZO
       creator: template.creatorPubkey instanceof Uint8Array ? toHex(template.creatorPubkey) : null,
       horizonMs: String(horizonMs), written: written.size, ahead: ahead.length, first: at(ahead[0]), last: at(ahead[ahead.length - 1]) };
   };
-  return Object.assign(writer, { id, template, write, ids, summary, startingWithin, soonest });
+  return Object.assign(writer, { id, template, write, forget, ids, summary, startingWithin, soonest });
 }

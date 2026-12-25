@@ -46,10 +46,12 @@ function meta() {
   if (META_ERROR) throw META_ERROR;
   return { ...META };
 }
+function nameOf(n) { return typeof n === 'string' && n ? n.slice(0, 80) : null; }
 function readMeta() {
   return {
     core: !!A, decide: !!(D && typeof D.decide === 'function'),
-    name: A ? A.name : D ? D.name : null,
+    // kanban #5398: a short string or null, never the core's own object (a padded name was revived on the seat's thread at every load)
+    name: nameOf(A ? A.name : D ? D.name : null),
     RUN_TICKS: A && Number.isInteger(A.RUN_TICKS) ? A.RUN_TICKS : null,
     INPUT_WORDS: A && Number.isInteger(A.INPUT_WORDS) ? A.INPUT_WORDS : null,
     runTicks: !!(A && typeof A.runTicks === 'function'),
@@ -153,7 +155,10 @@ const OPS = {
   drop: ({ id }) => states.delete(id),
   decide: ({ moves, config }) => D.decide(moves, config),
   // kanban #3990: the level seed of a round's attested candles, by the core itself (null for a core without one)
-  levelSeed: ({ candles, roundId, config }) => (A && typeof A.levelSeed === 'function' ? A.levelSeed(candles, roundId, config) : null),
+  // kanban #5381: the seed is a run's start too - it builds the day's level and plays it (Orange Pill Run: up to 20 levels, 3 scripted bots
+  // each) - so it is held to the start's own bound (RULED #4483 Q1, CORE_START_ALLOCS), not to one tick's: under CORE_CALL_ALLOCS a day
+  // whose bots all fail the first level (12-18 67066f0d, k = 1) was refused on every seat and its round never got a level
+  levelSeed: ({ candles, roundId, config }) => { if (!(A && typeof A.levelSeed === 'function')) return null; startBegins(); return A.levelSeed(candles, roundId, config); },
 };
 
 /** kanban #3558: read by core-host.js right after the load - a binding the driver's body reaches only when the core's top level finished

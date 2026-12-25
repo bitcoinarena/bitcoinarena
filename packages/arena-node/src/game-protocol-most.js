@@ -32,3 +32,16 @@ export function protocolMostOf(manifest) {
   const v = t.most.get(`${manifest.gameName}@${manifest.version}`);
   return Number.isInteger(v) ? v : null;
 }
+
+/**
+ * THE ONE TOP OF A GAME VERSION (kanban #5111, #5937; rulings 13892 and #5234 (a)): the lower of what its manifest / apps.lock names
+ * (protocolMostOf) and what its pinned client reads (client-reads.js); either alone when the other is null; null when neither is known.
+ * The duty writes a grid up to it (duty-poster.js) and the seat's written-version floor takes a round at it (client-reads.js gameMostOf,
+ * server.js) - one function for both, so a grid the duty writes is never under the floor of the seat that reads the same game.
+ * Measured 2026-12-19: Rock Paper Scissors v19, pin 40, client 41 - the duty wrote at min(40, 41) = 40, the floor asked the client's 41
+ * alone, and with 41 in force every seat refused the grid's free line.
+ */
+export function mostOfGame(manifestMost, clientMost) {
+  const xs = [manifestMost, clientMost].filter((x) => Number.isInteger(x));
+  return xs.length ? Math.min(...xs) : null;
+}

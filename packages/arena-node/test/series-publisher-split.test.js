@@ -13,7 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { lockRound, lockAndPlay, closeRound, untilSettled } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, closeRound, untilSettled, untilEverySeatHolds } from './lock-round-fixture.js';
 import { bondedChainFor } from './lock-fixture.js';
 import { assumeAssigned } from './assignment.js';
 import { b32, WINDOW_MS, contractFor, presentDay } from './window-fixture.js';
@@ -79,7 +79,7 @@ async function openSeriesRound(on, held, tag) {
     assert.equal(r.status, 201, await r.text());
     assumeAssigned(d.round, rid, c.nodes);
   }
-  for (let pass = 0; pass < 2; pass++) for (const d of nodes) await d.dkg.run(c.nodes);
+  await untilEverySeatHolds(nodes, (d) => d.dkg.signerNodeFor(c.nodes), async () => { for (const d of nodes) await d.dkg.run(c.nodes); }, 'the round\'s claim key');
   const k = nodes[0].dkg.signerNodeFor(c.nodes);
   assert.equal(k.ok, true, k.why);
   const beacon = slot.randomnessFor({ contract: c });

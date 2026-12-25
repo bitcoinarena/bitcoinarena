@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
+import { handoverSecrets, handoverWallet } from '../src/verify-pocket.js';
 
 const SRC = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -39,7 +40,7 @@ async function run(siteRegistrar) {
     stateOk: () => {}, stateBad: (t) => bad.push(t), get, sha256: async (b) => sha(Buffer.from(b)),
     EVIDENCE_SLACK: 65536, SERVED_FILE_NOTICE: '', reportServed: () => {},
     signedFile: async (url) => { const bytes = await get(url); const got = bytes ? sha(bytes) : null; return { bytes, got, signed: { ok: !!bytes, tuple: {} } }; },
-    fetch: async () => ({ ok: false }), federationForHandover: async () => null, verifiedAt: new Map([[base, base]]), nwc: null, justCreated: false,
+    fetch: async () => ({ ok: false }), federationForHandover: async () => null, handoverSecrets, handoverWallet, pocket: null, verifiedAt: new Map([[base, base]]), nwc: null, justCreated: false,
     seed: new Uint8Array(32), hex: (u) => Buffer.from(u).toString('hex'), hostName: (e) => new URL(e).hostname, nodeName: (e) => new URL(e).hostname.split('.')[0], T: () => {},   // nodeName: kanban #5186 (2f806a498a) names the node in goNodeSite's words
     window: { addEventListener: (t, f) => listeners.add(f), removeEventListener: (t, f) => listeners.delete(f) },
     location: { assign: (u) => assigned.push(u), origin: 'https://login.example', pathname: '/login.html', search: '?redirect=1' }, URL, setTimeout, clearTimeout,

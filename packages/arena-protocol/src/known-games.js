@@ -812,4 +812,53 @@ export const KNOWN_GOOD_GAMES = Object.freeze({
     requiredProtocolVersion: 11,
   }),
 
+  // THE VERSIONS LIVE SEATS RUN ROUNDS OF (kanban #5536, ruling 104241): Next Block 12, Rock Paper Scissors 19, Up or Down 31 and 33 - Up or
+  // Down 33 from the up-or-down app's branch updown-v32-v33-3666 (c968377), whose manifest is tools/manifest-v40/signed/btc-updown-15m-v33-9fd1777689c9c4f5
+  'cc05d3d397ac63ed4b958cfac3623354e797ba7144d8541dc0d03f3df200ab4a': Object.freeze({
+    name: 'nextblock',
+    cores: Object.freeze({
+      '7d1970426bc7146ef2cddcf2d4ad1aa1e53647a9dbef3bc1cfc319aae161fca7': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+    }),
+    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    requiredProtocolVersion: 40,
+  }),
+  'b3521e6ae5306516929ff61f3aac8b78cc27946c4976992e110251320af2f9f3': Object.freeze({
+    name: 'rock-paper-scissors',
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    requiredProtocolVersion: 40,
+    seatsPerTable: true,
+  }),
+  'c0cbe7fa5afb87ae723062937806af9cc641aecd99870204afea76c811fc2774': Object.freeze({
+    name: 'btc-updown-15m',
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
+      threshold: 0, devKey: '2688a7e16858e564f310c5ce4d00845bee70d9da0024e168b139541fb97801a7', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+    requiredProtocolVersion: 40,
+  }),
+  'b622fbaa9c9f4dda83b703083c32dbeec2236c92163e694dd2ece0a1741b8da0': Object.freeze({
+    name: 'btc-updown-15m',
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
+      threshold: 0, devKey: '2688a7e16858e564f310c5ce4d00845bee70d9da0024e168b139541fb97801a7', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+    requiredProtocolVersion: 40,
+  }),
 });

@@ -1,21 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #2596 (attacker audit, objection and replay; a refute of #1952 / #1990): A SEAT THAT HOLDS A PREFIX OF THE RUN
-// DECIDES AN OBJECTION ALONE OVER A TAIL NOBODY STORED. #1990 binds a live run's objection inputs to the seat's stored run
-// "over the ticks both hold" - so past the last tick a seat holds, the carried inputs are bound by nothing but the marks,
-// whose state hashes the player computed himself. The player sends seats A and C his whole run (T1), seat B only its first
-// half (5 of 7 lets him move on), and signs his live mark over another second half (T2) - receipted at A and C, which hold
-// every tick before it and receipt without replaying. After the close he objects at B with T1's first half and T2: the prefix
-// is B's own, B's short run and the runs A and C hand out (T1) do not reproduce the mark, so B replays the carried inputs,
-// they reproduce it, and the objection HOLDS at B alone (SUSPENDED there, a re-run, relayed on) - while A and C refuse it.
-// Safe: a seat takes carried inputs past the ticks it holds only when a run this seat or a committee seat holds vouches for
-// them (it reproduces every receipted mark, or it is those inputs); otherwise they are refused at step 'inputs', unreplayed.
-// REBUILT FOR MARKS THAT NAME THEIR INPUTS (kanban #3760, after #3567 and #3758). The attack first ran on a live run: its marks
-// named GENESIS, the canonical transcript carried no batch, and the inputs travelled beside it as free JSON. A seat no longer
-// signs such a run (#3567) and an honest client never sends one (#3758; #3762 for the run an old client still sends). Now the
-// final mark names the batch of the second half the seats were sent (b2, which B never got), so the canonical transcript
-// carries b1 and b2, pinned by the transcript hash the objection names, and the door replays those - not T2 beside them. The
-// mark over T2 is reproduced by nothing, and B refuses the objection like A: it cannot decide alone over a tail no seat stored.
+// #4746: a seat judges objections only over ticks it stored. A and C stored the full run through tick 1319.
+// B stored only the first half through tick 659. It refuses both the altered inputs from #2596 and the
+// honest transcript from A before replay, even though A and C receipted the final checkpoint.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -120,18 +107,18 @@ async function scene({ honest = false } = {}) {
   } finally { await w.close(); }
 }
 
-test('wf1489 #2596-1: a seat holding a prefix of a run does not uphold an objection over a tail no seat stored', async () => {
+test('wf1489 #2596-1: a seat refuses altered inputs beyond its stored ticks before replay', async () => {
   const { facts, atA, r, text, claimed, signed } = await scene();
   assert.notEqual(claimed.score, signed.score, 'the objection claims the signed score - not the case the test names');
   assert.equal(atA.status, 422, 'seat A (which stored the whole run) refuses it already - #1990');
   assert.equal(r.status, 422, `seat B, holding the first half of the run, took an objection over a tail no seat stored: ${r.status} ${text} (now ${facts.afterB})`);
-  assert.match(text, /do not reproduce the receipted checkpoint/, 'seat B did not replay the batches the canonical transcript carries');
+  assert.match(text, /batches reach tick 1319, past the ticks this seat stored/);
   assert.notEqual(facts.afterB, 'SUSPENDED');
 });
 
-test('wf1489 #2596-1: the same seat still replays a tail a committee seat stored (the run it vouches for)', async () => {
+test('wf1489 #2596-1: a seat refuses ticks it lacks even when other committee seats stored them', async () => {
   const { facts, r, text } = await scene({ honest: true });
   assert.equal(r.status, 422);
-  assert.equal(text, 'the replay agrees with the signed result', `seat B did not replay the run seat A stored: ${text}`);
+  assert.match(text, /batches reach tick 1319, past the ticks this seat stored/);
   assert.notEqual(facts.afterB, 'SUSPENDED');
 });

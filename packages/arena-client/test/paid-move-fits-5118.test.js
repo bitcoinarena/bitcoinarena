@@ -127,8 +127,20 @@ test('#5118 ARENA_PAID_PICK reads the lobby: the wallet\'s parts, the rows of th
 });
 
 test('#5118 the page uses them: the hosted Join, the stake confirmation, the move made ahead, the lobby\'s wallet', () => {
-  const hosted = PAGE.slice(PAGE.indexOf('function hostedGameLobby(game)'), PAGE.indexOf('function hostedGameLobby(game)') + 9000);
-  assert.match(hosted, /const go = \(\) => \{[^\n]*ARENA_PAID_PICK\(r\.id, \{ leadMs: /, 'the hosted Join asks ARENA_PAID_PICK');
+  // the hosted Join, run: it asks ARENA_PAID_PICK about the tapped kind's round and joins the round the answer names, with its line
+  const from = PAGE.indexOf('      const join = (stakeSats, { auto = false, force = false } = {}) => {'), to = PAGE.indexOf('      window.ARENA_HOSTED_PLAY = join;', from);
+  assert.ok(from > 0 && to > from, 'the hosted lobby has its Join');
+  for (const [entersInGame, lead] of [[true, 30000], [false, 0]]) {
+    const asked = [], joined = [];
+    const box = { entersInGame, wait: null, autoLeft: 0, tapped: null, notes: new Map(), Number, String, Math, Date, console: { log() {} },
+      openRows: () => [{ id: '34' }, { id: 'cc' }], pickOf: () => ({ id: '34' }),
+      window: { ARENA_PAID_PICK: (id, o) => { asked.push([id, o.leadMs]); return { id: 'cc', why: 'the next round' }; }, ARENA_LOBBY_ACT: { join: (id) => joined.push(id) } } };
+    vm.createContext(box);
+    vm.runInContext(PAGE.slice(from, to) + 'join(100);', box);
+    assert.deepEqual(asked, [['34', lead]], 'the hosted Join asks ARENA_PAID_PICK');
+    assert.deepEqual(joined, ['cc'], 'the round it names is joined');
+    assert.equal(box.notes.get(100), 'the next round');
+  }
   const acts = PAGE.slice(PAGE.indexOf('window.ARENA_CONFIRM_ACTS = Object.assign('), PAGE.indexOf('function openMoney('));
   assert.match(acts, /ARENA_PAID_PICK\(req\.round, \{ leadMs: 0 \}\)/, 'the stake confirmation asks ARENA_PAID_PICK');
   const prep = PAGE.slice(PAGE.indexOf('window.ARENA_PREPARE_FUNDS = async'), PAGE.indexOf('window.ARENA_PAINT_CONFIRMED', PAGE.indexOf('window.ARENA_PREPARE_FUNDS = async')));

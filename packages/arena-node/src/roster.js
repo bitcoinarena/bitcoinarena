@@ -145,20 +145,25 @@ export const NO_CHAIN_VIEW_WHY = 'this node has no chain view for that round, so
 
 // THE TXID INDEX PER BLOCK, NOT PER VIEW (kanban #3236, a seat's heap snapshot: one full index per view held every txid of every view at once):
 // a block's own index is built once and shared by every view that holds the block; a view keeps only the answers asked of it
-const WHERE_OF_BLOCK = new WeakMap();          // block -> { txids, at: txid hex -> position } | null (a transaction that does not parse)
+// ONE TXID BUFFER PER BLOCK (kanban #3238): a 32-byte buffer per txid was one malloc'd backing store per transaction of every kept block
+// (measured at 1.7 M txs: 220 B/tx of glibc heap, now 43, and the index's RSS 911 MB, now 287); `ids` holds them all, 32 bytes each in block order
+const WHERE_OF_BLOCK = new WeakMap();          // block -> { ids, at: txid hex -> position } | null (a transaction that does not parse)
 function whereInBlock(block) {
   let w = WHERE_OF_BLOCK.get(block);
   if (w === undefined) {
     try {
-      const txids = (block.transactions || []).map((raw) => parseTransaction(raw).txid);
+      const txs = block.transactions || [];
+      const ids = new Uint8Array(txs.length * 32);
       const at = new Map();
-      txids.forEach((t, position) => at.set(toHex(t), position));
-      w = { txids, at };
+      txs.forEach((raw, position) => { const t = parseTransaction(raw).txid; ids.set(t, position * 32); at.set(toHex(t), position); });
+      w = { ids, at };
     } catch { w = null; }
     WHERE_OF_BLOCK.set(block, w);
   }
   return w;
 }
+// a block's txids as one array of views into its buffer, made when a proof first asks for them and kept with the index (TREE_OF is keyed by it)
+const txidsOf = (w) => w.txids || (w.txids = Array.from({ length: w.ids.length / 32 }, (_, i) => w.ids.subarray(i * 32, i * 32 + 32)));
 const whereOf = new WeakMap();                 // chain view -> txid hex -> { block, txids, position } | null, the answers asked for
 export function whereInView(view, hex) {
   const kept = view && typeof view === 'object' ? (whereOf.get(view) || whereOf.set(view, new Map()).get(view)) : null;
@@ -168,7 +173,7 @@ export function whereInView(view, hex) {
   for (let i = blocks.length - 1; i >= 0 && !found; i--) {
     const w = blocks[i] && typeof blocks[i] === 'object' ? whereInBlock(blocks[i]) : null;
     const position = w ? w.at.get(hex) : undefined;
-    if (position !== undefined) found = { block: blocks[i], txids: w.txids, position };
+    if (position !== undefined) found = { block: blocks[i], txids: txidsOf(w), position };
   }
   if (kept) kept.set(hex, found);
   return found || undefined;
@@ -206,7 +211,25 @@ const blockAtCensus = (view, contract) => {
 
 // A CENSUS AS STORED: JSON, its bytes and bigints marked (the page keeps an entry the same way)
 export const censusReplacer = (k, v) => (v instanceof Uint8Array ? { u8: toHex(v) } : typeof v === 'bigint' ? { big: String(v) } : v);
-export const censusReviver = (k, v) => (v && typeof v === 'object' && typeof v.u8 === 'string' && Object.keys(v).length === 1 ? Uint8Array.from(Buffer.from(v.u8, 'hex'))
+// ONE BYTE ARRAY PER VALUE, NOT PER MENTION (kanban #5953): a census read back from the store made a new Uint8Array (and ArrayBuffer) for
+// every byte field of every entry. Measured on a seat store copy: 64 kept censuses held 161,581 byte arrays of only 1,238 distinct values
+// (each entry names its ~35 hosted games twice, in the entry and in its advertisement), heap snapshots of a 42c seat ~600k small
+// ArrayBuffers and 78-108 MB in censuses and committees, and the kept committees (~15 KB an entry) held the arrays of every census read
+// they were drawn on. A value already revived and still referenced is handed out again; the map holds it weakly, so it keeps nothing
+// alive. Same bytes, same own buffer (offset 0, its own length) as before. Census bytes are never written in place: a census in
+// Roster.censuses was already one object shared by every caller.
+const BYTES_REVIVED = new Map();
+const BYTES_GONE = new FinalizationRegistry((hex) => { const r = BYTES_REVIVED.get(hex); if (r && r.deref() === undefined) BYTES_REVIVED.delete(hex); });
+export function revivedBytes(hex) {
+  const r = BYTES_REVIVED.get(hex);
+  const had = r && r.deref();
+  if (had) return had;
+  const b = Uint8Array.from(Buffer.from(hex, 'hex'));
+  BYTES_REVIVED.set(hex, new WeakRef(b));
+  BYTES_GONE.register(b, hex);
+  return b;
+}
+export const censusReviver = (k, v) => (v && typeof v === 'object' && typeof v.u8 === 'string' && Object.keys(v).length === 1 ? revivedBytes(v.u8)
   : v && typeof v === 'object' && typeof v.big === 'string' && Object.keys(v).length === 1 ? BigInt(v.big) : v);
 function readKeptCensus(round, key) {
   const db = round && round.db;
@@ -845,7 +868,11 @@ export class Roster {
       && c.root.length === 32 && contract.censusRoot.length === 32 && c.root.every((b, i) => b === contract.censusRoot[i]);
     const stored = asRoundsOwn && storeKey ? readKeptCensus(this.round, storeKey) : null;
     if (rootIsOwn(stored)) {
+      // BOUNDED AS EVERY OTHER CENSUS KEPT HERE (kanban #5527, measured on the testnet4 seats 2026-12-18: a restarted seat's JS heap went
+      // from ~1.0 to ~1.75 GB in the 15 min of its catch-up and draws): a census read back from the store was kept in memory with no
+      // bound - each series, census height and view start of the held rounds one more parsed census, never let go
       if (memKey) this.censuses.set(memKey, stored);
+      if (this.censuses.size > Roster.CENSUS_KEPT) this.censuses.delete(this.censuses.keys().next().value);
       return stored;
     }
     // AND A SERIES ROUND'S CENSUS KEPT UNDER THE KEY BEFORE #3964 (kanban #4046, measured on the 2026-11-30 roll to 5b6104980): every
@@ -1124,9 +1151,11 @@ export class Roster {
     if (!named.ok) answer = named;
     else if (series) {
       const found = findSeriesPublication(view, contract.seriesId, { signed: this.#seriesRule(contract) });
-      answer = !found ? { ok: false, why: `this node's chain view holds no publication of series ${toHex(contract.seriesId).slice(0, 16)}` }
+      // kanban #5223: `missing` - its beacon named and no publication below it in this view, so no round of it is ever drawn here
+      answer = !found ? { ok: false, missing: true, why: `this node's chain view holds no publication of series ${toHex(contract.seriesId).slice(0, 16)}` }
         : found.height < named.height ? { ok: true }
-          : { ok: false, why: `series ${toHex(contract.seriesId).slice(0, 16)} was published at ${found.height}, not below its beacon block ${named.height}` };
+          // kanban #5222: `late` - published at or after its beacon, so no round of it is ever drawn (dup-ask.js dayPostingsKept)
+          : { ok: false, late: true, why: `series ${toHex(contract.seriesId).slice(0, 16)} was published at ${found.height}, not below its beacon block ${named.height}` };
     } else {
       const published = findPublication(view, roundIdBytes);
       answer = publicationIsBeforeBeacon({ roundId: roundIdBytes, tx: published && published.tx, txHeight: published ? published.height : undefined, beaconHeight: named.height });
@@ -1317,8 +1346,10 @@ export class Roster {
       seated: !!seated,
       root: census.root,
       eligible: census.entries.length,
-      excluded: census.excluded,
-      unchecked: census.unchecked,
+      // NOT THE CENSUS'S EXCLUDED AND UNCHECKED LISTS (kanban #5527: heap snapshots of an isolated testnet4 seat copy on the live 42 tree -
+      // the kept committees grew 45 -> 85 -> 172 -> 216 MB in its first 40 min, 163 MB of it 368 `excluded` lists of censuses long gone
+      // from Roster.censuses, each ~0.45 MB of refused entries with their advertisements, held only by the answers kept here). No reader
+      // of a committee reads them; the census itself still has them (censusFor).
     };
   }
 }

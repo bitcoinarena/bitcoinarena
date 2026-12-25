@@ -6,15 +6,14 @@
 // one-at-a-time queue. Safe: one address gets no more outside lookups a day than it may send reports (FEEDBACK_PER_IP_PER_DAY).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createServer as tcpServer } from 'node:net';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { lnurlFor } from '../../arena-protocol/src/bech32.js';
 import { FEEDBACK_PER_IP_PER_DAY } from '../src/faucet.js';
+import { faucetFixture } from './faucet-fixture.js';
 
 test('#1489 r1-faucet-3: one address cannot make the faucet fetch an outside URL without limit', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-r1-faucet-3-'));
@@ -26,13 +25,10 @@ test('#1489 r1-faucet-3: one address cannot make the faucet fetch an outside URL
   const target = tcpServer((s) => { hits++; s.destroy(); });
   await new Promise((r) => target.listen(0, '127.0.0.1', r));
   const lnurl = lnurlFor(`https://127.0.0.1:${target.address().port}/internal/admin`);
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, FAUCET_PORT: String(port), FAUCET_CHAT_URL: `http://127.0.0.1:${chat.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
-      FAUCET_FEEDBACK_DB: join(dir, 'feedback.db'), FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOOK: join(dir, 'book.json') } });
-  const base = `http://127.0.0.1:${port}`;
+  const faucet = await faucetFixture(dir, { FAUCET_CHAT_URL: `http://127.0.0.1:${chat.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
+      FAUCET_FEEDBACK_DB: join(dir, 'feedback.db'), FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOOK: join(dir, 'book.json') });
+  const base = faucet.url;
   try {
-    for (let i = 0; i < 50; i++) { try { await fetch(`${base}/feedback/rewards`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
     const answers = [];
     const SENDS = FEEDBACK_PER_IP_PER_DAY + 20;
     for (let i = 0; i < SENDS; i++) {
@@ -44,6 +40,6 @@ test('#1489 r1-faucet-3: one address cannot make the faucet fetch an outside URL
     console.log('  FACTS r1-faucet-3:', JSON.stringify(facts));
     assert.ok(hits <= FEEDBACK_PER_IP_PER_DAY, `one address made the faucet open ${hits} connections to a URL it named (limit ${FEEDBACK_PER_IP_PER_DAY} reports a day)`);
   } finally {
-    faucet.kill(); chat.close(); target.close(); rmSync(dir, { recursive: true, force: true });
+    faucet.close(); chat.close(); target.close(); rmSync(dir, { recursive: true, force: true });
   }
 });

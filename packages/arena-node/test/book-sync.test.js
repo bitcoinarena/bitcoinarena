@@ -27,6 +27,9 @@ const ROUND = { gameId: UPDOWN.registration.gameId, simCoreHash: b32(0), configH
 const ATTESTORS = UPDOWN.attestors.map((a) => toHex(a.pubkey));
 const player = (n) => ({ ...LOSER, name: `s${n}`, key: b32(0x90 + n), worldSecret: b32(0) });
 const B = 500;
+// THE SEATS' OWN SETTLE SWEEP STAYS OUT (kanban #3774): every 5 s it reads the other seats' batches too, and one that fell between the outcome and
+// step 5 took batch A at the lagging seat before the step asked. 99,999 ms is longer than the steps before step 7, which settles by itself
+process.env.ARENA_ATTESTED_SWEEP_MS = '99999';
 
 test('a seat that missed a batch certificate reads the other seats\' batches before it settles: it takes the missing one and agrees on the fill; with no peer heard it says "not yet", never "no order filled"; a short certificate is refused', async () => {
   const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, alignCloseMs: P, stakeExpiryFor: (c) => marketExpiryBlocks(c, UPDOWN_TERMS).blocks,
@@ -43,7 +46,8 @@ test('a seat that missed a batch certificate reads the other seats\' batches bef
     const kA = await nextK();
     const leadA = w.nodes.find((d) => d.orderBook.leads(w.rid, kA));
     // the two lagging seats lead none of the next batches (kanban #1330: a leader reads what it lacks before it signs its own set, so a lagging leader would catch up)
-    const lagging = w.nodes.filter((d) => d !== leadA && ![1, 2, 3].some((i) => d.orderBook.leads(w.rid, kA + i))).slice(-2);
+    // nor batch A - 1: unheard by A's leader, its set might still come, and A would be SKIPPED (kanban #5213, ruling 15957)
+    const lagging = w.nodes.filter((d) => d !== leadA && ![-1, 1, 2, 3].some((i) => d.orderBook.leads(w.rid, kA + i))).slice(-2);
     const healthy = w.nodes.filter((d) => !lagging.includes(d));
     const peersA = leadA.orderBook.peersFor;
     leadA.orderBook.peersFor = (r) => peersA(r).filter((b) => !lagging.some((d) => b === base(d)));

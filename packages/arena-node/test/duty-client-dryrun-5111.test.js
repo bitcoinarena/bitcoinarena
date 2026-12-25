@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DUTY_TEMPLATE, NEXTBLOCK_SHAPE, gridClientRefusal, createDutyPoster } from '../src/duty-poster.js';
+import { DUTY_TEMPLATE, NEXTBLOCK_SHAPE, gridClientRefusal, notPostedEntry, createDutyPoster } from '../src/duty-poster.js';
 import { buildGrid } from '../src/grid-build.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
@@ -32,6 +32,27 @@ test('#5111 the dry run: a grid at 41 for a client that reads to 40 is held back
   assert.deepEqual(no, { text: `client ${CLIENT.slice(0, 8)} cannot read protocol 41 (it reads up to 40)`, client: CLIENT, protocol: 41, most: 40 });
   assert.equal(gridClientRefusal(grid(40, now + 86400000).templates, check), null);
   assert.equal(gridClientRefusal(grid(41, now + 86400000).templates, () => null), null, 'a seat without the check: as before');
+});
+
+test('#6147 a refused client: the dry run says the check\'s why, and GET /duty marks the held series refused', async () => {
+  const why = `orange-pill-run@3's pinned client is not read: script cdcdcdcd of client ${CLIENT.slice(0, 8)}: a SUPPORTED_PROTOCOL_VERSIONS list is longer than 4096 bytes`;
+  const refused = () => ({ ok: false, refused: true, client: CLIENT, most: null, game: 'orange-pill-run', version: 3, why });
+  const nowMs = dayStartMs(daySlotOf(1797206400000 + 13 * 3600000)) + 13 * 3600000;
+  const held = grid(41, dayStartMs(daySlotOf(nowMs)) + 900000).templates;
+  const no = gridClientRefusal(held, refused);
+  assert.equal(no.text, why);
+  assert.deepEqual(notPostedEntry(5, 'opr', no), { atMs: 5, game: 'opr', why, client: CLIENT, protocol: 41, most: null, refused: true }, 'GET /duty notPosted keeps the mark');
+  const p = createDutyPoster({ walletCall: () => async () => { throw new Error('no wallet'); }, networkIdHex: () => toHex(NETWORK_ID_TESTNET4),
+    censusEntriesAt: async () => [], dutyCensus: async () => ({ ok: false, why: 'none' }), chainBlocks: async () => ({ blocks: [] }),
+    dir: mkdtempSync(join(tmpdir(), 'duty-6147-')), nodeSecret: new Uint8Array(32).fill(7), log: () => {}, now: () => nowMs,
+    fetchFn: async () => ({ ok: false, status: 404 }), call: async () => { throw new Error('no chain here'); }, env: {} });
+  p.attach({ port: 1, host: '127.0.0.1', endpoint: null, heldTemplates: () => held, nameFunded: () => {}, donationSetAt: () => new Uint8Array(32),
+    nodeKey: new Uint8Array(32).fill(2), clientReads: refused });
+  await p.pass();
+  const next = p.status().days.find((d) => d.period === 'next');
+  assert.equal(next.clientCheck.length, held.length);
+  assert.ok(next.clientCheck.every((x) => x.refused === true));
+  p.stop();
 });
 
 test('#5111 openGrid runs the dry run after its last build and before anything is sent, and says NOT POSTED', () => {

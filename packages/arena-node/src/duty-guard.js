@@ -143,6 +143,21 @@ export function pickTemplateVersion({ name, dev, catalog, entries, contract, sha
 }
 
 /**
+ * WHETHER A BUILT GRID'S PAID ROUNDS ARE LISTED BY THEIR OWN CENSUS (kanban #6051, live 2026-12-21). `entries` the census the rounds commit to (at the
+ * grid's protocol, less the absent), `templates` the grid's first contracts. pickTemplateVersion reads the whole census of that height; the Next Block
+ * v14 grid was then raised to protocol 42, whose census held 7 of the 14 nodes, 6 of them naming v14: seats took it, every page refused every stake.
+ * -> { ok: true } | { ok: false, gameId, nodes, bps, why }
+ */
+export function gridListed({ entries, templates }) {
+  for (const t of templates || []) {
+    if (!t || !(BigInt(t.stakeMsat || 0) > 0n)) continue;
+    const l = gameListing(entries || [], t.gameId);
+    if (l.listed !== true) return { ok: false, gameId: toHex(t.gameId), nodes: l.nodes, bps: l.bps, why: `its own census does not list game ${toHex(t.gameId).slice(0, 16)}: ${l.why}` };
+  }
+  return { ok: true };
+}
+
+/**
  * THE STAKES A SHAPE POSTS THAT DAY (ruling 12016: "a stake above the bracket the census allows at the duty day's census height (§5A.10) is
  * skipped by the poster that day, not an error; 0 is always allowed"). A test network refuses nothing (census-health.js), so it skips none.
  * -> { stakesSat: [BigInt sat], skipped: [{ stakeSat, why }] }
@@ -497,6 +512,22 @@ export function lateDaySetting(raw, networkId) {
   const dayStartMs = Date.parse(`${m[2]}T00:00:00Z`);
   if (!Number.isFinite(dayStartMs)) return { ok: false, why: `ARENA_DUTY_LATE_DAY: ${m[2]} is no day` };
   return { ok: true, name: m[1].toLowerCase(), dayStartMs, hour: m[3] === undefined ? null : Number(m[3]) };
+}
+/**
+ * ARENA_DUTY_LATE_DAY_DEAD (kanban #5856, the live switch of 12-19): "[<game>:]<YYYY-MM-DD>" - the operator names the day round of that UTC day dead
+ * (unseated at its start), so the day's late day (ARENA_DUTY_LATE_DAY) is posted though a day round of it still counts as playable. Testnet4 only,
+ * as the late day. -> null (unset) | { ok, name (null: every family), dayStartMs } | { ok: false, why }
+ */
+export function lateDayDeadSetting(raw, networkId) {
+  const v = String(raw || '').trim();
+  if (!v) return null;
+  const m = /^(?:([a-z0-9][a-z0-9-]*):)?(\d{4}-\d{2}-\d{2})$/i.exec(v);
+  if (!m) return { ok: false, why: `ARENA_DUTY_LATE_DAY_DEAD=${v} is not [<game>:]<YYYY-MM-DD>` };
+  let net = null; try { net = networkOf(networkId); } catch { net = null; }
+  if (net !== 'testnet4') return { ok: false, why: `ARENA_DUTY_LATE_DAY_DEAD: a late day is testnet4's only, this network is ${net || 'unknown'}` };
+  const dayStartMs = Date.parse(`${m[2]}T00:00:00Z`);
+  if (!Number.isFinite(dayStartMs)) return { ok: false, why: `ARENA_DUTY_LATE_DAY_DEAD: ${m[2]} is no day` };
+  return { ok: true, name: m[1] ? m[1].toLowerCase() : null, dayStartMs };
 }
 /** Does family `f` (templateFamilies' { name }, keyed `key`) answer to a late-day setting's name: its key, or its game name with spaces as dashes. */
 export const lateDayNames = (setting, key, f) => !!setting && !!f && (String(key).toLowerCase() === setting.name

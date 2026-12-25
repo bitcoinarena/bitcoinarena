@@ -33,7 +33,7 @@ import { peerEndpointRefusal } from './address-book.js';
 import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP, DUTY_PROOF_RANKS, familyItemBase, legacyAppOf, DUTY_PROOF_APP_DEVS } from '../../arena-protocol/src/duty.js';
 import { DUTY_KIND } from '../../arena-protocol/src/manifest-info.js';
 import { seriesId, seriesRound, isGridSeries } from '../../arena-protocol/src/series.js';
-import { protocolMostOf } from './game-protocol-most.js';   // kanban #4911: a day round its game version cannot speak is not playable
+import { protocolMostOf, mostOfGame } from './game-protocol-most.js';   // kanban #5937: one top for the duty and the floor; #4911: a day round its game version cannot speak is not playable
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 // kanban #3218
 import { configForNewRound } from '../../arena-protocol/src/ballot-chain.js';
@@ -143,8 +143,9 @@ export function dutyProtocolFloor(env, game) {
 
 /**
  * THE DUTY'S DRY RUN OF A BUILT GRID (kanban #5111): each series' first round put to `check(contract)` (the seat's client-reads.js check of its
- * game's pinned client; null: no answer, nothing held back). -> null when every series is readable, else { text, client, protocol, most } of
- * the first that is not: "client <hash8> cannot read protocol N (it reads up to M)" - the grid is not posted.
+ * game's pinned client; null: no answer, nothing held back). -> null when every series is readable, else { text, client, protocol, most, refused? } of
+ * the first that is not: "client <hash8> cannot read protocol N (it reads up to M)", or for a refused client (kanban #6147) the check's own why -
+ * the grid is not posted.
  */
 export function gridClientRefusal(templates, check) {
   for (const tpl of templates || []) {
@@ -152,11 +153,14 @@ export function gridClientRefusal(templates, check) {
     let r = null; try { r = check(r0); } catch { r = null; }
     if (r && r.ok === false) {
       const v = Number(r0.protocolVersion);
-      return { text: `client ${String(r.client || '?').slice(0, 8)} cannot read protocol ${v}${Number.isInteger(r.most) ? ` (it reads up to ${r.most})` : ''}`, client: r.client || null, protocol: v, most: r.most ?? null };
+      return { text: r.refused ? r.why : `client ${String(r.client || '?').slice(0, 8)} cannot read protocol ${v}${Number.isInteger(r.most) ? ` (it reads up to ${r.most})` : ''}`, client: r.client || null, protocol: v, most: r.most ?? null, ...(r.refused ? { refused: true } : {}) };
     }
   }
   return null;
 }
+
+/** GET /duty's notPosted entry of a grid the dry run held back: everything gridClientRefusal says of the client goes with it. */
+export const notPostedEntry = (atMs, game, { text, ...client }) => ({ atMs, game, why: text, ...client });
 
 /**
  * THE RAISE TO THE VERSION IN FORCE, NEVER PAST THE GAME (kanban #4912; #4502 ruling 13892: a round is written at min(network, the version its game's
@@ -166,10 +170,40 @@ export function gridClientRefusal(templates, check) {
  * -> { version, held }: held when the version in force was above the game's most and the grid stays at max(written, most)
  */
 /** THE GAME'S MOST FOR THE CAP (kanban #5111, live 19:31Z: OPR v3's manifest names none, its client reads to 40): the lower of the manifest's /
- * apps.lock's (protocolMostOf) and the pinned client's (client-reads.js); either alone when the other is null. */
-export function mostOfGame(manifestMost, clientMost) {
-  const xs = [manifestMost, clientMost].filter((x) => Number.isInteger(x));
-  return xs.length ? Math.min(...xs) : null;
+ * apps.lock's (protocolMostOf) and the pinned client's (client-reads.js); either alone when the other is null. kanban #5937: the function is
+ * game-protocol-most.js's, the one the seat's floor reads too (client-reads.js gameMostOf). */
+export { mostOfGame };
+
+/**
+ * THE DAY'S PLAYABLE DAY ROUND AMONG THE SERIES HELD (kanban #4911/#4912, dayPlayableOf): `held` the seat's series templates, `ids` the family's game
+ * ids (hex), `versionOf(t)` -> { version, most } of its game version, `seatingOf(t)` -> its first round's { drawn, seated: { game, settlement } } here
+ * or null. A series of the family starting in the UTC day is playable unless its protocol is above its game's most (then listed `unplayable`), or
+ * (kanban #5856, 12-19: OPR 35e2cb51 died unseated at 00:00Z and its protocol 40 kept the late day refused) its round passed its start drawn here
+ * with no seating certificate for the game or the settlement role - not listed `unplayable` (that list lets a late posting count for no late day).
+ * Unknown (no seating read, not drawn here, not begun) counts as playable, as before. -> { playable, why, unplayable }
+ */
+export function dayPlayableAmong({ held, ids, dayStartMs, nowMs, versionOf, seatingOf = () => null }) {
+  const from = BigInt(dayStartMs), to = from + 86400000n;
+  const unplayable = [], deadUnseated = [];
+  let playable = null;
+  for (const t of held || []) {
+    if (!t || !t.gameId || !ids.has(toHex(t.gameId))) continue;
+    const start = BigInt(t.startTimeMs);
+    if (start < from || start >= to) continue;
+    const { version = null, most = null } = versionOf(t) || {};
+    let sid = null; try { sid = toHex(seriesId(t)); } catch { /* none */ }
+    if (Number.isInteger(most) && Number(t.protocolVersion) > most) { if (sid) unplayable.push(sid); continue; }
+    if (Number(nowMs) >= Number(t.startTimeMs)) {
+      let k = null; try { k = seatingOf(t); } catch { k = null; }
+      if (k && k.drawn && k.seated && !(k.seated.game && k.seated.settlement)) {
+        const miss = ['game', 'settlement'].filter((r) => !k.seated[r]);
+        deadUnseated.push(`series ${String(sid).slice(0, 16)}: its round started ${new Date(Number(t.startTimeMs)).toISOString()} unseated (no seating certificate for ${miss.join(' and ')})`);
+        continue;
+      }
+    }
+    playable = playable || { playable: true, why: `series ${String(sid).slice(0, 16)}: protocol ${t.protocolVersion}, ${version !== null ? `version ${version} speaks up to ${most ?? '?'}` : 'its version not in the catalog'}` };
+  }
+  return { ...(playable || { playable: false, ...(deadUnseated.length ? { why: deadUnseated.join('; ') } : {}) }), unplayable };
 }
 
 export function raiseToInForce({ written, inForce, most = null, required = 0 }) {
@@ -444,9 +478,11 @@ export async function peerTablesOf({ listings = [], local = [], order = [], nowM
  *   env                       ARENA_DUTY_POST, ARENA_DUTY_WALLET, ARENA_DUTY_FEE_RATE, ARENA_DUTY_MAX_FEE_RATE, ARENA_DUTY_APPS,
  *                             ARENA_DUTY_ITEM_<APP>, ARENA_DUTY_PROTOCOL_<APP> (#1486), ARENA_FUNDED_ROUNDS_FILE, ARENA_DUTY_EMERGENCY,
  *                             ARENA_DUTY_LATE_DAY (#4911: <game>:<YYYY-MM-DD>[:<HH>], a testnet4 late day posted once),
+ *                             ARENA_DUTY_LATE_DAY_DEAD (#5856: [<game>:]<YYYY-MM-DD>[,...], the operator names a late day's day round dead, testnet4),
  *                             ARENA_DUTY_UPGRADE_DAY (#5131: <game>:<YYYY-MM-DD>[,...], a testnet4 day posted once more at the newest version)
  *   nodeSecret                this node's identity secret: it signs the series it creates
- * and, once its seat listens, attach({ port, host, endpoint, heldTemplates, nameFunded, donationSetAt, nodeKey, lessAbsent, endpointOf, ballotFor, clientReads }) from server.js
+ * and, once its seat listens, attach({ port, host, endpoint, heldTemplates, nameFunded, donationSetAt, nodeKey, lessAbsent, endpointOf, ballotFor, clientReads, seatingOf }) from server.js
+ * (seatingOf(contract): the round's draw and seating certificates here, { drawn, seated: { game, settlement } }, kanban #5856)
  * (clientReads(contract): the seat's client-reads.js check of a round against its game's pinned client, kanban #5111)
  * (endpointOf: the seat's address book resolver, entry -> URL | null, kanban #3090/#3093; ballotFor(contract): the seat's ballot for a day's
  * config, dutyDayConfig, kanban #3218).
@@ -494,7 +530,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       const r = clientCheckOf(r0);
       if (!r) continue;
       out.push({ series: sid, game: r.game || null, version: r.version ?? null, startMs: String(start), protocol: Number(r0.protocolVersion), ok: r.ok !== false,
-        ...(r.unknown ? { unknown: true } : {}), why: r.why || null, client: r.client || null, most: r.most ?? null });
+        ...(r.unknown ? { unknown: true } : {}), ...(r.refused ? { refused: true } : {}), why: r.why || null, client: r.client || null, most: r.most ?? null });
     }
     return out.sort((a, b) => Number(a.startMs) - Number(b.startMs));
   };
@@ -695,10 +731,19 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       }
       if (no) {
         say({ dutyDay: 'NOT POSTED', game, why: no.text, client: no.client, protocol: no.protocol, most: no.most });
-        notPosted.set(game, { atMs: now(), game, why: no.text, client: no.client, protocol: no.protocol, most: no.most });
+        notPosted.set(game, notPostedEntry(now(), game, no));
         return { ok: false, why: `NOT POSTED: ${no.text}` };
       }
       notPosted.delete(game); }
+    // LISTED BY THE CENSUS ITS ROUNDS COMMIT TO, OR NOTHING IS POSTED (kanban #6051): a page takes no stake on an unlisted version
+    { const l = guard.gridListed({ entries: census.entries, templates: built.templates });
+      // an upgrade grid only: the day has its older version's rounds, which it would hide. A day's own grid goes out and is said - no day without rounds
+      if (!l.ok && !kind.upgrade) say({ dutyDay: 'POSTED THOUGH NOT LISTED', game, why: l.why, protocol: protocolVersion, censusHeight: Number(kind.fields.censusHeight) });
+      else if (!l.ok) {
+        say({ dutyDay: 'NOT POSTED', game, why: l.why, protocol: protocolVersion, censusHeight: Number(kind.fields.censusHeight) });
+        notPosted.set(game, { atMs: now(), game, why: l.why, protocol: protocolVersion });
+        return { ok: false, why: `NOT POSTED: ${l.why}` };
+      } }
     const sent = await publishGridTx({ outs: built.outs, rpc: walletCall(wallet.wallet), feeRate: opts.feeRate, dry: env.ARENA_GRID_DRY === '1' });
     if (sent.dry) return { ok: false, dry: true, accepted: sent.accepted, reject: sent.reject, bytes: sent.vsize, feeSat: String(sent.fee), series: built.ids.map(toHex), rounds: built.rounds };
     // NAMED FUNDED HERE, AND IN THE FUNDED FILE THIS MACHINE'S SEATS SHARE (as the runner named them), before any seat is asked
@@ -780,6 +825,18 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       }
       if (named.length) lateDay = named;
     }
+    // THE OPERATOR NAMES A LATE DAY'S DAY ROUND DEAD (kanban #5856, live 12-19 01:19Z): ARENA_DUTY_LATE_DAY_DEAD=[<game>:]<YYYY-MM-DD>[,...] - the late day
+    // of that day is posted though dayPlayable still finds a playable day round (one seated by no certificate it can read); testnet4 only
+    let lateDayDead = null;
+    if (lateDay && env.ARENA_DUTY_LATE_DAY_DEAD) {
+      const named = [];
+      for (const raw of String(env.ARENA_DUTY_LATE_DAY_DEAD).split(',').map((x) => x.trim()).filter(Boolean)) {
+        const ds = guard.lateDayDeadSetting(raw, fromHex(nid));
+        if (ds && !ds.ok) say({ dutyDay: 'LATE DAY DEAD REFUSED', game, why: ds.why });
+        else if (ds && (!ds.name || guard.lateDayNames(ds, game, fam))) { named.push(ds.dayStartMs); say({ dutyDay: 'late day named dead', game, day: new Date(ds.dayStartMs).toISOString().slice(0, 10) }); }
+      }
+      if (named.length) lateDayDead = named;
+    }
     // A TESTNET4 UPGRADE DAY (kanban #5131, owner 2026-12-15): ARENA_DUTY_UPGRADE_DAY=<game>:<YYYY-MM-DD>[,...] - this app's primary duty posts one
     // emergency grid of that day at the newest version when every posting held for it is older (duty-day.js); refused by name on any other network
     let upgradeDay = null;
@@ -793,7 +850,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       if (named.length) upgradeDay = named;
     }
     const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}),
-      ...(lateDay ? { lateDay, dayPlayable: (dayStartMs) => dayPlayableOf(game, dayStartMs) } : {}), ...(upgradeDay ? { upgradeDay, ...(Number(env.ARENA_DUTY_UPGRADE_LEAD_MS) > 0 ? { upgradeCommitteeLeadMs: Number(env.ARENA_DUTY_UPGRADE_LEAD_MS) } : {}),
+      ...(lateDay ? { lateDay, dayPlayable: (dayStartMs) => dayPlayableOf(game, dayStartMs), ...(lateDayDead ? { lateDayDead } : {}) } : {}), ...(upgradeDay ? { upgradeDay, ...(Number(env.ARENA_DUTY_UPGRADE_LEAD_MS) > 0 ? { upgradeCommitteeLeadMs: Number(env.ARENA_DUTY_UPGRADE_LEAD_MS) } : {}),
         ...(Number.isInteger(Number(env.ARENA_DUTY_UPGRADE_TRIES)) && Number(env.ARENA_DUTY_UPGRADE_TRIES) > 0 ? { upgradeTries: Number(env.ARENA_DUTY_UPGRADE_TRIES) } : {}) } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
       extraFields: extraOf,
       postedPrimary: async (slot) => { const p = engines.get(game); return !!p && (p.state().mine || []).some((x) => x.slot === slot && !x.emergency); },
@@ -815,27 +872,16 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
    * DOES THE DAY HAVE A PLAYABLE DAY ROUND OF THIS FAMILY (kanban #4911, spec comment 14849 point 2: a late day only "when the day has no playable day
    * round")? A series this seat holds of the family's game versions starting in the UTC day is playable unless its protocol is above the most its
    * game version speaks (#4502 protocolMostOf - d1d716af: protocol 41, Orange Pill Run v2 speaks up to 40). -> { playable, why } ; a version the
-   * catalog does not hold, or one that names no most, counts as playable (nothing posted on a guess).
+   * catalog does not hold, or one that names no most, counts as playable (nothing posted on a guess). Kanban #5856: nor is a series whose round
+   * passed its start unseated (unseatedOf) - it is not listed among `unplayable` (that list lets a late posting count for no late day).
    */
   const dayPlayableOf = async (game, dayStartMs) => {
     const cat = await gridBaseOf().seatCatalog().catch(() => null);
     if (!cat || !cat.size) return { why: 'no seat answered GET /games' };
     const ids = await familyOf(game, gridBaseOf());
-    const from = BigInt(dayStartMs), to = from + 86400000n;
-    // kanban #4912: and the series that are NOT playable (a late day posted above its client - 04a7a92e at 41 - counts for no late day of the game)
-    const unplayable = [];
-    let playable = null;
-    for (const t of seat.heldTemplates()) {
-      if (!t || !t.gameId || !ids.has(toHex(t.gameId))) continue;
-      const start = BigInt(t.startTimeMs);
-      if (start < from || start >= to) continue;
-      const g = cat.get(toHex(t.gameId));
-      const most = mostOfGame(g && g.manifest ? protocolMostOf(g.manifest) : null, clientMostOf(t));   // kanban #5111: and the pinned client's
-      let sid = null; try { sid = toHex(seriesId(t)); } catch { /* none */ }
-      if (!Number.isInteger(most) || Number(t.protocolVersion) <= most) { playable = playable || { playable: true, why: `series ${String(sid).slice(0, 16)}: protocol ${t.protocolVersion}, ${g ? `version ${g.version} speaks up to ${most ?? '?'}` : 'its version not in the catalog'}` }; continue; }
-      if (sid) unplayable.push(sid);
-    }
-    return { ...(playable || { playable: false }), unplayable };
+    return dayPlayableAmong({ held: seat.heldTemplates(), ids, dayStartMs, nowMs: Number(now()),
+      versionOf: (t) => { const g = cat.get(toHex(t.gameId)); return { version: g ? g.version : null, most: mostOfGame(g && g.manifest ? protocolMostOf(g.manifest) : null, clientMostOf(t)) }; },   // kanban #5111: and the pinned client's
+      seatingOf: (t) => (seat && typeof seat.seatingOf === 'function' ? seat.seatingOf(seriesRound(t, 0)) : null) });
   };
   // THE CREATOR OF A SERIES THIS SEAT HOLDS (its line's signature checked when it was taken), else of one announced to it (POST /expected)
   let creators = new Map(), creatorsAt = -1;

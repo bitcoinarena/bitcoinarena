@@ -30,7 +30,7 @@ assert.ok(from > 0 && to > from, 'chainCensusKept found in main.js');
 // 2.0: chainCensusKept also names the standing census keys (standingKeysName) and reads its view through censusBlocks (the index or
 // blocksOver); with no index here censusBlocks is blocksOver over the census window, as main.js falls back to
 const make = new Function('call', 'db', 'censusFirstBlock', 'networkOf', 'blocksOver', 'blocksKept', 'censusWithFreshHashes', 'censusOfView',
-  'censusReviver', 'censusReplacer', 'standingKeysName', 'blocksFailedAtMs', 'displayHash',
+  'censusReviver', 'censusReplacer', 'standingKeysName', 'blocksFailedAtMs', 'blockRestMs', 'displayHash',
   `const censusBlocks = async (networkId, censusHeight, to) => blocksOver(call, censusFirstBlock(censusHeight, networkOf(networkId)), to, { cache: blocksKept });\nconst warmCensusView = async () => {};   // kanban #4063: main.js reads the view ahead (roster.js); not this rule\nconst hostingHolder = null;   // kanban #3982 (1bf69c9b0): main.js's hosting standing holder; none here, the census as before\n${src.slice(from, to)}\nreturn chainCensusKept;`);
 
 test('#1489 sm3-census-1: a reorg during a chain census read keeps the new branch\'s census under the old branch\'s block hash', async () => {
@@ -55,7 +55,7 @@ test('#1489 sm3-census-1: a reorg during a chain census read keeps the new branc
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE census_kept (key TEXT PRIMARY KEY, body TEXT NOT NULL, kept_ms INTEGER NOT NULL)');
   const censusOfView = (view) => ({ ok: true, entries: [], branch: view.blocks[view.blocks.length - 1].branch });
-  const chainCensusKept = make(call, db, censusFirstBlock, networkOf, blocksOver, blocksKept, censusWithFreshHashes, censusOfView, censusReviver, censusReplacer, standingKeysName, 0, (h) => h);
+  const chainCensusKept = make(call, db, censusFirstBlock, networkOf, blocksOver, blocksKept, censusWithFreshHashes, censusOfView, censusReviver, censusReplacer, standingKeysName, 0, 60000, (h) => h);
   const net = Buffer.from(NETWORK_ID_REGTEST).toString('hex');
   const contract = { networkId: NETWORK_ID_REGTEST, censusHeight: H, censusConfirmations: 1 };
 
@@ -68,4 +68,29 @@ test('#1489 sm3-census-1: a reorg during a chain census read keeps the new branc
   const keys = db.prepare('SELECT key FROM census_kept').all().map((r) => r.key.split(':')[4].slice(0, 4));
   console.log('  asked again on branch A:', JSON.stringify({ answered: again.branch, keptUnderHashOf: keys }));
   assert.equal(again.branch, 'A', 'the census answered for branch A\'s block at the census height is branch A\'s');
+});
+
+test('#495: the seat\'s chain census, not a chain because of a kept hash of a branch the chain left, is read once more from the chain\'s own hashes and kept', async () => {
+  const H = 30, LEFT = 3, hashOf = (h) => 'ab' + String(h).padStart(62, '0'), stale = 'ff'.repeat(32), blocksKept = blockCache(), read = [];   // 24 blocks under a view's top a height's hash is kept
+  for (let h = 0; h <= H; h++) blocksKept.put(hashOf(h), { header: new Uint8Array(80), transactions: [], left: false });
+  blocksKept.put(stale, { header: new Uint8Array(80), transactions: [], left: true });
+  blocksKept.putHash(LEFT, stale);
+  const call = async (method, params = []) => {
+    if (method === 'getbestblockhash') return hashOf(H);
+    if (method === 'getblockcount') return H;
+    if (method === 'getblockhash') { read.push(params[0]); return hashOf(params[0]); }
+    throw new Error(`no ${method} here`);
+  };
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE census_kept (key TEXT PRIMARY KEY, body TEXT NOT NULL, kept_ms INTEGER NOT NULL)');
+  const views = [], censusOfView = (view) => {
+    views.push(view.blocks.some((b) => b.left));
+    return views.at(-1) ? { ok: false, why: 'that is not a chain: this header does not follow the one before it' } : { ok: true, entries: [] };
+  };
+  const chainCensusKept = make(call, db, censusFirstBlock, networkOf, blocksOver, blocksKept, censusWithFreshHashes, censusOfView, censusReviver, censusReplacer, standingKeysName, 0, 60000, (h) => h);
+  const contract = { networkId: NETWORK_ID_REGTEST, censusHeight: H, censusConfirmations: 1 }, ask = () => chainCensusKept('ballot', Buffer.from(NETWORK_ID_REGTEST).toString('hex'), H, contract);
+  assert.equal((await ask()).ok, true);
+  assert.deepEqual([views, read.includes(LEFT), blocksKept.hashes.get(LEFT)], [[true, false], true, hashOf(LEFT)]);
+  assert.equal((await ask()).ok, true);
+  assert.equal(views.length, 2, 'kept: not derived again');
 });

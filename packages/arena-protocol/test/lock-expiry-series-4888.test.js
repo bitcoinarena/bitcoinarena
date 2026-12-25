@@ -23,8 +23,10 @@ test('#4888 the owner\'s Up/Down round: its own life needs 446 blocks, the grid 
   assert.equal(r.ok, true, r.why);
 });
 
-test('#4888 a series round is still bounded: a day of rounds past its committee time, never a frozen stake', () => {
-  const day = marketExpiryBlocks(round({ entryCloseMs: committee + SERIES_DAY_MS }), MARKET.marketTerms).blocks;
+// kanban #5866: the bound is a day past the round's own entry close (a series lasts at most a day), no longer a day past its committee time -
+// a grid posted a day ahead names more than that (lock-expiry-series-5866.test.js)
+test('#4888 a series round is still bounded: a day of rounds past its own close, never a frozen stake', () => {
+  const day = marketExpiryBlocks(round({ entryCloseMs: close + SERIES_DAY_MS }), MARKET.marketTerms).blocks;
   const s = new Uint8Array(32).fill(7);
   assert.equal(stakeExpiryFits(round({ seriesId: s, stakeExpiryBlocks: day }), { manifest: MARKET }).ok, true);
   assert.equal(stakeExpiryFits(round({ seriesId: s, stakeExpiryBlocks: day + 1 }), { manifest: MARKET }).ok, false);

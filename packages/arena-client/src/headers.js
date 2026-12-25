@@ -47,8 +47,10 @@ import { readWithOneRetry } from './reread.js';
  * counted while reading rather than only on `content-length`, because that
  * header is the provider's word too.
  */
-export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000, from } = {}) {
+export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000, from, onProgress } = {}) {
   const cap = maxHeaders * HEADER_BYTES;
+  // kanban #5373: `onProgress` is told when the answer starts and at every part of its body, so the caller's wait runs from the last byte, not the ask
+  const moved = typeof onProgress === 'function' ? () => { try { onProgress(); } catch { /* the read goes on */ } } : () => {};
   // ONLY THE NEW HEADERS (kanban #5378): `from` asks a seat for the headers from that height on (GET /headers?from=<height>). A seat
   // that knows the parameter names the height in X-Arena-Headers-From and the answer carries it as `fromHeight` (it may be empty: the
   // seat holds nothing past it); an older seat ignores the parameter and answers its whole chain, which is returned as such.
@@ -56,6 +58,7 @@ export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders
   if (delta) url = `${url}${String(url).includes('?') ? '&' : '?'}from=${from}`;
   const r = await readWithOneRetry(fetcher, url, { signal });
   if (!r.ok) { const e = new Error(`the provider answered ${r.status}`); e.status = r.status; throw e; }
+  moved();
   const said = delta && r.headers && typeof r.headers.get === 'function' ? r.headers.get('x-arena-headers-from') : null;
   if (said !== null && said !== undefined && said !== String(from))
     throw new Error(`the provider answered from height ${said}, not the ${from} asked`);
@@ -74,6 +77,7 @@ export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
+      moved();
       if (total > cap) {
         await reader.cancel();
         throw new Error(`the provider sent more than the ${cap} bytes this client reads`);
@@ -121,7 +125,15 @@ export function httpProvider(where, { tag, ...rest } = {}) {
 }
 
 const tips = (headers) => headers.map((h) => toHex(blockHashOf(h)));
-
+/**
+ * A CHAIN THAT IS STILL ARRIVING IS AN ANSWER (kanban #5373, daily play test 2026-12-17 18:28Z: "only 0 of 4 providers gave a chain
+ * ... no answer in 10000 ms" in a busy tab while curl read the same 1,033,120 bytes of /headers in 0.6-2.0 s): the wait was for the
+ * whole body, so four 1 MB reads in a tab that is paying, opening a wallet and reading the census were cut while bytes still came. A
+ * provider that tells its progress (httpProvider does) now has `timeoutMs` without a byte, not for the whole chain, and never more
+ * than HEADER_READ_CAP_MS in all; one that tells nothing has `timeoutMs` as before. A provider that never answers still stops at
+ * `timeoutMs`.
+ */
+export const HEADER_READ_CAP_MS = 30000;
 /**
  * THE CHAIN THIS CLIENT LAST AGREED, PER NETWORK (kanban #5373; ported for #5378 as far as the delta read needs it): kept by the
  * client itself (never a page's value), so the next agreed-chain read asks each seat only for the headers past it.
@@ -218,16 +230,17 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
   const from = base && base.length > back + 1 ? base.length - back : 0;
   const below = from ? blockHashOf(base[from - 1]) : null;
   const sameBytes = (x, y) => x.length === y.length && x.every((v, k) => v === y[k]);
-  const read = async (p, signal) => {
-    if (!from || !p.delta) return { headers: await p(ask, { signal }), delta: false };
+  // kanban #5373: `onProgress` goes to every read, so the wait runs from the last byte of whichever read is under way
+  const read = async (p, signal, onProgress) => {
+    if (!from || !p.delta) return { headers: await p(ask, { signal, onProgress }), delta: false };
     let got;
-    try { got = await p(ask, { signal, from }); } catch (e) {
-      if (e && e.status === 400 && !signal.aborted) return { headers: await p(ask, { signal }), delta: false, whole: 'the seat does not read from=' };
+    try { got = await p(ask, { signal, from, onProgress }); } catch (e) {
+      if (e && e.status === 400 && !signal.aborted) return { headers: await p(ask, { signal, onProgress }), delta: false, whole: 'the seat does not read from=' };
       throw e;
     }
     if (got.fromHeight !== from) return { headers: got, delta: false };   // an older seat: its whole chain
     if (got.length && sameBytes(previousHashOf(got[0]), below)) return { headers: base.slice(0, from).concat(got), delta: true };
-    return { headers: await p(ask, { signal }), delta: false, whole: got.length ? 'its new headers do not link onto the proven chain' : 'it holds nothing past the proven chain' };
+    return { headers: await p(ask, { signal, onProgress }), delta: false, whole: got.length ? 'its new headers do not link onto the proven chain' : 'it holds nothing past the proven chain' };
   };
 
   const answers = await Promise.all(providers.map(async (p, at) => {
@@ -239,15 +252,24 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
       // The read is aborted, not merely abandoned: a provider that never
       // answers would otherwise hold a socket open for the rest of the run.
       const stop = new AbortController();
-      const { headers, delta } = await Promise.race([
-        Promise.resolve().then(() => read(p, stop.signal)),
-        new Promise((_, no) => {
+      // kanban #5373: the wait is re-armed at every sign of progress, up to HEADER_READ_CAP_MS from the ask
+      const started = Date.now();
+      let arm = () => {}, moving = false;
+      const late = new Promise((_, no) => {
+        arm = (ms) => {
+          clearTimeout(timer);
           timer = setTimeout(() => {
             stop.abort();
-            no(new Error(`no answer in ${timeoutMs} ms`));
-          }, timeoutMs);
+            no(new Error(moving ? `no whole chain in ${Date.now() - started} ms (it stopped arriving or took too long)` : `no answer in ${timeoutMs} ms`));
+          }, ms);
           if (timer.unref) timer.unref();
-        }),
+        };
+        arm(timeoutMs);
+      });
+      const onProgress = () => { moving = true; arm(Math.max(0, Math.min(timeoutMs, started + Math.max(timeoutMs, HEADER_READ_CAP_MS) - Date.now()))); };
+      const { headers, delta } = await Promise.race([
+        Promise.resolve().then(() => read(p, stop.signal, onProgress)),
+        late,
       ]);
       const seen = chainWork(headers);
       if (!seen.ok) return { at, ok: false, why: seen.why };

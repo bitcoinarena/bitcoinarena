@@ -6,7 +6,7 @@
 // before its start, a grid held back and a round refused for its client - and logs one line per game and day.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { config, pass, report } from '../tools/health-watcher.mjs';
+import { config, pass, report, assess } from '../tools/health-watcher.mjs';
 import { playableOf, playableLines, playableProblems, seatedAt } from '../tools/health-watcher-playable.mjs';
 
 const NOW = Date.UTC(2026, 11, 14, 13, 0, 0);          // 13:00Z, tomorrow's days posted at committee time
@@ -33,6 +33,16 @@ test('#5114 a posted series its client cannot read is alerted at once, with the 
   console.log('  lines:', JSON.stringify(lines));
   assert.deepEqual(lines, ['Orange Pill Run 12-15: UNREADABLE 1 of 1 series (protocol 41, client 2f8e016e to 40), first 00:00Z, seated: due 23:30Z',
     'RPS 12-15: 1 series, protocol 40 readable (client 2f8e016e to 40), first 00:00Z, seated: due 23:30Z']);
+});
+
+test('#6147 a refused client: no advice to replace it at another version', () => {
+  const x = { ...chk('orange-pill-run', TOMORROW, 41, false), refused: true, most: null, why: 'orange-pill-run@3\'s pinned client is not read: a list is longer than 4096 bytes' };
+  const problems = [];
+  playableProblems({ nowMs: NOW, lists: [], duty: [duty([x])] }, { problems, streak: () => 1, confirm: 2 });
+  assert.equal(problems.length, 1);
+  assert.match(problems[0].lines[0], /list is longer than 4096 bytes/);
+  assert.match(problems[0].needs, /no other protocol version helps/);
+  assert.doesNotMatch(problems[0].needs, /ARENA_DUTY_LATE_DAY|emergency grid/);
 });
 
 test('#5114 the day\'s first round is seated 30 min before its start: not seated -> alerted after the confirm passes; seated -> quiet', () => {
@@ -80,4 +90,115 @@ test('#5114 the watcher\'s pass alerts it and its log line carries the per-game 
   assert.ok(posted.some((t) => /Orange Pill Run 12-15: posted round\(s\) its client cannot read/.test(t)), `posted: ${posted.join(' | ')}`);
   const line = JSON.parse(report(r, cfg).split('\n')[0]);
   assert.deepEqual(line.playable, ['Orange Pill Run 12-15: UNREADABLE 1 of 1 series (protocol 41, client 2f8e016e to 40), first 00:00Z, seated: due 23:30Z']);
+});
+
+test('#5114 (12-19) labelled by the day the first round starts, not by /duty covers; gone from the listing after its start = started, no alert', () => {
+  // the 12-15 00:00Z primary held under a day entry that covers 12-16 (as the live /duty served it for 12-19 on 12-19)
+  const d = { node: 'ab'.repeat(32), days: [{ period: 'next', covers: '2026-12-16', apps: [], clientCheck: [chk('orange-pill-run', TOMORROW, 40, true)] }] };
+  const before = { nowMs: TOMORROW - 10 * 60000, lists: [{ games: GAMES, rounds: [round(OPR, TOMORROW, false)] }], duty: [d] };
+  const st = {}, streak = (k, on) => (st[k] = on ? (st[k] || 0) + 1 : 0);
+  const ps = playableProblems(before, { problems: [], streak, confirm: 2 });
+  assert.match(ps[0].title, /^Orange Pill Run 12-15: first round 00:00Z not seated 10 min before start/);
+  assert.match(ps[0].needs, /ARENA_DUTY_LATE_DAY=orange-pill-run:2026-12-15/);
+  assert.match(playableLines(before)[0], /^Orange Pill Run 12-15: .*NOT SEATED$/);
+  // 5 min after its start the listing no longer has it (another round of another game is listed): started, nothing alerted
+  const after = { ...before, nowMs: TOMORROW + 5 * 60000, lists: [{ games: GAMES, rounds: [round(RPS, TOMORROW + 15 * 60000, true)] }] };
+  assert.deepEqual(playableProblems(after, { problems: [], streak, confirm: 2 }), []);
+  assert.match(playableLines(after)[0], /^Orange Pill Run 12-15: .*, started$/);
+  // before its start and not listed: still NOT LISTED
+  const unlisted = { ...after, nowMs: TOMORROW - 5 * 60000 };
+  assert.match(playableLines(unlisted)[0], /NOT LISTED$/);
+  assert.match(playableProblems(unlisted, { problems: [], streak, confirm: 2 })[0].title, /not listed 5 min before start/);
+});
+
+// kanban #6147: a client a seat refuses (past a limit) reads no protocol version, so no alert advises a replacement at its version; one held for
+// its VERSION still is. The alerts about an app with nothing to play keep their grid advice and name a refusal in one more line. Through assess()
+const NOT_READ = 'orange-pill-run@3\'s pinned client is not read: a list is longer than 4096 bytes';
+const kind = (refused) => (refused ? { why: NOT_READ, most: null, refused: true } : { why: 'orange-pill-run@3\'s pinned client 2f8e016e cannot read protocol 41', most: 40 });
+const held = (refused, startMs = TOMORROW) => ({ ...chk('orange-pill-run', startMs, 41, false), ...kind(refused) });
+const kept = (refused) => ({ atMs: String(NOW - 60000), round: '04a7a92e'.padEnd(64, '0'), game: 'orange-pill-run@3', protocol: 41, ...kind(refused) });
+const notPosted = (refused) => ({ atMs: String(NOW - 60000), game: 'opr-key', protocol: 41, ...kind(refused) });   // the duty names it by its own key
+const appAt = (state) => [{ app: 'opr-key', name: 'orange-pill-run', role: 'primary', state, postings: [] }];
+const dayOfDuty = (period, state, clientCheck = []) => ({ period, covers: period === 'today' ? '2026-12-14' : '2026-12-15', apps: appAt(state), clientCheck });
+const LIMIT = /pinned client is within the list limits/;
+const CFG = config({ HW_STATE: '/nonexistent/hw.json', HW_HOST_SEATS: 'http://127.0.0.1:31221', HW_MAC_SEATS: '', HW_GATEWAYS: '' }, []);
+const alertOf = (key, days, extra = {}, { nowMs = NOW, state = {}, rounds = [] } = {}) => {
+  const f = { nowMs, load: [1, 1, 1], seats: [], units: {}, games: GAMES, lists: [{ games: GAMES, rounds }], duty: [{ node: 'ab'.repeat(32), days, ...extra }],
+    pending: [], answering: [], gateways: [], gatewayMoves: [], planned: [], rolls: [] };
+  const p = assess(f, state, CFG).problems.find((x) => x.key.startsWith(key));
+  assert.ok(p, `no ${key} alert`);
+  return p;
+};
+const openSeen = () => ({ openSeen: { 'orange-pill-run': NOW - 3 * 3600000 } });
+const HINT = /^also seen: orange-pill-run@3's pinned client is not read: a list is longer than 4096 bytes \(refused(, last at \d\d-\d\d \d\d:\d\dZ)?\)$/;
+// the three alerts about an app with nothing to play: their advice is the same whatever the seats refuse
+const NOTHING_TO_PLAY = {
+  'no posting': ['emergency grid for 12-14, see #757', (extra, clientCheck) => alertOf('posting:2026-12-14', [dayOfDuty('today', 'due', clientCheck)], extra)],
+  seating: ['emergency grid on a clean census, see #757', (extra, clientCheck) => alertOf('seating', [dayOfDuty('today', 'posted', clientCheck)], extra)],
+  'no open round': ['the day\'s series checked, an emergency grid the seats take', (extra, clientCheck) => alertOf('no-open:', [dayOfDuty('today', 'posted', clientCheck)], extra, { state: openSeen() })],
+};
+const hintsOf = (p) => p.lines.filter((l) => l.startsWith('also seen:'));
+
+for (const [what, alert] of [
+  ['not-posted', (r) => alertOf('not-posted:', [], { notPosted: [notPosted(r)] })],
+  ['client-refused', (r) => alertOf('client-refused:', [], { clientRefusals: [kept(r)] })],
+  ['unseated', (r) => alertOf('unseated:', [dayOfDuty('next', 'posted', [held(r)])], {}, { nowMs: TOMORROW - 25 * 60000 })],
+]) {
+  test(`#6147 the ${what} alert: a refused client is told its limit, one held for its version keeps its advice`, () => {
+    const refused = alert(true);
+    assert.match(refused.needs, LIMIT);
+    assert.doesNotMatch(refused.needs, /ARENA_DUTY_LATE_DAY|emergency grid/);
+    assert.match([refused.title, ...refused.lines].join('\n'), /list is longer than 4096 bytes/, 'the limit is named above the advice');
+    const version = alert(false);
+    assert.match(version.needs, /ARENA_DUTY_LATE_DAY/);
+    assert.doesNotMatch([version.needs, version.title, ...version.lines].join('\n'), /list limits|is longer than/);
+  });
+}
+
+for (const [what, [needs, alert]] of Object.entries(NOTHING_TO_PLAY)) {
+  test(`#6147 the ${what} alert: its grid advice stays, a refused client is one more line, one held for its version adds none`, () => {
+    for (const [from, extra, clientCheck] of [
+      ['a grid not posted', (r) => ({ notPosted: [notPosted(r)] }), () => []],
+      ['a refused round', (r) => ({ clientRefusals: [kept(r)] }), () => []],
+      ['a held series', () => ({}), (r) => [held(r, NOW + 3600000)]],
+    ]) {
+      const refused = alert(extra(true), clientCheck(true));
+      assert.equal(refused.needs, needs, from);
+      assert.equal(hintsOf(refused).length, 1, from);
+      assert.match(hintsOf(refused)[0], HINT, from);
+      const version = alert(extra(false), clientCheck(false));
+      assert.equal(version.needs, needs, from);
+      assert.deepEqual(hintsOf(version), [], from);
+    }
+  });
+}
+
+// the review's four cases: a refusal is not why nothing is posted, so the grid advice must stand
+const hoursAgo = (h) => String(NOW - h * 3600000);
+const otherDev = 'orange-pill-run@1\'s pinned client is not read: a list is longer than 4096 bytes';
+for (const [what, extra, hint] of [
+  ['v3 past a limit, refused 26 h ago, a good v4 hosted and today not posted', { clientRefusals: [{ ...kept(true), atMs: hoursAgo(26) }] }, /refused, last at 12-13 11:00Z/],
+  ['the same with a fresh offer of v3 by a stranger', { clientRefusals: [{ ...kept(true), atMs: hoursAgo(26) }, { ...kept(true), round: 'cc04af9e'.padEnd(64, '0'), atMs: hoursAgo(0) }] }, /refused, last at 12-14 13:00Z/],
+  ['a same-named game of another developer', { clientRefusals: [{ ...kept(true), game: 'orange-pill-run@1', why: otherDev }] }, /orange-pill-run@1's pinned client/],
+  ['only an old notPosted entry left', { notPosted: [{ ...notPosted(true), atMs: hoursAgo(26) }] }, /refused, last at 12-13 11:00Z/],
+]) {
+  test(`#6147 an honest gap keeps the grid advice: ${what}`, () => {
+    for (const [needs, alert] of Object.values(NOTHING_TO_PLAY)) {
+      const p = alert(extra, []);
+      assert.equal(p.needs, needs);
+      assert.equal(hintsOf(p).length, 1, p.lines.join(' | '));
+      assert.match(hintsOf(p)[0], hint);
+    }
+  });
+}
+
+test('#6147 an alert that covers both kinds keeps its advice; seating over two apps names only the refused one', () => {
+  const both = [kept(true), { ...kept(false), round: 'cc04af9e'.padEnd(64, '0') }];
+  assert.match(alertOf('client-refused:', [], { clientRefusals: both }).needs, /ARENA_DUTY_LATE_DAY/);
+  assert.match(alertOf('unseated:', [dayOfDuty('next', 'posted', [held(true), held(false)])], {}, { nowMs: TOMORROW - 25 * 60000 }).needs, /ARENA_DUTY_LATE_DAY/);
+  assert.match(alertOf('unreadable:', [dayOfDuty('next', 'posted', [held(true), held(false)])]).needs, /ARENA_DUTY_LATE_DAY/);
+  const two = { ...dayOfDuty('today', 'posted'), apps: [...appAt('posted'), { app: 'rps', name: 'rock-paper-scissors', role: 'primary', state: 'posted', postings: [] }] };
+  const p = alertOf('seating', [{ ...two, clientCheck: [held(true, NOW + 3600000)] }], { notPosted: [notPosted(true)], clientRefusals: [kept(true)] });
+  assert.equal(p.lines.length, 3, p.lines.join(' | '));
+  assert.match(p.lines[2], HINT);
 });

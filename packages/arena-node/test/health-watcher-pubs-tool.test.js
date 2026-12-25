@@ -413,3 +413,62 @@ test('#5250 confirmed twins: the losing twin and its CPFP child dropped for good
   assert.equal(st.replaced[WIN1], undefined, 'no reverse entry: the confirmed twin is not "replaced"');
   assert.ok(!st.pubs[WIN1] || st.pubs[WIN1].public.s === 'confirmed', 'the confirmed tx is confirmed (or done with)');
 });
+
+// kanban #2773 (the owner 2026-11-21: fewer alerts, only accurate and important ones; ported from the live watcher by #5114): an unconfirmed
+// publication whose rounds start more than HW_PUB_URGENT_H (3) away and that has waited less than HW_PUB_ALERT_AFTER_H (2) is logged, not
+// alerted; once it has waited past that, or its rounds come within 3 h, it is alerted as before.
+test('#2773 a publication for rounds 10 h away: logged "not urgent", alerted only after it waited 2 h', async () => {
+  const w = makeWorld();
+  for (const g of w.pending.grids) { g.firstWindowMs = String(NOW + 10 * 3600000); g.lastCloseMs = String(NOW + 22 * 3600000); }
+  let { r, st } = await go(w, {}, CFG(), 3);
+  const p = r.problems.find((x) => x.key === 'publications');
+  assert.ok(p, 'still a problem in the log');
+  assert.match(p.title, /^round publication not confirmed \(not urgent: its rounds start in 10 h\)$/);
+  assert.equal(p.alert, false);
+  assert.equal(pubAlerts(w).length, 0, 'not posted');
+  // 2 h and more later, still unconfirmed on the public chain: alerted
+  ({ r, st } = await go(w, st, CFG(), 40));
+  assert.equal(r.problems.find((x) => x.key === 'publications').alert, true);
+  assert.ok(pubAlerts(w).length >= 1, 'alerted once it waited past HW_PUB_ALERT_AFTER_H');
+  assert.doesNotMatch(pubAlerts(w)[0], /not urgent/);
+});
+
+test('#2773 HW_PUB_URGENT_H: rounds within the window are urgent at once', async () => {
+  const w = makeWorld();
+  for (const g of w.pending.grids) { g.firstWindowMs = String(NOW + 10 * 3600000); g.lastCloseMs = String(NOW + 22 * 3600000); }
+  const { r } = await go(w, {}, CFG({ HW_PUB_URGENT_H: '12' }), 1);
+  const p = r.problems.find((x) => x.key === 'publications');
+  assert.equal(p.title, 'round publication not confirmed');
+  assert.equal(p.alert, true);
+});
+
+// kanban #4886 (2026-12-13 01:07Z: a bitcoind on the old host crashed, the second-host guardians stopped and wallets could not join; ported
+// from the live watcher by #5114): HW_MAC_BITCOINDS names the old host's bitcoinds, each asked for its block count over the miner C ssh;
+// one that does not answer is a problem, alerted after HW_CONFIRM_PASSES; unset = nothing asked.
+test('#4886 an old-host bitcoind that does not answer: alerted after the confirm passes; answering again clears it; unset asks nothing', async () => {
+  const { macBitcoindsConfig } = await import('../tools/health-watcher.mjs');
+  assert.deepEqual(macBitcoindsConfig(' tn4=bitcoin-cli -datadir=/d/tn4 -testnet4 ; bad ; =x ;b=cli2'), [{ name: 'tn4', cli: 'bitcoin-cli -datadir=/d/tn4 -testnet4' }, { name: 'b', cli: 'cli2' }]);
+  assert.deepEqual(macBitcoindsConfig(undefined), []);
+  const w = makeWorld();
+  for (const g of w.pending.grids) w.public.mem.delete(g.publication.txid), w.block(w.public, 157861, w.pending.grids.map((x) => x.publication.txid));
+  const asked = [];
+  let up = { tn4: null, b: 170000 };
+  w.io.macBitcoind = async (cli) => { asked.push(cli); return up[cli === 'cli-tn4' ? 'tn4' : 'b']; };
+  const cfg = CFG({ HW_MAC_BITCOINDS: 'tn4=cli-tn4;b=cli-b' });
+  let { r, st } = await go(w, {}, cfg, 1);
+  assert.deepEqual(asked, ['cli-tn4', 'cli-b']);
+  let p = r.problems.find((x) => x.key === 'mac-bitcoind:tn4');
+  assert.ok(p && p.ticket === '4886' && p.title === 'old host bitcoind tn4 not answering', JSON.stringify(r.problems.map((x) => x.key)));
+  assert.equal(r.problems.some((x) => x.key === 'mac-bitcoind:b'), false, 'the answering one is fine');
+  ({ r, st } = await go(w, st, cfg, cfg.confirm));
+  p = r.problems.find((x) => x.key === 'mac-bitcoind:tn4');
+  assert.equal(p.alert, true);
+  assert.ok(w.posts.some((t) => /old host bitcoind tn4 not answering/.test(t)), w.posts.join('\n---\n'));
+  up = { tn4: 170000, b: 170000 };
+  ({ r, st } = await go(w, st, cfg, 1));
+  assert.equal(r.problems.some((x) => /^mac-bitcoind:/.test(x.key)), false, 'answering again: gone');
+  // nothing configured: never asked
+  asked.length = 0;
+  await go(w, st, CFG(), 1);
+  assert.deepEqual(asked, []);
+});

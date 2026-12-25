@@ -4,28 +4,24 @@
 // (FAUCET_ECASH_POOL/<federation>/<msat>-*.json, filled by tools/faucet-ecash.mjs keep). The real tools/faucet.mjs; no Lightning is asked.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const FED = '33'.repeat(32), OTHER = '44'.repeat(32);
 const note = (dir, fed, msat, ecash) => { mkdirSync(join(dir, fed), { recursive: true }); writeFileSync(join(dir, fed, `${msat}-${Date.now()}-${ecash}.json`), JSON.stringify({ msat: String(msat), ecash, federation: fed })); };
 async function faucet(fill, fn) {
   const dir = mkdtempSync(join(tmpdir(), 'faucet1381e-')), pool = join(dir, 'pool');
   mkdirSync(pool);
   fill(pool);
-  const port = 20000 + Math.floor(Math.random() * 10000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: '/bin/false', FAUCET_FEEDBACK_DB: join(dir, 'fb.db'),
-    FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_ECASH_POOL: pool }, stdio: 'ignore' });
+    FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_ECASH_POOL: pool });
   try {
-    for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
-    const ask = async (body, ip = '198.51.100.7') => (await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': ip }, body: JSON.stringify(body) })).json();
+    const ask = async (body, ip = '198.51.100.7') => (await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': ip }, body: JSON.stringify(body) })).json();
     return await fn({ ask, pool, book: () => JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')) });
-  } finally { child.kill(); }
+  } finally { child.close(); }
 }
 
 test('#1381 a welcome that names its federation gets a ready note, once per account, and the note leaves the pool', async () => {

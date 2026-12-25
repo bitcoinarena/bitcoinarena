@@ -10,7 +10,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeEntryContract, entryId as idOfEntry, entryFederation } from '../../arena-protocol/src/contracts.js';
 import { lockFieldsFromJson, arenaLockStands } from './stake-lock-signer-node.js';
 import { peerBody, peerJsonUpTo } from './peer-body.js';
-import { BODY_MOST } from './body-read.js';
+import { entryReadBytes } from '../../arena-protocol/src/audit-answers.js';
 import { LOCKS_MAX_BYTES } from './entry-relay.js';
 
 const PEER_MS = 3000;   // one peer's answer (entry or locks)
@@ -28,7 +28,7 @@ export function lockSetEntryCheck({ round, peersOf, portOf, fetchFn = (u, o) => 
       try {
         const r = await get(`${base}/entry?id=${entryHex}`);
         if (!r.ok) { await drop(r); continue; }
-        const e = decode(new Uint8Array(await peerBody(r, BODY_MOST)));
+        const e = decode(new Uint8Array(await peerBody(r, entryReadBytes())));
         if (toHex(idOf(e)) === entryHex && toHex(e.roundId) === toHex(rid)) { entry = e; break; }
       } catch { /* the next peer */ }
     }

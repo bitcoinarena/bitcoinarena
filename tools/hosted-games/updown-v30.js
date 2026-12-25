@@ -79,8 +79,13 @@
   /**
    * THE WINDOW'S PRICES FROM THE ROUND'S SEATS (kanban #5126): `answers` their GET /price-samples ({ samples: [{ tick, priceCents }] }); a sample
    * counts when as many seats hand the same cents at its tick as a book needs (majorityBook's rule: two, one of a one-seat committee).
-   * -> { beat: cents at tick 0 or null, now: the newest agreed cents or null, tick }.
+   * -> { beat: cents at tick 0 or null, now: the newest agreed cents or null, tick, beatTick }.
+   * WHEN SAMPLE 0 DID NOT STAND (v32, kanban #5126, live 2026-12-16 10:30 window: 3 of the 5 readings it needs - three seats had no reading of
+   * their own at that moment - and the price to beat said "…" for the whole window): the earliest agreed sample of the window's first 30 s
+   * (tick <= BEAT_FALLBACK_TICKS) stands in, and `beatTick` says which, so the screen marks it as read later than the window's start.
    */
+  // a sample's tick is k x 300 (5 s of round time, price-sample.js sampleTick); the first 30 s of a window are ticks 0..1800
+  var BEAT_FALLBACK_TICKS = 1800, TICKS_PER_SECOND = 60;
   function pricesOf(answers, seats) {
     var by = {}, need = Number(seats) === 1 ? 1 : 2;
     (answers || []).forEach(function (a) {
@@ -95,10 +100,21 @@
     var agreed = {};
     Object.keys(by).forEach(function (k) { if (by[k] >= need) { var p = k.split(':'), t = Number(p[0]); if (!(t in agreed) || by[k] > agreed[t].n) agreed[t] = { c: Number(p[1]), n: by[k] }; } });
     var ticks = Object.keys(agreed).map(Number).sort(function (x, y) { return x - y; });
-    return { beat: 0 in agreed ? agreed[0].c : null, now: ticks.length ? agreed[ticks[ticks.length - 1]].c : null, tick: ticks.length ? ticks[ticks.length - 1] : null };
+    var first = ticks.length && ticks[0] <= BEAT_FALLBACK_TICKS ? ticks[0] : null;
+    return { beat: first !== null ? agreed[first].c : null, beatTick: first, now: ticks.length ? agreed[ticks[ticks.length - 1]].c : null, tick: ticks.length ? ticks[ticks.length - 1] : null };
+  }
+  /**
+   * AN ORDER'S EXPIRY AS THE LOGIN PAGE MADE IT (v32, kanban #5126, live 2026-12-16: the lock took 128 s, the entry was made at 10:44:45 with
+   * the 60 s life counted from then (the page's #4901), and this client kept the expiry it had asked, 10:43 - so Cancel never showed): the life
+   * asked (`expiryMs` - `askedMs`) counted from the answer (`answeredMs`). An order asked with no expiry keeps none.
+   */
+  function expiryAfterAnswer(expiryMs, askedMs, answeredMs) {
+    var e = Number(expiryMs) || 0, life = e - Number(askedMs);
+    return e > 0 && life > 0 ? Number(answeredMs) + life : e;
   }
   var keptKey = function (round) { return 'arena.hosted.updown30.' + round; };
-  W.ARENA_UPDOWN_V30 = { agreedOutcome: agreedOutcome, majorityBook: majorityBook, orderOf: orderOf, lineOf: lineOf, pricesOf: pricesOf, keptKey: keptKey, SHARE: SHARE };
+  W.ARENA_UPDOWN_V30 = { agreedOutcome: agreedOutcome, majorityBook: majorityBook, orderOf: orderOf, lineOf: lineOf, pricesOf: pricesOf, keptKey: keptKey, SHARE: SHARE,
+    expiryAfterAnswer: expiryAfterAnswer, TICKS_PER_SECOND: TICKS_PER_SECOND };
   if (typeof document === 'undefined' || !W.ARENACLIENT || !W.ARENA_HOSTED || !W.ARENA_HOSTED.ready) return;
 
   // ------------------------------------------------------------ the page
@@ -142,10 +158,11 @@
           stakeMsat = o.costSats * 1000;
         } else asked = H.askStake({ stake: H.stakeSatsOf(round), pick: pick });
         join = { round: id, state: 'joining', stage: where };
+        var askedMs = Date.now();
         asked.then(function (a) {
           if (!a.ok || !a.result || !/^[0-9a-f]{64}$/.test(String(a.result.entry))) { join = { round: id, state: 'refused', why: a.why || 'your login page made no entry' }; return; }
           join = { round: id, state: 'joined' };
-          orders.push({ entry: a.result.entry, round: id, pick: pick, limitPrice: limitPrice, orderExpiryMs: Number(orderExpiryMs) || 0, placedMs: Date.now(), stakeMsat: Number(stakeMsat),
+          orders.push({ entry: a.result.entry, round: id, pick: pick, limitPrice: limitPrice, orderExpiryMs: expiryAfterAnswer(orderExpiryMs, askedMs, Date.now()), placedMs: Date.now(), stakeMsat: Number(stakeMsat),
             entryCloseMs: close, cancelled: false, timing: {}, canSell: false, sells: [] });
           keep();
           H.step('entered', { entry: a.result.entry.slice(0, 16), side: pick });
@@ -195,7 +212,7 @@
         return fetch(s + '/price-samples?round=' + h.round, { signal: AbortSignal.timeout(6000), cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }, function () { return null; });
       })).then(function (a) {
         var p = pricesOf(a, H.seats.length), out = {};
-        if (p.beat !== null) out.beat = p.beat;
+        if (p.beat !== null) { out.beat = p.beat; out.beatAtMs = close - (Number(m.roundPeriodMs) || 900000) + Math.round(p.beatTick / TICKS_PER_SECOND) * 1000; }
         if (p.now !== null) out.now = p.now;
         priced.got = out;
         return out;
@@ -213,24 +230,14 @@
     H.step('choose', { window: close, book: book, framed: framed });
     W.ARENA_UPDOWN_MARKET(A);
     W.ARENA_UPDOWN_V30.live = { A: A, orders: orders, join: function () { return join; }, outcome: function () { return outcome; } };
-    // THE WINDOW'S END: the outcome as most of the round's seats hold it; then back to the lobby, which goes on to the next window
-    var t0 = Date.now();
+    // THE WINDOW'S END: BACK TO THE LOBBY AT ONCE (v32, kanban #5126, live 2026-12-16 10:45: with an order the frame waited for the outcome and
+    // said "No window is open on these nodes right now" while the 10:45 window was open - a handoff names one round, and only the lobby makes
+    // the next one's). The lobby gets the way back (arena-hosted-back, why 'window over') and frames the next window; the order's outcome is
+    // the lobby's to show (its result card, My orders)
     var poll = function () {
       if (Date.now() < close) { setTimeout(poll, Math.min(5000, close - Date.now() + 50)); return; }
-      if (!orders.length) { H.step('window over', { orders: 0 }); setTimeout(function () { H.back('window over'); }, 3000); return; }
-      Promise.all(H.seats.map(function (s) {
-        return fetch(s + '/outcome?round=' + h.round, { signal: AbortSignal.timeout(6000), cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }, function () { return null; });
-      })).then(function (answers) {
-        var o = agreedOutcome(answers, H.seats.length);
-        if (o) {
-          outcome = o;
-          H.step('decided', o);
-          return readBook().then(function () { setTimeout(function () { H.back('window over'); }, 12000); });
-        }
-        if (Date.now() - Math.max(t0, close) > 900000) { H.step('decided', { none: true }); setTimeout(function () { H.back('window over'); }, 5000); return null; }
-        setTimeout(poll, 5000);
-        return null;
-      }).catch(function () { setTimeout(poll, 5000); });
+      H.step('window over', { orders: orders.length });
+      H.back('window over');
     };
     poll();
   }).catch(function (e) { var why = e && e.message ? e.message : String(e); H.step('stopped', { why: why }); say('Not played: ' + why, true); });

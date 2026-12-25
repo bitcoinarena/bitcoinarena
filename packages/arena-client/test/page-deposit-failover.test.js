@@ -5,7 +5,7 @@
 // followed by the next gateway's - the first still payable - and the deposit offer doing it end to end.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { gatewayOrder, federationGateways, invoiceThroughGateways, followWithFailover, depositOffer, useSeatedGateways, noteClientFederation, seatedGatewaysOf, openPlayerWallet } from '../src/page-lock.js';
+import { gatewayOrder, federationGateways, invoiceThroughGateways, followWithFailover, depositOffer, useSeatedGateways, noteClientFederation, seatedGatewaysOf, openPlayerWallet, scanLostDeposits } from '../src/page-lock.js';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 /** A lock client whose gateways behave as `plan` says: 'hang' (never answers), 'throw', or { end, afterMs } for the invoice. */
@@ -25,6 +25,17 @@ function fakeClient(plan, listed = []) {
     awaitReceive: async (op) => { const p = ops.get(op); if (p.end === 'never') return new Promise(() => {}); await wait(p.afterMs || 0); return p.end; },
   };
 }
+
+// first in the file: no timer of an earlier test is still running
+test('an answered wait leaves no timer running: an invoice, a read of the federation, a claim (kanban #7588)', async () => {
+  const timers = () => process.getActiveResourcesInfo().filter((x) => x === 'Timeout').length;
+  const kept = new Map(), storage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k), key: (i) => [...kept.keys()][i] ?? null, get length() { return kept.size; } };
+  const scan = { scanDeposits: async () => JSON.stringify({ found: [{ operation: 'op', msat: '1000' }], next: '1', done: true }), awaitReceive: async () => 'Claimed' };
+  const before = timers();
+  await invoiceThroughGateways(fakeClient({ A: { end: 'Claimed' } }), 1000n, ['A']);
+  assert.equal((await scanLostDeposits({ client: scan, storage, federationId: 'f0'.repeat(32) })).msat, 1000n);
+  assert.equal(timers(), before);
+});
 
 test('the order: the lobby\'s gateway first, then the federation\'s, each once whatever its case or trailing slash', async () => {
   assert.deepEqual(gatewayOrder(['https://B/'], ['https://a', 'https://b', 'https://c/']), ['https://B/', 'https://a', 'https://c/']);

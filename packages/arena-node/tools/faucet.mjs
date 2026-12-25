@@ -24,8 +24,9 @@
 //   FAUCET_PORT  FAUCET_RPC_URL (with /wallet/<name>)  FAUCET_COOKIE  FAUCET_BOOK  [FAUCET_BOOK_DB: the book in SQLite, kanban #4451]  FAUCET_PENDING  [FAUCET_FEE_RATE sat/vB, 2]
 import { createServer } from 'node:http';
 import { timingSafeEqual, createHash, randomBytes } from 'node:crypto';
-import { readFileSync, writeFileSync, appendFileSync, renameSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { readFileSync, writeFileSync, appendFileSync, renameSync, realpathSync } from 'node:fs';
+import { execFile as systemExecFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { nodeBountyCheck } from '../src/node-bounty-check.js';
 import { seatPublicFetch } from '../src/public-fetch.js';
 import { openBountySeason, cleanOpenIssues, seasonEndMs, NO_CARRY_FROM_SEASON, LEVEL_SATS, BOT_PCT, BOUNTY_ENDED_WHY, bountyEndMsOf, receivedAfterBountyEnd, lastSeasonOf } from '../src/bounty-season.js';
@@ -34,6 +35,24 @@ import { readJsonBounded } from '../src/lnurl-read.js';   // kanban #2517
 import { openFaucetBookStore } from '../src/faucet-book-store.js';   // kanban #4451
 import { openFeedbackStore, networkPlayers, imageKind, SHOT_MOST, SHOT_UNCLAIMED_MS, REWARD_LEVELS, NODE_BOUNTY_BASE_SATS, lnAddressWorks, lnAddressUrl, lnAddressInvoice, reportAddress } from '../src/feedback-store.js';
 import { eventId } from '../src/nostr-relay.js';   // a resent report is matched by its id's hash (kanban #2456, #2498)
+import { mkdirSync, existsSync, readdirSync, statSync, unlinkSync, statfsSync, utimesSync } from 'node:fs';
+import { PLAYER_GRANTS, foldPlayerBook, foldedHashSet, playerInvoiceFresh } from '../src/faucet.js';
+import { join as pathJoin, dirname, basename } from 'node:path';
+import { ipKey, ipNetsOf } from '../src/faucet.js';
+import { refillDecide, feedbackDecide, FEEDBACK_PER_IP_PER_DAY, faucetDecide, playerGrantDecide, playerGrantTotals, opponentWant, opponentWants, FAUCET_MAX_SATS, FAUCET_DAY_CAP_SATS, DAY_MS, bountySettleMs } from '../src/faucet.js';
+// A BOUNTY INVOICE OF THE PAYOUT NETWORK (kanban #1450): lnbc on mainnet, lntb on testnet4; another network's invoice is refused before lnd is asked
+export const BOUNTY_INVOICE = { mainnet: /^lnbc[0-9a-z]{20,1500}$/, testnet4: /^lntb[0-9a-z]{20,1500}$/ };
+// THE FAUCET AS A FUNCTION (kanban #7570): { handler, close }, with nothing shared between two of them, so a test opens one in its own process.
+// The body is not indented; run as a program, the end of the file listens.
+export function openFaucet({ env = process.env, now = Date.now, fetch = globalThis.fetch, execFile = systemExecFile, timers = globalThis } = {}) {
+// every Date.now() and new Date() below reads the given clock
+class Date extends globalThis.Date {
+  constructor(...a) { super(...(a.length ? a : [now()])); }
+  static now() { return now(); }
+}
+const started = [];   // the timers close() ends
+const setInterval = (fn, ms) => { const t = timers.setInterval(fn, ms); started.push(t); return t; };
+const setTimeout = (fn, ms) => timers.setTimeout(fn, ms);
 const LN_ASKS = new Map();   // ip /64 -> times it asked GET /feedback/lnaddress (kanban #1342, #1537)
 const LN_ASKS_ALL = [], LN_ASKS_MINUTE = 120;   // every check of the last minute, all callers (kanban #1537)
 // ONE GLOBAL WINDOW FOR EVERY DOOR THAT FETCHES A CALLER'S ADDRESS (kanban #1714, refute of #1537): the cap held only GET /feedback/lnaddress, and
@@ -65,15 +84,7 @@ async function addressCheckFor(ip, address) {
   c.n += 1; c.busy = true; dayLimitNote({ k: 'addr', ip: k });   // kanban #2284
   try { return await lnAddressWorks(address); } finally { c.busy = false; }
 }
-import { mkdirSync, existsSync, readdirSync, statSync, unlinkSync, statfsSync, utimesSync } from 'node:fs';
-import { PLAYER_GRANTS, foldPlayerBook, foldedHashSet, playerInvoiceFresh } from '../src/faucet.js';
 const PLAYER_WELCOME_SATS = PLAYER_GRANTS.welcome.invoiceSats;
-import { join as pathJoin, dirname, basename } from 'node:path';
-import { ipKey, ipNetsOf } from '../src/faucet.js';
-import { refillDecide, feedbackDecide, FEEDBACK_PER_IP_PER_DAY, faucetDecide, playerGrantDecide, playerGrantTotals, opponentWant, opponentWants, FAUCET_MAX_SATS, FAUCET_DAY_CAP_SATS, DAY_MS } from '../src/faucet.js';
-
-const env = process.env;
-const port = Number(env.FAUCET_PORT || 18866);
 // WHO GAVE FEEDBACK UNDER THEIR KEY, AND WHO HOLDS THE BADGE FOR IT (kanban #926 item 8)
 const FOUNDING_FILE = env.FAUCET_FOUNDING_FILE || 'founding-feedback.jsonl', FOUNDING_STATE = env.FAUCET_FOUNDING_STATE || 'founding-state.json';
 const feeRate = Number(env.FAUCET_FEE_RATE || 2);
@@ -269,7 +280,7 @@ const one = (fn) => { const run = queue.then(fn, fn); queue = run.catch(() => {}
 // door); the book is rewritten only once every archive write succeeded
 const PLAYERS_ARCHIVE = env.FAUCET_PLAYERS_ARCHIVE || `${env.FAUCET_BOOK}.players-archive`;
 const foldBook = () => one(() => {
-  const { book, archive } = foldPlayerBook(readBook());
+  const { book, archive } = foldPlayerBook(readBook(), Date.now());
   if (!archive.size) return 0;
   // kanban #4451: in the store the archive is a table, written in the folded book's own transaction
   if (BOOK_DB) { BOOK_DB.save(book, { archive }); let n = 0; for (const [, rows] of archive) n += rows.length; console.log(`${new Date().toISOString()} players' book: ${n} row(s) of ${archive.size} past day(s) folded and archived (store)`); return n; }
@@ -280,7 +291,7 @@ const foldBook = () => one(() => {
   console.log(`${new Date().toISOString()} players' book: ${n} row(s) of ${archive.size} past day(s) folded and archived`);
   return n;
 }).catch((e) => console.log(`${new Date().toISOString()} players' book not folded: ${e.message}`));
-setTimeout(foldBook, 0).unref(); setInterval(foldBook, Number(env.FAUCET_FOLD_MS || 3600000)).unref();
+started.push(setTimeout(foldBook, 0).unref()); setInterval(foldBook, Number(env.FAUCET_FOLD_MS || 3600000)).unref();
 // THE ADMIN'S OWN QUEUE (audit 6, kanban #1419): an approve reads the seats (played rounds, the node checklist) for half a minute and more; in the
 // players' queue that held every welcome behind it past the page's 45 s
 let adminQueue = Promise.resolve();
@@ -350,14 +361,14 @@ async function checkPendingSends(nowMs = Date.now()) {
 }
 let checkingSends = false;
 const checkSendsOnce = () => { if (checkingSends) return; checkingSends = true; checkPendingSends().catch(() => {}).finally(() => { checkingSends = false; }); };
-if (env.FAUCET_RPC_URL) { setTimeout(checkSendsOnce, 0).unref(); setInterval(checkSendsOnce, Number(env.FAUCET_PAY_CHECK_MS || 60000)).unref(); }
+if (env.FAUCET_RPC_URL) { started.push(setTimeout(checkSendsOnce, 0).unref()); setInterval(checkSendsOnce, Number(env.FAUCET_PAY_CHECK_MS || 60000)).unref(); }
 async function pay(ask) {
   PAYING.add(ask.address);
   try { return await payNow(ask); } finally { PAYING.delete(ask.address); }
 }
 async function payNow(ask) {
   const book = readBook();
-  const d = faucetDecide(ask, book, { balanceSats: await balanceSats() });
+  const d = faucetDecide(ask, book, { balanceSats: await balanceSats(), nowMs: Date.now() });
   if (!d.ok) return d;
   // THE BOOK AS IT IS NOW (kanban #1573): the copy read before the awaits was saved whole, and a refill booked by POST /refill (outside the queue),
   // the payment sweep's decisions and the refill timer's removals made meanwhile were undone - a paid refill no longer counted toward its day cap.
@@ -403,8 +414,6 @@ const lnNotInitiated = (err) => /^\[lncli\] rpc error:.*(isn't initiated|not ini
 // THE BOUNTY WALLET (kanban #1342 section 3): its own payer, never the faucet's; the payout network one setting (testnet4 in phase 1)
 const BOUNTY_NETWORK = env.FAUCET_BOUNTY_NETWORK || 'testnet4';
 const BOUNTY_PAYER = env.FAUCET_BOUNTY_PAYER ? (([dir, rpcserver]) => ({ dir, rpcserver, network: BOUNTY_NETWORK, lncli: env.FAUCET_BOUNTY_LNCLI || null }))(env.FAUCET_BOUNTY_PAYER.split('|')) : null;
-// A BOUNTY INVOICE OF THE PAYOUT NETWORK (kanban #1450): lnbc on mainnet, lntb on testnet4; another network's invoice is refused before lnd is asked
-export const BOUNTY_INVOICE = { mainnet: /^lnbc[0-9a-z]{20,1500}$/, testnet4: /^lntb[0-9a-z]{20,1500}$/ };
 const bountyInvoiceOk = (invoice) => (BOUNTY_INVOICE[BOUNTY_NETWORK] || BOUNTY_INVOICE.testnet4).test(String(invoice || ''));
 // the routing fee a reward may cost: real sats on mainnet need a route that may cost more than a testnet one (20 sat before); 1 % of the reward, at least 20 sat
 const BOUNTY_FEE_LIMIT_PCT = Number(env.FAUCET_BOUNTY_FEE_LIMIT_PCT || 1);
@@ -524,15 +533,15 @@ async function nodeCheckNow(node, npub) {
   const keys = await Promise.all(ours.map((u) => fetchJson1342(`${u}/roles`).then((j) => String((j && j.node) || '').toLowerCase(), () => '')));
   for (const k of keys) if (/^[0-9a-f]{64}$/.test(k)) excluded.add(k);
   // the census is read from the faucet's own configured seats only (kanban #1682): a listed seat an outsider adds could name any fresh key
-  return nodeBountyCheck({ node, npub, seats, fetchJson: fetchJson1342, excluded, teamHosts, censusSeats: bases });
+  return nodeBountyCheck({ node, npub, seats, fetchJson: fetchJson1342, excluded, teamHosts, censusSeats: bases, nowMs: Date.now() });
 }
-const PLAYED = networkPlayers({ seats: String(env.FAUCET_SEASON_SEATS || '').split(',').filter(Boolean), games: String(env.FAUCET_SEASON_GAMES || 'rock-paper-scissors,nextblock,btc-updown').split(',').filter(Boolean) });
+const PLAYED = networkPlayers({ seats: String(env.FAUCET_SEASON_SEATS || '').split(',').filter(Boolean), games: String(env.FAUCET_SEASON_GAMES || 'rock-paper-scissors,nextblock,btc-updown').split(',').filter(Boolean), fetcher: fetch });
 // kanban #2875: the owner's played mark on a report counts as played for the Season 2 amount, else the network check
 const playedFor = (r) => !!(r && S2 && S2.playedMarkOf && S2.playedMarkOf(r.id)) || !!PLAYED.played(r && r.pubkey);
 PLAYED.fresh().catch(() => 0);   // kanban #1484: the list is read at start, so the admin page never waits for it
 // ONE SETTLE PASS AT A TIME (kanban #1571): a pass waits up to 20 s a paying row on lncli, so passes overlapped and decided on stale rows
 let settling = false;
-if (FEEDBACK && BOUNTY_PAYER) setInterval(() => { if (settling) return; settling = true; bountyPayerId().then((payer) => FEEDBACK.settle({ status: bountyStatus, network: BOUNTY_NETWORK, payer, mayBe: bountyPayerMayBe, confirmOnly: !BOUNTY_PAYER_KEY })).catch(() => {}).finally(() => { settling = false; }); }, 60000).unref();
+if (FEEDBACK && BOUNTY_PAYER) setInterval(() => { if (settling) return; settling = true; bountyPayerId().then((payer) => FEEDBACK.settle({ status: bountyStatus, network: BOUNTY_NETWORK, payer, mayBe: bountyPayerMayBe, confirmOnly: !BOUNTY_PAYER_KEY, nowMs: Date.now() })).catch(() => {}).finally(() => { settling = false; }); }, bountySettleMs(env.FAUCET_BOUNTY_SETTLE_MS)).unref();
 
 /** A player's grant: read the invoice, decide, keep it in the book BEFORE paying (a crash pays nobody twice), and take it out again if no payer could pay. */
 /** Each payer's own node key, read once (lncli getinfo); a payer whose node is the invoice's destination goes last. */
@@ -703,7 +712,7 @@ async function playerInvoiceRead(ip, invoice, gone = () => false) {
 // `inv`: the invoice as playerInvoiceRead() read it, before the queue
 async function grant(ask, inv) {
   // AN OLD INVOICE IS NOT TAKEN (kanban #4545): the fold keeps only the last folded days' hashes, so a hash older than that is refused by its date
-  { const fresh = playerInvoiceFresh(inv); if (!fresh.ok) return fresh; }
+  { const fresh = playerInvoiceFresh(inv, Date.now()); if (!fresh.ok) return fresh; }
   // THE PAYERS' KEYS ARE READ BEFORE THE BOOK (kanban #4457): payersFor may wait for lncli (up to its timeout per payer), and a book read before it
   // was saved whole after - a refill paid meanwhile at POST /refill lost its row (the refill day cap no longer counted it). No await below this read.
   await payersFor(String(inv.destination || '')).catch(() => null);
@@ -725,7 +734,7 @@ async function grant(ask, inv) {
       if (away.filter((x) => x.dest === dest).length >= PENDING_TO_ONE_NODE || away.length >= PENDING_ELSEWHERE)
         return { ok: false, why: 'the faucet waits for earlier payments to that wallet\'s node to finish: try again in a few minutes' };
     } }
-  const d = playerGrantDecide({ kind: ask.kind, account: ask.account, ip: ask.ip, invoiceSats: wholeSatsOf(inv) }, withUnsure(book));
+  const d = playerGrantDecide({ kind: ask.kind, account: ask.account, ip: ask.ip, invoiceSats: wholeSatsOf(inv), nowMs: Date.now() }, withUnsure(book));
   if (!d.ok) return d;
   // (after the account's own answers, so an honest repeat still hears "already has its welcome")
   // A HASH ALREADY BOOKED IS NOT A NEW GRANT (kanban #2473, #2505, refute of #1834/#1835): the hash is the invoice's own payment_hash, which its maker
@@ -864,7 +873,7 @@ function grantEcash(ask) {
   }
   const onWay = unsureWelcome(book, ask);   // kanban #1834: an invoice welcome still unsure blocks a pool note too
   if (onWay) return onWay;
-  const d = playerGrantDecide({ kind: ask.kind, account: ask.account, ip: ask.ip, invoiceSats: PLAYER_WELCOME_SATS }, withUnsure(book));
+  const d = playerGrantDecide({ kind: ask.kind, account: ask.account, ip: ask.ip, invoiceSats: PLAYER_WELCOME_SATS, nowMs: Date.now() }, withUnsure(book));
   if (!d.ok) return d;
   const got = takeEcash(ask.ecash, d.grant.invoiceSats * 1000);
   if (!got) return null;
@@ -885,7 +894,7 @@ async function dupFromTicket(id, ticket) {
   const r = await fetch(`${env.FAUCET_KANBAN_URL || 'http://127.0.0.1:18850'}/api/tasks/${n}`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10000) });
   if (r.status !== 200) return { ok: false, why: `ticket #${n} could not be read (${r.status})` };
   const t = await r.json();
-  return FEEDBACK.dupSnapshot(id, { id: t.id, title: t.title, description: t.description });
+  return FEEDBACK.dupSnapshot(id, { id: t.id, title: t.title, description: t.description }, { nowMs: Date.now() });
 }
 const WANTS = new Map();
 /** A SEASON 2 APPROVAL the plan fits: the report store approves the season's amount (outside Season 1's weekly budget), the season records it. */
@@ -894,8 +903,8 @@ const WANTS = new Map();
 // moved nothing is decided and the admin's retry runs again; after it the 'approving' row is settled by s2Reconcile below - never an accepted report
 // with no Season 2 approval
 function s2Approve(r, p, by) {
-  S2.intend(r, p, { by });
-  const out = FEEDBACK.approve(r.id, p.sats, { played: PLAYED.played, excluded: ourKeys(), severity: p.level, by,
+  S2.intend(r, p, { by, nowMs: Date.now() });
+  const out = FEEDBACK.approve(r.id, p.sats, { played: PLAYED.played, excluded: ourKeys(), severity: p.level, by, nowMs: Date.now(),
     rules: { ...RULES, weeklyBudgetSats: Number.MAX_SAFE_INTEGER, mostSats: Math.max(Number(RULES.mostSats) || 20000, p.sats), leastSats: Math.min(Number(RULES.leastSats ?? 100), p.sats) } });
   const season2 = S2.settle(r.id, out.ok);
   return out.ok ? { ...out, season2 } : out;
@@ -906,7 +915,7 @@ function s2Approve(r, p, by) {
 function s2Reconcile(id) {
   const a = S2.approval(id); const r = a ? FEEDBACK.report(a.report) : null;
   if (!a || !r) return;
-  if (r.state === 'rejected' || r.state === 'duplicate') { if (['approved', 'waiting', 'approving'].includes(a.state)) S2.voidApproval(a.report, { why: `the report is ${r.state}` }); return; }
+  if (r.state === 'rejected' || r.state === 'duplicate') { if (['approved', 'waiting', 'approving'].includes(a.state)) S2.voidApproval(a.report, { why: `the report is ${r.state}`, nowMs: Date.now() }); return; }
   if (a.state === 'approving') S2.settle(a.report, r.state === 'accepted' || r.state === 'paid');
 }
 function s2ReconcileAll() { for (const st of ['approving', 'approved', 'waiting']) for (const a of S2.approvals({ state: st })) s2Reconcile(a.report); }
@@ -919,22 +928,17 @@ if (S2) setInterval(() => { if (!S2_STARTED() || !bountyOn()) return;
       const r = FEEDBACK.report(a.report);
       if (!r || r.state !== 'new') continue;
       if (endedFor(r)) continue;   // kanban #3895: received after the bug bounty ended - never approved for money
-      await S2.verify(r.pubkey, S2_VERIFY, { cause: 'season2-start' });   // kanban #2876: a node report too
-      const p = S2.plan(r, { level: a.level, codeOnly: a.codeOnly, followUp: a.followUp, played: playedFor(r) });
+      await S2.verify(r.pubkey, S2_VERIFY, { cause: 'season2-start', nowMs: Date.now });   // kanban #2876: a node report too
+      const p = S2.plan(r, { level: a.level, codeOnly: a.codeOnly, followUp: a.followUp, played: playedFor(r), nowMs: Date.now() });
       if (!p.ok) continue;
-      if (p.waits || p.noBounty) { if (p.waits && p.season !== a.season) S2.wait(r, p, { by: 'season2' }); continue; }   // a Season 2 waiter keeps waiting (#2787: Season 2 keeps its rule)
+      if (p.waits || p.noBounty) { if (p.waits && p.season !== a.season) S2.wait(r, p, { by: 'season2', nowMs: Date.now() }); continue; }   // a Season 2 waiter keeps waiting (#2787: Season 2 keeps its rule)
       const out = s2Approve(r, p, 'season2');
       console.log(`${new Date().toISOString()} season 2: ${r.label || r.id.slice(0, 12)} ${out.ok ? `approved ${p.sats} sat` : `not approved: ${out.why}`}`);
     }
   }).catch(() => {});
 }, Number(env.FAUCET_BOUNTY_S2_SWEEP_MS || 60000)).unref();
 const ORIGIN_OK = /^https:\/\/([a-z0-9-]+\.)?(testnet(-stage)?\.bitcoin-?arena\.io|bitcoin-arena-site\.pages\.dev)$/;   // testnet-stage: the bounty's stage (kanban #1342)
-// NO REQUEST ENDS THE FAUCET (state audit 2026-11-12, kanban #2284): one raw target new URL() refuses ("//[") threw in this listener before any
-// try and the process exited, cutting every grant and claim in flight between its payment and its record. The target is parsed once in a try
-// (400 when it does not parse), and a last guard below logs anything else that escapes instead of ending the process.
-process.on('uncaughtException', (e) => { console.error(`${new Date().toISOString()} uncaught, kept running: ${(e && e.stack) || e}`); });
-process.on('unhandledRejection', (e) => { console.error(`${new Date().toISOString()} unhandled rejection, kept running: ${(e && e.stack) || e}`); });
-createServer((req, res) => {
+const handler = (req, res) => {
   const origin = String(req.headers.origin || '');
   try { new URL(req.url, 'http://x'); } catch { res.writeHead(400, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return res.end(JSON.stringify({ ok: false, why: 'not a request target' })); }
   // THE TWO DOORS A NODE'S OWN OWNER PAGE WRITES TO (kanban #1342 node feedback): signed, rate-limited reports and their screenshots, from any origin;
@@ -949,7 +953,7 @@ createServer((req, res) => {
   // A TABLE WITH SOMEBODY AT IT (kanban #926): said by the page, read by the test opponent
   if (path === '/opponent' || path === '/faucet/opponent') {
     if (req.method === 'OPTIONS') { res.writeHead(204, { ...cors, 'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' }); return res.end(); }
-    if (req.method === 'GET') return send(200, { ok: true, wants: opponentWants(WANTS) });
+    if (req.method === 'GET') return send(200, { ok: true, wants: opponentWants(WANTS, Date.now()) });
     if (req.method !== 'POST') return send(405, { ok: false, why: 'GET or POST' });
     let raw = '';
     req.setEncoding('utf8');
@@ -972,7 +976,7 @@ createServer((req, res) => {
         if (!read.ok) return send(200, { ok: false, why: 'that invoice cannot be read' });
         const inv = JSON.parse(read.out);
         if (wholeSatsOf(inv) === null) return send(200, { ok: false, why: 'the invoice must be for whole sats' });   // kanban #2857
-        const book = readBook(), d = refillDecide({ invoiceSats: wholeSatsOf(inv) }, book);
+        const book = readBook(), d = refillDecide({ invoiceSats: wholeSatsOf(inv), nowMs: Date.now() }, book);
         if (!d.ok) return send(200, d);
         // BOOKED PENDING BEFORE ANY PAYINVOICE (kanban #2130, a44 refute of #1627 at the second door): the refill's row was booked plain and only an
         // in-memory 120 s timer took a failed one out - a faucet killed inside payinvoice (or before that timer ran) kept a refill that never moved a
@@ -1048,12 +1052,12 @@ createServer((req, res) => {
     ADMIN_GOOD.delete(who); ADMIN_GOOD.add(who); if (ADMIN_GOOD.size > 1000) ADMIN_GOOD.delete(ADMIN_GOOD.values().next().value);   // kanban #3823
     const q = new URL(req.url, 'http://x').searchParams;
     const withReward = (r, ours) => { const w = FEEDBACK.rewards({ pubkey: r.pubkey }).find((x) => x.report === r.id);
-      return { ...r, lnAddress: FEEDBACK.addressOf(r.id), ours: ours.has(r.pubkey), played: PLAYED.played(r.pubkey), rounds: PLAYED.history ? PLAYED.history(r.pubkey) : null, nodeBounty: FEEDBACK.nodeBountyFor(r), season2: S2 ? { approval: S2.approval(r.id), links: S2.links(r.pubkey), flags: S2.flagsOf(r.pubkey) } : null, realUser: S2 && S2.realUserOf ? S2.realUserOf(r.pubkey) : null, playedMark: S2 && S2.playedMarkOf ? S2.playedMarkOf(r.id) : null, reward: w ? { ...w, lnurl: w.state === 'paid' ? null : FEEDBACK.lnurlOf(w.k1, { base: PUBLIC_BASE }), page: `${PUBLIC_BASE}/lnurlw/${w.k1}` } : null }; };
+      return { ...r, lnAddress: FEEDBACK.addressOf(r.id), ours: ours.has(r.pubkey), played: PLAYED.played(r.pubkey), rounds: PLAYED.history ? PLAYED.history(r.pubkey) : null, nodeBounty: FEEDBACK.nodeBountyFor(r), season2: S2 ? { approval: S2.approval(r.id), links: S2.links(r.pubkey), flags: S2.flagsOf(r.pubkey, { nowMs: Date.now() }) } : null, realUser: S2 && S2.realUserOf ? S2.realUserOf(r.pubkey) : null, playedMark: S2 && S2.playedMarkOf ? S2.playedMarkOf(r.id) : null, reward: w ? { ...w, lnurl: w.state === 'paid' ? null : FEEDBACK.lnurlOf(w.k1, { base: PUBLIC_BASE }), page: `${PUBLIC_BASE}/lnurlw/${w.k1}` } : null }; };
     if (path === '/feedback/admin/list' && req.method === 'GET') {
       PLAYED.fresh().catch(() => 0).then(() => { const ours = ourKeys();
         send(200, { ok: true, reports: FEEDBACK.list({ state: q.get('state'), type: q.get('type'), game: q.get('game'), pubkey: q.get('pubkey'), source: q.get('source') }).map((r) => withReward(r, ours))
           // kanban #2904: lite=1 leaves each report's client debug out (1.7 of the list's 2.1 MB); the report view reads it with the report
-          .map((r) => (q.get('lite') === '1' && r.debug ? { ...r, debug: null, debugChars: String(r.debug).length } : r)), budget: { ...FEEDBACK.budget({ rules: RULES }), network: BOUNTY_NETWORK },   // the payout network, for the admin's wording (kanban #1450)
+          .map((r) => (q.get('lite') === '1' && r.debug ? { ...r, debug: null, debugChars: String(r.debug).length } : r)), budget: { ...FEEDBACK.budget({ rules: RULES, nowMs: Date.now() }), network: BOUNTY_NETWORK },   // the payout network, for the admin's wording (kanban #1450)
           // THE SATS EACH LEVEL PAYS (the owner 2026-11-10: "Da muss er auch die sats automatisch ausfüllen die wir definiert haben"): the review form fills them in
           levels: [...REWARD_LEVELS.map((l) => ({ level: l.level, sats: l.sats })), { level: 'node', sats: NODE_BOUNTY_BASE_SATS }] }); });
       return undefined;
@@ -1095,7 +1099,7 @@ createServer((req, res) => {
         if ((b.action === 'approve' || b.action === 'reward') && !bountyOn()) return send(403, { ok: false, why: 'rewards are off until the owner turns them on: reject, duplicate and notes still work' });
         // kanban #3895: a report received after the bug bounty ended is never approved for money and gets no reward link; one received before keeps its rules
         if (b.action === 'approve' || b.action === 'reward') { const r0 = FEEDBACK.report(b.id);
-          if (endedFor(r0)) { if (b.action === 'approve' && r0.state === 'new') FEEDBACK.remark(r0.id, BOUNTY_ENDED_WHY, { by }); return send(200, { ok: false, bountyEnded: true, why: BOUNTY_ENDED_WHY }); } }
+          if (endedFor(r0)) { if (b.action === 'approve' && r0.state === 'new') FEEDBACK.remark(r0.id, BOUNTY_ENDED_WHY, { by, nowMs: Date.now() }); return send(200, { ok: false, bountyEnded: true, why: BOUNTY_ENDED_WHY }); } }
         if (b.action === 'approve') {
           await PLAYED.fresh().catch(() => 0);
           // A NODE BOUNTY ONLY ON ITS CHECKLIST (kanban #1342): the node's census, 1 day online in the last 7, committees and signed rounds, outside the team - read now
@@ -1118,13 +1122,13 @@ createServer((req, res) => {
             if (!r) return send(200, { ok: false, why: 'no such report' });
             if (r.state !== 'new') return send(200, { ok: false, why: `a ${r.state} report is not approved for money` });
             const level = String(b.severity || '').toLowerCase();
-            await S2.verify(r.pubkey, S2_VERIFY, { cause: 'approve' });   // kanban #2876: a node report too - its bounty needs a proven human now
+            await S2.verify(r.pubkey, S2_VERIFY, { cause: 'approve', nowMs: Date.now });   // kanban #2876: a node report too - its bounty needs a proven human now
             await PLAYED.fresh().catch(() => 0);   // kanban #2784: the full level only for a reporter who played a round (and is proven human)
-            const p = S2.plan(r, { level, codeOnly: b.codeOnly === true, followUp: b.followUp === true, played: playedFor(r) });
+            const p = S2.plan(r, { level, codeOnly: b.codeOnly === true, followUp: b.followUp === true, played: playedFor(r), nowMs: Date.now() });
             if (!p.ok) return send(200, p);
             // kanban #2787: from Season 3 on a used-up pot is no bounty - nothing waits; a line on the report's log says why
-            if (p.noBounty) { FEEDBACK.remark(r.id, p.why, { by }); return send(200, { ok: false, noBounty: true, why: p.why, pot: p.pot }); }
-            if (p.waits) return send(200, { ok: false, waits: true, why: `Season ${p.season}'s pot has ${p.pot.leftSats} sat left and this report is ${p.sats}: it waits for the next season`, season2: S2.wait(r, p, { by }) });
+            if (p.noBounty) { FEEDBACK.remark(r.id, p.why, { by, nowMs: Date.now() }); return send(200, { ok: false, noBounty: true, why: p.why, pot: p.pot }); }
+            if (p.waits) return send(200, { ok: false, waits: true, why: `Season ${p.season}'s pot has ${p.pot.leftSats} sat left and this report is ${p.sats}: it waits for the next season`, season2: S2.wait(r, p, { by, nowMs: Date.now() }) });
             return send(200, s2Approve(r, p, by));
           }
           // A CRITICAL BUG ABOVE THE BANDS IS THE OWNER'S OWN CALL: critical: true lifts mostSats to the amount for this one approval
@@ -1133,31 +1137,31 @@ createServer((req, res) => {
           // Week 1, whatever its budget says - it takes the overflow path below
           const late0 = FEEDBACK.report(b.id);
           const late = !!(S2 && Number.isFinite(S1_END_MS) && late0 && late0.state === 'new' && late0.receivedMs >= S1_END_MS);
-          const s1 = late ? { ok: false, why: 'received after Season 1 ended' } : FEEDBACK.approve(b.id, b.amountSats, { played: PLAYED.played, excluded: ourKeys(), rules, severity: b.severity || null, by });
+          const s1 = late ? { ok: false, why: 'received after Season 1 ended' } : FEEDBACK.approve(b.id, b.amountSats, { played: PLAYED.played, excluded: ourKeys(), rules, severity: b.severity || null, by, nowMs: Date.now() });
           // PAST THE WEEK 1 BUDGET THE REPORT MOVES TO WEEK 2 (the owner 2026-11-13 ~17:55Z): kept waiting, a note on its log, approved by the Week 2
           // rules once Week 2 runs; a report that fits stays Week 1 as before
           if (late || (!s1.ok && S2 && /this week's budget/.test(String(s1.why || '')))) {
             const r = FEEDBACK.report(b.id);
             const level = String(b.severity || '').toLowerCase() || S2_LEVEL_BY_SATS[Number(b.amountSats)] || '';
-            const p = r ? S2.plan(r, { level, codeOnly: b.codeOnly === true, followUp: b.followUp === true, played: playedFor(r) }) : { ok: false };
+            const p = r ? S2.plan(r, { level, codeOnly: b.codeOnly === true, followUp: b.followUp === true, played: playedFor(r), nowMs: Date.now() }) : { ok: false };
             if (!p.ok) return send(200, s1);
-            const waiting = S2.wait(r, p, { by });
-            FEEDBACK.remark(r.id, late ? 'received after Season 1 ended: Season 2 rules' : `moved to Season 2: the Season 1 budget is used up; approved by the Season 2 rules${S2_START_DAY ? ` once Season 2 starts (${S2_START_DAY})` : ''}`, { by });
+            const waiting = S2.wait(r, p, { by, nowMs: Date.now() });
+            FEEDBACK.remark(r.id, late ? 'received after Season 1 ended: Season 2 rules' : `moved to Season 2: the Season 1 budget is used up; approved by the Season 2 rules${S2_START_DAY ? ` once Season 2 starts (${S2_START_DAY})` : ''}`, { by, nowMs: Date.now() });
             return send(200, { ok: true, movedToSeason2: true, why: s1.why, season2: waiting });
           }
           return send(200, s1);
         }
         // kanban #2904: a rejection or a duplicate takes the Season 2 approval back in the same step (the report's amount is cleared by the move)
         // kanban #3220: s2Reconcile first - a rejection whose voidApproval failed before is taken back now, even though the move itself is refused again
-        const voidS2 = (out, why) => { if (out.ok && S2 && S2.voidApproval) out.approvalVoided = S2.voidApproval(b.id, { why }); return out; };
+        const voidS2 = (out, why) => { if (out.ok && S2 && S2.voidApproval) out.approvalVoided = S2.voidApproval(b.id, { why, nowMs: Date.now() }); return out; };
         if (S2 && (b.action === 'reject' || b.action === 'duplicate')) s2Reconcile(b.id);
         // A DUPLICATE OF A KNOWN TICKET (kanban #2745): with dupTicket, the ticket's title and description go behind a secret link for the reporter
-        if (b.action === 'reject') { const out = voidS2(FEEDBACK.move(b.id, 'rejected', { reason: b.reason, by }), 'the report was rejected');
+        if (b.action === 'reject') { const out = voidS2(FEEDBACK.move(b.id, 'rejected', { reason: b.reason, by, nowMs: Date.now() }), 'the report was rejected');
           if (!out.ok || b.dupTicket == null) return send(200, out);
           return dupFromTicket(b.id, b.dupTicket).then((d) => send(200, { ...out, dupLink: d }), () => send(200, { ...out, dupLink: { ok: false, why: 'the ticket could not be read' } })); }
         if (b.action === 'dup-link') return dupFromTicket(b.id, b.ticket).then((d) => send(200, d), () => send(200, { ok: false, why: 'the ticket could not be read' }));
-        if (b.action === 'duplicate') return send(200, voidS2(FEEDBACK.move(b.id, 'duplicate', { duplicateOf: b.of, by }), 'the report is a duplicate'));
-        const rewardAct = (b, by, capSats) => { const w = FEEDBACK.createReward(b.id, { network: BOUNTY_NETWORK, comment: b.comment ?? null, by, capSats });
+        if (b.action === 'duplicate') return send(200, voidS2(FEEDBACK.move(b.id, 'duplicate', { duplicateOf: b.of, by, nowMs: Date.now() }), 'the report is a duplicate'));
+        const rewardAct = (b, by, capSats) => { const w = FEEDBACK.createReward(b.id, { network: BOUNTY_NETWORK, comment: b.comment ?? null, by, capSats, nowMs: Date.now() });
           if (!w.ok) return send(200, w);
           const lnurl = FEEDBACK.lnurlOf(w.reward.k1, { base: PUBLIC_BASE });
           // STRAIGHT TO THE REPORT'S LIGHTNING ADDRESS, WITH THE COMMENT (kanban #1474): when it names one and the admin did not ask for the link only; the
@@ -1167,7 +1171,7 @@ createServer((req, res) => {
           const k1 = w.reward.k1;
           if (BOUNTY_CLAIMING.has(k1)) return send(200, { ...w, lnurl, paid: { ok: false, why: 'this reward is being paid' } });
           BOUNTY_CLAIMING.add(k1);
-          return oneBounty(async () => FEEDBACK.payToAddress(k1, { invoiceFor: (a, sats, c) => lnAddressInvoice(a, sats, c), decode: bountyDecode, pay: bountyPay, network: BOUNTY_NETWORK, payer: await bountyPayerId(), deferPay: true }))
+          return oneBounty(async () => FEEDBACK.payToAddress(k1, { invoiceFor: (a, sats, c) => lnAddressInvoice(a, sats, c), decode: bountyDecode, pay: bountyPay, network: BOUNTY_NETWORK, payer: await bountyPayerId(), deferPay: true, nowMs: Date.now() }))
             .then((r) => (r && typeof r.pay === 'function' ? r.pay() : r))   // kanban #3942: payinvoice after the queue
             .then((paid) => { if (paid && paid.ok) BOUNTY_FAILED_AT.delete(k1); return paid; })
             .finally(() => BOUNTY_CLAIMING.delete(k1))
@@ -1178,35 +1182,35 @@ createServer((req, res) => {
           let capSats = null;
           const rep = S2 ? FEEDBACK.report(b.id) : null;
           { const r0 = FEEDBACK.report(b.id); if (r0 && (r0.state === 'rejected' || r0.state === 'duplicate')) return send(200, { ok: false, why: `a ${r0.state} report gets no reward` }); }   // kanban #2904
-          if (rep && S2.approval && S2.approval(rep.id)) { await S2.verify(rep.pubkey, S2_VERIFY, { cause: 'payout' }); const p = S2.payable(rep.id); if (p && p.ok) capSats = p.payableSats; }
+          if (rep && S2.approval && S2.approval(rep.id)) { await S2.verify(rep.pubkey, S2_VERIFY, { cause: 'payout', nowMs: Date.now }); const p = S2.payable(rep.id, { nowMs: Date.now() }); if (p && p.ok) capSats = p.payableSats; }
           return rewardAct(b, by, capSats);
         })().catch((e) => send(200, { ok: false, why: e.message }));
         // WITHDRAW AN OPEN REWARD LINK (kanban #2786): open -> void, its LNURL refuses; a paid or paying link stays
-        if (b.action === 'void-reward') return send(200, FEEDBACK.voidReward(b.id, { why: b.why ?? null, by }));
-        if (b.action === 'note') return send(200, FEEDBACK.note(b.id, { ticket: b.ticket, severity: b.severity, by }));
+        if (b.action === 'void-reward') return send(200, FEEDBACK.voidReward(b.id, { why: b.why ?? null, by, nowMs: Date.now() }));
+        if (b.action === 'note') return send(200, FEEDBACK.note(b.id, { ticket: b.ticket, severity: b.severity, by, nowMs: Date.now() }));
         // kanban #2875: the owner's "real user" mark on the report's key (or a named key), set or cleared; no payout share changes with it
         // kanban #2875: the owner's "played" mark on one report - the Season 2 amount then counts it as played
         if (b.action === 'played-mark' || b.action === 'played-mark-clear') {
           if (!S2 || !S2.markPlayed) return send(503, { ok: false, why: 'no Season 2 book here' });
           if (!FEEDBACK.report(b.id)) return send(404, { ok: false, why: 'no such report' });
-          return send(200, b.action === 'played-mark' ? S2.markPlayed(b.id, { by }) : S2.clearPlayed(b.id, { by }));
+          return send(200, b.action === 'played-mark' ? S2.markPlayed(b.id, { by, nowMs: Date.now() }) : S2.clearPlayed(b.id, { by, nowMs: Date.now() }));
         }
         if (b.action === 'real-user' || b.action === 'real-user-clear') {
           if (!S2 || !S2.markRealUser) return send(503, { ok: false, why: 'no Season 2 book here' });
           const key = b.pubkey ? String(b.pubkey).toLowerCase() : (FEEDBACK.report(b.id) || {}).pubkey;
           if (!key) return send(404, { ok: false, why: 'no such report' });
-          return send(200, b.action === 'real-user' ? S2.markRealUser(key, { name: b.name, note: b.note, by }) : S2.clearRealUser(key, { by }));
+          return send(200, b.action === 'real-user' ? S2.markRealUser(key, { name: b.name, note: b.note, by, nowMs: Date.now() }) : S2.clearRealUser(key, { by, nowMs: Date.now() }));
         }
 
         // SEASON 2 (kanban #2623): read a reporter's links live; before paying, the amount with the bonus read again; the draw's entries, read again
         if (S2 && b.action === 'verify') { const r = b.id ? FEEDBACK.report(b.id) : null; const k = r ? r.pubkey : String(b.pubkey || '');
           if (!/^[0-9a-f]{64}$/.test(k)) return send(200, { ok: false, why: 'no such report or key' });
-          const flags = await S2.verify(k, S2_VERIFY, { cause: 'admin' }); return send(200, { ok: true, flags, links: S2.links(k) }); }
+          const flags = await S2.verify(k, S2_VERIFY, { cause: 'admin', nowMs: Date.now }); return send(200, { ok: true, flags, links: S2.links(k) }); }
         if (S2 && b.action === 'payable') { const r = FEEDBACK.report(b.id); if (!r) return send(200, { ok: false, why: 'no such report' });
-          await S2.verify(r.pubkey, S2_VERIFY, { cause: 'payout' }); return send(200, S2.payable(r.id)); }
+          await S2.verify(r.pubkey, S2_VERIFY, { cause: 'payout', nowMs: Date.now }); return send(200, S2.payable(r.id, { nowMs: Date.now() })); }
         if (S2 && b.action === 'draw-entries') { const season = Number(b.season) || S2.seasonNow(Date.now());
-          for (const k of S2.keysOfSeason(season)) await S2.verify(k, S2_KEY_PLATFORMS(['telegram', 'discord']), { cause: 'draw' });
-          return send(200, { ok: true, season, entries: S2.drawEntries(season) }); }
+          for (const k of S2.keysOfSeason(season)) await S2.verify(k, S2_KEY_PLATFORMS(['telegram', 'discord']), { cause: 'draw', nowMs: Date.now });
+          return send(200, { ok: true, season, entries: S2.drawEntries(season, { nowMs: Date.now() }) }); }
         return send(400, { ok: false, why: 'an action is approve, reject, duplicate, reward or note' });
       }).catch(() => send(500, { ok: false, why: 'try again' })));
       return undefined;
@@ -1231,7 +1235,7 @@ createServer((req, res) => {
         BOUNTY_FAILED_AT.delete(k1);
       }
       BOUNTY_CLAIMING.add(k1);
-      return oneBounty(async () => FEEDBACK.claim(k1, q.get('pr') || '', { decode: bountyDecode, pay: bountyPay, network: BOUNTY_NETWORK, payer: await bountyPayerId(), deferPay: true, onFailed: () => recordBountyFail(k1) }))
+      return oneBounty(async () => FEEDBACK.claim(k1, q.get('pr') || '', { decode: bountyDecode, pay: bountyPay, network: BOUNTY_NETWORK, payer: await bountyPayerId(), deferPay: true, onFailed: () => recordBountyFail(k1), nowMs: Date.now() }))
         .then((r) => (r && typeof r.pay === 'function' ? r.pay() : r))   // kanban #3942: payinvoice after the queue
         .then((r) => { if (r && r.status === 'OK') BOUNTY_FAILED_AT.delete(k1); return r; })
         .finally(() => BOUNTY_CLAIMING.delete(k1))
@@ -1375,7 +1379,7 @@ createServer((req, res) => {
     return undefined;
     function door() {
     let who = null, last = null;
-    for (const base of S2_BASES) { const m = FEEDBACK.mine(ev, { url: base + path.slice('/feedback'.length), method: 'POST', body: raw }); if (m.ok) { who = m.pubkey; break; } last = m; }
+    for (const base of S2_BASES) { const m = FEEDBACK.mine(ev, { url: base + path.slice('/feedback'.length), method: 'POST', body: raw, nowMs: Date.now() }); if (m.ok) { who = m.pubkey; break; } last = m; }
     if (!who) return send(401, { ok: false, why: last ? last.why : 'that sign-in does not stand' });
     // LINK CODES PER CALLER AND IN ALL, AN HOUR (kanban #2666, #1489 r2-faucet-1): a key costs nothing, so one caller signing in with a fresh key
     // per request made a code (a row) each - 400 in 1.2 s, none refused. Counted by the caller's ipKey (an IPv6 /64 is one) and for every caller
@@ -1389,12 +1393,12 @@ createServer((req, res) => {
       if (ours >= S2_LINK_PER_NET_HOUR) return send(429, { ok: false, why: 'too many link codes from your network this hour - try again later' });
       if (S2_LINK_HOUR.n >= S2_LINK_PER_HOUR) return send(429, { ok: false, why: 'too many link codes this hour - try again later' });
       S2_LINK_ASKS.set(k, mine + 1); S2_LINK_NETS.set(net, ours + 1); if (S2_LINK_NETS.size > 5000) S2_LINK_NETS.delete(S2_LINK_NETS.keys().next().value); S2_LINK_HOUR.n += 1; if (S2_LINK_ASKS.size > 5000) S2_LINK_ASKS.delete(S2_LINK_ASKS.keys().next().value);
-      const c = S2.makeCode(who); return send(200, { ...c, links: S2.links(who).map(({ userId, ...l }) => l), flags: S2.flagsOf(who) }); }
+      const c = S2.makeCode(who, { nowMs: Date.now() }); return send(200, { ...c, links: S2.links(who).map(({ userId, ...l }) => l), flags: S2.flagsOf(who, { nowMs: Date.now() }) }); }
     const lastAsk = S2_VERIFY_ASKS.get(who) || 0;
     if (Date.now() - lastAsk < S2_VERIFY_GAP_MS) return send(429, { ok: false, why: 'one check a minute' });
     { const slot = s2LiveSlot(s2CallerOf(req)); if (slot !== true) return send(429, { ok: false, why: S2_LIVE_REFUSED(slot) }); }   // kanban #2646, #2996
     S2_VERIFY_ASKS.set(who, Date.now()); if (S2_VERIFY_ASKS.size > 5000) S2_VERIFY_ASKS.delete(S2_VERIFY_ASKS.keys().next().value);
-    S2.verify(who, S2_VERIFY, { cause: 'reporter' }).then((flags) => send(200, { ok: true, flags, links: S2.links(who).map(({ userId, ...l }) => l) }), () => send(200, { ok: false, why: 'try again' }));
+    S2.verify(who, S2_VERIFY, { cause: 'reporter', nowMs: Date.now }).then((flags) => send(200, { ok: true, flags, links: S2.links(who).map(({ userId, ...l }) => l) }), () => send(200, { ok: false, why: 'try again' }));
     return undefined;
     }
   }
@@ -1431,7 +1435,7 @@ createServer((req, res) => {
     // the amounts only toward the private page's origin (the owner 2026-11-07: "Den bounty Funktion ausmachen bis ich es sage und nur auf einer privaten URL aktivieren")
     if (!(bountyOn() && BOUNTY_ORIGINS.includes(String(req.headers.origin || '')))) return send(200, { ok: true, on: false });
     // AND HOW FAR THIS WEEK'S BUDGET IS (the owner 2026-11-10: "das wird im Fenster angezeigt wie weit wir schon sind"): approved this week of the weekly budget
-    let budget = null; try { const b = FEEDBACK ? FEEDBACK.budget({ rules: RULES }) : null; budget = b ? { weekApprovedSats: b.weekApprovedSats, weeklyBudgetSats: b.weeklyBudgetSats } : null; } catch { budget = null; }
+    let budget = null; try { const b = FEEDBACK ? FEEDBACK.budget({ rules: RULES, nowMs: Date.now() }) : null; budget = b ? { weekApprovedSats: b.weekApprovedSats, weeklyBudgetSats: b.weeklyBudgetSats } : null; } catch { budget = null; }
     return send(200, { ok: true, on: true, network: BOUNTY_NETWORK, levels: REWARD_LEVELS, nodeBaseSats: NODE_BOUNTY_BASE_SATS, perKeyPerWeek: RULES.perKeyPerWeek, budget,
       rule: 'A person reviews every report. Only the first report of a bug is paid. Nothing is paid for game results.' });
   }
@@ -1443,14 +1447,14 @@ createServer((req, res) => {
     if (!ev) return send(401, { ok: false, why: 'sign in with your key (NIP-98)' });
     let last = null;
     // EACH REPORT WITH ITS REWARD, IF ANY: its state and the link to claim it (lnurl + the stable /reward page)
-    for (const url of MINE_URLS) { const m = FEEDBACK.mine(ev, { url, method: 'GET' });
+    for (const url of MINE_URLS) { const m = FEEDBACK.mine(ev, { url, method: 'GET', nowMs: Date.now() });
       // REWARDS ONLY TOWARD THE PRIVATE PAGE (the owner's switch): anywhere else the reports come with their states and no reward
       if (m.ok && !(bountyOn() && BOUNTY_ORIGINS.includes(String(req.headers.origin || '')))) return send(200, { ...m, reports: m.reports.map((r) => ({ ...r, amountSats: null, reward: null })) });
       if (m.ok) { const byReport = new Map(FEEDBACK.rewards({ pubkey: m.pubkey }).map((w) => [w.report, w]));
         // THE AMOUNT SHOWN IS THE AMOUNT PAID (kanban #3267, feedback #382): amountSats was the figure set at approve (the human level, the
         // social bonus), while a bot-listed reporter is paid the bot rate at payout - shown now: the reward's own sats once one exists, else
         // what the season rule pays now (S2.payable), else the recorded figure
-        const payNow = (r) => { try { const p = S2 && S2.payable ? S2.payable(r.id) : null; return p && p.ok ? p.payableSats : r.amountSats; } catch { return r.amountSats; } };
+        const payNow = (r) => { try { const p = S2 && S2.payable ? S2.payable(r.id, { nowMs: Date.now() }) : null; return p && p.ok ? p.payableSats : r.amountSats; } catch { return r.amountSats; } };
         return send(200, { ...m, reports: m.reports.map((r) => { const w = byReport.get(r.id);
           return { ...r, amountSats: w ? w.amountSats : payNow(r), reward: w ? { sats: w.amountSats, network: w.network, state: w.state, comment: w.comment, address: w.address, paidMs: w.paidMs, lnurl: w.state !== 'open' ? null : FEEDBACK.lnurlOf(w.k1, { base: PUBLIC_BASE }) } : null }; }) }); }   // comment, address: kanban #1474
       last = m; }
@@ -1498,7 +1502,7 @@ createServer((req, res) => {
           if (had && !UNPOSTED.has(had.id)) return send(200, firstAnswer(had));
           if (had) {
             UNPOSTED.delete(had.id);   // one try at a time; put back if it fails again
-            const d1 = feedbackDecide({ ...b, ip, signed: true }, []);
+            const d1 = feedbackDecide({ ...b, ip, signed: true, nowMs: Date.now() }, []);
             if (!d1.ok) { UNPOSTED.add(had.id); return send(200, d1); }
             try {
               const token = readFileSync(env.FAUCET_CHAT_TOKEN_FILE, 'utf8').trim();
@@ -1507,7 +1511,7 @@ createServer((req, res) => {
             } catch { UNPOSTED.add(had.id); return send(200, { ...firstAnswer(had), posted: false }); }   // kept already (kanban #1985): its chat post is tried again on the next send
             return send(200, firstAnswer(had));
           }
-          const pre = feedbackDecide({ ...b, ip, signed: true }, REPORTS);
+          const pre = feedbackDecide({ ...b, ip, signed: true, nowMs: Date.now() }, REPORTS);
           if (!pre.ok) return send(200, pre);
           // DECIDED AND COUNTED AT ONCE (kanban #2158, #2226): a signed report's slot is taken here, before its first await (the address checks),
           // so a burst sent together no longer decides against the same count; given back when the report is not taken after all
@@ -1519,7 +1523,7 @@ createServer((req, res) => {
           if (words && typeof words === 'object' && words.lnAddress !== undefined && words.lnAddress !== null && words.lnAddress !== '' && typeof words.lnAddress !== 'string') { giveBack(); return send(200, { ok: false, why: 'That Lightning address is not text. Check it, or leave it empty.' }); }
           if (words.lnAddress) { const w = await lnAddressWorks(words.lnAddress); if (!w.ok) { giveBack(); return send(200, { ok: false, why: `That Lightning address does not work: ${w.why}. Check it, or leave it empty.` }); } }
           { const pays = reportAddress(e); if (pays && pays !== String(words.lnAddress || '')) { const w = await lnAddressWorks(pays); if (!w.ok) { giveBack(); return send(200, { ok: false, why: `That Lightning address does not work: ${w.why}. Check it, or leave it empty.` }); } } }
-          kept = FEEDBACK.take(e, { hasShot: (h) => !!shotFile(h) });
+          kept = FEEDBACK.take(e, { hasShot: (h) => !!shotFile(h), nowMs: Date.now() });
           if (!kept.ok) { giveBack(); return send(200, kept); }
           // the same event kept meanwhile by a post running beside this one (kanban #2456, #2498): its first result, no slot, no chat post
           if (!kept.kept) { giveBack(); return send(200, { ok: true, id: kept.id, kept: false, number: kept.number ?? null, label: kept.label || null }); }
@@ -1537,7 +1541,7 @@ createServer((req, res) => {
         // DECIDED AND COUNTED AT ONCE (kanban #2158, #2226): the report was put into REPORTS only after the address check and the chat post came back,
         // so a burst of requests sent together all decided against the same count - one /64 got 1522 reports (and chat posts) past its 50, and the
         // day was closed. The slot is taken here, before any await, and given back when the report is not taken after all. Counted once (#1426).
-        const d = feedbackDecide({ ...b, ip, signed: !!b0.event }, own ? REPORTS.filter((x) => x !== own) : REPORTS);   // its own slot is not counted twice
+        const d = feedbackDecide({ ...b, ip, signed: !!b0.event, nowMs: Date.now() }, own ? REPORTS.filter((x) => x !== own) : REPORTS);   // its own slot is not counted twice
         if (!d.ok) giveBack();
         if (!d.ok) return send(200, d);
         // held from here (kanban #1808) - a replayed signed event (kept:false) too, so a burst of one event is counted as well
@@ -1581,7 +1585,7 @@ createServer((req, res) => {
     // book in the one event loop - 20 at once held every other door 2.3 s at a 10-day book; the totals are served from the last read meanwhile
     if (req.method === 'GET') { let totals;
       if (playerTotalsKept && Date.now() - playerTotalsKept.atMs < PLAYER_TOTALS_MS) totals = playerTotalsKept.totals;
-      else { try { totals = playerGrantTotals(readBook()); } catch { return send(503, { ok: false, why: 'try again' }); }   // kanban #2205
+      else { try { totals = playerGrantTotals(readBook(), Date.now()); } catch { return send(503, { ok: false, why: 'try again' }); }   // kanban #2205
         playerTotalsKept = { atMs: Date.now(), totals }; }
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' }); return res.end(JSON.stringify({ ok: true, ...totals })); }
     if (req.method !== 'POST') return send(405, { ok: false, why: 'POST' });
@@ -1625,10 +1629,10 @@ createServer((req, res) => {
     // at once, with no RPC and no place in the queue the welcomes wait in; only an ask the book would pay is queued and checked again there
     // kanban #4643: the checks that need no book (address, amount) first, then the kept `paid` list - never the whole book at the door; and one
     // ask in the queue per caller (ipKey) at a time, so one caller's many fresh addresses do not line up book reads before everyone else
-    const first = faucetDecide({ address: ask.address, sats: ask.sats, ip: ipOf(req) }, { paid: [] }, { balanceSats: Number.MAX_SAFE_INTEGER });
+    const first = faucetDecide({ address: ask.address, sats: ask.sats, ip: ipOf(req) }, { paid: [] }, { balanceSats: Number.MAX_SAFE_INTEGER, nowMs: Date.now() });
     if (!first.ok) return send(200, first);
     let pre;
-    try { pre = faucetDecide({ address: ask.address, sats: ask.sats, ip: ipOf(req) }, paidCached(), { balanceSats: Number.MAX_SAFE_INTEGER }); } catch { return send(503, { ok: false, why: 'try again' }); }
+    try { pre = faucetDecide({ address: ask.address, sats: ask.sats, ip: ipOf(req) }, paidCached(), { balanceSats: Number.MAX_SAFE_INTEGER, nowMs: Date.now() }); } catch { return send(503, { ok: false, why: 'try again' }); }
     if (!pre.ok) return send(200, pre);
     const callerKey = ipOf(req) ? (ipKey(ipOf(req)) || String(ipOf(req))) : null;
     if (callerKey && FAUCET_ASKING.has(callerKey)) return send(200, { ok: false, why: 'your earlier ask is still being paid: wait for its answer' });
@@ -1637,8 +1641,24 @@ createServer((req, res) => {
       .finally(() => { if (callerKey) FAUCET_ASKING.delete(callerKey); })
       .then((r) => send(200, r), (e) => { console.log(`${new Date().toISOString()} failed: ${e.message}`); send(500, { ok: false, why: `the faucet could not pay: ${e.message}` }); });
   });
-})
+};
+const close = () => { for (const t of started) timers.clearInterval(t); FEEDBACK?.close(); S2?.close(); BOOK_DB?.close(); };
+return { handler, close };
+}
+
+// RUN AS A PROGRAM (node tools/faucet.mjs) it opens one and listens; loaded by import this file does nothing
+const isProgram = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
+if (isProgram()) {
+const port = Number(process.env.FAUCET_PORT || 18866);
+const { handler } = openFaucet();
+// NO REQUEST ENDS THE FAUCET (state audit 2026-11-12, kanban #2284): one raw target new URL() refuses ("//[") threw in the request listener before
+// any try and the process exited, cutting every grant and claim in flight between its payment and its record. The target is parsed once in a try
+// (400 when it does not parse), and a last guard below logs anything else that escapes instead of ending the process.
+process.on('uncaughtException', (e) => { console.error(`${new Date().toISOString()} uncaught, kept running: ${(e && e.stack) || e}`); });
+process.on('unhandledRejection', (e) => { console.error(`${new Date().toISOString()} unhandled rejection, kept running: ${(e && e.stack) || e}`); });
+createServer(handler)
   // kanban #3173/#3180 (same hole as the attestor's and chain-api's): a listen that fails (EADDRINUSE on a restart whose port is still held)
   // ends the faucet with exit 1, before the last guard (#2284) can swallow it and leave a process with no HTTP server
   .on('error', (e) => { console.error(`${new Date().toISOString()} http server failed, exiting: ${(e && e.stack) || e}`); process.exit(1); })
   .listen(port, '127.0.0.1', () => console.log(`faucet on 127.0.0.1:${port}`));
+}

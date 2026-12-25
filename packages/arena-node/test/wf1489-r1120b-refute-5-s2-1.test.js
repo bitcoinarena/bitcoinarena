@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { lockRound, lockAndPlay } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, proposalsFor } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
@@ -52,7 +52,7 @@ test('refute #3058/#3141 s2 (1): one NON-LEADER seat that signed the certified s
     const H = others.slice(1);               // five honest non-leader seats
     const ids = [toHex(R.eid), toHex(S.eid)].sort();
     const id = bookBatchId({ roundId: w.rid, k: BigInt(k), orderIds: ids });
-    const record = { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)) };
+    const record = { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)), reports: proposalsFor(w, k, ids) };
     const signers = [L, F, ...H.slice(0, 3)];  // 5 of 7: certified
     const sigs = [];
     for (const d of signers) {

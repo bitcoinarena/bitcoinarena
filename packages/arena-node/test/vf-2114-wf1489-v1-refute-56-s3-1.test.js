@@ -54,7 +54,8 @@ test('wf1489-v1-refute-56-s3-1: one seat\'s pending item, a record of its own k 
     for (let r = 0; r < 2; r++) {
       await order(10 + 2 * r, YES, 61); await order(11 + 2 * r, NO, 56);
       const k = nextK() + 40;
-      const bad = w.nodes.find((d) => !d.orderBook.leads(w.rid, k));
+      // nor k-1 (kanban #5213, ruling 15957): k-1's leader listing a pending k-1 that cannot be counted makes k SKIPPED - not what this measures
+      const bad = w.nodes.find((d) => !d.orderBook.leads(w.rid, k) && !d.orderBook.leads(w.rid, k - 1));
       // a k the bad seat leads itself, just before k (its cutoff passed by then, never led: the seats can decline it), signed as its leader
       let kb = k - 1; while (!bad.orderBook.leads(w.rid, kb)) kb--;
       const sells = Array.from({ length: SELLS }, () => {

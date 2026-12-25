@@ -25,7 +25,8 @@ import { seasonRoundStands } from './season-stands.js';
 import { gzipSync } from 'node:zlib';
 import { tableAnchorOf, feeOfKnownGame } from '../../arena-protocol/src/known-game.js';
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
-import { seriesWriter, writeGuarded } from './series-writer.js';
+import { timerPasses, faultOf } from './timer-pass.js';
+import { seriesWriter, writeGuarded, writeInOneCommit, eachSeriesApart } from './series-writer.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
 import { SERIES_WRITE_AHEAD_MS, seriesRoundCheck, seriesId, seriesRound, ROUNDS_PER_SERIES, roundsPerSeries, isGridSeries, seriesLeadIsValid, findSeriesPublication, seriesPublicationOutput, seriesPublicationSigned, seriesPublicationMessage } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine, readSeriesLines, seriesLineOf } from './series-line.js';
@@ -33,7 +34,8 @@ import { blockRandom, blockRandomReady } from '../../arena-protocol/src/block-ra
 import { servedNodes, mergeServedRounds, servedFinalFacts, servedNodesOfFacts, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX, undrawnRootTaken } from '../../arena-protocol/src/served-nodes.js';
 import { decodePurchase, purchaseSigned } from '../../arena-protocol/src/purchase.js';
 import { itemOf } from '../../arena-protocol/src/items.js';
-import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo } from './peer-read.js';   // kanban #1540, #1723
+import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo, askInTurn } from './peer-read.js';
+import { fillListedGaps } from './listed-no-gap.js';   // kanban #5952   // kanban #1540, #1723
 // EVERY PEER ANSWER THIS MODULE READS IS READ UP TO A BOUND (kanban #2637, a bypass of #1469): `fetch` in server.js is the process's fetch
 // (looked up at each call, so main.js's routed fetch and a test's stand-in both still apply) with its answers capped at PEER_ANSWER_BYTES
 // (8 MiB, peer-read.js answersUpTo) - a bare r.json() / r.text() / r.arrayBuffer() on another seat's answer can no longer hold it whole.
@@ -103,7 +105,8 @@ import { pruneTranscripts, pruneRelayed, pruneUnusedRounds, readUsedRoundsSliced
 import { listingMarkOf } from './listing-mark.js';
 import { maxPlayersPerRound } from '../../arena-protocol/src/replay-budget.js';
 import { bondWeightedMedian, bondMinDefaultSats } from '../../arena-protocol/src/census-median.js';
-import { versionInForce, writtenVersionRefusal, SERIES_RUN_OUT_BLOCKS } from '../../arena-protocol/src/version-in-force.js';
+import { writtenVersionRefusal, SERIES_RUN_OUT_BLOCKS } from '../../arena-protocol/src/version-in-force.js';
+import { createInForceRead, inForceCensusContract } from './in-force-read.js';   // kanban #5939
 import { protocolMostOf } from './game-protocol-most.js';   // kanban #4502   // kanban #4189
 import { clientGate, gameMostOf, clientReadsRound, entryOfRound } from './client-reads.js';   // kanban #5110
 import { publicationFee, publisherPayoutMsat } from '../../arena-protocol/src/publisher-payout.js';
@@ -124,6 +127,7 @@ import { createP2pTunnels, carryP2p, carryApi, P2P_TUNNEL_PATHS, GUARDIAN_NEXT_P
 import { siteEncodingOf, siteCompressed } from './site-compress.js';
 import { createAddressBook, announceOwn, pullAnnouncements, peerEndpointRefusal, announceAtStart } from './address-book.js';
 import { reserveKeyCache, payeeReserveKeysAt } from './reserve-key-cache.js';
+import { reserveRefusalGate } from './reserve-refusal-gate.js';
 import { ownServices } from './own-services.js';
 import { serviceSettings } from './service-settings.js';
 import { controlsOf, installerIdOf, INSIDE } from './service-control.js';
@@ -138,7 +142,7 @@ import { censusKeyDeadWarning, censusKeyFailingWarning } from '../../arena-proto
 import { createCensusKeyRun } from './census-key-run.js';
 import { createOperatorTokens, operatorUri } from './operator-tokens.js';
 import { isBackupPublication, playedOfWindow, dayMarkersOf, itemTag } from '../../arena-protocol/src/duty.js';
-import { nextToAsk, dayPostingsKept } from './dup-ask.js';
+import { nextToAsk, dayPostingsKept, dayDropWaits } from './dup-ask.js';
 import { decodeRoundContract, encodeRoundContract, contractWarnings, decodeEntryContract, publicationRelaysAreValid, custodyFieldsAreValid, roundId as roundIdOf, entryFederation } from '../../arena-protocol/src/contracts.js';
 import { revealStands, headToHeadCommit } from '../../arena-protocol/src/head-to-head.js';
 import { certifiesLockSet, LOCK_SET_WINDOW_MS, LOCK_SET_MAX_ENTRIES, lockSetViewsAllSeen, certifiedSeats } from '../../arena-protocol/src/lock-set.js';   // kanban #2561, #3257
@@ -171,7 +175,7 @@ import { runsCancelReady, cancelListAnswer, carryCancelReady, cancelDecisionMs, 
 import { PEER_READ_MS } from './peer-ask.js';   // kanban #4587: a signing READY pass ends before the READY cut
 import { OrderBook, sourcePoolLeft } from './order-batch.js';
 import { createPolymarketRouter } from './polymarket.js';
-import { PriceFeed } from './price-feed.js';
+import { PriceFeed, priceRefusalAsJson } from './price-feed.js';
 import { DayLevel } from './day-level.js';
 import { dayRanking, ticksGone, levelDayOfRound } from '../../arena-protocol/src/day-round.js';   // kanban #3990
 import { levelDayOf, coreCandles } from '../../arena-protocol/src/day-level.js';
@@ -203,10 +207,13 @@ import { hostingMarkerOutput, hosterOrder, HOSTING_MISS_RANKS } from '../../aren
 import { clientSlashProofOf, slashHoldsOnClient, decodeClientSlashProof } from '../../arena-protocol/src/client-slash.js';   // kanban #3983
 import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/src/constants.js';   // kanban #3983
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
-import { servedFileHeader, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
-  servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE } from '../../arena-protocol/src/served-file.js';   // kanban #4894
+import { servedFileHeader, servedFileStands, servedOrigin, SERVED_FILE_HEADER, NO_RELEASE, servedFileProofOf, decodeServedFileProof, releaseOfTuple, servedFileOffence, servedFileInWindow,
+  servedFileSlashes, SERVED_FOREIGN_FILE, SERVED_FILE_WINDOW_MS, slashClaimStands, slashPayoutDue, slashPayoutDigest, SLASH_PAYOUT_RULE, slashClaimTimeDigest } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { payoutDustSats } from '../../arena-protocol/src/served-file-payout.js';   // kanban #5392
-import { pocketTicketAsk } from './pocket-door.js';   // kanban #4895
+import { pocketTicketAsk, pocketTicketsOfClaim, pocketTicketRateLimit, pocketTicketHeard } from './pocket-door.js';   // kanban #4895
+import { pocketProbePass } from './pocket-probe.js';   // spec ruling #5239 R2
+import { pocketTicketToJson } from '../../arena-protocol/src/pocket.js';   // spec ruling #5239 B
+import { runsPocketRule } from '../../arena-protocol/src/constants.js';   // kanban #4895: protocol 42
 import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
@@ -246,20 +253,22 @@ import { stageDecision, signReleaseAnswer, createStageBook, verifiedAnswer } fro
 import { createSettleBackoff, refusedForGood, REFUSAL } from './settle-backoff.js';
 import { produceSpentSet, publishSpentSet } from './spent-set-producer.js';
 import { verifySchnorrKept, verifyEd25519Kept, keptVerifierOf } from './verified.js';
-import { DrawnAttestor, drawnStoreOf, DUE_AFTER_END_MS, KEEP_MS as DRAWN_KEEP_MS } from './drawn-attestor.js';
+import { DrawnAttestor, drawnStoreOf, drawnTimers, DUE_AFTER_END_MS, KEEP_MS as DRAWN_KEEP_MS } from './drawn-attestor.js';
 import { attestationWords, WORD_BYTES_MAX } from './attestation-words.js';
 import { relaySweep, createAuditDesk, agreedRunsOf, forwardDigest } from './audit-seat.js';
 import { createH2hAuditDesk, h2hAgreedResultsOf, h2hForwardDigest, h2hAuditLeadMs } from './h2h-audit-desk.js';
 import { H2hAuditor, h2hAuditorNet } from './h2h-auditor.js';
 import { sandboxFor as h2hSandboxFor } from './core-sandbox.js';
 import { decodeH2hAudit, h2hFinality } from '../../arena-protocol/src/h2h-audit.js';
-import { RoundAuditor, auditorNet } from './round-auditor.js';
+import { RoundAuditor, auditorNet, auditRunFetch } from './round-auditor.js';
 import { buildObjectionBundle } from './objection-bundle.js';
 import { decodeObjectionBundle } from '../../arena-protocol/src/objection.js';
 import { runId as runIdOf } from './verdict.js';
 import { auditEligible, vrfSecretFor, decodeAudit, auditId, auditResultsHash, auditTickHash, auditTick, AUDIT_TICK_VERSION } from '../../arena-protocol/src/auditor.js';
 import { makeVrf, SUITE_SECP256K1_TAI } from '../../arena-protocol/src/vrf.js';
 import { entryId as entryIdOfContract } from '../../arena-protocol/src/contracts.js';
+import { entryReadBytes } from '../../arena-protocol/src/audit-answers.js';
+import { LOCK_NAMER_CLAIMS, lockNamerAnswer, lockNamerMaxBytes, lockNamedFits, lockClaimFits } from './lock-namer-answer.js';
 import { runSourceOnce, tryExample } from './market-test.js';
 import { MARKET_HOSTS, checkMarketCode, encodeSourceList, hostListProblem, marketHostProblem } from '../../arena-protocol/src/market-check.js';
 import { sourcePlan, payDeposit, depositBlock, signedProposal } from './source-ballot.js';
@@ -267,8 +276,10 @@ import { bondCliFrom } from './add-bond-wallet.js';
 import { createHoldWatch, holdsOfOwnBond } from './hold-return.js';
 import { createSlashStarter } from './slash-start-run.js';
 import { createProofJudge } from './proof-judge.js';
-import { coreForRound, settledEntries, slashLosses } from './arbiter.js';
+import { chosenOf, overEntries, runsFirst, tableReading, coreForRound, joinAuditRuns, readAuditRun, settledEntries, slashLosses } from './arbiter.js';
 import { createSlashRelease } from './slash-release-run.js';
+import { whereScanned } from './slash-starts.js';
+import { entriesAsRead, entryProofsOf } from './slash-held-run.js';
 import { slashHoldsOnDoubleSign, OFFENCES, FORFEIT_OF_LOST_ENTRY } from '../../arena-protocol/src/slash.js';
 import { lockActions as lockActionsOf, CLAIM as CLAIM_ACTION } from '../../arena-protocol/src/lock-action.js';
 import { bondPresigDigest, holdClocksOf } from '../../arena-protocol/src/slash-presig.js';
@@ -353,15 +364,16 @@ import { requiresEntryProof, entryProofHolds, entryProofFromHeader, ENTRY_PROOF_
 import { createEntryRelay, RELAY_HEADER, lookAtMembers, seatView, LOCKS_MAX_BYTES } from './entry-relay.js';
 import { peerBody, peerJsonUpTo } from './peer-body.js';
 import { bytesUpTo } from './peer-read.js';
-import { seatingAgent, MAX_PRESENTS_PER_BATCH, PRESENT_BYTES } from './seating-agent.js';
+import { seatingAgent, MAX_PRESENTS_PER_BATCH, PRESENT_BYTES, SEATING_CERT_MOST } from './seating-agent.js';
 import { heartbeatAgent, MAX_HEARTBEATS_PER_BATCH } from './heartbeat-agent.js';
 import { HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_BYTES } from '../../arena-protocol/src/heartbeat.js';
 import { presenceBook, BAD_PROOFS_PER_BODY } from './presence-book.js';
 import { stallBook } from './stall-book.js';
+import { startRoundCensusFill } from './round-census.js';
 import { presenceWindow, censusTimeMs, withoutAbsent } from '../../arena-protocol/src/presence.js';
 import { stallsOut } from '../../arena-protocol/src/stall.js';
 import { censusRootOf } from '../../arena-protocol/src/census.js';
-import { decodeSeatingCertificate, encodeSeatingCertificate, signPresent, SEATING_ROLES, seatingCloseMs } from '../../arena-protocol/src/seating.js';
+import { seatingNamed, signPresent, SEATING_ROLES, seatingCloseMs } from '../../arena-protocol/src/seating.js';
 import { attemptTimingOf, claimKeyFormedLate, DKG_VOID_BEFORE_ENTRY_CLOSE_MS, marketKeyWindowFromMs, runsTwoZeroClock } from './dkg-attempts.js';
 import { receiptsNeeded as roundThreshold, donationKeysForNetworkId } from '../../arena-protocol/src/genesis.js';
 import { authorityAt, donationSetSignedBy, donationSetInForce, encodeDonationSetBody, encodeAuthorityRotation, donationSetBodyId, authorityRotationId } from '../../arena-protocol/src/authority.js';
@@ -373,7 +385,8 @@ import { bookSettlement } from '../../arena-protocol/src/book-ledger.js';
 import { outageOutcome } from '../../arena-protocol/src/entry-void.js';
 import { ENTRY_VOID, netStakeMsat, withGoneStakes } from '../../arena-protocol/src/payout.js';
 import { FINAL, PROVISIONALLY_FINAL, SUSPENDED } from '../../arena-protocol/src/objection.js';
-import { transcriptBytesHash, SIGNED_POSTING_BYTES, decodeTranscriptPosting, splitSignedPosting } from '../../arena-protocol/src/posting.js';
+import { SIGNED_POSTING_BYTES, decodeTranscriptPosting, splitSignedPosting } from '../../arena-protocol/src/posting.js';
+import { carriesName } from './published-transcript.js';
 import { decodeTranscript, checkTranscript, transcriptHash as hashOfTranscriptObj } from '../../arena-protocol/src/transcript.js';   // the relay door's check (kanban #1532, #2242)
 import { federationIsBonded } from '../../arena-protocol/src/federation.js';
 import { hostedPlugins, pluginForRound, advertisedAppsCheck, payoutRuleOfRound, runLengthFitsAsync, noteRunLength, setDayLevelSource } from './plugins.js';
@@ -464,7 +477,7 @@ import { readBody as readRequestBody, attachBody, BODY_MOST } from './body-read.
 // is not read (not 200) has its body cancelled. A peer that answers too much proves nothing and is treated as down.
 /** GET /entry-void: one ENTRY_VOID record as JSON (the same cap verify.js uses, kanban #1744). */
 const SEAT_ENTRY_VOID_BYTES = 1024 * 1024;
-/** One contract or one handout or one record as bytes or JSON (/round, /entry, /handout, /order-locks, /payout-address). */
+/** One contract or one handout or one record as bytes or JSON (/round, /handout, /order-locks, /payout-address); an entry is read up to entryReadBytes(). */
 const SEAT_RECORD_BYTES = 4 * 1024 * 1024;
 /** A listing (/cancels of a round). */
 const SEAT_LISTING_BYTES = 16 * 1024 * 1024;
@@ -526,17 +539,19 @@ export function bondMinCanonical(values, b) {
 export const identityProofDigest = (nonce) => taggedHash('ARENA/v1/NodeIdentityProof', nonce);
 // AND AT THE ADDRESS ASKED (kanban #3800, protocol 34): beside it the seat signs identityBoundDigest(nonce, at), `at` the Host it was asked at
 // (arena-protocol identity-proof.js) - a relay reaching the seat by the seat's own name gets a proof of the seat's host, never of its own
-// whether the seat at `base` signs for `key` (64 hex) over a fresh nonce - false on any other answer, or none in `ms`
-export async function provesNodeKey(base, key, { fetch: f = fetch, ms = 8000 } = {}) {
+// the key (64 hex) the seat at `base` signs for over a fresh nonce - null on any other answer, or none in `ms`
+async function provenNodeKey(base, { fetch: f = fetch, ms = 8000 } = {}) {
   try {
     const nonce = randomBytes(32);
     const r = await f(`${base}/identity?nonce=${toHex(nonce)}`, { signal: AbortSignal.timeout(ms) });
-    if (!r.ok) return false;
+    if (!r.ok) return null;
     const j = JSON.parse(await readTextCapped(r, 4096));
-    if (!j || String(j.node).toLowerCase() !== key || !/^[0-9a-f]{128}$/i.test(String(j.sig))) return false;
-    return schnorr.verify(fromHex(String(j.sig).toLowerCase()), identityProofDigest(nonce), fromHex(key));
-  } catch { return false; }
+    const key = String(j?.node).toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(key) || !/^[0-9a-f]{128}$/i.test(String(j.sig))) return null;
+    return schnorr.verify(fromHex(String(j.sig).toLowerCase()), identityProofDigest(nonce), fromHex(key)) ? key : null;
+  } catch { return null; }
 }
+export const provesNodeKey = async (base, key, options) => { const got = await provenNodeKey(base, options); return got !== null && got === key; };
 
 export function presenceSource(req) {
   const a = askerAddress(req);
@@ -591,10 +606,6 @@ const read = readRequestBody;
 // (413) or a full budget (503) - since #1911 the refused socket waits for that answer. Every such catch calls this first; the dispatch's catch
 // answers the refusal by name.
 const refusedBody = (e) => { if (e && (e.tooLarge || e.busy)) throw e; };
-// the largest seating certificate POST /seating takes (kanban #1711). In 1.9 a certificate is its body and signatures (9 seated: 1,192 bytes);
-// in 2.0 it also carries the SEEN groups (present and left-out lists), the justifications of second signatures and the bonds' presigs, so the
-// bound is 1 MiB - far above any committee's, and an eighth of the 8 MiB body a padded certificate came in under
-const SEATING_CERT_MOST = 1024 * 1024;
 // AND NO ONE PARTY FILLS IT FOR THE OTHERS (kanban #1725, #1795, refute of #1532: the cap was one pool, and one held entry filled it with
 // many different decodable transcripts - random marks the door does not check - so every honest transcript and slash proof got 507).
 // A transcript no held result or posting of its entry names (UNNAMED) may take at most RELAY_ENTRY_MOST bytes per entry (RELAY_MOST/32:
@@ -825,6 +836,129 @@ export const NOTHING_IS_FUNDED = () => false;
 export const settleWaitsOn = (standing) => standing.filter((x) => (x.state === PROVISIONALLY_FINAL && !x.rerun) || x.holdsRound);
 
 /**
+ * HOW AN OPEN RUN READS (kanban #6022): its state, the window that state names, whether it has closed and whether it holds the round's settlement
+ * (§13A: no quorum); null once nothing can move it (§13C's outcome written, or FINAL, which is kept). A close returns one per open run, and its
+ * finality watch reads them again.
+ */
+function openReading(round, rid, eid) {
+  if (round.noQuorum(eid)) return null;
+  const f = resultFinality(round, rid, eid, { lookOnly: true });   // comparing decides nothing
+  return f.state === FINAL ? null : `${f.state} ${f.closesAtMs} ${round.now() >= Number(f.closesAtMs ?? Infinity)} ${f.holdsRound}`;
+}
+/** A finality watch runs its close again this long after the last, called for or not (kanban #6022): a move nothing else sees is settled late, not never. */
+const CLOSE_AGAIN_MS = 30 * 60000;
+
+/**
+ * THE CLOSES THAT THREW, each run again until it returns (kanban #6116). This owns every waiting close and the one timer for all of them.
+ *
+ * A close's first try again comes after `everyMs`. From then on the closes that throw the same error wait together, and one of them is tried a minute:
+ * a store that stays locked costs a try a minute, not one a round. When one returns, or throws something else, what they waited on is over: two more go
+ * at once, and two more for each of those. A round in its first ten minutes (an objection window) goes before the old ones that never close; among
+ * those as old, one that began with this error goes before one that came to it from another; then the one that waited longest. An error older than
+ * ten minutes takes turns with the others as old, one close a minute for all of them: about 60 failing closes an hour. The price: beside 43 broken
+ * rounds that throw 43 different errors, a round healed after a fault of 11 minutes waits up to 43 minutes.
+ * The order cannot tell a round that would close now from one that never will when both throw the same text, first and last, and are as old.
+ *
+ * `knobs` is read at each use: everyMs, closeTurnMs, closeGiveUpMs. A close is known by its `key`.
+ */
+export function closesRunAgain(knobs = {}, say = (line) => console.error(line)) {
+  const FRESH_MS = 10 * 60000, HOUR_MS = 3600000;
+  const turnMs = () => knobs.closeTurnMs ?? 60000;
+  const closes = new Map();   // key -> { name, run, sinceMs, tries, triedMs, firstFault, fault, waiting, dueMs, changedMs }
+  const faults = new Map();   // fault -> { sinceMs, dueMs, closes }: from a close's second throw on
+  let timer = null, stopped = false;
+
+  const arm = () => {
+    clearTimeout(timer);
+    let at = Infinity;
+    for (const c of closes.values()) if (c.waiting && c.tries === 1) at = Math.min(at, c.dueMs);
+    for (const f of faults.values()) if (first(f)) at = Math.min(at, f.dueMs);
+    timer = stopped || at === Infinity ? null : setTimeout(turn, Math.max(0, at - Date.now()));
+  };
+  const old = (x, now = Date.now()) => now - x.sinceMs >= FRESH_MS;
+  const first = (f) => {
+    const now = Date.now();
+    // a round that came from another error may be broken for that one: it goes last, for an hour at most, as those before it may never close
+    const own = (c) => c.firstFault === c.fault || now - c.triedMs >= HOUR_MS;
+    const rank = (c) => (old(c, now) ? 2 : 0) + (own(c) ? 0 : 1);
+    const before = (a, b) => (rank(a) - rank(b) || a.triedMs - b.triedMs) < 0;
+    let found = null;
+    for (const c of f.closes) if (c.waiting && (!found || before(c, found))) found = c;
+    return found;
+  };
+  const go = (c) => { c.waiting = false; setImmediate(() => { if (!stopped) c.run(); }); };   // later: the close that threw may not have ended yet
+  const waitOf = (f) => turnMs() * (old(f) ? [...faults.values()].filter((x) => old(x)).length : 1);
+  function turn() {
+    const now = Date.now();
+    for (const c of [...closes.values()]) if (c.waiting && c.tries === 1 && c.dueMs <= now) go(c);
+    for (const f of [...faults.values()]) {
+      const c = f.dueMs <= now ? first(f) : null;
+      if (!c) continue;
+      f.dueMs = now + waitOf(f);
+      go(c);
+    }
+    arm();
+  }
+  const passed = (fault) => {
+    for (let n = 0; n < 2; n++) {
+      const f = faults.get(fault), c = f && first(f);
+      if (c) go(c);
+    }
+  };
+  const leaveFault = (c) => {
+    const f = faults.get(c.fault);
+    if (f?.closes.delete(c) && !f.closes.size) faults.delete(c.fault);
+  };
+  const forget = (key) => {
+    const c = closes.get(key);
+    if (c) { leaveFault(c); closes.delete(key); }
+    return c;
+  };
+  return {
+    /** The close threw `e`: `run` is called when it is to run again. False: every try of a day threw, and it is left - never with `stays`. `quiet`: the caller logs it. */
+    failed(key, e, { name, run, stays = false, quiet = false }) {
+      if (stopped) return true;
+      const tell = quiet ? () => {} : say;
+      const now = Date.now(), fault = faultOf(e);
+      const c = closes.get(key) ?? { sinceMs: now, tries: 0, firstFault: fault, fault, changedMs: -Infinity };
+      if (!stays && now - c.sinceMs >= (knobs.closeGiveUpMs ?? DAY_MS)) {
+        forget(key);
+        arm();
+        say(`[verify] ${name} every close failed for a day: left to the next start`);
+        return false;
+      }
+      closes.set(key, Object.assign(c, { name, run, waiting: true, triedMs: now, tries: c.tries + 1 }));
+      const was = c.fault;
+      if (fault !== was) { leaveFault(c); c.fault = fault; }
+      if (c.tries === 1) {
+        c.dueMs = now + (knobs.everyMs ?? 2000);
+        tell(`[verify] ${name} the close failed: ${e.message} - again in ${(c.dueMs - now) / 1000} s`);
+      } else {
+        const f = faults.get(fault) ?? { sinceMs: now, dueMs: now + turnMs(), closes: new Set() };
+        faults.set(fault, f);
+        if (f.closes.has(c)) f.dueMs = Math.max(f.dueMs, now + waitOf(f));   // a minute from its end too: a close can take longer than that
+        f.closes.add(c);
+        const waiting = [...f.closes].filter((x) => x.waiting).length;
+        tell(`[verify] ${name} the close failed: ${e.message} - try ${c.tries}; ${waiting} wait on this error, the next runs in ${Math.max(0, Math.ceil((f.dueMs - now) / 1000))} s`);
+      }
+      // ONCE AN HOUR for each close: one that throws two errors in turn would let the others through at every try
+      if (fault !== was && now - c.changedMs >= HOUR_MS) { c.changedMs = now; passed(was); }
+      arm();
+      return true;
+    },
+    /** The close returned, or came as far as `threw`: it waits no more, and what it had thrown before is over for the others too. */
+    returned(key, threw) {
+      const c = forget(key);
+      if (!c || stopped) return;
+      if (!threw || faultOf(threw) !== c.fault) passed(c.fault);
+      arm();
+    },
+    waits: (key) => !!closes.get(key)?.waiting,
+    stop() { stopped = true; clearTimeout(timer); },
+  };
+}
+
+/**
  * AN OBJECTION'S CHECK, WRITTEN AHEAD (kanban #1173): its arrival kept as pending before `check` runs (its replay), and dropped once `check` answered -
  * taken or refused, or thrown. Answers what `check` answers.
  */
@@ -927,16 +1061,19 @@ const ruleSwitches = [
   'ARENA_CENSUS_KEY_FIRST_HEIGHT', 'ARENA_CENSUS_KEY_0', 'ARENA_BOND_MIN_GUARDIAN', 'ARENA_BOND_LOCK_HEIGHT',
   'ARENA_TEST_SEATING_HOLD', 'ARENA_HOSTING_PROBE_BYTES', 'ARENA_SERVED_FILE_VERSION_IN_FORCE',
   'ARENA_PAGE_CHECK_EACH_OPERATOR', 'ARENA_PAGE_CHECK_PUBLISHERS', 'ARENA_RELEASE_VERSION', 'ARENA_DEVNET_FOREIGN_FILE',
-  'ARENA_SEEN_REACH', 'ARENA_DKG_QUALIFIED', 'ARENA_REACH_ALLOW_PRIVATE', 'ARENA_DUP_DROP',
+  'ARENA_SEEN_REACH', 'ARENA_DKG_QUALIFIED', 'ARENA_REACH_ALLOW_PRIVATE',
   'ARENA_HANDOUTS_LOOSE_CEILING', 'ARENA_HANDOUTS_UNENTERED_MAX', 'ARENA_HANDOUT_ENTRY_GRACE_MS',
   'ARENA_UNENTERED_GRACE_MS', 'ARENA_NO_ENTRY_SETTLE_WAIT_MS', 'ARENA_ENTRY_CLOSE_GRACE_MS',
   'ARENA_SILENT_AFTER_MS', 'ARENA_KEY_EPOCH_SHORT_MS', 'ARENA_ALARM_CONFIRM_SEATS',
   'ARENA_CONTRIBUTION_MAIN', 'ARENA_LNURL_LOCAL', 'ARENA_LNURL_LOCAL_HOSTS',
-  'ARENA_LOWEST_BOND_MIN_SATS', 'ARENA_LOCAL_SEATS',
+  'ARENA_LOWEST_BOND_MIN_SATS', 'ARENA_LOCAL_SEATS', 'ARENA_CALL_MS',
+  'ARENA_SERIES_EVERY_MS', 'ARENA_BLOCK_REST_MS', 'ARENA_FIRST_PULL_MS',
 ];
 // Settings a live proof uses on testnet4 too (spec 27A: ARENA_FUNDING_SCHEDULE=short is the live end-to-end proof's 1-block signal on the
-// throwaway T federation, which runs on testnet4), refused on mainnet and on an unnamed network
-const testnetSwitches = ['ARENA_FUNDING_SCHEDULE'];
+// throwaway T federation, which runs on testnet4), refused on mainnet and on an unnamed network.
+// kanban #5413: ARENA_DUP_DROP (#742) drops real duplicate day postings on every live testnet4 seat, so it is a testnet switch,
+// not a devnet-only one (in the devnet list a testnet4 seat refused to start)
+const testnetSwitches = ['ARENA_FUNDING_SCHEDULE', 'ARENA_DUP_DROP'];
 export function checkRuleSwitches(env, chain) {
   const network = chain ? String(chain).replace(/^bitcoin-/, '') : env.ARENA_DONATION_NETWORK;
   if (network === 'regtest' || network === 'devnet') return;
@@ -1177,13 +1314,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // this seat's settled rounds and closed weekly boards (off by default: none awarded, the doors say so), published with the
   // results to ARENA_NOSTR_PUBLISH. Their images are named under ARENA_BADGE_IMAGE_BASE, else the first stable public address.
   nostrBadgesOn = badgesOn(), badgeImageBase = imageBaseOf(process.env.ARENA_BADGE_IMAGE_BASE) || replayPublic[0] || null,
-  nostrBadgesTickMs = 60000 } = {}) {
+  nostrBadgesTickMs = 60000,
+  // kanban #5953: told once when the start is over (the donation backfill below); main.js gives the seat's memory release
+  onStartDone = null } = {}) {
   // A standalone harness can serve without a chain. main always checks, including an unnamed network.
   if (chain || process.env.ARENA_DONATION_NETWORK) checkRuleSwitches(process.env, chain);
   // a seasonFetch handed in (a test's seats, a harness) reads its answers through the same bound as `fetch` (kanban #2637, #1469)
   seasonFetch = answersUpTo(seasonFetch);
   // THE TAG SWITCH'S NETWORK (tag-switch.js, kanban #525): the chain this seat follows names whose BLWP/v1 -> ARENA/v1 point it uses
   { const n = { 'bitcoin-regtest': 'regtest', 'bitcoin-testnet4': 'testnet4' }[chain]; if (n) setTagNetwork(n); }
+  let shuttingDown = false;
+  const { pass: timerPass, failed: timerFailed } = timerPasses({ stopped: () => shuttingDown });
   let bondWarned = false;   //: a foreign bond proof is said once
   // THE GAMES THIS NODE HOSTS (M3 R1), made once: the round store opens only rounds of them, and the door,
   // the replay and the ghosts resolve each round's game and core through the same registry.
@@ -1603,8 +1744,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return out;
   };
   // AN ATTESTED ROUND SETTLES ONCE ITS OUTCOME IS FINAL (§0A.7a slice 2): a sweep over the rounds holding an attestation and
-  // no ACCEPTED settlement, every 5 s while any is waiting - each asked to settle; the settlement itself holds one that is
-  // not final yet, or DISPUTED, so a round is only ever settled on a final outcome. Started by the first attestation held.
+  // neither an ACCEPTED settlement nor a VOID answer, every 5 s while any is waiting - each asked to settle; the settlement
+  // itself holds one that is not final yet, or DISPUTED, so a round is only ever settled on a final outcome. Started by the first
+  // attestation held.
   let attestedSweep = null;
   const attestedWhy = new Map();
   // a round refused without a settlement state is asked again after a doubling wait, up to 60 s (kanban #576: 1,961 attested
@@ -1613,6 +1755,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // AN ACCEPTED SETTLEMENT IS FINAL, so its round is not read again; and a waiting round's state is read only when it is due
   // (kanban #576, measured 2026-10-23: every 5 s the sweep read the settlement state of all ~2,350 attested rounds a seat holds)
   const attestedDone = new Set();
+  // A VOID ANSWER IS FINAL TOO (kanban #5959): the market state VOID and a contested lock set are both kept in the store and never
+  // change. Its round is not asked again, and leaves the sweep once its hand-on duty below has ended.
+  const attestedVoid = new Set();
   const NO_COUNTED_ENTRY_WAIT_MS = Number(process.env.ARENA_NO_ENTRY_SETTLE_WAIT_MS || 1800000);
   // NOT THIS NODE'S TURN UNTIL A HEIGHT: the takeover order is the chain's (settlement.js turn: place k may combine at the
   // beacon + 2k), so a round refused for its turn is asked again once the chain reaches the height its refusal names - not
@@ -1622,40 +1767,30 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // round hex -> its market deadline (ms) or null (kanban #2423); kept while the round is open in the sweep (kanban #4890: a FIFO cap of 8,192
   // under ~10,000+ open rounds read and decoded every round's contract again every 5 s)
   const handOnDeadline = new LiveMemo();
+  // kanban #5839: ARENA_ATTESTED_SWEEP_MS (regtest, tests) sets the attested sweep's 5 s; unset or not 3-5 digits it stays 5000
+  const attestedSweepMs = /^\d{3,5}$/.test(process.env.ARENA_ATTESTED_SWEEP_MS || '') ? Number(process.env.ARENA_ATTESTED_SWEEP_MS) : 5000;
   const settleAttestedSoon = () => {
     if (attestedSweep || !settlements) return;
-    let sweeping = false;
-    attestedSweep = setInterval(async () => {
-      // one sweep at a time: a sweep still settling is not started again on top of itself
-      if (sweeping) return;
-      sweeping = true;
-      try {
-      // AND THE MARKETS ON GAMES HOLDING A SOURCE RESULT THAT PAYS AN OUTCOME (feature 6) - not one held VOID: nothing
-      // of it is settled, every stake comes back by the return door on the seat's own record
-      const ids = round.db.prepare(`SELECT DISTINCT round_id FROM outcome_attestations UNION SELECT DISTINCT round_id FROM game_outcomes WHERE outcome <> ${GAME_MARKET_REFUND}`)
-        .all().map((r) => new Uint8Array(r.round_id));
-      const open = ids.map((rid) => ({ rid, k: toHex(rid) })).filter(({ k }) => !attestedDone.has(k));
-      const openKeys = new Set(open.map(({ k }) => k));
-      attestedWait.keep(openKeys);
-      handOnDeadline.keep(openKeys);   // kanban #4890
-      let anyWaiting = false, tipNow = NaN;
-      try { tipNow = typeof chainTip === 'function' ? Number(await chainTip()) : NaN; } catch { tipNow = NaN; }
-      for (const { rid, k } of open) {
-        // THE HAND-ON DUTY SURVIVES A RESTART (kanban #2423): while a market is inside the grace past its deadline, each attestation it took
-        // in time is handed on again to the peers that do not hold it yet (handOutcomeOn: once done, it posts nothing more)
-        const D = handOnDeadline.of(k, () => {
-          try { const c = decodeRoundContract(new Uint8Array(round.get(rid).contract)), p = attestedOf(c), d = p ? marketDeadlineOf(p.manifest, c) : null; return d === null ? null : Number(d); } catch { return null; }
-        });
-        if (D !== null && Number(round.now()) < D + ATTEST_HANDON_GRACE_MS)
-          for (const r of (round.outcomeAttestations ? round.outcomeAttestations(rid) : []).filter((x) => Number(x.received_ms) < D))
-            handOutcomeOn(rid, new Uint8Array(r.bytes), D + ATTEST_HANDON_GRACE_MS, { fresh: false }).catch(() => null);
-        const turnAt = attestedTurnAt.get(k);
-        if (turnAt !== undefined) { if (!(tipNow >= turnAt)) { anyWaiting = true; continue; } attestedTurnAt.delete(k); }
-        if (!attestedWait.due(k)) { anyWaiting = true; continue; }
-        const st = stateOf(round, rid);
-        if (st === 'ACCEPTED') { attestedDone.add(k); attestedWait.clear(k); continue; }
-        anyWaiting = true;
-        const got = await settlements.settle(rid).catch((e) => ({ ok: false, why: e.message }));
+    let sweeping = false, anyWaiting = false, tipNow = NaN;
+    const settleOne = timerPass('attested sweep', ({ rid, k }) => {
+      // THE HAND-ON DUTY SURVIVES A RESTART (kanban #2423): while a market is inside the grace past its deadline, each attestation it took
+      // in time is handed on again to the peers that do not hold it yet (handOutcomeOn: once done, it posts nothing more)
+      const D = handOnDeadline.of(k, () => {
+        try { const c = decodeRoundContract(new Uint8Array(round.get(rid).contract)), p = attestedOf(c), d = p ? marketDeadlineOf(p.manifest, c) : null; return d === null ? null : Number(d); } catch { return null; }
+      });
+      const handOnDue = D !== null && Number(round.now()) < D + ATTEST_HANDON_GRACE_MS;
+      if (handOnDue)
+        for (const r of (round.outcomeAttestations ? round.outcomeAttestations(rid) : []).filter((x) => Number(x.received_ms) < D))
+          handOutcomeOn(rid, new Uint8Array(r.bytes), D + ATTEST_HANDON_GRACE_MS, { fresh: false }).catch(() => null);
+      if (attestedVoid.has(k)) { if (handOnDue) anyWaiting = true; else { attestedDone.add(k); attestedVoid.delete(k); } return; }
+      const turnAt = attestedTurnAt.get(k);
+      if (turnAt !== undefined) { if (!(tipNow >= turnAt)) { anyWaiting = true; return; } attestedTurnAt.delete(k); }
+      if (!attestedWait.due(k)) { anyWaiting = true; return; }
+      const st = stateOf(round, rid);
+      if (st === 'ACCEPTED') { attestedDone.add(k); attestedWait.clear(k); return; }
+      anyWaiting = true;
+      return settlements.settle(rid).catch((e) => ({ ok: false, why: e.message })).then((got) => {
+        if (got && got.state === 'VOID') attestedVoid.add(k);
         if (got && got.state && got.state !== 'HELD') console.log(`[outcome] ${k.slice(0, 16)} settlement: ${got.state} - ${got.why || ''}`);
         // WHY A FINAL ROUND IS NOT SETTLED, said once per reason (a paid market round final for minutes, its
         // settlement silent - the sweep logged only answers with a state, and a plan's refusal carries none)
@@ -1667,10 +1802,30 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const was = attestedWhy.get(k);
           if (was !== got.why) { attestedWhy.set(k, got.why); console.log(`[outcome] ${k.slice(0, 16)} not settled yet: ${got.why}`); }
         } else attestedWait.clear(k);
-      }
+      });
+    }, { threw: () => { anyWaiting = true; }, of: ({ k }) => k });
+    attestedSweep = setInterval(timerPass('attested sweep', async () => {
+      // one sweep at a time: a sweep still settling is not started again on top of itself
+      if (sweeping) return;
+      sweeping = true;
+      try {
+      // THE CHAIN IS READ BEFORE THE ROUNDS (kanban #5959): while a sweep runs, settleAttestedSoon starts no other, so a pass that ends the
+      // sweep must not have waited after its id query - a round arriving in that wait would be missed. The one wait below, settle(), comes
+      // only once anyWaiting is set.
+      anyWaiting = false; tipNow = NaN;
+      try { tipNow = typeof chainTip === 'function' ? Number(await chainTip()) : NaN; } catch { tipNow = NaN; }
+      // AND THE MARKETS ON GAMES HOLDING A SOURCE RESULT THAT PAYS AN OUTCOME (feature 6) - not one held VOID: nothing
+      // of it is settled, every stake comes back by the return door on the seat's own record
+      const ids = round.db.prepare(`SELECT DISTINCT round_id FROM outcome_attestations UNION SELECT DISTINCT round_id FROM game_outcomes WHERE outcome <> ${GAME_MARKET_REFUND}`)
+        .all().map((r) => new Uint8Array(r.round_id));
+      const open = ids.map((rid) => ({ rid, k: toHex(rid) })).filter(({ k }) => !attestedDone.has(k));
+      const openKeys = new Set(open.map(({ k }) => k));
+      attestedWait.keep(openKeys);
+      handOnDeadline.keep(openKeys);   // kanban #4890
+      for (const item of open) { const asked = settleOne(item); if (asked) await asked; }
       if (!anyWaiting) { clearInterval(attestedSweep); attestedSweep = null; }
       } finally { sweeping = false; }
-    }, 5000);
+    }), attestedSweepMs);
     if (attestedSweep.unref) attestedSweep.unref();
   };
   // A LISTING GROUPED BY GAME: each hosted game with the ids of its rounds in the listing, in listing order
@@ -1877,7 +2032,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const x = await fetch(`${b}/entry?id=${eid}`, { signal: AbortSignal.timeout(2500) });
           if (!x.ok) { await dropSeatBody(x); continue; }
           // kanban #2820: only the entry asked for - a peer answered any entry's bytes and its player key was shown as this entry's donor
-          const e = decodeEntryContract(await seatBody(x, SEAT_RECORD_BYTES));
+          const e = decodeEntryContract(await seatBody(x, entryReadBytes()));
           if (toHex(idOfEntry(e)) !== eid) continue;
           entryPlayers.set(eid, toHex(e.playerPubkey)); break;
         } catch { /* the next seat */ }
@@ -2049,10 +2204,6 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   }
   // ANOTHER SEAT'S ANSWER, READ UP TO A BOUND (kanban #1540): textUpTo / jsonUpTo / listedGames live in peer-read.js since #1723,
   // shared with the duty poster's own read of the census seats' GET /games
-  // A PEER'S ENTRY, HANDOUT AND PAYOUT ADDRESS, READ UP TO A CAP (kanban #2368, refute of #1829 / #2244 / #2327): takeEntryParts, takeAcceptedEntry
-  // and replayOrder read them with r.json() / r.arrayBuffer(), so one committee seat answering tens of MB was buffered whole by every honest seat on
-  // every pass. An EntryContract is a few hundred bytes; a handout is never larger than a body POST /handout takes (BODY_MOST).
-  const ENTRY_MAX_BYTES = 64 * 1024, PAYOUT_ADDRESS_MAX_BYTES = 64 * 1024, HANDOUT_MAX_BYTES = BODY_MOST;
   async function takeGame({ game, from, replaces = null, head = false }) {
     if (!pluginsDir) return { ok: false, status: 409, why: 'this seat keeps no installed games (no plugins directory)' };
     from = String(from || '').replace(/(?<!\/)\/+$/, '');
@@ -2223,6 +2374,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       let idle;
       try { idle = idleVersions(round.db, older, { seriesGameIds: named }).idle; } catch { idle = new Set(); }   // unreadable: every older one stays listed
       for (const id of older) if (!idle.has(id)) listed.add(id);
+      fillListedGaps(fams, listed);   // kanban #5952: no gap inside a family, or the page splits it into two tiles
     }
     listedKept = { at: now, size: hosted.size, ids: new Set(hosted.keys()), listed };
     return listed;
@@ -2934,6 +3086,32 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const ballotNetKind = (net) => { const k = donationKeysForNetworkId(fromHex(net)); return k && (k.network === 'regtest' || k.network === 'testnet4') ? k.network : 'mainnet'; };
   const ballotDepthHeightFor = (net) => BALLOT_DEPTH_HEIGHT[ballotNetKind(net)];
   const ballotMinDepthFor = (net) => MIN_DECIDE_DEPTHS[ballotNetKind(net)];
+  // THE VERSION IN FORCE AT A HEIGHT, ONE READ FOR EVERY RULE (kanban #5939, in-force-read.js): the round census of that height - read from a
+  // round's chain view at the door (roster.censusFor), and off this seat's own chain for a rule that names no round
+  // (ballot.roundCensusEntriesAt, main.js). The chain's own census with its floor (ballot.censusEntriesAt) decides no version any more.
+  const inForce = createInForceRead({ given: givenInForceAt,
+    roundCensus: (contract, height) => {
+      if (typeof chainFor !== 'function') return null;
+      const posted = inForceCensusContract({ networkId: contract.networkId, height, of: contract });
+      return posted ? roster.censusFor(roundIdOf(contract), height, { asRoundsOwn: false, foreign: true, posted }) : null;
+    },
+    heightCensus: ballot && typeof ballot.roundCensusEntriesAt === 'function' ? (net, h) => ballot.roundCensusEntriesAt(net, h) : null,
+    netHex: () => (typeof chainNetworkId === 'function' ? chainNetworkId() : null) });
+  // AND BY VERSION (spec ruling #5242 Q1, a version and not a height): the version in force at a proposal's publication, read off the
+  // round census there (kanban #5939: the one read above) once and kept - a buried height's census does not move. undefined while it
+  // cannot be read yet, so neither the door nor the tally guesses; null when no version is in force there. A test's inForceAt is asked instead.
+  const ballotVersionByHeight = new Map();
+  const ballotDepthVersionHeld = (net, height) => ballotVersionByHeight.get(`${String(net).toLowerCase()}:${Number(height)}`);
+  const ballotDepthVersionAt = async (net, height) => {
+    const h = Number(height), k = `${String(net).toLowerCase()}:${h}`;
+    if (!Number.isSafeInteger(h) || h < 0) return null;
+    if (ballotVersionByHeight.has(k)) return ballotVersionByHeight.get(k);
+    const v = await inForce.forBallot(net, h);   // null with no census to read: the height rule alone, as before
+    if (v === undefined) return undefined;
+    if (ballotVersionByHeight.size >= 256) ballotVersionByHeight.delete(ballotVersionByHeight.keys().next().value);
+    ballotVersionByHeight.set(k, v);
+    return v;
+  };
   let ballotTally = null;
   const ballotRecipients = (net, height) => {
     const networkId = fromHex(net); const keys = donationKeysForNetworkId(networkId);
@@ -2954,7 +3132,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     bindHeightFor: (net) => ballotBindHeight(isRegtestNet(net) ? 'regtest' : toHex(fromHex(net)) === toHex(NETWORK_ID_TESTNET4) ? 'testnet4' : 'mainnet'),
     keyHeightFor: (net) => ballotKeyHeight(isRegtestNet(net) ? 'regtest' : toHex(fromHex(net)) === toHex(NETWORK_ID_TESTNET4) ? 'testnet4' : 'mainnet'),   // kanban #2671
     ...(counts ? { historyFor: (net, height, cls) => (ballotTally ? ballotTally.historyAt(net, height, cls) : null) } : {}),
-    depthHeightFor: ballotDepthHeightFor, minDecideDepthFor: ballotMinDepthFor,
+    depthHeightFor: ballotDepthHeightFor, minDecideDepthFor: ballotMinDepthFor, depthVersionAt: ballotDepthVersionAt, depthVersionHeld: ballotDepthVersionHeld,
     // ONLY A BONDED NODE PROPOSES (27A.7.2, kanban #1489): the proposer is checked against the census the tally reads
     ...(typeof ballot.censusAt === 'function' ? { censusAt: ballot.censusAt } : {}),
     ...(typeof ballot.blockHeightOf === 'function' ? { blockHeightOf: ballot.blockHeightOf } : {}),   // kanban #2670
@@ -2981,7 +3159,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     ballotTally = createBallotTally({ proposals, tipHeight: ballot.tipHeight, votesAt: ballot.votesAt, censusAt: ballot.censusAt,
       ...(hashRead ? { blockHashAt: hashRead } : {}),
       verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } },
-      decideDepthFor: (net) => (isRegtestNet(net) ? 1 : 6), minDecideDepthFor: ballotMinDepthFor, depthHeightFor: ballotDepthHeightFor, log: (l) => console.log(l) });
+      decideDepthFor: (net) => (isRegtestNet(net) ? 1 : 6), minDecideDepthFor: ballotMinDepthFor, depthHeightFor: ballotDepthHeightFor,
+      depthVersionAt: ballotDepthVersionAt, depthVersionHeld: ballotDepthVersionHeld, log: (l) => console.log(l) });
   }
   // THE PROPOSALS THIS SEAT DID NOT HEAR OF, PULLED FROM THE SEATS IT KNOWS (kanban #1152): a seat that was down when a proposal
   // was posted, or one posted to a single seat, still counts it - each one checked by proposals.add as if posted here (its
@@ -3438,7 +3617,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // a kept key whose federation's guardian seats are now others is let go (kanban #803), so no reader of the cache sees it
     const guards = reserveGuardians();
     // and a key whose federation has no guardian seats any more is let go too ('none' is no epoch's id)
-    for (const fed of reserveKeys.dropMoved((f) => (guards[f] ? reserveEpochOf(f, guards[f]) : 'none'))) console.log(`[reserves] ${fed.slice(0, 8)}: its guardian seats changed - the kept reserve key is read anew`);
+    // A CENSUS READ THAT NAMES NO FEDERATION AT ALL TELLS NO EPOCH (kanban #5524): every kept key stays (null keeps it), none is let go on it
+    const namesAny = Object.keys(guards).length > 0;
+    for (const fed of reserveKeys.dropMoved((f) => (guards[f] ? reserveEpochOf(f, guards[f]) : (namesAny ? 'none' : null)))) console.log(`[reserves] ${fed.slice(0, 8)}: its guardian seats changed - the kept reserve key is read anew`);
     for (const [fedHex, g] of Object.entries(guards)) {
       if (!g.members.some((k) => toHex(k) === toHex(round.pubkey)) || reserveNeeded(g.members.length) === null) continue;
       const nodes = sortedKeys(g.members);
@@ -3897,17 +4078,19 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // A RE-OFFER GOES ONLY WHERE NO ANSWER IS KEPT (kanban #2353, #2357, refute of #2267/#1862): `only` names the peers this
   // call may reach; the record then keeps every other peer's earlier answer instead of being overwritten.
   const reoffers = new Map();               // entry hex -> re-offers left (kanban #2527)
-  function reofferSoon(f) {
+  // A TRY THAT THREW IS GIVEN BACK, AFTER TWICE THE WAIT (kanban #6881): a full disk throws only once the mark was posted, and a peer is not posted to
+  // every 2.5 s for it
+  function reofferSoon(f, waitMs = FIRST_MARK_STAKE_REOFFER_MS) {
     const key = toHex(f.c.entryId);
     const left = reoffers.has(key) ? reoffers.get(key) : FIRST_MARK_REOFFERS;
     if (left <= 0) return;
     reoffers.set(key, left - 1);
     if (reoffers.size > 4096) reoffers.delete(reoffers.keys().next().value);
-    const t = setTimeout(() => {
+    const t = setTimeout(timerPass('first-mark re-offer', () => {
       const r = round.get(f.c.roundId);
-      if (!r || r.state === CLOSED) return;   // a closed round takes no mark
-      forwardFirstMark(f).catch((e) => console.error(`[first-mark] ${e.message}`));
-    }, FIRST_MARK_STAKE_REOFFER_MS);
+      if (!r || r.state === CLOSED) return undefined;   // a closed round takes no mark
+      return forwardFirstMark(f);
+    }, { threw: () => { reoffers.set(key, left); reofferSoon(f, Math.min(waitMs * 2, FIRST_MARK_REOFFER_MS)); }, of: () => toHex(f.c.roundId) }), waitMs);
     if (t.unref) t.unref();
   }
 
@@ -3978,12 +4161,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // takes the mark. An honest client sends its marks again and re-offers the first this way (afterMarkTaken); a player who
     // left out POST /lock there and walked away after its first mark sends nothing more, and that one refusal, kept, made
     // the walk-away VOID (stake and fee lock back) instead of FORFEIT. A few tries, a few seconds apart, while the round is open.
-    if (held && !voided && said.some((s) => s.answer === 'refused' && String(s.why || '').startsWith(STAKE_NOT_SEEN))) reofferSoon({ bytes, c });
+    const again = held && !voided && said.some((s) => s.answer === 'refused' && String(s.why || '').startsWith(STAKE_NOT_SEEN));
     // A PEER REFUSED THIS FIRST MARK AS A CONFLICT (409): it may hold another one
     // - pull its proof, and on two first marks gather the shares while the signer nodes
     // are up. Not on a 404 (a signer node that has not taken the entry yet holds no
     // mark of it): measured, payout-second-signer node pulled twice per run for nothing.
     if (said.some((s) => ((s.answer === 'refused' || s.answer === 'player-refused') && s.status === 409) || s.answer === 'FORFEIT')) gatherOnProof(c.roundId, c.entryId, { pull: true });
+    if (again) reofferSoon({ bytes, c });   // last: a throw after it would set a second timer beside this one (kanban #6881)
     return said;
   }
 
@@ -4392,7 +4576,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!plugin) return { why: 'that round\'s game is not an attested game this node hosts' };
       const m = marketOfRound(plugin.manifest, c);
       if (isDrawnAttest(m)) return { why: 'that round\'s attestors are drawn from the census: they meet as census nodes, not through this door' };
-      const attestors = (m.attestors || []).map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k)));
+      // the backup set's keys are pinned too (kanban #5384, #1328): their words are carried so the backup daemons can combine
+      const backup = (m.backupAttestors && Array.isArray(m.backupAttestors.attestors)) ? m.backupAttestors.attestors : [];
+      const attestors = [...(m.attestors || []), ...backup].map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k)));
       if (!attestors.length) return { why: 'that round\'s manifest pins no attestor' };
       let final = false;
       try { const st = marketFinalityOf(round, fromHex(ridHex), { contract: c, manifest: plugin.manifest, nowMs: round.now() }); final = st.market === 'FINAL' || st.market === 'VOID'; } catch { final = false; }
@@ -4475,7 +4661,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const r = await fetch(`${base}/entry?id=${entryHex}`, { signal: AbortSignal.timeout(10000) });
       if (!r.ok) { await dropSeatBody(r); return { ok: false, why: `${base} holds no entry ${entryHex.slice(0, 16)}` }; }
       const proof = entryProofFromHeader(r.headers.get(ENTRY_PROOF_HEADER));   // kanban #3824
-      const bytes = await seatBody(r, SEAT_RECORD_BYTES);   // kanban #1900
+      const bytes = await seatBody(r, entryReadBytes());   // kanban #1900, #5848
       { const no = notAnOrder(bytes); if (no) return { ok: false, why: no }; }
       try { round.importEntry(bytes, entryHex, { proof }); } catch (e) { return { ok: false, why: e.message }; }
     }
@@ -4592,9 +4778,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // ENFORCED (§11): where this seat runs the feed, a price round's batches carry only attested prices
   const feedFor = (contractBytes) => { if (!priceFeed) return false; try { return priceRound(decodeRoundContract(new Uint8Array(contractBytes))); } catch { return false; } };
   round.pricesRequired = feedFor;
+  // the largest certified sample this seat holds for a tick bounds the sets a batch may carry (spec ruling #5228 point 3, kanban #5246)
+  round.heldCertifiedSize = (rh, tick) => prices.heldCertifiedSize(rh, tick);
   if (priceFeed) {
-    priceTimeout = prices.run({ report: (out) => { for (const [what, got] of out) if (!got.ok) console.log(`[prices] ${what}: ${got.why}`); } });
-    // Protocol 39 (kanban #3864): run certification / pass-over between 5 s beats so SERVE_AFTER_MS and CERT_LEADER_WAIT_MS land before the tick
+    // kanban #5170: the venue's reads on a thread of their own (a busy seat thread lost moments); a seat given its own reader reads here
+    const ownReader = priceFeed && typeof priceFeed === 'object' && priceFeed.readPrice;
+    priceTimeout = prices.run({ thread: !ownReader && process.env.ARENA_PRICE_READER_THREAD !== '0',
+      report: (out) => { for (const [what, got] of out) if (!got.ok) console.log(`[prices] ${what}: ${got.why}`); } });
+    // Protocol 39 and 42+ (kanban #3864, #5109): certification and pass-over between the 5 s beats, so SERVE_AFTER_MS and CERT_LEADER_WAIT_MS
+    // land before the tick
     priceCertTimer = setInterval(() => { prices.certify().catch(() => {}); }, 1000);
     if (priceCertTimer.unref) priceCertTimer.unref();
   }
@@ -4613,15 +4805,31 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   round.dayGate = (rid) => dayLevels.entryOpen(rid);
   const DAY_LEVEL_REFUSED_MS = 60000;   // kanban #4797: how long a core's refused level seed is kept before it is asked again
   const dayLevelKept = new Map();   // round hex -> { candles, seed, levelHash, gameLevelHash } | { none: until ms }
+  // kanban #5381: A SEED THE CORE'S OWN COUNT REFUSED IS REFUSED FOR GOOD - per round, core and held candles. Past an allocation or string
+  // bound (core-depth.js) the refusal is the same at every seat and every try (the count is fixed, not V8's GC or the machine's load), so
+  // asking again a minute later only held the seat's thread 6-15 s per minute (12-18 67066f0d, all 7 seats). A timeout, a thread or heap
+  // death or a busy load is NOT kept for good: those depend on the seat's load, and keep DAY_LEVEL_REFUSED_MS's retry.
+  const DAY_LEVEL_FIXED_REFUSAL = /the core allocated more than \d+ objects, arrays, functions and strings|the core grew its strings by more than \d+ bytes/;
+  const dayLevelRefused = new Map();   // round hex | core hash | candles hash -> the refusal's text
   const dayLevelFor = (contract, core, config) => {
     const rid = roundIdOf(contract), k = toHex(rid), kept = dayLevelKept.get(k);
     if (kept && !kept.none) return kept;
     if (kept && kept.none > Date.now()) return null;
     const held = dayLevels.levelHeld(rid);
     if (!held) { dayLevelKept.set(k, { none: Date.now() + 5000 }); return null; }
+    const refusedKey = `${k}|${core.sourceHash || core.hash}|${typeof held.levelHash === 'string' ? held.levelHash : toHex(held.levelHash)}`;
+    if (dayLevelRefused.has(refusedKey)) return null;
     const candles = coreCandles(held.candles);
     let got = null;
-    try { got = h2hSandboxFor(core).call('levelSeed', { candles, roundId: k, config: config || core.config || {} }); } catch (e) { console.log(`[day-round] ${k.slice(0, 16)}: no level seed from its core: ${e.message}`); }
+    try { got = h2hSandboxFor(core).call('levelSeed', { candles, roundId: k, config: config || core.config || {} }); } catch (e) {
+      console.log(`[day-round] ${k.slice(0, 16)}: no level seed from its core: ${e.message}`);
+      if (DAY_LEVEL_FIXED_REFUSAL.test(String(e && e.message))) {
+        dayLevelRefused.set(refusedKey, String(e.message).slice(0, 300));
+        if (dayLevelRefused.size > 64) dayLevelRefused.delete(dayLevelRefused.keys().next().value);
+        console.log(`[day-round] ${k.slice(0, 16)}: that refusal is the core's own count, the same at every try: not asked again for this round`);
+        return null;
+      }
+    }
     // kanban #4797: a core that refused, threw, timed out or answered no safe-integer seed is not asked again for a minute (it was 5 s, so a
     // hostile levelSeed - a 2 s spin, or an answer refused at its cap - cost the seat's thread again at every stranger's GET 5 s apart)
     if (!got || !Number.isSafeInteger(got.seed)) { dayLevelKept.set(k, { none: Date.now() + DAY_LEVEL_REFUSED_MS }); return null; }
@@ -5221,20 +5429,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     hand: async (notes) => { await Promise.all(networkSeats().map((u) => fetch(`${u}/stall-notes`, { method: 'POST', body: notes.join('\n'), signal: AbortSignal.timeout(8000) }).catch(() => {}))); } });
   const stallTimer = setInterval(() => { if (!shuttingDown) stall.tick().catch((e) => console.error(`[stall] ${e.message}`)); }, Number(process.env.ARENA_STALL_TICK_MS || 60000));
   stallTimer.unref();
+  // kanban #5836: the rounds from before get their census root rows in small steps after start (round-census.js), so the stall book reads a
+  // root's rounds by SQL; never at start (#5530)
+  startRoundCensusFill(round.db, { live: () => !shuttingDown, log: (m) => console.log(m), rows: Number(process.env.ARENA_ROUND_CENSUS_ROWS || 2000) });
   // LEFT OUT AS ABSENT, THIS NODE COMES BACK BY BEING SEEN (§5A.3, kanban #727): while a census of rounds it holds names it absent, it
   // signs a PRESENT for each of those rounds as its seating comes (drawn or not), keeps it, and hands it before the close to the round's
   // drawn (POST /presents: a seated node lists it in its SEEN, the proof that it was present) and to every seat (POST /presence) - so
   // the next census keeps it. Nothing to do for the operator.
   const returned = new Set();
-  const returnTick = setInterval(() => {
+  const returnTick = setInterval(timerPass('return to the census', () => {
     let rids = [];
     try { rids = presence.roundsToReturn(toHex(round.pubkey), round.now()); } catch { rids = []; }
     const fresh = rids.filter((rid) => !returned.has(toHex(rid)));
     if (!fresh.length) return;
     const lines = [];
     const toDrawn = new Map();
+    const seats = networkSeats();
     for (const rid of fresh) {
-      returned.add(toHex(rid));
       for (const role of SEATING_ROLES) {
         const p = signPresent({ roundId: rid, role, nodePubkey: round.pubkey }, (d) => schnorr.sign(d, round.identity.secret));
         if (presence.takeProof(p, null).ok) lines.push(toHex(p));
@@ -5242,14 +5453,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         for (const b of drawn) (toDrawn.get(b) || toDrawn.set(b, []).get(b)).push(p);
       }
     }
+    // every store read is behind: a pass that threw before this has posted nothing and signs the same rounds again
+    for (const rid of fresh) returned.add(toHex(rid));
     for (const [b, list] of toDrawn) {
       const body = new Uint8Array(list.reduce((n, x) => n + x.length, 0)); let at = 0; for (const x of list) { body.set(x, at); at += x.length; }
       fetch(`${b}/presents`, { method: 'POST', body, signal: AbortSignal.timeout(8000) }).catch(() => {});
     }
     if (returned.size > 20000) returned.clear();
     console.log(`[presence] this node is left out of a census as absent: ${fresh.length} PRESENT(s) signed and handed to the seats`);
-    for (const u of networkSeats()) fetch(`${u}/presence`, { method: 'POST', body: lines.join('\n'), signal: AbortSignal.timeout(8000) }).catch(() => {});
-  }, 30000);
+    for (const u of seats) fetch(`${u}/presence`, { method: 'POST', body: lines.join('\n'), signal: AbortSignal.timeout(8000) }).catch(() => {});
+  }), 30000);
   if (returnTick.unref) returnTick.unref();
   /**
    * A CENSUS THIS NODE POSTS, LESS ITS ABSENT (§5A.3, kanban #727): the window off `view` (the census block's median time), the claim
@@ -5264,7 +5477,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const ends = new Map((census.entries || []).filter((e) => e.advert && e.advert.endpoint).map((e) => [toHex(e.pubkey), baseOf(e.advert.endpoint)]));
     const ask = async (nodes) => {
       const urls = [...new Set([...networkSeats(), ...nodes.map((n) => ends.get(n)).filter(Boolean)])];
-      const presents = [], certs = [];
+      // each asked seat's rows kept apart (kanban #5387): one seat's junk or repeated rows filled the shared 4,096 first and pushed
+      // the PRESENTs of later seats and of the candidates' own doors out of the claim
+      const presents = urls.map(() => []), certs = urls.map(() => []);
       // 256 node keys a request (the door's limit)
       for (let i = 0; i < nodes.length; i += 256) {
         const part = nodes.slice(i, i + 256);
@@ -5272,9 +5487,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           try { const r = await fetch(`${u}/presence?nodes=${part.join(',')}&to=${w.toMs}`, { signal: AbortSignal.timeout(10000) }); return r.ok ? await r.json() : null; }
           catch { return null; }
         }));
-        for (const j of all) { if (j && Array.isArray(j.presents)) presents.push(...j.presents); if (j && Array.isArray(j.certs)) certs.push(...j.certs); }
+        all.forEach((j, k) => { if (j && Array.isArray(j.presents)) presents[k].push(...j.presents); if (j && Array.isArray(j.certs)) certs[k].push(...j.certs); });
       }
-      return { presents: presents.slice(0, 4096), certs: [...new Set(certs)].slice(0, 8192) };
+      // taken in turn, one row of each seat a pass, each row once, up to the cap: a seat gets no more room than the others' rows leave it
+      const fair = (lists, cap) => {
+        const out = [], seen = new Set();
+        for (let i = 0, more = true; more && out.length < cap; i++) {
+          more = false;
+          for (const l of lists) {
+            if (i >= l.length) continue;
+            more = true;
+            const v = l[i];
+            if (typeof v === 'string' && !seen.has(v)) { seen.add(v); out.push(v); if (out.length >= cap) break; }
+          }
+        }
+        return out;
+      };
+      return { presents: fair(presents, 4096), certs: fair(certs, 8192) };
     };
     const claim = await presence.absentForPosting({ census: census.entries.map((e) => toHex(e.pubkey)), w, ask, entries: census.entries });
     // AND THE STALLED, PAST THE ABSENT (§5A.3 "Stalled in its rounds", protocol 26, kanban #1052): every seat's notes of the 72 h, the 10 % read on what absence left
@@ -5311,6 +5540,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the drawn attestor's words and starts in the seat's database (kanban #1376; drawn-attestor.js drawnStoreOf)
   const drawnStore = drawnHosted ? drawnStoreOf(round.db) : null;
   const drawnDelivered = new Map();   // round hex -> the seats' base URLs that took its combined attestation (200/201, kanban #1989)
+  // kanban #6095: how long past a round's deadline it is looked at for a shortfall - past the hand-on grace, so that read of its state
+  // never cuts off a late hand-on still asking its peers (2 s)
+  const SHORTFALL_AFTER_MS = DEADLINE_VOID_GRACE_MS + 30000;
   // THE DRAWN ROUNDS' ROWS, ONE PAGE A TURN UNTIL CAUGHT UP (kanban #4784, rows-catch-up.js): a start's first pass read every row of the last
   // 40 days (the whole rounds table on a testnet4 seat, contracts included) in one .all() - ~30 s of the seat's thread on seat 1 (the seat host)
   // (2026-12-14). It starts at the first row opened in the band (the opened_ms index); `+opened_ms` keeps SQLite on the rowid order
@@ -5331,16 +5563,37 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // a one-off market runs on no grid: its window is entry close to the moment its round names
         if (plugin && plugin.manifest.source && plugin.manifest.roundPeriodMs === 0n && c.event) drawnContracts.set(r.h, { c, window: { startMs: c.entryCloseMs, endMs: c.event.resolveAtMs }, source: plugin.manifest.source, outcomes: c.event.outcomes, openedMs: Number(r.at) });
         else if (plugin && isDrawnAttest(plugin.manifest)) { const w = marketWindowOf(c, plugin.manifest); if (w.ok && w.window) drawnContracts.set(r.h, { c, window: w.window, ...(plugin.manifest.source ? { source: plugin.manifest.source, outcomes: plugin.manifest.outcomes } : {}), openedMs: Number(r.at) }); }
+        const d = drawnContracts.get(r.h), deadlineMs = d ? marketDeadlineOf(plugin.manifest, d.c) : null;
+        if (d && deadlineMs !== null && isDrawnAttest(plugin.manifest)) drawnAttestor.awaitEnd({ roundId: fromHex(r.h), game: plugin.name, endMs: Number(d.window.endMs), judgeAtMs: Number(deadlineMs) + SHORTFALL_AFTER_MS, sourced: !!d.source });
       } catch { /* not a drawn round */ }
     }
   } });
   const drawnRows = rowsCatchUp(drawnPage);
   const drawnAttestor = drawnHosted ? new DrawnAttestor({
     store: drawnStore,
+    now: () => Number(round.now()),
+    live: () => !shuttingDown,
+    // kanban #6095: the seats `hold` below hands the attestation to - the drawn attestors and the settlement committee. marketStateOf
+    // persists the deadline VOID, after which holdOutcome keeps an attestation as evidence only
+    unattested: (rid) => {
+      const c = round.contractOf(rid), plugin = c ? attestedOf(c) : null;
+      if (!plugin) return false;
+      const self = toHex(round.pubkey), drawn = roster.attestorsFor(rid), settle = roster.committeeFor(rid, 'settlement');
+      if (![...(drawn.ok ? drawn.attestors : []), ...(settle.ok ? settle.committee : [])].some((e) => toHex(e.pubkey) === self)) return drawn.ok && settle.ok ? false : null;
+      const st = marketStateOf(round, rid, { contract: c, manifest: plugin.manifest, nowMs: round.now() });
+      return st.voided && st.reason === 'deadline';
+    },
+    peerOf: (rid, key) => { const got = roster.attestorsFor(rid); return (got.ok && peerEndpointsOf(got.attestors.filter((e) => toHex(e.pubkey) === key), round.pubkey)[0]) || null; },
     readPrice: () => prices.readPrice(), selfKey: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret),
+    // kanban #5112 (second fix): this seat's own newest feed reading (its 5 s reads of the same venue), taken when a drawn read fails or hangs
+    readLatest: () => { let best = null; for (const v of (prices.readings && prices.readings.values ? prices.readings.values() : [])) if (v && (!best || v.atMs > best.atMs)) best = v; return best; },
+    // kanban #5958: and every reading the feed still holds (its reader thread reads through a held seat thread), to fill a hole in the drawn readings
+    readRecent: () => [...(prices.readings && prices.readings.values ? prices.readings.values() : [])],
     verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } },   // kanban #1487: every peer's word checked before it counts
     db: round.db,   // kanban #1844: its readings kept in the seat's store across a restart (its words through `store`)
     attestorsFor: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? got.attestors.map((e) => toHex(e.pubkey)) : null; },
+    drawFor: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? { keys: got.attestors.map((e) => toHex(e.pubkey)), why: null } : { keys: null, why: got.why }; },
+    log: (m) => console.log(m),
     peersFor: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? peerEndpointsOf(got.attestors, round.pubkey) : []; },
     runSource: sourceHosted ? (source, market, listed) => runSourceOnce(source, market, listed) : null,
     opening: () => { const now = round.now(), out = []; for (const [k, d] of drawnContracts) if (d.source && Number(d.window.startMs) <= now && Number(d.window.endMs) > now) out.push({ roundId: fromHex(k), window: d.window, source: d.source, outcomes: d.outcomes, listed: sourcesOfRound(d.c) }); return out; },   // window: kanban #4595, a start kept only at the opening
@@ -5383,18 +5636,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     },
   }) : null;
   if (drawnAttestor) {
-    // kanban #4734: one read and pass at a time - a slow pass is not piled on by the next tick (sockets and sandbox workers held twice)
-    let drawnPassing = false;
-    const t = setInterval(async () => {
-      if (drawnPassing) return;
-      drawnPassing = true;
-      try {
-        await drawnAttestor.read();
-        try { for (const d of await drawnAttestor.pass()) console.log(`[attest] ${d.round.slice(0, 16)}: outcome ${d.outcome} attested by ${d.signers} of 7 drawn seats, held and handed on`); }
-        catch (e) { console.log(`[attest] pass: ${e.message}`); }
-      } catch (e) { console.log(`[attest] read: ${e.message}`); } finally { drawnPassing = false; }
-    }, 10000);
-    if (t.unref) t.unref();
+    // kanban #4734: one pass at a time - a slow pass is not piled on by the next tick (sockets and sandbox workers held twice)
+    // kanban #5112: and the price read on its own timer (drawnTimers) - it was skipped while a pass ran, so a slow pass left gaps over
+    // READ_GAP_MS in this seat's readings and the seat signed no Up or Down window
+    drawnTimers(drawnAttestor, { everyMs: 10000, log: (m) => console.log(m) });
   }
   // RESERVE SEATS (§5A.7): ARENA_SEATING=1 - each role draws 9 for 7 seats, the drawn sign PRESENT before
   // start - 120 s, the seated sign one SEATING certificate, and a round takes entries only with it (seating-agent.js)
@@ -5457,7 +5702,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   if (departureScan.unref) departureScan.unref();
   const emergencyPull = setInterval(() => { pullEmergencies().catch(() => {}); pullDepartures().catch(() => {}); }, 600000);
   if (emergencyPull.unref) emergencyPull.unref();
-  const emergencyFirstPull = setTimeout(() => { pullEmergencies().catch(() => {}); pullDepartures().catch(() => {}); scanDepartureChain(); }, 30000);
+  // kanban #5830: ARENA_FIRST_PULL_MS (regtest, devnet) sets the first pull's 30 s
+  const firstPullMs = /^\d{3,6}$/.test(process.env.ARENA_FIRST_PULL_MS || '') ? Number(process.env.ARENA_FIRST_PULL_MS) : 30000;
+  const emergencyFirstPull = setTimeout(() => { pullEmergencies().catch(() => {}); pullDepartures().catch(() => {}); scanDepartureChain(); }, firstPullMs);
   if (emergencyFirstPull.unref) emergencyFirstPull.unref();
   const holdsOfRound = (rid, contract) => roster.slashHoldsFor(rid, { posted: contract });
   // kanban #4593: the silent-member grace after seating_close (default SILENT_AFTER_MS, 75 s); ARENA_SILENT_AFTER_MS sets it (every seat of a draw alike)
@@ -5744,6 +5991,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     for (const role of ['game', 'settlement']) for (const u of committeePeers(rid, role).peers) out.add(u);   // kept at seating when the roster cannot say (kanban #735)
     return [...out];
   }
+  // WHICH SIGNER NODE EACH ANSWERING ADDRESS IS (kanban #6091): the one whose census or announced address it is; else - the operator's own list
+  // may reach a seat elsewhere - the key it proves at /identity, and that only while the key's own address gave no answer: a box can pass the
+  // question on to a seat (#3585)
+  async function auditVoters(rid, bases) {
+    const at = bases.map((u) => committeeKeyAt(rid, 'settlement', u) || committeeKeyAt(rid, 'game', u));
+    const heard = new Set(at);
+    return Promise.all(at.map(async (key, i) => {
+      if (key) return key;
+      const proven = await provenNodeKey(bases[i]);
+      return heard.has(proven) ? null : proven;
+    }));
+  }
   // THE ENTRIES AN AUDIT IS OVER: every entry of the round but one void at the door (§15), which has no run to agree on
   const auditEntries = (rid) => round.entriesOf(rid).filter((e) => !round.entryVoid(e.entryId));
   const auditTickCache = new Map();   // round:t -> Promise(tick hash) (kanban #1383)
@@ -5953,7 +6212,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return out;
   };
   const auditEarned = new Map();      // round hex -> msat this node was paid as its auditor, read once (kanban #1002)
-  const auditNet = auditorNet({ seatsFor: auditSeats, committeeFor: committeeOfRound, contractOf: contractOfRound, secret: round.identity.secret,
+  const auditNet = auditorNet({ seatsFor: auditSeats, votersFor: auditVoters, committeeFor: committeeOfRound, contractOf: contractOfRound, secret: round.identity.secret,
       check: (rid, eid, bundle, signed, given) => verifier.checkObjection(rid, eid, bundle, signed, given),
       buildBundle: buildObjectionBundle, decodeEntry: decodeEntryContract, entryIdOf: entryIdOfContract, agreedRunsOf,
       decodeResult: (b) => { const r = decodePlayerResult(splitSignedResult(b).body); return { result: r, runId: runIdOf(r) }; },
@@ -6667,7 +6926,6 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const begunAtMs = Number(round.now());   // kanban #4082: a run begun past its round's cut-off attempts for LATE_RUN_MS, then ends
     let tries = 0, waitMs = CLAIM_KEY_EVERY_MS, had = -1;
     const attempt = async () => {
-      if (shuttingDown) { claimKeyRuns.delete(key); return; }
       let said;
       // the threshold of the round's settlement slots, not of how many nodes it names (kanban #675)
       try { said = await dkg.run(signerNodes, peersOf(), { needed: roundThreshold(contract.settlementSlots), ...claimKeyTiming(contract, begunAtMs) }); } catch (e) { said = { ok: false, why: e.message }; }
@@ -6693,10 +6951,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return;
       }
       ({ waitMs, had } = runAgainIn(said, { waitMs, had, everyMs: CLAIM_KEY_EVERY_MS, maxMs: CLAIM_KEY_MAX_WAIT_MS }));
-      const t = setTimeout(attempt, waitMs);
-      if (t.unref) t.unref();
+      later();
     };
-    attempt();
+    const run = timerPass('claim key run', attempt, { threw: () => { waitMs = Math.min(waitMs * 2, CLAIM_KEY_MAX_WAIT_MS); later(); }, of: () => toHex(rid) });
+    const later = () => { const t = setTimeout(run, waitMs); if (t.unref) t.unref(); };
+    run();
     return true;   // kanban #4473: a run started (claimKeyAgain logs only then)
   }
   /**
@@ -7049,7 +7308,6 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     };
     tick();
   }
-  let shuttingDown = false;
   // THE CENSUS KEY (5A.3B, kanban #972): the chain scan, then this node's side of a run, one pass at a time. Off on a network that names no first height (census-key-chain.js).
   const censusKeyRun = censusKey ? createCensusKeyRun({ store: new CensusKeyStore(round.db), network: censusKey.network, networkId: censusKey.networkId, key: round.identity.pubkey,
     secret: round.identity.secret, firstHeight: censusKey.firstHeight, foundingWindow: censusKey.foundingWindow, censusConfirmations: censusKey.censusConfirmations, tipHeight: censusKey.tipHeight,
@@ -7077,12 +7335,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (noQuorumWatched.has(key) || round.noQuorum(entryId) || round.entryVoid(entryId)) continue;
       const f = resultFinality(round, rid, entryId);
       if (!f.noQuorumRerun) continue;
-      noQuorumWatched.add(key);
-      if (noQuorumWatched.size > 4096) noQuorumWatched.delete(noQuorumWatched.values().next().value);
-      console.log(`[close] ${key.slice(0, 16)} ${f.state}: ${String(f.why).slice(0, 200)}`);
       watchRerun(rid, entryId, { everyMs: finality.everyMs ?? 10000 });
+      noQuorumWatched.add(key);   // after it: a store read that throws in there leaves the entry to the next pass (kanban #6124)
+      console.log(`[close] ${key.slice(0, 16)} ${f.state}: ${String(f.why).slice(0, 200)}`);
+      if (noQuorumWatched.size > 4096) noQuorumWatched.delete(noQuorumWatched.values().next().value);
     }
   }
+  // A PASS THAT FAILS EVERY TIME IS SAID ONCE per round and reason (kanban #6124)
+  const failuresSaid = new Set();
+  const sayFailed = (rid, e) => {
+    const line = `[verify] ${toHex(rid).slice(0, 16)} ${e.message}`;
+    if (failuresSaid.has(line)) return;
+    failuresSaid.add(line);
+    if (failuresSaid.size > 4096) failuresSaid.delete(failuresSaid.values().next().value);
+    console.error(line);
+  };
+  const runAgain = closesRunAgain(finality);   // a watch's close is known by its watch, one that threw before its watch by its round: neither ends the other's wait
+  const tryClose = (rid, closed) => settleTheStakes(rid, closed).catch((e) => ({ ok: false, why: e.message, threw: e }));
   function watchFinality(roundIdBytes, closed, money) {
     const row = round.get(roundIdBytes);
     if (!row) return;
@@ -7113,33 +7382,24 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     for (const r of (closed && closed.replayed) || [])
       if (r && r.decided && r.entryId) holding(roundIdBytes, r.entryId, { why: r.why, decided: r.decided });
     let latest = money;
+    let stood = !money?.threw;   // one close of the round has returned: its watch goes on, however long a later one fails
     const isFinal = (eid) => gathered.some((g) => g && g.ok && g.final && toHex(g.entryId) === toHex(eid));
     // NO HOLD SETTLE, NO POOL TABLE, NO POOL PAYOUT TO BE SHORT OF (§23.6, RULED 2026-09-22 22:59). Three
     // checks stood here - a settle action left HELD, a payout table short of agreement, a queued payout not
     // seen paid - and all three read what the hold-invoice close used to return. A lock round's close
     // returns none of it: its money moves in the one settlement, which has its own recovery below.
     const waitingOn = () => (latest && latest.waiting) || [];
-    // A WINDOW THAT HAS CLOSED runs the close logic once for that run and that close, not on every tick after it
-    // (ORDER-2116: past the window a run short only of its peers' FINAL signatures kept it running each tick).
-    const dueDone = new Set();
-    const dueNow = () => waitingOn().filter((w) => w.closesAtMs !== null && round.now() >= w.closesAtMs)
-      .map((w) => `${w.entryId}:${w.closesAtMs}`);
-    const windowDue = () => dueNow().some((k) => !dueDone.has(k));
-    // A RUN THE LAST PASS LEFT WAITING THAT IS FINAL NOW - its FINAL signatures came in by POST between ticks, so no
-    // gather here turned it - runs the close logic, which settles it.
-    const finalSince = () => waitingOn().some((w) => {
-      try { return resultFinality(round, roundIdBytes, Uint8Array.from(Buffer.from(w.entryId, 'hex'))).state === FINAL; }
-      catch { return false; }
-    });
+    let closedAtMs = round.now();
+    // SOMETHING CHANGED SINCE THE LAST CLOSE, whoever moved it and whenever (kanban #6022): a run it left open reads otherwise now - FINAL by
+    // signatures POSTed between ticks or while the close ran, §13C's outcome written, a second objection, its window closed (once: ORDER-2116).
+    // A close that did not get to read the runs - it threw, or the no-quorum rule is still to decide one (path 3: measured, the watch stopped
+    // with "still to decide", no signer node settled) - is due again.
+    const moved = () => !latest?.read || latest.read.some((x) => openReading(round, roundIdBytes, x.entryId) !== x.was);
     // A run whose transcript is not posted yet: the close logic runs again,
     // which posts and gathers the signer nodes' postings (P2).
     const unposted = () => waitingOn().some((w) => w.published === false);
     // A SUSPENDED RUN: the close logic runs again, which re-runs and gathers (13A).
     const suspendedShort = () => !!(latest && (latest.suspended || []).length);
-    // A NO-QUORUM DECISION STILL TO COME (path 3): the money waits for it, so the
-    // watch keeps asking until it lands and the table can hold the FORFEIT.
-    // Measured before: the watch stopped with "still to decide", no signer node settled.
-    const pendingShort = () => !!(latest && latest.pendingNoQuorum && latest.pendingNoQuorum.length);
     // A RUN AGREED 2 OF 2 BUT NOT FINAL HERE YET - the other signer node's posting or
     // its window still pending - is short too, past the window as inside it
     // (M3.3-34). Measured: a signer node that signed after the window stopped here with
@@ -7153,11 +7413,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // 2026-10-01 on the free series pair). A run posted and signed FINAL here, short only of its peers' FINAL signatures,
     // is gathered by gatherFinal on every tick below; running the whole close for it again - its postings re-checked, its
     // committee drawn again - held each node's loop 60-80 s at a time over 43 such rounds, so neither node answered the
-    // other's GET /final-sig and none of them ever became FINAL. A FINAL that lands still runs it (`turned`).
+    // other's GET /final-sig and none of them ever became FINAL. A FINAL that lands still runs it (`moved`).
+    // §13C's VOID OR FORFEIT WAITS FOR NO POSTING (kanban #6022: 8 rounds closed days ago ran the whole close every minute): a seat past the re-run
+    // window's grace reads it and writes nothing. Its peers are still asked, below: one not reached yet may hold the agreed re-run.
+    const ruled = (state) => state === 'VOID' || state === 'FORFEIT';
     const postingShort = () => stored.some((r) => {
       if (decidedHere(r.entryId)) return false;
       const f = resultFinality(round, roundIdBytes, r.entryId);
-      return f.state !== 'FINAL' && f.published !== true;
+      return f.state !== 'FINAL' && !ruled(f.state) && f.published !== true;
     });
     // closesAtMs is on the round's clock and `until` on this watch's, so the
     // distance is carried across rather than the number.
@@ -7165,8 +7428,34 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       for (const w of waitingOn())
         if (w.closesAtMs !== null) until = Math.max(until, Date.now() + (w.closesAtMs - round.now()) + windowMs);
     };
-    let timer = null;
-    const tick = async () => timed(`finality ${toHex(roundIdBytes).slice(0, 8)}`, () => ticked(), { over: 100 });
+    let timer = null, passing = false, woken = false;
+    const passIn = (ms) => { timer = setTimeout(tick, ms); finalityTimers.add(timer); };
+    const watch = {   // its close, when it threw
+      name: toHex(roundIdBytes).slice(0, 16),
+      run: () => {
+        if (passing) { woken = true; return; }
+        clearTimeout(timer);
+        finalityTimers.delete(timer);
+        passIn(0);
+      },
+    };
+    let turned = false;   // a run gathered FINAL that no close has read yet: kept when a pass fails before its close
+    // THE WATCH ENDS ONLY WHERE `ticked` SAYS SO (kanban #6124): one store read that threw in a pass ended the watch, and the process with it
+    const tick = async () => {
+      finalityTimers.delete(timer);
+      passing = true;
+      woken = false;
+      const was = every;
+      let over = false;
+      try { over = await timed(`finality ${toHex(roundIdBytes).slice(0, 8)}`, () => ticked(), { over: 100 }); }
+      catch (e) {
+        if (!shuttingDown) sayFailed(roundIdBytes, e);
+        if (Date.now() >= until) every = Math.min(was * 2, maxEveryMs);   // past the window, wherever in the pass it threw
+      }
+      passing = false;
+      if (over || shuttingDown) return;
+      passIn(woken ? 0 : every);
+    };
 
     // ONE ENTRY, THEN LET THE SERVER BREATHE (2026-09-18 22:5x, measured on the Daily). Each entry's close work
     // holds the loop for its own synchronous share - 381 ms at the median, 1318 ms at the worst - and this watch ran
@@ -7176,8 +7465,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // a queued request gets its turn between entries.
     const breathe = () => new Promise((go) => setImmediate(go));
 
+    /** One pass. True once nothing is left to watch. */
     const ticked = async () => {
-      finalityTimers.delete(timer);
       if (shuttingDown) return;
       stretch();
       watchNoQuorum(roundIdBytes);
@@ -7186,27 +7475,29 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let r;
         try { r = await verifier.retryClose(roundIdBytes, u.entryId); } catch (e) { r = { stored: false, why: e.message }; }
         if (shuttingDown) return;
+        // OFF THE LIST BEFORE THE HOLD IS WRITTEN, which may throw: signed here, the run is never answered `stored` again (kanban #6124)
+        if (r && (r.decided || r.stored)) unsigned.splice(unsigned.indexOf(u), 1);
+        if (r && r.stored && !r.decided) {
+          stored.push(r);
+          const at = closed.replayed.findIndex((x) => x && toHex(x.entryId) === toHex(u.entryId));
+          if (at >= 0) closed.replayed[at] = r;
+        }
         const s = holding(roundIdBytes, u.entryId, { why: r && r.stored ? `signed ${r.outcome}/${r.score}` : r && r.why,
           tried: true, signed: !!(r && r.stored), decided: r && r.decided ? r.decided : null });
         if (r && r.decided) {
           // §13C, AFTER THE RESULT WINDOW: no quorum, and the outcome is decided
           // here (VOID, or FORFEIT on proven equivocation) - asked no more.
-          unsigned.splice(unsigned.indexOf(u), 1);
           console.log(`[close] ${toHex(u.entryId).slice(0, 16)} ${r.decided} after ${s.attempts} attempt(s): ${String(r.why).slice(0, 140)}`);
         } else if (r && r.stored) {
-          unsigned.splice(unsigned.indexOf(u), 1);
-          stored.push(r);
-          const at = closed.replayed.findIndex((x) => x && toHex(x.entryId) === toHex(u.entryId));
-          if (at >= 0) closed.replayed[at] = r;
           console.log(`[close] ${toHex(u.entryId).slice(0, 16)} signed ${r.outcome}/${r.score} after ${s.attempts} attempt(s)`);
         } else if (s.attempts === 1 || s.attempts % 30 === 0) {
           console.log(`[close] ${toHex(u.entryId).slice(0, 16)} HOLDING (attempt ${s.attempts}): ${String(r && r.why).slice(0, 140)}`);
         }
       }
       const short = stored.filter((r) => !isFinal(r.entryId) && !decidedHere(r.entryId));
-      if (!short.length && !unsigned.length && !waitingOn().length && !suspendedShort()
-        && !notFinalYet() && !pendingShort()) return;
-      if (Date.now() >= until && (unsigned.length || short.length || notFinalYet() || pendingShort())) {
+      if (!turned && !short.length && !unsigned.length && !waitingOn().length && !suspendedShort()
+        && !notFinalYet() && !moved()) return true;
+      if (Date.now() >= until && (turned || unsigned.length || short.length || notFinalYet() || moved())) {
         // THE WINDOW IS FOR OBJECTIONS, NOT FOR ABANDONING 2 OF 2 (M3.3-34).
         // Measured before: the watch stopped here, and a signer node whose peer came
         // back after it never signed and never gathered - stuck at 1 of 2. A
@@ -7221,11 +7512,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         console.log(`[verify] ${toHex(roundIdBytes).slice(0, 16)} the objection window passed with `
           + `${short.length} run(s) short of final`
           + `${waitingOn().length ? ' and a run still inside its objection window' : ''}`);
-        return;
+        return true;
       }
-      let turned = false;
+      const ruledRuns = [];
       for (const r of short) {
         await breathe();
+        if (shuttingDown) return;
         let g;
         try { g = await verifier.gather(roundIdBytes, r.entryId); } catch { continue; }
         const at = gathered.findIndex((x) => x && toHex(x.entryId) === toHex(r.entryId));
@@ -7236,36 +7528,49 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         else if (g && g.ok) {
           let d = null;
           try { d = await verifier.shortPastWindow(roundIdBytes, r.entryId, g); } catch { d = null; }
-          if (d && d.decided) {
-            turned = true;
-            console.log(`[close] ${toHex(r.entryId).slice(0, 16)} ${d.decided}: ${String(d.why).slice(0, 160)}`);
-          }
+          if (d && d.decided) console.log(`[close] ${toHex(r.entryId).slice(0, 16)} ${d.decided}: ${String(d.why).slice(0, 160)}`);
         }
       }
       // AND THE SEATS' FINAL SIGNATURES (§13A, WINDOW-10-SPEC): every signed run not FINAL here yet, once this seat may sign.
       for (const r of stored) {
+        if (shuttingDown) return;
         if (decidedHere(r.entryId)) continue;
         await breathe();
+        if (shuttingDown) return;
         let was = null;
         let standing = null;
         try { standing = resultFinality(round, roundIdBytes, r.entryId); was = standing.state; } catch { continue; }
         if (was === FINAL) { try { await fileLateObjection(roundIdBytes, r.entryId, standing); } catch (e) { console.error(`[slash] ${e.message}`); } continue; }
-        try { if (await gatherFinal(roundIdBytes, r.entryId)) turned = true; } catch (e) { console.error(`[final] ${e.message}`); }
+        try { await gatherFinal(roundIdBytes, r.entryId); } catch (e) { console.error(`[final] ${e.message}`); }
+        if (pastWindow && isFinal(r.entryId) && ruled(was)) ruledRuns.push(r.entryId);
       }
       if (shuttingDown) return;
-      if (turned || windowDue() || finalSince() || unposted() || suspendedShort() || pendingShort()
-        || (pastWindow && postingShort())) {
-        for (const k of dueNow()) dueDone.add(k);
-        stakes = settleTheStakes(roundIdBytes, { replayed: closed.replayed, gathered })
-          .catch((e) => { console.error(`[verify] ${e.message}`); return { ok: false, why: e.message }; });
+      let closeDue = turned || moved() || unposted() || suspendedShort() || (pastWindow && postingShort())
+        || round.now() - closedAtMs >= CLOSE_AGAIN_MS;
+      const held = runAgain.waits(watch);
+      // A RULED RUN'S PEERS ARE ASKED HERE ONLY WHEN NO CLOSE RUNS, which asks them itself, and after every other run's FINAL check above
+      if ((!closeDue || held) && ruledRuns.length) {
+        for (const eid of ruledRuns) {
+          await breathe();
+          if (shuttingDown) return;
+          try { await rerunAndFile(roundIdBytes, eid); } catch (e) { console.error(`[rerun] ${e.message}`); }
+          if (shuttingDown) return;
+        }
+        closeDue = moved();
+      }
+      if (closeDue && !held) {
+        closedAtMs = round.now();
+        turned = false;
+        stakes = tryClose(roundIdBytes, { replayed: closed.replayed, gathered });
         latest = await stakes;
+        if (!latest.threw) {
+          stood = true;
+          runAgain.returned(watch);
+        } else if (!runAgain.failed(watch, latest.threw, { ...watch, stays: stood })) return true;
       }
-      if (shuttingDown) return;
-      timer = setTimeout(tick, every);
-      finalityTimers.add(timer);
     };
-    timer = setTimeout(tick, everyMs);
-    finalityTimers.add(timer);
+    passIn(everyMs);
+    if (money?.threw) runAgain.failed(watch, money.threw, watch);
   }
 
   /**
@@ -7284,6 +7589,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   let headToHeadReadyGo = () => {};
   const headToHeadReadyAt = new Promise((go) => { headToHeadReadyGo = go; });
   const closingNow = new Map();
+  // the rounds whose close logic runs or ran here and did not throw, until the start's walk is over: walked again, it passes over them (kanban #6881)
+  let closedHere = new Set();
   // THE ROUNDS WHOSE MEMBERS THIS SEAT'S CLOSE HAS LEARNED (kanban #2295): only these are signed by verifier.retry / retryClose for a
   // head-to-head round - a player's checkpoint receipt over /play no longer signs a round this seat is short of (#1755, #1071)
   const membersSettled = new Set();
@@ -7295,6 +7602,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // any measured (the measured spread: 2.7 s against a 2 s lead, 1.35x): a handout is taken only with more than H2H_HANDOUT_LEAD_MS left. This is the guard
   // that stands for a player whose clock runs slow - every page guard reads the player's own Date.now(), this one the seat's clock.
   const H2H_HANDOUT_LEAD_MS = Math.ceil(Number(h2hHandoutLeadMs) * 3 / 2);
+  // A CLOSE THAT THREW BEFORE ITS WATCH STOOD IS RUN AGAIN FROM ITS START (kanban #6116), as a restart would run it: one result per seat and entry is
+  // kept, and nothing is settled before `settleTheStakes`, whose own throw leaves the round to the watch.
   function afterClose(roundIdBytes) {
     const key = toHex(roundIdBytes);
     const running = closingNow.get(key);
@@ -7302,6 +7611,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const p = (headToHeadReady ? closeLogic(roundIdBytes) : headToHeadReadyAt.then(() => closeLogic(roundIdBytes)))
       .finally(() => { if (closingNow.get(key) === p) closingNow.delete(key); });
     closingNow.set(key, p);
+    closedHere?.add(key);
+    if (closedHere?.size > 20000) closedHere.delete(closedHere.values().next().value);
     stakes = p;
     return p;
   }
@@ -7320,21 +7631,37 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // memory, so a seat that restarted before it ran never handed them; this runs at every close, a resumed one too
     pullPickLocks(roundIdBytes).catch((e) => console.error(`[entry] ${e.message}`));
     // A HEAD-TO-HEAD SEAT FIRST LEARNS WHO IS IN THE ROUND (kanban #1071), and with a wait that ran out it signs nothing
-    // - and with a throw too (kanban #1755): members not known is never 'known', so this seat never decides the round alone
-    const h2h = headToHeadReady ? headToHeadRound(roundIdBytes) : null;
-    return (h2h ? membersKnown(roundIdBytes, h2h).catch((e) => { console.error(`[entry] ${e.message}`); return false; }) : Promise.resolve(true))
-      .then((known) => { if (h2h && known === true) membersSettled.add(toHex(roundIdBytes)); return known; })
+    // - and with a throw too (kanban #1755): members not known is never 'known', so this seat never decides the round alone; it asks again
+    // until the result window ends (kanban #6116)
+    return Promise.resolve().then(async () => {
+      const h2h = headToHeadReady ? headToHeadRound(roundIdBytes) : null;
+      if (!h2h) return true;
+      const known = await membersKnown(roundIdBytes, h2h).catch((e) => {
+        if (BigInt(round.now()) < BigInt(windowsOf(h2h).finalAfterMs)) throw e;
+        console.error(`[entry] ${e.message}`);
+        return false;
+      });
+      if (known === true) membersSettled.add(toHex(roundIdBytes));
+      return known;
+    })
       .then((known) => (known ? timed(`close ${toHex(roundIdBytes).slice(0, 8)} settleRound`, () => verifier.settleRound(roundIdBytes)) : null))
       .then(async (closed) => {
         if (!closed) return { ok: false, why: 'this seat could not learn who is in the round: it signs nothing for it' };
         // A daemon taken away while it replayed acts on nothing afterwards.
         if (shuttingDown) return { ok: false, why: 'this node was shut down before its close logic ran' };
         const money = await timed(`close ${toHex(roundIdBytes).slice(0, 8)} settleTheStakes`,
-          () => settleTheStakes(roundIdBytes, closed));
+          () => tryClose(roundIdBytes, closed));
+        if (shuttingDown) return money;
         watchFinality(roundIdBytes, closed, money);
         return money;
       })
-      .catch((e) => { console.error(`[verify] ${e.message}`); return { ok: false, why: e.message }; });
+      .then((money) => { runAgain.returned(toHex(roundIdBytes), money.threw); return money; })
+      .catch((e) => {
+        const key = toHex(roundIdBytes);
+        closedHere?.delete(key);
+        runAgain.failed(key, e, { name: key.slice(0, 16), run: () => afterClose(roundIdBytes) });
+        return { ok: false, why: e.message };
+      });
   }
 
   async function settleTheStakes(roundIdBytes, closed) {
@@ -7405,7 +7732,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (pendingNoQuorum.length)
       return { ok: false, why: `no stake moves while the no-quorum rule is still to decide ${pendingNoQuorum.length} entry(ies)`,
         waiting: [], suspended: [], pendingNoQuorum };
-    if (!entries.length) return { ok: true, actions: [], why: 'that round produced no result to pay on' };
+    // WHAT THE FINALITY WATCH COMPARES AGAINST (kanban #6022): every run of the round still open, read BEFORE anything is decided on it below
+    const read = round.entriesOf(roundIdBytes).map(({ entryId }) => ({ entryId, was: openReading(round, roundIdBytes, entryId) })).filter((x) => x.was);
+    if (!entries.length) return { ok: true, actions: [], why: 'that round produced no result to pay on', read };
 
     // ONE PLACE DECIDES WHETHER A RUN IS FINAL, and the same answer is both
     // handed down and reported. Two - a predicate for the money and a list for
@@ -7475,7 +7804,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // `ok: false` IS THE FINALITY WATCH'S SIGNAL TO KEEP GOING, as it always was on this path - a
     // lock round is settled by `settlements.settle` above, in its federation, not by this return.
     return { ok: false, why: 'a round settles in its federation: this node holds no invoice to act on',
-      waiting, suspended, lockSettled };
+      waiting, suspended, lockSettled, read };
   }
 
   // NO POOL PAYOUT TO RECONCILE OR SWEEP ON START (§23.6; RULED 2026-09-25). A committee pool output on chain, its
@@ -7591,8 +7920,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     };
     return { check, afterBackfill };
   };
-  const resumingCloses = Promise.resolve([]).then(async (already) => {
+  // A READ THAT THROWS ENDS NO WALK (kanban #6881): the round it threw at is looked at again, the others go on, and a walk whose list itself did
+  // not read through is walked again without the rounds already decided - each time after twice the wait, up to an hour.
+  const resumingCloses = Promise.resolve().then(async () => {
     const picked = [], lapsed = [];
+    let again = [];   // { rid, key }: a read threw at them
     // PAGE BY PAGE, AND THE LOOP LET GO BETWEEN PAGES (kanban #3238): all closed rounds read at once took a seat's heap to 1.3 GB and its
     // malloc to 1.5 GB at start (round.js eachClosedRound)
     const self = toHex(round.pubkey);
@@ -7601,27 +7933,41 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const mark = round.startMark(RESUME_MARK);
     const kept = mark && Number.isSafeInteger(mark.closedBefore) && Array.isArray(mark.picked) ? mark : null;
     const keptLapsed = kept && Array.isArray(kept.lapsed) ? kept.lapsed.filter((h) => /^[0-9a-f]{64}$/.test(String(h))).map(fromHex) : [];
-    const walk = kept ? (function* () { yield* keptLapsed; yield* round.closedToResume(kept); })() : round.eachClosedRound();
-    const lapses = lapseCheck(walkStart);
+    const closed = function* () { if (kept) { yield* keptLapsed; yield* round.closedToResume(kept); } else yield* round.eachClosedRound(); };
+    let lapses = null;
     // THE ROUNDS THAT WAIT ON THE BACKFILL ARE DECIDED AT THE WALK'S END (kanban #4784): the walk is serial, and a paying head-to-head round
     // behind such a round waited with it past its result window (#3811 below). The other rounds keep their order and timing
-    const undecided = [];
     const rerun = async (rid, key, runs) => {
       console.log(`[close] ${key.slice(0, 16)} closed with ${runs} run(s) short of final here: running its close logic again`);
       picked.push(key);
       await afterClose(rid);
     };
-    // a round can come twice only from a kept mark (picked, then closed since): those few are told apart; a whole walk keeps no set
-    const walked = kept ? new Set() : null;
-    let slice = Date.now(), whole = true, read = 0;
-    for (const rid of walk) {
-      if (shuttingDown) { whole = false; break; }
-      if (Date.now() - slice >= RESUME_SLICE_MS) { await new Promise((r) => setImmediate(r)); slice = Date.now(); }
-      const key = toHex(rid);
-      if (walked) { if (walked.has(key)) continue; walked.add(key); }
-      read++;
-      if ((already || []).includes(key)) continue;
-      if (!round.signerNodes(rid).some((s) => toHex(s) === self)) continue;
+    // a round can come twice from a kept mark (picked, then closed since) and from a list walked again: a whole walk keeps only the decided ones
+    const seen = new Set();
+    let slice = Date.now(), whole = false, read = 0;
+    const unseen = function* () {
+      for (const rid of closed()) {
+        const key = toHex(rid);
+        if (seen.has(key)) continue;
+        if (kept) seen.add(key);
+        read++;
+        yield { rid, key };
+      }
+    };
+    const missed = (rounds, e) => {
+      timerFailed('the start\'s walk', e, rounds[0]?.key);
+      for (const { rid, key } of rounds) { seen.add(key); again.push({ rid, key }); }
+    };
+    // WALKED AGAIN, A ROUND CLOSED HERE MEANWHILE IS NOT RUN A SECOND TIME: its close logic ran and its watch stands. It is still picked for the next start
+    let walks = 0;
+    const ranHere = (key) => {
+      if (walks < 2 || !closedHere.has(key)) return false;
+      seen.add(key);
+      picked.push(key);
+      return true;
+    };
+    const look = async (rid, key, undecided) => {
+      if (!round.signerNodes(rid).some((s) => toHex(s) === self)) return;
       const held = round.entriesOf(rid);
       const short = held.filter(({ entryId }) => !voidStands(rid, entryId) && !round.noQuorum(entryId)
         && resultFinality(round, rid, entryId).state !== 'FINAL');
@@ -7633,35 +7979,69 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!headToHeadReady) await headToHeadReadyAt;
         let inWindow = false;
         try { const c = headToHeadRound(rid); inWindow = !!c && c.stakeMsat !== 0n && BigInt(round.now()) < BigInt(windowsOf(c).finalAfterMs); } catch { inWindow = false; }
-        if (inWindow) {
+        if (inWindow && !ranHere(key)) {
           console.log(`[close] ${key.slice(0, 16)} closed with no entry held inside its result window: running its close logic again (kanban #3811)`);
+          seen.add(key);
           picked.push(key);
           afterClose(rid);
         }
-        continue;
+        return;
       }
-      if (!short.length) continue;
+      if (!short.length || ranHere(key)) return;
       const gone = await lapses.check(rid, held);
-      if (shuttingDown) { whole = false; break; }   // kanban #4784: a closed server's walk keeps no mark and runs no close
-      if (gone === null) { undecided.push({ rid, key, runs: short.length }); continue; }
-      if (gone) { lapsed.push(key); continue; }
-      await rerun(rid, key, short.length);
-    }
-    if (whole && undecided.length) {
-      const gone = shuttingDown ? null : await lapses.afterBackfill(undecided.map((u) => u.rid));   // null: the server closed
-      if (!gone) whole = false;
-      else for (const [i, { rid, key, runs }] of undecided.entries()) {
-        if (shuttingDown) { whole = false; break; }
-        if (gone[i]) lapsed.push(key); else await rerun(rid, key, runs);
+      if (shuttingDown) return;   // kanban #4784: a closed server's walk keeps no mark and runs no close
+      seen.add(key);
+      if (gone === null) undecided.push({ rid, key, runs: short.length });
+      else if (gone) lapsed.push(key);
+      else await rerun(rid, key, short.length);
+    };
+    /** The rounds looked at, one after the other; true once their list was read to its end. */
+    const lookAt = async (rounds) => {
+      const undecided = [];
+      let ended = false;
+      try {
+        for (const { rid, key } of rounds) {
+          if (shuttingDown) return false;
+          if (Date.now() - slice >= RESUME_SLICE_MS) { await new Promise((r) => setImmediate(r)); slice = Date.now(); }
+          try { await look(rid, key, undecided); } catch (e) { missed([{ rid, key }], e); }
+        }
+        ended = true;
+      } catch (e) { timerFailed('the start\'s walk', e); }
+      if (undecided.length && !shuttingDown) {
+        try {
+          const gone = await lapses.afterBackfill(undecided.map((u) => u.rid));   // null: the server closed
+          while (gone && undecided.length && !shuttingDown) {
+            const { rid, key, runs } = undecided.shift();
+            if (gone.shift()) lapsed.push(key); else await rerun(rid, key, runs);
+          }
+        } catch (e) { missed(undecided, e); }
       }
-    }
-    console.log(`[close] the start's walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked, ${lapsed.length} lapsed${whole ? '' : ', stopped by the shutdown'}`);
-    if (whole && !shuttingDown) {
-      const closedBefore = Math.max(kept ? kept.closedBefore : 0, walkStart - RESUME_LAG_MS);
-      try { round.putStartMark(RESUME_MARK, { closedBefore, picked, lapsed }); } catch (e) { console.error(`[close] the walk's mark was not kept: ${e.message}`); }
-    }
-    return picked;
-  }).catch((e) => { console.error(`[close] ${e.message}`); return []; });
+      return ended && !shuttingDown;
+    };
+    let waitMs = finality.maxEveryMs ?? 5000;
+    const walkOn = timerPass('the start\'s walk', async () => {
+      try {
+        walks++;
+        lapses ??= lapseCheck(walkStart);
+        const rounds = again;
+        again = [];
+        await lookAt(rounds);
+        if (whole) return;
+        whole = await lookAt(unseen());
+        console.log(`[close] the start's walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked, ${lapsed.length} lapsed${again.length ? `, ${again.length} to look at again` : ''}${whole ? '' : shuttingDown ? ', stopped by the shutdown' : ', not to its end: walked again'}`);
+        if (!whole) return;
+        const closedBefore = Math.max(kept ? kept.closedBefore : 0, walkStart - RESUME_LAG_MS);
+        // a round to look at again is picked for the next start: this one may end before it is decided
+        try { round.putStartMark(RESUME_MARK, { closedBefore, picked: [...picked, ...again.map((r) => r.key)], lapsed }); } catch (e) { console.error(`[close] the walk's mark was not kept: ${e.message}`); }
+      } finally {
+        if (!shuttingDown && (!whole || again.length)) {
+          setTimeout(walkOn, waitMs).unref();
+          waitMs = Math.min(waitMs * 2, 3600000);
+        } else closedHere = null;   // no walk comes after this one
+      }
+    });
+    await walkOn();
+  });
 
   // AND EVERY LOCK SETTLEMENT THIS SIGNER NODE WAS INSIDE (W6, 2026-09-15). Measured before: the
   // start above runs a close again only for a round with a run short of FINAL, and a lock
@@ -7682,23 +8062,28 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // AN ATTESTED ROUND HELD BEFORE A RESTART is settled once final by the same sweep (§0A.7a slice 2)
   const attestedBoot = setTimeout(() => settleAttestedSoon(), 1000);
   if (attestedBoot.unref) attestedBoot.unref();
-  const settleRecoverTimer = setInterval(() => {
+  const recoverPass = timerPass('settlement recovery', () => {
     // AND A FEDERATION'S OR A LATE ENTRY'S ROW THIS SIGNER NODE WAS INSIDE (kanban #1172): asked of its own federation as the round's row is
-    if (!shuttingDown && (round.lockSettlementsIn(SUBMITTING).length || round.fedLockSettlementsIn(SUBMITTING).length || round.lateLockSettlementsIn(SUBMITTING).length)) recoverSettlements();
-    // AND A CLOSED LOCK ROUND NOBODY SETTLED (kanban #803): no other path reaches one after its close
-    if (!shuttingDown) settlements.retryUnsettled()
-      .then((done) => { for (const d of done) console.log(`[settle] ${d.round.slice(0, 16)} unsettled, asked again: ${d.state || (d.ok ? 'ok' : 'refused')} - ${d.why.slice(0, 200)}`); })
-      .catch((e) => console.error(`[settle] ${e.message}`));
-  }, finality.maxEveryMs ?? 60000);
+    if (round.lockSettlementsIn(SUBMITTING).length || round.fedLockSettlementsIn(SUBMITTING).length || round.lateLockSettlementsIn(SUBMITTING).length) recoverSettlements();
+  });
+  // AND A CLOSED LOCK ROUND NOBODY SETTLED (kanban #803): no other path reaches one after its close
+  const unsettledPass = timerPass('unsettled rounds', () => settlements.retryUnsettled()
+    .then((done) => { for (const d of done) console.log(`[settle] ${d.round.slice(0, 16)} unsettled, asked again: ${d.state || (d.ok ? 'ok' : 'refused')} - ${d.why.slice(0, 200)}`); }));
+  const settleRecoverTimer = setInterval(() => { recoverPass(); unsettledPass(); }, finality.maxEveryMs ?? 60000);
   // A BACKGROUND CHECK DOES NOT HOLD THE PROCESS UP: a running daemon's server does. Measured:
   // without this, a test that left a signer node open never let node --test exit.
   settleRecoverTimer.unref();
   // THE BACKFILL, ONCE PER START (2026-10-07): recovered settlements whose donation-key outputs were never
   // indexed, by the same matched rebuild - two minutes in (after the start's catch-up and the recoveries above), paced.
+  // THE START IS OVER HERE (kanban #5953): the start's walk ("[close] the start's walk read ..."), the settlement recovery after it and this
+  // backfill have run - onStartDone (main.js: one memory-reducing GC, then hourly) is told once, after the backfill or without one
+  const startDone = () => { if (shuttingDown || typeof onStartDone !== 'function') return; try { onStartDone(); } catch (e) { console.error(`[memory] ${e.message}`); } };
   const donationBackfillTimer = setTimeout(() => {
-    if (shuttingDown || typeof settlements.backfillDonationKeys !== 'function') return;
+    if (shuttingDown) return;
+    if (typeof settlements.backfillDonationKeys !== 'function') { recoveringSettlements.then(startDone, startDone); return; }
     recoveringSettlements.then(() => settlements.backfillDonationKeys()).catch((e) => console.error(`[settle] donation-key backfill: ${e.message}`))
-      .then(() => settlements.backfillMarketReserves()).catch((e) => console.error(`[settle] market reserve backfill: ${e.message}`));
+      .then(() => settlements.backfillMarketReserves()).catch((e) => console.error(`[settle] market reserve backfill: ${e.message}`))
+      .then(startDone);
   }, 120000);
   donationBackfillTimer.unref();
   // AND AGAIN ON A SLOW CLOCK: a recovered round whose plan could not be rebuilt yet is left unmarked; this
@@ -8031,18 +8416,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (slashStarter) await slashStarter.sweep().catch((e) => console.error(`[slash] the repaid fee was not swept: ${e.message}`));
     } finally { ownPassing = false; }
   };
-  // A PROOF FETCHED BY ITS HASH, from this seat's relay or any seat of the census: the bytes that hash to it are the proof, so the first that do are all there is to read (kanban #1065)
-  const proofBytesFetched = async (id) => {
+  // A PROOF FETCHED BY ITS HASH, from this seat's relay or any seat of the census: the bytes that hash to it are the proof, so the first that do are all there is to read (kanban #1065). `first()` answers the doors asked before the census' turn: who signed a slash's start has its proof (kanban #6134)
+  const proofAsked = askInTurn(32);
+  const proofBytesFetched = async (id, first = null) => {
     const idHex = toHex(id), held = round.relayGet(Buffer.from(idHex, 'hex'));
     if (held && toHex(fraudProofHash(held)) === idHex) return held;
     if (!censusUrls) await entriesAtTipForStart().catch(() => null);
-    for (const u of (censusUrls || []).slice(0, 32)) {
-      try {
-        const r = await fetch(`${u}/slash/${idHex}`, { signal: AbortSignal.timeout(8000) });
-        const bytes = r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
-        if (bytes && toHex(fraudProofHash(bytes)) === idHex) { round.relayPut(Buffer.from(idHex, 'hex'), bytes); return bytes; }
-      } catch { /* the next seat */ }
-    }
+    const ask = async (u) => {
+      const r = await fetch(`${u}/slash/${idHex}`, { signal: AbortSignal.timeout(8000) }), bytes = r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+      return bytes && toHex(fraudProofHash(bytes)) === idHex ? bytes : null;
+    };
+    const before = first ? (await first().catch(() => [])).slice(0, 16) : [], got = await askInTurn(16)(before, ask) || await proofAsked((censusUrls || []).filter((u) => !before.includes(u)), ask);
+    if (got) { round.relayPut(Buffer.from(idHex, 'hex'), got); return got; }
     console.log(`[hold] no seat serves proof ${idHex.slice(0, 16)}`);
     return null;
   };
@@ -8136,81 +8521,120 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (entries) for (const e of entries) if (e.advert && e.advert.endpoint) urlOfKey.set(toHex(e.pubkey), e.advert.endpoint.replace(/^ws/, 'http').replace(/(?<!\/)\/+$/, '').replace(/\/guardian$/, ''));
     return entries;
   };
-  const roundSeatKeys = (contract, rid) => {
+  // A SEAT THE CENSUS AT THE TIP DOES NOT NAME IS ASKED AT ITS ANNOUNCED ADDRESS (kanban #972, measured 11-04 on the slash-release regtest: the
+  // panels are drawn from the round's census, the addresses were read from the census key's census at the tip, and the 7 guardian seats, whose bonds name
+  // no version the key's census reads, had none - their release signatures were never gathered and panel B stood at 3 of 5). Every seat announces where it is
+  const urlOfSeat = (k) => {
+    const known = urlOfKey.get(k);
+    if (known) return known;
+    let at = null; try { at = addressBook.endpointOf({ pubkey: fromHex(k) }); } catch { at = null; }
+    return at ? String(at).replace(/^ws/, 'http').replace(/(?<!\/)\/+$/, '') : null;
+  };
+  // every key drawn for the round, or with `sitting` as many of them as sit: who of the nine sat is not known to a signer outside the round
+  const roundSeatKeys = (contract, rid, { sitting = false } = {}) => {
     const keys = new Set();
-    for (const role of ['game', 'settlement']) { const chosen = roster.committeeFor(rid, role, { posted: contract }); if (chosen.ok) for (const c of chosen.drawn || chosen.committee) keys.add(toHex(c.pubkey || c)); }
+    for (const role of ['game', 'settlement']) {
+      const chosen = roster.committeeFor(rid, role, { posted: contract });
+      if (!chosen.ok) continue;
+      const drawn = chosen.drawn || chosen.committee;
+      for (const c of sitting ? drawn.slice(0, slotsForRole(contract, role)) : drawn) keys.add(toHex(c.pubkey || c));
+    }
     return [...keys];
   };
-  /** HOW THE ROUND SETTLED, read from every one of its seats that answers (GET /audit-run), each entry and signature checked by settledEntries: the union, so a seat can hold back and cannot add */
+  const ownAuditRun = (rid) => (!round.get(Buffer.from(rid)) ? null : { entries: auditEntries(new Uint8Array(rid)).map((e) => ({ id: toHex(e.entryId), entry: toHex(new Uint8Array(round.entry(e.entryId))),
+    results: round.results(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))), reruns: round.reruns(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))),
+    finals: round.entryFinalSigs(Buffer.from(rid), e.entryId).map((r) => toHex(r)) })) });
+  /** HOW THE ROUND SETTLED, asked of every key drawn for it (GET /audit-run), each answer parsed by readAuditRun and joined with who said what: settledEntries counts it */
   const settledRunOf = async (contract, rid) => {
-    const ridHex = toHex(rid), byEntry = new Map();
-    const take = (run) => { for (const e of (run && run.entries) || []) {
-      const had = byEntry.get(e.id) || { id: e.id, entry: e.entry, results: [], reruns: [], finals: [] };
-      for (const k of ['results', 'reruns', 'finals']) for (const x of e[k] || []) if (!had[k].includes(x)) had[k].push(x);
-      byEntry.set(e.id, had);
-    } };
-    await Promise.all(roundSeatKeys(contract, rid).map(async (k) => {
-      if (k === toHex(round.pubkey)) return;
-      const u = urlOfKey.get(k);
-      if (!u) return;
-      try { const r = await fetch(`${u}/audit-run?round=${ridHex}`, { signal: AbortSignal.timeout(15000) }); if (r.ok) take(await r.json()); } catch { /* a seat that does not answer adds nothing */ }
-    }));
-    if (round.get(Buffer.from(rid))) take({ entries: auditEntries(new Uint8Array(rid)).map((e) => ({ id: toHex(e.entryId), entry: toHex(new Uint8Array(round.entry(e.entryId))),
-      results: round.results(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))), reruns: round.reruns(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))),
-      finals: round.entryFinalSigs(Buffer.from(rid), e.entryId).map((r) => toHex(r)) })) });
-    return { round: ridHex, entries: [...byEntry.values()].sort((a, b) => (a.id < b.id ? -1 : 1)) };
+    const ridHex = toHex(rid);
+    // each answer read up to the largest an honest seat sends for this round (kanban #5870, #5525's ceiling): the 8 MiB peer cap cut an honest
+    // wide round, and past the ceiling the seat counts as no answer (the ceiling replaces the door's 8 MiB on these answers, capAnswer)
+    const keys = roundSeatKeys(contract, rid), runFetch = auditRunFetch(fetch, keys.length);
+    const answerOf = async (k) => {
+      if (k === toHex(round.pubkey)) return ownAuditRun(rid);
+      const u = urlOfSeat(k);
+      if (!u) return null;
+      try { const r = await runFetch(`${u}/audit-run?round=${ridHex}`, { signal: AbortSignal.timeout(15000) }); return r.ok ? await r.json() : null; }
+      catch (e) { if (e && e.code === 'ANSWER_TOO_LARGE') console.log(`#5870 [slash] ${ridHex.slice(0, 16)}: ${u} /audit-run: answer over the protocol's largest honest size (${e.message}) - no answer`); return null; }
+    };
+    const answers = new Map(await Promise.all(keys.map(async (k) => [k, readAuditRun(await answerOf(k), rid)])));
+    return joinAuditRuns({ answers, seats: roundSeatKeys(contract, rid, { sitting: true }).length, roundId: rid, maxResults: keys.length });
   };
   // OFFENCE (b)'S ROUND, SETTLED OR NOT (RULED 2026-11-06, kanban #1146 B): every stake lock F′ claims is gone at its federation (claimed, or refunded) or run out.
-  // Settled once is settled for good; a lock whose federation this seat cannot read is not settled
-  const namedRoundSettledKept = new Set();
+  // A lock once gone is gone for good, and is not asked for again; the round has no such memory: an entry may come to count later, with a lock of its own.
+  // A lock whose federation this seat cannot read is not settled. An entry with no stake has no lock, whatever outpoint it names
+  const locksGone = new Set();
   const namedLossSaid = new Set();
   const namedRoundSettled = async (contract, rid, run, entries, held, payoutShares) => {
     const ridHex = toHex(rid);
-    if (namedRoundSettledKept.has(ridHex)) return { settled: true };
     let h; try { h = lockActionsOf({ roundId: rid, entries: withGoneStakes(entries, new Set([toHex(held.playerPubkey)])), minScore: contract.minScore, payoutShares }); } catch (e) { return { settled: false, why: e.message }; }
-    const byKey = new Map(entries.map((e) => [toHex(e.playerPubkey), e]));
-    for (const a of h.actions) {
-      if (a.action !== CLAIM_ACTION) continue;
-      const e = byKey.get(toHex(a.entry.pubkey));
-      const row = e && run.entries.find((x) => x.id === e.entryId);
+    for (const { action, entry: e } of h.actions) {
+      if (action !== CLAIM_ACTION || e.netStakeMsat === 0n || locksGone.has(`${ridHex}:${e.entryId}`)) continue;
+      const row = run.entries.find((x) => x.id === e.entryId);
       let x; try { x = decodeEntryContract(fromHex(row.entry)); } catch { return { settled: false, why: 'an entry F′ claims is not shown' }; }
       const fed = entryFederation(contract, x);
       let st;
       try { const port = await settlements.portForFederation(toHex(fed.ok ? fed.federationId : contract.federationId)); st = port && typeof port.arenaStatus === 'function' ? await port.arenaStatus(x.stakeLockOutpoint) : await port.status(x.stakeLockOutpoint); }
       catch (err) { return { settled: false, why: `the federation did not answer: ${String(err && err.message).slice(0, 120)}` }; }
       if (st && st.stored && Number(st.stored.blocksLeft) > 0) return { settled: false, why: `the stake lock of entry ${e.entryId.slice(0, 16)} is still held, ${st.stored.blocksLeft} blocks left` };
+      locksGone.add(`${ridHex}:${e.entryId}`);
     }
-    namedRoundSettledKept.add(ridHex);
     return { settled: true };
+  };
+  const entryIdsOf = (chosen) => new Map([...chosen].map(([k, e]) => [k, fromHex(e.entryId)]));
+  /** A judged proof's losses over any list of its round's entries, `run` the round's rows: { ok, signed, owedOf(list, settled) } */
+  const lossesIn = ({ contract, rid, held, run, signed = held.signed }) => {
+    // AN AUDIT'S PROOF NAMES A RUN, NOT A SIGNED RESULT: that run's outcome and score come off the round's results for the entry, as the arbitration set reads them
+    if (run && held.offence === AUDIT_CONTRADICTED && held.proof && held.proof.entryId) {
+      const row = run.entries.find((e) => e.id === toHex(held.proof.entryId));
+      for (const r of (row && row.results) || []) { try { const b = decodePlayerResult(splitSignedResult(fromHex(r)).body); if (toHex(runIdOf(b)) === held.contradictedRunId) signed = { outcome: b.outcome, score: b.score }; } catch { /* not a result */ } }
+    }
+    const rule = payoutRuleOfRound(contract, hosted);
+    if (!rule.ok) return { ok: false, why: rule.why };
+    return { ok: true, signed, owedOf: (list, settled) => slashLosses({ verdict: held, entries: list, contract, roundId: rid, signed, payoutShares: rule.payoutShares, settled }) };
+  };
+  /**
+   * The same over the entries an escrow's closing names (kanban #6134, slash-held-run.js), and over nothing else a seat may hold: a record no seat shows is a wait, a complete set the rule
+   * cannot read is `unreadable`. `bytes` the contract and result of each entry read. The run an audit contradicts costs nobody anything where no entry stands with it.
+   */
+  const slashLossesOver = async ({ contract, rid, held, entries, shown, settled }) => {
+    if (!held || !held.offence) return { ok: true, losses: new Map(), entryIds: new Map() };
+    const run = await settledRunOf(contract, rid);
+    const read = entriesAsRead({ entries, rows: run.entries, shown, contract, rid });
+    if (!read.ok) return read;
+    const { bytes } = read, audited = held.offence === AUDIT_CONTRADICTED && read.entries.find((e) => e.runId === held.contradictedRunId && toHex(e.playerPubkey) === toHex(held.playerPubkey));
+    if (held.offence === AUDIT_CONTRADICTED && !audited) return { ok: true, losses: new Map(), entryIds: new Map(), bytes };
+    const reads = lossesIn({ contract, rid, held: overEntries(held, read.contracts), run: null, ...(audited ? { signed: { outcome: audited.outcome, score: audited.score } } : {}) });
+    if (!reads.ok) return { ...reads, bytes };
+    const list = runsFirst(read.entries), owed = reads.owedOf(list, settled);
+    return owed.ok ? { ok: true, losses: owed.losses, entryIds: entryIdsOf(chosenOf(list)), bytes } : { ok: false, unreadable: true, why: owed.why, bytes };
   };
   const slashLossesFor = async ({ contract, rid, held, tip = null, capAt = null }) => {
     if (!held || !held.offence) return { ok: true, losses: new Map(), entryIds: new Map() };
     const committee = roundSeatKeys(contract, rid).map(fromHex);
     const run = await settledRunOf(contract, rid);
     if (!run.entries.length) return { ok: false, why: 'no seat of that round answers how it settled' };
-    let entries; try { entries = settledEntries({ run, roundId: rid, contract, committee, finalAfterMs: windowsOf(contract).finalAfterMs }); } catch (e) { return { ok: false, why: e.message }; }
-    // (b) WAITS FOR THE ROUND: its loss is F - F′ once the round's remaining locks are settled or run out; from the cap on, an unsettled lock counts as gone back to its player
+    let read; try { read = settledEntries({ run, roundId: rid, contract, committee, finalAfterMs: windowsOf(contract).finalAfterMs }); } catch (e) { return { ok: false, why: e.message }; }
+    // THE READING HANDED TO THE TABLE (kanban #6109): which entries count, and which the table waits for, is tableReading's, the arbitration tool's too
     let settled = true;
-    if (held.offence === FORFEIT_OF_LOST_ENTRY && entries.every((e) => !e.activated || e.outcome)) {
-      const r = payoutRuleOfRound(contract, hosted);
-      if (!r.ok) return { ok: false, why: r.why };
-      const st = await namedRoundSettled(contract, rid, run, entries, held, r.payoutShares);
-      if (!st.settled && (tip === null || capAt === null || tip < capAt)) return { ok: false, why: `the round's remaining locks are not settled yet: ${st.why}${capAt !== null ? `; the table waits until height ${capAt}` : ''}` };
-      settled = st.settled;
-    }
-    // AN AUDIT'S PROOF NAMES A RUN, NOT A SIGNED RESULT: that run's outcome and score come off the round's results for the entry, as the arbitration set reads them
-    let signed = held.signed;
-    if (held.offence === AUDIT_CONTRADICTED && held.proof && held.proof.entryId) {
-      const row = run.entries.find((e) => e.id === toHex(held.proof.entryId));
-      for (const r of (row && row.results) || []) { try { const b = decodePlayerResult(splitSignedResult(fromHex(r)).body); if (toHex(runIdOf(b)) === held.contradictedRunId) signed = { outcome: b.outcome, score: b.score }; } catch { /* not a result */ } }
-    }
-    const rule = payoutRuleOfRound(contract, hosted);
-    if (!rule.ok) return { ok: false, why: rule.why };
-    const owed = slashLosses({ verdict: held, entries, contract, roundId: rid, signed, payoutShares: rule.payoutShares, settled });
+    const got = await tableReading({ verdict: held, read, owedBy: async (entries) => {
+      // (b) WAITS FOR THE ROUND: its loss is F - F′ once the round's remaining locks are settled or run out; from the cap on, an unsettled lock counts as gone back to its player
+      if (held.offence === FORFEIT_OF_LOST_ENTRY && entries.every((e) => !e.activated || e.outcome)) {
+        const r = payoutRuleOfRound(contract, hosted);
+        if (!r.ok) return { ok: false, why: r.why };
+        const st = await namedRoundSettled(contract, rid, run, entries, held, r.payoutShares);
+        if (!st.settled && (tip === null || capAt === null || tip < capAt)) return { ok: false, why: `the round's remaining locks are not settled yet: ${st.why}${capAt !== null ? `; the table waits until height ${capAt}` : ''}` };
+        settled = st.settled;
+      }
+      const reads = lossesIn({ contract, rid, held, run });
+      return reads.ok ? { ok: true, owedOf: (list) => reads.owedOf(list, settled) } : reads;
+    } });
+    if (!got.ok) return { ok: false, why: got.why };
+    const { owed, chosen } = got;
     if (!owed.ok) return owed;
     const said = `${toHex(rid)}:${held.offence}:${owed.level}:${settled}:${[...owed.losses].join(',')}`;
     if ((held.offence === FORFEIT_OF_LOST_ENTRY || held.offence === 'OFF_TABLE_CLAIM') && !namedLossSaid.has(said) && namedLossSaid.add(said)) console.log(`#1044 [slash] ${toHex(rid).slice(0, 16)} ${held.offence} level ${owed.level}${settled ? '' : ' (unsettled at the cap)'}: ${[...owed.losses].map(([k, v]) => `${k.slice(0, 12)} ${v} msat`).join(', ') || 'no loss'}`);
-    return { ok: true, losses: owed.losses, entryIds: new Map(entries.map((e) => [toHex(e.playerPubkey), fromHex(e.entryId)])) };
+    return { ok: true, losses: owed.losses, entryIds: entryIdsOf(chosen) };
   };
   // A FEDERATION WHOSE GUARDIAN SEATS STAND HAS A RESERVE KEY, read here or not yet (kanban #1129): reserveKeyFor answers null for both, a table must not
   const reserveKeyStands = (fedHex) => { try { const g = reserveGuardians()[fedHex]; return !!g && reserveNeeded(g.members.length) !== null; } catch { return false; } };
@@ -8253,21 +8677,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       return { accepted: p.accepted, coveredMsat: new Map((p.paidNotes || []).map((n) => [String(n.nonce).toLowerCase(), BigInt(n.msat)])), afterWindow: !!p.split };
     } catch { return null; }
   };
-  slashRelease = holdWatch ? createSlashRelease({ servedFilePayoutOf: (p, escrowMsat, paid) => servedFilePayoutDueHere(p, escrowMsat, paid), asker: censusAsker, key: round.pubkey, secret: round.identity.secret, networkId: censusKey.networkId, clocks: holdClocksOf(censusKey.networkId), db: round.db, tweakPoint,
-    tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
-    fetchProof: (id) => proofBytesFetched(id), judge: judgeProofBytes, panelsOf: (contract, rid) => roster.slashPanelsFor(rid, { posted: contract }), seatsOf: async (contract, rid) => roundSeatKeys(contract, rid),
-    lossesFor: slashLossesFor, handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
+  slashRelease = holdWatch ? createSlashRelease({ servedFilePayoutOf: (p, escrowMsat, paid, o) => servedFilePayoutDueHere(p, escrowMsat, paid, o),
+    chainTimeAt: typeof blockTimeAt === 'function' ? blockTimeAt : null, asker: censusAsker, key: round.pubkey, secret: round.identity.secret, networkId: censusKey.networkId, clocks: holdClocksOf(censusKey.networkId), db: round.db, tweakPoint,
+    tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, startsIn: censusKey.startsIn, startedAt: whereScanned(censusKey.scan.scannedTo, censusKey.censusStartedAt), startedAtTip: censusKey.censusStartedAt ? async () => censusKey.censusStartedAt(await censusKey.tipHeight()) : null,
+    spentAtTip: censusKey.censusSpentAt ? async () => whereScanned(censusKey.scan.scannedTo, censusKey.censusSpentAt)(await censusKey.tipHeight()) : null, prevoutsOf: censusKey.prevoutsAt ? (txid, h) => censusKey.prevoutsAt(h, txid) : null, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
+    fetchProof: (id, first) => proofBytesFetched(id, first), judge: judgeProofBytes, panelsOf: (contract, rid) => roster.slashPanelsFor(rid, { posted: contract }), seatsOf: async (contract, rid) => roundSeatKeys(contract, rid),
+    lossesFor: slashLossesFor, lossesOn: slashLossesOver, roundRules: (contract, rid) => { const f = pluginForRound(contract, hosted); return { committee: roundSeatKeys(contract, rid).map(fromHex), headToHead: f.ok && f.headToHead === true }; },
+    spenderOf: chainSpenderOf, ownProofs: async (contract, rid) => entryProofsOf((ownAuditRun(rid) || { entries: [] }).entries, lockSets.certified(rid)), handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
     portFor: (fid) => portOfFederation(fromHex(fid)), scriptOf: (address) => addressScript(address, HRP_OF[censusKey.network] || 'tb'),
-    reserveKeyOf: (fid) => reserveKeyFor(fid), keepReserveRow: (row) => round.putDonationOutputs([row]), urlOf: (k) => {
-      // A PANEL MEMBER THE CENSUS AT THE TIP DOES NOT NAME IS ASKED AT ITS ANNOUNCED ADDRESS (kanban #972, measured 11-04 on the slash-release regtest: the
-      // panels are drawn from the round's census, the addresses were read from the census key's census at the tip, and the 7 guardian seats, whose bonds name
-      // no version the key's census reads, had none - their release signatures were never gathered and panel B stood at 3 of 5). Every seat announces where it is
-      const known = urlOfKey.get(k);
-      if (known) return known;
-      let at = null; try { at = addressBook.endpointOf({ pubkey: fromHex(k) }); } catch { at = null; }
-      return at ? String(at).replace(/^ws/, 'http').replace(/(?<!\/)\/+$/, '') : null;
-    },
-    heldKey: (k) => new CensusKeyStore(round.db).held(k), thresholdOf: censusKey.scan.thresholdOf, holdersOf: (k, h) => censusKey.scan.holdersAt(k, h), signer: () => (slashStarter ? slashStarter.signer : null),
+    reserveKeyOf: (fid) => reserveKeyFor(fid), keepReserveRow: (row) => round.putDonationOutputs([row]), urlOf: urlOfSeat,
+    heldKey: (k, epoch = null) => new CensusKeyStore(round.db).held(k, epoch), thresholdOf: censusKey.scan.thresholdOf, holdersOf: (k, h) => censusKey.scan.holdersAt(k, h), generationAt: censusKey.scan.generationAt, signer: () => (slashStarter ? slashStarter.signer : null),
     send: (hex) => chainSend(hex), stepMs: Number(process.env.ARENA_SLASH_FILE_STEP_MS || 600000), log: (l) => console.log(l), federationsAt: slashFederationsAt, claimsOf: liquidationLedger,
     txOut: async (txid, vout) => { if (typeof chainTxOut !== 'function') return null; const o = await chainTxOut(txid, vout).catch(() => null); return o ? { sats: o.sats, script: String(o.script).toLowerCase(), confirmations: o.confirmations } : null; } }) : null;
   // THE CARRIERS ON THEIR OWN LOOP: a claim waits for the federation's own depth, minutes, and the pass above must not wait on it
@@ -8390,8 +8809,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   let sweepingWinnings = false;
   const winningsSaid = new Map();                 // `${round}|${entry}` -> the line last said for it
   const sayOnChange = (said, key, line) => { if (said.get(key) === line) return; said.set(key, line); console.log(line); };
-  const winningsTimer = setInterval(async () => {
-    if (shuttingDown || sweepingWinnings || !winnings) return;
+  const winningsTimer = setInterval(timerPass('winnings', async () => {
+    if (sweepingWinnings || !winnings) return;
     sweepingWinnings = true;
     try {
       const unpaid = new Set();
@@ -8403,7 +8822,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // a round paid out is said no more, so its lines are let go
       for (const k of winningsSaid.keys()) if (!unpaid.has(k.slice(0, 64))) winningsSaid.delete(k);
     } finally { sweepingWinnings = false; }
-  }, winningsEveryMs ?? finality.maxEveryMs ?? 60000);
+  }), winningsEveryMs ?? finality.maxEveryMs ?? 60000);
   winningsTimer.unref();
 
   // AND EVERY LATE LOSER (§13A, RULED 2026-09-24, slice C3b-1): an entry the round's settlement left out while it
@@ -8411,24 +8830,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // settlement. Visited on a slow clock over the objected entries of rounds whose own settlement is ACCEPTED; only the
   // round's asker combines (settleLate), and an entry still in its window, VOID or a qualifier is refused there by name.
   let sweepingLate = false;
-  const lateTimer = setInterval(async () => {
-    if (shuttingDown || sweepingLate) return;
+  const sendLateWinnings = timerPass('late winnings', async ({ roundId: rid, entryId: eid }) => {
+    if ((round.lateLockSettlement(rid, eid) || {}).state !== 'ACCEPTED') return;
+    const got = await settlements.sendLate(rid, eid).catch((e) => [{ ok: false, why: e.message }]);
+    for (const g of got) if (!g.already) console.log(`[winnings] late ${toHex(eid).slice(0, 16)} ${JSON.stringify(g).slice(0, 200)}`);
+  }, { of: ({ roundId: rid }) => toHex(rid) });
+  const settleLateEntry = timerPass('late settlement', async ({ roundId: rid, entryId: eid }) => {
+    const after = settlements.lockAfterSettlement(rid, eid);
+    if (after.why !== 'claimed in the round\'s second settlement, not built yet' && !(round.lateLockSettlement(rid, eid) || {}).state) return;
+    const got = await settlements.settleLate(rid, eid).catch((e) => ({ ok: false, why: e.message }));
+    if (got.ok && !got.kept) console.log(`[settle] ${toHex(rid).slice(0, 16)} late ${toHex(eid).slice(0, 16)}: ${got.state} - ${got.why}`);
+  }, { of: ({ roundId: rid }) => toHex(rid) });
+  const lateTimer = setInterval(timerPass('late sweep', async () => {
+    if (sweepingLate) return;
     sweepingLate = true;
     try {
       // THE ACCEPTED LATE SETTLEMENTS' UNPAID SENDS FIRST (C3b-2a): the asker carries each to PAID; a PAID one is left alone.
-      for (const { roundId: rid, entryId: eid } of round.lateSettlementsWithUnpaidSends()) {
-        if ((round.lateLockSettlement(rid, eid) || {}).state !== 'ACCEPTED') continue;
-        const got = await settlements.sendLate(rid, eid).catch((e) => [{ ok: false, why: e.message }]);
-        for (const g of got) if (!g.already) console.log(`[winnings] late ${toHex(eid).slice(0, 16)} ${JSON.stringify(g).slice(0, 200)}`);
-      }
-      for (const { roundId: rid, entryId: eid } of round.lateSettlementCandidates()) {
-        const after = settlements.lockAfterSettlement(rid, eid);
-        if (after.why !== 'claimed in the round\'s second settlement, not built yet' && !(round.lateLockSettlement(rid, eid) || {}).state) continue;
-        const got = await settlements.settleLate(rid, eid).catch((e) => ({ ok: false, why: e.message }));
-        if (got.ok && !got.kept) console.log(`[settle] ${toHex(rid).slice(0, 16)} late ${toHex(eid).slice(0, 16)}: ${got.state} - ${got.why}`);
-      }
+      for (const late of round.lateSettlementsWithUnpaidSends()) await sendLateWinnings(late);
+      for (const late of round.lateSettlementCandidates()) await settleLateEntry(late);
     } finally { sweepingLate = false; }
-  }, finality.lateEveryMs ?? finality.maxEveryMs ?? 60000);
+  }), finality.lateEveryMs ?? finality.maxEveryMs ?? 60000);
   lateTimer.unref();
 
   // AND EVERY ROUND THAT IS OVER, CLOSED BY THIS SIGNER NODE ITSELF (closeAtEnd).
@@ -8605,15 +9026,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const servedFileGossipPass = () => Promise.all(round.servedFileProofs({ limit: 200 }).filter((p) => Date.now() - p.signedMs <= SERVED_FILE_WINDOW_MS)
     .map((p) => gossipServedFile(p.bytes, { accused: toHex(p.nodePubkey) }).catch(() => 0)));
   { const ms = Number(process.env.ARENA_SERVED_FILE_GOSSIP_MS) > 0 && seatsLocalOk() ? Number(process.env.ARENA_SERVED_FILE_GOSSIP_MS) : 600000;
-    const t = setInterval(() => { servedFileGossipPass().catch(() => {}); }, ms); if (t.unref) t.unref(); }
+    const t = setInterval(timerPass('served-file gossip', servedFileGossipPass), ms); if (t.unref) t.unref(); }
   /** One proof judged and kept (one per signed tuple), and gossiped when it is new here. { status, body } */
   const keepServedFile = async (bytes) => {
     const j = await servedFileJudge(bytes);
     if (j.verdict !== true) return { status: j.verdict === undefined ? 503 : 409, body: { ok: false, why: j.why } };
     const id = fraudProofHash(bytes);
-    round.relayPut(id, bytes);
-    const p = j.proof, node = toHex(p.nodePubkey);
-    const kept = round.keepServedFileProof({ tupleSig: toHex(p.signature), nodePubkey: Uint8Array.from(p.nodePubkey), proofId: id, bytes, signedMs: p.timeMs, slashable: j.slashable, paid: false });
+    const p = j.proof, node = toHex(p.nodePubkey);   // the relay copy is written in keepServedFileProof's commit (kanban #5082)
+    const kept = round.keepServedFileProof({ tupleSig: toHex(p.signature), nodePubkey: Uint8Array.from(p.nodePubkey), proofId: id, bytes, signedMs: p.timeMs, slashable: j.slashable });
     if (kept.fresh) {
       console.log(`#4894 [slash] ${SERVED_FOREIGN_FILE} ${node.slice(0, 16)} ${p.path}: proof ${toHex(id).slice(0, 16)} ${j.slashable ? 'filed for the slash' : 'recorded (not slashed)'}`);
       gossipServedFile(bytes, { accused: node }).catch(() => {});
@@ -8641,13 +9061,34 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // and the ticket's claim key's signature over (slash id, payout script); kept once per ticket, pushed to the other census seats like the
   // offence; GET /slash-payout?proof= this seat's payout list for a standing slash, by SLASH_PAYOUT_RULE (one rule point), signed by its node key.
   /** The slash a proof id stands as here: { id, node, offenceMs, slashMs, confirmedMs, escrowMsat } or null (no start of it seen). */
+  // T, THE OFFENCE TIME FOR CLAIMS (spec ruling #5226 comment 15743, kanban #5247): the node's signed time, never later than the median time of the
+  // block holding the first SLASH marker (the slash start this seat saw for the proof, its lowest height) - read once from the chain and kept
+  const slashMarkerMs = new Map();   // proof id hex -> median time (ms) of the marker's block
+  const readSlashMarker = async (proofHex, height) => {
+    if (slashMarkerMs.has(proofHex) || typeof blockTimeAt !== 'function' || !Number.isSafeInteger(height) || height < 0) return slashMarkerMs.get(proofHex) ?? null;
+    try { const ms = Number(await blockTimeAt(height)); if (Number.isFinite(ms) && ms > 0) { slashMarkerMs.set(proofHex, ms); if (slashMarkerMs.size > 4096) slashMarkerMs.delete(slashMarkerMs.keys().next().value); } } catch { /* next ask */ }
+    return slashMarkerMs.get(proofHex) ?? null;
+  };
+  /** The slash a proof id stands as here: { id, node, offenceMs, markerMs, slashMs, confirmedMs, escrowMsat, markerHeight } or null (no start of it seen). */
   const servedFileSlashOf = (proofHex) => {
     if (servedFileGiven && servedFileGiven.slashOf) return servedFileGiven.slashOf(proofHex);
-    const p = round.servedFileProofs({ limit: 500 }).find((x) => toHex(x.proofId) === proofHex && x.slashable);
-    if (!p) return null;
-    let h = null; try { h = round.db.prepare('SELECT * FROM slash_holds WHERE proof_id = ?').get(proofHex); } catch { h = null; }
-    if (!h) return null;
-    return { id: proofHex, node: toHex(p.nodePubkey), offenceMs: p.signedMs, slashMs: Number(h.seen_ms), confirmedMs: Number(h.seen_ms), escrowMsat: BigInt(h.hold_value || 0) * 1000n };
+    // kanban #5081: the proof row by its key (a find() among the newest 500 lost an older slash once more were kept)
+    const p = round.servedFileProofById(fromHex(proofHex));
+    if (!p || !p.slashable) return null;
+    let h = null; try { h = round.db.prepare('SELECT * FROM slash_holds WHERE proof_id = ? ORDER BY height ASC LIMIT 1').get(proofHex); } catch { h = null; }
+    // kanban #5081: a hold whose value is not read yet stands for no slash - never an escrow of 0 (a signed list that pays nobody)
+    if (!h || h.hold_value == null || !(Number(h.hold_value) > 0)) return null;
+    const markerHeight = Number(h.height);
+    if (!slashMarkerMs.has(proofHex)) readSlashMarker(proofHex, markerHeight).catch(() => {});
+    return { id: proofHex, node: toHex(p.nodePubkey), offenceMs: p.signedMs, markerMs: slashMarkerMs.get(proofHex) ?? null, markerHeight,
+      slashMs: Number(h.seen_ms), confirmedMs: Number(h.seen_ms), escrowMsat: BigInt(h.hold_value) * 1000n };
+  };
+  /** The slash with its marker's median time read (a seat that reads block times waits for it: every seat's T is the same). */
+  const servedFileSlashReady = async (proofHex) => {
+    const slash = servedFileSlashOf(proofHex);
+    if (!slash || slash.markerMs != null || typeof blockTimeAt !== 'function' || !Number.isSafeInteger(slash.markerHeight)) return slash;
+    const ms = await readSlashMarker(proofHex, slash.markerHeight);
+    return ms === null ? { ...slash, markerUnread: true } : { ...slash, markerMs: ms };
   };
   /** A pocket ticket with its seat signatures, verified: the ticket object or null. */
   const servedFileTicket = async (json, sigs) => {
@@ -8657,47 +9098,76 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const t = P.pocketTicketFromJson(json);
       const rid = t.round, row = round.get(rid);
       const contract = row ? decodeRoundContract(new Uint8Array(row.contract)) : null;
-      if (!contract) return null;
+      if (!contract || !runsPocketRule(contract.protocolVersion)) return null;   // kanban #4895: a ticket of a 42+ round only
       // the round's seats: as its contract names them (the seats the pocket door lets sign, pocket-door.js) and as its game committee is drawn here
       const drawn = roster.committeeFor(rid, 'game', { posted: contract });
       const seats = [...(contract.nodes || []), ...(drawn.ok ? drawn.committee.map((e) => e.pubkey || e) : [])];
       if (!P.pocketTicketStands(t, sigs, { seats, need: P.pocketThreshold(contract), verify: verifyBip340 }).ok) return null;
-      return { id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs) };   // kanban #5092: no claimKey - the ticket codec signs none, so one here would be unsigned
+      // the ticket's signed issue time goes with it: the claim rule needs it (spec ruling #5226 comment 15743, review finding 2, kanban #5247)
+      return { id: toHex(P.pocketTicketId(t)), hoster: toHex(t.hoster), round: toHex(t.round), player: toHex(t.player), amountMsat: BigInt(t.amountMsat), expiryMs: Number(t.expiryMs),
+        issuedMs: Number(t.issuedMs), claimKey: toHex(t.claimKey) };
     } catch { return null; }
   };
   /** What a player's verified lock in the ticket's round holds (this seat's entries of that player). */
   const servedFileLockedMsat = (t) => {
     try { return round.entriesOf(fromHex(t.round)).filter((e) => toHex(e.entry.playerPubkey) === String(t.player)).reduce((a, e) => a + BigInt(e.entry.stakeMsat || 0n), 0n); } catch { return 0n; }
   };
-  const servedFileClaimsOf = (proofHex) => round.db.prepare('SELECT body FROM served_file_claims WHERE proof_id = ? ORDER BY at_ms').all(proofHex).map((r) => JSON.parse(r.body)).map((c) => ({ ...c, ticket: { ...c.ticket, amountMsat: BigInt(c.ticket.amountMsat) } }));
+  const servedFileClaimsOf = (proofHex) => round.db.prepare('SELECT body FROM served_file_claims WHERE proof_id = ? ORDER BY at_ms, ticket_id').all(proofHex).map((r) => JSON.parse(r.body)).map((c) => ({ ...c, ticket: { ...c.ticket, amountMsat: BigInt(c.ticket.amountMsat) } }));
+  // kanban #5391: a claim's time is never the claimant's number - this seat's clock or a census seat's signed stamp (kanban #5247, takeSlashClaim)
   const takeSlashClaim = async (b, { gossip = true } = {}) => {
     const proofHex = String((b && b.slash) || '').toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(proofHex) || !b.ticket || !/^([0-9a-f]{2}){2,80}$/.test(String(b.payTo || '')) || !/^[0-9a-f]{128}$/.test(String(b.sig || '')))
       return { status: 400, body: { ok: false, why: 'JSON { slash: proof id, ticket, sigs, payTo (script hex), sig (the claim key over slash id and payTo) }' } };
     // kanban #5392: payTo becomes an output of the escrow spend every census-key holder signs - only a standard template is taken
     if (payoutDustSats(String(b.payTo).toLowerCase()) === null) return { status: 400, body: { ok: false, why: 'payTo is no standard output script (P2PKH, P2SH, P2WPKH, P2WSH, P2TR)' } };
-    const slash = servedFileSlashOf(proofHex);
+    const slash = await servedFileSlashReady(proofHex);
     if (!slash) return { status: 409, body: { ok: false, why: 'no SERVED_FOREIGN_FILE slash of that proof stands here (yet)' } };
+    if (slash.markerUnread) return { status: 503, body: { ok: false, why: 'the block of the slash marker cannot be read here yet: ask again' } };
     const t = await servedFileTicket(b.ticket, b.sigs || []);
     if (!t) return { status: 409, body: { ok: false, why: 'that pocket ticket does not stand under its round\'s seats here' } };
-    const claim = { ticket: t, payTo: String(b.payTo), sig: String(b.sig), atMs: Number.isSafeInteger(b.atMs) && b.atMs <= Date.now() ? b.atMs : Date.now() };
+    // ONE AGREED CLAIM TIME (review of #5226 findings 1 and 6, kanban #5247): never the claimer's own number - this seat's time, or the time a census
+    // seat other than the slashed node stamped and signed (served-file.js slashClaimTimeDigest). A STAMP IS KEPT AS SIGNED OR NOT TAKEN (cross-family
+    // review finding 2, kanban #5247): a verified stamp's time and signature are stored unchanged, so every seat holds the same time for the claim;
+    // a stamp outside the clock policy (before the offence, more than 2 minutes ahead of this clock), from an unknown or the slashed seat, or with a
+    // bad signature is refused - never rewritten to this seat's time
+    const nowMs = Date.now();
+    let atMs = nowMs, stamp = null;
+    const sp = b && b.stamp;
+    if (sp !== undefined && sp !== null) {
+      const seatHex = String((sp && sp.seat) || '').toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(seatHex) || !/^[0-9a-f]{128}$/.test(String(sp.sig || '')) || !Number.isSafeInteger(sp.atMs) || sp.atMs < 0)
+        return { status: 400, body: { ok: false, why: 'stamp: { seat (64 hex), atMs, sig (the seat over slash id, ticket id and time) }' } };
+      if (seatHex === String(slash.node).toLowerCase()) return { status: 409, body: { ok: false, why: 'the slashed node does not stamp claims on its own slash' } };
+      if (!servedFilePeers().some((p) => p && String(p.node).toLowerCase() === seatHex)) return { status: 409, body: { ok: false, why: 'that stamp is not by a census seat known here' } };
+      let good = false; try { good = verifyBip340(fromHex(String(sp.sig)), slashClaimTimeDigest({ slashId: proofHex, ticketId: t.id, atMs: sp.atMs }), fromHex(seatHex)) === true; } catch { good = false; }
+      if (!good) return { status: 409, body: { ok: false, why: 'that stamp is not signed by its seat over this slash, ticket and time' } };
+      if (sp.atMs < Number(slash.offenceMs)) return { status: 409, body: { ok: false, why: 'that stamp is dated before the offence' } };
+      if (sp.atMs > nowMs + 120000) return { status: 409, body: { ok: false, stampAhead: true, seatMs: nowMs, why: 'that stamp is more than 2 minutes ahead of this seat\'s clock' } };
+      atMs = sp.atMs; stamp = { seat: seatHex, atMs: sp.atMs, sig: String(sp.sig) };
+    }
+    const claim = { ticket: t, payTo: String(b.payTo), sig: String(b.sig), atMs };
     const st = slashClaimStands({ claim, slash, lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
     if (!st.ok) return { status: 409, body: { ok: false, why: st.why } };
-    const r = round.db.prepare('INSERT OR IGNORE INTO served_file_claims (ticket_id, proof_id, body, at_ms) VALUES (?, ?, ?, ?)')
-      .run(t.id, proofHex, JSON.stringify({ ...claim, ticket: { ...t, amountMsat: String(t.amountMsat) }, raw: { ticket: b.ticket, sigs: b.sigs || [] } }), claim.atMs);
+    if (!stamp) { try { stamp = { seat: toHex(round.pubkey), atMs, sig: toHex(schnorr.sign(slashClaimTimeDigest({ slashId: proofHex, ticketId: t.id, atMs }), round.identity.secret)) }; } catch { stamp = null; } }
+    const body = (x) => JSON.stringify({ ...claim, atMs: x, stamp, ticket: { ...t, amountMsat: String(t.amountMsat) }, raw: { ticket: b.ticket, sigs: b.sigs || [] } });
+    const r = round.db.prepare('INSERT OR IGNORE INTO served_file_claims (ticket_id, proof_id, body, at_ms) VALUES (?, ?, ?, ?)').run(t.id, proofHex, body(atMs), atMs);
     const fresh = Number(r.changes) > 0;
-    if (fresh && gossip) for (const p of servedFilePeers()) fetch(`${p.base}/slash-claim`, { method: 'POST', body: JSON.stringify({ ...b, atMs: claim.atMs, relayed: true }), signal: AbortSignal.timeout(15000) }).catch(() => {});
-    return { status: fresh ? 201 : 200, body: { ok: true, ticket: t.id, stakeMsat: String(st.stakeMsat), rule: SLASH_PAYOUT_RULE } };
+    // a claim held with a later time takes the earlier stamped one: the seats converge on the earliest stamp
+    if (!fresh) round.db.prepare('UPDATE served_file_claims SET at_ms = ?, body = ? WHERE ticket_id = ? AND proof_id = ? AND at_ms > ?').run(atMs, body(atMs), t.id, proofHex, atMs);
+    if (fresh && gossip) for (const p of servedFilePeers()) fetch(`${p.base}/slash-claim`, { method: 'POST', body: JSON.stringify({ slash: b.slash, ticket: b.ticket, sigs: b.sigs || [], payTo: b.payTo, sig: b.sig, stamp, relayed: true }), signal: AbortSignal.timeout(15000) }).catch(() => {});
+    return { status: fresh ? 201 : 200, body: { ok: true, ticket: t.id, stakeMsat: String(st.stakeMsat), rule: SLASH_PAYOUT_RULE, atMs } };
   };
   /** What the escrow of a slash pays now (served-file-payout-run.js): the list under SLASH_PAYOUT_RULE, `paid` the tickets earlier spends carried. */
-  const servedFilePayoutDueHere = (proofHex, escrowMsat, paid = []) => {
+  // `nowMs` the cut-off the payout run read off the chain (the median time of the block it judges at - cross-family review finding 3, kanban #5247)
+  const servedFilePayoutDueHere = (proofHex, escrowMsat, paid = [], { nowMs = Date.now() } = {}) => {
     const slash = servedFileSlashOf(proofHex);
-    if (!slash) return null;
-    return slashPayoutDue({ slash, claims: servedFileClaimsOf(proofHex), escrowMsat, paid, nowMs: Date.now(), lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
+    // no payout before the marker's median time is read (T and the window's start must be the same at every seat, kanban #5247)
+    if (!slash || (slash.markerMs == null && typeof blockTimeAt === 'function')) return null;
+    return slashPayoutDue({ slash, claims: servedFileClaimsOf(proofHex), escrowMsat, paid, nowMs, lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
   };
   const slashPayoutNow = (proofHex, nowMs = Date.now()) => {
     const slash = servedFileSlashOf(proofHex);
-    if (!slash) return null;
+    if (!slash || (slash.markerMs == null && typeof blockTimeAt === 'function')) return null;
     const got = slashPayoutDue({ slash, claims: servedFileClaimsOf(proofHex), escrowMsat: slash.escrowMsat, nowMs, lockedMsat: servedFileLockedMsat, verify: verifyBip340 });
     const due = got.due.map((d) => ({ ticket: d.ticket, payTo: d.payTo, msat: String(d.msat) }));
     const digest = slashPayoutDigest({ slashId: proofHex, due: got.due, reservesMsat: got.reservesMsat ?? 0n });
@@ -8891,11 +9361,57 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // over the ticket id) }. Signed only by a seat of the round, for a paid round of 40+ whose entry is open, for at most the round's stake and fees,
   // while the unexpired tickets this seat signed for that hoster (every round) plus this one are at most the hoster's bond in the round's census -
   // the bond a SERVED_FOREIGN_FILE slash (#4894) takes whole. The player's own earlier ticket of the same round is replaced, not added. { status, body }.
-  const takePocketTicketAsk = (o) => pocketTicketAsk(o, { round, censusFor: (rid) => roster.censusFor(rid), sign: (d) => schnorr.sign(d, round.identity.secret) });
+  const pocketTicketRate = pocketTicketRateLimit(process.env.ARENA_POCKET_TICKETS_PER_MINUTE);
+  const takePocketTicketAsk = (o) => pocketTicketAsk(o, { round, censusFor: (rid) => roster.censusFor(rid), sign: (d) => schnorr.sign(d, round.identity.secret),
+    // spec 14838 point 4: no ticket for a hoster this seat holds a slashable SERVED_FOREIGN_FILE proof against
+    barred: (hex) => round.servedFileProofs({ limit: 500, slashableOnly: true }).some((p) => toHex(p.nodePubkey) === hex) });
+  // ONE GLOBAL CAP (spec ruling #5239 B, pocket-door.js): a ticket this seat signed fresh is told at once to every other census seat (POST
+  // /pocket-ticket-heard { ticket, seat, sig }), and again each pass (ARENA_POCKET_GOSSIP_MS, default once a minute) to the ones that have not
+  // answered it, until it expires; a seat counts it once POCKET_HEARD_SEATS census seats told it. The hoster is not told (it knows its tickets).
+  const pocketGossipTold = new Map();   // the seat's signature hex -> Set of seat bases that answered it
+  const pocketGossipSigs = new Map();   // ticket id hex -> this seat's signature hex
+  const pocketCensusKey = (hex) => { const h = String(hex || '').toLowerCase(); return !!(pageCensus && pageCensus.get(h)) || hostingCensusKeys().has(h); };
+  const gossipPocketTicket = async (msg) => {
+    if (!pocketGossipTold.has(msg.sig)) pocketGossipTold.set(msg.sig, new Set());
+    const told = pocketGossipTold.get(msg.sig);
+    const to = servedFilePeers().filter((p) => p && p.base && p.node !== msg.ticket.hoster && !told.has(p.base));
+    await Promise.all(to.map(async (p) => {
+      try { const r = await fetch(`${p.base}/pocket-ticket-heard`, { method: 'POST', body: JSON.stringify(msg), signal: AbortSignal.timeout(15000) }); if (r.status < 500) told.add(p.base); } catch { /* again next pass */ }
+    }));
+    return told.size;
+  };
+  const pocketGossipPass = () => {
+    const me = toHex(round.pubkey);
+    if (pocketGossipTold.size > 20000) { pocketGossipTold.clear(); pocketGossipSigs.clear(); }
+    // a row from before tickets signed their issue time (issuedMs 0) backs no claim and is not told (cross-family review finding 4, kanban #5247)
+    return Promise.all(round.ownOpenPocketTickets(round.now()).filter((t) => BigInt(t.issuedMs || 0n) > 0n).map((t) => {
+      const idHex = toHex(t.id);
+      if (!pocketGossipSigs.has(idHex)) pocketGossipSigs.set(idHex, toHex(schnorr.sign(t.id, round.identity.secret)));
+      // the round's contract travels with the ticket (review of #5227 finding 4, kanban #5247)
+      let contract = null; try { const row = round.get(t.round); contract = row ? toHex(new Uint8Array(row.contract)) : null; } catch { contract = null; }
+      if (!contract) return 0;
+      return gossipPocketTicket({ ticket: pocketTicketToJson(t), seat: me, sig: pocketGossipSigs.get(idHex), contract }).catch(() => 0);
+    }));
+  };
+  { const ms = Number(process.env.ARENA_POCKET_GOSSIP_MS) > 0 ? Number(process.env.ARENA_POCKET_GOSSIP_MS) : 60000;
+    const t = setInterval(timerPass('pocket-ticket gossip', pocketGossipPass), ms); if (t.unref) t.unref(); }
+  const takePocketTicketHeard = (o) => pocketTicketHeard(o, { round, isCensusKey: pocketCensusKey, verify: verifyBip340 });
   // THIS SEAT LOOKS AT ITS ROUND'S HOSTERS (§25B.7 "the other seats of the round fetch /play/<round_id> as a browser would and compare"): once a minute,
   // for a round of 41+ it sits on whose entry is open, every other node of its game committee once - the bytes hashed against the manifest, a signed
   // false answer turned into a proof above
   const lookedAtHoster = new Set();
+  /** One round's /play at a node, its bytes against the manifest's clients; a signed false answer turned into a proof. true when it answered. */
+  const lookAtPlay = async (base, ridHex, clients, nodeHex) => {
+    try {
+      const res = await fetch(`${base}/play/${ridHex}`, { signal: AbortSignal.timeout(15000), redirect: 'error' });
+      if (res.status !== 200) return false;
+      const body = Buffer.from(await res.arrayBuffer()), h = createHash('sha256').update(body).digest('hex');
+      if (clients.includes(h)) return true;
+      const got = takeServedReport({ round: ridHex, kind: SERVED_KIND.PLAY, subject: ridHex, bodyHash: h, header: res.headers.get(SERVED_HEADER) || '' });
+      console.log(`#3983 [hosting] ${nodeHex.slice(0, 16)} served round ${ridHex.slice(0, 16)} a client its manifest does not name: ${got.body.why}`);
+      return true;
+    } catch { return false; /* not answered: the hosting test's matter */ }
+  };
   const lookAtHosters = async () => {
     const now = round.now();
     let rows = [];
@@ -8928,19 +9444,46 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         lookedAtHoster.add(k);
         const base = peerEndpointsOf([x], null).map(baseOf)[0];
         if (!base) continue;
-        try {
-          const res = await fetch(`${base}/play/${ridHex}`, { signal: AbortSignal.timeout(15000), redirect: 'error' });
-          if (res.status !== 200) continue;
-          const body = Buffer.from(await res.arrayBuffer()), h = createHash('sha256').update(body).digest('hex');
-          if (clients.includes(h)) continue;
-          const got = takeServedReport({ round: ridHex, kind: SERVED_KIND.PLAY, subject: ridHex, bodyHash: h, header: res.headers.get(SERVED_HEADER) || '' });
-          console.log(`#3983 [hosting] ${toHex(x.pubkey).slice(0, 16)} served round ${ridHex.slice(0, 16)} a client its manifest does not name: ${got.body.why}`);
-        } catch { /* not answered: the hosting test's matter */ }
+        await lookAtPlay(base, ridHex, clients, toHex(x.pubkey));
       }
     }
     if (lookedAtHoster.size > 20000) lookedAtHoster.clear();
   };
   if (hostingBook) { const t = setInterval(() => { lookAtHosters().catch((e) => console.error(`[hosting] hoster look: ${e.message}`)); }, 60000); if (t.unref) t.unref(); }
+  // THE HOSTERS OF THE POCKET TICKETS THIS SEAT SIGNED (spec ruling #5239 R2, pocket-probe.js): a pocket entry's hoster only needs a bond, so it
+  // is often no node of the round's committee, which lookAtHosters reads alone. Each pass (ARENA_POCKET_PROBE_MS, default once a minute) every
+  // hoster this seat holds an unexpired ticket for is looked at once - the round's /play client against its manifest, and its guarded page files
+  // (/site/index.html, /site/verify-sw.js): a signed file its release does not list is a SERVED_FOREIGN_FILE proof, judged and gossiped as a
+  // reporter's - until its last ticket here expires.
+  const POCKET_PROBE_PATHS = ['/site/index.html', '/site/verify-sw.js'];
+  const probePocketHoster = async (hosterHex, ridHex) => {
+    const e = pageCensus && pageCensus.get(hosterHex);
+    let base = null; try { const at = e ? addressBook.endpointOf(e) : null; base = at ? httpBaseOf(at) : null; } catch { base = null; }
+    if (!base) return false;
+    let answered = false;
+    try {
+      const row = round.get(fromHex(ridHex)), c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null;
+      const found = c ? pluginForRound(c, hosted) : null;
+      if (found && found.ok && found.plugin.manifest) answered = (await lookAtPlay(base, ridHex, (found.plugin.manifest.clients || []).map(toHex), hosterHex)) || answered;
+    } catch { /* the page files below still */ }
+    let origin; try { origin = servedOrigin(base); } catch { return answered; }
+    for (const path of POCKET_PROBE_PATHS) {
+      try {
+        const res = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(15000), redirect: 'error' });
+        if (res.status !== 200) continue;
+        answered = true;
+        const bodyHash = createHash('sha256').update(Buffer.from(await res.arrayBuffer())).digest('hex');
+        const st = servedFileStands(res.headers.get(SERVED_FILE_HEADER) || '', { origin, path, bodyHash, node: hosterHex, verify: verifyBip340 });
+        if (!st.ok) continue;
+        const got = await takeServedFileProof({ tuple: st.tuple });
+        if (got.status === 201) console.log(`#5239 [pocket] hoster ${hosterHex.slice(0, 16)} served ${path} that its release does not list: ${got.body.why}`);
+      } catch { /* not answered this pass */ }
+    }
+    return answered;
+  };
+  { const ms = Number(process.env.ARENA_POCKET_PROBE_MS) > 0 ? Number(process.env.ARENA_POCKET_PROBE_MS) : 60000;
+    const t = setInterval(() => { pocketProbePass({ round, nowMs: round.now(), self: toHex(round.pubkey), probe: probePocketHoster }).catch((e) => console.error(`[pocket] hoster probe: ${e.message}`)); }, ms);
+    if (t.unref) t.unref(); }
   const releaseHere = () => {
     if (releaseHereKept) return releaseHereKept;
     const read = (f) => { try { return readFileSync(new URL(`../../../${f}`, import.meta.url), 'utf8').trim(); } catch { return null; } };
@@ -9002,50 +9545,50 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const doorTried = new Map();
   const doorSaid = new Map();                  // round:entry -> when the door last said why it did not sign
   if (doorSweepMs > 0) {
-    const doorSweep = () => timed('door sweep', () => {
-      if (shuttingDown) return;
-      const nowMs = round.now();
-      for (const roundId of openHeld()) {
-        const held = { roundId };
-        const h = heldOf(roundId);
-        if (h.bad) continue;
-        const c = h.c;
-        if (c.stakeMsat === 0n || BigInt(nowMs) < c.startTimeMs) continue;
-        // NO RUN, NO FIRST MARK (measured on testnet4 round 4a0a77fc, 2026-10-11 20:12Z): a head-to-head round is
-        // decided by its reveals and an attested market by its attestors - neither sends a first mark, so the start deadline
-        // is not theirs. Swept here, both paid RPS entries were FORFEIT-signed at the door ~10 s after their stakes were seen,
-        // minutes before their reveals; the h2h decide then signed DELIVERED / FAILED for the same entries.
-        { const f = pluginForRound(c, hosted); if (f.ok && (f.headToHead || f.attested)) continue; }
-        let deadlineMs;
-        try { deadlineMs = Number(msForTicks(startDeadlineOf(c)).ms); } catch { continue; }
-        for (const { entryId } of round.entriesOf(held.roundId)) {
-          if (round.hasResult(held.roundId, entryId, round.pubkey) || round.firstMarkHeld(held.roundId, entryId)) continue;
-          const seen = round.stakeSeen(entryId);
-          if (!seen) continue;
-          // FROM 2026.0.39 THE DOOR OPENS ON THE ROUND CLOCK AT THE JOIN TICK, never at the stake-seen moment; an entry this seat holds
-          // ENTRY_VOID (its stake seen after that deadline) is no walk-away (RULED 2026-11-25, kanban #3704, #3680)
-          let door;
-          if (timesByRoundClock(c.protocolVersion)) {
-            if (round.entryVoid(entryId)) continue;
-            let joinTick; try { joinTick = decodeEntryContract(round.entry(entryId)).joinTick; } catch { continue; }
-            door = Number(c.startTimeMs) + Number(msForTicks(Number(joinTick)).ms) + deadlineMs + DOOR_GRACE_MS;
-          } else door = Math.max(Number(c.startTimeMs), seen.seenMs) + deadlineMs + DOOR_GRACE_MS;
-          if (nowMs < door) continue;
-          const key = `${toHex(held.roundId)}:${toHex(entryId)}`;
-          if (nowMs - (doorTried.get(key) || 0) < 15000) continue;
-          doorTried.set(key, nowMs);
-          verifier.retryClose(held.roundId, entryId).then((r) => {
-            if (r && r.stored) console.log(`[door] ${key.slice(0, 16)} ${toHex(entryId).slice(0, 16)}: no first mark past the start deadline - signed at the door`);
-            // AND WHY NOT, once per entry every 5 min (measured 2026-10-14 09:50Z: paid Tick Tock 6d6447b0 went VOID with
-            // the test host signers retrying its no-show every minute, unsigned, and nothing in their logs said why)
-            else if (r && r.why && nowMs - (doorSaid.get(key) || 0) >= 300000) {
-              doorSaid.set(key, nowMs);
-              console.log(`[door] ${key.slice(0, 16)} ${toHex(entryId).slice(0, 16)}: no first mark past the start deadline - not signed: ${String(r.why).slice(0, 240)}`);
-            }
-          }).catch((e) => console.error(`[door] ${key.slice(0, 16)}: ${e.message}`));
-        }
+    const atTheDoor = timerPass('door sweep', (roundId, nowMs) => {
+      const held = { roundId };
+      const h = heldOf(roundId);
+      if (h.bad) return;
+      const c = h.c;
+      if (c.stakeMsat === 0n || BigInt(nowMs) < c.startTimeMs) return;
+      // NO RUN, NO FIRST MARK (measured on testnet4 round 4a0a77fc, 2026-10-11 20:12Z): a head-to-head round is
+      // decided by its reveals and an attested market by its attestors - neither sends a first mark, so the start deadline
+      // is not theirs. Swept here, both paid RPS entries were FORFEIT-signed at the door ~10 s after their stakes were seen,
+      // minutes before their reveals; the h2h decide then signed DELIVERED / FAILED for the same entries.
+      { const f = pluginForRound(c, hosted); if (f.ok && (f.headToHead || f.attested)) return; }
+      let deadlineMs;
+      try { deadlineMs = Number(msForTicks(startDeadlineOf(c)).ms); } catch { return; }
+      for (const { entryId } of round.entriesOf(held.roundId)) {
+        if (round.hasResult(held.roundId, entryId, round.pubkey) || round.firstMarkHeld(held.roundId, entryId)) continue;
+        const seen = round.stakeSeen(entryId);
+        if (!seen) continue;
+        // FROM 2026.0.39 THE DOOR OPENS ON THE ROUND CLOCK AT THE JOIN TICK, never at the stake-seen moment; an entry this seat holds
+        // ENTRY_VOID (its stake seen after that deadline) is no walk-away (RULED 2026-11-25, kanban #3704, #3680)
+        let door;
+        if (timesByRoundClock(c.protocolVersion)) {
+          if (round.entryVoid(entryId)) continue;
+          let joinTick; try { joinTick = decodeEntryContract(round.entry(entryId)).joinTick; } catch { continue; }
+          door = Number(c.startTimeMs) + Number(msForTicks(Number(joinTick)).ms) + deadlineMs + DOOR_GRACE_MS;
+        } else door = Math.max(Number(c.startTimeMs), seen.seenMs) + deadlineMs + DOOR_GRACE_MS;
+        if (nowMs < door) continue;
+        const key = `${toHex(held.roundId)}:${toHex(entryId)}`;
+        if (nowMs - (doorTried.get(key) || 0) < 15000) continue;
+        doorTried.set(key, nowMs);
+        verifier.retryClose(held.roundId, entryId).then((r) => {
+          if (r && r.stored) console.log(`[door] ${key.slice(0, 16)} ${toHex(entryId).slice(0, 16)}: no first mark past the start deadline - signed at the door`);
+          // AND WHY NOT, once per entry every 5 min (measured 2026-10-14 09:50Z: paid Tick Tock 6d6447b0 went VOID with
+          // the test host signers retrying its no-show every minute, unsigned, and nothing in their logs said why)
+          else if (r && r.why && nowMs - (doorSaid.get(key) || 0) >= 300000) {
+            doorSaid.set(key, nowMs);
+            console.log(`[door] ${key.slice(0, 16)} ${toHex(entryId).slice(0, 16)}: no first mark past the start deadline - not signed: ${String(r.why).slice(0, 240)}`);
+          }
+        }).catch((e) => console.error(`[door] ${key.slice(0, 16)}: ${e.message}`));
       }
-    });
+    }, { of: toHex });
+    const doorSweep = timerPass('door sweep', () => timed('door sweep', () => {
+      const nowMs = round.now();
+      for (const roundId of openHeld()) atTheDoor(roundId, nowMs);
+    }));
     doorTimer = setInterval(doorSweep, doorSweepMs);
     doorTimer.unref();
   }
@@ -9056,26 +9599,36 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // the rest are one line a minute with their count
     const hasEntry = round.db.prepare('SELECT 1 FROM entries WHERE round_id = ? LIMIT 1');
     let quietClosed = 0, quietSince = Date.now();
-    const sweep = () => timed('close sweep', () => {
-      if (shuttingDown) return;
-      const nowMs = BigInt(round.now());
-      for (const roundId of openHeld()) {
-        const held = { roundId };
+    // A ROUND THAT WOULD NOT CLOSE WAITS WITH THE CLOSES THAT THREW (kanban #6881): under one key with its close logic, whose end lets the next ones
+    // go. A lock leaves no thousand overdue rounds tried every 2 s, nor all of them closed in one pass once it is over.
+    // Answers whether the round is taken care of: its close logic runs, or it waits to be tried again.
+    const closeIfOver = (roundId, nowMs) => {
+      const key = hexId(roundId);
+      if (runAgain.waits(key)) return true;
+      try {
         const h = heldOf(roundId);
-        if (h.bad || h.endMs === null) continue;
-        const end = h.endMs;
-        if (nowMs < h.closeMs) continue;
-        if (round.close(held.roundId)) {
-          if (hasEntry.get(held.roundId)) console.log(`[close] ${toHex(held.roundId).slice(0, 16)} is over at ${end}: closed by this signer node`);
-          else quietClosed += 1;
-          afterClose(held.roundId);
-        }
+        if (h.bad || h.endMs === null || nowMs < h.closeMs) return false;
+        const entered = hasEntry.get(roundId);   // read before the close: a throw after it would leave the round closed and its close logic never run
+        if (!round.close(roundId)) return false;
+        if (entered) console.log(`[close] ${key.slice(0, 16)} is over at ${h.endMs}: closed by this signer node`);
+        else quietClosed += 1;
+      } catch (e) {
+        timerFailed('close sweep', e, key);
+        runAgain.failed(key, e, { name: key.slice(0, 16), stays: true, quiet: true,
+          run: () => { if (!closeIfOver(roundId, BigInt(round.now()))) runAgain.returned(key); } });
+        return true;
       }
+      afterClose(roundId);
+      return true;
+    };
+    const sweep = timerPass('close sweep', () => timed('close sweep', () => {
+      const nowMs = BigInt(round.now());
+      for (const roundId of openHeld()) closeIfOver(roundId, nowMs);
       if (quietClosed && Date.now() - quietSince >= 60000) {
         console.log(`[close] ${quietClosed} round(s) with no entry closed by this signer node in the last ${Math.round((Date.now() - quietSince) / 1000)} s`);
         quietClosed = 0; quietSince = Date.now();
       }
-    });
+    }));
     endTimer = setInterval(sweep, (closeAtEnd && closeAtEnd.everyMs) || 2000);
     sweep();
   }
@@ -9159,17 +9712,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // locks): a market that pays the protocol reserve is refused here - handout, entry, lock - while this seat has found no reserve key for
   // its federation, and opens again by itself once one stands. A federation not asked yet is not refused: it is asked now, in the background,
   // and again each minute.
-  const reserveMissing = new Set(), reserveAsked = new Map();   // federation hex; federation hex -> ms asked
+  // AN EMPTY CENSUS READ IS UNKNOWN, NOT MISSING (kanban #5524, reserve-refusal-gate.js, measured 2026-12-18: seats 1 and 2 refused 36 and 20 Up/Down
+  // handouts while censusNow() was momentarily not ok, "federations named: none"): a null key read while the census names no federation at all
+  // keeps the federation's state, a key kept for it is not refused, and it is asked again after 10 s instead of a minute
+  const reserveGate = reserveRefusalGate({ keyFor: (fed) => reserveKeyFor(fed), censusNamesAny: () => Object.keys(reserveGuardians()).length > 0,
+    keptKey: (fed) => reserveKeys.get(fed) || null });
   const reserveRefusal = (contract) => {
     if (takesAnyFederation(contract)) return null;
     const fee = feeOfKnownGame(contract.gameId);
     if (!fee || !(fee.reserveBps > 0)) return null;
-    const fed = toHex(contract.federationId), now = Date.now();
-    if (now - (reserveAsked.get(fed) || 0) > 60000) {
-      reserveAsked.set(fed, now);
-      reserveKeyFor(fed).then((k) => { if (k) reserveMissing.delete(fed); else reserveMissing.add(fed); }, () => {});
-    }
-    return reserveMissing.has(fed) ? `paused: this market pays the protocol reserve, and its federation ${fed.slice(0, 8)} has no reserve key yet - an order could not settle; orders open again once the key stands` : null;
+    const fed = toHex(contract.federationId);
+    return reserveGate.refusal(fed) ? `paused: this market pays the protocol reserve, and its federation ${fed.slice(0, 8)} has no reserve key yet - an order could not settle; orders open again once the key stands` : null;
   };
   // PROTOCOL 27'S GATE (kanban #1044 B1, ruling #1134 1): a round that locks to an Arena lock is opened, listed and entered here only in a federation a
   // threshold of whose guardians report LNv2 >= 1.100 - read through the federation's stake-lock port, a yes kept for good (named-claim-gate.js). A
@@ -9183,14 +9736,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // version in force SERIES_RUN_OUT_BLOCKS before its census height was not above it. A round at this build's newest version reads
   // nothing. No chain view: no floor (a seat without it opens what it opens today). -> null | { status, why }
   const NEWEST_SPOKEN = Math.max(...SUPPORTED_PROTOCOL_VERSIONS);
-  const inForceAt = givenInForceAt || ((contract, height) => {
-    if (typeof chainFor !== 'function' || !(height > 0)) return null;
-    let c;
-    try { c = roster.censusFor(roundIdOf(contract), height, { asRoundsOwn: false, foreign: true, posted: { ...contract, protocolVersion: 27, bondMinSats: 0n } }); }
-    catch { return null; }
-    if (!c || !c.ok) return c && c.pending ? { pending: true } : null;
-    return versionInForce(c.entries, { network: networkOf(contract.networkId), versions: SUPPORTED_PROTOCOL_VERSIONS }).version;
-  });
+  const inForceAt = inForce.ofRound;   // kanban #5939: the one read (in-force-read.js), from the round's own chain view
   const writtenVersionFloor = (contract, { series = false } = {}) => {
     if (!contract || !(contract.networkId instanceof Uint8Array) || Number(contract.protocolVersion) >= NEWEST_SPOKEN) return null;
     const H = Number(contract.censusHeight);
@@ -9200,7 +9746,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!Number.isInteger(w) || Number(contract.protocolVersion) >= w) return null;
     // kanban #4502 (ruling 13892): a game version that speaks no higher version is taken at its own highest
     let gameMost = null;
-    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110: the pinned client's own range first
+    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110, #5937: the lower of the pinned client's own range and the manifest's / apps.lock's - the duty's cap
     let before = null;
     if (series) {
       before = inForceAt(contract, H - SERIES_RUN_OUT_BLOCKS);
@@ -9213,7 +9759,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the census height the creator writes, so right after a roll (40 in force from H) a v39 round naming census H-1 passed it - anywhere in the
   // ~2,000-block chain view - and every seat opened it with no entry proof (#3824), reveal proof (#4381) or two-step cancel (#4181). A new round
   // is held to the version in force NEW_ROUND_TIP_GRACE_BLOCKS below this seat's own tip too, whatever census height it names. The census
-  // there is the chain's (ballot.censusEntriesAt, one read per height for all rounds); while the next height is read the last answer stands.
+  // there is the round census of that height (kanban #5939: the read the floor above uses, off this seat's own chain - one read per height
+  // for all rounds); while the next height is read the last answer stands.
   // A series keeps its run-out (ruling #4393 4); a held round its version; no chain tip or chain census: no floor, as above. -> null | { status, why }
   const NEW_ROUND_TIP_GRACE_BLOCKS = 6;
   let floorTip = { atMs: 0, p: null };
@@ -9222,44 +9769,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!floorTip.p || Date.now() - floorTip.atMs >= 5000) floorTip = { atMs: Date.now(), p: Promise.resolve().then(() => chainTip()).then(Number, () => NaN) };
     return floorTip.p;
   };
-  const inForceNow = new Map();   // network hex -> { ref, v, p }: the version in force at ref, the last one known while ref's is read
-  const inForceAtTip = async (contract, ref) => {
-    if (givenInForceAt) return givenInForceAt(contract, ref);
-    const net = toHex(contract.networkId);
-    if (!ballot || typeof ballot.censusEntriesAt !== 'function' || net !== chainNetworkId()) return null;
-    let k = inForceNow.get(net);
-    if (!k || k.ref !== ref) {
-      const prev = k;
-      const p = Promise.resolve().then(() => ballot.censusEntriesAt(net, ref))
-        .then((entries) => (Array.isArray(entries) ? versionInForce(entries, { network: networkOf(contract.networkId), versions: SUPPORTED_PROTOCOL_VERSIONS }).version : null), () => null);
-      const next = { ref, v: prev ? prev.v : undefined, p };
-      inForceNow.set(net, next);
-      p.then((v) => { if (Number.isInteger(v)) next.v = v; else if (next.v === undefined) next.v = null; });
-      k = next;
-    }
-    if (k.v !== undefined) return k.v;
-    return Promise.race([k.p, new Promise((r) => setTimeout(() => r({ pending: true }), 5000).unref())]);
-  };
+  const inForceAtTip = inForce.atTip;
   // THE VERSION IN FORCE AT ONE HEIGHT OF THIS SEAT'S OWN CHAIN, FOR A RULE THAT IS NO ROUND'S (kanban #5109, ruling 14897: protocol 42's
-  // gateway-seating rule applies "from the census height at which 42 is live"): the chain census there (ballot.censusEntriesAt), each height
-  // read once and kept (a height's census does not move once buried; at most 64 kept). -> the version, or null when it is not known
-  const inForceByHeight = new Map();
-  const versionInForceAtHeight = async (height) => {
-    const h = Number(height);
-    if (!Number.isSafeInteger(h) || h < 0) return null;
-    const net = typeof chainNetworkId === 'function' ? chainNetworkId() : null;
-    if (!net) return null;
-    if (givenInForceAt) { let v = null; try { v = await givenInForceAt({ networkId: fromHex(net) }, h); } catch { v = null; } return Number.isInteger(v) ? v : null; }
-    if (!ballot || typeof ballot.censusEntriesAt !== 'function') return null;
-    const k = `${net}:${h}`;
-    if (inForceByHeight.has(k)) return inForceByHeight.get(k);
-    let entries = null; try { entries = await ballot.censusEntriesAt(net, h); } catch { entries = null; }
-    if (!Array.isArray(entries)) return null;
-    const v = versionInForce(entries, { network: networkOf(fromHex(net)), versions: SUPPORTED_PROTOCOL_VERSIONS }).version;
-    if (inForceByHeight.size >= 64) inForceByHeight.delete(inForceByHeight.keys().next().value);
-    inForceByHeight.set(k, v);
-    return v;
-  };
+  // gateway-seating rule applies "from the census height at which 42 is live"): the round census there (kanban #5939, the same read), each
+  // height read once and kept (a height's census does not move once buried; at most 64 kept). -> the version, or null when it is not known
+  const versionInForceAtHeight = inForce.atHeight;
+  // whether a gateway seating whose epoch begins at `h` needs the Lightning-key proof (#3739, #5109): null while the version is not known
+  const gatewayLnProofAt = async (h) => { const v = await versionInForceAtHeight(h); return Number.isInteger(v) ? gatewayLnProofRequiredAt(v) : null; };
   const tipVersionFloor = async (contract) => {
     if (!contract || !(contract.networkId instanceof Uint8Array) || contract.seriesId instanceof Uint8Array || Number(contract.protocolVersion) >= NEWEST_SPOKEN) return null;
     const tip = await floorTipNow();
@@ -9270,7 +9786,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (w && w.pending) return { status: 503, why: 'the version in force at this seat\'s chain tip is not known here yet - ask again shortly' };
     if (!Number.isInteger(w) || Number(contract.protocolVersion) >= w) return null;
     let gameMost = null;
-    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110: the pinned client's own range first
+    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? gameMostOf(f.plugin) : null; }   // kanban #5110, #5937: the lower of the pinned client's own range and the manifest's / apps.lock's - the duty's cap
     if (!writtenVersionRefusal({ written: contract.protocolVersion, inForce: w, gameMost })) return null;
     return { status: 409, why: `round written at version ${Number(contract.protocolVersion)}, the version in force at this seat's chain tip (height ${ref}) is ${w}: `
       + `a new round is refused below it whatever census height it names (census height ${Number(contract.censusHeight)})` };
@@ -9313,13 +9829,25 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // refused them here - "no new round or deposit names it" - while the return door refused them too ("that player entered the round at this
   // signer node"), so the stake sat in the federation until its lock's expiry. The drain blocks new rounds, entries and deposits; a lock of an
   // entry taken before it is a stake the round already holds, and it settles there (§23A.6 step 2). `held`: the lock doors' ask.
+  // A ROUND OF A DEAD GRID TAKES NO NEW ENTRY (kanban #5223, measured 2026-12-17 ~03:40Z in #5222: the Up/Down v31 rounds of grids e0d14e25 - no
+  // publication in the seats' views - and 6cc796d0 - confirmed at 166720, after its beacon block 166718 - were listed by every seat with entryOpen
+  // true and took paid orders; no committee was ever drawn for them (#chainCheck, §5A.5: "a round with no publication, or one confirmed at or
+  // after the beacon block, is invalid and gets no entry receipts"), so each went VOID at its deadline). Decided only once this seat's own view
+  // names the beacon (roster.js publishedBelowBeacon: `late`, or `missing` below it) - the same view and rule its committee draw reads, so a seat
+  // refuses only what it could never seat. A round whose beacon is not named yet is not touched; a free round is not either (it is not posted).
+  // New entries only, as a drain (#1848): a lock of an entry already held still settles - here VOID, every lock back.
+  const deadGridRefusal = (rid, c) => {
+    if (!c || !(BigInt(c.stakeMsat) > 0n)) return null;
+    let a; try { a = roster.publishedBelowBeacon(rid instanceof Uint8Array ? rid : new Uint8Array(rid), c); } catch { return null; }
+    return a && !a.ok && (a.late || a.missing) ? `that round can never be seated: ${a.why} - no committee is drawn for it (§5A.5), so nothing is locked or entered for it (kanban #5223)` : null;
+  };
   const offerRefusalOfRound = (rid, { held = false } = {}) => {
     const row = round.get(rid);
     if (!row) return null;
     let c;
     try { c = decodeRoundContract(new Uint8Array(row.contract)); } catch { return null; }
     { const p = playedHere(rid, c); if (!p.played) return p.why; }
-    return offerRefusal(c, { held });
+    return offerRefusal(c, { held }) || (held ? null : deadGridRefusal(rid, c));
   };
   // AN ORDER'S LOCK THAT CAME AFTER ITS MARKET CLOSED (kanban #1150: POST /lock had no entry-close check, and a late lock filled against
   // the resting orders): kept and verified - so it can come back by the return door - but the order never trades (order-batch.js refuses
@@ -9348,8 +9876,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       try {
         const r = await fetch(`${base}/lock-namer?kind=${kind}&outpoint=${op}&player=${toHex(entry.playerPubkey)}`, { signal: AbortSignal.timeout(1500) });
         if (!r.ok) return null;
-        const body = await jsonUpTo(r, 65536);   // one entry's answer, read up to a bound
-        if (!body || typeof body.entry !== 'string' || typeof body.bytes !== 'string' || !Number.isFinite(body.joinedMs)) return null;
+        const body = await jsonUpTo(r, lockNamerMaxBytes());   // kanban #5848
+        if (!lockNamedFits(body) || !Number.isFinite(body.joinedMs)) return null;
         const bytes = fromHex(body.bytes), e = decodeEntryContract(bytes), id = idOfEntry(e);
         if (toHex(id) !== body.entry.toLowerCase()) return null;
         const o = e[field];
@@ -9359,9 +9887,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // this player key, its signature the entry's stake point's - and kept, so a claim reaches a seat the page did not. A peer can show a claim,
         // never forge one; its time (joinedMs) only ever refuses (stake-lock-signer-node.js namedFirstByAnother), it never picks the winner.
         const claimed = [];
-        for (const c of Array.isArray(body.claimed) ? body.claimed.slice(0, 8) : []) {
+        for (const c of Array.isArray(body.claimed) ? body.claimed.slice(0, LOCK_NAMER_CLAIMS) : []) {
           try {
-            if (!c || typeof c.entry !== 'string' || typeof c.bytes !== 'string' || typeof c.sig !== 'string') continue;
+            if (!lockClaimFits(c)) continue;
             const cb = fromHex(c.bytes), ce = decodeEntryContract(cb), cid = idOfEntry(ce);
             if (toHex(cid) !== c.entry.toLowerCase()) continue;
             const co = ce[field];
@@ -9457,11 +9985,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return null;
   };
   // the entry held aside under this id (a 32-byte id), entered once the federation holds its stake lock; true when it is now stored here
-  const enterPendingLockless = async (eid) => {
+  // `handed`: the lock this hand-over brings ({ kind: 'stake' | 'fee', fields }), or null (POST /lock-claim)
+  const enterPendingLockless = async (eid, handed = null) => {
     const hex = toHex(new Uint8Array(eid));
     const found = [...pendingLockless.entries()].find(([k, p]) => k.endsWith(`|${hex}`) && pendingLive(p));
     if (!found) return false;
     const [key, { contract, proof }] = found;
+    // A JUNK HAND-OVER ASKS NOTHING (kanban #5385, audit r40 entry-1 of #4298): a stranger looped POST /lock with a made-up lock over 40 held-aside
+    // entries of his own each second, spent the seat-wide probe budget first, and the honest player's own hand-over found no entry (404) until the
+    // close. A lock that is not this entry's - its refund key not the entry player's, a stake lock's image not the entry's stake point - can never
+    // enter it: refused here before any federation read, without spending the budget
+    if (handed && handed.fields && !lockFitsHeldEntry(contract, handed.kind, handed.fields)) return false;
     if (!(await stakeLockHeldAtEntry(contract))) return false;
     if (round.entry(eid)) return true;   // a parallel hand-over entered it meanwhile
     try { round.enter(contract, { stakeLockHeld: true, proof }); } catch { return false; }
@@ -9483,6 +10017,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the stake-lock read queue every honest stake and fee check waits in. At most LOCKLESS_PROBES_PER_SEC held-aside reads a second per seat
   const LOCKLESS_PROBES_PER_SEC = 16;
   let locklessBudget = { secondMs: 0, n: 0 };
+  // the lock handed for a held-aside entry is that entry's own: the entry player's refund key, and for a stake lock the entry's stake point as its image
+  const lockFitsHeldEntry = (contract, kind, fields) => {
+    try {
+      if (toHex(fields.refundPk) !== toHex(refundKeyOf(contract.playerPubkey))) return false;
+      if (kind === 'stake') return fields.paymentImage.kind === 'point' && toHex(fields.paymentImage.bytes) === toHex(contract.stakePoint);
+      return true;
+    } catch { return false; }
+  };
+  // OUTSIDE THE SEAT-WIDE BUDGET: AN ENTRY WHOSE HANDOUT ITS OWN STAKE LOCK PINNED (kanban #5385): the door already read that lock in the federation
+  // when the handout came with it (#1596, stakeLockMadeFor, round.js pinHandout), and one lock outpoint pins one handout (#2644) - so a stranger
+  // without sats has none, and the well-formed hand-overs he can still loop over his own held entries never starve this one (still once per
+  // LOCKLESS_PROBE_MS per entry)
+  const pinnedByOwnLock = (contract) => {
+    try {
+      if (typeof round.handoutPinnedBy !== 'function') return false;
+      const op = contract.stakeLockOutpoint, ref = contract.vssSharesRef;
+      const pinned = round.handoutPinnedBy(contract.roundId, `${toHex(op.txid)}:${BigInt(op.outIdx)}`);
+      return !!pinned && ref instanceof Uint8Array && pinned === toHex(ref);
+    } catch { return false; }
+  };
   const stakeLockHeldAtEntry = async (contract) => {
     try {
       const op = contract.stakeLockOutpoint;
@@ -9495,10 +10049,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if ((locklessProbed.get(key) || 0) > nowMs) return false;
       if (locklessProbed.size > 4096) for (const [k, t] of locklessProbed) if (t <= nowMs) locklessProbed.delete(k);   // only the spent ones go
       if (locklessProbed.size > 4096) return false;
-      const second = Math.floor(nowMs / 1000);
-      if (locklessBudget.secondMs !== second) locklessBudget = { secondMs: second, n: 0 };
-      if (locklessBudget.n >= LOCKLESS_PROBES_PER_SEC) return false;
-      locklessBudget.n++;
+      if (!pinnedByOwnLock(contract)) {
+        const second = Math.floor(nowMs / 1000);
+        if (locklessBudget.secondMs !== second) locklessBudget = { secondMs: second, n: 0 };
+        if (locklessBudget.n >= LOCKLESS_PROBES_PER_SEC) return false;
+        locklessBudget.n++;
+      }
       locklessProbed.set(key, nowMs + LOCKLESS_PROBE_MS);
       const row = round.get(contract.roundId);
       if (!row) return false;
@@ -9787,11 +10343,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // kanban #4587: one pass right at the cut, so the last signed marks spread through the quiet time before the decision instant
       const wake = now < cut ? Math.min(at, cut) : at;
       if (wake === at) i++;
-      const t = setTimeout(() => {
+      const t = setTimeout(timerPass('cancel READY pass', () => {
         const sign = Number(round.now()) < cut - PEER_READ_MS;   // a signing pass ends (its peer reads bounded) before the cut
         carryCancelReady({ round, roundIdBytes: new Uint8Array(rid), peers: settlementPeers(new Uint8Array(rid)), sign })
           .catch((e) => console.error(`[cancel] ready pass: ${e.message}`)).finally(next);
-      }, Math.max(250, Math.min(wake - now, until - now)));
+      }, { threw: next, of: () => k }), Math.max(250, Math.min(wake - now, until - now)));
       if (t && typeof t.unref === 'function') t.unref();
     };
     next();
@@ -9833,7 +10389,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const r = await peerGet(`${base}/entry?id=${entryHex}`);
         if (!r.ok) { try { await r.body?.cancel(); } catch { /* gone */ } continue; }
         proof = entryProofFromHeader(r.headers.get(ENTRY_PROOF_HEADER));   // kanban #3824: checked by round.enter for a new-version round
-        entry = decodeEntryContract(await peerBody(r, BODY_MOST));
+        entry = decodeEntryContract(await peerBody(r, entryReadBytes()));
       } catch { continue; }
       if (toHex(idOfEntry(entry)) !== entryHex || toHex(entry.roundId) !== toHex(rid)) continue;   // the bytes hash to the id, of this round
       // THE THRESHOLD OF SEATS HOLDING IT IS ENOUGH (kanban #2096): waiting only for signed results naming it was a wait-for cycle. A seat short of one entry
@@ -10049,6 +10605,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
     return why;
   };
+  // kanban #5839: each finished pull of a round's picks counted (round hex -> { runs, taken }), so a test waits for "the pull ran and took nothing"
+  // instead of a fixed 20-25 s; only read (handle.pickPulls), never decides anything here
+  const pickPullsOf = new Map();
+  const notePickPull = (rid, taken) => {
+    const k = toHex(rid), was = pickPullsOf.get(k) || { runs: 0, taken: 0 };
+    pickPullsOf.delete(k); pickPullsOf.set(k, { runs: was.runs + 1, taken: was.taken + (taken ? 1 : 0) });
+    while (pickPullsOf.size > 4096) pickPullsOf.delete(pickPullsOf.keys().next().value);
+  };
   // A POOL'S PLAIN PICK HELD HERE WITHOUT ITS STAKE SEEN (kanban #1790): its locks and address asked of the round's peers, as a head-to-head
   // member's parts are (takeEntryParts: each lock checked with the federation here). A few passes, while the outcome is not yet final.
   // Answers whether a pick became stake-seen here (the settlement is then built again: settlement.js bookResync).
@@ -10060,6 +10624,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   pullPickLocks = async (rid, { passes = 4 } = {}) => {
     const peers = verifier.peersOf(rid).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
     if (!peers.length || relayedRound(rid)) return false;   // a relayed round's members have their own way (membersKnown)
+    let taken = false;
+    try { return taken = await pullPickLocksOnce(rid, passes, peers); } finally { notePickPull(rid, taken); }
+  };
+  const pullPickLocksOnce = async (rid, passes, peers) => {
     let taken = false;
     for (let pass = 0; pass < passes && !shuttingDown; pass++) {
       if (pass) await new Promise((go) => { const t = setTimeout(go, 2000 * pass); if (t.unref) t.unref(); });
@@ -10218,7 +10786,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // refusedReturn) re-hands its kept handout with that lock before POST /refused-lock, which keeps a lock only against a handout held here.
     // A stranger's junk could push that handout out while the round was offered (#2136); refusing the re-hand here then left the stake locked
     // to its expiry. The lock the federation holds (image A0, the player's refund key, the round's claim key) shows nothing new is dealt.
-    { const why = accepted ? null : offerRefusal(roundContract);
+    { const why = accepted ? null : (offerRefusal(roundContract) || deadGridRefusal(handout.roundId, roundContract));   // kanban #5223
       if (why && (!lockMade || (await lockShown()) !== null)) return { ok: false, status: 409, why: `handout refused: ${why}` }; }
     // NO HANDOUT FOR A HEAD-TO-HEAD ROUND WHOSE TABLE IS ALREADY FULL (kanban #2634, a bypass of #1485 found by the #1489 audit): #1485 refuses the
     // handout of an order that cannot land before the close, but a paid head-to-head round that already seats its game's players on locks took a
@@ -10348,6 +10916,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // it is assigned or ten minutes past its committee time (then it is the 409 a late post gets). A restart forgets the set;
   // the opener posts what it holds again.
   const BEACON_NOT_YET = /no beacon|no chain view|no block in this view is after|is \d+ deep and this round asks for|not yet/i;
+  // AND A ROUND WHOSE CENSUS HEIGHT THIS SEAT'S CHAIN HAS NOT REACHED (kanban #5936): the census says so in a field (census.js
+  // `beforeCensus`). Its sentence is not in the list above, so the answer was 202 while the view was unread and 409 once it was
+  // read - stored, not kept here, and assigned only after a restart.
+  // A hosting verdict can arrive after the post (#5944). A root mismatch without an absent claim still needs a new post.
+  const notYetAssignable = (assigned) => assigned.beforeCensus || (assigned.pending && assigned.notYet) || BEACON_NOT_YET.test(assigned.why || '');
   const awaitingBeacon = new Set();
   // AND THE ONES POSTED BEFORE A RESTART (ORDER-2116, measured on the free pair 2026-10-01): the set lived in memory only, so
   // every round the opener had posted ahead of a node's restart stayed stored, unassigned and unjoinable for good. Refilled
@@ -10355,8 +10928,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   if (chainFor) {
     try {
       // ONLY THE ROUNDS WITH NO SIGNER NODES (measured on seat 1 2026-10-18: 1,891 of 53,658 rounds, found in
-      // 72 ms - every round read and decoded was 0.8 s on the loop at each start)
-      for (const r of round.db.prepare('SELECT round_id, contract FROM rounds r WHERE NOT EXISTS (SELECT 1 FROM signer_nodes s WHERE s.round_id = r.round_id)').all()) {
+      // 72 ms - every round read and decoded was 0.8 s on the loop at each start), and of those only the ones not long past (kanban #5530)
+      for (const r of round.unassignedRounds(BigInt(round.now()) - 600000n)) {
         const rid = new Uint8Array(r.round_id);
         let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
         if (BigInt(round.now()) <= c.committeeTimeMs + 600000n) awaitingBeacon.add(toHex(rid));
@@ -10364,22 +10937,30 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     } catch (e) { console.error(`[round] posted rounds not re-read at start: ${e.message}`); }
   }
   if (chainFor) {
-    const assignLater = setInterval(() => timed('assign posted rounds', () => {
-      if (shuttingDown) return;
-      let done = 0;
-      for (const hex of [...awaitingBeacon]) {
-        if (done >= 10) break;
-        const rid = new Uint8Array(Buffer.from(hex, 'hex'));
-        const row = round.get(rid);
-        if (!row || round.signerNodes(rid).length) { awaitingBeacon.delete(hex); continue; }
-        let c; try { c = decodeRoundContract(new Uint8Array(row.contract)); } catch { awaitingBeacon.delete(hex); continue; }
-        if (BigInt(round.now()) > c.committeeTimeMs + 600000n) { awaitingBeacon.delete(hex); continue; }
-        if (BigInt(round.now()) < c.committeeTimeMs) continue;
-        const assigned = roster.assignSignerNodes(rid);
-        done++;
-        if (assigned.ok) { awaitingBeacon.delete(hex); makeClaimKey(rid); console.log(`[round] ${hex.slice(0, 16)} posted ahead: signer nodes assigned at its beacon`); }
+    let assigns = 0;
+    // off the list only once nothing is left to do for it: a round assigned here whose key run did not start is taken up again
+    const assignPosted = timerPass('assign posted rounds', (hex) => {
+      const rid = new Uint8Array(Buffer.from(hex, 'hex'));
+      const row = round.get(rid);
+      if (!row) { awaitingBeacon.delete(hex); return; }
+      let c; try { c = decodeRoundContract(new Uint8Array(row.contract)); } catch { awaitingBeacon.delete(hex); return; }
+      if (BigInt(round.now()) > c.committeeTimeMs + 600000n) { awaitingBeacon.delete(hex); return; }
+      if (!round.signerNodes(rid).length) {
+        if (BigInt(round.now()) < c.committeeTimeMs) return;
+        assigns++;
+        if (!roster.assignSignerNodes(rid).ok) return;
+        console.log(`[round] ${hex.slice(0, 16)} posted ahead: signer nodes assigned at its beacon`);
       }
-    }), 5000);
+      makeClaimKey(rid);
+      awaitingBeacon.delete(hex);
+    }, { of: (hex) => hex });
+    const assignLater = setInterval(timerPass('assign posted rounds', () => timed('assign posted rounds', () => {
+      assigns = 0;
+      for (const hex of [...awaitingBeacon]) {
+        if (assigns >= 10) break;
+        assignPosted(hex);
+      }
+    })), 5000);
     assignLater.unref();
   }
   const seriesIds = () => { const all = new Set(); for (const w of writers) for (const x of w.ids()) all.add(x); return all; };
@@ -10438,56 +11019,65 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // view not read yet is no refusal of the census and is asked next pass.
     const refusedAt = new Map();         // round id hex -> when its assignment was last refused (ms)
     const REFUSED_RETRY_MS = 60000;
-    const writeAll = () => timed('series writer', () => {
-      if (shuttingDown) return;
-      takeNewSeries();
+    const readSeriesFile = timerPass('series file', takeNewSeries);   // apart: a file that does not go through stops no writer
+    const writeAll = timerPass('series writer', () => timed('series writer', () => {
+      readSeriesFile();
       const until = Date.now() + 150;
       let more = false;
       // A LEAVING SEAT WRITES NO NEW SERIES ROUND: the rounds already written are served
       const leaving = owner && owner.leavingAtMs() !== null;
-      for (const w of writers) {
-        const added = leaving ? 0 : writeGuarded(w, round.now(), until);   // a series it cannot open stops only itself
-        // a table whose certificate this seat took before this start (kanban #604): its rounds seated as it says, once
-        if (seating && !tablesSeated.has(toHex(seriesRoundIdOf(w.id, 0)))) {
-          const anchor = seriesRoundIdOf(w.id, 0), seated = seating.seatedFor(anchor, 'settlement');
-          if (seated) seatTable(anchor, seated);
-        }
-        if (w.more) more = true;
-        if (added) console.log(`[series] ${toHex(w.id).slice(0, 16)}: ${added} round(s) written, ${w.summary(round.now()).ahead} ahead to +72 h`);
-        // AND ITS SIGNER NODES ASSIGNED, as POST /round assigns a posted round's (2026-09-30, measured on testnet4:
-        // the writer only opened series 3cfbe516's rounds, no node listed itself assigned, and the page offered none
-        // of them). The rounds starting in the next two hours, a few a pass so the loop is not held; a refusal (no view
-        // yet) is asked again next pass. The claim key is the committee's - made once, not per round.
-        // AND ALWAYS THE SOONEST ONE, however far ahead (2026-10-01 15:25, HARD: "The nodes always serve both at
-        // once. Testnet4 rounds and free rounds ... A player opening the page sees a free row and a paid testnet4 row
-        // together"): measured that afternoon, series 8172fffd's first round starts 00:00Z, ~8 h out, so no node listed
-        // itself assigned and the page showed the free row alone. Its entry is open from its committee time; assigned,
-        // it is a joinable row at once.
-        if (chainFor) {
-          let done = 0;
-          const next = w.soonest(round.now());
-          const upcoming = w.startingWithin(round.now(), 2 * 3600 * 1000);
-          for (const hex of next && !upcoming.includes(next) ? [next, ...upcoming] : upcoming) {
-            if (done >= 20) break;
-            if (assignedSeen.has(hex)) continue;
-            if (Date.now() - (refusedAt.get(hex) || 0) < REFUSED_RETRY_MS) continue;
-            // THE ASSIGNING IS SLICED TOO: measured offline, opening a restarted seat's 2,123 rounds took 121 ms - the
-            // 15-28 s holds were these assignments, each reading a census from the chain (cold after a restart)
-            if (Date.now() >= until) { more = true; break; }
-            const rid = new Uint8Array(Buffer.from(hex, 'hex'));
-            if (round.signerNodes(rid).length) { assignedSeen.add(hex); continue; }
-            const assigned = roster.assignSignerNodes(rid);
-            done++;
-            if (assigned.ok) { makeClaimKey(rid); refusedAt.delete(hex); }
-            // a view still being read (or none yet) is asked again next pass, as before - it costs no census
-            else if (assigned.why !== NO_CHAIN_VIEW_WHY && !/still reading its chain view/.test(String(assigned.why))) refusedAt.set(hex, Date.now());
+      // ONE COMMIT FOR THE PASS (kanban #5167): every series' new rounds and their assignments land in one transaction, not two to
+      // three commits a round; a pass that does not land is asked again next pass (series-writer.js writeInOneCommit)
+      const kept = writeInOneCommit(round.db, writers, () => {
+        // a throw in one series' work undoes that series' rows of this pass (its own savepoint), not the pass's commit for the others
+        eachSeriesApart(round.db, writers, (w) => {
+          const added = leaving ? 0 : writeGuarded(w, round.now(), until);   // a series it cannot open stops only itself
+          // a table whose certificate this seat took before this start (kanban #604): its rounds seated as it says, once
+          if (seating && !tablesSeated.has(toHex(seriesRoundIdOf(w.id, 0)))) {
+            const anchor = seriesRoundIdOf(w.id, 0), seated = seating.seatedFor(anchor, 'settlement');
+            if (seated) seatTable(anchor, seated);
           }
-        }
-      }
+          if (w.more) more = true;
+          // its own horizon, not "+72 h" (kanban #5167: a grid's is 3 h, and every line said 72)
+          if (added) { const sm = w.summary(round.now()); console.log(`[series] ${toHex(w.id).slice(0, 16)}: ${added} round(s) written, ${sm.ahead} ahead to +${Number(sm.horizonMs) / 3600000} h`); }
+          // AND ITS SIGNER NODES ASSIGNED, as POST /round assigns a posted round's (2026-09-30, measured on testnet4:
+          // the writer only opened series 3cfbe516's rounds, no node listed itself assigned, and the page offered none
+          // of them). The rounds starting in the next two hours, a few a pass so the loop is not held; a refusal (no view
+          // yet) is asked again next pass. The claim key is the committee's - made once, not per round.
+          // AND ALWAYS THE SOONEST ONE, however far ahead (2026-10-01 15:25, HARD: "The nodes always serve both at
+          // once. Testnet4 rounds and free rounds ... A player opening the page sees a free row and a paid testnet4 row
+          // together"): measured that afternoon, series 8172fffd's first round starts 00:00Z, ~8 h out, so no node listed
+          // itself assigned and the page showed the free row alone. Its entry is open from its committee time; assigned,
+          // it is a joinable row at once.
+          if (chainFor) {
+            let done = 0;
+            const next = w.soonest(round.now());
+            const upcoming = w.startingWithin(round.now(), 2 * 3600 * 1000);
+            for (const hex of next && !upcoming.includes(next) ? [next, ...upcoming] : upcoming) {
+              if (done >= 20) break;
+              if (assignedSeen.has(hex)) continue;
+              if (Date.now() - (refusedAt.get(hex) || 0) < REFUSED_RETRY_MS) continue;
+              // THE ASSIGNING IS SLICED TOO: measured offline, opening a restarted seat's 2,123 rounds took 121 ms - the
+              // 15-28 s holds were these assignments, each reading a census from the chain (cold after a restart)
+              if (Date.now() >= until) { more = true; break; }
+              const rid = new Uint8Array(Buffer.from(hex, 'hex'));
+              if (round.signerNodes(rid).length) { assignedSeen.add(hex); continue; }
+              const assigned = roster.assignSignerNodes(rid);
+              done++;
+              if (assigned.ok) { makeClaimKey(rid); refusedAt.delete(hex); }
+              // a view still being read (or none yet) is asked again next pass, as before - it costs no census
+              else if (assigned.why !== NO_CHAIN_VIEW_WHY && !/still reading its chain view/.test(String(assigned.why))) refusedAt.set(hex, Date.now());
+            }
+          }
+        }, undefined, () => round.contracts.clear());   // a contract decoded from an undone write-in is not kept
+        return true;
+      });
+      // nothing landed: asked from the store again on the next pass, and no contract decoded inside the rolled-back pass is kept
+      if (kept === null) { assignedSeen.clear(); round.contracts.clear(); more = false; }
       if (assignedSeen.size > 200000) assignedSeen.clear();     // bounded: asked once more, then remembered again
       if (refusedAt.size > 20000) refusedAt.clear();
       if (more && !sliceQueued) { sliceQueued = true; setImmediate(() => { sliceQueued = false; writeAll(); }); }
-    });
+    }));
     writeSeriesNow = writeAll;
     writeAll();
     seriesTimer = setInterval(writeAll, seriesEveryMs);
@@ -10635,8 +11225,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const DUP_ASK_MS = Number(process.env.ARENA_DUP_ASK_MS || 600000);
   const dupSaid = new Set();
   const seatedRead = { at: 0, series: new Set(), of: new Map() };   // of: round id hex -> its series id hex (null: none), read once
-  const dupPass = () => {
-    if (shuttingDown || typeof chainFor !== 'function') return;
+  const dupPass = timerPass('one posting a day', () => {
+    if (typeof chainFor !== 'function') return;
     const now = Date.now();
     // THE DAY STARTING SOONEST FIRST, AND A VIEW STILL BEING READ ASKED AGAIN SOON (dup-ask.js, kanban #742)
     const undecided = [];
@@ -10647,7 +11237,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const k = next.k;
       const first = seriesRound(t, 0);
       let view = null; try { view = chainFor({ contract: first, roundIdBytes: roundIdOf(first) }); } catch { view = null; }
-      gridAsked.set(k, { at: now, pending: !view || !!view.pending });
+      gridAsked.set(k, { at: now, pending: true });   // a read below that throws is asked again soon, and the other series before it
       // THE BLOCK FROM ITS KEPT COMMITMENTS, THEN ONLY THAT BLOCK'S TRANSACTIONS READ (kanban #1968, a fresh testnet4 seat's 15 s CPU profile:
       // this pass's findSeriesPublication, every transaction of a ~4,700-block view parsed and hashed again for each undecided series every
       // 2 s, ~22 % of the main thread while its chain views were still being read): roster.js finds the same lowest block, each block's
@@ -10657,6 +11247,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const signed = round.seriesPublicationRule(first);
       const at = view && !view.pending ? findSeriesPublicationIndexed(view, sidBytes, { signed }) : null;
       const pub = at ? findSeriesPublication({ firstHeight: at.height, blocks: [view.blocks[at.height - view.firstHeight]] }, sidBytes, { signed }) : null;
+      gridAsked.set(k, { at: now, pending: !view || !!view.pending });
       if (pub) {
         const marks = dayMarkersOf(pub.tx);
         const role = marks.some((m) => m.kind === 'B') ? 'backup' : marks.some((m) => EMERGENCY_TAGS.has(m.tag)) ? 'emergency' : 'primary';
@@ -10686,12 +11277,24 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // A SERIES THIS SEAT REFUSES (its config not one its core runs, kanban #3380) is no posting of its day: it does not take the lead
     const runsConfig = (x) => { try { const f = pluginForRound(x, hosted); if (!f.ok || !f.core || !(f.core.configs instanceof Map) || !(x.configHash instanceof Uint8Array)) return true;
       return f.core.configs.has(toHex(x.configHash)); } catch { return true; } };
-    for (const x of series) { const k = toHex(seriesId(x)); const p = gridPosting.get(k); if (!p) continue; if (!groups.has(p.group)) groups.set(p.group, []); groups.get(p.group).push({ k, ...p, refused: !runsConfig(x) }); }
+    for (const x of series) { const k = toHex(seriesId(x)); const p = gridPosting.get(k); if (!p) continue; if (!groups.has(p.group)) groups.set(p.group, []); groups.get(p.group).push({ k, x, ...p, refused: !runsConfig(x) }); }
     // ONLY A DAY NOT BEGUN IS DECIDED (measured 2026-10-29 10:18Z: a seat off 9ea77b85's committee - played that day - held no seating
     // certificate for it and would have dropped it; what is seated differs per seat): before its first window no round of the day is
     // seated anywhere and every seat reads the same chain, so all seats keep the same postings; a running day keeps every posting it has
     for (const [group, rows] of groups) {
       if (Number(group.slice(group.lastIndexOf(':') + 1)) * 86400000 <= now) continue;
+      // PUBLISHED BELOW ITS BEACON OR LATE (kanban #5222): read from the series' first round by the roster's own rule (cached per view), at most
+      // once a minute per posting until its beacon block is named here; then kept on the posting for good
+      for (const r of rows) {
+        const p = gridPosting.get(r.k);
+        if (p.late === undefined && now - (p.lateAskedAt || 0) >= 60000) {
+          p.lateAskedAt = now;
+          try { const first = seriesRound(r.x, 0); const a = roster.publishedBelowBeacon(roundIdOf(first), first); if (a && a.ok) p.late = false; else if (a && a.late) p.late = true; }
+          catch { /* no view yet: asked again in a minute */ }
+        }
+        r.late = p.late;
+      }
+      if (dayDropWaits(rows)) continue;
       const { lead, back, keep } = dayPostingsKept(rows, seatedPostings);
       for (const r of rows) if (!keep.has(r.txid) && !r.refused) {
         // A DRY RUN UNLESS ARENA_DUP_DROP=1: the decision is logged once per series and checked against the grids the seats play first
@@ -10703,7 +11306,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         catch (e) { console.error(`[series] #742 ${r.k.slice(0, 16)} not dropped: ${e.message}`); }
       }
     }
-  };
+  });
   const dupTimer = setInterval(dupPass, Number(process.env.ARENA_DUP_EVERY_MS || 2000));
   if (dupTimer.unref) dupTimer.unref();
   // THE GRIDS POSTED BEFORE A RESTART, read back - one whose last entry closed a day ago only for its settlements
@@ -11437,8 +12040,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       federationCoins: g.apiPort ? (() => { const url = `ws://127.0.0.1:${g.apiPort}`; let kept = null;
         return async () => { if (kept && Date.now() - kept.at < 600000) return kept.coins; const coins = await federationCoins({ url }); if (coins) kept = { at: Date.now(), coins }; return coins; }; })() : undefined,
       // THE LIGHTNING-KEY PROOF UNDER PROTOCOL 42 (kanban #3739, #5109 ruling 14897): required for a seating whose epoch's first block has 42
-      // in force (gatewayLnProofRequiredAt), read off the chain census there as the version-in-force floor reads it; no chain census: not required
-      lnProofRequiredAt: async (h) => { const v = await versionInForceAtHeight(h); return Number.isInteger(v) ? gatewayLnProofRequiredAt(v) : null; },
+      // in force (gatewayLnProofRequiredAt), read off the round census there as the version-in-force floor reads it (kanban #5939); no chain: not required
+      lnProofRequiredAt: gatewayLnProofAt,
       bondMinGuardian: guardianFloor() });
   if (typeof chainTip === 'function' && fedRecords) for (const g of [guardian, guardianNext]) if (g && g.dataDir) gatewayWatches.push({ dir: g.dataDir, watch: watchFor(g) });
   const gatewayWatch = gatewayWatches.length ? gatewayWatches[0].watch : null;
@@ -11524,8 +12127,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         };
         better = (await seen(e.publication.txid)) && (shares || !(await seen(String(kept.publication.txid))));
       }
-      if (!better) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} keeps publication ${String(kept.publication.txid).slice(0, 16)}: ${e.publication.txid.slice(0, 16)} is ${typeof chainInMempool === 'function' ? 'not in this node\'s mempool or chain, or the kept one is and this one spends none of its coins' : 'no fee raise of it (it spends none of its coins)'}` };
+      // A REPLACED ONE DOES NOT COME BACK BY ITS COINS ALONE (kanban #5236: A -> B -> A - the old publication spends the coins its fee raise
+      // spends, so a seat that reads no chain took it back and named a txid that never confirms). The txids the kept one replaced are kept
+      // with it (in its expected_grids row, so across a restart too); one of them comes back only on this node's chain's word above
+      const wasReplaced = Array.isArray(kept.replaced) && kept.replaced.includes(e.publication.txid);
+      if (wasReplaced && typeof chainInMempool !== 'function') better = false;
+      if (!better) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} keeps publication ${String(kept.publication.txid).slice(0, 16)}: ${e.publication.txid.slice(0, 16)} is ${wasReplaced && typeof chainInMempool !== 'function' ? 'one it replaced (this node reads no chain to bring it back)' : typeof chainInMempool === 'function' ? 'not in this node\'s mempool or chain, or the kept one is and this one spends none of its coins' : 'no fee raise of it (it spends none of its coins)'}` };
       if (announced.get(id) !== kept) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} was announced again meanwhile` };
+      e.replaced = [...(Array.isArray(kept.replaced) ? kept.replaced : []), String(kept.publication.txid)].filter((x) => x !== e.publication.txid).slice(-16);
     }
     announced.set(id, e);
     try { round.db.prepare('INSERT INTO expected_grids (series, body, last_close_ms) VALUES (?, ?, ?) ON CONFLICT(series) DO UPDATE SET body = excluded.body, last_close_ms = excluded.last_close_ms').run(id, JSON.stringify(e), lastClose); } catch { /* kept in memory */ }
@@ -12813,8 +13422,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // A MARKET is open in its window only (2026-10-11): from entry_close - period, never from its committee time
       const marketWindow = marketWindowFor(c);
       const opensMs = marketWindow && marketWindow.startMs > c.committeeTimeMs ? marketWindow.startMs : c.committeeTimeMs;
+      // A ROUND OF A DEAD GRID IS LISTED CLOSED, WITH WHY (kanban #5223): the entry and handout doors refuse it (deadGridRefusal); not signed
+      const deadWhy = free ? null : deadGridRefusal(held.roundId, c);
       listed.push({
-        id, phase, entryOpen: nowMs >= opensMs && nowMs < c.entryCloseMs,
+        id, phase, entryOpen: nowMs >= opensMs && nowMs < c.entryCloseMs && !deadWhy,
+        ...(deadWhy ? { entryRefused: deadWhy } : {}),
         ...(marketWindow ? { windowStartMs: String(marketWindow.startMs) } : {}),
         // THE ROUND'S GAME: its id and the name this node hosts it under
         game: gameOfContract(c),
@@ -13287,8 +13899,28 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         prober: url.searchParams.get('prober'), at: url.searchParams.get('at'), sig: url.searchParams.get('sig'), kind: url.searchParams.get('kind') });
       // A POCKET TICKET (kanban #4895): the wallet frame asks before it funds a node page's pocket
       if (req.method === 'POST' && url.pathname === '/pocket-ticket') {
+        // A RATE LIMIT PER CALLER ADDRESS (spec ruling #5227 point 4, a seat setting, not a rule): ARENA_POCKET_TICKETS_PER_MINUTE (default 60, 0 = off);
+        // the caller is the one behind this seat's own proxy (askerAddress: the right-most hop a loopback proxy appended to X-Forwarded-For), and a
+        // loopback caller left over has the same finite budget (cross-family review nit 5, kanban #5247)
+        let ptWho; try { ptWho = askerAddress(req); } catch { ptWho = String((req.socket && req.socket.remoteAddress) || ''); }
+        ptWho = String(ptWho || '').replace(/^::ffff:/, '');
+        if (!pocketTicketRate.allow(ptWho)) { res.writeHead(429, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS }); return res.end(JSON.stringify({ ok: false, why: 'too many pocket ticket asks from this address: ask again in a minute' })); }
         let o; try { o = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that is not JSON'); }
         const got = takePocketTicketAsk(o);
+        if (got.gossip) gossipPocketTicket(got.gossip).catch(() => {});   // spec ruling #5239 B
+        res.writeHead(got.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(JSON.stringify(got.body));
+      }
+      // A POCKET TICKET ANOTHER CENSUS SEAT SIGNED (spec ruling #5239 B): counted against its hoster's bond here too
+      if (req.method === 'POST' && url.pathname === '/pocket-ticket-heard') {
+        let o; try { o = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that is not JSON'); }
+        const got = takePocketTicketHeard(o);
+        res.writeHead(got.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify(got.body));
+      }
+      // THE TICKETS THAT NAME A CLAIM KEY (kanban #4895, #4894): the login page assembles a claim on a slash from the seats alone
+      if (req.method === 'GET' && url.pathname === '/pocket-tickets') {
+        const got = pocketTicketsOfClaim(String(url.searchParams.get('claim') || '').toLowerCase(), { round, sign: (d) => schnorr.sign(d, round.identity.secret) });
         res.writeHead(got.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
         return res.end(JSON.stringify(got.body));
       }
@@ -13342,13 +13974,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/asset/')) {
         const m = /^\/asset\/([0-9a-f]{64})$/.exec(url.pathname);
         if (!m) return text(res, 404, 'an asset is GET /asset/<sha256, 64 lower-case hex>');
-        const f = hostedAssets.file(m[1]);
+        const f = hostedAssets.file(m[1], String(req.headers['sec-fetch-dest'] || ''));   // kanban #5399: the type the asking page loads
         if (!f.ok) return text(res, f.status, f.why);
         const signed = servedHeader({ kind: SERVED_KIND.ASSET, subject: fromHex(m[1]), bodyHash: fromHex(m[1]), time: Math.floor(Date.now() / 1000),
           nodeKey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
         res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': ASSET_CSP,
-          'cache-control': 'public, max-age=31536000, immutable, no-transform', etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
-          'cross-origin-resource-policy': 'cross-origin' });
+          'cache-control': 'public, max-age=31536000, immutable, no-transform', ...(f.varies ? { vary: 'sec-fetch-dest' } : {}), etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
+          'cross-origin-resource-policy': 'cross-origin', 'access-control-allow-origin': '*' });   // kanban #6029: hash-named and checked by every reader, so any seat's page may read it (one cached copy for all seats)
         if (req.method === 'HEAD') return res.end();
         const st = createReadStream(f.abs);
         st.on('error', () => res.destroy());
@@ -13523,7 +14155,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/duty') {
         if (!duty) return claimJson(404, { ok: false, why: 'this node runs no round poster' });
         // kanban #5110: and the rounds this seat refused because their game's pinned client cannot read them (the health watcher alerts on any)
-        return claimJson(200, { ...duty.status(), clientRefusals: clientGateOf.refusals() });
+        // kanban #6095: and the drawn rounds that ended VOID short of words (drawn-attestor.js; from memory, at most 20, kept across a restart),
+        // and how many markets with a source of their own ended VOID with no word from any drawn seat heard, more than half of them heard -
+        // counted by this seat since its process started, not stored - so an empty list is not read as "all were attested"
+        return claimJson(200, { ...duty.status(), clientRefusals: clientGateOf.refusals(), attestShortfalls: drawnAttestor ? drawnAttestor.shortfalls : [],
+          attestMarketsWithoutWord: drawnAttestor ? drawnAttestor.marketsWithoutWord : 0 });
       }
       if (req.method === 'GET' && url.pathname === '/liquidity-claim') {
         // an installed node that became a provider from its owner page (kanban #567) serves its home's claim before its next restart
@@ -15453,7 +16089,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           // A ROUND POSTED AHEAD OF ITS BEACON (2026-10-01, the free grid gapless across a restart: "publish each round
           // as soon as it is drafted; the block clock names the beacon later"): stored, and its signer nodes assigned by the
           // sweep below once the block past its committee time is on this node's chain. 202, the round's id.
-          if (!assigned.ok && BigInt(contract.committeeTimeMs) + 600000n > BigInt(round.now()) && BEACON_NOT_YET.test(assigned.why || '')) {
+          if (!assigned.ok && BigInt(contract.committeeTimeMs) + 600000n > BigInt(round.now()) && notYetAssignable(assigned)) {
             awaitingBeacon.add(toHex(new Uint8Array(id)));
             return bytes(res, 202, id);
           }
@@ -16519,7 +17155,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'POST' && url.pathname === '/entry') {
         // EVERY STEP OF THE ORDER WITH ITS TIME (kanban #618, step-log.js): one [steps] line when the answer leaves
         const steps = stepLog('entry', '-', { keep: txRecord.keep }).on(res);
-        const contract = decodeEntryContract(await read(req));
+        const contract = decodeEntryContract(await read(req, entryReadBytes()));   // kanban #5848
         steps.named('round ' + toHex(contract.roundId).slice(0, 8)).at('body');
         // THE ENTRY PROOF FIRST (kanban #3824, RULED 2026-11-28): a round of ENTRY_PROOF_VERSION or later takes an entry only with the session key's
         // signature over its id (header x-arena-entry-proof), refused 400 before any other check - never taken, never relayed, never holding a session key.
@@ -16965,12 +17601,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const first = round.firstNamingOfLock(null, kind, { txid: fromHex(m[1].toLowerCase()), outIdx: BigInt(m[2]) }, new Uint8Array(player));
         if (!first) return text(res, 404, 'this seat holds no entry naming that lock');
         // and the player's claims this seat holds for that lock (kanban #1897, #1938): the asker checks each signature itself
-        const claimed = round.claimedNamingsOfLock(kind, { txid: fromHex(m[1].toLowerCase()), outIdx: BigInt(m[2]) }, new Uint8Array(player)).slice(0, 8)
-          .map((c) => ({ entry: toHex(c.entryId), bytes: toHex(c.bytes), sig: toHex(c.sig) }));
+        const claimed = round.claimedNamingsOfLock(kind, { txid: fromHex(m[1].toLowerCase()), outIdx: BigInt(m[2]) }, new Uint8Array(player));
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         // `staked` (kanban #3369): whether this seat holds that entry staked - how crossed locks of one key meet on the lower entry
         const staked = !!(round.stakeSeen && round.stakeSeen(first.entryId));
-        return res.end(JSON.stringify({ entry: toHex(first.entryId), joinedMs: first.joinedMs, bytes: toHex(first.bytes), claimed, staked }));
+        return res.end(JSON.stringify(lockNamerAnswer(first, claimed, staked)));
       }
       // THE PLAYER'S CLAIM ON AN ENTRY'S LOCKS (kanban #1897, #1938; protocol lock-claim.js): POST /lock-claim?entry=<id> with the 64-byte BIP-340
       // signature by the entry's stake point over lockClaimDigest(id), which the page sends with its entry. Checked before it is kept; once kept,
@@ -17713,7 +18348,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           : url.pathname === '/price-cert' ? prices.holdCertified(body)
           : prices.hold(body);
         if (!got.ok) {
-          if (url.pathname === '/price-cert-sign' && got.certified) {
+          // JSON when the refusal carries the held certified sample or the missing readings (#5228 point 1, kanban #5246); text otherwise
+          if (priceRefusalAsJson(url.pathname.slice(1), got)) {
             res.writeHead(got.status || 409, { 'content-type': 'application/json', ...CORS });
             return res.end(JSON.stringify(got));
           }
@@ -17730,7 +18366,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify({ rounds: orderBook.recentRounds(since === null ? 0 : Number(since)) }));
       }
-      if (req.method === 'GET' && (url.pathname === '/batch-proposal' || url.pathname === '/book' || url.pathname === '/book-certificates')) {
+      if (req.method === 'GET' && (url.pathname === '/batch-proposal' || url.pathname === '/batch-reports' || url.pathname === '/book' || url.pathname === '/book-certificates')) {
         const id = Buffer.from(url.searchParams.get('round') || '', 'hex');
         if (id.length !== 32) return text(res, 400, 'that is not a round id');
         const rid = new Uint8Array(id);
@@ -17739,6 +18375,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const k = url.searchParams.get('k') || '';
           if (!/^[0-9]{1,15}$/.test(k)) return text(res, 400, 'GET /batch-proposal?round=<id>&k=<batch>');
           got = orderBook.proposal(rid, Number(k));
+        } else if (url.pathname === '/batch-reports') {
+          const k = url.searchParams.get('k') || '';
+          if (!/^[0-9]{1,15}$/.test(k)) return text(res, 400, 'GET /batch-reports?round=<id>&k=<batch>');
+          got = { reports: orderBook.reportsOf(rid, Number(k)) };   // RULED #5533 (a)
         // AND THE BATCHES STILL PENDING HERE (kanban #740): a seat reading this list before it settles reads it again while one is
         // undecided (an older seat ignores the field). With `after=<k>` (the reader's cursor) only the batches numbered after k, so a
         // seat that reads again is not handed the whole round each time; without it the whole list, as an older seat asks
@@ -17773,7 +18413,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         } else {
           const k = url.searchParams.get('k') || '';
           if (!/^[0-9]{1,15}$/.test(k)) return text(res, 400, 'POST /batch-void-ask?round=<id>&k=<batch>');
-          got = orderBook.voidAsk(rid, Number(k), body);
+          got = await orderBook.voidAsk(rid, Number(k), body);
         }
         if (!got.ok) return text(res, got.status || 409, got.why);
         res.writeHead(got.fresh === false ? 200 : 201, { 'content-type': 'application/json', ...CORS });
@@ -17995,7 +18635,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         try { fields = lockFieldsFromJson(JSON.parse(Buffer.from(await read(req)).toString('utf8'))); }
         catch (e) { refusedBody(e); return text(res, 400, `that is not a stake lock: ${e.message}`); }
         timing.bodyMs = Date.now() - lt0;
-        if (!round.entry(eid)) await enterPendingLockless(eid);   // an entry held aside past the lockless cap (kanban #2174)
+        if (!round.entry(eid)) await enterPendingLockless(eid, { kind: 'stake', fields });   // an entry held aside past the lockless cap (kanban #2174)
         const stored = round.entry(eid);
         if (!stored) return text(res, 404, 'this node holds no such entry');
         { const why = offerRefusalOfRound(decodeEntryContract(stored).roundId, { held: true }); if (why) return text(res, 409, `lock refused: ${why}`); }   // kanban #1848
@@ -18035,7 +18675,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let fields;
         try { fields = lockFieldsFromJson(JSON.parse(Buffer.from(await read(req)).toString('utf8'))); }
         catch (e) { refusedBody(e); return text(res, 400, `that is not a fee lock: ${e.message}`); }
-        if (!round.entry(eid)) await enterPendingLockless(eid);   // an entry held aside past the lockless cap (kanban #2174)
+        if (!round.entry(eid)) await enterPendingLockless(eid, { kind: 'fee', fields });   // an entry held aside past the lockless cap (kanban #2174)
         const stored = round.entry(eid);
         if (!stored) return text(res, 404, 'this node holds no such entry');
         // NAMED ONLY ONCE THE ENTRY IS HELD HERE (kanban #1688): a stranger's fee lock for a made-up id kept a tx_steps row under that id
@@ -19612,9 +20252,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // AT MOST A SEATING'S SIZE (kanban #1711): a certificate is a few hundred bytes per seated node (9 seated: 1,192 bytes);
         // a padded one of megabytes is refused at the door, before it is decoded
         let body; try { body = await read(req, SEATING_CERT_MOST); } catch (e) { return text(res, e && e.tooLarge ? 413 : 400, e && e.message || 'no body'); }
-        try { const c = decodeSeatingCertificate(body); rid = c.roundId; role = c.role; k = seating.keepCert(rid, role, encodeSeatingCertificate(c)); }
+        // as it was sent: keepCert decodes it once and keeps it in its canonical form
+        try { ({ roundId: rid, role } = seatingNamed(body)); k = seating.keepCert(rid, role, new Uint8Array(body), { from: requestBudgetKey(req) }); }
         catch (e) { return text(res, 400, `not a seating certificate: ${e.message}`); }
-        if (!k.ok) return text(res, 409, k.why);
+        if (k.status === 400) return text(res, 400, `not a seating certificate: ${k.why}`);
+        if (!k.ok) return text(res, k.status || 409, k.why);
         return json(res, k.equivocation ? 200 : 201, k);
       }
       if (seating && req.method === 'POST' && url.pathname === '/present') {
@@ -19934,6 +20576,28 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const took = await slashRelease.takeCarrierPegIn(carriersAt[1], body);
         return took.ok ? json(res, 200, took) : text(res, took.status || 409, took.why);
       }
+      // THE PROOFS THAT AN ENTRY STOOD IN A SLASHED ROUND (kanban #6134): anyone hands one in until the close of the escrow that holds a part for it, and any signer reads them. After the round's
+      // first closing, which fixed the entries by their hashes, the same door takes and shows an entry's contract and result: { entry, result } in hex, and &entry=<its id>
+      if (slashRelease && url.pathname === '/slash-entry-proofs' && (req.method === 'GET' || req.method === 'POST')) {
+        const rid = String(url.searchParams.get('round') || '').toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(rid)) return text(res, 400, 'name a round: ?round=<its id>');
+        if (req.method === 'GET' && url.searchParams.has('entry')) {
+          const entry = String(url.searchParams.get('entry')).toLowerCase();
+          return /^[0-9a-f]{64}$/.test(entry) ? json(res, 200, slashRelease.entryBytesOf(rid, entry)) : text(res, 400, 'name an entry: &entry=<its id>');
+        }
+        if (req.method === 'GET') {
+          const id = url.searchParams.has('id') ? String(url.searchParams.get('id')).toLowerCase() : null, shown = id !== null && !/^[0-9a-f]{64}$/.test(id) ? undefined : await slashRelease.entryProofsOf(rid, id);
+          return shown ? json(res, 200, shown) : text(res, shown === null ? 404 : 400, shown === null ? 'no proof with that id is shown here' : 'name a proof: &id=<its id>');
+        }
+        let proof = null, bytes = null, toAll;
+        try {
+          const said = JSON.parse(Buffer.from(await read(req)).toString('utf8'));
+          if (said.entry !== undefined) bytes = { entry: fromHex(String(said.entry)), result: said.result ? fromHex(String(said.result)) : null };
+          else { proof = fromHex(String(said.proof)); toAll = said.toAll === true; }
+        } catch (e) { refusedBody(e); return text(res, 400, 'an entry proof is JSON { proof } in hex, an entry\'s bytes { entry, result }'); }
+        const took = bytes ? await slashRelease.takeEntryBytes(rid, bytes) : await slashRelease.takeEntryProof(rid, proof, { toAll });
+        return took.ok ? json(res, 200, took) : text(res, took.status, took.why);
+      }
       const slashed = /^\/slash\/([0-9a-f]{64})$/.exec(url.pathname);
       // ONLY A PROOF ABOUT A ROUND THIS SEAT HOLDS (kanban #1816, audit #1489 round 6 gossip: a bypass of #1532 - the door checked only
       // that the proof hashed to its id and named the result beside it, so a stranger PUT made-up proofs with zero signatures about
@@ -20141,7 +20805,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const relayed = /^\/transcript\/([0-9a-f]{64})$/.exec(url.pathname);
       if (relayed && req.method === 'PUT') {
         const bytes = await read(req);
-        if (toHex(transcriptBytesHash(new Uint8Array(bytes))) !== relayed[1])
+        // by the rule of the transcript's own round (published-transcript.js): from version 40 the name does not cover the marks' signatures
+        const namedFor = (() => {
+          try {
+            const t = decodeTranscript(new Uint8Array(bytes)), row = round.get(t.roundId), raw = round.entry(t.entryId);
+            return { protocolVersion: row ? decodeRoundContract(new Uint8Array(row.contract)).protocolVersion : null, sessionPubkey: raw ? decodeEntryContract(raw).sessionPubkey : null };
+          } catch { return { protocolVersion: null, sessionPubkey: null }; }
+        })();
+        if (!carriesName(new Uint8Array(bytes), relayed[1], namedFor))
           return text(res, 409, 'those bytes are not the transcript that hash names');
         // THE SAME BYTES AGAIN ARE KEPT ALREADY (kanban #2347): a retry (a lost 201, a publish() rerun after a failed tip or read-back) was
         // counted against its own stored copy and refused 422; before #2242 it was 201 (relayPut is INSERT OR IGNORE). The hash is checked above.
@@ -21671,7 +22342,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       announcedList: () => [...announced.values()],
       ballotFor: ballotForDuty /* kanban #3218 */,
       // the version in force at a census height, as this seat's written-version floor reads it (kanban #4189 / #4393 4: the duty posts at it)
-      versionInForceAt: (contract, height) => inForceAt(contract, height) });
+      versionInForceAt: (contract, height) => inForceAt(contract, height),
+      // kanban #5856: a round's draw and seating here (committeeOf: { drawn, seated: { game, settlement } }) - a day round past its start unseated is no playable day round
+      seatingOf: (contract) => { const k = committeeOf(roundIdOf(contract)); return k ? { drawn: !!k.drawn, ...(k.seated ? { seated: { game: !!k.seated.game, settlement: !!k.seated.settlement } } : {}) } : null; } });
   };
   // A SLOW BODY IS DROPPED (kanban #1724, #1794): a request not received whole within REQUEST_MS (120 s, ARENA_REQUEST_TIMEOUT_MS;
   // Node's default is 300 s) ends, and the budget share its body held is freed
@@ -21681,6 +22354,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     http.listen(port, host, () => { dutyAttach(); resolve({
       http, wss, round, host, verifier, ghosts, roster, stakeSecrets, lockSets,
       dkg, settlements, winnings, orderBook, dayLevels,
+      // kanban #5839: how many pulls of a round's picks finished here and how many took a pick's locks ({ runs, taken }; read only)
+      pickPulls: (rid) => ({ ...(pickPullsOf.get(toHex(rid)) || { runs: 0, taken: 0 }) }),
       // the proof judge, and a game fetched only to judge with (kanban #1326)
       judge: { proofBytes: judgeProofBytes, gameOf: judgeGameOf, held: () => [...judgeGames.keys()] },
       // the round's auditors (§13A.1): this node as one, and its desk as a seat
@@ -21699,6 +22374,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       listingWindowsBuilt: () => listingBuilt,
       // THE BALLOT'S PASS, for a test or a harness that moves the chain itself (ballot-tally.js); null on a seat that counts none
       ballotPass: ballotTally ? () => ballotTally.pass() : null,
+      // THE VERSION IN FORCE AS EACH RULE READS IT, for a test (kanban #5939): the round door, the new-round tip floor, the gateway-seating
+      // rule, the served-file slash and the ballot depth
+      versionInForce: { ofRound: inForceAt, atTip: inForceAtTip, tipFloor: tipVersionFloor, atHeight: versionInForceAtHeight, gatewayLnProofAt,
+        servedFileNow: servedFileVersionNow, servedFileSlashesNow: async () => servedFileSlashes(await servedFileVersionNow()), ballotDepthAt: ballotDepthVersionAt },
       pullProposals: proposals ? () => pullProposals() : null,
       // which guardian wirings started here: the founding, the absence producer, the spent-set producer
       guardianWiring: () => ({ ...guardianWiring }),
@@ -21747,6 +22426,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (censusKeyTimer) clearInterval(censusKeyTimer);
         if (ownTimer) clearInterval(ownTimer);
         if (carryTimer) clearInterval(carryTimer);
+        runAgain.stop();
         for (const t of finalityTimers) clearTimeout(t);
         finalityTimers.clear();
         for (const t of rerunTimers) clearTimeout(t);

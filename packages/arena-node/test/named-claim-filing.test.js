@@ -66,6 +66,8 @@ function fakeRound({ floor = 3, nobodyWon = false } = {}) {
     now: () => Date.now(),
     signerNodes: () => committee,
     settlementState: () => 'ACCEPTED',
+    lockSettlement: () => ({ state: 'ACCEPTED', txid: ACKED_BODY }),
+    lockSettlementMoves: () => ({ txid: ACKED_BODY, claims: [], payouts: 0 }),
     lockSettlementShares: () => (nobodyWon ? [] : [{ pubkey: E[0].playerPubkey, msat: 98000n }]),
     entryVoid: () => null,
     resultOf: (eid) => (!nobodyWon && toHex(eid) === toHex(EID[0]) ? { outcome: 'DELIVERED', score: 1000 } : { outcome: 'FAILED', score: 0 }),
@@ -429,6 +431,11 @@ test('an honest nobody-won round files no row (b): the stake forfeited back to i
   early.notFinal = true;
   await new LockSettlement(early, { finalityOf: (...a) => FINALITY.finalityOf(...a), settledOf: (...a) => FINALITY.settledOf(...a), port: fakePort([]), curve, stakeSecrets: { open: async () => ({ ok: false }) }, fetcher: async () => ({ ok: true }) }).fileNamedClaimProofs(RID, { advertOf: (k) => adverts.get(k) || null });
   assert.deepEqual(early.filed.filter((f) => f.row === NAMED_ROW_FORFEIT), []);
+  // nor does a seat that lacks the winner's entry and keeps no settlement of the round: it cannot say (kanban #6777)
+  const partial = { ...fakeRound(), entriesOf: () => [{ entryId: EID[1], entry: E[1] }], settlementState: () => null };
+  const held = await new LockSettlement(partial, { finalityOf: (...a) => FINALITY.finalityOf(...a), settledOf: (...a) => FINALITY.settledOf(...a), port: fakePort([]), curve, stakeSecrets: { open: async () => ({ ok: false }) }, fetcher: async () => ({ ok: true }) }).fileNamedClaimProofs(RID, { advertOf: (k) => adverts.get(k) || null });
+  assert.deepEqual(partial.filed.filter((f) => f.row === NAMED_ROW_FORFEIT), []);
+  assert.match(held.refused.join('; '), /not read yet - .*cannot say/);
   // an ENTRY_VOID entry's refund is allowed too; a winner paid is not, and its walk-away's forfeit never is
   assert.equal(lostForfeitAllowed({ ...fakeRound(), entryVoid: () => ({ learned: 'own' }) }, RID, EID[1], FINALITY).allowed, true);
   assert.equal(lostForfeitAllowed(fakeRound(), RID, EID[1], FINALITY).allowed, false);

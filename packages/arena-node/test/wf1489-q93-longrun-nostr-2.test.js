@@ -9,15 +9,11 @@
 // author without standing is refused 'blocked: the relay is full' - a new player's first profile and relay list, NWC wallet info, a
 // young zap key - proof of work does not help (the #2987 / #3034 lock-out, now from one seat, for as long as the seat keeps serving it:
 // the relay re-reads it every 10 minutes, so a long-running relay can never shed it).
-// SAFE BEHAVIOUR (ruling #4435, comment 13149, until (c) - standing from threshold-signed season accounts - is built): one listed seat alone adds
-// at most 64 identities (64 x 500 = 32,000 of the relay's 200,000 events); #3866's lone-seat identity keeps its standing within that bound.
+// SAFE BEHAVIOUR (ruling #4435 (c), ruling #4436 3): unsigned /season-rounds listings give no standing at all, so none of the 400 keys has it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readStanding } from '../src/relay-standing.js';
 
-const src = readFileSync(new URL('../tools/nostr-relay.mjs', import.meta.url), 'utf8');
-const fn = src.slice(src.indexOf('export async function readStanding'), src.indexOf('\nconst refresh'));
-const readStanding = new Function(`return (${fn.replace('export ', '')});`)();
 
 const hex2 = (n) => n.toString(16).padStart(64, '0');
 const hex = (b) => b.toString(16).padStart(2, '0').repeat(32);
@@ -35,9 +31,8 @@ const fetcher = async (url) => {
   return { ok: true, status: 200, json: async () => answers[base] };
 };
 
-test('q93-longrun-nostr-2 (ruling #4435 b): keys only one listed seat names, unsigned, get standing for at most 64 of them', async () => {
+test('q93-longrun-nostr-2 (ruling #4435 c): keys only one listed seat names, unsigned, get no standing', async () => {
   const got = await readStanding(Object.keys(answers), ['rock-paper-scissors'], fetcher);
-  assert.ok(got.has(ALICE), 'the staked player both honest seats name has standing');
   const fake = FAKE.filter((k) => got.has(k)).length;
-  assert.ok(fake <= 64, `${fake} of ${FAKE.length} keys named only by one seat's unsigned, invented rounds have relay standing (no PoW, never evicted: 400 x 500 events fill the relay's 200,000 total)`);
+  assert.equal(fake, 0, `${fake} of ${FAKE.length} keys named only by one seat's unsigned, invented rounds have relay standing (no PoW, never evicted: 400 x 500 events fill the relay's 200,000 total)`);
 });

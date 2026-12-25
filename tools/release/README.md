@@ -18,6 +18,8 @@ cannot read ("protocol version 41, this build speaks 1 .. 40"); only a playtest 
 It reads, for every hosted game version, the version its rounds would be created at - max(its manifest's floor, min(the network's newest,
 the most its pinned client reads)) - and puts it to the client itself (`src/client-reads.js`, the seats' own check). Exit 1 (**no tag, no
 roll**) when a game's newest version cannot read it, or when `apps.lock.json` `protocolMost` says another most than the pinned client reads.
+It also fails when the newest version's client is past a script limit (`src/client-reads.js`, kanban #6147): more than 12 MiB of scripts of one
+client that name the version list, or in one script more than 16 lists, a list over 4096 bytes, or more than 8 named constants in them.
 CI's release test job runs it (`.github/workflows/release.yml`, "hosted clients read their rounds"). A protocol bump (a new
 `SUPPORTED_PROTOCOL_VERSIONS` entry) passes only when every hosted game either reads the new version or is created below it.
 

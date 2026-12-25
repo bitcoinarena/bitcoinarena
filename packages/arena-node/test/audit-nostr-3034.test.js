@@ -11,7 +11,7 @@
 // SAFE: an identity whose only round is a free one (0 staked, nothing settled) gets no relay standing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readStanding } from '../src/relay-standing.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { serve } from '../src/server.js';
 import { openStore } from '../src/store.js';
@@ -26,10 +26,6 @@ import { NEXTBLOCK_GAME_ID } from './plugins/hosted.js';
 import { HOSTED } from './plugins/hosted.js';
 import { key, ev, open, ask, publish } from './_r22-common.mjs';
 
-// the host relay tool's own readStanding, taken from its source (importing the tool would start a relay on its port)
-const src = readFileSync(new URL('../tools/nostr-relay.mjs', import.meta.url), 'utf8');
-const fn = src.slice(src.indexOf('export async function readStanding'), src.indexOf('\nconst refresh'));
-const readStanding = new Function(`return (${fn.replace('export ', '')});`)();
 
 const SECRETS = [b32(0x31), b32(0x32)];
 const SEATS = SECRETS.map((s) => schnorr.getPublicKey(s));

@@ -272,8 +272,22 @@ export function nostrResults({ db, secret, resultOf, relays = [], settled = () =
     publishedMs: r.published_ms === null ? null : Number(r.published_ms), attempts: Number(r.attempts), nextMs: Number(r.next_ms),
     relays: JSON.parse(r.relays), why: r.why } : null);
 
-  /** The event of a round: the one kept, else built now from its ACCEPTED settlement and kept - the first one built stands. */
-  const eventFor = (ridHex) => {
+  // kanban #5393: when the round's settlement turned ACCEPTED (newest made_ms over its ACCEPTED rows), for the door's lookback check
+  const acceptedAt = db.prepare(`SELECT MAX(at) AS at FROM (
+      SELECT MAX(made_ms) AS at FROM lock_settlements WHERE state = 'ACCEPTED' AND lower(hex(round_id)) = ?
+      UNION ALL SELECT MAX(made_ms) AS at FROM fed_lock_settlements WHERE state = 'ACCEPTED' AND lower(hex(round_id)) = ?)`);
+  const inLookback = (rid) => {
+    const r = acceptedAt.get(rid, rid);
+    return !!r && r.at !== null && Number(r.at) >= startedMs - lookbackMs;
+  };
+
+  /**
+   * The event of a round: the one kept, else built now from its ACCEPTED settlement and kept - the first one built stands (the
+   * event is deterministic, so one served unkept is the same event). kanban #5393: the public door (`door: true`) keeps - and so
+   * queues for publishing - only a round inside the book's own lookback; an older round is served but not kept, so a stranger
+   * asking for the archive cannot put it in the publish queue ahead of newly settled rounds.
+   */
+  const eventFor = (ridHex, { door = false } = {}) => {
     const rid = String(ridHex || '').toLowerCase();
     if (!HEX64.test(rid)) return { ok: false, status: 400, why: 'a result is asked for by a 64-hex round id' };
     const held = get.get(rid);
@@ -282,6 +296,7 @@ export function nostrResults({ db, secret, resultOf, relays = [], settled = () =
     try { got = resultOf(rid); } catch (e) { got = { ok: false, status: 500, why: e.message }; }
     if (!got || !got.ok) return { ok: false, status: (got && got.status) || 409, why: (got && got.why) || 'no result' };
     const event = buildResultEvent({ result: got.result, secret });
+    if (door && !inLookback(rid)) return { ok: true, event, row: null };
     keep.run(rid, JSON.stringify(event), now());
     const row = rowOf(get.get(rid));
     return { ok: true, event: row.event, row };
@@ -323,7 +338,7 @@ export function nostrResults({ db, secret, resultOf, relays = [], settled = () =
   };
 
   return {
-    eventFor,
+    eventFor: (ridHex) => eventFor(ridHex, { door: true }),
     row: (ridHex) => rowOf(get.get(String(ridHex || '').toLowerCase())),
     tick,
     start() {

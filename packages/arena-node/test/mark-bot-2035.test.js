@@ -10,7 +10,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { markBot, entryKeys, adminCodeFile } from '../tools/mark-bot.mjs';
+import { markBot, entryKeys, markCodeFile, botKeysFile } from '../tools/mark-bot.mjs';
 
 const TOOLS = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools');
 const CODE = 'not-the-real-code-' + 'x'.repeat(20);
@@ -44,7 +44,8 @@ test('#2035 markBot: MARK_BOT=off and a missing code file ask nothing; a refused
   n = 0;
   const dead = await markBot([hex(1)], { env: { ADMIN_CODE_FILE: codeFile() }, waitMs: 1, fetcher: async () => { n++; throw new TypeError(`fetch failed ${CODE}`); } });
   assert.equal(n, 3); assert.equal(dead.ok, false); assert.ok(!JSON.stringify(dead).includes(CODE), 'an error message is never passed on');
-  assert.equal(adminCodeFile({}), join(process.env.HOME || '', '.config', 'blwp', 'arena-admin-code'));
+  assert.equal(markCodeFile({}), join(process.env.HOME || '', '.config', 'blwp', 'arena-mark-code'), '#6975: the code that can only mark, not the admin code');
+  assert.equal(markCodeFile({ ADMIN_CODE_FILE: '/a', MARK_CODE_FILE: '/m' }), '/m');
 });
 
 test('#2035 markBot reaches the explorer named by EXPLORER_MARK_URL over HTTP', async () => {
@@ -56,6 +57,17 @@ test('#2035 markBot reaches the explorer named by EXPLORER_MARK_URL over HTTP', 
     assert.deepEqual(r, { ok: true, marked: 1 });
     assert.deepEqual(got, [{ path: '/api/mark', body: { kind: 'bot', keys: [hex(7)], code: CODE } }]);
   } finally { srv.close(); }
+});
+
+test('#6975 every key marked is kept in one file as the 10-minute marker reads it, also when the mark is refused; never the code', async () => {
+  const file = codeFile(), env = { ADMIN_CODE_FILE: file };
+  await markBot([hex(3), hex(4)], { env, waitMs: 1, fetcher: async () => new Response('{}', { status: 403 }) });
+  assert.equal(botKeysFile(env), join(dirname(file), 'arena-bot-keys.jsonl'));
+  const kept = readFileSync(botKeysFile(env), 'utf8');
+  assert.deepEqual(kept.trim().split('\n').map((l) => JSON.parse(l).entry), [hex(3), hex(4)]);
+  assert.ok(!kept.includes(CODE));
+  await markBot([hex(5)], { env: { ...env, MARK_BOT: 'off', BOT_KEYS_FILE: join(dirname(file), 'off.jsonl') } });
+  assert.throws(() => readFileSync(join(dirname(file), 'off.jsonl')));
 });
 
 test('#2035 each live harness marks its entry where the entry id is made, before any seat is handed the entry', () => {

@@ -39,8 +39,12 @@ import { coreTree, coreRelPath, coreBytesHashHex } from './core-hash.js';
 import { instrumentCore, coreBudget } from './core-depth.js';
 import { compileApart } from './core-compile-apart.js';
 
-/** The longest a replay may run: a whole replay of the longest run (10800 ticks) is a few seconds; this is the ceiling. */
-export const CALL_MS = 120000;
+/** The longest a replay may run: a whole replay of the longest run (10800 ticks) is a few seconds; this is the ceiling. kanban #5405:
+ *  ARENA_CALL_MS sets it for a test (a rule switch: regtest and devnet only), so a spinning core is ended in seconds, not two minutes. */
+export const CALL_MS = /^\d{4,6}$/.test(String(process.env.ARENA_CALL_MS || '')) ? Number(process.env.ARENA_CALL_MS) : 120000;
+/** kanban #5838 (spec ruling (b), a local resource choice): a replay of a core this seat's pool struck at a limit before runs under
+ *  a quarter of CALL_MS - 30 s, which an honest long replay (8-9 s measured under load) still fits. Derived, so ARENA_CALL_MS scales it. */
+export const STRUCK_CALL_MS = Math.floor(CALL_MS / 4);
 /** A warm ghost catching up (stepTo) in the node's own thread, which waits on it: less. kanban #3556 (RCE audit #3552): it was 30 s, and
  *  a core spinning on chosen inputs held the seat's thread that long per call; a step is at most ghosts.js STEP_BUDGET (150) ticks,
  *  about 60 ms for the truck. */
@@ -174,7 +178,11 @@ export const RUN_LENGTH_ANSWER_MAX = 64;
  *  characters. A day game's levelSeed padded with ~2 M values inside ANSWER_MAX was revived on the seat's thread at every pluginForRound of a
  *  day round and every stranger's GET /day-board, ~1.1 s each, again every 5 s. A longer answer is refused before it is parsed. */
 export const LEVEL_SEED_ANSWER_MAX = 256;
-const ANSWER_MAX_OF = { decide: DECIDE_ANSWER_MAX, runTicks: RUN_LENGTH_ANSWER_MAX, runTicksFits: RUN_LENGTH_ANSWER_MAX, levelSeed: LEVEL_SEED_ANSWER_MAX };
+/** THE LONGEST META ANSWER, in characters (kanban #5398, audit r41-hosting-2): a short name, a few flags and integers - under 512 characters.
+ *  meta is asked at every load of a core (registration, start, after each idle sweep, the day board), and a core whose name was a 1.5 M-value
+ *  array was revived on the seat's thread each time (~0.9 s). The driver now hands a short string name; a longer answer is refused unparsed. */
+export const META_ANSWER_MAX = 4 * 1024;
+const ANSWER_MAX_OF = { meta: META_ANSWER_MAX, decide: DECIDE_ANSWER_MAX, runTicks: RUN_LENGTH_ANSWER_MAX, runTicksFits: RUN_LENGTH_ANSWER_MAX, levelSeed: LEVEL_SEED_ANSWER_MAX };
 const reviveFor = (op, s) => {
   const max = ANSWER_MAX_OF[op];
   if (max !== undefined && typeof s === 'string' && s.length > max) throw new Error(`the core answered ${op} with ${s.length} characters, and a ${op} answer has at most ${max}`);
@@ -228,6 +236,19 @@ function supervisorOf() {
     supervisor = { worker, deaths: port1, said: new Map(), live: new Set(), next: 1 };
   }
   return supervisor;
+}
+/**
+ * kanban #6772: A THREAD THAT LOADED CORES AND IS ABOUT TO END CALLS THIS FIRST. Its supervisor, and with it the core
+ * processes, end with it, and a child whose exit that thread never saw stays a zombie (one per core of every replay
+ * worker). Ends this thread's core processes and waits, at most `ms`, until their exits are seen; true when they were.
+ * The cores loaded in this thread answer no more.
+ */
+export function endCoreProcesses(ms = EXIT_WAIT_MS) {
+  if (!supervisor) return true;
+  const done = new Int32Array(new SharedArrayBuffer(4));
+  supervisor.worker.postMessage({ type: 'close', done: done.buffer });
+  Atomics.wait(done, 0, 0, ms);
+  return Atomics.load(done, 0) === 1;
 }
 /** Why a core's thread exited, as its supervisor reported it (a heap death says ERR_WORKER_OUT_OF_MEMORY). */
 function deathOf(sup, id) {
@@ -418,7 +439,12 @@ const PURE_MAX = 4096;
  *
  * EVERY CALL THE NODE SIGNS ON IS ANSWERED BY A THREAD STARTED FOR IT (kanban #1721, #1792, #1831): meta, runTicks,
  * runTicksFits, replay and decide each run on a core thread loaded from the core's files for that one call and ended after
- * it (about 16 ms for the truck's 450 KB, measured), so the answer is a function of the files and the input alone. Before,
+ * it, so the answer is a function of the files and the input alone. kanban #5154, measured 2026-12-18 on a loaded test machine (load
+ * 8-12, node 24, medians of 8-10, the truck's 450 KB, no bubblewrap): starting and loading one such thread is about 25 ms (18 to the
+ * thread's first line - the core process starts a worker, ~9 ms bare - then lockdown 1, compile + link 3.5, top level 1.3), its first
+ * call pays V8's lazy compile of what it runs (a one-tick replay 9-12 ms), the end 3.5 ms: a signed call 34 ms, 39 ms under the
+ * version-40 count. A core's first load in a process (instrument 25-36 ms, compile apart 28 ms, its core process) is 80-140 ms.
+ * The ~470 ms of #5138 was not seen again; core-start-5154.test.js bounds it. Before,
  * one thread served a core's whole life: a core that counted its calls in a module variable answered the same call 10 on
  * a fresh thread and 9 after one call (measured), and the arrays an earlier call dropped decided whether a later one was
  * ended - a seat's answer to a round depended on which rounds it had replayed before, and when. The long-lived thread
@@ -551,7 +577,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
   // the core's meta from the thread just loaded, before it was asked anything: what a thread of its own would answer
   let meta;
   // the meta ask inside the trial's one deadline when one is given (kanban #1719)
-  try { meta = revive(kept.call('meta', {}, Number.isFinite(until) ? leftOf(askMs) : null)); } catch (e) { kept.end(e.message); throw e; }
+  try { meta = reviveFor('meta', kept.call('meta', {}, Number.isFinite(until) ? leftOf(askMs) : null)); } catch (e) { kept.end(e.message); throw e; }
   memo.set(`meta\0${plain({})}`, JSON.stringify(meta));
   return Object.freeze({ call, callAsync, meta, end: () => end('ended by the node'), lastEnd: () => last.lastEnd(), endedWhy: () => ended, highWaterMb: () => last.highWaterMb() });
 }

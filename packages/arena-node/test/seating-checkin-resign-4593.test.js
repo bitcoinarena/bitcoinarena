@@ -68,10 +68,16 @@ test('#4593 at a check-in a seat whose seating others left re-signs the seating 
   const first = agent.mySignature(ridIn, ROLE);
   assert.ok(first, 'a check-in seating was signed: ' + logs.slice(-4).join(' | '));
   assert.deepEqual(first.seated, [...nodes.slice(0, 6), nodes[8]].map((n) => toHex(n.pubkey)), 'first: node 8 in, node 7 not yet held');
-  for (const d of [5000, 10000, 20000, 30000, 45000]) await tick(close + d);
+  for (const d of [5000, 10000, 20000, 30000]) await tick(close + d);
   assert.ok(lateDone);
   const now2 = agent.mySignature(ridIn, ROLE);
   assert.deepEqual(now2.seated, theirs.map((n) => toHex(n.pubkey)), 'this seat re-signs the seating nodes 1-5 signed (node 7 in):\n' + logs.filter((x) => /seating|check-in/.test(x)).slice(-6).join('\n'));
+  // AND NODE 7 NEVER SIGNS IT (it has no agent here): WITHHELD_SIG_MS after the re-sign this seat leaves node 7 out (#1509) - that step is the seating it
+  // signed first, so its first signature is its current one again, none new (kanban #5860, RULED 2026-12-19 c16974: a signature does not expire)
+  await tick(close + 45000);
+  const now3 = agent.mySignature(ridIn, ROLE);
+  assert.deepEqual(now3.seated, first.seated, 'back on its first seating, node 7 left out');
+  assert.equal(now3.signature, first.signature, 'with its first signature');
 });
 
 // A TABLE ITS FIRST ROUND NEVER SEATED (kanban #4593, measured 2026-12-14 05:00Z): the 12-14 RPS table b8966a7a held no certificate of round 0 - its

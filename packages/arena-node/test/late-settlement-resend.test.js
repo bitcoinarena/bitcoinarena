@@ -25,7 +25,7 @@ import { resultFinality } from '../src/finality.js';
 import { resendNonce } from '../src/winnings-send.js';
 import { assumeAssigned } from './assignment.js';
 import { lockPort, bondedChainSlot, bondedChainFor } from './lock-fixture.js';
-import { lockAndPlay, closeRound, untilSettled, curve, lnurl } from './lock-round-fixture.js';
+import { lockAndPlay, closeRound, untilSettled, curve, lnurl, untilEverySeatHolds } from './lock-round-fixture.js';
 import { b32, WINDOW_MS, STAKE, WINNER, LOSER, contractFor, opts, wait } from './window-fixture.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
@@ -81,7 +81,7 @@ async function settledOnDisk() {
       assert.equal(r.status, 201, await r.text());
       assumeAssigned(d.round, w.rid, w.c.nodes);
     }
-    for (let pass = 0; pass < 2; pass++) for (const d of [w.a, w.b]) await d.dkg.run(w.c.nodes);
+    await untilEverySeatHolds([w.a, w.b], (d) => d.dkg.signerNodeFor(w.c.nodes), async () => { for (const d of [w.a, w.b]) await d.dkg.run(w.c.nodes); }, 'the round\'s claim key');
     const held = w.a.dkg.signerNodeFor(w.c.nodes);
     assert.equal(held.ok, true, held.why);
     w.claimPk = held.pool.groupPublicKey;
