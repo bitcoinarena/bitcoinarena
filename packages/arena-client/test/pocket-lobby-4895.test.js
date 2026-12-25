@@ -14,6 +14,7 @@ import { pocketMode, pocketLobby, pocketStands, sessionKeyOf, keepPocketSeed, PO
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { pocketTicketAsk } from '../../arena-node/src/pocket-door.js';
+import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { openStore } from '../../arena-node/src/store.js';
 import { Round } from '../../arena-node/src/round.js';
 import { contractFor } from '../../arena-node/test/window-fixture.js';
@@ -39,7 +40,11 @@ function seatDoors() {
     const census = { ok: true, entries: [{ pubkey: SEATS[0].pk, bondSats: 5000n }] };
     doors.set(`https://door-${s.hex.slice(0, 8)}`, (o) => pocketTicketAsk(o, { round: r, censusFor: () => census, sign: (d) => schnorr.sign(d, s.sk) }));
   }
-  return { fetcher: async (url, init) => { const got = doors.get(String(url).replace(/\/pocket-ticket$/, ''))(JSON.parse(init.body)); return { status: got.status, json: async () => got.body }; },
+  const locks = [];   // what every seat names to GET /stake-lock once the test has locked the entry
+  return { locks, fetcher: async (url, init) => {
+      const u = new URL(String(url));
+      if (u.pathname === '/stake-lock') { const list = locks.filter((l) => l.fields.refundPk === u.searchParams.get('refund')); return { status: 200, ok: true, json: async () => list }; }
+      const got = doors.get(String(url).replace(/\/pocket-ticket$/, ''))(JSON.parse(init.body)); return { status: got.status, json: async () => got.body }; },
     list: SEATS.map((s) => ({ pubkey: s.hex, endpoint: `https://door-${s.hex.slice(0, 8)}` })) };
 }
 function wallet(msat) {
@@ -58,7 +63,7 @@ function framed({ main = wallet(3_000_000n), nwc = null, identity = null } = {})
   let on = null;
   const frame = { postMessage: (m, o) => { assert.equal(o, TRUSTED); server.handle(m, SEAT1).then((r) => r && on({ source: frame, origin: TRUSTED, data: r })); } };
   const client = walletFrameClient(frame, `${TRUSTED}/verify.html`, { listen: (f) => { on = f; }, ms: 2000 });
-  return { server, client, main };
+  return { server, client, main, locks: s.locks };
 }
 const ask = (server, name, args = {}) => server.handle({ proto: WALLET_FRAME_PROTO, id: 'x', ask: name, args }, SEAT1);
 
@@ -114,7 +119,7 @@ test('#4895 the frame refuses a pocket without a session key and signs the scope
 });
 
 test('#4895 the lobby funds one entry\'s pocket through the frame and checks the scope before it takes the notes', async () => {
-  const { client, main } = framed();
+  const { client, main, locks } = framed();
   const pocket = wallet(0n);
   const lobby = pocketLobby({ client, sessionSeedHex: SESSION_SEED, curve, verify, now: () => NOW });
   const f = await lobby.fund({ contractHex: hexContract, needMsat: 120_000n, receive: (e) => pocket.receiveEcash(e) });
@@ -124,7 +129,10 @@ test('#4895 the lobby funds one entry\'s pocket through the frame and checks the
   const b = await lobby.balance();
   assert.deepEqual([b.mainMsat, b.pocketMsat, b.line], ['2880000', '120000', '120 sat in play this round']);
   // the entry is locked (the frame is told), then the rest of the pocket and later winnings go back to the main wallet
-  await lobby.spent(ridHex);
+  locks.push({ outpoint: `${'aa'.repeat(32)}:0`, fields: { refundPk: toHex(refundKeyOf(player.pk)) } });
+  const told = await lobby.spent(ridHex, { sleep: () => assert.fail('every seat names the lock: there is nothing to wait for') });
+  assert.deepEqual([told.ok, told.state, told.asks], [true, 'spent', 1], told.why);
+  assert.equal((await lobby.balance()).pocketMsat, '0', 'what the lock took is no longer shown in play');
   pocket.msat = 0n; pocket.msat += 250_000n;   // the round's payout collected into the session wallet
   const sw = await lobby.sweep({ haveMsat: pocket.msat, send: async (m) => JSON.parse(await pocket.sendEcash(m)).ecash });
   assert.equal(sw.ok, true, sw.why); assert.equal(pocket.msat, 0n); assert.equal(main.msat, 3_000_000n - 120_000n + 250_000n, 'winnings back in the main wallet');

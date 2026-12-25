@@ -50,6 +50,7 @@
 import { durably } from './store.js';
 import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { schnorr } from './schnorr.js';
+import { keptVerifierOf } from './verified.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import {
   priceSampleId, priceTapeId, priceAttestationStands, sampleTick, sampleLeaderIndex,
@@ -102,7 +103,10 @@ export const HELD_LOG_EVERY_MS = 600000;
 // 0.05 % (about +-$41) narrows that choice until protocol 5 signs each seat's own reading and takes the median; a sample whose
 // seats are further apart than this stays unsigned rather than signed at a price somebody chose.
 export const DEFAULT_TOLERANCE = 0.0005;
-const verify = (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } };
+// A PRICE SIGNATURE IS CHECKED ONCE: the same readings come again in the leader's countersign ask and in the certified sample. A cache of
+// its own, not the seat's shared one: anybody can post junk under a committee's public key, and here it pushes out price answers only.
+const PRICE_CHECKS_KEPT = 4096;
+const verify = keptVerifierOf((sig, msg, key) => schnorr.verify(sig, msg, key), PRICE_CHECKS_KEPT);
 const refuse = (why, status = 409) => ({ ok: false, status, why });
 /**
  * HOW A SEAT ANSWERS A REFUSED POST /price-cert-sign (kanban #5246, review of #5228 F6 finding 1): as JSON when the refusal carries something the
