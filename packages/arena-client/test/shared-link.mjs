@@ -6,7 +6,8 @@ import { mock } from 'node:test';
 const STEP_MS = 10;
 
 /**
- * `seats`: host -> { status, body, silent, slow (bytes/s this seat gives at most), cutAt (the answer breaks off after so many bytes) }.
+ * `seats`: host -> { status, body, silent, slow (bytes/s this seat gives at most), after (ms until it begins, else `latency`), cutAt (the answer
+ * breaks off after so many bytes) }.
  * Answers { fetcher, asked, stats, run(promise, limitMs) -> { ms, value } }. Timers must be mocked by the caller.
  */
 export function sharedLink(seats, { rate, latency }) {
@@ -23,7 +24,7 @@ export function sharedLink(seats, { rate, latency }) {
     if (signal?.aborted) return reject(signal.reason);
     signal?.addEventListener('abort', () => reject(signal.reason));
     if (seat.silent) return;
-    setTimeout(() => resolve(new Response(wire(seat.body, seat, signal), { status: seat.status || 200 })), latency);
+    setTimeout(() => resolve(new Response(wire(seat.body, seat, signal), { status: seat.status || 200 })), seat.after ?? latency);
   });
   const step = () => {
     let left = rate * STEP_MS / 1000;

@@ -322,7 +322,8 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
     const root = String(baseOf(u)).toLowerCase();
     return !skip.has(u) && !seen.has(root) && seen.add(root);
   }));
-  const open = new Set();   // the seats being read: { u, stop, bytes, whole }, `bytes` since the last look, `whole` when asked no later than it
+  // the seats being read: { u, stop, bytes, whole, began }, `bytes` since the last look, `whole` when asked no later than it, `began` once a byte came
+  const open = new Set();
   const end = (why) => { over = why; for (const seat of open) seat.stop.abort(why); };
   // one deadline for the whole read, so a refusal comes no later than when every seat was asked at the start
   const deadline = setTimeout(() => end(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), READ_MS);
@@ -330,10 +331,10 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
   await new Promise((resolve) => {
     let fastest = 0, looks = 0, wide = false, unasked = queue.length, tried = [];
     const askMore = (n, whole) => queue.splice(0, n).map((u) => {
-      const seat = { u, stop: new AbortController(), bytes: 0, whole };
+      const seat = { u, stop: new AbortController(), bytes: 0, whole, began: false };
       open.add(seat);
       unasked = Math.max(0, unasked - 1);
-      ask(u, seat, (b) => { seat.bytes += b; fastest = Math.max(fastest, seat.bytes); }).then((handed) => {
+      ask(u, seat, (b) => { seat.began = true; seat.bytes += b; fastest = Math.max(fastest, seat.bytes); }).then((handed) => {
         open.delete(seat);
         if (got.length >= providers) return resolve();
         if (seat.dropped) return;
@@ -353,8 +354,9 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
       if (!queue.length) return;
       // ALL ALIKE IS A SLOW LINK OR SLOW SEATS, and only another seat tells: each look tries the next one in the place of the last tried, which
       // was no faster and goes to the end of the queue. So a slow link carries one answer more, not one more each look, and every seat is
-      // asked by CENSUS_ALL_ASKED_LOOKS, with time left to answer before READ_MS.
-      const last = tried.filter((seat) => open.has(seat));
+      // asked by CENSUS_ALL_ASKED_LOOKS, with time left to answer before READ_MS. One that sent no byte yet was not seen to be slow, and takes
+      // nothing of the link: it stays, or seats that all need longer than one look to begin would each be given up before they answer.
+      const last = tried.filter((seat) => open.has(seat) && seat.began);
       const n = looks < CENSUS_ALL_ASKED_LOOKS / 2 ? 1 : Math.max(1, Math.ceil(unasked / Math.max(1, CENSUS_ALL_ASKED_LOOKS - looks)));
       tried = askMore(n, true);
       for (const seat of last) { seat.dropped = true; open.delete(seat); queue.push(seat.u); seat.stop.abort(); }
