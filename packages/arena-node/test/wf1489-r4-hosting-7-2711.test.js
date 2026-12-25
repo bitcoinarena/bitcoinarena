@@ -140,17 +140,35 @@ async function refusedForTime(tag) {
   return { game, dir, at, refused };
 }
 
-test('#7586: the late check holds no part of the node\'s thread: its event loop turns while the trial and the load run', async () => {
+test('#7586: two late checks run at once and hold no part of the node\'s thread: its event loop turns while they run', async () => {
   const { checkApart } = await import('../src/late-games.js');
-  const { game, at } = await refusedForTime('apart');
+  const { game, at } = await refusedForTime('apart'), other = await refusedForTime('beside');
   let turns = 0, on = true;
   const turn = () => { turns++; if (on) setImmediate(turn); };
   setImmediate(turn);
-  const got = await checkApart({ dir: at, id: game.id, parents: [] });
+  const got = await Promise.all([checkApart({ dir: at, id: game.id, parents: [] }), checkApart({ dir: other.at, id: other.game.id, parents: [] })]);
   on = false;
-  assert.equal(got.ok, true, got.why);
+  assert.deepEqual(got, [{ ok: true }, { ok: true }]);
   // a check on this thread waits with Atomics.wait and answers in microtasks: not one turn
   assert.ok(turns > 100, `${turns} turns of the loop during the check`);
+});
+
+test('#7586: a checking thread that ends before it answers is no verdict: the game is asked again, and a later check passes', async () => {
+  const { checkApart, askAgain, LATE_PAUSES_MS } = await import('../src/late-games.js');
+  const { Worker } = await import('node:worker_threads');
+  const { game, at } = await refusedForTime('cut');
+  const job = { dir: at, id: game.id, parents: [] };
+  // the real checking thread, ended as soon as it runs
+  const cut = (j) => { const w = new Worker(new URL('../src/late-games.js', import.meta.url), { workerData: { arenaLateGame: j } }); w.once('online', () => w.terminate()); return w; };
+  const ended = await checkApart(job, { spawn: cut });
+  assert.deepEqual([ended.ok, ended.again], [false, true], ended.why);
+  assert.deepEqual(await checkApart(job), { ok: true });
+  const threw = await checkApart(job, { spawn: () => new Worker('throw new Error("out of memory")', { eval: true }) });
+  assert.deepEqual([threw.again, /out of memory/.test(threw.why)], [true, true], threw.why);
+  let asked = 0;
+  const dies = { id: 'd'.repeat(64), name: 'dies', why: SLOW, ask: () => { asked++; return checkApart(job, { spawn: () => new Worker('process.exit(1)', { eval: true }) }); } };
+  await askAgain([dies], { wait: async () => true, log: () => {} });
+  assert.equal(asked, LATE_PAUSES_MS.length);
 });
 
 test('#7586: a seat starts though its advertisement names a game off for time, and lists it at GET /games once it passes', async () => {

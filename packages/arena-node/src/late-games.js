@@ -36,13 +36,19 @@ export async function checkLate(job, { trial } = {}) {
   return got.registration ? { ok: true } : { ok: false, why: got.why };
 }
 
-/** checkLate in a thread that ends with it: its waits for the core threads and the compile child hold that thread, not the node's. */
-export function checkApart(job) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { arenaLateGame: job } });
+const checkThread = (job) => new Worker(new URL(import.meta.url), { workerData: { arenaLateGame: job } });
+/**
+ * checkLate in a thread that ends with it: its waits for the core threads and the compile child hold that thread, not the node's.
+ * A thread that ends before it answers (the machine's memory, a crash) is no verdict on the game: { ok: false, again: true }.
+ */
+export function checkApart(job, { spawn = checkThread } = {}) {
+  return new Promise((resolve) => {
+    const died = (how) => resolve({ ok: false, again: true, why: `the checking thread ${how}` });
+    let worker;
+    try { worker = spawn(job); } catch (e) { died(`did not start: ${e.message}`); return; }
     worker.once('message', (m) => { resolve(m); worker.terminate(); });
-    worker.once('error', reject);
-    worker.once('exit', (code) => reject(new Error(`the checking thread ended with ${code} before answering`)));
+    worker.once('error', (e) => died(`failed: ${e.message}`));
+    worker.once('exit', (code) => died(`ended with ${code} before answering`));
   });
 }
 
@@ -103,7 +109,7 @@ export async function askAgain(games, { wait, log = (l) => console.log(l), pause
       let got;
       try { got = await g.ask(); } catch (e) { got = { ok: false, why: e.message }; }
       if (got.ok) log(`[games] ${label(g)}: hosted now`);
-      else if (outOfTime(got.why)) still.push({ ...g, why: got.why });
+      else if (got.again || outOfTime(got.why)) still.push({ ...g, why: got.why });
       else log(`[games] ${label(g)}: refused, not asked again: ${got.why}`);
     }
     off = still;
