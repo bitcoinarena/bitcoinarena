@@ -170,6 +170,22 @@ test('10WH a write the triggers never saw is found within the hour', () => {
   assert.deepEqual(names(), [sid(2)]);
 });
 
+test('10WH a read inside a transaction that is rolled back leaves the later reads right, and the marks are cleared', () => {
+  const sid = (s) => toHex(new Uint8Array(32).fill(s + 1)), [a, b, c] = [roundOf(1, 0), roundOf(2, 1), roundOf(3, 2)];
+  const w = seatStore(); w.tables();
+  for (const r of [a, b, c]) w.putRound(r);
+  const seated = seatedSeries(w.db), names = () => { seated.read(); return [...seated.series.keys()].sort(); };
+  w.certify(a);
+  const undone = (r) => { w.db.exec('BEGIN'); w.certify(r); const seen = names(); w.db.exec('ROLLBACK'); return seen; };
+  assert.deepEqual(undone(b), [sid(1), sid(2)], 'the first read of all');
+  assert.deepEqual(names(), [sid(1)]);
+  assert.deepEqual(undone(b), [sid(1), sid(2)], 'a later one');
+  assert.deepEqual(names(), [sid(1)]);
+  w.certify(c);
+  assert.deepEqual(names(), [sid(1), sid(3)]);
+  assert.equal(w.db.prepare('SELECT count(*) AS n FROM dup_certs_written').get().n, 0);
+});
+
 test('10WH the seated series is the set the whole read gave, through certificates written, replaced, pruned and rolled back, late rounds and restarts', () => {
   let a = 742; const rnd = () => { a = (a + 0x6d2b79f5) >>> 0; let t = Math.imul(a ^ (a >>> 15), a | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const int = (n) => Math.floor(rnd() * n);

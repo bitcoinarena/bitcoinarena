@@ -88,28 +88,31 @@ export function seatedSeries(db, { clock = () => performance.now() } = {}) {
   };
   const set = (rid, certified) => {
     const k = toHex(rid);
-    if (held.has(k) === certified) return;
+    if (held.has(k) === certified) return k;
     const from = certified ? gone : held, to = certified ? held : gone;
     const sid = from.has(k) ? from.get(k) : seriesOf(rid);
     from.delete(k); to.set(k, sid);
-    if (!sid) return;
+    if (!sid) return k;
     const n = (series.get(sid) || 0) + (certified ? 1 : -1);
     if (n) series.set(sid, n); else series.delete(sid);
+    return k;
   };
   function read() {
-    if (!watching) {
+    const inside = db.isTransaction;    // what is read here may be rolled back, and so would the triggers: all is read now and at the next read
+    if (!watching && !inside) {
       db.exec('CREATE TEMP TABLE IF NOT EXISTS dup_certs_written (round_id BLOB)');
       for (const [ev, row] of [['INSERT', 'NEW'], ['DELETE', 'OLD']]) {
         db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS dup_certs_written_${ev.toLowerCase()} AFTER ${ev} ON main.seat_certs BEGIN INSERT INTO dup_certs_written (round_id) VALUES (${row}.round_id); END`);
       }
       watching = true;
     }
-    if (clock() - wholeAt >= WHOLE_READ_MS) {
+    if (inside || clock() - wholeAt >= WHOLE_READ_MS) {
       const missing = new Set(held.keys());
-      for (const r of db.prepare('SELECT DISTINCT round_id FROM seat_certs').iterate()) { set(r.round_id, true); missing.delete(toHex(r.round_id)); }   // row by row: all of them at once took longer
+      for (const r of db.prepare('SELECT DISTINCT round_id FROM seat_certs').iterate()) missing.delete(set(r.round_id, true));   // row by row: all of them at once took longer
       for (const k of missing) set(fromHex(k), false);
-      wholeAt = clock();
+      wholeAt = inside ? -Infinity : clock();
     }
+    if (!watching) return;
     const written = db.prepare('SELECT DISTINCT round_id FROM dup_certs_written').all();
     if (!written.length) return;
     const certified = db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? LIMIT 1');
