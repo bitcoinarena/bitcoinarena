@@ -60,5 +60,6 @@ test('q93-2: a core process that dies before ready every time is not started aga
   }
   const perm = (s) => s.args.some((a) => /^--(experimental-)?permission$/.test(a));
   console.log(`q93-2 core processes started in 3 s for ONE core spawn: ${spawned.length}; modes: ${[...new Set(spawned.map((s) => `${String(s.cmd).split('/').pop()}${perm(s) ? '+permission' : ' plain'}`))].join(', ')}`);
-  assert.ok(spawned.length <= 3, `${spawned.length} core processes were started for one core in 3 s: the step-down never fired and the start loops`);
+  // killed at its start: three times under bwrap, then once under node's permission model (kanban #5184)
+  assert.ok(spawned.length <= 4, `${spawned.length} core processes were started for one core in 3 s: the step-down never fired and the start loops`);
 });
