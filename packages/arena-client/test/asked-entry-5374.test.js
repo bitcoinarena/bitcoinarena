@@ -63,5 +63,5 @@ test('#5374 the page answers the hosted client by askedEntryVerdict after submit
   assert.doesNotMatch(branch, /onEntries: \(x\) => res\(x\)/, 'still answered on the seats\' first word');
   assert.match(branch, /ARENACLIENT\.askedEntryVerdict\(/);
   assert.match(branch, /onHeld: \(n\) =>/);
-  assert.match(PAGE, /const plainWhy = \(why\) => \/already full\|already seats\/i\.test\(why\) \? 'This round is already full/);
+  assert.match(PAGE, /const plainWhy = \(why\) => [^\n]*\n\s+: \/already full\|already seats\/i\.test\(why\) \? 'This round is already full/);
 });
