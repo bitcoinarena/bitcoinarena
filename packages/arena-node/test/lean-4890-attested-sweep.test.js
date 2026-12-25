@@ -67,6 +67,12 @@ test('a sweep with nothing new reads no attestation again, however many rounds w
   await sweep.pass();
   assert.equal(asked.at(-1), toHex(id(500)), 'the new round was not asked');
   assert.ok(quiet <= 10 && rows.rows <= 10, `three quiet sweeps read ${quiet} rows, the one after a new attestation ${rows.rows}`);
+  for (let n = 501; n < 521; n++) attest(round, n);
+  await sweep.pass();
+  assert.equal(asked.at(-1), toHex(id(520)));
+  rows.rows = 0;
+  await sweep.pass();
+  assert.ok(rows.rows <= 10, `the sweep after that one read ${rows.rows} rows: what was new is read again`);
 });
 
 test('an attestation that comes late is settled: beside a round that waits for ever, during a sweep, and after the sweep had ended', async () => {
@@ -157,15 +163,16 @@ test('the kept list is the one a whole read gives, in the same order, over rando
 
 test('a list asked inside a transaction that is rolled back lists the rounds written after it', async () => {
   const { AttestedRounds } = await import('../src/attested-rounds.js');
-  const db = openStore(':memory:'), round = new Round(db), list = new AttestedRounds(db), keys = () => list.next().open.map(({ k }) => k);
-  attest(round, 1);
-  assert.deepEqual(keys(), [toHex(id(1))]);
-  db.exec('BEGIN');
-  attest(round, 2); attest(round, 3);
-  assert.deepEqual(keys(), [1, 2, 3].map((n) => toHex(id(n))));
-  db.exec('ROLLBACK');
-  attest(round, 4);
-  assert.deepEqual(keys(), [1, 4].map((n) => toHex(id(n))));
+  for (const askedBefore of [true, false]) {
+    const db = openStore(':memory:'), round = new Round(db), list = new AttestedRounds(db), keys = () => list.next().open.map(({ k }) => k);
+    attest(round, 1);
+    if (askedBefore) assert.deepEqual(keys(), [toHex(id(1))]);
+    db.exec('BEGIN');
+    attest(round, 2); attest(round, 3);
+    assert.deepEqual(keys(), [1, 2, 3].map((n) => toHex(id(n))));
+    db.exec('ROLLBACK');
+    for (const n of [4, 5]) { attest(round, n); assert.deepEqual(keys(), (n === 4 ? [1, 4] : [1, 4, 5]).map((m) => toHex(id(m)))); }
+  }
 });
 
 test('a sweep that starts again reads every round, also one the triggers did not mark', async () => {

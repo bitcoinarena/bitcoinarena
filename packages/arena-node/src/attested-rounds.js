@@ -19,7 +19,7 @@ const MARKS = 'arena_attested_marks';
 const TABLES = ['outcome_attestations', 'game_outcomes'];
 
 export class AttestedRounds {
-  #db; #clock; #sql = null; #done = new Set(); #held = new Map(); #open = []; #resort = false; #left = false;
+  #db; #clock; #sql = null; #marks = null; #done = new Set(); #held = new Map(); #open = []; #resort = false; #left = false;
   #mark = 0; #version = null; #readAt = 0;
 
   constructor(db, { clock = () => performance.now() } = {}) { this.#db = db; this.#clock = clock; }
@@ -29,8 +29,11 @@ export class AttestedRounds {
    * One synchronous step; `open` is not changed by a later call or by done().
    */
   next() {
-    if (!this.#sql) this.#watch();
-    const version = this.#db.isTransaction ? null : this.#sql.version.get().data_version;
+    const inside = this.#db.isTransaction;
+    if (!this.#sql) this.#prepare();
+    // never first inside a transaction: a rollback would take the triggers away again, and nothing would make them a second time
+    if (!this.#marks && !inside) this.#watch();
+    const version = inside ? null : this.#sql.version.get().data_version;
     if (version === null || version !== this.#version || this.#clock() - this.#readAt >= REREAD_MS) this.#readAll(version);
     else this.#readMarked();
     if (this.#resort) { this.#open = [...this.#held.values()].sort((a, b) => (a.k < b.k ? -1 : 1)); this.#resort = false; }
@@ -47,6 +50,15 @@ export class AttestedRounds {
 
   #drop(k) { if (this.#held.delete(k)) this.#left = this.#resort = true; }
 
+  #prepare() {
+    const db = this.#db;
+    this.#sql = {
+      version: db.prepare('PRAGMA data_version'),
+      all: db.prepare(`SELECT round_id FROM outcome_attestations UNION SELECT round_id FROM game_outcomes WHERE outcome <> ${GAME_MARKET_REFUND}`),
+      holds: db.prepare(`SELECT EXISTS (SELECT 1 FROM outcome_attestations WHERE round_id = ?1) OR EXISTS (SELECT 1 FROM game_outcomes WHERE round_id = ?1 AND outcome <> ${GAME_MARKET_REFUND}) AS yes`),
+    };
+  }
+
   #watch() {
     const db = this.#db;
     db.exec(`CREATE TEMP TABLE IF NOT EXISTS ${MARKS} (round_id)`);
@@ -54,18 +66,15 @@ export class AttestedRounds {
       const on = (name, event, row) => db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_${name} AFTER ${event} ON main.${t} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (${row}.round_id); END`);
       on('in', 'INSERT', 'NEW'); on('out', 'DELETE', 'OLD'); on('to', 'UPDATE OF round_id, outcome', 'NEW'); on('from', 'UPDATE OF round_id', 'OLD');
     }
-    this.#sql = {
-      version: db.prepare('PRAGMA data_version'),
-      all: db.prepare(`SELECT round_id FROM outcome_attestations UNION SELECT round_id FROM game_outcomes WHERE outcome <> ${GAME_MARKET_REFUND}`),
+    this.#marks = {
       // the marks are never deleted: a second list on this connection reads them too
-      marked: db.prepare(`SELECT rowid AS at, round_id FROM temp.${MARKS} WHERE rowid > ? ORDER BY rowid`),
-      lastMark: db.prepare(`SELECT COALESCE(MAX(rowid), 0) AS at FROM temp.${MARKS}`),
-      holds: db.prepare(`SELECT EXISTS (SELECT 1 FROM outcome_attestations WHERE round_id = ?1) OR EXISTS (SELECT 1 FROM game_outcomes WHERE round_id = ?1 AND outcome <> ${GAME_MARKET_REFUND}) AS yes`),
+      after: db.prepare(`SELECT rowid AS at, round_id FROM temp.${MARKS} WHERE rowid > ? ORDER BY rowid`),
+      last: db.prepare(`SELECT COALESCE(MAX(rowid), 0) AS at FROM temp.${MARKS}`),
     };
   }
 
   #readAll(version) {
-    this.#mark = this.#sql.lastMark.get().at;
+    this.#mark = this.#marks ? this.#marks.last.get().at : 0;
     const held = new Map();
     for (const { round_id: id } of this.#sql.all.iterate()) {
       const rid = new Uint8Array(id), k = toHex(rid);
@@ -76,7 +85,7 @@ export class AttestedRounds {
   }
 
   #readMarked() {
-    for (const { at, round_id: id } of this.#sql.marked.all(this.#mark)) {
+    for (const { at, round_id: id } of this.#marks.after.all(this.#mark)) {
       const rid = new Uint8Array(id), k = toHex(rid);
       if (!this.#done.has(k)) {
         if (!this.#sql.holds.get(id).yes) this.#drop(k);
