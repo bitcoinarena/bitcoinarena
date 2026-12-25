@@ -47,9 +47,9 @@ import { decodeEntryContract, entryId as entryIdOf, entryFederation } from '../.
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { liquidationSchedule } from '../../arena-protocol/src/federation-slash.js';
 import { splitSignedResult, decodePlayerResult, resultId } from '../../arena-protocol/src/result.js';
-import { arbitrationSpend, arbitrationSighash, arbitrationWitness, arbitrationTransaction, escrowOutput, escrowSpend, escrowSplitSpend } from '../../arena-protocol/src/arbitration-tx.js';
+import { arbitrationSpend, arbitrationSighash, arbitrationWitness, arbitrationTransaction, arbitrationCommitmentIn, escrowOutput, escrowSpend, escrowSplitSpend } from '../../arena-protocol/src/arbitration-tx.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
-import { bondOutputKey, bondInternalKey, slashLeaf, tapLeafHash, controlBlockFor, bondMaturityOf } from '../../arena-protocol/src/bond-script.js';
+import { bondOutputKey, bondInternalKey, slashLeaf, tapLeafHash, TAPLEAF_VERSION, controlBlockFor, bondMaturityOf } from '../../arena-protocol/src/bond-script.js';
 import { decodeObjectionBundle } from '../../arena-protocol/src/objection.js';
 import { transcriptHash, transcriptHashFor, decodeTranscript } from '../../arena-protocol/src/transcript.js';
 import { checkObjectionBundle } from './objection-check.js';
@@ -57,6 +57,8 @@ import { resultOfAnother, runId, verifiedFinal } from './verdict.js';
 import { entryForSlash } from './slash-owing.js';
 import { REMAINDER_FEE_MARGIN_MSAT } from './liquidation-claims.js';
 import { tweakPoint, combine, pointFromScalar } from './curve.js';
+import { blocksOver, blockOfHash } from './chain-rpc.js';
+import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { keyedPay, payoutOf, PAYOUT, runPayouts } from './keyed-payout.js';
 import { nonceGen, bondSigningContext, bondPartialSign, MusigError } from './musig2.js';
 import { pluginForRound, hostedPlugins, itemUnlocksOf } from './plugins.js';
@@ -277,7 +279,7 @@ export async function judgeNamedClaimProof({ evidence, roundIdBytes, contract, m
     extra.truth = [];
     for (const f of got.finals || []) { try { const b = decodePlayerResult(splitSignedResult(f.signedResult).body); extra.truth.push({ pubkey: f.entry.playerPubkey, outcome: b.outcome, score: b.score }); } catch { /* not a result */ } }
   } else if (got.row === NAMED_ROW_PAYEE && payees) {
-    extra.leftMsat = leftTheRound({ spends, entryKeys: entryPayeeKeys([...(ownEntries || []), ...got.entries]), payees }).msat;
+    Object.assign(extra, { payees, leftMsat: leftTheRound({ spends, entryKeys: entryPayeeKeys([...(ownEntries || []), ...got.entries]), payees }).msat });
   }
   return { slashed: true, offence: held.offence, bond: held.bond, proof: got.proof, playerPubkey: got.proof.playerPubkey, why: held.why, ...extra };
 }
@@ -421,6 +423,7 @@ export function settledEntries({ run, roundId, contract, committee, finalAfterMs
   });
 }
 
+const SLASH_HINT = 'arena';
 /**
  * THE SLASHING TRANSACTION FOR A JUDGED PROOF, unsigned: its sighash and what its witness needs, and what it pays (§5A.3).
  * `bond` is { txid (internal order), vout, value (BigInt sat), script } as the chain holds it; `advert` the accused's (its template and maturity
@@ -428,23 +431,114 @@ export function settledEntries({ run, roundId, contract, committee, finalAfterMs
  * `truth` the corrections earlier proofs of this round made ([{ pubkey, outcome, score }]), `paid` what they pay (key hex -> msat): a late objection
  * adds its own. Only a run proven FINAL can have cost anybody: after an objection in time the result was corrected before any money moved.
  */
-export function buildSlash({ verdict, bond, advert, contract, roundId, slashHeight, tipHeight, entries, signed = verdict.signed, truth = [], paid = new Map(), payoutShares = null, set, feeSats = 2000n, hint = new TextEncoder().encode('arena') }) {
+export function buildSlash({ verdict, bond, advert, contract, roundId, slashHeight, tipHeight, entries, signed = verdict.signed, truth = [], paid = new Map(), payoutShares = null, set, feeSats = 2000n, hint = new TextEncoder().encode(SLASH_HINT) }) {
   const h = slashHeightIsValid({ slashHeight, censusHeight: contract.censusHeight, tipHeight });
   if (!h.ok) return { ok: false, why: h.why };
+  const pays = slashPays({ escrowSats: bond.value - feeSats, verdict, entries, contract, roundId, signed, truth, paid, payoutShares });
+  if (!pays.ok) return pays;
+  const spend = pathBSpend({ bond, advert, proofId: verdict.proofId, slashHeight, hint, set, feeSats });
+  return spend.ok ? { ...spend, distribution: pays.distribution, truth: pays.truth } : spend;
+}
+
+export const bondKey = (bond) => `${bond.txid}:${bond.vout}`;
+/** What a judged proof pays out of an escrow of `escrowSats`: its own slash's, or one another slash of the same bond left unpaid (kanban #6936). */
+export function slashPays({ escrowSats, verdict, entries, contract, roundId, signed = verdict.signed, truth = [], paid = new Map(), payoutShares = null }) {
   const owed = slashLosses({ verdict, entries, contract, roundId, signed, truth, payoutShares });
   if (!owed.ok) return owed;
-  let distribution;
-  try { distribution = slashDistribution({ escrowSats: bond.value - feeSats, roundId, contract, losses: owed.losses, paid }); } catch (e) { return { ok: false, why: e.message }; }
-  const spend = pathBSpend({ bond, advert, proofId: verdict.proofId, slashHeight, hint, set, feeSats });
-  return spend.ok ? { ...spend, distribution, truth: owed.truth } : spend;
+  try { return { ok: true, distribution: slashDistribution({ escrowSats, roundId, contract, losses: owed.losses, paid }), truth: owed.truth }; } catch (e) { return { ok: false, why: e.message }; }
+}
+
+async function medianTimeAt(rpc, height) {
+  const at = Number((await rpc('getblockheader', [await rpc('getblockhash', [height])])).mediantime);
+  if (!Number.isFinite(at)) throw new Error('the chain gives no median time');
+  return at;
+}
+/** How long the escrow of a slash that paid nobody is held for a proof against the same bond that would pay players (kanban #6936): 30 days. */
+export const SLASH_HOLD_S = 30 * 24 * 3600;
+/**
+ * WHEN THAT ENDS, by the chain's median time from the slash's own block, so neither a restart nor a lost state file moves it. Answers
+ * { untilS, over }, or null while the slash `txid` has no confirmed, unspent escrow.
+ */
+export async function slashHold(rpc, txid) {
+  const o = await rpc('gettxout', [txid, 1, false]);
+  if (!o || !(o.confirmations >= 1)) return null;
+  const tip = Number(await rpc('getblockcount'));
+  const untilS = await medianTimeAt(rpc, tip - o.confirmations + 1) + SLASH_HOLD_S;
+  return { untilS, over: await medianTimeAt(rpc, tip) >= untilS };
+}
+
+/** How far back this set's slashes are looked for: as long as an escrow is held, and five days in which an arbiter that was down still finds one unspent. */
+export const SLASH_SCAN_S = SLASH_HOLD_S + 5 * 24 * 3600;
+/** The newest blocks are read again each time, for another branch may replace them; what the blocks below them hold is kept. */
+export const SLASH_SCAN_TOP = 100;
+const SLASH_SCAN_STEP = 32;
+/**
+ * THE SLASHES OF THIS SET AS ITS CHAIN SHOWS THEM (kanban #6936): path B of a bond - a taproot script path through this set's slash leaf, so k members signed it - with
+ * the commitment to its proof and this set's escrow. One into a federation's liquidation escrow (buildAbandonedSlash) is none: its hint names that federation.
+ * `kept` { next, found } is the caller's state, written by `keep` after each step: a block below `next` is read once, and a stop goes on where it was.
+ * `pruned({ from, first })`: the blocks from `from` up to `first` were to be read, and this node no longer has them.
+ * Answers () -> bondKey -> { bond: { txid, vout }, proof, txid, slashHeight, escrowSats }, ids in display order.
+ */
+export function slashReader({ rpc, set, kept, keep = () => {}, pruned = () => {} }) {
+  const escrow = escrowOutput({ arbitrationKeys: set.keys, k: set.k }, { tweakPoint, combine }), script = toHex(escrow.script), leaf = toHex(escrow.leafScript);
+  const shown = (txid) => toHex([...txid].reverse());
+  const slashIn = (raw) => {
+    if (!Buffer.from(raw.buffer, raw.byteOffset, raw.length).includes(escrow.script)) return [];
+    const t = parseTransaction(raw), c = arbitrationCommitmentIn(t.outputs), [input] = t.inputs, [spentBy, control] = t.witnesses[0]?.slice(-2) ?? [];
+    // the last item is a control block. A v0 output's script could stand there too, with the leaf as mere data before it, but none that begins with this byte runs
+    if (!control || (control[0] & 0xfe) !== TAPLEAF_VERSION) return [];
+    if (!c || new TextDecoder().decode(c.hint) !== SLASH_HINT || toHex(spentBy) !== leaf || !t.outputs[1] || toHex(t.outputs[1].script) !== script) return [];
+    return [{ bond: { txid: shown(input.previousTxid), vout: input.previousVout }, proof: toHex(c.proofId), txid: shown(t.txid), slashHeight: c.slashHeight, escrowSats: String(t.outputs[1].value) }];
+  };
+  const slashesOf = (block) => block.transactions.flatMap(slashIn);
+  // by hash, and every height's hash asked each time: a block another branch replaced is out at once
+  let newest = new Map();
+  const readNewest = async (from, tip) => {
+    const now = new Map(), hashes = await rpc.batch(Array.from({ length: tip - from + 1 }, (_, i) => ['getblockhash', [from + i]]));
+    for (const hash of hashes) now.set(hash, newest.get(hash) ?? slashesOf(await blockOfHash(rpc, hash)));
+    newest = now;
+    return [...now.values()].flat();
+  };
+  // the first block of those days, by the median time, which never falls from one block to the next
+  const start = async (tip) => {
+    const afterS = await medianTimeAt(rpc, tip) - SLASH_SCAN_S;
+    let low = 0, high = tip;
+    while (low < high) { const mid = Math.floor((low + high) / 2); if (await medianTimeAt(rpc, mid) > afterS) high = mid; else low = mid + 1; }
+    return low;
+  };
+  return async () => {
+    const tip = Number(await rpc('getblockcount'));
+    if (!(kept.next > tip - SLASH_SCAN_TOP)) {
+      const first = Number((await rpc('getblockchaininfo', [])).pruneheight || 0), from = kept.next ?? await start(tip);
+      if (first > from) pruned({ from, first });
+      // where those days began is written at once: on a chain with fewer blocks than SLASH_SCAN_TOP no step below writes it, and a later start would begin later
+      const fresh = kept.next === undefined;
+      Object.assign(kept, { next: Math.max(first, from), found: kept.found || [] });
+      if (fresh) keep();
+    }
+    while (kept.next <= tip - SLASH_SCAN_TOP) {
+      const to = Math.min(tip - SLASH_SCAN_TOP, kept.next + SLASH_SCAN_STEP - 1);
+      kept.found.push(...(await blocksOver(rpc, kept.next, to)).blocks.flatMap(slashesOf));
+      kept.next = to + 1; keep();
+    }
+    return new Map([...kept.found, ...await readNewest(kept.next, tip)].map((x) => [bondKey(x.bond), x]));
+  };
 }
 
 const isNamedClaim = (verdict) => verdict.offence === OFF_TABLE_CLAIM || verdict.offence === FORFEIT_OF_LOST_ENTRY;
 /** Whether the round as it settled can show a loss at all (kanban #6109): a named claim's, or that of a run a replay contradicts. Every other offence pays no player. */
 export const canOwe = (verdict) => isNamedClaim(verdict) || (verdict.offence !== TWO_RESULTS && !!verdict.replayed);
 
+/**
+ * A judged proof as an escrow's closing reads it, over `contracts`, those of the entries the round's first closing fixed, and of no others (spec ruling, #6134 comment 19744 A). What an
+ * off-table claim took out of the round depends on whose keys are players' there; the judge reads that with the entries in this seat's own store, which are not every signer's.
+ */
+export const overEntries = (verdict, contracts) => (verdict.payees ? { ...verdict, leftMsat: leftTheRound({ spends: verdict.spends, entryKeys: entryPayeeKeys(contracts), payees: verdict.payees }).msat } : verdict);
+
 /** A player may have two entries: one with a run goes first. */
 export const runsFirst = (list) => [...list.filter((e) => e.outcome), ...list.filter((e) => !e.outcome)];
+/** Player hex -> the entry a table or a closing names for them: the one with a run. */
+export const chosenOf = (list) => new Map([...list].sort((a, b) => !!a.outcome - !!b.outcome).map((e) => [toHex(e.playerPubkey), e]));
 
 /**
  * THE READING HANDED TO THE TABLE (kanban #6109), for a seat's table and the arbitration tool's (kanban #6136), here and nowhere else. `read` is settledEntries'
@@ -475,7 +569,6 @@ export async function tableReading({ verdict, read, owedBy, corrected = false })
   const by = await owedBy(entries);
   if (!by.ok) return by;
   const owed = by.owedOf(entries);
-  const chosenOf = (list) => new Map([...list].sort((a, b) => !!a.outcome - !!b.outcome).map((e) => [toHex(e.playerPubkey), e]));
   // One with a stake turns a forfeit's rule, whichever it is; one without only takes from its own player. So these two readings stand for every other
   const rowsOf = (o, list) => { const named = chosenOf(list); return o.ok ? [...o.losses].map(([k, v]) => `${k} ${v} ${named.get(k)?.entryId}`).sort().join() : o.why; };
   for (const more of unsure.length ? [unsure.filter((e) => !e.activated), unsure] : []) {
@@ -679,7 +772,7 @@ export async function payOutSlash({ proof, v, set, rpc, keep = () => {}, say = (
     const paid = { txid: got.txid, payouts: got.payouts };
     const rowOf = (key) => (paid.payouts || []).find((y) => String(y.refund_pk).toLowerCase() === key.toLowerCase());
     v.payouts = [...(v.payouts || []), ...pays.map(({ x, key, msat }) => { const y = rowOf(key); x.paidMsat = String(msat);
-      return { round: v.round, entry: x.entry || v.entry, federation: p.federation, refundPk: key, msat: String(msat), txid: paid.txid, outIdx: y ? y.out_idx : null, contractId: y ? y.contract_id : null }; })];
+      return { round: x.round || v.round, entry: x.entry || v.entry, federation: p.federation, refundPk: key, msat: String(msat), txid: paid.txid, outIdx: y ? y.out_idx : null, contractId: y ? y.contract_id : null }; })];
     if (toReserves > 0n) { const y = rowOf(p.reserveKey); v.reserves = [...(v.reserves || []), { federation: p.federation, reserveKey: p.reserveKey, msat: String(toReserves), txid: paid.txid, outIdx: y ? y.out_idx : null, contractId: y ? y.contract_id : null }]; }
     p.paidTxid = paid.txid; keep();
     say({ proof: proof.slice(0, 16), federation: p.federation.slice(0, 16), paid: pays.length, reservesMsat: String(toReserves), txid: paid.txid });
@@ -1117,7 +1210,7 @@ export { REPLAY_CONTRADICTS, AUDIT_CONTRADICTED };
  * pubnonces; POST /musig/partial { sessionId, aggnonce } -> their partial signatures (each nonce used once); GET /status
  * -> the set and what it posted. `posted` is the arbiter loop's record of path B spends it broadcast.
  */
-export async function serveArbiter({ set, allow, port = 0, host = '127.0.0.1', posted = [], payouts = () => [], claims = null, liquidationPayouts = () => [], theftHeld = () => [] }) {
+export async function serveArbiter({ set, allow, port = 0, host = '127.0.0.1', posted = [], payouts = () => [], claims = null, liquidationPayouts = () => [], theftHeld = () => [], escrowsHeld = () => null }) {
   const { createServer } = await import('node:http');
   const party = musigParty({ set, allow });
   // ALL ARBITER BODIES SHARE ONE BUDGET, COUNTED ON BYTES RECEIVED (kanban #1911, #1953; 2.0 port: body-read.js's readBody stays the
@@ -1132,7 +1225,8 @@ export async function serveArbiter({ set, allow, port = 0, host = '127.0.0.1', p
     let url; try { url = new URL(req.url, 'http://x'); } catch { return answer(400, { ok: false, why: 'that request target is no URL' }); }
     if (req.method === 'GET' && url.pathname === '/status')
       // kanban #4492 (RULED comment 13863 point 4): a proven theft whose cap is unread holds its escrow in the set's client, named here
-      return answer(200, { network: set.network, k: set.k, members: set.members.map((m) => toHex(m.key)), posted, theftHeld: (() => { try { return theftHeld(); } catch { return []; } })() });
+      return answer(200, { network: set.network, k: set.k, members: set.members.map((m) => toHex(m.key)), posted, theftHeld: (() => { try { return theftHeld(); } catch { return []; } })(), 
+        escrowsHeld: escrowsHeld(), ...(escrowsHeld() ? {} : { escrowsHeldWhy: 'not known yet: no pass has read this set\'s slashes off the chain' }) });
     // THE SLASH'S PAYOUTS: every share this set locked to a wronged player - round, entry, the player's refund
     // key, msat, and the pre-expired lock's outpoint - for one round with ?round=, else all; a page collects its own
     if (req.method === 'GET' && url.pathname === '/slash-payouts') {

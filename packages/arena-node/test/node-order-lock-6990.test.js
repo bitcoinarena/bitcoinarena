@@ -344,9 +344,39 @@ test('with fewer than five copies naming the derived seats, no lock is made', as
 
 test('the served page takes the seats\' list after it has the committee and before it locks, from a bundle that has the call', () => {
   const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  const committee = page.indexOf("joinStep('clientSettlementSignerNodes'"), list = page.indexOf('ARENACLIENT.takeSeatedList('), lock = page.indexOf('ARENACLIENT.lockStake(');
+  const committee = page.indexOf("joinStep('clientSettlementSignerNodes'"), list = page.indexOf('ARENACLIENT.takeSeatedList(', committee), lock = page.indexOf('ARENACLIENT.lockStake(');
   assert.ok(committee > 0 && committee < list && list < lock, `${committee} ${list} ${lock}`);
   // the page's client is the committed build, whose names are listed by hand in tools/bundle.js
   const served = createRequire(import.meta.url)('../../arena-client/dist/arena-client.js');
   assert.equal(typeof served.takeSeatedList, 'function');
+});
+
+// the wallet frame signs its pocket ticket and collects by the round it is handed; a freshly opened link holds the first seat's copy and no census
+test('pocket mode: the frame is handed the seats\' list, before the pocket is funded and for its collect', async () => {
+  const w = seatRound();
+  const net = network(w, ({ seated }) => [...seated.slice(1), toHex(STRANGER)]);
+  globalThis.fetch = net.fetcher;
+  forgetRounds();
+  const named = await joinFromQuery(net.search, { fetcher: net.fetcher });
+  const hexOf = (round) => toHex(encodeRoundContract(round));
+  const listOf = (hex) => decodeRoundContract(fromHex(hex)).nodes.map(toHex);
+  const stale = hexOf(named.round), seats = w.contract.nodes.map(toHex);
+  assert.notDeepEqual(listOf(stale), seats);
+  const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+  const between = (from, to) => { const a = page.indexOf(from), b = page.indexOf(to, a); assert.ok(a > 0 && b > a, from); return page.slice(a, b); };
+  const funded = [], key = `${w.rhex}:0`;
+  const window = { ARENA_CURVE: pageCurve, ARENA_POCKET_FRAMED: { [key]: { contractHex: stale, order: 0 } },
+    ARENA_POCKET: { fund: async (o) => { funded.push(o.contractHex); return { ok: true, amountMsat: 5n }; } } };
+  const lib = { takeSeatedList, toHex, encodeRoundContract, playerWallet: async () => ({ balanceMsat: async () => '0' }), locksForRound: async () => [], oneRoundNeedMsat: () => 5n };
+  const signer = () => clientSettlementSignerNodes(w.rhex, named.round, named.nodes, { curve: pageCurve, fetcher: net.fetcher, anchorAt: net.anchorAt });
+  const names = { window, ARENACLIENT: lib, named, prepRound: () => ({ signer: signer() }), joinStep: (_name, f) => f(), player: { order: 0 },
+    donation: {}, donationTarget: null, vault: () => null, seed: b32(0x51), wasm: {}, onStep: () => {}, txStep: () => {}, location: { hostname: 'arena.example' },
+    sessionStorage: { setItem: () => {} }, console: { log: () => {} } };
+  const run = (body) => new Function(...Object.keys(names), `return (async () => { ${body} })();`)(...Object.values(names));
+  await run(between('if (window.ARENA_POCKET) {\n            // THE TICKET', '// NOT SPENDABLE YET IS SAID'));
+  assert.deepEqual(funded.map(listOf), [seats]);
+  // a lock kept from before a reload funds nothing: the list set on the way to it is kept for the collect
+  window.ARENA_POCKET_FRAMED[key].contractHex = stale;
+  await run(`let signerNodes; ${between("signerNodes = await joinStep('clientSettlementSignerNodes'", '// THE ROUND\'S SEATS BY KEY')}`);
+  assert.deepEqual(listOf(window.ARENA_POCKET_FRAMED[key].contractHex), seats);
 });

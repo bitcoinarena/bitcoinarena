@@ -10,13 +10,11 @@
 // SAFE BEHAVIOUR asserted: an honest welcome from another network is answered within the page's wait while a stranger's held top-ups are paying.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const PAY_WAIT_MS = 1000;
 
 test('audit faucet a5-1-1: a stranger\'s held top-up invoices do not hold an honest welcome past the page\'s wait', async () => {
@@ -38,14 +36,12 @@ if (a.includes('listpayments')) { console.log(JSON.stringify({ payments: [] }));
 console.log('{}');
 `);
   chmodSync(fake, 0o755);
-  const port = 20000 + Math.floor(Math.random() * 10000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake,
-    FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_PAY_WAIT_MS: String(PAY_WAIT_MS), FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '600000' }, stdio: 'ignore' });
-  const base = `http://127.0.0.1:${port}/player`;
+    FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_PAY_WAIT_MS: String(PAY_WAIT_MS), FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '600000' });
+  const base = `${child.url}/player`;
   const post = (ip, body, signal) => fetch(base, { method: 'POST', headers: { 'x-forwarded-for': ip }, body: JSON.stringify(body), signal }).then((r) => r.json());
   try {
-    for (let i = 0; i < 80; i++) { try { await fetch(base); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
     // THE STRANGER: six top-ups from six fresh accounts, one IPv4 address of another network, each a hold invoice of his own node
     const held = [];
     for (let i = 0; i < 6; i++) {
@@ -67,5 +63,5 @@ console.log('{}');
     assert.ok(strangers.filter((x) => x.ok && x.pending).length <= 3, 'at most three of the stranger\'s held top-ups were booked pending');
     // SAFE: the honest welcome is answered paid within the page's wait
     assert.equal(honest.ok, true, `the honest welcome must be answered within the page's wait, got: ${honest.why}`);
-  } finally { child.kill(); }
+  } finally { child.close(); }
 });

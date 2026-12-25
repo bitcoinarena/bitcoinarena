@@ -25,6 +25,7 @@ import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { bondTransaction } from '../../arena-protocol/tools/bond.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { tweakPoint, combine } from '../src/curve.js';
+import { startedIn } from '../src/slash-starts.js';
 
 const hexOf = toHex;
 const person = (n) => schnorr.getPublicKey(taggedHash('ARENA/test/Bond3', Uint8Array.from([n])));
@@ -240,6 +241,33 @@ test('the census reads a template-3 bond naming the newest standing key, and ref
   const wire = decodeAdvert(encodeAdvert(body(person(70), newest)));
   assert.equal(hexOf(wire.censusKey), hexOf(newest));
   assert.equal(wire.bondMaturityHeight, CONFIRMED + 100);
+});
+
+test('a started bond the census leaves out for what its node says keeps its hold, its advertisement and its script, and one left out for what it is has no script (kanban #6134)', () => {
+  const contract = { bondMinSats: 50000n, protocolVersion: 1, networkId: NETWORK_ID_REGTEST }, CONFIRMED = 900000, g = genesisFor('regtest'), key = person(61);
+  const bondOf = (n, over = {}, value = 60000) => {
+    const k = person(n);
+    const a = { nodePubkey: k, operatorId: 'operator', protocolVersions: [1], hostedGames: [NEXTBLOCK_GAME_ID], roles: ['game'], endpoint: 'ws://node', region: 'eu-west', capacityClass: 1,
+      softwareHash: new Uint8Array(32).fill(2), settlementCapabilities: 0, lightningCapabilities: 0, bondTxid: new Uint8Array(32), bondVout: 0, bondScriptTemplateVersion: 3,
+      bondMaturityHeight: CONFIRMED + 100, censusKey: key, ownerPubkey: ownerKey, payoutPubkey: new Uint8Array(32).fill(3), guardianOf: [], timestamp: 1788700000000n, ...over };
+    const { outputKey } = bond3OutputKey({ nodeKey: k, ownerKey, censusKey: a.censusKey, bondMaturity: a.bondMaturityHeight }, { tweakPoint });
+    const tx = bondTransaction(a, { outputKey, value, previousTxid: new Uint8Array(32).fill(n) });
+    // as the scan hands it on: the bond was started, and its hold stands at the census height
+    return { n, tx, entry: { txid: parseTransaction(tx).txid, vout: 0, pubkey: k, bondSats: BigInt(value), height: CONFIRMED, hostedGames: [NEXTBLOCK_GAME_ID], roles: a.roles, spent: false, hold: { txid: hexOf(new Uint8Array(32).fill(n)), vout: 0, height: CONFIRMED + 5 } } };
+  };
+  const bonds = [bondOf(70), bondOf(71, { serving: false }), bondOf(72, { roles: [] }), bondOf(73, { protocolVersions: [9] }), bondOf(74, {}, 40000), bondOf(75, { censusKey: person(63) }), bondOf(76, { bondMaturityHeight: CONFIRMED + 1 })];
+  const byTxid = new Map(bonds.map((b) => [hexOf(b.entry.txid), b.tx]));
+  const seen = resolveCensus(bonds.map((b) => b.entry), { contract, resolve: (e) => ({ transaction: byTxid.get(hexOf(e.txid)) }),
+    bond: { arbitrationKeys: g.arbitrationKeys, arbitrationK: g.arbitrationK, bondMaturity: g.bondMaturity, tweakPoint, combine, standingKeys: [{ epoch: 2, publicKey: key, height: 899999 }] } });
+  assert.equal(seen.ok, true, seen.why);
+  assert.deepEqual(seen.eligible.map((e) => hexOf(e.pubkey)), [hexOf(person(70))], 'the census counts the one that serves');
+  const started = startedIn({ entries: seen.eligible, excluded: seen.excluded }), nth = (e) => bonds.find((b) => hexOf(b.entry.txid) === hexOf(e.txid));
+  assert.deepEqual(started.map((e) => nth(e).n).sort(), [70, 71, 72, 73, 74], 'serving = false, no role, another version and the floor take no start off a bond');
+  for (const e of started) {
+    assert.equal(hexOf(e.script), hexOf(parseTransaction(nth(e).tx).outputs[0].script), 'its script is the chain\'s');
+    assert.deepEqual([e.hold, hexOf(e.advert.censusKey), hexOf(e.advert.ownerPubkey), e.advert.bondMaturityHeight], [nth(e).entry.hold, hexOf(key), hexOf(ownerKey), CONFIRMED + 100]);
+  }
+  for (const n of [75, 76]) assert.equal(seen.excluded.find((e) => nth(e).n === n).script, undefined, 'a bond under another key, or one that matures too early, is no bond a start is read on');
 });
 
 test('a hold output is still the bond: the census reads a slash start\'s output 0 until it is spent, and no other spend (5A.2, kanban #1050)', () => {
