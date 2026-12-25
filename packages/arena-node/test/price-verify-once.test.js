@@ -62,6 +62,10 @@ test('a seat checks a price signature once: the readings it holds are not checke
   assert.equal(first.why, 'that reading does not verify');
   assert.deepEqual(s.post(bad), first);
   assert.equal(checks, 1);
+  // the kept answer is for that price only: the same signature under another price is checked and refused (a feed that holds no reading, same cache)
+  checks = 0;
+  assert.equal(seat().post({ ...readings[0], priceCents: PRICE + 1 }).why, 'that reading does not verify');
+  assert.equal(checks, 1);
 });
 
 test('junk under a committee key pushes out price answers only, not the seat\'s shared signature cache', () => {
