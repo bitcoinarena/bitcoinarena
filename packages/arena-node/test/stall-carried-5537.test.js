@@ -101,13 +101,25 @@ function postedBefore(w, byRoot, censusHeight) {
     baseWeight: ENTRIES.reduce((s, e) => s + e.bondSats, 0n), dutyOf: w.presence.dutyOf, carried: [...out.values()] });
 }
 
-/** Over 12 seeds: the book and the index before it, both kept from the first posting, answer alike after each change `steps` makes to the store. */
-async function sameAsBefore(steps) {
+/** The live rounds table scanned whole: { rid hex, height } by census root in rowid order for every parseable round currently present (kanban #5831). */
+function indexLive(w) {
+  const byRoot = new Map();
+  for (const r of w.db.prepare('SELECT rowid AS n, round_id, contract FROM rounds ORDER BY rowid').all()) {
+    let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
+    const k = toHex(c.censusRoot);
+    if (!byRoot.has(k)) byRoot.set(k, []);
+    byRoot.get(k).push({ rid: toHex(new Uint8Array(r.round_id)), height: Number(c.censusHeight) });
+  }
+  return byRoot;
+}
+
+/** Over 12 seeds: the book and the oracle answer alike after each change `steps` makes to the store. */
+async function sameAsBefore(steps, oracleOf = (w) => indexBefore(w)) {
   let carried = 0;
   for (let seed = 1; seed <= 12; seed++) {
     const w = worldOf(seed);
     const book = stallBook({ round: w.round, presence: w.presence, verify: () => true, sign: () => new Uint8Array(64) });
-    const before = indexBefore(w);
+    const before = oracleOf(w);
     w.add(900 + w.pick(400));
     for (const step of steps) {
       step(w);
@@ -125,8 +137,10 @@ async function sameAsBefore(steps) {
 test('#5537 the book carries the same stalled forward as the per-round index it replaced, posting after posting as rounds arrive', () =>
   sameAsBefore([() => {}, (w) => w.add(200 + w.pick(300)), (w) => w.add(1, { late: true }), (w) => w.add(1500), (w) => w.add(1, { late: true })]));
 
-test('#5537 after the unused-round sweep deletes rounds, the book still carries what the index before it did', () =>
-  sameAsBefore([() => {}, (w) => w.prune(3), (w) => { w.add(300 + w.pick(300)); w.prune(4); }, (w) => w.add(1, { late: true }), (w) => w.prune(2)]));
+test('#5537 after the unused-round sweep deletes rounds, the book carries what the live rounds table holds (kanban #5831)', () =>
+  sameAsBefore([() => {}, (w) => w.prune(3), (w) => { w.add(300 + w.pick(300)); w.prune(4); }, (w) => w.add(1, { late: true }), (w) => w.prune(2)],
+    (w) => () => indexLive(w)));
 
-test('#5537 a round that takes a deleted round\'s rowid does not stand in for it: the book carries what the index before it did', () =>
-  sameAsBefore([() => {}, (w) => { w.pruneNewest(400); w.add(400, { late: true }); }, (w) => w.add(200), (w) => { w.pruneNewest(150); w.add(150, { late: true }); }]));
+test('#5537 a round that takes a deleted round\'s rowid is indexed in its place: the book carries what the live rounds table holds (kanban #5831)', () =>
+  sameAsBefore([() => {}, (w) => { w.pruneNewest(400); w.add(400, { late: true }); }, (w) => w.add(200), (w) => { w.pruneNewest(150); w.add(150, { late: true }); }],
+    (w) => () => indexLive(w)));

@@ -10,16 +10,13 @@
 // The real tools/faucet.mjs, a fake lncli: trackpayment fails with Unavailable while spec.down, later says SUCCEEDED.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const h = (s) => createHash('sha256').update(s).digest('hex');
-const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const ACCOUNT = 'cd'.repeat(32);
 const INV1 = `lntb30u1p${'q'.repeat(40)}`, INV2 = `lntb30u1p${'z'.repeat(40)}`;
 
@@ -47,21 +44,19 @@ console.log('{}');
   const removedMs = Date.now() - 25 * 3600 * 1000;
   writeFileSync(join(dir, 'book.json'), JSON.stringify({ paid: [], players: [], refills: [],
     unsure: [{ account: ACCOUNT, kind: 'welcome', ip: '198.51.100.7', sats: 3000, atMs: removedMs - 60000, hash: h(INV1), payers: [0], payerIds: [payerEntry], removedMs }] }));
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const env = { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const env = { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_PAYERS: payerEntry,
     FAUCET_PAY_WAIT_MS: '2000', FAUCET_PAY_SETTLE_MS: '1000', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '400' };
-  const child = spawn(process.execPath, [FAUCET], { stdio: 'ignore', env });
+  const child = await faucetFixture(dir, env, { clock: true, lncli: true });
   const book = () => JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8'));
   const unsureOf = () => (book().unsure || []).filter((u) => u.account === ACCOUNT && u.kind === 'welcome').length;
   try {
-    for (let i = 0; i < 80; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await sleep(100); } }
-    await sleep(2500);   // a few sweeps while the payer's lnd is down
+    await child.pass(2500);   // a few sweeps while the payer's lnd is down
     const afterDownSweeps = unsureOf();
-    const second = await (await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
-      body: JSON.stringify({ kind: 'welcome', account: ACCOUNT, invoice: INV2 }) })).json();
+    const second = await (await child.during(fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
+      body: JSON.stringify({ kind: 'welcome', account: ACCOUNT, invoice: INV2 }) }))).json();
     writeFileSync(spec, JSON.stringify({ down: false }));   // lnd is back: the first payment SUCCEEDED
-    await sleep(2500);
+    await child.pass(2500);
     const welcomes = (book().players || []).filter((p) => p.account === ACCOUNT && p.kind === 'welcome');
     const paidHashes = (() => { try { return readFileSync(paysLog, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } })();
     const facts = { afterDownSweeps, second: second.ok ? 'paid' : second.why, secondPaidByFaucet: paidHashes.includes(h(INV2)), firstSucceededAtLnd: true,
@@ -69,5 +64,5 @@ console.log('{}');
     console.log('  FACTS sm1-faucet-51:', JSON.stringify(facts));
     assert.equal(afterDownSweeps, 1, 'the unsure welcome was forgotten although its only payer gave no answer (lnd down), not FAILED or NONE');
     assert.notEqual(facts.second, 'paid', 'a second welcome was paid while the first payment was still held by the payer\'s lnd');
-  } finally { child.kill(); await new Promise((ok) => child.once('exit', ok)); }
+  } finally { child.close(); }
 });

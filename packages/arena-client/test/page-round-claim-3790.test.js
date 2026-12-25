@@ -37,6 +37,8 @@ const PAYOUT_SRC = HTML.slice(
   HTML.indexOf('    const orderClear = async () =>'),
   HTML.indexOf('    // RESCAN FOR MISSING MONEY'),
 );
+// the page's own answer for a round of the wallet frame, asked before each collect (kanban #5845): null here, where no pocket stands
+const FRAMED_SRC = slice('    window.ARENA_FRAMED_LOOK = async', '\n    };\n');
 const WITHDRAW_SRC = slice('    window.ARENA_WITHDRAW = async function (invoice) {', '\n    };\n');
 
 const FED = 'ab'.repeat(32);
@@ -198,7 +200,7 @@ function makeTab({ storage, locks, bus, clock, owedMsat = 10890n, inTabMsat = 0n
     ['ARENACLIENT', 'window', 'performance', 'keptRecords', 'newestKept', 'backKey', 'withRecordPhrase', 'lookRound',
       'collectHeld', 'collectFailed', 'collectNote', 'lookSaid', 'noteStakeBack', 'roundAsk', 'stakeBack', 'vault',
       'paintHistory', 'paintWallet', 'roundFeedbackOnce', 'rescanWanted', 'unfilledPickKeys', 'closeRefundOnly'],
-    [PAYOUT_SRC],
+    [FRAMED_SRC, PAYOUT_SRC],
     'return { lookThePayout };',
     'let payoutAsking = false, payoutAskingSince = 0;',
   )(

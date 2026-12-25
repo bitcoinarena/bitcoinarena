@@ -5,14 +5,13 @@
 // Season 1. The report's id stays out of the public log. And (feedback #090) Season 2 pays the full level only for a played round by a verified X.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { openFeedbackStore } from '../src/feedback-store.js';
 import { openBountySeason, seasonPayout, BOT_PCT } from '../src/bounty-season.js';
+import { faucetFixture } from './faucet-fixture.js';
 
 test('#2868 the paid log names each payout\'s own season, and no report id', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'paid-log-2868-'));
@@ -28,18 +27,15 @@ test('#2868 the paid log names each payout\'s own season, and no report id', asy
   }
   k.close(); s.close();
   writeFileSync(join(dir, 'token'), 'x');
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, FAUCET_PORT: String(port), FAUCET_FEEDBACK_DB: db, FAUCET_BOUNTY_S2_DB: s2db, FAUCET_BOOK: join(dir, 'book.json'), FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'),
-      FAUCET_CHAT_URL: 'http://127.0.0.1:9', FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token') } });
-  let err = ''; faucet.stderr.on('data', (d) => { err += d; });
+  const faucet = await faucetFixture(dir, { FAUCET_FEEDBACK_DB: db, FAUCET_BOUNTY_S2_DB: s2db, FAUCET_BOOK: join(dir, 'book.json'), FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'),
+      FAUCET_CHAT_URL: 'http://127.0.0.1:9', FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token') });
   try {
     let log = null;
-    for (let i = 0; i < 80 && !log; i++) { try { log = await fetch(`http://127.0.0.1:${port}/feedback/paid-log`).then((r) => r.json()); } catch { await new Promise((r) => setTimeout(r, 100)); } }
+    for (let i = 0; i < 80 && !log; i++) { try { log = await fetch(`${faucet.url}/feedback/paid-log`).then((r) => r.json()); } catch { await new Promise((r) => setTimeout(r, 100)); } }
     assert.deepEqual(log.map((x) => [x.reason, x.season, x.sats]), [['Feedback #001 (high)', 'Season 1', 5000], ['Feedback #002 (low)', 'Season 1', 1000], ['Feedback #003 (medium)', 'Season 2', 300]]);
     assert.equal(JSON.stringify(log).includes('a'.repeat(64)), false, 'no report id in the public log');
     assert.equal(log.reduce((t, x) => t + (x.season === 'Season 1' ? x.sats : 0), 0), 6000, 'the page\'s Season 1 sum');
-  } finally { faucet.kill(); if (err.trim()) console.log('  stderr:', err.slice(0, 400)); }
+  } finally { faucet.close(); }
 });
 
 test('#2868 (feedback #090) Season 2: the full level for a verified X account (#2904: a played round no longer needed)', () => {
