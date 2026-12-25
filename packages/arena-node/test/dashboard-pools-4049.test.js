@@ -56,21 +56,19 @@ test('dashboard.json: the drawn pools are kept, asked off the loop in slices, an
   assert.ok(before >= ROUNDS * POOL_MS, `the old read held the loop ${before.toFixed(0)} ms`);
   assert.equal(JSON.parse(want).rounds.length, ROUNDS);
 
-  // AFTER: the warm-up yields between slices - the loop is never held much past one slice + one pool
+  // AFTER: the warm-up yields between slices - one pool is longer than a slice, so the loop turns after each
   const calls = { n: 0 };
-  const kept = keptPools(poolsOf(calls), { fresh });
-  let last = performance.now(); let worst = 0;
-  const tick = setInterval(() => { const n = performance.now(); worst = Math.max(worst, n - last); last = n; }, 2);
+  let inTurn = 0, most = 0, warming = true;
+  const turn = () => { inTurn = 0; if (warming) setImmediate(turn); };
+  setImmediate(turn);
+  const one = poolsOf(calls);
+  const kept = keptPools((rid, contract) => { most = Math.max(most, ++inTurn); return one(rid, contract); }, { fresh });
   const asked = await warmPools(round, kept, { sliceMs: 25 });
-  t = performance.now();
+  warming = false;
   const got = JSON.stringify(dashboardData(round, { nowMs: NOW, poolsFor: kept }));
-  const read = performance.now() - t;
-  await new Promise((r) => setTimeout(r, 10));
-  clearInterval(tick);
   assert.equal(asked, ROUNDS, 'every paying round with this seat\'s results is asked once');
   assert.equal(kept.size(), ROUNDS);
-  assert.ok(worst < 25 + 2 * POOL_MS + 60, `the warm-up held the loop at most ${worst.toFixed(0)} ms`);
-  assert.ok(read < 200, `the read after the warm-up took ${read.toFixed(0)} ms`);
+  assert.equal(most, 1, `the warm-up asked ${most} pools without giving the loop back`);
   assert.equal(got, want, 'the same answer bytes');
   assert.equal(calls.n, ROUNDS, 'no pool asked twice');
 
@@ -78,9 +76,7 @@ test('dashboard.json: the drawn pools are kept, asked off the loop in slices, an
   guardians = [round.pubkey];
   const wantG = JSON.stringify(dashboardData(round, { nowMs: NOW, poolsFor: every }));
   assert.equal(await warmPools(round, kept), 0);
-  t = performance.now();
   const gotG = JSON.stringify(dashboardData(round, { nowMs: NOW, poolsFor: kept }));
-  assert.ok(performance.now() - t < 200);
   assert.equal(gotG, wantG, 'the guardian pool as it is now, not as it was kept');
   assert.notEqual(gotG, want, 'and it did change the answer');
   assert.equal(calls.n, ROUNDS);
@@ -100,7 +96,7 @@ test('a pool that is not drawn yet (no chain view, no beacon) is never kept: ask
   assert.equal(kept.size(), ROUNDS, 'kept once drawn');
 });
 
-test('what each round paid the reserves is read once, not walked per round: same figures, and a read in bounded time (kanban #4049)', () => {
+test('what each round paid the reserves is read once, not walked per round: same figures (kanban #4049)', () => {
   const round = new Round(openStore(), () => NOW, { plugins: HOSTED });
   const db = round.db; const me = round.pubkey;
   const RES = 'ab'.repeat(32); const OTHER = 'cd'.repeat(32);
@@ -127,9 +123,15 @@ test('what each round paid the reserves is read once, not walked per round: same
     addOut.run(`o${j}`, b32(1), rid, b32(2), j % 6 ? RES : OTHER, String(1000 + j), NOW - j);
   }
   db.exec('COMMIT');
-  const t = performance.now();
+  let reads = 0;
+  const prepare = db.prepare;
+  db.prepare = (sql) => {
+    const st = prepare.call(db, sql);
+    if (!/\bdonation_outputs\b/.test(sql)) return st;
+    return { all: (...a) => { reads++; return st.all(...a); }, get: (...a) => { reads++; return st.get(...a); }, iterate: (...a) => { reads++; return st.iterate(...a); } };
+  };
   const d = dashboardData(round, { nowMs: NOW, reserveKeys: [RES], roundsShown: N });
-  const took = performance.now() - t;
+  db.prepare = prepare;
   // the figures as the per-round read gave them
   const per = db.prepare('SELECT amount_msat FROM donation_outputs WHERE round_id = ? AND recipient_pk = ?');
   assert.equal(d.rounds.length, N);
@@ -143,5 +145,5 @@ test('what each round paid the reserves is read once, not walked per round: same
   assert.ok(paid > N / 2, `${paid} rounds paid the reserve key`);
   for (const rid of ids.slice(N - 10)) assert.equal(d.rounds.find((x) => x.id === Buffer.from(rid).toString('hex')).reservesMsat, '0', 'a round that paid nothing says 0');
   assert.equal(dashboardData(round, { nowMs: NOW, roundsShown: N }).rounds[0].reservesMsat, null, 'no reserve key: null, as before');
-  assert.ok(took < 300, `the read took ${took.toFixed(0)} ms`);
+  assert.equal(reads, 1, `the reserves' rows were asked for ${reads} times in one read`);
 });
