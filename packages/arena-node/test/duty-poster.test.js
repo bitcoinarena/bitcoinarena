@@ -595,3 +595,58 @@ test('kanban #3970: a template day posts every stake as its own table, the shape
   assert.equal(toHex(got[0].extraOutputs[0].script.subarray(10, 14)), tagOf('t-stacker-cdcdcdcdcdcdcdcd-day'));
   assert.throws(() => createDayDuty({ ...b.opts, template: false }), /no day duty/);
 });
+
+test('kanban #3767: a posting is announced again until every seat took it - a seat that refused the first one takes it, and the pass does not wait', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'duty-'));
+  const pub = spendOf('77'.repeat(32), [dutyMarkerOutput(DAY, 'nextblock-day')]);
+  let nowMs = T0 + 10 * MIN;
+  const announced = [], held = [];
+  const w = world({ dir, nowMs, mempool: [pub], wallet: { [pub.txid]: 0 }, hexes: { [pub.txid]: pub.hex } });
+  w.opts.now = () => nowMs;
+  w.opts.openGrid = async () => ({ ok: true, txid: pub.txid, series: ['ab'.repeat(32)], lines: ['line'], rounds: 1, announcedTo: ['http://s1'] });
+  w.opts.announce = (a) => { announced.push(a); return new Promise((r) => held.push(r)); };
+  const file = join(dir, `nextblock-day-${DAY}.json`);
+  const kept = () => { const k = JSON.parse(readFileSync(file, 'utf8')); return [k.announcedTxid, k.announce?.tries, k.announce?.took]; };
+  const d = createDayDuty(w.opts);
+  await d.look();
+  assert.deepEqual(kept(), [null, 1, undefined], 'the first announcement\'s answer is not known');
+  nowMs += 5 * MIN; await d.look();
+  assert.equal(announced.length, 0, 'not before the resend time');
+  nowMs += 6 * MIN;
+  let limit;
+  assert.equal(await Promise.race([d.look().then(() => true), new Promise((r) => { limit = setTimeout(r, 3000, false); })]), true, 'the pass waited for a seat\'s answer');
+  clearTimeout(limit);
+  assert.equal(announced.length, 1);
+  assert.deepEqual([announced[0].tx, announced[0].lines, announced[0].targets], [pub.hex, ['line'], ['http://s1']]);
+  assert.deepEqual(kept(), [null, 2, undefined], 'the try is kept before the answer: a restart counts it');
+  held[0]({ took: 0, of: 1 }); await d.settled();
+  nowMs += 11 * MIN;
+  const again = createDayDuty(w.opts);   // a restart
+  await again.look();
+  assert.equal(announced.length, 2);
+  held[1]({ took: 1, of: 1 }); await again.settled();
+  assert.deepEqual(kept(), [pub.txid, 3, 1], 'the answer that came after the pass is kept');
+  nowMs += 11 * MIN; await again.look();
+  assert.equal(announced.length, 2, 'every seat took it: no more');
+});
+
+test('kanban #3767: an answer that comes while the pass still works on the posting is not lost to the pass\'s own write', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'duty-'));
+  const pub = spendOf('77'.repeat(32), [dutyMarkerOutput(DAY, 'nextblock-day')]);
+  let nowMs = T0 + 10 * MIN, answer = null;
+  const w = world({ dir, nowMs, wallet: { [pub.txid]: 0 }, hexes: { [pub.txid]: pub.hex } });
+  w.opts.now = () => nowMs;
+  w.opts.openGrid = async () => ({ ok: true, txid: pub.txid, series: ['ab'.repeat(32)], lines: ['line'], rounds: 1, announcedTo: ['http://s1'] });
+  w.opts.announce = () => new Promise((r) => { answer = r; });
+  // our bitcoind drops the publication each time: the pass reads its bytes again after the announcement, to send it again - the answer
+  // comes in between
+  const rpc = w.opts.walletRpc, call = w.opts.chainCall;
+  let came = false, d = null;
+  w.opts.chainCall = async (m, p) => (m === 'sendrawtransaction' ? pub.txid : call(m, p));
+  w.opts.walletRpc = async (m, p) => { if (m === 'gettransaction' && answer) { answer({ took: 1, of: 1 }); answer = null; await d.settled(); came = true; } return rpc(m, p); };
+  d = createDayDuty(w.opts);
+  await d.look();
+  nowMs += 11 * MIN; await d.look(); await d.settled();
+  assert.equal(came, true, 'the answer came inside the pass');
+  assert.equal(JSON.parse(readFileSync(join(dir, `nextblock-day-${DAY}.json`), 'utf8')).announcedTxid, pub.txid);
+});

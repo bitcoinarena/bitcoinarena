@@ -13,8 +13,8 @@ import { buildRules } from '../../arena-protocol/src/rules.js';
 import { encodeRoundContract, decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { meetsCensusMinimum } from '../../arena-protocol/src/census.js';
 import { MIN_ENTRY_WINDOW_MS } from '../../arena-protocol/src/constants.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
-import { seriesLineOf, parseSeriesLine } from './series-line.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { seriesLineOf, parseSeriesLine, expectedAnnounceMessage } from './series-line.js';
 import { fundAtRate } from './fund-at-rate.js';
 import { textHead } from './peer-read.js';
 
@@ -111,8 +111,16 @@ export const seriesPublicationSigOf = (line, txHex, creatorSecret) => {
   if (!seriesPublicationSigned(t) || !creatorSecret) return null;
   return toHex(schnorr.sign(seriesPublicationMessage(seriesId(t), parseTransaction(Uint8Array.from(Buffer.from(String(txHex), 'hex'))).txid), creatorSecret));
 };
+// A GRID BELOW VERSION 40 GOES WITH ITS CREATOR'S SIGNATURE TOO (kanban #3767) - only the key its line names signs: a seat refuses another's
+const announceSigOf = (line, txHex, creatorSecret) => {
+  const t = parseSeriesLine(line);
+  if (seriesPublicationSigned(t)) return seriesPublicationSigOf(line, txHex, creatorSecret);
+  if (!creatorSecret || !t.creatorPubkey || toHex(t.creatorPubkey) !== toHex(schnorr.getPublicKey(creatorSecret))) return null;
+  const txid = toHex(Uint8Array.from(parseTransaction(fromHex(String(txHex).toLowerCase())).txid).reverse());
+  return toHex(schnorr.sign(expectedAnnounceMessage(seriesId(t), txid), creatorSecret));
+};
 export async function announceGrid({ lines, tx, targets, fetchFn = fetch, timeoutMs = 20000, creatorSecret = null }) {
-  const sigs = lines.map((line) => { try { return seriesPublicationSigOf(line, tx, creatorSecret); } catch { return null; } });
+  const sigs = lines.map((line) => { try { return announceSigOf(line, tx, creatorSecret); } catch { return null; } });
   const said = await Promise.all(lines.flatMap((line, k) => targets.map(async (u) => {
     try { const r = await fetchFn(`${u}/expected`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ line, tx, ...(sigs[k] ? { sig: sigs[k] } : {}) }), signal: AbortSignal.timeout(timeoutMs) }); return r.ok; } catch { return false; }
   })));

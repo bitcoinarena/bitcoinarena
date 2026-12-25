@@ -574,7 +574,8 @@ Guard: auto posts only with a payable wallet. Persisted: nothing beyond SM-C1 fi
 ##### SM-C7 Announced grids (POST /expected)
 Files: `server.js` announceGrid 6074-6098, door 7174-7178, expectedEntries 6100-6110, pendingRead 6178-6200; 1.9 5021-5042, door 6052.
 States per series id: absent -> announced {creator, publication.txid} -> (ON CONFLICT) re-announced with another publication -> gone after lastClose.
-Guards: creator signature over series id (6080-6081), the tx bytes carry the series' ARNS output (6083-6084). Not guarded: who posts, whether the tx is valid, signed, broadcast or the same one as before (FED-C5).
+A publication without its creator's signature over (series id, txid), not in this node's mempool or recent blocks 30 min after it was first announced, is not named until seen (asked at most once per 10 min; a seat that reads no chain names it until lastClose, kanban #3767).
+Guards: creator signature over series id (6080-6081), the tx bytes carry the series' ARNS output (6083-6084); an announcement the creator signed gives way to no unsigned one (#3767). Not guarded: who posts first, whether the tx is valid, signed or broadcast (FED-C5).
 Persisted: `expected_grids` table + `announced` Map.
 
 ##### SM-C8 Owner (owner.js)

@@ -492,7 +492,10 @@ export function createDayDuty(o) {
     const replacing = !plan && !late && existsSync(fileOf(slot));
     const k = { file: plan || late ? join(dir, `${item}-${slot}-e${n}.json`) : fileOf(slot), item, slot, target: new Date(startMs).toISOString(), txid: got.txid, series: got.series, lines: got.lines,
       posted: null, emergency: !!(plan || late), ...(late ? { late: true, endMs: late.endMs } : {}), ...(upgrade ? { upgrade: true } : {}), committeeMs: times.committeeMs, firstStartMs: times.firstStartMs, censusHeight: base.censusHeight, censusHash: base.censusHash,
-      gameId: base.id, version: base.version, publishedAtMs: now(), announcedTxid: got.txid, ...(got.announcedTo ? { announcedTo: got.announcedTo } : {}) };
+      gameId: base.id, version: base.version, publishedAtMs: now(),
+      // NOT ANNOUNCED UNTIL EVERY SEAT SAYS SO (kanban #3767): openGrid sends the first announcement and keeps no answer, so it is sent again
+      // on the #1126 schedule (reannounce) - a seat that refused it takes it once the publication is in its mempool
+      ...(got.announcedTo ? { announcedTo: got.announcedTo, announcedTxid: null, announce: { txid: got.txid, tries: 1, atMs: now() } } : { announcedTxid: got.txid }) };
     if (replacing) { keep({ ...k, file: fileOf(slot) + NEXT }); settleNext(slot); } else keep(k);
     seen.mine.push({ app: game, slot, txid: got.txid, emergency: !!(plan || late), atMs: now() });
     say({ dutyDay: plan ? (upgrade ? 'UPGRADE DAY PUBLISHED' : 'EMERGENCY PUBLISHED') : late ? 'LATE DAY PUBLISHED' : 'published', item, slot, target: k.target, txid: got.txid, series: got.series.map((x) => x.slice(0, 16)), rounds: got.rounds,
@@ -699,21 +702,34 @@ export function createDayDuty(o) {
     try { return { hex: String(await chainCall('getrawtransaction', [txid])), confirmations: 0 }; } catch { return null; }
   };
   /**
-   * RE-ANNOUNCED AFTER A FEE RAISE (kanban #1126): the posting's lines with its new publication to the seats the first announcement went to
-   * (and the seats known now); each seat keeps one publication per series and takes the new one in place of the old. Asked again every
-   * DUTY_RESEND_EVERY_MS while a seat did not take it, at most DUTY_REANNOUNCE_TRIES times, never past the day's end. -> changed
+   * ANNOUNCED AGAIN AFTER A FEE RAISE OR A FIRST ANNOUNCEMENT (kanban #1126, #3767): the posting's lines with its publication to the seats the
+   * first announcement went to (and the seats known now); each seat keeps one publication per series and takes the new one in place of the
+   * old. Asked again every DUTY_RESEND_EVERY_MS while a seat did not take it, at most DUTY_REANNOUNCE_TRIES times, never past the day's end.
+   * A posting with no fee raise is answered behind the pass: every one is sent again, and a seat that hangs would hold each pass. -> changed
    */
   const reannounce = async (k, v, nowMs) => {
-    if (!announce || dry || !k.bumped || !k.lines || !k.lines.length || k.announcedTxid === k.txid) return false;
+    if (!announce || dry || (!k.bumped && k.announcedTxid !== null) || !k.lines || !k.lines.length || k.announcedTxid === k.txid) return false;
     if (v.state === 'dead' || dayOver(k, nowMs)) return false;
     const a = k.announce && k.announce.txid === k.txid ? k.announce : { txid: k.txid, tries: 0, atMs: 0 };
     if (a.tries >= DUTY_REANNOUNCE_TRIES || nowMs - a.atMs < DUTY_RESEND_EVERY_MS) return false;
     const raw = await hexOf(k.txid);
     if (!raw) { say({ dutyDay: 'not re-announced', item, slot: k.slot, txid: k.txid.slice(0, 16), why: 'its bytes are neither in the wallet nor in the mempool' }); k.announce = { ...a, tries: a.tries + 1, atMs: nowMs, why: 'no bytes' }; return true; }
-    let r; try { r = await announce({ lines: k.lines, tx: raw.hex, targets: k.announcedTo || [] }); } catch (e) { r = { took: 0, of: 0, why: e.message }; }
-    k.announce = { txid: k.txid, tries: a.tries + 1, atMs: nowMs, took: r.took, of: r.of };
-    if (r.of > 0 && r.took === r.of) k.announcedTxid = k.txid;
-    say({ dutyDay: 're-announced', item, slot: k.slot, txid: k.txid.slice(0, 16), replaced: (k.replaced || []).map((x) => x.slice(0, 16)), seats: `${r.took}/${r.of}`, try: k.announce.tries, ...(r.why ? { why: r.why } : {}) });
+    const txid = k.txid;
+    k.announce = { txid, tries: a.tries + 1, atMs: nowMs };
+    const send = async () => {
+      let r; try { r = await announce({ lines: k.lines, tx: raw.hex, targets: k.announcedTo || [] }); } catch (e) { r = { took: 0, of: 0, why: e.message }; }
+      k.announce = { txid, tries: a.tries + 1, atMs: nowMs, took: r.took, of: r.of };
+      if (r.of > 0 && r.took === r.of) k.announcedTxid = txid;
+      say({ dutyDay: 're-announced', item, slot: k.slot, txid: txid.slice(0, 16), replaced: (k.replaced || []).map((x) => x.slice(0, 16)), seats: `${r.took}/${r.of}`, try: a.tries + 1, ...(r.why ? { why: r.why } : {}) });
+    };
+    if (k.bumped) { await send(); return true; }
+    // the pass that holds `k` writes the answer if it comes first; else it is merged into the posting as it stands in its file
+    const p = send().then(() => {
+      if (k.announcedTxid !== txid) return;
+      const cur = JSON.parse(readFileSync(k.file, 'utf8'));
+      if (cur.txid === txid) keep({ ...cur, file: k.file, announcedTxid: txid, announce: k.announce });
+    }).catch(() => {}).finally(() => { sending.delete(p); });
+    sending.add(p);
     return true;
   };
   /**
