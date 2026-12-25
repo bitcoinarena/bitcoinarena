@@ -1114,8 +1114,12 @@ const wordsBy = async (w, claim, seats) => [...await Promise.all(seats.map(async
   ...DISHONEST.map((k) => ({ seat: k.hex, sig: toHex(schnorr.sign(slashClaimWordDigest({ slashId: PROOF, ticketId: w.ticketId }), k.sk)) }))];
 /** Seat `i` asks the holders about the claim, as after a refusal that names it. */
 const askHolders = (w, i) => w.all[i].d.servedFileHooks.claims.learn(PROOF, [{ unjudged: [w.ticketId] }]);
-/** The settle window of a world's seats (300 ms) passes: from then a seat requires of an asker what it holds. */
-const settles = () => wait(400);
+/** Every seat has held each of its claims, at its statement, for the settle window (300 ms): from then it requires of an asker what it holds. */
+const settles = (w) => until(() => w.all.every(({ d }) => {
+  const held = d.round.db.prepare('SELECT body FROM served_file_claims WHERE proof_id = ?').all(PROOF).map((r) => JSON.parse(r.body)).filter((c) => !c.void);
+  const settled = d.servedFileHooks.payoutOf(PROOF, ESCROW_MSAT, [], { asked: new Map() })?.all || [];
+  return held.every((c) => settled.some((x) => x.ticket.id === c.ticket.id && String(x.lockedMsat ?? '') === String(c.locked?.amountMsat ?? '')));
+}), 'each claim held for the settle window at every seat');
 const WORSE = /^this seat holds a claim your list leaves out or has worse/;
 
 describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }, () => {
@@ -1395,7 +1399,7 @@ describe('a claim whose statement grows (spec ruling 20636)', { concurrency: 4 }
       w.cuts.add('1>0');
       assert.ok((await w.post(1, claimAt(w, 5_000_000n))).ok);
       assert.deepEqual([lockedAt(w).slice(0, 2), !!rowAt(w, 1).alone], [['0', '5000000'], true], 'the statement grew at one seat, and the claim is alone there as before');
-      await settles();
+      await settles(w);
       const run = holders(w);
       assert.equal(await run.fallback(0), null);
       assert.match(run.asked[1][0] || '', WORSE);
@@ -1427,7 +1431,7 @@ describe('a claim whose statement grows (spec ruling 20636)', { concurrency: 4 }
       assert.ok((await w.post(1, claimAt(w, 6_000_000n, early))).ok);
       await until(() => judges.every((i) => rowAt(w, i).locked.amountMsat === '6000000'), 'the third statement at every judge');
       assert.deepEqual(judges.map((i) => [rowAt(w, i).words?.length >= 5, !!rowAt(w, i).alone]), Array(4).fill([true, false]), 'the words stay');
-      await settles();
+      await settles(w);
       const run = holders(w);
       paid(await run.fallback(0), w.payTo);
       assert.equal(run.asked[4][0], 'signs', 'the holder that cannot read the statement asked which one the others attest');
@@ -1448,13 +1452,13 @@ describe('a claim whose statement grows (spec ruling 20636)', { concurrency: 4 }
       for (const cut of ['0>2', '1>2', '0>3', '1>3']) w.cuts.add(cut);
       assert.ok((await w.post(0, claimAt(w, 5_000_000n))).ok);
       await until(() => rowAt(w, 1).locked.amountMsat === '5000000', 'the larger statement at the second judge');
-      await settles();
+      await settles(w);
       const run = holders(w);
       assert.equal(await run.fallback(3), null);
       assert.deepEqual([run.asked[0][0], run.asked[1][0], run.asked[2][0]].map((x) => (WORSE.test(x) ? 'hands its statement back' : x)), ['hands its statement back', 'hands its statement back', 'signs']);
       assert.equal(rowAt(w, 3).locked.amountMsat, '0', 'two attest the larger statement: that moves it nowhere');
       assert.ok((await w.post(2, claimAt(w, 5_000_000n))).ok);
-      await settles();
+      await settles(w);
       assert.equal(await run.fallback(3), null);
       assert.deepEqual([rowAt(w, 3).locked.amountMsat, rowAt(w, 3).locked.attests.length], ['5000000', 3], 'three do, each in its own refusal');
       paid(await run.fallback(3), w.payTo);
@@ -1508,7 +1512,7 @@ describe('a claim whose statement grows (spec ruling 20636)', { concurrency: 4 }
       const other = w.claimOfAnother('grown-after-other', 0n);
       assert.equal((await w.post(1, other.body)).status, 201);
       await w.agree((v) => v.due.length === 2);
-      await settles();
+      await settles(w);
       run.clear();
       const tx = await run.payout(2);
       paid(tx, other.payTo);
@@ -1532,7 +1536,7 @@ describe('a claim whose statement grows (spec ruling 20636)', { concurrency: 4 }
       await askHolders(w, 0);
       await until(() => rowAt(w, 3)?.locked, 'the claim and an amount at the holder that cannot judge it');
       assert.deepEqual([lockedAt(w), rowAt(w, 0).words.length, rowAt(w, 3).byWords], [['5000000', '20000000', '20000000', '20000000'], 3, true], 'two of three attest the whole ticket');
-      await settles();
+      await settles(w);
       const run = holders(w);
       assert.equal(await run.fallback(0), null);
       for (const i of [1, 2]) assert.match(run.asked[i][0] || '', WORSE, 'the claim stands there: its statement goes back with the refusal');
