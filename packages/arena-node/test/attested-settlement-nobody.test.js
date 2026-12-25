@@ -53,18 +53,19 @@ async function settledBySweep(w, ms = 20000) {
   return got;
 }
 const sum = (xs) => xs.reduce((t, x) => t + x, 0n);
-/** Watches the seat's own sweep on this round, from before its attestation; the function it answers waits for the sweep's
- *  next answer from then on: the seat has had its turn at the round. */
+/** Watches the seat's own sweep on this round, from before its attestation. The function it answers waits for the sweep's next
+ *  answer from then on, or with `state` for an answer of that state since the watch began: a VOID round is asked only once. */
 function sweepOf(d, rid) {
   const { settle } = d.settlements;
   let answers = 0;
+  const states = new Set();
   d.settlements.settle = async function (r, ...rest) {
     const got = await settle.call(this, r, ...rest);
-    if (toHex(r) === toHex(rid)) answers += 1;
+    if (toHex(r) === toHex(rid)) { answers += 1; states.add(got.state); }
     return got;
   };
-  return async () => {
-    for (let turns = 0, from = answers; answers === from; turns++) { assert.ok(turns < 1000, 'the seat\'s sweep never asked to settle this round'); await wait(10); }
+  return async (state = null) => {
+    for (let turns = 0, from = answers; state ? !states.has(state) : answers === from; turns++) { assert.ok(turns < 1000, 'the seat\'s sweep never asked to settle this round'); await wait(10); }
     d.settlements.settle = settle;
   };
 }
@@ -112,7 +113,7 @@ test('nobody right: nothing is claimed, the fees neither, every stake back at on
     // AN ATTESTOR POSTS TO EVERY SEAT: each seat decides the refund on its own record
     await post(r2.b, r2.rid, signedBy({ roundId: r2.rid, outcome: 1, observedAtMs: r2.c.entryCloseMs + 2n }, [A1, A2]));
     skipTo(Number(r2.c.entryCloseMs) + 2 * WINDOW_MS);
-    await turn2();
+    await turn2('VOID');
     const disputed = await outcome(r2.a, r2.rid);
     const held2 = await r2.a.settlements.settle(r2.rid);
     const s2 = await standing(r2.a, r2);
