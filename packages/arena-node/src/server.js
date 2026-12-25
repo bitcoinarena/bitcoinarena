@@ -10828,7 +10828,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // AND A ROUND WHOSE CENSUS HEIGHT THIS SEAT'S CHAIN HAS NOT REACHED (kanban #5936): the census says so in a field (census.js
   // `beforeCensus`). Its sentence is not in the list above, so the answer was 202 while the view was unread and 409 once it was
   // read - stored, not kept here, and assigned only after a restart.
-  const notYetAssignable = (assigned) => assigned.beforeCensus || BEACON_NOT_YET.test(assigned.why || '');
+  // A hosting verdict can arrive after the post (#5944). A root mismatch without an absent claim still needs a new post.
+  const notYetAssignable = (assigned) => assigned.beforeCensus || (assigned.pending && assigned.notYet) || BEACON_NOT_YET.test(assigned.why || '');
   const awaitingBeacon = new Set();
   // AND THE ONES POSTED BEFORE A RESTART (ORDER-2116, measured on the free pair 2026-10-01): the set lived in memory only, so
   // every round the opener had posted ahead of a node's restart stayed stored, unassigned and unjoinable for good. Refilled
