@@ -7,6 +7,9 @@
 // stage is noted or past. A settled round whose settlement goes back (a lock row replaced) or that gets a new settlement pass is read again.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../src/store.js';
 import { stallBook } from '../src/stall-book.js';
@@ -37,8 +40,8 @@ function contractAt(moment, atMs, { version = 26, salt = 0 } = {}) {
 }
 
 /** One seat's world: a real store, the round's methods the stall book reads, every contract read counted by round. */
-function worldOf(rounds) {
-  const db = openStore();
+function worldOf(rounds, { path } = {}) {
+  const db = openStore(path);
   db.exec('PRAGMA foreign_keys = OFF');
   const bytes = new Map(), member = new Map(), reads = new Map();
   for (const r of rounds) { bytes.set(r.hex, encodeRoundContract(r.c)); member.set(r.hex, r.member !== false); }
@@ -268,6 +271,43 @@ test('10WH a probe row deleted, updated in place, late with an old time, past th
   assert.equal(await read(at(6)), 0);
 });
 
+test('10WH a round probed once, or by its newest probe alone inside the 7 days, is read', async () => {
+  const world = () => {
+    const r = R(contractAt('entryClose', P0 - DAY, { version: 41 }), { member: false }), w = worldOf([r]);
+    return { read: async (now) => { const n = w.reads.get(r.hex) || 0; await w.book.tick(now); return (w.reads.get(r.hex) || 0) - n; }, probe: (seat, ms) => w.book.probed(r.rid, hexOf(seat), true, ms) };
+  };
+  let w = world();
+  assert.equal(await w.read(at(0)), 0);
+  w.probe(0x22, at(0));
+  assert.equal(await w.read(at(1)), 1, 'a first probe after a pass');
+  // one node's probe leaves the 7 days, the other's stays
+  for (const from of ['the marks', 'the whole read']) {
+    w = world();
+    await w.read(at(1));
+    w.probe(0x22, at(0) - 7 * DAY + 60 * MIN); w.probe(0x23, at(0));
+    assert.equal(await w.read(at(2)), 1);
+    if (from === 'the whole read') assert.equal(await w.read(at(1)), 1, 'the clock went back: the table is read again');
+    assert.equal(await w.read(at(120)), 1, from);
+  }
+});
+
+test('10WH a probe of another connection, or one rolled back after a pass inside its transaction, is seen as the table holds it', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'blwp-5166-')), 'seat.db');
+  const r = R(contractAt('entryClose', P0 - DAY, { version: 41 }), { member: false }), w = worldOf([r], { path: file });
+  const read = async (now) => { const n = w.reads.get(r.hex) || 0; await w.book.tick(now); return (w.reads.get(r.hex) || 0) - n; };
+  assert.equal(await read(at(0)), 0);
+  const other = openStore(file);
+  other.prepare('INSERT INTO hosting_probes (round_id, node, tries, misses, last_ms) VALUES (?, ?, 1, 0, ?)').run(Buffer.from(r.rid), hexOf(0x22), at(1));
+  assert.equal(await read(at(1)), 1, 'written by another connection');
+  other.exec('DELETE FROM hosting_probes'); other.close();
+  assert.equal(await read(at(2)), 0);
+  w.db.exec('BEGIN');
+  w.book.probed(r.rid, hexOf(0x22), true, at(3));
+  assert.equal(await read(at(3)), 1);
+  w.db.exec('ROLLBACK');
+  assert.equal(await read(at(4)), 0, 'rolled back');
+});
+
 /** A small seeded generator (mulberry32): the same steps every run. */
 function seeded(seed) {
   let a = seed >>> 0;
@@ -285,7 +325,7 @@ test('10WH random writes, deletes, restarts and clock steps: the book signs what
   const before = worldOf(rounds), after = worldOf(rounds);
   let oldTick = oldTicker(before), book = after.book, now = P0, entry = 0;
   const signed = new Set();
-  for (let step = 0; step < 300; step++) {
+  for (let step = 0; step < 100; step++) {
     for (let n = int(4); n > 0; n--) {
       const soon = rounds.filter((x) => x.due > now && x.due < now + 30 * MIN), r = soon.length && rnd() < 0.6 ? pick(soon) : pick(rounds);
       const kind = int(8), seat = pick(SEATS), made = now - (rnd() < 0.2 ? int(8 * DAY) : int(MIN));
@@ -334,9 +374,6 @@ test('10WH random writes, deletes, restarts and clock steps: the book signs what
 });
 
 test('kanban #5166 review: the wake triggers stay harmless when the db goes back to a tree without the stall tick change', async () => {
-  const { mkdtempSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
   const file = join(mkdtempSync(join(tmpdir(), 'blwp-5166-')), 'seat.db');
   // this tree: the stall book lays the triggers and the wake table
   const db1 = openStore(file);

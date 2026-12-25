@@ -195,6 +195,7 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
    */
   const quiet = new Map();
   let probedMs = null;   // round hex -> newest last_ms of its probes, the rounds of hosting_probes inside the 7 days; null: read the table
+  let probedVersion = null;   // the data_version they were read at
   const QUIET_CLOSED = 'closed', QUIET_SETTLEMENT = 'settlement';
   let quietReads = 0;   // contracts read by the tick, for the tests (kanban #5166)
   function quietOf(rid, c, now) {
@@ -238,7 +239,11 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
         if (!seen.has(k)) { seen.add(k); rows.push([rid, k]); }
       }
     }
-    // the fourth source, the probed rounds, from what is kept of it
+    // the fourth source, the probed rounds, from what is kept of it: not where another connection wrote (its writes leave no mark), nor inside a
+    // transaction or after it (it may be rolled back)
+    const version = db.isTransaction ? null : db.prepare('PRAGMA data_version').get().data_version;
+    if (version === null || version !== probedVersion) probedMs = null;
+    probedVersion = version;
     if (probedMs === null) {
       const all = db.prepare('SELECT round_id, last_ms FROM hosting_probes WHERE last_ms > ? ORDER BY last_ms').all(since);
       probedMs = new Map(all.map((r) => [toHex(new Uint8Array(r.round_id)), r.last_ms]));   // by time, so a round's newest is set last
