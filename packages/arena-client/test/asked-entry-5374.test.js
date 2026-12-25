@@ -47,12 +47,16 @@ test('#5374 submitPick tells how many seats hold the stake lock (onHeld): entrie
     return { status: st, ok: st < 300, text: async () => (st === 201 ? '' : FULL), arrayBuffer: async () => new ArrayBuffer(0) };
   };
   const helds = [];
+  let lockPosts = 0;
+  const counted = (url, init) => { if (new URL(url).pathname === '/lock') lockPosts++; return fetcher(url, init); };
   const lock = { fields: { paymentImage: { kind: 'point', bytes: new Uint8Array(33).fill(2) }, amountMsat: 100000n, claimPk: new Uint8Array(33).fill(2), refundPk: new Uint8Array(33).fill(2), expiration: 300 },
-    needed: 2, onHeld: (n) => helds.push(n) };
-  const sent = await submitPick({ entry, stakeLock: lock, nodes: ['http://seat-a', 'http://seat-b'], fetcher });
+    needed: 2, onHeld: (n) => helds.push(n), handForMs: 500 };   // one more hand in the background, not two minutes of them
+  const sent = await submitPick({ entry, stakeLock: lock, nodes: ['http://seat-a', 'http://seat-b'], fetcher: counted });
   assert.equal(sent.ok, false);
   assert.ok(helds.length > 0 && helds.every((n) => n === 0), 'onHeld not told, or told a seat holds a refused lock: ' + JSON.stringify(helds));
   assert.equal(askedEntryVerdict({ entries: sent.entries, stakeLocked: true, held: Math.max(0, ...helds), needed: 2 }).ok, false);
+  await sent.handing;
+  assert.equal(lockPosts, 4, 'each seat was handed the lock, then once more: the loop ran for the length given');
 });
 
 test('#5374 the page answers the hosted client by askedEntryVerdict after submitPick, not on the seats\' first word; a full round is said in plain words', () => {

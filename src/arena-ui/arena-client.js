@@ -435,8 +435,32 @@ const HEX_NIBBLE = new Int8Array(128).fill(-1);
 for (let i = 0; i < 10; i++) HEX_NIBBLE[48 + i] = i;
 for (let i = 0; i < 6; i++) { HEX_NIBBLE[65 + i] = 10 + i; HEX_NIBBLE[97 + i] = 10 + i; }
 
+// THE ENGINE WRITES THE HEX WHERE IT CAN (kanban #5003; compute wins): toHex was 34 % of one profiled test file's CPU. Node
+// has Buffer's hexSlice (32 bytes on Node 24: about 110 ns, the pairs about 570), a newer browser Uint8Array.prototype.toHex.
+// hexSlice's string is what the join made: one sequential one-byte string of the same size that keeps nothing of the source
+// (measured on Node 24). Chosen once, as this module loads. A game core's sandbox has no Buffer and its lockdown takes
+// Uint8Array.prototype.toHex out (core-host.js), so a core that carries this file runs the pairs.
+const engineHex = (() => {
+  const slice = globalThis.Buffer?.prototype?.hexSlice;
+  if (slice) return (bytes, n) => slice.call(bytes, 0, n);
+  const own = Uint8Array.prototype.toHex;
+  return own ? (bytes) => own.call(bytes) : null;
+})();
+
+// The pairs read `bytes.length` and `bytes[i]` of whatever they are given. So the engine takes only a real Uint8Array (the
+// kind getter answers undefined, and does not throw, for null, a plain array or a Proxy) whose `length` is its true one;
+// everything else answers, and throws, as it did.
+const TYPED_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype);
+const typedKind = Object.getOwnPropertyDescriptor(TYPED_PROTOTYPE, Symbol.toStringTag).get;
+const typedLength = Object.getOwnPropertyDescriptor(TYPED_PROTOTYPE, 'length').get;
+
 /** Lowercase hex string for `bytes` (Uint8Array). */
 function toHex(bytes) {
+  if (engineHex !== null && typedKind.call(bytes) === 'Uint8Array') {
+    const n = bytes.length;
+    // nothing to write for a detached or out-of-bounds array, which the browser's toHex would refuse
+    if (n === typedLength.call(bytes)) return n === 0 ? '' : engineHex(bytes, n);
+  }
   const out = new Array(bytes.length);
   for (let i = 0; i < bytes.length; i++) out[i] = HEX_PAIRS[bytes[i]];
   return out.join('');
@@ -32521,7 +32545,11 @@ async function federationGateways(client) {
   if (!listedOf.has(client)) listedOf.set(client, (async () => { try { const l = JSON.parse(await client.gateways()); return Array.isArray(l) ? l : []; } catch { return []; } })());
   return listedOf.get(client);
 }
-const withinMs = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: no answer in ${ms / 1000} s`)), ms))]);
+// the timer goes with the race: left running, it held a process open long after the answer (kanban #7588)
+const withinMs = (p, ms, what) => {
+  let timer;
+  return Promise.race([p, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${what}: no answer in ${ms / 1000} s`)), ms); })]).finally(() => clearTimeout(timer));
+};
 /**
  * AN INVOICE FROM THE FIRST GATEWAY OF `order` THAT MAKES ONE IN `timeoutMs` (none named: the lock client's own pick).
  * Answers { invoice, operation, gateway, tried: [{ gateway, why, ms }] } or throws naming every gateway tried.
@@ -54904,6 +54932,8 @@ function pickSheet({ market, contract = null, stakeMsat = contract ? contract.st
 // called with { entryId, entries } as soon as the seats answered the entry, while the locks are handed after it
 // `onSubmitted({ entryId, node })` (kanban #601): once, as soon as the first seat took the entry - the order is the player's from then on
 // `handedOut` (postHandout's `posted`): a seat's entry is posted once that seat answered its handout - one slow seat is not waited on by the others
+// `stakeLock.handForMs`: how long the background hands the locks again to a seat that has not taken them (LOCK_HAND_MS_PICK when not
+// named); a later `stakeLock.handUntilMs` still carries it on
 // `proof` (kanban #3824): the entry proof as hex - the session key's signature over entryProofDigest(entry id) - sent beside the entry to every seat
 async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries = null, onSubmitted = null, handedOut = null, proof = null }) {
   const eid = entryId(entry);
@@ -55012,7 +55042,7 @@ async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries 
     await Promise.all(chains);
     const took = (await entriesAll).filter((x) => x.status === 201).map((x) => x.node);
     if (refusedWhy || !took.length) return said;
-    const until = Math.max(Date.now() + LOCK_HAND_MS_PICK, Number(stakeLock.handUntilMs || 0));
+    const until = Math.max(Date.now() + (Number(stakeLock.handForMs) || LOCK_HAND_MS_PICK), Number(stakeLock.handUntilMs || 0));
     for (let pause = 1000; Date.now() < until && kinds.some((k) => tookLock.get(k.door).size < took.length); pause = Math.min(pause * 2, 15000)) {
       await new Promise((r) => setTimeout(r, pause));
       await handTo(took);
