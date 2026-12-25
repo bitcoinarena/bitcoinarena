@@ -143,10 +143,17 @@ export async function earlyReseatOf({ anchorHex, contract, nodes, fetcher = fetc
   // table's rounds by the newest reseat they hold (server.js seatedOfRound, early-reseat-seat latest(), ruling #4455 (5)); so does the page now:
   // every reseat is checked against the seating it replaces (the certified one for scope 0, the reseat at its scope for a later link), in H
   // order, and of those that stand the one of the highest H is taken.
+  // TWO AT ONE H: the seats keep one (early-reseat-seat.js ranksBefore, kanban #5367) - scope 0 before a link, then the lower base - so the first
+  // that stands at an H in that order is the one; the other is no seating of the table's, and nothing links on it. (An H or scope that is no whole
+  // number is dropped before the sort: it stands nowhere, and it would leave the order to the seat that sent it.)
+  const ranksBefore = (a, b) => (a.scope !== b.scope ? a.scope < b.scope : String(a.base) < String(b.base));
+  const inOrder = candidates.filter(({ r }) => Number.isInteger(r.H) && Number.isInteger(r.scope))
+    .sort((a, b) => a.r.H - b.r.H || (ranksBefore(a.r, b.r) ? -1 : ranksBefore(b.r, a.r) ? 1 : 0));
   const base0 = base.map((k) => toHex(k)).sort();
   const reach = new Map();   // H of a reseat that stands -> its settlement seating (sorted hex)
   let taken = null;
-  for (const { r, sigs } of [...candidates].sort((a, b) => a.r.H - b.r.H)) {
+  for (const { r, sigs } of inOrder) {
+    if (reach.has(r.H)) continue;
     let seatingOf;
     if (r.scope === 0) {
       seatingOf = base0;
@@ -158,8 +165,8 @@ export async function earlyReseatOf({ anchorHex, contract, nodes, fetcher = fetc
     else continue;
     const v = reseatChecks(r, { anchor: anchorHex, scope: r.scope, nodes: seatingOf, sigs, verify, slots });
     if (!v.ok) continue;
-    if (!reach.has(r.H)) reach.set(r.H, [...r.seated.settlement].sort());
-    if (!taken || r.H > taken.H) taken = r;
+    reach.set(r.H, [...r.seated.settlement].sort());
+    taken = r;
   }
   return taken;
 }
