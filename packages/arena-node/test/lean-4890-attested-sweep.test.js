@@ -155,6 +155,34 @@ test('the kept list is the one a whole read gives, in the same order, over rando
   own.close(); other.close();
 });
 
+test('a list asked inside a transaction that is rolled back lists the rounds written after it', async () => {
+  const { AttestedRounds } = await import('../src/attested-rounds.js');
+  const db = openStore(':memory:'), round = new Round(db), list = new AttestedRounds(db), keys = () => list.next().open.map(({ k }) => k);
+  attest(round, 1);
+  assert.deepEqual(keys(), [toHex(id(1))]);
+  db.exec('BEGIN');
+  attest(round, 2); attest(round, 3);
+  assert.deepEqual(keys(), [1, 2, 3].map((n) => toHex(id(n))));
+  db.exec('ROLLBACK');
+  attest(round, 4);
+  assert.deepEqual(keys(), [1, 4].map((n) => toHex(id(n))));
+});
+
+test('a sweep that starts again reads every round, also one the triggers did not mark', async () => {
+  const db = openStore(':memory:'), { round, asked, sweep } = sweepOver(db, accepts);
+  sweep.soon();
+  await sweep.pass();
+  assert.equal(sweep.running(), false, 'the sweep runs on with no round waiting');
+  db.exec('DROP TRIGGER temp.arena_attested_marks_outcome_attestations_in');
+  attest(round, 1);
+  await sweep.pass();
+  assert.deepEqual(asked, [], 'the trigger was not the one that marks an attestation: this case proves nothing');
+  sweep.soon();
+  await sweep.pass();
+  sweep.stop();
+  assert.deepEqual(asked, [toHex(id(1))]);
+});
+
 test('a round the triggers did not mark is listed after REREAD_MS at the latest', async () => {
   const { AttestedRounds, REREAD_MS } = await import('../src/attested-rounds.js');
   const db = openStore(':memory:'), round = new Round(db);

@@ -78,6 +78,7 @@ export function createAttestedSweep({ roundOf, settlementsOf, chainTip = null, d
   const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
   const soon = () => {
     if (timer || !settlementsOf()) return;
+    rounds?.reread();
     timer = setInterval(pass, sweepMs);
     if (timer.unref) timer.unref();
   };

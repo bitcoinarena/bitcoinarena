@@ -9,6 +9,7 @@
 //   - a row inserted, deleted or changed over this connection, by whatever statement, marks its round (TEMP triggers, as
 //     transcript-prune.js readUsedRounds), and a marked round is looked up in the store again;
 //   - a commit of any other connection (PRAGMA data_version) reads everything again;
+//   - inside a transaction everything is read, and again after it: a rollback takes its marks back and gives their numbers out again;
 //   - and every REREAD_MS everything is read again, whatever happened.
 import { GAME_MARKET_REFUND } from '../../arena-protocol/src/manifest.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -29,8 +30,8 @@ export class AttestedRounds {
    */
   next() {
     if (!this.#sql) this.#watch();
-    const version = this.#sql.version.get().data_version;
-    if (version !== this.#version || this.#clock() - this.#readAt >= REREAD_MS) this.#readAll(version);
+    const version = this.#db.isTransaction ? null : this.#sql.version.get().data_version;
+    if (version === null || version !== this.#version || this.#clock() - this.#readAt >= REREAD_MS) this.#readAll(version);
     else this.#readMarked();
     if (this.#resort) { this.#open = [...this.#held.values()].sort((a, b) => (a.k < b.k ? -1 : 1)); this.#resort = false; }
     const left = this.#left;
@@ -40,6 +41,9 @@ export class AttestedRounds {
 
   /** The round is settled for good: it is never listed again. */
   done(k) { this.#done.add(k); this.#drop(k); }
+
+  /** The next call reads everything again. */
+  reread() { this.#version = null; }
 
   #drop(k) { if (this.#held.delete(k)) this.#left = this.#resort = true; }
 
