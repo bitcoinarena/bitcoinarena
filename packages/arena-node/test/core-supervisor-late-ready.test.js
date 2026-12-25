@@ -8,8 +8,8 @@ import { Worker, MessageChannel } from 'node:worker_threads';
 
 const SUP = new URL('../src/core-supervisor.js', import.meta.url).href;
 
-// The supervisor thread as core-sandbox.js starts it, with child_process.spawn wrapped: the FIRST child is killed at its
-// first message, and that message is given to the supervisor only after the child's exit.
+// The supervisor thread as core-sandbox.js starts it, with child_process.spawn wrapped: the FIRST child's exit is said at its
+// first message, and the message given to the supervisor after it. The child itself lives on, as the runner of a killed bwrap does.
 const WRAP = `
 const { parentPort } = require('node:worker_threads');
 const cp = require('node:child_process');
@@ -19,12 +19,11 @@ let n = 0;
 cp.spawn = function (...a) {
   const p = orig.apply(this, a);
   if (++n > 1) return p;
-  const emit = p.emit; let late = null, exited = false;
+  const emit = p.emit; let said = false;
   p.emit = function (ev, ...x) {
-    if (ev === 'message' && !exited) { if (!late) { late = x; p.kill('SIGKILL'); } return true; }
-    const r = emit.call(p, ev, ...x);
-    if (ev === 'exit') { exited = true; parentPort.postMessage({ late: late && late[0] }); if (late) emit.call(p, 'message', ...late); }
-    return r;
+    if (ev === 'message' && !said) { said = true; emit.call(p, 'exit', null, 'SIGKILL'); parentPort.postMessage({ late: x[0], pid: p.pid }); }
+    if (ev === 'exit') { parentPort.postMessage({ ended: true }); return true; }
+    return emit.call(p, ev, ...x);
   };
   return p;
 };
@@ -34,11 +33,11 @@ import(${JSON.stringify(SUP)});
 
 const CORE = `export const DECIDE = { name: 'late', decide() { return 'DRAW'; } };`;
 
-test("a core process whose 'ready' arrives after its exit does not end the supervisor: the next core loads", async () => {
+test("a core process whose 'ready' arrives after its exit does not end the supervisor, and does not stay", async () => {
   const w = new Worker(WRAP, { eval: true, env: {}, workerData: { arenaCoreSupervisor: true, coreProcess: 'node' }, execArgv: [] });
-  let failed = null, first; const exited = new Promise((r) => { first = r; });
+  let failed = null, first, last, pid = 0; const exited = new Promise((r) => { first = r; }), ended = new Promise((r) => { last = r; });
   w.on('error', (e) => { failed = e; first(null); });
-  w.on('message', (m) => { if (m && 'late' in m) first(m.late); });
+  w.on('message', (m) => { if (m && 'late' in m) { pid = m.pid; first(m.late); } else if (m && m.ended) last(true); });
   const { port1: report, port2: far } = new MessageChannel();
   w.postMessage({ type: 'report', port: far }, [far]);
   const open = [report];
@@ -55,7 +54,9 @@ test("a core process whose 'ready' arrives after its exit does not end the super
     const loaded = await Promise.race([spawn(2), new Promise((r) => { setTimeout(r, 20_000, null).unref(); }), new Promise((r) => { w.on('error', () => r(null)); })]);
     assert.equal(failed, null, `the supervisor thread ended: ${failed && failed.message}`);
     assert.ok(loaded, 'the next core, in a process of its own, answered its load');
+    assert.ok(await Promise.race([ended, new Promise((r) => { setTimeout(r, 5000, false).unref(); })]), 'the process that outlived its exit is still there');
   } finally {
+    if (pid) { try { process.kill(pid, 'SIGKILL'); } catch { /* ended */ } }
     const done = new Int32Array(new SharedArrayBuffer(4));
     if (!failed) { w.postMessage({ type: 'close', done: done.buffer }); await Promise.race([Atomics.waitAsync(done, 0, 0, 5000).value]); }
     for (const p of open) p.close();

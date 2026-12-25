@@ -167,6 +167,7 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
     const lost = (why) => {
       if (children.get(group) !== k) return;
       children.delete(group);
+      if (p.connected) p.disconnect();   // ends a runner that outlived its bwrap: a whole node process, kept for as long as the channel is open
       if (k.idle) { clearTimeout(k.idle); k.idle = null; }
       if (k.said.trim()) console.log(`[sandbox] the core process ended (${why}): ${k.said.trim().slice(0, 300)}`);
       // A BWRAP THAT NEVER STARTED THE RUNNER (no user namespaces on this machine, say) is the machine's, not a core's: in 'auto' the core
