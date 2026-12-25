@@ -750,7 +750,10 @@ export class Round {
     // ASKED AT MOST EVERY OPEN_HELD_MS (kanban #786, a seat's 30 s profile 2026-10-29 01:1xZ: openHeld 5 % of the CPU, its COUNT over the
     // open rows run by every sweep and every listing): a round opened or closed in the last quarter second is seen on the next ask
     const nowMs = Date.now();
-    if (this.openList.key !== null && nowMs - (this.openList.askedMs || 0) < Round.OPEN_HELD_MS) return this.openList.ids;
+    // INSIDE A TRANSACTION EVERYTHING IS READ AND NOTHING KEPT (kanban #5233): a rollback would leave a list the table never held
+    const inside = this.db.isTransaction, age = nowMs - (this.openList.askedMs || 0);
+    if (inside) this.openList.key = null;
+    if (this.openList.key !== null && age >= 0 && age < Round.OPEN_HELD_MS) return this.openList.ids;   // below 0: the clock was set back
     const q = this.db.prepare('SELECT count(*) AS n, max(rowid) AS m FROM rounds WHERE state = ?').get(OPEN);
     const key = `${q.n}:${q.m}`;
     // a newest row that was deleted gives its rowid to the next round: count and rowid alone would then show the old list as unmoved
@@ -786,7 +789,7 @@ export class Round {
     }
     const open = new Set(ids.map((id) => this.hexOf(id)));
     for (const k of this.contracts.keys()) if (!open.has(k)) this.contracts.delete(k);
-    this.openList = { key, ids, m: q.m, newest: idAt(q.m), askedMs: nowMs, lastOpenedMs };
+    this.openList = { key: inside ? null : key, ids, m: q.m, newest: idAt(q.m), askedMs: nowMs, lastOpenedMs };
     return ids;
   }
 
@@ -2811,6 +2814,7 @@ export class Round {
     this.db.prepare('UPDATE rounds SET state = ?, closed_ms = ? WHERE round_id = ?')
       .run(CLOSED, this.now(), id);
     this.contracts.delete(this.hexOf(id));
+    if (this.db.isTransaction) this.openList.key = null;   // it may be rolled back: the next openHeld reads the table
     if (this.openList.key !== null) this.closedSinceList.add(this.hexOf(id));
     this.closeSeq++; this.closedLog.push(this.hexOf(id));
     if (this.closedLog.length > Round.CLOSED_LOG) this.closedLog.shift();
