@@ -104,7 +104,7 @@ export const curve = { ...feldmanGroup, tweakPoint };
 // `round`: fields of the round's contract over the fixture's (another game's id, core, config and run length).
 // `alignCloseMs`: the round shifted forward so its entry close lands on that period's grid (a market's own clock), `closeResidueMs` after it;
 // `stakeExpiryFor(contract)`: the round's own lock span (lock-expiry.js), from its final times
-export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPort(), serveOpts = {}, n = 2, endMs = testNow() + 3000, round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null } = {}) {
+export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPort(), serveOpts = {}, n = 2, endMs = testNow() + 3000, round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null, leadMs = null } = {}) {
   const address = lnurl(port);
   // A CHAIN THAT BONDS THE ROUND'S TWO SIGNER NODES (RULED 2026-09-25: a paying round opens only on a node that reads the
   // chain). Both signer nodes are running daemons, so the round's claim key is their own live DKG, as before.
@@ -120,11 +120,13 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
   // to start is added to `endMs` of a round of more than two nodes; the round's own times (w.c) and `w.endMs` are the ones to skip to.
   // A 2-of-2 round keeps the caller's end; `countsFrom` below covers a slow start. Tests that stand two such rounds on one clock
   // (hosted-apps) settle the second inside the first's window only at the old times.
+  // `leadMs` counts the end from the nodes standing at any size, for a test whose entries must still be open however slow they start (kanban #7025).
   const booting = testNow();
   // kanban #3919, #5132: a round that fails to open closes its nodes, or their servers hold the test file open
   try {
     for (let i = 0; i < n; i++) { const d = await mk(); d.round.chainView = CLOCK.chainView(); nodes.push(d); }
-    if (endMs !== null && n > 2) endMs += testNow() - booting;
+    if (leadMs !== null) endMs = testNow() + leadMs;
+    else if (endMs !== null && n > 2) endMs += testNow() - booting;
     const [a, b] = nodes;
     for (const d of nodes) {
       const there = nodes.filter((o) => o !== d).map((o) => `http://127.0.0.1:${o.port}`);
@@ -264,6 +266,8 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
 // `donation`: { msat, target } - the entry donates `msat`, split over `target` (one set, or a round's { network, game }; kanban
 //) into one payout contract per share above 0 msat, each held by the federation at an outpoint the entry names.
 // `pick`: the outcome an entry into an attested round backs (§0A.7a) - such an entry plays no run, so pass noMarks.
+// `below`: an entry id this entry's must sort under (#2477: the lowest id owns the player key) - its stake outpoint is drawn again until it does,
+// before anything reaches a seat.
 // `hidden`: { move, salt } - an entry into a head-to-head round names H(round || session key || move || salt); such
 // an entry plays no run either (noMarks), and reveals after entry close (POST /reveal).
 // THE ROUND'S GAME'S ENTRY FEE: a market's node fee and donation together (1 % by default, both in the fee lock
@@ -275,7 +279,7 @@ const reservesOf = (w) => { const f = pluginForRound(w.c, (w.a || w.nodes[0]).ro
 // outputs are split over when the test names no `donation.target`
 const donationTargetOf = (w) => { const d = (w.a || w.nodes[0]); const t = d.settlements && d.settlements.donationTargetFor ? d.settlements.donationTargetFor(w.c) : null; return t && t.ok ? t.target : null; };
 // `order`: { price (PRICE_SCALE units), expiryMs } - a market order: the entry buys `pick` at that limit
-export async function lockAndPlay(w, who, { session: fixedSession = null, feeLock = true, feeFirst = false, address = false, noMarks = false, fork = null, staleMarks = 1, game = null, donation = null, pick = undefined, hidden = null, order = null, only = null, unreached = [], expirySpan = null, frontendPk = null, lockHeaders = null, lockFirst = true, lockClaim = true, stakeHeld = true, sessionPub = null, proof = 'sign', commit = null } = {}) {
+export async function lockAndPlay(w, who, { session: fixedSession = null, feeLock = true, feeFirst = false, address = false, noMarks = false, fork = null, staleMarks = 1, game = null, donation = null, pick = undefined, hidden = null, order = null, only = null, unreached = [], expirySpan = null, frontendPk = null, lockHeaders = null, lockFirst = true, lockClaim = true, stakeHeld = true, sessionPub = null, proof = 'sign', commit = null, below = null } = {}) {
   const session = fixedSession || ed25519.utils.randomSecretKey();   // `session`: a fixed session key, for a test that enters twice with one (kanban #1479)
   const preimage = secretScalar();
   const e = rand(32);
@@ -332,7 +336,12 @@ export async function lockAndPlay(w, who, { session: fixedSession = null, feeLoc
     reserved = { outpoint: reserveOutpoint, recipientPk: w.reserveKey, amountMsat: reserves.reservesMsat };
     entry.reserveOutpoint = reserveOutpoint;
   }
-  const eid = entryId(entry);
+  let eid = entryId(entry);
+  if (below) {
+    const under = () => Buffer.compare(Buffer.from(eid), Buffer.from(below)) < 0;
+    for (let i = 0; i < 1e6 && !under(); i++) { outpoint.txid = rand(32); eid = entryId(entry); }
+    assert.ok(under(), 'no entry id under the one given');
+  }
   // THE LOCK SPAN: the round's own when it names more than the ruled 144 (a market's, - as the page locks for
   // round.stakeExpiryBlocks), else the fixture's 200 as before; `expirySpan` a test's own (a lock made at the old 144)
   const span = expirySpan ?? (w.c.stakeExpiryBlocks > 144 ? w.c.stakeExpiryBlocks : 200);

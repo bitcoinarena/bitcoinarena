@@ -75,3 +75,43 @@ test('a round no committee can be drawn for is not live; a no is asked again aft
   const unasked = gameLive(r, { nowMs: () => now });
   assert.equal(unasked()[toHex(NEXTBLOCK_GAME_ID)].rounds, 2, 'without the check, as before');
 });
+
+// THE PLAYER COUNT READS ONLY THE ENTRIES JOINED IN THE LAST THREE HOURS (kanban #4890: it scanned every entry the seat ever took).
+const join = (r, rid, joinedMs, k) => r.db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, ?)').run(b32(k), rid, b32(k), joinedMs);
+
+test('the players counted joined less than three hours ago, in rounds live, open and drawn - with the join index or without it', () => {
+  const HOUR = 3600000, now = 100 * HOUR;
+  const r = new Round(openStore(), () => now, { plugins: HOSTED });
+  const at = (startMs, root) => ({ ...contract(), censusRoot: b32(root), committeeTimeMs: 500n, startTimeMs: BigInt(startMs), entryCloseMs: BigInt(startMs + 6 * HOUR) });
+  const long = r.open(at(now - 4 * HOUR, 2)), soon = r.open(at(now + 100000, 3)), closed = r.open(at(now - HOUR, 4));
+  const undrawn = r.open(at(now - HOUR, 5)), ahead = r.open(at(now + 40 * HOUR, 6)), over = r.open(at(now - 12 * HOUR, 7));
+  r.close(closed);
+  join(r, long, now - 3 * HOUR, 11);       // at the edge: no longer counted
+  join(r, long, now - 3 * HOUR + 1, 12);
+  join(r, long, now - 1000, 13);
+  join(r, long, now - 10 * HOUR, 14);
+  join(r, soon, now - 10, 15);
+  for (const [rid, k] of [[closed, 16], [undrawn, 17], [ahead, 18], [over, 19]]) join(r, rid, now - 10, k);
+  const counted = () => gameLive(r, { nowMs: () => now, drawable: (id) => id !== toHex(undrawn) })()[toHex(NEXTBLOCK_GAME_ID)];
+  assert.deepEqual(counted(), { rounds: 3, players: 3 });
+  r.db.exec('DROP INDEX entries_by_joined');                 // an older store
+  assert.deepEqual(counted(), { rounds: 3, players: 3 });
+});
+
+test('the player count reads entries by join time, never the whole table, before and after ANALYZE', () => {
+  const r = new Round(openStore(), () => 1000000, { plugins: HOSTED });
+  r.db.exec('PRAGMA foreign_keys = OFF');
+  const rows = (n) => `WITH RECURSIVE s(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM s WHERE i < ${n - 1})`;
+  // as a seat that has run a while: most rounds closed, many entries
+  r.db.exec(`${rows(2000)} INSERT INTO rounds (round_id, contract, state, opened_ms, closed_ms) SELECT cast(printf('%032d', i) AS BLOB), x'00', i < 1980, i, CASE WHEN i < 1980 THEN i END FROM s`);
+  r.db.exec(`${rows(20000)} INSERT INTO entries (entry_id, round_id, contract, joined_ms) SELECT cast(printf('%032d', i) AS BLOB), cast(printf('%032d', i % 2000) AS BLOB), x'00', i FROM s`);
+  const asked = [];
+  gameLive({ db: { prepare: (sql) => { asked.push(sql); return r.db.prepare(sql); } } }, { nowMs: () => 1000000 })();
+  const sql = asked.find((q) => /FROM entries/.test(q));
+  for (const state of ['as created', 'analyzed']) {
+    if (state === 'analyzed') r.db.exec('ANALYZE');
+    const plan = r.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(19500).map((x) => x.detail).join(' ; ');
+    assert.match(plan, /SEARCH e USING INDEX entries_by_joined \(joined_ms>\?\)/, `${state}: ${plan}`);
+    assert.doesNotMatch(plan, /SCAN e\b/, `${state}: ${plan}`);
+  }
+});
