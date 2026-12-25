@@ -148,10 +148,10 @@ test('#5213 (16071 1): #4080 signs k late under a higher batch only SIGNED holdi
 // Ruling 16071 1 (iii): #4080 never applies to a k its own leader skipped. The leader holds k+1 only SIGNED with nothing of k in it, so (i) and (ii)
 // hold; its skip alone refuses the late k - with the skip row gone, the same seat signs the same set late.
 test('#5213 (16071 1 iii): #4080 never signs late a k its leader skipped; the same late set signs at that seat once the skip is gone', { timeout: 170000 }, async () => {
-  const { w, B, rid, leaderOf, order, received, firstReceived, untilCutoff, forge, skippedEverywhere } = await world({ B: 3000 });
+  const { w, B, rid, leaderOf, order, received, firstReceived, forge, skippedEverywhere } = await world({ B: 8000 });
   try {
     const R = await order(0, YES, 52000n);
-    // T goes out just after a boundary, so every seat takes it within one interval - 3000 ms, as a busy machine needs 1.5 s to reach the last one
+    // T goes out just after a boundary, so every seat takes it within one interval - 8000 ms: a busy machine needed 1.5 s to reach the last one
     skipTo((Math.floor(testNow() / B) + 3) * B + 20);
     const T = await order(1, NO, 50000n);
     const k = Math.floor(firstReceived(T) / B) - 1;   // cutoff(k) = (k + 1) * B <= T < cutoff(k + 1)
@@ -162,7 +162,7 @@ test('#5213 (16071 1 iii): #4080 never signs late a k its leader skipped; the sa
     // the skipped lead asked L's own proposal of k, which reported R: a k+1 without R would be refused at L for leaving it out (#1330), so the
     // report is removed - only the skip can refuse the late set below
     L.round.db.prepare('DELETE FROM market_reported WHERE round_id = ? AND k = ?').run(rid, k);
-    await untilCutoff(k + 1);
+    skipTo((k + 2) * B + 20);   // past cutoff(k+1)
     const recK = setOf(w, k, L, [R]), recB = setOf(w, k + 1, L1, [T]);
     { const a = L.orderBook.accept(w.rid, recB); assert.equal(a.ok, true, `setup: k's leader signs k+1 {T}: ${a.why}`); }
     { const a = L.orderBook.accept(w.rid, recK, { late: true }); assert.equal(a.ok, false, 'the leader signed late the k it skipped'); assert.match(String(a.why), /skipped batch/); }
@@ -176,8 +176,8 @@ test('#5213 (16071 1 iii): #4080 never signs late a k its leader skipped; the sa
 // sign guard refuses the slot's set at the seats that reported it - its leader first - and the slot books nothing; both orders' locks come back as
 // any unfilled order's (the return door reads standing(): in the book, unfilled, in no undecided batch).
 test('#5213 (16071 2): the last slot, k-1 pending and an older order unbatched: it books nothing, and every lock comes back', { timeout: 170000 }, async () => {
-  const interval = (close) => { for (let b = 3000; b < 4000; b++) if (close % b >= 0.45 * b && close % b <= 0.6 * b) return b; return 3000; };
-  const { w, B, at, leaderOf, order, firstReceived, received, forge, states } = await world({ interval });
+  const interval = (close) => { for (let b = 8000; b < 9000; b++) if (close % b >= 0.45 * b && close % b <= 0.6 * b) return b; return 8000; };
+  const { w, B, leaderOf, order, firstReceived, received, forge, states } = await world({ interval });
   try {
     const close = Number(w.c.entryCloseMs), last = Math.floor(close / B);
     assert.ok(close - last * B >= 0.4 * B, `setup: the last slot's own interval is too short (${close - last * B} ms of ${B})`);
@@ -187,7 +187,7 @@ test('#5213 (16071 2): the last slot, k-1 pending and an older order unbatched: 
     skipTo(last * B + 20);
     const O2 = await order(2, NO, 50000n);
     assert.ok(firstReceived(O2) >= last * B && received(O2) < close, 'setup: O2 after cutoff(k-1) and before the close at every seat');
-    await at((last + 1) * B + 30);
+    skipTo((last + 1) * B + 30);
     const got = await leaderOf(last).orderBook.lead(w.rid, last);
     console.log('  MEASURED #5213 16071 2:', JSON.stringify({ ok: got.ok, certified: got.certified, state: got.state, why: got.why }));
     assert.ok(!(got.ok && got.certified), 'the last slot booked an order with an older one held back');
