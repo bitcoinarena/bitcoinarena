@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A cancel or a sell stands once a majority of the round's seats took it. The press waited for every seat all the same: 15 s with one seat
 // that hangs, and "cancel all" goes order by order.
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
@@ -13,17 +13,17 @@ const ENTRY = 'ab'.repeat(32), HANGS = null;
 
 /** The page's acts on one order over seven seats; `answers[i]` is seat i's status, HANGS for one that never answers. */
 function order(answers, { host = (i) => `http://s${i}.test` } = {}) {
-  const nodes = answers.map((_, i) => host(i)), posted = [], kept = [], late = [];
+  const nodes = answers.map((_, i) => host(i)), posted = [], kept = [], late = [], ended = [];
   const pick = { entryIdHex: ENTRY, roundIdHex: 'cd'.repeat(32), nodes, order: { sessionKeyPkcs8: '00' } };
-  const fetch = async (url) => {
+  const fetch = async (url, { signal }) => {
     const i = nodes.findIndex((n) => url.startsWith(n + '/')); posted.push(i);
-    if (answers[i] === HANGS) await new Promise((r) => late.push(r));
+    if (answers[i] === HANGS) await new Promise((r, no) => { late.push(r); signal.addEventListener('abort', () => { ended.push(i); no(signal.reason); }); });
     return { ok: answers[i] === 200, status: answers[i] ?? 503, text: async () => 'busy' };
   };
   const ARENACLIENT = { fromHex: (h) => Uint8Array.from(Buffer.from(h, 'hex')), toHex: (b) => Buffer.from(b).toString('hex'), orderCancelId: () => new Uint8Array(32), orderSellId: () => new Uint8Array(32) };
   const window = {}, crypto = { subtle: { importKey: async () => ({}), sign: async () => new ArrayBuffer(64) } };
-  new Function('window', 'readPicks', 'rememberPick', 'ARENACLIENT', 'crypto', 'fetch', ACTS)(window, () => [pick], (x) => kept.push(structuredClone(x.order)), ARENACLIENT, crypto, fetch);
-  return { acts: window.ARENA_ORDER_ACTS, pick, posted, kept, late };
+  new Function('window', 'readPicks', 'rememberPick', 'ARENACLIENT', 'crypto', 'fetch', 'setTimeout', ACTS)(window, () => [pick], (x) => kept.push(structuredClone(x.order)), ARENACLIENT, crypto, fetch, (f, ms) => setTimeout(f, ms).unref());
+  return { acts: window.ARENA_ORDER_ACTS, pick, posted, kept, late, ended };
 }
 const presses = { cancel: (o) => o.acts.cancel(ENTRY), sell: (o) => o.acts.sell(ENTRY, 0, 48000, 1000) };
 const first = (p) => Promise.race([p, new Promise((r) => setTimeout(r, 200, 'still waiting'))]);
@@ -46,6 +46,20 @@ for (const [name, press] of Object.entries(presses)) {
     assert.equal(o.kept.length, 0);
     const yes = order([200, 200, 200, 503, 503, 200, 503]);
     assert.equal((await press(yes)).ok, true);
+  });
+
+  test(`${name}: the posts left over are ended 3 s after the majority, those of a press without one after 15 s`, async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      const settle = () => new Promise(setImmediate), pass = async (ms) => { await settle(); mock.timers.tick(ms); await settle(); };
+      const o = order([200, 200, 200, 200, HANGS, HANGS, HANGS]);
+      assert.equal((await press(o)).ok, true);
+      await pass(2999); assert.deepEqual(o.ended, []);
+      await pass(1); assert.deepEqual(o.ended, [4, 5, 6]);
+      const no = order([200, 200, 200, 503, HANGS, HANGS, HANGS]), held = press(no);
+      await pass(14999); assert.deepEqual(no.ended, []);
+      await pass(1); assert.equal((await held).ok, false);
+    } finally { mock.timers.reset(); }
   });
 
   test(`${name}: seats behind one host are counted by address`, async () => {
