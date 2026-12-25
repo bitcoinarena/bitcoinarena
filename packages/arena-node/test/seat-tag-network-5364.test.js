@@ -61,6 +61,14 @@ test('a mainnet seat refuses to start until the mainnet switch-on, and says so',
   assert.equal(err, 'mainnet seats start only after the mainnet switch-on (kanban #5364)\n');
 });
 
+// kanban #5012: a seat with none named would start and refuse at its first tag, hours in
+test('a seat that names no network refuses to start at once, and says what to set', async () => {
+  const { code, err, bound } = await seat(undefined);
+  assert.equal(code, 2);
+  assert.equal(bound, false);
+  assert.equal(err, 'ARENA_DONATION_NETWORK names the network this seat runs on: set it to testnet4 or regtest\n');
+});
+
 test('a seat on a network with no tag point refuses to start, and says so', async () => {
   const { code, err, bound } = await seat('signet');
   assert.equal(code, 2);

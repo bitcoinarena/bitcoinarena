@@ -20,7 +20,7 @@
 // 2026-09-29: the seven blwp-tn4-node units own the guardians; tools/run-testnet4-paid.mjs ARENA_ATTACH=1):
 //     ARENA_CLOSE_AT_END=1         this node closes every round that is over, itself
 //     ARENA_PRICE_FEED=1           this node reads BTC/USD every 5 s and signs the price samples of its nextblock rounds (§11)
-//     ARENA_DONATION_NETWORK       regtest | testnet4 (mainnet from its switch-on): the network's signed test donation set, which the rounds name - and
+//     ARENA_DONATION_NETWORK       REQUIRED: regtest | testnet4 (mainnet from its switch-on): the network's signed test donation set, which the rounds name - and
 //                                 the chain this seat reads, for the network store
 //     ARENA_FEDERATION_INVITE      the federation invite this seat hands out with its network (GET /network)
 //     ARENA_ATTACH_PROOF_DIR       the launcher's headers.bin and bond.json, served on GET /headers and GET /bond,
@@ -106,6 +106,9 @@ const seatLog = serviceLog({ env: process.env, tag: 'log' });
 seatLog.tag('log').env(['ARENA_BITCOIND_URL', 'ARENA_BITCOIND_COOKIE', 'ARENA_LNCLI', 'ARENA_LND_DIR', 'ARENA_LND_RPC', 'ARENA_LND_NETWORK', 'ARENA_STAKE_LOCK_BIN',
   'ARENA_FEDERATION_CLIENT_DIR', 'ARENA_FEDIMINTD', 'ARENA_FOUNDING', 'ARENA_APPS', 'ARENA_DONATION_NETWORK', 'ARENA_BIND', 'ARENA_TLS_CERT', 'ARENA_CLOSE_AT_END', 'ARENA_CENSUS_EXPLORERS', 'ARENA_PRICE_FEED'],
   'the settings that decide how this seat starts (chain, Lightning, custody, apps, network, address)');
+
+// EVERY SEAT NAMES ITS NETWORK (kanban #5012), before anything is opened: with none it started, and refused at its first tag, hours in
+if (!process.env.ARENA_DONATION_NETWORK) { console.error('ARENA_DONATION_NETWORK names the network this seat runs on: set it to testnet4 or regtest'); process.exit(2); }
 
 const port = Number(process.argv[2] || 8080);
 // kanban #4854 (prepub H-07): no database named -> one outside the repository, unless an existing ./round.db is kept where it is (db-path.js)
