@@ -7,9 +7,9 @@
 // pulls the pick again once the close pull's four passes are spent (the seat holding its locks down across the close, as s1-2).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lockRound, lockAndPlay, closeRound, standing } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, standing } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -45,7 +45,7 @@ test("#1489 a44-refute-82-s2 CONTROL a winner named an address, the seat holding
     // seat a down for a restart across the close: its /order-locks answers nobody for 15 s (the pull runs 4 passes over ~12 s, once per close)
     const downUntil = Date.now() - 1;
     globalThis.fetch = (u, ...r) => (String(u).includes('/order-locks') && Date.now() < downUntil ? Promise.reject(new Error('ECONNREFUSED (seat restarting)')) : realFetch(u, ...r));
-    await closeRound(w);
+    await closePickRound(w);
     await wait(Math.max(0, downUntil - Date.now()) + 1000);
     globalThis.fetch = realFetch;
     const at = w.c.entryCloseMs + 1n;

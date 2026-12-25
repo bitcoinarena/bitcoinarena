@@ -6,9 +6,9 @@
 // before the entry close - at its own door, or handed on by another seat's door to it - and never from a peer's list after that.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lockRound, lockAndPlay, closeRound, standing } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, standing } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -47,7 +47,7 @@ test('a cancel the loser signs after the outcome, listed by one colluding seat, 
     .then(async (r) => (r.status === 200 ? '200' : `${r.status} ${(await r.text()).slice(0, 160)}`));
   try {
     const played = [await lockAndPlay(w, player(0), { noMarks: true, pick: 0 }), await lockAndPlay(w, player(1), { noMarks: true, pick: 1 })];
-    await closeRound(w);
+    await closePickRound(w);
     const lateDoor = await fetch(`http://127.0.0.1:${w.b.port}/cancel?entry=${toHex(played[1].eid)}`, { method: 'POST', body: signCancel(w, played[1]) }).then((r) => r.status);
     await attestBoth(w, 0);
     const o = await outcome(w.a, w.rid);

@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { lockRound, openLockRound, lockAndPlay, closeRound, standing } from './lock-round-fixture.js';
 import { marketExpiryBlocks } from '../../arena-protocol/src/lock-expiry.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { testAttestedGame, attestorSign } from './plugins/sign.js';
 import { encodeAttestation, pariMutuelTable } from '../../arena-protocol/src/attested.js';
@@ -76,7 +76,7 @@ test('the door, the window, the table paid by the seats\' own sweep, and a contr
     // past the entry close, the round still open: no pick
     skipTo(Number(w.c.entryCloseMs) + 10);
     await assert.rejects(lockAndPlay(w, player(9), { noMarks: true, pick: 1 }), /entries closed at .*: an attested round takes no pick after its entry close/);
-    await closeRound(w);
+    await closePickRound(w);
     const seenEarly = await post(w.a, w.rid, signedBy({ roundId: w.rid, outcome: 0, observedAtMs: w.c.entryCloseMs - 1n }, [A0, A1]));
     console.log('  DOOR:', JSON.stringify({ beforeEntryClose: early, observedBeforeEntryClose: seenEarly }));
     assert.match(early, /^409 that round's entries are still open \(they close at .*\): no outcome is taken before the last pick/);
@@ -220,7 +220,7 @@ test('a cancel before entry close is free: out of the table at every seat, its s
     assert.equal(one.slice(0, 3), '201');
     assert.equal(handed, true, 'seat A did not hand the cancel it took on to seat B before the entry close');
     // AFTER ENTRY CLOSE: the order is in the round, its fee is due - no cancel
-    await closeRound(w);
+    await closePickRound(w);
     const late = await cancel(w.a, played[0]);
     assert.match(late, /^409 entries closed at .*: that order is in the round now, and its fee is due/);
     // OUTCOME 0: entry 0 wins, entry 1 loses; the cancelled entries 2 and 3 are in no table and pay nothing

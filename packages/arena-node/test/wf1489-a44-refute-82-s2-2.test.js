@@ -9,9 +9,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lockRound, lockAndPlay, closeRound, standing } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, standing } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -39,7 +39,7 @@ test("#1489 a44-refute-82-s2-2 a pick whose entry and locks reached one seat onl
     // seat b restarting while the page posted: the entry and locks reached seat a only (no hand-on cut, no seat down later)
     const late = await lockAndPlay(w, player(2), { noMarks: true, pick: 0, unreached: [1] });
     await wait(3000);
-    await closeRound(w);
+    await closePickRound(w);
     const at = w.c.entryCloseMs + 1n;
     await Promise.all(w.nodes.map((d) => post(d, w.rid, signedBy({ roundId: w.rid, outcome: 0, observedAtMs: at }, [A0, A2]))));
     skipTo(Number((await outcome(w.a, w.rid)).finalAtMs) + 100);

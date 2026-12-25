@@ -4102,7 +4102,10 @@ rule a round published by its creator follows. Inside the 24 h, before
 `series_start`, the beacon comes and reaches depth and the committee is
 drawn; there is no beacon slack in front of the 24 h. A testnet4 node
 refuses a series whose `series_start` is less than 24 h after its
-`committee_time`; the census cut 36 h before its start is the writer's rule - no node check yet (kanban #3906).
+`committee_time`. The writer cuts the census at least 36 h before a testnet4
+series starts (a rule of the writing tool, so operators can see who is in);
+nodes do not check this interval. Nodes check that the census height is below
+the series' beacon (kanban #3906).
 **Mainnet does not change**: 72 h, CENSUS3D-1401.
 
 **The writer's horizon is 72 h on every network (TN24-1405).** The node
@@ -6869,9 +6872,11 @@ not rebuild from its table.
 ARENA_ROLES=verify | settlement | verify,settlement   (written by the installer; one set of 7 holds both roles since protocol 2, §5A.9)
 ```
 
-As built there is no `--roles` flag: `arena-node` takes a port and a db path, the
-installer writes `ARENA_ROLES=` (names `verify, audit, settlement, custody, liquidity`),
-and no node code reads it yet (kanban #3908).
+As built there is no `--roles` flag: `arena-node` takes a port and a db path. A
+node's roles are the `roles` of its bond advertisement in the census, which
+seating uses. The node never reads `ARENA_ROLES=` (the `roles` key of
+`arena.conf`): only the installer's updater reads it, to stage a guardian's
+updates, and `bitcoinarena status` shows it (kanban #3908).
 
 **GAME/VERIFY role:** receives entries and checkpoints; stores transcripts;
 replays the deterministic simulation; signs final results; **does not move
