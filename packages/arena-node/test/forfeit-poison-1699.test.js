@@ -3,6 +3,7 @@
 // kanban #1699, #1764: A LISTED SEAT THAT SPENDS ITS PEERS' PAIRS AND THEN CLAIMS ITS OWN WAS SPENT TOO gives the asker no seat to suspect:
 // the asker tries the lists that leave out one seat, then two, and the one without it signs (a seat outside the list sees no commitment but its own).
 // Fixture from wf1489-v1-refute-27-s1-2.test.js (itself from forfeit-withheld-hung.test.js).
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -32,7 +33,7 @@ const hang = (o) => new Promise((_, reject) => {
 
 function stubRound() {
   const kept = new Map();
-  return { forfeit: (key) => kept.get(toHex(key)) || null, putForfeit: (r) => { kept.set(toHex(r.entryId), r); }, entryVoid: () => null, kept };
+  return { ...moneyWriters(), forfeit: (key) => kept.get(toHex(key)) || null, putForfeit: (r) => { kept.set(toHex(r.entryId), r); }, entryVoid: () => null, kept };
 }
 
 /**
