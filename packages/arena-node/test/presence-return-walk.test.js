@@ -19,7 +19,7 @@ function seat() {
   db.exec('CREATE TABLE rounds (round_id BLOB PRIMARY KEY, contract BLOB, state TEXT, opened_ms INTEGER)');
   for (let i = 1; i <= 3; i++) db.prepare('INSERT INTO rounds VALUES (?, ?, ?, ?)').run(new Uint8Array(32).fill(i), new Uint8Array(1), 'open', NOW);
   let read = 0;
-  const counted = { exec: (sql) => db.exec(sql), prepare: (sql) => {
+  const counted = { exec: (sql) => db.exec(sql), get isTransaction() { return db.isTransaction; }, prepare: (sql) => {
     const statement = db.prepare(sql);
     if (!/^SELECT round_id FROM rounds/.test(sql)) return statement;
     return { all: (...args) => { const rows = statement.all(...args); read += rows.length; return rows; } };
@@ -27,7 +27,7 @@ function seat() {
   const start = () => presenceBook({ round: { db: counted, get: () => null, now: () => NOW }, roster: {}, verify: () => false,
     closeOfRound: () => BigInt(NOW + 30000), rootOfRound: (rid) => ROOTS[rid[0] - 1] });
   const tick = (book, key = ME) => { read = 0; const out = book.roundsToReturn(key, NOW).map((rid) => rid[0]); return { out, read }; };
-  return { start, tick };
+  return { db, start, tick };
 }
 const QUIET = { out: [], read: 0 };
 
@@ -70,4 +70,15 @@ test('after a restart the claims and offers already held are found, and another 
     assert.deepEqual(S.tick(book, OTHER), QUIET);
     assert.deepEqual(S.tick(book), { out: [2], read: 3 });
   }
+});
+
+test('a first tick inside a transaction that is rolled back forgets nothing: the claim it took away is found again', () => {
+  const S = seat();
+  S.start().standClaim(ROOTS[1], claim(ME));
+  const book = S.start();
+  S.db.exec('BEGIN');
+  S.db.exec('DELETE FROM absent_claims');
+  assert.deepEqual(S.tick(book).out, []);
+  S.db.exec('ROLLBACK');
+  assert.deepEqual(S.tick(book).out, [2]);
 });

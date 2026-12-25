@@ -834,7 +834,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     // before a start are read here as before; a round stored later is read by the first caller that needs it.
     if (watched !== meHex) {
       watchedNamed = !!db.prepare('SELECT 1 FROM absent_claims WHERE instr(claim, ?1) UNION ALL SELECT 1 FROM absent_offers WHERE instr(claim, ?1) LIMIT 1').get(nodeField(meHex));
-      watched = meHex;
+      watched = db.isTransaction ? null : meHex;   // what a rollback may take back is not remembered: the next call searches again
     } else if (!watchedNamed) return out;
     const w = { fromMs: now, toMs: now + ahead };
     for (const rid of roundsIn(w)) {
