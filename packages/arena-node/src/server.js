@@ -104,7 +104,8 @@ import { pruneTranscripts, pruneRelayed, pruneUnusedRounds, readUsedRoundsSliced
 import { listingMarkOf } from './listing-mark.js';
 import { maxPlayersPerRound } from '../../arena-protocol/src/replay-budget.js';
 import { bondWeightedMedian, bondMinDefaultSats } from '../../arena-protocol/src/census-median.js';
-import { versionInForce, writtenVersionRefusal, SERIES_RUN_OUT_BLOCKS } from '../../arena-protocol/src/version-in-force.js';
+import { writtenVersionRefusal, SERIES_RUN_OUT_BLOCKS } from '../../arena-protocol/src/version-in-force.js';
+import { createInForceRead, inForceCensusContract } from './in-force-read.js';   // kanban #5939
 import { protocolMostOf } from './game-protocol-most.js';   // kanban #4502   // kanban #4189
 import { clientGate, gameMostOf, clientReadsRound, entryOfRound } from './client-reads.js';   // kanban #5110
 import { publicationFee, publisherPayoutMsat } from '../../arena-protocol/src/publisher-payout.js';
@@ -274,8 +275,9 @@ import { bondCliFrom } from './add-bond-wallet.js';
 import { createHoldWatch, holdsOfOwnBond } from './hold-return.js';
 import { createSlashStarter } from './slash-start-run.js';
 import { createProofJudge } from './proof-judge.js';
-import { tableReading, coreForRound, joinAuditRuns, readAuditRun, settledEntries, slashLosses } from './arbiter.js';
+import { chosenOf, runsFirst, tableReading, coreForRound, joinAuditRuns, readAuditRun, settledEntries, slashLosses } from './arbiter.js';
 import { createSlashRelease } from './slash-release-run.js';
+import { entriesAsRead, entryProofsOf } from './slash-held-run.js';
 import { slashHoldsOnDoubleSign, OFFENCES, FORFEIT_OF_LOST_ENTRY } from '../../arena-protocol/src/slash.js';
 import { lockActions as lockActionsOf, CLAIM as CLAIM_ACTION } from '../../arena-protocol/src/lock-action.js';
 import { bondPresigDigest, holdClocksOf } from '../../arena-protocol/src/slash-presig.js';
@@ -3069,21 +3071,27 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const ballotNetKind = (net) => { const k = donationKeysForNetworkId(fromHex(net)); return k && (k.network === 'regtest' || k.network === 'testnet4') ? k.network : 'mainnet'; };
   const ballotDepthHeightFor = (net) => BALLOT_DEPTH_HEIGHT[ballotNetKind(net)];
   const ballotMinDepthFor = (net) => MIN_DECIDE_DEPTHS[ballotNetKind(net)];
+  // THE VERSION IN FORCE AT A HEIGHT, ONE READ FOR EVERY RULE (kanban #5939, in-force-read.js): the round census of that height - read from a
+  // round's chain view at the door (roster.censusFor), and off this seat's own chain for a rule that names no round
+  // (ballot.roundCensusEntriesAt, main.js). The chain's own census with its floor (ballot.censusEntriesAt) decides no version any more.
+  const inForce = createInForceRead({ given: givenInForceAt,
+    roundCensus: (contract, height) => {
+      if (typeof chainFor !== 'function') return null;
+      const posted = inForceCensusContract({ networkId: contract.networkId, height, of: contract });
+      return posted ? roster.censusFor(roundIdOf(contract), height, { asRoundsOwn: false, foreign: true, posted }) : null;
+    },
+    heightCensus: ballot && typeof ballot.roundCensusEntriesAt === 'function' ? (net, h) => ballot.roundCensusEntriesAt(net, h) : null,
+    netHex: () => (typeof chainNetworkId === 'function' ? chainNetworkId() : null) });
   // AND BY VERSION (spec ruling #5242 Q1, a version and not a height): the version in force at a proposal's publication, read off the
-  // census there (version-in-force.js) once and kept - a buried height's census does not move. undefined while it cannot be read yet,
-  // so neither the door nor the tally guesses; null when no version is in force there. A test's inForceAt is asked instead.
+  // round census there (kanban #5939: the one read above) once and kept - a buried height's census does not move. undefined while it
+  // cannot be read yet, so neither the door nor the tally guesses; null when no version is in force there. A test's inForceAt is asked instead.
   const ballotVersionByHeight = new Map();
   const ballotDepthVersionHeld = (net, height) => ballotVersionByHeight.get(`${String(net).toLowerCase()}:${Number(height)}`);
   const ballotDepthVersionAt = async (net, height) => {
     const h = Number(height), k = `${String(net).toLowerCase()}:${h}`;
     if (!Number.isSafeInteger(h) || h < 0) return null;
     if (ballotVersionByHeight.has(k)) return ballotVersionByHeight.get(k);
-    let v;
-    if (givenInForceAt) { try { const r = await givenInForceAt({ networkId: fromHex(net) }, h); v = Number.isInteger(r) ? r : (r === null ? null : undefined); } catch { v = undefined; } }
-    else if (ballot && typeof ballot.censusEntriesAt === 'function') {
-      let entries = null; try { entries = await ballot.censusEntriesAt(net, h); } catch { entries = null; }
-      v = Array.isArray(entries) ? versionInForce(entries, { network: networkOf(fromHex(net)), versions: SUPPORTED_PROTOCOL_VERSIONS }).version : undefined;
-    } else v = null;                                   // no census to read: the height rule alone, as before
+    const v = await inForce.forBallot(net, h);   // null with no census to read: the height rule alone, as before
     if (v === undefined) return undefined;
     if (ballotVersionByHeight.size >= 256) ballotVersionByHeight.delete(ballotVersionByHeight.keys().next().value);
     ballotVersionByHeight.set(k, v);
@@ -8458,6 +8466,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
     return [...keys];
   };
+  const ownAuditRun = (rid) => (!round.get(Buffer.from(rid)) ? null : { entries: auditEntries(new Uint8Array(rid)).map((e) => ({ id: toHex(e.entryId), entry: toHex(new Uint8Array(round.entry(e.entryId))),
+    results: round.results(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))), reruns: round.reruns(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))),
+    finals: round.entryFinalSigs(Buffer.from(rid), e.entryId).map((r) => toHex(r)) })) });
   /** HOW THE ROUND SETTLED, asked of every key drawn for it (GET /audit-run), each answer parsed by readAuditRun and joined with who said what: settledEntries counts it */
   const settledRunOf = async (contract, rid) => {
     const ridHex = toHex(rid);
@@ -8465,9 +8476,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // wide round, and past the ceiling the seat counts as no answer (the ceiling replaces the door's 8 MiB on these answers, capAnswer)
     const keys = roundSeatKeys(contract, rid), runFetch = auditRunFetch(fetch, keys.length);
     const answerOf = async (k) => {
-      if (k === toHex(round.pubkey)) return !round.get(Buffer.from(rid)) ? null : { entries: auditEntries(new Uint8Array(rid)).map((e) => ({ id: toHex(e.entryId), entry: toHex(new Uint8Array(round.entry(e.entryId))),
-        results: round.results(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))), reruns: round.reruns(Buffer.from(rid), e.entryId).map((r) => toHex(new Uint8Array(r.bytes))),
-        finals: round.entryFinalSigs(Buffer.from(rid), e.entryId).map((r) => toHex(r)) })) };
+      if (k === toHex(round.pubkey)) return ownAuditRun(rid);
       const u = urlOfSeat(k);
       if (!u) return null;
       try { const r = await runFetch(`${u}/audit-run?round=${ridHex}`, { signal: AbortSignal.timeout(15000) }); return r.ok ? await r.json() : null; }
@@ -8497,6 +8506,31 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
     return { settled: true };
   };
+  const entryIdsOf = (chosen) => new Map([...chosen].map(([k, e]) => [k, fromHex(e.entryId)]));
+  /** A judged proof's losses over any list of its round's entries, `run` the round's rows: { ok, signed, owedOf(list, settled) } */
+  const lossesIn = ({ contract, rid, held, run }) => {
+    // AN AUDIT'S PROOF NAMES A RUN, NOT A SIGNED RESULT: that run's outcome and score come off the round's results for the entry, as the arbitration set reads them
+    let signed = held.signed;
+    if (held.offence === AUDIT_CONTRADICTED && held.proof && held.proof.entryId) {
+      const row = run.entries.find((e) => e.id === toHex(held.proof.entryId));
+      for (const r of (row && row.results) || []) { try { const b = decodePlayerResult(splitSignedResult(fromHex(r)).body); if (toHex(runIdOf(b)) === held.contradictedRunId) signed = { outcome: b.outcome, score: b.score }; } catch { /* not a result */ } }
+    }
+    const rule = payoutRuleOfRound(contract, hosted);
+    if (!rule.ok) return { ok: false, why: rule.why };
+    return { ok: true, signed, owedOf: (list, settled) => slashLosses({ verdict: held, entries: list, contract, roundId: rid, signed, payoutShares: rule.payoutShares, settled }) };
+  };
+  /** The same over the entries an escrow's closing names (kanban #6134, slash-held-run.js): a record no seat shows is a wait, a complete set the rule cannot read is `unreadable` */
+  const slashLossesOver = async ({ contract, rid, held, entries, shown, settled }) => {
+    if (!held || !held.offence) return { ok: true, losses: new Map(), entryIds: new Map() };
+    const run = await settledRunOf(contract, rid);
+    const read = entriesAsRead({ entries, rows: run.entries, shown, contract, rid });
+    if (!read.ok) return read;
+    const reads = lossesIn({ contract, rid, held, run });
+    if (!reads.ok) return reads;
+    if (held.offence === AUDIT_CONTRADICTED && !reads.signed) return { ok: false, why: 'the contradicted run\'s result is not shown here' };
+    const list = runsFirst(read.entries), owed = reads.owedOf(list, settled);
+    return owed.ok ? { ok: true, losses: owed.losses, entryIds: entryIdsOf(chosenOf(list)) } : { ok: false, unreadable: true, why: owed.why };
+  };
   const slashLossesFor = async ({ contract, rid, held, tip = null, capAt = null }) => {
     if (!held || !held.offence) return { ok: true, losses: new Map(), entryIds: new Map() };
     const committee = roundSeatKeys(contract, rid).map(fromHex);
@@ -8514,22 +8548,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!st.settled && (tip === null || capAt === null || tip < capAt)) return { ok: false, why: `the round's remaining locks are not settled yet: ${st.why}${capAt !== null ? `; the table waits until height ${capAt}` : ''}` };
         settled = st.settled;
       }
-      // AN AUDIT'S PROOF NAMES A RUN, NOT A SIGNED RESULT: that run's outcome and score come off the round's results for the entry, as the arbitration set reads them
-      let signed = held.signed;
-      if (held.offence === AUDIT_CONTRADICTED && held.proof && held.proof.entryId) {
-        const row = run.entries.find((e) => e.id === toHex(held.proof.entryId));
-        for (const r of (row && row.results) || []) { try { const b = decodePlayerResult(splitSignedResult(fromHex(r)).body); if (toHex(runIdOf(b)) === held.contradictedRunId) signed = { outcome: b.outcome, score: b.score }; } catch { /* not a result */ } }
-      }
-      const rule = payoutRuleOfRound(contract, hosted);
-      if (!rule.ok) return { ok: false, why: rule.why };
-      return { ok: true, owedOf: (list) => slashLosses({ verdict: held, entries: list, contract, roundId: rid, signed, payoutShares: rule.payoutShares, settled }) };
+      const reads = lossesIn({ contract, rid, held, run });
+      return reads.ok ? { ok: true, owedOf: (list) => reads.owedOf(list, settled) } : reads;
     } });
     if (!got.ok) return { ok: false, why: got.why };
     const { owed, chosen } = got;
     if (!owed.ok) return owed;
     const said = `${toHex(rid)}:${held.offence}:${owed.level}:${settled}:${[...owed.losses].join(',')}`;
     if ((held.offence === FORFEIT_OF_LOST_ENTRY || held.offence === 'OFF_TABLE_CLAIM') && !namedLossSaid.has(said) && namedLossSaid.add(said)) console.log(`#1044 [slash] ${toHex(rid).slice(0, 16)} ${held.offence} level ${owed.level}${settled ? '' : ' (unsettled at the cap)'}: ${[...owed.losses].map(([k, v]) => `${k.slice(0, 12)} ${v} msat`).join(', ') || 'no loss'}`);
-    return { ok: true, losses: owed.losses, entryIds: new Map([...chosen].map(([k, e]) => [k, fromHex(e.entryId)])) };
+    return { ok: true, losses: owed.losses, entryIds: entryIdsOf(chosen) };
   };
   // A FEDERATION WHOSE GUARDIAN SEATS STAND HAS A RESERVE KEY, read here or not yet (kanban #1129): reserveKeyFor answers null for both, a table must not
   const reserveKeyStands = (fedHex) => { try { const g = reserveGuardians()[fedHex]; return !!g && reserveNeeded(g.members.length) !== null; } catch { return false; } };
@@ -8576,7 +8603,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     chainTimeAt: typeof blockTimeAt === 'function' ? blockTimeAt : null, asker: censusAsker, key: round.pubkey, secret: round.identity.secret, networkId: censusKey.networkId, clocks: holdClocksOf(censusKey.networkId), db: round.db, tweakPoint,
     tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
     fetchProof: (id) => proofBytesFetched(id), judge: judgeProofBytes, panelsOf: (contract, rid) => roster.slashPanelsFor(rid, { posted: contract }), seatsOf: async (contract, rid) => roundSeatKeys(contract, rid),
-    lossesFor: slashLossesFor, handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
+    lossesFor: slashLossesFor, lossesOn: slashLossesOver, roundRules: (contract, rid) => { const f = pluginForRound(contract, hosted); return { committee: roundSeatKeys(contract, rid).map(fromHex), headToHead: f.ok && f.headToHead === true }; },
+    spenderOf: chainSpenderOf, ownProofs: async (contract, rid) => entryProofsOf((ownAuditRun(rid) || { entries: [] }).entries, lockSets.certified(rid)), handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
     portFor: (fid) => portOfFederation(fromHex(fid)), scriptOf: (address) => addressScript(address, HRP_OF[censusKey.network] || 'tb'),
     reserveKeyOf: (fid) => reserveKeyFor(fid), keepReserveRow: (row) => round.putDonationOutputs([row]), urlOf: urlOfSeat,
     heldKey: (k) => new CensusKeyStore(round.db).held(k), thresholdOf: censusKey.scan.thresholdOf, holdersOf: (k, h) => censusKey.scan.holdersAt(k, h), signer: () => (slashStarter ? slashStarter.signer : null),
@@ -9617,14 +9645,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // version in force SERIES_RUN_OUT_BLOCKS before its census height was not above it. A round at this build's newest version reads
   // nothing. No chain view: no floor (a seat without it opens what it opens today). -> null | { status, why }
   const NEWEST_SPOKEN = Math.max(...SUPPORTED_PROTOCOL_VERSIONS);
-  const inForceAt = givenInForceAt || ((contract, height) => {
-    if (typeof chainFor !== 'function' || !(height > 0)) return null;
-    let c;
-    try { c = roster.censusFor(roundIdOf(contract), height, { asRoundsOwn: false, foreign: true, posted: { ...contract, protocolVersion: 27, bondMinSats: 0n } }); }
-    catch { return null; }
-    if (!c || !c.ok) return c && c.pending ? { pending: true } : null;
-    return versionInForce(c.entries, { network: networkOf(contract.networkId), versions: SUPPORTED_PROTOCOL_VERSIONS }).version;
-  });
+  const inForceAt = inForce.ofRound;   // kanban #5939: the one read (in-force-read.js), from the round's own chain view
   const writtenVersionFloor = (contract, { series = false } = {}) => {
     if (!contract || !(contract.networkId instanceof Uint8Array) || Number(contract.protocolVersion) >= NEWEST_SPOKEN) return null;
     const H = Number(contract.censusHeight);
@@ -9647,7 +9668,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the census height the creator writes, so right after a roll (40 in force from H) a v39 round naming census H-1 passed it - anywhere in the
   // ~2,000-block chain view - and every seat opened it with no entry proof (#3824), reveal proof (#4381) or two-step cancel (#4181). A new round
   // is held to the version in force NEW_ROUND_TIP_GRACE_BLOCKS below this seat's own tip too, whatever census height it names. The census
-  // there is the chain's (ballot.censusEntriesAt, one read per height for all rounds); while the next height is read the last answer stands.
+  // there is the round census of that height (kanban #5939: the read the floor above uses, off this seat's own chain - one read per height
+  // for all rounds); while the next height is read the last answer stands.
   // A series keeps its run-out (ruling #4393 4); a held round its version; no chain tip or chain census: no floor, as above. -> null | { status, why }
   const NEW_ROUND_TIP_GRACE_BLOCKS = 6;
   let floorTip = { atMs: 0, p: null };
@@ -9656,44 +9678,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!floorTip.p || Date.now() - floorTip.atMs >= 5000) floorTip = { atMs: Date.now(), p: Promise.resolve().then(() => chainTip()).then(Number, () => NaN) };
     return floorTip.p;
   };
-  const inForceNow = new Map();   // network hex -> { ref, v, p }: the version in force at ref, the last one known while ref's is read
-  const inForceAtTip = async (contract, ref) => {
-    if (givenInForceAt) return givenInForceAt(contract, ref);
-    const net = toHex(contract.networkId);
-    if (!ballot || typeof ballot.censusEntriesAt !== 'function' || net !== chainNetworkId()) return null;
-    let k = inForceNow.get(net);
-    if (!k || k.ref !== ref) {
-      const prev = k;
-      const p = Promise.resolve().then(() => ballot.censusEntriesAt(net, ref))
-        .then((entries) => (Array.isArray(entries) ? versionInForce(entries, { network: networkOf(contract.networkId), versions: SUPPORTED_PROTOCOL_VERSIONS }).version : null), () => null);
-      const next = { ref, v: prev ? prev.v : undefined, p };
-      inForceNow.set(net, next);
-      p.then((v) => { if (Number.isInteger(v)) next.v = v; else if (next.v === undefined) next.v = null; });
-      k = next;
-    }
-    if (k.v !== undefined) return k.v;
-    return Promise.race([k.p, new Promise((r) => setTimeout(() => r({ pending: true }), 5000).unref())]);
-  };
+  const inForceAtTip = inForce.atTip;
   // THE VERSION IN FORCE AT ONE HEIGHT OF THIS SEAT'S OWN CHAIN, FOR A RULE THAT IS NO ROUND'S (kanban #5109, ruling 14897: protocol 42's
-  // gateway-seating rule applies "from the census height at which 42 is live"): the chain census there (ballot.censusEntriesAt), each height
-  // read once and kept (a height's census does not move once buried; at most 64 kept). -> the version, or null when it is not known
-  const inForceByHeight = new Map();
-  const versionInForceAtHeight = async (height) => {
-    const h = Number(height);
-    if (!Number.isSafeInteger(h) || h < 0) return null;
-    const net = typeof chainNetworkId === 'function' ? chainNetworkId() : null;
-    if (!net) return null;
-    if (givenInForceAt) { let v = null; try { v = await givenInForceAt({ networkId: fromHex(net) }, h); } catch { v = null; } return Number.isInteger(v) ? v : null; }
-    if (!ballot || typeof ballot.censusEntriesAt !== 'function') return null;
-    const k = `${net}:${h}`;
-    if (inForceByHeight.has(k)) return inForceByHeight.get(k);
-    let entries = null; try { entries = await ballot.censusEntriesAt(net, h); } catch { entries = null; }
-    if (!Array.isArray(entries)) return null;
-    const v = versionInForce(entries, { network: networkOf(fromHex(net)), versions: SUPPORTED_PROTOCOL_VERSIONS }).version;
-    if (inForceByHeight.size >= 64) inForceByHeight.delete(inForceByHeight.keys().next().value);
-    inForceByHeight.set(k, v);
-    return v;
-  };
+  // gateway-seating rule applies "from the census height at which 42 is live"): the round census there (kanban #5939, the same read), each
+  // height read once and kept (a height's census does not move once buried; at most 64 kept). -> the version, or null when it is not known
+  const versionInForceAtHeight = inForce.atHeight;
+  // whether a gateway seating whose epoch begins at `h` needs the Lightning-key proof (#3739, #5109): null while the version is not known
+  const gatewayLnProofAt = async (h) => { const v = await versionInForceAtHeight(h); return Number.isInteger(v) ? gatewayLnProofRequiredAt(v) : null; };
   const tipVersionFloor = async (contract) => {
     if (!contract || !(contract.networkId instanceof Uint8Array) || contract.seriesId instanceof Uint8Array || Number(contract.protocolVersion) >= NEWEST_SPOKEN) return null;
     const tip = await floorTipNow();
@@ -11948,8 +11939,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       federationCoins: g.apiPort ? (() => { const url = `ws://127.0.0.1:${g.apiPort}`; let kept = null;
         return async () => { if (kept && Date.now() - kept.at < 600000) return kept.coins; const coins = await federationCoins({ url }); if (coins) kept = { at: Date.now(), coins }; return coins; }; })() : undefined,
       // THE LIGHTNING-KEY PROOF UNDER PROTOCOL 42 (kanban #3739, #5109 ruling 14897): required for a seating whose epoch's first block has 42
-      // in force (gatewayLnProofRequiredAt), read off the chain census there as the version-in-force floor reads it; no chain census: not required
-      lnProofRequiredAt: async (h) => { const v = await versionInForceAtHeight(h); return Number.isInteger(v) ? gatewayLnProofRequiredAt(v) : null; },
+      // in force (gatewayLnProofRequiredAt), read off the round census there as the version-in-force floor reads it (kanban #5939); no chain: not required
+      lnProofRequiredAt: gatewayLnProofAt,
       bondMinGuardian: guardianFloor() });
   if (typeof chainTip === 'function' && fedRecords) for (const g of [guardian, guardianNext]) if (g && g.dataDir) gatewayWatches.push({ dir: g.dataDir, watch: watchFor(g) });
   const gatewayWatch = gatewayWatches.length ? gatewayWatches[0].watch : null;
@@ -20484,6 +20475,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const took = await slashRelease.takeCarrierPegIn(carriersAt[1], body);
         return took.ok ? json(res, 200, took) : text(res, took.status || 409, took.why);
       }
+      // THE PROOFS THAT AN ENTRY STOOD IN A SLASHED ROUND (kanban #6134): anyone hands one in until the close of the escrow that holds a part for it, and any signer reads them
+      if (slashRelease && url.pathname === '/slash-entry-proofs' && (req.method === 'GET' || req.method === 'POST')) {
+        const rid = String(url.searchParams.get('round') || '').toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(rid)) return text(res, 400, 'name a round: ?round=<its id>');
+        if (req.method === 'GET') {
+          const id = url.searchParams.has('id') ? String(url.searchParams.get('id')).toLowerCase() : null, shown = id !== null && !/^[0-9a-f]{64}$/.test(id) ? undefined : await slashRelease.entryProofsOf(rid, id);
+          return shown ? json(res, 200, shown) : text(res, shown === null ? 404 : 400, shown === null ? 'no proof with that id is shown here' : 'name a proof: &id=<its id>');
+        }
+        let proof, toAll; try { const said = JSON.parse(Buffer.from(await read(req)).toString('utf8')); proof = fromHex(String(said.proof)); toAll = said.toAll === true; } catch (e) { refusedBody(e); return text(res, 400, 'an entry proof is JSON { proof } in hex'); }
+        const took = await slashRelease.takeEntryProof(rid, proof, { toAll });
+        return took.ok ? json(res, 200, took) : text(res, took.status, took.why);
+      }
       const slashed = /^\/slash\/([0-9a-f]{64})$/.exec(url.pathname);
       // ONLY A PROOF ABOUT A ROUND THIS SEAT HOLDS (kanban #1816, audit #1489 round 6 gossip: a bypass of #1532 - the door checked only
       // that the proof hashed to its id and named the result beside it, so a stranger PUT made-up proofs with zero signatures about
@@ -22260,6 +22263,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       listingWindowsBuilt: () => listingBuilt,
       // THE BALLOT'S PASS, for a test or a harness that moves the chain itself (ballot-tally.js); null on a seat that counts none
       ballotPass: ballotTally ? () => ballotTally.pass() : null,
+      // THE VERSION IN FORCE AS EACH RULE READS IT, for a test (kanban #5939): the round door, the new-round tip floor, the gateway-seating
+      // rule, the served-file slash and the ballot depth
+      versionInForce: { ofRound: inForceAt, atTip: inForceAtTip, tipFloor: tipVersionFloor, atHeight: versionInForceAtHeight, gatewayLnProofAt,
+        servedFileNow: servedFileVersionNow, servedFileSlashesNow: async () => servedFileSlashes(await servedFileVersionNow()), ballotDepthAt: ballotDepthVersionAt },
       pullProposals: proposals ? () => pullProposals() : null,
       // which guardian wirings started here: the founding, the absence producer, the spent-set producer
       guardianWiring: () => ({ ...guardianWiring }),
