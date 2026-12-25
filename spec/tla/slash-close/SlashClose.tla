@@ -57,6 +57,11 @@ CONSTANTS
   Settled,         \* a closing takes that from the signer's "own" client, or from the "table"
   PaidFrom         \* what the round has paid is read from "outputs" still unspent, or from the "chain"
 
+\* A rule only the A6 scenarios change (TableRead <- OwnTables). Which confirmed tables honest signers can read. "signed": those one of them signed: it kept the bytes and
+\* shows them to the others. "own": only those honest signatures complete, so that an honest signer sent it (seat code before the third round of step 1)
+TableRead == "signed"
+OwnTables == "own"
+
 VARIABLES
   clock,
   hold,     \* [bond -> "open", "table", "all" (the hold-all), "returned"]
@@ -68,9 +73,10 @@ VARIABLES
   inTime,   \* [bond -> [signer -> entries it could prove at that bond's close]]
   pulled,   \* what counts as held in time, 6 blocks later, when closings are built
   gone,     \* [signer -> its client says the round's locks are gone]
+  lost,     \* bonds whose confirmed table no honest signer can read: its senders show it to nobody
   signed    \* pairs <<signer, spend>>: a signature given cannot be taken back
 
-vars == <<clock, hold, tab, first, esc, paid, know, inTime, pulled, gone, signed>>
+vars == <<clock, hold, tab, first, esc, paid, know, inTime, pulled, gone, lost, signed>>
 
 Bonds == {1, 2}
 Players == {"a", "b", "u", "m"}
@@ -128,8 +134,8 @@ MayPayClose(b) ==
     [] Payer = "escrows" -> ~(Start(Other(b)) <= Close(b) /\ HoldWaits(Other(b)))
     [] OTHER -> ~(Start(Other(b)) <= Close(b) /\ HoldWaits(Other(b))) /\ \A o \in Earlier(b) : esc[o] # "open"
 
-\* a table or closing of the round that this signer cannot read any more
-Unread(s) == PaidFrom = "outputs" /\ s \in NewSeats /\ \E b \in Bonds : hold[b] = "table" \/ esc[b] = "closed"
+\* a table or closing of the round that this signer cannot read (any more)
+Unread(s) == lost # {} \/ (PaidFrom = "outputs" /\ s \in NewSeats /\ \E b \in Bonds : hold[b] = "table" \/ esc[b] = "closed")
 
 \* ---- what a signer signs
 \* once the round's first closing is on the chain, what it read is what the round reads: nothing is unsure any more
@@ -183,7 +189,7 @@ Overtakes(x) == KeepsTable /\ x.kind = "all" /\ \E y \in Spends : y.bond = x.bon
 New(s) == {x \in Signable(s) : <<s, x>> \notin signed /\ ~Overtakes(x)}
 
 \* ---- steps
-Sign(s, x) == x \in New(s) /\ signed' = signed \cup {<<s, x>>} /\ UNCHANGED <<clock, hold, tab, first, esc, paid, know, inTime, pulled, gone>>
+Sign(s, x) == x \in New(s) /\ signed' = signed \cup {<<s, x>>} /\ UNCHANGED <<clock, hold, tab, first, esc, paid, know, inTime, pulled, gone, lost>>
 
 \* a complete spend is taken by the chain: at once, or when the one who kept a signature back wants it
 CanConfirm(x) == Whole(x) /\ Unspent(x)
@@ -197,19 +203,20 @@ Confirm(x) ==
           /\ tab' = [tab EXCEPT ![x.bond] = x]
           /\ esc' = [esc EXCEPT ![x.bond] = IF x.held THEN "open" ELSE "none"]
   /\ signed' = {q \in signed : q[2].bond # x.bond \/ (q[2].kind = "close") # (x.kind = "close")}      \* what spends the same output is dead
+  /\ lost' = IF x.kind = "table" /\ ~(IF TableRead = "own" THEN Public(x) ELSE By(x) # {}) THEN lost \cup {x.bond} ELSE lost
   /\ UNCHANGED <<clock, know, inTime, pulled, gone>>
 Return(b) == Started(b) /\ clock >= Ret(b) /\ hold[b] = "open" /\ hold' = [hold EXCEPT ![b] = "returned"]
-  /\ signed' = {q \in signed : q[2].bond # b \/ q[2].kind = "close"} /\ UNCHANGED <<clock, tab, first, esc, paid, know, inTime, pulled, gone>>
+  /\ signed' = {q \in signed : q[2].bond # b \/ q[2].kind = "close"} /\ UNCHANGED <<clock, tab, first, esc, paid, know, inTime, pulled, gone, lost>>
 
 \* the dishonest seat shows one signer its answer, a made-up entry, a run at the wrong entry, or a proof. After the close a proof comes only as one more in a proposal: the signer
 \* checks it and may sign it, but it does not count as held in time (Tick: `pulled`)
 Shows == (IF clock >= TipFrom THEN {<<"vote", e>> : e \in Tip} ELSE {}) \cup {<<"seen", e>> : e \in Fake} \cup {<<"hung", e>> : e \in Hung} \cup (IF clock >= FinalFrom THEN {<<"proof", e>> : e \in Final} ELSE {})
-Show(s, i) == i \notin know[s] /\ know' = [know EXCEPT ![s] = @ \cup {i}] /\ UNCHANGED <<clock, hold, tab, first, esc, paid, inTime, pulled, gone, signed>>
+Show(s, i) == i \notin know[s] /\ know' = [know EXCEPT ![s] = @ \cup {i}] /\ UNCHANGED <<clock, hold, tab, first, esc, paid, inTime, pulled, gone, lost, signed>>
 \* honest signers hand on what others can check: proofs, and signed answers
 Handed(s) == {i \in know[s] : i[1] = "proof" \/ Votes}
 CanHandOn(s) == \E t \in Honest : ~(Handed(s) \subseteq know[t])
-HandOn(s) == CanHandOn(s) /\ know' = [t \in Honest |-> know[t] \cup Handed(s)] /\ UNCHANGED <<clock, hold, tab, first, esc, paid, inTime, pulled, gone, signed>>
-LocksGone(s) == Flag /\ s \notin CannotRead /\ ~gone[s] /\ gone' = [gone EXCEPT ![s] = TRUE] /\ UNCHANGED <<clock, hold, tab, first, esc, paid, know, inTime, pulled, signed>>
+HandOn(s) == CanHandOn(s) /\ know' = [t \in Honest |-> know[t] \cup Handed(s)] /\ UNCHANGED <<clock, hold, tab, first, esc, paid, inTime, pulled, gone, lost, signed>>
+LocksGone(s) == Flag /\ s \notin CannotRead /\ ~gone[s] /\ gone' = [gone EXCEPT ![s] = TRUE] /\ UNCHANGED <<clock, hold, tab, first, esc, paid, know, inTime, pulled, lost, signed>>
 
 \* the clock: with Prompt, honest work comes first; only a proof shown right before a close, or right before the closings are built, may still be on its
 \* way. What an honest signer held at the close has reached the others 6 blocks later
@@ -226,13 +233,13 @@ Tick ==
   /\ pulled' = [b \in Bonds |-> IF clock' # Build(b) THEN pulled[b] ELSE [s \in Honest |->
        CASE Pull = "door" -> Proven(s) [] Pull = "own" \/ s \in Cut -> inTime[b][s] [] OTHER -> UNION {inTime[b][t] : t \in Honest \ Cut}]]
   /\ know' = IF clock' = HeldFrom THEN [s \in Honest |-> know[s] \cup {<<"proof", e>> : e \in Held}] ELSE know
-  /\ UNCHANGED <<hold, tab, first, esc, paid, gone, signed>>
+  /\ UNCHANGED <<hold, tab, first, esc, paid, gone, lost, signed>>
 
 Init ==
   /\ clock = 0 /\ hold = [b \in Bonds |-> "open"] /\ tab = [b \in Bonds |-> NoSpend] /\ first = [table |-> NoSpend, close |-> NoSpend] /\ esc = [b \in Bonds |-> "none"]
   /\ paid = [p \in Players |-> 0] /\ know = [s \in Honest |-> {}] /\ inTime = [b \in Bonds |-> [s \in Honest |-> {}]]
   /\ pulled = [b \in Bonds |-> [s \in Honest |-> {}]]
-  /\ gone = [s \in Honest |-> FALSE] /\ signed = {}
+  /\ gone = [s \in Honest |-> FALSE] /\ lost = {} /\ signed = {}
 Next ==
   \/ \E s \in Honest : (\E x \in New(s) : Sign(s, x)) \/ HandOn(s) \/ LocksGone(s)
   \/ \E s \in Honest, i \in Shows : Show(s, i)
@@ -284,5 +291,6 @@ R_NoClosingPastHold1 == ~(esc[2] = "closed" /\ paid["a"] > 0 /\ hold[1] = "open"
 R_NoProofAfterTheFirst == ~(first.close # NoSpend /\ "u" \notin first.close.set /\ \E s \in Honest : "u" \in Proven(s))
 R_NoHungShown == ~(hold[1] = "table" /\ \E s \in Honest : Shown(s, "hung") # {})
 R_NoPaidB == ~(esc[1] = "closed" /\ paid["b"] > 0)
+R_NoTableShownToNobody == [][\A x \in Spends : Confirm(x) /\ x.kind = "table" => Public(x)]_vars
 R_NoBothPaid == ~(esc[1] = "closed" /\ esc[2] = "closed" /\ paid["u"] > 0)
 =============================================================================

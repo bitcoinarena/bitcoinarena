@@ -445,6 +445,8 @@ export const canOwe = (verdict) => isNamedClaim(verdict) || (verdict.offence !==
 
 /** A player may have two entries: one with a run goes first. */
 export const runsFirst = (list) => [...list.filter((e) => e.outcome), ...list.filter((e) => !e.outcome)];
+/** Player hex -> the entry a table or a closing names for them: the one with a run. */
+export const chosenOf = (list) => new Map([...list].sort((a, b) => !!a.outcome - !!b.outcome).map((e) => [toHex(e.playerPubkey), e]));
 
 /**
  * THE READING HANDED TO THE TABLE (kanban #6109), for a seat's table and the arbitration tool's (kanban #6136), here and nowhere else. `read` is settledEntries'
@@ -475,7 +477,6 @@ export async function tableReading({ verdict, read, owedBy, corrected = false })
   const by = await owedBy(entries);
   if (!by.ok) return by;
   const owed = by.owedOf(entries);
-  const chosenOf = (list) => new Map([...list].sort((a, b) => !!a.outcome - !!b.outcome).map((e) => [toHex(e.playerPubkey), e]));
   // One with a stake turns a forfeit's rule, whichever it is; one without only takes from its own player. So these two readings stand for every other
   const rowsOf = (o, list) => { const named = chosenOf(list); return o.ok ? [...o.losses].map(([k, v]) => `${k} ${v} ${named.get(k)?.entryId}`).sort().join() : o.why; };
   for (const more of unsure.length ? [unsure.filter((e) => !e.activated), unsure] : []) {
