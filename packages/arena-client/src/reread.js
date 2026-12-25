@@ -37,6 +37,37 @@ export async function readWithOneRetry(fetcher, url, opts) {
   }
 }
 
+// A SEAT THAT HANGS COSTS A SECOND, NOT ITS WHOLE LIMIT: for an answer that proves itself (a contract that hashes to the round's id), whichever
+// seat hands it over. Asked one after another, one silent seat at the head of the list held an opened round for READ_MS.
+export const NEXT_SEAT_MS = 1000;
+/**
+ * The first answer of `ask(node, signal)` that does not throw. The seats are asked in their order: the next when one has failed, or has said
+ * nothing for NEXT_SEAT_MS and goes on being waited for. The answer ends the other reads; null when every seat failed.
+ */
+export function firstAnswer(nodes, ask) {
+  return new Promise((resolve) => {
+    const reads = new Set();
+    let at = 0, over = false, waiting;
+    const end = (answer) => {
+      over = true;
+      clearTimeout(waiting);
+      for (const read of reads) { clearTimeout(read.limit); read.abort(); }
+      resolve(answer);
+    };
+    const next = () => {
+      clearTimeout(waiting);
+      if (at >= nodes.length) { if (!reads.size) end(null); return; }
+      const read = new AbortController();
+      read.limit = setTimeout(() => read.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), READ_MS);
+      reads.add(read);
+      waiting = setTimeout(next, NEXT_SEAT_MS);
+      const ended = () => { clearTimeout(read.limit); reads.delete(read); };
+      ask(nodes[at++], read.signal).then((answer) => { ended(); if (!over) end(answer); }, () => { ended(); if (!over) next(); });
+    };
+    next();
+  });
+}
+
 // A SEAT'S ANSWER READ UP TO A BOUND (kanban #2740; moved here from committee.js for kanban #3848 so join.js can use it without a
 // circular import): chunk by chunk, the stream cancelled past `max` (a Content-Length over it refused unread); over = that seat refused.
 // `onBytes(n)`: told each chunk's length as it comes (kanban #5985).
