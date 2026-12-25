@@ -10,9 +10,9 @@
 // Safe behaviour: a pool pick's lock new to a seat after its round's entry close is refused, as a relayed round's is.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lockRound, lockAndPlay, closeRound } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32, LOSER, wait, say } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -54,7 +54,7 @@ test('#1489 a44-refute-83-1 a pool pick\'s locks handed inside the grace after t
     const said = [];
     for (const d of w.nodes) said.push({ lock: await hand(d, 'lock', opt.eid, opt.fields), fee: await hand(d, 'fee-lock', opt.eid, feeFields) });
     await wait(500);
-    await closeRound(w);
+    await closePickRound(w);
     const at = w.c.entryCloseMs + 1n;
     await Promise.all(w.nodes.map((d) => post(d, w.rid, signedBy({ roundId: w.rid, outcome: 0, observedAtMs: at }, [A0, A2]))));
     const o = await outcome(w.a, w.rid);
