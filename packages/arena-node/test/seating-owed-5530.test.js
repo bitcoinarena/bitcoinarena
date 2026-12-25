@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../src/store.js';
-import { seatingAgent } from '../src/seating-agent.js';
+import { INDEX_PAGE, seatingAgent } from '../src/seating-agent.js';
 import { usedMarkerTables } from '../src/transcript-prune.js';
 import { encodeRoundContract, decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { encodeSeatingCertificate, seatingId } from '../../arena-protocol/src/seating.js';
@@ -268,4 +268,43 @@ test('#5530 a missing reseat row that cannot be written stays owed and is writte
   const next = s.start();
   await next.tick(); await next.settled();
   assert.deepEqual({ ready: await next.reseatsReady(), rows: s.db.prepare('SELECT idx FROM seat_reseats').all().map((r) => r.idx), owed: s.owed() }, { ready: true, rows: [5], owed: [] });
+});
+
+/** A seat holding `n` rounds long over and their certificates, none written in yet. */
+function manyOwed(n, roles = ['settlement']) {
+  const s = seat();
+  s.start();
+  s.db.exec('BEGIN');
+  const rids = Array.from({ length: n }, (_, i) => s.round(i - 40 * DAY));
+  for (const rid of rids) for (const role of roles) s.keepOnly(rid, A, role);
+  s.db.exec('COMMIT');
+  return { s, missing: () => rids.filter((rid) => !s.seatedIn(rid)).length };
+}
+
+test('#5530 more certificates owed than one page holds: one start writes them all in', async () => {
+  const { s, missing } = manyOwed(INDEX_PAGE + 1, ['game', 'settlement']);
+  await s.restart();
+  assert.deepEqual({ missing: missing(), owed: s.owed().length }, { missing: 0, owed: 0 });
+});
+
+test('#5530 the rows of a page cannot be ended: the later pages are written in all the same, and the rows go at the next start', async () => {
+  const { s, missing } = manyOwed(INDEX_PAGE + 1);
+  s.db.exec("CREATE TRIGGER full BEFORE DELETE ON seat_owed BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  const agent = s.start();
+  await agent.tick(); await agent.settled();
+  assert.deepEqual({ missing: missing(), owed: s.owed().length, ready: await agent.reseatsReady() }, { missing: 0, owed: INDEX_PAGE + 1, ready: false });
+  s.db.exec('DROP TRIGGER full');
+  await s.restart();
+  assert.equal(s.owed().length, 0);
+});
+
+test('#5530 the disk is full while an old store\'s table is filled: nothing of it is left, and the next start fills it whole', async () => {
+  const { s, missing } = manyOwed(1000);
+  s.db.exec('DROP TRIGGER seat_owed_kept; DROP TRIGGER seat_owed_replaced; DROP TABLE seat_owed; VACUUM');
+  s.db.exec(`PRAGMA max_page_count = ${s.db.prepare('PRAGMA page_count').get().page_count + 4}`);
+  assert.throws(() => s.start(), /full/);
+  assert.deepEqual(s.db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'seat_owed%'").all(), []);
+  s.db.exec('PRAGMA max_page_count = 1000000');
+  await s.restart();
+  assert.equal(missing(), 0);
 });

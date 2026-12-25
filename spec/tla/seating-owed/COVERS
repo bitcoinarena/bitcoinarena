@@ -1,8 +1,8 @@
 sync 072585f316
-packages/arena-node/src/seating-agent.js if (round.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'seat_owed'").get()) return;
-packages/arena-node/src/seating-agent.js CREATE TRIGGER seat_owed_kept
-packages/arena-node/src/seating-agent.js CREATE TRIGGER seat_owed_replaced
-packages/arena-node/src/seating-agent.js INSERT INTO seat_owed (cert_of, role) SELECT
+packages/arena-node/src/seating-agent.js if (round.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('seat_owed', 'seat_owed_kept', 'seat_owed_replaced')").get().n === 3) return;
+packages/arena-node/src/seating-agent.js CREATE TRIGGER IF NOT EXISTS seat_owed_kept
+packages/arena-node/src/seating-agent.js CREATE TRIGGER IF NOT EXISTS seat_owed_replaced
+packages/arena-node/src/seating-agent.js INSERT OR IGNORE INTO seat_owed (cert_of, role) SELECT
 packages/arena-node/src/seating-agent.js const owedNoMore = (rid, role) =>
 packages/arena-node/src/seating-agent.js const replaceCert = (rid, role, bytes
 packages/arena-node/src/seating-agent.js const writtenIn = (rid) => {

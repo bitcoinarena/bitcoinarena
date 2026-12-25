@@ -15,7 +15,7 @@ certificate until its write-in is read back; the store's own triggers write the 
 
 ## State of the runs
 
-Parsed, not run yet. The table says what each scenario expects.
+Run on 2026-12-25 with TLC 1.7.4: all eight as the table says, none at a cap; the largest is `O2_owed_old_store_and_old_lives` with 39,016 states.
 
 | Scenario | Rule | Expects |
 |---|---|---|
@@ -44,11 +44,13 @@ Parsed, not run yet. The table says what each scenario expects.
 
 - Two rounds, one page of one certificate, one replacement in place. No clock and no rowid is in the rule, so neither is in the model.
 - Once written in, a round's signer nodes stay the certificate's: `assignSignerNodes` runs only for a round without signer nodes and asks `seatedFor`
-  first; `seatTable` and `reseatTable` write what `seatedFor` answers.
+  first; `seatTable` and `reseatTable` write what `seatedFor` answers. One exception: an early reseat (#4455) gives a table's first round other signer
+  nodes. The walk before #5530 put the certificate's back at the next start; now the reseat's stay.
 - A crash loses the newest commits at most, in order (the WAL): that is a crash a little earlier.
 
 ## Not modelled
 
+- A store that lost the table or a trigger: the start makes what is missing again and owes every certificate once, as for a store from before it.
 - The reseat row (`seat_reseats`): it is written in the certificate's transaction, so only certificates from before that lack one. The walk ends a
   certificate's row when both are there (`reseatSettled`).
 - An equivocated certificate: it seats nothing and stays owed; when it stands again `replaceCert` owes it once more.

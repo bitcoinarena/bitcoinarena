@@ -1214,7 +1214,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         if (settled) done.push(r);
       }
       // in the turn that read them: a certificate replaced after a yield is owed again and keeps its row
-      transact(round.db, () => { for (const r of done) owedNoMore(r.cert_of, r.role); });
+      try { transact(round.db, () => { for (const r of done) owedNoMore(r.cert_of, r.role); }); } catch (e) { failed ||= e; }   // they stay owed
       if (rows.length < INDEX_PAGE) break;
       await new Promise((res) => setImmediate(res));
       if (stopped()) return false;
