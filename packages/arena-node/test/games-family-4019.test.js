@@ -2,8 +2,8 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #4019 (ruling 12447, follow-up of #3944): (1) from protocol 40 a package is taken only if it holds every client its manifest lists
 // and every asset they reference; a version below 40 is taken as before. (2) A seat's automatic update takes only a family's HEAD, at most
-// once per family per hour; GET /games lists per family the newest 4 versions held and every older one still in use (#3706), the rest held
-// and answered by ?family=; nothing is deleted. TEST keys only.
+// once per family per hour; GET /games lists per family the newest 4 versions held and every older one still in use (#3706), with every
+// version between (#5952), the rest held and answered by ?family=; nothing is deleted. TEST keys only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -116,10 +116,10 @@ test('(2) with 130 versions of one family offered, a seat takes the head once, l
 });
 
 test('(2) GET /games: a version with an open round stays listed although it is the 9th newest; ?family= answers all held', { timeout: 60000 }, async () => {
-  const fam = family(9);
+  const fam = family(10);
   const db = openStore();
-  // an open round of v1 (the 9th newest), as the store keeps it: its contract names the game at byte 36
-  const contract = Buffer.concat([Buffer.from([1, 0, 40]), Buffer.alloc(32, 7), Buffer.from(toHex(fam[0].gameId), 'hex'), Buffer.alloc(64)]);
+  // an open round of v2 (the 9th newest), as the store keeps it: its contract names the game at byte 36
+  const contract = Buffer.concat([Buffer.from([1, 0, 40]), Buffer.alloc(32, 7), Buffer.from(toHex(fam[1].gameId), 'hex'), Buffer.alloc(64)]);
   const cols = db.prepare('PRAGMA table_info(rounds)').all(), row = { round_id: Buffer.alloc(32, 9), contract, state: 0, opened_ms: Date.now(), closed_ms: null };
   for (const c of cols) if (!(c.name in row) && c.notnull && c.dflt_value === null) row[c.name] = /INT/i.test(c.type) ? 0 : /BLOB/i.test(c.type) ? Buffer.alloc(1) : 'x';
   const k = Object.keys(row); db.prepare(`INSERT INTO rounds (${k.join(', ')}) VALUES (${k.map(() => '?').join(', ')})`).run(...k.map((x) => row[x]));
@@ -127,9 +127,10 @@ test('(2) GET /games: a version with an open round stays listed although it is t
   const s2 = await seat(fam);
   try {
     const A = `http://127.0.0.1:${s.port}`, A2 = `http://127.0.0.1:${s2.port}`;
-    assert.deepEqual(await listed(A), [1, 6, 7, 8, 9], 'the newest 4 and the 9th newest with its open round');
-    assert.deepEqual(await listed(A2), [6, 7, 8, 9], 'without a round: the newest 4');
-    assert.deepEqual(await listed(A, `?family=${toHex(DEV.pubkey)}&name=famgame`), [1, 2, 3, 4, 5, 6, 7, 8, 9], '?family= answers all held');
+    // and every version between it and the newest 4 with it, so the listed parents stay linked (kanban #5952); v1, older than the one in use, is not
+    assert.deepEqual(await listed(A), [2, 3, 4, 5, 6, 7, 8, 9, 10], 'the 9th newest with its open round, no gap up to the newest, nothing older');
+    assert.deepEqual(await listed(A2), [7, 8, 9, 10], 'without a round: the newest 4');
+    assert.deepEqual(await listed(A, `?family=${toHex(DEV.pubkey)}&name=famgame`), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], '?family= answers all held');
     assert.equal((await fetch(`${A}/games?family=xyz&name=famgame`)).status, 400);
   } finally { await s.close(); await s2.close(); }
 });

@@ -71,13 +71,8 @@ test('audit gossip r1-1 (#3566): one seat\'s unsigned staked:true on GET /lock-n
     // the honest player: handout, entry with its committed move, stake and fee lock and claim at every seat
     const honest = await lockAndPlay(w, mk(1), { hidden: { move: ROCK, salt: salt() }, noMarks: true });
     assert.ok(w.nodes.every((d) => d.round.stakeSeen(honest.eid)), 'precondition: the honest player is staked at every seat');
-    // the stranger (with seat 1): an entry under the honest player's PUBLIC key, a fresh session key per try until its id is the lower
-    let copy = null;
-    for (let i = 0; i < 16 && !copy; i++) {
-      const p = await lockAndPlay(w, { ...mk(9), name: `stranger-${i}`, key: mk(1).key }, { hidden: { move: PAPER, salt: salt() }, noMarks: true, only: [] });
-      if (lower(p, honest)) copy = p;
-    }
-    assert.ok(copy, 'no lower entry id in 16 tries');
+    // the stranger (with seat 1): an entry under the honest player's PUBLIC key, its id the lower one
+    const copy = await lockAndPlay(w, { ...mk(9), name: 'stranger', key: mk(1).key }, { hidden: { move: PAPER, salt: salt() }, noMarks: true, only: [], below: honest.eid });
     // seat 0 (honest) reaches seat 1 through the colluding seat's own door, the other five seats as they are
     w.a.verifier.peers = w.nodes.slice(1).map((d, i) => (i === 0 ? front.url : base(d)));
     // the stranger's own lock (refunding to the player's refund key) handed to the honest seat's ordinary lock doors, before the close

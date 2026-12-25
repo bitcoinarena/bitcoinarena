@@ -370,7 +370,7 @@ import { startRoundCensusFill } from './round-census.js';
 import { presenceWindow, censusTimeMs, withoutAbsent } from '../../arena-protocol/src/presence.js';
 import { stallsOut } from '../../arena-protocol/src/stall.js';
 import { censusRootOf } from '../../arena-protocol/src/census.js';
-import { decodeSeatingCertificate, encodeSeatingCertificate, signPresent, SEATING_ROLES, seatingCloseMs } from '../../arena-protocol/src/seating.js';
+import { seatingNamed, signPresent, SEATING_ROLES, seatingCloseMs } from '../../arena-protocol/src/seating.js';
 import { attemptTimingOf, claimKeyFormedLate, DKG_VOID_BEFORE_ENTRY_CLOSE_MS, marketKeyWindowFromMs, runsTwoZeroClock } from './dkg-attempts.js';
 import { receiptsNeeded as roundThreshold, donationKeysForNetworkId } from '../../arena-protocol/src/genesis.js';
 import { authorityAt, donationSetSignedBy, donationSetInForce, encodeDonationSetBody, encodeAuthorityRotation, donationSetBodyId, authorityRotationId } from '../../arena-protocol/src/authority.js';
@@ -20245,9 +20245,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // AT MOST A SEATING'S SIZE (kanban #1711): a certificate is a few hundred bytes per seated node (9 seated: 1,192 bytes);
         // a padded one of megabytes is refused at the door, before it is decoded
         let body; try { body = await read(req, SEATING_CERT_MOST); } catch (e) { return text(res, e && e.tooLarge ? 413 : 400, e && e.message || 'no body'); }
-        try { const c = decodeSeatingCertificate(body); rid = c.roundId; role = c.role; k = seating.keepCert(rid, role, encodeSeatingCertificate(c)); }
+        // as it was sent: keepCert decodes it once and keeps it in its canonical form
+        try { ({ roundId: rid, role } = seatingNamed(body)); k = seating.keepCert(rid, role, new Uint8Array(body), { from: requestBudgetKey(req) }); }
         catch (e) { return text(res, 400, `not a seating certificate: ${e.message}`); }
-        if (!k.ok) return text(res, 409, k.why);
+        if (k.status === 400) return text(res, 400, `not a seating certificate: ${k.why}`);
+        if (!k.ok) return text(res, k.status || 409, k.why);
         return json(res, k.equivocation ? 200 : 201, k);
       }
       if (seating && req.method === 'POST' && url.pathname === '/present') {

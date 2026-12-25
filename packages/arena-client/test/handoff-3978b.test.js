@@ -6,6 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import {
   handoffRankKey, handoffHosters, handoffMake, handoffEncode, handoffDecode, handoffCheck, handoffRemember, handoffRecordOf, handoffNoticeTimes,
   confirmCheck, confirmWords, confirmOrderMost, confirmCostSats, confirmAllowanceSet, confirmAllowanceOf, confirmAllowanceCovers, confirmAllowanceSpend,
@@ -113,7 +114,7 @@ test('#3978b (5) the notice: Go now from 2 s, by itself at 5 s, at 2 s when the 
   assert.deepEqual([HANDOFF_NOTICE_MS, HANDOFF_AUTO_MS, HANDOFF_AUTO_RUNNING_MS], [2000, 5000, 2000]);
 });
 
-test('#3978b the page: the notice\'s times, the running flag, a looking handoff, the allowance and the stake/order acts are wired', () => {
+test('#3978b the page: the notice\'s times, the running flag, a looking handoff, the allowance and the stake/order acts are wired', async () => {
   const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   assert.match(html, /const times = C\.handoffNoticeTimes\(\{ running: !!o\.running \}\);/);
   assert.match(html, /if \(t >= Math\.max\(ms, autoMs\)\) finish\(true\);/);
@@ -122,8 +123,33 @@ test('#3978b the page: the notice\'s times, the running flag, a looking handoff,
   assert.match(html, /entryIdHex: null, gameId: ARENACLIENT\.toHex\(round\.gameId\)/);
   assert.match(html, /session: o\.sessionPubHex \|\| null/);
   assert.match(html, /if \(C\.confirmAllowanceCovers\(C\.confirmAllowanceOf\(store\(\), rid\), req, \{ feeBps \}\)\) \{/);
-  assert.match(html, /stake: \(req, rec\) => confirmJoin\(/);
-  assert.match(html, /order: \(req, rec\) => confirmJoin\(/);
+  // the stake and order acts, run: each joins the round with what the player confirmed, and answers with the entry made
+  const from = html.indexOf('    // A TOP-UP ASKED FROM A HOSTED ROUND'), to = html.indexOf('    function openMoney(', from);
+  assert.ok(from > 0 && to > from, 'the page has its confirmation acts');
+  const joined = [], made = 'cd'.repeat(32);
+  const w = { console: { log() {}, warn() {} }, sessionStorage: { getItem: () => null, setItem() {} }, location: { pathname: '/', search: '' },
+    history: { state: null, replaceState() {} }, URLSearchParams, Date, Promise, setTimeout, clearTimeout, setInterval, clearInterval,
+    ARENACLIENT: { lobbyStakeSats: () => 2500, confirmOrderMost }, openMoney: async () => ({ ok: true }), showTheLobbyIfOneWasNamed: async () => true,
+    ARENA_LOBBY_ROWS: [{ id: RID, joinable: true, stakeSats: 2500 }],
+    ARENA_LOBBY_ACT: { join: (id) => {
+      joined.push(id);
+      w.ARENA_STAKE_DONE = w.ARENA_STAKE_ASKED && { round: id, ok: true, entry: made };
+      if (w.ARENA_PICK_CHOSEN) w.ARENA_PICKED = { round: id, entryIdHex: made, orderIndex: w.ARENA_PICK_CHOSEN.orderIndex };
+      return true;
+    } } };
+  w.window = w;
+  vm.createContext(w);
+  vm.runInContext(html.slice(from, to), w);
+  const stake = await w.ARENA_CONFIRM_ACTS.stake({ kind: 'stake', round: RID, stake: 2500, session: PUB, commit: 'ab'.repeat(32) }, { round: RID, game: GAME, index: 3 });
+  assert.equal(stake.result?.entry, made, stake.why);
+  const asked = w.ARENA_STAKE_ASKED;
+  assert.deepEqual([asked.round, asked.session, asked.index, asked.commit, asked.stakeSats], [RID, PUB, 3, 'ab'.repeat(32), 2500], 'the join gets the stake as asked');
+  w.ARENA_STAKE_ASKED = null;
+  const order = await w.ARENA_CONFIRM_ACTS.order({ kind: 'order', round: RID, side: 1, price: 74000, size: 10, expiry: 0 }, { round: RID, game: GAME });
+  assert.equal(order.result?.entry, made, order.why);
+  const chosen = w.ARENA_PICK_CHOSEN;
+  assert.deepEqual([chosen.round, chosen.pick, chosen.confirmed, chosen.limitPrice, chosen.gameId, chosen.stakeMsat], [RID, 1, true, 74000, GAME, '8000'], 'the join gets the order as confirmed');
+  assert.deepEqual(joined, [RID, RID]);
   assert.match(html, /const askedStake = window\.ARENA_STAKE_ASKED && window\.ARENA_STAKE_ASKED\.round === named\.roundIdHex/);
   assert.doesNotMatch(html, /askedStake\.fields/, 'ruling 12093: no fields travel');
   // (6) the handoff goes in the fragment only: the page logs the hoster, never the address it navigates to

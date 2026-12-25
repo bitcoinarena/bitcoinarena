@@ -184,11 +184,12 @@ export async function qualifiersUnder(randomness, n, ticks = WINNER.ticks) {
 
 /**
  * THE SCRIPTED LOSER LOSES UNDER ANY BEACON: in about one of 500 the tape above delivers in its world too, and then no stake is lost and nobody is
- * paid from one. The world secret's last byte counts up from LOSER's to the first world where the tape does not deliver, nearly always LOSER's own.
+ * paid from one. Whoever plays that tape: sevenSignerNodes gives it to a second player as well. The world secret's last byte counts up from LOSER's
+ * to the first world where the tape does not deliver, nearly always LOSER's own.
  */
 const _beaconLosers = new Map();
 function loserFor(who, randomness) {
-  const key = `${toHex(randomness)}:${who.ticks}`;
+  const key = `${toHex(randomness)}:${toHex(who.key)}:${who.ticks}`;
   for (let n = 0; n < 256 && !_beaconLosers.has(key); n++) {
     const worldSecret = Uint8Array.from(LOSER.worldSecret);
     worldSecret[31] = (LOSER.worldSecret[31] + n) & 255;
@@ -201,7 +202,7 @@ function loserFor(who, randomness) {
 
 export function playFor(who, randomness) {
   const plain = { worldSecret: who.worldSecret, words: who.words || wordsAt };
-  if (randomness && !sameBytes(randomness, RANDOMNESS) && !who.words && sameBytes(who.key, LOSER.key) && sameBytes(who.worldSecret, LOSER.worldSecret)) return loserFor(who, randomness);
+  if (randomness && !sameBytes(randomness, RANDOMNESS) && !who.words && sameBytes(who.worldSecret, LOSER.worldSecret)) return loserFor(who, randomness);
   if (!randomness || sameBytes(randomness, RANDOMNESS) || !sameBytes(who.key, WINNER.key) || !sameBytes(who.worldSecret, WINNER.worldSecret)) return plain;
   const key = `${Buffer.from(randomness).toString('hex')}:${who.ticks}`;
   if (_beaconWinners.has(key)) return _beaconWinners.get(key);
