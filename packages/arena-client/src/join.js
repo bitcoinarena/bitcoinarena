@@ -240,7 +240,7 @@ const SERIES_KEPT = new Map();
 export const SERIES_LINE_BYTES_MAX = 256 * 1024;
 const SERIES_ASKING = new Map();   // a series' template being asked for: the rounds of one series share the read
 async function seriesTemplateOf(seriesIdHex, nodes, fetcher) {
-  const asked = `${seriesIdHex} ${nodes.map(seatKey).join(' ')}`;   // of the same seats: another list's silent seats are not waited for
+  const asked = `${seriesIdHex} ${nodes.map(seatKey).sort().join(' ')}`;   // of the same seats: another list's silent seats are not waited for
   if (!SERIES_KEPT.has(seriesIdHex) && SERIES_ASKING.has(asked)) await SERIES_ASKING.get(asked);
   if (SERIES_KEPT.has(seriesIdHex)) return SERIES_KEPT.get(seriesIdHex);
   const asking = firstAnswer(nodes, async (node, signal) => {
@@ -279,7 +279,7 @@ async function roundOfSeat(id, node, nodes, { fetcher, signal, clock }) {
     throw new Error(`round ${id} names an objection window of ${contract.objectionWindowMs} ms, not one a round may name (${OBJECTION_WINDOW_MS} ms, or a head-to-head round's): that contract is invalid and the page does not join it`);
   if (contract.seriesId !== undefined && contract.seriesId !== null) {
     const t = await seriesTemplateOf(toHex(contract.seriesId), nodes, fetcher);
-    if (!t) throw new Error('no seat handed the template of its series, so its window cannot be checked');
+    if (!t) throw Object.assign(new Error('no seat handed the template of its series, so its window cannot be checked'), { silent: true });
     const chk = seriesRoundCheck(contract, [t]);
     if (!chk.ok) throw new Error(chk.why);
   }

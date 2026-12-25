@@ -98,6 +98,43 @@ for (const [backAt, by] of [[10, 30], [40, 60], [70, 90]]) {
   });
 }
 
+test('a link that drops for 5 s loses the lobby\'s reads of 10 s too: the round is there in time', async (t) => {
+  const f = fleet(() => (performance.now() < 5000 ? SILENT : BYTES)), got = fetchRound(ID, seats(2), { fetcher: answerWithin(f.fetcher) });
+  await settle(); await pass(t, 11000);
+  assert.equal(toHex(roundId((await got).contract)), ID);
+});
+
+test('reads that fail at once while the link is down are asked again while another seat is waited for', async (t) => {
+  const f = fleet((seat) => (seat === 's0' ? SILENT : BYTES)), start = performance.now();
+  const down = (url, o) => (url.includes('//s0.') || performance.now() - start >= 5000 ? f.fetcher(url, o) : Promise.reject(new TypeError('Failed to fetch')));
+  const got = fetchRound(ID, seats(3), { fetcher: down });
+  await settle(); await pass(t, 6000);
+  assert.notEqual((await got).from, 'http://s0.test');
+});
+
+test('a round whose series could not be read while the link was down is asked again', async (t) => {
+  const contract = seriesRound(TEMPLATE, 1), start = performance.now();
+  const f = fleet((seat, path) => (path === '/series-template' ? seriesLineOf(TEMPLATE) : seat === 's0' ? encodeRoundContract(contract) : SILENT));
+  const fetcher = (url, o) => (url.includes('/series-template') && performance.now() - start < 5000 ? Promise.reject(new TypeError('Failed to fetch')) : f.fetcher(url, o));
+  let got = null; fetchRound(toHex(roundId(contract)), seats(2), { fetcher }).then((r) => { got = r; });
+  await settle(); await pass(t, 7000);
+  assert.equal(got?.from, 'http://s0.test');
+});
+
+test('a seat that answered is not asked again, and three silent ones at the most are', async (t) => {
+  const f = fleet((seat) => (seat === 's0' ? 404 : SILENT)), got = assert.rejects(fetchRound(ID, seats(8), { fetcher: f.fetcher }));
+  await settle(); await pass(t, READ_MS + 12000);
+  assert.equal(f.asked.filter((x) => x === 's0/round').length, 1);
+  assert.equal(f.open, 3);
+  await pass(t, 7 * READ_MS); await got;
+});
+
+test('when every seat fails at once the read ends at once', async () => {
+  let asks = 0; const start = performance.now();
+  await assert.rejects(fetchRound(ID, seats(7), { fetcher: () => { asks += 1; return Promise.reject(new TypeError('Failed to fetch')); } }), /no node holds the round/);
+  assert.deepEqual([asks, performance.now() - start], [7, 0]);
+});
+
 test('the lobby\'s reads that lost are ended too', async (t) => {
   const f = fleet((seat) => (seat === 's0' ? SILENT : BYTES));
   const got = fetchRound(ID, seats(3), { fetcher: answerWithin(f.fetcher) });
@@ -121,7 +158,7 @@ test('the rounds of one series ask for its template once, and a silent seat cost
   const line = seriesLineOf(TEMPLATE);
   const f = fleet((seat, path) => (path === '/series-template' ? (seat === 's0' ? SILENT : line) : null));
   const fetcher = (url, o) => { const at = ids.indexOf(new URL(url).searchParams.get('id')); return at < 0 ? f.fetcher(url, o) : Promise.resolve(new Response(encodeRoundContract(rounds[at]))); };
-  const got = Promise.all(ids.map((id) => fetchRound(id, seats(3), { fetcher })));
+  const got = Promise.all(ids.map((id, i) => fetchRound(id, i === 1 ? seats(3).reverse() : seats(3), { fetcher })));
   await settle(); t.mock.timers.tick(1000);
   assert.deepEqual((await got).map((g) => toHex(roundId(g.contract))), ids);
   assert.deepEqual(f.asked, ['s0/series-template', 's1/series-template']);
