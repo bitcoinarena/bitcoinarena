@@ -320,7 +320,7 @@ export async function warmCensusView(view, network, { sliceMs = 15 } = {}) {
     let since = Date.now();
     for (let to = 0; to < at;) {
       to = Math.min(to + FACTS_PART, at);
-      censusReadsStep(ahead.view, network, to - 1, 0);
+      if (censusReadsStep(ahead.view, network, to - 1, 0) !== to) return;   // a block that does not parse: the census says so when it reads it
       if (Date.now() - since >= sliceMs) { await giveBack(); since = Date.now(); }
     }
     while (at < blocks.length) {

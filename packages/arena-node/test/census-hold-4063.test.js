@@ -208,6 +208,18 @@ test('the census of a view read ahead this way is the census of blocks nobody re
   await readAhead(below); same(below, FIRST + 1490, 'below the block that does not parse');
 });
 
+test('a view with a block that does not parse is not read on past it (kanban #5530)', async () => {
+  let reads = 0;
+  const broken = [Uint8Array.of(1, 2, 3)];
+  const blocks = chain.blocks.map((b, i) => (i === 600 ? { header: b.header, transactions: broken }
+    : i > 600 ? { header: b.header, get transactions() { reads++; return b.transactions; } } : b));
+  await readAhead({ firstHeight: FIRST, blocks });
+  await loseTheFacts();
+  reads = 0;
+  await readAhead({ firstHeight: FIRST, blocks });
+  assert.ok(reads <= 1, `${reads} blocks after it were read`);
+});
+
 test('chain facts let go are read again in parts, the loop given back between them (kanban #5530)', async () => {
   const view = viewTo(TIP);
   await readAhead(view);
