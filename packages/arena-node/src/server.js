@@ -140,7 +140,7 @@ import { censusKeyDeadWarning, censusKeyFailingWarning } from '../../arena-proto
 import { createCensusKeyRun } from './census-key-run.js';
 import { createOperatorTokens, operatorUri } from './operator-tokens.js';
 import { isBackupPublication, playedOfWindow, dayMarkersOf, itemTag } from '../../arena-protocol/src/duty.js';
-import { nextToAsk, dayPostingsKept, dayDropWaits } from './dup-ask.js';
+import { nextToAsk, dayPostingsKept, dayDropWaits, seatedSeries } from './dup-ask.js';
 import { decodeRoundContract, encodeRoundContract, contractWarnings, decodeEntryContract, publicationRelaysAreValid, custodyFieldsAreValid, roundId as roundIdOf, entryFederation } from '../../arena-protocol/src/contracts.js';
 import { revealStands, headToHeadCommit } from '../../arena-protocol/src/head-to-head.js';
 import { certifiesLockSet, LOCK_SET_WINDOW_MS, LOCK_SET_MAX_ENTRIES, lockSetViewsAllSeen, certifiedSeats } from '../../arena-protocol/src/lock-set.js';   // kanban #2561, #3257
@@ -11133,7 +11133,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // series no posting names; a posting only comes with a block, and a day is decided hours before it begins)
   const DUP_ASK_MS = Number(process.env.ARENA_DUP_ASK_MS || 600000);
   const dupSaid = new Set();
-  const seatedRead = { at: 0, series: new Set(), of: new Map() };   // of: round id hex -> its series id hex (null: none), read once
+  const seated = seatedSeries(round.db);
+  let seatedReadAt = 0;
   const dupPass = () => {
     if (shuttingDown || typeof chainFor !== 'function') return;
     const now = Date.now();
@@ -11164,23 +11165,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
     }
     // A POSTING WITH A SEATED ROUND IS ALWAYS KEPT (measured 2026-10-29 09:4xZ: seven Up/Down series of more than one posting were seated
-    // that day): the series of every round this seat holds a seating certificate for, read again at most every minute
-    if (now - seatedRead.at > 60000) {
-      seatedRead.at = now;
-      try {
-        const out = new Set();
-        for (const r of round.db.prepare('SELECT DISTINCT lower(hex(round_id)) AS h FROM seat_certs').all()) {
-          if (!seatedRead.of.has(r.h)) {
-            let c = null; try { const row = round.db.prepare('SELECT contract FROM rounds WHERE round_id = ?').get(fromHex(r.h)); c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { c = null; }
-            seatedRead.of.set(r.h, c && c.seriesId instanceof Uint8Array ? toHex(c.seriesId) : null);
-          }
-          const sid = seatedRead.of.get(r.h); if (sid) out.add(sid);
-        }
-        seatedRead.series = out;
-      } catch { /* no seating table yet: nothing seated */ }
+    // that day): the series of every round this seat holds a seating certificate for, brought up to the store at most every minute
+    if (now - seatedReadAt > 60000) {
+      seatedReadAt = now;
+      try { seated.read(); } catch { /* no seating table yet: nothing seated */ }
     }
     const seatedPostings = new Set();
-    for (const [k, p] of gridPosting) if (seatedRead.series.has(k)) seatedPostings.add(p.txid);
+    for (const [k, p] of gridPosting) if (seated.series.has(k)) seatedPostings.add(p.txid);
     const groups = new Map();
     // A SERIES THIS SEAT REFUSES (its config not one its core runs, kanban #3380) is no posting of its day: it does not take the lead
     const runsConfig = (x) => { try { const f = pluginForRound(x, hosted); if (!f.ok || !f.core || !(f.core.configs instanceof Map) || !(x.configHash instanceof Uint8Array)) return true;
