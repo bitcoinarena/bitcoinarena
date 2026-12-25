@@ -25,7 +25,7 @@ function games({ list, round = async (id) => ({ contract: { id, protocolVersion:
   const check = vm.runInNewContext(`${CHECK}; checkFederationsEarly`, { window, ARENACLIENT, fetch, console: { log() {} }, setTimeout: (f, ms) => setTimeout(f, ms).unref(), AbortSignal, Date, Promise, Array, Number, String });
   return { check, seen, window };
 }
-const rows = (n) => ({ rounds: Array.from({ length: n }, (_, i) => ({ id: `round-${i}`, phase: 'open', free: false, signerNodes: 7, startTimeMs: Date.now() + 1000 * i })) });
+const rows = (n, start = (i) => 1000 * i) => ({ rounds: Array.from({ length: n }, (_, i) => ({ id: `round-${i}`, phase: 'open', free: false, signerNodes: 7, startTimeMs: Date.now() + start(i) })) });
 const nodes = ['http://a.test', 'http://b.test', 'http://c.test'];
 
 test('the rounds are read side by side, four at a time, and the soonest is still drawn first', async () => {
@@ -34,6 +34,12 @@ test('the rounds are read side by side, four at a time, and the soonest is still
   assert.deepEqual([seen.most, seen.read.length], [4, 8]);
   assert.deepEqual(seen.drawn, ['round-0']);
   assert.equal(seen.opened, 'fed1invite');
+});
+
+test('of two rounds that start together the one listed first is drawn first, whichever is read first', async () => {
+  const { check, seen } = games({ list: async () => rows(2, () => 1000), round: async (id) => { await new Promise((r) => setTimeout(r, id === 'round-0' ? 40 : 5)); return { contract: { id, protocolVersion: 41, federationId: new Uint8Array(32) } }; } });
+  await check(nodes);
+  assert.deepEqual(seen.drawn, ['round-0']);
 });
 
 test('a round that cannot be read leaves the others', async () => {
