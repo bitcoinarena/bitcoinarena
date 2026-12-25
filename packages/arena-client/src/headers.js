@@ -158,7 +158,10 @@ function walkHeaders(headers, walks) {
     if (known === headers.length) return cutWalk(from, known);
   }
   // the walked objects stand in for equal ones: whoever walks the answer again finds them hashed (chain.js keeps that by object)
-  const objects = (known ? from.objects.slice(0, known) : []).concat(Array.from(headers).slice(known));
+  // A HEADER ADDED TO A KNOWN WALK IS KEPT AS ITS OWN 80 BYTES: it is a view of the answer it came in, and one new block would hold that whole answer
+  const objects = known
+    ? from.objects.slice(0, known).concat(Array.from(headers).slice(known).map((h) => (h instanceof Uint8Array ? h.slice() : h)))
+    : Array.from(headers);
   const seen = chainWork(known ? objects.slice(known - 1) : objects);
   if (!seen.ok) return seen;
   const bytes = new Uint8Array(objects.length * HEADER_BYTES);

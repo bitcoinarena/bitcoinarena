@@ -70,6 +70,24 @@ test('a delta read of 12 new headers walks those 12, and so does nothing that wa
   assert.equal(walked, 0, 'the answer holds header objects nobody walked');
 });
 
+test('a tab that reads on for many blocks holds one chain, not the answer each new block came in', async () => {
+  // every seat answers whole, its headers views of one body, as httpProvider hands them
+  const views = (chain) => seats(chain).map((_, i) => {
+    const p = async () => {
+      const body = new Uint8Array(chain.length * HEADER_BYTES);
+      chain.forEach((h, at) => body.set(h, at * HEADER_BYTES));
+      return chain.map((_h, at) => body.subarray(at * HEADER_BYTES, (at + 1) * HEADER_BYTES));
+    };
+    p.tag = `seat-${i}`;
+    return p;
+  });
+  let got;
+  for (let n = 40; n <= CHAIN.length; n++) got = await read(views(CHAIN.slice(0, n)));
+  assert.deepEqual(hex(got.headers), hex(CHAIN));
+  const held = [...new Set(got.headers.map((h) => h.buffer))].reduce((sum, b) => sum + b.byteLength, 0);
+  assert.equal(held, CHAIN.length * HEADER_BYTES);
+});
+
 test('a byte changed below the walked part is walked and refused in chainWork\'s words', async () => {
   const chain = CHAIN.slice(0, 40);
   await read(seats(chain));
@@ -112,6 +130,15 @@ test('the work of a part taken from a walk is the work of those headers', async 
   // longer than the walk
   await read(plain(CHAIN.slice(0, 40)));
   assert.equal((await read(plain(CHAIN))).work, work(52));
+});
+
+test('headers one seat alone puts above the agreed chain are not kept: the next read walks them again', async () => {
+  const chain = CHAIN.slice(0, 40), plain = () => { const all = seats(chain, chain, chain, CHAIN.slice(0, 45)); for (const p of all) p.delta = false; return all; };
+  const agreed = (await read(plain())).headers.length;
+  assert.equal(walked, 45);
+  assert.ok(agreed < 45, 'every header of the one seat is agreed: this case proves nothing');
+  await read(plain());
+  assert.equal(walked, 45 - agreed);
 });
 
 test('two reads that overlap, on two branches, are each right on their own', async () => {
