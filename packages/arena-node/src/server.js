@@ -10928,8 +10928,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   if (chainFor) {
     try {
       // ONLY THE ROUNDS WITH NO SIGNER NODES (measured on seat 1 2026-10-18: 1,891 of 53,658 rounds, found in
-      // 72 ms - every round read and decoded was 0.8 s on the loop at each start)
-      for (const r of round.db.prepare('SELECT round_id, contract FROM rounds r WHERE NOT EXISTS (SELECT 1 FROM signer_nodes s WHERE s.round_id = r.round_id)').all()) {
+      // 72 ms - every round read and decoded was 0.8 s on the loop at each start), and of those only the ones not long past (kanban #5530)
+      for (const r of round.unassignedRounds(BigInt(round.now()) - 600000n)) {
         const rid = new Uint8Array(r.round_id);
         let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
         if (BigInt(round.now()) <= c.committeeTimeMs + 600000n) awaitingBeacon.add(toHex(rid));
