@@ -816,10 +816,11 @@ export function encodeEntryContract(e) {
   // seats check the purchase is kept and that its buyer signed for this entry. WRITTEN ONLY WHEN IT NAMES ANY, last of all, after its
   // own marker: every other entry keeps exactly its bytes and its id. Sorted by item id, each once.
   if (e.items !== undefined && e.items !== null) {
-    if (!Array.isArray(e.items) || e.items.length < 1 || e.items.length > ENTRY_ITEMS_MAX) throw new Error(`an entry plays with 1 to ${ENTRY_ITEMS_MAX} items`);
+    if (!Array.isArray(e.items)) throw new Error(`an entry plays with 1 to ${ENTRY_ITEMS_MAX} items`);
+    { const why = entryItemsRefusal(e.items.length); if (why) throw new Error(why); }
     for (let i = 0; i < e.items.length; i++) {
       const it = e.items[i];
-      if (!it || typeof it.itemId !== 'string' || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(it.itemId) || !(it.purchaseId instanceof Uint8Array) || it.purchaseId.length !== 32)
+      if (!it || typeof it.itemId !== 'string' || !ENTRY_ITEM_ID.test(it.itemId) || !(it.purchaseId instanceof Uint8Array) || it.purchaseId.length !== 32)
         throw new Error('an entry names an item by its id and the 32-byte id of the purchase that made it the player\'s');
       if (!(it.ownerSig instanceof Uint8Array) || it.ownerSig.length !== 64)
         throw new Error('an entry\'s item carries its owner\'s 64-byte signature (entryItemDigest)');
@@ -897,7 +898,13 @@ export const BOT_MARKER = 0xaf;
 export const COPIED_RUN_ENTRY_MARKER = 0xb1;
 /** The byte before the identity an entry plays for and its consent (version 40, kanban #4281), before the bot mark. */
 export const IDENTITY_ENTRY_MARKER = 0xb2;
+/**
+ * THE MOST ITEMS AN ENTRY PLAYS WITH, and the form of an item's id (kanban #5942): more, or another id, is no entry, at encode and at decode,
+ * so audit-answers.js entryMaxBytes() bounds every entry a seat reads.
+ */
 export const ENTRY_ITEMS_MAX = 8;
+const ENTRY_ITEM_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const entryItemsRefusal = (count) => (count < 1 || count > ENTRY_ITEMS_MAX ? `an entry plays with 1 to ${ENTRY_ITEMS_MAX} items, this one ${count}` : null);
 
 /** The byte before an entry's pick: never the first byte of a donation list (its count is at most ENTRY_DONATION_OUTPOINTS_MAX). */
 export const PICK_MARKER = 0xa7;
@@ -1005,8 +1012,15 @@ export function decodeEntryContract(bytes) {
   }
   if (r.at < bytes.length && bytes[r.at] === ITEMS_ENTRY_MARKER) {
     r.u8();
-    e.items = r.vec((rr) => ({ itemId: rr.str(), purchaseId: rr.bytes32(), ownerSig: rr.bytes(64) }));
-    if (!e.items.length) throw new Error('an empty list of items is not written: these bytes are not an entry\'s one encoding');
+    const count = r.u16();
+    if (!count) throw new Error('an empty list of items is not written: these bytes are not an entry\'s one encoding');
+    { const why = entryItemsRefusal(count); if (why) throw new Error(why); }
+    e.items = [];
+    for (let i = 0; i < count; i++) {
+      const itemId = r.str();
+      if (!ENTRY_ITEM_ID.test(itemId)) throw new Error('an entry names an item by an id of 1 to 32 of a-z, 0-9 and "-"');
+      e.items.push({ itemId, purchaseId: r.bytes32(), ownerSig: r.bytes(64) });
+    }
   }
   if (r.at < bytes.length && bytes[r.at] === RESERVE_ENTRY_MARKER) {
     r.u8();
