@@ -165,3 +165,13 @@ test('a clock set back does not freeze the kept open list', (t) => {
   t.mock.timers.setTime(1790600000000 - 3600000);
   assert.deepEqual(round.openHeld().map((id) => round.hexOf(id)), [ids[0], ids[2]].map((id) => round.hexOf(id)));
 });
+
+test('a round deleted inside a transaction is off the list asked for in it, and back on after the rollback', () => {
+  const { round, ids } = held(), hexes = (list) => list.map((id) => round.hexOf(id));
+  assert.equal(round.openHeld().length, 3);
+  round.db.exec('BEGIN');
+  round.db.prepare('DELETE FROM rounds WHERE round_id = ?').run(ids[1]);
+  assert.deepEqual(hexes(round.openHeld()), hexes([ids[0], ids[2]]));
+  round.db.exec('ROLLBACK');
+  assert.deepEqual(hexes(round.openHeld()), hexes(ids));
+});
