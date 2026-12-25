@@ -125,3 +125,36 @@ test('two reads that overlap, on two branches, are each right on their own', asy
     assert.equal(got[i].work, chainWork(c.map((h) => h.slice())).work);
   }
 });
+
+test('through growth, reorganisations, seats behind, changed bytes and delta reads, a client that kept its walk answers what a new one answers', async () => {
+  let a = 5985; const rnd = () => { a = (a + 0x6d2b79f5) >>> 0; let t = Math.imul(a ^ (a >>> 15), a | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const int = (n) => Math.floor(rnd() * n);
+  const said = async (chains, delta, keep) => {
+    const all = seats(...chains); for (const p of all) p.delta = delta;
+    const got = await agreedChain(all, { anchor: ANCHOR, keep });
+    return got.ok ? { headers: hex(got.headers), work: got.work, agreed: got.agreed, refused: got.refused, split: got.split, from: got.from } : { why: got.why };
+  };
+  let chain = CHAIN.slice(0, 30), refused = 0, whole = 0;
+  for (let step = 0; step < 150; step++) {
+    if (chain.length > 60) chain = chain.slice(0, 30);
+    if (rnd() < 0.3 && chain.length > 25) chain = chain.slice(0, chain.length - 1 - int(20));                         // a reorganisation, shallow or deep
+    chain = chain.concat(run(1 + int(4), { previous: blockHashOf(chain.at(-1)), seed: int(256) }));
+    const chains = [0, 1, 2, 3].map(() => {
+      const dice = rnd();
+      if (dice < 0.6) return chain;
+      if (dice < 0.8) return chain.slice(0, chain.length - 1 - int(5));                          // a seat behind
+      const other = chain.map((h) => h.slice());
+      if (dice < 0.9) other[int(other.length)][int(HEADER_BYTES)] ^= 1 << int(8);               // one bit changed
+      else other.splice(other.length - 3, 3, ...run(3, { previous: blockHashOf(other.at(-4)), seed: int(256) }));   // another branch
+      return other;
+    });
+    const kept = await said(chains, false, 'net');
+    assert.deepEqual(kept, await said(chains, false, `new ${step}`), `step ${step}`);
+    if (kept.why || kept.refused.length) refused++; else whole++;
+    if (rnd() < 0.5 && !kept.why) {                                                              // read on from the kept chain
+      const on = [chain, chain, chain, chain], got = await said(on, true, 'net');
+      assert.deepEqual([got.headers, got.work], [hex(chain), chainWork(chain).work], `step ${step}: read on`);
+    }
+  }
+  assert.ok(refused > 20 && whole > 20, `${refused} with a refusal, ${whole} without`);
+});

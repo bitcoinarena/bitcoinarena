@@ -230,6 +230,9 @@ export const TIP_LAG_BLOCKS = 1;
  *
  * `least` is 2 and is not a tuning knob - it is the whole property. One source
  * is a directory, which is the thing 25.1 exists to remove.
+ *
+ * THE HEADERS ANSWERED ARE READ ONLY: a later answer hands out the same objects (walkedKept). One written into is found by its bytes and
+ * walked again, but an answer still held shows the change.
  */
 export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, anchor, proven, keep, back = DELTA_BACK_BLOCKS } = {}) {
   // AN ANCHOR IS NOT OPTIONAL, and it may not come from the page.
@@ -392,7 +395,8 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
   function done(result) {
     const out = { ...result, deltaReads: good.filter((a) => a.delta).length };
     if (keep) {
-      walkedKept.set(keep, cutWalk(good.find((a) => a.at === out.from).walk, out.headers.length));
+      const from = good.find((a) => a.at === out.from);
+      if (from) walkedKept.set(keep, cutWalk(from.walk, out.headers.length));
       keepAgreedChain(keep, out);
     }
     return out;
