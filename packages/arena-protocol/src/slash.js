@@ -1234,7 +1234,7 @@ export function decodeSlashPayoutTable(bytes) {
     ...readMargin(r),
     outputs: readTableOutputs(r),
   };
-  if (held) Object.assign(t, { counted: r.vec((rr) => ({ entryId: rr.bytes32(), runId: rr.bytes32(), read: SLASH_RUN_READ[rr.u8()] })), unsure: r.vec((rr) => rr.bytes32()), proofs: r.vec((rr) => rr.bytes32()), settled: r.u8() === 1, heldSats: r.u64(), holdAll: r.u8() === 1 });
+  if (held) Object.assign(t, { counted: readCounted(r), unsure: readIds(r), proofs: readIds(r), settled: r.u8() === 1, heldSats: r.u64(), holdAll: r.u8() === 1 });
   r.end();
   return held ? readOnce(t, bytes, encodeSlashPayoutTable, 'that slash table') : t;
 }
@@ -1252,16 +1252,49 @@ export const slashPayoutTableId = (t) => taggedHash(TAG.slashPayoutTable, encode
  * The margin is the table's, repeated; margin_off says whether this spend's player_carrier outputs hold it (`reserves`) or the players bear it pro rata (`players`, kanban #1086).
  *
  *   version 2, for an escrow of a version 2 table (kanban #6134): version 1 | closing u8 (0: this spend is none) and, for a closing,
- *   first 32 (the outputs id of the round's first closing; zero, read as null, in that one) | proofs[] ascending (none if `first` is named) |
- *   entries[] ascending entry_id: entry_id, player_pubkey, loss_msat - what this closing pays, beside what its table still owes
+ *   first 32 (the outputs id of the round's first closing; zero, read as null, in that one) | offence 32 (slashOffenceId) |
+ *   proofs[] ascending proof_id, proven[] as a table's `counted`: the entries the first closing read by a proof, each with its run. It fixes them for the round: none if `first` is named |
+ *   missing[] ascending entry_id: what a later closing for another offence could not read, its contract or result shown by nobody. Such a closing names no entry below |
+ *   entries[] ascending entry_id, a player once: entry_id, player_pubkey, loss_msat - what the player is OWED at this closing for this offence, also where the escrow has less.
+ *   What each gets follows from the escrow's value on the chain (closingPays), beside what its table still owes
  */
 function writeClosing(w, closing) {
   writeFlag(w, !!closing);
   if (!closing) return;
-  if (closing.first && closing.proofs.length) throw new Error('only the round\'s first closing names proofs');
-  w.bytes32(closing.first ?? EMPTY);
-  writeIds(w, closing.proofs);
-  w.vec(closing.entries, (e, ww) => { ww.bytes32(e.entryId); ww.bytes32(e.playerPubkey); ww.u64(e.lossMsat); }, { sortedBy: byEntryOnce });
+  const { first, offence, proofs, proven, missing, entries } = closing;
+  if (first && (proofs.length || proven.length)) throw new Error('only the round\'s first closing names proofs and proven entries');
+  if (!first && missing.length) throw new Error('the round\'s first closing names no missing entry: it waits for the bytes');
+  if (missing.length && entries.length) throw new Error('a closing that names a missing entry pays no player');
+  if (new Set(entries.map((e) => hex(e.playerPubkey))).size !== entries.length) throw new Error('a closing names a player once');
+  w.bytes32(first ?? EMPTY);
+  w.bytes32(offence);
+  writeIds(w, proofs);
+  w.vec(proven, (e, ww) => writeCounted(ww, e), { sortedBy: byEntryOnce });
+  writeIds(w, missing);
+  w.vec(entries, (e, ww) => { ww.bytes32(e.entryId); ww.bytes32(e.playerPubkey); ww.u64(e.lossMsat); }, { sortedBy: byEntryOnce });
+}
+const readIds = (r) => r.vec((rr) => rr.bytes32());
+const readCounted = (r) => r.vec((rr) => ({ entryId: rr.bytes32(), runId: rr.bytes32(), read: SLASH_RUN_READ[rr.u8()] }));
+const readClosing = (r) => ({ first: orNull(r.bytes32()), offence: r.bytes32(), proofs: readIds(r), proven: readCounted(r), missing: readIds(r),
+  entries: r.vec((rr) => ({ entryId: rr.bytes32(), playerPubkey: rr.bytes32(), lossMsat: rr.u64() })) });
+
+/**
+ * WHICH OFFENCE A CLOSING PAYS FOR, in 32 bytes (spec ruling, #6134 comment 19744 A): two closings are for one offence exactly where these are equal, at every seat, whether it has the
+ * fraud proof or not. H(the offence's name | the player it names | the run it contradicts, or a named claim's txid), each 32 zero bytes where the offence has none.
+ */
+export function slashOffenceId({ offence, playerPubkey = null, about = null }) {
+  const w = new Writer();
+  w.str(offence);
+  w.bytes32(playerPubkey ?? EMPTY); w.bytes32(about ?? EMPTY);
+  return taggedHash(TAG.slashOffence, w.finish());
+}
+/**
+ * WHAT A CLOSING PAYS EACH PLAYER where its escrow has `haveMsat` for them once its table is paid: all it names, or their shares by slashDistribution's rule. As its `entries`, those
+ * that get nothing left out.
+ */
+export function closingPays({ closing, roundId, haveMsat }) {
+  const got = shareOut(new Map(closing.entries.map((e) => [hex(e.playerPubkey), e.lossMsat])), haveMsat > 0n ? haveMsat : 0n, roundId);
+  return closing.entries.map((e) => ({ ...e, lossMsat: got.get(hex(e.playerPubkey)) })).filter((e) => e.lossMsat > 0n);
 }
 export function encodeSlashEscrowOutputs({ version = SLASH_TABLE_VERSION, tableId, loadHeight = 0, marginMsat = 0n, marginOff = 'reserves', outputs, closing = null }) {
   const w = new Writer(), held = version === SLASH_TABLE_HELD_VERSION;
@@ -1280,7 +1313,7 @@ export function decodeSlashEscrowOutputs(bytes) {
   const version = r.u8(), held = version === SLASH_TABLE_HELD_VERSION;
   if (!held && version !== SLASH_TABLE_VERSION) throw new Error('not an escrow spend\'s outputs of version 1 or 2');
   const t = { ...(held ? { version } : {}), tableId: r.bytes32(), loadHeight: r.u32(), ...readMargin(r), outputs: readTableOutputs(r) };
-  if (held) t.closing = r.u8() === 0 ? null : { first: orNull(r.bytes32()), proofs: r.vec((rr) => rr.bytes32()), entries: r.vec((rr) => ({ entryId: rr.bytes32(), playerPubkey: rr.bytes32(), lossMsat: rr.u64() })) };
+  if (held) t.closing = r.u8() === 0 ? null : readClosing(r);
   r.end();
   return held ? readOnce(t, bytes, encodeSlashEscrowOutputs, 'that escrow spend\'s outputs') : t;
 }
@@ -1505,7 +1538,7 @@ export function slashHoldsOnRelease({ proof, release, prevouts, panels, holdBloc
  *   closeSec   the escrow's close in seconds, read by the caller off the chain; without it a closing's lock time is not judged
  *
  * AN ESCROW OF A VERSION 2 TABLE HOLDS `held_sats` UNTIL ITS CLOSING (kanban #6134): before it the reserves take none of that, less the fee and the margins. The closing is one, no
- * block before the close can take it, and from it on the players are owed its `entries` beside what the table left unpaid, and the reserves the rest. A table that holds nothing
+ * block before the close can take it, and from it on the players are owed its `entries` beside what the table left unpaid, and the reserves the rest: nothing where the escrow has less. A table that holds nothing
  * back has no closing: signing one is the offence, and its `entries` owe nobody anything.
  */
 export function slashHoldsOnEscrowSpend({ proof, spend, outputs, release, earlier = [], prevouts, table, pegInOf, isCarrier, closeSec = null, advert, verify }) {
@@ -1705,17 +1738,7 @@ export function slashDistribution({ escrowSats, roundId, contract, losses = new 
   const owed = new Map();
   for (const [k, loss] of losses) { const left = loss - (paid.get(k) || 0n); if (left > 0n) owed.set(k, left); }
   const owedMsat = [...owed.values()].reduce((a, b) => a + b, 0n);
-  const players = new Map();
-  if (owedMsat <= haveMsat) for (const [k, v] of owed) players.set(k, v);
-  else {
-    let left = haveMsat;
-    for (const [k, v] of owed) { const share = (haveMsat * v) / owedMsat; players.set(k, share); left -= share; }
-    for (const k of remainderKeys(roundId, [...owed.keys()].map(fromHex))) {
-      if (left <= 0n) break;
-      players.set(hex(k), players.get(hex(k)) + 1n);
-      left -= 1n;
-    }
-  }
+  const players = shareOut(owed, haveMsat, roundId);
   const playersMsat = [...players.values()].reduce((a, b) => a + b, 0n);
   return { players, playersMsat, reservesMsat: haveMsat - playersMsat, shortMsat: owedMsat - playersMsat, burned: 0n };
 }
@@ -1795,6 +1818,12 @@ export function namedClaimLosses({ held, entries = [], roundId, minScore = 0, pa
   for (const e of harmed.affected) { const c = claimed.get(refundOf(e)); if (c && c.msat > 0n) weights.set(hex(e.playerPubkey), c.msat); }
   for (const [k, v] of proRata(left, weights, roundId)) if (v > 0n) losses.set(k, v);
   return { ok: true, losses, level: 2 };
+}
+
+/** What each of `owed` (key hex -> msat) gets out of `haveMsat`: all of it, or its share. */
+function shareOut(owed, haveMsat, roundId) {
+  if ([...owed.values()].reduce((a, b) => a + b, 0n) <= haveMsat) return new Map(owed);
+  return haveMsat > 0n ? proRata(haveMsat, owed, roundId) : new Map([...owed.keys()].map((k) => [k, 0n]));
 }
 
 /** `totalMsat` split by `weights` (key hex -> BigInt), each share floored, the msat left one at a time in ascending H(round_id || pubkey). */

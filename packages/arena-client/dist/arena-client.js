@@ -821,6 +821,14 @@ const POCKET_VERSION = HELD_FIXES_VERSION;
 /** Whether version `v` (a round's, or the version in force at a census height) runs the pocket rules (kanban #4895): 42 and on. */
 const runsPocketRule = (v) => { const n = Number(v); return Number.isInteger(n) && n >= POCKET_VERSION; };
 /**
+ * THE HELD REST OF A SLASH (kanban #6134; spec ruling comment 19724): an escrow keeps what is unsure for 30 days, so a census names a key until its hold is spent + 31 days
+ * (census-key-held.js). For rounds of 44 and later, and for censuses with 44 in force. Not in SUPPORTED_PROTOCOL_VERSIONS: no build lists it before all of #6134 is in, so it is in
+ * force on no network yet. A regtest runs it already.
+ */
+const SLASH_HELD_VERSION = 44;
+/** Whether version `v` (a round's, or the version in force at a census height) runs the rules of 44 (kanban #6134). */
+const runsSlashHeld = (v) => Number.isInteger(v) && v >= SLASH_HELD_VERSION;
+/**
  * THE VERSION THAT RUNS THE CENSUS KEY'S DAEMON (5A.3B, RULED 2026-11-02, kanban #1048 answer 2). A node that does not speak it cannot deal or sign, so a share given to it counts against
  * the threshold and nobody can use it: a node whose advertisement does not list this version is out of the key's census, in T and the shares alike. It is above BOND_SUM_VERSION, so
  * bonds sum. No round runs it, and a build that lists it changes no round.
@@ -1632,6 +1640,7 @@ const TAG = Object.freeze({
   slashPanel: 'ARENA/v1/SlashPanel',
   slashPayoutTable: 'ARENA/v1/SlashPayoutTable',
   slashEscrowOutputs: 'ARENA/v1/SlashEscrowOutputs',
+  slashOffence: 'ARENA/v1/SlashOffence',
   carrierEscrowPegIn: 'ARENA/v1/CarrierEscrowPegIn',
   // A LIQUIDATION ESCROW SPEND (kanban #1093 part 2, ruling #1111): the accepted claims it pays (claims_id), and its own outputs[] beside them
   liquidationClaims: 'ARENA/v1/LiquidationClaims',
@@ -11857,6 +11866,12 @@ function escrowReleaseLeaf({ panelA, panelB }) {
   return cat(panelCount(panelA, OP_NUMEQUALVERIFY), panelCount(panelB, OP_NUMEQUAL));
 }
 
+/** The release leaf of the escrow a hold's release leaves, read out of that hold's own release leaf: the same panels without the wait. Null for a leaf that is no release after `holdBlocks`. */
+function escrowLeafOfRelease(leaf, holdBlocks) {
+  const wait = relativeLock(holdBlocks);
+  return leaf.length > wait.length && wait.every((b, i) => leaf[i] === b) ? leaf.slice(wait.length) : null;
+}
+
 /**
  * RETURN: `<slash_return_blocks> CHECKSEQUENCEVERIFY DROP <bond_maturity> CHECKLOCKTIMEVERIFY DROP <owner_key> CHECKSIG` (kanban #1093 part 1,
  * ruling #1103: "owner key only. The owner signs it; there is no automatic return"): a false start nobody releases is taken back by the owner
@@ -18927,12 +18942,12 @@ function chainFactsRead(blocks, censusHeight) {
  * Answers { txid, vout, height }, the hold output, while it is unspent at the census height. Null for any other spend, and for a hold output already spent.
  */
 function holdOfStart(facts, key, nodeKey) {
-  const txid = startOf(facts, key, nodeKey);
+  const txid = slashStartOf(facts, key, nodeKey);
   return txid && !facts.spentAt.has(`${txid}:0`) ? { txid, vout: 0, height: facts.spentAt.get(key) } : null;
 }
 
 /** The txid (hex) of the slash start that spent this bond, or null. */
-function startOf(facts, key, nodeKey) {
+function slashStartOf(facts, key, nodeKey) {
   const tx = facts.spentIn.get(key);
   if (!tx || !(nodeKey instanceof Uint8Array)) return null;
   const input = tx.inputs[0], stack = tx.witnesses && tx.witnesses[0];
@@ -19016,7 +19031,7 @@ function bondsSeen(scanned, { contract, resolve, verifyAdvert, bond }) {
  * output, which is what ends it (5A.3B). A guardian's row in a federation record reads this, so a seat needs no chain read of its own for it.
  */
 function bondEndOf(facts, key, nodeKey) {
-  const start = startOf(facts, key, nodeKey), at = start ? `${start}:0` : key;
+  const start = slashStartOf(facts, key, nodeKey), at = start ? `${start}:0` : key;
   const tx = facts.spentIn.get(at);
   return tx ? { txid: txidHexOf(tx), height: facts.spentAt.get(at) } : null;
 }
@@ -19591,6 +19606,9 @@ function resolveCensus(entries, { contract, resolve, verifyAdvert, bond, view, v
     // WHO STILL NAMES A KEY (5A.3B "Retired"): an unspent bond or a hold output, whatever the rest of this census makes of its node. A floor, a version or serving = false keeps a node
     // out of a census and takes no bond off a key. The body read here is the one the bond's own script was built from
     if (named.epoch !== undefined) { const k = toHex(read.advert.censusKey); namedKeys[k] = (namedKeys[k] || 0) + 1; }
+    // AND A BOND LEFT OUT FROM HERE ON IS LEFT OUT FOR WHAT ITS NODE SAYS, NOT FOR WHAT IT IS (kanban #6134): template, maturity and key are checked, so its script goes with it as with a
+    // counted one. A slash started on it is read by that (the seat's startedIn), whatever the node's advertisement says since. Not in any leaf or root
+    const stands = { ...heldOut, ...(read.advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3 ? { script: read.tx.outputs[e.vout].script } : {}) };
 
     // AND THE AMOUNT IS THE CHAIN'S. This was the entry's own claim, measured:
     // an output worth 60000 sats, an entry claiming 100000000000, accepted -
@@ -19609,7 +19627,7 @@ function resolveCensus(entries, { contract, resolve, verifyAdvert, bond, view, v
     if (!sumsBonds(contract) && bondSats < contract.bondMinSats) {
       excluded.push({
         ...e,
-        ...heldOut,
+        ...stands,
         why: `that bond is ${bondSats} where this round's floor is ${contract.bondMinSats}`,
       });
       continue;
@@ -19619,10 +19637,10 @@ function resolveCensus(entries, { contract, resolve, verifyAdvert, bond, view, v
     // role this census is for, or speaks no version this software does, is a
     // node that has not said it can serve the round it is being counted into.
     const roles = read.advert.roles || [];
-    if (!roles.length) { excluded.push({ ...e, ...heldOut, why: 'that advertisement declares no role' }); continue; }
+    if (!roles.length) { excluded.push({ ...e, ...stands, why: 'that advertisement declares no role' }); continue; }
     // STEPPED OUT (§5A.3 "advertisement declares serving = true"): with updates to come, the newest one decides below
     if (!versionAfterUpdates && read.advert.serving === false) {
-      excluded.push({ ...e, ...heldOut, notServing: true, why: 'that advertisement says serving = false: its node stepped out of the census, its bond untouched' });
+      excluded.push({ ...e, ...stands, notServing: true, why: 'that advertisement says serving = false: its node stepped out of the census, its bond untouched' });
       continue;
     }
 
@@ -19634,7 +19652,7 @@ function resolveCensus(entries, { contract, resolve, verifyAdvert, bond, view, v
     if (!versionAfterUpdates && !versions.includes(contract.protocolVersion)) {
       excluded.push({
         ...e,
-        ...heldOut,
+        ...stands,
         // PROTOCOL TOO OLD, BY NAME (scope 3): a node left out for the version it speaks, as the page shows it
         tooOld: true, speaks: versions,
         why: `that advertisement speaks ${versions.map(protocolVersionName).join(', ') || 'no version'} and this `
@@ -19719,8 +19737,12 @@ const chainCensusContract = ({ networkId, height, bondMinSats, censusConfirmatio
 const bondHexOf = (x) => (typeof x === 'string' ? x.toLowerCase() : x ? toHex(x) : '');
 /** A node is its key AND its operator: two operators never merge, even under one key. */
 const nodeKeyOf = (e) => `${bondHexOf(e.pubkey || (e.advert && e.advert.nodePubkey))}|${String((e.advert && e.advert.operatorId) || e.operatorId || '')}`;
-/** Another output's advertisement, with this output's own maturity and template (each output keeps its own lock). */
-const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);
+/**
+ * Another output's advertisement, with this output's own lock: the maturity, census key, owner key and template its own script was built from. THE OWNER KEY TOO (kanban #6134, #7429):
+ * a template-3 bond's path A and its hold's return are the owner key of its own body. With the newest body's key on it, a node that named another owner key after a slash start, or
+ * posted a body of another template, left its started bond with a hold no seat could rebuild, and a round's presig plan with a bond it could not build. In no leaf and no root.
+ */
+const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, ownerPubkey: own.ownerPubkey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);
 
 /**
  * A NODE'S BONDS, SUMMED: census entries grouped by node key and operator id into { pubkey (hex), operatorId, bondSats (bigint, their
@@ -22308,8 +22330,8 @@ function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, ver
     const roles = read.advert.roles || [];
     if (!sumsBonds(contract) && (!roles.length || !(read.advert.protocolVersions || []).includes(contract.protocolVersion)))
       return { ok: false, why: 'its newest update declares no role or not this round\'s version' };
-    // each output keeps its own maturity and template (census.js ownMaturity)
-    const advertNow = sumsBonds(contract) ? { ...read.advert, bondMaturityHeight: entry.advert.bondMaturityHeight, censusKey: entry.advert.censusKey, bondScriptTemplateVersion: entry.advert.bondScriptTemplateVersion } : read.advert;
+    // each output keeps its own maturity, census key, owner key and template (census.js ownMaturity)
+    const advertNow = sumsBonds(contract) ? { ...read.advert, bondMaturityHeight: entry.advert.bondMaturityHeight, censusKey: entry.advert.censusKey, ownerPubkey: entry.advert.ownerPubkey, bondScriptTemplateVersion: entry.advert.bondScriptTemplateVersion } : read.advert;
     entry = { ...entry, advert: advertNow, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames,
       upd: { height: uHeight, pos: Number.isInteger(u.position) ? u.position : 0, txid: read.txid, ts: typeof read.advert.timestamp === 'bigint' ? read.advert.timestamp : null,
         advert: read.advert, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames } };
@@ -22410,7 +22432,7 @@ function newestBodyDecides(entries, contract) {
     if (b && c.signed !== b.signed) { if (c.signed) best.set(k, c); continue; }
     if (!b || c.height > b.height || (c.height === b.height && (c.pos > b.pos || (c.pos === b.pos && c.tie > b.tie)))) best.set(k, c);
   }
-  const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);   // 2.0: census.js ownMaturity keeps the census key too
+  const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, ownerPubkey: own.ownerPubkey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);   // 2.0: census.js ownMaturity keeps the census key and the owner key too
   const kept = [], out = [];
   for (const raw of entries) {
     let e = raw;

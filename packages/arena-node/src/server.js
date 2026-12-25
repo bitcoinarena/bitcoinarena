@@ -34,7 +34,7 @@ import { blockRandom, blockRandomReady } from '../../arena-protocol/src/block-ra
 import { servedNodes, mergeServedRounds, servedFinalFacts, servedNodesOfFacts, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX, undrawnRootTaken } from '../../arena-protocol/src/served-nodes.js';
 import { decodePurchase, purchaseSigned } from '../../arena-protocol/src/purchase.js';
 import { itemOf } from '../../arena-protocol/src/items.js';
-import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo } from './peer-read.js';
+import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo, askInTurn } from './peer-read.js';
 import { fillListedGaps } from './listed-no-gap.js';   // kanban #5952   // kanban #1540, #1723
 // EVERY PEER ANSWER THIS MODULE READS IS READ UP TO A BOUND (kanban #2637, a bypass of #1469): `fetch` in server.js is the process's fetch
 // (looked up at each call, so main.js's routed fetch and a test's stand-in both still apply) with its answers capped at PEER_ANSWER_BYTES
@@ -276,8 +276,9 @@ import { bondCliFrom } from './add-bond-wallet.js';
 import { createHoldWatch, holdsOfOwnBond } from './hold-return.js';
 import { createSlashStarter } from './slash-start-run.js';
 import { createProofJudge } from './proof-judge.js';
-import { chosenOf, runsFirst, tableReading, coreForRound, joinAuditRuns, readAuditRun, settledEntries, slashLosses } from './arbiter.js';
+import { chosenOf, overEntries, runsFirst, tableReading, coreForRound, joinAuditRuns, readAuditRun, settledEntries, slashLosses } from './arbiter.js';
 import { createSlashRelease } from './slash-release-run.js';
+import { whereScanned } from './slash-starts.js';
 import { entriesAsRead, entryProofsOf } from './slash-held-run.js';
 import { slashHoldsOnDoubleSign, OFFENCES, FORFEIT_OF_LOST_ENTRY } from '../../arena-protocol/src/slash.js';
 import { lockActions as lockActionsOf, CLAIM as CLAIM_ACTION } from '../../arena-protocol/src/lock-action.js';
@@ -8415,18 +8416,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (slashStarter) await slashStarter.sweep().catch((e) => console.error(`[slash] the repaid fee was not swept: ${e.message}`));
     } finally { ownPassing = false; }
   };
-  // A PROOF FETCHED BY ITS HASH, from this seat's relay or any seat of the census: the bytes that hash to it are the proof, so the first that do are all there is to read (kanban #1065)
-  const proofBytesFetched = async (id) => {
+  // A PROOF FETCHED BY ITS HASH, from this seat's relay or any seat of the census: the bytes that hash to it are the proof, so the first that do are all there is to read (kanban #1065). `first()` answers the doors asked before the census' turn: who signed a slash's start has its proof (kanban #6134)
+  const proofAsked = askInTurn(32);
+  const proofBytesFetched = async (id, first = null) => {
     const idHex = toHex(id), held = round.relayGet(Buffer.from(idHex, 'hex'));
     if (held && toHex(fraudProofHash(held)) === idHex) return held;
     if (!censusUrls) await entriesAtTipForStart().catch(() => null);
-    for (const u of (censusUrls || []).slice(0, 32)) {
-      try {
-        const r = await fetch(`${u}/slash/${idHex}`, { signal: AbortSignal.timeout(8000) });
-        const bytes = r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
-        if (bytes && toHex(fraudProofHash(bytes)) === idHex) { round.relayPut(Buffer.from(idHex, 'hex'), bytes); return bytes; }
-      } catch { /* the next seat */ }
-    }
+    const ask = async (u) => {
+      const r = await fetch(`${u}/slash/${idHex}`, { signal: AbortSignal.timeout(8000) }), bytes = r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+      return bytes && toHex(fraudProofHash(bytes)) === idHex ? bytes : null;
+    };
+    const before = first ? (await first().catch(() => [])).slice(0, 16) : [], got = await askInTurn(16)(before, ask) || await proofAsked((censusUrls || []).filter((u) => !before.includes(u)), ask);
+    if (got) { round.relayPut(Buffer.from(idHex, 'hex'), got); return got; }
     console.log(`[hold] no seat serves proof ${idHex.slice(0, 16)}`);
     return null;
   };
@@ -8582,10 +8583,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   const entryIdsOf = (chosen) => new Map([...chosen].map(([k, e]) => [k, fromHex(e.entryId)]));
   /** A judged proof's losses over any list of its round's entries, `run` the round's rows: { ok, signed, owedOf(list, settled) } */
-  const lossesIn = ({ contract, rid, held, run }) => {
+  const lossesIn = ({ contract, rid, held, run, signed = held.signed }) => {
     // AN AUDIT'S PROOF NAMES A RUN, NOT A SIGNED RESULT: that run's outcome and score come off the round's results for the entry, as the arbitration set reads them
-    let signed = held.signed;
-    if (held.offence === AUDIT_CONTRADICTED && held.proof && held.proof.entryId) {
+    if (run && held.offence === AUDIT_CONTRADICTED && held.proof && held.proof.entryId) {
       const row = run.entries.find((e) => e.id === toHex(held.proof.entryId));
       for (const r of (row && row.results) || []) { try { const b = decodePlayerResult(splitSignedResult(fromHex(r)).body); if (toHex(runIdOf(b)) === held.contradictedRunId) signed = { outcome: b.outcome, score: b.score }; } catch { /* not a result */ } }
     }
@@ -8593,17 +8593,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!rule.ok) return { ok: false, why: rule.why };
     return { ok: true, signed, owedOf: (list, settled) => slashLosses({ verdict: held, entries: list, contract, roundId: rid, signed, payoutShares: rule.payoutShares, settled }) };
   };
-  /** The same over the entries an escrow's closing names (kanban #6134, slash-held-run.js): a record no seat shows is a wait, a complete set the rule cannot read is `unreadable` */
+  /**
+   * The same over the entries an escrow's closing names (kanban #6134, slash-held-run.js), and over nothing else a seat may hold: a record no seat shows is a wait, a complete set the rule
+   * cannot read is `unreadable`. `bytes` the contract and result of each entry read. The run an audit contradicts costs nobody anything where no entry stands with it.
+   */
   const slashLossesOver = async ({ contract, rid, held, entries, shown, settled }) => {
     if (!held || !held.offence) return { ok: true, losses: new Map(), entryIds: new Map() };
     const run = await settledRunOf(contract, rid);
     const read = entriesAsRead({ entries, rows: run.entries, shown, contract, rid });
     if (!read.ok) return read;
-    const reads = lossesIn({ contract, rid, held, run });
-    if (!reads.ok) return reads;
-    if (held.offence === AUDIT_CONTRADICTED && !reads.signed) return { ok: false, why: 'the contradicted run\'s result is not shown here' };
+    const { bytes } = read, audited = held.offence === AUDIT_CONTRADICTED && read.entries.find((e) => e.runId === held.contradictedRunId && toHex(e.playerPubkey) === toHex(held.playerPubkey));
+    if (held.offence === AUDIT_CONTRADICTED && !audited) return { ok: true, losses: new Map(), entryIds: new Map(), bytes };
+    const reads = lossesIn({ contract, rid, held: overEntries(held, read.contracts), run: null, ...(audited ? { signed: { outcome: audited.outcome, score: audited.score } } : {}) });
+    if (!reads.ok) return { ...reads, bytes };
     const list = runsFirst(read.entries), owed = reads.owedOf(list, settled);
-    return owed.ok ? { ok: true, losses: owed.losses, entryIds: entryIdsOf(chosenOf(list)) } : { ok: false, unreadable: true, why: owed.why };
+    return owed.ok ? { ok: true, losses: owed.losses, entryIds: entryIdsOf(chosenOf(list)), bytes } : { ok: false, unreadable: true, why: owed.why, bytes };
   };
   const slashLossesFor = async ({ contract, rid, held, tip = null, capAt = null }) => {
     if (!held || !held.offence) return { ok: true, losses: new Map(), entryIds: new Map() };
@@ -8675,13 +8679,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   slashRelease = holdWatch ? createSlashRelease({ servedFilePayoutOf: (p, escrowMsat, paid, o) => servedFilePayoutDueHere(p, escrowMsat, paid, o),
     chainTimeAt: typeof blockTimeAt === 'function' ? blockTimeAt : null, asker: censusAsker, key: round.pubkey, secret: round.identity.secret, networkId: censusKey.networkId, clocks: holdClocksOf(censusKey.networkId), db: round.db, tweakPoint,
-    tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
-    fetchProof: (id) => proofBytesFetched(id), judge: judgeProofBytes, panelsOf: (contract, rid) => roster.slashPanelsFor(rid, { posted: contract }), seatsOf: async (contract, rid) => roundSeatKeys(contract, rid),
+    tipHeight: censusKey.tipHeight, entriesAtTip: slashEntriesAtTip, startsIn: censusKey.startsIn, startedAt: whereScanned(censusKey.scan.scannedTo, censusKey.censusStartedAt), startedAtTip: censusKey.censusStartedAt ? async () => censusKey.censusStartedAt(await censusKey.tipHeight()) : null,
+    spentAtTip: censusKey.censusSpentAt ? async () => whereScanned(censusKey.scan.scannedTo, censusKey.censusSpentAt)(await censusKey.tipHeight()) : null, prevoutsOf: censusKey.prevoutsAt ? (txid, h) => censusKey.prevoutsAt(h, txid) : null, rawTx: slashRawTx, unspent: async (txid, vout) => (typeof chainTxOut === 'function' ? !!(await chainTxOut(txid, vout).catch(() => null)) : false),
+    fetchProof: (id, first) => proofBytesFetched(id, first), judge: judgeProofBytes, panelsOf: (contract, rid) => roster.slashPanelsFor(rid, { posted: contract }), seatsOf: async (contract, rid) => roundSeatKeys(contract, rid),
     lossesFor: slashLossesFor, lossesOn: slashLossesOver, roundRules: (contract, rid) => { const f = pluginForRound(contract, hosted); return { committee: roundSeatKeys(contract, rid).map(fromHex), headToHead: f.ok && f.headToHead === true }; },
     spenderOf: chainSpenderOf, ownProofs: async (contract, rid) => entryProofsOf((ownAuditRun(rid) || { entries: [] }).entries, lockSets.certified(rid)), handles: (held) => !held || !held.offence || OFFENCES.includes(held.offence), federations: slashFederations, retired: String(process.env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
     portFor: (fid) => portOfFederation(fromHex(fid)), scriptOf: (address) => addressScript(address, HRP_OF[censusKey.network] || 'tb'),
     reserveKeyOf: (fid) => reserveKeyFor(fid), keepReserveRow: (row) => round.putDonationOutputs([row]), urlOf: urlOfSeat,
-    heldKey: (k) => new CensusKeyStore(round.db).held(k), thresholdOf: censusKey.scan.thresholdOf, holdersOf: (k, h) => censusKey.scan.holdersAt(k, h), signer: () => (slashStarter ? slashStarter.signer : null),
+    heldKey: (k, epoch = null) => new CensusKeyStore(round.db).held(k, epoch), thresholdOf: censusKey.scan.thresholdOf, holdersOf: (k, h) => censusKey.scan.holdersAt(k, h), generationAt: censusKey.scan.generationAt, signer: () => (slashStarter ? slashStarter.signer : null),
     send: (hex) => chainSend(hex), stepMs: Number(process.env.ARENA_SLASH_FILE_STEP_MS || 600000), log: (l) => console.log(l), federationsAt: slashFederationsAt, claimsOf: liquidationLedger,
     txOut: async (txid, vout) => { if (typeof chainTxOut !== 'function') return null; const o = await chainTxOut(txid, vout).catch(() => null); return o ? { sats: o.sats, script: String(o.script).toLowerCase(), confirmations: o.confirmations } : null; } }) : null;
   // THE CARRIERS ON THEIR OWN LOOP: a claim waits for the federation's own depth, minutes, and the pass above must not wait on it
@@ -20571,16 +20576,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const took = await slashRelease.takeCarrierPegIn(carriersAt[1], body);
         return took.ok ? json(res, 200, took) : text(res, took.status || 409, took.why);
       }
-      // THE PROOFS THAT AN ENTRY STOOD IN A SLASHED ROUND (kanban #6134): anyone hands one in until the close of the escrow that holds a part for it, and any signer reads them
+      // THE PROOFS THAT AN ENTRY STOOD IN A SLASHED ROUND (kanban #6134): anyone hands one in until the close of the escrow that holds a part for it, and any signer reads them. After the round's
+      // first closing, which fixed the entries by their hashes, the same door takes and shows an entry's contract and result: { entry, result } in hex, and &entry=<its id>
       if (slashRelease && url.pathname === '/slash-entry-proofs' && (req.method === 'GET' || req.method === 'POST')) {
         const rid = String(url.searchParams.get('round') || '').toLowerCase();
         if (!/^[0-9a-f]{64}$/.test(rid)) return text(res, 400, 'name a round: ?round=<its id>');
+        if (req.method === 'GET' && url.searchParams.has('entry')) {
+          const entry = String(url.searchParams.get('entry')).toLowerCase();
+          return /^[0-9a-f]{64}$/.test(entry) ? json(res, 200, slashRelease.entryBytesOf(rid, entry)) : text(res, 400, 'name an entry: &entry=<its id>');
+        }
         if (req.method === 'GET') {
           const id = url.searchParams.has('id') ? String(url.searchParams.get('id')).toLowerCase() : null, shown = id !== null && !/^[0-9a-f]{64}$/.test(id) ? undefined : await slashRelease.entryProofsOf(rid, id);
           return shown ? json(res, 200, shown) : text(res, shown === null ? 404 : 400, shown === null ? 'no proof with that id is shown here' : 'name a proof: &id=<its id>');
         }
-        let proof, toAll; try { const said = JSON.parse(Buffer.from(await read(req)).toString('utf8')); proof = fromHex(String(said.proof)); toAll = said.toAll === true; } catch (e) { refusedBody(e); return text(res, 400, 'an entry proof is JSON { proof } in hex'); }
-        const took = await slashRelease.takeEntryProof(rid, proof, { toAll });
+        let proof = null, bytes = null, toAll;
+        try {
+          const said = JSON.parse(Buffer.from(await read(req)).toString('utf8'));
+          if (said.entry !== undefined) bytes = { entry: fromHex(String(said.entry)), result: said.result ? fromHex(String(said.result)) : null };
+          else { proof = fromHex(String(said.proof)); toAll = said.toAll === true; }
+        } catch (e) { refusedBody(e); return text(res, 400, 'an entry proof is JSON { proof } in hex, an entry\'s bytes { entry, result }'); }
+        const took = bytes ? await slashRelease.takeEntryBytes(rid, bytes) : await slashRelease.takeEntryProof(rid, proof, { toAll });
         return took.ok ? json(res, 200, took) : text(res, took.status, took.why);
       }
       const slashed = /^\/slash\/([0-9a-f]{64})$/.exec(url.pathname);

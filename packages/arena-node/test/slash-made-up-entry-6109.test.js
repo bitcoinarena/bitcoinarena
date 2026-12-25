@@ -482,7 +482,12 @@ test('kanban #6134: a closing over the entries a table counted reads the table\'
     assert.ok(got.ok, `${name}: ${got.why}`);
     assert.deepEqual([...got.losses].map(([k, v]) => [k, String(v), toHex(got.entryIds.get(k))]).sort(), honest[name].losses, name);
     const lacks = await over([...names([A]), { entryId: idOf(entry(9)), runId: null, finalProven: false }]);
-    assert.deepEqual([lacks.ok, lacks.unreadable, /is not shown here/.test(lacks.why)], [false, undefined, true], name);
+    assert.deepEqual([lacks.ok, lacks.unreadable, /not shown here/.test(lacks.why), lacks.missing], [false, undefined, true, [idOf(entry(9))]], name);
+    assert.deepEqual(got.bytes.map((b) => toHex(b.entryId)).sort(), names([A, B, C, ...(held.also ? [LOST] : [])]).map((e) => e.entryId).sort(), 'the bytes of each entry it read');
+    if (name !== AUDIT_CONTRADICTED) continue;
+    // THE RUN AN AUDIT CONTRADICTS IS READ OFF THE ENTRIES THE CLOSING NAMES, not off a row this seat alone may have: with none of them it cost nobody anything
+    const without = await over(names([A, B]));
+    assert.deepEqual([without.ok, without.losses.size], [true, 0]);
   }
   // A SECOND ENTRY OF THE ACCUSED PLAYER, counted in the round: neither a table nor a closing takes it for a harmed player's (kanban #6136)
   for (const second of [entry(3, 1000n, 1), entry(3, 1000n, 2)]) {
@@ -499,6 +504,20 @@ test('kanban #6134: a closing over the entries a table counted reads the table\'
   const empty = await spy.over({ contract, rid: ROUND, held, entries: [], shown: [], settled: false });
   assert.deepEqual([empty.ok, empty.unreadable], [false, true], empty.why);
   assert.deepEqual([...(await spy.over({ contract, rid: ROUND, held: {}, entries: [], shown: [], settled: true })).losses], [], 'an offence nobody lost by');
+});
+
+test('ruling A: an off-table claim\'s losses in a closing are over the entries it names and no other: what a judge\'s own store made of the claim changes nothing', async () => {
+  const names = (list) => list.map((e) => ({ entryId: idOf(e), runId: e === D ? null : runOf(e), finalProven: e !== D })), D = entry(8), key = toHex(refundKeyOf(D.playerPubkey));
+  const spends = [A, B].map((e) => ({ ...claim(e), outputs: [{ kind: 'outgoing', refund_pk: key, claim_pk: key, amount_msat: 1_500_000 }] })), none = new Set();
+  const held = (leftMsat, payees = { nodeKeys: none, donationKeys: none, reserveKeys: none }) => ({ offence: OFF_TABLE_CLAIM, spends, leftMsat, ...(payees ? { payees } : {}) });
+  const spy = {}, rows = [...ROWS, row(D)];
+  await signer(seats(0, 0, null, () => rows), { spy })(HELD[OFF_TABLE_CLAIM]);
+  const read = async (h, entries) => { const got = await spy.over({ contract, rid: ROUND, held: h, entries: names(entries), shown: [], settled: true }); assert.ok(got.ok, got.why); return [...got.losses].map(([k, v]) => [k, String(v)]).sort(); };
+  const said = await read(held(1_500_000n, null), [A, B, C]);
+  assert.ok(said.length > 0);
+  // one judge's store holds D's entry, and to it nothing left the round; another's does not
+  for (const left of [0n, 1_500_000n]) assert.deepEqual(await read(held(left), [A, B, C]), said, `the judge read ${left}`);
+  assert.deepEqual(await read(held(1_500_000n), [A, B, C, D]), await read(held(0n, null), [A, B, C, D]), 'D in the round: the claim paid one of its players');
 });
 
 // ---- A LATER PROOF OF A ROUND (kanban #6136): the arbitration tool's `handle`, after the slash of an earlier proof corrected a run; its chain and judges are stubbed
