@@ -191,7 +191,7 @@ test('a changed app pin, ignored link or linked file is a change; what is not ch
     call();
     assert.deepEqual(r.ran(), ['a'], what);
   }
-  assert.match(call().text, /1 finished before on this tree \(.*ignored files and linked folders are not checked\)/);
+  assert.match(call().text, /1 finished before on this tree \(.*not checked: ignored files, linked folders, .*\)/);
   assert.deepEqual(r.ran(), []);
 });
 

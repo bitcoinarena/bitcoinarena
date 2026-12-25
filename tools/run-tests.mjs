@@ -9,7 +9,7 @@
 //
 // A file's folder, node flags and the steps before them (a bundle, a build) are those of the `npm test` line of the package it lies in.
 // A result counts only for the state it was earned on: the commit, every changed or new file, the test file, where the links git ignores
-// point, the apps' pins, node, NODE_OPTIONS and every ARENA_* variable. Ignored files and linked folders are not checked. --again runs the
+// point, the apps' pins, node, NODE_OPTIONS and every ARENA_* variable. Not checked: ignored files, linked folders, git repositories inside this one, other variables, and a file changed and changed back while a test runs. --again runs the
 // named files anew (give it once). --each stops a file that runs longer and keeps it as red. --for stops the whole call in time: the file
 // it cuts is not kept, and runs last the next time. The state folder defaults to run-tests/ in the worktree's git folder.
 // Exit: 0 every file green, 1 a file red, 2 nothing could be run, 3 files left.
@@ -152,7 +152,7 @@ async function main() {
   const done = new Map();   // path -> the result that holds for this tree
   for (const t of tests) if (last.get(t.path)?.ran && last.get(t.path).stamp === t.stamp) done.set(t.path, last.get(t.path));
   const queue = tests.filter((t) => !done.has(t.path)).sort((a, b) => cut.has(a.path) - cut.has(b.path));
-  console.log(`${tests.length} test file${tests.length > 1 ? 's' : ''}, ${done.size} finished before on this tree (--again runs them anew; ignored files and linked folders are not checked); state: ${state}`);
+  console.log(`${tests.length} test file${tests.length > 1 ? 's' : ''}, ${done.size} finished before on this tree (--again runs them anew; not checked: ignored files, linked folders, git repositories inside this one, other variables); state: ${state}`);
 
   const running = new Set();
   const signal = (child, name) => { try { process.kill(-child.pid, name); } catch {} };
