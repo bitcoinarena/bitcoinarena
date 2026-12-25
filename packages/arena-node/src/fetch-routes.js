@@ -16,6 +16,7 @@
 // kanban #3133: every connection this process opens checks where a name resolves
 import { dialConnect, nativeGlobalAgent } from './dial-guard.js';
 import { windowCounts } from './peer-dial.js';   // kanban #4064
+import { setImmediate as nextTurn } from 'node:timers/promises';
 
 export function parseRoutes(text) {
   return String(text || '').split(',').map((x) => x.trim()).filter(Boolean).map((x) => {
@@ -66,6 +67,30 @@ export const laneOf = (u) => { const x = new URL(u); if (x.protocol !== 'https:'
 // start; the other host's seats, 8 lanes, drew in ~9 min). ARENA_CHAIN_MAX_IN_FLIGHT, 8 by default; Bitcoin Core serves 16 RPC threads.
 export const CHAIN_MAX_IN_FLIGHT = 8;
 
+// A HELD LOOP LEAVES A PEER'S CLOSE UNREAD (kanban #6041), and the next request would go out on the closed connection. undici drops an idle
+// connection 2 s before the time its peer names, so only a hold of 2 s or more can lose a request (3 s against a seat). The gap seen is at
+// least the hold and at most two loop turns plus LOOK_MS: turns of about 950 ms, all their callbacks together, never count.
+const HELD_MS = 2000;
+const LOOK_MS = 100;
+
+/** Returns a function that answers the wait for those closes to be read, or null when there is nothing to wait for. */
+function holdWatch() {
+  let seen = performance.now();
+  let reading = null;
+  const look = () => {
+    const now = performance.now();
+    if (now - seen > HELD_MS) {
+      // Two turns always include one read of the sockets. One is not enough on every Node: undici 7.30 adds a turn of its own, 7.8 and 7.16 none
+      const mine = reading = nextTurn().then(() => nextTurn()).then(() => { if (reading === mine) reading = null; });
+    }
+    seen = now;
+  };
+  setInterval(look, LOOK_MS).unref();
+  // After a hold the due timers run in the order of their time, so a request can come before the look. It looks only after a hold: moving
+  // `seen` without one would keep short holds with no timer between them from adding up
+  return () => { if (performance.now() - seen > HELD_MS) look(); return reading; };
+}
+
 export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 30000, dispatcher = null, reportMs = LANE_REPORT_MS, reportFrom = LANE_REPORT_FROM, log = (l) => console.log(l) } = {}) {
   const laneMax = new Map();   // lane -> its own cap (kanban #5530: the chain source's), over maxPerOrigin
   const report = windowCounts();
@@ -80,6 +105,7 @@ export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 
     }, reportMs);
     if (reportTimer.unref) reportTimer.unref();
   };
+  const unread = holdWatch();
   const lanes = new Map();   // lane -> { busy, waiting: [{ go, abort }] }
   // AND A WAITING CALL KEEPS ITS OWN DEADLINE: its signal aborts it in the queue too, not only once it is sent (a 5 s call waited
   // behind 30 s ones without bound)
@@ -135,6 +161,7 @@ export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 
     const done = await take(lane, opts.signal);
     try {
       const d = dispatcher && !opts.dispatcher ? await dispatcher() : null;
+      for (let i = 0, wait; i < 2 && (wait = unread()); i++) await wait;   // kanban #6041: twice, as a second hold can fall into the first wait
       return await inner(typeof input === 'string' || input instanceof URL ? url : new Request(url, input), d ? { ...opts, dispatcher: d } : opts);
     } catch (e) {
       report.add(lane, opts.signal && opts.signal.aborted ? 'aborted' : 'failed');   // kanban #4064

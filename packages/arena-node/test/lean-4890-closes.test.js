@@ -21,6 +21,8 @@ test('the return tick reads each stored round of the window once, also past 16,3
   let gets = 0;
   const round = { db, pubkey: schnorr.getPublicKey(new Uint8Array(32).fill(1)), get: () => { gets++; return null; }, now: () => now };
   const presence = presenceBook({ round, roster: {}, verify: () => false });
+  // the tick walks only while a claim names its key: this one does, so every call below walks
+  db.prepare('INSERT INTO absent_claims (root, claim, kept_ms) VALUES (?, ?, 0)').run('ab'.repeat(32), JSON.stringify({ claims: [{ node: '00'.repeat(32) }] }));
   presence.roundsToReturn('00'.repeat(32), now);
   assert.equal(gets, 20000, 'the first walk reads each round once');
   gets = 0;
