@@ -5040,7 +5040,9 @@ export class Round {
       const rows = at === null
         ? this.db.prepare(`SELECT round_id, contract, ${column} FROM rounds WHERE state = ?${from} ORDER BY ${column}, round_id LIMIT ?`)
           .all(...(fromMs === null ? [CLOSED, page] : [CLOSED, fromMs, page]))
-        : this.db.prepare(`SELECT round_id, contract, ${column} FROM rounds WHERE state = ? AND (${column} > ? OR (${column} = ? AND round_id > ?)) `
+        // `>= ? AND (> ? OR round_id > ?)` is "after (ms, round_id)" with a bound the index can seek: as `> ? OR (= ? AND ...)` alone each page
+        // read the index from its start (kanban #5530)
+        : this.db.prepare(`SELECT round_id, contract, ${column} FROM rounds WHERE state = ? AND ${column} >= ? AND (${column} > ? OR round_id > ?) `
           + `ORDER BY ${column}, round_id LIMIT ?`).all(CLOSED, at.ms, at.ms, at.roundId, page);
       if (!rows.length) return;
       const last = rows[rows.length - 1];
