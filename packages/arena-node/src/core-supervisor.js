@@ -81,7 +81,7 @@ export function runnerCommand(mode = 'auto', { script = RUNNER, flags = [] } = {
 export function stepDown(asked, started) {
   return asked === 'auto' && started === 'bwrap' ? 'node' : null;
 }
-/** So many bwraps killed in a row before one is ready are taken for a machine that cannot run it. */
+/** So many bwraps of one core killed in a row before one is ready are taken for a machine that cannot run it. */
 const KILLED_MAX = 3;
 /** kanban #4871: what a mode holds (node 24's permission model does not close the network; only bubblewrap does). */
 export function isolationOf(mode) {
@@ -134,7 +134,7 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
   // what the owner set (ARENA_CORE_PROCESS); only 'auto' steps down when a core process does not start
   const asked = String(workerData.coreProcess || 'auto');
   let mode = asked;
-  let killedInARow = 0;   // bwraps ended by a signal before their 'ready', since the last 'ready'
+  const killedInARow = new Map();   // group -> its bwraps ended by a signal before their 'ready', since its last 'ready'
   const childOf = (group) => {
     const had = children.get(group);
     if (had) { if (had.idle) { clearTimeout(had.idle); had.idle = null; } return had; }
@@ -152,7 +152,7 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
       if (m.t === 'ready') {
         // a runner can outlive a bwrap killed as it starts, and say 'ready' after its exit: lost() has handed on what waited
         if (!k.queued) return;
-        k.ready = true; killedInARow = 0;
+        k.ready = true; killedInARow.delete(group);
         const q = k.queued; k.queued = null;
         for (const x of q) p.send(x);
         return;
@@ -182,8 +182,11 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
         // kanban #4299 (audit q93-longrun-hosting-2): runnerCommand resolves 'auto' locally, so `mode` stayed 'auto', never equal to what was
         // started - no step down, and the same command was forked again at once without end (8,944 forks in 3 s for one core)
         if (mode === k.started || mode === 'auto') {
-          // A KILL SAYS NOTHING ABOUT THE MACHINE (kanban #5184): one killed at its start is started again under bwrap; the KILLED_MAX-th in a row steps down
-          if (killed && ++killedInARow < KILLED_MAX) console.log(`[sandbox] bwrap was killed as it started the core process (${why}): it is started again under bwrap`);
+          // A KILL SAYS NOTHING ABOUT THE MACHINE (kanban #5184): one killed at its start is started again under bwrap; the KILLED_MAX-th in a row of the
+          // same core steps down (of one core: a machine short of memory kills several at once)
+          const kills = killed ? (killedInARow.get(group) || 0) + 1 : KILLED_MAX;
+          killedInARow.set(group, kills);
+          if (kills < KILLED_MAX) console.log(`[sandbox] bwrap was killed as it started the core process (${why}): it is started again under bwrap`);
           else {
             mode = stepDown(asked, k.started);
             console.log(`[sandbox] bwrap ${killed ? `was killed ${KILLED_MAX} times in a row as it started` : 'could not start'} the core process (${why}): it runs under node's permission model alone, with the network open (kanban #3557, #4871)`);
