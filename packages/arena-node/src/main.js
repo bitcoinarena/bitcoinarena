@@ -43,7 +43,7 @@ import { TESTNET4_DONATION_SET_KEYS } from '../../arena-protocol/src/testnet4-do
 import { openStore } from './store.js';
 import { tipHeaderView } from './tip-view.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
-import { bitcoindRpc, chainSources, blocksOver, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
+import { bitcoindRpc, chainSources, blocksOver, sharedBlocksOver, blocksReadOn, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
 import { openArenaIndex, syncArenaIndex, indexServesCensus, displayHash } from './arena-index.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 import { chainBeacon } from './beacon-source.js';
@@ -457,7 +457,7 @@ if (url) {
         } catch (e) { console.error(`[index] census ${censusHeight} reads whole blocks: ${e.message}`); }
       }
     }
-    return blocksOver(call, from, to, { cache: blocksKept });
+    return sharedBlocksOver(call, from, to, { cache: blocksKept });
   };
   // THE CHAIN'S CENSUS AT A HEIGHT, KEPT ACROSS A RESTART (2026-10-20: "the bonds take a long time to show up, if they show up at all";
   // measured all day: a restarted seat read 2,017 blocks again for every census height it was asked - minutes under load, while its
@@ -791,12 +791,10 @@ if (url) {
             // past the census lookback; ten rounds re-reading theirs on the 10 s clock finished minutes after their entry
             // closed, measured). A first new block that does not link to the held tip - a reorganised chain - reads the
             // whole view again.
-            const end = had.firstHeight + had.blocks.length - 1;
             const to = Math.min(tip, Math.max(contract.censusHeight, seen.height + contract.censusConfirmations - 1));
-            const more = to > end ? await blocksOver(call, end + 1, to, { cache: blocksKept }) : { blocks: [] };
-            const links = !more.blocks.length || toHexMain(more.blocks[0].header.subarray(4, 36)) === toHexMain(blockHashOf(had.blocks[had.blocks.length - 1].header));
-            if (!links) { views.set(key, await viewOf(contract)); return; }
-            const view = { ...had, blocks: [...had.blocks, ...more.blocks] };
+            const blocks = await blocksReadOn(call, had, to, { cache: blocksKept });
+            if (!blocks) { views.set(key, await viewOf(contract)); return; }
+            const view = { ...had, blocks };
             Object.defineProperty(view, 'shortOfBeacon', { value: tip < contract.censusHeight, enumerable: false });
             Object.defineProperty(view, 'readAtMs', { value: Date.now(), enumerable: false, writable: true });
             Object.defineProperty(view, 'tipAtRead', { value: tip, enumerable: false });
