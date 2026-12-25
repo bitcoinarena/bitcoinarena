@@ -39,6 +39,7 @@ const NEXTBLOCK_REGISTRATION = new URL('../../nextblock/plugin/nextblock.js', im
 const MAIN = new URL('../src/main.js', import.meta.url).pathname;
 const CWD = new URL('..', import.meta.url).pathname;
 
+const starting = new Set();   // the nodes of this file not up yet
 // A node process: resolves once it prints its address, with the port it bound
 function startMain(store, env, { args } = {}) {
   const child = spawn(process.execPath, [MAIN, ...(args || ['0', store])], { cwd: CWD, env: { ...process.env, ARENA_BITCOIND_URL: '', ARENA_BITCOIND_COOKIE: '',
@@ -57,7 +58,9 @@ function startMain(store, env, { args } = {}) {
     }, 50);
     child.exited.then((e) => { clearInterval(look); reject(new Error(`main.js exited ${e.code}: ${child.err.trim().split('\n').slice(-2).join(' | ')}`)); });
   });
-  child.up.catch(() => {});      // a refusal test awaits `exited`, not `up`
+  starting.add(child);
+  const started = () => starting.delete(child);
+  child.up.then(started, started);      // (a refusal test awaits `exited`, not `up`)
   return child;
 }
 const nodeKeyOf = (store) => { const db = openStore(store); const { pubkey } = nodeIdentity(db); db.close?.(); return pubkey; };
@@ -269,6 +272,17 @@ const randomness = async (port, rid) => {
   return r.status === 200 ? { status: 200, height: r.headers.get('x-height'), hash: toHex(new Uint8Array(await r.arrayBuffer())) } : { status: r.status, text: await r.text() };
 };
 const until = async (what, ms, fn) => { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > ms) throw new Error(`${what}: not within ${ms} ms`); await new Promise((r) => setTimeout(r, 250)); } };
+// kanban #7568: AN EVENT WAITED FOR, with no deadline of its own - a starved seat can miss its 10 s connect to bitcoind and rest a minute
+// before it reads. The node ending, or the test's own timeout, ends a wait for what never comes.
+const seen = async (what, child, signal, fn) => {
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (child.exitCode !== null || signal.aborted)
+      throw new Error(`${what}: not seen before ${signal.aborted ? 'the test timed out' : `main.js ended (${child.exitCode})`}: ${child.err.trim().split('\n').slice(-3).join(' | ')}`);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+};
 const ASSIGNED = (rid) => new RegExp(`\\[round\\] ${rid.slice(0, 16)} posted ahead: signer nodes assigned at its beacon`);
 const heightsRead = (btc, view, since) => btc.calls.filter((c) => c.method === 'getblock' && c.atMs >= since).map((c) => byHashHeight(view, c.params[0]));
 
@@ -302,15 +316,18 @@ async function onAChain() {
 // (f) THE SAME CHAIN WITH THE ARENA INDEX ON (kanban #925 part 2 step 3): ARENA_ARENA_INDEX=1 reads every block once into the store's
 // index, and the round's census is read from the index's proven partial view - the root the round names (derived from whole blocks
 // above) is the one it gives, so POST /round is taken, and the beacon is the same block.
-async function onAChainIndexed() {
+async function onAChainIndexed(t) {
+  // kanban #7568: started once the other cases' nodes are up. Started together they starve a small machine past the seat's own 10 s connect
+  // to bitcoind; the index then rests a minute, and the census reads the same blocks beside it
+  do await new Promise((r) => setTimeout(r, 250)); while (starting.size);
   const f = chainFixture('main-index-');
   const view = f.build();
   const btc = await fakeBitcoind(view, '__cookie__:s3cret');
   const child = startMain(f.store, { ...f.env(btc), ARENA_ARENA_INDEX: '1', ARENA_ARENA_INDEX_EVERY_MS: '500' });
   try {
     const port = await child.up;
-    await until('the index read the chain', 20000, async () => /\[index\] \d+ block\(s\) read, to 60 of 60/.test(child.out));
-    const posted = await until('POST /round answers 201', 30000, async () => { const p = await postRound(port, f.contract); return p.status === 201 && p; });
+    await seen('the index read the chain', child, t.signal, async () => /\[index\] \d+ block\(s\) read, to 60 of 60/.test(child.out));
+    const posted = await seen('POST /round answers 201', child, t.signal, async () => { const p = await postRound(port, f.contract); return p.status === 201 && p; });
     assert.equal(posted.status, 201);
     // the index says only the FIRST census it serves - another reader's census (the seat's own, at the tip less its depth: 54 here) can come
     // before the round's at 33; that the round's census read from the index is shown below: it read no block again

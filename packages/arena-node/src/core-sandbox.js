@@ -237,6 +237,19 @@ function supervisorOf() {
   }
   return supervisor;
 }
+/**
+ * kanban #6772: A THREAD THAT LOADED CORES AND IS ABOUT TO END CALLS THIS FIRST. Its supervisor, and with it the core
+ * processes, end with it, and a child whose exit that thread never saw stays a zombie (one per core of every replay
+ * worker). Ends this thread's core processes and waits, at most `ms`, until their exits are seen; true when they were.
+ * The cores loaded in this thread answer no more.
+ */
+export function endCoreProcesses(ms = EXIT_WAIT_MS) {
+  if (!supervisor) return true;
+  const done = new Int32Array(new SharedArrayBuffer(4));
+  supervisor.worker.postMessage({ type: 'close', done: done.buffer });
+  Atomics.wait(done, 0, 0, ms);
+  return Atomics.load(done, 0) === 1;
+}
 /** Why a core's thread exited, as its supervisor reported it (a heap death says ERR_WORKER_OUT_OF_MEMORY). */
 function deathOf(sup, id) {
   drainDeaths(sup);

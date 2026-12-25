@@ -11,7 +11,7 @@ import { heartbeatAgent } from '../src/heartbeat-agent.js';
 import { presenceBook } from '../src/presence-book.js';
 import { pruneUnusedRounds, usedMarkerTables, COMMITTEE_TABLES } from '../src/transcript-prune.js';
 
-const BOOKKEEPING = ['seat_seen', 'seat_switched', 'seat_moved', 'seat_lower_stands', 'hb_beats', 'hb_heard', 'hb_certs', 'presence_certs'];
+const BOOKKEEPING = ['seat_seen', 'seat_switched', 'seat_moved', 'seat_lower_stands', 'seat_copies', 'hb_beats', 'hb_heard', 'hb_certs', 'presence_certs'];
 
 // the store as a seat builds it: every table made by the module that owns it
 function seatStore() {
@@ -29,6 +29,7 @@ function addRound(db, n) {
   db.prepare('INSERT INTO seat_switched (round_id, role, seating) VALUES (?, ?, ?)').run(id(n), 'settlement', 'aa');
   db.prepare('INSERT INTO seat_moved (round_id, role) VALUES (?, ?)').run(id(n), 'settlement');
   db.prepare('INSERT INTO seat_lower_stands (round_id, role) VALUES (?, ?)').run(id(n), 'settlement');
+  db.prepare('INSERT INTO seat_copies (round_id, role, cert) VALUES (?, ?, ?)').run(id(n), 'settlement', Buffer.from([1]));
   db.prepare('INSERT INTO hb_beats (round_id, slot, node, close_ms, bytes) VALUES (?, 0, ?, 0, ?)').run(id(n), 'bb', Buffer.from([1]));
   db.prepare('INSERT INTO hb_heard (round_id, slot, node, heard, left_out, signature) VALUES (?, 0, ?, ?, ?, ?)').run(id(n), 'bb', '[]', '[]', Buffer.alloc(64));
   db.prepare('INSERT INTO hb_certs (round_id, slot, close_ms, cert) VALUES (?, 0, 0, ?)').run(id(n), Buffer.from([1]));
@@ -36,14 +37,14 @@ function addRound(db, n) {
 }
 const countOf = (db, t, n) => db.prepare(`SELECT COUNT(*) c FROM ${t} WHERE round_id = ?`).get(id(n)).c;
 
-test('the 8 bookkeeping tables are committee rows: none marks a round used', () => {
+test('the bookkeeping tables are committee rows: none marks a round used', () => {
   const db = seatStore();
   const markers = usedMarkerTables(db);
   assert.deepEqual(BOOKKEEPING.filter((t) => markers.includes(t)), [], 'no bookkeeping table is a marker table');
   assert.deepEqual(BOOKKEEPING.filter((t) => !COMMITTEE_TABLES.includes(t)), [], 'each is listed as a committee table');
 });
 
-test('a pruned store keeps no row of an unused round in the 8 tables; a used round keeps its rows', () => {
+test('a pruned store keeps no row of an unused round in the bookkeeping tables; a used round keeps its rows', () => {
   const db = seatStore();
   addRound(db, 1);                       // unused: only bookkeeping rows
   addRound(db, 2);                       // used: an entry
@@ -53,7 +54,7 @@ test('a pruned store keeps no row of an unused round in the 8 tables; a used rou
   assert.equal(p.deleted, 1, 'the unused round goes');
   assert.equal(countOf(db, 'rounds', 1), 0, 'its rounds row is gone');
   assert.deepEqual(Object.fromEntries(BOOKKEEPING.map((t) => [t, countOf(db, t, 1)])), Object.fromEntries(BOOKKEEPING.map((t) => [t, 0])),
-    'no row of the unused round is left in the 8 tables');
+    'no row of the unused round is left in them');
   assert.equal(countOf(db, 'rounds', 2), 1, 'the used round stays');
   for (const t of BOOKKEEPING) assert.equal(countOf(db, t, 2), 1, `${t} of the used round stays`);
 });
