@@ -473,7 +473,7 @@ export function createDayDuty(o) {
     const dayRound = !!tpl && tpl.kind === DUTY_KIND.DAY;
     const tableFields = dayRound ? tpl.stakesSat.map((k) => ({ donationSetId: base.donationSetId, federationId: fromHex(postFeds[0]), stakeMsat: BigInt(k) * 1000n }))
       : tpl ? tpl.stakesSat.flatMap((k) => per({ stakeMsat: BigInt(k) * 1000n })) : game === 'rps' ? [...per({}), ...per({})] : per({});
-    const kind = { ...creator, fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
+    const kind = { ...creator, ...(upgrade ? { upgrade: true } : {}), fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
       base, ...(game === 'updown' || (tpl && base.marketTerms) ? { stakeExpiryFor: (t) => { const n = marketExpiryBlocks(t, base.marketTerms); if (!n.ok) throw new Error(n.why); return n.blocks; } } : {}) };
     const gridAsk = (withHosting) => openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker, ...(withHosting && hostingOut ? [hostingOut] : [])], waitBeacon: false,
       slots: times.slots, windowMs: BigInt(shape.periodMs), entryAfterStartMs: BigInt(shape.entryAfterStartMs), firstCloseMs: BigInt(times.firstStartMs + shape.entryAfterStartMs) });
@@ -788,6 +788,8 @@ export function createDayDuty(o) {
     // the game's client (04a7a92e: 41, Orange Pill Run v3 speaks up to 40) is no late day of the game - a replacement may be posted
     let p = null;
     if (typeof o.dayPlayable === 'function') { try { p = await o.dayPlayable(named.dayStartMs); } catch (e) { p = { why: e.message }; } }
+    // THE OPERATOR NAMES THE DAY'S ROUND DEAD (kanban #5856, ARENA_DUTY_LATE_DAY_DEAD, duty-guard.js lateDayDeadSetting): not playable, whatever was read
+    if ([].concat(o.lateDayDead || []).includes(named.dayStartMs)) p = { playable: false, why: 'the operator names its day round dead (unseated at its start)', unplayable: p && Array.isArray(p.unplayable) ? p.unplayable : [] };
     const dead = new Set(p && Array.isArray(p.unplayable) ? p.unplayable.map((x) => String(x).toLowerCase()) : []);
     const counts = (series) => !(Array.isArray(series) && series.length && series.every((x) => dead.has(String(x).toLowerCase())));
     if (keptOf(slot).some((k) => k.late && counts(k.series))) return;

@@ -1,0 +1,82 @@
+# Tick Tock Next Block: regression list (kanban #5994)
+
+Every fault seen on Tick Tock Next Block that has a card on the board, one line each: the card, what the player
+(or the play test, a devnet proof or a seat) saw, the cause, the commit on the 2.0 line that names the
+card, and ONE small repeatable check. Rule: CLAUDE.md, "A game version is tested bug by bug" - before a
+version of this game is built, every check below is green against the candidate source, and every
+MISSING line gets its own check first.
+
+- "Fixed in" lists at most two commits of the 2.0 line (base `abf853f795`) whose message names the card.
+  "open" means the card is not done; "- (no commit on this line names the card)" means the fix landed
+  elsewhere (the game's own app package, the 1.9 line, operations) or under another card.
+- "Check" is a test file in this repo that names the card (in its file name or a comment), or that the
+  fix commit added. Checks were mapped, not run: green or red is measured when the list is run against a
+  candidate (one file at a time, `timeout 180`, `--test-timeout=120000`, on the test machine).
+- **MISSING** means no repeatable check was found in this repo; the note says why when known.
+
+Faults: 62. With a check: 32. MISSING: 30.
+
+| Card | What the player saw | Cause | Fixed in | Check |
+|---|---|---|---|---|
+| #435 | Lobby: 'Signer nodes did not answer in 10 s' over PLAY | Lobby reads of some seats took 7-23 s (no gzip) | 811d4b359a, 82fae74cf2 | **MISSING** |
+| #446 | Backup warning overflowed the header on a phone | Two-line warning taller than the header row | 4a4067fc6f | **MISSING** |
+| #515 | Header missing balance, deposit and withdraw | Game page header built without the wallet bar | - (no commit on this line names the card) | **MISSING** |
+| #516 | Shop: second click did not return; title twice; footer missing | Shop screen layout | - (no commit on this line names the card) | **MISSING** |
+| #607 | Footer missing on the launch page (PLAY / SPECTATE) | Footer shown only while the page's own loading screen was up | 285166bac0 | `packages/arena-client/test/lobby-row-at-read.test.js` |
+| #757 | Games listed 0 open rounds although adverts were posted | Rounds posted but not seated/listed (see card) | 647f68e8a3, a18356d2ef | `packages/arena-node/test/announced-endpoints-757.test.js` |
+| #789 | Backup notice wider than the frame; header cut the frame | Layout of the loading screen and Unity lobby | 2a192d1f63, d97b0b5099 | **MISSING** |
+| #806 | Install failed: app pins do not read | Release pinned Next Block at two commits | e0f60f7f1a, 21d053874d | `packages/arena-node/test/app-pins-agree-806.test.js` |
+| #827 | Lock return shown as a block height; no join countdown; small result text | Lobby texts | e645d4881a, 6084a0a798 | `packages/arena-client/test/page-lock.test.js` |
+| #828 | Two trucks of one round started in the same bay | spawnBay ignored the player slot | 7743e56132, 583a1baf32 | `packages/arena-client/test/world-slot.test.js` |
+| #915 | Tile showed 0 rounds after the seats hosted a new version | Tile counted only the old version | e67f525cb6 | **MISSING** |
+| #962 | Truck drove through grey tanks | Wrecks are drawn with the tank model but are not solid | - (no commit on this line names the card) | **MISSING** (open) |
+| #968 | Spectator zoom-out showed only grey | No background behind the world | b2d0c1127b | **MISSING** |
+| #977 | Paid run: 'socket did not open', run not reaching the signer nodes | Seat host overloaded during a roll | - (no commit on this line names the card) | **MISSING** |
+| #1123 | Release test tool could not play a version; a stop after the deposit lost it | Tool lacked the version's core; keys written too late | fd61d54e4e | **MISSING** |
+| #1461 | Feedback link outside the game opened Next Block behind the dialog | ?feedback= read as a lobby link | b6463c3306, 2afa72f234 | **MISSING** |
+| #1467 | Any unknown address parameter opened Next Block | Every non-view parameter read as a lobby link | 2afa72f234 | **MISSING** |
+| #1483 | After Join the countdown sometimes did not appear, only lock messages | Join wait line not shown during the stake exchange | 707be38b49, 04b8074822 | `packages/arena-client/test/exchange-offers-1483.test.js`<br>`packages/arena-client/test/join-wait-line-1483.test.js` |
+| #2764 | Without WebGL only 'Your browser does not support WebGL.' | No help text | e54bb38632 | `packages/arena-client/test/no-webgl-help-2764.test.js` |
+| #2887 | No exit during PLAY | Unity app had no leave control | fa03581f30 | **MISSING** (Unity app; no check in this repo) |
+| #2896 | Tooltips used decimal commas while tiles used points | Locale number format in the app | fa03581f30 | **MISSING** (Unity app; no check in this repo) |
+| #2897 | Bottom bar said '1 parcels' | No singular | fa03581f30 | **MISSING** (Unity app; no check in this repo) |
+| #2898 | No result screen after a paid round; balance changed silently | App showed no result | fa03581f30 | **MISSING** (Unity app; no check in this repo) |
+| #2911 | 17 of 24 spawn bays earned exposure from the start | Score apron measured from one fixed bay for every truck | 143e0dc453, e64b71c5cb | **MISSING** (core score test lives with the game package, not in this repo) |
+| #2940 | Next paid rounds joined without saying each one costs the stake again | Auto-next-round text | c5e0acca53 | `packages/arena-client/test/next-round.test.js` |
+| #2943 | Cargo never counted while the run did not reach the signer nodes | Run delivery failed silently; some seats silent | ae39dcb91e | **MISSING** |
+| #2945 | Seats held different end states for one round (FAILED vs VOID) | A short transcript at one seat | open | **MISSING** |
+| #2974 | Some seats served one game fewer (a version missing) | Seats not restarted onto the new version | - (no commit on this line names the card) | **MISSING** |
+| #2979 | First PLAY refused 'no proven endpoint / not on this round committee' | PLAY joined a stale pick (see #3035) | open | **MISSING** |
+| #3035 | PLAY joined a closing round, not the one shown: 'too late for this round' | App joined the last polled pick, not the shown one | open | **MISSING** (Unity app fix; no check in this repo) |
+| #3085 | A version never reached outside nodes | Plugin store packed a tree core as one file | caff57c6e3 | `packages/arena-node/test/plugin-tree-core-3085.test.js` |
+| #3380 | No Next Block rounds on testnet | Duty poster fell back to a built-in template (config zero); seats refused every series | 81a0b34abd, 3ad461601e | `packages/arena-node/test/duty-nextblock-config-3380.test.js` |
+| #3535 | The page refused its own Next Block core | Template cores differ from the app's bytes in comments | 36a9f7b529, 390f30fa8b | `packages/arena-client/test/page-core-v5.test.js` |
+| #3669 | Paid joins refused (census mismatch) | Posted census counted a bond template the client refuses | 95ace187f7, 35e56ce845 | `packages/arena-node/test/census-v1-rule-from-3669.test.js` |
+| #3699 | Shop Buy active while no paid round was listed; the buy could only fail | Buy not tied to a listed paid round | cd5ada7799 | `packages/arena-client/test/shop-paid-round-3699.test.js` |
+| #3702 | Leaderboard: 'No node answered'; windows contradicted | Season digests differed per seat | 22c5c3ae42, 8cc0fb2b60 | `packages/arena-node/test/season-many-versions-3702.test.js`<br>`packages/arena-node/test/season-page-again-3702.test.js` |
+| #3703 | Load stall said '(0%)' while the bar showed ~60 % | Message read Unity's percent, bar drew the boot step | 15a99ddddf | `packages/arena-client/test/page-load-stall.test.js` |
+| #3790 | 'Withdrawal open in another tab' with no other tab; buttons stuck | Stale other-tab round claim never expired | bf9de03d19 | `packages/arena-client/test/page-round-claim-3790.test.js` |
+| #3805 | 100 sat stake came back as 94 sat with no word before PLAY | Fees not disclosed | 1dd4d769ce | `packages/arena-client/test/page-stake-fees-3805.test.js` |
+| #3903 | Devnet: auditors objected to every honest price round | Replay judged the price front wrongly | f7faa708a0, 29e1081d9e | `packages/arena-node/test/wf1489-price-front-cutover-3903.test.js`<br>`packages/arena-node/test/wf1489-price-front-objection-3903.test.js` |
+| #4030 | Every result signed with front SIM/FLAT | frontOfRun read transcript.batches, which the canonical transcript does not carry | - (no commit on this line names the card) | `packages/arena-node/test/wf1489-price-front-cutover-3903.test.js` |
+| #4476 | A day posted at an old version was refused by every seat (no rounds 00:00-02:57Z) | Written-version check asked inForce on a contract with no round id | db6aade781 | `packages/arena-node/test/duty-inforce-built-4189.test.js` |
+| #4503 | Hosted version loaded a page missing from the bundle (404) | Legacy page path for a non-in-game version | fd5e4e2eaa, 07621706c4 | `packages/arena-client/test/hosted-lobby-4503.test.js` |
+| #4593 | Rounds not seated under load | Members signed different seatings | 39cc90bf2b, 7f0c77a33c | `packages/arena-node/test/seating-checkin-resign-4593.test.js`<br>`packages/arena-node/test/seating-split-4593.test.js` |
+| #4708 | Play refused: 'this page carries no such core' | Page looked for an in-page core for a hosted round | 1c78ad319d, 7f0c77a33c | `packages/arena-client/test/frame-node-hint-4708.test.js`<br>`packages/arena-client/test/header-sources-4708.test.js` |
+| #4902 | Free round: seats refused the session; client call blocked | Hosted shell blocked the seat door; door not proven | d436390d88, 8e319c36eb | `packages/arena-client/test/handoff-doors-4902.test.js`<br>`packages/arena-node/test/hosted-nextblock-proven-door-4902.test.js` |
+| #5119 | Paid: the play page never opened | Paid join path of the hosted client (see card) | 61ca2a88db, fc2baf3380 | `packages/arena-client/test/nb-paid-join-5119.test.js` |
+| #5150 | Perfect runs of two versions earned no badge | Badge list lacked those game ids | - (no commit on this line names the card) | **MISSING** on this line (badge fix on another branch) |
+| #5173 | Paid: the stake arrived after the entry closed | Move took 69 s | open | **MISSING** (open) |
+| #5204 | Paid rounds open but no seated game node | Seating relay split under load | 4c30cefeaf | `packages/arena-node/test/seating-reach-split-5204.test.js` |
+| #5366 | Daily play test: deposit after entry close | Fresh wallet's first lock slower than the round's time left (see #5369) | open | `packages/arena-client/test/nb-first-play-retry-5369.test.js` |
+| #5369 | First PLAY of a fresh wallet refused (entry closed before the deposit) | Page picked a round with too little time for a first lock | f2ec7d6963, 0cc44fe97a | `packages/arena-client/test/nb-first-play-retry-5369.test.js` |
+| #5538 | Devnet: 'an http:// node from an https:// page' | Session door dialled the endpoint of the bond's creation, not its advert update | 6782f8a246, 488a6a86d7 | `packages/arena-client/test/native-bond-update-endpoint-5538.test.js` |
+| #5933 | Session blocked by the play page CSP | Same as #5538 (duplicate) | 488a6a86d7 | `packages/arena-client/test/native-bond-update-endpoint-5538.test.js` |
+| #5945 | Protocol-42 version: 'the seats refused the session: Failed to fetch' | Signed client carries the old seat door (before #5538) | open (door fixed in 488a6a86d7; signed client still old) | **MISSING** (needs a new game version with the fixed door; no client check) |
+| #5947 | Play test passed on 'client loaded' while the browser had no WebGL | Test checked load, not play | open | **MISSING** (play test must assert play, not load) |
+| #5956 | Paid: entry refused 'publish the handout first'; player could not start | Entry sent to a drawn-but-unseated seat | 77b5d1cc30, c3fc401077 | `packages/arena-client/test/entry-seated-home-5956.test.js` |
+| #5957 | Stake return reads failed in the browser (CORS) | GET /refused-lock has no CORS header | open | **MISSING** (open) |
+| #5968 | Hosted entry shortly before the start was FORFEIT | Join tick 0 while the hosted game loads ~35 s | ec61d7e6ad | `packages/arena-client/test/hosted-join-lead-5968.test.js` |
+| #5970 | Client requests to one committee seat failed CORS | Seat offered under a private address | open | **MISSING** (open) |
+| #5971 | Hoster failover after the start lost the run (FORFEIT) | Failover lands past the start door | open | **MISSING** (open) |
+| #5982 | Paid FORFEIT with the entry on every seat | Client delivered no batch to any seat (see card) | open | **MISSING** (open) |

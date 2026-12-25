@@ -144,6 +144,8 @@ export function pickSheet({ market, contract = null, stakeMsat = contract ? cont
 // called with { entryId, entries } as soon as the seats answered the entry, while the locks are handed after it
 // `onSubmitted({ entryId, node })` (kanban #601): once, as soon as the first seat took the entry - the order is the player's from then on
 // `handedOut` (postHandout's `posted`): a seat's entry is posted once that seat answered its handout - one slow seat is not waited on by the others
+// `stakeLock.handForMs`: how long the background hands the locks again to a seat that has not taken them (LOCK_HAND_MS_PICK when not
+// named); a later `stakeLock.handUntilMs` still carries it on
 // `proof` (kanban #3824): the entry proof as hex - the session key's signature over entryProofDigest(entry id) - sent beside the entry to every seat
 export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries = null, onSubmitted = null, handedOut = null, proof = null }) {
   const eid = entryId(entry);
@@ -207,6 +209,8 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
       said[k.door] = { committed: tookLock.get(k.door).size, needed: nodes.length, said: r.said };
     }));
     if (tookLock.get('lock').size) seatSaw();
+    // kanban #5374: how many seats hold the stake lock now, for a caller that answers "entered" only on the seats' holding it
+    if (typeof stakeLock.onHeld === 'function') { try { stakeLock.onHeld(tookLock.get('lock').size); } catch { /* the caller's own fault */ } }
     // THE PAGE TOLD ONCE ENOUGH SEATS HOLD THE STAKE LOCK (kanban #593, playtest 2026-10-23: a market order never said so -
     // the game's client does (client.js) - so the page's lock record never named its entry: every order's stake row read
     // "not entered", and no pending note was kept for its winnings)
@@ -250,7 +254,7 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
     await Promise.all(chains);
     const took = (await entriesAll).filter((x) => x.status === 201).map((x) => x.node);
     if (refusedWhy || !took.length) return said;
-    const until = Math.max(Date.now() + LOCK_HAND_MS_PICK, Number(stakeLock.handUntilMs || 0));
+    const until = Math.max(Date.now() + (Number(stakeLock.handForMs) || LOCK_HAND_MS_PICK), Number(stakeLock.handUntilMs || 0));
     for (let pause = 1000; Date.now() < until && kinds.some((k) => tookLock.get(k.door).size < took.length); pause = Math.min(pause * 2, 15000)) {
       await new Promise((r) => setTimeout(r, pause));
       await handTo(took);

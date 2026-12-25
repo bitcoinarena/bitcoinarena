@@ -84,6 +84,37 @@ const CLOSES_KEPT = 16384;
 /** POST /presence: after this many PRESENTs of one body that do not verify, the rest is not read (kanban #4686, as #2699). */
 export const BAD_PROOFS_PER_BODY = 8;
 
+/**
+ * A HELD ROUND OF A SERIES (kanban #1372): -> `roundOfSeries(sidHex)`, the first stored round of the series or null; the rounds' contracts
+ * read once, by rowid, as they arrive. NOT DECODED where a kept series' id stands at a kept series' place, counted from the contract's end
+ * (kanban #5530: a start decoded every stored contract here in one turn) - that row's series is known. Only a series' own creator can put
+ * another series' id there on purpose, and hides only the own one. It rests on every stored series id being the hash of its
+ * template, checked before a round is stored (series-writer.js, server.js `seriesRefusal`): so no id is a creator key someone already holds.
+ */
+export function seriesFirstRounds(db, { decode = decodeRoundContract } = {}) {
+  const rounds = new Map(), places = new Set(); let lastRow = 0;
+  const kept = (b) => {
+    for (const back of places) if (b.length >= back && rounds.has(b.toString('hex', b.length - back, b.length - back + 32))) return true;
+    return false;
+  };
+  return (sidHex) => {
+    if (!rounds.has(sidHex)) {
+      for (const r of roundsAfter(db, 'rowid, round_id, contract', lastRow)   /* kanban #3904: a page at a time */) {
+        lastRow = r.rowid;
+        try {
+          const bytes = Buffer.from(r.contract.buffer, r.contract.byteOffset, r.contract.length);
+          if (kept(bytes)) continue;
+          const c = decode(new Uint8Array(r.contract));
+          if (!(c.seriesId instanceof Uint8Array) || rounds.has(toHex(c.seriesId))) continue;
+          rounds.set(toHex(c.seriesId), new Uint8Array(r.round_id));
+          places.add(bytes.length - bytes.lastIndexOf(c.seriesId));
+        } catch { /* not a round */ }
+      }
+    }
+    return rounds.get(sidHex) || null;
+  };
+}
+
 export function presenceBook({ round, roster, verify, log = () => {}, closeOfRound = null, rootOfRound = null, slotsOfRound = null, creatorOf = null, manifestOf = null }) {
   // `closeOfRound(rid)`: a round's seating close (bigint) or null; `rootOfRound(rid)`: its census root (hex); `slotsOfRound(rid, role)`:
   // its seats - read off its stored contract unless handed in; `creatorOf(rid, contract)`: the creator's signature this seat holds of a
@@ -122,6 +153,11 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   // counted as "seen" there and refused, for good, a census root the others served. Only one this seat held before its seating's close counts as seen.
   for (const t of ['presence_proofs', 'seat_presents'])
     if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'received_ms')) db.exec(`ALTER TABLE ${t} ADD COLUMN received_ms INTEGER`);
+  // THE WINDOW READS GO BY close_ms (kanban #5165, from #5163): presentsIn and proofsOf ask both tables for a window of seating closes, and
+  // with no index on close_ms each pass scanned them whole (~32 % of a seat's sqlite time). The index carries the columns presentsIn reads,
+  // so its hot pass is answered from the index alone; proofsOf finds its rows by it. Made at start, also on a store from before it.
+  db.exec('CREATE INDEX IF NOT EXISTS presence_proofs_by_close ON presence_proofs (close_ms, received_ms, node, role, round_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS hb_beats_by_close ON hb_beats (close_ms, node)');
   const nowMs = () => (typeof round.now === 'function' ? Number(round.now()) : Date.now());
 
   // EACH STORED ROUND'S SEATING CLOSE, read once: null for a round that seats nothing of its own (a table's later rounds)
@@ -129,6 +165,10 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   let pinned = new Set();   // kanban #4890: the hex ids the last roundsIn walked - kept when the remembered answers are trimmed
   const roots = new Map();
   const contracts = new Map();
+  // ONE OBJECT PER EQUAL VALUE, AS THE ROUND'S OWN KEPT CONTRACTS (kanban #5527, #927): the window walk keeps the decoded contracts of
+  // every round of the last four days (~18,000+ pinned, #4890), each with its own copies of the network id, config hash, census root and
+  // node keys - the store's interner shares them, as Round.contractOf does for the open rounds
+  const shared = (c) => (c && round.interner && typeof round.interner.share === 'function' ? round.interner.share(c) : c);
   const closeOf = (rid) => {
     const h = toHex(rid);
     if (closes.has(h)) return closes.get(h);
@@ -142,7 +182,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     const row = round.get(rid);
     if (row) {
       try {
-        const c = decodeRoundContract(new Uint8Array(row.contract));
+        const c = shared(decodeRoundContract(new Uint8Array(row.contract)));
         contracts.set(h, c);
         const anchor = tableAnchorOf(c);
         if (typeof c.startTimeMs === 'bigint' && !(anchor && !anchor.first)) got = seatingCloseMs(c);
@@ -220,7 +260,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     if (contracts.has(h)) return contracts.get(h);
     let c = null;
     const row = round.get(rid);
-    if (row) { try { c = decodeRoundContract(new Uint8Array(row.contract)); } catch { c = null; } }
+    if (row) { try { c = shared(decodeRoundContract(new Uint8Array(row.contract))); } catch { c = null; } }
     if (contracts.size >= CLOSES_KEPT + pinned.size) for (const k of contracts.keys()) if (!pinned.has(k)) contracts.delete(k);   // kanban #4890: bounded too
     contracts.set(h, c);
     return c;
@@ -229,6 +269,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     let view; try { view = roster.chainFor ? roster.chainFor({ contract: c, roundIdBytes: rid }) : null; } catch { view = null; }
     return view && Array.isArray(view.blocks) && !view.pending ? view : null;
   };
+  const roundOfSeries = seriesFirstRounds(db);
   const publicationPayloadOf = (rid, c) => toHex(c.seriesId instanceof Uint8Array ? seriesPublicationPayload(c.seriesId) : publicationPayload(rid));
   /**
    * IS THIS ROUND A DUTY POSTING'S (§5A.3, kanban #727; presence.js `dutyOf`): its publication - its series' for a series round - is a
@@ -236,17 +277,6 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
    * round stands by duty.js dutyRoundStands over its census as its root commits. { ok, rank } / { ok: false, why }; null while this seat
    * cannot read it yet (no such round, no chain view, no census). A round the seat can draw (drawOf) has its publication in the view.
    */
-  // A HELD ROUND OF A SERIES (kanban #1372): the rounds' contracts read once, by rowid, as they arrive
-  const seriesRounds = new Map(); let seriesRow = 0;
-  const roundOfSeries = (sidHex) => {
-    if (!seriesRounds.has(sidHex)) {
-      for (const r of roundsAfter(db, 'rowid, round_id, contract', seriesRow)   /* kanban #3904: a page at a time */) {
-        seriesRow = r.rowid;
-        try { const c = decodeRoundContract(new Uint8Array(r.contract)); if (c.seriesId instanceof Uint8Array && !seriesRounds.has(toHex(c.seriesId))) seriesRounds.set(toHex(c.seriesId), new Uint8Array(r.round_id)); } catch { /* not a round */ }
-      }
-    }
-    return seriesRounds.get(sidHex) || null;
-  };
   // A ROUND'S FAMILY ITEMS (kanban #3970, ruling 12041): from 40 its game's family's day items, read off its manifest - this seat's hosted
   // one (`manifestOf(gameIdHex)`), else one a claim handed over (presence_manifests); below 40 none. Undefined: a 40 round whose manifest is
   // held nowhere here (asked again later).
@@ -355,10 +385,61 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     }
     return n;
   };
+  // THE ANSWERS KEPT, BY THE ID'S BYTES (kanban #5836): keyed by the id's first 30 bits (a small integer; ids are hashes), each entry holding its id,
+  // so `dutyOfId` looks a round up in a packed id list without making a hex string for each. `dutyOf` (hex) reads the same entries, and finds an
+  // entry again by the hex string it asked with first, as before. An answer is kept once judged (null - not yet - is not kept), the oldest go first.
   const dutyKept = new Map();
+  const dutyByHex = new Map();
+  let dutyKeptN = 0;
+  const DUTY_KEPT_MAX = 20000;
+  const keyAt = (b, at) => (b[at] << 22) | (b[at + 1] << 14) | (b[at + 2] << 6) | (b[at + 3] >> 2);
+  const sameId = (id, b, at, len) => {
+    if (id.length !== len) return false;
+    for (let j = 0; j < len; j++) if (id[j] !== b[at + j]) return false;
+    return true;
+  };
+  const keptAt = (b, at, len) => {
+    const list = dutyKept.get(keyAt(b, at));
+    if (list) for (const e of list) if (sameId(e.id, b, at, len)) return e;
+    return null;
+  };
+  const keep = (rid, answer) => {
+    const e = { id: rid, answer, hex: null };
+    const k = keyAt(rid, 0);
+    const list = dutyKept.get(k);
+    if (list) list.push(e); else dutyKept.set(k, [e]);
+    if (++dutyKeptN > DUTY_KEPT_MAX) {
+      const [k0, l0] = dutyKept.entries().next().value;
+      dutyKept.delete(k0); dutyKeptN -= l0.length;
+      for (const x of l0) if (x.hex !== null) dutyByHex.delete(x.hex);
+    }
+    return e;
+  };
+  /** Is the round with this hex id a duty posting's: { ok, why, rank } (dutyRoundStands), or null while it cannot be judged here. */
   const dutyOf = (ridHex) => {
-    if (dutyKept.has(ridHex)) return dutyKept.get(ridHex);
+    const h = dutyByHex.get(ridHex);
+    if (h) return h.answer;
     let rid; try { rid = fromHex(ridHex); } catch { return { ok: false, why: 'that is no round id' }; }
+    let e = keptAt(rid, 0, rid.length);
+    if (!e) {
+      const answer = judgeDuty(rid);
+      if (answer === null) return null;
+      e = keep(rid, answer);
+    }
+    if (e.hex === null) { e.hex = ridHex; dutyByHex.set(ridHex, e); }
+    return e.answer;
+  };
+  /** The same answer as `dutyOf` for the 32-byte round id at `at` of `bytes` (a Buffer or Uint8Array), without a hex string (kanban #5836). */
+  const dutyOfId = (bytes, at = 0) => {
+    const e = keptAt(bytes, at, 32);
+    if (e) return e.answer;
+    // a plain copy of its own: what is kept never holds a view into the caller's buffer
+    const rid = Uint8Array.from(bytes.subarray(at, at + 32));
+    const answer = judgeDuty(rid);
+    if (answer !== null) keep(rid, answer);
+    return answer;
+  };
+  const judgeDuty = (rid) => {
     const c = contractOf(rid);
     if (!c) return null;
     const view = viewOf(rid, c);
@@ -385,8 +466,6 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
       answer = dutyRoundStands({ contract: c, marker, orderEntries: census.entries, sw: TAG_SWITCH[networkOf(c.networkId)] || null,
         primaryConfirmed: marker.emergency ? !!primaryIn(view, marker) : null });
     }
-    dutyKept.set(ridHex, answer);
-    if (dutyKept.size > 20000) dutyKept.delete(dutyKept.keys().next().value);
     return answer;
   };
   /** A round's publication (its series' for a series round) with its merkle branch, for a client to prove: { transaction, branch, position } or null. */
@@ -488,7 +567,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
       for (const r of db.prepare('SELECT node, role, received_ms FROM seat_presents WHERE round_id = ?').all(rid))
         if ((r.received_ms === null || close === null || Number(r.received_ms) <= Number(close)) && !wasDrawn(ridHex, r.role, r.node)) seen.add(r.node); }
     for (const r of db.prepare('SELECT node, round_id, role FROM presence_proofs WHERE close_ms > ? AND close_ms <= ? AND (received_ms IS NULL OR received_ms <= close_ms)').all(Number(w.fromMs), Number(w.toMs)))
-      if (!wasDrawn(toHex(new Uint8Array(r.round_id)), r.role, r.node)) seen.add(r.node);
+      if (!wasDrawn(toHex(r.round_id instanceof Uint8Array ? r.round_id : new Uint8Array(r.round_id)), r.role, r.node)) seen.add(r.node);   // kanban #5169: no copy per row
     // a HEARTBEAT this seat held as a member, in time for its slot (heartbeat-agent.js takes none after the close)
     for (const r of db.prepare('SELECT node FROM hb_beats WHERE close_ms > ? AND close_ms <= ?').all(Number(w.fromMs), Number(w.toMs))) seen.add(r.node);
     return seen;
@@ -614,6 +693,12 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   const claimsHeld = (most = 200) => db.prepare('SELECT root, claim FROM absent_claims ORDER BY kept_ms DESC LIMIT ?').all(most)
     .map((r) => { try { return { root: r.root, claim: JSON.parse(r.claim) }; } catch { return null; } }).filter(Boolean);
   const parsed = (r) => { try { return JSON.parse(r.claim); } catch { return null; } };
+  // WHETHER ANY CLAIM HELD NAMES THE WATCHED KEY: standClaim and keepClaim write every row claimFor reads, so the two tables are searched once
+  // and each write says so itself. It only turns true: after a dropped offer the walk runs and finds nothing. The whole `node` field is
+  // searched for - a certificate inside a claim holds the keys of seats no claim names.
+  let watched = null, watchedNamed = false;
+  const nodeField = (key) => `"node":"${key}"`;
+  const noteNamed = (text) => { if (watched !== null && !watchedNamed && text.includes(nodeField(watched))) watchedNamed = true; };
   /** The claim for a census root (hex): the one that stood here, else the newest offered - { claims, certs } - or null. */
   const claimFor = (rootHex) => {
     const root = String(rootHex).toLowerCase();
@@ -649,7 +734,9 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   const standClaim = (rootHex, claim) => {
     const root = String(rootHex).toLowerCase();
     if (!HEX64.test(root) || !claim || !Array.isArray(claim.claims)) return false;
-    db.prepare('INSERT OR REPLACE INTO absent_claims (root, claim, kept_ms) VALUES (?, ?, ?)').run(root, JSON.stringify(claim), Date.now());
+    const text = JSON.stringify(claim);
+    db.prepare('INSERT OR REPLACE INTO absent_claims (root, claim, kept_ms) VALUES (?, ?, ?)').run(root, text, Date.now());
+    noteNamed(text);
     return true;
   };
   /**
@@ -666,6 +753,23 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   // kanban #4576: one offer at most CLAIM_BYTES_MOST of JSON; all offers together at most OFFERS_MOST rows and OFFERS_BYTES_MOST bytes,
   // the newest kept. An offer pushed out is asked of the seats again (server.js askClaims, once a minute while no claim stood for its root)
   const CLAIM_BYTES_MOST = 4 * 1024 * 1024, OFFERS_MOST = 1024, OFFERS_BYTES_MOST = 64 * 1024 * 1024;
+  // THE ROOTS OF THE ROUNDS THIS SEAT HOLDS (kanban #5388): read off the stored rounds (as roundsIn does), at most every HELD_ROOTS_MS
+  // (sooner when an offer names a root not among them, at most every HELD_ROOTS_MISS_MS), so a flood of invented roots costs no extra walk
+  const HELD_ROOTS_MS = 30000, HELD_ROOTS_MISS_MS = 5000;
+  let heldRootsSet = new Set(), heldRootsAt = -Infinity;
+  const heldRoots = (want = null) => {
+    const now = nowMs();
+    const age = now - heldRootsAt;
+    if (age >= HELD_ROOTS_MS || (want && !heldRootsSet.has(want) && age >= HELD_ROOTS_MISS_MS)) {
+      const next = new Set();
+      for (const r of db.prepare('SELECT round_id FROM rounds WHERE opened_ms > ?').all(now - STORED_LEAD_MS)) {
+        const root = rootOf(new Uint8Array(r.round_id));
+        if (root) next.add(String(root).toLowerCase());
+      }
+      heldRootsSet = next; heldRootsAt = now;
+    }
+    return heldRootsSet;
+  };
   /** Keep a claim for a root: well formed (the root decides whether it is the census's; the check decides whether it stands). */
   function keepClaim(rootHex, claim) {
     const root = String(rootHex || '').toLowerCase();
@@ -723,9 +827,15 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     if (!held && db.prepare('SELECT COUNT(*) AS n FROM absent_offers WHERE root = ?').get(root).n >= OFFERS_PER_ROOT)
       return { ok: false, full: true, root, kept, why: `${OFFERS_PER_ROOT} offers are held for that root; a later one does not replace them` };
     db.prepare('INSERT OR IGNORE INTO absent_offers (root, digest, claim, kept_ms, size) VALUES (?, ?, ?, ?, ?)').run(root, digest, text, Date.now(), text.length);
+    noteNamed(text);
     // kanban #4576: the bound across roots - past OFFERS_MOST rows or OFFERS_BYTES_MOST bytes the oldest go
+    // ONLY OFFERS FOR ROOTS NO HELD ROUND NAMES ARE PUSHED OUT (kanban #5388, audit wf1489 r41 census 1): the bound counted every root, so a
+    // stranger posting 1024+ junk offers under invented roots pushed out the posting node's real claim for a live round's census root (the
+    // #4791 per-root cap does not help across roots) and absentCensus kept answering "not yet". Offers for a held round's root are bounded
+    // by the rounds held (OFFERS_PER_ROOT each) and stay; the bound applies to the rest
+    const heldList = JSON.stringify([...heldRoots(root)]);
     db.prepare(`DELETE FROM absent_offers WHERE rowid IN (SELECT rowid FROM (SELECT rowid, ROW_NUMBER() OVER w AS n, SUM(COALESCE(size, 0)) OVER w AS total
-      FROM absent_offers WINDOW w AS (ORDER BY kept_ms DESC, rowid DESC)) WHERE n > ${OFFERS_MOST} OR total > ${OFFERS_BYTES_MOST})`).run();
+      FROM absent_offers WHERE root NOT IN (SELECT value FROM json_each(?)) WINDOW w AS (ORDER BY kept_ms DESC, rowid DESC)) WHERE n > ${OFFERS_MOST} OR total > ${OFFERS_BYTES_MOST})`).run(heldList);
     return { ok: true, root, digest, kept, nodes: clean.length, certs: Object.keys(certs).length, ...(stalled.length ? { stalled: stalled.length } : {}) };
   }
 
@@ -741,6 +851,12 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   function roundsToReturn(me, nowMs, ahead = 60000n) {
     const now = BigInt(nowMs), meHex = String(me).toLowerCase();
     const out = [];
+    // NO ROUND CAN NAME A KEY NO CLAIM NAMES: nothing to walk. The first call for a key walks whatever the tables hold, so the rounds stored
+    // before a start are read here as before; a round stored later is read by the first caller that needs it.
+    if (watched !== meHex) {
+      watchedNamed = !!db.prepare('SELECT 1 FROM absent_claims WHERE instr(claim, ?1) UNION ALL SELECT 1 FROM absent_offers WHERE instr(claim, ?1) LIMIT 1').get(nodeField(meHex));
+      watched = db.isTransaction ? null : meHex;   // what a rollback may take back is not remembered: the next call searches again
+    } else if (!watchedNamed) return out;
     const w = { fromMs: now, toMs: now + ahead };
     for (const rid of roundsIn(w)) {
       const root = rootOf(rid);
@@ -750,6 +866,6 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     return out;
   }
 
-  return { seatingsIn, seenIn, presentsIn, proofsOf, certsOf, takeProof, takeCert, absentForPosting, claimFor, stoodClaimFor, claimsFor, stoodFor, standClaim, keepClaim, dropOffer, check, drawOf, dutyOf, heldCert,
+  return { seatingsIn, seenIn, presentsIn, proofsOf, certsOf, takeProof, takeCert, absentForPosting, claimFor, stoodClaimFor, claimsFor, stoodFor, standClaim, keepClaim, dropOffer, check, drawOf, dutyOf, dutyOfId, heldCert,
     publicationProofOf, primaryProofOf, creatorSignatureOf, roundsToReturn, claimsHeld, manifestHexOf, takeManifest };
 }

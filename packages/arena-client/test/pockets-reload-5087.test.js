@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5087: the frame's pockets kept over a reload - round, amount, state, ticket, paid, close; never notes; a day past close dropped
 import test from 'node:test';
 import assert from 'node:assert/strict';

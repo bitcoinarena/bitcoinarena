@@ -54,8 +54,8 @@ test('#4887 the login page: NWC at sign-in and create, the login remembered and 
   assert.match(js, /await rememberLogin\(rememberKv, \{ seed: s, nwc \}\)/);
   assert.match(js, /signed\(r\.seed, 'Signed in - remembered on this device/);
   assert.match(js, /loggingOut \? forgetLogin\(rememberKv\)/);
-  // kanban #5086: the seed and nwc go through handoverSecrets (verify-pocket.js), which keeps `...(nwc ? { nwc } : {})` outside pocket mode
-  assert.match(js, /\.\.\.handoverSecrets\(\{ pocketOn: [^)]*\), seedHex: hex\(seed\), nwc \}\), \.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText/);
+  // kanban #4895, #5086: the seed and the connection go through handoverWallet - as before with the pocket flag off, neither with it on
+  assert.match(js, /\.\.\.handoverWallet\(\{ on: pocketOn, seedHex: hex\(seed\), nwc \}\), \.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText/);
   assert.match(readFileSync(new URL('../src/verify-pocket.js', import.meta.url), 'utf8'), /return \{ seed: seedHex, \.\.\.\(nwc \? \{ nwc \} : \{\}\) \};/);
   assert.match(js, /#arena-logout=\$\{encodeURIComponent\(here\)\}/);
 });
@@ -107,7 +107,7 @@ test('#4887 a return visit with a kept node and a remembered login goes straight
 test('#4888 a wallet made on the login page gets the faucet\'s start grant in the lobby', () => {
   const js = read('../src/verify-page.js'), sw = read('../../../src/arena-ui/verify-sw.html');
   assert.match(js, /justCreated = true; signed\(s, 'Account created\.'\);/);
-  assert.match(js, /\.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText,/);
+  assert.match(js, /\.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText,/);   // kanban #4895 part 4: the welcome comes in pocket mode too, and the lobby hands it on to the main wallet (ARENA_POCKET_SWEEP('welcome'))
   assert.match(sw, /if \(handover\.welcome === true && !localStorage\.getItem\('arena\.welcome\.pending'\)\) localStorage\.setItem\('arena\.welcome\.pending', '1'\);/);
 });
 

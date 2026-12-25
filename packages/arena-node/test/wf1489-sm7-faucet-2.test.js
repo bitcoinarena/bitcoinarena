@@ -8,13 +8,11 @@
 // The real tools/faucet.mjs against a fake lncli (the #1421 harness): payinvoice runs past FAUCET_PAY_WAIT_MS with its HTLC held in flight, then FAILED.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const HASH = 'ab'.repeat(32);
 // payers: { 'rpc': { pay, state } }, changed by the test while the faucet runs; the sweep (FAUCET_SWEEP_MS) reads each payer's final word
 async function run(payers, after) {
@@ -47,14 +45,12 @@ if (a.includes('listpayments')) {
 console.log('{}');
 `);
   chmodSync(fake, 0o755);
-  const port = 20000 + Math.floor(Math.random() * 10000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_FEEDBACK_DB: join(dir, 'fb.db'),
-    FAUCET_PAYERS: Object.keys(payers).filter((k) => k !== 'destination').map((rpc) => `${dir}|${rpc}`).join(','), FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' }, stdio: 'ignore' });
+    FAUCET_PAYERS: Object.keys(payers).filter((k) => k !== 'destination').map((rpc) => `${dir}|${rpc}`).join(','), FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' });
   const book = () => { try { return JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { return {}; } };
   try {
-    for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
-    const ask = async () => (await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.9' }, body: JSON.stringify({ kind: 'welcome', account: 'cd'.repeat(32), invoice: `lntb5u1p${'q'.repeat(40)}` }) })).json();
+    const ask = async () => (await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.9' }, body: JSON.stringify({ kind: 'welcome', account: 'cd'.repeat(32), invoice: `lntb5u1p${'q'.repeat(40)}` }) })).json();
     const first = await ask();
     const before = (book().players || []).map((x) => (x.pending ? 'pending' : 'booked'));
     writeFileSync(join(dir, 'spec.json'), JSON.stringify(after));
@@ -62,7 +58,7 @@ console.log('{}');
     const rows = (book().players || []).map((x) => (x.pending ? 'pending' : 'booked'));
     const again = await ask();
     return { first: first.ok, firstPending: first.pending === true, firstAnswer: first, before, rows, again: again.ok ? 'paid again' : again.why };
-  } finally { child.kill(); }
+  } finally { child.close(); }
 }
 
 test('#1489 sm7-faucet-2: a welcome answered ok while in flight is taken off the book when it fails, and the answer never said it could be', async () => {

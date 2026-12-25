@@ -23,9 +23,11 @@ export const PEER_ROUNDS_BYTES = 8 * 1048576, PEER_ROUNDS_ROWS = 8192, PEER_HEAD
 // THE BODY AS BYTES, READ UP TO A BOUND (kanban #2018, #2052): the same chunk loop for an answer that is not text - a seat's GET /headers,
 // which the duty poster read with r.arrayBuffer() and no bound (measured: one census seat sending 256 MB was held whole and
 // 3,355,443 headers hashed in the seat's own process)
-export async function bytesUpTo(r, maxBytes) {
+// A read cut at its bound throws an error whose code is ANSWER_TOO_LARGE, so a reader can tell the cut from a failed connection
+const tooLarge = (message) => Object.assign(new Error(message), { code: 'ANSWER_TOO_LARGE' });
+export async function bytesUpTo(r, maxBytes, onBytes) {
   const said = Number(r.headers?.get?.('content-length'));
-  if (said > maxBytes) { try { await r.body?.cancel(); } catch { /* dropped */ } throw new Error(`its answer is ${said} bytes, more than ${maxBytes}`); }
+  if (said > maxBytes) { try { await r.body?.cancel(); } catch { /* dropped */ } throw tooLarge(`its answer is ${said} bytes, more than ${maxBytes}`); }
   if (!r.body) return Buffer.alloc(0);
   const reader = r.body.getReader();
   const chunks = []; let n = 0;
@@ -33,7 +35,8 @@ export async function bytesUpTo(r, maxBytes) {
     const { done, value } = await reader.read();
     if (done) break;
     n += value.length;
-    if (n > maxBytes) { reader.cancel().catch(() => {}); throw new Error(`its answer passed ${maxBytes} bytes`); }
+    if (n > maxBytes) { reader.cancel().catch(() => {}); throw tooLarge(`its answer passed ${maxBytes} bytes`); }
+    onBytes?.(n);
     chunks.push(value);
   }
   return Buffer.concat(chunks.map((x) => Buffer.from(x.buffer, x.byteOffset, x.byteLength)));
@@ -111,11 +114,13 @@ export const listedGames = (got) => {
 // is untouched, so a read that names its own bound (bytesUpTo / textUpTo / jsonUpTo with PEER_PACKAGE_BYTES, PEER_HEADERS_BYTES, ...) still
 // reads up to that. A stand-in answer with no body at all (a test's fetchFn) is handed on as it is. server.js reads every peer through it.
 export const PEER_ANSWER_BYTES = 8 * 1048576;
-export function capAnswer(r, maxBytes = PEER_ANSWER_BYTES) {
+/** How long a seat waits on a peer's answer, its body included, before it treats that peer as down for this pass. */
+export const PEER_WAIT_MS = 2500;
+export function capAnswer(r, maxBytes = PEER_ANSWER_BYTES, pace) {
   if (!r || typeof r !== 'object' || r.body === undefined) return r;
   const own = (k, v) => { try { Object.defineProperty(r, k, { value: v, configurable: true, writable: true }); } catch { /* frozen: left as is */ } };
   const clone = typeof r.clone === 'function' ? r.clone.bind(r) : null;
-  const bytes = () => bytesUpTo(r, maxBytes);
+  const bytes = () => bytesUpTo(r, maxBytes, pace?.received).finally(pace?.done);
   own('arrayBuffer', async () => { const b = await bytes(); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); });
   own('bytes', async () => new Uint8Array(await bytes()));
   own('text', async () => (await bytes()).toString('utf8'));
@@ -125,7 +130,51 @@ export function capAnswer(r, maxBytes = PEER_ANSWER_BYTES) {
   if (clone) own('clone', () => capAnswer(clone(), maxBytes));
   return r;
 }
+// A SEAT THAT STOPS SENDING IS LEFT EARLY, however long its whole answer may take (kanban #5872): the signal aborts once the time passed is
+// over `firstByteMs` plus the bytes read so far at `bytesPerSec`, once no byte came for `firstByteMs`, and at `totalMs` at the latest.
+// The time passed is read off the monotonic clock each time: a timer that runs late does not move the cutoff
+function paceOf({ firstByteMs, bytesPerSec, totalMs }) {
+  const gaveUp = new AbortController();
+  const quit = () => gaveUp.abort(new DOMException('the answer came too slowly', 'TimeoutError'));
+  const startMs = performance.now();
+  let got = 0, timer, idle;
+  const arm = () => {
+    const leftMs = Math.min(totalMs, firstByteMs + Math.floor((got * 1000) / bytesPerSec)) - (performance.now() - startMs);
+    if (leftMs <= 0) return quit();
+    timer = setTimeout(arm, Math.ceil(leftMs));
+    timer.unref();
+  };
+  const sending = () => {
+    clearTimeout(idle);
+    idle = setTimeout(quit, firstByteMs);
+    idle.unref();
+  };
+  arm();
+  return { signal: gaveUp.signal, received: (n) => { got = n; sending(); }, done: () => { clearTimeout(timer); clearTimeout(idle); } };
+}
+
 // kanban #3107, #3108: and a peer's answer is its own - a call that names no `redirect` is made with redirect: 'error' (fetch-routes.js
 // noRedirect), so a public endpoint the address book took cannot send this seat on to its own loopback or LAN service, whatever fetch
 // is underneath (the process's capped one, or Node's own where main.js did not install it)
-export const answersUpTo = (fetchFn, maxBytes = PEER_ANSWER_BYTES) => async (input, init, ...rest) => capAnswer(await fetchFn(input, noRedirect(init), ...rest), maxBytes);
+// With `floor` ({ firstByteMs, bytesPerSec, totalMs }) each call also gets paceOf's signal, beside any signal in `init`
+export const answersUpTo = (fetchFn, maxBytes = PEER_ANSWER_BYTES, floor) => async (input, init, ...rest) => {
+  const pace = floor && paceOf(floor);
+  const paced = pace ? { ...init, signal: AbortSignal.any([pace.signal, init?.signal].filter(Boolean)) } : init;
+  try { return capAnswer(await fetchFn(input, noRedirect(paced), ...rest), maxBytes, pace); }
+  catch (e) { pace?.done(); throw e; }
+};
+
+/**
+ * WHAT SOME SEAT HAS, ASKED OF `most` SEATS A CALL (kanban #6134): the first answer `ask(seat)` gives, null where none of them has it; then the next call goes on with the seats after them.
+ * Asked from the front each time, the first `most` seats of a list could keep from this one what every other would give.
+ */
+export function askInTurn(most) {
+  let from = 0;
+  return async (seats, ask) => {
+    for (let i = 0; i < Math.min(most, seats.length); i++) {
+      try { const got = await ask(seats[(from + i) % seats.length]); if (got) return got; } catch { /* the next */ }
+    }
+    from = seats.length ? (from + most) % seats.length : 0;
+    return null;
+  };
+}

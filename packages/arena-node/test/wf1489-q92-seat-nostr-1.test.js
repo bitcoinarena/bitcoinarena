@@ -10,12 +10,8 @@
 // not answered and the rest of its body is not pulled.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readStanding } from '../src/relay-standing.js';
 
-// the host relay tool's own readStanding, taken from its source (importing the tool would start a relay on its port)
-const src = readFileSync(new URL('../tools/nostr-relay.mjs', import.meta.url), 'utf8');
-const fn = src.slice(src.indexOf('export async function readStanding'), src.indexOf('\nconst refresh'));
-const readStanding = new Function(`return (${fn.replace('export ', '')});`)();
 
 const MB = 1024 * 1024;
 const BODY_MB = 64;                     // a modest stand-in for the hundreds of MB one seat can send in 30 s

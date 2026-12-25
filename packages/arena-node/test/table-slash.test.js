@@ -14,6 +14,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { sevenSignerNodes, b32, WINDOW_MS } from './window-fixture.js';
 import { testNow } from './test-clock.js';
 import { stubBitcoind } from './stub-bitcoind.js';
+import { holderDoors } from './arbiter-seats-fixture.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { arbitrationCommitmentIn } from '../../arena-protocol/src/arbitration-tx.js';
@@ -92,8 +93,9 @@ test('the service, run whole: a transaction that does not rebuild is posted as T
     writeFileSync(join(dir, 'cookie'), 'u:p');
     const bin = join(dir, 'arena-stake-lock');
     writeFileSync(bin, TOOL); chmodSync(bin, 0o755);
+    const doors = await holderDoors(w);
     const run = (state, extra = {}) => new Promise((done) => execFile(process.execPath, [new URL('../tools/arbiter.mjs', import.meta.url).pathname, '--once'],
-      { timeout: 90000, env: { ...process.env, ARENA_ARBITER_NETWORK: 'regtest', ARENA_ARBITER_SEATS: base, ARENA_BITCOIND_URL: chain.url, ARENA_BITCOIND_COOKIE: join(dir, 'cookie'), ARENA_ARBITER_PORT: '0', ARENA_ARBITER_STATE: state,
+      { timeout: 90000, env: { ...process.env, ARENA_ARBITER_NETWORK: 'regtest', ARENA_ARBITER_SEATS: `${base},${doors.bases[0]}`, ARENA_BITCOIND_URL: chain.url, ARENA_BITCOIND_COOKIE: join(dir, 'cookie'), ARENA_ARBITER_PORT: '0', ARENA_ARBITER_STATE: state,
         ARENA_ARBITER_LOOKBACK: '20', ARENA_ARBITER_PUBLISH: peerUrl, ARENA_APPS: new URL('../../nextblock/plugin/nextblock.js', import.meta.url).href, ...extra } },
       (err, out, errOut) => done({ err, out: String(out), errOut: String(errOut) })));
     try {
@@ -123,6 +125,6 @@ test('the service, run whole: a transaction that does not rebuild is posted as T
       assert.equal(toHex(tx.inputs[0].previousTxid), toHex(bond.bondTxid));
       assert.equal(toHex(arbitrationCommitmentIn(tx.outputs).proofId), guilty.id, 'OP_RETURN = H(fraud_proof) ...');
       assert.deepEqual(peer.events.map((e) => [e.event.kind, e.event.proof, e.event.offence]), [['slash', guilty.id, 'TABLE_IS_NOT_F']], ran.out);
-    } finally { await chain.close(); }
+    } finally { await chain.close(); await doors.close(); }
   } finally { await w.close(); await new Promise((r) => stub.close(r)); rmSync(dir, { recursive: true, force: true }); }
 });

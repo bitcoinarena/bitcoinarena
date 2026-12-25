@@ -176,8 +176,10 @@ export const GHOST_RUNS_KEEP = 1024;
 export const GHOST_IDLE_MS = 30000;
 
 export class Ghosts {
-  constructor(round, { randomnessFor = () => undefined, limit = GHOST_SUBSCRIPTIONS, plugins = [], now = Date.now } = {}) {
+  constructor(round, { randomnessFor = () => undefined, limit = GHOST_SUBSCRIPTIONS, plugins = [], now = Date.now, runsKeep = GHOST_RUNS_KEEP } = {}) {
     this.round = round;
+    // kanban #5839: how many warm runs are kept (GHOST_RUNS_KEEP); a test passes a small number so it need not drive 1,030 trucks
+    this.runsKeep = runsKeep;
     this.now = now;
     // THE GAMES THIS NODE HOSTS (M3 R1): a round's picture is drawn by the core its game installed, or not at
     // all - and only by a core whose adapter draws one (`picture` is a game's optional extra).
@@ -260,7 +262,7 @@ export class Ghosts {
    * drivers than GHOST_RUNS_KEEP every picture of every one of them did, round robin.
    */
   #makeRoom(key) {
-    if (this.runs.size < GHOST_RUNS_KEEP) return true;
+    if (this.runs.size < this.runsKeep) return true;
     const mark = `${this.finished}:${this.round?.closeSeq ?? 0}`;
     if (this.noRoomAt !== mark && this.#letGoOver()) return true;
     // NONE IS OVER (kanban #2374/#2379). The look for an over one is not repeated until a run ends or a round closes; the
@@ -371,7 +373,7 @@ export class Ghosts {
       return { ok: false, why: `${core.game || core.name} draws no picture, so its runs have no ghost` };
     // NO ROOM, NO NEW WARM RUN (kanban #2316): the runs held are all still being driven, and none of them is let go for this one
     if (!this.#makeRoom(key))
-      return { ok: false, why: `this seat already keeps ${GHOST_RUNS_KEEP} trucks of open rounds warm, so that one is not pictured until one of them ends or stops being driven` };
+      return { ok: false, why: `this seat already keeps ${this.runsKeep} trucks of open rounds warm, so that one is not pictured until one of them ends or stops being driven` };
     const made = new RunInProgress(entry, {
       core,
       roundRandomness: this.#randomnessOf(roundIdBytes, entry, entryIdBytes),
@@ -379,7 +381,7 @@ export class Ghosts {
     // A DRIVER WHO CAME BACK after the run was let go as idle (kanban #2374/#2379): kept until idle for GHOST_IDLE_MS
     if (this.back.delete(key)) made.cameBack = true;
     this.runs.set(key, made);
-    while (this.runs.size > GHOST_RUNS_KEEP) this.#letGo(this.runs.keys().next().value);
+    while (this.runs.size > this.runsKeep) this.#letGo(this.runs.keys().next().value);
     return made;
   }
 

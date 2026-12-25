@@ -14,7 +14,7 @@
 //     a fork re-affirmation ("ARN" 'F', reaffirm.js), so the kind byte keeps them apart. 77 bytes, inside the 80-byte limit
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex, fromHex } from './hash.js';
-import { TAG, PROTOCOL_VERSION, TYPE_CONFIG_PROPOSAL } from './constants.js';
+import { TAG, PROTOCOL_VERSION, TYPE_CONFIG_PROPOSAL, HELD_FIXES_VERSION } from './constants.js';
 import { decodeHostList, hostListProblem } from './market-check.js';
 
 // SOURCES (kanban #921, the owner 2026-10-31: "Mach einen Prozess mit votings von bonded nodes die eine whitelist führen"): the hosts a market may read. Its "config" is the
@@ -68,11 +68,23 @@ export const minDecideDepthOf = (schedule) => (schedule === SCHEDULES.regtest ? 
  *                        depth 1, cooldown 0). SET IT AT THE 2.0 ROLL to the first height the rolled seats count under.
  */
 export const BALLOT_DEPTH_HEIGHT = Object.freeze({ mainnet: 0, regtest: 0, testnet4: Number.POSITIVE_INFINITY });
+/**
+ * ON THE 2.0 LINE THE #1196 RULE COMES WITH A VERSION, NOT A HEIGHT (spec ruling #5242 Q1 / #1202, 2026-12-17; §27A.10 point 4: no compiled
+ * height switches a rule): a proposal published where protocol 42 is in force (version-in-force.js, read off the census at its publication
+ * height) is under the rule on every network - one activation with the rest of 42, page bundle and seats together. BALLOT_DEPTH_HEIGHT above
+ * stays as it was: mainnet and regtest from their first block, testnet4's Infinity only as 1.9 history for proposals below 40.
+ */
+export const BALLOT_DEPTH_VERSION = HELD_FIXES_VERSION;
 /** The old rule's (before BALLOT_DEPTH_HEIGHT) repeal and host-removal cooldown, and its fewest confirmations. */
 export const LEGACY_REPEAL_COOLDOWN = 0;
 export const LEGACY_DECIDE_DEPTH = 1;
-/** Is a proposal published at `publishedAt` under the #1196 rule, on a network whose BALLOT_DEPTH_HEIGHT is `depthHeight`. */
-export const underDepthRule = (publishedAt, depthHeight = 0) => Number(publishedAt) >= Number(depthHeight);
+/**
+ * Is a proposal published at `publishedAt` under the #1196 rule, on a network whose BALLOT_DEPTH_HEIGHT is `depthHeight`, with
+ * `versionAtPublication` the protocol version in force at that height (null: none, or not asked): at or after the height, or 42 in force.
+ */
+export const underDepthRule = (publishedAt, depthHeight = 0, versionAtPublication = null) => Number(publishedAt) >= Number(depthHeight)
+  || (versionAtPublication !== null && versionAtPublication !== undefined && Number.isInteger(Number(versionAtPublication))
+    && Number(versionAtPublication) >= BALLOT_DEPTH_VERSION);
 /**
  * Is `p` a repeal (§27A.7.6, RULED 2026-11-07 kanban #1335/#1307): its config byte-identical to the config in force's DIRECT PARENT - `history`
  * the configs that were live, [{ config, since }], the last one in force - and published within one normal cycle (REPEAL_WINDOW_BLOCKS) of the
@@ -213,7 +225,7 @@ export function proposalId(p) {
  * the height it was published at, and its deposit within the cap - at most bond_min of the lowest bracket over 100.
  */
 export function proposalStands(p, { publishedAt, depositSats, lowestBondMinSats, schedule = SCHEDULES.mainnet, verify, history = null, repealSchedule = REPEAL_SCHEDULES.mainnet,
-  depthHeight = 0, minDecideDepth = minDecideDepthOf(schedule) }) {
+  depthHeight = 0, versionAtPublication = null, minDecideDepth = minDecideDepthOf(schedule) }) {
   try { encodeConfigProposalBody(p); } catch (e) { return { ok: false, why: e.message }; }
   // THE HASH IT NAMES IS THE HASH OF THE CONFIG IT CARRIES (27A.7.1), or nobody voted on the config it would make live
   const named = toHex(p.configHash), carried = toHex(configHashOf(p.config));
@@ -226,8 +238,9 @@ export function proposalStands(p, { publishedAt, depositSats, lowestBondMinSats,
   }
   const removal = !!history && isHostRemoval(p, history);
   const repeal = removal || (!!history && isRepeal(p, history, { publishedAt }));
-  // THE #1196 RULE (BALLOT_DEPTH_HEIGHT): a repeal's cooldown 2 from that height, 0 before it - an older proposal keeps the old rule
-  const ruled = underDepthRule(publishedAt, depthHeight);
+  // THE #1196 RULE (BALLOT_DEPTH_HEIGHT, or 42 in force at its publication, ruling #5242 Q1): a repeal's cooldown 2 under it, 0 before -
+  // an older proposal keeps the old rule
+  const ruled = underDepthRule(publishedAt, depthHeight, versionAtPublication);
   const repealCooldown = ruled ? repealSchedule.cooldown : LEGACY_REPEAL_COOLDOWN;
   const s = removal ? { review: 0, voting: Math.min(HOST_REMOVAL_VOTING, repealSchedule.voting), cooldown: repealCooldown }
     : repeal ? { ...repealSchedule, cooldown: repealCooldown } : schedule[p.class];

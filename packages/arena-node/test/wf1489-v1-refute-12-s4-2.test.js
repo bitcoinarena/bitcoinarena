@@ -59,14 +59,15 @@ test('wf1489-s4-2: two seats that missed batch k1 and one slow seat at k2 do not
     while (lagging.includes(leaderOf(k2))) k2 += 1;
     const L2 = leaderOf(k2);
     while (testNow() < (k2 + 1) * B + 20) await wait(5);
-    // ONE MORE SEAT SLOW AT k2 (the fault margin n - needed is 2: two missed k1, a third does not answer now)
-    const slow = reached.find((d) => d !== L1 && d !== L2);
+    // ONE MORE SEAT SLOW AT k2 (the fault margin n - needed is 2: two missed k1, a third does not answer now). Not k2-1's leader: unheard
+    // within k2-1's maxLag, its set may still come and k2 is SKIPPED (spec ruling 15957), not what this test is about.
+    const slow = reached.find((d) => d !== L1 && d !== L2 && !d.orderBook.leads(w.rid, k2 - 1));
     const real = L2.orderBook.fetcher;
     L2.orderBook.fetcher = (u, o) => (String(u).startsWith(base(slow)) ? Promise.reject(new Error('slow seat')) : real(u, o));
     const led = await L2.orderBook.lead(w.rid, k2);
     L2.orderBook.fetcher = real;
     const zIn = (led.orderIds || []).includes(toHex(Z.eid));
-    const facts = { needed: w.needed, signedK1: sigs.length, certK1, told: [...new Set(told)], k2: { cancels: led.cancels, heldBy: led.heldBy, of: led.of, certified: led.certified, zIn, refused: led.refused } };
+    const facts = { needed: w.needed, signedK1: sigs.length, certK1, told: [...new Set(told)], k2: { state: led.state, why: led.why, cancels: led.cancels, heldBy: led.heldBy, of: led.of, certified: led.certified, zIn, refused: led.refused } };
     console.log('  wf1489-s4-2:', JSON.stringify(facts));
     assert.equal(certK1, w.needed);
     assert.equal(led.cancels, 1, 'the honest batch k2 carries X\'s cancel');

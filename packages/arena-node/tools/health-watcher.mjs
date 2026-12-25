@@ -15,6 +15,12 @@
  *           c. today or tomorrow with no posting for an app (the seats' GET /duty: the dutyday runners are gone since #702)
  *           d. our pending transactions (GET /pending) old and not on miner C's list, or listed and still unconfirmed; the tip not moving
  *           e. the the test host's 15-min load above HW_LOAD_MAX (12)
+ *           h. each federation's guardians (HW_FEDERATIONS, kanban #6960): no session completed for 15 min, or fewer than 5 run
+ *           i. once an hour each host's swap and largest processes (HW_MEM_HOSTS, kanban #6949)
+ *           k. our timed jobs: one whose last three runs failed (live timers only, HW_TIMERS_SKIP leaves some out, kanban #6973)
+ *           l. the explorer (HW_EXPLORER_URL, kanban #6980): no entry stored while the seats hold newer ones, or its list not answering
+ *           j. once an hour each seated gateway claim at its seat: proof, e-cash, renewal (HW_CLAIMS, kanban #6969)
+ *           m. each guardian database in RAM (HW_MIRRORS, kanban #6966): its mirror on disk not written for 5 min
  *           c2. per game, today's and tomorrow's held series read by the game's pinned client, the first round seated 30 min before its
  *              start, no grid held back and no round refused for its client (kanban #5114, tools/health-watcher-playable.mjs)
  *           g. our Lightning gateways (HW_GATEWAYS, kanban #2773): each one's payment log and balance judged by src/gateway-loss.js -
@@ -23,6 +29,9 @@
  *              - a drop matched by the same e-cash arriving at another of ours (same federation, neighbouring readings) or announced in
  *              HW_GATEWAY_MOVES (ops/gateway-moves.json) is our own move: a plain "moved ... gw-c -> gw-b" line, not red (2026-11-21)
  *              - a receive that first netted the receiver's own open drop is matched by its whole amount; that drop is judged again (#4039)
+ *           h. a drawn round VOID with fewer attestor words than it needs, or whose words agree only by now ("signed late", #6169)
+ *              (the seats' GET /duty attestShortfalls, kanban #6095,
+ *              tools/health-watcher-shortfall.mjs): each round once, a pass's new rounds in one message, with the seats that owed a word
  *   FIX     what has a safe runbook, each behind guards and a rate limit, and rechecked on the next pass before it is ever done again:
  *           - a test host seat down two passes: restart that one unit (load1 < 12, :03-:08 of a quarter only - never across a seating,
  *             memory seat-roll-seating-window -, one seat per 10 min, the same seat once per hour; kanban #3551: never while the host is
@@ -46,10 +55,17 @@ import { pathToFileURL } from 'node:url';
 import { roundSeating, NOW_ROUNDS } from '../../../src/arena-ui/health/network.js';
 import { readGateway } from '../src/hosts.js';
 import { netMoves } from '../src/gateway-loss.js';
+import { federationsConfig, readFederations, assessFederations, federationsLine } from './health-watcher-federations.mjs';   // kanban #6960
+import { hostMemConfig, readHostMem, hostMemDue, assessHostMem, hostMemLine } from './health-watcher-hostmem.mjs';   // kanban #6949
+import { timersConfig, readTimerJobs, assessTimerJobs, timerJobsLine } from './health-watcher-timers.mjs';   // kanban #6973
+import { explorerConfig, readExplorer, assessExplorer, explorerLine } from './health-watcher-explorer.mjs';   // kanban #6980
+import { claimsConfig, readClaims, claimsDue, assessClaims, claimsLine } from './health-watcher-claims.mjs';   // kanban #6969
+import { mirrorsConfig, readMirrors, assessMirrors, mirrorsLine } from './health-watcher-mirrors.mjs';   // kanban #6966
 import { openWindows, applyPlanned, autoWindow, rollsIn } from './health-watcher-planned.mjs';
 import { botsConfig, gatherBots, botProblems, signalSend, BOT_KEYS } from './health-watcher-bots.mjs';   // kanban #3893
 import { walletConfig, readWallet, assessWallet, walletLine } from './health-watcher-wallet.mjs';   // kanban #4475
-import { playableProblems, playableLines } from './health-watcher-playable.mjs';   // kanban #5114
+import { playableProblems, refusalHint, playableLines } from './health-watcher-playable.mjs';   // kanban #5114
+import { gatherShortfalls, shortfallProblems } from './health-watcher-shortfall.mjs';   // kanban #6095
 import { pubsConfig, gatherPubs, assessPubs, pubMemTxs, doResend, doCpfp, doPublicMine, lookScript, parseLook, callsScript, parseCalls, opsPublished, esploraCalls } from './health-watcher-pubs.mjs';
 
 const H = process.env.HOME || '/home/arena';
@@ -57,6 +73,10 @@ const range = (host, from, to) => { const out = []; for (let p = from; p <= to; 
 const list = (s) => String(s || '').split(/[\s,]+/).filter(Boolean);
 
 // CONFIG: every number the watcher acts on, from the environment
+/** kanban #4886: 'tn4=<cli args>;b=<cli args>' -> [{ name, cli }]; an entry without '=' or a name is skipped */
+export const macBitcoindsConfig = (v) => String(v || '').split(';').map((x) => x.trim()).filter((x) => x.indexOf('=') > 0)
+  .map((x) => ({ name: x.slice(0, x.indexOf('=')).trim(), cli: x.slice(x.indexOf('=') + 1).trim() })).filter((m) => m.name && m.cli);
+
 export function config(env = process.env, argv = []) {
   const n = (k, d) => (env[k] != null && env[k] !== '' ? Number(env[k]) : d);
   const testHost = env.HW_HOST_SEATS ? list(env.HW_HOST_SEATS) : range('127.0.0.1', 31221, 31281);
@@ -80,8 +100,11 @@ export function config(env = process.env, argv = []) {
     restartSwapFullMemMinMb: n('HW_RESTART_SWAPFULL_MEM_MIN_MB', 4096), // the swap under 5 % free and MemAvailable under this: held
     confirm: n('HW_CONFIRM_PASSES', 2),                 // a problem counts once it is seen on this many passes in a row
     notOpenPasses: n('HW_NOT_OPEN_PASSES', 5),          // "seated, none open" alerts only after this many passes (about 15 min)
+    // kanban #757 (2026-12-18): rounds listed but none seated yet - seating is just in time (the last ~3 min), so a load spike can skip
+    // two passes; such an app alerts only after this many passes (about 9 min). Nothing listed at all still alerts after HW_CONFIRM_PASSES.
+    unseatedPasses: n('HW_UNSEATED_PASSES', 3),
     repeatMs: n('HW_REPEAT_MIN', 60) * 60000,           // the same alert again at most this often
-    seatDownAlertMs: n('HW_SEAT_DOWN_ALERT_MIN', 10) * 60000,   // kanban #2773: and a 30 s check fails too (pass)
+    seatDownAlertMs: n('HW_SEAT_DOWN_ALERT_MIN', 5) * 60000,    // kanban #2773: and a 30 s check fails too (pass); #6007: 5 min (was 10), also in a planned window
     seatRecheckMs: n('HW_SEAT_RECHECK_S', 30) * 1000,
     restartGapMs: n('HW_RESTART_GAP_MIN', 10) * 60000,  // one seat restart in this long, any seat
     restartSameMs: n('HW_RESTART_SAME_MIN', 60) * 60000,// the same seat at most once in this long
@@ -92,11 +115,20 @@ export function config(env = process.env, argv = []) {
     minercGapMs: n('HW_MINERC_GAP_MIN', 15) * 60000,
     tomorrowByHour: n('HW_TOMORROW_BY_HOUR', 18),       // tomorrow unposted after this UTC hour is a problem (rounds need ~4.5 h)
     minerc: { host: env.HW_MINERC_HOST || 'arena@192.0.2.68', dir: env.HW_MINERC_DIR || 'arena-minerC' },
+    // kanban #4886: the old host's bitcoinds the second-host guardians need, asked over the miner C ssh (HW_MINERC_HOST):
+    // HW_MAC_BITCOINDS='name=<bitcoin-cli and its args>;...' - nothing set, nothing checked
+    macBitcoinds: macBitcoindsConfig(env.HW_MAC_BITCOINDS),
     chat: { url: env.HW_CHAT_URL || 'https://seat.example.com/arenachat/api/channels/1/messages', tokenFile: env.HW_CHAT_TOKEN_FILE || `${H}/.config/blwp/arenachat-token`,
       mention: env.HW_MENTION || '@owner' },
     probeCensus: env.HW_PROBE_CENSUS !== '0',
     playtestFile: env.HW_PLAYTEST_FILE || `${H}/blwp-testnet4/ops/playtest-5112.json`,   // kanban #5112: the daily play test's last run (pushed by the test laptop)
     wallet: walletConfig(env),                          // the posting wallet's days of postings (./health-watcher-wallet.mjs, #4475)
+    federations: federationsConfig(env),                // h. the federations' guardians (./health-watcher-federations.mjs, #6960)
+    hostMem: hostMemConfig(env),                        // i. the hosts' swap and largest processes (./health-watcher-hostmem.mjs, #6949)
+    timers: timersConfig(env),                          // k. our timed jobs (./health-watcher-timers.mjs, #6973)
+    explorer: explorerConfig(env),                      // l. the explorer (./health-watcher-explorer.mjs, #6980)
+    claims: claimsConfig(env),                          // j. the seated gateway claims (./health-watcher-claims.mjs, #6969)
+    mirrors: mirrorsConfig(env),                        // m. the mirrors of the guardian databases in RAM (./health-watcher-mirrors.mjs, #6966)
     pubs: pubsConfig(env, H),
     bots: botsConfig(env),                              // g. the testnet LNDs and the test bots' top-ups (./health-watcher-bots.mjs, kanban #3893)                           // f. the round publications on both chains (./health-watcher-pubs.mjs)
     // g. "name,base,password file[,dead-notes file]" per gateway, separated by ";" (kanban #2773)
@@ -150,6 +182,7 @@ export async function gather(io, cfg, state, nowMs) {
   for (const b of cfg.listSeats) { const a = await io.get(b, NOW_ROUNDS, 30000); f.lists.push(a.ok ? a.body : null); if (a.ok) for (const g of a.body.games || []) f.games.push(g); }
   // c. who posted each day: the seat that has seen the most postings
   for (const b of cfg.dutySeats) { const a = await io.get(b, '/duty', 15000); if (a.ok) f.duty.push(a.body); }
+  f.shortfalls = await gatherShortfalls(io, cfg, f);
   // d. our pending transactions and the tip
   for (const b of cfg.pendingSeats) { const a = await io.get(b, '/pending', 20000); if (a.ok) f.pending.push(a.body); }
   // the drawn nodes that answer: our seats' keys, and - only while some app's next hour looks bad - the census nodes' /owner/version
@@ -182,6 +215,8 @@ export async function gather(io, cfg, state, nowMs) {
   const old = [...new Set([...memPubs, ...pendingTxs(f.pending).filter((t) => state.pendingSeen && state.pendingSeen[t.txid] && nowMs - state.pendingSeen[t.txid] >= cfg.pendingAgeMs).map((t) => t.txid)])];
   if (old.length) f.minerc = await io.minercCheck(old);
   if (io.topProcs && f.load[2] > cfg.loadMax) f.top = await io.topProcs();
+  // kanban #4886: each old-host bitcoind's block count, null when it does not answer
+  if (io.macBitcoind && (cfg.macBitcoinds || []).length) { f.macBitcoinds = []; for (const m of cfg.macBitcoinds) f.macBitcoinds.push({ name: m.name, blocks: await io.macBitcoind(m.cli).catch(() => null) }); }
   // g. the gateways, one after the other; each reading judged against the last one kept (its balance, its drops of the window)
   f.gateways = [];
   if (io.gateway) for (const g of cfg.gateways) f.gateways.push(await io.gateway(g, (state.gw || {})[g.name] || null).catch((e) => ({ name: g.name, error: e.message })));
@@ -193,6 +228,20 @@ export async function gather(io, cfg, state, nowMs) {
   // the daily play test's last run (kanban #5112), read only
   f.playtest = io.playtest ? await io.playtest(cfg.playtestFile).catch(() => null) : null;
   f.wallet = io.wallet && cfg.wallet && cfg.wallet.on ? await io.wallet(cfg.wallet, nowMs).catch((e) => ({ error: e.message })) : null;
+  // h. the guardians' logs (kanban #6960), read only
+  f.federations = io.federations && cfg.federations.feds.length ? await io.federations(cfg.federations).catch((e) => cfg.federations.feds.map((x) => ({ name: x.name, error: e.message }))) : null;
+  // i. swap and process memory (kanban #6949), read only: the hosts due this pass
+  const due = io.hostMem ? hostMemDue(cfg.hostMem, state.hostMem, nowMs) : [];
+  f.hostMem = due.length ? await io.hostMem(due).catch((e) => due.map((h) => ({ ...h, error: e.message }))) : null;
+  // k. the units of our live timers (kanban #6973), read only
+  f.timerJobs = io.timerJobs && cfg.timers.on ? await io.timerJobs(cfg.timers).catch((e) => ({ error: e.message })) : null;
+  // l. the explorer's newest order and what the seats hold after it (kanban #6980), read only
+  f.explorer = cfg.explorer.url ? await readExplorer(io.get, cfg.explorer, [...cfg.testHost, ...cfg.mac], nowMs).catch((e) => ({ error: e.message })) : null;
+  // j. the seated gateway claims (kanban #6969), read only: the seats due this pass
+  const claimSeats = io.claims ? claimsDue(cfg.claims, state.gwClaims, nowMs) : [];
+  f.claims = claimSeats.length ? await io.claims(claimSeats).catch((e) => claimSeats.map((x) => ({ ...x, error: e.message }))) : null;
+  // m. when each guardian database in RAM was last mirrored to disk (kanban #6966), read only
+  f.mirrors = io.mirrors && cfg.mirrors.groups.length ? await io.mirrors(cfg.mirrors).catch((e) => cfg.mirrors.groups.map((x) => ({ name: x.name, error: e.message }))) : null;
   return f;
 }
 const dedupeGames = (gs) => [...new Map(gs.map((g) => [String(g.id).toLowerCase(), g])).values()];
@@ -219,10 +268,12 @@ export function assess(f, prev, cfg) {
     const n = streak('seating', true);
     const counts = appCounts(f.lists, nowMs, f.answering);
     problems.push({ key: 'seating', ticket: '757', title: 'no joinable rounds (next hour)',
-      lines: bad.map(([name]) => { const x = counts.get(name);
+      lines: [...bad.map(([name]) => { const x = counts.get(name);
         return x ? `${appName(name)}: ${x.listed} listed, ${x.seated} seated${x.live ? ` (${x.live} drawn live)` : ''}` : `${appName(name)}: posted, none listed`; }),
+      ...bad.flatMap(([name]) => refusalHint(f.duty, name))],
       tried: ['nothing (no automatic emergency grid)'], needs: 'emergency grid on a clean census, see #757',
-      alert: n >= cfg.confirm });
+      // kanban #757 (2026-12-18): every bad app has rounds listed (none seated yet): wait HW_UNSEATED_PASSES (just-in-time seating)
+      alert: n >= (bad.every(([name]) => { const x = counts.get(name); return x && x.listed > 0; }) ? cfg.unseatedPasses : cfg.confirm) });
   } else streak('seating', false);
   if (notOpen.length) {
     const n = streak('not-open', true);
@@ -244,7 +295,7 @@ export function assess(f, prev, cfg) {
     if (f.lists.every((x) => !x) || nowMs - since < cfg.noOpenMs) continue;
     seen.add(`no-open:${name}`);
     problems.push({ key: `no-open:${name}`, ticket: '3380', title: `${appName(name)}: posted, but no open round for ${mins(nowMs - since)} min`,
-      lines: [`no seat lists an open ${appName(name)} round since ${hm(since)}Z; check the seats' [series] lines (a refused config, a game not hosted)`],
+      lines: [`no seat lists an open ${appName(name)} round since ${hm(since)}Z; check the seats' [series] lines (a refused config, a game not hosted)`, ...refusalHint(f.duty, name)],
       tried: ['nothing (read-only)'], needs: 'the day\'s series checked, an emergency grid the seats take', alert: true, signal: true });
   }
   for (const name of Object.keys(st.openSeen)) if (!postedToday.has(name)) delete st.openSeen[name];
@@ -319,14 +370,17 @@ export function assess(f, prev, cfg) {
       const byApp = new Map();
       for (const a of day.apps || []) { if (!byApp.has(a.name)) byApp.set(a.name, []); byApp.get(a.name).push(a); }
       for (const [name, roles] of byApp) {
-        const posted = roles.some((r) => r.state === 'posted' || r.state === 'in mempool');
+        // kanban #6778 (2026-12-22): a day whose own primary and backup were missed can still be served by another posting (an emergency grid, another
+        // node's). The seat holds its series and its client reads them (clientCheck): nothing is missing then, and "no posting" was a false alarm
+        const held = (day.clientCheck || []).some((c) => c && c.ok && c.game === name);
+        const posted = held || roles.some((r) => r.state === 'posted' || r.state === 'in mempool');
         const missed = roles.some((r) => r.state === 'missed');
         const late = day.period === 'today' ? !posted : !posted && (missed || hour >= cfg.tomorrowByHour);
         const key = `posting:${day.covers}:${name}`;
         if (!late) { streak(key, false); continue; }
         const n = streak(key, true);
         problems.push({ key, ticket: '759', title: `no posting ${day.period === 'today' ? 'today' : 'tomorrow'} (${day.covers.slice(5)}): ${appName(name)}`,
-          lines: [roles.map((r) => `${r.role} ${r.state}`).join(', ')],
+          lines: [roles.map((r) => `${r.role} ${r.state}`).join(', '), ...refusalHint(f.duty, name)],
           tried: ['nothing (no automatic emergency grid)'], needs: `emergency grid for ${day.covers.slice(5)}, see #757`, alert: n >= cfg.confirm });
       }
     }
@@ -336,12 +390,20 @@ export function assess(f, prev, cfg) {
   // clientCheck, #5111), the day's first round seated 30 min before its start, no grid held back and no round refused for its client
   playableProblems(f, { problems, streak, confirm: cfg.confirm, nowMs });
 
+  // c3. ROUNDS THAT ENDED VOID SHORT OF ATTESTOR WORDS (kanban #6095, the seats' GET /duty attestShortfalls)
+  shortfallProblems(f, st, { problems, nowMs, seatName, appName });
+
   // d. PENDING TRANSACTIONS AND MINER C
   // f. the round publications first: their mempool ones join the pending txs for miner C
   if (f.chains) assessPubs(f, st, cfg.pubs, problems, fixes, nowMs);
   const txs = [...new Map([...pendingTxs(f.pending), ...pubMemTxs(f, st.pubs)].map((t) => [t.txid, t])).values()], now = new Set(txs.map((t) => t.txid));
   for (const t of txs) if (!st.pendingSeen[t.txid]) st.pendingSeen[t.txid] = nowMs;
   for (const id of Object.keys(st.pendingSeen)) if (!now.has(id)) delete st.pendingSeen[id];
+  // kanban #4886: an old-host bitcoind down (2026-12-13 01:07Z: one crashed, the second-host guardians stopped and wallets could not join)
+  for (const m of f.macBitcoinds || []) {
+    const n = streak(`mac-bitcoind:${m.name}`, m.blocks == null);
+    if (m.blocks == null) problems.push({ key: `mac-bitcoind:${m.name}`, ticket: '4886', title: `old host bitcoind ${m.name} not answering`, lines: ['its keep-alive job should start it again within 60 s'], tried: ['nothing'], needs: 'the old host checked, see #4886', alert: n >= cfg.confirm });
+  }
   if (f.minerc === null && txs.some((t) => nowMs - st.pendingSeen[t.txid] >= cfg.pendingAgeMs)) {
     const n = streak('minerc-unreachable', true);
     problems.push({ key: 'minerc-unreachable', ticket: '759', title: 'miner C unreachable', lines: [`${txs.length} pending tx(s) wait`], tried: ['ssh'], needs: 'second machine checked, see #759', alert: n >= cfg.confirm });
@@ -406,6 +468,24 @@ export function assess(f, prev, cfg) {
   // the posting wallet (kanban #4475)
   if (cfg.wallet) assessWallet(f.wallet, cfg.wallet, problems, streak, cfg.confirm);
 
+  // h. THE FEDERATIONS (kanban #6960)
+  assessFederations(f.federations, cfg.federations, problems, streak, st, nowMs, cfg.confirm);
+
+  // i. THE HOSTS' MEMORY (kanban #6949)
+  assessHostMem(f.hostMem, cfg.hostMem, problems, streak, st, nowMs, cfg.confirm);
+
+  // k. OUR TIMED JOBS (kanban #6973)
+  assessTimerJobs(f.timerJobs, cfg.timers, problems, streak, st, nowMs, cfg.confirm);
+
+  // l. THE EXPLORER (kanban #6980)
+  assessExplorer(f.explorer, cfg.explorer, problems, streak, st, nowMs, cfg.confirm);
+
+  // j. THE GATEWAY CLAIMS (kanban #6969)
+  assessClaims(f.claims, cfg.claims, problems, streak, st, nowMs, cfg.confirm);
+
+  // m. THE MIRRORS (kanban #6966)
+  assessMirrors(f.mirrors, cfg.mirrors, problems, streak, st, nowMs, cfg.confirm);
+
   // e. LOAD
   if (l15 > cfg.loadMax) {
     const n = streak('load', true);
@@ -430,7 +510,7 @@ export function postedApps(duty, period) {
 
 const APPS = { 'rock-paper-scissors': 'RPS', nextblock: 'Next Block', 'btc-updown-15m': 'Up/Down' };
 /** An app's short name for the chat. */
-export const appName = (name) => APPS[name] || name;
+export const appName = (name) => (Object.hasOwn(APPS, name) ? APPS[name] : name);
 /** A seat by its number, as the operators say it: test host port 31211 + 10 N is "seat N", macOS port 6211 + 10 N "second-host seat N". */
 export const seatName = (base) => { const p = Number((/:(\d+)(\/|$)/.exec(String(base)) || [])[1]) || 0;
   return p > 31211 && (p - 31211) % 10 === 0 && p < 31300 ? `seat ${(p - 31211) / 10}` : p > 6211 && (p - 6211) % 10 === 0 && p < 6300 ? `second-host seat ${(p - 6211) / 10}` : short(base); };
@@ -502,6 +582,8 @@ export function alertText(p, cfg, was) {
 export function markAlerted(st, a, problems, nowMs) {
   if (a.kind === 'resolved') { delete st.alerts[a.key]; return; }
   const p = problems.find((x) => x.key === a.key);
+  // a thing that happened once (kanban #6095): remembered as told, never said again or "resolved"
+  if (p.once) { Object.assign(st.told, p.once); return; }
   st.alerts[a.key] = { ...(st.alerts[a.key] || { firstMs: nowMs }), lastMs: nowMs, title: p.title, ticket: p.ticket, absent: 0 };
 }
 
@@ -655,6 +737,8 @@ export function realIo(cfg) {
       return out;
     },
     restartUnit: (unit) => run('systemctl', ['--user', 'restart', unit], { timeout: 120000 }),
+    // kanban #4886: an old-host bitcoind's block count over the miner C ssh, null when it does not answer
+    macBitcoind: async (cli) => { try { const v = Number(String(await ssh(`${cli} getblockcount`)).trim()); return Number.isFinite(v) ? v : null; } catch { return null; } },
     // which txids miner C lists: one ssh, the txids on stdin; null when the second machine does not answer
     minercCheck: async (txids) => {
       try {
@@ -666,6 +750,11 @@ export function realIo(cfg) {
     // as ops/pending-to-minerc.sh / minerc-727.sh: a backup, the txids appended once each, then the miner stopped - loop-c.sh starts it again with the list
     playtest: async (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } },   // kanban #5112
     wallet: (c, nowMs) => readWallet((cmd, args, timeout) => run(cmd, args, { timeout }), c, nowMs),
+    federations: (c) => readFederations(run, c),   // kanban #6960
+    hostMem: (hosts) => readHostMem(run, hosts),   // kanban #6949
+    timerJobs: (c) => readTimerJobs(run, c),   // kanban #6973
+    claims: (seats) => readClaims(globalThis.fetch, seats),   // kanban #6969
+    mirrors: (c) => readMirrors(run, c),   // kanban #6966
     chainLook: async (chain, opts) => parseLook(await onChain(chain, lookScript(cliOf(chain), opts), 300000)),
     publicHttp: cfg.pubs.esplora.length ? publicHttp : undefined,
     chainCalls: async (chain, calls) => {
@@ -745,6 +834,12 @@ export function saveState(path, st) { mkdirSync(dirname(path), { recursive: true
 export function report(r, cfg) {
   const out = [JSON.stringify({ hw: 'pass', at: new Date(r.facts.nowMs).toISOString(), dry: cfg.dry, load: r.facts.load,
     ...(r.facts.wallet ? { wallet: walletLine(r.facts.wallet, cfg.wallet) } : {}),
+    ...(r.facts.federations ? { federations: federationsLine(r.facts.federations) } : {}),
+    ...(r.facts.hostMem ? { hostMem: hostMemLine(r.facts.hostMem) } : {}),
+    ...(r.facts.timerJobs ? { timerJobs: timerJobsLine(r.facts.timerJobs) } : {}),
+    ...(r.facts.explorer ? { explorer: explorerLine(r.facts.explorer, cfg.explorer, r.facts.nowMs) } : {}),
+    ...(r.facts.claims ? { claims: claimsLine(r.facts.claims, cfg.claims) } : {}),
+    ...(r.facts.mirrors ? { mirrors: mirrorsLine(r.facts.mirrors) } : {}),
     ...(r.facts.mem ? { mem: `${r.facts.mem.availMb} MB available, swap ${r.facts.mem.swapFreeMb}/${r.facts.mem.swapTotalMb} MB free` } : {}),
     // kanban #5114: one line per game and day - readable by its pinned client, seated 30 min before its start
     playable: playableLines(r.facts),

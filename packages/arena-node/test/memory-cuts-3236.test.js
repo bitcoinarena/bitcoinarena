@@ -57,7 +57,8 @@ test('#3236 a seated key is its hex, the same string for equal keys', () => {
 test('#3236 a round id key: equal bytes one key, distinct bytes distinct, a text id never a blob one', () => {
   const id = fromHex('00ff7f80'.repeat(8));
   assert.equal(idKey(id), idKey(Uint8Array.from(id)));
-  assert.equal(idKey(id).length, 33);
+  // kanban #5867: a blob id of 6 bytes or more is keyed by a 53-bit hash of its bytes, one number (was a 33-character string)
+  assert.equal(typeof idKey(id), 'number');
   const big = new Uint8Array(40); big.set(id, 5);
   assert.equal(idKey(big.subarray(5, 37)), idKey(id));
   assert.notEqual(idKey(id), idKey(fromHex('00ff7f80'.repeat(7) + '00ff7f81')));

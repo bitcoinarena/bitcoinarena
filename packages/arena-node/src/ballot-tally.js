@@ -87,9 +87,12 @@ const tallyJson = (t) => ({ totalSats: str(t.totalSats), yesSats: str(t.yesSats)
  * `depthHeightFor(net)`, the network's BALLOT_DEPTH_HEIGHT (kanban #1196; none given: 0). A proposal published before it keeps
  * the old rule: decided at depth 1 at least (LEGACY_DECIDE_DEPTH). One under the rule whose activation leaves fewer than
  * `minDecideDepthFor` blocks after its last voting block is invalid on its face: never counted, never decided.
+ * `depthVersionAt(net, height)` (async) / `depthVersionHeld(net, height)` (sync, what is held): the protocol version in force at that height,
+ * null when none is, undefined while not read. Below `depthHeightFor(net)` a proposal is under the rule when 42 is in force at its
+ * publication (ruling #5242 Q1, a version and not a height); one whose version is not read yet is not decided.
  */
 export function createBallotTally({ proposals, tipHeight, votesAt, censusAt, verify, blockHashAt = null, genesisFor = () => BALLOT_GENESIS,
-  decideDepthFor = () => 6, minDecideDepthFor = () => MIN_DECIDE_DEPTH, depthHeightFor = () => 0, maxBlocksPerPass = 64, log = () => {} }) {
+  decideDepthFor = () => 6, minDecideDepthFor = () => MIN_DECIDE_DEPTH, depthHeightFor = () => 0, depthVersionAt = null, depthVersionHeld = null, maxBlocksPerPass = 64, log = () => {} }) {
   // THE PROPOSALS READ THIS CHAIN'S TIP TOO (kanban #1608): one posted once its voting has begun is refused at the door
   if (proposals && typeof proposals.useTip === 'function' && typeof tipHeight === 'function') proposals.useTip(tipHeight);
   const votesByHeight = new Map();          // height -> proposal id -> what its count keeps of that block, until it takes it (#3728)
@@ -109,8 +112,11 @@ export function createBallotTally({ proposals, tipHeight, votesAt, censusAt, ver
    * and `invalid` when under the rule its activation leaves fewer than that after the last voting block (refused at intake,
    * proposals.js; a record kept before is still never counted).
    */
+  const byHeight = (p) => underDepthRule(p.publishedAt, depthHeightFor(p.networkId));
   const ruleOf = (p) => {
-    const ruled = underDepthRule(p.publishedAt, depthHeightFor(p.networkId));
+    let v = null;
+    if (depthVersionHeld && !byHeight(p)) { v = depthVersionHeld(p.networkId, p.publishedAt); if (v === undefined) return { pending: true, ruled: false, minDepth: LEGACY_DECIDE_DEPTH, invalid: false }; }
+    const ruled = underDepthRule(p.publishedAt, depthHeightFor(p.networkId), v);
     const minDepth = ruled ? Math.max(LEGACY_DECIDE_DEPTH, minDecideDepthFor(p.networkId)) : LEGACY_DECIDE_DEPTH;
     return { ruled, minDepth, invalid: ruled && p.activationHeight - (p.votingUntil - 1) < minDepth };
   };
@@ -438,7 +444,12 @@ export function createBallotTally({ proposals, tipHeight, votesAt, censusAt, ver
         }
         const onChain = isLate(p) ? await sightedOnChain(p) : null;   // kanban #4089: a late record of a version-40 proposal is counted
         if (stateOf(p) !== S.COUNTING || !(counted(p) || (onChain === true && typeof proposals.standsInGroup === 'function' && proposals.standsInGroup(p.id)))) { open.delete(p.id); heldOutcome.delete(p.id); continue; }       // decided, orphaned, or void (#1840): not counted
+        // THE VERSION IN FORCE AT ITS PUBLICATION (ruling #5242 Q1), read once: until it is, the proposal is not decided
+        if (depthVersionAt && depthVersionHeld && !byHeight(p) && depthVersionHeld(p.networkId, p.publishedAt) === undefined) {
+          try { await depthVersionAt(p.networkId, p.publishedAt); } catch { /* the next pass */ }
+        }
         const rule = ruleOf(p);
+        if (rule.pending) continue;
         if (rule.invalid) {                                     // invalid on its face (kanban #1196): never counted
           open.delete(p.id);
           if (!invalidLogged.has(p.id)) { invalidLogged.add(p.id); log(`[ballot] proposal ${p.id.slice(0, 16)}: activation ${p.activationHeight} is fewer than ${rule.minDepth} blocks after its last voting block (${p.votingUntil - 1}): invalid on its face, not counted`); }

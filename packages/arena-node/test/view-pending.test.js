@@ -23,5 +23,6 @@ test('the peer lookups do not report a view that is not read yet', () => {
 test('a failed view read is still said, once a minute, by main.js', () => {
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   assert.match(main, /if \(!failed \|\| failed\.why !== why\) console\.error\(`\[chain\] view \$\{key\} did not read: \$\{why\}`\)/);
-  assert.match(main, /if \(failed && Date\.now\(\) - failed\.atMs < 60000\) return undefined;/);
+  assert.match(main, /if \(failed && Date\.now\(\) - failed\.atMs < blockRestMs\) return undefined;/);
+  assert.match(main, /const blockRestMs = [^;]*: 60000;/);
 });

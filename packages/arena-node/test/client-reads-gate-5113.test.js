@@ -52,6 +52,14 @@ test('#5113 an apps.lock pin ABOVE what the pinned client reads fails (the hand-
   assert.equal(gate([reg('btc-updown-15m', 28, TO41, { dev: DEV })], { network: 41 }).ok, true);
 });
 
+test('#6147 a client past a list limit fails the gate for the newest version, and warns for an older one', () => {
+  const long = [...TO41, ...Array.from({ length: 1500 }, () => 41)];
+  const r = gate([reg('g', 2, long), reg('g', 1, long)], { network: 41 });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.rows.map((x) => [x.version, x.level]), [[2, 'fail'], [1, 'warn']]);
+  assert.match(r.rows[0].why, /list is longer than 4096 bytes/);
+});
+
 test('#5113 the gate is in the release checklist: CI\'s release test job and tools/release/README.md', () => {
   const ci = readFileSync(new URL('../../../.github/workflows/release.yml', import.meta.url), 'utf8');
   assert.match(ci, /node tools\/client-reads-gate\.mjs/);

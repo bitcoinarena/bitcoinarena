@@ -18,28 +18,35 @@ import { sandboxFor } from '../src/core-sandbox.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'wf20-d1-1-'));
 const coreOf = (name, src) => { const file = join(dir, `${name}.mjs`); writeFileSync(file, src); return { name, hash: createHash('sha256').update(src).digest('hex'), url: pathToFileURL(file).href }; };
-const body = (tag, n) => `// ${tag}\nlet x = 0;\nfor (let i = 0; i < ${n}; i++) x = (x + i) | 0;\nexport const DECIDE = { name: "slow-load-" + (x & 1), decide() { return {}; } };\n`;
 const ask = (core) => { const t0 = Date.now(); try { sandboxFor(core); return { ok: true, ms: Date.now() - t0 }; } catch (e) { return { ok: false, why: e.message, ms: Date.now() - t0 }; } };
 
+// Atomics.wait is how this thread waits for a core it loads (core-sandbox.js blocking()): a refusal kept is thrown with no wait at all
+const realWait = Atomics.wait;
+let waits = 0;
+Atomics.wait = (...args) => { waits++; return realWait(...args); };
+
 test('a core process killed by the machine while the core loads is not kept as the core\'s refusal', () => {
-  // calibrate: the load's fixed cost and the loop's cost per iteration here (twins: other hashes, their own core processes)
-  const n1 = 2e8, n2 = 8e8;
-  const t1 = ask(coreOf('twin1', body('twin1', n1))), t2 = ask(coreOf('twin2', body('twin2', n2)));
-  assert.equal(t1.ok && t2.ok, true, `twins load: ${t1.why || t2.why}`);
-  const slope = Math.max(1e-7, (t2.ms - t1.ms) / (n2 - n1)), over = Math.max(0, t1.ms - slope * n1);
-  const n = Math.min(4e10, Math.round(3000 / slope));
-  const twin = { ms: Math.round(over + slope * n) };
-  const killAt = Math.round(over + 1500);
-  // the machine (OOM killer) SIGKILLs the core processes at ~70% of the load
-  const killer = spawn('sh', ['-c', `sleep ${(killAt / 1000).toFixed(2)}; exec pkill -KILL -P ${process.pid} -f core-runner`], { stdio: 'ignore' });
+  // the core's load never ends by itself, so every kill lands inside a load: the machine (OOM killer) SIGKILLs each core process
+  // once its tree has run 0.4 s of CPU
+  const killer = spawn(process.execPath, ['-e', `
+const fs = require('fs');
+const procs = () => fs.readdirSync('/proc').filter((d) => /^[0-9]+$/.test(d)).flatMap((p) => {
+  try { const f = fs.readFileSync('/proc/' + p + '/stat', 'utf8').split(') ')[1].split(' '); return [{ pid: +p, ppid: +f[1], cpu: +f[11] + +f[12] }]; } catch { return []; } });
+const cpuOf = (all, pid) => all.filter((x) => x.pid === pid || x.ppid === pid).reduce((t, x) => t + (x.pid === pid ? x.cpu : cpuOf(all, x.pid)), 0);
+const runner = (pid) => { try { return pid !== process.pid && fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').includes('core-runner'); } catch { return false; } };
+setInterval(() => { const all = procs();
+  for (const c of all.filter((x) => x.ppid === ${process.pid} && runner(x.pid))) if (cpuOf(all, c.pid) >= 40) try { process.kill(c.pid, 'SIGKILL'); } catch {} }, 50);
+setTimeout(() => process.exit(0), 60000);`], { stdio: 'ignore' });
   killer.unref();
-  const core = coreOf('victim', body('victim', n));
-  const a = ask(core);
-  const b = ask(core);
-  console.log('  FACTS wf20-d1-1:', JSON.stringify({ t1: t1.ms, t2: t2.ms, n, expectMs: twin.ms, killAt, a, b }));
-  assert.equal(a.ok, false, 'the kill landed inside the load (else the test proves nothing)');
-  assert.match(a.why, /core process ended/);
-  // the next ask loads the core again: it may end as any fresh load does (the calibration can misjudge the load's length, so a load
-  // that runs past LOAD_MS is accepted), but it is never the kept refusal of the machine's kill
-  assert.ok(b.ok || (b.why !== a.why && b.ms >= 100), `the next ask loads the core again; got the kept refusal after ${b.ms} ms: ${b.why}`);
+  const core = coreOf('victim', 'let x = 0;\nfor (;;) x = (x + 1) | 0;\nexport const DECIDE = { name: "never-loaded", decide() { return {}; } };\n');
+  try {
+    const a = ask(core);
+    waits = 0;
+    const b = ask(core);
+    console.log('  FACTS wf20-d1-1:', JSON.stringify({ a, b, waits }));
+    assert.equal(a.ok, false);
+    assert.match(a.why, /core process ended/, 'the kill landed inside the load (else the test proves nothing)');
+    assert.ok(waits > 0, `the next ask loads the core again; got the kept refusal after ${b.ms} ms: ${b.why}`);
+    assert.match(b.why, /core process ended/);
+  } finally { killer.kill('SIGKILL'); }
 });

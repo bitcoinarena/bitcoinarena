@@ -21,7 +21,7 @@
 // one would report "unauthorised" for a node that is perfectly healthy.
 import { readFileSync } from 'node:fs';
 import { fromHex } from '../../arena-protocol/src/hash.js';
-import { HEADER_BYTES, blockHashOf } from '../../arena-protocol/src/chain.js';
+import { HEADER_BYTES, blockHashOf, follows } from '../../arena-protocol/src/chain.js';
 import { splitBlock } from '../../arena-protocol/src/block.js';
 import { timed } from './slow.js';
 
@@ -498,10 +498,8 @@ export async function censusWithFreshHashes({ read, derive, cache }) {
 /** Does every block of a view (blocksOver's answer) name the block before it? The link check alone - no work, no merkle roots. */
 export function viewLinks(view) {
   const blocks = (view && view.blocks) || [];
-  for (let i = 1; i < blocks.length; i++) {
-    const prev = blockHashOf(blocks[i - 1].header), named = blocks[i].header.subarray(4, 36);
-    for (let k = 0; k < 32; k++) if (prev[k] !== named[k]) return false;
-  }
+  // kanban #5527: compared in place (chain.js follows), no hash copy or subarray per block per read
+  for (let i = 1; i < blocks.length; i++) if (!follows(blocks[i - 1].header, blocks[i].header)) return false;
   return true;
 }
 

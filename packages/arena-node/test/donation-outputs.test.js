@@ -37,7 +37,7 @@ const paysBoth = () => federation({
   [at(OUT[1])]: idOf(donationContractFields({ recipientPk: DEVS[1].recipientPk, amountMsat: 666n })),
 });
 // kanban #2662: a kept row blocks the entry only when the entry it names is held here and names that outpoint itself (`held`: entry id hex -> its outpoints)
-const heldEntry = (outpoints) => encodeEntryContract({ roundId: b32(0x01), playerPubkey: b32(5), sessionPubkey: b32(6), stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n,
+const heldEntry = (outpoints) => encodeEntryContract({ roundId: b32(0x01), playerPubkey: b32(5), sessionPubkey: b32(6), stakeCommitment: b32(7), stakeMsat: 100000n, feeMsat: 0n,
   donationMsat: 2000n, joinTick: 0, worldSecret: b32(0x5e), vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32),
   claimKeyAttestationRef: new Uint8Array(32), stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, donationOutpoints: outpoints });
 const round = (taken = new Map(), held = new Map()) => ({ donationOutputAt: (o) => taken.get(at(o)) || null, entry: (id) => held.get(toHex(id)) || null });

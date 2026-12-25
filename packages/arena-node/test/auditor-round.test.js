@@ -15,6 +15,7 @@ import { sevenSignerNodes, opts, wait, WINDOW_MS } from './window-fixture.js';
 import { testNow, skipTo } from './test-clock.js';
 import { CLOCK } from './block-clock.js';
 import { assumeAssigned } from './assignment.js';
+import { seatBox } from './seat-box.js';
 import { HOSTED } from './plugins/hosted.js';
 import { AUDITOR_VERSION } from '../../arena-protocol/src/constants.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
@@ -40,8 +41,11 @@ async function seatAndAuditor(relays = undefined) {
   // IT HOLDS THE ROUND, AS ANY NODE IT WAS POSTED TO, and sits in none of its committees: they are the seven the census assigned
   auditor.round.open(w.contract);
   assumeAssigned(auditor.round, w.rid, w.contract.nodes);
-  auditor.verifier.peers = [`http://127.0.0.1:${w.holder.port}`];
-  return { w, auditor, key: box.key, close: async () => { await auditor.close(); await w.close(); } };
+  // FOUR OF THE ROUND'S SEVEN SEATS ANSWER, a majority (kanban #6091): the daemon at its own address and, for three of the keys the test
+  // signs with, a box each in front of it that proves that key
+  const boxes = await Promise.all(w.others.slice(0, 3).map((secret) => seatBox(w.holder.port, { secret })));
+  auditor.verifier.peers = [`http://127.0.0.1:${w.holder.port}`, ...boxes.map((b) => b.at)];
+  return { w, auditor, key: box.key, close: async () => { await auditor.close(); await Promise.all(boxes.map((b) => b.close())); await w.close(); } };
 }
 
 test('1. five seats signed the run the replay gives: the AUDIT is posted inside the window, kept once, named in the settlement', { timeout: 170000 }, async () => {
@@ -55,7 +59,7 @@ test('1. five seats signed the run the replay gives: the AUDIT is posted inside 
     assert.deepEqual(await w.holder.auditor.pass(), [], 'a seat audits nothing of a round it sits in');
     const did = await auditor.auditor.pass();
     console.log('  AUDIT PASS (1):', JSON.stringify(did));
-    assert.deepEqual(did, [{ round: toHex(w.rid), audited: 2, seats: 1 }], 'both entries replayed as signed; the AUDIT taken by the seat');
+    assert.deepEqual(did, [{ round: toHex(w.rid), audited: 2, seats: 4 }], 'both entries replayed as signed; the AUDIT taken at every address');
     assert.deepEqual(await auditor.auditor.pass(), [], 'once a round');
     const held = await audits(w.holder, w.rid);
     assert.deepEqual(held.map((a) => [a.node, a.forwarded, a.contradicted]), [[key, false, null]]);
@@ -125,7 +129,7 @@ test('4. a kept AUDIT goes on to the round\'s publication relays, once', { timeo
     w.sign('agrees', () => ({}));
     w.sign('dissents', () => ({}));
     skipTo(Number(windowsOf(w.contract).openMs) + 1000);
-    assert.deepEqual(await auditor.auditor.pass(), [{ round: toHex(w.rid), audited: 2, seats: 1 }]);
+    assert.deepEqual(await auditor.auditor.pass(), [{ round: toHex(w.rid), audited: 2, seats: 4 }]);
     // the relay also gets the round's transcripts (PUT/GET /transcript); only its AUDITs are asked about here
     const audited = () => got.filter((g) => g.url === '/audit');
     for (let i = 0; i < 100 && !audited().length; i++) await wait(50);

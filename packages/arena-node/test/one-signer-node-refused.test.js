@@ -49,6 +49,7 @@ import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { refundKeyOf, lockFieldsToJson } from '../../arena-protocol/src/stake-lock.js';
 import { toHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { HOSTED } from './plugins/hosted.js';
+import { untilEverySeatHolds } from './lock-round-fixture.js';
 
 const curve = { ...feldmanGroup, tweakPoint };
 const END = WINNER.ticks;                      // 1320
@@ -101,7 +102,7 @@ async function signerNodes({ endIn = 9000, lagB = 0 } = {}) {
       assert.equal((await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) })).status, 201);
       assumeAssigned(d.round, rid, c.nodes);
     }
-    for (let pass = 0; pass < 2; pass++) for (const d of [a, b]) await d.dkg.run(c.nodes);
+    await untilEverySeatHolds([a, b], (d) => d.dkg.signerNodeFor(c.nodes), async () => { for (const d of [a, b]) await d.dkg.run(c.nodes); }, 'the round\'s claim key');
     return {
       get a() { return a; }, get b() { return b; }, c, rid, port, hiddenFromB, randomness, claimPk: a.dkg.signerNodeFor(c.nodes).pool.groupPublicKey,
       async downB() { await b.close(); },

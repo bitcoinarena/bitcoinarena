@@ -45,6 +45,9 @@ export function pubsConfig(env = process.env, H = process.env.HOME || '/home/are
   return {
     oursCli: (env.HW_OURS_CLI || '/srv/arena/bitcoin-31.1/bin/bitcoin-cli -datadir=/srv/arena/tn4').split(' '),
     publicHost: env.HW_PUBLIC_HOST || 'arena@198.51.100.106',
+    // kanban #2773 (the owner 2026-11-21: fewer alerts, only accurate and important ones): an unconfirmed publication is alerted only
+    // when its rounds start within HW_PUB_URGENT_H (3) or it has waited over HW_PUB_ALERT_AFTER_H (2); before that the log says it
+    urgentMs: n('HW_PUB_URGENT_H', 3) * 3600000, alertAfterMs: n('HW_PUB_ALERT_AFTER_H', 2) * 3600000,
     publicCli: env.HW_PUBLIC_CLI || '$HOME/.arena-node/bitcoin-core/bitcoin-31.1/bin/bitcoin-cli -testnet4 -datadir=$HOME/.arena-node/bitcoin-testnet4',
     wallet: env.HW_POSTING_WALLET || 'blwp-tn4-bonds',
     opsDir: env.HW_OPS_LOG_DIR || `${H}/blwp-testnet4`,
@@ -411,9 +414,14 @@ export function assessPubs(f, st, pc, problems, fixes, nowMs) {
     if (bad.some((b) => b.p.orphan)) tried.push('replacement looked up');
     if (!tried.length) tried.push('nothing yet');
     const needsPublic = bad.some((b) => b.pubLate);
-    problems.push({ key: 'publications', ticket: '759', title: 'round publication not confirmed', lines, tried: [tried.join(', ')],
+    // kanban #2773: urgent = its rounds start within urgentMs (or its time is not known), or it has waited past alertAfterMs; an orphan always
+    const startOf = (p) => { const s = decodePayload(payloadOf(p.vout)).series.map((id) => seriesById.get(id)).find(Boolean);
+      const v = s && s.from != null ? s.from : (p.when || [])[0]; return v != null && Number.isFinite(Number(v)) ? Number(v) : null; };
+    const urgent = bad.filter(({ p }) => p.orphan || startOf(p) === null || startOf(p) - nowMs <= pc.urgentMs || nowMs - p.firstMs > pc.alertAfterMs);
+    const soonest = Math.min(...bad.map(({ p }) => startOf(p) ?? Infinity));
+    problems.push({ key: 'publications', ticket: '759', title: `round publication not confirmed${urgent.length ? '' : ` (not urgent: its rounds start in ${Math.round((soonest - nowMs) / 3600000)} h)`}`, lines, tried: [tried.join(', ')],
       needs: bad.some((b) => b.p.orphan) ? 'republish needed: the payload is in no chain and its inputs are spent, see #1124'
-        : needsPublic ? (pc.publicConfirm ? 'public mining, see #759' : 'public mining (HW_PUBLIC_CONFIRM off), see #759') : 'miner C checked, see #759', alert: true });
+        : needsPublic ? (pc.publicConfirm ? 'public mining, see #759' : 'public mining (HW_PUBLIC_CONFIRM off), see #759') : 'miner C checked, see #759', alert: urgent.length > 0 });
   }
   return { bad };
 }

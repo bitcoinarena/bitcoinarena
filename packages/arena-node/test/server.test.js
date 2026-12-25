@@ -277,8 +277,9 @@ test('the socket refuses a frame no protocol message could be', async () => {
   // growing is a decision somebody writes down, not something a cap follows.
   // 3906984 since protocol 5's signed price readings (729a3c2c1, kanban #312), and
   // the frame is the signed batch since kanban #1503 (eac14d091): its type byte and
-  // 64-byte signature on top, 3907049. 4129546 since protocol 42's certified price samples (ad2f1b38d7, kanban #3864): each of the 256
-  // attested samples and the tape carry a certificate tail of 2 + 9 * 96 bytes, 257 * 866 = 222562 more; signed, 4129611.
+  // 64-byte signature on top, 3907049. 4129546 since protocol 42's certified price samples (ad2f1b38d7, kanban #3864, ruled into 42 by #5109
+  // comment 14897): each of the 256 attested samples and the tape carry a certificate tail of 2 + 9 * 96 bytes, 257 * 866 = 222562 more;
+  // signed, 4129611.
   const node = await serve(openStore(), { plugins: HOSTED, port: 0, ...FUNDED });
   try {
     assert.equal(MAX_FRAME_BYTES, MAX_SIGNED_INPUT_BATCH_BYTES);

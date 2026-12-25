@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5400: the play page's inline hashes are found in one linear pass, with the same blocks as before
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

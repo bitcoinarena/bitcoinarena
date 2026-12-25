@@ -39,7 +39,7 @@
 // version the rounds are written at and the bonds name; 11 and up pays the protocol reserves), ARENA_BOND_SLACK_BLOCKS (a longer bond lock), DEVNET_PAGE (the page the printed links open, default
 // https://testnet.bitcoinarena.io) or DEVNET_PAGE_DIR (a built page served on base + 3, which the links then open).
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, openSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, openSync, readdirSync, renameSync } from 'node:fs';
 import { createServer as netServer, connect } from 'node:net';
 import { join, resolve, dirname, delimiter } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -58,6 +58,8 @@ const KEEP_LEAD_MS = 5 * 60000;             // a kind's next round is opened whe
 const say = (o) => console.log(JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const path = (...p) => join(D, ...p);
+// NOTHING IS REMOVED (kanban #5126, the owner's rule: no delete on any machine): a stale pid file or runner state is moved aside, <file>.aside-<ms>
+const setAside = (f) => { if (existsSync(f)) renameSync(f, `${f}.aside-${Date.now()}`); };
 const storeOf = (k) => path('nodes', `node-${k + 1}.db`);
 const dirOnPath = (bin) => (env.PATH || '').split(delimiter).find((d) => d && existsSync(join(d, bin))) || null;
 const BTC = env.BITCOIN_BIN || dirOnPath('bitcoind');
@@ -89,7 +91,7 @@ const readPid = (name) => { try { return JSON.parse(readFileSync(pidFile(name), 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const groupAlive = (pgid) => { try { process.kill(-pgid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const running = (name) => { const p = readPid(name); return p && alive(p.pid) ? p : null; };
-const PARTS = ['bitcoind', 'lnd-a', 'lnd-b', 'lnd-c', 'gateway-a', 'gateway-b', ...PLAN.nodes.map((_, k) => `node-${k + 1}`), ...PLAN.auditors.map((_, k) => `auditor-${k + 1}`), ...PLAN.fed2.map((_, k) => `fed2-${k + 1}`), 'runner', 'page', 'lnurl', 'arbiter'];
+const PARTS = ['tls-proxy', 'bitcoind', 'lnd-a', 'lnd-b', 'lnd-c', 'gateway-a', 'gateway-b', ...PLAN.nodes.map((_, k) => `node-${k + 1}`), ...PLAN.auditors.map((_, k) => `auditor-${k + 1}`), ...PLAN.fed2.map((_, k) => `fed2-${k + 1}`), 'runner', 'page', 'lnurl', 'arbiter'];
 const LND = env.LND_BIN || dirOnPath('lnd');
 /** Start a process in a new session (its own process group: `detached`), its output to its log, its pid to its file. */
 function startPart(name, cmd, args, { env: e = env, cwd = NODE_PKG } = {}) {
@@ -111,7 +113,7 @@ async function stopPart(name, graceMs = 20000) {
   while ((groupAlive(p.pgid) || alive(p.pid)) && Date.now() < until) await wait(250);
   let killed = false;
   if (groupAlive(p.pgid) || alive(p.pid)) { killed = true; try { process.kill(-p.pgid, 'SIGKILL'); } catch { try { process.kill(p.pid, 'SIGKILL'); } catch { /* gone */ } } await wait(500); }
-  rmSync(pidFile(name), { force: true });
+  setAside(pidFile(name));
   return { name, pid: p.pid, wasRunning: was, killed, gone: !groupAlive(p.pgid) && !alive(p.pid) };
 }
 
@@ -231,13 +233,35 @@ function startNode(k, { invite, apps, extra = {} }) {
     ARENA_STAKE_LOCK_BIN: m ? join(m.fed, 'arena-stake-lock') : LOCK, ARENA_FEDERATION_CLIENT_DIR: client, ARENA_FEDERATION_CLIENTS_DIR: path('clients', `node-${k + 1}-others`),
     ARENA_FEDERATION_INVITE: invite, ARENA_CLOSE_AT_END: '1', ARENA_FUND_FREE_ROUNDS: '1', ARENA_DONATION_NETWORK: 'regtest',
     ARENA_LNURL_LOCAL_HOSTS: `127.0.0.1:${PLAN.lnurl}`,   // the devnet's own payee: a funding payout asks it past the #1809 guard (kanban #2323)
-    ARENA_ATTACH_PROOF_DIR: path('runner', 'proof'), ARENA_FUNDED_ROUNDS_FILE: path('runner', 'funded.txt'),
-    ARENA_APPS: apps.join(','), [`ARENA_WSS_${port}`]: `ws://127.0.0.1:${port}`, ARENA_SEATING: SEATING, ARENA_PRICE_FEED: PRICE_FEED, ...CLAIMS_DOOR, ...extra }) });
+    // ITS OWN PROOF DIRECTORY (kanban #5126): its own bond with its merkle branch, written by the runner (seatProofs) - one shared bond.json was
+    // node 1's, and six of seven seats answered GET /bond 409 "the bond proof this node was given is node X's", so no page could prove a seat
+    ARENA_ATTACH_PROOF_DIR: path('runner', `proof-${k + 1}`), ARENA_FUNDED_ROUNDS_FILE: path('runner', 'funded.txt'),
+    ARENA_APPS: apps.join(','), [`ARENA_WSS_${port}`]: endpointOf(k, port), ARENA_SEATING: SEATING, ARENA_PRICE_FEED: PRICE_FEED, ...CLAIMS_DOOR, ...extra }) });
 }
 
 // SEATING AND HEARTBEATS ON, as every install has them (src/arena-conf.js sets ARENA_SEATING=1 unless the operator chose otherwise; kanban
 // #3900, measured 2026-11-27: without it no devnet node seated a round or beat, and GET /presence held nothing for any node)
 const SEATING = env.ARENA_SEATING ?? '1';
+// SEATS A BROWSER CAN REACH (kanban #5126): DEVNET_TLS_DIR (a directory devnet-tls-proxy.mjs cert fills) puts https+wss in front of each seat at
+// its port + DEVNET_TLS_OFFSET (default 100) and the seats advertise that address - the login page and the page bundle connect to https: and wss:
+// only. Every devnet process trusts the devnet's CA (NODE_EXTRA_CA_CERTS); nothing else does.
+const TLS_DIR = env.DEVNET_TLS_DIR ? resolve(env.DEVNET_TLS_DIR) : '';
+const TLS_OFFSET = Number(env.DEVNET_TLS_OFFSET || 100);
+// a gateway's API behind TLS at its port + 240 (base + 270 and 280: past the seats' fronts at base + 200..260, before the auditors from base + 300):
+// the page asks no http:// address from an https:// page
+const gatewayFront = (x) => PLAN.gateway[x].api + 240;
+// GUARDIANS AT wss, AS LIVE (kanban #5126, DEVNET_GUARDIAN_WSS=1 with DEVNET_TLS_DIR): the federation's config names each guardian at its seat's
+// TLS front, wss://127.0.0.1:<port + DEVNET_TLS_OFFSET>/guardian, so a browser's wallet - which dials the config's api_endpoints, not the invite
+// (measured: a wasm lock client joined through a wss-only invite then dialled all seven ws:// config addresses) - opens wss only; WebKit refuses
+// ws:// from an https:// page as mixed content. The Rust parts reach the same guardians at ws:// as live seats do, through
+// FM_WS_API_CONNECT_OVERRIDES (front -> local door): their guardian connector trusts only its built-in public roots (rustls-webpki with
+// webpki-roots; measured "invalid peer certificate: UnknownIssuer" from fedimint-cli while the macOS trust store accepted the chain), so
+// no devnet CA reaches them. fedimint-cli has no such variable (strings of the live 328fc346 build): with wss guardians the devnet joins
+// its clients with the stake-lock binary and registers the gateways over the guardians' own websocket API.
+const GUARDIAN_WSS = !!TLS_DIR && env.DEVNET_GUARDIAN_WSS === '1';
+const guardianUrl = (port) => (GUARDIAN_WSS ? `wss://127.0.0.1:${port + TLS_OFFSET}/guardian` : `ws://127.0.0.1:${port}/guardian`);
+const guardianOverrides = () => (GUARDIAN_WSS ? [...PLAN.nodes, ...PLAN.fed2].flatMap((p) => [`${guardianUrl(p)}=ws://127.0.0.1:${p}/guardian`, `${guardianUrl(p)}/=ws://127.0.0.1:${p}/guardian`]) : []);
+const endpointOf = (k, port) => env[`DEVNET_PUBLIC_${k + 1}`] || (TLS_DIR ? `wss://127.0.0.1:${port + TLS_OFFSET}` : `ws://127.0.0.1:${port}`);
 // AND THE PRICE FEED, as the live seats run it (blwp-tn4-node price-311.conf; kanban #3900, measured 2026-11-28 on the devnet: with seating on and no feed no seat
 // signed a PRESENT for a Next Block round - server.js servesRound, kanban #2780 - so no round was seated and the paying client refused every entry, "the round is not
 // seated"). It reads BTC/USD from the internet every 5 s; ARENA_PRICE_FEED=0 turns it off
@@ -247,13 +271,15 @@ const PRICE_FEED = env.ARENA_PRICE_FEED ?? '1';
 const CLAIMS_DOOR = env.DEVNET_ARBITER === '1' ? { ARENA_LIQUIDATION_CLAIMS: `http://127.0.0.1:${PLAN.arbiter}` } : {};
 function fedEnv(extra = {}) {
   return { ...env, PATH: [FED, dirname(process.execPath), env.PATH || ''].join(delimiter), HOME: path('home'),
+    ...(TLS_DIR ? { NODE_EXTRA_CA_CERTS: join(TLS_DIR, 'ca.pem') } : {}),
     ARENA_BITCOIND_URL: RPC_URL, ARENA_BITCOIND_COOKIE: COOKIE(), ARENA_TN4_NETWORK: 'regtest',
     // FROM PROTOCOL 11 AN ENTRY PAYS THE DEVELOPERS AND THE RESERVES AS KEYS: the seats serve, and the rounds name, the regtest key set
     // DEVNET_DONATION_SET=lnurl (kanban #1044, ruling #1145 A): the signed regtest LNURL set instead, so a walk-away's donation is a gateway send
     ...(Number(env.ARENA_PROTOCOL_VERSION || 1) >= 11 && env.DEVNET_DONATION_SET !== 'lnurl' ? { ARENA_REGTEST_DONATION_SET: 'keys' } : {}),
     // EACH GUARDIAN'S ENDPOINT, NAMED: the node's own /guardian door on 127.0.0.1. Derived from Tailscale otherwise
     // (guardian.js readTailscale), which on a machine with a Funnel asks it for every node - and a devnet is local.
-    ...Object.fromEntries([...PLAN.nodes, ...PLAN.fed2].map((p) => [`ARENA_GUARDIAN_ENDPOINT_${p}`, `ws://127.0.0.1:${p}/guardian`])),
+    ...Object.fromEntries([...PLAN.nodes, ...PLAN.fed2].map((p) => [`ARENA_GUARDIAN_ENDPOINT_${p}`, guardianUrl(p)])),
+    ...(GUARDIAN_WSS ? { FM_WS_API_CONNECT_OVERRIDES: [...guardianOverrides(), ...(env.FM_WS_API_CONNECT_OVERRIDES ? [env.FM_WS_API_CONNECT_OVERRIDES] : [])].join(',') } : {}),
     ...extra };
 }
 const fcli = (dir, args, ms = 60000) => spawnSync(join(FED, 'fedimint-cli'), ['--data-dir', dir, ...args],
@@ -274,6 +300,13 @@ async function up() {
   if (taken.length) throw new Error(`these ports are taken by something that is not this devnet: ${taken.map((x) => `${x.port} (${x.what})`).join(', ')}`
     + ' - pick another DEVNET_BASE_PORT');
   say({ step: 'ports', base: PLAN.base, rpc: PLAN.rpc, nodes: PLAN.nodes, guardians: `${PLAN.nodes[0] + 1000}..${PLAN.nodes[6] + 4000}`, control: PLAN.control, dir: D });
+  // kanban #5126: the devnet's certificate first (every process started below trusts its CA), and the TLS fronts of the seats
+  if (TLS_DIR) {
+    execFileSync(process.execPath, [join(HERE, 'devnet-tls-proxy.mjs'), 'cert', TLS_DIR], { stdio: 'inherit' });
+    if (!running('tls-proxy')) startPart('tls-proxy', process.execPath, [join(HERE, 'devnet-tls-proxy.mjs'), 'serve', TLS_DIR, String(TLS_OFFSET),
+      [...PLAN.nodes, ...['a', 'b'].map((x) => `${PLAN.gateway[x].api}>${gatewayFront(x)}`)].join(',')]);
+    say({ step: 'tls', seats: PLAN.nodes.map((p) => `https://127.0.0.1:${p + TLS_OFFSET}`), gateways: ['a', 'b'].map((x) => `https://127.0.0.1:${gatewayFront(x)}`) });
+  }
 
   // ---- 1. THE CHAIN, mined to maturity ----
   if (!running('bitcoind')) {
@@ -360,8 +393,10 @@ async function up() {
   await Promise.all(clients.map(async (dir) => {
     mkdirSync(dir, { recursive: true });
     for (let i = 0; ; i++) {
-      if (fcli(dir, ['info'], 60000).status === 0) return;
-      const j = fcli(dir, ['join-federation', invite], 120000);
+      if (GUARDIAN_WSS && existsSync(join(dir, 'client.db'))) return;
+      if (!GUARDIAN_WSS && fcli(dir, ['info'], 60000).status === 0) return;
+      const j = GUARDIAN_WSS ? spawnSync(LOCK, ['--mode', 'join', '--data-dir', dir, '--invite', invite], { encoding: 'utf8', timeout: 120000, env: fedEnv() })
+        : fcli(dir, ['join-federation', invite], 120000);
       if (j.status === 0) return;
       if (Date.now() - t4 > 600000) throw new Error(`the client in ${dir} did not join: ${String(j.stderr || '').trim().slice(-300)}`);
       await wait(3000);
@@ -381,7 +416,7 @@ async function up() {
 
   // ---- 5. THE RUNNER: bonds, a free round and a paid round, and the keeper (this file's `runner`) ----
   if (!running('runner')) {
-    rmSync(path('runner', 'state.json'), { force: true });
+    setAside(path('runner', 'state.json'));
     startPart('runner', process.execPath, [fileURLToPath(import.meta.url), 'runner'], { env: fedEnv({ DEVNET_DIR: D, DEVNET_APPS: APP_FILES.join(',') }) });
   }
   let state = null;
@@ -458,7 +493,22 @@ async function gateways(invite) {
     const dir = `${storeOf(k)}.guardian`;
     const peer = String(JSON.parse(readFileSync(`${dir}/local.json`, 'utf8')).identity);
     const pw = readFileSync(`${dir}/admin-password`, 'utf8').trim();
-    for (const x of ['a', 'b']) fcli(path('clients', 'runner'), ['--our-id', peer, '--password', pw, 'module', 'lnv2', 'gateways', 'add', `http://localhost:${PLAN.gateway[x].api}`]);
+    const urls = [...['a', 'b'].map((x) => `http://localhost:${PLAN.gateway[x].api}`),
+      // AND AT ITS TLS FRONT (kanban #5126, DEVNET_TLS_DIR): the address a browser's wallet asks
+      ...(TLS_DIR ? ['a', 'b'].map((x) => `https://127.0.0.1:${gatewayFront(x)}`) : [])];
+    if (GUARDIAN_WSS) {
+      // OVER THE GUARDIAN'S OWN WEBSOCKET API, at its local door (fedimint-cli cannot reach a wss guardian here, see GUARDIAN_WSS)
+      const { wsGuardianCall } = await import('../src/halts.js');
+      const cfg = JSON.parse(readFileSync(`${dir}/client.json`, 'utf8'));
+      const lnv2 = Object.entries((cfg.global ? cfg.modules : cfg.modules) || {}).find(([, m]) => m && m.kind === 'lnv2');
+      if (!lnv2) throw new Error(`${dir}/client.json names no lnv2 module`);
+      const door = `ws://127.0.0.1:${PLAN.nodes[k]}/guardian`;
+      for (const u of urls) await wsGuardianCall(door, `module_${lnv2[0]}_add_gateway`, { auth: pw, params: u, overrides: '' });
+      const got = await wsGuardianCall(door, `module_${lnv2[0]}_gateways`, { overrides: '' });
+      lists.push((JSON.stringify(got).match(/localhost:\d+/g) || []).length);
+      continue;
+    }
+    for (const u of urls) fcli(path('clients', 'runner'), ['--our-id', peer, '--password', pw, 'module', 'lnv2', 'gateways', 'add', u]);
     const got = fcli(path('clients', 'runner'), ['module', 'lnv2', 'gateways', 'list', '--peer', peer]);
     lists.push((String(got.stdout).match(/localhost:\d+/g) || []).length);
   }
@@ -497,7 +547,7 @@ async function liquidity() {
   // ---- the two channels ----
   const channel = async (from, to, sats, push) => {
     const peer = key(to);
-    if (lnJson(from, 'listchannels').channels.some((c) => c.remote_pubkey === peer)) return;
+    if (lnJson(from, 'listchannels').channels.some((c) => c.remote_pubkey === peer && c.initiator)) return;   // one THIS side opened (a-b beside b-a)
     lncli(from, 'connect', `${peer}@127.0.0.1:${PLAN.lnd[to].p2p}`);
     await until(`${from} peers with ${to}`, () => lnJson(from, 'listpeers').peers.some((p) => p.pub_key === peer));
     lnJson(from, 'openchannel', `--node_key=${peer}`, `--local_amt=${sats}`, `--push_amt=${push}`);
@@ -506,8 +556,11 @@ async function liquidity() {
   };
   await channel('b', 'a', 5000000, 2000000);
   await channel('a', 'c', 5000000, 0);
+  // AND A TO B (kanban #5126): a player's deposit invoice is gateway A's or B's - whichever the wallet asks first - and the other lnd pays it;
+  // with b-a alone, an invoice of gateway B had no route ("FAILED" from a)
+  await channel('a', 'b', 10000000, 0);
   mine(7);
-  await until('every channel active and announced', () => lnJson('b', 'describegraph').edges.length >= 2 && ['a', 'b', 'c'].every((x) => lnJson(x, 'listchannels').channels.every((c) => c.active)), 120);
+  await until('every channel active and announced', () => lnJson('b', 'describegraph').edges.length >= 3 && ['a', 'b', 'c'].every((x) => lnJson(x, 'listchannels').channels.every((c) => c.active)), 120);
   // ---- e-cash at each gateway, by a real peg-in ----
   const fed = JSON.parse(gwcli('a', 'info').stdout).federations[0].federation_id;
   const ecash = (x) => { try { const b = JSON.parse(gwcli(x, 'get-balances').stdout).ecash_balances; return Number(b.length ? b[0].ecash_balance_msats : 0); } catch { return 0; } };
@@ -584,7 +637,7 @@ async function runner() {
     });
     const guardianOf = peers.map((p) => [{ federationId: fed.federationId, guardianKey: p.key }]);
     // THE INVITE NAMES EVERY GUARDIAN, each at its node's /guardian door, by its own peer id
-    const invite = inviteForGuardians(fed.federationId, PLAN.nodes.map((port, k) => ({ url: `ws://127.0.0.1:${port}/guardian`, peer: peers[k].id })));
+    const invite = inviteForGuardians(fed.federationId, PLAN.nodes.map((port, k) => ({ url: guardianUrl(port), peer: peers[k].id })));
     const cliW = (...a) => cli(...a);
     const rpc = bitcoindRpc({ url: `${RPC_URL}/wallet/${WALLET}`, cookiePath: COOKIE() });
     // THE CHAIN ITSELF AT /headers: the seats serve this file, and a client that builds a committee on its own, as a paying one does,
@@ -597,9 +650,12 @@ async function runner() {
       const out = Buffer.alloc((tip + 1) * 80);
       prior.copy(out, 0, 0, kept * 80);
       for (let h = kept; h <= tip; h++) Buffer.from(await rpc('getblockheader', [await rpc('getblockhash', [h]), false]), 'hex').copy(out, h * 80);
-      mkdirSync(path('runner', 'proof'), { recursive: true });
-      writeFileSync(path('runner', 'proof', 'headers.bin.tmp'), out);
-      execFileSync('mv', [path('runner', 'proof', 'headers.bin.tmp'), path('runner', 'proof', 'headers.bin')]);
+      // the shared directory (auditors, the second federation) and each seat's own (kanban #5126)
+      for (const d of ['proof', ...PLAN.nodes.map((_, k) => `proof-${k + 1}`)]) {
+        mkdirSync(path('runner', d), { recursive: true });
+        writeFileSync(path('runner', d, 'headers.bin.tmp'), out);
+        execFileSync('mv', [path('runner', d, 'headers.bin.tmp'), path('runner', d, 'headers.bin')]);
+      }
       prior = out; kept = tip + 1;
     };
     setInterval(() => { if (writing) return; writing = true; writeHeaders().catch((e) => console.error(`[headers] ${e.message}`)).finally(() => { writing = false; }); }, 10000);
@@ -607,9 +663,17 @@ async function runner() {
     const [pa, pb, ...more] = PLAN.nodes;
     const regs = await registrations();
     const { fromHex } = await import('../../arena-protocol/src/hash.js');
+    // A GAME OF SEVERAL VERSIONS (kanban #5126: DEVNET_APPS names every version of btc-updown-15m, each one's parent must be held): a round
+    // is opened on its newest - the version a test proves - unless DEVNET_GAME_ID names another by its game id (hex, a prefix will do)
+    const newestReg = (name) => {
+      const all = regs.filter((x) => x.name === name);
+      const want = String(env.DEVNET_GAME_ID || '').toLowerCase();
+      const named = want ? all.find((x) => toHex(x.gameId).startsWith(want)) : null;
+      return named || all.sort((a, b) => Number((b.manifest && b.manifest.version) || 0) - Number((a.manifest && a.manifest.version) || 0))[0];
+    };
     /** A free round of a game other than nextblock: its game, its core and config (the first the game installed), its whole run. */
     const fieldsOf = (name) => {
-      const g = regs.find((x) => x.name === name);
+      const g = newestReg(name);
       if (!g) throw new Error(`this devnet hosts no game ${name}: ${regs.map((x) => x.name).join(', ')}`);
       if (g.name === 'nextblock') return {};
       // A MARKET (kanban #3898, #3981): an attested game runs no game code - its game id, no core, no config, no run (tools/games-regtest.mjs MARKET_FIELDS)
@@ -631,6 +695,35 @@ async function runner() {
       plugins: regs,
       attach: { fundedFile: path('runner', 'funded.txt'), proofDir: path('runner', 'proof') } });
     Object.assign(state, { federationId: toHex(fed.federationId), invite, lobbyUrl: round.lobbyUrl, roundUrl: round.url, freeRound: round.id });
+    // EACH SEAT'S OWN BOND PROOF (kanban #5126): the free round's census as node 1 serves it (GET /census: every bond with its merkle branch in
+    // its block), each entry handed to the seat whose key its advertisement names, as { hex, merkle, pos } (+ update, reaffirm) - the shape
+    // join.js bondProvider reads. Until every seat has one it is tried again each 20 s.
+    const { advertInTransaction } = await import('../../arena-protocol/src/census.js');
+    const asBond = (e) => ({ hex: e.transaction, merkle: e.branch, pos: e.position });
+    let proofsLeft = new Set(PLAN.nodes.map((_, k) => k));
+    const seatProofs = async () => {
+      if (!proofsLeft.size) return;
+      try {
+        const r = await fetch(`${nodeUrl(0)}/census?round=${round.id}`);
+        if (!r.ok) throw new Error(`GET /census ${r.status}: ${(await r.text()).slice(0, 120)}`);
+        const byNode = new Map();
+        for (const e of (await r.json()).entries || []) {
+          const a = advertInTransaction(fromHex(e.transaction));
+          if (a && a.nodePubkey) byNode.set(toHex(a.nodePubkey), { ...asBond(e), ...(e.update ? { update: asBond(e.update) } : {}), ...(e.reaffirm ? { reaffirm: asBond(e.reaffirm) } : {}) });
+        }
+        for (const k of [...proofsLeft]) {
+          const id = await fetch(`${nodeUrl(k)}/identity`).then((x) => (x.ok ? x.arrayBuffer() : null)).catch(() => null);
+          const bond = id && byNode.get(Buffer.from(id).toString('hex'));
+          if (!bond) continue;
+          mkdirSync(path('runner', `proof-${k + 1}`), { recursive: true });
+          writeFileSync(path('runner', `proof-${k + 1}`, 'bond.json'), JSON.stringify(bond));
+          proofsLeft.delete(k);
+        }
+        say({ step: 'seat bond proofs', written: PLAN.nodes.length - proofsLeft.size, of: PLAN.nodes.length });
+      } catch (e) { console.error(`[bond proofs] ${e.message}`); }
+    };
+    await seatProofs();
+    const proofTimer = setInterval(() => { if (!proofsLeft.size) clearInterval(proofTimer); else seatProofs(); }, 20000);
     const contractOf = async (id) => {
       const r = await fetch(`${nodeUrl(0)}/round?id=${id}`);
       if (!r.ok) throw new Error(`node 1 holds no round ${id.slice(0, 16)}: ${r.status}`);
@@ -706,7 +799,7 @@ async function runner() {
           // first grid point at least &leadMs ahead (default: a whole period and 6 min - its WINDOW must open after the round's start, since a
           // market is seated 120 s before the earlier of the two, seating.js seatingCloseMs) - and its locks run as long as its terms say it is
           // settled by (lock-expiry.js)
-          const reg = g ? regs.find((x) => x.name === g) : null, period = reg && reg.manifest && typeof reg.manifest.roundPeriodMs === 'bigint' ? reg.manifest.roundPeriodMs : 0n;
+          const reg = g ? newestReg(g) : null, period = reg && reg.manifest && typeof reg.manifest.roundPeriodMs === 'bigint' ? reg.manifest.roundPeriodMs : 0n;
           const market = reg && (!reg.cores || !reg.cores.size) && period > 0n;
           // ITS KIND, AS ITS DEFINITION NAMES IT (kanban #4410): the market shape's book or pool, on a round of protocol 40 or later (below 40 none)
           const shapeKind = market && Array.isArray(reg.manifest.duty) ? (reg.manifest.duty.find((d) => d && d.kind === 3 && d.marketKind) || {}).marketKind : null;
@@ -755,7 +848,7 @@ async function runner() {
         if (req.method === 'POST' && u.pathname === '/open-day') {
           const { dayEntryCloseMs, dayShapeOf } = await import('../../arena-protocol/src/day-round.js');
           const { START_DEADLINE_TICKS } = await import('../../arena-protocol/src/constants.js');
-          const g = u.searchParams.get('game') || 'orange-pill-run', reg = regs.find((x) => x.name === g);
+          const g = u.searchParams.get('game') || 'orange-pill-run', reg = newestReg(g);
           const shape = reg && dayShapeOf(reg.manifest);
           if (!shape) return send(409, { why: `${g} names no day shape in its manifest` });
           const dayMs = BigInt(u.searchParams.get('dayMs') || 1800000), lead = BigInt(u.searchParams.get('leadMs') || 600000);
@@ -1091,6 +1184,23 @@ async function restartCmd() {
     await wait(500);
   }
   say({ step: 'restart', node: n, was: stopped ? stopped.pid : null, pid: readPid(`node-${n}`).pid, version: env.ARENA_RELEASE_VERSION || 'the tree\'s' });
+}
+
+// restart-runner (kanban #3666): the runner alone started again with the games games.json names now - after a new version of a game was
+// added to games.json and every node moved or restarted onto a tree holding it, so the rounds it opens are of that newest version.
+// Its state.json is set aside, as `up` does; the bonds it finds on chain are reused (round-2of2.mjs).
+async function restartRunnerCmd() {
+  const stopped = await stopPart('runner');
+  setAside(path('runner', 'state.json'));
+  startPart('runner', process.execPath, [fileURLToPath(import.meta.url), 'runner'], { env: fedEnv({ DEVNET_DIR: D, DEVNET_APPS: APP_FILES.join(',') }) });
+  let state = null;
+  for (let i = 0; ; i++) {
+    try { state = JSON.parse(readFileSync(path('runner', 'state.json'), 'utf8')); } catch { state = null; }
+    if (state && (state.status === 'up' || state.status === 'failed')) break;
+    if (i > 1200) throw new Error('the runner did not come up in 10 min: see logs/runner.log');
+    await wait(500);
+  }
+  say({ step: 'restart-runner', was: stopped ? stopped.pid : null, pid: readPid('runner').pid, status: state.status, games: APP_FILES.length });
 }
 
 // move <n> <tree> <fed> (kanban #3918): node n moved to another line - its packages/arena-node tree and its custody bin dir - with its own store
@@ -1640,6 +1750,6 @@ async function playDay() {
 }
 
 const cmd = process.argv[2];
-const run = { up, runner, page, status, play, 'play-day': playDay, replay: replayCmd, down, stop: stopCmd, restart: restartCmd, move: moveCmd, advert: advertCmd, 'new-game': newGame, liquidity, lnurl: lnurlDoor, auditors: auditorsCmd, fed2: fed2Cmd, arbiter: arbiterCmd, liq: liqCmd }[cmd];
+const run = { up, runner, page, status, play, 'play-day': playDay, replay: replayCmd, down, stop: stopCmd, restart: restartCmd, move: moveCmd, 'restart-runner': restartRunnerCmd, advert: advertCmd, 'new-game': newGame, liquidity, lnurl: lnurlDoor, auditors: auditorsCmd, fed2: fed2Cmd, arbiter: arbiterCmd, liq: liqCmd }[cmd];
 if (!run) { console.error('devnet.mjs up | liquidity | status | play [round] [--game name] | replay [round entry] | down | new-game <dir> [name]     (DEVNET_DIR, DEVNET_BASE_PORT, BITCOIN_BIN, FEDIMINT_BIN)'); process.exit(2); }
 run().catch((e) => { console.error(`devnet ${cmd}: ${e.message}`); process.exit(1); });

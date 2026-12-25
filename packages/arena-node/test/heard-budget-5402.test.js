@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5402: POST /heard stops reading a list after BAD_VERIFIES_PER_BATCH HEARDs whose signature does not verify
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5095: a main wallet that cannot be read is said so, never shown as a balance of 0
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,7 +30,7 @@ test('#5095 the pockets ask lists round, amount, state and ticket - never notes'
   f.pockets.set('aa'.repeat(32), { round: 'aa'.repeat(32), amountMsat: 120000n, state: 'funded', ticketId: 'bb'.repeat(32), paidMsat: 0n, closeMs: 1 });
   const r = await ask(f, 'pockets');
   assert.equal(r.ok, true);
-  assert.deepEqual(r.pockets, [{ round: 'aa'.repeat(32), amountMsat: '120000', state: 'funded', ticketId: 'bb'.repeat(32) }]);
+  assert.deepEqual(r.pockets, [{ round: 'aa'.repeat(32), amountMsat: '120000', state: 'funded', ticketId: 'bb'.repeat(32), closeMs: 1 }]);   // closeMs: protocol 42's lobby reconciles by it
   assert.doesNotMatch(JSON.stringify(r), /ecash|seed/);
 });
 

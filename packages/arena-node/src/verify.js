@@ -15,6 +15,7 @@
 import { coreAnswersRefused } from './runtime-pin.js';   // kanban #4221
 import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #3903, ruling #4066
 import { peerBody as sharedPeerBody } from './peer-body.js';
+import { PEER_WAIT_MS } from './peer-read.js';
 import { sandboxFor } from './core-sandbox.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { noQuorumGoesToRerun, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';   // TWO_ZERO_VERSION: kanban #3903 cut-over
@@ -49,6 +50,7 @@ import { holdsRun } from './finality.js';
 
 let retryJobs = 0;                     // each re-tried close is its own pool job
 let objectionJobs = 0;                 // each objection's replay is its own pool job (§13A)
+import { carriesName, publishedNameOf } from './published-transcript.js';
 import { encodeTranscript, decodeTranscript, transcriptHash as hashOfTranscript } from '../../arena-protocol/src/transcript.js';
 import { TRANSCRIPT_BATCH_MAX_BYTES, playerCausedRefusal } from './round.js';
 import {
@@ -69,7 +71,7 @@ import {
   RESULT_FRONT_BYTES, RESULT_SIGNATURE_BYTES,
   encodePlayerResult,
 } from '../../arena-protocol/src/result.js';
-import { decodeRoundContract, encodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { decodeRoundContract, encodeRoundContract, decodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { decidesGenesisRun } from '../../arena-protocol/src/constants.js';   // kanban #3762
 import { matchProofId } from '../../arena-protocol/src/match.js';
 import { decodeLobbyName, lobbyNameId, lobbyNameReadyId, nameReadyRule } from '../../arena-protocol/src/lobby-name.js';   // READY: kanban #4176
@@ -190,8 +192,6 @@ function beaconFor(randomnessFor, contract, roundIdBytes, entry, entryId, chainF
  */
 export const NO_RANDOMNESS_SOURCE = () => undefined;
 
-/** How long a signer node waits on a peer's `/results` before it treats that peer as down for this pass. */
-const PEER_WAIT_MS = 2500;
 // kanban #4669: how many rows of one entry that open its commitment #recordHashesOf checks the session-key signature of, per peer answer
 const REVEAL_TRIES_PER_PEER = 2;
 // A READ THAT CARRIES A RUN'S RECORDS MAY BE LONGER, AND IT HAS A DEADLINE TOO (kanban #1060, measured on seven seats): a stopped seat takes the connection and never answers, and with
@@ -1137,7 +1137,7 @@ export class Verifier {
    * A HEAD-TO-HEAD ROUND'S CLOSE: the other seats' reveals first (so every seat decides from the same moves),
    * then the game's decide over all of them (head-to-head.js headToHeadResults: WIN / DRAW / LOSS onto the payout rule,
    * FORFEIT for no reveal), then one signed result per entry through #sign - its transcript hash the digest of the entry's
-   * reveal (32 zero bytes for none), its core the round's decide adapter. One promise per entry, as a replayed close.
+   * reveal (entry id || 0xff for none, #revealRecord), its core the round's decide adapter. One promise per entry, as a replayed close.
    */
   #headToHeadClose(roundIdBytes, contract, found, only = null) {
     // AN ENTRY BELOW THE ROUND'S THRESHOLD IS NO MEMBER (§17, kanban #1071): it is not decided, played against or signed for
@@ -2420,7 +2420,9 @@ export class Verifier {
     }
     if (joined && !said && relays.length && !holdLate) {
       const bytes = await this.#transcriptNamed(roundIdBytes, entryIdBytes, transcriptHash, report);
-      const posted = bytes ? await postTranscript({ listed: relays, announced: this.peersOf(roundIdBytes), path: relayPath(transcriptHash), bytes, sameBytes: (x, y) => hex(x) === hex(y) })
+      const posted = bytes ? await postTranscript({ listed: relays, announced: this.peersOf(roundIdBytes), path: relayPath(transcriptHash), bytes,
+        // a relay may hold the same run with another valid signature of one mark: the name decides, not the bytes
+        sameBytes: (x, y) => hex(x) === hex(y) || carriesName(x, hex(transcriptHash), { protocolVersion: contract.protocolVersion, sessionPubkey: this.#sessionKeyOf(entryIdBytes) }) })
         : { held: [], refused: [] };
       const readBack = posted.held.length;
       report.relays.push(...posted.held);
@@ -3028,6 +3030,9 @@ export class Verifier {
     return this.round.putRerun(roundIdBytes, entryIdBytes, x.result.nodePubkey, record) === 1;
   }
 
+  #sessionKeyOf(entryIdBytes) { try { return decodeEntryContract(new Uint8Array(this.round.entry(entryIdBytes))).sessionPubkey; } catch { return null; } }
+  #versionOf(roundIdBytes) { try { return decodeRoundContract(new Uint8Array(this.round.get(roundIdBytes).contract)).protocolVersion; } catch { return null; } }
+
   /** The transcript a hash names: this node's canonical one, else a peer's - only bytes with that hash. */
   async #transcriptNamed(roundIdBytes, entryIdBytes, transcriptHash, report) {
     try {
@@ -3052,7 +3057,7 @@ export class Verifier {
         const answer = await peerFetch(`${peer}/canonical?round=${hex(roundIdBytes)}&entry=${hex(entryIdBytes)}`, PEER_DATA_WAIT_MS, seatReadHeaders(this.round, roundIdBytes, entryIdBytes));
         if (!answer.ok) continue;
         const bytes = await peerBody(answer);
-        if (hex(transcriptBytesHash(bytes)) === hex(transcriptHash)) return bytes;
+        if (carriesName(bytes, hex(transcriptHash), { protocolVersion: this.#versionOf(roundIdBytes), sessionPubkey: this.#sessionKeyOf(entryIdBytes) })) return bytes;
         report.refused.push(`${peer}: served a transcript that is not the one the agreed result names`);
       } catch { /* the next peer may have it */ }
     }
@@ -3116,7 +3121,7 @@ export class Verifier {
         const bytes = await peerBody(answer);
         if (h2h) { if (bytes.length >= 33 && hex(bytes.slice(0, 32)) === hex(entryIdBytes)) out.add(hex(transcriptBytesHash(bytes))); return; }
         const t = decodeTranscript(bytes);
-        if (hex(t.roundId) === hex(roundIdBytes) && hex(t.entryId) === hex(entryIdBytes)) out.add(hex(transcriptBytesHash(bytes)));
+        if (hex(t.roundId) === hex(roundIdBytes) && hex(t.entryId) === hex(entryIdBytes)) out.add(publishedNameOf(bytes, contract.protocolVersion));
       } catch { /* the next peer may have it */ }
     }));
     // A HEAD-TO-HEAD ENTRY'S REVEAL RECORD (kanban #1918, #1961): /canonical serves no reveal record, and a seat short of the entry (its door
