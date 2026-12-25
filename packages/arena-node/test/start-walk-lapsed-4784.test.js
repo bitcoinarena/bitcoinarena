@@ -376,7 +376,7 @@ test('#4784 a round read that fails at the backfill of round 5\'s reseat row kee
   putRound(db, 5, now - 5 * DAY, { ...TABLE, roundIndex: 5 });
   db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(ridOf(5), 'settlement', new Uint8Array([1]));
   putRound(db, 9, now - 4 * DAY, { ...TABLE, roundIndex: 9 });
-  const seen = failOnce(t, 'get', ['reseatAt', 'backfillReseats']);
+  const seen = failOnce(t, 'get', ['reseatAt', 'settleOwed']);
   const mark = await walkOnce(t, db, now);
   const rows = db.prepare('SELECT COUNT(*) AS n FROM seat_reseats').get().n;
   db.close();
