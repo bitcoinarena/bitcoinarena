@@ -9,12 +9,11 @@
 // Safe: no request reaches the other port.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { faucetFixture } from './faucet-fixture.js';
 
 test('#1489 v1-refute-20-s3-1: a seat announced on a trusted host but another port is fetched without the public-address guard', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-v1-refute-20-s3-1-'));
@@ -28,18 +27,15 @@ test('#1489 v1-refute-20-s3-1: a seat announced on a trusted host but another po
     res.end('{}');
   });
   await new Promise((r) => seat.listen(0, '127.0.0.1', r));
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, FAUCET_PORT: String(port), FAUCET_CHAT_URL: 'http://127.0.0.1:9', FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
+  const faucet = await faucetFixture(dir, { FAUCET_CHAT_URL: 'http://127.0.0.1:9', FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
       FAUCET_FEEDBACK_DB: join(dir, 'feedback.db'), FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOOK: join(dir, 'book.json'),
       FAUCET_BOUNTY_ORIGINS: 'https://bounty.page.example', FAUCET_SEASON_SEATS: `http://localhost:${seat.address().port}`, FAUCET_SEASON_GAMES: 'nextblock',
-      FAUCET_SEAT_TRUSTED_HOSTS: 'localhost' } });
-  const base = `http://127.0.0.1:${port}`;
+      FAUCET_SEAT_TRUSTED_HOSTS: 'localhost' });
+  const base = faucet.url;
   try {
-    for (let i = 0; i < 80; i++) { try { await fetch(`${base}/feedback/rewards`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
     const r = await fetch(`${base}/feedback/node-check?node=${'ab'.repeat(32)}`, { headers: { origin: 'https://bounty.page.example', 'x-forwarded-for': '203.0.113.7' } });
     const answer = await r.json();
     console.log('  FACTS v1-refute-20-s3-1:', JSON.stringify({ status: r.status, passes: answer.passes, internalRequests: internalPaths.length, paths: internalPaths.slice(0, 4) }));
     assert.equal(internalPaths.length, 0, `an announced endpoint on the trusted host's other port got ${internalPaths.length} GET(s) from the faucet (${internalPaths.slice(0, 3).join(', ')})`);
-  } finally { faucet.kill(); internal.close(); seat.close(); }
+  } finally { faucet.close(); internal.close(); seat.close(); }
 });

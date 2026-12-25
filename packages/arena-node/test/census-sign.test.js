@@ -88,6 +88,15 @@ test('a holder with no shares of the key commits nothing; a bad share never leav
   assert.match(got.why, /do not add up/);
 });
 
+test('a holder signs with the shares of the generation its check names, and says so when those are gone; with none named, with its newest', async () => {
+  const asked = [], gone = (k, epoch) => { asked.push(epoch); return epoch === 3 ? null : { shares: new Map([[1, share(1)]]), record }; };
+  const naming = (epoch) => holder(1, [1], { held: gone, check: async () => ({ ok: true, digest, publicKey, ...epoch }) }).signer.takeCommit({});
+  assert.equal((await naming({ epoch: 2 })).ok, true);
+  assert.equal((await naming({ epoch: 3 })).why, 'this node holds no shares of that key from epoch 3');
+  assert.equal((await naming({})).ok, true);
+  assert.deepEqual(asked, [2, 3, null]);
+});
+
 // THE SIGNING SET IS BOUND (kanban #1155). Before: a holder took the xs of every signer from the wire as they came, checked none of them, and left them out of the binding factors.
 const commitAll = async (hs) => Promise.all(hs.map(async (h) => ({ h, c: await h.signer.takeCommit({}) })));
 const listOf = (got) => [...got].sort((a, b) => (a.c.node < b.c.node ? -1 : 1)).map(({ c }, i) => ({ id: i + 1, node: c.node, xs: c.xs, hiding: c.hiding, binding: c.binding }));
@@ -167,4 +176,14 @@ test('#1155 a filer leaves out a holder that does not bind its xs, and an x two 
   const twice = [holder(1, [1, 2]), holder(4, [2, 3])];
   const short = await gatherCensusSignature({ request: {}, digest, publicKey, threshold: 4, urls: twice.map((h) => h.url), fetchFn: wire(twice) });
   assert.equal(short.ok, false, 'x 2 brought by two nodes counts once: 1, 2 of the first and nothing of the second');
+});
+
+test('a key this node reads no threshold for is said by name, and nobody is asked (kanban #6134)', async () => {
+  const asked = [];
+  for (const threshold of [null, undefined, 0]) {
+    const got = await gatherCensusSignature({ request: {}, digest: new Uint8Array(32), publicKey: new Uint8Array(32).fill(7), threshold, urls: ['http://a'], fetchFn: async (u) => { asked.push(u); throw new Error('asked'); } });
+    assert.equal(got.ok, false);
+    assert.match(got.why, /no threshold is read/);
+  }
+  assert.deepEqual(asked, []);
 });
