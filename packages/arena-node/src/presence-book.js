@@ -84,6 +84,36 @@ const CLOSES_KEPT = 16384;
 /** POST /presence: after this many PRESENTs of one body that do not verify, the rest is not read (kanban #4686, as #2699). */
 export const BAD_PROOFS_PER_BODY = 8;
 
+/**
+ * A HELD ROUND OF A SERIES (kanban #1372): -> `roundOfSeries(sidHex)`, the first stored round of the series or null; the rounds' contracts
+ * read once, by rowid, as they arrive. NOT DECODED where a kept series' id stands at a kept series' place, counted from the contract's end
+ * (kanban #5530: a start decoded every stored contract here in one turn) - that row's series is known. Only a series' own creator can put
+ * another series' id there on purpose, and hides only the own one.
+ */
+export function seriesFirstRounds(db, { decode = decodeRoundContract } = {}) {
+  const rounds = new Map(), places = new Set(); let lastRow = 0;
+  const kept = (b) => {
+    for (const back of places) if (b.length >= back && rounds.has(b.toString('hex', b.length - back, b.length - back + 32))) return true;
+    return false;
+  };
+  return (sidHex) => {
+    if (!rounds.has(sidHex)) {
+      for (const r of roundsAfter(db, 'rowid, round_id, contract', lastRow)   /* kanban #3904: a page at a time */) {
+        lastRow = r.rowid;
+        try {
+          const bytes = Buffer.from(r.contract.buffer, r.contract.byteOffset, r.contract.length);
+          if (kept(bytes)) continue;
+          const c = decode(new Uint8Array(r.contract));
+          if (!(c.seriesId instanceof Uint8Array) || rounds.has(toHex(c.seriesId))) continue;
+          rounds.set(toHex(c.seriesId), new Uint8Array(r.round_id));
+          places.add(bytes.length - bytes.lastIndexOf(c.seriesId));
+        } catch { /* not a round */ }
+      }
+    }
+    return rounds.get(sidHex) || null;
+  };
+}
+
 export function presenceBook({ round, roster, verify, log = () => {}, closeOfRound = null, rootOfRound = null, slotsOfRound = null, creatorOf = null, manifestOf = null }) {
   // `closeOfRound(rid)`: a round's seating close (bigint) or null; `rootOfRound(rid)`: its census root (hex); `slotsOfRound(rid, role)`:
   // its seats - read off its stored contract unless handed in; `creatorOf(rid, contract)`: the creator's signature this seat holds of a
@@ -238,6 +268,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     let view; try { view = roster.chainFor ? roster.chainFor({ contract: c, roundIdBytes: rid }) : null; } catch { view = null; }
     return view && Array.isArray(view.blocks) && !view.pending ? view : null;
   };
+  const roundOfSeries = seriesFirstRounds(db);
   const publicationPayloadOf = (rid, c) => toHex(c.seriesId instanceof Uint8Array ? seriesPublicationPayload(c.seriesId) : publicationPayload(rid));
   /**
    * IS THIS ROUND A DUTY POSTING'S (§5A.3, kanban #727; presence.js `dutyOf`): its publication - its series' for a series round - is a
@@ -245,17 +276,6 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
    * round stands by duty.js dutyRoundStands over its census as its root commits. { ok, rank } / { ok: false, why }; null while this seat
    * cannot read it yet (no such round, no chain view, no census). A round the seat can draw (drawOf) has its publication in the view.
    */
-  // A HELD ROUND OF A SERIES (kanban #1372): the rounds' contracts read once, by rowid, as they arrive
-  const seriesRounds = new Map(); let seriesRow = 0;
-  const roundOfSeries = (sidHex) => {
-    if (!seriesRounds.has(sidHex)) {
-      for (const r of roundsAfter(db, 'rowid, round_id, contract', seriesRow)   /* kanban #3904: a page at a time */) {
-        seriesRow = r.rowid;
-        try { const c = decodeRoundContract(new Uint8Array(r.contract)); if (c.seriesId instanceof Uint8Array && !seriesRounds.has(toHex(c.seriesId))) seriesRounds.set(toHex(c.seriesId), new Uint8Array(r.round_id)); } catch { /* not a round */ }
-      }
-    }
-    return seriesRounds.get(sidHex) || null;
-  };
   // A ROUND'S FAMILY ITEMS (kanban #3970, ruling 12041): from 40 its game's family's day items, read off its manifest - this seat's hosted
   // one (`manifestOf(gameIdHex)`), else one a claim handed over (presence_manifests); below 40 none. Undefined: a 40 round whose manifest is
   // held nowhere here (asked again later).
