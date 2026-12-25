@@ -28,3 +28,22 @@ export async function decidesFromMs(contract) {
   const { windowsOf } = await import('../../arena-protocol/src/window.js');
   return Number(windowsOf(contract).finalAfterMs);
 }
+
+/** closeRound for a round of plain picks (kanban #7585). Its entries send no run, so closeRound's wait for every run to be
+ *  published never ends early and sits out its whole 30 s. What such a close does is each seat's pull of the picks
+ *  (server.js pullPickLocks): that is waited for, just after the round's end, and the clock then goes past final_after. */
+export async function closePickRound(w) {
+  const { closeRound } = await import('./lock-round-fixture.js');
+  const { windowsOf } = await import('../../arena-protocol/src/window.js');
+  const seats = w.nodes || [w.a, w.b];
+  const runs = () => seats.map((d) => d.pickPulls(w.rid).runs);
+  const before = runs();
+  await closeRound(w, { window: false });
+  const { openMs, finalAfterMs } = windowsOf(w.c);
+  skipTo(Number(openMs) + 1000);
+  for (let turns = 0; runs().some((n, i) => n <= before[i]); turns++) {
+    if (turns >= 600) throw new Error(`a seat's pull of the picks did not run at the close: ${JSON.stringify({ before, now: runs() })}`);
+    await new Promise((go) => setTimeout(go, 50));
+  }
+  skipTo(Number(finalAfterMs) + 50);
+}
