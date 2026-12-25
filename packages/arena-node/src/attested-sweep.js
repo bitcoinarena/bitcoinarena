@@ -4,8 +4,7 @@
 // no ACCEPTED settlement, every 5 s while any is waiting - each asked to settle; the settlement itself holds one that is
 // not final yet, or DISPUTED, so a round is only ever settled on a final outcome. Started by the first attestation held.
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
-import { GAME_MARKET_REFUND } from '../../arena-protocol/src/manifest.js';
+import { AttestedRounds } from './attested-rounds.js';
 import { DEADLINE_VOID_GRACE_MS } from './game-market.js';
 import { LiveMemo } from './live-memo.js';
 import { createSettleBackoff, refusedForGood, REFUSAL } from './settle-backoff.js';
@@ -24,7 +23,7 @@ export function createAttestedSweep({ roundOf, settlementsOf, chainTip = null, d
   const attestedWait = createSettleBackoff({ now: () => roundOf().now() });
   // AN ACCEPTED SETTLEMENT IS FINAL, so its round is not read again; and a waiting round's state is read only when it is due
   // (kanban #576, measured 2026-10-23: every 5 s the sweep read the settlement state of all ~2,350 attested rounds a seat holds)
-  const attestedDone = new Set();
+  let rounds = null;
   // NOT THIS NODE'S TURN UNTIL A HEIGHT: the takeover order is the chain's (settlement.js turn: place k may combine at the
   // beacon + 2k), so a round refused for its turn is asked again once the chain reaches the height its refusal names - not
   // every 60 s before it can change (kanban #576). A round this node signed into (SUBMITTING) keeps the backoff: its ask
@@ -40,14 +39,9 @@ export function createAttestedSweep({ roundOf, settlementsOf, chainTip = null, d
     sweeping = true;
     const round = roundOf(), settlements = settlementsOf();
     try {
-      // AND THE MARKETS ON GAMES HOLDING A SOURCE RESULT THAT PAYS AN OUTCOME (feature 6) - not one held VOID: nothing
-      // of it is settled, every stake comes back by the return door on the seat's own record
-      const ids = round.db.prepare(`SELECT DISTINCT round_id FROM outcome_attestations UNION SELECT DISTINCT round_id FROM game_outcomes WHERE outcome <> ${GAME_MARKET_REFUND}`)
-        .all().map((r) => new Uint8Array(r.round_id));
-      const open = ids.map((rid) => ({ rid, k: toHex(rid) })).filter(({ k }) => !attestedDone.has(k));
-      const openKeys = new Set(open.map(({ k }) => k));
-      attestedWait.keep(openKeys);
-      handOnDeadline.keep(openKeys);   // kanban #4890
+      rounds ??= new AttestedRounds(round.db);
+      const { open, keys, left } = rounds.next();
+      if (left) { attestedWait.keep(keys); handOnDeadline.keep(keys); }   // kanban #4890
       let anyWaiting = false, tipNow = NaN;
       try { tipNow = typeof chainTip === 'function' ? Number(await chainTip()) : NaN; } catch { tipNow = NaN; }
       for (const { rid, k } of open) {
@@ -63,7 +57,7 @@ export function createAttestedSweep({ roundOf, settlementsOf, chainTip = null, d
         if (turnAt !== undefined) { if (!(tipNow >= turnAt)) { anyWaiting = true; continue; } attestedTurnAt.delete(k); }
         if (!attestedWait.due(k)) { anyWaiting = true; continue; }
         const st = stateOf(round, rid);
-        if (st === 'ACCEPTED') { attestedDone.add(k); attestedWait.clear(k); continue; }
+        if (st === 'ACCEPTED') { rounds.done(k); attestedWait.clear(k); continue; }
         anyWaiting = true;
         const got = await settlements.settle(rid).catch((e) => ({ ok: false, why: e.message }));
         if (got && got.state && got.state !== 'HELD') console.log(`[outcome] ${k.slice(0, 16)} settlement: ${got.state} - ${got.why || ''}`);
