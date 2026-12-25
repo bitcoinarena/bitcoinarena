@@ -15,6 +15,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { faucetFixture } from './faucet-fixture.js';
 
 const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const ADDRESS = 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx';
@@ -56,6 +57,32 @@ test('#1489 sm2-faucet-1 (kanban #2533): a send bitcoind never took (503) does n
     assert.equal(sends.length, 1, `the wallet sent ${sends.length} times; the address was never paid, yet the book keeps it as given: ${JSON.stringify(book.paid)}`);
     assert.equal(again.ok, true, `the installer is refused for an address nothing was sent to: ${again.why}`);
   } finally { child.kill('SIGKILL'); rpc.close(); }
+});
+
+// kanban #7570: a test's restart stands for a process death only if the closed faucet hears nothing more
+test('a send still out when the faucet is restarted is not booked by the closed faucet', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf1489-sm2-faucet-1c-'));
+  writeFileSync(join(dir, 'cookie'), 'user:pass');
+  let answerSend = null, reached; const sending = new Promise((ok) => { reached = ok; });
+  const rpc = createServer((req, res) => { let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', () => {
+    const j = JSON.parse(raw);
+    const answer = (result) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ result, error: null, id: j.id })); };
+    if (j.method === 'getbalances') return answer({ mine: { trusted: 1 } });
+    if (j.method === 'sendtoaddress') { answerSend = () => new Promise((ok) => { res.on('finish', ok); answer('ab'.repeat(32)); }); return reached(); }
+    return answer(j.method === 'listtransactions' ? [] : null);
+  }); });
+  await new Promise((r) => rpc.listen(0, '127.0.0.1', r));
+  const faucet = await faucetFixture(dir, { FAUCET_RPC_URL: `http://127.0.0.1:${rpc.address().port}/wallet/faucet`, FAUCET_COOKIE: join(dir, 'cookie') });
+  const book = () => JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')).paid.map((p) => [p.address, p.txid, p.pending]);
+  try {
+    const asked = fetch(`${faucet.url}/faucet`, { method: 'POST', body: JSON.stringify({ address: ADDRESS, sats: 1500000 }) }).then(() => 'answered', () => 'cut');
+    await sending;
+    await faucet.restart();
+    assert.equal(await asked, 'cut', 'the request the closed faucet was answering is cut');
+    await answerSend();
+    for (let i = 0; i < 2; i++) await (await fetch(`${faucet.url}/player`)).json();   // the send's answer has had its turn
+    assert.deepEqual(book(), [[ADDRESS, null, true]], 'the closed faucet booked the send as paid');
+  } finally { faucet.close(); rpc.close(); rpc.closeAllConnections(); }
 });
 
 // kanban #2533: the start scan - a pending row older than the grace whose send the wallet holds gets its txid; one the wallet does not hold is removed
