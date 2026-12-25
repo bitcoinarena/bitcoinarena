@@ -177,7 +177,7 @@ function main(argv) {
   }
   const list = [...once.values()].sort((a, b) => b.time - a.time);
   if (!list.length) {
-    console.error(`known-cure: "none" is no proof. Not seen: a cure made only in a merge, a branch that is no integration/, main, interim or backlog/ line, and what came after the last fetch (${lastFetch()})`);
+    console.error(`known-cure: "none" is no proof. Not seen: a cure made only in a merge, a branch that is no integration/, main, interim or backlog/ line, and what came after the last fetch in this worktree (${lastFetch()})`);
     return console.log('none');
   }
   for (const c of list) {

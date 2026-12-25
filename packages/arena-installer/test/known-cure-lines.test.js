@@ -99,7 +99,7 @@ test('known-cure lists the commits of the other lines the base does not have, by
   assert.deepEqual(listed('--base', 'integration/wave-9', 'dkg.js', 'deal'), [line.interim, `${c.carried} #11 backlog/carried deal is single-flight (kanban #11)`]);
   assert.deepEqual(listed('quiet.js'), ['none']);
   assert.deepEqual(listed('404'), ['none']);
-  assert.match(run('404').stderr, /no proof.*only in a merge.*after the last fetch \(never here\)/, '"none" says what it cannot see');
+  assert.match(run('404').stderr, /no proof.*only in a merge.*after the last fetch in this worktree \(never here\)/, '"none" says what it cannot see');
   assert.equal(run('dkg.js', 'deal').stderr, '');
   assert.equal(runIn(join(repo, 'src'), 'deal').stdout, run('deal').stdout, 'the same from a folder below');
   for (const args of [['dkg.js', 'nothing'], ['nowhere.js']]) {
