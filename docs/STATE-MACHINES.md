@@ -2362,25 +2362,40 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   - LIMIT: a round seated by an early reseat has no certificate: a holder that does not write that table cannot judge its ticket. Nor can it
     judge a ticket signed under one check-in's certificate that a later check-in replaced before the first entry, if the signers it asks name the later. Whoever holds such a ticket,
     the hoster too, can file it on purpose: it costs only that claim (the next point) and one day at the closing, however many such claims there are.
-- A CLAIM THE HOLDERS CANNOT JUDGE ALIKE stops no other (claim-words.js, model spec/tla/slash-disputed). A holder that judged a claim itself says so
-  with its key: its word is a signature over slash id, ticket id and the msat its statement names (tag ARENA/v1/SlashClaimWord), given at POST
-  /slash-claim to whoever asks with `word: true`. The words of holders with enough shares of one census key that holds money of the slash to sign its
-  payout decide the claim for everyone: they are the same shares that could sign any payout, so nothing is paid on fewer than before.
+- A CLAIM THE HOLDERS CANNOT JUDGE ALIKE stops no other (claim-words.js, models spec/tla/slash-disputed and slash-grown, spec ruling 20636). Two
+  questions with separate answers. IS THE CLAIM REAL: a holder that judged the ticket itself says so with its key: its word is a signature over slash id
+  and ticket id (tag ARENA/v1/SlashClaimWord), given at POST /slash-claim to whoever asks with `word: true`. The words of holders with enough shares of
+  one census key that holds money of the slash to sign its payout decide the claim for everyone: they are the same shares that could sign any payout, so
+  nothing is paid on fewer than before. They say nothing of what was locked, so a statement that grows opens no claim again.
+  - WHAT WAS LOCKED, where a holder cannot read the statement: the amount of the statement that holders with one share more than a payout of that key
+    can do without attest (3 of 7): of any such holders one is honest and read it. An attestation is a signature over slash id, ticket id, the
+    statement's hash (the digest its seats signed) and its amount (tag ARENA/v1/SlashClaimLocked). A holder gives it with its word and in a refusal, only
+    of the one statement it holds and read itself. The largest statement so attested counts. Until one is, the holder has the claim without an amount:
+    in no list, named, and asked for again like a claim alone.
+  - NOBODY SIGNS A CLAIM BELOW THE AMOUNT IT HOLDS, with the words or alone, once it has held that amount for the settle window. Its refusal hands back
+    the statement and its attestation: an asker that reads statements takes the first, one that cannot counts the attestations of all refusals of one
+    ask. A ticket locked whole is an amount like any other: the claim stands, nothing is owed, it is in no list, and an asker that names it with a
+    smaller statement gets the larger one back, not "does not stand". A statement that grows after a list was signed changes nothing for that payment.
   - States of a stated claim: listed (nobody disputed it) -> borne (with the words: every holder takes it, whether it can judge it or not) or alone
-    (asked for, not enough words: in no list, required of nobody, named in `waiting`) -> borne. A larger statement takes borne and alone back to listed:
-    the words were over the smaller amount.
+    (asked for, not enough words: in no list, required of nobody, named in `waiting`) -> borne. A larger statement changes neither state.
   - Who asks: the asker, for each claim a refusal names as one that holder cannot judge (`unjudged`, at most 16 a refusal); a holder, once for each claim,
     before it refuses a list that leaves out a claim it holds; and every holder for a claim alone, after a minute and twice as long each time up to an hour. The words
-    travel with the claim, in a pass-on, a request and a refusal, so a dishonest holder that gives its word to one asker only splits nobody.
+    travel with the claim, in a pass-on, a request and a refusal, so a dishonest holder that gives its word to one asker only splits nobody. A holder that
+    took a claim on the words asks which statement the others attest: when it takes the claim, when a list it is asked to sign names an amount it does
+    not hold (it shows them the asker's statement), and again by the same times as for a claim alone.
   - A claim every honest holder can judge always finds the words while enough of them answer, so no asker can leave it out. While too few answer it can
     be alone for a time.
-  - THE CLOSING WAITS ONE DAY FOR THEM (spec ruling 19779), once for a slash however many claims are alone: while one is, the closing list is built and
+  - THE CLOSING WAITS ONE DAY FOR THEM (spec ruling 19779), once for a slash however many claims are alone or held on the words without an amount
+    (ruling 20636 point 3): while one is, the closing list is built and
     signed only from the block whose median time 144 blocks before it is at or past the window's end. That is read from the chain at the list's own
     cut-off block, so every holder that holds such a claim has the same answer. Then the claims still alone are left out for good and named, and the
     closing goes out. GET /slash-payout says "waiting" of them until a day after the window's end by the seat's clock, and "left out" from then on.
   - LIMIT, the day: only a holder that has such a claim waits. One that cannot judge it and got no words never stored it. Where so many cannot that they
     alone can sign (7 holders, 5 sign, 1 or 2 can judge it), they can close 4 minutes after the window's end and do not name the claim. It could be paid
     only if more holders came to judge it within that day.
+  - LIMIT, several census keys: where more than one holds money of the slash, the holders of any one of them decide, each key by its own shares, the
+    words and the attested amount alike. An amount attested under any key only raises what counts as locked, so it never pays more. NOT MODELLED, as
+    honest holders that stay silent and the stamps under this rule are not (accepted for the test network by ruling 20636 point 5).
 - Two claims for one ticket (kanban #6149): the earlier stamped time is kept, and of two stamped at the same time the lower payTo. Every
   seat passes on each claim it keeps, whoever sent it, at most once a second per ticket, so the seats converge and the passing ends.
 - A signing request (fallback and every payout) carries the claims the asker's list rests on. A holder takes each through the claim

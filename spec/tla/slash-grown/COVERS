@@ -1,4 +1,4 @@
-sync 25280954f3
+sync 262ea75be3
 packages/arena-node/src/served-file-claims.js function take(proofHex, claim) {
 packages/arena-node/src/served-file-claims.js function borne(
 packages/arena-node/src/served-file-claims.js const aloneDue = (
@@ -10,7 +10,6 @@ packages/arena-node/src/served-file-claims.js function refusal(
 packages/arena-node/src/served-file-claims.js const wireOf = (c)
 packages/arena-node/src/served-file-claims.js export async function closingWait(
 packages/arena-node/src/claim-words.js async function ask(
-packages/arena-node/src/claim-words.js async function decisive(
 packages/arena-node/src/server.js const seekStatement = async
 packages/arena-node/src/server.js const bearClaim = async
 packages/arena-node/src/server.js const bearInsisted = async
@@ -24,3 +23,8 @@ packages/arena-node/src/server.js const learnRefusedClaims = async
 packages/arena-node/src/server.js const slashList = (
 packages/arena-node/src/served-file-payout-run.js async function check(request) {
 packages/arena-node/src/slash-release-run.js async function checkFallback(request) {
+packages/arena-node/src/claim-words.js async function reached(
+packages/arena-node/src/claim-words.js async function attested(
+packages/arena-node/src/server.js const attestedRefusal = (
+packages/arena-protocol/src/served-file.js export function slashClaimWordDigest
+packages/arena-protocol/src/served-file.js export function slashClaimLockedDigest

@@ -11,7 +11,7 @@ RESULT, three rules:
 - `held` (25280954f3) and `nothing` (round 8's proposal, "a claim held alone requires nothing, its version neither"): a word is over one
   statement, so a larger statement makes the claim alone again. `nothing` closes the split of round 8 (`N1`). Under both a holder signs the claim
   at a smaller statement than it holds (`H2`, `N2`), and where the larger statement names the whole ticket the holders split for good (`H3`, `N3`).
-- `split` (candidate D, NOT BUILT): two questions with two answers. The words say that the claim is real, once and without an amount. The amount
+- `split` (candidate D, the rule of spec ruling 20636, built): two questions with two answers. The words say that the claim is real, once and without an amount. The amount
   is the largest statement: a judge takes it from the statement, a holder that cannot judge takes the largest amount that `Attests` holders attest,
   one more than can be dishonest. Nobody signs a claim below the amount it holds. It holds every property in every setting here (`D1` to `D5`).
 
@@ -94,20 +94,24 @@ with "nothing was lost to the node" and names it as one it cannot judge. The dis
 | `Bear` | `node/claim-words.js` `ask`; `node/served-file-claims.js` `borne`, `aloneDue`; `node/server.js` `bearClaim`, `bearInsisted`, `bearAlone`, `learnRefusedClaims` |
 | `Agrees` | `node/server.js` `takeAskedClaims`, `slashList`; `node/served-file-claims.js` `known`, `claims`, `beyond`, `unborne`, `closingWait`; `check`, `checkFallback` |
 | `AskHonest`, `AskLiars` | `node/served-file-payout-run.js` `pass`; `node/slash-release-run.js` the fallback |
-| `Attest` | none yet: `split` only |
+| `Attest` | `node/claim-words.js` `attest`, `attested`, `gather`; `node/server.js` `ownWord`, `attestedRefusal`, `bearClaim`, `learnRefusedClaims` |
 
-## `split` against the code at 25280954f3
+## `split` as built
 
-- A word today signs 72 bytes under the tag `ARENA/v1/SlashClaimWord`: slash id, ticket id, and the msat of the statement. Those bytes are what
-  `split` calls an attestation. The word that a claim is real is new: slash id and ticket id under a tag of its own.
-- Shares count, not heads (`node/claim-words.js` `enough`): a node can hold several shares of a census key. "Three of seven" is `total - need + 1`
-  shares of one key. Every key's `need` is `floor(2 x total / 3) + 1`, key 0 included, so the judges whose words admit a claim always hold that many.
-  The code counts the words under any one census key that holds money of the slash; the amount would have to say under which.
-- `take` drops the words and the mark alone when the statement grows, and `ownWord` gives a word only over the very statement asked for.
-- `judgeSlashClaim` answers a claim whose ticket is wholly locked with 409, and `takeAskedClaims` reads that as a claim that does not stand.
-- `claims` lets a holder sign a claim it holds alone at the asker's smaller statement.
-- A holder that takes a claim on words keeps the amount the words name and signs in the same check. Under `split` it holds the claim without an
-  amount until it has the attestations, so the refusal or the request must carry them, or it signs one ask later.
+- Two signatures of a holder. Its word signs 64 bytes under the tag `ARENA/v1/SlashClaimWord`: slash id and ticket id. Its attestation signs 104
+  bytes under `ARENA/v1/SlashClaimLocked`: slash id, ticket id, the statement's hash and its msat. The hash is what the round's seats signed
+  (`pocketLockedDigest`). The msat stand beside it, so a holder that cannot compute the hash reads the amount that was attested.
+- Shares count, not heads (`node/claim-words.js` `enough`, `attesting`): a node can hold several shares of a census key. "Three of seven" is
+  `total - need + 1` shares of one key. Every key's `need` is `floor(2 x total / 3) + 1`, key 0 included, so the judges whose words admit a claim
+  always hold that many.
+- `take` keeps the words whatever the statement does. `ownWord` gives the word where this holder judged the ticket, and the attestation of the
+  statement it read itself, never of one it took on attestations.
+- A holder that takes a claim on words holds it without an amount (`lacks`, `apartOf`) until `attested` gives it one. The attestations come with a
+  refusal (`attestedRefusal`, read by `learnRefusedClaims`), from the holders it asks when it is asked to sign (`takeAskedClaims`), or from its own
+  round of asking (`gather`). A holder that judges the ticket and cannot read the statement takes the amount the same way.
+- `claims` names the larger of the two amounts always, so a holder that holds the claim alone refuses a smaller one too.
+- A ticket locked whole: `judgeSlashClaim` answers 409 with `stands`, its word and its attestation, and `takeAskedClaims` reads a claim that
+  stands with nothing owed. A list that pays it is refused as any list under the amount a holder holds (`takeAskedClaims`, `beyond`).
 - No seat runs any of it: the word exists on this branch only, and no round runs the pocket rule yet.
 
 ## Left out, and assumed
@@ -126,5 +130,12 @@ with "nothing was lost to the node" and names it as one it cannot judge. The dis
 - `kn`: whether a holder still remembers the smaller statement (`known`, kept in memory for the settle window and lost at a restart). It decides
   only `H3`/`N3`, and "for good" is judged without it.
 - Holders that do not answer, the settle window (`../slash-claims`), a claim without a statement (`../slash-locked`), several disputed claims.
-- At the whole ticket a judge that holds another stamp answers a word-ask with "nothing was lost" and no word; here it gives the word.
+- HONEST HOLDERS THAT STAY SILENT. Where fewer than `Attests` holders that read the statement answer, a holder that cannot read it keeps no
+  amount: it waits the day and then leaves the claim out, as the model's holder without the words does.
+- SEVERAL CENSUS KEYS. Where more than one census key holds money of a slash, the code counts words under any one of them and attestations
+  under any one of them, not by force the same. An attested amount only raises what a holder counts as locked, so the second key can make a
+  holder pay less and never more. The model has one key.
+- HOW A LARGER STATEMENT REACHES A HOLDER THAT CANNOT READ IT. Here `Attest` is enabled as soon as the judges hold it. In the code such a holder
+  asks when it takes the claim, when it is asked to sign an amount it does not hold, when a refusal hands attestations back, and at the times a
+  claim alone is asked for again. A pass-on of a larger statement alone does not make it ask.
 - The order of payment and the escrow's size: `PlaceKept` says who signs a later stamp, not what that costs.

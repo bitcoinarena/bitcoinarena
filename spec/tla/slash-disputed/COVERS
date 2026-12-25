@@ -1,6 +1,5 @@
-sync 705c13de71
+sync 262ea75be3
 packages/arena-protocol/src/served-file.js export function slashClaimWordDigest
-packages/arena-node/src/claim-words.js async function decisive(
 packages/arena-node/src/claim-words.js async function ask(
 packages/arena-node/src/served-file-claims.js function borne(
 packages/arena-node/src/served-file-claims.js const aloneDue = (
@@ -19,3 +18,4 @@ packages/arena-node/src/server.js const takeAskedClaims = async
 packages/arena-node/src/server.js const learnRefusedClaims = async
 packages/arena-node/src/served-file-payout-run.js async function check(request) {
 packages/arena-node/src/slash-release-run.js async function checkFallback(request) {
+packages/arena-node/src/claim-words.js async function reached(

@@ -56,6 +56,7 @@ only where the player signed its entry.
   have to give both, and at most two are dishonest. A table seated again between the two breaks that: `../slash-reseated`.
 - The order of two claims for one ticket, the census and the round a holder lacks: `../slash-claims`.
 - Which seats are the round's, where its table was seated twice: `../slash-seating`. Here every holder knows them. What the holders do with a claim only
-  some of them can judge: `../slash-disputed`.
+  some of them can judge: `../slash-disputed`. A holder that cannot read the statement takes the largest amount that three of seven holders
+  attest, each over the hash the round's seats signed, and a ticket locked whole leaves the list with its claim standing: `../slash-grown`.
 - That a seat's word cannot be shown with a lock that seat did not show (node test).
 - Time: the entry close, the retries and the closing payout are clock rules (node tests).

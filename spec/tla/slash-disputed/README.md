@@ -27,7 +27,7 @@ cannot be judged at one that does not. Whoever holds such a ticket brings this a
 
 | Action | Code |
 |---|---|
-| `Enough` | `node/claim-words.js` `ask`, `decisive`; `node/server.js` `ownWord` |
+| `Enough` | `node/claim-words.js` `ask`, `reached`, `decisive`; `node/server.js` `ownWord` |
 | `Lists`, `Round` | `node/served-file-claims.js` `claims`, `unborne`, `refusal`; `node/server.js` `takeAskedClaims`, `wordsOf`, `bearInsisted` |
 | `Ask` | `node/server.js` `learnRefusedClaims`, `bearClaim` |
 | `Again` | `node/served-file-claims.js` `aloneDue`, `borne`; `node/server.js` `bearAlone` |

@@ -1,4 +1,4 @@
-sync 705c13de71
+sync 262ea75be3
 packages/arena-node/src/ticket-seats.js function certified(
 packages/arena-node/src/ticket-seats.js function seatingsOf(
 packages/arena-node/src/ticket-seats.js function judge(
