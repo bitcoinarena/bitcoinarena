@@ -54,4 +54,6 @@ Run on 2026-12-25 with TLC 1.7.4: all eight as the table says, none at a cap; th
 - The reseat row (`seat_reseats`): it is written in the certificate's transaction, so only certificates from before that lack one. The walk ends a
   certificate's row when both are there (`reseatSettled`).
 - An equivocated certificate: it seats nothing and stays owed; when it stands again `replaceCert` owes it once more.
+- A page whose rows cannot be ended (the store refuses the write): they stay owed and the next start walks them again. In the model the walk ends
+  every row it may.
 - A write-in that can never take (a check-in with entries, a round that names its nodes) stays owed and is tried at each start, as before.
