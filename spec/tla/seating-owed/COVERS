@@ -1,4 +1,4 @@
-sync 072585f316
+sync f20ffe296b
 packages/arena-node/src/seating-agent.js if (round.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('seat_owed', 'seat_owed_kept', 'seat_owed_replaced')").get().n === 3) return;
 packages/arena-node/src/seating-agent.js CREATE TRIGGER IF NOT EXISTS seat_owed_kept
 packages/arena-node/src/seating-agent.js CREATE TRIGGER IF NOT EXISTS seat_owed_replaced
