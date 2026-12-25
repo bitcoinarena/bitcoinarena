@@ -50,7 +50,7 @@ This repo is public and a push cannot be taken back. Code, docs, tests, comments
 
 # Before a fault is analysed
 
-- Another line may have cured it already, and curing it again costs about a day of agents, tests and CI. So first `git fetch`, then `node tools/known-cure.mjs <file | function | test file | card number>` on the branch you work on; each commit it lists is read, and taken over or ruled out on the card, before the analysis starts.
+- Another line may have cured it already, and curing it twice wastes agents, tests and CI. So first `git fetch`, then `node tools/known-cure.mjs <file | function | test file | card number>` on the branch you work on; name the function to keep the list short, and take over or rule out on the card what it lists, before the analysis starts.
 - Compute is counted too:
   - One push per CI run.
   - Run the tests a change can affect.

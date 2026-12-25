@@ -13,6 +13,7 @@
 // The base is HEAD unless named. Exit 0 with the list or "none"; exit 2 when the name is nowhere, so a typo is not read as "none".
 // Merge commits are not listed: a cure that exists only in a merge's own resolution is not seen.
 import { execFileSync } from 'node:child_process';
+import { statSync } from 'node:fs';
 
 const git = (args, input) => execFileSync('git', ['-c', 'core.quotePath=false', ...args], { input, maxBuffer: 1 << 29, stdio: ['pipe', 'pipe', 'pipe'] });
 const lines = (args, input) => git(args, input).toString('utf8').split('\n').filter(Boolean);
@@ -102,6 +103,9 @@ function definitionsOf(source, name) {
   return found;
 }
 
+const lastFetch = () => {
+  try { return statSync(lines(['rev-parse', '--git-path', 'FETCH_HEAD'])[0]).mtime.toISOString().slice(0, 16).replace('T', ' ') + ' UTC'; } catch { return 'never here'; }
+};
 const cardOf = (subject) => (/kanban #(\d+)/i.exec(subject) || /#(\d+)/.exec(subject))?.[1];
 const isTest = (path) => /\.test\.[cm]?js$/.test(path);
 const isTestSide = (path) => isTest(path) || /(^|\/)test\//.test(path);
@@ -119,6 +123,7 @@ function definingFiles(base, name) {
 }
 
 function main(argv) {
+  process.chdir(lines(['rev-parse', '--show-toplevel'])[0]);
   const args = [...argv];
   const at = args.indexOf('--base');
   const baseName = at < 0 ? 'HEAD' : args.splice(at, 2)[1];
@@ -171,7 +176,10 @@ function main(argv) {
     if (!once.has(key)) once.set(key, c);
   }
   const list = [...once.values()].sort((a, b) => b.time - a.time);
-  if (!list.length) return console.log('none');
+  if (!list.length) {
+    console.error(`known-cure: "none" is no proof. Not seen: a cure made only in a merge, a branch that is no integration/, main, interim or backlog/ line, and what came after the last fetch (${lastFetch()})`);
+    return console.log('none');
+  }
   for (const c of list) {
     console.log(`${c.sha.slice(0, 10)} ${c.date} ${cardOf(c.subject) ? `#${cardOf(c.subject)}` : '-'} ${c.branch} ${c.subject}${found.get(c) ? ' (same card)' : ''}`);
   }
