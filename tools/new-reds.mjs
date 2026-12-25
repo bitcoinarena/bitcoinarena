@@ -15,6 +15,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { findRun } from './same-tree.mjs';
 
 const HEAD_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const INCOMPLETE = new Set(['cancelled', 'timed_out', 'skipped']);
@@ -452,21 +453,27 @@ export async function main(argv) {
     if (!r.ok) throw new Error(`GET ${path}: ${r.status}`);
     return text ? r.text() : r.json();
   };
-  /** A run's completed jobs, the log only of those wanted(job) picks. */
+  /** A run's completed jobs that test, the log only of those wanted(job) picks. */
   const jobsOf = async (id, wanted) => {
     const { jobs } = await api(`actions/runs/${id}/jobs?per_page=100`);
-    return Promise.all(jobs.filter((j) => j.status === 'completed' && j.name !== 'new-reds')
+    return Promise.all(jobs.filter((j) => j.status === 'completed' && !['tree', 'new-reds'].includes(j.name))
       .map(async (j) => jobOf(j, wanted(j) ? await api(`actions/jobs/${j.id}/logs`, true) : null)));
   };
   const self = await api(`actions/runs/${runId}`);
   const mergeBase = missing ? null : sha(dirs.base);
   const jobs = await jobsOf(runId, (j) => !['success', 'skipped'].includes(j.conclusion));
   const failed = jobs.filter((j) => j.conclusion !== 'success').map((j) => j.name);
-  let history = `not read: ${missing ?? `the merge base checkout ${dirs.base} has no commit`}`, atBase = null;
+  let history = `not read: ${missing ?? `the merge base checkout ${dirs.base} has no commit`}`, atBase = null, stoodOn = null;
   if (mergeBase) {
     ({ workflow_runs: atBase } = await api(`actions/workflows/${self.workflow_id}/runs?head_sha=${mergeBase}&event=push&status=completed&per_page=10`));
-    history = baseHistory(await Promise.all(atBase.map(async (b) => ({ sha: b.head_sha,
-      jobs: await jobsOf(b.id, (j) => failed.includes(j.name) && ['success', 'failure'].includes(j.conclusion)) }))), mergeBase);
+    const ran = (j) => failed.includes(j.name) && ['success', 'failure'].includes(j.conclusion);
+    const read = await Promise.all(atBase.map(async (b) => ({ sha: b.head_sha, jobs: await jobsOf(b.id, ran) })));
+    // a push run that stood on a pull request's run of the same tree ran no test job: that run's jobs are the merge base's
+    if (!read.some((r) => r.jobs.some(ran))) {
+      stoodOn = await api(`git/commits/${mergeBase}`).then((c) => findRun(api, c.parents[1].sha, c.tree.sha)).catch(() => null);
+      if (stoodOn) read.push({ sha: mergeBase, jobs: await jobsOf(stoodOn.id, ran) });
+    }
+    history = baseHistory(read, mergeBase);
   }
 
   const runs = [];
@@ -485,7 +492,7 @@ export async function main(argv) {
     deadline, budgetMin,
   });
 
-  const foot = ['', `Advisory: this job never fails the run and matches no test of one log to a test of another. Head ${sha(dirs.head, 10)}, merge base with ${base} ${mergeBase?.slice(0, 10) ?? `unknown (${missing ?? 'no commit'})`}: ${atBase ? `${atBase.length} completed push run(s) of this workflow there` : 'its CI run not read'}.`];
+  const foot = ['', `Advisory: this job never fails the run and matches no test of one log to a test of another. Head ${sha(dirs.head, 10)}, merge base with ${base} ${mergeBase?.slice(0, 10) ?? `unknown (${missing ?? 'no commit'})`}: ${atBase ? `${atBase.length} completed push run(s) of this workflow there${stoodOn ? `, and the pull request run of its tree ${stoodOn.url}` : ''}` : 'its CI run not read'}.`];
   const started = runs.filter((r) => r.state !== 'not run'), count = (side) => started.filter((r) => r.side === side).length;
   const secs = started.map((r) => r.s);
   foot.push(started.length ? `Run alone: ${count('head')} test file(s) at the head, ${count('base')} at the merge base, ${secs.reduce((a, b) => a + b, 0).toFixed(0)} s in all, the longest ${secs.reduce((a, b) => Math.max(a, b)).toFixed(1)} s.`

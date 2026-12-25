@@ -188,7 +188,9 @@ export function reportAddress(e) {
   const t = Array.isArray(e.tags) ? e.tags.find((x) => Array.isArray(x) && x[0] === 'lud16') : null;
   return t && typeof t[1] === 'string' ? addressShape(t[1].trim()) : null;
 }
-export function openFeedbackStore(path = ':memory:') {
+// THE CLIENT TEXT A STORE KEEPS SCRUBBED, in characters (two bytes each at worst)
+const DEBUG_KEPT_MOST = 32_000_000;
+export function openFeedbackStore(path = ':memory:', { debugKeptMost = DEBUG_KEPT_MOST } = {}) {
   const db = new DatabaseSync(path);
   // FREED BYTES ARE ZEROED (kanban #2003, #2016, #2050): a row rewritten without a seed must not leave the seed in the file's free space
   db.exec(`PRAGMA secure_delete = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;
@@ -265,12 +267,33 @@ export function openFeedbackStore(path = ':memory:') {
     if (own) db.exec('BEGIN IMMEDIATE');
     try { const r = fn(); if (own) db.exec('COMMIT'); return r; } catch (e) { if (own) { try { db.exec('ROLLBACK'); } catch { /* none open */ } } throw e; }
   };
+  // THE CLIENT'S DEBUG (kanban #1391): what the page sent beside the words, out of the signed event as kept, scrubbed as the words are.
+  // SCRUBBED ONCE PER KEPT EVENT: kept by report, with the digest of the event it came from. A scrub that throws keeps nothing. A full store
+  // adds no more and drops none: every list reads in the same order, so dropping the oldest would drop what the next read asks for first.
+  const debugKept = new Map();
+  let debugKeptChars = 0;
+  function debugOf(r) {
+    const of = createHash('sha256').update(String(r.event)).digest('base64');
+    const had = debugKept.get(r.id);
+    if (had && had.of === of) return had.text;
+    if (had) { debugKept.delete(r.id); debugKeptChars -= had.chars; }
+    let text = null, chars = of.length;
+    try {
+      const c = JSON.parse(JSON.parse(r.event).content);
+      if (c && c.debug) {
+        const whole = scrubKeys(String(c.debug));
+        text = whole.slice(0, 60000);
+        chars += whole.length;   // a slice can hold its whole source in memory
+      }
+    } catch { return null; }
+    if (debugKeptChars + chars <= debugKeptMost) { debugKept.set(r.id, { of, text, chars }); debugKeptChars += chars; }
+    return text;
+  }
   const row = (r) => (r ? { id: r.id, pubkey: r.pubkey, type: r.type, signedAt: r.signed_at, receivedMs: r.received_ms, happened: r.happened, expected: r.expected,
     game: r.game || null, round: r.round || null, build: r.build || null, state: r.state, reason: r.reason || null, duplicateOf: r.duplicate_of || null,
     severity: r.severity || null, amountSats: r.amount_sats ?? null, ticket: r.ticket || null, changedMs: r.changed_ms ?? null,
     source: r.source || 'frontend', node: r.node || null, screenshot: r.screenshot || null, number: r.number ?? null, label: feedbackLabel(r.number),
-    // THE CLIENT'S DEBUG (kanban #1391): what the page sent beside the words, out of the signed event as kept, scrubbed as the words are
-    debug: (() => { try { const c = JSON.parse(JSON.parse(r.event).content); return c && c.debug ? scrubKeys(String(c.debug)).slice(0, 60000) : null; } catch { return null; } })() } : null);
+    debug: debugOf(r) } : null);
 
   /**
    * A REPORT IN: the signed event, checked as a relay checks one (id, signature), of the report kind, signed within a day. Kept once per event id

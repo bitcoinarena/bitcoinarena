@@ -1146,8 +1146,10 @@ export class OrderBook {
     // the settlement's #bookPlan, the share door and the return door read the book without lapsed batches, and the return door hands back the
     // locks that plan leaves unfilled. A certificate of a lapsed k that reaches this seat only now (another seat gathered its threshold before the
     // lapse, #4493) would change that plan after a lock was returned - so it is not taken in; the plan as it stood at G stands. A certificate
-    // this seat already holds still answers as held (above); before G a certificate still wins (#4356)
-    if (cert && cert.record && /^[0-9]{1,15}$/.test(String(cert.record.k)) && this.lapsed(Number(cert.record.k)) && pastG(m.contract, this.now()))
+    // this seat already holds still answers as held (above); before G a certificate still wins (#4356). A k void here by its leader's proof is
+    // not refused here: below it stays void and its valid certificate is answered 200, never 409 (ruling 16238, kanban #5395)
+    if (cert && cert.record && /^[0-9]{1,15}$/.test(String(cert.record.k)) && this.lapsed(Number(cert.record.k)) && pastG(m.contract, this.now())
+      && !this.#voidForGood(roundIdBytes, m, Number(cert.record.k)))
       return refuse(`batch ${cert.record.k} lapsed here and the round is past G: a certificate of it that comes only now is not taken into the book (kanban #5245)`, 409);
     // AT MOST ONE SIGNATURE PER SEAT (kanban #1686): a certificate carrying more signatures than the round has seats is refused before
     // any verify - a stranger's padded list held the seat's event loop for seconds, one BIP-340 verify per junk element.
@@ -1165,7 +1167,7 @@ export class OrderBook {
     if (v40) { const row = this.db.prepare('SELECT record FROM market_batches WHERE round_id = ? AND k = ?').get(rid, k); let held = null; try { held = row ? JSON.parse(row.record) : null; } catch { held = null; } if (held) this.#keepProof(roundIdBytes, m, k, held, cert.record); }
     // A PROOF-VOID k AFTER G STAYS VOID (RULED 16238 point 1, #5162 rule 3): from G = final_after + 30 min the plan stands and nothing moves;
     // the seat still answers the valid certificate with 200 (never 409), naming why it keeps k void
-    if (v40 && this.#state(rid, k) === BATCH.VOID && this.leaderEquivocated(roundIdBytes, k) && this.#pastG(m)) return { ok: true, fresh: false, void: true, why: `batch ${k} is void by its leader's proof and G has passed: nothing moves any more (kanban #5395)` };
+    if (v40 && this.#voidForGood(roundIdBytes, m, k)) return { ok: true, fresh: false, void: true, why: `batch ${k} is void by its leader's proof and G has passed: nothing moves any more (kanban #5395)` };
     const heldQ = this.db.prepare('SELECT batch_id, own_sig, certificate, reports FROM market_batches WHERE round_id = ? AND k = ?');
     // A SET ONLY SIGNED HERE GIVES WAY TO ANOTHER SET'S CERTIFICATE (kanban #3225, audit #1489 SM-1): k's leader signed two sets, the
     // threshold signed A and this seat signed B. It refused A's certificate ("this seat holds another set") and could never void B (A's
@@ -1484,9 +1486,11 @@ export class OrderBook {
       console.log(`[orders] ${ridHex.slice(0, 16)} batch ${k}: certificate assembled here from ${p.sigs.size} seats' signatures, relayed (kanban #5395)`);
       Promise.all((this.peersFor(roundIdBytes) || []).map((b) => this.#post(b, `/batch-certificate?round=${ridHex}`, cert))).catch(() => {});
     }
-    return { ok: true, fresh: !!c.fresh, certified: true };
+    return { ok: true, fresh: !!c.fresh, certified: !c.void };
   }
 
+  /** Batch k is void here by its leader's proof and G has passed: no certificate moves it and no order comes in for it (ruling 16238). */
+  #voidForGood(roundIdBytes, m, k) { return m.ok && this.#state(Buffer.from(roundIdBytes), k) === BATCH.VOID && this.leaderEquivocated(roundIdBytes, k) && this.#pastG(m); }
   /** Past the round's G = final_after + 30 min (ruling #4408, #5162 rule 3): from then a proof-void k is never certified (kanban #5395). */
   #pastG(m) {
     try { return BigInt(Math.floor(Number(this.now()))) >= windowsOf(m.contract).finalAfterMs + GATHER_DEADLINE_MS; } catch { return false; }
@@ -2634,7 +2638,7 @@ export class OrderBook {
       // Only once the certificate's signatures verify over its record (kanban #1560): an order no threshold of seats certified is not
       // replayed from one seat's answer.
       if (!got.ok && /holds no entry/.test(String(got.why)) && typeof this.replayOrder === 'function' && Array.isArray(cert.record.orders)
-          && this.#certifiedSet(roundIdBytes, cert)) {
+          && !this.#voidForGood(roundIdBytes, this.market(roundIdBytes), Number(k)) && this.#certifiedSet(roundIdBytes, cert)) {
         for (const o of cert.record.orders) if (isHex(String(o), 32) && !this.#orderWhole(String(o))) await this.#replay(rid, k, String(o), base);
         got = this.certify(roundIdBytes, cert, { reading: true });
       }
