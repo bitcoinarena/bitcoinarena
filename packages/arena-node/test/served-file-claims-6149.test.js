@@ -381,7 +381,7 @@ describe('a claim the honest holders cannot judge alike', { concurrency: true },
     await s.post(0, a);
     await s.post(0, odd);
     await s.quiet();
-    await wait(400);
+    await settles(s);
     return { s, w, a, odd };
   }
   const waiting = async (s, i) => (await (await fetch(`${s.all[i].base}/slash-payout?proof=${PROOF}`)).json()).waiting;
@@ -416,7 +416,7 @@ describe('a claim the honest holders cannot judge alike', { concurrency: true },
       const w = holders(s), a = s.tickets.open('a')(payToOf(1)), b = s.tickets.open('b')(payToOf(2));
       await s.post(1, a);
       await missing(s, 0, () => s.post(1, b));
-      await wait(400);
+      await settles(s);
       assert.equal(await w.fallback(0), null);
       for (const i of [1, 2, 3]) assert.match(w.asked[i][0], /^this seat holds a claim your list leaves out/);
     } finally { await s.close(); }
@@ -456,7 +456,7 @@ describe('the census of a slash (spec ruling on #6149)', { concurrency: true }, 
       const a = s.tickets.open('a');
       const refused = await s.post(3, a(payToOf(1)));
       assert.deepEqual([refused.status, refused.why], [409, why]);
-      await wait(300);
+      await s.quiet();
       assert.deepEqual([0, 1, 2, 3].map((i) => s.bookOf(i).length), [0, 0, 0, 0], 'nothing unstamped was handed on');
       assert.equal((await s.post(1, a(payToOf(1)))).status, 201);
       assert.equal((await s.agree('stamped elsewhere')).length, 1, 'the joined seat holds it too');
@@ -613,7 +613,7 @@ describe('the closing payout', { concurrency: true }, () => {
       assert.equal(await w.payout(0, closed), null);
       await file(s, 'odd2', payToOf(4), before);
       await s.quiet();
-      await wait(400);
+      await settles(s);
       assert.equal(await w.payout(0, closed + 143), null);
       assert.deepEqual((await waitingAt(s, 0)).map((c) => c.ticket), [odd[0]], 'nobody was asked about the second yet');
       assert.equal(await w.payout(0, closed + 144), null, 'the holders name the second');
@@ -744,7 +744,7 @@ describe('what one request may make a holder do', { concurrency: true }, () => {
       await wait(5);
       await s.post(0, good(payToOf(2)));
       await s.quiet();
-      await wait(400);
+      await settles(s);
       const list = s.all[0].d.servedFileHooks.payoutOf(PROOF, ESCROW_MSAT, [], {});
       assert.deepEqual(list.due.map((d) => d.payTo), [payToOf(2)]);
       assert.deepEqual(list.claims.map((c) => c.payTo), [payToOf(2)]);
@@ -800,7 +800,7 @@ test('the cost of passing on: messages between 7 seats for 100 claims a player f
     for (let c = 0; c < 100; c++) { const claim = s.tickets.open(`cost-${c}`), body = claim(payToOf(c)); await Promise.all(s.all.map((_, i) => send(i, body))); }
     await s.agree('100 claims');
     const honest = messages;
-    await wait(1500);
+    await s.quiet();
     assert.equal(messages, honest, 'the passing on has ended');
     // each seat tells its 6 peers of a claim once, and once more for what it learnt within the gap after that
     assert.ok(honest <= 100 * 7 * 6 * 2.5, `${honest} messages for 100 claims`);
@@ -1290,7 +1290,8 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
     } finally { await w.close(); }
   });
 
-  test('a larger statement shown to every holder just before it signs stops no payout, and a dishonest asker gets none signed with less than they hold', async () => {
+  test('#6149 a larger statement that reached every other holder a moment ago is required of the asker at once: it reads it off the refusal and is paid at the next ask, and nobody signs with less than they hold', async () => {
+    // a settle window of a minute: no holder has held the larger statement that long
     const w = await lockedWorld({ settleMs: 60000, says: Array(5).fill(null) });
     try {
       await w.post(0, w.claim({ locked: w.statement(0n) }));
@@ -1299,24 +1300,14 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
       for (const j of [1, 2, 3]) w.cuts.add(`${j}>0`);
       for (const j of [1, 2, 3]) assert.ok((await w.post(j, w.claim({ locked: w.statement(5_000_000n) }))).ok);
       assert.deepEqual((await w.views()).map((v) => v.due), [20, 15, 15, 15].map((n) => dueOf(w, n * 1_000_000)), 'only the asker has not heard of it');
+      assert.equal(await run.fallback(0), null, 'no list that pays 20,000 sats where three holders hold 5,000 of them as locked');
+      assert.deepEqual(run.asked.slice(1).map((x) => WORSE.test(x[0])), [true, true, true]);
+      assert.deepEqual((await w.views())[0].due, dueOf(w, 15_000_000), 'nobody can pass it on to the asker: it took the larger statement from the refusal');
       paid(await run.fallback(0), w.payTo);
-      assert.deepEqual(run.asked.slice(1).map((x) => x[0]), ['signs', 'signs', 'signs']);
-    } finally { await w.close(); }
-    const late = await lockedWorld({ says: Array(5).fill(null) });
-    try {
-      for (const j of [1, 2, 3]) late.cuts.add(`${j}>0`);
-      await late.post(0, late.claim({ locked: late.statement(0n) }));
-      await wait(500);
-      for (const j of [1, 2, 3]) await late.post(j, late.claim({ locked: late.statement(5_000_000n) }));
-      await wait(800);
-      const run = holders(late);
-      assert.equal(await run.fallback(0), null);
-      assert.match(run.asked[1][0], /^this seat holds a claim your list leaves out or has worse/);
-      assert.deepEqual((await late.views())[0].due, dueOf(late, 15_000_000), 'nobody can pass it on to the asker: it took the larger statement from the refusal');
-      paid(await run.fallback(0), late.payTo);
-      const hooks = late.all[1].d.servedFileHooks, held = hooks.payoutOf(PROOF, ESCROW_MSAT, [], {}).claims[0];
+      assert.deepEqual(run.asked.slice(1).map((x) => x.at(-1)), ['signs', 'signs', 'signs']);
+      const hooks = w.all[1].d.servedFileHooks, held = hooks.payoutOf(PROOF, ESCROW_MSAT, [], {}).claims[0];
       assert.equal((await hooks.claims.take(PROOF, [{ ...held, locked: { ...held.locked, amountMsat: '7' } }])).why, 'what a claim says was locked is not signed by its round\'s seats');
-    } finally { await late.close(); }
+    } finally { await w.close(); }
   });
 
   test('seven holders, two of them on the round: all read the statement alike and five sign one list', async () => {
@@ -1399,7 +1390,6 @@ describe('a claim whose statement grows (spec ruling 20636)', { concurrency: 4 }
       w.cuts.add('1>0');
       assert.ok((await w.post(1, claimAt(w, 5_000_000n))).ok);
       assert.deepEqual([lockedAt(w).slice(0, 2), !!rowAt(w, 1).alone], [['0', '5000000'], true], 'the statement grew at one seat, and the claim is alone there as before');
-      await settles(w);
       const run = holders(w);
       assert.equal(await run.fallback(0), null);
       assert.match(run.asked[1][0] || '', WORSE);
@@ -1641,7 +1631,7 @@ test('a reorg that moves the marker: a claim whose stamp is by no seat of the ne
     const book = await s.agree('after the reorg');
     assert.equal(book.length, 2);
     assert.ok(!book.some((line) => line.split(' ')[1] === '5'), `no claim keeps the stamp of a seat outside the census: ${book}`);
-    await wait(400);
+    await settles(s);
     paid(await w.fallback(1), payToOf(1), payToOf(2));
   } finally { await s.close(); }
 });

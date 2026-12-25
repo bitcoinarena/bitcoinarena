@@ -159,9 +159,7 @@ test('#6149 no list is built with a claim below the statement held, alone or not
     const { book, of, t, at } = bookWith();
     book.borne(PROOF, ID, words);
     book.take(PROOF, of({ locked: { amountMsat: '7', sigs: ['seats'] } }));
-    assert.equal(at(theirs), '5', 'what it has not held for the settle window it requires of nobody');
-    t.now += 2000;
-    assert.equal(at(theirs), '7');
+    assert.equal(at(theirs), '7', 'at once: the settle window is for a claim\'s version, not for what was locked');
     assert.deepEqual(book.unborne(PROOF, [], theirs), [], 'the amount needs no words');
     const refusal = book.refusal(PROOF, [], { asked: theirs, why: null });
     assert.match(refusal.why, /^this seat holds a claim your list leaves out or has worse/);
@@ -174,8 +172,9 @@ test('#6149 a claim taken on the holders\' words has no amount until holders att
   const five = { ...stated(5), sigs: [], attests: ['a', 'b', 'c'] };
   const { book, of, listed, at } = bookWith({ words: WORDS, byWords: true, locked: null });
   assert.deepEqual([listed(null), listed(none), book.claims(PROOF)[0].apart, book.unborne(PROOF, book.wire(PROOF, [ID]), none)], [0, 0, true, []]);
+  assert.equal(book.aloneDue(PROOF).length, 1, 'nobody was asked about it yet, as after a restart: it is due for asking by itself');
   assert.equal(book.borne(PROOF, ID, WORDS), false, 'the words alone are not all it waits for');
-  assert.equal(!!book.held(PROOF, ID).alone, true);
+  assert.deepEqual([!!book.held(PROOF, ID).alone, book.aloneDue(PROOF).length], [true, 0], 'asked just now: again by its own time');
   book.take(PROOF, of({ locked: five }));
   assert.deepEqual([listed(null), at(null), book.held(PROOF, ID).alone, book.wire(PROOF, [ID])[0].locked], [1, '5', undefined, five]);
   assert.equal(book.borne(PROOF, ID, null), true);

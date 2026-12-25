@@ -77,10 +77,8 @@ test('a seat that does not answer in time is gone past for half a minute, one th
   const g = gatherer((i) => (i === 0 ? 'silent' : i === 1 ? 'gone' : '0'));
   assert.equal((await g.gather()).locked.amountMsat, '0');
   g.asked.length = 0;
-  const t0 = performance.now();
   assert.equal((await g.gather()).locked.amountMsat, '0');
-  assert.ok(performance.now() - t0 < 90, 'nobody waits for the silent one again');
-  assert.deepEqual(g.asked.sort(), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(g.asked.sort(), [1, 2, 3, 4, 5, 6], 'nobody asks the silent one again, so nobody waits for it');
   g.pass(30001); g.asked.length = 0;
   await g.gather();
   assert.deepEqual(g.asked.sort(), [0, 1, 2, 3, 4, 5, 6]);

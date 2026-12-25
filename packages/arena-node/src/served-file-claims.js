@@ -197,8 +197,11 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
     if (next.words && !c.words) passOn(proofHex, id);
     return !lacks(next);
   }
-  /** The claims whose holders were asked in vain and are to be asked again now. */
-  const aloneDue = (proofHex) => rowsOf(proofHex).filter((c) => c.alone && !c.void && now() - c.alone.atMs >= aloneAgainMs(c.alone));
+  /**
+   * The claims whose holders are to be asked now: those asked in vain, by their time, and one taken on the words that has no amount and was never
+   * asked about, as after a restart between the two.
+   */
+  const aloneDue = (proofHex) => rowsOf(proofHex).filter((c) => !c.void && (c.alone ? now() - c.alone.atMs >= aloneAgainMs(c.alone) : !!c.byWords && !c.locked));
   /** A claim passed on again, unless it went out within the settle window: a door anyone may ask sends no more than that. */
   const tellAgain = (proofHex, id) => { if (!(now() - passing.get(id)?.sentMs < settleMs)) passOn(proofHex, id); };
 
@@ -211,8 +214,9 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
 
   /**
    * The claims of a slash, `lockedMsat` what each one's statement names or null. `asked` null: this seat's own, as held. A holder's (ticket id -> the
-   * asker's verified version): the asker's version of each, unless a settled one beats it, and every settled claim the asker left out; the larger
-   * statement of the two, always. `apart`: a claim alone or without an amount here, which goes in no list unless the asker's has it.
+   * asker's verified version): the asker's version of each, unless a settled one beats it, and every settled claim the asker left out. Its amount
+   * is the larger of the asker's statement and the one held here now: the settle window is for a claim's version, never for what was locked (spec
+   * ruling 20636 c). `apart`: a claim alone or without an amount here, which goes in no list unless the asker's has it.
    */
   function claims(proofHex, asked = null) {
     const all = rowsOf(proofHex).filter((c) => !c.void);
@@ -220,8 +224,8 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
     return all.flatMap((c) => {
       const a = asked.get(c.ticket.id), s = settled(c);
       const pick = a && (!s || slashClaimOrder(a, s) <= 0) ? a : s;
-      const said = [a?.lockedMsat ?? null, s?.lockedMsat ?? null];
-      return pick ? [{ ...c, apart: !a && apartOf(c), atMs: pick.atMs, payTo: pick.payTo, sig: pick.sig, lockedMsat: more(said[0], said[1]) ? said[0] : said[1] }] : [];
+      const said = a?.lockedMsat ?? null, held = lockedOf(c);
+      return pick ? [{ ...c, apart: !a && apartOf(c), atMs: pick.atMs, payTo: pick.payTo, sig: pick.sig, lockedMsat: more(said, held) ? said : held }] : [];
     });
   }
 
