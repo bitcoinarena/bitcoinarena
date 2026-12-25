@@ -34,8 +34,8 @@ const player = (n) => ({ ...LOSER, name: `p${n}`, key: b32(0x40 + n), worldSecre
 
 // q90-collusion-gossip-1: FIX DOES NOT HOLD #2843 - THE #3295 GRACE (CANCEL_HANDON_GRACE_MS) REOPENS THE HELD DOOR ON ONE COLLUDING SEAT'S
 // UNCHECKED GET /cancels LISTING. For the first 400 ms of the 800 ms margin aSeatHoldsCancel needs one listing (need = 1), and the listing is
-// still unchecked. A player with one seat posts his relayed cancel to two honest seats just before the grace ends (close - 410 ms): the
-// colluder lists it, both take it. Their hand-ons land past the grace (a 120 ms tunnel round trip), where f + 1 = 3 listings are needed; the
+// still unchecked. A player with one seat posts his relayed cancel to two honest seats just before the grace ends: the
+// colluder lists it, both take it. Their hand-ons land past the grace (a tunnel round trip), where f + 1 = 3 listings are needed; the
 // colluder now lists nothing, only the two takers do - every other honest seat answers 409 until the close. Tables: 2 honest seats with the
 // cancel, 4 without; the 4 reach 5 of 7 only with the colluder, who signs or stalls the market's settlement (payouts wait for the lock expiry).
 // Safe behaviour: every honest seat ends with the same table.
@@ -75,6 +75,7 @@ test('RULED #4425 (version 40): a colluding seat listing a cancel inside the han
     const sig = ed25519.sign(cancelId({ roundId: w.rid, entryId: e.eid }), e.session);
     const said = await Promise.all([0, 1].map((i) => realFetch(`http://127.0.0.1:${w.nodes[i].port}/cancel?entry=${hex}`,
       { method: 'POST', body: sig, headers: { 'x-arena-relayed': '1' } }).then((r) => r.status)));
+    assert.deepEqual(said, [201, 201], 'both seats took the cancel inside the grace');
     await wait(Math.max(0, close - testNow()) + 2600);
     const heldAt = w.nodes.slice(0, 6).map((d) => !!d.round.cancelled(e.eid));
     console.log('  q90-collusion-gossip-1:', JSON.stringify({ said, heldAt }));
@@ -157,7 +158,8 @@ test('RULED #4425 (version 40): a READY mark the colluder shows to two seats onl
       return realFetch(url, init);
     };
     skipTo(graceEnd - TAKEN_BEFORE_MS);
-    await Promise.all([0, 1].map((i) => realFetch(`${seatUrl(w, i)}/cancel?entry=${hex}`, { method: 'POST', body: sig, headers: { 'x-arena-relayed': '1' } })));
+    const said = await Promise.all([0, 1].map((i) => realFetch(`${seatUrl(w, i)}/cancel?entry=${hex}`, { method: 'POST', body: sig, headers: { 'x-arena-relayed': '1' } }).then((r) => r.status)));
+    assert.deepEqual(said, [201, 201], 'both seats took the cancel inside the grace');
     await wait(Math.max(0, close - testNow()) + 2600);
     const own = (n) => n.round.cancelReadyMarks(w.rid).filter((m) => toHex(m.seat) === toHex(n.round.pubkey)).length;
     const ownReady = w.nodes.slice(0, 6).map(own);
