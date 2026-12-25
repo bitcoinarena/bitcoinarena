@@ -7880,7 +7880,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // A LATER ROUND OF A TABLE IS SEATED BY ITS TABLE (seating-agent.js seatedAt): its certificate is kept under the table's round 0, or under a
     // check-in at or below its index (seat_reseats), never under its own id. A seat that runs no seating (its
     // seat_certs are empty: presence-book.js makes the table) or holds no such table cannot tell whether a round was seated: it lapses nothing
-    // A check-in's certificate kept without its reseat row gets one from the seating agent's first tick (seating-agent.js backfillReseats), so such
+    // A check-in's certificate kept without its reseat row gets one from the seating agent's first tick (seating-agent.js settleOwed), so such
     // a round is decided once that has run (null here until then); if it failed, the round is kept this start
     const seatedNow = (rid, c) => {
       if (!certHeld || certHeld.get(rid)) return true;
