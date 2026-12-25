@@ -288,13 +288,27 @@ export function slashClaimTimeDigest({ slashId, ticketId, atMs }) {
   const m = new Uint8Array(72); m.set(id, 0); m.set(t, 32); new DataView(m.buffer).setBigUint64(64, BigInt(atMs));
   return taggedHash(SLASH_CLAIM_TIME_TAG, m);
 }
-/** A CENSUS KEY HOLDER'S WORD THAT A CLAIM STANDS (kanban #6149): it judged the ticket and the statement of what was locked itself. */
+/**
+ * A CENSUS KEY HOLDER'S WORD THAT A CLAIM IS REAL (kanban #6149, spec ruling 20636): it judged the ticket, its seats and the player's signature itself.
+ * It says nothing of what was locked, so a statement that grows leaves it standing.
+ */
 export const SLASH_CLAIM_WORD_TAG = 'ARENA/v1/SlashClaimWord';
-export function slashClaimWordDigest({ slashId, ticketId, lockedMsat }) {
+export function slashClaimWordDigest({ slashId, ticketId }) {
   const id = fromHex(slashId), t = fromHex(ticketId);
   if (!sfIs32(id) || !sfIs32(t)) throw new Error('a claim word names a 32-byte slash id and a 32-byte ticket id');
-  const m = new Uint8Array(72); m.set(id, 0); m.set(t, 32); new DataView(m.buffer).setBigUint64(64, BigInt(lockedMsat));
+  const m = new Uint8Array(64); m.set(id, 0); m.set(t, 32);
   return taggedHash(SLASH_CLAIM_WORD_TAG, m);
+}
+/**
+ * A HOLDER'S ATTESTATION OF WHAT WAS LOCKED (spec ruling 20636): it read the statement of the round's seats itself. It names that one statement by
+ * `statement`, the hash its seats signed (pocket.js pocketLockedDigest), and the amount it carries, for a holder that cannot read it.
+ */
+export const SLASH_CLAIM_LOCKED_TAG = 'ARENA/v1/SlashClaimLocked';
+export function slashClaimLockedDigest({ slashId, ticketId, statement, lockedMsat }) {
+  const id = fromHex(slashId), t = fromHex(ticketId), st = fromHex(statement);
+  if (!sfIs32(id) || !sfIs32(t) || !sfIs32(st)) throw new Error('an attestation names a 32-byte slash id, a 32-byte ticket id and a 32-byte statement hash');
+  const m = new Uint8Array(104); m.set(id, 0); m.set(t, 32); m.set(st, 64); new DataView(m.buffer).setBigUint64(96, BigInt(lockedMsat));
+  return taggedHash(SLASH_CLAIM_LOCKED_TAG, m);
 }
 /**
  * ONE RULE BETWEEN TWO CLAIMS FOR ONE TICKET (kanban #6149): the one with the earlier stamped time is kept, and of two stamped at the same time the

@@ -25,7 +25,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { encodeRoundContract, encodeEntryContract, decodeEntryContract, decodeRoundContract, roundId, entryId } from '../../arena-protocol/src/contracts.js';
 import { contractFor } from './window-fixture.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
-import { slashClaimDigest, slashClaimTimeDigest, slashPayoutDigest } from '../../arena-protocol/src/served-file.js';
+import { slashClaimDigest, slashClaimTimeDigest, slashClaimWordDigest, slashPayoutDigest } from '../../arena-protocol/src/served-file.js';
 import { pocketTicketId, pocketTicketToJson, pocketTicketFromJson, pocketTicketStands, pocketLockedDigest, pocketLockedAskDigest, pocketLockShownDigest } from '../../arena-protocol/src/pocket.js';
 import { arenaLockFor, arenaLockContractId, arenaLockFieldsToJson, fallbackAfterFor, namedClaimKeys } from '../../arena-protocol/src/arena-lock.js';
 import { encodeSeatingCertificate, seatingId, signSeatingBound, signSeen } from '../../arena-protocol/src/seating.js';
@@ -1003,7 +1003,11 @@ describe('the round of a ticket a seat only heard', () => {
  * it signs a larger amount shown to it. `fed` is what the federation holds: "txid:index" of an outpoint -> a contract id; one in `hung` it answers for only at the close.
  * `table` true: the round is number 20 of a table (rock-paper-scissors) whose series every seat holds. `need` as in `seats`.
  */
-async function lockedWorld({ inRound = 2, says = Array(5).fill(0n), learns = false, closesMs = T0 - 1000, settleMs = 300, slash = { confirmed: T0 }, table = false, need = 0, name = 'locked' } = {}) {
+/**
+ * `seats` holders of the census key that run a seat, `inRound` of them on the round, and `others` that hold a share and answer nothing: the two dishonest
+ * keys first. `need` shares of all of them say that a claim is real.
+ */
+async function lockedWorld({ inRound = 2, says = Array(5).fill(0n), learns = false, closesMs = T0 - 1000, settleMs = 300, slash = { confirmed: T0 }, table = false, need = 0, name = 'locked', seats: n = 4, others = 0 } = {}) {
   const all = [], cuts = new Set(), fed = new Map(), hung = new Set(), releases = [], heldSeries = [], asks = { federation: 0, words: 0 };
   const scripted = says.map((_, i) => key(`${name}-scripted-${i}`)), amounts = [...says];
   const port = { arenaStatus: async (o) => { asks.federation++; const at = `${toHex(o.txid)}:${o.outIdx}`, id = fed.get(at); if (hung.has(at)) await new Promise((r) => { releases.push(r); }); return { blockCount: 100, stored: id ? { contractId: id } : null }; } };
@@ -1023,9 +1027,9 @@ async function lockedWorld({ inRound = 2, says = Array(5).fill(0n), learns = fal
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const scriptedAt = (i) => `http://127.0.0.1:${server.address().port}/${i}`;
   const census = (i = -1) => [...all.filter((_, j) => j !== i).map((s) => ({ node: s.hex, base: s.base })), ...scripted.map((k, j) => ({ node: k.hex, base: scriptedAt(j) }))];
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < n; i++) {
     const d = await serve(openStore(':memory:'), { port: 0, ...(table && { series: heldSeries, plugins: HOSTED }), servedFileGiven: { claimSettleMs: settleMs, lockedRetryMs: 300, portOf: () => port,
-      ...(need && { bearersOf: () => [{ shares: new Map(all.map((s) => [s.hex, 1])), need }] }),
+      ...(need && { bearersOf: () => [{ shares: new Map([...all, ...[...DISHONEST, key('silent-holder')].slice(0, others)].map((s) => [s.hex, 1])), need }] }),
       censusAt: () => census(), peers: () => census(i).filter((p) => !cuts.has(`${i}>${all.findIndex((s) => s.hex === p.node)}`)),
       slashOf: (p) => (p === PROOF ? { id: PROOF, node: SLASHED.hex, offenceMs: slash.confirmed - 3600e3, slashMs: slash.confirmed, confirmedMs: slash.confirmed, escrowMsat: ESCROW_MSAT } : null) } });
     all.push({ d, hex: toHex(d.round.pubkey), base: `http://127.0.0.1:${d.port}`, sk: d.round.identity.secret, pub: d.round.pubkey });
@@ -1087,7 +1091,7 @@ async function lockedWorld({ inRound = 2, says = Array(5).fill(0n), learns = fal
       if (is !== was) { was = is; since = Date.now(); } else if (Date.now() - since > 1300 && want(v[0])) break;
     }
     const v = await views();
-    for (let i = 1; i < 4; i++) assert.deepEqual(v[i], v[0], `seat ${i} shows another list than seat 0`);
+    for (let i = 1; i < n; i++) assert.deepEqual(v[i], v[0], `seat ${i} shows another list than seat 0`);
     return v[0];
   };
   const close = async () => { for (const r of releases) r(); await Promise.all(all.map((s) => s.d.close())); server.close(); };
@@ -1098,6 +1102,21 @@ const blind = (w, i) => { w.all[i].d.roster.committeeFor = () => ({ ok: false })
 /** A game whose rounds sit at tables (known-games.js): a table's seats are drawn once and seated again by check-ins. */
 const RPS_TABLE = fromHex('a75f54fd4f978a29ab6d39d9ef85c7adbe0576614634c679ae33d3e1c06164ea');
 const dueOf = (w, msat) => [`${w.payTo.slice(4, 10)} ${msat}`];
+/** This world's claim under a census seat's stamp, with the statement of `msat`. */
+const claimAt = (w, msat, atMs = T0 + 10000, k = w.scripted[0]) => w.claim({ locked: w.statement(msat),
+  stamp: { seat: k.hex, atMs, sig: toHex(schnorr.sign(slashClaimTimeDigest({ slashId: PROOF, ticketId: w.ticketId, atMs }), k.sk)) } });
+/** The claim as seat `i` holds it, or null; what every seat holds as locked. */
+const rowAt = (w, i) => { const r = w.all[i].d.round.db.prepare('SELECT body FROM served_file_claims WHERE ticket_id = ?').get(w.ticketId); return r ? JSON.parse(r.body) : null; };
+const lockedAt = (w) => w.all.map((_, i) => rowAt(w, i)?.locked?.amountMsat ?? null);
+const until = async (is, what) => { for (const end = Date.now() + 15000; Date.now() < end; await wait(50)) if (await is()) return; assert.fail(`it never came: ${what}`); };
+/** The words that a claim is real: of these seats, as each answers a holder that asks, and of the two dishonest holders. */
+const wordsBy = async (w, claim, seats) => [...await Promise.all(seats.map(async (i) => (await w.post(i, { ...claim, word: true })).word)),
+  ...DISHONEST.map((k) => ({ seat: k.hex, sig: toHex(schnorr.sign(slashClaimWordDigest({ slashId: PROOF, ticketId: w.ticketId }), k.sk)) }))];
+/** Seat `i` asks the holders about the claim, as after a refusal that names it. */
+const askHolders = (w, i) => w.all[i].d.servedFileHooks.claims.learn(PROOF, [{ unjudged: [w.ticketId] }]);
+/** The settle window of a world's seats (300 ms) passes: from then a seat requires of an asker what it holds. */
+const settles = () => wait(400);
+const WORSE = /^this seat holds a claim your list leaves out or has worse/;
 
 describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }, () => {
   test('four holders, two of them outside the round: all use the statement and sign one list, though only the round\'s seats hold the entry', async () => {
@@ -1260,7 +1279,8 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
       const honest = w.seated.filter((k) => !liars.includes(k)), msat = 20_000_000n;
       const forged = [w.statement(msat, [...liars, ...liars, liars[0]]), { amountMsat: String(msat), sigs: [...w.statement(msat, liars).sigs, ...w.statement(0n, honest).sigs] },
         ...[{ player: other.pub }, { round: b32(0x77) }, { networkId: b32(0x78) }].map((over) => ({ amountMsat: String(msat), sigs: [...w.statement(msat, liars).sigs, ...w.statement(msat, honest, over).sigs] })),
-        { amountMsat: String(msat), sigs: [...liars, ...honest].map((k) => ({ seat: k.hex, sig: w.claim({}, [k]).sigs[0].sig })) }];
+        { amountMsat: String(msat), sigs: [...liars, ...honest].map((k) => ({ seat: k.hex, sig: w.claim({}, [k]).sigs[0].sig })) },
+        w.statement(msat, w.seated.slice(-4)), w.statement(msat, [1, 2, 3, 4, 5].map((n) => key(`locked-stranger-${n}`)))];
       for (const locked of forged) assert.ok((await w.post(3, w.claim({ locked }))).ok);
       assert.deepEqual((await w.agree((v) => v.due.length)).due, dueOf(w, 20_000_000));
     } finally { await w.close(); }
@@ -1295,53 +1315,18 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
     } finally { await late.close(); }
   });
 
-  test('#6149 two of four cannot judge a claim whose statement grew: a holder asked with a later stamp and the smaller statement answers', async () => {
-    const w = await lockedWorld({ need: 3, says: Array(5).fill(null), name: 'grew' });
+  test('seven holders, two of them on the round: all read the statement alike and five sign one list', async () => {
+    const w = await lockedWorld({ seats: 7, says: Array(5).fill(15_000_000n), name: 'seven' });
     try {
-      const good = w.claimOfAnother('grew-good', 0n), k = w.scripted[0];
-      const at = (atMs, msat) => w.claim({ locked: w.statement(msat), stamp: { seat: k.hex, atMs, sig: toHex(schnorr.sign(slashClaimTimeDigest({ slashId: PROOF, ticketId: w.ticketId, atMs }), k.sk)) } });
-      await w.post(0, good.body);
-      await w.agree((v) => v.due.length);
-      for (const i of [2, 3]) blind(w, i);
-      assert.ok((await w.post(1, at(T0 + 10000, 5_000_000n))).ok);
-      await wait(400);
-      const claims = w.all[1].d.servedFileHooks.claims, unborne = claims.unborne;
-      await claims.learn(PROOF, [{ unjudged: [w.ticketId] }]);
-      assert.match((await w.views())[1].waiting[0]?.why || '', /^this claim waits: fewer holders than a payout takes/, 'too few can judge it');
-      let asks = 0;
-      claims.unborne = (...o) => { if (++asks > 20) throw new Error('the check never ends'); return unborne(...o); };
-      const { slash: _slash, ...smaller } = at(T0 + 20000, 0n);
-      const run = holders(w, { sends: (ask) => (ask.claims ? { ...ask, claims: [...ask.claims.filter((c) => c.id !== w.ticketId), { id: w.ticketId, ...smaller }] } : ask) });
-      assert.equal(await run.fallback(0), null);
-      assert.match(run.asked[1][0] || '', /^this seat holds a claim your list leaves out or has worse/);
-      assert.equal(asks, 1, 'and builds its list once');
-    } finally { await w.close(); }
-  });
-
-  test('#6149 a claim with the holders\' words that takes a larger statement keeps none of them: they are asked for again, and a holder that cannot judge it follows', async () => {
-    const w = await lockedWorld({ need: 3, says: Array(5).fill(5_000_000n), learns: true, name: 'grew-words' });
-    try {
-      const rowAt = (i) => JSON.parse(w.all[i].d.round.db.prepare('SELECT body FROM served_file_claims WHERE ticket_id = ?').get(w.ticketId).body);
-      const words = () => w.all[0].d.servedFileHooks.claims.learn(PROOF, [{ unjudged: [w.ticketId] }]);
-      blind(w, 3);
-      const claim = w.claim({ locked: w.statement(5_000_000n) });
-      assert.ok((await w.post(0, claim)).ok);
-      await words();
-      assert.deepEqual((await w.agree((v) => v.due.length)).due, dueOf(w, 15_000_000));
-      assert.deepEqual([rowAt(0).words.length >= 3, rowAt(3).byWords], [true, true]);
       const l = w.lockOf(15_000_000n);
-      w.enter(0, l); w.holdAtFederation(l);
-      await w.post(0, claim);
-      for (const end = Date.now() + 15000; rowAt(0).locked.amountMsat !== '15000000' && Date.now() < end;) await wait(100);
-      assert.deepEqual([rowAt(0).locked.amountMsat, rowAt(0).words], ['15000000', undefined], 'the words were over 5,000 sats');
-      await words();
-      assert.deepEqual((await w.agree((v) => v.due[0] === dueOf(w, 5_000_000)[0])).due, dueOf(w, 5_000_000), 'the holder that cannot judge it takes the new words');
-      w.draw(w.seated);
-      await w.post(3, w.claim({ locked: w.statement(16_000_000n) }));
-      assert.deepEqual([rowAt(3).byWords, rowAt(3).words, rowAt(3).raw.sigs.length >= 5], [undefined, undefined, true], 'once it can judge the claim it holds what others judge it by');
+      for (const i of [0, 1]) w.enter(i, l);
+      assert.equal((await w.post(6, w.claim())).status, 201);
+      assert.deepEqual((await w.agree((v) => v.due.length)), { due: dueOf(w, 5_000_000), waiting: [] });
+      const run = holders(w, { threshold: 5 });
+      paid(await run.fallback(4), w.payTo);
+      assert.deepEqual(run.asked.filter((_, i) => i !== 4).map((x) => x[0]), Array(6).fill('signs'));
     } finally { await w.close(); }
   });
-
   test('a stranger has no lock looked up at a federation, and gets no word from a seat that is not on the round', async () => {
     const w = await lockedWorld();
     try {
@@ -1391,6 +1376,172 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
       const good = w.lockOf(msat);
       w.holdAtFederation(good);
       assert.equal((await w.json(0, '/pocket-locked', { round, player: w.player.hex, shown: w.shownBy(honest, msat, good.shown) })).amountMsat, String(msat));
+    } finally { await w.close(); }
+  });
+});
+
+describe('a claim whose statement grows (spec ruling 20636)', { concurrency: 4 }, () => {
+  test('#6149 a holder that holds a claim alone at a larger statement signs no list with it at a smaller one: it hands the statement back, and the others are paid', async () => {
+    const w = await lockedWorld({ need: 3, says: Array(5).fill(null), name: 'alone-larger' });
+    try {
+      const good = w.claimOfAnother('alone-larger-good', 0n);
+      await w.post(0, good.body);
+      await w.agree((v) => v.due.length);
+      for (const i of [2, 3]) blind(w, i);
+      assert.ok((await w.post(0, claimAt(w, 0n))).ok);
+      await until(() => rowAt(w, 1), 'the claim at the other seat that can judge it');
+      await askHolders(w, 1);
+      assert.equal(!!rowAt(w, 1).alone, true, 'two of four say that it is real: too few');
+      w.cuts.add('1>0');
+      assert.ok((await w.post(1, claimAt(w, 5_000_000n))).ok);
+      assert.deepEqual([lockedAt(w).slice(0, 2), !!rowAt(w, 1).alone], [['0', '5000000'], true], 'the statement grew at one seat, and the claim is alone there as before');
+      await settles();
+      const run = holders(w);
+      assert.equal(await run.fallback(0), null);
+      assert.match(run.asked[1][0] || '', WORSE);
+      assert.equal(lockedAt(w)[0], '5000000', 'the asker read the larger statement off the refusal');
+      const tx = await run.fallback(0);
+      paid(tx, good.payTo);
+      assert.ok(!tx.outputs.includes(w.payTo), 'too few can judge it: left out, and signed at no smaller statement on the way');
+    } finally { await w.close(); }
+  });
+
+  test('#6149 the holders\' words admit a claim once: a later stamp shown with them to the one holder that cannot judge it splits nobody, and a statement that grows again takes them from nobody', async () => {
+    const w = await lockedWorld({ seats: 5, others: 2, need: 5, says: Array(5).fill(null), name: 'admitted' });
+    try {
+      const judges = [0, 1, 2, 3], early = T0 + 10000, late = T0 + 20000;
+      blind(w, 4);
+      assert.ok((await w.post(0, claimAt(w, 0n, late))).ok);
+      await until(() => judges.every((i) => rowAt(w, i)), 'the claim at every seat that can judge it');
+      // the two dishonest holders gather the words while the statement is small, and keep them to themselves
+      const words = await wordsBy(w, claimAt(w, 0n, late), [0, 1, 2]);
+      // the statement grows, and they have the claim stamped again, earlier
+      assert.ok((await w.post(1, claimAt(w, 5_000_000n, early))).ok);
+      await until(() => judges.every((i) => rowAt(w, i).atMs === early && rowAt(w, i).locked.amountMsat === '5000000'), 'the earlier claim at the larger statement at every judge');
+      for (const i of judges) await askHolders(w, i);
+      assert.deepEqual(judges.map((i) => !!rowAt(w, i).alone), Array(4).fill(true), 'four say that it is real, five are needed: alone at each');
+      assert.ok((await w.post(4, { ...claimAt(w, 0n, late), words })).ok);
+      const ended = (msat) => w.all.every((_, i) => { const c = rowAt(w, i); return c?.words?.length >= 5 && !c.alone && c.atMs === early && c.locked?.amountMsat === msat; });
+      await until(() => ended('5000000'), 'the words, the earlier stamp and the larger statement at every holder');
+      assert.deepEqual((await w.agree()).due, dueOf(w, 15_000_000));
+      assert.ok((await w.post(1, claimAt(w, 6_000_000n, early))).ok);
+      await until(() => judges.every((i) => rowAt(w, i).locked.amountMsat === '6000000'), 'the third statement at every judge');
+      assert.deepEqual(judges.map((i) => [rowAt(w, i).words?.length >= 5, !!rowAt(w, i).alone]), Array(4).fill([true, false]), 'the words stay');
+      await settles();
+      const run = holders(w);
+      paid(await run.fallback(0), w.payTo);
+      assert.equal(run.asked[4][0], 'signs', 'the holder that cannot read the statement asked which one the others attest');
+      assert.ok(ended('6000000'));
+      assert.deepEqual((await w.views()).map((v) => v.due), Array(5).fill(dueOf(w, 14_000_000)));
+    } finally { await w.close(); }
+  });
+
+  test('#6149 two attestations move no holder that cannot read a statement, and three do, whatever the four others say', async () => {
+    const w = await lockedWorld({ others: 3, need: 5, says: Array(5).fill(null), name: 'attested' });
+    try {
+      blind(w, 3);
+      assert.ok((await w.post(0, claimAt(w, 0n))).ok);
+      await until(() => [0, 1, 2].every((i) => rowAt(w, i)), 'the claim at every seat that can judge it');
+      assert.ok((await w.post(3, { ...claimAt(w, 0n), words: await wordsBy(w, claimAt(w, 0n), [0, 1, 2]) })).ok);
+      await until(() => rowAt(w, 3)?.locked, 'an amount at the holder that took the claim on the words');
+      assert.deepEqual([rowAt(w, 3).byWords, rowAt(w, 3).locked.amountMsat, rowAt(w, 3).locked.attests.length], [true, '0', 3]);
+      for (const cut of ['0>2', '1>2', '0>3', '1>3']) w.cuts.add(cut);
+      assert.ok((await w.post(0, claimAt(w, 5_000_000n))).ok);
+      await until(() => rowAt(w, 1).locked.amountMsat === '5000000', 'the larger statement at the second judge');
+      await settles();
+      const run = holders(w);
+      assert.equal(await run.fallback(3), null);
+      assert.deepEqual([run.asked[0][0], run.asked[1][0], run.asked[2][0]].map((x) => (WORSE.test(x) ? 'hands its statement back' : x)), ['hands its statement back', 'hands its statement back', 'signs']);
+      assert.equal(rowAt(w, 3).locked.amountMsat, '0', 'two attest the larger statement: that moves it nowhere');
+      assert.ok((await w.post(2, claimAt(w, 5_000_000n))).ok);
+      await settles();
+      assert.equal(await run.fallback(3), null);
+      assert.deepEqual([rowAt(w, 3).locked.amountMsat, rowAt(w, 3).locked.attests.length], ['5000000', 3], 'three do, each in its own refusal');
+      paid(await run.fallback(3), w.payTo);
+      assert.deepEqual((await w.views()).map((v) => v.due), Array(4).fill(dueOf(w, 15_000_000)));
+    } finally { await w.close(); }
+  });
+
+  test('#6149 four holders that say nothing do not hold an amount down: three attest the statement, and the two that cannot read it take it and sign', async () => {
+    const w = await lockedWorld({ seats: 5, others: 2, need: 5, says: Array(5).fill(null), name: 'silent-four' });
+    try {
+      for (const i of [3, 4]) blind(w, i);
+      assert.ok((await w.post(0, claimAt(w, 5_000_000n))).ok);
+      await until(() => [0, 1, 2].every((i) => rowAt(w, i)), 'the claim at every seat that can judge it');
+      assert.ok((await w.post(3, { ...claimAt(w, 5_000_000n), words: await wordsBy(w, claimAt(w, 5_000_000n), [0, 1, 2]) })).ok);
+      await until(() => [3, 4].every((i) => rowAt(w, i)?.locked), 'an amount at both holders that took the claim on the words');
+      assert.deepEqual([3, 4].map((i) => [rowAt(w, i).byWords, rowAt(w, i).locked.amountMsat, rowAt(w, i).locked.sigs]), Array(2).fill([true, '5000000', []]));
+      assert.deepEqual((await w.agree()).due, dueOf(w, 15_000_000));
+      const run = holders(w, { threshold: 5 });
+      paid(await run.fallback(3), w.payTo);
+    } finally { await w.close(); }
+  });
+
+  test('#6149 a holder with the words and no amount names the claim as waiting, and its closing list waits the day for it as for a claim alone', async () => {
+    const slash = { confirmed: T0 };
+    const w = await lockedWorld({ others: 3, need: 5, says: Array(5).fill(null), slash, name: 'no-amount' });
+    try {
+      for (const i of [2, 3]) blind(w, i);
+      assert.ok((await w.post(0, claimAt(w, 5_000_000n))).ok);
+      await until(() => rowAt(w, 1), 'the claim at the second seat that can judge it');
+      const silent = key('silent-holder'), third = { seat: silent.hex, sig: toHex(schnorr.sign(slashClaimWordDigest({ slashId: PROOF, ticketId: w.ticketId }), silent.sk)) };
+      assert.ok((await w.post(2, { ...claimAt(w, 5_000_000n), words: [...await wordsBy(w, claimAt(w, 5_000_000n), [0, 1]), third] })).ok);
+      await until(() => rowAt(w, 2)?.alone, 'the holders asked: two attest the statement, and it takes three');
+      assert.deepEqual([rowAt(w, 2).byWords, rowAt(w, 2).locked ?? null], [true, null], 'no amount on two attestations, and none of its own making');
+      const NO_AMOUNT = 'this seat cannot read what its round\'s seats signed as locked, and too few holders attest it';
+      assert.deepEqual((await w.views())[2], { due: [], waiting: [{ ticket: w.ticketId, why: `this claim waits: ${NO_AMOUNT}` }] });
+      const DAY = 86400e3, endMs = T0 + 30 * DAY, closing = (i) => w.all[i].d.servedFileHooks.payoutOf(PROOF, ESCROW_MSAT, [], { nowMs: endMs + 1 }).closing;
+      assert.deepEqual([closing(2), closing(0)], [{ endMs, alone: true }, { endMs, alone: false }], 'only the holder that has it so waits the day');
+      slash.confirmed = Date.now() - 31 * DAY - 60e3;
+      assert.deepEqual((await w.views())[2].waiting, [{ ticket: w.ticketId, why: `left out of the closing payout: ${NO_AMOUNT}` }]);
+    } finally { await w.close(); }
+  });
+
+  test('#6149 a statement that grows after a list with its claim was signed changes nothing for that payment, and stops no later one', async () => {
+    const w = await lockedWorld({ says: Array(5).fill(null), name: 'grown-after' });
+    try {
+      assert.ok((await w.post(0, claimAt(w, 0n))).ok);
+      assert.deepEqual((await w.agree((v) => v.due.length)).due, dueOf(w, 20_000_000));
+      const run = holders(w);
+      paid(await run.fallback(0), w.payTo);
+      for (const i of [0, 1, 2, 3]) assert.ok((await w.post(i, claimAt(w, 5_000_000n))).ok);
+      const other = w.claimOfAnother('grown-after-other', 0n);
+      assert.equal((await w.post(1, other.body)).status, 201);
+      await w.agree((v) => v.due.length === 2);
+      await settles();
+      run.clear();
+      const tx = await run.payout(2);
+      paid(tx, other.payTo);
+      assert.ok(!tx.outputs.includes(w.payTo), 'what was paid is paid: nothing more, and nothing taken back');
+      assert.deepEqual([0, 1, 3].map((i) => run.asked[i][0]), ['signs', 'signs', 'signs']);
+    } finally { await w.close(); }
+  });
+
+  test('#6149 a ticket whose statement grows to the whole ticket leaves the list at every holder: its claim stands, and nothing is owed', async () => {
+    const w = await lockedWorld({ need: 3, says: Array(5).fill(null), name: 'grown-whole' });
+    try {
+      const other = w.claimOfAnother('grown-whole-other', 0n), due = [`${other.payTo.slice(4, 10)} 20000000`];
+      await w.post(0, other.body);
+      await w.agree((v) => v.due.length);
+      blind(w, 3);
+      for (const cut of ['0>1', '0>2', '1>0', '2>0']) w.cuts.add(cut);
+      // two seats hold the whole ticket as locked, under a later stamp, and have never seen a smaller statement
+      assert.equal((await w.post(1, claimAt(w, 20_000_000n, T0 + 20000))).status, 409);
+      await until(() => rowAt(w, 2), 'the claim at the second of them');
+      assert.ok((await w.post(0, claimAt(w, 5_000_000n))).ok);
+      await askHolders(w, 0);
+      await until(() => rowAt(w, 3)?.locked, 'the claim and an amount at the holder that cannot judge it');
+      assert.deepEqual([lockedAt(w), rowAt(w, 0).words.length, rowAt(w, 3).byWords], [['5000000', '20000000', '20000000', '20000000'], 3, true], 'two of three attest the whole ticket');
+      await settles();
+      const run = holders(w);
+      assert.equal(await run.fallback(0), null);
+      for (const i of [1, 2]) assert.match(run.asked[i][0] || '', WORSE, 'the claim stands there: its statement goes back with the refusal');
+      assert.equal(lockedAt(w)[0], '20000000');
+      const tx = await run.fallback(0);
+      paid(tx, other.payTo);
+      assert.ok(!tx.outputs.includes(w.payTo));
+      assert.deepEqual(run.asked.slice(1).map((x) => x.at(-1)), ['signs', 'signs', 'signs']);
+      assert.deepEqual(await w.views(), Array(4).fill({ due, waiting: [] }));
     } finally { await w.close(); }
   });
 });

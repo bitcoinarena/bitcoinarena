@@ -5,9 +5,12 @@
 // it passes on, whoever sent it, so a claim or a better one reaches every seat and the passing on ends by itself. A holder asked to sign takes the
 // asker's claims and requires of its own only what it has held for SLASH_CLAIM_SETTLE_MS: requiring the newest would let a seat stop every payout, by
 // showing a holder one more claim just before each signing.
-// A CLAIM SOME HONEST HOLDERS CANNOT JUDGE stops no other (claim-words.js, model spec/tla/slash-disputed): a claim carries `words` once holders with
-// enough shares to sign the payout have said it stands, and then every seat takes it. Where they were asked and did not, it is `alone`: named, in no
-// list, and required of nobody, until they do.
+// A CLAIM SOME HONEST HOLDERS CANNOT JUDGE stops no other (claim-words.js, models spec/tla/slash-disputed, slash-grown): a claim carries `words` once
+// holders with enough shares to sign the payout have said it is real, and then every seat takes it. Where they were asked and did not, it is `alone`:
+// named, in no list, and required of nobody, until they do. The words say nothing of what was locked, so a statement that grows opens no claim again.
+// THE AMOUNT BINDS WHATEVER THE WORDS (spec ruling 20636): no seat signs a list with a claim below the largest statement it holds, and it hands that
+// statement back. A seat that took a claim on the words reads no statement: it holds no amount until enough holders attest one (`locked.attests`), and
+// until then the claim is in no list of its own, as one alone.
 import { slashClaimOrder } from '../../arena-protocol/src/served-file.js';
 
 /** The same two minutes a stamp may run ahead of a clock: far longer than a pass-on takes. */
@@ -59,6 +62,10 @@ const aloneAgainMs = ({ tries }) => Math.min(3600e3, 60e3 * 2 ** tries);
 /** What a claim's statement names, in msat as a string, or null: it waits for one. */
 const lockedOf = (c) => c.locked?.amountMsat ?? null;
 const more = (a, b) => a !== null && (b === null || BigInt(a) > BigInt(b));
+/** Does a held claim wait for the holders: for the words that it is real, or, taken on them, for an amount they attest. */
+const lacks = (c) => !c.words || (!!c.byWords && !c.locked);
+/** Such a claim is in no list of the seat's own: asked for and without the words, or taken on them and without an amount. */
+const apartOf = (c) => !!c.alone || (!!c.byWords && !c.locked);
 const versionOf = (c) => ({ atMs: c.atMs, payTo: c.payTo, sig: c.sig, lockedMsat: lockedOf(c) });
 /**
  * The most bytes of seating certificates and holders' words one signing request carries: with the claims themselves it stays under the 8 MiB a door
@@ -70,17 +77,17 @@ const REJUDGE_SLICE_MS = 20;
 
 /**
  * A kept claim as POST /slash-claim and a signing request carry it, with the certificates of the seatings its ticket and its statement stand under: the
- * statement's only where it is another one. With the holders' words nobody needs a certificate.
+ * statement's only where it is another one. The holders' words go with it, and a statement needs its certificate with them too: it is read, not taken
+ * on the words.
  */
 const wireOf = (c) => {
   const { seating, ...said } = c.locked || {};
-  if (c.words) return { id: c.ticket.id, ticket: c.raw.ticket, sigs: c.raw.sigs, payTo: c.payTo, sig: c.sig, stamp: c.stamp, locked: said, words: c.words };
   return { id: c.ticket.id, ticket: c.raw.ticket, sigs: c.raw.sigs, ...(c.raw.seating && { seating: c.raw.seating }), payTo: c.payTo, sig: c.sig, stamp: c.stamp,
-    ...(c.locked && { locked: { ...said, ...(seating && seating.cert !== c.raw.seating?.cert && { seating }) } }) };
+    ...(c.locked && { locked: { ...said, ...(seating && seating.cert !== c.raw.seating?.cert && { seating }) } }), ...(c.words && { words: c.words }) };
 };
 const WORD_BYTES = 230;
-const certBytes = (w) => (w.seating?.cert.length || 0) + (w.locked?.seating?.cert.length || 0) + (w.words?.length || 0) * WORD_BYTES;
-const withoutCerts = ({ seating: _seating, words: _words, ...w }) => { if (!w.locked) return w; const { seating: _of, ...locked } = w.locked; return { ...w, locked }; };
+const certBytes = (w) => (w.seating?.cert.length || 0) + (w.locked?.seating?.cert.length || 0) + ((w.words?.length || 0) + (w.locked?.attests?.length || 0)) * WORD_BYTES;
+const withoutCerts = ({ seating: _seating, words: _words, ...w }) => { if (!w.locked) return w; const { seating: _of, attests: _attests, ...locked } = w.locked; return { ...w, locked }; };
 
 export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_MS, gapMs = SLASH_CLAIM_PASS_GAP_MS, now = Date.now, fetchFn = fetch }) {
   // ticket id -> the versions this run kept, oldest first. A ticket without an entry has been held since before the run.
@@ -127,8 +134,8 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
   /**
    * Keeps a verified claim if its ticket is new here, or it beats the one held for this slash, and passes it on. `claim.ticket.id` the ticket id,
    * `claim.locked` its statement or null: the larger of two is kept, whichever claim brought it, and a certificate or the holders' words the one held
-   * lacks. A larger statement leaves the words over the smaller one behind. `claim.byWords`: this seat could not judge it and took it on those words;
-   * its own judgement replaces that.
+   * lacks. The words stay whatever the statement does. `claim.byWords`: this seat could not judge the ticket and took it on those words;
+   * `claim.locked.attests`: it could not read the statement and took its amount from the holders. Its own judgement replaces either.
    */
   function take(proofHex, claim) {
     const id = claim.ticket.id, body = JSON.stringify(claim);
@@ -140,14 +147,14 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
     const was = held(proofHex, id);
     if (!was) return { fresh: false };
     const better = was.void || slashClaimOrder(claim, was) < 0, stated = more(lockedOf(claim), lockedOf(was));
-    const shown = !!claim.raw?.seating && !was.raw?.seating, alike = lockedOf(claim) === lockedOf(was);
-    const borne = alike && !!claim.words && !was.words, judged = (alike || stated) && !!was.byWords && !claim.byWords;
-    if (!better && !stated && !shown && !borne && !judged) return { fresh: false };
+    const shown = !!claim.raw?.seating && !was.raw?.seating, borne = !!claim.words && !was.words, judged = !!was.byWords && !claim.byWords;
+    const read = !!was.locked?.attests && !!claim.locked && !claim.locked.attests && lockedOf(claim) === lockedOf(was);
+    if (!better && !stated && !shown && !borne && !judged && !read) return { fresh: false };
     if (was.void) history.delete(id);
     else if (!history.has(id)) history.set(id, [{ ...versionOf(was), seenMs: 0 }]);
-    const words = stated ? claim.words : was.words || (alike ? claim.words : undefined);
-    const next = { ...(better ? claim : was), locked: (stated || judged ? claim : was).locked, raw: (better && claim.raw?.seating) || shown || judged ? claim.raw : was.raw,
-      words, alone: words || stated ? undefined : was.alone, byWords: (stated ? claim.byWords : !judged && was.byWords) || undefined };
+    const kept = { ...(better ? claim : was), locked: (stated || read ? claim : was).locked, raw: (better && claim.raw?.seating) || shown || judged ? claim.raw : was.raw,
+      words: was.words || claim.words, byWords: (was.void ? claim.byWords : was.byWords && claim.byWords) || undefined };
+    const next = { ...kept, alone: lacks(kept) ? was.alone : undefined };
     write(id, next);
     note(id, next);
     if (better || stated || shown || borne) passOn(proofHex, id);
@@ -179,19 +186,18 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
   const rowsOf = (proofHex) => db.prepare('SELECT body FROM served_file_claims WHERE proof_id = ? ORDER BY at_ms, ticket_id').all(proofHex).map((r) => JSON.parse(r.body));
 
   /**
-   * What the holders said to a held claim at that statement: `words` that decide it, or null, and it is alone. -> false where another
-   * claim or statement is held by now.
+   * The holders were asked about a held claim: `words` that say it is real, or null. What it still waits for after that, the words or an amount they
+   * attest, it is asked for again later (`aloneDue`). -> whether it waits for nothing more; null where it is held no longer.
    */
-  function borne(proofHex, id, lockedMsat, words) {
+  function borne(proofHex, id, words) {
     const c = held(proofHex, id);
-    if (!c || c.void || lockedOf(c) !== lockedMsat) return false;
-    if (c.words) return !!words;
-    const { alone, ...rest } = c;
-    write(id, words ? { ...rest, words } : { ...rest, alone: { atMs: now(), tries: (alone?.tries ?? -1) + 1 } });
-    if (words) passOn(proofHex, id);
-    return true;
+    if (!c || c.void) return null;
+    const { alone, ...rest } = c, next = { ...rest, words: c.words || words || undefined };
+    write(id, lacks(next) ? { ...next, alone: { atMs: now(), tries: (alone?.tries ?? -1) + 1 } } : next);
+    if (next.words && !c.words) passOn(proofHex, id);
+    return !lacks(next);
   }
-  /** The claims alone whose holders are to be asked again now. */
+  /** The claims whose holders were asked in vain and are to be asked again now. */
   const aloneDue = (proofHex) => rowsOf(proofHex).filter((c) => c.alone && !c.void && now() - c.alone.atMs >= aloneAgainMs(c.alone));
   /** A claim passed on again, unless it went out within the settle window: a door anyone may ask sends no more than that. */
   const tellAgain = (proofHex, id) => { if (!(now() - passing.get(id)?.sentMs < settleMs)) passOn(proofHex, id); };
@@ -206,28 +212,28 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
   /**
    * The claims of a slash, `lockedMsat` what each one's statement names or null. `asked` null: this seat's own, as held. A holder's (ticket id -> the
    * asker's verified version): the asker's version of each, unless a settled one beats it, and every settled claim the asker left out; the larger
-   * statement of the two. `apart`: a claim alone, which goes in no list unless the asker's has it; its own larger statement is not required either.
+   * statement of the two, always. `apart`: a claim alone or without an amount here, which goes in no list unless the asker's has it.
    */
   function claims(proofHex, asked = null) {
     const all = rowsOf(proofHex).filter((c) => !c.void);
-    if (!asked) return all.map((c) => ({ ...c, lockedMsat: lockedOf(c), apart: !!c.alone }));
+    if (!asked) return all.map((c) => ({ ...c, lockedMsat: lockedOf(c), apart: apartOf(c) }));
     return all.flatMap((c) => {
       const a = asked.get(c.ticket.id), s = settled(c);
       const pick = a && (!s || slashClaimOrder(a, s) <= 0) ? a : s;
-      const said = [a?.lockedMsat ?? null, a && c.alone ? null : s?.lockedMsat ?? null];
-      return pick ? [{ ...c, apart: !a && !!c.alone, atMs: pick.atMs, payTo: pick.payTo, sig: pick.sig, lockedMsat: more(said[0], said[1]) ? said[0] : said[1] }] : [];
+      const said = [a?.lockedMsat ?? null, s?.lockedMsat ?? null];
+      return pick ? [{ ...c, apart: !a && apartOf(c), atMs: pick.atMs, payTo: pick.payTo, sig: pick.sig, lockedMsat: more(said[0], said[1]) ? said[0] : said[1] }] : [];
     });
   }
 
   /**
    * The held claim that `claim` ({ payTo, sig, stamp, locked, seating, words }) is, word for word, with no larger statement and no certificate or
-   * holders' words this seat lacks, or null.
+   * holders' words this seat lacks, nor the seats' signatures under a statement it holds on the holders' attestations, or null.
    */
   function same(proofHex, id, claim) {
     const c = held(proofHex, id);
     const said = claim.locked ? String(claim.locked.amountMsat) : null;
     if (said !== null && (!/^\d{1,19}$/.test(said) || (c && more(said, lockedOf(c))))) return null;
-    if ((claim.seating && !c?.raw.seating && !c?.words) || (claim.words && !c?.words)) return null;
+    if ((claim.seating && !c?.raw.seating) || (claim.words && !c?.words) || (c?.locked?.attests && claim.locked?.sigs?.length)) return null;
     return c && c.stamp && !c.void && c.payTo === claim.payTo && c.sig === claim.sig && c.stamp.seat === claim.stamp.seat && c.stamp.atMs === claim.stamp.atMs && c.stamp.sig === claim.stamp.sig ? c : null;
   }
 
@@ -237,20 +243,23 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
       .map((w) => (certs + certBytes(w) > CERTS_PER_REQUEST ? withoutCerts(w) : ((certs += certBytes(w)), w)));
   };
 
-  /** The held claims a holder's list rests on that the asker's leaves out or has worse; of one alone only an earlier or lower version. */
-  const beyond = (proofHex, restsOn, asked) => restsOn.map((c) => held(proofHex, c.id)).filter((c) => {
+  /**
+   * The held claims that the asker's list leaves out or has worse: of those a holder's list rests on, and of the asker's own, which a larger statement
+   * here can have taken out of the holder's list altogether. Worse is an earlier version here, or a larger statement.
+   */
+  const beyond = (proofHex, restsOn, asked) => [...new Set([...restsOn.map((c) => c.id), ...asked.keys()])].map((id) => held(proofHex, id)).filter((c) => {
     if (!c || c.void) return false;
     const a = asked.get(c.ticket.id);
-    return a ? slashClaimOrder(c, a) < 0 || (!c.alone && more(lockedOf(c), a.lockedMsat)) : !c.alone;
+    return a ? slashClaimOrder(c, a) < 0 || more(lockedOf(c), a.lockedMsat) : !apartOf(c);
   });
   /**
-   * The claims a holder may insist on only with the holders' words, and has not asked for them yet: at most CLAIMS_IN_REFUSAL, and none where it holds
-   * one it can hand back already. One alone was asked for and is asked for again by its own time (`aloneDue`), so a check that asks and builds again
-   * takes a claim off this list each time, and ends.
+   * The claims a holder may insist on only with the holders' words, and has not asked for them yet: those the asker's list leaves out, at most
+   * CLAIMS_IN_REFUSAL, and none where it holds one it can hand back already. One alone was asked for and is asked for again by its own time
+   * (`aloneDue`), so a check that asks and builds again takes a claim off this list each time, and ends.
    */
   function unborne(proofHex, restsOn, asked) {
-    const all = beyond(proofHex, restsOn, asked), lacks = all.filter((c) => !c.words && !c.alone && (!asked.has(c.ticket.id) || more(lockedOf(c), asked.get(c.ticket.id).lockedMsat)));
-    return lacks.length < all.length ? [] : lacks.slice(0, CLAIMS_IN_REFUSAL);
+    const all = beyond(proofHex, restsOn, asked), unasked = all.filter((c) => !c.words && !c.alone && !asked.has(c.ticket.id));
+    return unasked.length < all.length ? [] : unasked.slice(0, CLAIMS_IN_REFUSAL);
   }
 
   /**
