@@ -505,18 +505,18 @@ test('kanban #6134: a closing over the entries a table counted reads the table\'
 // ARBITER_TOOL: the same cases against another copy of the service (the base of a change)
 const service = readFileSync(process.env.ARBITER_TOOL || new URL('../tools/arbiter.mjs', import.meta.url), 'utf8');
 const handling = service.slice(service.indexOf('async function announcedFor('), service.indexOf('// WHERE A SLASH\'S RESERVES MAY GO'));
-/** One proof the tool handles over a bond of `bondSats`, after the slashes in `handled`: { kept (what it records), pays } of the slash it posts, or { why }. */
-const tool = async (answer, held, { round, handled = {}, bondSats, payoutShares = null }) => {
+/** One proof the tool handles against node `accused` over its bond of `bondSats`, after the slashes in `handled`: { kept (what it records), pays } of the slash it posts, or { why }. */
+const tool = async (answer, held, { round, handled = {}, bondSats, payoutShares = null, accused = 0 }) => {
   const census = nodes.slice(0, 9).map((pubkey, i) => ({ pubkey, nodeSigned: false, roles: ['audit'], bondSats: 100_000n, operatorId: `o${i}`, txid: b32(i), vout: 0, advert: { endpoint: `ws://node${i}` } }));
   const audit = held.offence === AUDIT_CONTRADICTED;
   const verdict = { ...held, slashed: true, ...(audit ? { proof: { ...held.proof, contradictedRunId: fromHex(held.contradictedRunId) } } : {}) };
   const env = { ...arbiter, toHex, fromHex, decodeEntryContract, entryIdOf: entryId, runId, decodePlayerResult, splitSignedResult, checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf, parseRoutes, routed,
     decodeFraudProof: () => ({ evidence: null, contract: null, entry: new Uint8Array(0), bundle: null }), fraudProofHash: () => b32(1), decodeRoundContract: () => ({ ...round, censusRoot: b32(4) }), roundIdOf: () => ROUND,
-    readEvidence: () => ({ kind: audit ? 'audit' : held.offence === TWO_RESULTS ? 'double' : 'result', proof: { nodePubkey: nodes[0], roundId: ROUND, entryId: held.proof?.entryId || b32(2), playerPubkey: held.playerPubkey } }),
+    readEvidence: () => ({ kind: audit ? 'audit' : held.offence === TWO_RESULTS ? 'double' : 'result', proof: { nodePubkey: nodes[accused], roundId: ROUND, entryId: held.proof?.entryId || b32(2), playerPubkey: held.playerPubkey } }),
     seats: ['http://configured'], network: 'regtest', env: {}, fetch: null, verifySig: () => false, peerEndpointRefusal: () => null, LOOKBACK: 1, cache: null, keep: () => {}, state: { handled, intents: {} },
     get: async (url) => (url.endsWith('/address-announcements') ? { announcements: [] } : new Uint8Array(1)),
     auditRunFetch: () => async (url) => { const said = answer(Number(/node(\d)/.exec(url)[1])); if (!said) throw new Error('no answer'); return { ok: true, json: async () => ({ entries: said }) }; },
-    censusAt: async () => ({ ok: true, root: b32(4), entries: census, tip: 10, view: { blocks: [], firstHeight: 0 } }), blocksOver: async () => ({ blocks: [], firstHeight: 0 }),
+    censusAt: async () => ({ ok: true, root: b32(4), entries: census, tip: 10, view: { blocks: [], firstHeight: 0 } }), blocksOver: async () => ({ blocks: [], firstHeight: 0 }), headersFrom: async () => ({ headers: [], firstHeight: 0 }), MAX_HEADERS: 1,
     rpc: async () => ({ value: Number(bondSats) / 1e8, scriptPubKey: { hex: '00' }, txid: 'x' }), beaconFromChain: () => ({ ok: true, hash: b32(5) }), committeeSeedFromBeacon: () => ({ ok: true, seed: b32(5) }),
     drawCommittee: () => census, slotsForRole: () => 7, coreForRound: () => null, hostedPlugins: () => [], loadApps: async () => [], windowsOf: () => ({ finalAfterMs: FINAL_AFTER }), auditEligible, auditVrf: null,
     judgeProof: async () => verdict, judgeAuditProof: async () => verdict, judgeDoubleProof: () => verdict, payoutRuleOfRound: () => ({ ok: true, payoutShares }), set: { members: [], k: 0 }, PATH_B_FEE_SATS: 2000n,
@@ -616,7 +616,7 @@ const twoFalseRuns = async (few, proofs, bondSats, rows, round) => {
   const spent = new Set(), paid = {};
   for (let pass = 0; pass < 4; pass++) for (const [k, p] of proofs.entries()) {
     if (handled[k] || spent.has(p.node)) continue;
-    const got = await tool((i) => (i >= 7 ? [] : i < 2 ? [...rows, ...few] : rows), p.held, { round, handled, bondSats, payoutShares: [5000, 3000, 2000] });
+    const got = await tool((i) => (i >= 7 ? [] : i < 2 ? [...rows, ...few] : rows), p.held, { round, handled, bondSats, payoutShares: [5000, 3000, 2000], accused: p.node });
     if (!got.kept) continue;
     handled[String(k)] = got.kept;
     spent.add(p.node);

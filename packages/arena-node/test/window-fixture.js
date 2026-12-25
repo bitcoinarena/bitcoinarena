@@ -413,7 +413,7 @@ export const opts = { funded: () => true, randomnessFor: beaconFor, windowChain:
 // window is read on the wall clock; left out, the round sits in 1970 as it always did, its windows long closed.
 // `peers` (test-only): where the holder asks its peers, as serve's `peers` - a counting fake in that test.
 // `round`: contract fields over the fixture's (a protocol version); `serveOpts`: more of the holder's serve options (kanban #725's `audit`).
-export async function sevenSignerNodes(windowMs, relays, { storedBeforeTheRule = false, finality = null, play = {}, endMs = null, leadMs = null, peers = null, round = {}, serveOpts = {}, coinbase = null } = {}) {
+export async function sevenSignerNodes(windowMs, relays, { storedBeforeTheRule = false, finality = null, play = {}, endMs = null, leadMs = null, peers = null, round = {}, serveOpts = {}, coinbase = null, extraFor = null } = {}) {
   // EVERY SIGNER NODE'S ADVERTISEMENT, as a census would give it: each names its own
   // bond outpoint, which a slash proof must name (5A.3B). Filled once the keys exist.
   const adverts = new Map();
@@ -440,6 +440,7 @@ export async function sevenSignerNodes(windowMs, relays, { storedBeforeTheRule =
       relays === undefined ? [`http://127.0.0.1:${holder.port}`] : relays), ...round };
     const end = leadMs === null ? endMs : testNow() + leadMs;   // `leadMs`: from the daemon standing
     const drafted = end === null ? first : presentDay(first, end);
+    if (extraFor) slot.extra = extraFor(drafted);
     // ONLY THE FIELD THE CHAIN DICTATES (RULED 2026-09-25): the census root its bonds derive to; the committee time stands.
     const c = { ...drafted, censusRoot: bondedChainFor(drafted.nodes, drafted, slot, { endpoints: [`ws://127.0.0.1:${holder.port}`],
       ...(drafted.protocolVersion > 1 ? { protocolVersions: Array.from({ length: drafted.protocolVersion }, (_, i) => i + 1) } : {}) }).censusRoot };
