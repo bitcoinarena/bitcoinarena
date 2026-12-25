@@ -2920,10 +2920,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     };
     window.addEventListener('online', () => { for (const k of answeredHere) { closedUntil.delete(k); closedTimes.delete(k); } });
     window.ARENA_CLOSED_ROUTES = () => [...closedUntil].filter(([, t]) => t > Date.now()).map(([k, t]) => k + ' until ' + new Date(t).toISOString().slice(11, 19));
-    // A SEAT THAT TAKES A REQUEST AND DOES NOT ANSWER IS WAITED FOR ONCE, NOT BY EVERY READ (kanban #5195, measured live 2026-12-16: three of 14
-    // seats 7 to 10 s an answer, and a tap waited 2 to 28 s): a dead host is closed above, a hung one held each read for its whole time limit.
-    // Once a read of a seat was given up after SILENT_AFTER_MS, the next ones wait SILENT_WAIT_MS for it. Each is still sent, and an answer, however
-    // late, ends this. Only while at most a quarter of the seats are silent: more of them silent is this device's network, or seats that are all busy.
+    // A SEAT THAT TAKES A REQUEST AND DOES NOT ANSWER IS WAITED FOR ONCE, NOT BY EVERY READ (kanban #5195, measured live 2026-12-16: three of 14 seats 7
+    // to 10 s an answer, and a tap waited 2 to 28 s): a dead host is closed above, a hung one held each read for its whole time limit. Once a read of a
+    // seat ran out of time after SILENT_AFTER_MS or more, with no other answer of it meanwhile, the next ones wait SILENT_WAIT_MS for it. Each is still
+    // sent, and an answer, however late, ends this. Only while at most a quarter of the seats are silent: more of them silent is this device's network, or
+    // seats that are all busy.
     const SILENT_AFTER_MS = 4000, SILENT_WAIT_MS = 1500;
     const seatKeys = new Set(), silentSince = new Map(), answeredAt = new Map();
     const passedOver = (k) => {
@@ -2963,7 +2964,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         } catch (e) {
           const givenUp = !!(init && init.signal && init.signal.aborted);
           if (k && !givenUp && !(e && (e.name === 'AbortError' || e.name === 'TimeoutError'))) failedHost(k);
-          if (seatRead && givenUp && Date.now() - sentAt >= SILENT_AFTER_MS && !silentSince.has(k)) silentSince.set(k, sentAt);
+          const timedOut = givenUp && init.signal.reason && init.signal.reason.name === 'TimeoutError';
+          if (seatRead && timedOut && Date.now() - sentAt >= SILENT_AFTER_MS && !(answeredAt.get(k) > sentAt) && !silentSince.has(k)) silentSince.set(k, sentAt);
           throw e;
         }
       };
