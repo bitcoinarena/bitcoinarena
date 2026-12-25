@@ -132,6 +132,15 @@ test('the work of a part taken from a walk is the work of those headers', async 
   assert.equal((await read(plain(CHAIN))).work, work(52));
 });
 
+test('headers one seat alone puts above the agreed chain are not kept: the next read walks them again', async () => {
+  const chain = CHAIN.slice(0, 40), plain = () => { const all = seats(chain, chain, chain, CHAIN.slice(0, 45)); for (const p of all) p.delta = false; return all; };
+  const agreed = (await read(plain())).headers.length;
+  assert.equal(walked, 45);
+  assert.ok(agreed < 45, 'every header of the one seat is agreed: this case proves nothing');
+  await read(plain());
+  assert.equal(walked, 45 - agreed);
+});
+
 test('two reads that overlap, on two branches, are each right on their own', async () => {
   const branch = CHAIN.slice(0, 36).concat(run(10, { previous: blockHashOf(CHAIN[35]), seed: 100 }));
   await read(seats(CHAIN.slice(0, 40)));
