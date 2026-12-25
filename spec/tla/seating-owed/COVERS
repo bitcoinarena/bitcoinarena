@@ -1,0 +1,12 @@
+sync 072585f316
+packages/arena-node/src/seating-agent.js if (round.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'seat_owed'").get()) return;
+packages/arena-node/src/seating-agent.js CREATE TRIGGER seat_owed_kept
+packages/arena-node/src/seating-agent.js CREATE TRIGGER seat_owed_replaced
+packages/arena-node/src/seating-agent.js INSERT INTO seat_owed (cert_of, role) SELECT
+packages/arena-node/src/seating-agent.js const owedNoMore = (rid, role) =>
+packages/arena-node/src/seating-agent.js const replaceCert = (rid, role, bytes
+packages/arena-node/src/seating-agent.js const writtenIn = (rid) => {
+packages/arena-node/src/seating-agent.js const writeIn = (rid, role, seated, contract, opts) => {
+packages/arena-node/src/seating-agent.js const settleOwed = async () => {
+packages/arena-node/src/seating-agent.js const reseatSettled = (rid, role) => {
+packages/arena-node/src/seating-agent.js const replayOne = (rid) => {
