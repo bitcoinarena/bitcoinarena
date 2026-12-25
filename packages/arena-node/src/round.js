@@ -3404,6 +3404,19 @@ export class Round {
   }
 
   /**
+   * A dealer's signed deal in the place of the unsigned one kept of it (kanban #7583): only over the deal `was` the caller read, and the deal and
+   * its signature's row land together or not at all. True when the row changed.
+   */
+  replaceContribution({ epochId, dealer, was, bytes, sigText }) {
+    return transact(this.db, () => {
+      const changed = this.db.prepare('UPDATE dkg_contributions SET bytes = ?, accepted_ms = ? WHERE epoch_id = ? AND dealer = ? AND bytes = ?')
+        .run(Buffer.from(bytes), this.now(), Buffer.from(epochId), Buffer.from(dealer), Buffer.from(was)).changes > 0;
+      if (changed) this.keepDkgAttempt(epochId, `dealsig-${toHex(dealer)}`, 0, sigText);
+      return changed;
+    }, { durable: true });   // on the disk like a signature kept beside a first deal (keepDkgAttempt)
+  }
+
+  /**
    * THE SET THIS NODE SIGNED FOR AN EPOCH (kanban #4051): written once - INSERT OR IGNORE - and the one kept is answered, so two
    * callers racing to sign two sets both get the first one back.
    */
