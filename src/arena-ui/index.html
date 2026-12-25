@@ -8165,7 +8165,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         }
       };
       const takeBack = async (round, index, closeMs) => {
-        const k = round + ':' + index, done = new Set(), sent = new Set(), sure = new Set(), doubted = new Map(); let closedAt = closeMs; const seats = roundSeats(round), going = window.ARENA_ORDERS_GOING = window.ARENA_ORDERS_GOING || new Set();
+        const k = round + ':' + index, done = new Set(), sent = new Set(), sure = new Set(), doubted = new Map(), strayed = new Map(); let closedAt = closeMs; const seats = roundSeats(round), going = window.ARENA_ORDERS_GOING = window.ARENA_ORDERS_GOING || new Set();
         const made = () => (window.ARENA_ORDER_MADE || {})[k] || { entries: [], nodes: [] };
         taken.set(k, closeMs);
         const joins = () => { const j = window.ARENA_JOIN; return !!(j && j.round === round && j.state === 'joining'); };   // its join may still make an entry
@@ -8193,8 +8193,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
                 // is taken and this entry is left to the look after the close, not held as settled
                 const shown = gone >= enough && gone * 2 > books.length, doubt = held > 0 && held < ARENACLIENT.orderPlacedSeats(own.length);
                 if (shown && doubt && !doubted.has(e)) doubted.set(e, Date.now());
-                over = shut || (shown && (!doubt || Date.now() - doubted.get(e) > 12000)) || (books.length >= enough && !rows.length && Date.now() - from > 12000);
-                if (over && !shut && !doubt) sure.add(e);
+                // AN ORDER THAT REACHED NO BATCH IS IN NO HONEST BOOK: a row on fewer books than f + 1, while f + 1 answer without one, may be made up. Looked at for
+                // 30 s - a batch lapses after 10 s, and its certificate is handed to every seat when it is made - then let go the same way, not held as settled
+                const need = ARENACLIENT.orderPlacedSeats(own.length), stray = rows.length > 0 && rows.length < need && books.length - rows.length >= need;
+                if (stray && !strayed.has(e)) strayed.set(e, Date.now());
+                over = shut || (shown && (!doubt || Date.now() - doubted.get(e) > 12000)) || (books.length >= enough && !rows.length && Date.now() - from > 12000) || (stray && Date.now() - strayed.get(e) > 30000);
+                if (over && !shut && !doubt && !stray) sure.add(e);
                 if (!over) { await new Promise((r) => setTimeout(r, 1000)); if (rows.length && Date.now() - from > 4000) break; }
               }
               if (!over && Date.now() < closeMs) continue;   // its cancel again

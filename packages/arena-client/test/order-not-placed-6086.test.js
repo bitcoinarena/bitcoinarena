@@ -138,3 +138,15 @@ test('#6086 one seat invents shares: the next order goes once enough books show 
   // it had traded all the same, and the honest books show it only now: said after the close, so the entry was not taken as settled
   w.shares = 165000; w.cancelled = true; await sleep(Math.max(0, 7600 - (Date.now() - t0))); assert.equal(w.told.length, 1, 'he was not told'); assert.match(w.told[0], /did go in/);
 });
+// An order that never reached a batch is in no honest book: a row on f seats or fewer may be made up, and does not hold the player for the whole window. It is
+// held for half a minute all the same (a batch cut before the cancel may still be certified, and its certificate spread), and looked at again after the close
+test('#6086 an order in no honest book, one or two seats invent a row: held for a while, then the next order goes, and the entry is looked at again after the close', async () => {
+  await Promise.all([1, 2].map(async (n) => {
+    const w = page(); said(w); w.book = () => ({ positions: [] }); liars(w, n); w.speed = 10; w.ARENA_LOBBY_ROWS[0].entryCloseMs = w.Date.now() + 120000; const t0 = Date.now(); w.end = 'refused'; await w.order();
+    await sleep(2200 - (Date.now() - t0)); assert.equal(w.ARENA_ORDER_ACTS.takingBack(R), true, `${n}: let go before a late batch could show`);
+    while (w.ARENA_ORDER_ACTS.takingBack(R) && Date.now() - t0 < 6000) await sleep(50);
+    w.end = 'placed'; const two = await w.order(); assert.equal(two.ok, true, `${n}: ${two.why}`); assert.equal(w.told.length, 0);
+    w.book = () => ({ positions: [{ entry: E1, shares: [165000, 0], cancelled: true }] });   // it had traded all the same: every honest book shows it only now
+    await sleep(14000 - (Date.now() - t0)); assert.equal(w.told.length, 1, `${n}: he was not told`); assert.match(w.told[0], /did go in/);
+  }));
+});
