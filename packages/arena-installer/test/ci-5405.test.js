@@ -13,15 +13,15 @@ import { placeTests, testsOf } from '../../../tools/shard-timings.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 
-test('the cut is longest first, each file to the shard with the least time, and a file the table lacks counts the median', () => {
+test('the cut takes the longest file first, each to the shard with the least time, and a file the table lacks counts the median', () => {
   const files = ['a.test.js', 'b.test.js', 'c.test.js', 'd.test.js', 'e.test.js', 'new.test.js', 'slow.test.js'];
   const times = new Map([['a.test.js', 100], ['b.test.js', 60], ['c.test.js', 50], ['d.test.js', 40], ['e.test.js', 10], ['slow.test.js', 500]]);
   // without slow (a speed guard): 100 60 50 40 10, median 50, so new runs after c: a→0, b→1, c→1, new→0, d→1, e→0 (a tie, the lower shard)
-  assert.deepEqual(shardFiles(0, 2, files, ['slow.test.js'], times), ['a.test.js', 'new.test.js', 'e.test.js']);
+  assert.deepEqual(shardFiles(0, 2, files, ['slow.test.js'], times), ['a.test.js', 'e.test.js', 'new.test.js']);
   assert.deepEqual(shardFiles(1, 2, files, ['slow.test.js'], times), ['b.test.js', 'c.test.js', 'd.test.js']);
 });
 
-test('the real cut: every file in exactly one shard, no speed guard, longest first, the same twice, no shard over the mean plus the longest file', () => {
+test('the real cut: every file in exactly one shard, no speed guard, by name as node --test runs them, the same twice, no shard over the mean plus the longest file', () => {
   const n = 8;
   const shards = Array.from({ length: n }, (_, k) => shardFiles(k, n));
   assert.deepEqual(shards, Array.from({ length: n }, (_, k) => shardFiles(k, n)), 'the cut is deterministic');
@@ -29,7 +29,7 @@ test('the real cut: every file in exactly one shard, no speed guard, longest fir
   assert.deepEqual([...ran].sort(), testFiles().filter((f) => !PERF_GUARDS.includes(f)), 'each test file that is no speed guard runs once');
   const known = ran.filter((f) => TIMINGS.has(f)).map((f) => TIMINGS.get(f)).sort((a, b) => a - b);
   const median = known[known.length >> 1], w = (f) => TIMINGS.get(f) ?? median;
-  for (const s of shards) assert.deepEqual(s, [...s].sort((a, b) => w(b) - w(a) || (a < b ? -1 : 1)), 'a shard starts its longest files first');
+  for (const s of shards) assert.deepEqual(s, [...s].sort(), 'the list is in the order the log has the files in');
   const sums = shards.map((s) => s.reduce((t, f) => t + w(f), 0)), mean = sums.reduce((a, b) => a + b) / n;
   assert.ok(Math.max(...sums) <= mean + Math.max(...ran.map(w)), `shard sums ${sums.map((x) => Math.round(x / 1000)).join(' ')} s`);
 });

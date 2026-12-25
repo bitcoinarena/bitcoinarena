@@ -6,8 +6,8 @@
 // whose eight shards all finished and writes packages/arena-node/test/timings.json: each test file's milliseconds, the median over the
 // runs of the sum of its top-level tests.
 //
-// The spec reporter names tests, not files, but it keeps each file's tests together in the order the files were given. That order is the
-// shard's file list, which ci.yml prints ("shard files: ..."); a log from before that line has the files of the old cut, rebuilt here at
+// The spec reporter names tests, not files, but it keeps each file's tests together, the files by name (node --test sorts them). That order is
+// the shard's file list, which ci.yml prints ("shard files: ..."); a log from before that line has the files of the old cut, rebuilt here at
 // the run's commit (position modulo SHARDS, the speed guards left out). The tests are cut into one run of tests per listed file, in order:
 // the cut that puts the most tests in a file that runs a test of that name (git grep at the run's commit, imported test files included).
 // A test whose name is built at run time goes with the tests around it, so its time may land in a neighbouring file of the same shard.

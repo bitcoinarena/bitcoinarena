@@ -6,7 +6,7 @@
 // list, and it makes both selections, so a file runs in exactly one of them.
 // The shards are cut by each file's time in CI (timings.json, kanban #5405), so no shard waits on one that drew the slow files.
 //
-//     node test/perf-guards.mjs shard <k> <shards>   the arena-node test files of shard k, the speed guards left out, longest first
+//     node test/perf-guards.mjs shard <k> <shards>   the arena-node test files of shard k, the speed guards left out
 //     node test/perf-guards.mjs perf                 the speed guards
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -41,7 +41,8 @@ export const TIMINGS = new Map(Object.entries(JSON.parse(readFileSync(new URL('t
 
 /**
  * Shard k of n: of the test files that are not speed guards, longest first (a file timings.json lacks counts the median), each goes to the
- * shard with the least time so far, the lower shard on a tie. The shard lists its files longest first, the order node --test starts them.
+ * shard with the least time so far, the lower shard on a tie. The shard lists its files by name: node --test sorts them, whatever order it is
+ * given, and tools/shard-timings.mjs reads a shard's log by this list.
  */
 export function shardFiles(k, n, files = testFiles(), guards = PERF_GUARDS, times = TIMINGS) {
   if (!(Number.isInteger(k) && Number.isInteger(n) && n > 0 && k >= 0 && k < n)) throw new Error(`no shard ${k} of ${n}`);
@@ -56,7 +57,7 @@ export function shardFiles(k, n, files = testFiles(), guards = PERF_GUARDS, time
     load[s] += ms(f);
     if (s === k) mine.push(f);
   }
-  return mine;
+  return mine.sort();
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
