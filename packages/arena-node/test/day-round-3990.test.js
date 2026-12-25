@@ -12,7 +12,7 @@ import { Round } from '../src/round.js';
 import { pluginForRound, setDayLevelSource } from '../src/plugins.js';
 import { replay } from '../src/replay.js';
 import { sandboxFor } from '../src/core-sandbox.js';
-import { entryId, roundId } from '../../arena-protocol/src/contracts.js';
+import { encodeRoundContract, entryId, roundId } from '../../arena-protocol/src/contracts.js';
 import { encodeInputBatch, batchId } from '../../arena-protocol/src/batch.js';
 import { GENESIS } from '../../arena-protocol/src/transcript.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -151,4 +151,14 @@ test('#3990 a day round\'s run is replayed with its own clock and the attested l
     // the hold line comes from the core
     assert.equal(sandboxFor(found.core).meta.botHoldAbove, 70);
   } finally { setDayLevelSource(null); }
+});
+
+test('#7586: a round asked about while its game was not hosted is read as a day round once it is', () => {
+  const s = seat(DAY0 + 300000n);
+  const bytes = encodeRoundContract(s.c), id = toHex(s.c.gameId), game = s.r.plugins.get(id);
+  s.r.plugins.delete(id);
+  assert.equal(s.r.dayOf(bytes), null);
+  s.r.plugins.set(id, game);
+  s.r.forgetGameAnswers();
+  assert.ok(s.r.dayOf(bytes), 'the answer given without the game is not kept');
 });

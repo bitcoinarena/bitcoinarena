@@ -127,9 +127,11 @@ const NEXTBLOCK_GAME_HEXES = new Set(Object.entries(KNOWN_GOOD_GAMES).filter(([,
 /** The Next Block game ids a staked round refuses practice ticks for (read by tests and the seat's checks). */
 export const nextblockGameIds = () => [...NEXTBLOCK_GAME_HEXES].sort();
 export function noteNextblockGames(hosted) {
+  const known = NEXTBLOCK_GAME_HEXES.size;
   for (const [id, g] of hosted || []) {
     if (g && (g.name === 'nextblock' || (g.manifest && g.manifest.gameName === 'nextblock'))) NEXTBLOCK_GAME_HEXES.add(String(id).toLowerCase());
   }
+  if (NEXTBLOCK_GAME_HEXES.size !== known) contractFacts.clear();   // a round read before its game was named would still take practice ticks
 }
 const factsOf = (contract) => {
   const key = Buffer.from(contract).toString('base64');
@@ -807,6 +809,9 @@ export class Round {
    * it. What only a door decides goes - the round being open, entry close, a table this seat thinks is full - and everything about the entry itself stays:
    * the stake, the fee, the handout, the commitment, every item's owner signature.
    */
+  /** What was answered per round about a game this seat may not have hosted then (kanban #7586). */
+  forgetGameAnswers() { this.dayKept = null; }
+
   /**
    * THE DAY ROUND A ROUND IS (kanban #3990): day-round.js dayRoundOf over the manifest of the game this seat hosts it under - its times,
    * run, attempts - or null for every other round (and for a round whose game this seat does not host). `c` decoded or its bytes.

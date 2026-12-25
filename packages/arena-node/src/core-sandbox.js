@@ -38,6 +38,7 @@ import { fileURLToPath } from 'node:url';
 import { coreTree, coreRelPath, coreBytesHashHex } from './core-hash.js';
 import { instrumentCore, coreBudget } from './core-depth.js';
 import { compileApart } from './core-compile-apart.js';
+import { timeError } from './out-of-time.js';
 
 /** The longest a replay may run: a whole replay of the longest run (10800 ticks) is a few seconds; this is the ceiling. kanban #5405:
  *  ARENA_CALL_MS sets it for a test (a rule switch: regtest and devnet only), so a spinning core is ended in seconds, not two minutes. */
@@ -372,7 +373,7 @@ function spawnThread({ files, entry }, { callMs, stepMs, askMs, loadMs, name, ar
       throw new Error(ended);
     }
     yield* endG(`the core did not stop within ${ms} ms (${what}): its thread was ended, and it is not run again`);
-    throw new Error(ended);
+    throw timeError(ended);
   }
   function* loadG() {
     const loaded = yield* waitG(leftOf(loadMs), 'loading');
@@ -457,7 +458,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
   {
     const loadBy = Math.min(Number.isFinite(until) ? until : Infinity, Number.isFinite(loadUntil) ? loadUntil : Infinity);
     const apart = compileApart(files, heap, Number.isFinite(loadBy) ? Math.max(1, Math.min(loadMs, loadBy - Date.now())) : loadMs);
-    if (!apart.ok) throw new Error(apart.why);
+    if (!apart.ok) throw timeError(apart.why, apart.outOfTime === true);
   }
   let kept = startThread({ files, entry }, opts);
   let ended = null;

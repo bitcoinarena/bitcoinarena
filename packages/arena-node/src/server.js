@@ -3029,10 +3029,6 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const autoUpdateTimer = setInterval(() => { autoUpdate().catch((e) => console.error(`[plugins] automatic update: ${e.message}`)); }, Number(process.env.ARENA_AUTO_UPDATE_MS || 600000));
   if (autoUpdateTimer.unref) autoUpdateTimer.unref();
   let lateAskTimer = null;
-  const late = lateGames({ hosted, installed: lateInstalled, verify: verifyEd25519,
-    onHosted: (g) => { noteNextblockGames(new Map([[toHex(g.gameId), g]])); keepReplayCores([g]); } });
-  const pause = (ms) => new Promise((ok) => { lateAskTimer = setTimeout(() => ok(!shuttingDown), ms); lateAskTimer.unref(); });
-  if (late.length) askAgain(late, { wait: lateWait || pause }).catch((e) => console.error(`[games] asking again: ${e.message}`));
   // THE DONATION SET A ROUND NAMES, AS THIS SIGNER NODE CAN STAND BEHIND IT (M3.2 6e):
   // one of the handed sets whose recipients hash to the id the round's contract
   // names, for the round's network, in force at the round's census height, and
@@ -6239,7 +6235,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // ONE PAGE A TURN UNTIL CAUGHT UP (kanban #4784, rows-catch-up.js): a start's first pass read every row of the last 78 h in one .all() - 30+ s of
   // the seat's thread on seat 1 (the seat host) (2026-12-14); it starts at the first row opened in the window (the opened_ms index), not at row 1.
   // `+opened_ms` keeps SQLite on the rowid order (no sort of the whole window before the first page)
-  const h2hPage = roundsFollower(round.db, { name: 'h2h-due', columns: 'round_id, contract', where: '+opened_ms > ?', params: () => [round.now() - h2hBackMs()],
+  const h2hFollow = () => rowsCatchUp(roundsFollower(round.db, { name: 'h2h-due', columns: 'round_id, contract', where: '+opened_ms > ?', params: () => [round.now() - h2hBackMs()],
     from: () => firstRowidOpenedAfter(round.db, round.now() - h2hBackMs()), onRows: (rows) => {
     const now = round.now();
     for (const r of rows) {
@@ -6250,8 +6246,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!Number.isFinite(startMs) || closeMs < now) continue;
       h2hWindows.set(toHex(r.round_id), { rid: new Uint8Array(r.round_id), c, startMs, closeMs });
     }
-  } });
-  const h2hRows = rowsCatchUp(h2hPage);
+  } }));
+  let h2hRows = h2hFollow();
   const h2hDue = () => {
     const now = round.now(), out = [];
     h2hRows.step();
@@ -7903,7 +7899,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     };
     return { check, afterBackfill };
   };
-  const resumingCloses = Promise.resolve([]).then(async (already) => {
+  // `only` (kanban #7586): the same walk again for the rounds of one game, hosted after the start; it keeps no start mark
+  const resumeWalk = async (already, only = null) => {
     const picked = [], lapsed = [];
     // PAGE BY PAGE, AND THE LOOP LET GO BETWEEN PAGES (kanban #3238): all closed rounds read at once took a seat's heap to 1.3 GB and its
     // malloc to 1.5 GB at start (round.js eachClosedRound)
@@ -7921,6 +7918,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const rerun = async (rid, key, runs) => {
       console.log(`[close] ${key.slice(0, 16)} closed with ${runs} run(s) short of final here: running its close logic again`);
       picked.push(key);
+      // a close begun without the game is still running: afterClose would answer with that one
+      if (only) await closingNow.get(key)?.catch(() => {});
       await afterClose(rid);
     };
     // a round can come twice only from a kept mark (picked, then closed since): those few are told apart; a whole walk keeps no set
@@ -7933,6 +7932,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (walked) { if (walked.has(key)) continue; walked.add(key); }
       read++;
       if ((already || []).includes(key)) continue;
+      if (only) { const c = round.contractOf(rid); if (!c || !(c.gameId instanceof Uint8Array) || toHex(c.gameId) !== only) continue; }
       if (!round.signerNodes(rid).some((s) => toHex(s) === self)) continue;
       const held = round.entriesOf(rid);
       const short = held.filter(({ entryId }) => !voidStands(rid, entryId) && !round.noQuorum(entryId)
@@ -7967,13 +7967,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (gone[i]) lapsed.push(key); else await rerun(rid, key, runs);
       }
     }
-    console.log(`[close] the start's walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked, ${lapsed.length} lapsed${whole ? '' : ', stopped by the shutdown'}`);
-    if (whole && !shuttingDown) {
+    console.log(`[close] the ${only ? 'late game' : "start"}'s walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked, ${lapsed.length} lapsed${whole ? '' : ', stopped by the shutdown'}`);
+    if (whole && !only && !shuttingDown) {
       const closedBefore = Math.max(kept ? kept.closedBefore : 0, walkStart - RESUME_LAG_MS);
       try { round.putStartMark(RESUME_MARK, { closedBefore, picked, lapsed }); } catch (e) { console.error(`[close] the walk's mark was not kept: ${e.message}`); }
     }
     return picked;
-  }).catch((e) => { console.error(`[close] ${e.message}`); return []; });
+  };
+  const resumingCloses = Promise.resolve([]).then(resumeWalk).catch((e) => { console.error(`[close] ${e.message}`); return []; });
 
   // AND EVERY LOCK SETTLEMENT THIS SIGNER NODE WAS INSIDE (W6, 2026-09-15). Measured before: the
   // start above runs a close again only for a round with a run short of FINAL, and a lock
@@ -11233,6 +11234,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const dupTimer = setInterval(dupPass, Number(process.env.ARENA_DUP_EVERY_MS || 2000));
   if (dupTimer.unref) dupTimer.unref();
   // THE GRIDS POSTED BEFORE A RESTART, read back - one whose last entry closed a day ago only for its settlements
+  const refusedGrids = [];   // of a game not hosted then: taken again if it is hosted later (kanban #7586)
   if (gridSeriesFile && existsSync(gridSeriesFile)) {
     let lines = [];
     try { lines = readSeriesLines(readFileSync(gridSeriesFile, 'utf8')); } catch (e) { console.error(`[series] the grid file did not read: ${e.message}`); }
@@ -11245,6 +11247,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       const got = takeGridSeries(t, { persist: false });
       if (!got.ok) console.error(`[series] a grid from the grid file refused: ${got.why}`);
+      if (!got.ok && t.gameId instanceof Uint8Array && !hosted.has(toHex(t.gameId))) refusedGrids.push(t);
     }
   }
   // THE SERIES THIS NODE DOES NOT HOLD, PULLED FROM THE NODES IT KNOWS (kanban #757, series-pull.js): the poster's push reaches a node
@@ -12796,15 +12799,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (/^[0-9a-f]{64}$/i.test(oldFed) && /^[0-9a-f]{64}$/i.test(successor)) { markDraining(null, oldFed.toLowerCase(), successor.toLowerCase(), round.now(), false, reason); console.log(`[networks] federation ${oldFed.slice(0, 16)} is draining into ${successor.slice(0, 16)} (ARENA_DRAINING)`); }
   }
   // THE INSTALLED NETWORKS AT START: each checked and tried again before it is held (a package that no longer stands is not)
-  if (networksDir && existsSync(networksDir)) {
-    for (const id of readdirSync(networksDir).filter((x) => /^[0-9a-f]{64}$/.test(x))) {
+  const activateInstalledNetworks = () => {
+    if (!networksDir || !existsSync(networksDir)) return;
+    for (const id of readdirSync(networksDir).filter((x) => /^[0-9a-f]{64}$/.test(x) && !networksHeld.has(x))) {
       let pkg; try { pkg = JSON.parse(readFileSync(joinPath(networksDir, id, 'package.json'), 'utf8')); } catch (e) { console.error(`[networks] ${id.slice(0, 16)}: ${e.message}`); continue; }
       try { for (const [fed, d] of Object.entries(JSON.parse(readFileSync(joinPath(networksDir, id, 'draining.json'), 'utf8')))) markDraining(id, fed, d.successor, d.sinceMs, false, d.reason || null); } catch { /* none draining */ }
       const v = checkOnSeat(pkg);
       if (!v.ok || v.networkId !== id) { console.error(`[networks] installed network ${id.slice(0, 16)} refused: ${v.why || 'another network id'}`); continue; }
       activateNetwork(pkg, v, { ownerSeries: ownerSeriesOf(id) });
     }
-  }
+  };
+  activateInstalledNetworks();
 
   // THE ANNOUNCED ROUNDS (ROUNDS-EP-1612 / ROUNDS-HTML-1617): every round held that has not ended, with ISO-8601 UTC
   // start and end and its committees as the census and the beacon draw them - the sortition a client recomputes.
@@ -22249,6 +22254,43 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // Node's default is 300 s) ends, and the budget share its body held is freed
   const REQUEST_MS = Number(process.env.ARENA_REQUEST_TIMEOUT_MS) > 0 ? Number(process.env.ARENA_REQUEST_TIMEOUT_MS) : 120000;
   http.requestTimeout = REQUEST_MS; http.headersTimeout = Math.min(http.headersTimeout || 60000, REQUEST_MS);
+  // A GAME HOSTED AFTER THE START (kanban #7586): what this seat remembers about a round or a series may have been decided with the
+  // game absent. Each such memory is forgotten, or its work run again, here and nowhere else.
+  const takeUpLateGame = async (g) => {
+    if (shuttingDown) return;
+    const hex = toHex(g.gameId);
+    noteNextblockGames(new Map([[hex, g]])); keepReplayCores([g]);
+    round.forgetGameAnswers();
+    lockSetRounds.clear(); lockSetPlan.clear(); lockSetPlanAt = 0;
+    heldKept.clear();
+    auditContracts.clear();
+    h2hRows = h2hFollow();
+    seriesVersion++;
+    nostr.forgetSkipped();
+    activateInstalledNetworks();   // a package with one series of a game not hosted is refused whole (network-check.js)
+    for (const t of series.filter((x) => x.gameId instanceof Uint8Array && toHex(x.gameId) === hex)) {
+      const id = toHex(seriesId(t));
+      if (!refusedSeries.delete(id) || droppedSeries.has(id) || offChainSeries.has(id) || writers.some((w) => toHex(w.id) === id) || refuseSeries(t)) continue;
+      try { writers.push(seriesWriter(round, t)); } catch (e) { console.error(`[series] ${id.slice(0, 16)} not written: ${e.message}`); }
+    }
+    for (const t of refusedGrids.filter((x) => toHex(x.gameId) === hex)) {
+      const got = takeGridSeries(t, { persist: false });
+      if (!got.ok) console.error(`[series] a grid from the grid file refused: ${got.why}`);
+    }
+    if (writers.length) { startSeriesTimer(); if (writeSeriesNow) setImmediate(writeSeriesNow); }
+    await resumingCloses;
+    await resumeWalk([], hex);
+  };
+  const late = lateGames({ hosted, installed: lateInstalled, verify: verifyEd25519,
+    onHosted: (g) => takeUpLateGame(g).catch((e) => console.error(`[games] ${toHex(g.gameId).slice(0, 16)} hosted, but not all was taken up: ${e.message}`)) });
+  const pause = (ms) => new Promise((ok) => { lateAskTimer = setTimeout(() => ok(!shuttingDown), ms); lateAskTimer.unref(); });
+  // as handed at start, and as the newest census read says
+  const advertisedGames = () => {
+    const cn = fedRecords && fedRecords.censusNewestAt ? fedRecords.censusNewestAt() : null, me = toHex(round.pubkey);
+    const read = ((cn && cn.entries) || []).filter((e) => e && e.pubkey && e.advert && toHex(e.pubkey) === me).map((e) => e.advert);
+    return new Set([ownAdvert, ...read].flatMap((a) => (a && a.hostedGames) || []).map((x) => (typeof x === 'string' ? x : toHex(x))));
+  };
+  if (late.length) askAgain(late, { wait: lateWait || pause, advertised: advertisedGames }).catch((e) => console.error(`[games] asking again: ${e.message}`));
   return new Promise((resolve) => {
     http.listen(port, host, () => { dutyAttach(); resolve({
       http, wss, round, host, verifier, ghosts, roster, stakeSecrets, lockSets,

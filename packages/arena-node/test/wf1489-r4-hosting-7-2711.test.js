@@ -67,7 +67,8 @@ function givenTrial(answers) {
     const tag = Object.keys(answers).find((t) => String(source).includes(`name: "${t}"`));
     asked.push(tag);
     const why = answers[tag].length > 1 ? answers[tag].shift() : answers[tag][0];
-    return why ? { ok: false, retry: why === HELD, cases: 0, why } : { ok: true, cases: 9 };
+    // as trial marks its own verdicts: the text decides nothing
+    return why ? { ok: false, retry: why === HELD, outOfTime: why === HELD || why === SLOW, lingering: why === HELD, cases: 0, why } : { ok: true, cases: 9 };
   };
   return { trial, times: (tag) => asked.filter((t) => t === tag).length };
 }
@@ -88,27 +89,48 @@ test('#7586: a game a start refused only for time is asked again while the node 
   assert.equal(registrations.length, 0);
   assert.deepEqual(refused.filter((r) => r.late).map((r) => r.id).sort(), [held.id, never.id, turns.id].sort());
   const hosted = new Map(), taken = [], waits = [], logs = [];
+  // the node closes at the eighth wait
   await askAgain(lateGames({ hosted, installed: refused.filter((r) => r.late), verify: verifyEd25519, check: await lateHere(trial), onHosted: (g) => taken.push(toHex(g.gameId)) }),
-    { wait: async (ms) => { waits.push(ms); return true; }, log: (l) => logs.push(l) });
+    { wait: async (ms) => { waits.push(ms); return waits.length < 8; }, log: (l) => logs.push(l), advertised: () => new Set([never.id, held.id]) });
   assert.deepEqual([...hosted.keys()], [held.id]);
   assert.deepEqual(taken, [held.id]);
-  assert.equal(times('never'), 1 + LATE_PAUSES_MS.length, 'asked a set number of times');
+  assert.equal(times('never'), 2 + LATE_PAUSES_MS.length, 'asked past the four pauses: the reason is still time');
   assert.equal(times('turns'), 2, 'refused for what it is when asked again: not asked after that');
   assert.equal(times('wrong'), 1, 'refused for what it is at the start: never asked again');
   const [p1, p2, p3, p4] = LATE_PAUSES_MS;
-  assert.deepEqual(waits, [p1, LATE_GAP_MS, LATE_GAP_MS, p2, p3, p4], 'one at a time, with a gap, after growing pauses');
+  assert.deepEqual(waits, [p1, LATE_GAP_MS, LATE_GAP_MS, p2, p3, p4, p4, p4], 'one at a time, with a gap, after growing pauses, then at the last one');
   assert.match(logs[0], /off for time only: .*asked again in \d+ s, ask 1 of 4/);
   assert.ok(!logs[0].includes('late-wrong'), logs[0]);
-  assert.match(logs.at(-1), /all asked 4 times, off until the next start: late-never /);
+  assert.match(logs.at(-1), /every 3600 s until it is for something else; this node's advertisement names late-never [0-9a-f]{16}, which it does not host$/);
+  assert.ok(logs.some((l) => /late-wrong|late-turns .*refused, not asked again/.test(l)), logs.join('\n'));
+});
+
+test('#7586: only the node\'s own deadline makes a refusal one for time: a core\'s message, a game\'s name and a bad signature do not', async () => {
+  const words = 'did not stop within 1 ms';
+  const spins = pkgOf('export const DECIDE = { name: "spins", decide(moves) { while (moves.length) {} } };', { name: 'spins' });
+  const says = pkgOf(`export const DECIDE = { name: "says", decide() { throw new Error("${words}, an earlier trial's core thread is still ending"); } };`, { name: 'says' });
+  const forged = pkgOf(HONEST, { name: words });
+  forged.pkg.manifest = forged.pkg.manifest.slice(0, -2) + (forged.pkg.manifest.endsWith('00') ? '01' : '00');
+  const dir = mkdtempSync(join(tmpdir(), 'w7586-words-'));
+  for (const g of [spins, says, forged]) installPackage(dir, g.pkg, g.id);
+  const { refused } = await loadInstalled(dir, { verify: verifyEd25519 });
+  const by = new Map(refused.map((r) => [r.id, r]));
+  for (const g of [says, forged]) {
+    assert.match(by.get(g.id).why, /did not stop within 1 ms/, 'the words reached the refusal');
+    assert.deepEqual([by.get(g.id).late, by.get(g.id).lingering], [false, false], by.get(g.id).why);
+  }
+  assert.deepEqual([by.get(spins.id).late, by.get(spins.id).lingering], [true, false], by.get(spins.id).why);
 });
 
 test('#7586: the one another game\'s thread held back is asked first; a closing node, a removed game and a hosted one run no trial', async () => {
   const { lateGames, askAgain } = await import('../src/late-games.js');
   const order = [];
-  const game = (name, why) => ({ id: name.repeat(64), name, why, ask: async () => { order.push(name); return { ok: true }; } });
-  const two = [game('a', SLOW), game('b', HELD)];
-  await askAgain(two, { wait: async () => true, log: () => {} });
+  const game = (name, why, lingering) => ({ id: name.repeat(64), name, why, lingering, ask: async () => { order.push(name); return { ok: true }; } });
+  const two = [game('a', SLOW), game('b', HELD, true)];
+  const said = [];
+  await askAgain(two, { wait: async () => true, log: (l) => said.push(l) });
   assert.deepEqual(order, ['b', 'a']);
+  assert.equal(said.at(-1), '[games] all asked: none is waiting');
   let waited = 0;
   await askAgain(two, { wait: async () => { waited++; return false; }, log: () => {} });
   assert.deepEqual([waited, order.length], [1, 2], 'the node is closing: nothing more is asked');
@@ -167,8 +189,9 @@ test('#7586: a checking thread that ends before it answers is no verdict: the ga
   assert.deepEqual([threw.again, /out of memory/.test(threw.why)], [true, true], threw.why);
   let asked = 0;
   const dies = { id: 'd'.repeat(64), name: 'dies', why: SLOW, ask: () => { asked++; return checkApart(job, { spawn: () => new Worker('process.exit(1)', { eval: true }) }); } };
-  await askAgain([dies], { wait: async () => true, log: () => {} });
-  assert.equal(asked, LATE_PAUSES_MS.length);
+  let left = LATE_PAUSES_MS.length + 1;
+  await askAgain([dies], { wait: async () => left-- > 0, log: () => {} });
+  assert.equal(asked, LATE_PAUSES_MS.length + 1);
 });
 
 test('#7586: a seat starts though its advertisement names a game off for time, and lists it at GET /games once it passes', async () => {

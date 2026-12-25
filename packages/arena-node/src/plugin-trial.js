@@ -16,6 +16,7 @@ import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 // tried as the seat runs it - the per-call allocation count and the engine's errors replaced - so a version-40 game that does not fit is never hosted
 export const coreRulesOf = (manifest) => (Number(manifest && manifest.requiredProtocolVersion) >= TWO_ZERO_VERSION ? { v40: true } : {});
 import { randomBytes } from 'node:crypto';
+import { timeError } from './out-of-time.js';
 
 const VERDICTS = new Set(['WIN', 'DRAW', 'LOSS']);
 /** The whole trial, load included: inside ASK_MS, with room for the checks before it and the thread's end after. */
@@ -40,7 +41,7 @@ export function trialRun(source, manifest, { ms = TRIAL_MS, name = 'plugin trial
   if (manifest.resultType !== RESULT_TYPE.HEAD_TO_HEAD) return trialRunLength(source, manifest, { ms, name, configs });
   // ONE TRIAL THREAD AT A TIME (kanban #1880, #1913): the trial never waits for a thread held in a long builtin past its deadline
   // (core-sandbox.js `lingering`); while one still lingers no other is started - refused for now, `retry`: not the version's verdict
-  if (trialLingers()) return { ok: false, retry: true, cases: 0, why: 'an earlier trial\'s core thread is still ending: tried again later' };
+  if (trialLingers()) return { ok: false, retry: true, outOfTime: true, lingering: true, cases: 0, why: 'an earlier trial\'s core thread is still ending: tried again later' };
   // A TREE CORE (kanban #3085): { files: Map(path -> text), entry } runs from its entry as the seat loads it; a string is the one-file core
   const coreFiles = source && typeof source === 'object' && source.files instanceof Map ? { files: source.files, entry: source.entry }
     : { files: new Map([[SINGLE_ENTRY, String(source)]]), entry: SINGLE_ENTRY };
@@ -51,7 +52,7 @@ export function trialRun(source, manifest, { ms = TRIAL_MS, name = 'plugin trial
   // kanban #1694: the same entry name and core name the seat loads it under (core-sandbox.js coreFiles), so the core cannot
   // tell the trial from the seat by its module's identifier
   try { box = loadCore(coreFiles, { name, loadMs: ms, askMs: ms, until, liveCap: ARRAY_BUDGET, oneThread: true, ...coreRulesOf(manifest) }); }   // kanban #1538: kept arrays refused at the budget; #1719: `until` - load and meta share the trial's one deadline
-  catch (e) { return { ok: false, cases: 0, why: `it does not load in the sandbox: ${String(e.message).slice(0, 300)}` }; }   // kanban #2165: bounded
+  catch (e) { return { ok: false, outOfTime: e.outOfTime === true, cases: 0, why: `it does not load in the sandbox: ${String(e.message).slice(0, 300)}` }; }   // kanban #2165: bounded
   let kept;
   try { kept = trialCases(box, manifest, left); } finally { box.end(); }
   if (!kept.ok) return kept;
@@ -70,11 +71,11 @@ export function trialRun(source, manifest, { ms = TRIAL_MS, name = 'plugin trial
     const list = set.map((move) => ({ key: randomBytes(32).toString('hex'), move }));
     let fresh;
     try {
-      if (left() <= 0) return { ok: false, cases: kept.cases, why: `the trial did not finish within ${TRIAL_MS} ms` };
+      if (left() <= 0) return { ok: false, outOfTime: true, cases: kept.cases, why: `the trial did not finish within ${TRIAL_MS} ms` };
       fresh = loadCore(coreFiles, { name, loadMs: left(), askMs: left(), until, liveCap: ARRAY_BUDGET, oneThread: true, ...coreRulesOf(manifest) });
-    } catch (e) { return { ok: false, cases: kept.cases, why: `it does not load again in the sandbox: ${String(e.message).slice(0, 300)}` }; }
+    } catch (e) { return { ok: false, outOfTime: e.outOfTime === true, cases: kept.cases, why: `it does not load again in the sandbox: ${String(e.message).slice(0, 300)}` }; }
     try {
-      let v; try { v = JSON.parse(JSON.stringify(fresh.call('decide', { moves: list, config: {} }, left()))); } catch (e) { return { ok: false, cases: kept.cases, why: `on a fresh thread it fails on ${JSON.stringify(set)}: ${String(e.message).slice(0, 300)}` }; }
+      let v; try { v = JSON.parse(JSON.stringify(fresh.call('decide', { moves: list, config: {} }, left()))); } catch (e) { return { ok: false, outOfTime: e.outOfTime === true, cases: kept.cases, why: `on a fresh thread it fails on ${JSON.stringify(set)}: ${String(e.message).slice(0, 300)}` }; }
       const keys = v && typeof v === 'object' ? Object.keys(v).sort() : [];
       if (keys.join(',') !== list.map((m) => m.key).sort().join(',') || !keys.every((k) => VERDICTS.has(v[k])))
         return { ok: false, cases: kept.cases, why: `on a fresh thread it does not answer each player with WIN, DRAW or LOSS on ${JSON.stringify(set)}` };
@@ -120,11 +121,11 @@ function trialCases(box, manifest, left) {
     const list = set.map((move) => ({ key: randomBytes(32).toString('hex'), move }));
     let a, b;
     try {
-      if (left() <= 0) throw new Error(`the trial did not finish within ${TRIAL_MS} ms`);
+      if (left() <= 0) throw timeError(`the trial did not finish within ${TRIAL_MS} ms`);
       a = JSON.stringify(box.call('decide', { moves: list, config: {} }, left()));
-      if (left() <= 0) throw new Error(`the trial did not finish within ${TRIAL_MS} ms`);
+      if (left() <= 0) throw timeError(`the trial did not finish within ${TRIAL_MS} ms`);
       b = JSON.stringify(box.call('decide', { moves: list, config: {} }, left()));
-    } catch (e) { return { ok: false, cases, why: `it fails on ${JSON.stringify(set)}: ${String(e.message).slice(0, 300)}` }; }
+    } catch (e) { return { ok: false, outOfTime: e.outOfTime === true, cases, why: `it fails on ${JSON.stringify(set)}: ${String(e.message).slice(0, 300)}` }; }
     if (a !== b) return { ok: false, cases, why: `it answers ${JSON.stringify(set)} differently twice` };
     let v; try { v = JSON.parse(a); } catch { v = null; }
     if (!v || typeof v !== 'object') return { ok: false, cases, why: `it answers ${JSON.stringify(set)} with no verdicts` };
@@ -139,7 +140,7 @@ function trialCases(box, manifest, left) {
 function trialRunLength(source, manifest, { ms, name, configs }) {
   // 2.0 (kanban #3604): the lingering trial threads are counted by the names they were loaded under, as trialRun's own (kanban #1694) -
   // the 1.9 TRIAL_NAME label this was ported with (#2807) is not defined here, so every run-length trial threw a ReferenceError
-  if (trialLingers()) return { ok: false, retry: true, cases: 0, why: 'an earlier trial\'s core thread is still ending: tried again later' };
+  if (trialLingers()) return { ok: false, retry: true, outOfTime: true, lingering: true, cases: 0, why: 'an earlier trial\'s core thread is still ending: tried again later' };
   const coreFiles = source && typeof source === 'object' && source.files instanceof Map ? { files: source.files, entry: source.entry }
     : { files: new Map([[SINGLE_ENTRY, String(source)]]), entry: SINGLE_ENTRY };
   const until = Date.now() + ms;
@@ -147,7 +148,7 @@ function trialRunLength(source, manifest, { ms, name, configs }) {
   let box;
   if (trialNames.size < 256) trialNames.add(name);
   try { box = loadCore(coreFiles, { name, loadMs: ms, askMs: ms, until, liveCap: ARRAY_BUDGET, oneThread: true, ...coreRulesOf(manifest) }); }
-  catch (e) { return { ok: false, cases: 0, why: `it does not load in the sandbox: ${String(e.message).slice(0, 300)}` }; }
+  catch (e) { return { ok: false, outOfTime: e.outOfTime === true, cases: 0, why: `it does not load in the sandbox: ${String(e.message).slice(0, 300)}` }; }
   let cases = 0;
   try {
     const own = [];
@@ -159,11 +160,11 @@ function trialRunLength(source, manifest, { ms, name, configs }) {
     if (box.meta.runTicksFits) {
       const ticks = [...new Set([1, Number(manifest.runTicksMax) || 1, ...own, Number.isInteger(box.meta.RUN_TICKS) ? box.meta.RUN_TICKS : 1])];
       for (const t of ticks) {
-        if (left() <= 0) return { ok: false, cases, why: `the trial did not finish within ${TRIAL_MS} ms` };
+        if (left() <= 0) return { ok: false, outOfTime: true, cases, why: `the trial did not finish within ${TRIAL_MS} ms` };
         box.call('runTicksFits', { ticks: t }, left()); cases++;
       }
     }
-  } catch (e) { return { ok: false, cases, why: `its run length asks do not answer: ${String(e && e.message || e).slice(0, 300)}` }; }
+  } catch (e) { return { ok: false, outOfTime: e?.outOfTime === true, cases, why: `its run length asks do not answer: ${String(e && e.message || e).slice(0, 300)}` }; }
   finally { box.end(); }
   return { ok: true, cases, why: 'its run length asks answer' };
 }

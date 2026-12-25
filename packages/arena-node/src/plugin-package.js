@@ -21,7 +21,6 @@ import { decodeManifest, encodeManifest, gameIdOf } from '../../arena-protocol/s
 import { gameInfoJson } from '../../arena-protocol/src/game-info.js';
 import { checkPackage, packageWindow, TREE_ENTRY, PACKAGE_FORMAT_V1, PACKAGE_FORMAT_V2 } from './plugin-check.js';
 import { trialRun, TRIAL_MS, trialThreadsLingering, coreRulesOf } from './plugin-trial.js';
-import { outOfTime } from './out-of-time.js';
 /** THE FIRST LOAD OF EACH OF AN ADOPTED PACKAGE'S CORES (kanban #2058, #2078): no longer than the trial that passed it, load and meta ask together. */
 export const REGISTER_MS = TRIAL_MS;
 // ONE TRIAL BUDGET PER PACKAGE, NOT PER CORE (kanban #4129, audit #1489 r80-hosting-1, bypass of #2824): MAX_PACKAGE_CORES (32) assumed tiny cores,
@@ -153,7 +152,7 @@ export function verifyPackage(pkg, { verify, want = null, parentOf, trialedAt = 
   const until = Date.now() + PACKAGE_TRIAL_MS;   // kanban #4129: one deadline for every core of the package
   for (const c of pkg.cores) {
     const left = until - Date.now();
-    const outOfBudget = { ...r, ok: false, trial: false, retry: true, why: `the trial run refuses it for now: its ${pkg.cores.length} cores did not all pass within ${PACKAGE_TRIAL_MS} ms together (kanban #4129)` };
+    const outOfBudget = { ...r, ok: false, trial: false, retry: true, outOfTime: true, why: `the trial run refuses it for now: its ${pkg.cores.length} cores did not all pass within ${PACKAGE_TRIAL_MS} ms together (kanban #4129)` };
     if (left <= 0) return outOfBudget;
     // kanban #3085: a tree core runs from its entry with all its files
     const core = Array.isArray(c.files) ? { files: new Map(c.files.map((f) => [f.path, Buffer.from(f.body, 'base64').toString('utf8')])), entry: c.entry }
@@ -162,7 +161,7 @@ export function verifyPackage(pkg, { verify, want = null, parentOf, trialedAt = 
     r.checks.push({ check: `core ${c.hash.slice(0, 12)}… runs in the sandbox`, ok: t.ok, detail: t.ok ? `${t.cases} move combinations, each answered the same twice` : t.why });
     // `trial` (kanban #1880, #1913): the verdict on these signed bytes, which a seat may remember; `retry`: none yet (try again)
     if (!t.ok && left < TRIAL_MS && until - Date.now() <= 0) return { ...outOfBudget, checks: r.checks };   // cut by the package's budget, not its own
-    if (!t.ok) return { ...r, ok: false, trial: !t.retry, retry: !!t.retry, why: `the trial run refuses it: ${t.why}` };
+    if (!t.ok) return { ...r, ok: false, trial: !t.retry, retry: !!t.retry, outOfTime: t.outOfTime === true, lingering: t.lingering === true, why: `the trial run refuses it: ${t.why}` };
   }
   return r;
 }
@@ -316,12 +315,12 @@ async function loadOne(id, at, pkg, { verify, parentOf, trial, retries, unloadab
     await lingerGone();
     v = verifyPackage(pkg, { verify, want: id, parentOf, trial });
   }
-  if (!v.ok) return { why: v.why };
+  if (!v.ok) return { why: v.why, outOfTime: v.outOfTime === true, lingering: v.lingering === true };
   keep(pkg);
   if (!v.trialKept) markTrialPassed(at, pkg);   // kanban #3679: this version's trial passed here; the next start does not run it again
   // the title this seat wrote itself (kanban #1541, #1716, #1780): never package.json's, which an older build kept as a seat relayed it
   const load = !(unloadable() && v.trialKept);   // kanban #3679: only a version whose trial result was kept is left unloaded (#4626)
-  try { return { registration: await registrationFromPackage(at, pkg, { title: seatTitleAt(at), load }), load }; } catch (e) { return { why: e.message }; }
+  try { return { registration: await registrationFromPackage(at, pkg, { title: seatTitleAt(at), load }), load }; } catch (e) { return { why: e.message, outOfTime: e.outOfTime === true }; }
 }
 const packageAt = (at) => withBodiesFromDisk(at, JSON.parse(readFileSync(join(at, 'package.json'), 'utf8')));
 /** An installed version a start refused for time, asked once more (kanban #7586, late-games.js): { registration } or { why }. */
@@ -370,7 +369,7 @@ export async function loadInstalled(dir, { verify, keepUnloaded = null, load: lo
   for (const { id, at, pkg } of order) {
     const got = await loadOne(id, at, pkg, { verify, parentOf, trial, retries: INSTALLED_RETRIES, unloadable: () => idle.has(id) || !loadCores, keep: keepChecked });
     // `late`: refused for time only, asked again while the node runs (kanban #7586)
-    if (!got.registration) { refused.push({ dir: at, why: got.why, id, name: gameNameOf(pkg), late: outOfTime(got.why) }); continue; }
+    if (!got.registration) { refused.push({ dir: at, why: got.why, id, name: gameNameOf(pkg), late: got.outOfTime === true, lingering: got.lingering === true }); continue; }
     registrations.push(got.registration);
     if (!got.load) unloaded.push(id);
   }

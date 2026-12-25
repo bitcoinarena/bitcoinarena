@@ -338,6 +338,7 @@ export function nostrResults({ db, secret, resultOf, relays = [], settled = () =
   };
 
   return {
+    forgetSkipped: () => notOurs.clear(),
     eventFor: (ridHex) => eventFor(ridHex, { door: true }),
     row: (ridHex) => rowOf(get.get(String(ridHex || '').toLowerCase())),
     tick,

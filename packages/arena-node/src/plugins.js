@@ -25,7 +25,7 @@ import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { verifyEd25519 } from './ed25519.js';
 import { gameInfoStands, gameInfoJson } from '../../arena-protocol/src/game-info.js';
 import { sandboxFor, sandboxChecked } from './core-sandbox.js';
-import { outOfTime } from './out-of-time.js';
+import { timeError } from './out-of-time.js';
 
 const sleepNow = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
@@ -59,9 +59,9 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
   // are hosted - hosting less is never unsafe. Nothing that stands: the node does not start, as before.
   const left = new Map();   // registration -> why it is not hosted
   const host = (p) => {
-    try { hostOne(p); left.delete(p); } catch (e) { left.set(p, e.message); log(`[games] left out: ${e.message}`); }
+    try { hostOne(p); left.delete(p); } catch (e) { left.set(p, e); log(`[games] left out: ${e.message}`); }
   };
-  const lateOnes = () => [...left].filter(([, why]) => outOfTime(why)).map(([p, why]) => ({ p, why }));
+  const lateOnes = () => [...left].filter(([, e]) => e.outOfTime === true).map(([p, e]) => ({ p, why: e.message }));
   for (const p of registrations) host(p);
   // kanban #7586: before the node leaves with no game, the ones that only ran out of time are loaded once more
   if (againMs && !out.size && lateOnes().length) {
@@ -69,7 +69,7 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
     sleep(againMs);
     for (const { p } of lateOnes()) host(p);
   }
-  const refused = [...left.values()];
+  const refused = [...left.values()].map((e) => e.message);
   if (registrations.length && !out.size) throw new Error(`no game this node can host: ${refused.join('; ')}`);
   Object.defineProperty(out, 'refused', { value: Object.freeze(refused) });
   Object.defineProperty(out, 'late', { value: Object.freeze(lateOnes()) });
@@ -128,7 +128,7 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
       // kanban #3679: a version a start left unloaded is loaded when first needed (loadKept), not here
       if (!p.unloaded) {
         try { load(core); }   // kanban #2688: the check keeps no thread
-        catch (e) { throw new Error(`game "${p.manifest.gameName}": core ${hash.slice(0, 16)} does not load in its sandbox: ${e.message}`); }
+        catch (e) { throw timeError(`game "${p.manifest.gameName}": core ${hash.slice(0, 16)} does not load in its sandbox: ${e.message}`, e.outOfTime === true); }
       }
     }
     const assets = assetsOf(p);   // kanban #3975
