@@ -34,7 +34,7 @@ test('#3276 the placed record keeps a cancel (and sells) the tab already holds f
 });
 
 test('#3276 a seat answering that the cancel is already in a batch counts as cancelled, any other refusal does not', () => {
-  const doneOf = pageFunction(PAGE, [], [between('const cancelTaken = ', 'const seats = await Promise.all(')], 'return cancelTaken;')();
+  const doneOf = pageFunction(PAGE, [], [between('const cancelTaken = ', 'const posts = x.nodes.map(')], 'return cancelTaken;')();
   assert.equal(doneOf({ status: 202, why: '' }), true);
   assert.equal(doneOf({ status: 409, why: 'that cancel is already carried by batch 3590670430' }), true);
   assert.equal(doneOf({ status: 409, why: 'the market closed at 2026-11-22T08:15:00.000Z: no cancel after it' }), false);
