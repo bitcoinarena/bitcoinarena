@@ -45,9 +45,9 @@ test('the run stood on is the newest one of the merged head that recorded this t
 });
 
 /** main() in a checkout of a merge of H whose tree is T: its exit code, the job's outputs, the summary. */
-async function cli(api, rev = (r) => ({ 'HEAD^2': 'H', 'HEAD^{tree}': 'T' })[r]) {
+async function cli(api, rev = (r) => ({ 'HEAD^2': 'H', 'HEAD^{tree}': 'T' })[r], more = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'same-tree-')), log = console.log;
-  const env = { GITHUB_OUTPUT: join(dir, 'out'), GITHUB_STEP_SUMMARY: join(dir, 'summary') };
+  const env = { GITHUB_OUTPUT: join(dir, 'out'), GITHUB_STEP_SUMMARY: join(dir, 'summary'), ...more };
   writeFileSync(env.GITHUB_OUTPUT, '');
   console.log = () => {};
   try {
@@ -78,6 +78,14 @@ test('with no run to stand on, an API that fails, or a commit that is no merge, 
   }
 });
 
+test('a pull request marked ready stands on the finished run of its head, whatever tree that run had', async () => {
+  const runs = { 8: { record: 'T', jobs: withJob('perf', 'cancelled', []) }, 7: { record: 'an older base', jobs: full() } };
+  const ready = await cli(apiOfRuns(runs), undefined, { ANY_TREE: 'true' });
+  assert.deepEqual([ready.code, ready.output], [0, 'stands_on=7\n']);
+  assert.match(ready.summary, /^No test job runs: this head was tested by /);
+  assert.equal((await cli(apiOfRuns(runs), undefined, { ANY_TREE: 'false' })).output, '', 'a push asks for its own tree');
+});
+
 const ci = readFileSync(fileURLToPath(new URL('../../../.github/workflows/ci.yml', import.meta.url)), 'utf8').split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n');
 const jobs = Object.fromEntries(ci.slice(ci.indexOf('\njobs:\n') + 7).split(/\n(?= {2}[a-z][\w-]*:)/)
   .map((b) => [/^\s*([\w-]+):/.exec(b)?.[1], b]).filter(([name]) => name));
@@ -93,8 +101,10 @@ test('ci.yml: each test job waits for the lookup and runs unless it named a run,
   }
 });
 
-test('ci.yml: only a push looks, a pull request run records its tree under the name the lookup asks for, with read rights only', () => {
-  assert.match(jobs.tree, /\n {4}if: github\.event_name == 'push' *\n/);
+test('ci.yml: a push and a pull request marked ready look, a pull request run records its tree under the name the lookup asks for, with read rights only', () => {
+  assert.match(jobs.tree, /\n {4}if: github\.event_name == 'push' \|\| github\.event\.action == 'ready_for_review' *\n/);
+  assert.match(jobs.tree, /ANY_TREE: \$\{\{ github\.event\.action == 'ready_for_review' \}\}\n/);
+  assert.match(ci, /types: \[opened, synchronize, reopened, ready_for_review\]/);
   assert.match(jobs.tree, /run: node tools\/same-tree\.mjs/);
   assert.doesNotMatch(jobs.tree, /:\s*write\b/);
   assert.match(jobs.checks, /\n {8}if: github\.event_name == 'pull_request' *\n {8}run: \|\n {10}tree=\$\(git rev-parse 'HEAD\^\{tree\}'\)/);

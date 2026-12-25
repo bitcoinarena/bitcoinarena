@@ -4,7 +4,8 @@
 // THE SAME TREE IS NOT TESTED TWICE (operator 12-25): a pull request's run tests the PR merged into its base, and where the merge that is then
 // pushed has that very tree, the push ran every test job a second time. A pull request's run names the tree it tests in an artifact
 // (treeRecord); a push looks among the finished runs of the commit its merge brought in for one that recorded the pushed tree and tested it,
-// and names it: ci.yml then starts no test job. Read rights only. Anything it cannot establish, a silent API included, leaves every job to run.
+// and names it: ci.yml then starts no test job. A pull request marked ready (ANY_TREE) stands on the finished run of its head, of any tree.
+// Read rights only. Anything it cannot establish, a silent API included, leaves every job to run.
 //
 //     node tools/same-tree.mjs      (ci.yml's tree job, in the checkout: GITHUB_REPOSITORY, GITHUB_TOKEN, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY)
 import { appendFileSync } from 'node:fs';
@@ -26,12 +27,13 @@ export function verdictOf(jobs) {
   return { red: tests.some((j) => j.conclusion === 'failure') };
 }
 
-/** The newest completed pull_request run of ci.yml on the commit head that recorded tree and tested it: { id, url, red }, or null. api(path)
+/** The newest completed pull_request run of ci.yml on the commit head that recorded tree (any tree when null) and tested it: { id, url, red },
+ * or null. api(path)
  * gives the Actions API's JSON for a path under the repository. */
 export async function findRun(api, head, tree) {
   const { workflow_runs: runs } = await api(`actions/workflows/ci.yml/runs?head_sha=${head}&event=pull_request&status=completed&per_page=20`);
   for (const run of runs) {
-    if (!(await api(`actions/runs/${run.id}/artifacts?name=${treeRecord(tree)}`)).total_count) continue;
+    if (tree && !(await api(`actions/runs/${run.id}/artifacts?name=${treeRecord(tree)}`)).total_count) continue;
     const verdict = verdictOf((await api(`actions/runs/${run.id}/jobs?per_page=100`)).jobs);
     if (verdict) return { id: run.id, url: run.html_url, ...verdict };
   }
@@ -49,13 +51,14 @@ const gitOf = (...args) => execFileSync('git', ['rev-parse', '--verify', ...args
 /** Writes the run stood on to the job's outputs and says it in the summary. 1 when that run had failures, so that this run is red for the
  * same tree as it was; 0 else. */
 export async function main(env, { rev = gitOf, api = apiOf(env.GITHUB_REPOSITORY, env.GITHUB_TOKEN) } = {}) {
-  let found = null, why = 'no finished pull request run tested this tree';
+  const anyTree = env.ANY_TREE === 'true', tested = anyTree ? 'this head' : 'this tree';
+  let found = null, why = `no finished pull request run tested ${tested}`;
   try {
     // the second parent of a merge is the pull request's head; a commit that is no merge has none
-    found = await findRun(api, rev('HEAD^2'), rev('HEAD^{tree}'));
+    found = await findRun(api, rev('HEAD^2'), anyTree ? null : rev('HEAD^{tree}'));
   } catch (e) { why = `it could not be looked up (${String(e.message).split('\n')[0]})`; }
   const said = found
-    ? `No test job runs: this tree was tested by ${found.url}, ${found.red ? 'with failures, so this run is red' : 'and every test job passed'}.`
+    ? `No test job runs: ${tested} was tested by ${found.url}, ${found.red ? 'with failures, so this run is red' : 'and every test job passed'}.`
     : `Every test job runs: ${why}.`;
   if (found) appendFileSync(env.GITHUB_OUTPUT, `stands_on=${found.id}\n`);
   appendFileSync(env.GITHUB_STEP_SUMMARY, `${said}\n`);
