@@ -52,7 +52,7 @@ Two statements and two stamps unless said otherwise.
 | `D6_two_attest_lie`, `D6_two_attest_split` | split, two attesters are enough | violate `NoMadeUp`, `OneList`: the dishonest two raise the amount by a lie |
 | `D7_four_attest_held_down` | split, three judges, four attesters needed | violates `OneList`: the dishonest two hold the amount down by silence |
 
-Run 2026-12-25 with TLC 1.7.4 through `tlc.sh`: all 40 as expected, 58 s the longest and 39,705 states the
+Run 2026-12-25 with TLC 1.7.4 through `tlc.sh`: all 40 as expected, 55 s the longest and 39,705 states the
 largest (`D3_stamps_hold`). The honest holders of a kind are a symmetry set.
 
 Shown on the code at 25280954f3 by two probes (not kept as tests): a holder that holds 5,000 sats as locked alone, asked with the claim at 0, builds
@@ -119,6 +119,10 @@ with "nothing was lost to the node" and names it as one it cannot judge. The dis
   The blocks themselves are counted by node tests. A list inside the window is not modelled: what it leaves out, the next batch can pay.
   Under `split` a holder with the words and no amount yet waits the same way.
 - `Attest` takes the attestations of every judge at once, each over the statement it holds then. One that came earlier names no more.
+- THE STATEMENT'S HASH (ruling 20636 point 4): an attestation names one statement by the hash its seats signed. For one ticket that hash is fixed
+  by the amount (network, round and player are the ticket's, and the seats' signatures are no part of it), so the model has the amount for it.
+  What the hash rules out is in `Attested`: it counts the judges that hold exactly that amount. A larger statement attests no smaller one, and
+  three holders at three amounts attest nothing.
 - `kn`: whether a holder still remembers the smaller statement (`known`, kept in memory for the settle window and lost at a restart). It decides
   only `H3`/`N3`, and "for good" is judged without it.
 - Holders that do not answer, the settle window (`../slash-claims`), a claim without a statement (`../slash-locked`), several disputed claims.

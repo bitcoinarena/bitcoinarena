@@ -82,9 +82,10 @@ Bear(h) ==
           c' = [heard EXCEPT ![h] = IF Say(h, heard) + d >= Need THEN [@ EXCEPT !.words = TRUE, !.alone = FALSE] ELSE [@ EXCEPT !.alone = TRUE]]
   /\ c' # c /\ UNCHANGED <<stated, lied, signed, paidAmt, over, back>>
 
-\* "split": the largest amount that Attests holders attest, each judge the statement it holds, d dishonest ones the made-up amount
+\* "split": the largest amount that Attests holders attest. An attestation names ONE statement by its hash, which for one ticket is its amount: each
+\* judge attests the statement it holds and no smaller one, d dishonest ones any amount they choose
 Attested(d) ==
-  LET ok == {x \in 1..Fake : Cardinality({j \in Judges : c[j].amt >= x}) + d >= Attests}
+  LET ok == {x \in 1..Fake : Cardinality({j \in Judges : c[j].amt = x}) + d >= Attests}
   IN IF ok = {} THEN 0 ELSE CHOOSE x \in ok : \A y \in ok : y <= x
 \* a holder that cannot judge collects the attestations, from refusals or by asking
 Attest(n) ==
