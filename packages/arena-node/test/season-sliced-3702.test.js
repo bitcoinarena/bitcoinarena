@@ -3,7 +3,7 @@
 // kanban #3702 (measured 2026-12-02 after the roll): the season read behind GET /season-rounds and the season boards (the store, every
 // round's results verified, every account signed) held a seat's loop 5-7 s at a time, so GET /games and /roles waited up to 7.5 s behind
 // it. The read now goes in slices (season-read.js seasonRoundsSliced / signedSeasonRoundsJsonSliced): the loop is never held 200 ms by it,
-// and what comes out is the whole read's. Measured here with a probe timer beside the read: a busy seat's store made slow (each round's
+// and what comes out is the whole read's. Measured here by the rounds read between two turns of the loop, and by a probe timer: a busy seat's store made slow (each round's
 // committee read takes 4 ms), asked through the door; and, with ARENA_SEAT_DB_COPY set, on a copy of a live seat's store.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -73,7 +73,7 @@ test('#3702 a cold GET /season-rounds and GET /season read the store a slice at 
     const board = await mostATurn(async () => JSON.parse(await (await fetch(`${base}/season?game=${game}&days=7`)).text()));
     console.log(`#3702 GET /season cold: ${board.value.rounds} rounds counted, ${board.value.leftOut} left out (no FINAL result), at most ${board.most} read between two turns`);
     assert.ok(board.value.rounds + board.value.leftOut >= N, 'every round read');
-    assert.ok(board.most <= READS_A_TURN, `the board's read took ${board.most} rounds without giving the loop back`);
+    assert.ok(board.most > 0 && board.most <= READS_A_TURN, `the board's read took ${board.most} rounds without giving the loop back`);
   } finally { await a.close?.(); }
 });
 

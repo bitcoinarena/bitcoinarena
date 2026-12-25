@@ -75,6 +75,6 @@ test('a stranger\'s REQs of identical filters over his own huge-tag events do no
     console.log(`honest REQ waited ${waited} ms behind ${attackers.length * REQS} stranger REQs (sockets not reading), ${parsed} stored events parsed`);
     for (const a of [...attackers, honest, w]) a.ws.terminate();
     assert.ok(parsed >= filter.limit, 'the stored events were read, and counted');
-    assert.ok(parsed < EVERY_TIME / 2, `two stranger sockets' REQs of 10 identical filters made the relay parse ${parsed} stored events (${EVERY_TIME} is every REQ read once)`);
+    assert.ok(parsed < EVERY_TIME / 2, `two stranger sockets' REQs of 10 identical filters made the relay parse ${parsed} stored events (the bound is ${EVERY_TIME / 2}, half of what every REQ alone would read)`);
   } finally { await r.close(); }
 });

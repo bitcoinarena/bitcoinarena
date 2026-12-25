@@ -341,7 +341,7 @@ test('a truck already far into its run does not stop the node: each picture repl
   console.log(`  a truck at tick ${TICKS - 1}: ${calls} pictures to catch up, at most ${most} ticks a call`);
   assert.equal(last, TICKS - 1, 'the pictures never caught up with the published tick');
   assert.ok(calls <= Math.ceil(TICKS / STEP_BUDGET) + 1, `${calls} calls to catch up`);
-  assert.ok(most <= STEP_BUDGET, `one picture replayed ${most} ticks on the node's thread`);
+  assert.equal(most, STEP_BUDGET, `one picture replayed ${most} ticks on the node's thread`);
   assert.equal(exact.ok, true, exact.why);
   const caught = decodeGhost(ghosts.latest(rid, eid).bytes);
   assert.deepEqual([caught.x, caught.z, caught.heading], [exact.ghost.x, exact.ghost.z, exact.ghost.heading], 'the caught-up picture is not where a full replay puts the truck');
