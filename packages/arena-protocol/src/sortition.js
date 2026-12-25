@@ -149,7 +149,9 @@ export function selectCommittee({ entries, contract, role, exclude, committeeSee
   const enough = meetsCensusMinimum(entries, contract, role);
   if (!enough.ok) throw new Error(enough.why);
 
-  const excluded = new Set((exclude || []).map((e) => outpointKey(e)));
+  // NO OUTPOINT KEY BUILT WHEN NOTHING IS EXCLUDED (kanban #5169, GC 21 % of a seat, #5163 profile A: toHex under selectCommittee 14 % self): every
+  // draw hexed every entry's txid only to test it against an empty set. A re-draw with exclusions reads as before.
+  const excluded = exclude && exclude.length ? new Set(exclude.map((e) => outpointKey(e))) : null;
 
   // ONE NODE KEY, ONE SEAT (RULED 2026-09-30, after testnet4 round 5eaa0966: a census still holding extra bond
   // rows under two node keys seated node 7 and node 4 twice in the game pool and node 2 twice in settlement, and the
@@ -158,19 +160,23 @@ export function selectCommittee({ entries, contract, role, exclude, committeeSee
   // lowest outpoint - so extra bond rows under one key never fill two seats. An outpoint excluded for a re-draw
   // excludes its key.
   const keyOf = (e) => toHex(e.pubkey);
-  const out = new Set(entries.filter((e) => excluded.has(outpointKey(e))).map(keyOf));
+  const out = excluded ? new Set(entries.filter((e) => excluded.has(outpointKey(e))).map(keyOf)) : null;
+  const signedOnly = drawsSignedOnly(contract);
   const byKey = new Map();
   for (const e of entries) {
     // the role, and for game/verify the round's game hosted (census.js eligibleFor)
     // ONE DRAW FOR BOTH ROLES (2026.0.2): a v2 round's node serves both, so it is eligible for both
-    if (!drawEligible(e, contract, role) || out.has(keyOf(e))) continue;
+    if (!drawEligible(e, contract, role)) continue;
+    // ONE HEX KEY PER ENTRY (kanban #5169): it was built up to four times (out, get, set) - the same string each time
+    const key = keyOf(e);
+    if (out && out.has(key)) continue;
     // ONLY THE NODE'S OWN BONDS DRAW IT (kanban #3743, RULED 2026-11-26 on the PR #95 question, protocol 34): a stranger's bond to a node's
     // key (census nodeSigned false) set the key's ticket from the stranger's outpoint and added its sats to the key's weight, so a stranger
     // could grind whether a node is drawn. From 34 an entry its node did not sign is no part of the draw; below 34 the draw is as before
-    if (drawsSignedOnly(contract) && e.nodeSigned === false) continue;
-    const had = byKey.get(keyOf(e));
+    if (signedOnly && e.nodeSigned === false) continue;
+    const had = byKey.get(key);
     const signed = e.nodeSigned !== false ? e : null;
-    if (!had) { byKey.set(keyOf(e), { entry: e, bondSats: e.bondSats, signed }); continue; }
+    if (!had) { byKey.set(key, { entry: e, bondSats: e.bondSats, signed }); continue; }
     had.bondSats += e.bondSats;
     if (compareEntries(e, had.entry) < 0) had.entry = e;
     if (signed && (!had.signed || compareEntries(signed, had.signed) < 0)) had.signed = signed;

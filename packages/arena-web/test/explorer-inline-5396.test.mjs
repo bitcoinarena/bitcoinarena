@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5396: a seat's data with $` $' $& in it is put into the /tx page as it is, never read as a replacement pattern
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

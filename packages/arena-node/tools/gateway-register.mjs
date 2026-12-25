@@ -15,12 +15,12 @@
  *      (node-N.db.guardian, node-N.db.guardian-next, ...; archived copies such as .founded-<date> are never read). A dir is the guardian whose
  *      own endpoint (its invite-code's guardian with its local.json identity) is the record's, in the federation its invite names.
  *      A guardian we do not run is skipped: we cannot change its list.
- *   3. THE LIST: like #823/#2775 - each of our gateways (~/blwp-gw/gw-*.url) is listed where it serves that federation (its own /v1/info), taken
+ *   3. THE LIST: like #823/#2775 - each of our gateways ($GW_DIR/gw-*.url) is listed where it serves that federation (its own /v1/info), taken
  *      off where it does not, and a dead trycloudflare name leaves.
  * Admin passwords are read only for a matched dir that needs a change, and never printed.
  *
- *   SEATS=http://127.0.0.1:31221,... GUARDIAN_ROOTS=/home/worker/blwp-testnet4,worker@10.0.0.18:data/fed2 \
- *     [GUARDIAN_HOST=tn4.bitcoin-arena.io] [GW_DIR=~/blwp-gw] [GW_PORTS=a:31270,b:31280,c:31290] node tools/gateway-register.mjs [--dry]
+ *   SEATS=http://127.0.0.1:31221,... GUARDIAN_ROOTS=/srv/seats,worker@10.0.0.18:data/fed2 \
+ *     [GUARDIAN_HOST=tn4.bitcoin-arena.io] GW_DIR=<gateways dir> [GW_PORTS=a:31270,b:31280,c:31290] node tools/gateway-register.mjs [--dry]
  */
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -69,6 +69,10 @@ export function matchGuardians(guardians, dirs) {
 /** The url to ask: the record's endpoint, on GUARDIAN_HOST when one is set (the tailnet funnel stalls; the public tunnel serves the same paths). */
 export const guardianUrl = (endpoint, host) => { if (!host) return endpoint; const u = new URL(endpoint); u.host = host; return u.toString().replace(/\/+$/, ''); };
 
+/** The last line of a pass. It names what failed: the watcher's alert shows this one line, and a guardian that is down must be readable there. */
+export const passLine = (atIso, guardians, changed, failed, dry = false) => `#3893c ${atIso} ${guardians} guardians, ${changed} changes, ${failed.length} failed${dry ? ' (dry)' : ''}`
+  + (failed.length ? `: ${failed.slice(0, 3).join('; ')}${failed.length > 3 ? ` and ${failed.length - 3} more` : ''}` : '');
+
 /** GUARDIAN_ROOTS=/local/path,user@host:remote/path -> [{ host|null, path }]. */
 export const parseRoots = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean).map((x) => {
   const m = /^([^/:]+@[^/:]+):(.+)$/.exec(x);
@@ -106,7 +110,8 @@ const passwordOf = (g) => g.host ? ssh(g.host, `cat ${shq(`${g.dir}/admin-passwo
 async function main(env = process.env, argv = process.argv) {
   const HOME = env.HOME, DRY = argv.includes('--dry') || env.DRY === '1';
   const seats = String(env.SEATS || 'http://127.0.0.1:31221').split(',').map((s) => s.trim()).filter(Boolean);
-  const GW_DIR = env.GW_DIR || `${HOME}/blwp-gw`;
+  const GW_DIR = env.GW_DIR;
+  if (!GW_DIR) { console.log('#3893c name the gateways directory: GW_DIR=<dir>'); process.exit(2); }
   const PORT = Object.fromEntries(String(env.GW_PORTS || 'a:31270,b:31280,c:31290').split(',').map((x) => x.split(':')).map(([n, p]) => [n, Number(p)]));
   const answers = [];
   for (const s of seats) {
@@ -114,7 +119,7 @@ async function main(env = process.env, argv = process.argv) {
   }
   const recordGuardians = guardiansOfRecords(answers);
   if (!recordGuardians.length) { console.log(`#3893c no federation record from ${answers.length} of ${seats.length} seats, nothing done`); process.exit(1); }
-  const dirs = parseRoots(env.GUARDIAN_ROOTS || `${HOME}/blwp-testnet4`).flatMap(dirsUnder);
+  const dirs = parseRoots(env.GUARDIAN_ROOTS || (console.log('#3893c name the guardian roots: GUARDIAN_ROOTS=<dir>[,user@host:dir]'), process.exit(2))).flatMap(dirsUnder);
   const byDir = new Map(dirs.map((d) => [d.dir, d]));
   const guardians = matchGuardians(recordGuardians, dirs).map((g) => ({ ...g, host: g.dir ? byDir.get(g.dir).host : null }));
   const feds = [...new Set(guardians.map((g) => g.fed))];
@@ -144,22 +149,22 @@ async function main(env = process.env, argv = process.argv) {
   const dead = async (u, fed) => { if (!/\.trycloudflare\.com\/?$/.test(u)) return false;
     try { const r = await fetch(u.replace(/\/*$/, '/routing_info'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fed), signal: AbortSignal.timeout(10000) }); return r.status === 530; } catch { return true; } };
   const deadSeen = new Map();
-  let changed = 0, failed = 0;
+  let changed = 0; const failed = [];
   for (const g of guardians.filter((x) => x.dir)) {
     const name = `${g.fed.slice(0, 8)}${pathOf(g.endpoint)}`, url = guardianUrl(g.endpoint, env.GUARDIAN_HOST);
     const list = await ask(url, 'module_0_gateways', null, null);
-    if (!Array.isArray(list.result)) { console.log(`#3893c ${name}: no list (${JSON.stringify(list.error || '').slice(0, 80)})`); failed++; continue; }
+    if (!Array.isArray(list.result)) { console.log(`#3893c ${name}: no list (${JSON.stringify(list.error || '').slice(0, 80)})`); failed.push(`${name} does not answer`); continue; }
     const add = wanted(g.fed).filter((u) => !list.result.includes(u));
     const del = list.result.filter((u) => notServing(g.fed, u));
     for (const u of list.result.filter((x) => !current.includes(x))) { if (!deadSeen.has(u)) deadSeen.set(u, await dead(u, g.fed)); if (deadSeen.get(u)) del.push(u); }
     if (!add.length && !del.length) continue;
     if (DRY) { console.log(`#3893c ${name}: would add ${JSON.stringify(add)} remove ${JSON.stringify(del)}`); continue; }
-    let pw; try { pw = passwordOf(g); } catch { console.log(`#3893c ${name}: no admin password`); failed++; continue; }
-    for (const u of add) { const r = await ask(url, 'module_0_add_gateway', pw, u); console.log(`#3893c ${name}: add ${u} ${r.result === true ? 'ok' : 'FAILED'}`); r.result === true ? changed++ : failed++; }
-    for (const u of del) { const r = await ask(url, 'module_0_remove_gateway', pw, u); console.log(`#3893c ${name}: remove ${u} ${r.result === true ? 'ok' : 'FAILED'}`); r.result === true ? changed++ : failed++; }
+    let pw; try { pw = passwordOf(g); } catch { console.log(`#3893c ${name}: no admin password`); failed.push(`${name} has no admin password`); continue; }
+    for (const u of add) { const r = await ask(url, 'module_0_add_gateway', pw, u); console.log(`#3893c ${name}: add ${u} ${r.result === true ? 'ok' : 'FAILED'}`); r.result === true ? changed++ : failed.push(`${name} did not add a gateway`); }
+    for (const u of del) { const r = await ask(url, 'module_0_remove_gateway', pw, u); console.log(`#3893c ${name}: remove ${u} ${r.result === true ? 'ok' : 'FAILED'}`); r.result === true ? changed++ : failed.push(`${name} did not remove a gateway`); }
   }
-  console.log(`#3893c ${new Date().toISOString()} ${guardians.filter((g) => g.dir).length} guardians, ${changed} changes, ${failed} failed${DRY ? ' (dry)' : ''}`);
-  process.exit(failed ? 1 : 0);
+  console.log(passLine(new Date().toISOString(), guardians.filter((g) => g.dir).length, changed, failed, DRY));
+  process.exit(failed.length ? 1 : 0);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) await main();

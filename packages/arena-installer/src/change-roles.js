@@ -18,6 +18,7 @@ import { onchainAction, resumeOpen } from './onchain-action.js';
 import { advertFor, advertRoles, buildAdvertUpdate, EMERGENCY_IN_ADVERT, NEXTBLOCK_GAME_ID, MARKER_SATS, ADVERT_RESERVE_SATS, advertiseUpToOf } from './bond.js';
 import { emergencyOf } from './seed.js';
 import { nodeState, guardianSetupOf } from './state.js';
+import { setInConf } from '../../arena-node/src/arena-conf.js';
 import { fromHex, toHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { SUPPORTED_PROTOCOL_VERSIONS, advertisedVersions } from '../../arena-protocol/src/constants.js';
 
@@ -76,7 +77,7 @@ export async function changeRolesOnNode({ home, release, roles, custody, post = 
     if (pending) return { ok: false, why: `that change is sent already (${pending.txid.slice(0, 16)}…): the census carries it about 6 blocks after it is mined`, pending };
     // the census is what the node has: state.json saying otherwise (an update that never counted) is set back to it, so the next games or
     // address update does not advertise roles the owner never sees
-    if (post && advertised && !sameRoles(advertRoles(had), after.roles)) st.save({ roles: next });
+    if (post && advertised && !sameRoles(advertRoles(had), after.roles)) confRolesOf(st, st.save({ roles: next }).roles);
     return { ok: false, why: 'those are the roles this node already advertises' };
   }
   const planOf = (s2, u) => ({ before, after, bond: `${s2.bond.txid}:${s2.bond.vout || 0}`, feeSats: String(u.fees.funding + u.fees.update), countsAfter: 6 });
@@ -101,7 +102,20 @@ export async function changeRolesOnNode({ home, release, roles, custody, post = 
         result: { plan: planOf(s2, u), txid: u.update.txid } };
     } });
   if (!r.ok) return r;
+  confRolesOf(st, st.read().roles);
   return { ok: true, plan: r.result.plan, update: { txid: r.result.txid } };
+}
+
+/**
+ * ARENA.CONF NAMES THE ROLES STATE.JSON NOW HAS (kanban #5407): a roles change from the owner page recorded the new roles in state.json and
+ * the advertisement only, and `bitcoinarena status` (node-services.js, from arena.conf's roles key) kept showing the install-time roles.
+ * Only the roles key is set, every other key and comment of the file as it is; a node with no arena.conf is left alone.
+ */
+function confRolesOf(st, roles) {
+  if (!Array.isArray(roles) || !st.exists || !st.exists('arena.conf')) return;
+  const text = readFileSync(st.path('arena.conf'), 'utf8');
+  const next = setInConf(text, 'roles', roles.join(','));
+  if (next !== text) st.writeSecret('arena.conf', next);
 }
 
 /**

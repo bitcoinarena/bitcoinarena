@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { encodeFederationRecord, joinSignedRecord, FEDERATION_STATUS, thresholdOf, GONE } from '../../arena-protocol/src/federation-record.js';
 import { inviteForGuardians } from '../src/invite.js';
-import { guardiansOfRecords, guardianDirOwn, matchGuardians, isLiveGuardianDir, guardianUrl, parseRoots } from '../tools/gateway-register.mjs';
+import { guardiansOfRecords, guardianDirOwn, matchGuardians, isLiveGuardianDir, guardianUrl, parseRoots, passLine } from '../tools/gateway-register.mjs';
 
 const id = (b) => new Uint8Array(32).fill(b);
 const hex = (b) => Buffer.from(b).toString('hex');
@@ -52,6 +52,13 @@ test('#3893c: a guardian dir is matched by its federation and its own endpoint; 
 test('#3893c: the guardian is asked on GUARDIAN_HOST when set; roots are local paths or host:path', () => {
   assert.equal(guardianUrl(`${T}/fed2-1/guardian-next`, 'tn4.bitcoin-arena.io'), 'wss://tn4.bitcoin-arena.io/fed2-1/guardian-next');
   assert.equal(guardianUrl(`${T}/fed2-1/guardian-next`, ''), `${T}/fed2-1/guardian-next`);
-  assert.deepEqual(parseRoots('/home/x/blwp-testnet4, worker@10.0.0.18:data/fed2'), [
-    { host: null, path: '/home/x/blwp-testnet4' }, { host: 'worker@10.0.0.18', path: 'data/fed2' }]);
+  assert.deepEqual(parseRoots('/srv/seats, worker@10.0.0.18:data/fed2'), [
+    { host: null, path: '/srv/seats' }, { host: 'worker@10.0.0.18', path: 'data/fed2' }]);
+});
+
+test('#7023 the last line of a pass names the guardian that failed: the alert shows only that line', () => {
+  const at = '2026-12-23T17:28:48.409Z';
+  assert.equal(passLine(at, 21, 0, []), `#3893c ${at} 21 guardians, 0 changes, 0 failed`);
+  assert.equal(passLine(at, 21, 0, ['aaaa0001/g8/guardian does not answer']), `#3893c ${at} 21 guardians, 0 changes, 1 failed: aaaa0001/g8/guardian does not answer`);
+  assert.match(passLine(at, 21, 0, ['a', 'b', 'c', 'd', 'e'], true), /5 failed \(dry\): a; b; c and 2 more$/);
 });

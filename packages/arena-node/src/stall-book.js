@@ -15,6 +15,7 @@
 //   checking  a seat checks a claim's stalled list on its own draw (stall.js checkStallProof). A signed result held here clears nobody: a claim stands on what it carries (#1052)
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { censusDoneTo, fillRoundCensusAll, roundsOfRoot } from './round-census.js';
 import { provenSeating } from '../../arena-protocol/src/presence.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { NO_QUORUM_FINAL_GRACE_MS, stallSettlementPoint } from '../../arena-protocol/src/constants.js';
@@ -22,7 +23,6 @@ import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { PROVISIONALLY_FINAL } from '../../arena-protocol/src/objection.js';
 import { resultFinality } from './finality.js';
 import { STALL_STAGE, STALL_WINDOW_MS, STALL_SETTLEMENT_WAIT_MS, signStallNote, verifyStallNote, decodeStallNote, stallsOut, settlementNotesCount, stallNoteCounts, stallCloseMs, stallWindow, stalledFrom, stallH3Of, STALL_SEASON_BLOCKS, checkStallProof } from '../../arena-protocol/src/stall.js';
-import { roundsAfter } from './rounds-paged.js';
 
 /** Notes are kept this long past their round's close: a census reads 72 h, and a posting is made a day ahead. */
 const STALL_KEEP_MS = 7n * 86400000n;
@@ -50,6 +50,34 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     CREATE TABLE IF NOT EXISTS hosting_probes (round_id BLOB NOT NULL, node TEXT NOT NULL, tries INTEGER NOT NULL, misses INTEGER NOT NULL, last_ms INTEGER NOT NULL,
       PRIMARY KEY (round_id, node));
   `);
+  // THE TICK'S READS BY INDEX (kanban #5166): its four sources read by time; each index holds the round id too, so the pass reads the index alone
+  // (no_quorum's and settle_passes' are in store.js beside the other per-round lookups; hosting_probes is this book's own table)
+  db.exec('CREATE INDEX IF NOT EXISTS hosting_probes_by_last ON hosting_probes (last_ms, round_id)');
+  // WHAT CAN WAKE A QUIET ROUND (kanban #5166): a round whose only open stage is SETTLEMENT, with nothing to list, is asked again only once its
+  // settlement passes or its settlement rows change. A trigger on each writer marks the round here, whatever the clock said; the tick reads and
+  // empties the list each pass.
+  db.exec('CREATE TABLE IF NOT EXISTS stall_touched (round_id BLOB PRIMARY KEY)');
+  for (const t of ['settle_passes', 'lock_settlements', 'fed_lock_settlements']) {
+    for (const [ev, row] of [['INSERT', 'NEW'], ['UPDATE', 'NEW'], ['DELETE', 'OLD']]) {
+      try { db.exec(`CREATE TRIGGER IF NOT EXISTS stall_touched_${t}_${ev.toLowerCase()} AFTER ${ev} ON ${t} BEGIN INSERT OR IGNORE INTO stall_touched (round_id) VALUES (${row}.round_id); END`); } catch { /* not in this store */ }
+    }
+  }
+  // CENSUS INDEX INVALIDATION (kanban #5831): a replace in round_census (update or reused rowid <= done_to) bumps a TEMP counter so byRoot
+  // drops stale entries without writing to the main store. Pruned rows stay out of answers via roundsOfRoot and namesRoot. Each book keeps its
+  // own seenGen so multiple books on one db stay in step.
+  try {
+    db.exec(`
+      CREATE TEMP TABLE IF NOT EXISTS arena_round_census_gen (k INTEGER PRIMARY KEY CHECK (k = 0), g INTEGER NOT NULL);
+      INSERT OR IGNORE INTO arena_round_census_gen (k, g) VALUES (0, 0);
+      CREATE TEMP TRIGGER IF NOT EXISTS arena_round_census_d AFTER DELETE ON main.round_census BEGIN
+        UPDATE arena_round_census_gen SET g = g + 1 WHERE k = 0;
+      END;
+      CREATE TEMP TRIGGER IF NOT EXISTS arena_round_census_i AFTER INSERT ON main.round_census
+        WHEN NEW.n <= (SELECT done_to FROM round_census_fill WHERE k = 0) BEGIN
+        UPDATE arena_round_census_gen SET g = g + 1 WHERE k = 0;
+      END;
+    `);
+  } catch { /* not in this store */ }
   // THE HOSTING PROBES (§25B.6 last bullet, kanban #4407): what this seat saw when it probed its round's hoster ranks 1-3 in the entry window
   // (server.js lookAtHosters). A rank that missed at least HOSTING_MISS_OF of at least HOSTING_MISS_OF probes is listed in this seat's HOSTING note
   const HOSTING_MISS_OF = 2;
@@ -163,23 +191,70 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     return out;
   }
 
+  /**
+   * QUIET ROUNDS (kanban #5166, the #5163 profile: the tick 9 % of a seat, every 60 s over every round of 7 days, each contract decoded again): a
+   * round no later pass can sign anything for is kept here and not read again while it stays in the tick's sources. A later pass can act on a
+   * round only through a stage that is not noted yet and
+   *  - RESULT / FINAL: whose moment is still ahead - a pass signs these only in the pass that crosses the moment (upSinceMs is the pass before);
+   *  - HOSTING: of a round of 41 - noted once, at the first pass after its moment;
+   *  - SETTLEMENT: of a round where it counts - asked every pass until something is listed.
+   * 'closed': no such stage, nothing can wake it (the contract, the stall rule and a noted stage do not change; a round not under the rule is here
+   * on its first pass). 'settlement': only SETTLEMENT is open, this seat sits in the round, its moment passed and this pass listed nobody - its
+   * settlement passes or settlement rows changing (stall_touched) wake it. A round this seat does not sit in is quiet only as 'closed'.
+   */
+  const quiet = new Map();
+  const QUIET_CLOSED = 'closed', QUIET_SETTLEMENT = 'settlement';
+  let quietReads = 0;   // contracts read by the tick, for the tests (kanban #5166)
+  function quietOf(rid, c, now) {
+    if (!c) return null;                                                   // no such round (yet): one read a pass, as before
+    if (!stallsOut(c)) return QUIET_CLOSED;
+    const noted = new Set(db.prepare('SELECT stage FROM stall_noted WHERE round_id = ?').all(rid).map((r) => Number(r.stage)));
+    const win = windowsOf(c);
+    if (!noted.has(STALL_STAGE.RESULT) && !(win.ownFinalAfterMs < now)) return null;
+    if (!noted.has(STALL_STAGE.FINAL) && !(win.ownFinalAfterMs + NO_QUORUM_FINAL_GRACE_MS < now)) return null;
+    if (!noted.has(STALL_STAGE.HOSTING) && Number(c.protocolVersion) >= 41) return null;
+    if (noted.has(STALL_STAGE.SETTLEMENT) || !settlementNotesCount(c, settlementPointOf)) return QUIET_CLOSED;
+    if (now < win.finalAfterMs + STALL_SETTLEMENT_WAIT_MS) return null;
+    if (!round.signerNodes(rid).some((k) => toHex(k) === me())) return null;
+    return QUIET_SETTLEMENT;
+  }
+
   /** Every round due, a pass. A round's seats get its notes, then every seat, so the duty node holds them whoever it is. */
   async function tick(nowMs = round.now()) {
     const now = BigInt(nowMs);
+    // A CLOCK THAT WENT BACK (a test's, or a stepped one): what was quiet was judged at a later moment - judge again
+    if (lastTick !== null && now < lastTick) quiet.clear();
     // UP SINCE THE LAST PASS, if that was recent: a pass after a restart, or after this process stood still for 5 minutes, starts the clock again
     const upSinceMs = lastTick !== null && now - lastTick <= STALL_TICK_GAP_MS ? lastTick : now;
     lastTick = now;
+    const touched = db.prepare('SELECT round_id FROM stall_touched').all();
+    if (touched.length) {
+      for (const r of touched) { const k = toHex(new Uint8Array(r.round_id)); if (quiet.get(k) === QUIET_SETTLEMENT) quiet.delete(k); }
+      db.prepare('DELETE FROM stall_touched').run();
+    }
     const since = Number(now - STALL_KEEP_MS);
     const made = [];
-    const rows = db.prepare(`SELECT DISTINCT round_id FROM no_quorum WHERE outcome = 'VOID' AND decided_ms > ?
-      UNION SELECT DISTINCT round_id FROM settle_passes WHERE made_ms > ?
-      UNION SELECT DISTINCT round_id FROM final_sigs WHERE seen_ms > ?
-      UNION SELECT DISTINCT round_id FROM hosting_probes WHERE last_ms > ?`).all(since, since, Number(now - STALL_FINAL_LOOK_MS), since);
-    for (const r of rows) {
-      const rid = new Uint8Array(r.round_id), c = contractOfStall(rid);
-      if (!c || !stallsOut(c)) continue;
-      made.push(...noteRound(rid, c, nowMs, { upSinceMs }));
+    // EACH SOURCE ALONE, BY ITS TIME INDEX (kanban #5166): as one UNION, SQLite merged the four arms in round-id order and so walked three of the
+    // tables whole by their primary keys every pass; read apart, each is a range of its time index (the round id inside it). A round once.
+    const rows = [];
+    const seen = new Set();
+    for (const [sql, from] of [["SELECT round_id FROM no_quorum WHERE outcome = 'VOID' AND decided_ms > ?", since],
+      ['SELECT round_id FROM settle_passes WHERE made_ms > ?', since],
+      ['SELECT round_id FROM final_sigs WHERE seen_ms > ?', Number(now - STALL_FINAL_LOOK_MS)],
+      ['SELECT round_id FROM hosting_probes WHERE last_ms > ?', since]]) {
+      for (const r of db.prepare(sql).all(from)) {
+        const rid = new Uint8Array(r.round_id), k = toHex(rid);
+        if (!seen.has(k)) { seen.add(k); rows.push([rid, k]); }
+      }
     }
+    for (const [rid, k] of rows) {
+      if (quiet.has(k)) continue;
+      const c = contractOfStall(rid); quietReads++;
+      if (c && stallsOut(c)) made.push(...noteRound(rid, c, nowMs, { upSinceMs }));
+      const q = quietOf(rid, c, now);
+      if (q) quiet.set(k, q);
+    }
+    for (const k of quiet.keys()) if (!seen.has(k)) quiet.delete(k);   // out of the sources: no longer walked, nothing kept of it
     db.prepare('DELETE FROM stall_notes WHERE close_ms < ?').run(since);
     if (made.length) await hand(made.map((b) => toHex(b)));
     return made;
@@ -224,19 +299,66 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
    * THE STALLED, FOR A CENSUS THIS NODE POSTS. `entries` the census past its absent, `t` the census block's median time in ms, `ask(w)` an async answering { notes, certs } (hex)
    * from other seats, each taken first. Answers { stalled, certs }: the claims (stall.js stalledFrom) and, by `${seatRound}:settlement`, the certificates they rest on.
    */
-  // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350), read once each: root hex -> [{ rid hex, height }]
+  // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350, #5537, #5836, #5831), read once each: root hex -> { n, ids, heights, upTo },
+  // the rounds' ids (32 bytes each) and census heights in rowid order. A root reserves room for 1 round at first and doubles it when full.
+  // Each round's root is kept in round_census (round-census.js) and kept in step with updates and reused rowids by triggers (store.js);
+  // pruned rows may stay in round_census and byRoot (skipped by roundsOfRoot and namesRoot). Any replace bumps the TEMP generation counter so
+  // byRoot drops stale entries before reading again.
+  const ROOT_START = 1;
   const byRoot = new Map();
-  let scannedTo = 0;
-  function roundsNamingRoot(rootHex) {
-    for (const r of roundsAfter(db, 'rowid AS n, round_id, contract', scannedTo)   /* kanban #3904: a page at a time */) {
-      scannedTo = Number(r.n);
-      let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
-      if (!(c.censusRoot instanceof Uint8Array)) continue;
-      const k = toHex(c.censusRoot);
-      if (!byRoot.has(k)) byRoot.set(k, []);
-      byRoot.get(k).push({ rid: toHex(new Uint8Array(r.round_id)), height: Number(c.censusHeight) });
+  const censusGen = () => {
+    try { const r = db.prepare('SELECT g FROM temp.arena_round_census_gen WHERE k = 0').get(); return r ? Number(r.g) : 0; }
+    catch { return 0; }
+  };
+  let seenGen = censusGen();
+  const pushRound = (x, rid, height) => {
+    if (x.n === x.heights.length) {
+      const ids = Buffer.alloc(64 * x.n), heights = new Uint32Array(2 * x.n);
+      ids.set(x.ids); heights.set(x.heights);
+      x.ids = ids; x.heights = heights;
     }
-    return byRoot.get(String(rootHex).toLowerCase()) || [];
+    x.ids.set(rid, 32 * x.n); x.heights[x.n] = height; x.n++;
+  };
+  function roundsNamingRoot(rootHex) {
+    const k = String(rootHex).toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(k)) return null;
+    fillRoundCensusAll(db);
+    const gen = censusGen();
+    if (gen !== seenGen) { byRoot.clear(); seenGen = gen; }
+    const doneTo = censusDoneTo(db);
+    let x = byRoot.get(k);
+    if (!x) byRoot.set(k, x = { n: 0, ids: Buffer.alloc(32 * ROOT_START), heights: new Uint32Array(ROOT_START), upTo: 0 });
+    const late = [];
+    for (const r of roundsOfRoot(db, k, x.upTo)) {
+      if (Number(r.n) <= doneTo) pushRound(x, r.round_id, Number(r.height)); else late.push(r);
+    }
+    if (doneTo > x.upTo) x.upTo = doneTo;
+    if (!late.length) return x.n ? x : null;
+    const y = { n: 0, ids: Buffer.alloc(32 * (x.n + late.length)), heights: new Uint32Array(x.n + late.length) };
+    y.ids.set(x.ids.subarray(0, 32 * x.n)); y.heights.set(x.heights.subarray(0, x.n)); y.n = x.n;
+    for (const r of late) pushRound(y, r.round_id, Number(r.height));
+    return y;
+  }
+  /** The first round naming the census root below `height` that is a duty posting's, in rowid order: { rid hex, height }, or null. */
+  function dutyRoundOf(rootHex, height) {
+    const x = roundsNamingRoot(rootHex);
+    for (let i = 0; x && i < x.n; i++) {
+      if (!(x.heights[i] < height)) continue;
+      // kanban #5836: by the id's bytes, a hex string only for the round it answers
+      const d = presence.dutyOfId ? presence.dutyOfId(x.ids, 32 * i) : presence.dutyOf(x.ids.toString('hex', 32 * i, 32 * i + 32));
+      if (d && d.ok && namesRoot(x, i, rootHex)) return { rid: x.ids.toString('hex', 32 * i, 32 * i + 32), height: x.heights[i] };
+    }
+    return null;
+  }
+  // kanban #5836, #5831: round_census reads a contract's root and height at their places without decoding it; the round the walk names is decoded
+  // here, and passed over unless it exists, parses, and names that root at that height.
+  function namesRoot(x, i, rootHex) {
+    const row = db.prepare('SELECT contract FROM rounds WHERE round_id = ?').get(x.ids.subarray(32 * i, 32 * i + 32));
+    if (!row) return false;
+    try {
+      const c = decodeRoundContract(new Uint8Array(row.contract));
+      return c.censusRoot instanceof Uint8Array && toHex(c.censusRoot) === String(rootHex).toLowerCase() && Number(c.censusHeight) === x.heights[i];
+    } catch { return false; }
   }
   /**
    * THE STALLED TO CARRY FORWARD into a census at `censusHeight` (kanban #1350): from the claims this seat holds, newest first, each node an earlier
@@ -247,7 +369,7 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     const heightOf = (rid) => { try { const c = contractOfStall(fromHex(rid)); return c ? Number(c.censusHeight) : null; } catch { return null; } };
     for (const { root, claim } of presence.claimsHeld ? presence.claimsHeld() : []) {
       if (!Array.isArray(claim.stalled) || !claim.stalled.length) continue;
-      const named = roundsNamingRoot(root).filter((x) => x.height < Number(censusHeight)).find((x) => { const d = presence.dutyOf(x.rid); return d && d.ok; });
+      const named = dutyRoundOf(root, Number(censusHeight));
       if (!named) continue;
       for (const e of claim.stalled) {
         const node = String(e.node).toLowerCase();
@@ -317,5 +439,5 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     }
     return out;
   }
-  return { take, tick, noteRound, answer, roundsIn, forPosting, check, resultSilent, settlementSilent, notesIn, probed, probesOf, hostingSilent, missRoundOf, missesOfDay };
+  return { take, tick, quietCount: () => quiet.size, quietReads: () => quietReads, noteRound, answer, roundsIn, forPosting, check, resultSilent, settlementSilent, notesIn, probed, probesOf, hostingSilent, missRoundOf, missesOfDay };
 }

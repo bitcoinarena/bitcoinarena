@@ -128,3 +128,29 @@ test('kanban #4063: the census is the same whichever order the heights are asked
     } else if (h >= FIRST + 6) assert.ok(inHere, `the bond spent at ${SPEND_AT} is not in the census at ${h}`);
   }
 });
+
+// kanban #5527: every kept view wrapped each of its blocks in an object of its own for the chain facts (~10,700 blocks a view, up to 512 views,
+// ~200 MB of identical wrappers on a testnet4 seat copy); a block object's wrapper is now one, shared by every view that holds the block
+test('views holding the same block objects share one wrapper per block, and the census reads stay the same (kanban #5527)', async () => {
+  const { warmWrapOf, censusReadsStep } = await import('../../arena-protocol/src/census.js');
+  const b = { transactions: [] }, c = { transactions: [] };
+  assert.equal(warmWrapOf(b, 7), warmWrapOf(b, 7), 'one block wrapped twice');
+  assert.deepEqual(warmWrapOf(c, 8), { height: 8, transactions: c.transactions });
+  assert.notEqual(warmWrapOf(b, 9), undefined);
+  assert.equal(warmWrapOf(b, 9).height, 9, 'a wrapper names the height it is asked at');
+  const blocks = [{ transactions: [] }, { transactions: [] }, { transactions: [] }];
+  const v1 = { firstHeight: 100, blocks }, v2 = { firstHeight: 100, blocks: blocks.slice(0, 2) };
+  assert.equal(censusReadsStep(v1, 'regtest', 0, 1000), 3);
+  assert.equal(censusReadsStep(v2, 'regtest', 0, 1000), 2);
+  assert.equal(warmWrapOf(blocks[1], 101), warmWrapOf(blocks[1], 101));
+});
+
+// kanban #5527: the census warm-up's per-block readings (merkle root, bond candidates, chain facts) are kept per block, so the transactions
+// they read are parsed without keeping each parse; a spend's transaction is parsed again (kept) only when a census asks for it
+test('the census per-block readings do not keep a parse of every transaction (kanban #5527)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../../arena-protocol/src/census.js', import.meta.url), 'utf8');
+  assert.match(src, /const ids = txs\.map\(\(raw\) => parsedOnce\(raw\)\.txid\)/, 'the merkle root reads one-off parses');
+  assert.match(src, /state\.spentIn\.set\(key, raw\)/, 'the chain facts keep the raw of a spend, not its parse');
+  assert.match(src, /tx: parsedTx\(state\.spentIn\.get\(key\)\)/, 'a spend asked for is parsed (kept) when read');
+});

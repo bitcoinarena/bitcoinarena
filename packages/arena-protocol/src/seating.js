@@ -360,6 +360,24 @@ export function encodeSeatingCertificate({ roundId, role, seated, signatures, se
   if (carriesPresigs) w.vec([...presigs].sort(presigOrder), (x, ww) => { ww.bytes32(x.nodePubkey); ww.bytes32(x.txid); ww.u32(x.vout); ww.bytes(x.signature, 65); });
   return w.finish();
 }
+/** The round and role a certificate names, read without the rest of it. */
+export function seatingNamed(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_SEATING) throw new Error('that is not a SEATING');
+  if (!speaksVersion(r.u16())) throw new Error('a SEATING of another protocol version');
+  const roundId = r.bytes32(), role = roleOfSeat(r.u8());
+  if (!role) throw new Error('a SEATING for no role');
+  return { roundId, role };
+}
+/** The length of encodeSeatingCertificate(c), counted and not written. */
+export function seatingBytes({ seated, signatures, seen = null, justifications = null, presigs = null }) {
+  const sum = (list, of) => (list || []).reduce((n, x) => n + of(x), 2), key = () => 32, signed = () => 96;
+  const step = (j) => sum(j.of, key) + sum(j.silent ? j.present : j.seated, key) + 129 + (j.silent ? sum(j.leftOut, key) : 0) + (j.prior ? 64 : 0);
+  const body = 36 + sum(seated, key) + sum(signatures, signed);
+  const lists = seen ? sum(seen, (g) => sum(g.present, key) + sum(g.leftOut, key) + sum(g.signatures, signed)) : 0;
+  const why = (justifications || []).length || (presigs || []).length ? sum(justifications, (x) => justificationChain(x.justification).reduce((n, j) => n + step(j), 32)) : 0;
+  return body + lists + why + ((presigs || []).length ? sum(presigs, () => 133) : 0);
+}
 export function decodeSeatingCertificate(bytes) {
   const r = new Reader(bytes);
   if (r.u8() !== TYPE_SEATING) throw new Error('that is not a SEATING');
@@ -477,10 +495,178 @@ export function checkSeatingPresigs(certificate, plan, presigStands) {
 }
 function strictlyOrdered(list) { return list.every((x, i) => i === 0 || presigOrder(list[i - 1], x) < 0); }
 
-// ---- THE JUDGE (kanban #744, #746, RULED 2026-10-28) ----
-// A proof over two seatings X before Y of one draw stands against a node only if it signed both and cannot present a valid chain
-// X = S0 -> ... -> Sk = Y (justificationChain) bound in its own signatures: the justification its signature over Y binds, whose
-// steps before each sit in its signature over the seating left. What it can present: the justifications the certificates carry
+// ---- WHICH OF TWO COMPLETE SEATINGS STANDS (kanban #6477, RULED 2026-12-23) ----
+// BY THE SIGNATURES HELD, NOT BY ONE COPY: two certificates of one seating may carry two signatures of one member, one of them bound to a step and one
+// not. So a step counts from every certificate held (`held`), and seats that hold the same signatures name the same seating.
+/** Every step `to|from` a signature over the seating `to` carries with justification `j`: a chain holds the signer's signatures before too. */
+function stepsOf(to, j) {
+  const path = [to, ...justificationChain(j).map((s) => listOf(s.of))];
+  return new Set(path.flatMap((on, i) => path.slice(i + 1).filter((from) => from !== on).map((from) => `${on}|${from}`)));
+}
+/** Is a step one between two seatings of `lists`? */
+const between = (lists) => (s) => s.split('|').every((l) => lists.has(l));
+const holdsAll = (a, b) => [...a].every((x) => b.has(x));
+const listsOf = (held) => new Set(held.map((x) => listOf(x.seated)));
+/** The steps between seatings of `held` that the signatures in certificate `c` carry, each `node|to|from`. */
+export function seatingSteps(c, held) {
+  const among = between(listsOf(held));
+  return new Set((c.justifications || []).flatMap((x) => [...stepsOf(listOf(c.seated), x.justification)].filter(among).map((s) => `${toHex(x.nodePubkey)}|${s}`)));
+}
+/**
+ * Each member's signatures { k, x, why, steps, of: the copy } in `copies` of one seating, less those whose steps another of its signatures carries. The set
+ * does not depend on their order. ONE SIGNATURE OF EACH SEATED KEY in a copy, the last, as verifySeating reads it: a copy padded with thousands costs no more.
+ */
+function signaturesOf(copies) {
+  const out = new Map(copies[0].seated.map((k) => [toHex(k), []]));
+  for (const of of copies) {
+    const last = (list) => new Map((list || []).map((x) => [toHex(x.nodePubkey), x])), signed = last(of.signatures), justified = last(of.justifications), list = listOf(of.seated);
+    for (const [k, mine] of out) {
+      const x = signed.get(k);
+      if (!x) continue;
+      const why = justified.get(k) || null, steps = stepsOf(list, why && why.justification);
+      if (!mine.some((y) => holdsAll(steps, y.steps))) out.set(k, [...mine.filter((y) => !holdsAll(y.steps, steps)), { k, x, why, steps, of }]);
+    }
+  }
+  return out;
+}
+/**
+ * CAN CERTIFICATE `c`'S STEPS STAND BY THEIR COUNTS ALONE? Asked before a list is read: at most one justification for each seated key, and no seating in a
+ * step as long as two of this one. A seating that stands seats more than half of the slots (seatedThreshold), and none seats more than the slots.
+ */
+function stepsInBounds({ seated, justifications }) {
+  const list = justifications || [], most = 2 * seated.length;
+  return list.length <= seated.length && list.every((x) => justificationChain(x.justification).every((s) => s.of.length < most && (s.silent || s.seated.length < most)));
+}
+const seenKeys = (c) => (c.seen || []).reduce((n, g) => n + g.present.length + g.leftOut.length, 0);
+/**
+ * OF ONE MEMBER'S SIGNATURES OVER ONE SEATING, HOW MANY ARE KEPT for steps from seatings nobody holds yet. An honest member signs a seating once. Past this
+ * a signature is taken only for a step between seatings held.
+ */
+export const SEATING_SIGNATURES_MOST = 4;
+/** SEEN lists of more keys than this in all are given up for some of half their length at most: a member that pads its own once does not fix the size. */
+const SEEN_KEYS_LARGE = 512;
+/**
+ * WHAT CERTIFICATE `c` SAYS THAT `held` DOES NOT: 2, a seating none of them is of, or a step between their seatings; 1, only a step to or from a seating
+ * nobody holds yet, which counts once that one comes, or much shorter SEEN lists; 0, nothing, or steps that cannot stand (stepsInBounds). `c` is not checked
+ * yet: each of its keys is read a fixed number of times at most.
+ */
+export function seatingBrings(c, held) {
+  const long = held.filter((x) => x.seated.length === c.seated.length);
+  if (!long.length) return 2;
+  const list = listOf(c.seated), copies = long.filter((x) => listOf(x.seated) === list);
+  if (!copies.length) return 2;
+  if (!stepsInBounds(c)) return 0;
+  const shortest = Math.min(...copies.map(seenKeys));
+  const known = new Set(held.flatMap((x) => [...seatingSteps(x, held)]));
+  if ([...seatingSteps(c, held)].some((s) => !known.has(s))) return 2;
+  if (shortest > SEEN_KEYS_LARGE && 2 * seenKeys(c) <= shortest) return 1;
+  const kept = signaturesOf(copies);
+  return [...signaturesOf([c])].some(([k, sigs]) => kept.get(k).length < SEATING_SIGNATURES_MOST && sigs.some((x) => !kept.get(k).some((y) => holdsAll(x.steps, y.steps)))) ? 1 : 0;
+}
+/**
+ * WHICH WAY THE MEMBERS THAT BOTH SEATINGS SEAT WENT: 1 to `a`, -1 to `b`, 0 undecided. More than half of them stepped there, and not more than half back.
+ * One member's step decides nothing, also where the two share one member only (two seats of three drawn).
+ */
+export function seatingMoved(a, b, held = [a, b]) {
+  const x = listOf(a.seated), y = listOf(b.seated), inB = new Set(b.seated.map(toHex));
+  const shared = a.seated.map(toHex).filter((k) => inB.has(k)), steps = new Set(held.flatMap((c) => [...seatingSteps(c, [a, b])]));
+  const went = (to, from) => { const n = shared.filter((k) => steps.has(`${k}|${to}|${from}`)).length; return n > 1 && 2 * n > shared.length; };
+  return Number(went(x, y)) - Number(went(y, x));
+}
+/**
+ * IS `a` THE LATER OF TWO DECODED CERTIFICATES (`rank` as seatingBefore)? The one its members stepped to; undecided, the one the other comes before; a pair
+ * not so ordered, or of which one list is a part of the other, the lower list hash. Of two different seatings exactly one is the later. Below protocol 22
+ * no signature binds a step and the order alone answers.
+ */
+export function seatingLater(rank, a, b, held = [a, b]) {
+  const x = a.seated.map(toHex), y = b.seated.map(toHex);
+  if (!a.seen || !b.seen) return seatingBefore(rank, y, x);
+  const moved = seatingMoved(a, b, held);
+  if (moved) return moved > 0;
+  const part = (p, q) => p.every((k) => q.includes(k));
+  if (!part(x, y) && !part(y, x) && (seatingBefore(rank, y, x) || seatingBefore(rank, x, y))) return seatingBefore(rank, y, x);
+  return seatingIdBelow(toHex(seatingId(a)), toHex(seatingId(b)));
+}
+/** THE SEATING THAT STANDS among the decoded 22 certificates `held`: the later of every pair; where three or more go round in a circle, the lowest list hash. */
+export function seatingStanding(rank, held) {
+  const one = [...new Map(held.map((c) => [listOf(c.seated), c])).values()];
+  return one.find((a) => one.every((b) => a === b || seatingLater(rank, a, b, held)))
+    || one.reduce((a, b) => (seatingIdBelow(toHex(seatingId(b)), toHex(seatingId(a))) ? b : a));
+}
+/**
+ * THE CERTIFICATES THAT CARRY EVERY STEP `copies` (certificates of one seating) do, a seating not in `held` at the other end or not. The first has each
+ * member's signature with the most steps between seatings of `held`, the next one its next signature, if it signed twice. Every signature binds its own
+ * justification, so a certificate stands with either. A copy without SEEN is a signature held loose: it is taken in, never answered alone.
+ * NONE IS MADE THAT DOES NOT FIT (`fits`, kanban #6617): the SEEN is the shortest a copy has, the smaller justifications go in first, and a signature that
+ * fits no more stays in the copy it came in, which stands beside them as it came. One held loose that fits no more is as if it was never held: it could be
+ * handed to nobody, and a signature of a certificate whose steps it has too must not go with it.
+ */
+export function seatingCopies(copies, held, fits = () => true) {
+  const among = between(listsOf(held)), counts = (x) => [...x.steps].filter(among).length, text = (x) => [...x.steps].sort().join();
+  const size = (x) => (x.why ? seatingBytes({ seated: [], signatures: [], justifications: [x.why] }) : 0);
+  const kept = [...signaturesOf(copies).values()].flatMap((sigs) => {
+    const known = new Set();
+    return sigs.sort((a, b) => counts(b) - counts(a) || a.steps.size - b.steps.size || (text(a) < text(b) ? -1 : 1)).filter((x, i) => {
+      const steps = [...x.steps].filter(among), adds = steps.some((s) => !known.has(s));
+      for (const s of steps) known.add(s);
+      return adds || i < SEATING_SIGNATURES_MOST;
+    }).map((x, i) => ({ ...x, i }));
+  }).sort((a, b) => a.i - b.i || Number(counts(b) > 0) - Number(counts(a) > 0) || size(a) - size(b));
+  const made = ({ c, at }) => {
+    const row = c.seated.map((k) => at.get(toHex(k))), why = row.flatMap((x) => x.why || []);
+    return { ...c, signatures: row.map((x) => x.x), justifications: why.length ? why : null };
+  };
+  // a row { c, at: member -> its signature in it, set: the members whose signature stays }
+  const asItCame = (c) => ({ c, at: new Map([...signaturesOf([c])].map(([k, [x]]) => [k, x])), set: new Set() });
+  const rows = [asItCame(copies.filter((c) => c.seen).reduce((a, b) => (seenKeys(b) < seenKeys(a) ? b : a)))];
+  for (const x of kept) {
+    const there = rows.find((r) => holdsAll(x.steps, r.at.get(x.k).steps));
+    if (there) { there.set.add(x.k); continue; }
+    const put = (r) => {
+      const at = new Map(r.at).set(x.k, x);
+      if (r.set.has(x.k) || !fits(made({ c: r.c, at }))) return false;
+      r.at = at; r.set.add(x.k);
+      return true;
+    };
+    if (rows.some(put)) continue;
+    const next = { ...rows[0], set: new Set() };
+    if (put(next)) rows.push(next);
+    else if (x.of.seen) rows.push({ ...asItCame(x.of), set: new Set(rows[0].at.keys()) });
+    else return seatingCopies(copies.filter((c) => c !== x.of), held, fits);
+  }
+  return rows.map(made);
+}
+/** Of the certificates `held`, those that say which seating stands: one of each seating, and one more for each step between them that those before it lack. */
+export function seatingProofs(held) {
+  const lists = new Set(), known = new Set();
+  return held.filter((c) => {
+    const list = listOf(c.seated), lacks = [...seatingSteps(c, held)].filter((s) => !known.has(s)), first = !lists.has(list);
+    lists.add(list);
+    for (const s of lacks) known.add(s);
+    return first || lacks.length > 0;
+  });
+}
+
+// ---- WHAT A SEEN MAY NAME (kanban #6617) ----
+/** The present and left-out lists a justification carries: those of its silent steps. */
+export const justificationLists = (j) => justificationChain(j).filter((s) => s.silent);
+/** Every present and left-out list a decoded certificate carries: of its SEEN groups and of its justifications. */
+export const certificateLists = ({ seen, justifications }) => [...(seen || []), ...(justifications || []).flatMap((x) => justificationLists(x.justification))];
+/**
+ * DO THE LISTS NAME ONLY NODES OF THE ROUND, each once? An honest one holds present the drawn nodes and the left-out ones that came back, and names
+ * left out only nodes the census left out. `drawn` and `out`: anything with has(key hex). Lists of keys, hex or bytes.
+ */
+export function listsOfRound(lists, drawn, out) {
+  // it ends at the first key that is none: a list of thousands is not read to its end
+  const only = (keys, of) => { const read = new Set(); return keys.every((k) => { const hex = typeof k === 'string' ? k : toHex(k); return !read.has(hex) && !!read.add(hex) && of(hex); }); };
+  return lists.every((l) => only(l.present, (k) => drawn.has(k) || out.has(k)) && only(l.leftOut, (k) => out.has(k)));
+}
+
+// ---- THE JUDGE (kanban #744, #746, #6477) ----
+// AN EQUIVOCATION IS TWO SEATINGS THE RULES DO NOT CONNECT (kanban #6477, RULED 2026-12-23): a node is named only for two signatures on two seatings
+// of which neither comes before the other in the #738 order and that no justified step joins. A step joins when the node's own signature binds it:
+// from the seating it leaves (the silent step, #738's) to the seating signed. Two seatings left from one are joined through it, as a step back to a
+// seating signed before makes no new signature (#5860). What it can present: the justifications the certificates carry
 // (each bound in the certificate's signature), the steps before in those, and whatever the judge holds itself (`presented`:
 // [{ nodePubkey, seated, signature, justification? | justificationHash? }] - a signature with the justification it binds, or with
 // the hash alone; a seat passes every signature it holds). A justification no signature binds is no step.
@@ -494,7 +680,7 @@ function judgeOf(certs, check, presented) {
   const rank = new Map(check.drawn.map((k, i) => [toHex(k), i]));
   const pool = [], lasts = [], sigs = new Map();
   // below 22 no signature binds a justification: nothing excuses, nothing is signed twice over one seating
-  if (!certs.every((v) => v.seating.seen)) return { pool, excused: () => false, doubles: () => [] };
+  if (!certs.every((v) => v.seating.seen)) return { pool, joined: () => false, doubles: () => [] };
   const ids = new Map();
   const sid = (list) => { const l = listOf(list); if (!ids.has(l)) ids.set(l, toHex(seatingId({ roundId, role, seated: list }))); return ids.get(l); };
   const record = (node, seated, hash, signature) => {
@@ -531,27 +717,25 @@ function judgeOf(certs, check, presented) {
     if (x.justification && verifyJustification(x.justification, { ...ctx, signer: x.nodePubkey, onto: x.seated }).ok) addBound(x.nodePubkey, x.seated, x.justification, x.signature);
     else record(x.nodePubkey, x.seated, hash, x.signature);
   }
-  /** Does `node` (hex) present a chain between the seatings `a` and `b` (node keys), from the earlier to the later, bound in its signatures? */
-  const excused = (node, a, b) => {
-    const ah = a.map(toHex), bh = b.map(toHex);
-    const [from, to] = seatingBefore(rank, ah, bh) ? [a, b] : seatingBefore(rank, bh, ah) ? [b, a] : [null, null];
-    if (!from) return false;   // neither comes before the other: no chain joins them
-    const f = listOf(from), t = sid(to);
-    return lasts.some((e) => e.node === node && e.to === t && justificationChain(e.j).some((s) => listOf(s.of) === f));
-  };
+  // the seating `list` and every one a chain of `node`'s signature over it leaves
+  const reach = (node, list) => { const to = sid(list);
+    return [to, ...lasts.filter((e) => e.node === node && e.to === to).flatMap((e) => justificationChain(e.j).map((s) => sid(s.of)))]; };
+  /** Do steps bound in the signatures of `node` (hex) join the seatings `a` and `b` (node keys)? */
+  const joined = (node, a, b) => { const on = new Set(reach(node, a)); return reach(node, b).some((x) => on.has(x)); };
   /** Every signer with two signatures over one seating binding different hashes: { node, seated, signatures: [two of them] }. */
   const doubles = () => [...sigs.values()].filter((s) => s.by.size > 1).map((s) => ({ node: s.node, seated: s.seated, signatures: [...s.by.values()].slice(0, 2) }));
-  return { pool, excused, doubles };
+  return { pool, joined, doubles };
 }
 
+/** Does one of two seatings (node keys) come before the other in the draw's order (`rank`)? */
+const ordered = (rank, a, b) => seatingBefore(rank, a.map(toHex), b.map(toHex)) || seatingBefore(rank, b.map(toHex), a.map(toHex));
 /**
- * TWO SEATINGS FOR ONE ROUND AND ROLE (§5A.7): each valid against the same draw, and different - the round is void. Proof of
- * equivocation by every node that signed both, but one that presents a chain of justified departures from the earlier to the later,
- * bound in its own signatures (kanban #744, #746): NO RULE MAY EVER SLASH AN HONEST SEAT. Every step of a chain names the member that
- * killed the seating it left; a member of one of the two certificates signed it, and its seating not before it: the two are an
- * equivocation of their own against that member, unless it presents a chain between them in turn. A node that signed one seating
+ * TWO SEATINGS FOR ONE ROUND AND ROLE (§5A.7): each valid against the same draw, and different. Proof of equivocation by every node that
+ * signed both, unless the two are connected (kanban #6477): one comes before the other, or the node's own steps join them (kanban #744,
+ * #746): NO RULE MAY EVER SLASH AN HONEST SEAT. A #738 step names the member that killed the seating it left; a member of one of the two
+ * certificates signed it and its own seating: the two are an equivocation of their own against that member, unless connected in turn. A node that signed one seating
  * twice, binding two hashes, is proved against with no excuse (kanban #746). Answers `signers`, every node proved against;
- * `excused`, the nodes a chain clears; `signedTwice`, the proofs from the steps - { node, certificate: 'a' | 'b' (the one it signed),
+ * `excused`, the nodes that signed both and are cleared; `signedTwice`, the proofs from the steps - { node, certificate: 'a' | 'b' (the one it signed),
  * seated, signature (its signature over `seated`), justificationHash (the hash that signature binds) }; `doubleSigned`, { node,
  * seated, signatures: [{ signature, justificationHash }, two] }; and `unnamed`: true when it names nobody - every signer of both
  * excused - a fault record that feeds no slash, exclusion or reputation count. `presented`: what the judge holds besides (judgeOf).
@@ -565,10 +749,10 @@ export function seatingEquivocation(a, b, check, presented = []) {
   const inB = new Set(y.seating.seated.map(toHex));
   const both = x.seating.seated.filter((k) => inB.has(toHex(k)));
   if (!both.length) return { ok: false, why: 'those seatings share no signer' };
-  const { pool, excused: hasChain, doubles } = judgeOf([x, y], check, presented);
+  const { pool, joined, doubles } = judgeOf([x, y], check, presented);
+  const rank = new Map(check.drawn.map((k, i) => [toHex(k), i]));
   const doubleSigned = doubles();
-  const twice = new Set(doubleSigned.map((d) => toHex(d.node)));
-  const clears = (h, s1, s2) => !twice.has(h) && hasChain(h, s1, s2);
+  const clears = (h, s1, s2) => ordered(rank, s1, s2) || joined(h, s1, s2);
   const proved = new Map(), excused = new Map(), signedTwice = [], seen = new Set();
   for (const k of both) (clears(toHex(k), x.seating.seated, y.seating.seated) ? excused : proved).set(toHex(k), k);
   // EVERY STEP THAT LEAVES ONE OF THE TWO: its member signed that certificate and the member's own seating
@@ -576,6 +760,10 @@ export function seatingEquivocation(a, b, check, presented = []) {
     const c = listOf(v.seating.seated);
     for (const e of pool) {
       if (listOf(e.j.of) !== c) continue;
+      // A SILENT STEP (kanban #1332) carries no signature of its member - it names the member silent, not signed elsewhere - so it proves nothing
+      // against it (kanban #5860: read as a member's step it threw on its missing seated list, and a seat holding one seating of a pair a silent step
+      // joins threw on every certificate of the other)
+      if (e.j.silent) continue;
       const m = toHex(e.j.member);
       if (clears(m, v.seating.seated, e.j.seated)) { excused.set(m, e.j.member); continue; }
       if (!proved.has(m)) proved.set(m, e.j.member);
@@ -591,8 +779,8 @@ export function seatingEquivocation(a, b, check, presented = []) {
 
 /**
  * A CERTIFICATE AND A SECOND SIGNATURE (kanban #738): `node` signed the certified seating and, by `signature`, the seating `seated`
- * - proof of equivocation by it unless it presents a chain of justified departures between the two (kanban #744) bound in its
- * signatures (#746): `justification` (the one `signature` binds, as GET /seating-sig hands it), the certificate's, or `presented`.
+ * - proof of equivocation by it unless one of the two comes before the other or steps bound in its signatures join them
+ * (kanban #6477, #744, #746): `justification` (the one `signature` binds, as GET /seating-sig hands it), the certificate's, or `presented`.
  * This is the proof a step yields against the member it names (seatingEquivocation `signedTwice`), and it stands on its own. In a 22
  * round `signature` binds `justification`'s hash, or `justificationHash` when only that is known, or the empty string's. And from 22
  * `seated` may be the certified seating itself: a signature over it binding another hash than the certificate's is the proof that
@@ -614,11 +802,13 @@ export function seatingSignedTwice(cert, { node, seated, signature, justificatio
   if (bound) { try { hash = justification ? justificationHash(encodeJustification(justification)) : jh || justificationHash(null); } catch (e) { return { ok: false, why: `that justification: ${e.message}` }; } }
   let good = false; try { good = check.verify(signature, bound ? seatingSignedId({ roundId, role, seated }, hash) : seatingId({ roundId, role, seated }), node); } catch { good = false; }
   if (!good) return { ok: false, why: bound ? 'that signature is not the node\'s over the second seating, binding that justification' : 'that signature is not the node\'s over the second seating' };
-  if (!bound) return { ok: true, node, roundId, role };
-  const { excused, doubles } = judgeOf([x], check, [{ nodePubkey: node, seated, signature, justification, justificationHash: hash }, ...(presented || [])]);
+  const inOrder = { ok: false, why: 'the two seatings are ordered: the later stands (kanban #6477)' };
+  if (!bound) return ordered(rank, x.seating.seated, seated) ? inOrder : { ok: true, node, roundId, role };
+  const { joined, doubles } = judgeOf([x], check, [{ nodePubkey: node, seated, signature, justification, justificationHash: hash }, ...(presented || [])]);
   const d = doubles().find((s) => toHex(s.node) === h);
   if (d) return { ok: true, node, roundId, role, double: true, seated: d.seated };
   if (same) return { ok: false, why: 'that is the certified seating, signed once' };
-  if (excused(h, x.seating.seated, seated)) return { ok: false, why: 'it carries a justification for every step between the two seatings: each one it left could never stand when it signed the next' };
+  if (ordered(rank, x.seating.seated, seated)) return inOrder;
+  if (joined(h, x.seating.seated, seated)) return { ok: false, why: 'it carries a justification for every step between the two seatings: each one it left could never stand when it signed the next' };
   return { ok: true, node, roundId, role };
 }

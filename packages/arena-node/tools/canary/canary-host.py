@@ -6,14 +6,15 @@
 #   canary-host.py quiet          -> one JSON line {quiet, why}: a seat roll is running (a user unit roll-* active, or a roll log written in
 #                                       the last ROLL_QUIET_MIN minutes, default 60 - the second host part runs on after the test host unit ends)
 #   canary-host.py signal  < text -> Signal to the owner (signal-cli JSON-RPC on 127.0.0.1:8080)
-#   canary-host.py card ID < text -> a comment on kanban card ID (key from ~/.config/blwp/kanban-key)
+#   canary-host.py card ID < text -> a comment on kanban card ID (key from $CANARY_CONFIG_DIR/kanban-key)
 #   canary-host.py bot ROUND8     -> one JSON line {ok, seen, entered, broke, why, balanceSat, low}: what the RPS opponent bot logged for that
 #                                       round, and its balance file (kanban #3893: a void round because the bot was broke says so)
 import glob, json, os, re, subprocess, sys, time, urllib.request
 
+CONFIG_DIR = os.path.expanduser(os.environ.get('CANARY_CONFIG_DIR', '~/.config/arena-canary'))   # the host's canary settings (key files)
 ROLL_DIRS = [d for d in os.environ.get('ROLL_DIRS', '').split(':') if d]   # the roll logs' directories (kanban #3388: set by the host)
 QUIET_MIN = float(os.environ.get('ROLL_QUIET_MIN', '60'))
-OWNER = os.environ.get('CANARY_SIGNAL_TO') or open(os.path.expanduser('~/.config/blwp/canary-signal-to')).read().strip()
+OWNER = os.environ.get('CANARY_SIGNAL_TO') or open(os.path.join(CONFIG_DIR, 'canary-signal-to')).read().strip()
 
 
 def quiet():
@@ -87,7 +88,7 @@ def main():
         print('#2905 signal sent (%s)' % st)
     elif cmd == 'card':
         card = int(sys.argv[2])
-        key = open(os.path.expanduser('~/.config/blwp/kanban-key')).read().strip()
+        key = open(os.path.join(CONFIG_DIR, 'kanban-key')).read().strip()
         st = post('http://127.0.0.1:18850/api/tasks/%d/comments' % card, {'body': text}, {'Authorization': 'Bearer ' + key})
         print('#2905 card %d comment (%s)' % (card, st))
     else:

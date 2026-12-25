@@ -24,7 +24,7 @@ It runs on **testnet4** today.
 | **Bitcoin Up or Down** | prediction market | Will BTC be higher at the end of the 15-minute window? Seven nodes drawn for each round attest the price, 5 of 7 must agree. The market is an order book: you buy Up or Down, and the winning side is paid from the pot. 96 markets a day. |
 | **Orange Pill Run** | daily, replayed | Run the previous day's Bitcoin chart as a platformer. Free to play, 5 attempts a day; your best run counts on the daily leaderboard. No prize. |
 
-The game page is at [testnet.bitcoinarena.io](https://testnet.bitcoinarena.io). Your wallet is your 24 words or your Nostr key; your stake is locked in a federation until the round settles.
+The game page is at [testnet.bitcoinarena.io](https://testnet.bitcoinarena.io). Your wallet is your 24 words or your Nostr key; your stake is locked in a federation until the round settles. From protocol 42 your words and your main balance stay at the login page: a node's page gets only a **pocket**, one entry's stake and fees, covered by a ticket the round's seats sign only up to that node's bond (on by default on testnet4; `?pocket=0` on the login page turns it off for that browser; not on mainnet yet).
 
 ## Run a node
 
@@ -76,7 +76,7 @@ The full guide, the node API and how to build your own game are at **[docs.bitco
 
 ## How it works, in one paragraph
 
-A round is a signed contract. Players enter with a stake locked in a Fedimint federation (its guardians are nodes; testnet4's first federations have 7 each, 5 of 7 to move money, and a new one is founded by 10 nodes, 7 of 10) and play against a deterministic game core. A committee of 7 nodes, drawn by a fair lottery from the bonded nodes in the on-chain census, replays every input (or checks the attestors' signed outcome for a market). The result holds when 5 of the 7 sign the same one. The federation then pays the winners from the locked stakes. Every rule is a protocol version: rounds carry the version they run on, and old and new versions run side by side (the newest is 41; the 2.0 rules start at 40, and 40 or higher is written into new rounds only once the nodes listing it meet every role's minimum and hold 80 % of the bonded capital; an operator can hold a version back with `advertise_up_to` in `arena.conf`).
+A round is a signed contract. Players enter with a stake locked in a Fedimint federation (its guardians are nodes; testnet4's first federations have 7 each, 5 of 7 to move money, and a new one is founded by 10 nodes, 7 of 10) and play against a deterministic game core. A committee of 7 nodes, drawn by a fair lottery from the bonded nodes in the on-chain census, replays every input (or checks the attestors' signed outcome for a market). The result holds when 5 of the 7 sign the same one. The federation then pays the winners from the locked stakes. Every rule is a protocol version: rounds carry the version they run on, and old and new versions run side by side (the newest is 42; the 2.0 rules start at 40, and 40 or higher is written into new rounds only once the nodes listing it meet every role's minimum and hold 80 % of the bonded capital, and a game's rounds move to it only when the client its version pins reads it; an operator can hold a version back with `advertise_up_to` in `arena.conf`). Protocol 42 adds the pocket, a committee-certified price sample per tick, the gateway's Lightning-key proof and node-signed guardian entries.
 
 ## Repository layout
 

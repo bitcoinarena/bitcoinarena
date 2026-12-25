@@ -22,7 +22,7 @@
 // a different core hash - which is precisely the substitution the round id
 // exists to prevent. Same rule as the entry a resuming client re-hashes.
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
-import { takesAnyFederation, FRONTEND_FEE_VERSION, ITEMS_VERSION, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { takesAnyFederation, FRONTEND_FEE_VERSION, ITEMS_VERSION, TWO_ZERO_VERSION, POCKET_VERSION, runsPocketRule } from '../../arena-protocol/src/constants.js';
 import { OBJECTION_WINDOW_MS } from '../../arena-protocol/src/window.js';
 import { objectionWindowAllowed } from '../../arena-protocol/src/constants.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
@@ -98,7 +98,7 @@ const list = (v) => (v || '').split(',').map((s) => s.trim()).filter(Boolean);
 const origin = (u) => { try { return new URL(u).origin; } catch { return null; } };
 // Two daemons behind one HTTPS reverse proxy differ by first path segment
 // (/blwp-a vs /blwp-b). Origin alone would count them as one source and an
-// https page could not fetch http:// Tailscale nodes (Safari mixed content).
+// https page could not fetch http:// nodes on a private network (Safari mixed content).
 export const sourceKey = (u) => {
   try {
     const x = new URL(u);
@@ -556,7 +556,7 @@ export async function postHandout(stake, nodes, { fetcher = fetch, needed: asked
       const r = await fetcher(at, { method: 'POST', body: stake.body, signal: AbortSignal.timeout(waitMs) });
       const said = r.ok && r.headers && typeof r.headers.get === 'function' ? r.headers.get('x-entry-close-in-ms') : null;
       const left = said === null || said === '' ? NaN : Number(said);
-      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, why: `${node}: ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
+      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, status: r.status, why: `${node}: ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
     } catch (e) {
       answers[i] = { node, why: `${node}: ${e.message}` };
     }
@@ -616,7 +616,12 @@ export async function postHandout(stake, nodes, { fetcher = fetch, needed: asked
   // one lying seat's, was kept. The seats that may hold a close are the handout's n signer nodes (nKeys, below) and never a seat that said it is
   // no signer node of this handout: f = min(those, n) - needed
   const nKeys = (() => { const k = keys || handoutKeys(stake); return Array.isArray(k) ? new Set(k.map((x) => (x instanceof Uint8Array ? toHex(x) : String(x)))).size : 0; })();
-  const notSigner = (a) => a && !a.ok && a.said && /not one of the signer nodes that handout was dealt to/.test(a.why || '');
+  // A SEAT THAT HOLDS NO SUCH ROUND TAKES NOTHING EITHER (kanban #5857, #5112 diagnosis 2026-12-19): a listed seat outside the round's seating
+  // answers 404 "this node holds no such round" (it never had the round), not the 409 non-signer answer. Counted as a possible seat, 5 such seats
+  // beside a 5-seat committee raised the need from 5 to 10 and the page refused its own join (round bcf4dd73, all 5 committee seats took it). It is
+  // the same explicit "I take nothing" answer as the 409: a box naming itself so gains nothing, so one box under two names still is not two seats.
+  const notSigner = (a) => a && !a.ok && a.said && (/not one of the signer nodes that handout was dealt to/.test(a.why || '')
+    || (a.status === 404 && /holds no such round/.test(a.why || '')));
   const mayHold = new Set(seatIds.filter((id, i) => !notSigner(answers[i]))).size;
   const seatCount = nKeys > 0 ? Math.min(mayHold, nKeys) : mayHold, f = Math.max(0, seatCount - needed);
   const seatCloseAtMs = !closes.length ? null : closes.length > f ? closes[f] : closes[0];
@@ -1274,6 +1279,8 @@ async function readJoin(named, fetcher) {
     federation: named.federation,
     chain: {
       headers: headerSources(named.chainFrom).map((u) => httpProvider(u.replace(/\/+$/, '') + '/headers', { tag: sourceKey(u) })),
+      // what picks the bonds below: a list naming other seats than the committee has them read again before a lock (seated-list.js, kanban #6990)
+      seatsRead: contract.nodes, bond: named.bond,
       // EVERY COMMITTEE SEAT FOUND, UP TO COMMITTEE_BONDS_ASKED, each with the /bond it answered; the named bond when none did
       bonds: await (async () => {
         const found = await committeeBonds({ bond: named.bond, nodes: named.nodes, committee: contract.nodes, fetcher, enough: COMMITTEE_BONDS_ASKED });
@@ -1469,7 +1476,7 @@ export function entryIdentityFor(round, { seed, curve, player }) {
 // the scale (protocol order-book.js), until that time (0n: until the market closes); written only with a pick.
 export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stake, claimKey, stakeLock,
   donationMsat = 0n, pick = undefined, confirmedGames = null, limitPrice = undefined, orderExpiryMs = 0n, playerOrder = 0, operatorId = null, frontendPk = null, items = null,
-  bot = false } = {}) {
+  bot = false, framed = null } = {}) {
   if (!round) throw new Error('there is no round to join');
   // THE PLAYER'S OWN DONATION (M3.2 6e, §22A), chosen on the page
   // (`chooseDonation`) and written here - never rewritten by anybody else. It
@@ -1498,7 +1505,12 @@ export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 
   // where the player's own check (`refund-key.mjs`) cannot find it. So the key
   // is derived here, and a key or a dealt stake naming another is refused.
   // `playerOrder`: an order's own key - the seed's key for this round and that order number, checked the same way
-  const player = playerFor(round, { seed, curve, order: playerOrder });
+  // FRAME-SIGNED ENTRIES (kanban #4895, protocol 42): in pocket mode the round key is the wallet frame's at the login page's origin
+  // (pocket-lobby.js framedPlayer) - made there from the seed as playerFor makes it here, and never held by this page; a framed key is
+  // taken only on a round of 42+ (below it no seat signs the pocket ticket that funds it)
+  const isFramed = !!(framed && framed.framed === true && framed.pubkey instanceof Uint8Array && framed.pubkey.length === 32);
+  if (isFramed && !runsPocketRule(round.protocolVersion)) throw new Error(`a round key held by the wallet frame is for a round of protocol ${POCKET_VERSION} or later`);
+  const player = isFramed ? { pubkey: framed.pubkey, roundId: roundIdOf(round), order: playerOrder, framed: true } : playerFor(round, { seed, curve, order: playerOrder });
   if (playerPubkey !== undefined && toHex(playerPubkey) !== toHex(player.pubkey))
     throw new Error('that player key is not the one this seed makes for this round: a payout or '
       + 'refund to it reaches a key the player cannot check');
@@ -1589,7 +1601,8 @@ export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 
     ...(copiedRunApplies(round, sharedWorldOf(round.gameId)) ? { copiedRunRule: copiedRunRuleHashFor(round) } : {}),
     // THE IDENTITY IT PLAYS FOR (version 40, kanban #4281, RULED #4434 comment 13145): this tab's identity key and its consent over (round, round key),
     // in the entry's own bytes - the season books a round of 40 to it and reads no name record (POST /name only shows the name there)
-    ...(bot !== true ? entryIdentityFor(round, { seed, curve, player }) : {}),
+    ...(bot !== true ? (isFramed ? (framed.identityPubkey instanceof Uint8Array && framed.identitySig instanceof Uint8Array && Number(round.protocolVersion) >= TWO_ZERO_VERSION
+      ? { identityPubkey: framed.identityPubkey, identitySig: framed.identitySig } : {}) : entryIdentityFor(round, { seed, curve, player })) : {}),
     // A BOT'S ENTRY (kanban #581: a market maker script, never a player): marked, so the leaderboard and its payouts leave it out
     ...(bot === true ? { bot: true } : {}),
     stakeMsat: stakeOf(round),

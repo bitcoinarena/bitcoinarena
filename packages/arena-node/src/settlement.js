@@ -24,9 +24,32 @@
 import { feeBpsOf, donationBpsOf, donationInFee } from '../../arena-protocol/src/fee.js';
 import { cancelId } from '../../arena-protocol/src/order-book.js';
 import { verifyEd25519Compat } from './ed25519.js';
+import { createHash } from 'node:crypto';
 import { schnorr } from './schnorr.js';
+import { timerPasses } from './timer-pass.js';
 
 import { decodeRoundContract, decodeEntryContract, entryFederation, entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
+
+// ONE DECODED CONTRACT PER STORED CONTRACT, NOT ONE PER READ (kanban #5527, every allocation sampled on an isolated copy of a testnet4 seat:
+// in the 5 min around the start-up heap peak the attested sweep's settle passes allocated 9.5 of 31 GB, nearly all of it decoding the same
+// ~10,000 attested rounds' contracts again, several times per round, every 5 s - the garbage that drives the heap, and the seat's RSS, to
+// its peak). Keyed by the contract's own bytes, so a kept decode is that contract's decode; a contract that does not decode throws as before
+// and is not kept. Bounded (oldest first); the object is shared - read it, never change it (as Round.contractOf's, kanban #742).
+const DECODED_KEPT = new Map();
+export const DECODED_KEPT_MAX = 16384;
+export function decodedContract(bytes) {
+  const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  // kanban #5867 (heap snapshot of a 42c seat on a store copy: this map 66.8 MB): keyed by the contract's SHA-256, not its whole bytes in
+  // base64 (~1.4 KB a key for a 1 KB contract) - still one key per byte string
+  const key = createHash('sha256').update(raw).digest('latin1');
+  let c = DECODED_KEPT.get(key);
+  if (c === undefined) {
+    c = decodeRoundContract(new Uint8Array(raw));
+    DECODED_KEPT.set(key, c);
+    if (DECODED_KEPT.size > DECODED_KEPT_MAX) DECODED_KEPT.delete(DECODED_KEPT.keys().next().value);
+  }
+  return c;
+}
 import { takesAnyFederation, acksSettlement, runsDisjointRules, latePaysNoPublisher } from '../../arena-protocol/src/constants.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { stallsOut, silentSeats } from '../../arena-protocol/src/stall.js';
@@ -109,7 +132,7 @@ export function roundLockKeyOf(round, roundIdBytes, dkg = null, nodes = null) {
   } catch { /* none read */ }
   if (keys.size <= 1) return keys.size ? [...keys.values()][0] : null;
   let nodesOf = nodes;
-  if (!nodesOf) { try { const row = round.get(roundIdBytes); nodesOf = row ? decodeRoundContract(new Uint8Array(row.contract)).nodes : null; } catch { nodesOf = null; } }
+  if (!nodesOf) { try { const row = round.get(roundIdBytes); nodesOf = row ? decodedContract(row.contract).nodes : null; } catch { nodesOf = null; } }
   // a key this seat knows no epoch of: dkg.unknownKeyEpoch (kanban #4486) - not always the lowest, a newer epoch it missed is newer
   const unknown = () => { try { const u = dkg && nodesOf && typeof dkg.unknownKeyEpoch === 'function' ? dkg.unknownKeyEpoch(nodesOf) : null; return Number.isInteger(u) ? u : -1; } catch { return -1; } };
   const epochOf = (pk) => { try { const e = dkg && nodesOf && typeof dkg.claimKeyEpoch === 'function' ? dkg.claimKeyEpoch(nodesOf, pk) : null; return Number.isInteger(e) ? e : unknown(); } catch { return -1; } };
@@ -350,6 +373,8 @@ export function ownClaimsOf(round, roundIdBytes) {
   return out;
 }
 
+const { pass: timerPass } = timerPasses({ stopped: () => false });   // stop() clears the timers themselves
+
 export class LockSettlement {
   /**
    * `dkg` holds this signer node's share of the round's claim key; `port` is the
@@ -531,7 +556,7 @@ export class LockSettlement {
     if (standing.state === FINAL) {
       const row = this.round.get(roundIdBytes);
       const r = settledResult(this.round, roundIdBytes, entryIdBytes, standing);
-      const minScore = row ? decodeRoundContract(new Uint8Array(row.contract)).minScore : Infinity;
+      const minScore = row ? decodedContract(row.contract).minScore : Infinity;
       if (r && isQualifier(r, minScore))
         return { claimed: false, why: 'a qualifier: its stake comes back by its own forfeit - stake back only, no share' };
       return { claimed: false, why: 'claimed in the round\'s second settlement, not built yet' };
@@ -554,7 +579,7 @@ export class LockSettlement {
     if (!p || typeof p.forFederation !== 'function') return p;
     const row = this.round.get(roundIdBytes);
     if (!row) return p;
-    const c = decodeRoundContract(new Uint8Array(row.contract));
+    const c = decodedContract(row.contract);
     return (await p.forFederation(toHex(c.federationId))) || p;
   }
 
@@ -671,7 +696,7 @@ export class LockSettlement {
     await this.#pullPublication(roundIdBytes);
     const row = this.round.get(roundIdBytes);
     if (!row) return refuse('this node holds no such round', 404);
-    const contract = decodeRoundContract(new Uint8Array(row.contract));
+    const contract = decodedContract(row.contract);
     if (!locksStake(contract)) return refuse('that round\'s stake is not a federation lock, so there is no lock to claim');
     if (!this.port || typeof this.port.settle !== 'function') return refuse('this signer node reaches no federation, so it settles nothing');
     // A ROUND THAT TAKES ANY FEDERATION HAS NO ROW OF ITS OWN (kanban #1172): its settlement is ACCEPTED once every federation's row is
@@ -810,7 +835,7 @@ export class LockSettlement {
   #attestedOf(roundIdBytes) {
     const row = this.round.get(roundIdBytes);
     if (!row || !this.round.plugins) return null;
-    const contract = decodeRoundContract(new Uint8Array(row.contract));
+    const contract = decodedContract(row.contract);
     const found = pluginForRound(contract, this.round.plugins);
     if (!found.ok || !found.attested) return null;
     // EVERY STANDING OUTCOME: the attestations, and a market on a game's held source result in an attestation's shape (kanban
@@ -1304,7 +1329,7 @@ export class LockSettlement {
       if (tx.claims.length > 4096 || tx.payouts.length > 4096 || !/^[0-9a-f]{64}$/i.test(String(messageHex))) return false;
       const row = this.round.get(roundIdBytes);
       if (!row) return false;
-      const contract = decodeRoundContract(new Uint8Array(row.contract));
+      const contract = decodedContract(row.contract);
       const held = roundKeyHeld(this.dkg, this.round, roundIdBytes, contract.nodes);   // kanban #4450
       if (!held.ok) return false;
       const ours = new Set();
@@ -1554,7 +1579,7 @@ export class LockSettlement {
     if (!this.stakeSecrets || typeof this.stakeSecrets.offer !== 'function') return false;
     const row = this.round.get(roundIdBytes);
     let contract;
-    try { contract = decodeRoundContract(new Uint8Array(row.contract)); } catch { return false; }
+    try { contract = decodedContract(row.contract); } catch { return false; }
     if (!this.#pastG(contract)) return false;
     let got;
     try { got = this.stakeSecrets.offer({ entryId: fromHex(entryHex), preimage: fromHex(pHex) }); } catch { return false; }
@@ -1576,7 +1601,7 @@ export class LockSettlement {
     const key = toHex(roundIdBytes);
     const row = this.round.get(roundIdBytes);
     if (!row) return refuse('this node holds no such round', 404);
-    const contract = decodeRoundContract(new Uint8Array(row.contract));
+    const contract = decodedContract(row.contract);
     if (!locksStake(contract)) return refuse('that round\'s stake is not a federation lock, so there is no lock to claim');
     if (!this.port || typeof this.port.settle !== 'function') return refuse('this signer node reaches no federation, so it settles nothing');
     const held = roundKeyOf(this.dkg, contract, this.round, roundIdBytes);   // kanban #4450: the key the round's locks name
@@ -1762,7 +1787,7 @@ export class LockSettlement {
       && g.plan.claims.every((c) => !c.outpoint || claimed.has(`${toHex(c.outpoint.txid)}:${String(c.outpoint.outIdx)}`)));
     // only an Arena lock (protocol 27, NAMED_CLAIM_HEIGHT) has a fallback claim: any other round's miss costs one rebuild, as before (#2737)
     let named = fbFirst;
-    if (!named) { try { const r = this.round.get(roundIdBytes); named = !!(r && namedClaims(decodeRoundContract(new Uint8Array(r.contract)))); } catch { named = false; } }
+    if (!named) { try { const r = this.round.get(roundIdBytes); named = !!(r && namedClaims(decodedContract(r.contract))); } catch { named = false; } }
     let got = null;
     for (const fallback of fbFirst ? [true, false] : named ? [false, true] : [false]) {
       let g; try { g = await this.planOf(roundIdBytes, { withSends: true, ...(fallback ? { fallback: true } : {}) }); } catch { g = null; }
@@ -2534,7 +2559,7 @@ export class LockSettlement {
     const report = { filed: [], refused: [], published: 0 };
     const row = this.round.get(roundIdBytes);
     if (!row) { report.refused.push('no such round'); return report; }
-    const contract = decodeRoundContract(new Uint8Array(row.contract));
+    const contract = decodedContract(row.contract);
     if (!acksSettlement(contract)) return report;
     const namedRound = namedClaims(contract);
     const committee = this.round.signerNodes(roundIdBytes);
@@ -2683,7 +2708,7 @@ export class LockSettlement {
     const report = { filed: [], refused: [], published: 0 };
     const row = this.round.get(roundIdBytes);
     if (!row) { report.refused.push('no such round'); return report; }
-    const contract = decodeRoundContract(new Uint8Array(row.contract));
+    const contract = decodedContract(row.contract);
     if (!namedClaims(contract)) return report;
     const rid = toHex(roundIdBytes);
     const me = toHex(this.round.pubkey);
@@ -3108,7 +3133,7 @@ export class LockSettlement {
     if (!message || !txid) return { ok: false, n: 0, why: 'this seat keeps no message of that txid to check a peer\'s signature over' };
     const row = this.round.get(roundIdBytes);
     if (!row || !this.dkg) return { ok: false, n: 0, why: 'no round or no claim key here' };
-    const contract = decodeRoundContract(new Uint8Array(row.contract));
+    const contract = decodedContract(row.contract);
     const held = roundKeyHeld(this.dkg, this.round, roundIdBytes, contract.nodes);   // kanban #4450
     if (!held.ok) return { ok: false, n: 0, why: held.why };
     const claimPk = held.pool.groupPublicKey;
@@ -3173,7 +3198,7 @@ export class LockSettlement {
    */
   async latePort(roundIdBytes, entryIdBytes) {
     const row = this.round.get(roundIdBytes);
-    const c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null;
+    const c = row ? decodedContract(row.contract) : null;
     if (!c || !takesAnyFederation(c)) return this.portFor(roundIdBytes);
     const raw = this.round.entry(entryIdBytes);
     let ef = null;
@@ -3482,7 +3507,7 @@ export class LockSettlement {
     for (const g of [...byRound.values()].slice(0, limit)) {
       const row = this.round.get(g.rid);
       if (!row) continue;
-      const contract = decodeRoundContract(new Uint8Array(row.contract));
+      const contract = decodedContract(row.contract);
       if (!namedClaims(contract)) continue;
       let count = null;
       try { const port = await this.portFor(g.rid); const st = port && port.arenaStatus ? await port.arenaStatus(outpointOf(g.outpoint)) : null; count = st ? Number(st.blockCount) : null; } catch { count = null; }
@@ -3545,7 +3570,7 @@ export class LockSettlement {
     // RULING #2587: a contested lock set settles nothing - unless a settlement of it already went in (kept ACCEPTED: evidence, offence (a))
     { const held = this.#contestedHold(roundIdBytes); const kept = held && this.round.lockSettlement(roundIdBytes); if (held && !(kept && kept.state === ACCEPTED)) return held; }
     { const row = this.round.get(roundIdBytes);
-      if (row && takesAnyFederation(decodeRoundContract(new Uint8Array(row.contract)))) return this.#settleFederations(roundIdBytes); }
+      if (row && takesAnyFederation(decodedContract(row.contract))) return this.#settleFederations(roundIdBytes); }
     const held = this.#attestedHold(roundIdBytes);
     if (held) return held;
     const kept = this.round.lockSettlement(roundIdBytes);
@@ -3778,7 +3803,7 @@ export class LockSettlement {
   indexDonationKeys(roundIdBytes, txid, plan, { only = null } = {}) {
     if (!plan || !Array.isArray(plan.payouts) || !this.round.putDonationOutputs || !/^[0-9a-f]{64}$/.test(String(txid))) return 0;
     const row = this.round.get(roundIdBytes);
-    const federationId = row ? decodeRoundContract(new Uint8Array(row.contract)).federationId : new Uint8Array(32);
+    const federationId = row ? decodedContract(row.contract).federationId : new Uint8Array(32);
     // AND A MARKET'S PROTOCOL RESERVE (2026-10-20 #502, measured on round 6c68396b: its settlement paid 333 msat to
     // 337ae01a's reserve key - 20 % of the 1,666 msat of fees due - and GET /reserves never listed it: the reserves' book held only
     // the reserve outputs a game entry makes at its lock; a market pays its reserve at settlement): each 'reserve' payout is a
@@ -4027,7 +4052,7 @@ export class LockSettlement {
     if (!(bytes instanceof Uint8Array) || bytes.length < 32) return refuse('a certificate is a plan id and signed acceptances', 400);
     const row = this.round.get(roundIdBytes);
     if (!row) return refuse('this seat holds no such round');
-    const contract = decodeRoundContract(new Uint8Array(row.contract));
+    const contract = decodedContract(row.contract);
     // NOTHING MADE FOR A LATE SETTLEMENT THIS SEAT DOES NOT HOLD (kanban #1518)
     const sender = lateEntryId ? this.lateWinningsHeld(roundIdBytes, lateEntryId) : this.winnings;
     if (!sender) return refuse(this.winnings ? 'this seat keeps no send plan for that settlement' : 'this signer node sends no winnings');
@@ -4090,7 +4115,7 @@ export class LockSettlement {
   async turn(roundIdBytes) {
     const row = this.round.get(roundIdBytes);
     if (!row) return { mine: false, why: 'this node holds no such round' };
-    const contract = decodeRoundContract(new Uint8Array(row.contract));
+    const contract = decodedContract(row.contract);
     const nodes = [...contract.nodes].sort((a, b) => (toHex(a) < toHex(b) ? -1 : 1));
     const ring = askerOrder(roundIdBytes, nodes);
     if (!ring.ok) return { mine: false, why: ring.why, code: REFUSAL.NO_ASKER };
@@ -4117,7 +4142,7 @@ export class LockSettlement {
     if (n > most) return;
     this.planRetries.set(key, n);
     this.planRetries.set(`${key}:pending`, 1);
-    const t = setTimeout(() => {
+    const t = setTimeout(timerPass('settlement asked of the federation', () => {
       this.retryTimers.delete(t);
       this.planRetries.delete(`${key}:pending`);
       const kept = this.round.lockSettlement(roundIdBytes);
@@ -4127,7 +4152,7 @@ export class LockSettlement {
       this.settle(roundIdBytes)
         .then((got) => console.log(`[settle] ${toHex(roundIdBytes).slice(0, 16)} asked the federation (${n}): ${got.state || (got.ok ? 'ok' : 'not yet')} - ${String(got.why || '').slice(0, 140)}`))
         .catch(() => {});
-    }, everyMs);
+    }, { threw: () => this.confirmSoon(roundIdBytes, { everyMs, most }), of: () => toHex(roundIdBytes) }), everyMs);
     if (t.unref) t.unref();
     this.retryTimers.add(t);
   }
@@ -4140,7 +4165,7 @@ export class LockSettlement {
   async adoptPeerPlan(roundIdBytes, base) {
     const plans = [];
     const row = this.round.get(roundIdBytes);
-    const seats = row ? decodeRoundContract(new Uint8Array(row.contract)).nodes : [];
+    const seats = row ? decodedContract(row.contract).nodes : [];
     // EVERY SEAT'S PLAN IS WEIGHED, lowest-keyed first below, so all are read at once and none is cut off by a threshold; a peer down or hung: the others decide
     const asked = await askPeers(this.peersFor(roundIdBytes), async (peer, signal) => {
       const r = await this.fetcher(`${peer}/settle-sends?round=${toHex(roundIdBytes)}`, { signal });
@@ -4225,12 +4250,12 @@ export class LockSettlement {
       ? this.round.settlementPayoutKeys(roundIdBytes, row.txid) : null;
     if (!keys) return this.message(roundIdBytes);
     // 2.0: a protocol-27 settlement's sends read the batch of the txid its row stands on (sendBuilt, kanban #1170) - that is the build
-    { const r = this.round.get(roundIdBytes); if (r && namedClaims(decodeRoundContract(new Uint8Array(r.contract)))) return this.message(roundIdBytes); }
+    { const r = this.round.get(roundIdBytes); if (r && namedClaims(decodedContract(r.contract))) return this.message(roundIdBytes); }
     const kept = this.built.get(toHex(roundIdBytes));
     if (kept && kept.ok && kept.txid === row.txid) return kept;
     const r = this.round.get(roundIdBytes);
     if (!r) return refuse('this node holds no such round', 404);
-    const contract = decodeRoundContract(new Uint8Array(r.contract));
+    const contract = decodedContract(r.contract);
     const held = roundKeyHeld(this.dkg, this.round, roundIdBytes, contract.nodes);   // kanban #4450
     if (!held.ok) return refuse(`this signer node holds no share of the round's claim key: ${held.why}`);
     const payouts = keys.map((k) => ({ kind: k.kind, ...(k.paymentHash ? { sent: { paymentHash: k.paymentHash } } : {}),

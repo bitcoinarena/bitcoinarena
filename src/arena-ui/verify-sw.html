@@ -79,7 +79,8 @@ window.ARENA_LOGOUT_HERE = () => {
   }), 5000, { t: 'arena-sw-refused', why: 'the guard did not answer within 5 s' });
   if (handover) {
     say('Opening your lobby…', false, 40);
-    if (!hex64(handover.seed) || !hex64(handover.selfHash) || typeof handover.list !== 'string') { stop('the login page handed nothing usable'); return; }
+    // kanban #5411: a pocket hand-over (#4895, #5086) carries no seed - the tab makes a session seed of its own below
+    if (!(handover.pocket === 1 || hex64(handover.seed)) || !hex64(handover.selfHash) || typeof handover.list !== 'string') { stop('the login page handed nothing usable'); return; }
     // A GUARD OF AN EARLIER RELEASE IN THIS BROWSER (kanban #4531): it keeps the configuration that named its own bytes, refuses a list
     // naming another guard and refuses to be replaced by bytes it did not name. The configuration is cleared before the register (above),
     // so this release's guard - whose sha256 the login page checked - installs; it is configured once it is the active one
@@ -111,10 +112,22 @@ window.ARENA_LOGOUT_HERE = () => {
       if (w.t !== 'arena-sw-ready' || w.selfHash !== handover.selfHash) { stop('this node\'s check did not start on this device (' + (w.why || 'another guard') + ')'); return; }
       try {
         // the wallet for this tab (the app's seed keeper reads it), kept in this browser's list of phrases like an imported one
-        sessionStorage.setItem('arena.player.seed', handover.seed); sessionStorage.setItem('arena.player.seed.from', 'imported');
-        let list = []; try { list = JSON.parse(localStorage.getItem('arena.seeds') || '[]'); } catch { list = []; }
-        if (!Array.isArray(list)) list = [];
-        if (!list.some((x) => x && x.hex === handover.seed)) { list.push({ hex: handover.seed, from: 'imported' }); localStorage.setItem('arena.seeds', JSON.stringify(list)); }
+        if (handover.pocket === 1) {
+          // kanban #4895: NO SEED HANDED OVER (the pocket flag): this tab runs on a session seed of its own - kept when this tab already holds a
+          // pocket's (it may hold sats), else made here - in no kept phrase list; the seed, the main wallet and the wallet connection stay with
+          // the wallet frame at the login page's origin (pocket-lobby.js); a connection an earlier hand-over left here is not kept
+          const held = String(sessionStorage.getItem('arena.player.seed') || '').toLowerCase();
+          if (!(hex64(held) && sessionStorage.getItem('arena.player.seed.from') === 'pocket')) {
+            sessionStorage.setItem('arena.player.seed', Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join(''));
+            sessionStorage.setItem('arena.player.seed.from', 'pocket');
+          }
+          localStorage.removeItem('arena.nwc');
+        } else if (hex64(handover.seed)) {
+          sessionStorage.setItem('arena.player.seed', handover.seed); sessionStorage.setItem('arena.player.seed.from', 'imported');
+          let list = []; try { list = JSON.parse(localStorage.getItem('arena.seeds') || '[]'); } catch { list = []; }
+          if (!Array.isArray(list)) list = [];
+          if (!list.some((x) => x && x.hex === handover.seed)) { list.push({ hex: handover.seed, from: 'imported' }); localStorage.setItem('arena.seeds', JSON.stringify(list)); }
+        } else { stop('the login page handed over no wallet'); return; }
         const nodes = (Array.isArray(handover.nodes) ? handover.nodes : []).filter((n) => n && /^https:\/\//.test(String(n.endpoint)))
           .slice(0, 64).map((n) => ({ endpoint: String(n.endpoint), node: hex64(n.node) ? String(n.node) : null }));
         localStorage.setItem('arena.nodes.testnet', JSON.stringify(nodes));
@@ -135,7 +148,7 @@ window.ARENA_LOGOUT_HERE = () => {
         if (handover.welcome === true && !localStorage.getItem('arena.welcome.pending')) localStorage.setItem('arena.welcome.pending', '1');
         // kanban #4903: a wallet the player signed in to (not one just made) is recovered from each federation on its first open in this browser - joined
         // empty, it read "0 sat" (measured: an account holding 3,300 sat, signed in from a fresh WebKit and Chrome, 0 sat for 90 s and after a reload)
-        if (handover.welcome !== true) sessionStorage.setItem('arena.player.seed.recover', '1'); else sessionStorage.removeItem('arena.player.seed.recover');
+        if (handover.welcome !== true && handover.pocket !== 1) sessionStorage.setItem('arena.player.seed.recover', '1'); else sessionStorage.removeItem('arena.player.seed.recover');
       } catch (e) { stop('this browser keeps nothing for this node (' + ((e && e.message) || e) + ')'); return; }
       say('Opening your lobby…', false, 100);
       const q = typeof handover.search === 'string' && /^\?[\w=&%.,-]*$/.test(handover.search) ? handover.search : '';

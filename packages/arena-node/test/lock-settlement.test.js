@@ -52,8 +52,9 @@ const REAL_FEES = { ppm: 0n, baseMsat: 1000n };
 
 // PICK (a) (2026-09-14): REFUSE AT THE DOOR. An entry that brings no fee lock - naming
 // none, or naming one it never hands over - joined as far as the signer nodes let it, and its
-// first batch offered.
-async function joinWithout(w, who, { namesFeeLock }) {
+// first batch offered. Signer node A hands what it takes on to B (entry-relay.js): `relayFirst` says whether that copy
+// reaches B before the player's own.
+async function joinWithout(w, who, { namesFeeLock, relayFirst = false }) {
   const session = ed25519.utils.randomSecretKey();
   const preimage = secretScalar();
   const e = rand(32);
@@ -73,17 +74,23 @@ async function joinWithout(w, who, { namesFeeLock }) {
     refundPk: refundKeyOf(who.key), expiration: w.port.height + 200 };
   await w.port.put(outpoint, fields);
   const at = [];
+  if (!relayFirst) w.a.verifier.peersOf = () => [];
   for (const d of [w.a, w.b]) {
     const base = `http://127.0.0.1:${d.port}`;
+    for (const until = Date.now() + 10000; relayFirst && d === w.b && !d.round.stakeLock(eid) && Date.now() < until;) await wait(20);
+    const heldBefore = !!d.round.stakeLock(eid);
     await fetch(`${base}/handout`, { method: 'POST', body: encodeHandout(dealt.handout) });
     const joined = await fetch(`${base}/entry`, { method: 'POST', body: encodeEntryContract(entry) });
     const why = joined.status === 201 ? 'joined' : await joined.text();
     const locked = joined.status === 201 ? await fetch(`${base}/lock?entry=${toHex(eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(fields)) }) : null;
-    at.push({ entry: joined.status, why, lock: locked ? locked.status : null, lockSaid: locked ? await locked.text() : null,
+    at.push({ entry: joined.status, why, heldBefore, lock: locked ? locked.status : null, lockSaid: locked ? await locked.text() : null,
       stored: !!d.round.entry(eid), seen: !!d.round.stakeSeen(eid) });
   }
   const input = { roundId: w.rid, entryId: eid, previousHash: GENESIS_HASH, firstTick: 0, ticks: Array.from({ length: 60 }, (_, t) => wordsAt(t)), liquidations: [] };
-  const played = String(await say(w.a.port, signedBatchOf(input, (id) => ed25519.sign(id, session))));
+  delete w.a.verifier.peersOf;
+  const batch = signedBatchOf(input, (id) => ed25519.sign(id, session));
+  const played = [];
+  for (const d of [w.a, w.b]) played.push(String(await say(d.port, batch)));
   return { eid, outpoint, at, played };
 }
 
@@ -220,15 +227,23 @@ test('where the round mints fee locks (1000 sat, the federation\'s own rule) a s
 test('where the round mints, an entry that names a fee lock and never hands it over is never committed: its stake lock kept and not counted, its play refused, and the settlement runs without it', async () => {
   const w = await lockRound({ stakeMsat: 1000000n });
   try {
-    const half = await joinWithout(w, { key: b32(0x07), worldSecret: b32(0x17) }, { namesFeeLock: true });
-    console.log(`  a fee lock named, never handed: ${half.at.map((s) => `entry ${s.entry}, lock ${s.lock} "${String(s.lockSaid).slice(-70)}", seen ${s.seen}`).join(' / ')}; its batch: "${half.played.slice(0, 80)}"`);
-    for (const s of half.at) {
-      assert.equal(s.entry, 201);
-      assert.equal(s.lock, 201);
-      assert.match(s.lockSaid, /counted once its fee lock is verified/);
-      assert.equal(s.seen, false, 'a stake counted without its fee lock');
+    const halves = [];
+    for (const [relayFirst, key, worldSecret] of [[false, 0x07, 0x17], [true, 0x08, 0x18]]) {
+      const half = await joinWithout(w, { key: b32(key), worldSecret: b32(worldSecret) }, { namesFeeLock: true, relayFirst });
+      halves.push(half);
+      console.log(`  a fee lock named, never handed, ${relayFirst ? 'relayed to B first' : 'handed to B first'}: ${half.at.map((s) => `entry ${s.entry}, lock ${s.lock} "${String(s.lockSaid).trim().slice(-70)}"`).join(' / ')}; its batch: "${half.played[0].slice(0, 80)}"`);
+      assert.deepEqual(half.at.map((s) => s.heldBefore), [false, relayFirst], 'the lock did not reach signer node B in the order under test');
+      for (const s of half.at) {
+        assert.equal(s.entry, 201);
+        assert.equal(s.lock, 201);
+        if (!s.heldBefore) assert.match(s.lockSaid, /counted once its fee lock is verified/);
+      }
+      for (const d of [w.a, w.b]) {
+        assert.ok(d.round.stakeLock(half.eid), 'the stake lock is not held');
+        assert.ok(!d.round.stakeSeen(half.eid), 'a stake counted without its fee lock');
+      }
+      for (const played of half.played) assert.match(played, /stake not seen/);
     }
-    assert.match(half.played, /stake not seen/);
     const won = await lockAndPlay(w, WINNER, { feeLock: true, address: true });
     const lost = await lockAndPlay(w, LOSER, { feeLock: true });
     federationChargesItsRealFee(w);   // this round's numbers are fedimintd's own deductions
@@ -236,9 +251,11 @@ test('where the round mints, an entry that names a fee lock and never hands it o
     const got = await untilSettled(w);
     assert.equal(got.state, 'ACCEPTED', got.why);
     const claimed = w.port.settlements[0].claims.map((c) => key(c.outpoint));
-    assert.equal(claimed.includes(key(half.outpoint)), false, 'a stake never committed was claimed');
     assert.equal(claimed.includes(key(lost.outpoint)), true);
-    assert.equal(w.port.locks.has(key(half.outpoint)), true, 'the uncommitted player\'s lock did not stay theirs');
+    for (const half of halves) {
+      assert.equal(claimed.includes(key(half.outpoint)), false, 'a stake never committed was claimed');
+      assert.equal(w.port.locks.has(key(half.outpoint)), true, 'the uncommitted player\'s lock did not stay theirs');
+    }
     assert.equal(w.port.locks.has(key(won.outpoint)), true);
   } finally { await w.close(); }
 });

@@ -28,21 +28,53 @@ import { tweakPoint, combine } from '../src/curve.js';
 import { HOSTED } from './plugins/hosted.js';
 
 const FAST = () => ({ finality: { everyMs: 100, rerunMs: 30000 }, endMs: testNow() + 4000 });
+const WAIT_LIMIT_MS = 30000;
 const set = arbitrationMembers('regtest');
+
+async function waitUntil(what, check, have, { limitMs = WAIT_LIMIT_MS, everyMs = 50 } = {}) {
+  const started = Date.now();
+  const stop = started + limitMs;
+  while (!check()) {
+    if (Date.now() >= stop) assert.fail(`timed out after ${Date.now() - started} ms waiting for ${what}; have ${have()}`);
+    await wait(everyMs);
+  }
+}
 
 async function filed() {
   const w = await sevenSignerNodes(WINDOW_MS, undefined, FAST());
-  w.sign('dissents', (r) => ({ score: r.score + 1 }));
-  const eid = w.runs.dissents.eid;
-  const { object } = await import('./window-fixture.js');
-  assert.equal((await object(w, eid)).status, 201);
-  let stop = Date.now() + 8000;
-  while (Date.now() < stop && !w.holder.round.reruns(w.rid, eid).some((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey))) await wait(50);
-  w.rerunBy('dissents', 4);
-  await w.finalNow('dissents');
-  stop = Date.now() + 8000;
-  while (Date.now() < stop && w.holder.round.slashProofs(w.rid, eid).length < 5) await wait(100);
-  return { w, eid };
+  try {
+    w.sign('dissents', (r) => ({ score: r.score + 1 }));
+    const eid = w.runs.dissents.eid;
+    const { object } = await import('./window-fixture.js');
+    assert.equal((await object(w, eid)).status, 201);
+    const myKey = toHex(w.holder.round.pubkey);
+    const rerunsOf = () => w.holder.round.reruns(w.rid, eid);
+    await waitUntil(
+      'the holder\'s own re-run',
+      () => rerunsOf().some((r) => toHex(r.signerNodePubkey) === myKey),
+      () => {
+        const keys = rerunsOf().map((r) => toHex(r.signerNodePubkey).slice(0, 16));
+        return `${keys.length} re-run(s) [${keys.join(', ')}]`;
+      },
+      { everyMs: 50 },
+    );
+    w.rerunBy('dissents', 4);
+    await w.finalNow('dissents');
+    const proofsOf = () => w.holder.round.slashProofs(w.rid, eid);
+    await waitUntil(
+      '5 slash proofs',
+      () => proofsOf().length >= 5,
+      () => {
+        const keys = proofsOf().map((p) => toHex(p.nodePubkey).slice(0, 16));
+        return `${keys.length} of 5 slash proof(s) [${keys.join(', ')}]`;
+      },
+      { everyMs: 100 },
+    );
+    return { w, eid };
+  } catch (err) {
+    await w.close();
+    throw err;
+  }
 }
 
 /** Everything the arbiter reads, off the seat's own doors. */

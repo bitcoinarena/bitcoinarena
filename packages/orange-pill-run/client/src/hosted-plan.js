@@ -85,6 +85,39 @@ export function agreedLevel(boards, needed) {
   return { ok: true, level: best.level, seats: best.seats };
 }
 /**
+ * THE LEVEL READ OVER PASSES, ANSWERS KEPT (kanban #5528, owner playtest 2026-12-18 ~14:45Z: "only 4 of the round's nodes name the same level, 5 are
+ * needed - asking again" while 3 of 7 committee seats stalled 4-16 s under load): each pass asked every seat with a 6 s limit and counted only
+ * that pass's answers, so a slow seat that answered in one pass and missed the next never added up with the others. Now each seat's last answer
+ * with a level is kept across passes (a node - its board's `node` - counted once, whatever address it answered at), and a pass asks only the
+ * seats that do not yet name the leading level. `ask(seats)` -> their answers in order (null: no answer); `wait(ms)`; `onShort(why)` per short
+ * pass. -> agreedLevel's answer, with `boards` (one per seat, as kept)
+ */
+export async function readAgreedLevel({ seats, ask, needed, passes = 24, pauseMs = 5000, wait = (ms) => new Promise((r) => setTimeout(r, ms)), onShort = () => {} }) {
+  const kept = new Map();
+  const levelKey = (b) => (b && b.level && Array.isArray(b.level.candles) && Number.isSafeInteger(b.level.seed) ? JSON.stringify([b.level.seed, String(b.level.levelHash || ""), b.level.candles]) : null);
+  const union = () => {
+    const nodes = new Set(), out = [];
+    for (const s of seats) {
+      const b = kept.get(s) || null, n = b && typeof b.node === "string" ? b.node.toLowerCase() : null;
+      if (b && n) { if (nodes.has(n)) { out.push(null); continue; } nodes.add(n); }
+      out.push(b);
+    }
+    return out;
+  };
+  let lv = { ok: false, why: "not read" }, bs = seats.map(() => null);
+  for (let n = 0; n < passes; n++) {
+    const leader = (() => { const c = new Map(); for (const b of union()) { const k = levelKey(b); if (k) c.set(k, (c.get(k) || 0) + 1); } return [...c].sort((a, b) => b[1] - a[1])[0]; })();
+    const left = seats.filter((s) => !leader || levelKey(kept.get(s)) !== leader[0]);
+    const got = left.length ? await ask(left) : [];
+    left.forEach((s, i) => { const b = got[i]; if (b && (levelKey(b) || !kept.has(s))) kept.set(s, b); });
+    bs = union();
+    lv = agreedLevel(bs, needed);
+    if (lv.ok) break;
+    if (n + 1 < passes) { onShort(lv.why); await wait(pauseMs); }
+  }
+  return { ...lv, boards: bs };
+}
+/**
  * THE DAY'S BOARD THE SEATS AGREE ON (kanban #4597): the client painted the board, its `final` flag and the player's rank from the FIRST seat
  * whose unsigned GET /day-board carried `boards` (at the day's end the first that said `final`) - one seat of 7 answering the agreed level and
  * run with 98 invented rows ahead of the player and final: true showed every player a forged final board and rank 99. Now a board is shown

@@ -8,6 +8,8 @@
 // SAFE: the work of a batch proposal does not grow with lockless orders the book can never hold.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { StatementSync } from 'node:sqlite';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { lockRound } from './lock-round-fixture.js';
 import { b32, rand, secretScalar } from './window-fixture.js';
@@ -48,37 +50,75 @@ async function strangerOrder(w, d) {
   return `${r.status}${t ? ':' + t : ''}`;
 }
 
-const timeProposal = (d, w) => {
-  const k = Math.floor(testNow() / d.orderBook.intervalMs);
-  const runs = [];
-  for (let i = 0; i < 5; i++) { const t0 = process.hrtime.bigint(); d.orderBook.proposal(w.rid, k); runs.push(Number(process.hrtime.bigint() - t0) / 1e6); }
-  return runs.sort((a, b) => a - b)[2];
-};
+// Both nodes run in this process, and their timers execute statements at any moment. Only work in the async context of a request
+// carrying the probe's header is counted.
+const probing = new AsyncLocalStorage();
+const PROBE = { 'x-test-probe': '1' };
 
-test('#1489 q90 outsider-entry-1: lockless orders a stranger posts for free do not make every batch proposal of the market slower', async () => {
+// overrides the named properties of target; the returned undo puts each own property back, or removes the override where it was inherited
+function override(target, props) {
+  const saved = Object.keys(props).map((k) => [k, Object.getOwnPropertyDescriptor(target, k)]);
+  Object.assign(target, props);
+  return () => { for (const [k, desc] of saved) { if (desc) Object.defineProperty(target, k, desc); else delete target[k]; } };
+}
+
+// executions, not prepares: a statement prepared before the probe (in a constructor, or kept by store.js's cache) counts too
+async function measureProposalWork(d, fn) {
+  const mine = {};
+  const counting = () => probing.getStore() === mine;
+  const { get, all, iterate } = StatementSync.prototype;
+  const origLocks = { stakeLock: d.round.stakeLock, feeLock: d.round.feeLock };
+  let rowsReturned = 0;
+  let entriesQueries = 0;
+  let lockReads = 0;
+  const record = (stmt) => { if (counting() && /\bentries\b/i.test(stmt.sourceSQL)) entriesQueries++; };
+  const undoStatements = override(StatementSync.prototype, {
+    get(...args) { record(this); const row = get.apply(this, args); if (row !== undefined && counting()) rowsReturned++; return row; },
+    all(...args) { record(this); const rows = all.apply(this, args); if (counting()) rowsReturned += rows.length; return rows; },
+    *iterate(...args) { record(this); for (const row of iterate.apply(this, args)) { if (counting()) rowsReturned++; yield row; } },
+  });
+  const undoLocks = override(d.round, Object.fromEntries(Object.entries(origLocks).filter(([, f]) => typeof f === 'function')
+    .map(([name, f]) => [name, function (...args) { if (counting()) lockReads++; return f.apply(this, args); }])));
+  const { emit } = d.http;
+  const undoEmit = override(d.http, { emit: (event, req, ...rest) => probing.run(req?.headers?.['x-test-probe'] ? mine : undefined, () => emit.call(d.http, event, req, ...rest)) });
+  let result;
+  try {
+    result = await fn();
+  } finally {
+    undoEmit();
+    undoStatements();
+    undoLocks();
+  }
+  return { result, rowsReturned, entriesQueries, lockReads };
+}
+
+test('#1489 q90 outsider-entry-1: lockless orders a stranger posts for free are not read or lock-checked on each batch proposal', async () => {
   const w = await lockRound({ n: 2, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
     serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
   try {
     skipTo(Number(w.c.committeeTimeMs) + 100);
     const d0 = w.nodes[0];
-    const before = timeProposal(d0, w);
-    const N = Number(process.env.Q90_N || 4000);
+    const N = Number(process.env.Q90_N || 500);
     const counts = {};
     for (let i = 0; i < N; i += 25) {
       const got = await Promise.all(Array.from({ length: Math.min(25, N - i) }, () => strangerOrder(w, d0)));
       for (const g of got) counts[g] = (counts[g] || 0) + 1;
     }
     const stored = d0.round.entriesOf(w.rid).length;
-    const after = timeProposal(d0, w);
-    // how long one GET /batch-proposal takes, as a leader asks it every 500 ms
     const k = Math.floor(testNow() / d0.orderBook.intervalMs);
-    const t0 = Date.now();
-    const pr = await fetch(`${base(d0)}/batch-proposal?round=${toHex(w.rid)}&k=${k}`); await pr.arrayBuffer();
-    const httpMs = Date.now() - t0;
-    const perEntryUs = stored ? ((after - before) * 1000) / stored : 0;
-    console.log('  FACTS (q90 outsider-entry-1):', JSON.stringify({ N, counts, stored, proposalMsBefore: before.toFixed(2), proposalMsAfter: after.toFixed(2), httpMs,
-      perLocklessOrderUs: perEntryUs.toFixed(1), lockless_orders_for_one_500ms_batch: perEntryUs ? Math.round(500000 / perEntryUs) : null }));
+    const work = await measureProposalWork(d0, async () => {
+      const pr = await fetch(`${base(d0)}/batch-proposal?round=${toHex(w.rid)}&k=${k}`, { headers: PROBE });
+      return { status: pr.status, body: await pr.json() };
+    });
+    console.log('  FACTS (q90 outsider-entry-1):', JSON.stringify({
+      N, counts, stored, status: work.result.status, orders: work.result.body.orders?.length ?? null,
+      entriesQueries: work.entriesQueries, rowsReturned: work.rowsReturned, lockReads: work.lockReads,
+    }));
     assert.ok(stored >= N * 0.9, `the stranger's lockless orders were not taken: ${JSON.stringify(counts)}`);
-    assert.ok(after < before + 5, `one batch proposal took ${after.toFixed(1)} ms with ${stored} lockless orders held (${before.toFixed(1)} ms before): every proposal decodes each of them and reads its locks again`);
+    assert.equal(work.result.status, 200, `GET /batch-proposal returned ${work.result.status}`);
+    assert.equal(work.result.body.orders.length, 0, 'lockless orders entered the batch proposal');
+    assert.ok(work.entriesQueries >= 1, 'GET /batch-proposal did not read entries');
+    assert.ok(work.rowsReturned < 50, `GET /batch-proposal read ${work.rowsReturned} rows with ${stored} lockless orders held`);
+    assert.equal(work.lockReads, 0, `GET /batch-proposal read ${work.lockReads} locks with ${stored} lockless orders held`);
   } finally { await w.close(); }
 });

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5082: keepServedFileProof writes the relay copy, the tuple and the proof row in one commit, and a tuple first kept as
 // recorded only stands for the slash once a later judgement finds it slashable.
 import { test } from 'node:test';
@@ -10,7 +12,7 @@ const b32 = (n) => new Uint8Array(32).fill(n);
 const round = () => new Round(openStore(':memory:'), () => 1_790_000_000_000, { plugins: HOSTED });
 const count = (db, table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
 const keep = (r, over = {}) => r.keepServedFileProof({ tupleSig: 'cd'.repeat(64), nodePubkey: b32(2), proofId: b32(3), bytes: Uint8Array.from([7, 8, 9]),
-  signedMs: 1, slashable: false, paid: false, ...over });
+  signedMs: 1, slashable: false, ...over });
 
 test('#5082 the relay copy is kept with the proof row, and rolls back with it', () => {
   const r = round();

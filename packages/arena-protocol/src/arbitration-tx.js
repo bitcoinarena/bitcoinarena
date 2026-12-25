@@ -25,29 +25,34 @@ import { compareBytes, joinBytes } from './bytes.js';
 /** Below this a P2TR output is dust to Bitcoin Core's relay policy (330 sat). */
 export const P2TR_DUST_SATS = 330n;
 
-const cat = joinBytes;
-const u32be = (n) => Uint8Array.from([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
-const compare32 = compareBytes;
+const catArb = joinBytes;
+const u32beArb = (n) => Uint8Array.from([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
+const compare32Arb = compareBytes;
 
 /** Step 4's output: OP_RETURN of the proof id, the slash height (u32 big-endian) and the hint - at most 80 bytes. */
 export function arbitrationCommitment(proofId, slashHeight, hint = new Uint8Array(0)) {
   if (!(proofId instanceof Uint8Array) || proofId.length !== 32) throw new TypeError('a slash commits to a 32-byte proof id');
   if (!Number.isInteger(slashHeight) || slashHeight < 0 || slashHeight >= 500000000)
     throw new RangeError('a slash height is a block height (nLockTime below 500000000)');
-  const payload = cat(proofId, u32be(slashHeight), hint);
+  const payload = catArb(proofId, u32beArb(slashHeight), hint);
   if (payload.length > 80) throw new RangeError('an OP_RETURN carries at most 80 bytes');
-  return { value: 0n, script: cat(Uint8Array.from([0x6a]), compactSize(payload.length), payload) };
+  return { value: 0n, script: catArb(Uint8Array.from([0x6a]), compactSize(payload.length), payload) };
 }
 
 /** And the reading of it: the proof id, the slash height and the hint a transaction's outputs commit to, or null. */
 export function arbitrationCommitmentIn(outputs) {
+  for (const c of arbitrationCommitmentsIn(outputs)) return c;
+  return null;
+}
+
+/** Every output that reads as such a commitment, in output order (kanban #5084: the one shape parser census.js shares). */
+export function* arbitrationCommitmentsIn(outputs) {
   for (const o of outputs || []) {
     const s = o.script;
     if (!s || s[0] !== 0x6a || s.length < 2 + 36 || s[1] < 36 || s.length !== 2 + s[1]) continue;
     const b = s.subarray(2);
-    return { proofId: b.subarray(0, 32), slashHeight: ((b[32] << 24) | (b[33] << 16) | (b[34] << 8) | b[35]) >>> 0, hint: b.subarray(36) };
+    yield { proofId: b.subarray(0, 32), slashHeight: ((b[32] << 24) | (b[33] << 16) | (b[34] << 8) | b[35]) >>> 0, hint: b.subarray(36) };
   }
-  return null;
 }
 
 /**
@@ -62,8 +67,8 @@ export function escrowOutput({ arbitrationKeys, k }, { tweakPoint, combine }) {
   const internalKey = agg.key;
   const tweaked = tweakPoint(internalKey, tapTweak(internalKey, leaf));
   // ONE LEAF: the control block is the leaf version with the output key's parity, and the internal key - no path.
-  const controlBlock = cat(Uint8Array.from([0xc0 | tweaked.parity]), internalKey);
-  return { script: cat(Uint8Array.from([0x51, 0x20]), tweaked.outputKey), outputKey: tweaked.outputKey, internalKey, leafScript: script, leaf, controlBlock };
+  const controlBlock = catArb(Uint8Array.from([0xc0 | tweaked.parity]), internalKey);
+  return { script: catArb(Uint8Array.from([0x51, 0x20]), tweaked.outputKey), outputKey: tweaked.outputKey, internalKey, leafScript: script, leaf, controlBlock };
 }
 
 /**
@@ -166,7 +171,7 @@ export function arbitrationSighash(built, leaf) {
  * handed to a node that refuses it later.
  */
 export function arbitrationWitness({ arbitrationKeys, k, signatures, controlBlock }) {
-  const sorted = [...arbitrationKeys].sort(compare32);
+  const sorted = [...arbitrationKeys].sort(compare32Arb);
   const items = sorted.map((key) => signatures.get(toHex(key)) || new Uint8Array(0));
   const signed = items.filter((x) => x.length).length;
   if (signed < k) return { ok: false, why: `${signed} of the ${k} arbitration signatures the slash leaf needs` };

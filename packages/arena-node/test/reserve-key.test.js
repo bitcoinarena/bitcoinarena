@@ -15,6 +15,7 @@ import { signShare340, aggregate340 } from '../../arena-protocol/src/frost-bip34
 import { nonceGenerate } from '../../arena-protocol/src/frost.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { HOSTED } from './plugins/hosted.js';
+import { untilEverySeatHolds } from './lock-round-fixture.js';
 
 const curve = { ...feldmanGroup, tweakPoint };
 const rand = (n) => new Uint8Array(randomBytes(n));
@@ -28,7 +29,7 @@ test('seven guardian seats make a 5-of-7 reserve key: five sign, four do not, al
   try {
     const members = sortKeys(nodes.map((n) => n.round.pubkey));
     const peersOf = (n) => nodes.filter((o) => o !== n).map((o) => `http://127.0.0.1:${o.port}`);
-    for (let pass = 0; pass < 2; pass++) for (const n of nodes) await n.reserves.make(toHex(FED), members, peersOf(n));
+    await untilEverySeatHolds(nodes, (n) => n.reserves.dkgOf(toHex(FED)).signerNodeFor(members), async () => { for (const n of nodes) await n.reserves.make(toHex(FED), members, peersOf(n)); }, 'their federation\'s reserve key');
     const held = nodes.map((n) => n.reserves.dkgOf(toHex(FED)).signerNodeFor(members));
     for (const h of held) assert.equal(h.ok, true, h.why);
     const key = held[0].pool.groupPublicKey;
@@ -47,7 +48,7 @@ test('seven guardian seats make a 5-of-7 reserve key: five sign, four do not, al
 
     // the round DKG over the same seven makes another key: the reserve epoch is its own
     assert.notEqual(toHex(reserveEpochId(FED, members)), toHex(epochId(members)));
-    for (let pass = 0; pass < 2; pass++) for (const n of nodes) await n.dkg.run(members, peersOf(n));
+    await untilEverySeatHolds(nodes, (n) => n.dkg.signerNodeFor(members), async () => { for (const n of nodes) await n.dkg.run(members, peersOf(n)); }, 'the round\'s claim key');
     const roundKey = nodes[0].dkg.signerNodeFor(members);
     assert.equal(roundKey.ok, true, roundKey.why);
     assert.notEqual(toHex(roundKey.pool.groupPublicKey), toHex(key), 'not the round committee\'s key');
@@ -103,7 +104,7 @@ test('the federation threshold: 7 of 10, 5 of 7, 3 of 4; ten guardian seats make
   try {
     const members = sortKeys(nodes.map((n) => n.round.pubkey));
     const peersOf = (n) => nodes.filter((o) => o !== n).map((o) => `http://127.0.0.1:${o.port}`);
-    for (let pass = 0; pass < 2; pass++) for (const n of nodes) await n.reserves.make(toHex(FED), members, peersOf(n));
+    await untilEverySeatHolds(nodes, (n) => n.reserves.dkgOf(toHex(FED)).signerNodeFor(members), async () => { for (const n of nodes) await n.reserves.make(toHex(FED), members, peersOf(n)); }, 'their federation\'s reserve key');
     const held = nodes.map((n) => n.reserves.dkgOf(toHex(FED)).signerNodeFor(members));
     for (const h of held) assert.equal(h.ok, true, h.why);
     const key = held[0].pool.groupPublicKey;

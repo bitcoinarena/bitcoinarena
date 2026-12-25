@@ -54,14 +54,18 @@ def openapi():
         if b and m != 'get':
             op['requestBody'] = {'required': bool(b.get('required', True)), 'description': b.get('description', ''),
                                  'content': {b.get('contentType') or 'application/octet-stream': {'schema': {'type': 'string', 'format': 'binary'} if 'octet' in (b.get('contentType') or 'octet') else {}}}}
+        # one response per status (kanban #5415): a status listed more than once (other reasons, other media types) keeps
+        # every description, joined, and every content type it is sent with
         resp = {}
         for r in e.get('responses') or [{'status': '200', 'description': e['returns']}]:
             st = str(r.get('status', '200'))
-            if st in resp: continue
-            x = {'description': r.get('description') or ''}
+            x = resp.setdefault(st, {'description': ''})
+            d = r.get('description') or ''
+            if d and d not in x['description'].split('\n\n'):
+                x['description'] = (x['description'] + '\n\n' + d) if x['description'] else d
             ct = r.get('contentType')
-            if ct: x['content'] = {ct: {'schema': {'type': 'string', 'format': 'binary'}} if 'octet' in ct else {}}
-            resp[st] = x
+            if ct and ct not in x.get('content', {}):
+                x.setdefault('content', {})[ct] = {'schema': {'type': 'string', 'format': 'binary'}} if 'octet' in ct else {}
         op['responses'] = resp
         if need == 'token': op['security'] = [{'operatorToken': []}]
         if e.get('changesState'): op['x-changes-state'] = True

@@ -25,8 +25,11 @@ import { MIN_ENTRY_WINDOW_MS } from '../../arena-protocol/src/constants.js';
 // the claim key's lead before a paying round's entry close (ruling #4055 (5): 30 s) and 30 s for the members' runs themselves - seven members'
 // runs took over 10 s in a full parallel run (load 39 on the test machine, h2h-lock-set-2561)
 const KEY_LEAD_MS = DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 30000;
-// the most a paying round whose key is still to be made starts after its entry close: its DKG deadline (start - 90 s) is then 60 s before the close
+// the most a future round starts after its entry close: for a key still to be made, its DKG deadline (start - 90 s) is then 60 s before the close
 const START_AFTER_CLOSE_MS = 30000;
+// the least time a later round whose key is already held keeps from now to its entry close (kanban #5829); 20 s keeps three back-to-back
+// head-to-head closes inside MATCH_CONTINUE_MS (60 s)
+const HELD_CLOSE_LEAD_MS = 20000;
 import { resultFinality } from '../src/finality.js';
 import { PROVISIONALLY_FINAL } from '../../arena-protocol/src/objection.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
@@ -46,6 +49,7 @@ import { entryFeeMsat, entryFeeBpsOf } from '../../arena-protocol/src/fee.js';
 import { pluginForRound } from '../src/plugins.js';
 import { refundKeyOf, lockFieldsToJson } from '../../arena-protocol/src/stake-lock.js';
 import { toHex, sha256 } from '../../arena-protocol/src/hash.js';
+import { proposalDigest } from '../src/order-batch.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { HOSTED } from './plugins/hosted.js';
 import { splitDonation, donationSetPaysKeys } from '../../arena-protocol/src/donation.js';
@@ -98,9 +102,9 @@ export const curve = { ...feldmanGroup, tweakPoint };
 
 // `n`: THE ROUND'S SIGNER NODES - 2 (a 2-of-2), or 7 (5 of 7, receiptsNeeded); `a` and `b` are the first two.
 // `round`: fields of the round's contract over the fixture's (another game's id, core, config and run length).
-// `alignCloseMs`: the round shifted forward so its entry close lands on that period's grid (a market's own clock);
+// `alignCloseMs`: the round shifted forward so its entry close lands on that period's grid (a market's own clock), `closeResidueMs` after it;
 // `stakeExpiryFor(contract)`: the round's own lock span (lock-expiry.js), from its final times
-export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPort(), serveOpts = {}, n = 2, endMs = testNow() + 3000, round = {}, alignCloseMs = null, stakeExpiryFor = null } = {}) {
+export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPort(), serveOpts = {}, n = 2, endMs = testNow() + 3000, round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null, leadMs = null } = {}) {
   const address = lnurl(port);
   // A CHAIN THAT BONDS THE ROUND'S TWO SIGNER NODES (RULED 2026-09-25: a paying round opens only on a node that reads the
   // chain). Both signer nodes are running daemons, so the round's claim key is their own live DKG, as before.
@@ -114,13 +118,15 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
   // since 38abec6c5 (#2688) every node starts its own sandboxed cores - seven of them take 6-7 s on an idle machine and far more in a
   // full parallel run, which ate a 4 s or even a 40 s lead and closed the entries before the first handout. The time the nodes took
   // to start is added to `endMs` of a round of more than two nodes; the round's own times (w.c) and `w.endMs` are the ones to skip to.
-  // A 2-of-2 round keeps the caller's end: its two nodes start in well under its lead, and tests that stand two such rounds on one clock
+  // A 2-of-2 round keeps the caller's end; `countsFrom` below covers a slow start. Tests that stand two such rounds on one clock
   // (hosted-apps) settle the second inside the first's window only at the old times.
+  // `leadMs` counts the end from the nodes standing at any size, for a test whose entries must still be open however slow they start (kanban #7025).
   const booting = testNow();
   // kanban #3919, #5132: a round that fails to open closes its nodes, or their servers hold the test file open
   try {
     for (let i = 0; i < n; i++) { const d = await mk(); d.round.chainView = CLOCK.chainView(); nodes.push(d); }
-    if (endMs !== null && n > 2) endMs += testNow() - booting;
+    if (leadMs !== null) endMs = testNow() + leadMs;
+    else if (endMs !== null && n > 2) endMs += testNow() - booting;
     const [a, b] = nodes;
     for (const d of nodes) {
       const there = nodes.filter((o) => o !== d).map((o) => `http://127.0.0.1:${o.port}`);
@@ -130,7 +136,9 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
     }
     // THE GAMES THE NODES' ADVERTISEMENTS HOST: the games they were handed
     const hostedGames = (serveOpts.plugins || HOSTED).map((p) => p.gameId);
-    return await openLockRound({ a, b, nodes, port, slot, lnurl: address, hostedGames, close }, { minScore, stakeMsat, endMs, round, alignCloseMs, stakeExpiryFor });
+    // the time the caller's `endMs` counts from: before the nodes' start for two of them (they keep the caller's end), after it for more
+    const countsFrom = n > 2 ? testNow() : booting;
+    return await openLockRound({ a, b, nodes, port, slot, lnurl: address, hostedGames, close }, { minScore, stakeMsat, endMs, countsFrom, round, alignCloseMs, closeResidueMs, stakeExpiryFor });
   } catch (e) { try { await close(); } catch { /* the failure is the one to report */ } throw e; }
 }
 
@@ -138,7 +146,7 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
 // landed after the members' last run had returned, and the test's first step met "this node has no share of that committee's key yet".
 // `run` runs the members once; it is run, a short pause apart, until `holds(seat)` is ok at every seat, for at most KEY_SHARED_MS.
 const KEY_SHARED_MS = 60000;
-async function untilEverySeatHolds(nodes, holds, run, what) {
+export async function untilEverySeatHolds(nodes, holds, run, what) {
   const short = () => nodes.map((d, i) => [i, holds(d)]).filter(([, h]) => !h.ok).map(([i, h]) => `seat ${i}: ${h.why}`);
   const stop = Date.now() + KEY_SHARED_MS;
   for (let first = true; short().length && Date.now() < stop; first = false) { if (!first) await wait(100); await run(); }
@@ -150,7 +158,7 @@ async function untilEverySeatHolds(nodes, holds, run, what) {
  * `on` is what lockRound stood - its nodes, lock port, chain slot and address - and the round is built, bonded, opened and
  * keyed on them as lockRound's first. Answers the same object lockRound does, for this round.
  */
-export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow() + 3000, round = {}, alignCloseMs = null, stakeExpiryFor = null } = {}) {
+export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow() + 3000, countsFrom = testNow(), round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null } = {}) {
   const { nodes, slot } = on;
   const [a] = nodes;
   const n = nodes.length;
@@ -166,34 +174,38 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
   // and attest no key for it ("this signer node holds no claim key for that round"). The fixtures' rounds close their entries a few seconds
   // after they are built - a lead the ruling leaves no room for - so a paying round is moved later by what it lacks: a key still to be made
   // (just below) forms at least KEY_LEAD_MS before its entry close, a key the committee already holds (a second round on the same nodes)
-  // formed 30 s before it. Every interval of the round is kept; `endMs` (w.endMs) moves with it. Not moved: a test that already gives that
+  // formed 30 s before it and keeps at least HELD_CLOSE_LEAD_MS (20 s) from now to its entry close (kanban #5829). Every interval of the
+  // round is kept; `endMs` (w.endMs) moves with it. Not moved: a test that already gives that
   // lead, a round in 1970 (`endMs: null`), and a round whose entries closed before it was built (the fixture's default) - such a round is
-  // never VOID for its key (server.js claimKeyVoid), and its tests post entries at once.
+  // never VOID for its key (server.js claimKeyVoid), and its tests post entries at once. CLOSED BEFORE IT WAS BUILT means a close before
+  // `countsFrom` (kanban #7579): a close after it that the nodes' start has passed was meant to be open, and is moved like any other - left
+  // alone, a slow start of two nodes (more than the 4 s some callers lead by) built the round closed and its first handout was refused.
   // RULED #4454 (comment 13606): a round of protocol 40+ runs the #4095 attempt clock with no date read, free rounds too (ruling #4055 (5)
   // names no stake) - its key forms only in an attempt whose whole window ends 30 s before the entry close, so a free 40 round whose key is
   // still to be made gets the same room below as a paying one (before #4454 the 1.9 date, 2026-12-14, kept the clock off for it).
   const clocked = (d) => d.stakeMsat > 0n || attemptClockRules(Number(d.entryCloseMs), undefined, d.protocolVersion ?? null);
-  if (endMs !== null && clocked(drafted) && drafted.entryCloseMs > BigInt(testNow())) {
+  if (endMs !== null && clocked(drafted) && drafted.entryCloseMs > BigInt(countsFrom)) {
     const held = a.dkg.signerNodeFor(drafted.nodes).ok;
     if (drafted.stakeMsat > 0n) {
       const formedAt = held ? a.dkg.formedAtMs(drafted.nodes) : testNow() + KEY_LEAD_MS - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
-      const lacking = formedAt === null ? 0n : BigInt(formedAt + DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 1) - drafted.entryCloseMs;
+      const from = Math.max(formedAt === null ? 0 : formedAt + DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 1, testNow() + HELD_CLOSE_LEAD_MS);
+      const lacking = BigInt(from) - drafted.entryCloseMs;
       if (lacking > 0n) { endMs = Number(BigInt(endMs) + lacking); drafted = presentDay(first, endMs); }
     }
-    // AND ITS KEY CAN FORM IN TIME (kanban #3919): no attempt is signed before the DKG deadline, the seating close + 30 s = start - 90 s
+    // AND ITS KEY CAN FORM IN TIME (kanban #3919, #5829): no attempt is signed before the DKG deadline, the seating close + 30 s = start - 90 s
     // (server.js claimKeyTiming), nor from 30 s before the entry close. The template closes the entries 58.5 s before the start, which
-    // leaves the members 1.5 s between the two - at load 30 on the test machine their runs took longer and the key never stood. A round whose key
-    // is still to be made starts at most 30 s after its close here (the deadline 60 s before the close), and its committee time stays the
-    // protocol's 60 s (MIN_ENTRY_WINDOW_MS) before the start - its entries open earlier; its end follows the start.
+    // leaves only 1.5 s between committee time and entry close - under load a handout or key run misses it even when the key is already held.
+    // Every round whose entries are still to come starts at most 30 s after its close here, and its committee time stays the protocol's 60 s
+    // (MIN_ENTRY_WINDOW_MS) before the start - its entries open earlier; its end follows the start.
     const roomy = drafted.entryCloseMs + BigInt(START_AFTER_CLOSE_MS);
-    if (!held && drafted.startTimeMs > roomy) {
+    if (drafted.startTimeMs > roomy) {
       const committee = drafted.committeeTimeMs < roomy - MIN_ENTRY_WINDOW_MS ? drafted.committeeTimeMs : roomy - MIN_ENTRY_WINDOW_MS;
       drafted = { ...drafted, startTimeMs: roomy, committeeTimeMs: committee };
       endMs = Number(roundEndMs(drafted));
     }
   }
   if (alignCloseMs) {
-    const p = BigInt(alignCloseMs), off = drafted.entryCloseMs % p, shift = off === 0n ? 0n : p - off;
+    const p = BigInt(alignCloseMs), off = (((drafted.entryCloseMs - BigInt(closeResidueMs)) % p) + p) % p, shift = off === 0n ? 0n : p - off;
     drafted = { ...drafted, committeeTimeMs: drafted.committeeTimeMs + shift, startTimeMs: drafted.startTimeMs + shift, entryCloseMs: drafted.entryCloseMs + shift };
   }
   if (stakeExpiryFor) drafted = { ...drafted, stakeExpiryBlocks: stakeExpiryFor(drafted) };
@@ -254,6 +266,8 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
 // `donation`: { msat, target } - the entry donates `msat`, split over `target` (one set, or a round's { network, game }; kanban
 //) into one payout contract per share above 0 msat, each held by the federation at an outpoint the entry names.
 // `pick`: the outcome an entry into an attested round backs (§0A.7a) - such an entry plays no run, so pass noMarks.
+// `below`: an entry id this entry's must sort under (#2477: the lowest id owns the player key) - its stake outpoint is drawn again until it does,
+// before anything reaches a seat.
 // `hidden`: { move, salt } - an entry into a head-to-head round names H(round || session key || move || salt); such
 // an entry plays no run either (noMarks), and reveals after entry close (POST /reveal).
 // THE ROUND'S GAME'S ENTRY FEE: a market's node fee and donation together (1 % by default, both in the fee lock
@@ -265,7 +279,7 @@ const reservesOf = (w) => { const f = pluginForRound(w.c, (w.a || w.nodes[0]).ro
 // outputs are split over when the test names no `donation.target`
 const donationTargetOf = (w) => { const d = (w.a || w.nodes[0]); const t = d.settlements && d.settlements.donationTargetFor ? d.settlements.donationTargetFor(w.c) : null; return t && t.ok ? t.target : null; };
 // `order`: { price (PRICE_SCALE units), expiryMs } - a market order: the entry buys `pick` at that limit
-export async function lockAndPlay(w, who, { session: fixedSession = null, feeLock = true, feeFirst = false, address = false, noMarks = false, fork = null, staleMarks = 1, game = null, donation = null, pick = undefined, hidden = null, order = null, only = null, unreached = [], expirySpan = null, frontendPk = null, lockHeaders = null, lockFirst = true, lockClaim = true, stakeHeld = true, sessionPub = null, proof = 'sign', commit = null } = {}) {
+export async function lockAndPlay(w, who, { session: fixedSession = null, feeLock = true, feeFirst = false, address = false, noMarks = false, fork = null, staleMarks = 1, game = null, donation = null, pick = undefined, hidden = null, order = null, only = null, unreached = [], expirySpan = null, frontendPk = null, lockHeaders = null, lockFirst = true, lockClaim = true, stakeHeld = true, sessionPub = null, proof = 'sign', commit = null, below = null } = {}) {
   const session = fixedSession || ed25519.utils.randomSecretKey();   // `session`: a fixed session key, for a test that enters twice with one (kanban #1479)
   const preimage = secretScalar();
   const e = rand(32);
@@ -322,7 +336,12 @@ export async function lockAndPlay(w, who, { session: fixedSession = null, feeLoc
     reserved = { outpoint: reserveOutpoint, recipientPk: w.reserveKey, amountMsat: reserves.reservesMsat };
     entry.reserveOutpoint = reserveOutpoint;
   }
-  const eid = entryId(entry);
+  let eid = entryId(entry);
+  if (below) {
+    const under = () => Buffer.compare(Buffer.from(eid), Buffer.from(below)) < 0;
+    for (let i = 0; i < 1e6 && !under(); i++) { outpoint.txid = rand(32); eid = entryId(entry); }
+    assert.ok(under(), 'no entry id under the one given');
+  }
   // THE LOCK SPAN: the round's own when it names more than the ruled 144 (a market's, - as the page locks for
   // round.stakeExpiryBlocks), else the fixture's 200 as before; `expirySpan` a test's own (a lock made at the old 144)
   const span = expirySpan ?? (w.c.stakeExpiryBlocks > 144 ? w.c.stakeExpiryBlocks : 200);
@@ -485,6 +504,12 @@ export const proposerOf = (w) => {
   const first = askerOrder(w.rid, nodes.map((d) => d.round.pubkey)).order[0];
   return nodes.find((d) => toHex(d.round.pubkey) === toHex(first));
 };
+/**
+ * The signed proposals a leader carries with batch k's set (RULED #4361 (b)): every seat naming `orders`, signed with its own key. A set a test
+ * hands out by hand carries them as lead() does, so a seat that missed it can sign it late (RULED #5533 (a): without them it answers "not yet").
+ */
+export const proposalsFor = (w, k, orders) => w.nodes.map((d) => ({ seat: toHex(d.round.pubkey), orders,
+  signature: toHex(schnorr.sign(proposalDigest(w.rid, k, orders), d.round.identity.secret)) }));
 export const standing = async (d, w) => (await fetch(`http://127.0.0.1:${d.port}/lock-settlement?round=${toHex(w.rid)}`)).json();
 // CLOSE, AND - THE REPLAYS DONE, EVERY RESULT HELD INSIDE THE WINDOW - SKIP THE FIXTURES' CLOCK PAST final_after (the round's
 // end + 600 s + 5 s), where a seat decides the window and may sign FINAL. `window: false` stays inside the window.
