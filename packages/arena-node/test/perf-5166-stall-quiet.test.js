@@ -7,6 +7,9 @@
 // stage is noted or past. A settled round whose settlement goes back (a lock row replaced) or that gets a new settlement pass is read again.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../src/store.js';
 import { stallBook } from '../src/stall-book.js';
@@ -37,8 +40,8 @@ function contractAt(moment, atMs, { version = 26, salt = 0 } = {}) {
 }
 
 /** One seat's world: a real store, the round's methods the stall book reads, every contract read counted by round. */
-function worldOf(rounds) {
-  const db = openStore();
+function worldOf(rounds, { path } = {}) {
+  const db = openStore(path);
   db.exec('PRAGMA foreign_keys = OFF');
   const bytes = new Map(), member = new Map(), reads = new Map();
   for (const r of rounds) { bytes.set(r.hex, encodeRoundContract(r.c)); member.set(r.hex, r.member !== false); }
@@ -208,7 +211,7 @@ test('#5166 the tick\'s source reads go by index, the round id inside it', () =>
   stallBook({ round: { db, pubkey: keyOf(ME) }, presence: null, verify, sign: () => new Uint8Array(64) });
   // the tick's own reads (stall-book.js tick), as they run
   const p = [["SELECT round_id FROM no_quorum WHERE outcome = 'VOID' AND decided_ms > ?"], ['SELECT round_id FROM settle_passes WHERE made_ms > ?'],
-    ['SELECT round_id FROM final_sigs WHERE seen_ms > ?'], ['SELECT round_id FROM hosting_probes WHERE last_ms > ?']]
+    ['SELECT round_id FROM final_sigs WHERE seen_ms > ?'], ['SELECT round_id, last_ms FROM hosting_probes WHERE last_ms > ? ORDER BY last_ms']]
     .map(([sql]) => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(1).map((r) => r.detail).join(' ')).join(' | ');
   assert.match(p, /SEARCH no_quorum USING COVERING INDEX no_quorum_void_by_decided/, p);
   assert.match(p, /SEARCH settle_passes USING COVERING INDEX settle_passes_by_made/, p);
@@ -217,10 +220,160 @@ test('#5166 the tick\'s source reads go by index, the round id inside it', () =>
   assert.doesNotMatch(p, /SCAN (no_quorum|settle_passes|hosting_probes|final_sigs)/, p);
 });
 
+/** Counts the rows the store answers from hosting_probes, to whoever asks. */
+function probeRowsRead(db) {
+  const read = { rows: 0 }, prepare = db.prepare;
+  db.prepare = (sql) => {
+    const st = prepare(sql);
+    if (!/FROM hosting_probes/.test(sql)) return st;
+    return { run: (...a) => st.run(...a), get: (...a) => { const r = st.get(...a); read.rows += r ? 1 : 0; return r; }, all: (...a) => { const r = st.all(...a); read.rows += r.length; return r; } };
+  };
+  return read;
+}
+
+test('10WH the tick does not read the probes of its quiet rounds again: only those of a round probed since the last pass', async () => {
+  const rounds = Array.from({ length: 200 }, (_, i) => R(contractAt('entryClose', P0 - 2 * DAY + i * MIN, { version: 41, salt: i })));
+  const w = worldOf(rounds);
+  for (const r of rounds) for (const s of [0x22, 0x23]) w.book.probed(r.rid, hexOf(s), true, Number(r.c.entryCloseMs) - MIN);
+  const read = probeRowsRead(w.db);
+  await w.book.tick(at(0));
+  assert.ok(read.rows >= 400, `the first pass reads the table: ${read.rows} rows`);
+  assert.equal(w.book.quietCount(), 200);
+  read.rows = 0;
+  await w.book.tick(at(1));
+  assert.equal(read.rows, 0, 'nothing probed since');
+  w.book.probed(rounds[7].rid, hexOf(0x22), true, at(1));
+  read.rows = 0;
+  await w.book.tick(at(2));
+  assert.equal(read.rows, 1, 'the one round probed');
+  assert.equal(w.book.quietCount(), 200, 'and every round still kept');
+});
+
+test('10WH a probe row deleted, updated in place, late with an old time, past the 7 days or back inside them: the pass reads the round as the table holds it', async () => {
+  // a round this seat does not sit in is never quiet: it is read exactly while it is in one of the tick's sources
+  const r = R(contractAt('entryClose', P0 - DAY, { version: 41 }), { member: false });
+  const w = worldOf([r]);
+  const read = async (now) => { const n = w.reads.get(r.hex) || 0; await w.book.tick(now); return (w.reads.get(r.hex) || 0) - n; };
+  const probe = (ms) => w.book.probed(r.rid, hexOf(0x22), true, ms);
+  const drop = () => w.db.prepare('DELETE FROM hosting_probes WHERE round_id = ?').run(Buffer.from(r.rid));
+  probe(at(0));
+  assert.equal(await read(at(0)), 1, 'probed: read');
+  assert.equal(await read(at(1)), 1, 'and again, unwritten since');
+  drop();
+  assert.equal(await read(at(2)), 0, 'its rows deleted');
+  probe(at(3) - 8 * DAY);
+  assert.equal(await read(at(3)), 0, 'a row that arrives with an old time');
+  probe(at(4));                                                          // the same node: the row is updated in place
+  assert.equal(await read(at(4)), 1, 'updated in place');
+  assert.equal(await read(at(4) + 7 * DAY), 0, 'past the 7 days');
+  assert.equal(await read(at(5)), 1, 'the clock went back: inside them again');
+  drop();
+  assert.equal(await read(at(6)), 0);
+});
+
+test('10WH a round probed once, or by its newest probe alone inside the 7 days, is read', async () => {
+  const world = () => {
+    const r = R(contractAt('entryClose', P0 - DAY, { version: 41 }), { member: false }), w = worldOf([r]);
+    return { read: async (now) => { const n = w.reads.get(r.hex) || 0; await w.book.tick(now); return (w.reads.get(r.hex) || 0) - n; }, probe: (seat, ms) => w.book.probed(r.rid, hexOf(seat), true, ms) };
+  };
+  let w = world();
+  assert.equal(await w.read(at(0)), 0);
+  w.probe(0x22, at(0));
+  assert.equal(await w.read(at(1)), 1, 'a first probe after a pass');
+  // one node's probe leaves the 7 days, the other's stays
+  for (const from of ['the marks', 'the whole read']) {
+    w = world();
+    await w.read(at(1));
+    w.probe(0x22, at(0) - 7 * DAY + 60 * MIN); w.probe(0x23, at(0));
+    assert.equal(await w.read(at(2)), 1);
+    if (from === 'the whole read') assert.equal(await w.read(at(1)), 1, 'the clock went back: the table is read again');
+    assert.equal(await w.read(at(120)), 1, from);
+  }
+});
+
+test('10WH a probe of another connection, or one rolled back after a pass inside its transaction, is seen as the table holds it', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'blwp-5166-')), 'seat.db');
+  const r = R(contractAt('entryClose', P0 - DAY, { version: 41 }), { member: false }), w = worldOf([r], { path: file });
+  const read = async (now) => { const n = w.reads.get(r.hex) || 0; await w.book.tick(now); return (w.reads.get(r.hex) || 0) - n; };
+  assert.equal(await read(at(0)), 0);
+  const other = openStore(file);
+  other.prepare('INSERT INTO hosting_probes (round_id, node, tries, misses, last_ms) VALUES (?, ?, 1, 0, ?)').run(Buffer.from(r.rid), hexOf(0x22), at(1));
+  assert.equal(await read(at(1)), 1, 'written by another connection');
+  other.exec('DELETE FROM hosting_probes'); other.close();
+  assert.equal(await read(at(2)), 0);
+  w.db.exec('BEGIN');
+  w.book.probed(r.rid, hexOf(0x22), true, at(3));
+  assert.equal(await read(at(3)), 1);
+  w.db.exec('ROLLBACK');
+  assert.equal(await read(at(4)), 0, 'rolled back');
+});
+
+/** A small seeded generator (mulberry32): the same steps every run. */
+function seeded(seed) {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6d2b79f5) >>> 0; let t = Math.imul(a ^ (a >>> 15), a | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
+test('10WH random writes, deletes, restarts and clock steps: the book signs what the 7-day sweep signs, pass by pass', async () => {
+  const rnd = seeded(5824), int = (n) => Math.floor(rnd() * n), pick = (a) => a[int(a.length)];
+  // half the rounds cross a moment during the run, the rest lie in the eight days before it
+  const rounds = Array.from({ length: 45 }, (_, i) => {
+    const due = i % 2 === 0 ? P0 + int(500 * MIN) : P0 - int(8 * DAY);
+    const c = contractAt(pick(['ownFinal', 'entriesDue', 'entryClose', 'settleDue']), due, { version: pick([20, 26, 41, 41]), salt: i });
+    return R(c, { member: i % 9 !== 8, due });
+  });
+  const before = worldOf(rounds), after = worldOf(rounds);
+  let oldTick = oldTicker(before), book = after.book, now = P0, entry = 0;
+  const signed = new Set();
+  for (let step = 0; step < 100; step++) {
+    for (let n = int(4); n > 0; n--) {
+      const soon = rounds.filter((x) => x.due > now && x.due < now + 30 * MIN), r = soon.length && rnd() < 0.6 ? pick(soon) : pick(rounds);
+      const kind = int(8), seat = pick(SEATS), made = now - (rnd() < 0.2 ? int(8 * DAY) : int(MIN));
+      const silent = SEATS.filter((s) => s !== ME && rnd() < 0.2), state = pick(['ACCEPTED', 'SUBMITTING']), id = new Uint8Array(32);
+      id[0] = ++entry & 255; id[1] = entry >> 8;
+      const prune = kind === 7 && rnd() < 0.2, answered = rnd() < 0.3;
+      for (const w of [before, after]) {
+        const rows = (t) => w.db.prepare(`DELETE FROM ${t} WHERE round_id = ?`).run(Buffer.from(r.rid));
+        if (kind <= 1) { w.book.probed(r.rid, hexOf(seat), answered, made); w.book.probed(r.rid, hexOf(seat), answered, made); }
+        else if (kind === 2) rows('hosting_probes');
+        else if (kind === 3) w.pass(r.rid, silent, made);
+        else if (kind === 4) w.lock(r.rid, state, made);
+        else if (kind === 5) w.voidWith(r.rid, id, [ME, seat === ME ? 0x22 : seat], made, made);
+        else if (kind === 6) w.finalSig(r.rid, id, ME, made);
+        else if (prune) {                                          // the round and its rows gone
+          for (const t of ['hosting_probes', 'settle_passes', 'no_quorum', 'final_sigs']) rows(t);
+          const of = w.round.contractOf;
+          w.round.contractOf = (rid) => (toHex(rid) === r.hex ? null : of(rid));
+        }
+      }
+    }
+    if (rnd() < 0.2) {                                             // written, then rolled back: nothing changed
+      const id = Buffer.from(pick(rounds).rid), kind = int(3);
+      for (const { db } of [before, after]) {
+        db.exec('SAVEPOINT s');
+        if (kind === 0) db.prepare('DELETE FROM hosting_probes WHERE round_id = ?').run(id);
+        else if (kind === 1) db.prepare('UPDATE hosting_probes SET last_ms = ? WHERE round_id = ?').run(now, id);
+        else db.prepare('INSERT OR REPLACE INTO hosting_probes SELECT * FROM hosting_probes WHERE round_id = ?').run(id);
+        if (kind !== 2) db.exec('ROLLBACK TO s');                  // the rows put in place of themselves stay
+        db.exec('RELEASE s');
+      }
+    }
+    if (rnd() < 0.05) {                                            // a restart
+      oldTick = oldTicker(before);
+      book = stallBook({ round: after.round, presence: null, verify, sign: (d) => schnorr.sign(d, secretOf(ME)), stateOf: () => 'PROVISIONALLY_FINAL', settlementPointOf: () => 0 });
+    }
+    const dice = rnd();
+    now += dice < 0.005 ? DAY : dice < 0.08 ? 20 * MIN : dice < 0.12 ? -3 * MIN : MIN;
+    const a = said(oldTick(now)), b = said(await book.tick(now));
+    assert.deepEqual(b, a, `step ${step}: the same notes`);
+    for (const x of a) signed.add(x.split(' ')[1]);
+  }
+  const held = (w) => w.db.prepare('SELECT hex(round_id) AS r, stage FROM stall_noted ORDER BY 1, 2').all().map((x) => `${x.r} ${x.stage}`);
+  assert.deepEqual(held(after), held(before), 'the same stages noted');
+  assert.deepEqual([...signed].sort(), Object.keys(STALL_STAGE).sort(), 'the run signed a note of every stage');
+});
+
 test('kanban #5166 review: the wake triggers stay harmless when the db goes back to a tree without the stall tick change', async () => {
-  const { mkdtempSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
   const file = join(mkdtempSync(join(tmpdir(), 'blwp-5166-')), 'seat.db');
   // this tree: the stall book lays the triggers and the wake table
   const db1 = openStore(file);

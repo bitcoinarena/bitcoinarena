@@ -57,13 +57,19 @@ export function roundsFollower(db, { name, columns, where = '', params = () => [
   };
 }
 
+// the first one among the table's first rows; stops at it
+const AMONG_FIRST_ROWS = 'SELECT n FROM (SELECT rowid AS n, opened_ms FROM rounds ORDER BY rowid LIMIT ?) WHERE opened_ms > ? ORDER BY n LIMIT 1';
+// `+rowid`: from the rounds_by_opened index alone. A bare MIN(rowid) walks the table from its first row up to the answer (kanban #5530)
+const BY_OPENED_INDEX = 'SELECT MIN(+rowid) AS n FROM rounds WHERE opened_ms > ?';
+
 /**
  * The rowid to read after, for a table followed from the rows opened after `openedAfterMs` (kanban #4784): every row with a lower rowid was
- * opened before it, so none of them is read. One read of the rounds_by_opened index - no row of the table itself.
+ * opened before it, so none of them is read. A page of rows from the table's start first: where the answer is among them - a window as long
+ * as the history - it costs less than the index's whole range (kanban #5530).
  */
 export function firstRowidOpenedAfter(db, openedAfterMs) {
   try {
-    const r = db.prepare('SELECT MIN(rowid) AS n FROM rounds WHERE opened_ms > ?').get(openedAfterMs);
+    const r = db.prepare(AMONG_FIRST_ROWS).get(ROUNDS_PAGE, openedAfterMs) ?? db.prepare(BY_OPENED_INDEX).get(openedAfterMs);
     if (r && r.n !== null && r.n !== undefined) return Math.max(0, Number(r.n) - 1);
     // none opened after it: from the last row on
     const m = db.prepare('SELECT MAX(rowid) AS n FROM rounds').get();

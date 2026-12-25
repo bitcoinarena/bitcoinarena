@@ -8,8 +8,12 @@
 // A round's transcript - its `ticks`, `batches` and `checkpoints` - is kept until the latest of its entry close and its close on this
 // seat, plus its objection window W, plus its contract's claim_window_days; after that it is deleted. A contract that names no claim
 // window (no rules block) keeps its transcript: there is no window to end. The round itself, its entries, receipts and results stay.
+//
+// THE ONE EXCEPTION TO §34 (kanban #6134, slash-keep.js): in a round with a slashed bond the transcript of a run a proof of that slash may rest on stays until the round's last escrow is
+// closed, and a slash's fraud proof as long as slash-keep.js says, after a version 2 table for good.
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
+import { slashNeeds } from './slash-keep.js';
 
 export const DAY_MS = 86400000;
 /** How often a seat looks (an hour: the windows are a day long). */
@@ -37,14 +41,17 @@ export function pruneTranscripts({ db, nowMs = Date.now(), keptUntil = (row) => 
   const ids = db.prepare(tables.map((t) => `SELECT round_id FROM ${t} GROUP BY round_id`).join(' UNION ')).all();
   const roundOf = db.prepare('SELECT contract, closed_ms FROM rounds WHERE round_id = ?');
   // kanban #4606: the lag notes of a round (lag_refused_marks) go with its transcript - the marks they guard are gone with it
-  const del = [...tables, 'lag_refused_marks'].filter((t) => present.has(t)).map((t) => db.prepare(`DELETE FROM ${t} WHERE round_id = ?`));
+  const from = [...tables, 'lag_refused_marks'].filter((t) => present.has(t)), del = from.map((t) => db.prepare(`DELETE FROM ${t} WHERE round_id = ?`)), needs = slashNeeds(db);
   const pruned = []; let kept = 0, rows = 0;
   for (const { round_id: rid } of ids) {
     const row = roundOf.get(rid);
     let until = null;
     try { until = row ? keptUntil(row) : null; } catch { until = null; }
     if (until === null || nowMs < until) { kept += 1; continue; }
-    for (const d of del) rows += Number(d.run(rid).changes);
+    const runs = needs.runsOf(rid), had = rows;
+    if (!runs.length) for (const d of del) rows += Number(d.run(rid).changes);
+    else for (const t of from) rows += Number(db.prepare(`DELETE FROM ${t} WHERE round_id = ? AND entry_id NOT IN (${runs.map(() => '?').join()})`).run(rid, ...runs).changes);
+    if (runs.length && rows === had) { kept += 1; continue; }
     pruned.push(Buffer.from(rid).toString('hex'));
   }
   return { pruned, kept, rows };
@@ -75,12 +82,13 @@ export function pruneRelayed({ db, nowMs = Date.now(), keptUntil = (row) => rela
     WHEN LENGTH(bytes) IN (33, 65) THEN (SELECT round_id FROM entries WHERE entry_id = SUBSTR(relayed.bytes, 1, 32))
     WHEN LENGTH(bytes) > 199 AND SUBSTR(bytes, 1, 1) = x'0c' THEN SUBSTR(bytes, 4, 32)
     WHEN LENGTH(bytes) > 206 AND SUBSTR(bytes, 1, 1) = x'43' AND SUBSTR(bytes, 8, 1) = x'0c' THEN SUBSTR(bytes, 11, 32)
-    ELSE round_id END AS rid, kept_until FROM relayed`).all();   // 2.0 (port of #1917): a fraud proof's evidence names its round; else the door's round_id
+    ELSE round_id END AS rid, CASE WHEN LENGTH(bytes) IN (33, 65) THEN SUBSTR(bytes, 1, 32) ELSE entry_id END AS eid, kept_until FROM relayed`).all();   // 2.0 (port of #1917): a fraud proof's evidence names its round; else the door's round_id
   const roundOf = db.prepare('SELECT contract, closed_ms FROM rounds WHERE round_id = ?');
   const del = db.prepare('DELETE FROM relayed WHERE hash = ?');
-  const untilOf = new Map(); let deleted = 0;
+  const untilOf = new Map(), needs = slashNeeds(db); let deleted = 0;
   const lastly = (seenMs) => Number(seenMs || 0) + RELAY_NO_WINDOW_DAYS * DAY_MS;
-  for (const { hash, rid, seen_ms: seenMs, kept_until: keptTill } of rows) {
+  for (const { hash, rid, eid, seen_ms: seenMs, kept_until: keptTill } of rows) {
+    if (needs.proof(hash) || (rid && eid && needs.runsOf(rid).some((x) => Buffer.compare(x, eid) === 0))) continue;
     if (keptTill !== null && keptTill !== undefined && nowMs < Number(keptTill)) continue;   // kanban #4832: a kept federation slash proof stays its audit horizon
     if (!rid) { if (nowMs >= lastly(seenMs)) deleted += Number(del.run(hash).changes); continue; }   // kanban #1917: never kept for good
     const k = Buffer.from(rid).toString('hex');
@@ -115,8 +123,8 @@ export const COMMITTEE_TABLES = Object.freeze(['rounds', 'signer_nodes', 'round_
   // kanban #4931: a peer's SEEN (#3932), this seat's seating moves and lower-list-hash flags (#4891), heartbeats (hb_*) and presence
   // certificates - what the committee wrote about the round, never a mark that anyone used it
   'seat_seen', 'seat_switched', 'seat_moved', 'seat_lower_stands', 'hb_beats', 'hb_heard', 'hb_certs', 'presence_certs',
-  // the seating attempt a round of one is in (kanban #5099)
-  'seat_attempts',
+  // the seating attempt a round of one is in (kanban #5099), and the complete seatings beside the one that stands (kanban #6477)
+  'seat_attempts', 'seat_copies',
   // a loose handout (kanban #4199, audit #4138 q91-longrun-entry-1): POST /handout is free and open, so one stranger's handout kept any round
   // from the prune forever; a handout an entry used or a lock shows marks the round by that entry or lock table, never by itself
   'handouts',
@@ -148,8 +156,9 @@ export function unusedRoundGoesAt(contract, endMs) {
 // AN INDEX OF THE ROUNDS TABLE ITSELF IS NO MARK OF USE (kanban #5867). round_census (store.js, kanban #5836) keeps a row for EVERY round - its
 // census root by the rounds rowid - and names the round in a round_id column, so it counted as a marker table: every round was used and none
 // was pruned any more, and the sweep's read of it (no index of it leads with round_id) was one query answering a row object for each round the
-// seat holds - 966,568 at once on a copy of a seat's store, 7.2 s on the loop; seats at their heap limit died in that call. Its rows stay when
-// their round goes (store.js), so it is no committee table either: the prune neither reads nor deletes it.
+// seat holds - 966,568 at once on a copy of a seat's store, 7.2 s on the loop; seats at their heap limit died in that call. Its rows stay
+// when their round goes and are filtered against rounds by rowid when read (round-census.js, kanban #5831), so it is no committee table
+// either: the prune neither reads nor deletes it.
 export const ROUND_INDEX_TABLES = Object.freeze(['round_census']);
 
 /** The tables that mark a round used: every table with a round_id column outside the committee, seating and transcript tables and the rounds table's own indexes. */

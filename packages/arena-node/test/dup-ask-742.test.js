@@ -5,7 +5,11 @@
 // 10 min). dup-ask.js: the day starting soonest first, a view still being read again in 15 s, a day within 6 h every minute.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextToAsk, askAgainAt, DUP_SOON_ASK_MS, DUP_PENDING_ASK_MS } from '../src/dup-ask.js';
+import { nextToAsk, askAgainAt, seatedSeries, WHOLE_READ_MS, DUP_SOON_ASK_MS, DUP_PENDING_ASK_MS } from '../src/dup-ask.js';
+import { openStore } from '../src/store.js';
+import { encodeRoundContract, decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { contractFor } from './window-fixture.js';
 
 const H = 3600000, ASK = 600000;
 const now = Date.UTC(2026, 9, 29, 23, 0);
@@ -88,4 +92,131 @@ test('#5222 a late posting with a seated round is still kept', async () => {
   const k = dayPostingsKept([{ txid: 'a', role: 'emergency', height: 10, late: true }, { txid: 'b', role: 'emergency', height: 12, late: false }], new Set(['a']));
   assert.equal(k.lead.txid, 'b');
   assert.deepEqual([...k.keep].sort(), ['a', 'b']);
+});
+
+// THE SERIES OF THE SEATED ROUNDS (10WH): the pass read every certificate of the store each minute to learn them
+const BASE = contractFor(Array.from({ length: 7 }, (_, i) => new Uint8Array(32).fill(i + 1)), 0n, ['wss://r.example']);
+/** A round of series `s`; a contract of no series for s = null. */
+function roundOf(s, n) {
+  const c = { ...BASE, entryCloseMs: BASE.entryCloseMs + BigInt(n), ...(s === null ? {} : { seriesId: new Uint8Array(32).fill(s + 1), roundIndex: n }) };
+  return { id: Buffer.from(roundId(c)), bytes: Buffer.from(encodeRoundContract(c)) };
+}
+function seatStore() {
+  const db = openStore();
+  db.exec('PRAGMA foreign_keys = OFF');
+  const tables = () => db.exec('CREATE TABLE IF NOT EXISTS seat_certs (round_id BLOB NOT NULL, role TEXT NOT NULL, cert BLOB NOT NULL, PRIMARY KEY (round_id, role))');
+  const putRound = (r) => db.prepare('INSERT OR IGNORE INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 1, 0)').run(r.id, r.bytes);
+  const dropRound = (r) => db.prepare('DELETE FROM rounds WHERE round_id = ?').run(r.id);
+  const certify = (r, role = 'game') => db.prepare('INSERT OR IGNORE INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(r.id, role, Buffer.alloc(1));
+  const replace = (r) => db.prepare('UPDATE seat_certs SET cert = ? WHERE round_id = ?').run(Buffer.alloc(2), r.id);
+  const prune = (r, role = null) => (role ? db.prepare('DELETE FROM seat_certs WHERE round_id = ? AND role = ?').run(r.id, role) : db.prepare('DELETE FROM seat_certs WHERE round_id = ?').run(r.id));
+  const swap = (r, role) => db.prepare('INSERT OR REPLACE INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(r.id, role, Buffer.alloc(3));
+  return { db, tables, putRound, dropRound, certify, replace, prune, swap };
+}
+
+/** The read as the pass made it before: every certified round, each round's series read once and kept. */
+function readAsBefore(db, of) {
+  const out = new Set();
+  for (const r of db.prepare('SELECT DISTINCT lower(hex(round_id)) AS h FROM seat_certs').all()) {
+    if (!of.has(r.h)) {
+      let c = null; try { const row = db.prepare('SELECT contract FROM rounds WHERE round_id = ?').get(fromHex(r.h)); c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { c = null; }
+      of.set(r.h, c && c.seriesId instanceof Uint8Array ? toHex(c.seriesId) : null);
+    }
+    const sid = of.get(r.h); if (sid) out.add(sid);
+  }
+  return [...out].sort();
+}
+
+test('10WH a later read looks only at the rounds whose certificates were written or deleted since', () => {
+  const w = seatStore(); w.tables();
+  const rounds = Array.from({ length: 300 }, (_, n) => roundOf(n % 5, n));
+  for (const r of rounds) { w.putRound(r); w.certify(r); w.certify(r, 'settlement'); }
+  const read = { rows: 0 }, prepare = w.db.prepare;
+  w.db.prepare = (sql) => {
+    const st = prepare(sql);
+    if (!/FROM seat_certs/.test(sql)) return st;
+    return { run: (...a) => st.run(...a), get: (...a) => { const r = st.get(...a); read.rows += r ? 1 : 0; return r; }, all: (...a) => { const r = st.all(...a); read.rows += r.length; return r; },
+      iterate: function* (...a) { for (const r of st.iterate(...a)) { read.rows += 1; yield r; } } };
+  };
+  const seated = seatedSeries(w.db);
+  const rows = () => { read.rows = 0; seated.read(); return read.rows; };
+  assert.equal(rows(), 300, 'the first read reads every certified round');
+  assert.equal(seated.series.size, 5);
+  assert.equal(rows(), 0, 'nothing written since');
+  w.replace(rounds[3]);
+  assert.equal(rows(), 0, 'a replaced certificate changes no round');
+  const next = roundOf(5, 300); w.putRound(next); w.certify(next);
+  assert.equal(rows(), 1, 'one round certified since');
+  assert.ok(seated.series.has(toHex(new Uint8Array(32).fill(6))));
+  w.prune(next);
+  assert.equal(rows(), 0);
+  assert.equal(seated.series.size, 5, 'its last certificate gone, its series too');
+});
+
+test('10WH a write the triggers never saw is found within the hour', () => {
+  const w = seatStore(); w.tables();
+  let ms = 0;
+  const seated = seatedSeries(w.db, { clock: () => ms });
+  const [kept, unseen] = [roundOf(1, 0), roundOf(2, 1)];
+  for (const r of [kept, unseen]) w.putRound(r);
+  w.certify(kept);
+  seated.read();
+  const names = () => [...seated.series.keys()].sort(), sid = (s) => toHex(new Uint8Array(32).fill(s + 1));
+  w.db.exec('DROP TRIGGER temp.dup_certs_written_insert; DROP TRIGGER temp.dup_certs_written_delete');
+  w.certify(unseen); w.prune(kept);
+  ms = WHOLE_READ_MS - 1; seated.read();
+  assert.deepEqual(names(), [sid(1)]);
+  ms = WHOLE_READ_MS; seated.read();
+  assert.deepEqual(names(), [sid(2)]);
+});
+
+test('10WH a read inside a transaction that is rolled back leaves the later reads right, and the marks are cleared', () => {
+  const sid = (s) => toHex(new Uint8Array(32).fill(s + 1)), [a, b, c] = [roundOf(1, 0), roundOf(2, 1), roundOf(3, 2)];
+  const w = seatStore(); w.tables();
+  for (const r of [a, b, c]) w.putRound(r);
+  const seated = seatedSeries(w.db), names = () => { seated.read(); return [...seated.series.keys()].sort(); };
+  w.certify(a);
+  const undone = (r) => { w.db.exec('BEGIN'); w.certify(r); const seen = names(); w.db.exec('ROLLBACK'); return seen; };
+  assert.deepEqual(undone(b), [sid(1), sid(2)], 'the first read of all');
+  assert.deepEqual(names(), [sid(1)]);
+  assert.deepEqual(undone(b), [sid(1), sid(2)], 'a later one');
+  assert.deepEqual(names(), [sid(1)]);
+  w.certify(c);
+  assert.deepEqual(names(), [sid(1), sid(3)]);
+  assert.equal(w.db.prepare('SELECT count(*) AS n FROM dup_certs_written').get().n, 0);
+});
+
+test('10WH the seated series is the set the whole read gave, through certificates written, replaced, pruned and rolled back, late rounds and restarts', () => {
+  let a = 742; const rnd = () => { a = (a + 0x6d2b79f5) >>> 0; let t = Math.imul(a ^ (a >>> 15), a | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const int = (n) => Math.floor(rnd() * n);
+  const w = seatStore();
+  const rounds = Array.from({ length: 40 }, (_, n) => roundOf(n % 13 === 12 ? null : int(12), n));
+  let seated = seatedSeries(w.db), of = new Map(), sizes = new Set();
+  assert.throws(() => seated.read(), /no such table/, 'no seating table yet');
+  w.tables();
+  for (let step = 0; step < 600; step++) {
+    const undone = rnd() < 0.2;
+    if (undone) w.db.exec(step % 2 ? 'BEGIN' : 'SAVEPOINT s');
+    for (let n = int(4); n > 0; n--) {
+      const r = rounds[int(rounds.length)], kind = int(10), role = rnd() < 0.5 ? 'game' : 'settlement';
+      if (kind <= 1) w.certify(r, role);                       // its round stored or not
+      else if (kind === 2) w.replace(r);
+      else if (kind === 3) w.prune(r, role);
+      else if (kind === 4) w.prune(r);
+      else if (kind === 5) { w.prune(r); w.dropRound(r); }     // the unused-round prune
+      else if (kind === 6) w.putRound(r);
+      else if (kind === 7 && step % 7 === 0) w.db.exec('DELETE FROM seat_certs');
+      else if (kind === 8) w.swap(r, role);
+      else { w.putRound(r); w.certify(r, role); }
+    }
+    if (undone) w.db.exec(step % 2 ? 'ROLLBACK' : 'ROLLBACK TO s; RELEASE s');
+    if (rnd() < 0.03) { seated = seatedSeries(w.db); of = new Map(); }   // a restart
+    if (rnd() < 0.6) {
+      seated.read();
+      const got = [...seated.series.keys()].sort();
+      assert.deepEqual(got, readAsBefore(w.db, of), `step ${step}`);
+      sizes.add(got.length);
+    }
+  }
+  assert.ok(sizes.size > 5, `the set went through ${[...sizes]} series`);
 });

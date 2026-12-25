@@ -114,6 +114,7 @@ export const POCKET_RATE_CALLERS_MAX = 10_000;
  * askerAddress: the right-most hop the local proxy appended), so only a local caller - or a proxy that names no caller - is counted as
  * loopback, and it can no longer ask without end. { allow(address) -> boolean }. The map is a least-recently-used list of at most POCKET_RATE_CALLERS_MAX callers
  * and no ask walks it: each ask touches its own caller's entry (at most `perMinute` times) and drops at most one old caller (kanban #5247).
+ * full(address) -> boolean: its minute is used up; counts nothing.
  */
 export function pocketTicketRateLimit(setting, { now = () => Date.now(), most = POCKET_RATE_CALLERS_MAX } = {}) {
   const raw = setting === undefined || setting === null || setting === '' ? '60' : String(setting).trim().toLowerCase();
@@ -132,6 +133,10 @@ export function pocketTicketRateLimit(setting, { now = () => Date.now(), most = 
       fresh.push(t); seen.set(a, fresh);
       while (seen.size > most) seen.delete(seen.keys().next().value);
       return true;
+    },
+    full(address) {
+      const t = now();
+      return per !== 0 && (seen.get(rateCallerOf(String(address || ''))) || []).filter((x) => t - x < 60_000).length >= per;
     },
   };
 }

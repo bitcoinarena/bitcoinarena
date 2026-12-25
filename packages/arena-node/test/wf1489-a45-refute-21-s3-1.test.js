@@ -60,8 +60,8 @@ test('a window with repeated versions does not stop an honest seat from handing 
   try {
     const [st1, j1] = await b.install(`http://127.0.0.1:${x.address().port}`);
     // kanban #4144: a window that repeats versions is refused since (each version once: no cut, and the junk does not decode) - B then
-    // holds nothing of it to serve wrong
-    if (st1 !== 200) { assert.match(String(j1.why), /does not decode|not the one/); return; }
+    // holds nothing of it to serve wrong. "not the one" would mean the repeats were counted and the junk was taken as the cut
+    if (st1 !== 200) { assert.match(String(j1.why), /an earlier version in it does not decode/); return; }
     const served = await (await fetch(`${b.url}/plugin?game=${RPS_ID}`)).json();
     const [st2, j2] = await d.install(b.url);
     assert.equal(st2, 200, `honest D cannot take the game from honest B (B serves ${served.ancestors.length} earlier versions): ${j2.why}`);

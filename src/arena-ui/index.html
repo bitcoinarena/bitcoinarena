@@ -5537,7 +5537,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // UNDER ITS NEW NAME TOO (kanban #882, 2026-10-31: "wenn ich eine runde gejoined habe, und neulade dann komm ich nicht mehr rein"): the bridge keeps it as
           // arena.session.key.<round> since #524, this read never found it, so a reload after the seats took the entry lost the round
           const keyOf = (name) => window.sessionStorage.getItem(name + '.session.key.' + roundIdHex);
-          const key = JSON.parse(keyOf('arena') || keyOf('blwp') || 'null');
+          const key = JSON.parse(keyOf('arena') || keyOf('blwp') || keyOf('arena.hosted') || 'null');   // .hosted: ARENA_HOSTED_GO's (kanban #7028)
           return e && key && key.raw ? Object.assign({}, e, { roundId: ARENACLIENT.fromHex(roundIdHex), sessionPubkey: ARENACLIENT.fromHex(key.raw) }) : null;
         } catch { return null; }
       };
@@ -5689,6 +5689,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // THE POCKET (kanban #4895): in pocket mode this tab's wallet holds only what the wallet frame funds for this one entry - its stake and fees,
           // against the round's seats' pocket ticket for this node (the scope checked before the notes are taken); nothing is deposited here
           if (window.ARENA_POCKET) {
+            // THE TICKET THE FRAME SIGNS NAMES THE ROUND'S SEATS (kanban #6990): the kept copy's list is one seat's word, so it is set right first
+            await ARENACLIENT.takeSeatedList(named, (await prepRound(named.roundIdHex, named.round, named.nodes).signer).signerNodes, { curve: window.ARENA_CURVE, localOk: !!(ARENACLIENT.localHostName && ARENACLIENT.localHostName(location.hostname)) });
             const c = await ARENACLIENT.playerWallet({ round: named.round, invite: named.federation, seed, LockClient: wasm.LockClient, storage: vault() });
             const need = ARENACLIENT.oneRoundNeedMsat(await ARENACLIENT.locksForRound(named.round, c, donation.donationMsat, donationTarget), wasm.LockClient);
             let have = 0n; try { have = BigInt(await c.balanceMsat()); } catch { have = 0n; }
@@ -5776,6 +5778,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           signerNodes = await joinStep('clientSettlementSignerNodes', () => prepRound(named.roundIdHex, named.round, named.nodes).signer);
           // the kept copy may list other seats than the committee just built, and picked the bonds: a round's id leaves `nodes` out (kanban #6990)
           await ARENACLIENT.takeSeatedList(named, signerNodes.signerNodes, { curve: window.ARENA_CURVE, localOk: !!(ARENACLIENT.localHostName && ARENACLIENT.localHostName(location.hostname)) });
+          // and the frame collects by the list it was handed: the corrected one is kept for it, a lock kept from before a reload included
+          const framed = window.ARENA_POCKET && (window.ARENA_POCKET_FRAMED || {})[named.roundIdHex + ':' + (player.order || 0)];
+          if (framed) { framed.contractHex = ARENACLIENT.toHex(ARENACLIENT.encodeRoundContract(named.round));
+            try { sessionStorage.setItem('arena.pocket.framed', JSON.stringify(window.ARENA_POCKET_FRAMED)); } catch { /* this visit only */ } }
           // THE ROUND'S SEATS BY KEY, for its certified lock set (protocol 28, kanban #2561): the reveal waits for a certificate they signed
           try { const rc = window.ARENA_ROUND_COMMITTEE = window.ARENA_ROUND_COMMITTEE || {}; rc[named.roundIdHex] = signerNodes.signerNodes.map((k) => (typeof k === 'string' ? k : ARENACLIENT.toHex(k)));
             const ks = Object.keys(rc); if (ks.length > 64) delete rc[ks[0]]; } catch { /* the reveal then asks two seats to agree */ }
@@ -7727,8 +7733,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const makeKey = async () => { const k = await window.ARENA_HOSTED_SESSION_KEY(roundIdHex, entryIndex, draw++);
         if (!k) throw new Error('this page cannot make the round\'s session key from the wallet (this tab holds none, or this browser has no Ed25519)');
         return { pair: { privateKey: k.priv }, raw: k.pub, pkcs8: ARENACLIENT.fromHex(k.pkcs8Hex) }; };
-      const made = ARENACLIENT.keyOnFreeSlot && !runKept ? await ARENACLIENT.keyOnFreeSlot({ makeKey, entry: entry0, contract: round, nodes }) : await makeKey();
+      // A LOCKED ENTRY SENT AGAIN IS THE SAME BYTES (kanban #7028: one lock is one entry): its key is kept for this tab, so a try again, a reload
+      // included, draws that one - whatever a seat then lists as taken.
+      const lockTx = entry0.stakeLockOutpoint && entry0.stakeLockOutpoint.txid.some((x) => x) ? ARENACLIENT.toHex(entry0.stakeLockOutpoint.txid) : null;
+      const keySlot = 'arena.hosted.session.key.' + roundIdHex;
+      let sent = null;
+      try { sent = JSON.parse(window.sessionStorage.getItem(keySlot) || 'null'); } catch (e) { sent = null; }
+      const again = !!(lockTx && sent && sent.lock === lockTx);
+      // what the wallet frame kept of the entry it signed comes first (kanban #6149)
+      if (again && !runKept) draw = sent.draw;
+      const made = !again && !runKept && ARENACLIENT.keyOnFreeSlot ? await ARENACLIENT.keyOnFreeSlot({ makeKey, entry: entry0, contract: round, nodes }) : await makeKey();
       const pair = made.pair, sessionPubkey = made.raw, sessionKeyPkcs8 = ARENACLIENT.toHex(made.pkcs8);
+      if (lockTx) try { window.sessionStorage.setItem(keySlot, JSON.stringify({ raw: ARENACLIENT.toHex(sessionPubkey), draw: draw - 1, lock: lockTx })); } catch (e) { /* this page only */ }
       // THE JOIN TICK AS THE ENTRY GOES OUT (kanban #5539, play test 2026-12-18: "that entry joins at tick 2565970, and the round's clock is at
       // 2566536"): planned at the board read, the entry reached the seat ~40 s later (client, round, session key, consent) - past the 20 s lead and
       // the seat's slack. Taken again from the round's clock right before the post, and once more after a seat refused it for the clock.

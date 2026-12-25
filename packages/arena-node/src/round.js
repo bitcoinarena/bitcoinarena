@@ -155,6 +155,9 @@ const factsOf = (contract) => {
 const parses = (contract) => factsOf(contract) !== null;
 // closed rounds read at a time (eachClosedRound, kanban #3238)
 const CLOSED_PAGE = 512;
+// where a RoundContract holds committee_time, as SQL's substr counts (from 1): 8 bytes big-endian behind fields that all have a fixed width in
+// every version (arena-protocol contracts.js; posted-ahead-restart.test.js ties this number to the encoder)
+const COMMITTEE_TIME_AT = 270;
 // a settlement's winners' shares as kept (lock_settlement_shares, lock_settlement_txids.shares); 'null' is a round's shares marked unknown (kanban #2277)
 const sharesToJson = (shares) => JSON.stringify(shares.map((x) => ({ pubkey: Buffer.from(x.pubkey).toString('hex'), msat: String(x.msat) })));
 const sharesFromJson = (json) => {
@@ -408,6 +411,18 @@ export class Round {
   signerNodes(roundIdBytes) {
     return this.db.prepare('SELECT pubkey FROM signer_nodes WHERE round_id = ? ORDER BY pubkey')
       .all(roundIdBytes).map((r) => new Uint8Array(r.pubkey));
+  }
+
+  /**
+   * The stored rounds with no signer nodes whose committee time is `fromMs` (a BigInt) or later, as { round_id, contract } rows. The time is
+   * read off the stored bytes first, so a round long past costs no look into signer_nodes and no row (kanban #5530). A contract too short to
+   * hold it, or one that does not decode, may be among them or not: the caller decodes.
+   */
+  unassignedRounds(fromMs) {
+    const from = Buffer.alloc(8);
+    from.writeBigUInt64BE(fromMs > 0n ? fromMs : 0n);
+    return this.db.prepare(`SELECT round_id, contract FROM rounds r WHERE substr(contract, ${COMMITTEE_TIME_AT}, 8) >= ? `
+      + 'AND NOT EXISTS (SELECT 1 FROM signer_nodes s WHERE s.round_id = r.round_id)').all(from);
   }
 
   /** This node's public key, which is what a client checks a receipt against. */
@@ -756,9 +771,15 @@ export class Round {
     // ASKED AT MOST EVERY OPEN_HELD_MS (kanban #786, a seat's 30 s profile 2026-10-29 01:1xZ: openHeld 5 % of the CPU, its COUNT over the
     // open rows run by every sweep and every listing): a round opened or closed in the last quarter second is seen on the next ask
     const nowMs = Date.now();
-    if (this.openList.key !== null && nowMs - (this.openList.askedMs || 0) < Round.OPEN_HELD_MS) return this.openList.ids;
+    // INSIDE A TRANSACTION EVERYTHING IS READ AND NOTHING KEPT (kanban #5233): a rollback would leave a list the table never held
+    const inside = this.db.isTransaction, age = nowMs - (this.openList.askedMs || 0);
+    if (inside) this.openList.key = null;
+    if (this.openList.key !== null && age >= 0 && age < Round.OPEN_HELD_MS) return this.openList.ids;   // below 0: the clock was set back
     const q = this.db.prepare('SELECT count(*) AS n, max(rowid) AS m FROM rounds WHERE state = ?').get(OPEN);
     const key = `${q.n}:${q.m}`;
+    // a newest row that was deleted gives its rowid to the next round: count and rowid alone would then show the old list as unmoved
+    const idAt = (rowid) => { const r = this.db.prepare('SELECT lower(hex(round_id)) AS h FROM rounds WHERE rowid = ?').get(rowid); return r ? r.h : null; };
+    if (this.openList.key !== null && this.openList.m !== null && idAt(this.openList.m) !== this.openList.newest) this.openList.key = null;
     if (this.openList.key === key) { this.openList.askedMs = nowMs; return this.openList.ids; }
     // ONLY ROUNDS ADDED, NONE CLOSED (the series writers open rounds all the time): the new rows appended, not the whole list read again
     // AND THE ROUNDS THIS STORE CLOSED, TAKEN OUT (kanban #791, allocation sampled 2026-10-30 02:3xZ on test host seat 6: openHeld 46 MB
@@ -773,7 +794,7 @@ export class Round {
         const ids = kept === this.openList.ids ? kept.slice() : kept;
         for (const r of fresh) { const id = fromHex(r.h); this.hexOfId.set(id, r.h); ids.push(id); }
         this.closedSinceList = new Set();
-        this.openList = { key, ids, m: q.m, askedMs: nowMs, lastOpenedMs: fresh.length ? fresh[fresh.length - 1].o : this.openList.lastOpenedMs };
+        this.openList = { key, ids, m: q.m, newest: idAt(q.m), askedMs: nowMs, lastOpenedMs: fresh.length ? fresh[fresh.length - 1].o : this.openList.lastOpenedMs };
         return ids;
       }
     }
@@ -789,7 +810,7 @@ export class Round {
     }
     const open = new Set(ids.map((id) => this.hexOf(id)));
     for (const k of this.contracts.keys()) if (!open.has(k)) this.contracts.delete(k);
-    this.openList = { key, ids, m: q.m, askedMs: nowMs, lastOpenedMs };
+    this.openList = { key: inside ? null : key, ids, m: q.m, newest: idAt(q.m), askedMs: nowMs, lastOpenedMs };
     return ids;
   }
 
@@ -2847,6 +2868,7 @@ export class Round {
     this.db.prepare('UPDATE rounds SET state = ?, closed_ms = ? WHERE round_id = ?')
       .run(CLOSED, this.now(), id);
     this.contracts.delete(this.hexOf(id));
+    if (this.db.isTransaction) this.openList.key = null;   // it may be rolled back: the next openHeld reads the table
     if (this.openList.key !== null) this.closedSinceList.add(this.hexOf(id));
     this.closeSeq++; this.closedLog.push(this.hexOf(id));
     if (this.closedLog.length > Round.CLOSED_LOG) this.closedLog.shift();
@@ -5098,7 +5120,9 @@ export class Round {
       const rows = at === null
         ? this.db.prepare(`SELECT round_id, contract, ${column} FROM rounds WHERE state = ?${from} ORDER BY ${column}, round_id LIMIT ?`)
           .all(...(fromMs === null ? [CLOSED, page] : [CLOSED, fromMs, page]))
-        : this.db.prepare(`SELECT round_id, contract, ${column} FROM rounds WHERE state = ? AND (${column} > ? OR (${column} = ? AND round_id > ?)) `
+        // `>= ? AND (> ? OR round_id > ?)` is "after (ms, round_id)" with a bound the index can seek: as `> ? OR (= ? AND ...)` alone each page
+        // read the index from its start (kanban #5530)
+        : this.db.prepare(`SELECT round_id, contract, ${column} FROM rounds WHERE state = ? AND ${column} >= ? AND (${column} > ? OR round_id > ?) `
           + `ORDER BY ${column}, round_id LIMIT ?`).all(CLOSED, at.ms, at.ms, at.roundId, page);
       if (!rows.length) return;
       const last = rows[rows.length - 1];

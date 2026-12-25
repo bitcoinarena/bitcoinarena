@@ -369,8 +369,8 @@ export function validClaims({ slash, claims, lockedMsat = () => 0n, verify, take
 
 // THE SLASH MARK (spec 14807 point 1, kept by 14810): the slash start that spends the bond carries in its OP_RETURN hint
 //   'ARN' || 0x01 (SLASH) || offence code (1 byte; SERVED_FOREIGN_FILE = 0x01) || the barred node key (32, x-only)  = 37 bytes
-// so every seat reads the bar off the chain alike (census.js barredByMarks): a start is a path-B spend of that node's own template-3 bond,
-// which Bitcoin only takes with the census key's threshold signature - a mark anywhere else is no mark.
+// so every seat reads the bar off the chain alike (census.js barredByMarks): it bars only when input 0 spends a template-3 bond
+// of the very key it names through that bond's slash leaf, a bond the census knows (kanban #7118) - a mark anywhere else is ignored.
 export const SLASH_MARK_PREFIX = Object.freeze([0x41, 0x52, 0x4e, 0x01]);
 export const SLASH_OFFENCE_CODE = Object.freeze({ SERVED_FOREIGN_FILE: 0x01 });
 export const SLASH_MARK_BYTES = 37;

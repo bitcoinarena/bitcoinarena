@@ -476,6 +476,8 @@ States per (round, role): no PRESENTs -> PRESENTs held (`seat_presents`) -> own 
 | own signature S | a member signed T not before S | own signature S' | canNeverStand + ordered rule + justification (seating-agent.js:747-812) |
 | own signature S (protocol 22 on) | seating_close + 75 s, and of a member of S no signature, or none with a SEEN, is held in a form a certificate can carry | own signature S' without it, the next reserve in | canNeverStand + resignPastSilent, justified by this seat's own SEEN (#1332, #6174) |
 | signatures | all seated signed one seating | certificate | keepCert, second differing cert -> equivocation |
+| certificate (protocol 22) | another complete seating, or a copy with a step not held yet, the seating it leaves held or not (POST /seating, batch answer) | the seating that stands by all signatures in the certificates held stays in or moves to `seat_certs`, the others go to `seat_copies`, with at most 3 more copies of a seating a member signed again and again; a signature that would make a certificate larger than a page reads, with keys of no node of the round in it, stays in the copy it came in, and one this seat gathered itself, which came in no copy, does not count (#6477, #6617) | it verifies; more than half of the shared members stepped there and not back, else the #738 order, else the lower list hash (`seatingStanding`); a round that took entries keeps its seating (#2083) |
+| two seatings held | confirm read | every held certificate handed to each seat that answered, once per state of what is held, at most 8 tries, each after twice the wait of the one before (10 s first): again after no answer, 429 (over its budget) or 425 (it has no draw or no holds of the round yet) (`handOn`, #6477) | the seat did not show that certificate itself and is not resting; the seat reads on while a drawn seat gave no answer or did not take them; a seat that could not judge one reads again once it can |
 
 Invariant: no seat signs one seating twice (checked against `seat_sigs`: seating-agent.js:700-704). The three writes of one signature (`seat_signed` 706, `seat_sigs` 709, `seat_seen` 715) are separate statements (FED-B6).
 
@@ -2507,12 +2509,30 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   signed-guardian body.
 - The login page hands over a pocket by default on testnet4 (?pocket=0 opts out, kept per browser); never on mainnet.
 
+#### The version in force at a height: one read (in-force-read.js; spec ruling on #5939, #3921, #4393)
+- There is one version in force at a height, and every rule reads it from the same census: the ROUND census of that height - the census a
+  round with that census height is seated from (the network's depth rule, read at version 27 which every build of the line speaks, no
+  bond floor of its own; `inForceCensusContract`). The version in force is the highest version listed by nodes that meet the census
+  minimum of every role and hold at least 80 % of that census's capital (version-in-force.js).
+- Readers, all through `createInForceRead`: the round and series door and the duty poster (`ofRound`, from the round's chain view); the
+  new-round tip floor and the served-file slash (`atTip`, at tip - 6: the last answer stands while the next height is read, a first read
+  not answered within 5 s is pending); protocol 42's gateway-seating rule (`atHeight`, at an epoch's first block; a height is read once,
+  64 kept); the ballot depth rule (`forBallot`, at a proposal's publication height).
+- The chain's own census (census.js `chainCensusContract`: the lowest version, the default bond_min per output) decides no version. It
+  counts bonds no round is seated from - nodes that do not list the version a round census is read at - and measured on testnet4 at tip
+  167174 it read 39 (42 listed by 73.22 % of 6,070,000 sat) while the round census read 42 (81.88 % of 5,520,000 sat): one seat applied
+  rounds at 42 and seat rules at 39. Invalid state removed: two rules of one seat reading different versions in force at one height.
+- Not read from it: a federation record's signed-guardians list (federation-records.js `signedOnlyAt`) reads the version off the record's
+  own basis census, the same census every guardian builds the body from; the page's join floor (committee.js `joinVersionRefusal`) reads
+  the round's own checked census.
+
 #### Ballot depth rule by version (ballot.js underDepthRule, proposals.js add/reschedule, ballot-tally.js ruleOf; spec ruling #5242 Q1, #1202)
 - On the 2.0 line the #1196 rule switches by version, not by a compiled height (§27A.10 point 4). The rule: decided 3 deep at least,
   a repeal's or host removal's cooldown 2, an activation fewer than 3 blocks after the last voting block invalid on its face.
 - Which rule a proposal is under:
   - published at or after its network's BALLOT_DEPTH_HEIGHT (mainnet and regtest 0): under the rule;
-  - published lower, and the version in force at its publication height is 42 or later (version-in-force.js, read off the census there):
+  - published lower, and the version in force at its publication height is 42 or later (version-in-force.js, read off the round census there,
+    in-force-read.js):
     under the rule (BALLOT_DEPTH_VERSION = 42);
   - published lower, and 41 or no version is in force there: the old rule (depth 1, cooldown 0). Testnet4's BALLOT_DEPTH_HEIGHT stays
     Infinity, kept only as 1.9 history.

@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { encodeSeatingCertificate, signSeating } from '../../arena-protocol/src/seating.js';
+import { encodeSeatingCertificate, signSeating, signSeatingBound, signSeen, seatingId, encodeJustification, decodeJustification } from '../../arena-protocol/src/seating.js';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { Roster } from '../src/roster.js';
@@ -217,4 +217,76 @@ for (const BAD of [1, 2]) test(`r80 census-1: ${BAD} colluding seat(s) handing t
   assert.deepEqual(keys(got.committees.settlement), keys(T.settlement),
     `the client took the table seating only the two colluding seats hand (${got.seating.settlement.from}) over the one the three honest seats hold, and named ${named.join(', ')} as the liars`);
   assert.doesNotThrow(() => settlementSignerNodesFrom(got), 'the table round is refused for the client');
+});
+
+// kanban #6477 (ruled 2026-12-23), the page's side: the seats signed S, took the silent step past X and certified S2 = S less X (no reserve came in). X then
+// completes S. S2 is before S in draw order, and is the later seating by the steps its certificate carries: the page takes it, however many hand which.
+const boundCert = (rid, role, seated, of = null, x = null, steppers = seated) => {
+  const signAs = (k) => (m) => schnorr.sign(m, secretOf(k));
+  const present = [...(of || seated)].sort((a, b) => (toHex(a) < toHex(b) ? -1 : 1));
+  const stepOf = (k) => ({ silent: true, of, present, leftOut: [], member: x,
+    signature: signSeen({ roundId: rid, role, seating: seatingId({ roundId: rid, role, seated: of }), present, leftOut: [] }, signAs(k)) });
+  const bytes = seated.map((k) => (of && steppers.includes(k) ? encodeJustification(stepOf(k)) : null));
+  return encodeSeatingCertificate({ roundId: rid, role, seated,
+    signatures: seated.map((k, i) => ({ nodePubkey: k, signature: signSeatingBound({ roundId: rid, role, seated }, signAs(k), bytes[i]) })),
+    justifications: seated.flatMap((k, i) => (bytes[i] ? [{ nodePubkey: k, justification: decodeJustification(bytes[i]) }] : [])),
+    seen: [{ present, leftOut: [], signatures: seated.map((k) => ({ nodePubkey: k,
+      signature: signSeen({ roundId: rid, role, seating: seatingId({ roundId: rid, role, seated }), present, leftOut: [] }, signAs(k)) })) }] });
+};
+/** The page's read of one round: what it draws, and read(seats, committee) with seats { url: { role: certificate } } and what they answer on /committee. */
+async function pageRound() {
+  forgetSeatings();
+  const { view, ev, contract: opened, rid } = setup();
+  const contract = { ...opened, protocolVersion: 2 };   // the version in force on the fixture's census
+  const headerBytes = Buffer.concat(headersOf(view).map((h) => Buffer.from(h)));
+  const anchorAt = { hash: blockHashOf(headersOf(view)[0]), height: view.firstHeight };
+  const base = async (url) => { const u = new URL(url);
+    if (u.pathname === '/headers') return new Response(headerBytes, { status: 200 });
+    if (u.pathname === '/census') return new Response(JSON.stringify(ev), { status: 200 });
+    return null; };
+  const first = await clientCommittee(toHex(rid), contract, ['https://x.example', 'https://y.example'], { curve: pageCurve,
+    fetcher: async (url) => (await base(url)) || new Response('no', { status: 404 }), anchorAt, compare: false });
+  assert.equal(first.ok, true, first.why);
+  forgetSeatings();
+  const read = (seats, committee) => { forgetSeatings();
+    return clientCommittee(toHex(rid), contract, Object.keys(seats), { curve: pageCurve, anchorAt, fetcher: async (url) => {
+      const known = await base(url);
+      if (known) return known;
+      const u = new URL(url), role = u.searchParams.get('role');
+      if (u.pathname === '/seating') return new Response(JSON.stringify({ cert: Buffer.from(seats[u.origin][role]).toString('hex'), index: 0 }), { status: 200 });
+      if (u.pathname === '/committee') return new Response(Buffer.concat(committee[role].map((k) => Buffer.from(k))), { status: 200 });
+      return new Response('no', { status: 404 });
+    } }); };
+  return { rid, drawn: first.drawn, read };
+}
+const BOTH = ['game', 'settlement'], byRole = (of) => Object.fromEntries(BOTH.map((role) => [role, of(role)]));
+for (const [bad, good] of [[1, 3], [1, 1], [2, 2]]) test(`#6477 ${bad} seat(s) handing the seating left, completed late, do not override the ${good} handing the later one`, async () => {
+  const { rid, drawn, read } = await pageRound();
+  const S = byRole((role) => drawn[role].slice(0, 3)), S2 = byRole((role) => [S[role][0], S[role][2]]);
+  const later = byRole((role) => boundCert(rid, role, S2[role], S[role], S[role][1])), late = byRole((role) => boundCert(rid, role, S[role]));
+  const got = await read(Object.fromEntries([...['https://bad1.example', 'https://bad2.example'].slice(0, bad).map((u) => [u, late]),
+    ...['https://seat-a.example', 'https://seat-b.example', 'https://seat-c.example'].slice(0, good).map((u) => [u, later])]), S2);
+  assert.equal(got.ok, true, got.why);
+  for (const role of BOTH) assert.deepEqual(keys(got.committees[role]), keys(S2[role]), role);
+  assert.doesNotThrow(() => settlementSignerNodesFrom(got));
+});
+
+test('#6477 the page counts the steps of every copy the seats hand it, and one member\'s step decides nothing', async () => {
+  const { rid, drawn, read } = await pageRound();
+  const idOf = (role, seated) => toHex(seatingId({ roundId: rid, role, seated }));
+  // S2 is S less one. Where the draw has such a pair, the one whose S2 has the higher list hash: only the steps can put S2 first
+  const pair = byRole((role) => {
+    const all = drawn[role].slice(0, 3).map((x, _, S) => ({ S, x, S2: S.filter((k) => k !== x) }));
+    return all.find(({ S, S2 }) => idOf(role, S2) > idOf(role, S)) || all[0];
+  });
+  const S2 = byRole((role) => pair[role].S2), low = byRole((role) => (idOf(role, S2[role]) < idOf(role, pair[role].S) ? S2[role] : pair[role].S));
+  const plain = byRole((role) => boundCert(rid, role, pair[role].S));
+  const stepped = (n) => byRole((role) => boundCert(rid, role, S2[role], pair[role].S, pair[role].x, [S2[role][n]]));
+  const cases = [['a step in each of two copies', { 'https://a.example': plain, 'https://b.example': stepped(0), 'https://c.example': stepped(1) }, S2],
+    ['one member\'s step', { 'https://a.example': plain, 'https://b.example': stepped(0) }, low]];
+  for (const [name, seats, want] of cases) {
+    const got = await read(seats, want);
+    assert.equal(got.ok, true, `${name}: ${got.why}`);
+    for (const role of BOTH) assert.deepEqual(keys(got.committees[role]), keys(want[role]), `${name}: ${role}`);
+  }
 });

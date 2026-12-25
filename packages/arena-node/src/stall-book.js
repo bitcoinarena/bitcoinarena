@@ -50,7 +50,7 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     CREATE TABLE IF NOT EXISTS hosting_probes (round_id BLOB NOT NULL, node TEXT NOT NULL, tries INTEGER NOT NULL, misses INTEGER NOT NULL, last_ms INTEGER NOT NULL,
       PRIMARY KEY (round_id, node));
   `);
-  // THE TICK'S READS BY INDEX (kanban #5166): its four sources read by time; each index holds the round id too, so the pass reads the index alone
+  // THE TICK'S READS BY INDEX (kanban #5166): its sources read by time; each index holds the round id too, so the pass reads the index alone
   // (no_quorum's and settle_passes' are in store.js beside the other per-round lookups; hosting_probes is this book's own table)
   db.exec('CREATE INDEX IF NOT EXISTS hosting_probes_by_last ON hosting_probes (last_ms, round_id)');
   // WHAT CAN WAKE A QUIET ROUND (kanban #5166): a round whose only open stage is SETTLEMENT, with nothing to list, is asked again only once its
@@ -62,6 +62,29 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
       try { db.exec(`CREATE TRIGGER IF NOT EXISTS stall_touched_${t}_${ev.toLowerCase()} AFTER ${ev} ON ${t} BEGIN INSERT OR IGNORE INTO stall_touched (round_id) VALUES (${row}.round_id); END`); } catch { /* not in this store */ }
     }
   }
+  // hosting_probes IS NOT READ WHOLE EVERY PASS: it holds every round this seat probed in 7 days. The tick keeps each round's newest last_ms and
+  // reads again only the rounds written or deleted since, which these triggers list. A rowid or a time would not find them: a probe updates its
+  // row in place, and a row can arrive with an old time. TEMP: they see this connection's writes and leave nothing in the file
+  db.exec('CREATE TEMP TABLE IF NOT EXISTS stall_probed (round_id BLOB)');
+  for (const [ev, row] of [['INSERT', 'NEW'], ['UPDATE', 'NEW'], ['DELETE', 'OLD']]) {
+    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS stall_probed_${ev.toLowerCase()} AFTER ${ev} ON main.hosting_probes BEGIN INSERT INTO stall_probed (round_id) VALUES (${row}.round_id); END`);
+  }
+  // CENSUS INDEX INVALIDATION (kanban #5831): a replace in round_census (update or reused rowid <= done_to) bumps a TEMP counter so byRoot
+  // drops stale entries without writing to the main store. Pruned rows stay out of answers via roundsOfRoot and namesRoot. Each book keeps its
+  // own seenGen so multiple books on one db stay in step.
+  try {
+    db.exec(`
+      CREATE TEMP TABLE IF NOT EXISTS arena_round_census_gen (k INTEGER PRIMARY KEY CHECK (k = 0), g INTEGER NOT NULL);
+      INSERT OR IGNORE INTO arena_round_census_gen (k, g) VALUES (0, 0);
+      CREATE TEMP TRIGGER IF NOT EXISTS arena_round_census_d AFTER DELETE ON main.round_census BEGIN
+        UPDATE arena_round_census_gen SET g = g + 1 WHERE k = 0;
+      END;
+      CREATE TEMP TRIGGER IF NOT EXISTS arena_round_census_i AFTER INSERT ON main.round_census
+        WHEN NEW.n <= (SELECT done_to FROM round_census_fill WHERE k = 0) BEGIN
+        UPDATE arena_round_census_gen SET g = g + 1 WHERE k = 0;
+      END;
+    `);
+  } catch { /* not in this store */ }
   // THE HOSTING PROBES (§25B.6 last bullet, kanban #4407): what this seat saw when it probed its round's hoster ranks 1-3 in the entry window
   // (server.js lookAtHosters). A rank that missed at least HOSTING_MISS_OF of at least HOSTING_MISS_OF probes is listed in this seat's HOSTING note
   const HOSTING_MISS_OF = 2;
@@ -187,6 +210,8 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
    * settlement passes or settlement rows changing (stall_touched) wake it. A round this seat does not sit in is quiet only as 'closed'.
    */
   const quiet = new Map();
+  let probedMs = null;   // round hex -> newest last_ms of its probes, the rounds of hosting_probes inside the 7 days; null: read the table
+  let probedVersion = null;   // the data_version they were read at
   const QUIET_CLOSED = 'closed', QUIET_SETTLEMENT = 'settlement';
   let quietReads = 0;   // contracts read by the tick, for the tests (kanban #5166)
   function quietOf(rid, c, now) {
@@ -207,7 +232,7 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
   async function tick(nowMs = round.now()) {
     const now = BigInt(nowMs);
     // A CLOCK THAT WENT BACK (a test's, or a stepped one): what was quiet was judged at a later moment - judge again
-    if (lastTick !== null && now < lastTick) quiet.clear();
+    if (lastTick !== null && now < lastTick) { quiet.clear(); probedMs = null; }   // the 7 days reach back further too
     // UP SINCE THE LAST PASS, if that was recent: a pass after a restart, or after this process stood still for 5 minutes, starts the clock again
     const upSinceMs = lastTick !== null && now - lastTick <= STALL_TICK_GAP_MS ? lastTick : now;
     lastTick = now;
@@ -224,12 +249,33 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     const seen = new Set();
     for (const [sql, from] of [["SELECT round_id FROM no_quorum WHERE outcome = 'VOID' AND decided_ms > ?", since],
       ['SELECT round_id FROM settle_passes WHERE made_ms > ?', since],
-      ['SELECT round_id FROM final_sigs WHERE seen_ms > ?', Number(now - STALL_FINAL_LOOK_MS)],
-      ['SELECT round_id FROM hosting_probes WHERE last_ms > ?', since]]) {
+      ['SELECT round_id FROM final_sigs WHERE seen_ms > ?', Number(now - STALL_FINAL_LOOK_MS)]]) {
       for (const r of db.prepare(sql).all(from)) {
         const rid = new Uint8Array(r.round_id), k = toHex(rid);
         if (!seen.has(k)) { seen.add(k); rows.push([rid, k]); }
       }
+    }
+    // the fourth source, the probed rounds, from what is kept of it: not where another connection wrote (its writes leave no mark), nor inside a
+    // transaction or after it (it may be rolled back)
+    const version = db.isTransaction ? null : db.prepare('PRAGMA data_version').get().data_version;
+    if (version === null || version !== probedVersion) probedMs = null;
+    probedVersion = version;
+    if (probedMs === null) {
+      const all = db.prepare('SELECT round_id, last_ms FROM hosting_probes WHERE last_ms > ? ORDER BY last_ms').all(since);
+      probedMs = new Map(all.map((r) => [toHex(new Uint8Array(r.round_id)), r.last_ms]));   // by time, so a round's newest is set last
+    }
+    const written = db.prepare('SELECT DISTINCT round_id FROM stall_probed').all();
+    if (written.length) {
+      const newest = db.prepare('SELECT MAX(last_ms) AS ms FROM hosting_probes WHERE round_id = ?');
+      for (const r of written) {
+        const k = toHex(new Uint8Array(r.round_id)), { ms } = newest.get(r.round_id);
+        if (ms === null) probedMs.delete(k); else probedMs.set(k, ms);
+      }
+      db.prepare('DELETE FROM stall_probed').run();
+    }
+    for (const [k, ms] of probedMs) {
+      if (ms <= since) probedMs.delete(k);
+      else if (!quiet.has(k) && !seen.has(k)) rows.push([fromHex(k), k]);
     }
     for (const [rid, k] of rows) {
       if (quiet.has(k)) continue;
@@ -238,7 +284,7 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
       const q = quietOf(rid, c, now);
       if (q) quiet.set(k, q);
     }
-    for (const k of quiet.keys()) if (!seen.has(k)) quiet.delete(k);   // out of the sources: no longer walked, nothing kept of it
+    for (const k of quiet.keys()) if (!seen.has(k) && !probedMs.has(k)) quiet.delete(k);   // out of the sources: no longer walked, nothing kept of it
     db.prepare('DELETE FROM stall_notes WHERE close_ms < ?').run(since);
     if (made.length) await hand(made.map((b) => toHex(b)));
     return made;
@@ -283,17 +329,18 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
    * THE STALLED, FOR A CENSUS THIS NODE POSTS. `entries` the census past its absent, `t` the census block's median time in ms, `ask(w)` an async answering { notes, certs } (hex)
    * from other seats, each taken first. Answers { stalled, certs }: the claims (stall.js stalledFrom) and, by `${seatRound}:settlement`, the certificates they rest on.
    */
-  // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350), read once each: root hex -> { n, ids, heights, upTo }, the rounds' ids
-  // (32 bytes each) and census heights in rowid order. kanban #5537: an object and a hex id kept 128 bytes of heap a round, 113 MB at a seat's
-  // 926k rounds; packed, a round takes 36 bytes; a root reserves room for 1 round at first and doubles it when full (kanban #5836: 8 at first
-  // left 4,096 single-round roots holding 1 MiB of buffers). A round deleted since keeps its place and its id, and a later round that takes its
-  // rowid is not read, as before.
-  // kanban #5836: BY SQL, NOT BY DECODING EVERY ROUND. The first posting decoded all of a seat's contracts here (7.3-8.7 s at 926k rounds);
-  // now each round's root is kept in round_census (round-census.js) and a root's rounds are read by it, only for the roots asked. Rounds the
-  // steps after start have not reached yet are indexed first, at once (in SQL, no decode). A root's rounds up to done_to are final and kept;
-  // any past it are read again at the next ask.
+  // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350, #5537, #5836, #5831), read once each: root hex -> { n, ids, heights, upTo },
+  // the rounds' ids (32 bytes each) and census heights in rowid order. A root reserves room for 1 round at first and doubles it when full.
+  // Each round's root is kept in round_census (round-census.js) and kept in step with updates and reused rowids by triggers (store.js);
+  // pruned rows may stay in round_census and byRoot (skipped by roundsOfRoot and namesRoot). Any replace bumps the TEMP generation counter so
+  // byRoot drops stale entries before reading again.
   const ROOT_START = 1;
   const byRoot = new Map();
+  const censusGen = () => {
+    try { const r = db.prepare('SELECT g FROM temp.arena_round_census_gen WHERE k = 0').get(); return r ? Number(r.g) : 0; }
+    catch { return 0; }
+  };
+  let seenGen = censusGen();
   const pushRound = (x, rid, height) => {
     if (x.n === x.heights.length) {
       const ids = Buffer.alloc(64 * x.n), heights = new Uint32Array(2 * x.n);
@@ -306,6 +353,8 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     const k = String(rootHex).toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(k)) return null;
     fillRoundCensusAll(db);
+    const gen = censusGen();
+    if (gen !== seenGen) { byRoot.clear(); seenGen = gen; }
     const doneTo = censusDoneTo(db);
     let x = byRoot.get(k);
     if (!x) byRoot.set(k, x = { n: 0, ids: Buffer.alloc(32 * ROOT_START), heights: new Uint32Array(ROOT_START), upTo: 0 });
@@ -331,12 +380,11 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     }
     return null;
   }
-  // kanban #5836: round_census reads a contract's root and height at their places without decoding it; the round the walk names is decoded
-  // here, and passed over unless it parses and names that root at that height - the index before held only rounds that parsed. A round deleted
-  // since has no contract left to read and keeps its place, as before.
+  // kanban #5836, #5831: round_census reads a contract's root and height at their places without decoding it; the round the walk names is decoded
+  // here, and passed over unless it exists, parses, and names that root at that height.
   function namesRoot(x, i, rootHex) {
     const row = db.prepare('SELECT contract FROM rounds WHERE round_id = ?').get(x.ids.subarray(32 * i, 32 * i + 32));
-    if (!row) return true;
+    if (!row) return false;
     try {
       const c = decodeRoundContract(new Uint8Array(row.contract));
       return c.censusRoot instanceof Uint8Array && toHex(c.censusRoot) === String(rootHex).toLowerCase() && Number(c.censusHeight) === x.heights[i];
