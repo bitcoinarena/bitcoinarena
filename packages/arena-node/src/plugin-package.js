@@ -21,7 +21,7 @@ import { decodeManifest, encodeManifest, gameIdOf } from '../../arena-protocol/s
 import { gameInfoJson } from '../../arena-protocol/src/game-info.js';
 import { checkPackage, packageWindow, TREE_ENTRY, PACKAGE_FORMAT_V1, PACKAGE_FORMAT_V2 } from './plugin-check.js';
 import { trialRun, TRIAL_MS, trialThreadsLingering, coreRulesOf } from './plugin-trial.js';
-import { outOfTime } from './plugins.js';
+import { outOfTime } from './out-of-time.js';
 /** THE FIRST LOAD OF EACH OF AN ADOPTED PACKAGE'S CORES (kanban #2058, #2078): no longer than the trial that passed it, load and meta ask together. */
 export const REGISTER_MS = TRIAL_MS;
 // ONE TRIAL BUDGET PER PACKAGE, NOT PER CORE (kanban #4129, audit #1489 r80-hosting-1, bypass of #2824): MAX_PACKAGE_CORES (32) assumed tiny cores,

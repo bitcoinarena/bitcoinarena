@@ -25,11 +25,8 @@ import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { verifyEd25519 } from './ed25519.js';
 import { gameInfoStands, gameInfoJson } from '../../arena-protocol/src/game-info.js';
 import { sandboxFor, sandboxChecked } from './core-sandbox.js';
+import { outOfTime } from './out-of-time.js';
 
-// WHAT A SLOW MACHINE REFUSES AND A LATER ASK MAY NOT (kanban #7586): a deadline of the sandbox or of the trial, or another trial's thread
-// still running. A core that spins reads the same, so the asking is bounded (late-games.js)
-const OUT_OF_TIME = /did not (?:stop|finish|compile) within \d+ ms|compile was stopped by the machine|an earlier trial's core thread is still ending|did not all pass within \d+ ms/;
-export const outOfTime = (why) => OUT_OF_TIME.test(String(why));
 const sleepNow = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
 /**

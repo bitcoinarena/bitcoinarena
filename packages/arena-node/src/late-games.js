@@ -7,7 +7,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { hostedPlugins, outOfTime } from './plugins.js';
+import { hostedPlugins } from './plugins.js';
+import { outOfTime } from './out-of-time.js';
 import { loadLate, registrationFromPackage, seatTitleAt } from './plugin-package.js';
 import { sandboxChecked } from './core-sandbox.js';
 import { coreRulesOf } from './plugin-trial.js';
