@@ -2920,6 +2920,19 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     };
     window.addEventListener('online', () => { for (const k of answeredHere) { closedUntil.delete(k); closedTimes.delete(k); } });
     window.ARENA_CLOSED_ROUTES = () => [...closedUntil].filter(([, t]) => t > Date.now()).map(([k, t]) => k + ' until ' + new Date(t).toISOString().slice(11, 19));
+    // A SEAT THAT TAKES A REQUEST AND DOES NOT ANSWER IS WAITED FOR ONCE, NOT BY EVERY READ (kanban #5195, measured live 2026-12-16: three of 14
+    // seats 7 to 10 s an answer, and a tap waited 2 to 28 s): a dead host is closed above, a hung one held each read for its whole time limit.
+    // Once a read of a seat was given up after SILENT_AFTER_MS, the next ones wait SILENT_WAIT_MS for it. Each is still sent, and an answer, however
+    // late, ends this. Only while at most a quarter of the seats are silent: more of them silent is this device's network, or seats that are all busy.
+    const SILENT_AFTER_MS = 4000, SILENT_WAIT_MS = 1500;
+    const seatKeys = new Set(), silentSince = new Map(), answeredAt = new Map();
+    const passedOver = (k) => {
+      if (!silentSince.has(k)) return false;
+      let answering = 0;
+      for (const [x, at] of answeredAt) if (seatKeys.has(x) && !silentSince.has(x) && at >= silentSince.get(k)) answering++;
+      return silentSince.size * 3 <= answering;
+    };
+    window.ARENA_SILENT_SEATS = () => [...silentSince.keys()];
     // AN http:// NODE FROM AN https:// PAGE IS NEVER ASKED (kanban #594, the owner's console 2026-10-23: ~150 "Mixed Content ...
     // requested an insecure resource" a load - test nodes advertising http://198.51.100.106:65xx): the browser blocks it anyway and
     // says so in the console each time; here it fails at once, silently, as a closed route does. Loopback stays allowed.
@@ -2935,17 +2948,33 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const doorOfKey = (() => { try { const x = new URL(String(url), location.href); const m = x.pathname.match(/^(.*)\/(headers|rounds|games)$/);
         return !!(k && m && x.origin + m[1].replace(/\/+$/, '') === k); } catch { return false; } })();
       if (k && (closedUntil.get(k) || 0) > Date.now()) throw new TypeError('not asked: ' + k + ' did not answer a moment ago');
-      try {
-        const got = await RealFetch(input, init);
-        if (k) {
-          if (got.status === 404 && doorOfKey) closeIt(k);
-          else { closedUntil.delete(k); closedTimes.delete(k); answeredHere.add(k); }
+      if (doorOfKey) seatKeys.add(k);
+      const seatRead = k && seatKeys.has(k) && String((init && init.method) || (input && input.method) || 'GET').toUpperCase() === 'GET';
+      const sentAt = Date.now();
+      const ask = async () => {
+        try {
+          const got = await RealFetch(input, init);
+          if (k) {
+            silentSince.delete(k); answeredAt.set(k, Date.now());
+            if (got.status === 404 && doorOfKey) closeIt(k);
+            else { closedUntil.delete(k); closedTimes.delete(k); answeredHere.add(k); }
+          }
+          return got;
+        } catch (e) {
+          const givenUp = !!(init && init.signal && init.signal.aborted);
+          if (k && !givenUp && !(e && (e.name === 'AbortError' || e.name === 'TimeoutError'))) failedHost(k);
+          if (seatRead && givenUp && Date.now() - sentAt >= SILENT_AFTER_MS && !silentSince.has(k)) silentSince.set(k, sentAt);
+          throw e;
         }
-        return got;
-      } catch (e) {
-        if (k && !(init && init.signal && init.signal.aborted) && !(e && (e.name === 'AbortError' || e.name === 'TimeoutError'))) failedHost(k);
-        throw e;
-      }
+      };
+      if (!seatRead || !passedOver(k)) return ask();
+      const asked = ask();
+      let timer;
+      const late = new Promise((_, no) => { timer = setTimeout(() => {
+        asked.then((got) => { if (got.body) got.body.cancel().catch(() => {}); }, () => {});    // nobody reads it: its connection is given back
+        no(Object.assign(new DOMException(k + ' is not answering', 'TimeoutError'), { silentSeat: true }));
+      }, SILENT_WAIT_MS); });
+      return Promise.race([asked, late]).finally(() => clearTimeout(timer));
     }
     window.fetch = async function routedFetch(input, init) {
       const raw = typeof input === 'string' ? input : input && input.url;
@@ -2955,7 +2984,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const got = await guardedFetch(r.url, r.url, init);
         return got;
       } catch (e) {
-        if (init && init.signal && init.signal.aborted) throw e;
+        if ((init && init.signal && init.signal.aborted) || (e && e.silentSeat)) throw e;
         // A FAILED ROUTE FOR A PRIVATE ADDRESS IS THE ANSWER (kanban #5863, the daily play test 2026-12-19: a public route failed or was closed,
         // the raw tailnet address was asked again, a public page refuses it, and the player read "not asked: a private address" instead of the
         // route's own error): from a public page there is no second way to a private address - the route's error goes to the caller as it is
