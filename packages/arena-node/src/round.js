@@ -753,6 +753,9 @@ export class Round {
     if (this.openList.key !== null && nowMs - (this.openList.askedMs || 0) < Round.OPEN_HELD_MS) return this.openList.ids;
     const q = this.db.prepare('SELECT count(*) AS n, max(rowid) AS m FROM rounds WHERE state = ?').get(OPEN);
     const key = `${q.n}:${q.m}`;
+    // a newest row that was deleted gives its rowid to the next round: count and rowid alone would then show the old list as unmoved
+    const idAt = (rowid) => { const r = this.db.prepare('SELECT lower(hex(round_id)) AS h FROM rounds WHERE rowid = ?').get(rowid); return r ? r.h : null; };
+    if (this.openList.key !== null && this.openList.m !== null && idAt(this.openList.m) !== this.openList.newest) this.openList.key = null;
     if (this.openList.key === key) { this.openList.askedMs = nowMs; return this.openList.ids; }
     // ONLY ROUNDS ADDED, NONE CLOSED (the series writers open rounds all the time): the new rows appended, not the whole list read again
     // AND THE ROUNDS THIS STORE CLOSED, TAKEN OUT (kanban #791, allocation sampled 2026-10-30 02:3xZ on test host seat 6: openHeld 46 MB
@@ -767,7 +770,7 @@ export class Round {
         const ids = kept === this.openList.ids ? kept.slice() : kept;
         for (const r of fresh) { const id = fromHex(r.h); this.hexOfId.set(id, r.h); ids.push(id); }
         this.closedSinceList = new Set();
-        this.openList = { key, ids, m: q.m, askedMs: nowMs, lastOpenedMs: fresh.length ? fresh[fresh.length - 1].o : this.openList.lastOpenedMs };
+        this.openList = { key, ids, m: q.m, newest: idAt(q.m), askedMs: nowMs, lastOpenedMs: fresh.length ? fresh[fresh.length - 1].o : this.openList.lastOpenedMs };
         return ids;
       }
     }
@@ -783,7 +786,7 @@ export class Round {
     }
     const open = new Set(ids.map((id) => this.hexOf(id)));
     for (const k of this.contracts.keys()) if (!open.has(k)) this.contracts.delete(k);
-    this.openList = { key, ids, m: q.m, askedMs: nowMs, lastOpenedMs };
+    this.openList = { key, ids, m: q.m, newest: idAt(q.m), askedMs: nowMs, lastOpenedMs };
     return ids;
   }
 

@@ -110,3 +110,33 @@ test('a round this store closed is taken out of the kept open list, a new one ap
   assert.deepEqual(round.openHeld().map((id) => round.hexOf(id)), [ids[2], new Uint8Array(roundId(c))].map((id) => round.hexOf(id)));
   assert.ok(asked.some((q) => /WHERE state = \? ORDER BY opened_ms/.test(q)), 'the full read');
 });
+
+// kanban #5233: the lock-set plan and the day level's beat take the kept list, so it must be the table's own open rows whatever happened to them
+test('the kept open list is what the table holds, over random opens, closes and deletes - also where a new round takes the rowid of a deleted one', () => {
+  const round = new Round(openStore(':memory:'), () => 1790600000000);
+  const put = round.db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, ?)');
+  const drop = round.db.prepare('DELETE FROM rounds WHERE round_id = ?');
+  const contract = encodeRoundContract(contractAt(1790600000000));
+  let seed = 5, opened = 0, reused = 0;
+  const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+  const newest = () => round.db.prepare('SELECT max(rowid) AS m FROM rounds').get().m;
+  const open = () => { opened++; const id = new Uint8Array(32); new DataView(id.buffer).setUint32(28, opened); put.run(id, contract, opened); };
+  const remove = (id) => { drop.run(id); round.forget(id); };
+  const hexes = (ids) => ids.map((id) => round.hexOf(id));
+  for (let step = 0; step < 3000; step++) {
+    const ids = round.openRoundIds(), move = rnd(10);
+    if (move < 4 || ids.length < 3) open();
+    else if (move < 6) round.close(ids[rnd(ids.length)]);
+    else if (move < 7) remove(ids[rnd(ids.length)]);
+    else if (move < 9) {                                                    // the newest rows deleted, and as many or more opened in their place
+      const at = newest(), n = 1 + rnd(2);
+      for (const id of ids.slice(-n)) remove(id);
+      for (let i = rnd(3) + n - 1; i > 0; i--) open();
+      if (newest() >= at) reused++;
+    } else round.db.prepare('UPDATE rounds SET state = 1 WHERE round_id = ?').run(ids[rnd(ids.length)]);   // closed behind the store's back
+    if (rnd(3) === 0) continue;                                             // some moves are seen together
+    round.openList.askedMs = 0;
+    assert.deepEqual(hexes(round.openHeld()), hexes(round.openRoundIds()), `after step ${step}`);
+  }
+  assert.ok(reused > 100, `only ${reused} times was a rowid given out again`);
+});
