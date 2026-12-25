@@ -20144,8 +20144,8 @@ async function readWithOneRetry(fetcher, url, opts) {
 // seat hands it over. Asked one after another, one silent seat at the head of the list held an opened round for READ_MS.
 const NEXT_SEAT_MS = 1000;
 const RE_ASKS = 3;   // seats asked again at the same time: a browser opens six connections to the seats' host, and hanging seats would hold them all
-/** Did the seat say nothing at all: its read ran into a limit (the caller's own too), or the link failed? */
-const unanswered = (e, signal) => signal.aborted || e?.silent === true || e instanceof TypeError || e?.name === 'TimeoutError' || e?.name === 'AbortError';
+/** Did the seat say nothing at all: its read ran into a limit (the caller's own too), or the link failed? An answer that is too long is one. */
+const unanswered = (e, signal) => signal.aborted || (e?.silent === true && !e.tooLong) || e instanceof TypeError || e?.name === 'TimeoutError' || e?.name === 'AbortError';
 /**
  * The first answer of `ask(node, signal)` that does not throw. The seats are asked in their order: the next when one has failed, or has said
  * nothing for NEXT_SEAT_MS and goes on being waited for. The answer ends the other reads; null when no seat gives one.
@@ -52113,7 +52113,7 @@ const LOBBY_ROUNDS_BYTES_MAX = 8 * 1024 * 1024;
 
 async function bodyUpTo(r, maxBytes) {
   const len = Number(r.headers && typeof r.headers.get === 'function' ? r.headers.get('content-length') : NaN);
-  const over = () => Object.assign(new Error(`its answer is over ${maxBytes} bytes`), { silent: true });
+  const over = () => Object.assign(new Error(`its answer is over ${maxBytes} bytes`), { silent: true, tooLong: true });
   if (Number.isFinite(len) && len > maxBytes) { try { await r.body?.cancel(); } catch { /* gone already */ } throw over(); }
   if (!r.body || typeof r.body.getReader !== 'function') {
     const b = await r.arrayBuffer();
@@ -52324,12 +52324,12 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
   // and read again after it; a failed read is never kept, so a seat is asked again at once
   const keptFor = LOBBY_KEPT.get(fetcher) || new Map(); LOBBY_KEPT.set(fetcher, keptFor);
   const answer = (status, text) => ({ ok: status >= 200 && status < 300, status, json: async () => JSON.parse(text), text: async () => text });
-  const ask = async (url) => {
+  const ask = async (url, opts) => {
     const k = keptFor.get(url);
     // only a seat's listing is kept: every other ask (a round's contract, binary) goes through as before
-    if (!(rereadMs > 0) || !/\/rounds\?/.test(String(url))) return asked(url);
+    if (!(rereadMs > 0) || !/\/rounds\?/.test(String(url))) return asked(url, opts);
     if (k && Date.now() - k.at < rereadMs) return answer(k.status, k.text);
-    const r = await asked(url);
+    const r = await asked(url, opts);
     if (!r || !r.ok) return r;
     const text = await r.text();
     keptFor.set(url, { at: Date.now(), status: r.status, text });
