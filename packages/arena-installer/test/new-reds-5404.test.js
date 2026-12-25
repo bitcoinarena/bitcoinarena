@@ -419,7 +419,7 @@ async function cli(api, args = [], env = {}) {
 const apiJob = (id, name, conclusion, stepName = 'npm test') => ({ id, name, status: 'completed', conclusion, html_url: `https://github.com/o/r/actions/runs/1/job/${id}`, steps: [{ name: stepName, conclusion: conclusion === 'skipped' ? 'skipped' : conclusion }] });
 const headRun = (log, more = {}) => ({
   'actions/runs/1': { workflow_id: 7 },
-  'actions/runs/1/jobs?per_page=100': { jobs: [apiJob(12, 'suite (arena-installer)', 'failure'), apiJob(13, 'node (1)', 'success'), { id: 15, name: 'new-reds', status: 'in_progress', conclusion: null, steps: [] }] },
+  'actions/runs/1/jobs?per_page=100': { jobs: [apiJob(11, 'tree', 'skipped'), apiJob(12, 'suite (arena-installer)', 'failure'), apiJob(13, 'node (1)', 'success'), { id: 15, name: 'new-reds', status: 'in_progress', conclusion: null, steps: [] }] },
   'actions/runs/2/jobs?per_page=100': { jobs: [apiJob(22, 'suite (arena-installer)', 'failure'), apiJob(23, 'node (1)', 'failure')] },
   'actions/jobs/12/logs': runLog(['npm test', log.split('\n')]), 'actions/jobs/22/logs': runLog(['npm test', nodeOut({ 'test/old.test.mjs': red(500) }).split('\n')]),
   ...more,

@@ -453,10 +453,10 @@ export async function main(argv) {
     if (!r.ok) throw new Error(`GET ${path}: ${r.status}`);
     return text ? r.text() : r.json();
   };
-  /** A run's completed jobs, the log only of those wanted(job) picks. */
+  /** A run's completed jobs that test, the log only of those wanted(job) picks. */
   const jobsOf = async (id, wanted) => {
     const { jobs } = await api(`actions/runs/${id}/jobs?per_page=100`);
-    return Promise.all(jobs.filter((j) => j.status === 'completed' && j.name !== 'new-reds')
+    return Promise.all(jobs.filter((j) => j.status === 'completed' && !['tree', 'new-reds'].includes(j.name))
       .map(async (j) => jobOf(j, wanted(j) ? await api(`actions/jobs/${j.id}/logs`, true) : null)));
   };
   const self = await api(`actions/runs/${runId}`);
