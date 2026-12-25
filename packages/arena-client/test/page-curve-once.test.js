@@ -28,8 +28,9 @@ import { bondFor, genesis } from '../../arena-node/test/curve.js';
 import { schnorr } from '../../arena-node/src/schnorr.js';
 import { attestedClaimKey } from '../src/join.js';
 
-// what the page's curve asked of the library: signatures checked, points lifted for a bond's output key or aggregate
-const ops = globalThis.pageCurveOps = { verify: 0, lift: 0 };
+// what the page's curve asked of the library: signatures checked, points lifted for a bond's output key or aggregate.
+// `say`: what the library answers to a check instead of its own answer
+const ops = globalThis.pageCurveOps = { verify: 0, lift: 0, say: undefined };
 registerHooks({
   resolve(specifier, context, next) {
     const found = next(specifier, context);
@@ -43,7 +44,7 @@ registerHooks({
       const ops = globalThis.pageCurveOps;
       export const secp256k1 = real.secp256k1;
       export const schnorr = { ...real.schnorr,
-        verify: (...a) => { ops.verify++; return real.schnorr.verify(...a); },
+        verify: (...a) => { ops.verify++; return ops.say ?? real.schnorr.verify(...a); },
         utils: { ...real.schnorr.utils, lift_x: (x) => { ops.lift++; return real.schnorr.utils.lift_x(x); } } };
     ` };
   },
@@ -133,14 +134,15 @@ test('the kept checks are bounded, and the one used longest ago goes first', () 
   const key = schnorr.getPublicKey(secret);
   const msg = b32(6);
   const sig = schnorr.sign(msg, secret);
-  const noPoint = b32(0xff);             // not below the field prime: refused at once, and kept like any answer
-  let junk = 0;
+  let others = 0;
   const fill = (n) => {
-    for (let i = 0; i < n; i++, junk++) {
+    ops.say = true;                      // 8,192 real signatures would take the test a minute
+    for (let i = 0; i < n; i++, others++) {
       const m = new Uint8Array(32);
-      new DataView(m.buffer).setUint32(0, junk);
-      assert.equal(pageCurve.verify(sig, m, noPoint), false);
+      new DataView(m.buffer).setUint32(0, others);
+      assert.equal(pageCurve.verify(sig, m, key), true);
     }
+    ops.say = undefined;
   };
   const checks = () => { const from = { ...ops }; assert.equal(pageCurve.verify(sig, msg, key), true); return delta(from).verify; };
 
@@ -151,6 +153,14 @@ test('the kept checks are bounded, and the one used longest ago goes first', () 
   assert.equal(checks(), 0, 'the one used since is not the oldest');
   fill(4096);
   assert.equal(checks(), 1, 'pushed out, and worked out again to the same answer');
+});
+
+test('a signature refused once is checked again: a check that failed by accident does not refuse it for the life of the tab', () => {
+  const secret = b32(7), key = schnorr.getPublicKey(secret), msg = b32(8), sig = schnorr.sign(msg, secret);
+  ops.say = false;
+  assert.equal(pageCurve.verify(sig, msg, key), false);
+  ops.say = undefined;
+  assert.equal(pageCurve.verify(sig, msg, key), true);
 });
 
 // THE LOBBY OVER THAT CURVE (card #5985): fetchLobby with the page's own verify, and a verifyMany that does what the page's
@@ -202,7 +212,7 @@ test('ten lobby repaints check each seat\'s listing, and each name, once', async
     assert.deepEqual(got.rows.map((r) => [r.signerNodesAgree, r.joinable, r.names.length]).sort((a, b) => b[2] - a[2]), [[7, true, 1], [7, true, 0]]);
   }
   assert.equal(handed, 140, 'every repaint still hands all 14 listings over');
-  assert.equal(delta(from).verify, 16, '14 listings and 2 names, one of them forged');
+  assert.equal(delta(from).verify, 25, '14 listings and a name once, the forged name at each repaint');
 });
 
 test('as listings change, every lobby read has the rows and refusals of a page that keeps no answer', async () => {
