@@ -30,7 +30,7 @@ const MARKS_USE = {
     'audits', 'h2h_audits', 'offered_marks', 'refused_first_marks', 'refused_mark_ids', 'first_mark_pairs', 'input_arrivals', 'lag_refused_marks'],
   'an objection or a forfeit': ['objections', 'pending_objections', 'rerun_objections', 'audit_objections', 'forfeits', 'start_forfeits'],
   'evidence against a node or a player': ['slash_proofs', 'client_slash_proofs', 'audit_slash_proofs', 'rerun_slash_proofs', 'table_slash_proofs', 'double_results', 'equivocations', 'fork_pairs',
-    'final_sig_evidence', 'seat_equivocations', 'slash_holds', 'relayed', 'stall_notes'],
+    'final_sig_evidence', 'seat_equivocations', 'relayed', 'stall_notes'],
   'a settlement, a payout or money sent': ['lock_settlements', 'fed_lock_settlements', 'late_lock_settlements', 'lock_settlement_moves', 'lock_settlement_payout_keys', 'lock_settlement_shares',
     'lock_settlement_shares_tried', 'lock_settlement_summaries', 'lock_settlement_txids', 'scoped_settlement_txids', 'settle_passes', 'settle_retries', 'settlement_acks', 'settlement_suspects', 'stall_touched',
     'payouts', 'winnings', 'winnings_sends', 'late_winnings_sends', 'held_send_words', 'pool_nonces', 'funding_session_floors', 'named_batches', 'named_batch_txids', 'named_claim_proofs',
@@ -40,7 +40,10 @@ const MARKS_USE = {
     'market_reported', 'market_reported_events', 'outcome_attestations', 'game_outcomes'],
   'a result published under the seat\'s name': ['nostr_results', 'nostr_badge_marks', 'nostr_badge_marked', 'nostr_badge_rounds'],
 };
-const NO_MARK = [...COMMITTEE_TABLES, ...TRANSCRIPT_TABLES, ...ROUND_INDEX_TABLES], WHEN = Object.keys(MARK_WHEN);
+// A SLASH'S START NAMES ITS ROUND IN HEX, not as the round's bytes, so its row marks nothing (kanban #6134). It need not: a seat reads a slashed round from
+// the fraud proof, also with no row of the round, and the proof it keeps for a slash (`relayed`) marks the round
+const IN_HEX = ['slash_holds', 'slash_ended'];
+const NO_MARK = [...IN_HEX, ...COMMITTEE_TABLES, ...TRANSCRIPT_TABLES, ...ROUND_INDEX_TABLES], WHEN = Object.keys(MARK_WHEN);
 const decided = new Set([...Object.values(MARKS_USE).flat(), ...NO_MARK, ...WHEN]);
 
 // the store as a seat builds it: every table made by the module that owns it
@@ -98,6 +101,15 @@ test('every table with a round_id column has a decision: it marks its round used
   assert.deepEqual(twice, [], 'one decision a table');
   assert.deepEqual([...decided].filter((t) => !all.has(t)), [], 'no decision for a table that is gone');
   assert.deepEqual(usedMarkerTables(db).sort(), real.filter((t) => !NO_MARK.includes(t)).sort(), 'and the prune reads exactly the tables decided so');
+});
+
+test('a round nobody entered stays while its fraud proof is kept; the start of a slash alone does not hold it', () => {
+  const db = seatStore(), c = contractOn(null, 0), rounds = [addRound(db, c), addRound(db, contractOn(null, 1))];
+  db.exec('CREATE TABLE slash_ended (start TEXT PRIMARY KEY, height INTEGER NOT NULL, round_id TEXT, proof_id TEXT, node TEXT NOT NULL)');
+  for (const [i, rid] of rounds.entries()) db.prepare('INSERT INTO slash_ended (start, height, round_id, proof_id, node) VALUES (?, 1, ?, ?, ?)').run(`s${i}`, rid.toString('hex'), 'p', 'aa');
+  db.prepare('INSERT INTO relayed (hash, bytes, seen_ms, round_id) VALUES (?, ?, 0, ?)').run(id(1), Buffer.from([1]), rounds[0]);
+  pruneUnusedRounds({ db, nowMs: goesAt(c) + 1000 });
+  assert.deepEqual(rounds.map((rid) => countOf(db, 'rounds', rid)), [1, 0]);
 });
 
 test('a table nobody decided on marks its rounds used', () => {
