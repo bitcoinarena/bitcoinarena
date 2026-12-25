@@ -175,6 +175,27 @@ test('a sweep that has not seen a table\'s later round used does not delete its 
   assert.equal(countOf(db, 'rounds', ra), 1, 'nor a pass from the middle that was given no sweep');
 });
 
+test('a table entered while its seating waits for the end of the sweep keeps its seating', () => {
+  const db = seatStore(), a = tableRound(0), b = tableRound(7), ra = addRound(db, a), nowMs = goesAt(b) + 86400000;
+  addRound(db, b);
+  const p = pruneUnusedRounds({ db, nowMs, batch: 1 });
+  assert.equal(p.sweep.waiting.length, 1, 'the first round does not wait: this case proves nothing');
+  enter(db, ra);
+  assert.equal(pruneUnusedRounds({ db, nowMs, afterRowid: p.lastRowid, used: p.used, sweep: p.sweep }).done, true);
+  assert.equal(countOf(db, 'rounds', ra), 1);
+});
+
+test('the seatings that waited for the end of the sweep go within the pass\'s time too, the rest in the next passes', () => {
+  const db = seatStore(), cs = [1, 2, 3].map((s) => tableRound(0, s));
+  for (const c of cs) addRound(db, c);
+  let now = 0, p = { lastRowid: 0, used: null, sweep: null }; const passes = [];
+  do {
+    p = pruneUnusedRounds({ db, nowMs: goesAt(cs[0]) + 86400000, afterRowid: p.lastRowid, used: p.used, sweep: p.sweep, maxMs: 1, clock: () => now, onDeleted: () => { now += 1; } });
+    passes.push([p.deleted, p.done]);
+  } while (!p.done && passes.length < 9);
+  assert.deepEqual(passes, [[1, false], [1, false], [1, true]]);
+});
+
 test('a decision that names an entry marks its round, also one written or changed after the used ids were read', async () => {
   for (const read of [readUsedRounds, readUsedRoundsSliced]) {
     const db = seatStore(), rids = [1, 2, 3, 4].map((n) => addRound(db, contractOn(null, n)));
