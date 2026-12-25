@@ -283,25 +283,28 @@ export async function evidenceFor(roundIdHex, contract, nodes, { fetcher, skip =
 const censusReads = new Map();    // census root -> the read under way
 // A FEW SEATS, NOT EVERY ONE (kanban #5985): one more than needed is asked, in random order so the seats share the load, and every CENSUS_HEDGE_MS
 // the seats still answering are looked at. 1.5 s is past a first answer over a cold 300 ms link (four round trips), so a healthy seat is not
-// taken for a silent one. Silent seats among the first asked cost one such wait, and two when their replacements are silent too or when all
-// asked are slow alike (kanban #3010: a slow seat early in the list held a tap 5.7 s).
+// taken for a silent one. Silent seats among the first asked cost one such wait, two when their replacements are silent too or when all
+// asked are slow alike, and one more for each further seat as slow as those (kanban #3010: a slow seat early in the list held a tap 5.7 s).
 export const CENSUS_HEDGE_MS = 1500;
 const CENSUS_PACE_MIN = 4096;   // fewer bytes than this between two looks is no answer
+const CENSUS_ALL_ASKED_LOOKS = 16;   // 24 s
 const inRandomOrder = (list) => {
   const a = [...list];
   for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
   return a;
 };
 async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, order }) {
-  const refused = [], got = [], stop = new AbortController();
-  const ask = async (u, onBytes) => {
+  const refused = [], got = [];
+  let over = null;          // why nothing more is read
+  const ask = async (u, seat, onBytes) => {
+    const refuse = (why) => { if (!seat.dropped && got.length < providers) refused.push(`${u}: ${why}`); };
     try {
-      stop.signal.throwIfAborted();
-      const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census?round=${roundIdHex}`, { signal: stop.signal });
-      if (!r.ok) { refused.push(`${u}: ${r.status}`); return; }
+      if (over) throw over;
+      const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census?round=${roundIdHex}`, { signal: seat.stop.signal });
+      if (!r.ok) { refuse(r.status); return; }
       const j = await jsonUpTo(r, CENSUS_ANSWER_MAX, onBytes);   // kanban #2740: bounded
-      if (!j || !Array.isArray(j.entries)) { refused.push(`${u}: no entries`); return; }
-      if (got.length >= providers) return;
+      if (!j || !Array.isArray(j.entries)) { refuse('no entries'); return; }
+      if (got.length >= providers || seat.dropped) return;
       // the nodes this seat left out for their protocol version: shown, never counted
       // EACH ITEM'S SHAPE TOO (kanban #4145, audit #4138 q90-page-census-1): one seat's speaks 'x' (or {}) threw in approvalWords for every
       // paying lobby row of that census root and froze the lobby; speaks is a short list of small integers, else the item is dropped
@@ -312,47 +315,55 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
         .map((x) => ({ node: String(x.node), speaks: Array.isArray(x.speaks) ? x.speaks.slice() : [] }));
       got.push({ from: u, entries: j.entries, tooOld });
       return true;
-    } catch (e) { if (got.length < providers) refused.push(`${u}: ${e.message}`); }
+    } catch (e) { refuse(e.message); }
   };
   const seen = new Set();
   const queue = order(nodes.filter((u) => {
     const root = String(baseOf(u)).toLowerCase();
     return !skip.has(u) && !seen.has(root) && seen.add(root);
   }));
+  const open = new Set();   // the seats being read: { u, stop, bytes, whole }, `bytes` since the last look, `whole` when asked no later than it
+  const end = (why) => { over = why; for (const seat of open) seat.stop.abort(why); };
   // one deadline for the whole read, so a refusal comes no later than when every seat was asked at the start
-  const deadline = setTimeout(() => stop.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), READ_MS);
+  const deadline = setTimeout(() => end(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), READ_MS);
   let looking = null;
   await new Promise((resolve) => {
-    const open = new Set();   // the seats being read: { bytes, whole } since the last look, `whole` when asked no later than it
-    let fastest = 0, looks = 0, wide = false;
-    const askMore = (n, whole) => {
-      for (const u of queue.splice(0, n)) {
-        const seat = { bytes: 0, whole };
-        open.add(seat);
-        ask(u, (b) => { seat.bytes += b; fastest = Math.max(fastest, seat.bytes); }).then((handed) => {
-          open.delete(seat);
-          if (got.length >= providers) return resolve();
-          if (!handed) askMore(refused.length, false);   // as many as have failed so far: many refusals reach the last seat in a few turns
-          if (!open.size) resolve();
-        });
-      }
-    };
+    let fastest = 0, looks = 0, wide = false, unasked = queue.length, tried = [];
+    const askMore = (n, whole) => queue.splice(0, n).map((u) => {
+      const seat = { u, stop: new AbortController(), bytes: 0, whole };
+      open.add(seat);
+      unasked = Math.max(0, unasked - 1);
+      ask(u, seat, (b) => { seat.bytes += b; fastest = Math.max(fastest, seat.bytes); }).then((handed) => {
+        open.delete(seat);
+        if (got.length >= providers) return resolve();
+        if (seat.dropped) return;
+        if (!handed) askMore(refused.length, false);   // as many as have failed so far: many refusals reach the last seat in a few turns
+        if (!open.size) resolve();
+      });
+      return seat;
+    });
     looking = setInterval(() => {
       // BY PACE, NOT BY TIME ALONE: on a slow link every answer is slow and more of them only slow it further. A seat under half the pace of
-      // the fastest since the last look is slow (at half it, a list the fastest hands within one look is whole in two). When all are
-      // alike, one more seat tells slow seats from a slow link; a second one at 12 s still leaves it time before READ_MS.
+      // the fastest since the last look is slow (at half it, a list the fastest hands within one look is whole in two).
       const pace = Math.max(CENSUS_PACE_MIN, fastest / 2);
       let moving = 0;
       for (const seat of open) { if (!seat.whole || seat.bytes >= pace) moving++; seat.bytes = 0; seat.whole = true; }
       looks++; fastest = 0;
-      if (got.length + moving < providers) { askMore(wide ? queue.length : providers + 1, true); wide = true; }
-      else if (looks === 1 || looks === 8) askMore(1, true);
+      if (got.length + moving < providers) { askMore(wide ? queue.length : providers + 1, true); wide = true; tried = []; return; }
+      if (!queue.length) return;
+      // ALL ALIKE IS A SLOW LINK OR SLOW SEATS, and only another seat tells: each look tries the next one in the place of the last tried, which
+      // was no faster and goes to the end of the queue. So a slow link carries one answer more, not one more each look, and every seat is
+      // asked by CENSUS_ALL_ASKED_LOOKS, with time left to answer before READ_MS.
+      const last = tried.filter((seat) => open.has(seat));
+      const n = looks < CENSUS_ALL_ASKED_LOOKS / 2 ? 1 : Math.max(1, Math.ceil(unasked / Math.max(1, CENSUS_ALL_ASKED_LOOKS - looks)));
+      tried = askMore(n, true);
+      for (const seat of last) { seat.dropped = true; open.delete(seat); queue.push(seat.u); seat.stop.abort(); }
     }, CENSUS_HEDGE_MS);
     askMore(providers + 1, true);
     if (!open.size) resolve();
   });
   clearInterval(looking); clearTimeout(deadline);
-  stop.abort();   // the answers no longer needed leave the link
+  end(new Error('enough lists are in'));   // the answers no longer needed leave the link
   if (!got.length) return { ok: false, why: `no node handed over the census: ${refused.join('; ')}` };
   if (got.length >= providers) {
     const byAll = got[0].tooOld.filter((x) => got.every((g) => g.tooOld.some((y) => y.node === x.node)));

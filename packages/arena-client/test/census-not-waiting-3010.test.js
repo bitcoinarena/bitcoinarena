@@ -103,10 +103,29 @@ test('#3010, #5985: silent or dripping seats asked first cost at most two looks'
   assert.ok(one.ms < CENSUS_HEDGE_MS, `one silent seat cost ${one.ms} ms`);
 });
 
-test('#5985: on a slow link the seats asked are alike, so one more is asked and not every one', async () => {
-  const r = await read(many(14), { rate: 40e3 });
+test('#5985: on a slow link one seat is tried in the place of another, so the link carries four answers and not one more at each look', async () => {
+  const r = await read(many(14), { rate: 20e3 });
   assert.equal(r.got.ok, true);
-  assert.equal(r.asked.length, 4);
+  assert.ok(r.asked.length > 5, 'several looks came');
+  assert.ok(r.sent <= 4 * GOOD.body.length, `${(r.sent / GOOD.body.length).toFixed(2)} lists came over the link`);
+});
+
+test('#5985: however many seats asked first are slow alike, the healthy ones are reached', async () => {
+  const slow = { body: bodyOf([...LIST, ...LIST, ...LIST, ...LIST]), slow: 5e3 };
+  for (const [n, of, looks] of [[3, 14, 2], [4, 14, 3], [5, 14, 4], [12, 14, 11], [38, 41, 16]]) {
+    const r = await read([...many(n, slow), ...many(of - n)]);
+    assert.equal(r.got.ok, true, `${n} of ${of}: ${r.got.why}`);
+    assert.ok(r.taken.every((s) => Number(s.slice(1)) >= n), `${n} of ${of}: took ${r.taken}`);
+    assert.ok(r.ms <= looks * CENSUS_HEDGE_MS + 1000, `${n} of ${of}: ${r.ms} ms`);
+  }
+});
+
+test('#5985: a seat whose place another took is not counted as a refusal, and is asked again when it is needed', async () => {
+  const later = { ...GOOD, slow: 8e3 }, breaks = { ...GOOD, slow: 8e3, cutAt: 40e3 };
+  const r = await read([breaks, breaks, breaks, later, later]);
+  assert.equal(r.got.ok, true, r.got.why);
+  assert.deepEqual(r.taken, ['s3', 's4']);
+  assert.ok(r.got.refused.every((why) => /broke off/.test(why)), r.got.refused.join('; '));
 });
 
 test('#1333, #5985: with fewer than two usable lists every seat was asked, and it is for looking only', async () => {
