@@ -8,14 +8,15 @@
 //     node tools/run-tests.mjs <files, globs or - for stdin> [--state <dir>] [--each <seconds>] [--for <seconds>] [--jobs <n>] [--again]
 //
 // A file's folder, node flags and the steps before them (a bundle, a build) are those of the `npm test` line of the package it lies in.
-// A result counts while the tree it was made in stands: the commit, every changed or new file, and the test file itself. --again runs the
+// A result counts only for the state it was earned on: the commit, every changed or new file, the test file, where the links git ignores
+// point, the apps' pins, node, NODE_OPTIONS and every ARENA_* variable. Ignored files and linked folders are not checked. --again runs the
 // named files anew (give it once). --each stops a file that runs longer and keeps it as red. --for stops the whole call in time: the file
 // it cuts is not kept, and runs last the next time. The state folder defaults to run-tests/ in the worktree's git folder.
 // Exit: 0 every file green, 1 a file red, 2 nothing could be run, 3 files left.
-import { readFileSync, writeFileSync, appendFileSync, openSync, closeSync, mkdirSync, lstatSync, readlinkSync, existsSync, globSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, openSync, closeSync, mkdirSync, lstatSync, statSync, readlinkSync, existsSync, globSync, realpathSync } from 'node:fs';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { join, dirname, resolve, relative, sep } from 'node:path';
+import { join, dirname, resolve, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -65,19 +66,31 @@ function lineOf(file, root) {
 function content(path) {
   try {
     const at = lstatSync(path);
-    return at.isSymbolicLink() ? readlinkSync(path) : at.isFile() ? readFileSync(path) : '';
+    if (at.isFile()) return readFileSync(path);
+    if (!at.isSymbolicLink()) return '';
+    // where a link points, and the file behind it; a linked folder's content is not read
+    const to = readlinkSync(path);
+    return statSync(path).isFile() ? Buffer.concat([Buffer.from(`${to}\0`), readFileSync(path)]) : to;
   } catch { return ''; }   // deleted
 }
-/** The tree as it stands: its commit, and every file that differs from it or is new. The state folder's own files are no change. */
-function treeStamp(root, state) {
-  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
-  const hash = createHash('sha256').update(git('rev-parse', 'HEAD'));
-  for (const entry of git('status', '--porcelain', '-z', '--no-renames', '--untracked-files=all').split('\0')) {
+const isLink = (path) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+/** What outside the tree decides a run: the node, and the variables tests and code read. */
+const environment = () => JSON.stringify([process.version, Object.entries(process.env).filter(([name]) => name === 'NODE_OPTIONS' || name.startsWith('ARENA_')).sort()]);
+/** The state a result is earned on: the commit, every file that differs from it or is new, where the ignored links point, the apps' pins and
+ *  the environment. The runner's own files are no change. */
+function treeStamp(root, own) {
+  const git = (...args) => execFileSync('git', ['--no-optional-locks', '-C', root, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  const hash = createHash('sha256').update(git('rev-parse', 'HEAD')).update(environment());
+  for (const entry of git('status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--ignored=matching').split('\0')) {
     const path = join(root, entry.slice(3));
-    if (entry && !`${path}${sep}`.startsWith(`${state}${sep}`)) hash.update(entry).update(content(path));
+    if (!entry || own(path) || (entry.startsWith('!!') && !isLink(path))) continue;
+    hash.update(entry).update(content(path));
   }
+  const lock = join(root, 'apps.lock.json');
+  if (existsSync(lock)) for (const app of Object.values(JSON.parse(readFileSync(lock, 'utf8')).apps)) hash.update(content(join(root, app.copy, '.arena-app.json')));
   return hash.digest('hex');
 }
+const stampOf = (t, tree) => createHash('sha256').update(tree).update(content(t.path)).digest('hex');
 
 function named(args) {
   const files = new Set();
@@ -104,22 +117,30 @@ async function main() {
   if (!files.length) throw new Error('name test files, globs, or - for a list on stdin');
 
   const gitOf = (dir, ...args) => resolve(dir, execFileSync('git', ['-C', dir, 'rev-parse', ...args], { encoding: 'utf8' }).trim());
-  const state = resolve(values.state ?? join(gitOf(process.cwd(), '--git-dir'), 'run-tests'));
-  mkdirSync(join(state, 'logs'), { recursive: true });
-  const results = join(state, 'results.jsonl');
-  const keep = (record) => appendFileSync(results, `${JSON.stringify(record)}\n`);
-
   const tests = files.map((path) => {
     const root = gitOf(dirname(path), '--show-toplevel');
     return { path, root, key: relative(root, path), ...lineOf(path, root) };
   });
+  let state = resolve(values.state ?? join(gitOf(process.cwd(), '--git-dir'), 'run-tests'));
+  mkdirSync(state, { recursive: true });
+  state = realpathSync(state);
+  for (const { root } of tests) {
+    const below = relative(state, root);
+    if (below !== '..' && !below.startsWith(`..${sep}`) && !isAbsolute(below)) throw new Error(`--state ${state} holds the worktree ${root}: name a folder of its own`);
+  }
+  const logs = join(state, 'logs'), results = join(state, 'results.jsonl');
+  mkdirSync(logs, { recursive: true });
+  const own = (path) => path === results || path.startsWith(`${logs}${sep}`);
+  const keep = (record) => appendFileSync(results, `${JSON.stringify(record)}\n`);
   // the packages' own steps first: they write files the tree's stamp covers
   for (const [step, cwd] of new Map(tests.flatMap((t) => t.before.map((args) => [`${t.cwd}\0${args.join(' ')}`, { cwd: t.cwd, args }])))) {
     const ran = spawnSync(process.execPath, cwd.args, { cwd: cwd.cwd, encoding: 'utf8', maxBuffer: 1 << 26 });
     if (ran.status !== 0) throw new Error(`${step.replace('\0', ': node ')} failed:\n${ran.stderr || ran.error?.message}`);
   }
-  const stamps = new Map([...new Set(tests.map((t) => t.root))].map((root) => [root, treeStamp(root, state)]));
-  for (const t of tests) t.stamp = createHash('sha256').update(stamps.get(t.root)).update(content(t.path)).digest('hex');
+  const roots = [...new Set(tests.map((t) => t.root))];
+  const stampAll = () => new Map(roots.map((root) => [root, treeStamp(root, own)]));
+  const before = stampAll();
+  for (const t of tests) t.stamp = stampOf(t, before.get(t.root));
 
   if (values.again) for (const t of tests) keep({ file: t.path, forget: true });
   const last = new Map(), cut = new Set();
@@ -131,7 +152,7 @@ async function main() {
   const done = new Map();   // path -> the result that holds for this tree
   for (const t of tests) if (last.get(t.path)?.ran && last.get(t.path).stamp === t.stamp) done.set(t.path, last.get(t.path));
   const queue = tests.filter((t) => !done.has(t.path)).sort((a, b) => cut.has(a.path) - cut.has(b.path));
-  console.log(`${tests.length} test file${tests.length > 1 ? 's' : ''}, ${done.size} finished before on this tree (--again runs them anew); state: ${state}`);
+  console.log(`${tests.length} test file${tests.length > 1 ? 's' : ''}, ${done.size} finished before on this tree (--again runs them anew; ignored files and linked folders are not checked); state: ${state}`);
 
   const running = new Set();
   const signal = (child, name) => { try { process.kill(-child.pid, name); } catch {} };
@@ -147,7 +168,7 @@ async function main() {
   const deadline = stopAt < Infinity ? setTimeout(() => { for (const child of running) stop(child, 'cut'); }, stopAt - Date.now()) : null;
 
   async function run(t) {
-    const log = join(state, 'logs', t.key.replaceAll(sep, '__'));
+    const log = join(logs, t.key.replaceAll(sep, '__'));
     const out = `${log}.report`, text = `${log}.log`;
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;   // a runner above us: node would report to it and not to ours
@@ -174,6 +195,7 @@ async function main() {
       r.failed = Math.max(1, r.failed);
       r.first ||= printed.split('\n').find((l) => l.startsWith('[hang-guard]')) || errorLine(printed) || `ended with ${code ?? 'a signal'}`;
     }
+    if (stampOf(t, treeStamp(t.root, own)) !== t.stamp) return console.log(`--  ${t.key}: the tree changed while it ran, its result is not kept`);
     keep(r);
     done.set(t.path, r);
     console.log(`${r.failed ? 'RED' : 'ok '} ${r.seconds} s  ${t.key}`);
@@ -192,14 +214,16 @@ async function main() {
   }));
   clearTimeout(deadline);
 
-  const finished = tests.filter((t) => done.has(t.path)), red = finished.filter((t) => done.get(t.path).failed);
+  // asked once more: a result from before a change in this call is not of the tree that stands now
+  const now = stampAll();
+  const finished = tests.filter((t) => done.get(t.path)?.stamp === stampOf(t, now.get(t.root))), red = finished.filter((t) => done.get(t.path).failed);
   console.log('\npass  fail  skip       s  file');
   for (const t of finished) {
     const r = done.get(t.path);
     console.log(`${[r.passed, r.failed, r.skipped].map((n) => String(n).padStart(4)).join('  ')}  ${String(r.seconds).padStart(6)}  ${t.key}${r.failed ? `\n        first: ${r.first}` : ''}`);
   }
   const left = tests.length - finished.length;
-  console.log(`${finished.length - red.length} green, ${red.length} red, ${left} left${red.length ? `; logs: ${join(state, 'logs')}` : ''}`);
+  console.log(`${finished.length - red.length} green, ${red.length} red, ${left} left${red.length ? `; logs: ${logs}` : ''}`);
   if (left) console.log('call again with the same arguments for the files left');
   process.exitCode = left ? 3 : red.length ? 1 : 0;
 }

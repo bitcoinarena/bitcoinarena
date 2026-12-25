@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,9 @@ const WAITS = (name) => counted(name, `test('ends when told', async () => {
   while (!existsSync(process.env.OUT + '/go')) await new Promise((r) => setTimeout(r, 50));
 });`);
 
+/** Until `there()` is true, for at most 60 s. */
+async function until(there) { for (const end = Date.now() + 60_000; !there() && Date.now() < end;) await new Promise((res) => setTimeout(res, 50)); }
+
 function repository(t, files) {
   const dir = mkdtempSync(join(tmpdir(), 'run-tests-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -38,8 +41,8 @@ function repository(t, files) {
   const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@invalid', ...args], { stdio: 'pipe' });
   git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'made up');
   const env = { ...process.env, OUT: out, ARENA_TEST_APPS: '0', XDG_CACHE_HOME: join(dir, 'cache') };
-  const run = (args, more = {}) => {
-    const r = spawnSync(process.execPath, [RUNNER, ...args], { cwd: root, env, encoding: 'utf8', timeout: 90_000, ...more });
+  const run = (args, { flags = [], ...more } = {}) => {
+    const r = spawnSync(process.execPath, [...flags, RUNNER, ...args], { cwd: root, env, encoding: 'utf8', timeout: 90_000, ...more });
     return { code: r.status, text: r.stdout + r.stderr };
   };
   /** The files that ran since this was last asked. */
@@ -103,12 +106,12 @@ test('a stopped run keeps what had finished and leaves no test running', { skip:
   const p = spawn(process.execPath, [RUNNER, 'test/a.test.js', 'test/b.test.js', '--state', r.state], { cwd: r.root, env: r.env, stdio: 'ignore', timeout: 90_000 });
   const gone = new Promise((res) => p.on('exit', res));
   const waiting = join(r.out, 'waiting');
-  for (const end = Date.now() + 60_000; !existsSync(waiting) && Date.now() < end;) await new Promise((res) => setTimeout(res, 50));
+  await until(() => existsSync(waiting));
   const file = Number(readFileSync(waiting, 'utf8'));
   p.kill('SIGTERM');
   await gone;
   const alive = () => { try { return readFileSync(`/proc/${file}/stat`, 'utf8').split(') ').at(-1)[0] !== 'Z'; } catch { return false; } };
-  for (const end = Date.now() + 10_000; alive() && Date.now() < end;) await new Promise((res) => setTimeout(res, 50));
+  await until(() => !alive());
   assert.equal(alive(), false, 'the test file went with the run');
   r.ran();
   writeFileSync(join(r.out, 'go'), '');
@@ -133,4 +136,77 @@ test('built and mocked', async () => {
   assert.match(got.text, /\n +1 +0 +0 +[\d.]+ +packages\/p\/test\/mocked\.test\.js\n/);
   assert.match(got.text, /broken\.test\.js\n +first: .*(no-such-file|ERR_MODULE_NOT_FOUND)/, 'a file that does not load says why');
   assert.equal(r.run(['no/such/*.test.js']).code, 2);
+});
+
+test('a change during the run: the file it ran across is not kept, and no result of the tree before is shown', async (t) => {
+  const r = repository(t, { 'package.json': PACKAGE(), 'src.js': 'export const a = 1;\n', 'test/a.test.js': GREEN('a'), 'test/b.test.js': WAITS('b') });
+  const args = ['test/a.test.js', 'test/b.test.js', '--state', r.state];
+  const p = spawn(process.execPath, [RUNNER, ...args], { cwd: r.root, env: r.env, timeout: 90_000 });
+  let text = '';
+  for (const stream of [p.stdout, p.stderr]) stream.on('data', (d) => { text += d; });
+  const ended = new Promise((res) => p.on('close', res));
+  await until(() => existsSync(join(r.out, 'waiting')));
+  r.write('src.js', 'export const a = 2;\n');   // a has passed, b runs
+  writeFileSync(join(r.out, 'go'), '');
+  assert.equal(await ended, 3, text);
+  assert.match(text, /b\.test\.js: the tree changed while it ran, its result is not kept/);
+  assert.match(text, /0 green, 0 red, 2 left/, 'a passed on the tree before: no green of this one');
+  r.ran();
+  r.write('src.js', 'export const a = 1;\n');
+  const got = r.run(args);
+  assert.equal(got.code, 0, got.text);
+  assert.deepEqual(r.ran(), ['b'], 'a was earned on this tree, b ran across the change');
+});
+
+test('a result of another node, or of a run with other variables, is not taken', (t) => {
+  const r = repository(t, { 'package.json': PACKAGE(), 'test/a.test.js': GREEN('a') });
+  const args = ['test/a.test.js', '--state', r.state];
+  for (const [what, more] of [['an ARENA_ variable', { env: { ...r.env, ARENA_FEATURE: '1' } }], ['NODE_OPTIONS', { env: { ...r.env, NODE_OPTIONS: `${r.env.NODE_OPTIONS ?? ''} --no-warnings` } }],
+    ['another node', { flags: ["--import=data:text/javascript,Object.defineProperty(process,'version',{value:'v0.0.0'})"] }]]) {
+    r.run(args);
+    r.ran();
+    r.run(args);
+    assert.deepEqual(r.ran(), [], `as before: ${what}`);
+    const got = r.run(args, more);
+    assert.equal(got.code, 0, got.text);
+    assert.deepEqual(r.ran(), ['a'], what);
+  }
+});
+
+test('a changed app pin, ignored link or linked file is a change; what is not checked is said', { skip: process.platform === 'win32' }, (t) => {
+  const r = repository(t, { 'package.json': PACKAGE(), '.gitignore': 'apps/\nnode_modules\n', 'apps.lock.json': JSON.stringify({ apps: { one: { copy: 'apps/one' } } }),
+    'apps/one/.arena-app.json': '{"commit":"1"}', 'test/a.test.js': GREEN('a') });
+  const elsewhere = (name) => join(r.out, name), link = join(r.root, 'node_modules');
+  mkdirSync(elsewhere('one'));
+  mkdirSync(elsewhere('two'));
+  writeFileSync(elsewhere('data'), 'one');
+  symlinkSync(elsewhere('one'), link);
+  symlinkSync(elsewhere('data'), join(r.root, 'data'));
+  const call = () => r.run(['test/a.test.js', '--state', r.state]);
+  call();
+  r.ran();
+  for (const [what, change] of [['an app at another pin', () => r.write('apps/one/.arena-app.json', '{"commit":"2"}')],
+    ['an ignored link pointed elsewhere', () => { rmSync(link); symlinkSync(elsewhere('two'), link); }], ['the file behind a link', () => writeFileSync(elsewhere('data'), 'two')]]) {
+    change();
+    call();
+    assert.deepEqual(r.ran(), ['a'], what);
+  }
+  assert.match(call().text, /1 finished before on this tree \(.*ignored files and linked folders are not checked\)/);
+  assert.deepEqual(r.ran(), []);
+});
+
+test('a state folder that holds the worktree is refused; one that holds sources hides none of their changes', (t) => {
+  const r = repository(t, { 'package.json': PACKAGE(), 'kept/src.js': 'export const a = 1;\n', 'test/a.test.js': GREEN('a') });
+  for (const state of ['.', '..']) {
+    const got = r.run(['test/a.test.js', '--state', state]);
+    assert.equal(got.code, 2, got.text);
+    assert.match(got.text, /holds the worktree/);
+  }
+  assert.deepEqual(r.ran(), []);
+  const call = () => r.run(['test/a.test.js', '--state', 'kept']);
+  call();
+  r.ran();
+  r.write('kept/src.js', 'export const a = 2;\n');
+  call();
+  assert.deepEqual(r.ran(), ['a']);
 });
