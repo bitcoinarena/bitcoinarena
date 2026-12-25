@@ -5,13 +5,11 @@
 // paid counted toward REFILL_DAY_CAP_SATS for the day: the sweep (#1627) reads players and unsure only, never refills.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 // spec: { <rpcserver>: { pay: 'hang'|'ok'|'no'|'inflight', track: { <invoice-prefix>: 'NONE'|'SUCCEEDED'|'FAILED'|'IN_FLIGHT' } } }
@@ -44,20 +42,18 @@ console.log('{}');
 `);
   chmodSync(fake, 0o755);
   const rpcs = Array.from({ length: nPayers }, (_, i) => `127.0.0.1:${i + 1}`);
-  const port = 20000 + Math.floor(Math.random() * 10000);
   writeFileSync(join(dir, 'token'), 'refill-token-xyz');
-  const env = { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const env = { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_REFILL_TOKEN_FILE: join(dir, 'token'),
     FAUCET_PAYERS: rpcs.map((r) => `${dir}|${r}`).join(','), FAUCET_PAY_WAIT_MS: '8000', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' };
   const spec = (s) => writeFileSync(specFile, JSON.stringify(s));
+  let faucet;   // the one the helper opened last
   const start = async () => {
-    const c = spawn(process.execPath, [FAUCET], { env, stdio: 'ignore' });
-    for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await sleep(100); } }
-    return c;
+    return (faucet = await faucetFixture(dir, env, { clock: true, lncli: true }));
   };
-  const ask = (kind, account, invoice) => fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.9' },
+  const ask = (kind, account, invoice) => fetch(`${faucet.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.9' },
     body: JSON.stringify({ kind, account, invoice }) }).then((r) => r.json(), (e) => ({ ok: false, why: `no answer: ${e.message}` }));
-  const refill = (invoice) => fetch(`http://127.0.0.1:${port}/refill`, { method: 'POST', body: JSON.stringify({ token: 'refill-token-xyz', invoice }) })
+  const refill = (invoice) => fetch(`${faucet.url}/refill`, { method: 'POST', body: JSON.stringify({ token: 'refill-token-xyz', invoice }) })
     .then((r) => r.json(), (e) => ({ ok: false, why: `no answer: ${e.message}` }));
   const lines = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8').trim().split('\n').filter(Boolean) : []);
   const book = () => JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8'));
@@ -72,11 +68,11 @@ test('v5 (second copy, POST /refill): a refill killed inside payinvoice is not c
   let c = await r.start();
   try {
     const first = r.refill(INV1);
-    await r.waitFor('pays.log', 1); c.kill('SIGKILL'); await first;
+    await r.waitFor('pays.log', 1); c.close(); await first;
     r.spec({ [a]: { pay: 'ok' } });
-    c = await r.start(); await sleep(1500);
+    c = await r.start(); await c.pass(1500);
     const refills = r.book().refills || [];
     console.log('  MEASURED v5', JSON.stringify({ refills, paid: r.lines('paid.log').length }));
     assert.equal(refills.length, 0, 'a refill never paid (payer: not initiated) still counts toward the day cap');
-  } finally { c.kill('SIGKILL'); }
+  } finally { c.close(); }
 });

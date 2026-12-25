@@ -42,6 +42,7 @@ test('q90-2: one seat streaming a 32 MiB /api/round-result is not read past a bo
   const result = fn(() => hidden, new Map(), new Map(), { manifest: { resultType: 3 } }, () => null, (id, p) => p, () => {}, fetch, AbortSignal, {});
   await result(roundId);
   console.log(`  MEASURED bytes the page pulled from the one hostile seat: ${pulled} (bound ${BOUND})`);
+  assert.ok(pulled >= CHUNK, `the page read ${pulled} bytes: the hostile seat's answer was never read`);
   assert.ok(pulled <= BOUND + 2 * CHUNK, `the page read ${pulled} bytes of one seat's answer: an answer is cut at a bound, not buffered whole`);
 });
 
@@ -64,5 +65,6 @@ test('q90-2b: one seat streaming a 32 MiB POST /here answer is not read past a b
     { presenceProofFor: () => ({ key: mine, sig: '00'.repeat(64) }) }, fetch, AbortSignal);
   await here(roundId);
   console.log(`  MEASURED bytes the page pulled from the one hostile seat's /here: ${pulled} (bound ${BOUND})`);
+  assert.ok(pulled >= CHUNK, `the page read ${pulled} bytes: the hostile seat's /here answer was never read`);
   assert.ok(pulled <= BOUND + 2 * CHUNK, `the page read ${pulled} bytes of one seat's /here answer: an answer is cut at a bound, not buffered whole`);
 });

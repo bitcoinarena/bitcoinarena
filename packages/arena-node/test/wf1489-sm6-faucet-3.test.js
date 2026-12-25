@@ -7,16 +7,14 @@
 // The real tools/faucet.mjs against a fake lncli: the bounty payer's payinvoice hangs, the faucet payer pays at once.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openFeedbackStore, FEEDBACK_KIND } from '../src/feedback-store.js';
 import { eventId } from '../src/nostr-relay.js';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const hex = (b) => Buffer.from(b).toString('hex');
 
 test('#1489 sm6-faucet-3: a welcome is not held behind a bounty payment that is still going', async () => {
@@ -40,23 +38,21 @@ if (a.includes('trackpayment')) { console.log('Payment status: SUCCEEDED'); proc
 console.log('{}');
 `);
   chmodSync(fake, 0o755);
-  const port = 20000 + Math.floor(Math.random() * 10000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_FEEDBACK_DB: join(dir, 'fb.db'),
     FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_BOUNTY_PAYER: `${dir}|127.0.0.1:2`, FAUCET_BOUNTY_NETWORK: 'testnet4', FAUCET_BOUNTY_ORIGINS: 'https://testnet-stage.bitcoinarena.io',
-    FAUCET_SWEEP_MS: '600000' }, stdio: 'ignore' });
+    FAUCET_SWEEP_MS: '600000' });
   try {
-    for (let i = 0; i < 80; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
     // the reporter's wallet claims the reward: its payment goes on (a slow route, a held HTLC)
-    const claim = fetch(`http://127.0.0.1:${port}/lnurlw/${k1}/callback?k1=${k1}&pr=lntb20u1p${'b'.repeat(40)}`).then((r) => r.json(), () => null);
+    const claim = fetch(`${child.url}/lnurlw/${k1}/callback?k1=${k1}&pr=lntb20u1p${'b'.repeat(40)}`).then((r) => r.json(), () => null);
     await new Promise((ok) => setTimeout(ok, 1500));
     // a new player's welcome, asked meanwhile; the page waits 45 s (askFaucet), here 8 s
     const t0 = Date.now();
     let welcome;
-    try { welcome = await (await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' }, signal: AbortSignal.timeout(8000),
+    try { welcome = await (await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' }, signal: AbortSignal.timeout(8000),
       body: JSON.stringify({ kind: 'welcome', account: 'cd'.repeat(32), invoice: `lntb30u1p${'q'.repeat(40)}` }) })).json(); } catch (x) { welcome = { gaveUp: String(x.name) }; }
     console.log('  MEASURED sm6-faucet-3:', JSON.stringify({ welcome, ms: Date.now() - t0 }));
     void claim;
     assert.equal(welcome.ok, true, `the welcome waited behind the bounty payment and was not answered (${JSON.stringify(welcome)})`);
-  } finally { child.kill(); }
+  } finally { child.close(); }
 });

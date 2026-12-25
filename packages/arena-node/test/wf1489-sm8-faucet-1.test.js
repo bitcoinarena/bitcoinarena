@@ -7,13 +7,11 @@
 // the next payer is never asked, and the sweep then removes the row - the page was told 3,000 sat that never came.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const HASH = 'ab'.repeat(32);
 
 function fakeLncli(dir) {
@@ -40,12 +38,11 @@ console.log('{}');
 }
 
 async function faucet(dir) {
-  const port = 20000 + Math.floor(Math.random() * 10000);
   writeFileSync(join(dir, 'token'), 'refill-token');
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fakeLncli(dir), FAUCET_REFILL_TOKEN_FILE: join(dir, 'token'),
-    FAUCET_PAYERS: `${dir}|127.0.0.1:1,${dir}|127.0.0.1:2`, FAUCET_PAY_WAIT_MS: '5000', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' }, stdio: 'ignore' });
-  for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
+    FAUCET_PAYERS: `${dir}|127.0.0.1:1,${dir}|127.0.0.1:2`, FAUCET_PAY_WAIT_MS: '5000', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' });
+  const port = Number(new URL(child.url).port);
   return { port, child };
 }
 const book = (dir) => { try { return JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { return {}; } };
@@ -64,7 +61,7 @@ test('#1489 sm8-faucet-1: a welcome whose payment FAILED (lncli printed its in-f
     // the welcome the page was told it got is a payment that went: payer B (the second) was asked after A's FAILED, and the row stays booked
     assert.ok(!r.ok || asked.includes('127.0.0.1:2'), `answered ok (${JSON.stringify(r)}) while only payer A was asked, and A's payment had FAILED`);
     assert.ok(!r.ok || later.length === 1, `answered ok, yet the sweep took the welcome off the book (nothing was paid): ${JSON.stringify(later)}`);
-  } finally { child.kill(); }
+  } finally { child.close(); }
 });
 
 test('#1489 sm8-faucet-1: a refill whose payment FAILED (in-flight update printed first) is not answered ok; the next payer pays it', async () => {
@@ -76,5 +73,5 @@ test('#1489 sm8-faucet-1: a refill whose payment FAILED (in-flight update printe
     const asked = pays(dir);
     console.log('  MEASURED sm8-faucet-1 refill:', JSON.stringify({ answer: r, payersAsked: asked, refills: book(dir).refills || [] }));
     assert.ok(!r.ok || asked.includes('127.0.0.1:2'), `refill answered ok (${JSON.stringify(r)}) while only payer A was asked, and A's payment had FAILED`);
-  } finally { child.kill(); }
+  } finally { child.close(); }
 });

@@ -14,7 +14,7 @@
 import { HOLD_INTERNAL_KEY, TAPLEAF_VERSION, escrowReleaseLeaf, fallbackLeaf, holdControlBlock, panelThreshold, tapBranchHash, tapLeafHash, tapTweak } from './bond-script.js';
 import { holdSlashSpend, arbitrationCommitmentIn, P2TR_DUST_SATS } from './arbitration-tx.js';
 import { compactSize, scriptPathWitness, serializeSpend, tapSighash } from './bond-spend.js';
-import { buildSlashPayoutTable, slashPayoutTableId, encodeSlashPayoutTable, encodeSlashEscrowOutputs, escrowTableSpend, slashEscrowOutputsId, outputMarginMsat } from './slash.js';
+import { SLASH_TABLE_HELD_VERSION, buildSlashPayoutTable, slashPayoutTableId, encodeSlashPayoutTable, encodeSlashEscrowOutputs, escrowTableSpend, slashEscrowOutputsId, outputMarginMsat } from './slash.js';
 import { reserveParts } from './slash-reserves.js';
 import { bytesEqual, compareBytes, joinBytes } from './bytes.js';
 import { parseTransaction } from './tx.js';
@@ -199,6 +199,7 @@ export function holdSpendNames(raw) {
  * spend cuts what is left across its player_carrier outputs in their order, each up to its value less the margin it holds, as a table does. When a spend holds less than the
  * players are owed once its fee is off (no reserves' part left to bear it), every entry's part is scaled to what there is, pro rata to what it is owed, the odd msat one each in
  * entry order: the fee comes off each player's part pro rata to its loss.
+ * On a version 2 table a spend that is its closing (`closing`, kanban #6134) first adds that closing's entries to what is owed.
  * Answers { spends: [[{ index, script, value, slices: [{ entryId, playerPubkey, msat }] }]], remaining: [{ entryId, playerPubkey, msat }] }.
  */
 export function escrowSlices({ table, spends = [] }) {
@@ -206,6 +207,10 @@ export function escrowSlices({ table, spends = [] }) {
   for (const c of carrierSlices(table)) for (const x of c.slices) left.get(toHex(x.entryId)).msat -= x.msat;
   const out = [];
   for (const sp of spends) {
+    for (const e of table.version === SLASH_TABLE_HELD_VERSION && sp.closing ? sp.closing.entries : []) {
+      const k = toHex(e.entryId);
+      left.set(k, { entryId: e.entryId, playerPubkey: e.playerPubkey, msat: (left.get(k)?.msat ?? 0n) + e.lossMsat });
+    }
     const margin = outputMarginMsat(sp);
     const fee = sp.value - sp.outputs.reduce((a, o) => a + o.value, 0n);
     const room = (sp.value - fee) * 1000n - sp.outputs.filter((o) => o.pays === 'player_carrier').reduce((a, o) => a + o.value * 1000n - roomOf(o.value, margin), 0n);
@@ -257,17 +262,27 @@ function sizedEscrowWitness(path, output, panels) {
  * whatever finds no room, goes back to the escrow. The fee comes off the reserves' part; only when there is none is it taken off the players' pro rata (escrowSlices). Under
  * dust, what goes back joins the largest reserves output, or the fee. Answers { ok, spend, outputs, bytes, outputsId, digest, feeSats, vsize, short } or { ok: false, due, why }:
  * `due: false` when nothing is payable yet, which is no refusal.
+ *
+ * THE ESCROW OF A VERSION 2 TABLE (kanban #6134) keeps `held_sats` until its closing: before it the reserves get only what is past that, and the fee and the margins come off their
+ * part first, then off the held rest.
+ *   closing      { first (the outputs id of the round's first closing, or null for that one), proofs (ids, ascending), entriesFor(sats) -> what this closing pays each player when
+ *                it has that much } makes this spend the closing, at `lockTime`. It goes out also where no carrier or no room takes a part yet: that part goes back to the escrow,
+ *                and a later spend, which is no closing, carries it out
+ * An escrow that cannot pay its closing's fee answers `spent: true`. A table that holds nothing back, as every one of version 1, has no closing, whatever is asked.
  */
-export function slashEscrowSpend({ path, escrow, output, table, tableId, spends = [], loadHeight, carriers = [], playersFederation, federations = [], retired = [], rate, panels = null, fallbackBlocks }) {
+export function slashEscrowSpend({ path, escrow, output, table, tableId, spends = [], loadHeight, carriers = [], playersFederation, federations = [], retired = [], rate, panels = null, fallbackBlocks, closing = null, lockTime = 0 }) {
   if (path !== 'release' && path !== 'fallback') return { ok: false, why: `an escrow is spent by its panels or its census key, not ${path}` };
   if (path === 'release' && !(output.leaves.release && panels)) return { ok: false, why: 'that escrow has no panels\' leaf' };
   if (!Number.isInteger(loadHeight) || loadHeight < 0) return { ok: false, why: 'an escrow spend names the height of the records it reads' };
-  const owedSats = (escrowSlices({ table, spends }).remaining.reduce((a, e) => a + e.msat, 0n) + 999n) / 1000n;
+  const held = table.version === SLASH_TABLE_HELD_VERSION, closes = held && table.heldSats > 0n && !!closing, closed = held && spends.some((s) => s.closing);
+  if (closes && closed) return { ok: false, why: 'that escrow has its closing' };
+  const stillMsat = escrowSlices({ table, spends }).remaining.reduce((a, e) => a + e.msat, 0n);
+  const heldSats = held && !closes && !closed ? table.heldSats : 0n;
   const marginMsat = table.marginMsat ?? 0n, marginSats = (marginMsat + 999n) / 1000n;
   const pf = String(playersFederation || '').toLowerCase();
   const sequence = path === 'release' ? 0xfffffffd : fallbackBlocks;
   /** The players' outputs with `margin` sat each past its part, out of `spendable`: { players, used, avail (the reserves' share left) }, or null when that share cannot take the margins. */
-  const placePlayers = (spendable, margin) => {
+  const placePlayers = (spendable, owedSats, margin) => {
     const short = spendable < owedSats;
     if (short && margin > 0n) return null;
     let left = short ? spendable : owedSats, avail = short ? 0n : spendable - owedSats;
@@ -294,12 +309,15 @@ export function slashEscrowSpend({ path, escrow, output, table, tableId, spends 
   let fee = 0n;
   for (let round = 0; round < FEE_ROUNDS; round++) {
     const spendable = escrow.value - fee;
-    if (spendable < P2TR_DUST_SATS) return { ok: false, due: false, why: `an escrow of ${escrow.value} sat less a ${fee} sat fee is below dust` };
+    if (spendable < P2TR_DUST_SATS) return { ok: false, due: false, ...(closes ? { spent: true } : {}), why: `an escrow of ${escrow.value} sat less a ${fee} sat fee is below dust` };
+    const pastTable = spendable - (stillMsat + 999n) / 1000n;
+    const closingEntries = closes ? closing.entriesFor(pastTable > 0n ? pastTable : 0n) : [];
+    const owedSats = (stillMsat + closingEntries.reduce((a, e) => a + e.lossMsat, 0n) + 999n) / 1000n;
     const short = spendable < owedSats;
-    let placed = placePlayers(spendable, marginSats), marginOff = 'reserves';
-    if (!placed) { placed = placePlayers(spendable, 0n); marginOff = 'players'; }
+    let placed = placePlayers(spendable, owedSats, marginSats), marginOff = 'reserves';
+    if (!placed) { placed = placePlayers(spendable, owedSats, 0n); marginOff = 'players'; }
     const { players, used } = placed;
-    const reservesAvail = placed.avail;
+    const reservesAvail = placed.avail - heldSats;
     const reserves = [];
     if (reservesAvail > 0n) {
       const { parts } = reserveParts({ amountSats: reservesAvail, federations, retired, minPartSats: P2TR_DUST_SATS });
@@ -310,7 +328,7 @@ export function slashEscrowSpend({ path, escrow, output, table, tableId, spends 
         reserves.push({ value: p.sats, script: c.script, pays: 'reserves' });
       }
     }
-    if (!players.length && !reserves.length) {
+    if (!closes && !players.length && !reserves.length) {
       return { ok: false, due: false, why: owedSats > 0n && !carriers.some((c) => String(c.federation).toLowerCase() === pf) ? 'no carrier has published a peg-in of the players\' federation for this escrow'
         : 'no federation has room at that height, or no carrier a peg-in of one that has' };
     }
@@ -320,7 +338,8 @@ export function slashEscrowSpend({ path, escrow, output, table, tableId, spends 
       const big = reserves.reduce((a, o) => (!a || o.value > a.value ? o : a), null);
       if (big) big.value += back; else extra = back;
     }
-    const built = escrowTableSpend({ escrow: { ...escrow, script: output.script }, tableId, loadHeight, marginMsat, marginOff, payees: [...players, ...reserves], feeSats: fee + extra, sequence });
+    const built = escrowTableSpend({ escrow: { ...escrow, script: output.script }, tableId, loadHeight, marginMsat, marginOff, payees: [...players, ...reserves], feeSats: fee + extra, sequence,
+      ...(held ? { version: table.version, closing: closes ? { first: closing.first, proofs: closing.proofs, entries: closingEntries } : null, lockTime: closes ? lockTime : 0 } : {}) });
     if (!built.ok) return built;
     const vsize = vsizeOfSpend({ ...built.tx, witnesses: [sizedEscrowWitness(path, output, panels)] });
     const want = rate * BigInt(vsize);
