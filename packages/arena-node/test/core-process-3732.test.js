@@ -35,7 +35,7 @@ test('#3732: two different cores run in two core processes, two loads of the sam
   } finally { a.end(); b.end(); a2.end(); }
 });
 
-test('#3732: a core process killed from outside ends only its own core\'s calls; another core keeps answering', () => {
+test('#3732: a core process killed from outside ends only its own core\'s calls; another core keeps answering', async () => {
   const victim = load(game('victim'));
   const other = load(game('other'));
   try {
@@ -48,6 +48,10 @@ test('#3732: a core process killed from outside ends only its own core\'s calls;
     assert.ok(its, 'the new core started a process of its own');
     const v2id = victim2.call('open', { seedWord: 1, config: {}, runTicks: 10 });
     process.kill(its.pid, 'SIGABRT');
+    // ASKED ONCE IT IS GONE (kanban #7568). A guess at the CI red, not measured: an aborted process writes its core dump before it
+    // is gone, on a loaded machine for longer than a pose's 2 s, and the deadline answers before the death does
+    const alive = () => { try { process.kill(its.pid, 0); return true; } catch { return false; } };
+    while (alive()) await new Promise((go) => setTimeout(go, 20));
     let why = null;
     for (let i = 0; i < 50 && !why; i++) { try { victim2.call('pose', { id: v2id }); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); } catch (e) { why = e.message; } }
     console.log(`#3732 the killed process's core: ${why}`);
