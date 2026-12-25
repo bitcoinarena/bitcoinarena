@@ -74,7 +74,7 @@ const entries = [{ pubkey: accused.key, txid: bond.txid, vout: bond.vout, bondSa
  * slash-start-run.js does. `down` answers nothing at its door; `unread` cannot read the losses; `deviant` reads the player's loss otherwise, so it builds another table (the loads no longer would: a fallback
  * opens past the reserve key's cap, so its reserves' part is all in the escrow, kanban #1130).
  */
-function world({ down = [], deviant = [], unread = [], tip = START_HEIGHT + clocks.fallbackBlocks - 1, refusal = 'txn-already-in-mempool' } = {}) {
+function world({ down = [], deviant = [], unread = [], tip = START_HEIGHT + clocks.fallbackBlocks - 1, refusal = 'txn-already-in-mempool', txOut = undefined } = {}) {
   const urlOf = (k) => `http://seat-${k}`;
   const seats = new Map(), sent = [], dbs = new Map();
   const holders = LAYOUT.map(([p, xs]) => ({ key: p.hex, shares: xs.length }));
@@ -106,7 +106,7 @@ function world({ down = [], deviant = [], unread = [], tip = START_HEIGHT + cloc
     const port = { peginAddress: async () => `addr-${p.hex}-${made++}` };
     const s = {};
     s.run = createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db, tweakPoint, tipHeight: async () => tip, entriesAtTip: async () => entries, rawTx,
-      unspent: async () => true, fetchProof: async () => proofBytes, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'X' } }), { read: () => ({ ok: true, roundId, contract }) }),
+      unspent: async () => true, txOut, fetchProof: async () => proofBytes, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'X' } }), { read: () => ({ ok: true, roundId, contract }) }),
       panelsOf: () => ({ ok: true, ...panels }), seatsOf: async () => [seat.hex],
       lossesFor: async () => (unread.includes(p.hex) ? { ok: false, why: 'no seat answers' } : { ok: true, losses: new Map([[player.hex, deviant.includes(p.hex) ? LOSS - 1000n : LOSS]]), entryIds: new Map([[player.hex, b32(0x31)]]) }),
       federations: async () => (deviant.includes(p.hex) ? federations.map((f) => ({ ...f, reserveSats: '0' })) : federations), portFor: async () => port,
@@ -240,4 +240,34 @@ test('kanban #1201: a copy with another witness, refused as txn-same-nonwitness-
     assert.equal(await w.passOf(p), undefined, 'and it files nothing again');
   }
   assert.equal(w.sent.length, 1, 'one transaction on the chain');
+});
+
+test('kanban #6134: a fallback one holder gathered and kept back is read by every other holder when it confirms, also after each has built another table since', async () => {
+  const bad = others[1], away = [], mined = [];
+  const w = world({ down: away, txOut: async (txid, vout) => { if (txid === startHex && !mined.length) return { sats: BOND, script: hold.script, confirmations: 145 }; const tx = mined.find((x) => x.txid === txid); return tx && tx.outputs[vout] ? { sats: tx.outputs[vout].value, script: toHex(tx.outputs[vout].script), confirmations: 1 } : null; } });
+  const first = await w.passOf(bad);              // signed by the others, and shown to nobody
+  assert.ok(first.ok, first.why);
+  const X = w.seats.get(bad.hex).run.served(startHex).fallback.tableId, honest = LAYOUT.map(([p]) => p).filter((p) => p !== bad);
+  away.push(bad.hex, [...others].sort((a, b) => (a.hex < b.hex ? -1 : 1)).find((p) => p !== bad).hex);   // a carrier goes down: every table built from now on names another
+  const up = honest.filter((p) => !away.includes(p.hex));
+  for (let i = 0; i < 2; i++) for (const p of up) await w.passOf(p);
+  assert.ok(up.every((p) => w.seats.get(p.hex).run.served(startHex).fallback.tableId !== X), 'each has another table of its own now');
+  const tx = parseTransaction(fromHex(w.sent[0].hex));
+  mined.push({ txid: w.sent[0].txid, outputs: tx.outputs });
+  const read = [];
+  for (const p of up) read.push(await w.seats.get(p.hex).run.confirmedOf(startHex));
+  assert.deepEqual(read.map((t) => t && t.tableId), up.map(() => X));
+});
+
+test('kanban #6134: a holder that gathered and sent a fallback reads it when it confirms, though it has signed another since and no other seat answers', async () => {
+  const [me] = LAYOUT[0], away = [], mined = [];
+  const w = world({ down: away, txOut: async (txid, vout) => { if (txid === startHex && !mined.length) return { sats: BOND, script: hold.script, confirmations: 145 }; const tx = mined.find((x) => x.txid === txid); return tx && tx.outputs[vout] ? { sats: tx.outputs[vout].value, script: toHex(tx.outputs[vout].script), confirmations: 1 } : null; } });
+  assert.ok((await w.passOf(me)).ok);
+  const run = w.seats.get(me.hex).run, X = run.served(startHex).fallback.tableId;
+  away.push(...[...others].sort((a, b) => (a.hex < b.hex ? -1 : 1)).filter((p) => p !== me).slice(0, 2).map((p) => p.hex));   // its carriers go down
+  await w.passOf(LAYOUT.map(([p]) => p).find((p) => p !== me && !away.includes(p.hex)));   // another asks it to sign the table without them
+  assert.notEqual(run.served(startHex).fallback.tableId, X);
+  mined.push({ txid: w.sent[0].txid, outputs: parseTransaction(fromHex(w.sent[0].hex)).outputs });
+  away.push(...LAYOUT.map(([p]) => p.hex).filter((k) => k !== me.hex && !away.includes(k)));
+  assert.equal((await run.confirmedOf(startHex)).tableId, X);
 });
