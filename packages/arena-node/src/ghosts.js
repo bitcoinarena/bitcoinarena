@@ -212,8 +212,6 @@ export class Ghosts {
     // `back` holds the same { by, waits } for a run whose driver came back with a new tick, until it is warmed again.
     this.idle = new Map();
     this.back = new Map();
-    // RUNS LET GO BECAUSE THE KEPT THREAD HOLDING THEM WAS ENDED (kanban #7568), until each is open again
-    this.again = new Set();
   }
 
   /** Lets one warm run go (kanban #1820): its state in the core's sandbox, its checked chain and its kept frames. */
@@ -248,7 +246,7 @@ export class Ghosts {
       if (closed) this.#letGo(key);
     }
     // AND THE KEPT LAST PICTURES OF ENDED AND IDLE RUNS OF THOSE ROUNDS (kanban #2316, #2374/#2379)
-    for (const held of [this.ended, this.idle, this.back, this.again]) {
+    for (const held of [this.ended, this.idle, this.back]) {
       for (const key of [...held.keys()]) {
         const rh = key.slice(0, key.indexOf(':'));
         if (!state.has(rh)) state.set(rh, gone ? gone.has(rh) : (() => { const row = this.round.get(Buffer.from(rh, 'hex')); return !row || row.state !== OPEN; })());
@@ -380,10 +378,6 @@ export class Ghosts {
       core,
       roundRandomness: this.#randomnessOf(roundIdBytes, entry, entryIdBytes),
     });
-    // OPENING ONE AGAIN CAN BE REFUSED FOR NOW (the kept thread's time budget, core-sandbox.js KEPT_SLOW_MS): kept, that refusal
-    // would stand until the round closed, so it is not, and the next picture asks again
-    if (!made.ok && this.again.has(key)) return made;
-    this.again.delete(key);
     // A DRIVER WHO CAME BACK after the run was let go as idle (kanban #2374/#2379): kept until idle for GHOST_IDLE_MS
     if (this.back.delete(key)) made.cameBack = true;
     this.runs.set(key, made);
@@ -528,22 +522,8 @@ export class Ghosts {
     if (had) { this.served++; return had; }
 
     const before = run.stepped;
-    const slice = this.round.ticksFrom(roundIdBytes, entryIdBytes, run.at + 1);
-    // stepTo asks for the pose outside its own catch: a throw there refuses this truck, not every picture of the push
-    let walked;
-    try { walked = run.stepTo(slice, at); } catch (e) { walked = { ok: false, why: e.message }; }
-    if (!walked.ok) {
-      // AN ENDED KEPT THREAD TAKES EVERY RUN IN IT (core-sandbox.js, kanban #7568). A run that only lost it is let go, and the
-      // next picture opens it again and catches up, STEP_BUDGET ticks a call. A run whose own ask ended the thread is not: kept
-      // as it is until its round closes, so no run ends the thread again and again
-      if (/its thread was ended|the core's thread died/.test(walked.why)) run.endedThread = true;
-      else if (/^that run went with its thread/.test(walked.why) && !run.endedThread) {
-        const gone = `${hex(roundIdBytes)}:${hex(entryIdBytes)}`;
-        this.#letGo(gone);
-        this.again.add(gone);
-      }
-      return { ok: false, why: walked.why };
-    }
+    const walked = run.stepTo(this.round.ticksFrom(roundIdBytes, entryIdBytes, run.at + 1), at);
+    if (!walked.ok) return { ok: false, why: walked.why };
     this.walked += run.stepped - before;
     if (run.stepped > before && run.at >= run.endsAt) this.finished++;
 
