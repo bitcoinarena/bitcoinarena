@@ -850,7 +850,7 @@ Replays run in a fresh Worker each (replay.js 260-287), so their cache dies with
 Invariant assumed: one census node per port. Not true: `p2pTunnelPort` = 20000 + sha256(key) mod 10000 and `sync` keeps the last entry per port (160). Finding INSTALLER-DOORS-7.
 
 #### SM-L4. Transcript and unused-round pruning (transcript-prune.js, server.js 4236-4280)
-round row -> (claim window over) transcripts deleted -> (unused and past end+W+claim) round + committee/seating rows deleted. `used` set read before the batch, all in one SQLite transaction, no await inside. No finding. Note: `seat_signed`/`seat_sigs` go with an unused round; a re-POSTed old round starts with no record of what this seat signed for it (past every window).
+round row -> (claim window over) transcripts deleted -> (unused and past end+W+claim) round + committee/seating rows deleted. `used` set read before the batch, all in one SQLite transaction, no await inside. No finding. Note: `seat_signed`/`seat_sigs` go with an unused round; a re-POSTed old round starts with no record of what this seat signed for it (past every window). An unused round goes at the earliest 3 days after end+W, 7 where the stall rule runs: a census's claim can name it until then. A table's first round, and a check-in that holds a seating, stay while a later round of the table is used, and else a day longer (kanban #6563).
 
 #### SM-L5. Replay pool (pool.js)
 queues[3] -> running (<= workers) -> resolved. `order` (every started key) is never trimmed: grows for the process lifetime (memory, cosmetic).
