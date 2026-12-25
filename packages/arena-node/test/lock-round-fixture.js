@@ -264,6 +264,8 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
 // `donation`: { msat, target } - the entry donates `msat`, split over `target` (one set, or a round's { network, game }; kanban
 //) into one payout contract per share above 0 msat, each held by the federation at an outpoint the entry names.
 // `pick`: the outcome an entry into an attested round backs (§0A.7a) - such an entry plays no run, so pass noMarks.
+// `below`: an entry id this entry's must sort under (#2477: the lowest id owns the player key) - its stake outpoint is drawn again until it does,
+// before anything reaches a seat.
 // `hidden`: { move, salt } - an entry into a head-to-head round names H(round || session key || move || salt); such
 // an entry plays no run either (noMarks), and reveals after entry close (POST /reveal).
 // THE ROUND'S GAME'S ENTRY FEE: a market's node fee and donation together (1 % by default, both in the fee lock
@@ -275,7 +277,7 @@ const reservesOf = (w) => { const f = pluginForRound(w.c, (w.a || w.nodes[0]).ro
 // outputs are split over when the test names no `donation.target`
 const donationTargetOf = (w) => { const d = (w.a || w.nodes[0]); const t = d.settlements && d.settlements.donationTargetFor ? d.settlements.donationTargetFor(w.c) : null; return t && t.ok ? t.target : null; };
 // `order`: { price (PRICE_SCALE units), expiryMs } - a market order: the entry buys `pick` at that limit
-export async function lockAndPlay(w, who, { session: fixedSession = null, feeLock = true, feeFirst = false, address = false, noMarks = false, fork = null, staleMarks = 1, game = null, donation = null, pick = undefined, hidden = null, order = null, only = null, unreached = [], expirySpan = null, frontendPk = null, lockHeaders = null, lockFirst = true, lockClaim = true, stakeHeld = true, sessionPub = null, proof = 'sign', commit = null } = {}) {
+export async function lockAndPlay(w, who, { session: fixedSession = null, feeLock = true, feeFirst = false, address = false, noMarks = false, fork = null, staleMarks = 1, game = null, donation = null, pick = undefined, hidden = null, order = null, only = null, unreached = [], expirySpan = null, frontendPk = null, lockHeaders = null, lockFirst = true, lockClaim = true, stakeHeld = true, sessionPub = null, proof = 'sign', commit = null, below = null } = {}) {
   const session = fixedSession || ed25519.utils.randomSecretKey();   // `session`: a fixed session key, for a test that enters twice with one (kanban #1479)
   const preimage = secretScalar();
   const e = rand(32);
@@ -332,7 +334,12 @@ export async function lockAndPlay(w, who, { session: fixedSession = null, feeLoc
     reserved = { outpoint: reserveOutpoint, recipientPk: w.reserveKey, amountMsat: reserves.reservesMsat };
     entry.reserveOutpoint = reserveOutpoint;
   }
-  const eid = entryId(entry);
+  let eid = entryId(entry);
+  if (below) {
+    const under = () => Buffer.compare(Buffer.from(eid), Buffer.from(below)) < 0;
+    for (let i = 0; i < 1e6 && !under(); i++) { outpoint.txid = rand(32); eid = entryId(entry); }
+    assert.ok(under(), 'no entry id under the one given');
+  }
   // THE LOCK SPAN: the round's own when it names more than the ruled 144 (a market's, - as the page locks for
   // round.stakeExpiryBlocks), else the fixture's 200 as before; `expirySpan` a test's own (a lock made at the old 144)
   const span = expirySpan ?? (w.c.stakeExpiryBlocks > 144 ? w.c.stakeExpiryBlocks : 200);
