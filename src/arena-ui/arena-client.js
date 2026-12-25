@@ -23835,11 +23835,7 @@ const seatKeyHex = (k) => { try { return (typeof k === 'string' ? k : toHex(k)).
 // a proof is kept - a URL that proved nothing is asked again the next time
 const PROOF_KEEP_MS = 300000;
 const PROVEN_KEYS = new Map(), PROVEN_KEYS_MAX = 2000;
-// A SILENT SEAT IS WAITED FOR ONCE, NOT BY EVERY READ (kanban #5195: one of 14 that took the connection and never answered held each read of the
-// fees, the reserve key and a paid join's handout for its whole time limit): a URL that gave no answer within `ms` proves nothing to a read that
-// would give it no longer either, and is asked again behind that read. What such a read sees is what it saw before after its own wait: no proof.
-const SILENT = new Map();    // as PROVEN_KEYS -> { at, ms, asking }
-const forgetProofs = () => { PROVEN_KEYS.clear(); SILENT.clear(); };
+const forgetProofs = () => PROVEN_KEYS.clear();
 const proofNonce = () => { const n = new Uint8Array(32); globalThis.crypto.getRandomValues(n); return n; };
 
 // A PROOF BOUND TO THE ADDRESS ASKED (kanban #3800, RULED 2026-11-26, protocol 34): the seat signs, beside the nonce, the Host it was asked
@@ -23865,19 +23861,9 @@ async function provenKeyAt(base, { fetcher = fetch, verify, ms = 8000, now = Dat
   const kept = PROVEN_KEYS.get(keptAs);
   if (kept && now - kept.at < PROOF_KEEP_MS) return kept.key;
   if (typeof verify !== 'function') return null;
-  const silent = SILENT.get(keptAs);
-  if (silent && ms <= silent.ms && now - silent.at < PROOF_KEEP_MS) {
-    if (!silent.asking) { silent.asking = true; askProof(base, { keptAs, fetcher, verify, ms: silent.ms, now, bound }); }
-    return null;
-  }
-  return askProof(base, { keptAs, fetcher, verify, ms, now, bound });
-}
-async function askProof(base, { keptAs, fetcher, verify, ms, now, bound }) {
-  const signal = AbortSignal.timeout(ms);
-  let silent = false;
   try {
     const nonce = proofNonce();
-    const r = await fetcher(`${base}/identity?nonce=${toHex(nonce)}`, { signal });
+    const r = await fetcher(`${base}/identity?nonce=${toHex(nonce)}`, { signal: AbortSignal.timeout(ms) });
     if (!r || !r.ok) return null;
     const j = JSON.parse(await r.text());
     const key = j && typeof j.node === 'string' ? j.node.toLowerCase() : '';
@@ -23890,11 +23876,7 @@ async function askProof(base, { keptAs, fetcher, verify, ms, now, bound }) {
     if (PROVEN_KEYS.size >= PROVEN_KEYS_MAX) PROVEN_KEYS.delete(PROVEN_KEYS.keys().next().value);
     PROVEN_KEYS.set(keptAs, { key, at: now });
     return key;
-  } catch { silent = signal.aborted; return null; } finally {
-    const longest = Math.max(ms, SILENT.get(keptAs)?.ms || 0);    // two reads of different patience may end in either order
-    SILENT.delete(keptAs);
-    if (silent) { if (SILENT.size >= PROVEN_KEYS_MAX) SILENT.delete(SILENT.keys().next().value); SILENT.set(keptAs, { at: now, ms: longest, asking: false }); }
-  }
+  } catch { return null; }
 }
 
 // A PROOF IS A KEY'S, NOT AN ADDRESS'S (kanban #3730, audit client-a8-1-1, the gap in #3574): the signed digest names only the nonce, so a
@@ -24127,7 +24109,8 @@ function reseatAnswersOf({ anchorHex, contract, nodes, fetcher, now }) {
       return j && Array.isArray(j.reseats) && typeof j.node === 'string' ? j : null;
     } catch { return null; }
   };
-  const need = receiptsNeeded(slotsForRole(contract, 'settlement'));
+  let need = 0;    // a settlement committee of a size with no threshold: every answer is waited for
+  try { need = receiptsNeeded(slotsForRole(contract, 'settlement')); } catch { /* judged by the reader of the answers */ }
   const answers = new Promise((resolve) => {
     const got = new Array(nodes.length).fill(null);
     let left = nodes.length, named = false;
