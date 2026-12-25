@@ -307,6 +307,17 @@ test('10WH random writes, deletes, restarts and clock steps: the book signs what
         }
       }
     }
+    if (rnd() < 0.2) {                                             // written, then rolled back: nothing changed
+      const id = Buffer.from(pick(rounds).rid), kind = int(3);
+      for (const { db } of [before, after]) {
+        db.exec('SAVEPOINT s');
+        if (kind === 0) db.prepare('DELETE FROM hosting_probes WHERE round_id = ?').run(id);
+        else if (kind === 1) db.prepare('UPDATE hosting_probes SET last_ms = ? WHERE round_id = ?').run(now, id);
+        else db.prepare('INSERT OR REPLACE INTO hosting_probes SELECT * FROM hosting_probes WHERE round_id = ?').run(id);
+        if (kind !== 2) db.exec('ROLLBACK TO s');                  // the rows put in place of themselves stay
+        db.exec('RELEASE s');
+      }
+    }
     if (rnd() < 0.05) {                                            // a restart
       oldTick = oldTicker(before);
       book = stallBook({ round: after.round, presence: null, verify, sign: (d) => schnorr.sign(d, secretOf(ME)), stateOf: () => 'PROVISIONALLY_FINAL', settlementPointOf: () => 0 });
