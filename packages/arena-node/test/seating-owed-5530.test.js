@@ -197,6 +197,16 @@ test('#5530 a table check-in\'s game certificate kept before its round gets its 
   assert.deepEqual({ rows: s.db.prepare('SELECT role, idx FROM seat_reseats').all().map((r) => `${r.role} ${r.idx}`), owed: s.owed() }, { rows: ['game 5'], owed: [] });
 });
 
+test('#5530 a table check-in\'s settlement certificate kept with its reseat row before its round: owed until the round is held', async () => {
+  const { s } = await ranBefore();
+  const table = { gameId: TABLE_GAME, seriesId: b32(0x77), roundIndex: 5 }, rid = roundIdOf(decodeRoundContract(contractOf(10, table)));
+  s.keepOnly(rid);
+  s.db.prepare('INSERT INTO seat_reseats (round_id, role, anchor, idx) VALUES (?, ?, ?, ?)').run(rid, 'settlement', 'aa'.repeat(32), 5);
+  assert.deepEqual({ applied: (await s.restart()).applied, owed: s.owed() }, { applied: [], owed: [`${toHex(rid)}:settlement`] });
+  s.round(10, table);
+  await writtenInAtNextStart(s, rid);
+});
+
 test('#5530 a round pruned while its certificate was owed: its row goes, and no row ever counts as a use of its round', async () => {
   const { s } = await ranBefore();
   const rid = s.round(10);
@@ -221,6 +231,18 @@ test('#5530 a store from before seat_owed: its first start looks at every certif
   const rid = s.round(-20 * DAY);
   s.keepOnly(rid);
   await writtenInAtNextStart(s, rid);
+  assert.deepEqual(await s.restart(), { applied: [], certRows: 0 });
+});
+
+for (const gone of ['seat_owed_kept', 'seat_owed_replaced']) test(`#5530 a store that lost its trigger ${gone}: what was kept or replaced meanwhile is written in at the next start, and the trigger is back`, async () => {
+  const { s, rids } = await ranBefore();
+  s.db.exec(`DROP TRIGGER ${gone}`);
+  const rid = gone === 'seat_owed_kept' ? s.round(-20 * DAY) : rids[0];
+  if (gone === 'seat_owed_kept') s.keepOnly(rid);
+  else s.db.prepare('UPDATE seat_certs SET cert = ? WHERE round_id = ? AND role = ?').run(certOf(rid, B), rid, 'settlement');
+  assert.deepEqual(s.owed(), []);
+  const { applied } = await s.restart();
+  assert.deepEqual({ applied, owed: s.owed(), back: s.db.prepare('SELECT COUNT(*) AS n FROM sqlite_master WHERE name = ?').get(gone).n }, { applied: [toHex(rid)], owed: [], back: 1 });
   assert.deepEqual(await s.restart(), { applied: [], certRows: 0 });
 });
 

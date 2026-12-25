@@ -229,15 +229,15 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // THE CERTIFICATES WHOSE EFFECT IS NOT KNOWN TO STAND (kanban #5530): each certificate kept or replaced is owed its write-in (kanban #1940) and its reseat
   // row (kanban #4784) until both are read back from the store, so a start looks again at the few still owed (settleOwed), not at every certificate it
   // ever kept. Triggers write the row, inside the certificate's own statement: no crash comes between them, and an older version run on this store
-  // for a while owes what it keeps too. A store from before this table owes every certificate once. The column is not named `round_id`: the prune
+  // for a while owes what it keeps too. A store that lacks the table or a trigger owes every certificate once. The column is not named `round_id`: the prune
   // would take the row for a mark of use. Written through round.db: no batch answer reads it, and a write here would make every kept one stale
   transact(round.db, () => {
-    if (round.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'seat_owed'").get()) return;
+    if (round.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('seat_owed', 'seat_owed_kept', 'seat_owed_replaced')").get().n === 3) return;
     round.db.exec(`
-      CREATE TABLE seat_owed (cert_of BLOB NOT NULL, role TEXT NOT NULL, PRIMARY KEY (cert_of, role)) WITHOUT ROWID;
-      CREATE TRIGGER seat_owed_kept AFTER INSERT ON seat_certs BEGIN INSERT OR IGNORE INTO seat_owed (cert_of, role) VALUES (NEW.round_id, NEW.role); END;
-      CREATE TRIGGER seat_owed_replaced AFTER UPDATE OF cert ON seat_certs BEGIN INSERT OR IGNORE INTO seat_owed (cert_of, role) VALUES (NEW.round_id, NEW.role); END;
-      INSERT INTO seat_owed (cert_of, role) SELECT round_id, role FROM seat_certs ORDER BY round_id, role;
+      CREATE TABLE IF NOT EXISTS seat_owed (cert_of BLOB NOT NULL, role TEXT NOT NULL, PRIMARY KEY (cert_of, role)) WITHOUT ROWID;
+      CREATE TRIGGER IF NOT EXISTS seat_owed_kept AFTER INSERT ON seat_certs BEGIN INSERT OR IGNORE INTO seat_owed (cert_of, role) VALUES (NEW.round_id, NEW.role); END;
+      CREATE TRIGGER IF NOT EXISTS seat_owed_replaced AFTER UPDATE OF cert ON seat_certs BEGIN INSERT OR IGNORE INTO seat_owed (cert_of, role) VALUES (NEW.round_id, NEW.role); END;
+      INSERT OR IGNORE INTO seat_owed (cert_of, role) SELECT round_id, role FROM seat_certs ORDER BY round_id, role;
     `);
   });
   const owedNoMore = (rid, role) => round.db.prepare('DELETE FROM seat_owed WHERE cert_of = ? AND role = ?').run(rid, role);
