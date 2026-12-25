@@ -686,7 +686,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, asker = nu
   const carrying = new Set();
   const tagOf = (name) => `${name.start}:${name.path}:${name.index}`;
   const stateOf = (name) => { const row = db.prepare('SELECT state FROM slash_carried WHERE start = ? AND path = ? AND out_index = ?').get(name.start, name.path, name.index); return row ? carriedState(row.state) : {}; };
-  const keepState = (name, state) => db.prepare('INSERT OR REPLACE INTO slash_carried (start, path, out_index, state) VALUES (?, ?, ?, ?)').run(name.start, name.path, name.index, JSON.stringify(state));
+  const keepState = (name, state) => db.prepare('INSERT OR REPLACE INTO slash_carried (start, path, out_index, state) VALUES (?, ?, ?, ?)').run(name.start, name.path, name.index, JSON.stringify(state.paidNothing ? { ...state, paidTxid: 'nothing' } : state));   // the old word on disk: an older version read a null as unpaid and paid the reserves again (kanban #5183)
   /** THE UNUSED MARGIN THIS CARRIER OWES A FEDERATION'S RESERVE KEY (kanban #1086): what its payouts' fees left of the margins it kept back, paid with its next reserves' payout there. */
   const owedMarginOf = (fid) => BigInt((db.prepare('SELECT msat FROM slash_margin_owed WHERE federation = ?').get(fid) || { msat: '0' }).msat);
   const balanceOf = async (port) => (typeof port.ecashBalance === 'function' ? BigInt(await port.ecashBalance()) : null);

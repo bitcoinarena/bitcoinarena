@@ -710,3 +710,10 @@ test('#5183 a carried output an older version kept with the word "nothing" is sh
     assert.equal(row.paidNothing, true);
   }
 });
+
+test('#5183 a seat that goes back to an older version finds an empty payout finished: its row still holds the word that version skips', async () => {
+  const { db, empty } = await emptyCarry();
+  assert.equal(empty().length, 2);
+  const states = db.prepare('SELECT state FROM slash_carried').all().map((r) => JSON.parse(r.state)).filter((s) => s.paidNothing);
+  assert.deepEqual(states.map((s) => s.paidTxid), ['nothing', 'nothing']);   // the older carry() skips a row whose paidTxid is set
+});
