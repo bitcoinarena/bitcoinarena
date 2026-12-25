@@ -8,13 +8,11 @@
 // and the day/hour caps count sats that never left. The real tools/faucet.mjs, a fake lncli.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const H = 'c3'.repeat(32), H2 = 'd4'.repeat(32);
 const OLD = 'aa'.repeat(32), VICTIM = 'bb'.repeat(32);
 
@@ -33,23 +31,22 @@ if (a.includes('trackpayment')) { console.log('Payment status: SUCCEEDED'); proc
 console.log('{}');
 `);
   chmodSync(fake, 0o755);
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
-    FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_SWEEP_MS: '1500', FAUCET_FEEDBACK_DB: join(dir, 'fb.db') }, stdio: 'ignore' });
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+    FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_SWEEP_MS: '1500', FAUCET_FEEDBACK_DB: join(dir, 'fb.db') }, { clock: true, lncli: true });
   const book = () => { try { return JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { return {}; } };
-  const ask = async (account, invoice) => (await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': '203.0.113.5' },
+  const ask = async (account, invoice) => (await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '203.0.113.5' },
     body: JSON.stringify({ kind: 'welcome', account, invoice }) })).json();
   try {
-    for (let i = 0; i < 60; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
-    for (let i = 0; i < 30 && (book().players || []).length; i++) await new Promise((ok) => setTimeout(ok, 100));   // the start fold ran
+    for (let i = 0; i < 30 && (book().players || []).length; i++) await child.pass(100);   // the start fold ran
     const folded = { players: (book().players || []).length, welcomed: book().welcomed };
-    const replay = await ask(VICTIM, `lntb30u1pold${'q'.repeat(40)}`);
-    await new Promise((ok) => setTimeout(ok, 4000));   // two sweep passes
+    const replay = await child.during(ask(VICTIM, `lntb30u1pold${'q'.repeat(40)}`));
+    await child.pass(4000);   // two sweep passes
     const b = book();
     const booked = (b.players || []).filter((p) => p.account === VICTIM);
-    const real = await ask(VICTIM, `lntb30u1pfresh${'q'.repeat(40)}`);
+    const real = await child.during(ask(VICTIM, `lntb30u1pfresh${'q'.repeat(40)}`));
     console.log('  MEASURED #1489 sm1-faucet-1:', JSON.stringify({ folded, replay, victimRows: booked, unsure: (b.unsure || []).length, realWelcome: real }));
+    assert.equal(replay.why, 'that invoice was already used: make a new one');   // the door itself, not only the sweep's own check
     assert.equal(booked.length, 0, 'a welcome nobody paid is booked for the account: the old invoice (paid 3 days ago, folded) was taken again and the sweep booked it "paid after all"');
     assert.equal(real.ok, true, 'the account is refused its real welcome');
-  } finally { child.kill(); }
+  } finally { child.close(); }
 });

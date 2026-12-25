@@ -1,6 +1,6 @@
 # The finality watch: the loop that closes and settles a finished round at one server
 
-Kanban #5969, #6022, #6059, #6116, #6124. Mirrors commit `7ed0bd5284`, the rule `owned`. `merged` is the code before it, from `e96a93c8b0` (PR #590) on.
+Kanban #5969, #6022, #6059, #6116, #6124. Mirrors commit `a1a8d3a7e8`, the rule `owned`. The runs below are of `7ed0bd5284`: since then #6881 changed only what these functions log and a set that the walk at the start reads (`closedHere`), neither of which is in the model. `merged` is the code before it, from `e96a93c8b0` (PR #590) on.
 `node/` = `packages/arena-node/src/`, `protocol/` = `packages/arena-protocol/src/`.
 
 When a round ends, each server closes it once and then starts a watch, also when that close threw. Every few seconds the watch looks at the round's runs

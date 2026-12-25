@@ -80,6 +80,7 @@ import { censusKeyFirstHeight, genesisFor } from '../../arena-protocol/src/genes
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { clocksFor } from '../../arena-protocol/src/federation-slash.js';
 import { censusFirstBlock, chainCensusContract } from '../../arena-protocol/src/census.js';
+import { inForceCensusContract } from './in-force-read.js';   // kanban #5939
 import { HOSTING_VERSION, HOSTING_DAY_MS } from '../../arena-protocol/src/hosting-standing.js';
 import { anchorHeight, DUTY_ANCHOR_BACK_MS } from '../../arena-protocol/src/duty.js';
 import { bondsOf } from '../../arena-protocol/src/abandoned-slash.js';
@@ -672,6 +673,17 @@ if (url) {
       censusEntriesAt: async (networkIdHex, height) => {
         const census = await chainRead(networkIdHex, height);
         if (!census.ok) { console.error(`[founding] no census at ${height}: ${census.why}`); return null; }
+        return census.entries;
+      },
+      // THE ROUND CENSUS AT A HEIGHT, FOR THE VERSION IN FORCE THERE (kanban #5939, in-force-read.js): the census a round with that census
+      // height is seated from - the network's depth rule, read at the version every build speaks, no floor of its own - derived as the
+      // roster derives a round's and kept as every chain census is. The one census every rule reads the version in force from; the
+      // chain census above (lowest version, default bond_min per output) counts bonds no round is seated from and decides no version.
+      roundCensusEntriesAt: async (networkIdHex, height) => {
+        const contract = inForceCensusContract({ networkId: fromHex(networkIdHex), height });
+        if (!contract) return null;
+        const census = await chainCensusKept('inforce', networkIdHex, height, contract);
+        if (!census.ok) { console.error(`[in-force] no round census at ${height}: ${census.why}`); return null; }
         return census.entries;
       },
       // WHAT ENDED THE BONDS THAT CENSUS DROPPED (§23A.5, kanban #1054): the same census, its exclusions that name a spend. A federation record reads a guardian's spent bond from it

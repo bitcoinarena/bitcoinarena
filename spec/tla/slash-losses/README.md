@@ -1,6 +1,6 @@
 # The losses of a slash: several signers read one round and must sign one table
 
-Kanban #6109. Mirrors commit `d3cd9b4d90` (kanban #6136 moved the reading's decision into `tableReading`; the seats' reading is unchanged). `node/` = `packages/arena-node/src/`.
+Kanban #6109. Mirrors commit `80467c3754` (kanban #6136 moved the reading's decision into `tableReading`, #6134 the losses into `lossesIn`; the seats' reading is unchanged). `node/` = `packages/arena-node/src/`.
 
 When a server is slashed, each signer asks the round's seats how the round settled (GET /audit-run), computes who lost what,
 builds the payout table and signs it. A signature given is served for good. A seat may be dishonest: it may list entries that
@@ -34,6 +34,7 @@ every scenario named `r1`.
 | In the model | Code | What is mirrored |
 |---|---|---|
 | `Ask`, `EndPass` | `node/server.js` `settledRunOf`, `slashLossesFor` | one question to each seat, each answered at its own time, then one reading |
+| `EndPass` | `node/server.js` `lossesIn` | the reading of the losses itself, which an escrow's closing uses too, over the entries that closing names (`slashLossesOver`, spec/tla/slash-close) |
 | `Answered`, `Listing` | `node/arbiter.js` `joinAuditRuns` | who listed what |
 | `Majority`, `Counted`, `Heard` | `node/arbiter.js` `settledEntries` | an entry counts by a majority of the round's seats or by its FINAL signatures; too few answers: wait |
 | `Unsure`, `HasRun` | `node/arbiter.js` `settledEntries` | every other listed entry, with its run when five signed it and no counted entry accounts for it |

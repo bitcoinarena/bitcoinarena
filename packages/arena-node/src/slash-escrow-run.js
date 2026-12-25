@@ -21,13 +21,14 @@
 import { schnorr } from './schnorr.js';
 import { panelThreshold } from '../../arena-protocol/src/bond-script.js';
 import { carrierEscrowPegInId } from '../../arena-protocol/src/census-key.js';
-import { decodeSlashEscrowOutputs, decodeSlashPayoutTable, escrowTableSpend } from '../../arena-protocol/src/slash.js';
+import { decodeSlashEscrowOutputs, decodeSlashPayoutTable, escrowTableSpend, slashEscrowOutputsId } from '../../arena-protocol/src/slash.js';
 import { escrowSlices, escrowWitness, slashEscrowOutput, slashEscrowSpend } from '../../arena-protocol/src/slash-release.js';
-import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
+import { serializeSpend, tapSighash } from '../../arena-protocol/src/bond-spend.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { gatherCensusSignature } from './census-sign.js';
 import { isStandardPegInScript } from './pegin-script.js';
+import { CLOSINGS_PER_MEMBER, DEEP_BLOCKS, PROOF_IDS_READ, closingHeight, closingIn, createSlashHeld, holdsRest, proofIdsIn } from './slash-held-run.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const display = (internalHex) => toHex(fromHex(internalHex).reverse());
@@ -35,14 +36,33 @@ const same = (a, b) => toHex(a) === toHex(b);
 const ALREADY = /txn-same-nonwitness-data-in-mempool|already in (the )?(mempool|block ?chain)|txn-already-known|txn-already-in-mempool|already known/i;
 /** "Every seat checks its escrows every 6 blocks" (#1085): a new spend is built once per such window, at its first height. */
 export const ESCROW_CHECK_BLOCKS = 6;
+/**
+ * What a door proposes for the escrow `inName`, each proposal read once and on its own: one that is none is left out, with nobody else's. `bytes` its outputs[], null for an older
+ * closing, which a door names by its id alone; `sigs` [node, signature].
+ */
+function proposalsIn(said, inName) {
+  const list = said && said.escrow && Array.isArray(said.escrow.proposals) ? said.escrow.proposals : [];
+  return list.flatMap((p) => {
+    try {
+      if (p.escrow !== inName || !['release', 'fallback'].includes(p.path) || !Number.isInteger(p.loadHeight)) return [];
+      const bytes = p.outputs === null ? null : fromHex(p.outputs), closing = bytes && decodeSlashEscrowOutputs(bytes).closing;
+      const sigs = [p.own, ...(Array.isArray(p.signatures) ? p.signatures : [])].flatMap((x) => { try { return x ? [[String(x.node), fromHex(x.signature)]] : []; } catch { return []; } });
+      return [{ path: p.path, outputsId: String(p.outputsId), loadHeight: p.loadHeight, bytes, named: closing ? closing.proofs.map(toHex) : null, sigs }];
+    } catch { return []; }
+  });
+}
 const outpointOf = (s) => { const [txid, vout] = String(s).split(':'); return { txid: fromHex(txid).reverse(), vout: Number(vout) }; };
+/** The spends of `inName` a door read on the chain. */
+const spendsIn = (said, inName) => (said && said.escrow && Array.isArray(said.escrow.spends) ? said.escrow.spends : [])
+  .flatMap((s) => { try { return s.escrow === inName && ['release', 'fallback'].includes(s.path) ? [{ path: s.path, bytes: fromHex(s.outputs) }] : []; } catch { return []; } });
 const nameOf = (txidDisplay, vout) => `${txidDisplay}:${vout}`;
 
 /**
  * Made by slash-release-run.js with its own reads: `confirmedOf(start)` the release or fallback that confirmed, `peers()` the census' keys, `fallbackRank`, and the run's deps.
  */
-export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, fetchProof, judge, panelsOf, seatsOf, holdersOf, heldKey, thresholdOf,
-  signer, urlOf, fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers, fallbackRank, getJson, payOn }) {
+export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, rawTx = async () => null, spenderOf = null, fetchProof, judge, panelsOf, seatsOf, holdersOf, heldKey, thresholdOf,
+  signer, urlOf, fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers, fallbackRank, getJson, payOn,
+  chainTimeAt = null, lossesOn = async () => ({ ok: false, why: 'this seat reads no losses' }), roundRules = () => ({ committee: [] }), ownProofs = async () => [] }) {
   db.exec(`CREATE TABLE IF NOT EXISTS slash_escrow_chain (table_id TEXT NOT NULL, seq INTEGER NOT NULL, start TEXT NOT NULL, escrow_in TEXT NOT NULL, value INTEGER NOT NULL, path TEXT NOT NULL,
       outputs BLOB NOT NULL, txid TEXT NOT NULL, PRIMARY KEY (table_id, seq));
     CREATE TABLE IF NOT EXISTS slash_escrow_props (escrow TEXT NOT NULL, outputs_id TEXT NOT NULL, table_id TEXT NOT NULL, start TEXT NOT NULL, path TEXT NOT NULL, load_height INTEGER NOT NULL,
@@ -50,22 +70,28 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     CREATE TABLE IF NOT EXISTS slash_escrow_sigs (escrow TEXT NOT NULL, outputs_id TEXT NOT NULL, node TEXT NOT NULL, signature BLOB NOT NULL, PRIMARY KEY (escrow, outputs_id, node));
     CREATE TABLE IF NOT EXISTS slash_carrier_pegins (table_id TEXT NOT NULL, escrow TEXT NOT NULL, federation TEXT NOT NULL, node TEXT NOT NULL, script BLOB NOT NULL, signature BLOB NOT NULL,
       PRIMARY KEY (table_id, escrow, federation, node))`);
+  // HOW DEEP A SPEND IS, AND WHETHER THIS SEAT GAVE A SHARE OVER ONE (kanban #6134): a closing is read 6 blocks deep, and one signed before binds the next
+  for (const [table, col] of [['slash_escrow_chain', 'height INTEGER'], ['slash_escrow_props', 'given INTEGER']]) { try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${col}`); } catch { /* there already */ } }
 
   // ---- WHAT AN ESCROW IS: the confirmed table's escrow output, rebuilt from the start, the round's panels and the census key ----
   const contexts = new Map();                     // start -> the escrow's context, once its release or fallback confirmed
+  const deepContexts = new Set();                 // those whose table is 6 blocks deep: until then a reorg may put another in its place
   async function contextOf(start) {
-    if (contexts.has(start)) return contexts.get(start);
+    if (deepContexts.has(start)) return contexts.get(start);
     const h = db.prepare('SELECT * FROM slash_holds WHERE start = ?').get(start);
     if (!h || !h.census_key || h.rate === null || h.rate === undefined) return null;
-    const conf = await confirmedOf(start);
+    const conf = await confirmedOf(start), had = contexts.get(start);
+    if (had && !(conf && conf.txid === had.conf.txid)) contexts.delete(start);
     if (!conf) return null;
+    const keep = (ctx) => { contexts.set(start, ctx); if (conf.deep) deepContexts.add(start); return ctx; };
+    if (contexts.get(start)) return keep(Object.assign(had, { conf }));
     const at = conf.table.outputs.findIndex((o) => o.pays === 'escrow');
-    if (at < 0) { contexts.set(start, null); return null; }
+    if (at < 0) return keep(null);
     const bytes = await fetchProof(fromHex(h.proof_id));
     const read = bytes ? judge.read(bytes) : null;
     if (!read || !read.ok) return null;
     // A SLASH WITH NO ROUND: its escrow pays a liquidation's claims (liquidation-escrow-run.js), not a round's entries
-    if (!read.roundId) { contexts.set(start, null); return null; }
+    if (!read.roundId) return keep(null);
     const censusKey = fromHex(h.census_key);
     const panels = panelsOf(read.contract, read.roundId);
     const escrowOut = conf.table.outputs[at];
@@ -73,26 +99,25 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     const bare = slashEscrowOutput({ censusKey, fallbackBlocks: clocks.fallbackBlocks }, { tweakPoint });
     const output = withPanels && same(withPanels.script, escrowOut.script) ? withPanels : same(bare.script, escrowOut.script) ? bare : null;
     if (!output) { log(`[slash] the escrow of ${start.slice(0, 16)} is under a script this seat cannot rebuild`); return null; }
-    const ctx = { start, h, conf, table: conf.table, tableId: conf.tableId, output, panels: output.panels ? panels : null, contract: read.contract, roundId: read.roundId, censusKey,
-      proofId: fromHex(h.proof_id), rate: BigInt(h.rate), first: { txid: conf.txid, vout: at + 1, value: escrowOut.value }, playersFed: toHex(read.contract.federationId) };
-    contexts.set(start, ctx);
-    return ctx;
+    return keep({ start, h, conf, table: conf.table, tableId: conf.tableId, output, panels: output.panels ? panels : null, contract: read.contract, roundId: read.roundId, censusKey,
+      proofId: fromHex(h.proof_id), rate: BigInt(h.rate), first: { txid: conf.txid, vout: at + 1, value: escrowOut.value }, playersFed: toHex(read.contract.federationId) });
   }
   const startOfTable = (tableId) => { for (const [s, c] of contexts) if (c && c.tableId === String(tableId).toLowerCase()) return s; return null; };
 
   // ---- THE ESCROW'S SPENDS ON THE CHAIN, IN ORDER ----
   const chainOf = (tableId) => db.prepare('SELECT * FROM slash_escrow_chain WHERE table_id = ? ORDER BY seq').all(tableId);
-  const spendsOf = (rows) => rows.map((r) => { const d = decodeSlashEscrowOutputs(new Uint8Array(r.outputs)); return { value: BigInt(r.value), outputs: d.outputs, marginMsat: d.marginMsat, marginOff: d.marginOff }; });
+  const spendsOf = (rows) => rows.map((r) => { const d = decodeSlashEscrowOutputs(new Uint8Array(r.outputs)); return { value: BigInt(r.value), outputs: d.outputs, marginMsat: d.marginMsat, marginOff: d.marginOff, closing: d.closing ?? null }; });
 
   /** The transaction an escrow spend's outputs[] make, by `path` from the escrow `inName` of `value`: what every signer rebuilds, and what the txid checks. */
-  function txOfOutputs(ctx, inName, value, path, bytes) {
-    const o = decodeSlashEscrowOutputs(bytes);
-    if (toHex(o.tableId) !== ctx.tableId) return null;
+  async function txOfOutputs(ctx, inName, value, path, bytes) {
+    let o, close; try { o = decodeSlashEscrowOutputs(bytes); } catch { return null; }
+    if (toHex(o.tableId) !== ctx.tableId || o.version !== ctx.table.version) return null;
+    try { close = o.closing && await held.closeOf(ctx.h.height); } catch { return null; }
     const payees = o.outputs.filter((x) => x.pays !== 'escrow');
     const fee = value - o.outputs.reduce((a, x) => a + x.value, 0n);
     if (fee < 0n) return null;
     const built = escrowTableSpend({ escrow: { ...outpointOf(inName), value, script: ctx.output.script }, tableId: o.tableId, loadHeight: o.loadHeight, marginMsat: o.marginMsat, marginOff: o.marginOff, payees, feeSats: fee,
-      sequence: path === 'release' ? 0xfffffffd : clocks.fallbackBlocks });
+      sequence: path === 'release' ? 0xfffffffd : clocks.fallbackBlocks, version: o.version, closing: o.closing, lockTime: close ? close.sec - 1 : 0 });
     if (!built.ok) return null;
     return { ...built, txid: display(toHex(parseTransaction(serializeSpend({ ...built.tx, witnesses: [[new Uint8Array(64)]] })).txid)), decoded: o };
   }
@@ -101,11 +126,11 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
   async function findSpend(ctx, inName, value) {
     const cands = db.prepare('SELECT path, outputs FROM slash_escrow_props WHERE escrow = ?').all(inName).map((r) => ({ path: r.path, bytes: new Uint8Array(r.outputs) }));
     for (const k of signersOf(ctx).filter((x) => x !== me)) {
-      try { const s = await getJson(`${urlOf(k)}/slash-release?start=${ctx.start}`); for (const p of (s.escrow && s.escrow.proposals) || []) if (p.escrow === inName) cands.push({ path: p.path, bytes: fromHex(p.outputs) }); } catch { /* the next */ }
+      try { const s = await getJson(`${urlOf(k)}/slash-release?start=${ctx.start}`); cands.push(...spendsIn(s, inName), ...proposalsIn(s, inName).filter((p) => p.bytes)); } catch { /* the next */ }
     }
     const tip = await tipHeight();
     for (const c of cands) {
-      const t = txOfOutputs(ctx, inName, value, c.path, c.bytes);
+      const t = await txOfOutputs(ctx, inName, value, c.path, c.bytes);
       if (!t) continue;
       for (let i = 1; i < t.tx.outputs.length; i++) {
         const got = await txOut(t.txid, i).catch(() => null);
@@ -125,7 +150,11 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     const n = decodeSlashEscrowOutputs(new Uint8Array(row.outputs)).outputs.length;
     for (let i = 1; i <= n; i++) {
       const o = await txOut(row.txid, i).catch(() => null);
-      if (o && o.confirmations > 0) { if (o.confirmations >= 100) settled.add(row.txid); return true; }
+      if (!o || !(o.confirmations > 0)) continue;
+      if (o.confirmations >= 100) settled.add(row.txid);
+      const height = await tipHeight() - o.confirmations + 1;
+      if (row.height !== height) db.prepare('UPDATE slash_escrow_chain SET height = ? WHERE table_id = ? AND seq = ?').run(height, ctx.tableId, row.seq);   // mined again after a reorg
+      return true;
     }
     const [t, v] = String(row.escrow_in).split(':');
     const e = await txOut(t, Number(v)).catch(() => null);
@@ -144,7 +173,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     let cur = ctx.first;
     for (let k = 0; k < 16 && rows.length; k++) {   // kanban #4646: a kept spend a reorg took back for another spend of the same escrow is dropped, as in liquidation-escrow-run.js
       const last = rows[rows.length - 1];
-      if (await stillHeld(ctx, last)) break;
+      if (await stillHeld(ctx, last)) { rows = chainOf(ctx.tableId); break; }
       db.prepare('DELETE FROM slash_escrow_chain WHERE table_id = ? AND seq >= ?').run(ctx.tableId, last.seq);
       log(`[slash-escrow] the chain no longer holds the escrow spend ${last.seq} of ${ctx.start.slice(0, 16)}: read again from there`);
       rows = chainOf(ctx.tableId);
@@ -161,8 +190,8 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
       if (got && got.confirmations > 0) return { rows, cur: { ...cur, name: inName, confHeight: tip - got.confirmations + 1 } };
       const next = await findSpend(ctx, inName, cur.value);
       if (!next) return { rows, wait: `the escrow ${inName.slice(0, 16)} is not confirmed here and no spend of it is known` };
-      db.prepare('INSERT OR IGNORE INTO slash_escrow_chain (table_id, seq, start, escrow_in, value, path, outputs, txid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(ctx.tableId, rows.length, ctx.start, inName, Number(cur.value), next.path, next.bytes, next.txid);
+      db.prepare('INSERT OR IGNORE INTO slash_escrow_chain (table_id, seq, start, escrow_in, value, path, outputs, txid, height) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(ctx.tableId, rows.length, ctx.start, inName, Number(cur.value), next.path, next.bytes, next.txid, next.height);
       rows = chainOf(ctx.tableId);
       const back = next.decoded.outputs.findIndex((x) => x.pays === 'escrow');
       if (back < 0) return { done: true, rows };
@@ -282,13 +311,27 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     for (const k of signersOf(ctx)) {
       if (k === me || !urlOf(k)) continue;
       let got; try { got = await getJson(`${urlOf(k)}/slash/${ctx.tableId}/carriers`); } catch { continue; }
-      for (const rec of (got && got.carriers) || []) await takeCarrierPegIn(ctx.tableId, rec);
+      for (const rec of got && Array.isArray(got.carriers) ? got.carriers : []) await takeCarrierPegIn(ctx.tableId, rec);
     }
   }
 
+  // ---- THE HELD PART AND ITS CLOSING (kanban #6134) ----
+  const spendInputs = (ctx, w, path) => ({ path, escrow: { ...outpointOf(w.cur.name), value: w.cur.value }, output: ctx.output, table: ctx.table, tableId: fromHex(ctx.tableId), spends: spendsOf(w.rows),
+    playersFederation: ctx.playersFed, retired, rate: ctx.rate, panels: ctx.panels, fallbackBlocks: clocks.fallbackBlocks });
+  /** What is left in an escrow cannot pay the smallest closing: it stays there, and blocks no other bond of the round. */
+  const cannotClose = (ctx, w) => slashEscrowSpend({ ...spendInputs(ctx, w, ctx.panels ? 'release' : 'fallback'), loadHeight: 0, closing: { first: null, proofs: [], entriesFor: () => [] } }).spent === true;
+  const held = createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entriesAtTip, txOut, rawTx, spenderOf, fetchProof, judge, confirmedOf, contextOf, walk, signersOf, cannotClose, urlOf, fetchFn, getJson,
+    lossesOn, roundRules, ownProofs, log });
+  /** Its turn to close, for an escrow that holds a part and has no closing yet; null where there is none to build. */
+  const turnOf = async (ctx, w) => (holdsRest(ctx.table) && !w.rows.some((r) => closingIn(new Uint8Array(r.outputs))) ? held.mayClose(ctx) : null);
+  const closesAt = (turn, w) => closingHeight(turn.close, w.cur.confHeight);
+
   // ---- BUILDING, AT A NAMED HEIGHT ----
-  /** This seat's escrow spend by `path` at `loadHeight`, from its own records at that height and the peg-ins it holds. */
-  async function buildAt(ctx, w, path, loadHeight) {
+  /**
+   * This seat's escrow spend by `path` at `loadHeight`, from its own records at that height and the peg-ins it holds. `closing` { turn, proofIds, from } makes it the closing, over the
+   * proofs a proposal names or, with none named, over every one this seat holds (slash-held-run.js closingOf).
+   */
+  async function buildAt(ctx, w, path, loadHeight, closing = null) {
     const federations = (await federationsAt(loadHeight)) || [];
     // A RESERVE KEY THIS SEAT HAS NOT READ YET IS NOT "NO RESERVE KEY" (kanban #1129, as the release's table, slash-release-run.js build): a federation whose guardian
     // seats stand has a key; built without it, this seat's outputs[] place no reserves' part there and no signer that read the key builds those bytes. It waits, by name.
@@ -296,10 +339,20 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     const gone = new Set((retired || []).map((x) => String(x).toLowerCase()));
     const unread = federations.filter((f) => f && f.status === 'OPEN' && !f.reserveKey && f.reservePending && !gone.has(String(f.federation).toLowerCase()) && BigInt(f.exposureCapSats || 0) > 0n);
     if (unread.length) return { ok: false, why: `the reserve key of federation ${unread.map((f) => String(f.federation).slice(0, 16)).join(', ')} is not read here yet: no escrow spend is built without its reserves' part`, wait: true };
-    const carriers = await carriersFor(ctx, path, w.cur.name);
-    return slashEscrowSpend({ path, escrow: { ...outpointOf(w.cur.name), value: w.cur.value }, output: ctx.output, table: ctx.table, tableId: fromHex(ctx.tableId), spends: spendsOf(w.rows),
-      loadHeight, carriers, playersFederation: ctx.playersFed, federations, retired, rate: ctx.rate, panels: ctx.panels, fallbackBlocks: clocks.fallbackBlocks });
+    const inputs = { ...spendInputs(ctx, w, path), loadHeight, carriers: await carriersFor(ctx, path, w.cur.name), federations };
+    if (!closing) return slashEscrowSpend(inputs);
+    const c = await held.closingOf(ctx, closing.turn, closing.proofIds, closing.from);
+    if (!c.ok) return c;
+    const b = slashEscrowSpend({ ...inputs, closing: c.closing, lockTime: c.lockTime });
+    // SO LITTLE LEFT THAT THE OUTPUTS ARE WHAT IT CANNOT PAY: it closes back into itself
+    return b.spent ? slashEscrowSpend({ ...inputs, carriers: [], closing: c.closing, lockTime: c.lockTime }) : b;
   }
+  /** A closing this seat signed, from the bytes it kept: it is gathered and sent as it was signed, whatever this seat has learnt since. */
+  async function signedClosing(ctx, w, row) {
+    const t = await txOfOutputs(ctx, w.cur.name, w.cur.value, row.path, new Uint8Array(row.outputs));
+    return t ? { ok: true, spend: t, outputsId: slashEscrowOutputsId(t.decoded), feeSats: t.fee.sats, digest: tapSighash({ ...t.tx, prevouts: t.prevouts, inputIndex: 0, leafHash: ctx.output.leaves[row.path] }) } : { ok: false };
+  }
+  const proposedAgain = async (ctx, w, row) => (closingIn(new Uint8Array(row.outputs)) ? signedClosing(ctx, w, row) : buildAt(ctx, w, row.path, row.load_height));
   const propOf = (inName, oid) => db.prepare('SELECT * FROM slash_escrow_props WHERE escrow = ? AND outputs_id = ?').get(inName, oid) || null;
   function keepProp(ctx, w, path, b, loadHeight, signature = null) {
     const oid = toHex(b.outputsId);
@@ -321,8 +374,9 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     const members = [...ctx.panels.panelA, ...ctx.panels.panelB].map(toHex);
     const lowest = w.cur.confHeight;
     const builds = new Map();                     // outputs id -> { b, prop }
-    const signOwn = async (loadHeight, wantId = null) => {
-      const b = await buildAt(ctx, w, 'release', loadHeight);
+    const turn = await turnOf(ctx, w), closes = !!turn && turn.ok;
+    const signOwn = async (loadHeight, wantId = null, closing = null) => {
+      const b = await buildAt(ctx, w, 'release', loadHeight, closing);
       if (!b.ok) return b;
       if (wantId && toHex(b.outputsId) !== wantId) return { ok: false, why: 'not this seat\'s bytes' };
       const signature = schnorr.sign(b.digest, secret);
@@ -331,23 +385,35 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
       return { ok: true, b, prop };
     };
     // ITS OWN: once per check window, at the window's first height (or the escrow's confirmation, if later)
+    // A CLOSING IS BUILT AGAIN EACH PASS: a proof learnt from another's proposal belongs in this seat's own
     let mine = null;
-    if (fresh) { mine = await signOwn(Math.max(lowest, Math.floor(tip / ESCROW_CHECK_BLOCKS) * ESCROW_CHECK_BLOCKS)); if (!mine.ok && mine.due === false) log(`[slash] escrow ${w.cur.name.slice(0, 16)} not due: ${mine.why}`); }
+    if (fresh || closes) { mine = await signOwn(closes ? closesAt(turn, w) : Math.max(lowest, Math.floor(tip / ESCROW_CHECK_BLOCKS) * ESCROW_CHECK_BLOCKS), null, closes ? { turn, proofIds: null } : null); if (!mine.ok && mine.due === false) log(`[slash] escrow ${w.cur.name.slice(0, 16)} not due: ${mine.why}`); }
     // THE OTHERS': each proposal of this escrow it rebuilds byte for byte at the height it names, it signs too
     const served = [];
     for (const k of members) {
       if (k === me) continue;
-      try { const s = await getJson(`${urlOf(k)}/slash-release?start=${ctx.start}`); served.push(...((s.escrow && s.escrow.proposals) || []).filter((p) => p.escrow === w.cur.name && p.path === 'release')); } catch { /* says nothing yet */ }
+      try { const s = await getJson(`${urlOf(k)}/slash-release?start=${ctx.start}`); served.push(...proposalsIn(s, w.cur.name).filter((p) => p.path === 'release').map((p) => ({ ...p, via: k }))); } catch { /* says nothing yet */ }
     }
-    for (const p of served) {
-      if (builds.has(p.outputsId) || !(p.loadHeight >= lowest && p.loadHeight <= tip)) continue;
-      const held = propOf(w.cur.name, p.outputsId);
-      if (held && held.signature) { const b = await buildAt(ctx, w, 'release', held.load_height); if (b.ok && toHex(b.outputsId) === p.outputsId) builds.set(p.outputsId, { b, prop: held }); continue; }
-      await signOwn(p.loadHeight, p.outputsId);
+    const asked = new Map();                      // member -> the closings of its door this pass built
+    // THE LARGEST SET OF A MEMBER FIRST: its older ones, which lack a proof held here, would use up its two places every pass
+    const closingBy = (p) => (holdsRest(ctx.table) ? p.named : null), sizeOf = (p) => (closingBy(p) || []).length;
+    const judgeOne = async (p) => {
+      if (builds.has(p.outputsId) || !(p.loadHeight >= lowest && p.loadHeight <= tip)) return;
+      const kept = propOf(w.cur.name, p.outputsId);
+      if (kept && kept.signature) { const b = await proposedAgain(ctx, w, kept); if (b.ok && toHex(b.outputsId) === p.outputsId) builds.set(p.outputsId, { b, prop: kept }); return; }
+      if (!p.bytes) return;
+      const named = closingBy(p);
+      if (!named) { await signOwn(p.loadHeight, p.outputsId); return; }
+      if (!closes || p.loadHeight !== closesAt(turn, w) || (asked.get(p.via) || 0) >= CLOSINGS_PER_MEMBER) return;
+      asked.set(p.via, (asked.get(p.via) || 0) + 1);
+      await signOwn(p.loadHeight, p.outputsId, { turn, proofIds: named, from: [urlOf(p.via)] });
+    };
+    for (const p of [...served].sort((a, b) => sizeOf(b) - sizeOf(a) || b.loadHeight - a.loadHeight)) {
+      await judgeOne(p).catch((e) => log(`[slash] a proposal of ${p.via.slice(0, 16)} for escrow ${w.cur.name.slice(0, 16)} is left out: ${e.message}`));
     }
     for (const r of db.prepare('SELECT * FROM slash_escrow_props WHERE escrow = ? AND path = ? AND signature IS NOT NULL').all(w.cur.name, 'release')) {
       if (builds.has(r.outputs_id)) continue;
-      const b = await buildAt(ctx, w, 'release', r.load_height);
+      const b = await proposedAgain(ctx, w, r);
       if (b.ok && toHex(b.outputsId) === r.outputs_id) builds.set(r.outputs_id, { b, prop: r });
     }
     // THE SIGNATURES OVER EACH, AND ONE GOES OUT AT t OF EACH PANEL
@@ -356,10 +422,9 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
       const sigs = new Map([[me, new Uint8Array(prop.signature)]]);
       for (const r of db.prepare('SELECT node, signature FROM slash_escrow_sigs WHERE escrow = ? AND outputs_id = ?').all(w.cur.name, oid)) sigs.set(r.node, new Uint8Array(r.signature));
       for (const p of served.filter((x) => x.outputsId === oid)) {
-        for (const x of [p.own, ...(p.signatures || [])].filter(Boolean)) {
-          if (!members.includes(x.node) || sigs.has(x.node)) continue;
-          const sig = fromHex(x.signature);
-          if (verifySig(sig, b.digest, fromHex(x.node))) { sigs.set(x.node, sig); db.prepare('INSERT OR IGNORE INTO slash_escrow_sigs (escrow, outputs_id, node, signature) VALUES (?, ?, ?, ?)').run(w.cur.name, oid, x.node, sig); }
+        for (const [node, sig] of p.sigs) {
+          if (!members.includes(node) || sigs.has(node)) continue;
+          if (verifySig(sig, b.digest, fromHex(node))) { sigs.set(node, sig); db.prepare('INSERT OR IGNORE INTO slash_escrow_sigs (escrow, outputs_id, node, signature) VALUES (?, ?, ?, ?)').run(w.cur.name, oid, node, sig); }
         }
       }
       const a = ctx.panels.panelA.filter((k) => sigs.has(toHex(k))).length, z = ctx.panels.panelB.filter((k) => sigs.has(toHex(k))).length;
@@ -370,17 +435,22 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
       db.prepare('UPDATE slash_escrow_props SET sent = ? WHERE escrow = ? AND outputs_id = ?').run(r.txid, w.cur.name, oid);
       return { ok: true, txid: r.txid, outputsId: oid, loadHeight: prop.load_height, signers: { a, b: z, t }, feeSats: b.feeSats };
     }
+    if (turn && !turn.ok && !builds.size) return { ...mine, ok: false, why: turn.why };
     return mine && !mine.ok ? mine : { ok: false, why: 'the panels have not signed one spend at t of each yet' };
   }
 
   // ---- THE CENSUS KEY'S LEAF: slash_fallback_blocks after the escrow confirmed ----
   const fbSince = new Map();
+  /** On disk before a share of this seat leaves: a closing it signed binds the next one, after a restart too. */
+  const giveShare = (w, oid) => db.prepare('UPDATE slash_escrow_props SET given = 1 WHERE escrow = ? AND outputs_id = ?').run(w.cur.name, oid);
   async function escrowFallback(ctx, w, tip, fresh) {
     const loadHeight = Math.max(w.cur.confHeight, Math.floor(tip / ESCROW_CHECK_BLOCKS) * ESCROW_CHECK_BLOCKS);
-    const held = db.prepare('SELECT * FROM slash_escrow_props WHERE escrow = ? AND path = ? ORDER BY made_ms DESC').get(w.cur.name, 'fallback');
-    const b = await buildAt(ctx, w, 'fallback', fresh || !held ? loadHeight : held.load_height);
-    if (!b.ok) return b;
-    const prop = keepProp(ctx, w, 'fallback', b, fresh || !held ? loadHeight : held.load_height);
+    const last = db.prepare('SELECT * FROM slash_escrow_props WHERE escrow = ? AND path = ? ORDER BY made_ms DESC').get(w.cur.name, 'fallback');
+    const turn = await turnOf(ctx, w), closes = !!turn && turn.ok;
+    const at = closes ? closesAt(turn, w) : fresh || !last ? loadHeight : last.load_height;
+    const b = await buildAt(ctx, w, 'fallback', at, closes ? { turn, proofIds: null } : null);
+    if (!b.ok) return turn && !turn.ok ? { ...b, why: turn.why } : b;
+    const prop = keepProp(ctx, w, 'fallback', b, at);
     const holders = (await holdersFor(ctx)).map((x) => x.key);
     if (!fbSince.has(w.cur.name)) fbSince.set(w.cur.name, now());
     const rank = fallbackRank(ctx.proofId, holders, me);
@@ -388,8 +458,10 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     const keyHex = toHex(ctx.censusKey);
     const threshold = thresholdOf(keyHex);
     if (!threshold) return { ok: false, why: `this seat reads no threshold for key ${keyHex.slice(0, 16)}` };
-    const request = { kind: 'escrow', start: ctx.start, tableId: ctx.tableId, escrow: w.cur.name, loadHeight: prop.load_height, outputsId: prop.outputs_id };
+    const request = { kind: 'escrow', start: ctx.start, tableId: ctx.tableId, escrow: w.cur.name, loadHeight: prop.load_height, outputsId: prop.outputs_id,
+      ...(closes ? { proofs: b.outputs.closing.proofs.map(toHex) } : {}) };
     const own = heldKey(ctx.censusKey) ? signer() : null;
+    if (own) giveShare(w, prop.outputs_id);
     const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: ctx.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), own, fetchFn });
     if (!got.ok) return got;
     const raw = serializeSpend({ ...b.spend.tx, witnesses: [escrowWitness({ escrow: ctx.output, path: 'fallback', signature: got.signature })] });
@@ -401,7 +473,8 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
 
   /**
    * A HOLDER ASKED TO SIGN AN ESCROW SPEND (POST /census-sign/commit, kind `escrow`): the escrow is the one this seat reads now, its fallback leaf has opened, the height named
-   * lies between its confirmation and the tip, and the outputs[] this seat builds at that height are the ones named. The digest is its own.
+   * lies between its confirmation and the tip, and the outputs[] this seat builds at that height are the ones named. The digest is its own. A closing names its `proofs`; where the
+   * escrow holds no part, or it is not its turn, they make no closing of it.
    */
   async function checkEscrow(request) {
     const ctx = await contextOf(String(request.start || '').toLowerCase());
@@ -415,10 +488,15 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     if (tip < w.cur.confHeight + clocks.fallbackBlocks - 1) return { ok: false, why: 'that escrow\'s fallback leaf has not opened yet' };
     const h = Number(request.loadHeight);
     if (!Number.isInteger(h) || h < w.cur.confHeight || h > tip) return { ok: false, why: `an escrow spend names a height from ${w.cur.confHeight} to ${tip}, not ${request.loadHeight}` };
-    const b = await buildAt(ctx, w, 'fallback', h);
+    const turn = request.proofs === undefined ? null : await turnOf(ctx, w), named = turn && proofIdsIn(request.proofs);
+    if (turn && !turn.ok) return turn;
+    if (turn && h !== closesAt(turn, w)) return { ok: false, why: `that closing names height ${closesAt(turn, w)}, not ${h}` };
+    if (turn && !named) return { ok: false, why: `a closing names its proofs in order, each once, at most ${PROOF_IDS_READ}` };
+    const b = await buildAt(ctx, w, 'fallback', h, turn ? { turn, proofIds: named, from: null } : null);
     if (!b.ok) return b;
     if (toHex(b.outputsId) !== String(request.outputsId).toLowerCase()) return { ok: false, why: `this seat's own outputs at ${h} are ${toHex(b.outputsId).slice(0, 16)}, not ${String(request.outputsId).slice(0, 16)}` };
     keepProp(ctx, w, 'fallback', b, h);
+    giveShare(w, toHex(b.outputsId));
     return { ok: true, digest: b.digest, publicKey: ctx.censusKey };
   }
 
@@ -433,15 +511,17 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
       if (!ctx) continue;
       await holdersFor(ctx);
       const w = await walk(ctx);
+      if (w.done) held.ended(ctx.start);
       if (!w.cur) continue;
       const onPanel = !!ctx.panels && [...ctx.panels.panelA, ...ctx.panels.panelB].some((k) => toHex(k) === me);
       const holder = !!heldKey(ctx.censusKey);
       const fallbackOpen = tip >= w.cur.confHeight + clocks.fallbackBlocks - 1;
       if ((await anyCarrier(ctx)).has(me)) await publish(ctx, w.cur);
-      if (!onPanel && !holder) continue;
-      await pull(ctx);
       const fresh = checked.get(w.cur.name) !== win;
       checked.set(w.cur.name, win);
+      if (holdsRest(ctx.table)) await held.tend(ctx, fresh).catch((e) => log(`[slash-escrow] the proofs of ${ctx.start.slice(0, 16)} wait: ${e.message}`));
+      if (!onPanel && !holder) continue;
+      await pull(ctx);
       if (onPanel) {
         const r = await escrowRelease(ctx, w, tip, fresh).catch((x) => ({ ok: false, why: x.message }));
         done.push({ start: ctx.start, path: 'escrow-release', escrow: w.cur.name, ...r });
@@ -488,19 +568,37 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     return done;
   }
 
-  /** What GET /slash-release?start= adds for the escrow: its table, its spends on the chain, and this seat's proposals with their signatures. */
+  /**
+   * What GET /slash-release?start= adds for the escrow: its table, its spends on the chain, and this seat's proposals with their signatures. Of the closings only the newest by each
+   * leaf has its bytes: every closing a seat signs holds the proofs of those before it. The others are named for the signatures over them; one that confirms is among the spends.
+   */
   function served(start) {
     const c = contexts.get(start);
-    const props = db.prepare('SELECT * FROM slash_escrow_props WHERE start = ?').all(start);
+    const props = db.prepare('SELECT * FROM slash_escrow_props WHERE start = ? ORDER BY made_ms, rowid').all(start);
+    const closing = new Set(props.filter((r) => closingIn(new Uint8Array(r.outputs)))), newest = new Map([...closing].map((r) => [`${r.escrow}:${r.path}`, r]));
+    const outputsOf = (r) => (closing.has(r) && newest.get(`${r.escrow}:${r.path}`) !== r ? null : toHex(new Uint8Array(r.outputs)));
     if (!c && !props.length) return null;
     return {
       tableId: c ? c.tableId : props[0].table_id,
       spends: c ? chainOf(c.tableId).map((r) => ({ escrow: r.escrow_in, path: r.path, txid: r.txid, outputs: toHex(new Uint8Array(r.outputs)) })) : [],
-      proposals: props.map((r) => ({ escrow: r.escrow, path: r.path, outputsId: r.outputs_id, loadHeight: r.load_height, outputs: toHex(new Uint8Array(r.outputs)), txid: r.txid, sent: r.sent,
+      proposals: props.map((r) => ({ escrow: r.escrow, path: r.path, outputsId: r.outputs_id, loadHeight: r.load_height, outputs: outputsOf(r), txid: r.txid, sent: r.sent,
         own: r.signature ? { node: me, signature: toHex(new Uint8Array(r.signature)) } : null,
         signatures: db.prepare('SELECT node, signature FROM slash_escrow_sigs WHERE escrow = ? AND outputs_id = ?').all(r.escrow, r.outputs_id).map((x) => ({ node: x.node, signature: toHex(new Uint8Array(x.signature)) })) })),
     };
   }
 
-  return { pass, carry, checkEscrow, takeCarrierPegIn, servedCarriers, served };
+  /**
+   * What the confirmed closing of a start's escrow pays, 6 blocks deep; none where it has not closed; undefined while this seat cannot say. A bond that `startedAt` a height past this
+   * escrow's close waits for that closing, which does not wait for it; one that started before it goes first, and the closing takes off what its table paid.
+   */
+  async function closedEntries(start, startedAt) {
+    const ctx = await contextOf(start), w = ctx && await walk(ctx);
+    if (!ctx || w.wait) return undefined;
+    const row = w.rows.find((r) => closingIn(new Uint8Array(r.outputs)));
+    if (row) return await tipHeight() - row.height + 1 >= DEEP_BLOCKS ? closingIn(new Uint8Array(row.outputs)).entries : undefined;
+    const { height } = await held.closeOf(ctx.h.height);
+    return w.done || height === null || startedAt <= height || cannotClose(ctx, w) ? [] : undefined;
+  }
+
+  return { pass, carry, checkEscrow, takeCarrierPegIn, servedCarriers, served, waitsOf: held.waitsOf, closedEntries, takeEntryProof: held.takeEntryProof, proofsOf: held.proofsOf };
 }

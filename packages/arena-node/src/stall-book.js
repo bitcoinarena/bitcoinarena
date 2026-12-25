@@ -69,6 +69,22 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
   for (const [ev, row] of [['INSERT', 'NEW'], ['UPDATE', 'NEW'], ['DELETE', 'OLD']]) {
     db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS stall_probed_${ev.toLowerCase()} AFTER ${ev} ON main.hosting_probes BEGIN INSERT INTO stall_probed (round_id) VALUES (${row}.round_id); END`);
   }
+  // CENSUS INDEX INVALIDATION (kanban #5831): a replace in round_census (update or reused rowid <= done_to) bumps a TEMP counter so byRoot
+  // drops stale entries without writing to the main store. Pruned rows stay out of answers via roundsOfRoot and namesRoot. Each book keeps its
+  // own seenGen so multiple books on one db stay in step.
+  try {
+    db.exec(`
+      CREATE TEMP TABLE IF NOT EXISTS arena_round_census_gen (k INTEGER PRIMARY KEY CHECK (k = 0), g INTEGER NOT NULL);
+      INSERT OR IGNORE INTO arena_round_census_gen (k, g) VALUES (0, 0);
+      CREATE TEMP TRIGGER IF NOT EXISTS arena_round_census_d AFTER DELETE ON main.round_census BEGIN
+        UPDATE arena_round_census_gen SET g = g + 1 WHERE k = 0;
+      END;
+      CREATE TEMP TRIGGER IF NOT EXISTS arena_round_census_i AFTER INSERT ON main.round_census
+        WHEN NEW.n <= (SELECT done_to FROM round_census_fill WHERE k = 0) BEGIN
+        UPDATE arena_round_census_gen SET g = g + 1 WHERE k = 0;
+      END;
+    `);
+  } catch { /* not in this store */ }
   // THE HOSTING PROBES (§25B.6 last bullet, kanban #4407): what this seat saw when it probed its round's hoster ranks 1-3 in the entry window
   // (server.js lookAtHosters). A rank that missed at least HOSTING_MISS_OF of at least HOSTING_MISS_OF probes is listed in this seat's HOSTING note
   const HOSTING_MISS_OF = 2;
@@ -313,17 +329,18 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
    * THE STALLED, FOR A CENSUS THIS NODE POSTS. `entries` the census past its absent, `t` the census block's median time in ms, `ask(w)` an async answering { notes, certs } (hex)
    * from other seats, each taken first. Answers { stalled, certs }: the claims (stall.js stalledFrom) and, by `${seatRound}:settlement`, the certificates they rest on.
    */
-  // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350), read once each: root hex -> { n, ids, heights, upTo }, the rounds' ids
-  // (32 bytes each) and census heights in rowid order. kanban #5537: an object and a hex id kept 128 bytes of heap a round, 113 MB at a seat's
-  // 926k rounds; packed, a round takes 36 bytes; a root reserves room for 1 round at first and doubles it when full (kanban #5836: 8 at first
-  // left 4,096 single-round roots holding 1 MiB of buffers). A round deleted since keeps its place and its id, and a later round that takes its
-  // rowid is not read, as before.
-  // kanban #5836: BY SQL, NOT BY DECODING EVERY ROUND. The first posting decoded all of a seat's contracts here (7.3-8.7 s at 926k rounds);
-  // now each round's root is kept in round_census (round-census.js) and a root's rounds are read by it, only for the roots asked. Rounds the
-  // steps after start have not reached yet are indexed first, at once (in SQL, no decode). A root's rounds up to done_to are final and kept;
-  // any past it are read again at the next ask.
+  // THE ROUNDS NAMING A CENSUS ROOT this seat holds (kanban #1350, #5537, #5836, #5831), read once each: root hex -> { n, ids, heights, upTo },
+  // the rounds' ids (32 bytes each) and census heights in rowid order. A root reserves room for 1 round at first and doubles it when full.
+  // Each round's root is kept in round_census (round-census.js) and kept in step with updates and reused rowids by triggers (store.js);
+  // pruned rows may stay in round_census and byRoot (skipped by roundsOfRoot and namesRoot). Any replace bumps the TEMP generation counter so
+  // byRoot drops stale entries before reading again.
   const ROOT_START = 1;
   const byRoot = new Map();
+  const censusGen = () => {
+    try { const r = db.prepare('SELECT g FROM temp.arena_round_census_gen WHERE k = 0').get(); return r ? Number(r.g) : 0; }
+    catch { return 0; }
+  };
+  let seenGen = censusGen();
   const pushRound = (x, rid, height) => {
     if (x.n === x.heights.length) {
       const ids = Buffer.alloc(64 * x.n), heights = new Uint32Array(2 * x.n);
@@ -336,6 +353,8 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     const k = String(rootHex).toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(k)) return null;
     fillRoundCensusAll(db);
+    const gen = censusGen();
+    if (gen !== seenGen) { byRoot.clear(); seenGen = gen; }
     const doneTo = censusDoneTo(db);
     let x = byRoot.get(k);
     if (!x) byRoot.set(k, x = { n: 0, ids: Buffer.alloc(32 * ROOT_START), heights: new Uint32Array(ROOT_START), upTo: 0 });
@@ -361,12 +380,11 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     }
     return null;
   }
-  // kanban #5836: round_census reads a contract's root and height at their places without decoding it; the round the walk names is decoded
-  // here, and passed over unless it parses and names that root at that height - the index before held only rounds that parsed. A round deleted
-  // since has no contract left to read and keeps its place, as before.
+  // kanban #5836, #5831: round_census reads a contract's root and height at their places without decoding it; the round the walk names is decoded
+  // here, and passed over unless it exists, parses, and names that root at that height.
   function namesRoot(x, i, rootHex) {
     const row = db.prepare('SELECT contract FROM rounds WHERE round_id = ?').get(x.ids.subarray(32 * i, 32 * i + 32));
-    if (!row) return true;
+    if (!row) return false;
     try {
       const c = decodeRoundContract(new Uint8Array(row.contract));
       return c.censusRoot instanceof Uint8Array && toHex(c.censusRoot) === String(rootHex).toLowerCase() && Number(c.censusHeight) === x.heights[i];
