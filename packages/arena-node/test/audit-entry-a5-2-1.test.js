@@ -11,9 +11,9 @@
 // Safe behaviour: the market still settles (one settlement ACCEPTED), as it does when the same lock lands a few seconds earlier (#1790's test).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lockRound, lockAndPlay, closeRound, standing } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, standing } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -46,7 +46,7 @@ test('audit entry r2-1: a pool pick locked at one seat in the last second before
     const lockedBeforeCloseMs = Number(w.c.entryCloseMs) - testNow();
     // the seats' own background passes: seat a's hand-on (1.5-2 s later) and the close pull
     await wait(4000);
-    await closeRound(w);
+    await closePickRound(w);
     const at = w.c.entryCloseMs + 1n;
     await Promise.all(w.nodes.map((d) => post(d, w.rid, signedBy({ roundId: w.rid, outcome: 0, observedAtMs: at }, [A0, A2]))));
     skipTo(Number((await outcome(w.a, w.rid)).finalAtMs) + 100);

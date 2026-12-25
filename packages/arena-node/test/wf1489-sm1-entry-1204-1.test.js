@@ -10,9 +10,9 @@
 // Invariant: a lock one seat verified for an entry before the close, of an entry every seat holds, is settled with the round at every seat.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lockRound, lockAndPlay, closeRound } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
@@ -53,9 +53,7 @@ async function run({ postRefused }) {
         { method: 'POST', body: JSON.stringify({ outpoint: op, fields: lockFieldsToJson(late.fields) }) });
       retText = (await ret.text()).slice(0, 200);
     }
-    await closeRound(w);
-    let seen2 = false;
-    for (const stop = Date.now() + 15000; Date.now() < stop && !seen2; await wait(250)) seen2 = !!s2.round.stakeSeen(late.eid);
+    await closePickRound(w);
     const facts = { postRefused, refusedLock: ret && [ret.status, retText], seen: w.nodes.map((d) => !!d.round.stakeSeen(late.eid)),
       keptAsRefusedAt2: !!(s2.round.refusedLockAt && s2.round.refusedLockAt(op)) };
     console.log('  FACTS sm1-entry-1204-1:', JSON.stringify(facts));

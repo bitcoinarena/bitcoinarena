@@ -11,6 +11,7 @@ import { createCensusKeyScan, censusKeyAnchorsInBlock } from '../src/census-key-
 import { censusKeyFailing, censusKeyFailingWarning } from '../../arena-protocol/src/census-key.js';
 import { createCensusKeyRun, censusKeyPostOrder, censusKeySigners, CENSUS_KEY_POST_STEP, RESHARE_POST_STEP } from '../src/census-key-run.js';
 import { censusKeyWork } from '../src/census-key-work.js';
+import { createCensusSigner, gatherCensusSignature } from '../src/census-sign.js';
 import { censusKeyCarrier, censusKeyAnchorSpend } from '../src/census-key-anchor.js';
 import { censusKey0Shares, censusKeyAnchor, censusKeyBodyIn, censusKeyContract, censusKeyEnvelope, censusKeyRecordDue, censusKeyRecordId, censusKeyShares, censusHeightOfEpoch, decodeCensusKeyBody, encodeCensusKeyBody,
   encodeReshareList, reshareAnchor, reshareAnchorIn, reshareListIn, reshareReadyId, reshareWindow, standingKeysName } from '../../arena-protocol/src/census-key.js';
@@ -529,6 +530,54 @@ test('reshare: the census moves under the key, the chain says who is present, an
   // AND THE TRIGGER IS QUIET NOW: the new census holds all of the key's shares
   await jump(w, resharedStart + E);
   assert.equal((await n0.scan.planAt(EPOCH + 2)).reshare, null);
+});
+
+/** The census of `epoch` moved under the key: its reshare, from the first block to the record that stands. */
+async function reshare(w, key, epoch) {
+  const at = reshareWindow(epoch, NETWORK, WINDOW), n0 = w.nodes[0];
+  await jump(w, epoch * E);
+  while (w.c.tip < at.ready + 3 && !w.c.mempool.some((t) => reshareAnchorIn(parseTransaction(t).outputs))) { w.c.mine(); await w.pass(2); }
+  await w.to(at.midpoint + 1);
+  await w.pass(3);
+  for (let i = 0; i < CENSUS_KEY_POST_STEP * 4 && n0.scan.generationOf(toHex(key)).epoch !== epoch; i++) { w.c.mine(); await w.pass(2); }
+  assert.equal(n0.scan.generationOf(toHex(key)).epoch, epoch, `the record of epoch ${epoch} stands`);
+}
+
+test('a key no bond names, that a spent hold does (kanban #6134), goes through two reshares; at each height its holders, counts and shares are of one generation, and it is retired after', async () => {
+  const everyone = [2n, 2n, 3n, 4n, 3n].map((n, i) => ({ ...person(i), bond: n * BOND }));
+  const censusOf = (ids) => entriesOf(ids.map((i) => everyone[i])).map((e, k) => ({ ...e, advert: { endpoint: `http://n${ids[k]}` } }));
+  // each epoch another one is out: 8 of the key's 11 shares held, under 80 %, at the threshold
+  const seated = (h) => [[0, 1, 2, 3], [0, 1, 3, 4]][Math.max(0, Math.floor((h + CONF) / E) - EPOCH) % 2];
+  let needed = null;
+  const w = network(everyone.map((p) => p.bond), { entries: censusOf([0, 1, 2, 3]), censusAt: (h) => censusOf(seated(h)), extraNamed: () => (needed ? { [needed]: 1 } : {}) });
+  await w.pass(2); await w.to(midpoint + 1); await w.pass(2);
+  w.c.mine(); await w.pass(2);
+  const { scan } = w.nodes[0], key = scan.standing()[0].publicKey, hex = needed = toHex(key);
+  const madeAt = scan.generationOf(hex).height;
+  await reshare(w, key, EPOCH + 1);
+  const oneAt = scan.generationOf(hex).height;
+  // WHAT THE FIRST RESHARE LEFT IS STILL WHOLE while its record is shallower than a reorg the scan follows: a spend that names a height before it is signed with it
+  const signs = async (height) => {
+    const { epoch } = scan.generationAt(hex, height), digest = new Uint8Array(32).fill(height & 255), who = (await scan.holdersAt(hex, height)).map((h) => w.nodes.find((n) => toHex(n.key) === h.key));
+    const doors = new Map(who.map((n) => [n.url, createCensusSigner({ key: n.key, work: censusKeyWork, held: (k, e) => n.store.held(k, e), check: async () => ({ ok: true, digest, publicKey: key, epoch }) })]));
+    const got = await gatherCensusSignature({ request: {}, digest, publicKey: key, threshold: scan.thresholdOf(hex, height), urls: [...doors.keys()],
+      fetchFn: async (u, init) => { const { host, pathname } = new URL(u), body = JSON.parse(init.body), s = doors.get(`http://${host}`); return { json: async () => (pathname.endsWith('/commit') ? s.takeCommit(body) : s.takeShare(body)) }; } });
+    assert.ok(got.ok && schnorr.verify(got.signature, digest, key), `epoch ${epoch}: ${got.why}`);
+    return epoch;
+  };
+  assert.deepEqual([await signs(oneAt - 1), await signs(oneAt)], [EPOCH, EPOCH + 1]);
+  await reshare(w, key, EPOCH + 2);
+  const twoAt = scan.generationOf(hex).height;
+  assert.deepEqual([await signs(twoAt - 1), await signs(twoAt)], [EPOCH + 1, EPOCH + 2]);
+  const held = async (h) => (await scan.holdersAt(hex, h)).map((x) => w.nodes.findIndex((n) => toHex(n.key) === x.key)).sort();
+  assert.deepEqual([await held(madeAt), await held(twoAt - 1), await held(twoAt)], [[0, 1, 2, 3], [0, 1, 3, 4], [0, 1, 2, 3]]);
+  assert.deepEqual([scan.generationAt(hex, madeAt - 1), scan.thresholdOf(hex, madeAt - 1), scan.thresholdOf(hex, madeAt), scan.totalOf(hex, twoAt), scan.totalOf(hex)], [null, null, 8, 11, 11]);
+  assert.equal(scan.standing().filter((k) => toHex(k.publicKey) === hex).length, 1);
+  // NOTHING NAMES IT ANY MORE: the same census moved again asks for no reshare of it
+  w.c.tip = (EPOCH + 3) * E;
+  const planWith = async (named) => { needed = named; w.nodes[1].build(); return w.nodes[1].scan.planAt(EPOCH + 3); };
+  assert.equal((await planWith(hex)).reshare.key, hex);
+  assert.equal((await planWith(null)).reshare, null);
 });
 
 test('key 0 is a key like any other: genesis names its holders, the 80 % trigger reads them, and a reshare moves them on (kanban #1050)', async () => {

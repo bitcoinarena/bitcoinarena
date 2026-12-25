@@ -25,7 +25,7 @@ import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { readFileSync, readdirSync } from 'node:fs';
 
-const LATE = { name: 'late', key: b32(6), worldSecret: b32(0xc1), ticks: 1000 };
+const LATE = { name: 'late', key: b32(6), worldSecret: b32(0xc0), ticks: 1000 };
 const key = (o) => `${toHex(o.txid)}:${o.outIdx}`;
 const IN_WINDOW = () => ({ state: 'SUSPENDED', why: 'test view: an objection holds it in its re-run window' });
 
