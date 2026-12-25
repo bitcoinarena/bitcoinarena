@@ -8,13 +8,11 @@
 // The real tools/faucet.mjs, a fake lncli: payinvoice prints IN_FLIGHT and exits 1 (stream broken), trackpayment later says SUCCEEDED.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const HASH = 'cd'.repeat(32);
 
 test('#1489 sm1-faucet-41: a refill whose payment went out (IN_FLIGHT, lncli stream broken) keeps its row; once it SUCCEEDED the day cap counts it', { timeout: 60000 }, async () => {
@@ -30,13 +28,11 @@ if (a.includes('getinfo')) { console.log(JSON.stringify({ identity_pubkey: '02' 
 console.log('{}');
 `);
   chmodSync(fake, 0o755);
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
-    FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_REFILL_TOKEN_FILE: join(dir, 'token'), FAUCET_SWEEP_MS: '400' }, stdio: 'ignore' });
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+    FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_REFILL_TOKEN_FILE: join(dir, 'token'), FAUCET_SWEEP_MS: '400' });
   const book = () => { try { return JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { return {}; } };
   try {
-    for (let i = 0; i < 60; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
-    const refill = await (await fetch(`http://127.0.0.1:${port}/refill`, { method: 'POST', body: JSON.stringify({ token: 'refill-token', invoice: `lntb200u1p${'q'.repeat(40)}` }) })).json();
+    const refill = await (await fetch(`${child.url}/refill`, { method: 'POST', body: JSON.stringify({ token: 'refill-token', invoice: `lntb200u1p${'q'.repeat(40)}` }) })).json();
     const right = (book().refills || []).filter((r) => r.hash === HASH).length;
     // the sweep runs (every 400 ms here) and reads the payment's final word: SUCCEEDED
     await new Promise((ok) => setTimeout(ok, 2000));
@@ -44,5 +40,5 @@ console.log('{}');
     console.log('  MEASURED #1489 sm1-faucet-41:', JSON.stringify({ refill, rowsRightAfter: right, rowsAfterSweep: after.length, pending: after.map((r) => !!r.pending) }));
     assert.equal(right, 1, 'the refill row was removed although the payer printed IN_FLIGHT (its HTLC is out): a refill lnd then settles is not counted toward REFILL_DAY_CAP_SATS');
     assert.equal(after.length, 1, 'the payment SUCCEEDED but book.refills holds no row for it');
-  } finally { child.kill(); }
+  } finally { child.close(); }
 });
