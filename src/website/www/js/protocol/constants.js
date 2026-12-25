@@ -107,6 +107,14 @@ export const POCKET_VERSION = HELD_FIXES_VERSION;
 /** Whether version `v` (a round's, or the version in force at a census height) runs the pocket rules (kanban #4895): 42 and on. */
 export const runsPocketRule = (v) => { const n = Number(v); return Number.isInteger(n) && n >= POCKET_VERSION; };
 /**
+ * THE HELD REST OF A SLASH (kanban #6134; spec ruling comment 19724): an escrow keeps what is unsure for 30 days, so a census names a key until its hold is spent + 31 days
+ * (census-key-held.js). For rounds of 44 and later, and for censuses with 44 in force. Not in SUPPORTED_PROTOCOL_VERSIONS: no build lists it before all of #6134 is in, so it is in
+ * force on no network yet. A regtest runs it already.
+ */
+export const SLASH_HELD_VERSION = 44;
+/** Whether version `v` (a round's, or the version in force at a census height) runs the rules of 44 (kanban #6134). */
+export const runsSlashHeld = (v) => Number.isInteger(v) && v >= SLASH_HELD_VERSION;
+/**
  * THE VERSION THAT RUNS THE CENSUS KEY'S DAEMON (5A.3B, RULED 2026-11-02, kanban #1048 answer 2). A node that does not speak it cannot deal or sign, so a share given to it counts against
  * the threshold and nobody can use it: a node whose advertisement does not list this version is out of the key's census, in T and the shares alike. It is above BOND_SUM_VERSION, so
  * bonds sum. No round runs it, and a build that lists it changes no round.
@@ -918,6 +926,7 @@ export const TAG = Object.freeze({
   slashPanel: 'ARENA/v1/SlashPanel',
   slashPayoutTable: 'ARENA/v1/SlashPayoutTable',
   slashEscrowOutputs: 'ARENA/v1/SlashEscrowOutputs',
+  slashOffence: 'ARENA/v1/SlashOffence',
   carrierEscrowPegIn: 'ARENA/v1/CarrierEscrowPegIn',
   // A LIQUIDATION ESCROW SPEND (kanban #1093 part 2, ruling #1111): the accepted claims it pays (claims_id), and its own outputs[] beside them
   liquidationClaims: 'ARENA/v1/LiquidationClaims',

@@ -35,7 +35,7 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { HOSTED } from './plugins/hosted.js';
 
-const LATE = { name: 'late', key: b32(6), worldSecret: b32(0xc1), ticks: 1000 };
+const LATE = { name: 'late', key: b32(6), worldSecret: b32(0xc0), ticks: 1000 };
 const REAL_FEES = { ppm: 0n, baseMsat: 1000n };
 const LOWEST = 'http://gw-a.example/';
 

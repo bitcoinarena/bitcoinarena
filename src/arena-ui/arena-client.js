@@ -435,8 +435,32 @@ const HEX_NIBBLE = new Int8Array(128).fill(-1);
 for (let i = 0; i < 10; i++) HEX_NIBBLE[48 + i] = i;
 for (let i = 0; i < 6; i++) { HEX_NIBBLE[65 + i] = 10 + i; HEX_NIBBLE[97 + i] = 10 + i; }
 
+// THE ENGINE WRITES THE HEX WHERE IT CAN (kanban #5003; compute wins): toHex was 34 % of one profiled test file's CPU. Node
+// has Buffer's hexSlice (32 bytes on Node 24: about 110 ns, the pairs about 570), a newer browser Uint8Array.prototype.toHex.
+// hexSlice's string is what the join made: one sequential one-byte string of the same size that keeps nothing of the source
+// (measured on Node 24). Chosen once, as this module loads. A game core's sandbox has no Buffer and its lockdown takes
+// Uint8Array.prototype.toHex out (core-host.js), so a core that carries this file runs the pairs.
+const engineHex = (() => {
+  const slice = globalThis.Buffer?.prototype?.hexSlice;
+  if (slice) return (bytes, n) => slice.call(bytes, 0, n);
+  const own = Uint8Array.prototype.toHex;
+  return own ? (bytes) => own.call(bytes) : null;
+})();
+
+// The pairs read `bytes.length` and `bytes[i]` of whatever they are given. So the engine takes only a real Uint8Array (the
+// kind getter answers undefined, and does not throw, for null, a plain array or a Proxy) whose `length` is its true one;
+// everything else answers, and throws, as it did.
+const TYPED_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype);
+const typedKind = Object.getOwnPropertyDescriptor(TYPED_PROTOTYPE, Symbol.toStringTag).get;
+const typedLength = Object.getOwnPropertyDescriptor(TYPED_PROTOTYPE, 'length').get;
+
 /** Lowercase hex string for `bytes` (Uint8Array). */
 function toHex(bytes) {
+  if (engineHex !== null && typedKind.call(bytes) === 'Uint8Array') {
+    const n = bytes.length;
+    // nothing to write for a detached or out-of-bounds array, which the browser's toHex would refuse
+    if (n === typedLength.call(bytes)) return n === 0 ? '' : engineHex(bytes, n);
+  }
   const out = new Array(bytes.length);
   for (let i = 0; i < bytes.length; i++) out[i] = HEX_PAIRS[bytes[i]];
   return out.join('');
@@ -820,6 +844,14 @@ const runsHeldFixes = (v) => { const n = Number(v); return Number.isInteger(n) &
 const POCKET_VERSION = HELD_FIXES_VERSION;
 /** Whether version `v` (a round's, or the version in force at a census height) runs the pocket rules (kanban #4895): 42 and on. */
 const runsPocketRule = (v) => { const n = Number(v); return Number.isInteger(n) && n >= POCKET_VERSION; };
+/**
+ * THE HELD REST OF A SLASH (kanban #6134; spec ruling comment 19724): an escrow keeps what is unsure for 30 days, so a census names a key until its hold is spent + 31 days
+ * (census-key-held.js). For rounds of 44 and later, and for censuses with 44 in force. Not in SUPPORTED_PROTOCOL_VERSIONS: no build lists it before all of #6134 is in, so it is in
+ * force on no network yet. A regtest runs it already.
+ */
+const SLASH_HELD_VERSION = 44;
+/** Whether version `v` (a round's, or the version in force at a census height) runs the rules of 44 (kanban #6134). */
+const runsSlashHeld = (v) => Number.isInteger(v) && v >= SLASH_HELD_VERSION;
 /**
  * THE VERSION THAT RUNS THE CENSUS KEY'S DAEMON (5A.3B, RULED 2026-11-02, kanban #1048 answer 2). A node that does not speak it cannot deal or sign, so a share given to it counts against
  * the threshold and nobody can use it: a node whose advertisement does not list this version is out of the key's census, in T and the shares alike. It is above BOND_SUM_VERSION, so
@@ -1632,6 +1664,7 @@ const TAG = Object.freeze({
   slashPanel: 'ARENA/v1/SlashPanel',
   slashPayoutTable: 'ARENA/v1/SlashPayoutTable',
   slashEscrowOutputs: 'ARENA/v1/SlashEscrowOutputs',
+  slashOffence: 'ARENA/v1/SlashOffence',
   carrierEscrowPegIn: 'ARENA/v1/CarrierEscrowPegIn',
   // A LIQUIDATION ESCROW SPEND (kanban #1093 part 2, ruling #1111): the accepted claims it pays (claims_id), and its own outputs[] beside them
   liquidationClaims: 'ARENA/v1/LiquidationClaims',
@@ -11857,6 +11890,12 @@ function escrowReleaseLeaf({ panelA, panelB }) {
   return cat(panelCount(panelA, OP_NUMEQUALVERIFY), panelCount(panelB, OP_NUMEQUAL));
 }
 
+/** The release leaf of the escrow a hold's release leaves, read out of that hold's own release leaf: the same panels without the wait. Null for a leaf that is no release after `holdBlocks`. */
+function escrowLeafOfRelease(leaf, holdBlocks) {
+  const wait = relativeLock(holdBlocks);
+  return leaf.length > wait.length && wait.every((b, i) => leaf[i] === b) ? leaf.slice(wait.length) : null;
+}
+
 /**
  * RETURN: `<slash_return_blocks> CHECKSEQUENCEVERIFY DROP <bond_maturity> CHECKLOCKTIMEVERIFY DROP <owner_key> CHECKSIG` (kanban #1093 part 1,
  * ruling #1103: "owner key only. The owner signs it; there is no automatic return"): a false start nobody releases is taken back by the owner
@@ -18927,12 +18966,12 @@ function chainFactsRead(blocks, censusHeight) {
  * Answers { txid, vout, height }, the hold output, while it is unspent at the census height. Null for any other spend, and for a hold output already spent.
  */
 function holdOfStart(facts, key, nodeKey) {
-  const txid = startOf(facts, key, nodeKey);
+  const txid = slashStartOf(facts, key, nodeKey);
   return txid && !facts.spentAt.has(`${txid}:0`) ? { txid, vout: 0, height: facts.spentAt.get(key) } : null;
 }
 
 /** The txid (hex) of the slash start that spent this bond, or null. */
-function startOf(facts, key, nodeKey) {
+function slashStartOf(facts, key, nodeKey) {
   const tx = facts.spentIn.get(key);
   if (!tx || !(nodeKey instanceof Uint8Array)) return null;
   const input = tx.inputs[0], stack = tx.witnesses && tx.witnesses[0];
@@ -19016,7 +19055,7 @@ function bondsSeen(scanned, { contract, resolve, verifyAdvert, bond }) {
  * output, which is what ends it (5A.3B). A guardian's row in a federation record reads this, so a seat needs no chain read of its own for it.
  */
 function bondEndOf(facts, key, nodeKey) {
-  const start = startOf(facts, key, nodeKey), at = start ? `${start}:0` : key;
+  const start = slashStartOf(facts, key, nodeKey), at = start ? `${start}:0` : key;
   const tx = facts.spentIn.get(at);
   return tx ? { txid: txidHexOf(tx), height: facts.spentAt.get(at) } : null;
 }
@@ -19591,6 +19630,9 @@ function resolveCensus(entries, { contract, resolve, verifyAdvert, bond, view, v
     // WHO STILL NAMES A KEY (5A.3B "Retired"): an unspent bond or a hold output, whatever the rest of this census makes of its node. A floor, a version or serving = false keeps a node
     // out of a census and takes no bond off a key. The body read here is the one the bond's own script was built from
     if (named.epoch !== undefined) { const k = toHex(read.advert.censusKey); namedKeys[k] = (namedKeys[k] || 0) + 1; }
+    // AND A BOND LEFT OUT FROM HERE ON IS LEFT OUT FOR WHAT ITS NODE SAYS, NOT FOR WHAT IT IS (kanban #6134): template, maturity and key are checked, so its script goes with it as with a
+    // counted one. A slash started on it is read by that (the seat's startedIn), whatever the node's advertisement says since. Not in any leaf or root
+    const stands = { ...heldOut, ...(read.advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3 ? { script: read.tx.outputs[e.vout].script } : {}) };
 
     // AND THE AMOUNT IS THE CHAIN'S. This was the entry's own claim, measured:
     // an output worth 60000 sats, an entry claiming 100000000000, accepted -
@@ -19609,7 +19651,7 @@ function resolveCensus(entries, { contract, resolve, verifyAdvert, bond, view, v
     if (!sumsBonds(contract) && bondSats < contract.bondMinSats) {
       excluded.push({
         ...e,
-        ...heldOut,
+        ...stands,
         why: `that bond is ${bondSats} where this round's floor is ${contract.bondMinSats}`,
       });
       continue;
@@ -19619,10 +19661,10 @@ function resolveCensus(entries, { contract, resolve, verifyAdvert, bond, view, v
     // role this census is for, or speaks no version this software does, is a
     // node that has not said it can serve the round it is being counted into.
     const roles = read.advert.roles || [];
-    if (!roles.length) { excluded.push({ ...e, ...heldOut, why: 'that advertisement declares no role' }); continue; }
+    if (!roles.length) { excluded.push({ ...e, ...stands, why: 'that advertisement declares no role' }); continue; }
     // STEPPED OUT (§5A.3 "advertisement declares serving = true"): with updates to come, the newest one decides below
     if (!versionAfterUpdates && read.advert.serving === false) {
-      excluded.push({ ...e, ...heldOut, notServing: true, why: 'that advertisement says serving = false: its node stepped out of the census, its bond untouched' });
+      excluded.push({ ...e, ...stands, notServing: true, why: 'that advertisement says serving = false: its node stepped out of the census, its bond untouched' });
       continue;
     }
 
@@ -19634,7 +19676,7 @@ function resolveCensus(entries, { contract, resolve, verifyAdvert, bond, view, v
     if (!versionAfterUpdates && !versions.includes(contract.protocolVersion)) {
       excluded.push({
         ...e,
-        ...heldOut,
+        ...stands,
         // PROTOCOL TOO OLD, BY NAME (scope 3): a node left out for the version it speaks, as the page shows it
         tooOld: true, speaks: versions,
         why: `that advertisement speaks ${versions.map(protocolVersionName).join(', ') || 'no version'} and this `
@@ -19719,8 +19761,12 @@ const chainCensusContract = ({ networkId, height, bondMinSats, censusConfirmatio
 const bondHexOf = (x) => (typeof x === 'string' ? x.toLowerCase() : x ? toHex(x) : '');
 /** A node is its key AND its operator: two operators never merge, even under one key. */
 const nodeKeyOf = (e) => `${bondHexOf(e.pubkey || (e.advert && e.advert.nodePubkey))}|${String((e.advert && e.advert.operatorId) || e.operatorId || '')}`;
-/** Another output's advertisement, with this output's own maturity and template (each output keeps its own lock). */
-const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);
+/**
+ * Another output's advertisement, with this output's own lock: the maturity, census key, owner key and template its own script was built from. THE OWNER KEY TOO (kanban #6134, #7429):
+ * a template-3 bond's path A and its hold's return are the owner key of its own body. With the newest body's key on it, a node that named another owner key after a slash start, or
+ * posted a body of another template, left its started bond with a hold no seat could rebuild, and a round's presig plan with a bond it could not build. In no leaf and no root.
+ */
+const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, ownerPubkey: own.ownerPubkey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);
 
 /**
  * A NODE'S BONDS, SUMMED: census entries grouped by node key and operator id into { pubkey (hex), operatorId, bondSats (bigint, their
@@ -22308,8 +22354,8 @@ function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, ver
     const roles = read.advert.roles || [];
     if (!sumsBonds(contract) && (!roles.length || !(read.advert.protocolVersions || []).includes(contract.protocolVersion)))
       return { ok: false, why: 'its newest update declares no role or not this round\'s version' };
-    // each output keeps its own maturity and template (census.js ownMaturity)
-    const advertNow = sumsBonds(contract) ? { ...read.advert, bondMaturityHeight: entry.advert.bondMaturityHeight, censusKey: entry.advert.censusKey, bondScriptTemplateVersion: entry.advert.bondScriptTemplateVersion } : read.advert;
+    // each output keeps its own maturity, census key, owner key and template (census.js ownMaturity)
+    const advertNow = sumsBonds(contract) ? { ...read.advert, bondMaturityHeight: entry.advert.bondMaturityHeight, censusKey: entry.advert.censusKey, ownerPubkey: entry.advert.ownerPubkey, bondScriptTemplateVersion: entry.advert.bondScriptTemplateVersion } : read.advert;
     entry = { ...entry, advert: advertNow, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames,
       upd: { height: uHeight, pos: Number.isInteger(u.position) ? u.position : 0, txid: read.txid, ts: typeof read.advert.timestamp === 'bigint' ? read.advert.timestamp : null,
         advert: read.advert, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames } };
@@ -22410,7 +22456,7 @@ function newestBodyDecides(entries, contract) {
     if (b && c.signed !== b.signed) { if (c.signed) best.set(k, c); continue; }
     if (!b || c.height > b.height || (c.height === b.height && (c.pos > b.pos || (c.pos === b.pos && c.tie > b.tie)))) best.set(k, c);
   }
-  const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);   // 2.0: census.js ownMaturity keeps the census key too
+  const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, ownerPubkey: own.ownerPubkey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);   // 2.0: census.js ownMaturity keeps the census key and the owner key too
   const kept = [], out = [];
   for (const raw of entries) {
     let e = raw;
@@ -24235,21 +24281,36 @@ async function earlyReseatOf({ anchorHex, contract, nodes, fetcher = fetch, veri
   if (!byDigest.size) return null;
   const candidates = [...byDigest.values()].flatMap(({ copies, sigs }) => [...copies.values()].map((r) => ({ r, sigs })));
   const slots = slotsForRole(contract, 'settlement');
-  let cur = base.map((k) => toHex(k)).sort(), scope = 0, taken = null;
-  for (let link = 0; link < RESEATS_KEPT; link++) {
-    let next = null;
-    for (const { r, sigs } of candidates) {
-      if (r.scope !== scope) continue;
-      let seatingOf = cur;
+  // THE NEWEST RESEAT THAT STANDS, AS THE SEATS TAKE IT (kanban #5209, live 2026-12-16 ~21:55Z, RPS table 9fb81bd6: two early reseats of the
+  // one certified seating - H 166740 excluding two members, H 166752 excluding three others - eight seats answered the committee of the H 166752
+  // one, six that of the H 166740 one; this page took the LOWEST H and refused every paid join, "8 seats name other seats"). The seats seat a
+  // table's rounds by the newest reseat they hold (server.js seatedOfRound, early-reseat-seat latest(), ruling #4455 (5)); so does the page now:
+  // every reseat is checked against the seating it replaces (the certified one for scope 0, the reseat at its scope for a later link), in H
+  // order, and of those that stand the one of the highest H is taken.
+  // TWO AT ONE H: the seats keep one (early-reseat-seat.js ranksBefore, kanban #5367) - scope 0 before a link, then the lower base - so the first
+  // that stands at an H in that order is the one; the other is no seating of the table's, and nothing links on it. (An H or scope that is no whole
+  // number is dropped before the sort: it stands nowhere, and it would leave the order to the seat that sent it.)
+  const ranksBefore = (a, b) => (a.scope !== b.scope ? a.scope < b.scope : String(a.base) < String(b.base));
+  const inOrder = candidates.filter(({ r }) => Number.isInteger(r.H) && Number.isInteger(r.scope))
+    .sort((a, b) => a.r.H - b.r.H || (ranksBefore(a.r, b.r) ? -1 : ranksBefore(b.r, a.r) ? 1 : 0));
+  const base0 = base.map((k) => toHex(k)).sort();
+  const reach = new Map();   // H of a reseat that stands -> its settlement seating (sorted hex)
+  let taken = null;
+  for (const { r, sigs } of inOrder) {
+    if (reach.has(r.H)) continue;
+    let seatingOf;
+    if (r.scope === 0) {
+      seatingOf = base0;
       // the first link: the seating the words name may be one a certificate beside them proves (a check-in this page did not take)
       const wordsNodes = Array.isArray(r.words) && r.words[0] && Array.isArray(r.words[0].nodes) ? r.words[0].nodes : null;
-      if (scope === 0 && wordsNodes && wordsNodes.join() !== cur.join()
+      if (wordsNodes && wordsNodes.join() !== base0.join()
         && wordsSeatingProved(r.words, { anchor: anchorHex, seriesId: contract.seriesId, roundIndex: contract.roundIndex, nodesHex: wordsNodes, drawn, slots, verify })) seatingOf = wordsNodes;
-      const v = reseatChecks(r, { anchor: anchorHex, scope, nodes: seatingOf, sigs, verify, slots });
-      if (v.ok && (!next || r.H < next.H)) next = r;
-    }
-    if (!next) break;
-    taken = next; cur = [...next.seated.settlement].sort(); scope = next.H;
+    } else if (reach.has(r.scope)) seatingOf = reach.get(r.scope);
+    else continue;
+    const v = reseatChecks(r, { anchor: anchorHex, scope: r.scope, nodes: seatingOf, sigs, verify, slots });
+    if (!v.ok) continue;
+    reach.set(r.H, [...r.seated.settlement].sort());
+    taken = r;
   }
   return taken;
 }
@@ -32499,7 +32560,11 @@ async function federationGateways(client) {
   if (!listedOf.has(client)) listedOf.set(client, (async () => { try { const l = JSON.parse(await client.gateways()); return Array.isArray(l) ? l : []; } catch { return []; } })());
   return listedOf.get(client);
 }
-const withinMs = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: no answer in ${ms / 1000} s`)), ms))]);
+// the timer goes with the race: left running, it held a process open long after the answer (kanban #7588)
+const withinMs = (p, ms, what) => {
+  let timer;
+  return Promise.race([p, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${what}: no answer in ${ms / 1000} s`)), ms); })]).finally(() => clearTimeout(timer));
+};
 /**
  * AN INVOICE FROM THE FIRST GATEWAY OF `order` THAT MAKES ONE IN `timeoutMs` (none named: the lock client's own pick).
  * Answers { invoice, operation, gateway, tried: [{ gateway, why, ms }] } or throws naming every gateway tried.
@@ -54882,8 +54947,13 @@ function pickSheet({ market, contract = null, stakeMsat = contract ? contract.st
 // called with { entryId, entries } as soon as the seats answered the entry, while the locks are handed after it
 // `onSubmitted({ entryId, node })` (kanban #601): once, as soon as the first seat took the entry - the order is the player's from then on
 // `handedOut` (postHandout's `posted`): a seat's entry is posted once that seat answered its handout - one slow seat is not waited on by the others
+// `stakeLock.handForMs`: how long the background hands the locks again to a seat that has not taken them (LOCK_HAND_MS_PICK when not
+// named); a later `stakeLock.handUntilMs` still carries it on
 // `proof` (kanban #3824): the entry proof as hex - the session key's signature over entryProofDigest(entry id) - sent beside the entry to every seat
-async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries = null, onSubmitted = null, handedOut = null, proof = null }) {
+// `placedSeats` (kanban #6087): how many seats must hold the entry and both locks before it is placed. An order: orderPlacedSeats - with one of seven it never
+// traded, and when the tab was closed then its stake waited for its lock's expiry. Fewer so far: ok false, `placing` says later whether it came to that many
+const orderPlacedSeats = (nodes) => Math.floor((Math.max(1, nodes) - 1) / 3) + 1;   // f + 1: one of them is honest
+async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries = null, onSubmitted = null, handedOut = null, proof = null, placedSeats = 1, onHolding = null, seatKey = null }) {
   const eid = entryId(entry);
   const bytes = encodeEntryContract(entry);
   // EVERY SEAT AT ONCE; what each answered kept as it comes (`entriesNow`), all of them in `entriesAll`
@@ -54954,7 +55024,13 @@ async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries 
       committedSaid = true;
       try { stakeLock.onCommitted(eid); } catch { /* the page's bookkeeping, not the seats' */ }
     }
+    if (onHolding) { try { onHolding(held()); } catch { /* the caller's own fault */ } }
+    if (held() >= placedSeats) enough(true);
   };
+  // `seatKey(node)`: which seat of the round an address is, null when it runs another round's - only those count, each once
+  const held = () => (seatKey ? new Set(nodes.filter(holds).map(seatKey).filter(Boolean)).size : nodes.filter(holds).length);
+  let enough = () => {};
+  const enoughHeld = new Promise((r) => { enough = r; });
   const holds = (n) => kinds.every((k) => tookLock.get(k.door).has(n));
   // PLACED ONCE ONE SEAT HOLDS IT (2026-10-23 ~19:15Z, "Ja, nach 1 Seat"; "Der lock wird immernoch refunded wenn es keine 5
   // bestätigen"): the order counts as placed as soon as the federation accepted its lock and the first seat holds its entry and its
@@ -54979,18 +55055,14 @@ async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries 
       }
     })();
   }
-  const first = await new Promise((res) => {
-    let left = chains.length;
-    for (const c of chains) c.then((n) => { if (n) res(n); else if (--left === 0) res(null); });
-    if (!left) res(null);
-  });
+  const first = await Promise.race([enoughHeld, Promise.all(chains)]).then(() => (held() >= placedSeats ? nodes.find(holds) : null));
   let refusedWhy = null;
   try { await accepted; } catch (e) { refusedWhy = `the stake lock was not accepted: ${e.message}`; }
   const handing = (async () => {
     await Promise.all(chains);
     const took = (await entriesAll).filter((x) => x.status === 201).map((x) => x.node);
     if (refusedWhy || !took.length) return said;
-    const until = Math.max(Date.now() + LOCK_HAND_MS_PICK, Number(stakeLock.handUntilMs || 0));
+    const until = Math.max(Date.now() + (Number(stakeLock.handForMs) || LOCK_HAND_MS_PICK), Number(stakeLock.handUntilMs || 0));
     for (let pause = 1000; Date.now() < until && kinds.some((k) => tookLock.get(k.door).size < took.length); pause = Math.min(pause * 2, 15000)) {
       await new Promise((r) => setTimeout(r, pause));
       await handTo(took);
@@ -55002,7 +55074,8 @@ async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries 
     const entries = await entriesAll;
     if (!entries.some((x) => x.status === 201)) return { ok: false, entryId: toHex(eid), entries, why: entries.map((x) => `${x.node}: ${x.why}`).join('; ') };
     return { ok: false, entryId: toHex(eid), entries, lock: said.lock || null, feeLock: said['fee-lock'] || null, handing,
-      why: 'no seat holds the order\'s locks yet: they are handed again in the background' };
+      placing: Promise.race([enoughHeld, handing]).then(() => held() >= placedSeats, () => false),
+      why: `${held() || 'no'} seat${held() > 1 ? 's hold' : ' holds'} the order's locks yet: they are handed again in the background` };
   }
   return { ok: true, entryId: toHex(eid), entries: entriesNow.slice(), first, lock: said.lock || null, feeLock: said['fee-lock'] || null, handing, entriesAll };
 }
@@ -60039,7 +60112,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          replayLinkFor: replayLinkFor, httpsOfEndpoint: httpsOfEndpoint,
          askForWinnings: askForWinnings, resendWinnings: resendWinnings, winningsAddressOf: winningsAddressOf,
          winningsQualify: winningsQualify,
-         marketForRound: marketForRound, pickSheet: pickSheet, submitPick: submitPick, checkAttestation: checkAttestation,
+         marketForRound: marketForRound, pickSheet: pickSheet, submitPick: submitPick, orderPlacedSeats: orderPlacedSeats, checkAttestation: checkAttestation,
          marketLines: marketLines, bookClaimOf: bookClaimOf, quietOrders: quietOrders, webCryptoEd25519: webCryptoEd25519, pickRecord: pickRecord,
          checkMarketOutcome: checkMarketOutcome, scalarValueLine: scalarValueLine, fetchSeriesTemplate: fetchSeriesTemplate, seriesRoundCheck: seriesRoundCheck, roundOfPick: roundOfPick,
          hiddenMove: hiddenMove, moveCommitment: moveCommitment, revealMove: revealMove, revealsOfRound: revealsOfRound, lockSetOfSeats: lockSetOfSeats, revealWhenCertified: revealWhenCertified, revealSignerOfPkcs8: revealSignerOfPkcs8,

@@ -13,13 +13,13 @@ import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
 
 const HTML = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-const from = '          cancel: async (entryIdHex) => {';
+const from = '          cancel: async (entryIdHex, made = null) => {'   /* kanban #6086: also for an entry made and said to be not placed */;
 const a = HTML.indexOf(from);
 const end = '            return { ok, seats };\n          },';
 const SRC = HTML.slice(a + '          cancel: '.length, HTML.indexOf(end, a) + end.length - 1).trim().replace(/,$/, '');
 
 test('audit client r1 #3: one silent seat does not hold a market order\'s Cancel for good', async () => {
-  assert.ok(a > 0 && SRC.startsWith('async (entryIdHex) =>'), 'index.html holds the market cancel');
+  assert.ok(a > 0 && SRC.startsWith('async (entryIdHex, made = null) =>'), 'index.html holds the market cancel');
   const RID = 'ab'.repeat(32), EID = 'cd'.repeat(32);
   const pick = { entryIdHex: EID, roundIdHex: RID, order: {}, nodes: ['https://honest.example', 'https://honest2.example', 'https://silent.example'] };   // kanban #3880: a cancel needs two hosts, so two honest seats
   const remembered = [];
@@ -29,8 +29,8 @@ test('audit client r1 #3: one silent seat does not hold a market order\'s Cancel
   const fetch = (url, o = {}) => (String(url).startsWith('https://silent.example')
     ? new Promise((_, no) => { if (o.signal) o.signal.addEventListener('abort', () => no(new Error('aborted'))); })   // takes the POST, never answers
     : Promise.resolve({ ok: true, status: 200, text: async () => '' }));
-  const cancel = new Function('readPicks', 'orderKeyOf', 'rememberPick', 'ARENACLIENT', 'crypto', 'fetch', 'return (' + SRC + ');')(
-    () => [pick], async () => pk8, (x) => remembered.push(x), ARENACLIENT, webcrypto, fetch);
+  const cancel = new Function('readPicks', 'orderKeyOf', 'rememberPick', 'ARENACLIENT', 'crypto', 'fetch', 'roundSeats', 'seatsOf', 'return (' + SRC + ');')(
+    () => [pick], async () => pk8, (x) => remembered.push(x), ARENACLIENT, webcrypto, fetch, () => [], () => ({ of: () => null, n: 0 }));
   const BOUND_MS = 40000;
   let timer;
   const got = await Promise.race([cancel(EID), new Promise((r) => { timer = setTimeout(() => r('still waiting'), BOUND_MS); })]);

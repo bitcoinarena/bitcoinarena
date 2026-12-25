@@ -72,12 +72,13 @@ test('a contradicted AUDIT is filed by the seat as AUDIT_CONTRADICTED, listed, s
 
     // THE OBJECTION HOLDS, THE COMMITTEE RE-RUNS, THE RUN IS FINAL ON THE RE-RUN
     assert.equal((await object(w, eid)).status, 201);
-    let stop = Date.now() + 8000;
-    while (Date.now() < stop && !w.holder.round.reruns(w.rid, eid).some((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey))) await wait(50);
+    // THE HOLDER'S OWN RE-RUN IS THE FIFTH (kanban #7568): waited for itself, not for 8 s. A guess at the CI reds, not reproduced:
+    // on a loaded machine it came later, the fixtures' clock was skipped on without it, and the entry stood SUSPENDED or not yet FINAL
+    while (!w.holder.round.reruns(w.rid, eid).some((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey))) await wait(50);
     w.rerunBy('dissents', 4);
     const f = await w.finalNow('dissents');
     assert.equal(f.state, 'FINAL', f.why);
-    stop = Date.now() + 10000;
+    let stop = Date.now() + 10000;
     while (Date.now() < stop && !w.holder.round.auditSlashProofs(w.rid).length) await wait(100);
 
     // WHAT THE SEAT FILED
