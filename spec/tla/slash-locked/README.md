@@ -49,7 +49,7 @@ only where the player signed its entry.
 
 - WHICH RULE IS BUILT. Until spec ruling 20636 it was S1: a holder required the amount it had held a settle window ago, and so signed a list at a
   smaller statement for that long. Since 20636 (c) it is L1 and L2: the amount held now. So `NeverRefused` no longer holds for the amount. A larger
-  statement that reaches a holder just before it signs makes it refuse once; its refusal hands the statement back, the asker takes it and asks
+  statement that reaches a holder just before it signs makes it refuse once per statement; its refusal hands the statement back, the asker takes it and asks
   again. The round's seats sign few statements, so that ends. That every holder then signs one list is `OneList` in `../slash-grown`, which has
   no settle window. The settle window stays for a claim's version (`../slash-claims`).
 - One claim and one amount: X is nothing or all of one lock. Two locks of different size at different seats are a node test.
