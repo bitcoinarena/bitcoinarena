@@ -11694,9 +11694,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (window.ARENA_FED_TRIED || window.ARENA_FED_EARLY || !nodes || !nodes.length) return;
         window.ARENA_FED_EARLY = true;
         const GAMES_SCREEN_COMMITTEE_MS = 60000;   // kanban #4708
-        for (const node of nodes.slice(0, 3)) {
+        const asked = nodes.slice(0, 3);
+        for (const node of asked) {
           try {
-            const rows = await (await fetch(node.replace(/\/+$/, '') + '/rounds?next=2', { cache: 'no-store', signal: AbortSignal.timeout(8000) })).json();
+            // 10 s, then the next seat; the last one has no limit, so a link slower than that still gets its list
+            const rows = await (await fetch(node.replace(/\/+$/, '') + '/rounds?next=2', { cache: 'no-store', signal: node === asked[asked.length - 1] ? undefined : AbortSignal.timeout(10000) })).json();
             // A ROUND THE SEATS ARE ASSIGNED TO, and the next one if a contract does not read here (measured, the first
             // paying row listed was a dead grid's - no signer nodes, a contract this page cannot read - and nothing was checked)
             // AND THE NEWEST CENSUS FIRST: the round with the latest committee time - a v2 round's census names
@@ -11710,12 +11712,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const listed = (rows.rounds || []).filter((x) => !x.free && x.phase === 'open' && (Number(x.signerNodes) > 0 || (x.committee && x.committee.drawn))
                 && Number(x.startTimeMs || 0) > Date.now() - 300000)
               .sort((x, y) => Number(x.startTimeMs || 0) - Number(y.startTimeMs || 0)).slice(0, 8);
-            const read = (await Promise.all(listed.map(async (r) => {
+            const readOne = async (r) => {
               try {
                 const got = await ARENACLIENT.fetchRound(r.id, nodes);
                 return got && got.contract && ARENACLIENT.roundLocks(got.contract) ? { r, c: got.contract } : null;
               } catch (e) { console.log('[arena] federation records from the games screen, round ' + r.id.slice(0, 8) + ': ' + (e && e.message ? e.message : e)); return null; }
-            }))).filter(Boolean);
+            };
+            // four at a time: a browser opens six connections to the seats' host, and the games screen asks there too
+            const read = [];
+            for (let at = 0; at < listed.length; at += 4) read.push(...(await Promise.all(listed.slice(at, at + 4).map(readOne))).filter(Boolean));
             // THE ROUNDS BEING PLAYED NOW FIRST (kanban #631, measured 2026-10-26 00:3xZ: the newest committee time was a dead 10-25 grid's, posted
             // on a branch the chain left, whose committee no client can build - "no beacon" - while the 10-26 rounds starting every 90 s drew
             // fine; three dead rounds were tried and the Federations tab said "Not checked yet"): the highest protocol, then the soonest start

@@ -28,10 +28,10 @@ function games({ list, round = async (id) => ({ contract: { id, protocolVersion:
 const rows = (n) => ({ rounds: Array.from({ length: n }, (_, i) => ({ id: `round-${i}`, phase: 'open', free: false, signerNodes: 7, startTimeMs: Date.now() + 1000 * i })) });
 const nodes = ['http://a.test', 'http://b.test', 'http://c.test'];
 
-test('the rounds are read side by side, and the soonest is still drawn first', async () => {
+test('the rounds are read side by side, four at a time, and the soonest is still drawn first', async () => {
   const { check, seen } = games({ list: async () => rows(8), round: async (id) => { await new Promise((r) => setTimeout(r, id === 'round-0' ? 40 : 5)); return { contract: { id, protocolVersion: 41, federationId: new Uint8Array(32) } }; } });
   await check(nodes);
-  assert.equal(seen.most, 8);
+  assert.deepEqual([seen.most, seen.read.length], [4, 8]);
   assert.deepEqual(seen.drawn, ['round-0']);
   assert.equal(seen.opened, 'fed1invite');
 });
@@ -49,5 +49,14 @@ test('a seat that never lists its rounds is left for the next one', async (t) =>
   const done = await Promise.race([check(nodes).then(() => 'done'), new Promise((r) => setTimeout(r, 500, 'still waiting for the first seat'))]);
   assert.equal(done, 'done');
   assert.equal(seen.opened, 'fed1invite');
-  assert.equal(limits[0], 8000);
+  assert.equal(limits[0], 10000);
+});
+
+test('the last seat asked has no limit, so a slow link still gets a list', async (t) => {
+  const limits = [];
+  t.mock.method(AbortSignal, 'timeout', (ms) => { limits.push(ms); const c = new AbortController(); setTimeout(() => c.abort(new Error('timed out')), 5); return c.signal; });
+  const { check, seen } = games({ list: (host, signal) => new Promise((yes, no) => { signal?.addEventListener('abort', () => no(signal.reason)); setTimeout(yes, 40, rows(1)); }) });
+  await check(nodes);
+  assert.equal(seen.opened, 'fed1invite');
+  assert.deepEqual(limits, [10000, 10000]);
 });
