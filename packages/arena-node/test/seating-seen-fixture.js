@@ -26,8 +26,9 @@ const verify = (s, m, k) => {
 /**
  * dishonest: seat -> answer({ sig, relay, at, asker }) -> { sig, relay } as handed to `asker` at `at` ms after the close
  * down: seats that never run; cut(from, to, at): `from` does not reach `to`; agentOf(seat): the seat's build; onVerify(seat, signature, at): each signature a seat checks
+ * censusOf(seat): { absent, stalled } node keys (hex), as that seat reads the round's census
  */
-export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = () => seatingAgent, protocolVersion = 40, onVerify = () => {} }) {
+export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = () => seatingAgent, protocolVersion = 40, onVerify = () => {}, censusOf = null }) {
   const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 600000n, protocolVersion };
   const bytes = encodeRoundContract(c), rid = roundIdOf(c), h = toHex(rid);
   const drawn = nodes.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
@@ -42,7 +43,7 @@ export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = 
     if (u.pathname === '/presents') { const r = a.takePresents(await body()); return json(r, r.ok ? 201 : 400); }
     if (u.pathname === '/seating') {
       if (dishonest[to] || dishonest[from]) return json({ ok: true }, 201);
-      const b = await body(), r = a.keepCert(rid, decodeSeatingCertificate(b).role, b); return json(r, r.ok ? 201 : 409);
+      const b = await body(), r = a.keepCert(rid, decodeSeatingCertificate(b).role, b); return json(r, r.ok ? 201 : r.status || 409);
     }
     if (u.pathname !== '/seating-batch') return json({}, 404);
     const j = JSON.parse(a.batchJsonOf(u.searchParams.get('rounds').split(',')));
@@ -62,7 +63,10 @@ export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = 
     }
     const round = { db, pubkey: nodes[i].pubkey, get: (id) => (toHex(id) === h ? { contract: bytes } : null) };
     const committeeFor = (_, role) => (role === ROLE ? { ok: true, drawn } : { ok: false });
-    net.agents.set(i, agentOf(i)({ round, roster: { committeeFor }, sign: signer(i), fetcher: fetcherOf(i), nowMs: () => CLOSE + net.at, verify: (s, m, k) => { onVerify(i, s, net.at); return verify(s, m, k); }, log: (l) => net.logs[i].push(`${net.at / 1000}s ${l}`) }));
+    const listed = (kind) => censusOf(i)[kind].map((node) => ({ node }));
+    const roster = censusOf ? { committeeFor, censusFor: () => ({ ok: true, absent: listed('absent'), stalled: listed('stalled') }) } : { committeeFor };
+    const leftOutOf = censusOf ? () => censusOf(i).absent : undefined;
+    net.agents.set(i, agentOf(i)({ round, roster, leftOutOf, sign: signer(i), fetcher: fetcherOf(i), nowMs: () => CLOSE + net.at, verify: (s, m, k) => { onVerify(i, s, net.at); return verify(s, m, k); }, log: (l) => net.logs[i].push(`${net.at / 1000}s ${l}`) }));
   };
   nodes.forEach((_, i) => { if (!down.includes(i)) net.boot(i); });
   const listOf = (cert) => decodeSeatingCertificate(fromHex(cert)).seated.map((k) => hex.indexOf(toHex(k))).join('');

@@ -31,7 +31,7 @@ const forms = {
   'a signature bound to a justification, as a certificate carries it': [(net) => (e) => ({ sig: e.sig && net().rebound(X, e.sig) }), FIRST, 2000],
   'a signature bound to a justification no certificate can carry (a byte set in the field a silent step does not use)':
     [(net) => (e) => ({ sig: e.sig && net().rebound(X, e.sig, setUnused) }), PAST_X, GRACE_TICK],
-  'a signature bound to a justification over the longest list a SEEN is kept with': [reboundOver(4096), FIRST, 2000],
+  'a signature bound to a justification that lists 4,096 keys of no node of the round (kanban #6617)': [reboundOver(4096), PAST_X, GRACE_TICK],
   'a signature bound to a justification larger than a certificate may be': [reboundOver(40000), PAST_X, GRACE_TICK],
   'the same good justification each tick, read once and then taken as held (#5943), with a SEEN no certificate can carry':
     [(net) => (e) => ({ sig: e.sig && net().reseen(X, net().rebound(X, e.sig), { leftOut: [hex[8]] }) }), PAST_X, GRACE_TICK],
