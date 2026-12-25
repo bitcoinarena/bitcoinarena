@@ -117,8 +117,8 @@ export const COMMITTEE_TABLES = Object.freeze(['rounds', 'signer_nodes', 'round_
   // kanban #4931: a peer's SEEN (#3932), this seat's seating moves and lower-list-hash flags (#4891), heartbeats (hb_*) and presence
   // certificates - what the committee wrote about the round, never a mark that anyone used it
   'seat_seen', 'seat_switched', 'seat_moved', 'seat_lower_stands', 'hb_beats', 'hb_heard', 'hb_certs', 'presence_certs',
-  // the seating attempt a round of one is in (kanban #5099)
-  'seat_attempts',
+  // the seating attempt a round of one is in (kanban #5099), and the complete seatings beside the one that stands (kanban #6477)
+  'seat_attempts', 'seat_copies',
   // a loose handout (kanban #4199, audit #4138 q91-longrun-entry-1): POST /handout is free and open, so one stranger's handout kept any round
   // from the prune forever; a handout an entry used or a lock shows marks the round by that entry or lock table, never by itself
   'handouts',
@@ -180,8 +180,9 @@ const seriesKey = (c) => Buffer.from(c.seriesId).toString('hex');
 // AN INDEX OF THE ROUNDS TABLE ITSELF IS NO MARK OF USE (kanban #5867). round_census (store.js, kanban #5836) keeps a row for EVERY round - its
 // census root by the rounds rowid - and names the round in a round_id column, so it counted as a marker table: every round was used and none
 // was pruned any more, and the sweep's read of it (no index of it leads with round_id) was one query answering a row object for each round the
-// seat holds - 966,568 at once on a copy of a seat's store, 7.2 s on the loop; seats at their heap limit died in that call. Its rows stay when
-// their round goes (store.js), so it is no committee table either: the prune neither reads nor deletes it.
+// seat holds - 966,568 at once on a copy of a seat's store, 7.2 s on the loop; seats at their heap limit died in that call. Its rows stay
+// when their round goes and are filtered against rounds by rowid when read (round-census.js, kanban #5831), so it is no committee table
+// either: the prune neither reads nor deletes it.
 export const ROUND_INDEX_TABLES = Object.freeze(['round_census']);
 
 /** The tables that mark a round used: every table with a round_id column outside the committee, seating and transcript tables and the rounds table's own indexes. */
