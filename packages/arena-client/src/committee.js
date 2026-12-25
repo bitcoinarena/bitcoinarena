@@ -120,7 +120,8 @@ function reseatAnswersOf({ anchorHex, contract, nodes, fetcher, now }) {
       return j && Array.isArray(j.reseats) && typeof j.node === 'string' ? j : null;
     } catch { return null; }
   };
-  const need = receiptsNeeded(slotsForRole(contract, 'settlement'));
+  let need = 0;    // a settlement committee of a size with no threshold: every answer is waited for
+  try { need = receiptsNeeded(slotsForRole(contract, 'settlement')); } catch { /* judged by the reader of the answers */ }
   const answers = new Promise((resolve) => {
     const got = new Array(nodes.length).fill(null);
     let left = nodes.length, named = false;

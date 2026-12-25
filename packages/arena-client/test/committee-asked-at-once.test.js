@@ -94,6 +94,16 @@ const nowOf = async (promise) => {
   return Promise.race([promise, turns]);
 };
 
+// first in this file: a claimless answer for this census is kept from the next test on
+test('an absent claim that does not stand, and no seat without one: the round is refused', async () => {
+  const t = table();
+  const fetcher = async (url) => (kindOf(url) === '/absent' ? Response.json({ claims: [{ node: toHex(keyFor(99)) }], contracts: {} }) : t.answer(url));
+  forgetReseats();
+  const got = await clientCommittee(t.idHex, t.contract, NODES, { curve: pageCurve, fetcher, anchorAt: t.anchorAt });
+  assert.equal(got.ok, false);
+  assert.match(got.why, /leaves out a node without proof/);
+});
+
 test('a committee check asks the seats everything at once, before the first answer is in', async () => {
   const t = table(), asked = new Set();
   const ALL = ['/absent', '/seating game', '/seating settlement', '/reseat', '/committee game', '/committee settlement'];
@@ -171,5 +181,29 @@ test('a reseat any seat names is waited for whole', async () => {
   for (let i = 0; i < 13; i++) held[i].give(Response.json({ node: toHex(keyFor(i + 1)), reseats: i ? [] : [{ scope: 0 }] }));
   assert.equal(await nowOf(asked), 'waiting');
   held[13].give(new Response('gone', { status: 500 }));
+  assert.equal(await nowOf(asked), null);
+});
+
+test('a committee answer that comes after the check is over changes nothing in it', async () => {
+  const t = table(), late = [];
+  const fetcher = (url) => (hostOf(url) === 13 && kindOf(url).startsWith('/committee')
+    ? new Promise((r) => { late.push(() => r(t.answer(url))); }) : Promise.resolve(t.answer(url)));
+  forgetReseats();
+  const got = await clientCommittee(t.idHex, t.contract, NODES, { curve: pageCurve, fetcher, anchorAt: t.anchorAt });
+  const before = structuredClone(got.seats);
+  assert.equal(late.length, 2);
+  for (const give of late) give();
+  await nowOf(never());
+  assert.deepEqual(got.seats, before);
+});
+
+test('a committee size with no threshold of its own has every reseat answer waited for', async () => {
+  const held = NODES.map(() => { let give; const p = new Promise((r) => { give = r; }); return { p, give }; });
+  forgetReseats();
+  const asked = earlyReseatOf({ anchorHex: 'ac'.repeat(32), contract: { settlementSlots: 5, gameVerifySlots: 5 }, nodes: NODES, fetcher: (url) => held[hostOf(url)].p, verify: pageCurve.verify, base: [b32(1)], drawn: [b32(1)] });
+  const none = (i) => held[i].give(Response.json({ node: toHex(keyFor(i + 1)), reseats: [] }));
+  for (let i = 0; i < 13; i++) none(i);
+  assert.equal(await nowOf(asked), 'waiting');
+  none(13);
   assert.equal(await nowOf(asked), null);
 });
