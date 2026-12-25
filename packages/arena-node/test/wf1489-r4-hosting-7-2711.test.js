@@ -184,7 +184,8 @@ test('#7586: a seat starts though its advertisement names a game off for time, a
   const post = async (node, path, body) => (await (await fetch(`http://127.0.0.1:${node.port}${path}`, { method: 'POST', body })).text()).trim();
   const serveWith = (hostedGames, lateWait) => serve(openStore(':memory:'), { port: 0, chain: 'bitcoin-regtest', plugins: [], pluginsDir: dir,
     lateInstalled: refused, lateWait, ownAdvert: { hostedGames } });
-  await assert.rejects(async () => serveWith([new Uint8Array(32)], () => new Promise(() => {})), /it does not host/);
+  // closed should it start after all, so the run ends
+  await assert.rejects(async () => (await serveWith([new Uint8Array(32)], () => new Promise(() => {}))).close(), /it does not host/);
   let open;
   const gate = new Promise((ok) => { open = ok; });
   const node = await serveWith([Buffer.from(game.id, 'hex')], () => gate);
