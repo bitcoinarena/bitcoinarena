@@ -95,6 +95,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { resultFinality, settledResult } from './finality.js';
 import { encodeCommitments, decodeCommitments, decodePeerCommitment, encodeShare, decodeShare, commitmentListRefusal, peerCommitmentRefusal, leftOffLast, committedIds } from './pool-wire.js';
+import { transact } from './store.js';
 import { sendPlanToJson, planKey, wordsInRefusals } from './winnings-send.js';
 import { askerOrder, eligibleAsker } from './payout.js';
 import { REFUSAL } from './settle-backoff.js';
@@ -2465,9 +2466,18 @@ export class LockSettlement {
       const st = lockFateStep(lockFateOf(this.round, roundIdBytes, o), LOCK_FATE.CLAIMING);
       if (!st.ok) return refuse(`lock ${o.slice(0, 16)}: ${st.why}`);
     }
-    for (const o of outpoints) {
-      const w = markLockFate(this.round, { roundId: roundIdBytes, outpoint: o, state: LOCK_FATE.CLAIMING, txid: m.txid, why: step });
-      if (!w.ok) return refuse(`lock ${o.slice(0, 16)}: ${w.why}`);
+    // ONE COMMIT FOR ALL OF THEM (kanban #4948): one disk sync, and a lock that is refused leaves none of the others CLAIMING
+    let conflict = null;
+    try {
+      transact(this.round.db, () => {
+        for (const o of outpoints) {
+          const w = markLockFate(this.round, { roundId: roundIdBytes, outpoint: o, state: LOCK_FATE.CLAIMING, txid: m.txid, why: step });
+          if (!w.ok) throw (conflict = new Error(`lock ${o.slice(0, 16)}: ${w.why}`));
+        }
+      }, { durable: true });
+    } catch (e) {
+      if (e !== conflict || e.rollbackError) throw e;
+      return refuse(e.message);
     }
     return { ok: true };
   }
@@ -3156,10 +3166,13 @@ export class LockSettlement {
     const held = this.round.lockSettlement(roundIdBytes);
     const st = settlementRowStep(held, next);
     if (!st.ok) { console.log(`#1171 [settle] ${toHex(roundIdBytes).slice(0, 16)} row not moved: ${st.why} (${held ? `${held.state} ${String(held.txid).slice(0, 12)}` : 'none'} -> ${next.state} ${String(next.txid).slice(0, 12)})`); return false; }
-    this.round.putLockSettlement({ roundId: roundIdBytes, txid: next.txid, message: next.message, signature: next.signature, state: next.state, why: next.why });
-    this.round.putSettlementTxid({ roundId: roundIdBytes, txid: next.txid, message: next.message, signature: next.signature });
-    // THE STANDING BATCH FOLLOWS THE ROW (kanban #1170): a protocol-27 row on T stands on T's batch
-    if (next.state === SUBMITTING || next.state === ACCEPTED) this.#standBatch(roundIdBytes, {}, next.txid);
+    // THE ROW, ITS TXID WITH THE SIGNATURE AND THE STANDING BATCH IN ONE COMMIT (kanban #4948), on the disk before the submit
+    transact(this.round.db, () => {
+      this.round.putLockSettlement({ roundId: roundIdBytes, txid: next.txid, message: next.message, signature: next.signature, state: next.state, why: next.why });
+      this.round.putSettlementTxid({ roundId: roundIdBytes, txid: next.txid, message: next.message, signature: next.signature });
+      // THE STANDING BATCH FOLLOWS THE ROW (kanban #1170): a protocol-27 row on T stands on T's batch
+      if (next.state === SUBMITTING || next.state === ACCEPTED) this.#standBatch(roundIdBytes, {}, next.txid);
+    }, { durable: next.state === SUBMITTING });
     return true;
   }
 
@@ -3212,9 +3225,11 @@ export class LockSettlement {
     const held = sc.get();
     const st = settlementRowStep(held, next);
     if (!st.ok) { console.log(`#1172 [settle] ${toHex(roundIdBytes).slice(0, 16)} ${sc.tag} row not moved: ${st.why} (${held ? `${held.state} ${String(held.txid).slice(0, 12)}` : 'none'} -> ${next.state} ${String(next.txid).slice(0, 12)})`); return false; }
-    sc.put({ txid: next.txid, message: next.message, signature: next.signature, state: next.state, why: next.why });
-    this.round.putScopedSettlementTxid({ roundId: roundIdBytes, scope: sc.key, txid: next.txid, message: next.message, signature: next.signature });
-    if (next.state === SUBMITTING || next.state === ACCEPTED) this.#standBatch(roundIdBytes, sc.opts, next.txid);
+    transact(this.round.db, () => {   // one commit, as #putRow (kanban #4948)
+      sc.put({ txid: next.txid, message: next.message, signature: next.signature, state: next.state, why: next.why });
+      this.round.putScopedSettlementTxid({ roundId: roundIdBytes, scope: sc.key, txid: next.txid, message: next.message, signature: next.signature });
+      if (next.state === SUBMITTING || next.state === ACCEPTED) this.#standBatch(roundIdBytes, sc.opts, next.txid);
+    }, { durable: next.state === SUBMITTING });
     return true;
   }
 

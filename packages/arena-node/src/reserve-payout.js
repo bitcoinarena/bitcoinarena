@@ -43,6 +43,7 @@ import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
 import { moveSeedOf, moveSeedFor, moveIdOf } from './reserve-move.js';
 import { leaderboardCap } from '../../arena-protocol/src/leaderboard-winners.js';
 import { payeeOf } from './winnings-send.js';
+import { durably } from './store.js';
 import { readJsonBounded } from './lnurl-read.js';
 import { hostReach, hostOf, walletFetch } from './public-fetch.js';
 import { commitmentPointsRefusal, commitmentListRefusal, MOST_COMMITMENTS } from './pool-wire.js';
@@ -153,6 +154,11 @@ export const PAYOUT_NEXT = Object.freeze({
   [PAYOUT.EXPIRED]: [PAYOUT.PLANNED, PAYOUT.SENT, PAYOUT.PAID, PAYOUT.REFUNDED],
   [PAYOUT.REFUNDED]: [], [PAYOUT.SHORT]: [], [PAYOUT.CLAIMED]: [],
 });
+/**
+ * THE STATES WRITTEN BEFORE SOMETHING LEAVES THIS SEAT (kanban #4948), on the disk before it does: PLANNED (the plan and its inputs) before a share of its
+ * transaction, SUBMITTING and REFUNDING (the signed transaction) before the federation is handed it.
+ */
+const WRITE_AHEAD = new Set([PAYOUT.PLANNED, PAYOUT.SUBMITTING, PAYOUT.REFUNDING]);
 /** A PLAN THAT WENT NOWHERE (kanban #1159): no transaction this many blocks after this seat first held it - its inputs are freed. */
 export const PLAN_EXPIRY_BLOCKS = 12;
 /** A SIGNED ATTEMPT IS HANDED IN ONLY THIS MANY BLOCKS BEFORE ITS PLAN IS DUE TO EXPIRE (kanban #1229): after that the co-signers may have expired it. */
@@ -405,33 +411,36 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
   function transition(pid, from, to, fields = {}, { plan = null, rows = [], release = false, overShort = false } = {}) {
     if (!canMove(from, to) && !(overShort && from === PAYOUT.SHORT && SHORT_OVERRIDDEN_BY.has(to))) return refuse(`a payout does not go from ${from || 'no record'} to ${to}`, 409);
     const set = Object.fromEntries(Object.entries(fields).filter(([k, v]) => COLS.includes(k) && v !== undefined));
-    db.exec('SAVEPOINT reserve_payout_step');
-    try {
-      if (!from) {
-        const r = { ...Object.fromEntries(COLS.map((c) => [c, null])), ...set, proposal: pid, state: to, updated_ms: now() };
-        const c = db.prepare(`INSERT OR IGNORE INTO reserve_payouts (proposal, plan_id, federation, state, plan, txid, preimage, refund_txid, why, updated_ms, claim_txid, claim_msat,
-          planned_at, attempt, submit_sig, refund_sig)
-          VALUES (@proposal, @plan_id, @federation, @state, @plan, @txid, @preimage, @refund_txid, @why, @updated_ms, @claim_txid, @claim_msat, @planned_at, @attempt, @submit_sig, @refund_sig)`).run(r);
-        if (c.changes !== 1) throw new Error(`a record of that payout is kept already: not ${to} from nothing`);
-      } else {
-        const keys = Object.keys(set);
-        const c = db.prepare(`UPDATE reserve_payouts SET state = @state, updated_ms = @updated_ms${keys.map((k) => `, ${k} = @${k}`).join('')} WHERE proposal = @proposal AND state = @from`)
-          .run({ ...set, state: to, updated_ms: now(), proposal: pid, from });
-        if (c.changes !== 1) throw new Error(`that payout is no longer ${from} here: not moved to ${to}`);
+    const step = () => {
+      db.exec('SAVEPOINT reserve_payout_step');
+      try {
+        if (!from) {
+          const r = { ...Object.fromEntries(COLS.map((c) => [c, null])), ...set, proposal: pid, state: to, updated_ms: now() };
+          const c = db.prepare(`INSERT OR IGNORE INTO reserve_payouts (proposal, plan_id, federation, state, plan, txid, preimage, refund_txid, why, updated_ms, claim_txid, claim_msat,
+            planned_at, attempt, submit_sig, refund_sig)
+            VALUES (@proposal, @plan_id, @federation, @state, @plan, @txid, @preimage, @refund_txid, @why, @updated_ms, @claim_txid, @claim_msat, @planned_at, @attempt, @submit_sig, @refund_sig)`).run(r);
+          if (c.changes !== 1) throw new Error(`a record of that payout is kept already: not ${to} from nothing`);
+        } else {
+          const keys = Object.keys(set);
+          const c = db.prepare(`UPDATE reserve_payouts SET state = @state, updated_ms = @updated_ms${keys.map((k) => `, ${k} = @${k}`).join('')} WHERE proposal = @proposal AND state = @from`)
+            .run({ ...set, state: to, updated_ms: now(), proposal: pid, from });
+          if (c.changes !== 1) throw new Error(`that payout is no longer ${from} here: not moved to ${to}`);
+        }
+        if (release) db.prepare('DELETE FROM reserve_payout_inputs WHERE proposal = ?').run(pid);
+        if (plan) for (const x of plan.refunds || []) {
+          const sb = spentBy(x.outpoint);
+          if (sb && sb !== pid) throw new Error(`${String(x.outpoint).slice(0, 16)}… is spent by another payout`);
+          db.prepare('INSERT OR IGNORE INTO reserve_payout_inputs (outpoint, proposal) VALUES (?, ?)').run(x.outpoint, pid);
+        }
+        for (const row of rows) keepRow(row);
+        db.exec('RELEASE reserve_payout_step');
+        return { ok: true, state: to };
+      } catch (e) {
+        db.exec('ROLLBACK TO reserve_payout_step'); db.exec('RELEASE reserve_payout_step');
+        return refuse(e.message, 409);
       }
-      if (release) db.prepare('DELETE FROM reserve_payout_inputs WHERE proposal = ?').run(pid);
-      if (plan) for (const x of plan.refunds || []) {
-        const sb = spentBy(x.outpoint);
-        if (sb && sb !== pid) throw new Error(`${String(x.outpoint).slice(0, 16)}… is spent by another payout`);
-        db.prepare('INSERT OR IGNORE INTO reserve_payout_inputs (outpoint, proposal) VALUES (?, ?)').run(x.outpoint, pid);
-      }
-      for (const row of rows) keepRow(row);
-      db.exec('RELEASE reserve_payout_step');
-      return { ok: true, state: to };
-    } catch (e) {
-      db.exec('ROLLBACK TO reserve_payout_step'); db.exec('RELEASE reserve_payout_step');
-      return refuse(e.message, 409);
-    }
+    };
+    try { return WRITE_AHEAD.has(to) ? durably(db, step) : step(); } catch (e) { return refuse(`that payout is not moved to ${to}, the store refused it: ${e.message}`, 503); }
   }
   /** What a step said, kept on the record without moving it (only while it is still in `state`). */
   const note = (pid, state, why) => db.prepare('UPDATE reserve_payouts SET why = ?, updated_ms = ? WHERE proposal = ? AND state = ?').run(why, now(), pid, state);
@@ -879,8 +888,8 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     if (pair.list && pair.list !== list) return refuse('this seat signed that message over another list');
     if (pair.share === null && kind === 'tx') {
       const p = JSON.parse(r.plan);
-      if (p.kind !== 'move' && p.kind !== 'leaderboard') db.prepare('INSERT OR IGNORE INTO reserve_payout_signed (plan_id, proposal, federation, attempt, refunds) VALUES (?, ?, ?, ?, ?)')
-        .run(String(planId), String(p.proposal), String(r.federation), attemptOf(p), JSON.stringify((p.refunds || []).map((x) => ({ outpoint: x.outpoint, amountMsat: String(x.amountMsat) }))));
+      if (p.kind !== 'move' && p.kind !== 'leaderboard') durably(db, () => db.prepare('INSERT OR IGNORE INTO reserve_payout_signed (plan_id, proposal, federation, attempt, refunds) VALUES (?, ?, ?, ?, ?)')
+        .run(String(planId), String(p.proposal), String(r.federation), attemptOf(p), JSON.stringify((p.refunds || []).map((x) => ({ outpoint: x.outpoint, amountMsat: String(x.amountMsat) })))));
     }
     if (pair.share === null) { pair.share = signShare340({ id: g.signer.id, share: g.signer.share, groupPublicKey: g.key, nonces: { hiding: pair.hiding, binding: pair.binding }, message: pair.message, commitments, curve }); pair.list = list; }
     return { ok: true, share: pair.share };
