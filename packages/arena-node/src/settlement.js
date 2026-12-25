@@ -257,6 +257,8 @@ const LATE_SENDERS_MAX = 4096;
 // beside it keeps 4096. A build set again moves to the newest end; past BUILT_MAX the oldest is dropped (asked again, it is built again - from
 // byPlan while that still holds it).
 const BUILT_MAX = 4096;
+// how long a door's build rests at most after a run (kanban #3939)
+const DOOR_REST_MOST_MS = 1000;
 class BoundedMap extends Map {
   constructor(max) { super(); this.max = max; }
   set(k, v) { if (this.has(k)) this.delete(k); super.set(k, v); if (this.size > this.max) this.delete(this.keys().next().value); return this; }
@@ -595,6 +597,43 @@ export class LockSettlement {
     const p = this.port;
     if (!p || typeof p.forFederation !== 'function') return p;
     return (await p.forFederation(String(fid).toLowerCase())) || null;
+  }
+
+  /**
+   * THE DOORS' BUILDS, ONE AT A TIME FOR EACH ROUND (kanban #3939): a stranger's ask - a made-up federation, a round whose plan refuses - built the
+   * whole plan again each time. Asks for one thing wait for its next run and share it, and after a run it rests four times as long as it took. A
+   * run never answers an ask that came after its start, so nobody gets a plan older than his ask, and nothing is remembered between runs.
+   * The seat's own passes do not wait here.
+   */
+  #nextRuns = new Map();
+  #shareNext(name, run) {
+    let line = this.#nextRuns.get(name);
+    if (!line) this.#nextRuns.set(name, line = { free: Promise.resolve(), next: null });
+    line.next ||= line.free.then(() => {
+      line.next = null;
+      const began = performance.now(), going = Promise.resolve().then(run);
+      line.free = going.then(() => {}, () => {}).then(() => new Promise((go) => { setTimeout(go, Math.min(DOOR_REST_MOST_MS, 4 * (performance.now() - began))); }));
+      line.free.then(() => { if (!line.next) this.#nextRuns.delete(name); });
+      return going;
+    });
+    return line.next;
+  }
+
+  /** What a door builds of a round's settlement, or of its part in the federation the asker names. A build this seat keeps answers at once. */
+  async #doorBuild(roundIdBytes, federation) {
+    const rid = toHex(roundIdBytes), fid = federation && String(federation).toLowerCase();
+    if (!fid) return this.built.has(rid) ? this.message(roundIdBytes) : this.#shareNext(rid, () => this.message(roundIdBytes));
+    if (this.built.has(`${rid}:fed:${fid}`)) return this.fedMessage(roundIdBytes, fid);
+    // a federation the round moves nothing in never gets a run of its own: the asker names what he likes
+    const held = await this.#shareNext(`${rid}:feds`, async () => {
+      await this.#pullPublication(roundIdBytes);
+      const got = await this.planOf(roundIdBytes);
+      return got.ok ? { ok: true, feds: got.anyFed ? new Set(got.split.settlements.map((x) => x.federation)) : null } : got;
+    });
+    if (!held.ok) return held;
+    if (!held.feds) return refuse('that round settles in its one federation: it has no per-federation settlement');
+    if (!held.feds.has(fid)) return refuse(`that round's settlement moves nothing in federation ${fid.slice(0, 16)}`, 404);
+    return this.#shareNext(`${rid}:fed:${fid}`, () => this.fedMessage(roundIdBytes, fid));
   }
 
   /**
@@ -1834,8 +1873,9 @@ export class LockSettlement {
   #fallbackRebuiltAt = new Map();   // round id hex -> when its kept fallback was last dropped on an asker's mismatch (kanban #4792)
 
   /** The settlement a peer is asked about, rebuilt here: only the bytes the asker built, or a refusal by name. */
-  async #askedMessage(roundIdBytes, { txid = null, entry = null, federation = null, fallback = false, carried = null } = {}) {
-    const build = () => (fallback ? this.fallbackMessage(roundIdBytes) : federation ? this.fedMessage(roundIdBytes, federation) : entry ? this.lateMessage(roundIdBytes, entry) : this.message(roundIdBytes));
+  async #askedMessage(roundIdBytes, { txid = null, entry = null, federation = null, fallback = false, carried = null, own = false } = {}) {
+    const build = () => (fallback ? this.fallbackMessage(roundIdBytes) : entry && !federation ? this.lateMessage(roundIdBytes, entry) : !own ? this.#doorBuild(roundIdBytes, federation)
+      : federation ? this.fedMessage(roundIdBytes, federation) : this.message(roundIdBytes));
     // THE LOSERS' P THE ASKER'S PLAN CARRIES FROM G (kanban #4323, ruling #4408 3): each checked here (P*G == the stake point) before the build
     if (carried && !entry && !fallback) for (const [e, p] of carried.opened) this.takeOpened(roundIdBytes, e, p);
     let m = await build();
@@ -2842,7 +2882,7 @@ export class LockSettlement {
 
   /** ROUND ONE: this signer node's nonce commitment for the settlement it would sign; from version 22, only with a threshold of acks. */
   async commit(roundIdBytes, { txid = null, entry = null, federation = null, acks = null, door = false, ask = null, fallback = false, own = false, carried = null } = {}) {
-    const m = await this.#askedMessage(roundIdBytes, { txid, entry, federation, fallback, carried: own ? null : carried });
+    const m = await this.#askedMessage(roundIdBytes, { txid, entry, federation, fallback, own, carried: own ? null : carried });
     if (!m.ok) {
       // ANOTHER PAIR ASKED ABOUT MARKS THE ROUND ONLY ON A SEAT'S EVIDENCE (kanban #4581): its signed ask or its ack over the other pair
       const { rebuilt, ...refusal } = m;
@@ -2899,7 +2939,7 @@ export class LockSettlement {
 
   /** ROUND TWO: this signer node's signature share over the txid it rebuilt, for ONE commitment list. */
   async share(roundIdBytes, commitments, { entry = null, federation = null, door = false, ask = null, named = null, fallback = false } = {}) {
-    const m = fallback ? await this.fallbackMessage(roundIdBytes) : federation ? await this.fedMessage(roundIdBytes, federation) : entry ? await this.lateMessage(roundIdBytes, entry) : await this.message(roundIdBytes);
+    const m = fallback ? await this.fallbackMessage(roundIdBytes) : entry && !federation ? await this.lateMessage(roundIdBytes, entry) : await this.#doorBuild(roundIdBytes, federation);
     if (!m.ok) return m;
     if (named !== null && named !== !!m.named) return refuse(m.named ? 'that round is signed by a named signer set (protocol 27): ask with its list' : 'that round is signed by its claim key: a named list is not taken', 400);
     // ONLY A SEAT OF THE ROUND ASKS (kanban #1075): a share spends this seat's nonce pair for the pass, so a stranger's list never reaches it
@@ -2949,7 +2989,7 @@ export class LockSettlement {
 
   /** A combined signature handed over by a peer: kept only if it verifies over what THIS signer node rebuilt. */
   async take(roundIdBytes, signature, { entry = null, federation = null, named = null, fallback = false } = {}) {
-    let m = fallback ? await this.fallbackMessage(roundIdBytes) : federation ? await this.fedMessage(roundIdBytes, federation) : entry ? await this.lateMessage(roundIdBytes, entry) : await this.message(roundIdBytes);
+    let m = fallback ? await this.fallbackMessage(roundIdBytes) : entry && !federation ? await this.lateMessage(roundIdBytes, entry) : await this.#doorBuild(roundIdBytes, federation);
     if (!m.ok) return m;
     if (named !== null && named !== !!m.named) return refuse(m.named ? 'that round is signed by a named signer set (protocol 27): hand its batch' : 'that round is signed by its claim key: a batch is not taken', 400);
     // PROTOCOL 27: `signature` is the whole batch (named-settlement.js encodeNamedBatch), each signature checked over what THIS seat rebuilds for its S
