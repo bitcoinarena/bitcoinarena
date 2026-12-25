@@ -99,3 +99,11 @@ test('the network of a node can be changed and not taken away: a seat with none 
     assert.equal(parseConf(readFileSync(file, 'utf8')).values.donation_network, 'regtest');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('a settings file that names only `network` still gives its seat a network, and `donation_network` goes before it', () => {
+  const networkOf = (text) => confToRun(parseConf(text).values).env.ARENA_DONATION_NETWORK;
+  assert.equal(networkOf('network=testnet4\nroles=verify\n'), 'testnet4');
+  assert.equal(networkOf('network=mainnet\ndonation_network=testnet4\n'), 'testnet4');
+  assert.equal(networkOf('roles=verify\n'), undefined);
+});
+
