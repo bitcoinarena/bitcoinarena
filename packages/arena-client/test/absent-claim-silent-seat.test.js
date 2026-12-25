@@ -104,6 +104,28 @@ test('#4642, #5195: a late claim, a late answer that breaks off and a seat that 
   for (const [n, late] of [[31, 'stands'], [32, 'fails'], [33, 'broken'], [34, null]]) assert.equal(await askedAgain(rootOf(n), late), 14, String(late));
 });
 
+test('#4642, #5195: a claim that comes while another seat\'s claim is checked is not taken as seen: nothing is kept as "no claim"', async () => {
+  const of = rootOf(51), nodes = ['https://s0', 'https://s1', 'https://s2'], held = {};
+  const failing = () => new Response(JSON.stringify({ claims: [{ node: '07'.repeat(32), proofs: [] }], contracts: { ['ab'.repeat(32)]: '00' } }));
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let got = null;
+    keptAbsenceFor(of, nodes, { headers: HEADERS, firstHeight: 0, entries: [{ pubkey: LIVE, bondSats: 1n }], bond: {}, verify: () => true, fetcher: async (url) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith('/census')) return held.census ? ANSWERS.none() : new Promise((r) => { held.census = r; });
+      return u.host === 's0' ? failing() : u.host === 's1' ? ANSWERS.none() : new Promise((r) => { held.late = r; });
+    } }).then((g) => { got = g; });
+    await settle();
+    mock.timers.tick(COMPARE_GRACE_MS); await settle();
+    assert.ok(held.census && !got, 'the first claim is not being checked: this case proves nothing');
+    held.late(ANSWERS.stands()); await settle();
+    held.census(ANSWERS.none()); await settle();
+    assert.deepEqual([got?.ok, got?.partial], [true, true]);
+  } finally { mock.timers.reset(); }
+  const two = await check(['none', 'none', 'none'], { read: keptAbsenceFor, of });
+  try { assert.equal(two.out.asked, 3); } finally { two.end(); }
+});
+
 test('#5195: a late "no claim" does not take the place of an answer kept meanwhile', async () => {
   const of = rootOf(41), slow = await check(FOURTEEN, { read: keptAbsenceFor, of });
   try {
