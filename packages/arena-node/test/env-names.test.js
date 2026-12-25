@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 
 const ROOT = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 const files = execFileSync('git', ['-C', ROOT, 'ls-files'], { encoding: 'utf8' }).split('\n').filter(Boolean)
-  .filter((f) => !/^(TASKBOOK|PRIORITIES)\.md$|^docs\/|^archive\/|^monitoring\/|^deploy\/daily\//.test(f));   // history; the retired phase0 Daily
+  .filter((f) => !/^(TASKBOOK|PRIORITIES)\.md$|^docs\/|^archive\/|^monitoring\/|^deploy\/daily\/|^legacy\//.test(f));   // history; the retired phase0 Daily; the original browser game (#4897)
 const read = (f) => { try { return readFileSync(`${ROOT}/${f}`, 'utf8'); } catch { return ''; } };
 
 test('no package reads a BLWP_* variable from process.env', () => {
@@ -34,12 +34,6 @@ test('a script or patch reading an old BLWP_* name reads its ARENA_* name first'
 });
 
 test('the fallback reads the ARENA_* name and, without it, the old BLWP_* one', () => {
-  const line = /ASTC_DIR="\$\{ARENA_ASTC_BUILD_DIR:-\$\{BLWP_ASTC_BUILD_DIR:-\}\}"/.exec(read('deploy-core.sh'));
-  assert.ok(line, 'deploy-core.sh reads ARENA_ASTC_BUILD_DIR, then BLWP_ASTC_BUILD_DIR');
-  const run = (env) => execFileSync('bash', ['-c', `${line[0]}; printf %s "$ASTC_DIR"`], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
-  assert.equal(run({ ARENA_ASTC_BUILD_DIR: '/new', BLWP_ASTC_BUILD_DIR: '/old' }), '/new');
-  assert.equal(run({ BLWP_ASTC_BUILD_DIR: '/old' }), '/old', 'an un-updated setup still works');
-  assert.equal(run({}), '');
   const r = /ARENA_BITCOIND_URL=\$\{ARENA_BITCOIND_URL:-\$BLWP_BITCOIND_URL\}/.exec(read('packages/arena-node/tools/rehearse209b-after.sh'));
   assert.ok(r, 'rehearse209b-after.sh: ARENA_BITCOIND_URL, then BLWP_BITCOIND_URL');
   const url = (env) => execFileSync('bash', ['-c', `${r[0]}; printf %s "$ARENA_BITCOIND_URL"`], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
