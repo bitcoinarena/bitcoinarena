@@ -2,7 +2,7 @@
  "openapi": "3.0.3",
  "info": {
   "title": "Bitcoin Arena node API",
-  "version": "2026-12-18",
+  "version": "2026-12-23",
   "description": "Every request a Bitcoin Arena node (`arena-node`) answers, generated from `packages/arena-node/src/server.js` by `src/website/docs/gen-docs.py`. Concepts and guides: https://docs.bitcoinarena.io/"
  },
  "servers": [
@@ -13979,7 +13979,7 @@
      "Nodes"
     ],
     "summary": "[signed] Hand over a seating certificate",
-    "description": "Hands over a seating certificate; a differing one is kept as proof of equivocation.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: certificate checked against this node's draw; only when seating is on (ARENA_SEATING=1)\n\nReturns: 201 JSON (kept) / 200 (equivocation proof); 400/409\n\nSource: `packages/arena-node/src/server.js` line 19007.",
+    "description": "Hands over a seating certificate; a differing one is kept as proof of equivocation.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: certificate checked against this node's draw; only when seating is on (ARENA_SEATING=1)\n\nReturns: 201 JSON (kept) / 200 (equivocation proof); 400/409/429\n\nSource: `packages/arena-node/src/server.js` line 19007.",
     "operationId": "post_seating",
     "requestBody": {
      "required": true,
@@ -14014,6 +14014,12 @@
      },
      "409": {
       "description": "Refused, with the reason.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "429": {
+      "description": "60 certificates from this address were checked and refused within a minute: not checked, ask again later.",
       "content": {
        "text/plain": {}
       }
@@ -14133,7 +14139,7 @@
      "Nodes"
     ],
     "summary": "Seating equivocation proofs",
-    "description": "Proofs of two seatings for one round.\n\nAccess: none; only when seating is on (ARENA_SEATING=1)\n\nReturns: 200 JSON {equivocations[]}; 400\n\nSource: `packages/arena-node/src/server.js` line 19161.",
+    "description": "Proofs of two seatings for one round. A name here is not proof of an offence; an honest switch to the leading list can look the same.\n\nAccess: none; only when seating is on (ARENA_SEATING=1)\n\nReturns: 200 JSON {equivocations[]}; 400\n\nSource: `packages/arena-node/src/server.js` line 19161.",
     "operationId": "get_seating_equivocation",
     "parameters": [
      {

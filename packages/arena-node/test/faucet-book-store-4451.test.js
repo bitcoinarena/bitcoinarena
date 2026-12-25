@@ -4,15 +4,13 @@
 // written with the folded book, and a faucet started with FAUCET_BOOK_DB takes the JSON book once and moves the file aside.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { openFaucetBookStore } from '../src/faucet-book-store.js';
 import { DAY_MS } from '../src/faucet.js';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const hex = (n) => n.toString(16).padStart(64, '0');
 
 test('#4451 a save writes the changed rows only; the book reads back as saved', () => {
@@ -45,12 +43,11 @@ test('#4451 the faucet with FAUCET_BOOK_DB takes the JSON book once, folds it in
   const players = Array.from({ length: 40 }, (_, i) => ({ account: hex(i), kind: i < 10 ? 'welcome' : 'topup', ip: `198.51.100.${i}`, sats: i < 10 ? 1000 : 300, atMs: old + i, hash: hex(i + 1) }));
   players.push({ account: hex(99), kind: 'topup', ip: '198.51.100.99', sats: 300, atMs: Date.now() - 60000, hash: hex(100) });
   writeFileSync(bookFile, JSON.stringify({ paid: [], players, unsure: [], refills: [] }, null, 1));
-  const port = 20000 + Math.floor(Math.random() * 10000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: bookFile, FAUCET_BOOK_DB: dbFile, FAUCET_PENDING: join(dir, 'pending.txt'),
-    FAUCET_COOKIE: join(dir, 'none'), FAUCET_FEEDBACK_DB: join(dir, 'fb.db'), FAUCET_FOUNDING_FILE: join(dir, 'f.jsonl'), FAUCET_FOUNDING_STATE: join(dir, 'f.json') }, stdio: 'ignore' });
+  const child = await faucetFixture(dir, { FAUCET_BOOK: bookFile, FAUCET_BOOK_DB: dbFile, FAUCET_PENDING: join(dir, 'pending.txt'),
+    FAUCET_COOKIE: join(dir, 'none'), FAUCET_FEEDBACK_DB: join(dir, 'fb.db'), FAUCET_FOUNDING_FILE: join(dir, 'f.jsonl'), FAUCET_FOUNDING_STATE: join(dir, 'f.json') });
   try {
     let up = false;
-    for (let i = 0; i < 100 && !up; i++) { try { await fetch(`http://127.0.0.1:${port}/no-such-door`); up = true; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
+    for (let i = 0; i < 100 && !up; i++) { try { await fetch(`${child.url}/no-such-door`); up = true; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
     assert.ok(up, 'faucet did not start');
     let st = null;
     for (let i = 0; i < 50; i++) { st = openFaucetBookStore(dbFile); if (st.read().players.length === 1) break; st.close(); st = null; await new Promise((ok) => setTimeout(ok, 100)); }
@@ -60,8 +57,8 @@ test('#4451 the faucet with FAUCET_BOOK_DB takes the JSON book once, folds it in
     const day = new Date(old).toISOString().slice(0, 10);
     assert.equal(st.archived(day).length, 40, 'the folded rows are in the archive table');
     assert.equal(existsSync(bookFile), false); assert.ok(readdirSync(dir).some((f) => f.startsWith('book.json.migrated-')), 'the JSON book moved aside, not removed');
-    const got = await (await fetch(`http://127.0.0.1:${port}/player`)).json();
+    const got = await (await fetch(`${child.url}/player`)).json();
     assert.equal(got.returning.grants, 31, 'the totals: 30 folded top-ups + today\'s');
     st.close();
-  } finally { child.kill(); }
+  } finally { child.close(); }
 });
