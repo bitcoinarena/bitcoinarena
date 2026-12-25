@@ -35,7 +35,7 @@ const answered = (f) => { try { return { got: f() }; } catch { return { threw: t
 
 test('the page adds bond keys as a seat does, and refuses what it refused', () => {
   const term = (key, coefficient) => ({ key, coefficient: be(coefficient) });
-  const [a, b, c] = [keyOf(1), keyOf(2), keyOf(3)];
+  const [a, b, c] = [keyOf(3), keyOf(5), keyOf(11)];   // no small multiples of each other: 2 a + b would be no point
   const sums = [[term(a, 1n)], [term(a, 2n), term(b, 1n)], [term(a, N - 1n), term(b, 7n), term(c, num(new Uint8Array(32).fill(0xab)))]];
   for (const terms of sums) {
     const got = pageCurve.bondCombine(terms);
