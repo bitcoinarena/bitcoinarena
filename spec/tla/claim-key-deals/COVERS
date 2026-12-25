@@ -1,4 +1,4 @@
-sync 367d7de888
+sync dd8626a2ff
 packages/arena-node/src/dkg.js async take(bytes, { pushed = false, sig = null } = {}) {
 packages/arena-node/src/dkg.js static isWhole(c, held) {
 packages/arena-node/src/dkg.js dealsOf(epochIdBytes) {
