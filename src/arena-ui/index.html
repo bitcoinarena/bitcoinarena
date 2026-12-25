@@ -11696,7 +11696,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const GAMES_SCREEN_COMMITTEE_MS = 60000;   // kanban #4708
         for (const node of nodes.slice(0, 3)) {
           try {
-            const rows = await (await fetch(node.replace(/\/+$/, '') + '/rounds?next=2', { cache: 'no-store' })).json();
+            const rows = await (await fetch(node.replace(/\/+$/, '') + '/rounds?next=2', { cache: 'no-store', signal: AbortSignal.timeout(8000) })).json();
             // A ROUND THE SEATS ARE ASSIGNED TO, and the next one if a contract does not read here (measured, the first
             // paying row listed was a dead grid's - no signer nodes, a contract this page cannot read - and nothing was checked)
             // AND THE NEWEST CENSUS FIRST: the round with the latest committee time - a v2 round's census names
@@ -11704,18 +11704,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             // THE NEWEST PROTOCOL FIRST (measured 2026-10-13 ~20:10Z: the newest committee was a v1 Tick Tock round, whose
             // census the page checks counts federation A's 7 only - a v2 round's counts both federations' 14): up to 6 candidates read,
             // the highest protocol version taken, the newest committee among those
-            const read = [];
             // A ROUND WITH ITS COMMITTEE DRAWN (playtest 2026-10-20 05:02Z, the owner: the balance popup said "Not checked yet" for 337ae01a): from
             // protocol 2 a contract no longer names its draw, so every round's signerNodes is 0 and this filter found no round at all - the
             // federations' records were never checked from the games screen
-            for (const r of (rows.rounds || []).filter((x) => !x.free && x.phase === 'open' && (Number(x.signerNodes) > 0 || (x.committee && x.committee.drawn))
+            const listed = (rows.rounds || []).filter((x) => !x.free && x.phase === 'open' && (Number(x.signerNodes) > 0 || (x.committee && x.committee.drawn))
                 && Number(x.startTimeMs || 0) > Date.now() - 300000)
-              .sort((x, y) => Number(x.startTimeMs || 0) - Number(y.startTimeMs || 0)).slice(0, 8)) {
+              .sort((x, y) => Number(x.startTimeMs || 0) - Number(y.startTimeMs || 0)).slice(0, 8);
+            const read = (await Promise.all(listed.map(async (r) => {
               try {
                 const got = await ARENACLIENT.fetchRound(r.id, nodes);
-                if (got && got.contract && ARENACLIENT.roundLocks(got.contract)) read.push({ r, c: got.contract });
-              } catch (e) { console.log('[arena] federation records from the games screen, round ' + r.id.slice(0, 8) + ': ' + (e && e.message ? e.message : e)); }
-            }
+                return got && got.contract && ARENACLIENT.roundLocks(got.contract) ? { r, c: got.contract } : null;
+              } catch (e) { console.log('[arena] federation records from the games screen, round ' + r.id.slice(0, 8) + ': ' + (e && e.message ? e.message : e)); return null; }
+            }))).filter(Boolean);
             // THE ROUNDS BEING PLAYED NOW FIRST (kanban #631, measured 2026-10-26 00:3xZ: the newest committee time was a dead 10-25 grid's, posted
             // on a branch the chain left, whose committee no client can build - "no beacon" - while the 10-26 rounds starting every 90 s drew
             // fine; three dead rounds were tried and the Federations tab said "Not checked yet"): the highest protocol, then the soonest start
