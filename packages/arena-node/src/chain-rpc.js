@@ -361,11 +361,16 @@ export const CHAINS_KEPT = 4;
 export const CUTS_REMEMBERED = 1024;
 // a frozen list of blocks checked to be one chain -> the hash of each: what lets two views hold the same list
 const HASHES_OF_CHAIN = new WeakMap();
+const CHECKED_AT_ONCE = 1000;
 const hashNameOf = (block) => Buffer.from(blockHashOf(block.header)).reverse().toString('hex');
 
-/** Is every block the one its hash names, on the block before it? Only such a list is shared. */
-function oneChain(blocks, hashes) {
-  return blocks.every((b, i) => hashNameOf(b) === hashes[i] && (i === 0 || follows(blocks[i - 1].header, b.header)));
+/** Is every block the one its hash names, on the block before it? Only such a list is shared. Checked in parts, the loop given back between them. */
+async function oneChain(blocks, hashes) {
+  for (let i = 0; i < blocks.length; i++) {
+    if (i % CHECKED_AT_ONCE === 0) await new Promise((r) => setImmediate(r));
+    if (hashNameOf(blocks[i]) !== hashes[i] || (i > 0 && !follows(blocks[i - 1].header, blocks[i].header))) return false;
+  }
+  return true;
 }
 const firstOf = (list, n) => [...list].slice(0, n);   // a frozen list's own slice is ~20 times slower than a plain one's
 function shareChain(cache, from, blocks, hashes) {
@@ -399,7 +404,7 @@ function keepChain(cache, from, blocks, hashes) {
 // links: blocksOver may know the heights near a top from before a reorganisation, and those link to a list of that same branch
 async function readChainOn(call, chain, from, to, top, cache) {
   const more = await blocksOver(call, from + chain.length, to, { cache });
-  if (more.hashes[more.hashes.length - 1] !== top || !oneChain(more.blocks, more.hashes) || !follows(chain[chain.length - 1].header, more.blocks[0].header)) return null;
+  if (more.hashes[more.hashes.length - 1] !== top || !(await oneChain(more.blocks, more.hashes)) || !follows(chain[chain.length - 1].header, more.blocks[0].header)) return null;
   return keepChain(cache, from, [...chain, ...more.blocks], [...HASHES_OF_CHAIN.get(chain), ...more.hashes]);
 }
 
@@ -407,8 +412,8 @@ async function readChainOn(call, chain, from, to, top, cache) {
  * THE VIEW blocksOver READS, ITS LISTS SHARED WITH EVERY OTHER VIEW OF THE SAME BLOCKS (kanban #5530): each round names its own committee
  * time, so a seat keeps up to 512 views (views-kept.js) of the same ~11,000 blocks, and each had two lists of its own. A block's hash fixes
  * every block below it: bitcoind is asked for the hash at `to`, and where a kept chain has that block there, the view is that chain up to it.
- * Otherwise the blocks are read, and kept only when they are one chain. Nothing waits between a look at the kept chains and the use of it,
- * and a kept chain is right in itself, whichever read finished last.
+ * Otherwise the blocks are read, and kept only when they are one chain. Nothing waits between a look at the kept chains and the use of it
+ * (the check does, on lists no other view has yet), and a kept chain is right in itself, whichever read finished last.
  */
 export async function sharedBlocksOver(call, from, to, { cache }) {
   if (to < from) return blocksOver(call, from, to, { cache });
@@ -418,7 +423,7 @@ export async function sharedBlocksOver(call, from, to, { cache }) {
   if (!blocks && longest && longest.length <= to - from) blocks = await readChainOn(call, longest, from, to, top, cache);
   if (!blocks) {
     const read = await blocksOver(call, from, to, { cache });
-    if (!oneChain(read.blocks, read.hashes)) return read;
+    if (!(await oneChain(read.blocks, read.hashes))) return read;
     blocks = keepChain(cache, from, read.blocks, read.hashes);
   }
   const view = { blocks, firstHeight: from };

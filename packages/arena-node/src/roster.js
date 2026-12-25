@@ -164,9 +164,11 @@ function whereInBlock(block) {
 }
 // a block's txids as one array of views into its buffer, made when a proof first asks for them and kept with the index (TREE_OF is keyed by it)
 const txidsOf = (w) => w.txids || (w.txids = Array.from({ length: w.ids.length / 32 }, (_, i) => w.ids.subarray(i * 32, i * 32 + 32)));
-const whereOf = new WeakMap();                 // chain view -> txid hex -> { block, txids, position } | null, the answers asked for
+const whereOf = new WeakMap();                 // chain view, or its shared list -> txid hex -> { block, txids, position } | null, the answers asked for
 export function whereInView(view, hex) {
-  const kept = view && typeof view === 'object' ? (whereOf.get(view) || whereOf.set(view, new Map()).get(view)) : null;
+  // views of the same blocks hold one frozen list (chain-rpc.js sharedBlocksOver, kanban #5530), and one set of answers with it
+  const of = view && Object.isFrozen(view.blocks) && Array.isArray(view.blocks) ? view.blocks : view;
+  const kept = of && typeof of === 'object' ? (whereOf.get(of) || whereOf.set(of, new Map()).get(of)) : null;
   if (kept && kept.has(hex)) return kept.get(hex) || undefined;
   let found = null;
   const blocks = view && Array.isArray(view.blocks) ? view.blocks : [];
@@ -284,6 +286,13 @@ function verifyKept(sig, msg, key) {
   return ok;
 }
 
+// HOW FAR A CHAIN HAS BEEN READ AHEAD (kanban #5530): what is read of a block is kept with the block, so a view needs only the blocks after the
+// ones it has in common, object by object, with the longest list read ahead from its first height
+const READ_AHEAD = new Map();                  // `network:firstHeight` -> a WeakRef of that list of blocks
+const READ_AHEAD_MAX = 8;
+const AHEAD_OF = new WeakMap();                // that list -> { view: what its readings are kept under, upTo: how many of its blocks are read }
+const FACTS_PART = 500;                        // blocks
+
 /**
  * A VIEW READ AHEAD FOR ITS CENSUSES, OFF THE LOOP'S LONG HOLDS (kanban #4063): what every census of the view reads of its blocks, read in
  * slices of `sliceMs` with the loop given back between them (census.js censusReadsStep), so the first census of a newly read view - after a
@@ -291,11 +300,33 @@ function verifyKept(sig, msg, key) {
  */
 export async function warmCensusView(view, network, { sliceMs = 15 } = {}) {
   if (!view || !Array.isArray(view.blocks) || !network) return;
+  const giveBack = () => new Promise((r) => setImmediate(r));
+  const { blocks, firstHeight } = view, key = `${network}:${firstHeight}`;
+  const last = READ_AHEAD.get(key)?.deref(), had = last && AHEAD_OF.get(last);
   let at = 0;
+  if (had) while (at < had.upTo && at < blocks.length && last[at] === blocks[at]) at++;
+  let ahead = had;
+  if (!had || at < blocks.length) {
+    ahead = { view: { blocks, firstHeight }, upTo: at };
+    if (last) AHEAD_OF.delete(last);
+    AHEAD_OF.set(blocks, ahead);
+    READ_AHEAD.delete(key);
+    READ_AHEAD.set(key, new WeakRef(blocks));
+    if (READ_AHEAD.size > READ_AHEAD_MAX) READ_AHEAD.delete(READ_AHEAD.keys().next().value);
+  }
   try {
-    while (at < view.blocks.length) {
-      at = censusReadsStep(view, network, at, sliceMs);
-      if (at < view.blocks.length) await new Promise((r) => setImmediate(r));
+    // the chain facts are one index a few chains share (census.js chainFactsKept): let go or rolled back since, they are read again here, a
+    // part at a time; held, a part is a comparison
+    let since = Date.now();
+    for (let to = 0; to < at;) {
+      to = Math.min(to + FACTS_PART, at);
+      censusReadsStep(ahead.view, network, to - 1, 0);
+      if (Date.now() - since >= sliceMs) { await giveBack(); since = Date.now(); }
+    }
+    while (at < blocks.length) {
+      at = censusReadsStep(ahead.view, network, at, sliceMs);
+      ahead.upTo = at;
+      if (at < blocks.length) await giveBack();
     }
   } catch { /* read by the census itself */ }
 }
