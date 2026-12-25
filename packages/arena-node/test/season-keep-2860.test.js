@@ -96,12 +96,12 @@ test('#3702 a seat answers GET /season-rounds from its keep at once past 5 minut
     const dir = mkdtempSync(join(tmpdir(), 'k3702-')); let nth = 0;
     const curl = (u) => new Promise((ok, no) => { const f = join(dir, `a${++nth}.json`);
       execFile('curl', ['-s', '-m', '20', '-o', f, '-w', '%{time_total}', u], (e, out) => { if (e) return no(e); ok({ body: readFileSync(f, 'utf8'), ms: Number(out) * 1000 }); }); });
-    // how many reads had started when each answer was ended: a read on the request, or one begun ahead of the answer, counts
+    // how many reads had started when each answer had left: a read on the request, or one begun before the bytes are out, counts
     const readsAtEnd = [], end = ServerResponse.prototype.end;
-    mock.method(ServerResponse.prototype, 'end', function (...args) { readsAtEnd.push(reads); return end.apply(this, args); });
+    mock.method(ServerResponse.prototype, 'end', function (...args) { this.once('finish', () => readsAtEnd.push(reads)); return end.apply(this, args); });
     const stale = await curl(base + q);
     console.log(`#3702 6 min later: answered in ${stale.ms.toFixed(0)} ms (the store read takes 1500 ms), ${rounds(stale.body).length} rounds`);
-    assert.deepEqual(readsAtEnd, [0], 'the answer was ended before the store was read');
+    assert.deepEqual(readsAtEnd, [0], 'the answer had left before the store was read');
     assert.deepEqual(rounds(stale.body), rounds(first.body), 'the kept rounds');
     for (let i = 0; i < 100 && reads === 0; i++) await new Promise((r) => setTimeout(r, 50));
     assert.equal(reads, 1, 'read again behind the answer, once');
