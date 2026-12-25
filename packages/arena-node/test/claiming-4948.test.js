@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { copyFileSync, mkdtempSync, rmSync, statSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import * as curve from '../src/curve.js';
@@ -14,7 +15,7 @@ import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { LockSettlement, SUBMITTING } from '../src/settlement.js';
 import { Forfeit } from '../src/forfeit.js';
-import { PAYOUT } from '../src/reserve-payout.js';
+import { PAYOUT, createReservePayouts, planIdOf, recordDigestOf } from '../src/reserve-payout.js';
 import { encodeCommitments, decodeCommitments, encodeShare } from '../src/pool-wire.js';
 import { trustedDealerSplit } from '../../arena-protocol/src/frost.js';
 import { evenGroupSecret } from '../../arena-protocol/src/frost-bip340.js';
@@ -226,4 +227,22 @@ test('#4948 a reserve payout whose record the store refuses is neither signed no
   await w.seats[0].api.round({ height: 501 });
   assert.equal(w.fed.submits.length, 1);
   assert.equal(w.fed.payments.length, 1);
+});
+
+test('#4948 a guardian\'s plans handed on cost a seat that signs nothing for that federation no disk write each', async (t) => {
+  const { db } = storeOnDisk(t);
+  let synced = 0;
+  const exec = db.exec.bind(db);
+  db.exec = (sql) => { if (sql === 'PRAGMA synchronous = FULL') synced++; return exec(sql); };
+  const secret = b32(0x11), guardian = toHex(schnorr.getPublicKey(secret));
+  const payouts = createReservePayouts({ db, me: '22'.repeat(32), curve, random: (n) => new Uint8Array(randomBytes(n)), passed: () => [], leaderboards: () => [], moves: () => [],
+    guardians: () => new Map([[FED, { members: [guardian], key: null, needed: 1, signer: null, peers: [] }]]),
+    reserveRows: () => [], portOf: async () => null, keepRow: () => {}, broadcast: () => {}, heightNow: () => 500, log: () => {} });
+  for (let i = 1; i <= 10; i++) {
+    const plan = { proposal: toHex(b32(i)), federation: FED, refunds: [] };
+    const rec = { proposal: plan.proposal, planId: planIdOf(plan), federation: FED, state: PAYOUT.PLANNED, plan, from: guardian };
+    const got = await payouts.learn({ ...rec, sig: toHex(schnorr.sign(recordDigestOf(rec), secret)) });
+    assert.equal(got.ok, true, got.why);
+  }
+  assert.equal(synced, 0);
 });

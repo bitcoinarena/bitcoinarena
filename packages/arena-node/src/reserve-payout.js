@@ -408,7 +408,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
   const COLS = ['plan_id', 'federation', 'plan', 'txid', 'preimage', 'refund_txid', 'why', 'claim_txid', 'claim_msat', 'planned_at', 'attempt', 'submit_sig', 'refund_sig'];
   // `release`: the inputs this proposal held are freed first (kanban #1159: an expired plan, or the plan that replaces it)
   // `overShort` (kanban #2543): a SHORT that was only said, replaced by the payment record the federation confirms (learn)
-  function transition(pid, from, to, fields = {}, { plan = null, rows = [], release = false, overShort = false } = {}) {
+  function transition(pid, from, to, fields = {}, { plan = null, rows = [], release = false, overShort = false, durable = true } = {}) {
     if (!canMove(from, to) && !(overShort && from === PAYOUT.SHORT && SHORT_OVERRIDDEN_BY.has(to))) return refuse(`a payout does not go from ${from || 'no record'} to ${to}`, 409);
     const set = Object.fromEntries(Object.entries(fields).filter(([k, v]) => COLS.includes(k) && v !== undefined));
     const step = () => {
@@ -440,7 +440,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
         return refuse(e.message, 409);
       }
     };
-    try { return WRITE_AHEAD.has(to) ? durably(db, step) : step(); } catch (e) { return refuse(`that payout is not moved to ${to}, the store refused it: ${e.message}`, 503); }
+    try { return durable && WRITE_AHEAD.has(to) ? durably(db, step) : step(); } catch (e) { return refuse(`that payout is not moved to ${to}, the store refused it: ${e.message}`, 503); }
   }
   /** What a step said, kept on the record without moving it (only while it is still in `state`). */
   const note = (pid, state, why) => db.prepare('UPDATE reserve_payouts SET why = ?, updated_ms = ? WHERE proposal = ? AND state = ?').run(why, now(), pid, state);
@@ -1238,7 +1238,9 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     const t = transition(rec.proposal, from, rec.state, { plan_id: rec.planId, federation: rec.plan.federation, plan: JSON.stringify(rec.plan), txid: rec.txid || (same && had.txid) || null,
       preimage: rec.preimage || (same && had.preimage) || null, refund_txid: rec.refundTxid || null, why: typeof rec.why === 'string' ? rec.why.slice(0, 500) : null,
       claim_txid: rec.claimTxid || null, claim_msat: rec.claimMsat ? String(rec.claimMsat) : null, attempt: attemptOf(rec.plan),
-      ...(same ? {} : { planned_at: tipNow() }) }, { plan: rec.plan, rows, release, overShort });
+      ...(same ? {} : { planned_at: tipNow() }) },
+    // a seat that signs nothing for that federation rests nothing on the record: a guardian's made-up plans cost it no disk write each (kanban #4948)
+    { plan: rec.plan, rows, release, overShort, durable: !!(guardians().get(rec.plan.federation) || {}).signer });
     return t.ok ? { ok: true, kept: rec.state } : t;
   }
   async function mayReplace(had, rec) {
