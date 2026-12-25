@@ -146,6 +146,19 @@ test('heights near the top known from a branch the chain left are not read on to
   assert.equal(digest(await viewWithFreshHashes({ read, cache })), await readAlone(B, 0, 70));
 });
 
+test('a kept hash of the left branch between a kept list and the top: the blocks read on are not one chain, and none of them is kept', async () => {
+  const node = bitcoind(A), cache = blockCache();
+  const had = await sharedBlocksOver(node.call, 0, 30, { cache });
+  const B = branch(90, 2, A, 31);
+  node.follow(B);
+  cache.putHash(35, nameOf(A[35]));
+  assert.equal(await blocksReadOn(node.call, had, 89, { cache }), null);
+  const read = () => sharedBlocksOver(node.call, 0, 89, { cache });
+  await read();
+  for (const list of cache.chains.values()) assert.ok(viewLinks({ blocks: [...list] }), 'a list of two branches is kept');
+  assert.equal(digest(await viewWithFreshHashes({ read, cache })), await readAlone(B, 0, 89));
+});
+
 test('a read that fails, at the start or halfway, keeps nothing; the next one is whole', async () => {
   for (const failing of ['getblockhash', 'getbestblockhash', 'getblock']) for (const after of [0, 1, 30]) {
     const node = bitcoind(A), cache = blockCache();
