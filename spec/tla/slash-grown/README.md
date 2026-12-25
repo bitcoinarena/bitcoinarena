@@ -129,7 +129,12 @@ with "nothing was lost to the node" and names it as one it cannot judge. The dis
   three holders at three amounts attest nothing.
 - `kn`: whether a holder still remembers the smaller statement (`known`, kept in memory for the settle window and lost at a restart). It decides
   only `H3`/`N3`, and "for good" is judged without it.
-- Holders that do not answer, the settle window (`../slash-claims`), a claim without a statement (`../slash-locked`), several disputed claims.
+- Holders that do not answer, a claim without a statement (`../slash-locked`), several disputed claims. The settle window (`../slash-claims`):
+  the code keeps it for a claim's version and not for its amount, so `NotOverpaid` is the code's rule from the moment a holder holds a statement.
+- A RESHARE OF THE CENSUS KEY. The model has seven holders throughout. In the code the words and attestations of a slash are those of the key's
+  holders at the slash's block, counted against the threshold of that same generation (`node/server.js` `bearersOf`), whatever a reshare made
+  of the key since; the payout is signed by the holders of now. A holder that left the census can still speak. Where so many are gone for good
+  that the threshold of then is out of reach, a claim some holder cannot judge finds no words: it waits the day and is left out.
 - HONEST HOLDERS THAT STAY SILENT. Where fewer than `Attests` holders that read the statement answer, a holder that cannot read it keeps no
   amount: it waits the day and then leaves the claim out, as the model's holder without the words does.
 - SEVERAL CENSUS KEYS. Where more than one census key holds money of a slash, the code counts words under any one of them and attestations
@@ -137,5 +142,6 @@ with "nothing was lost to the node" and names it as one it cannot judge. The dis
   holder pay less and never more. The model has one key.
 - HOW A LARGER STATEMENT REACHES A HOLDER THAT CANNOT READ IT. Here `Attest` is enabled as soon as the judges hold it. In the code such a holder
   asks when it takes the claim, when it is asked to sign an amount it does not hold, when a refusal hands attestations back, and at the times a
-  claim alone is asked for again. A pass-on of a larger statement alone does not make it ask.
+  claim alone is asked for again, the first of them at once after a restart. A pass-on of a larger statement alone does not make it ask: it
+  learns of that one when it asks or is refused.
 - The order of payment and the escrow's size: `PlaceKept` says who signs a later stamp, not what that costs.

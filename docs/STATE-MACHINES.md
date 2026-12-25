@@ -2374,7 +2374,8 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
     statement's hash (the digest its seats signed) and its amount (tag ARENA/v1/SlashClaimLocked). A holder gives it with its word and in a refusal, only
     of the one statement it holds and read itself. The largest statement so attested counts. Until one is, the holder has the claim without an amount:
     in no list, named, and asked for again like a claim alone.
-  - NOBODY SIGNS A CLAIM BELOW THE AMOUNT IT HOLDS, with the words or alone, once it has held that amount for the settle window. Its refusal hands back
+  - NOBODY SIGNS A CLAIM BELOW THE AMOUNT IT HOLDS, with the words or alone, from the moment it holds it: the settle window is for a claim's version,
+    not for what was locked. So a holder that a larger statement reached first refuses an honest asker once. Its refusal hands back
     the statement and its attestation: an asker that reads statements takes the first, one that cannot counts the attestations of all refusals of one
     ask. A ticket locked whole is an amount like any other: the claim stands, nothing is owed, it is in no list, and an asker that names it with a
     smaller statement gets the larger one back, not "does not stand". A statement that grows after a list was signed changes nothing for that payment.
@@ -2384,7 +2385,7 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
     before it refuses a list that leaves out a claim it holds; and every holder for a claim alone, after a minute and twice as long each time up to an hour. The words
     travel with the claim, in a pass-on, a request and a refusal, so a dishonest holder that gives its word to one asker only splits nobody. A holder that
     took a claim on the words asks which statement the others attest: when it takes the claim, when a list it is asked to sign names an amount it does
-    not hold (it shows them the asker's statement), and again by the same times as for a claim alone.
+    not hold (it shows them the asker's statement), and again by the same times as for a claim alone, the first of them at once after a restart.
   - A claim every honest holder can judge always finds the words while enough of them answer, so no asker can leave it out. While too few answer it can
     be alone for a time.
   - THE CLOSING WAITS ONE DAY FOR THEM (spec ruling 19779), once for a slash however many claims are alone or held on the words without an amount
@@ -2395,6 +2396,10 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   - LIMIT, the day: only a holder that has such a claim waits. One that cannot judge it and got no words never stored it. Where so many cannot that they
     alone can sign (7 holders, 5 sign, 1 or 2 can judge it), they can close 4 minutes after the window's end and do not name the claim. It could be paid
     only if more holders came to judge it within that day.
+  - WHOSE WORDS COUNT AFTER A RESHARE: those of the key's holders at the block of the slash, against the threshold of that same generation, for the
+    words and the attestations alike. The payout itself is signed by the holders and the threshold of now. So a holder that has left the census since
+    the slash can still give its word. LIMIT: where so many of the holders of then are gone for good that their threshold cannot be reached, a claim
+    that some holder cannot judge finds no words: it waits the day and is left out.
   - LIMIT, several census keys: where more than one holds money of the slash, the holders of any one of them decide, each key by its own shares, the
     words and the attested amount alike. An amount attested under any key only raises what counts as locked, so it never pays more. NOT MODELLED, as
     honest holders that stay silent and the stamps under this rule are not (accepted for the test network by ruling 20636 point 5).

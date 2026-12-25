@@ -26,6 +26,7 @@ only where the player signed its entry.
 | `S1_stated_holds` | the ruling: the statement, the larger X counts, late locks | holds (3,978,144 states before a lock had a maker; to be measured again) |
 | `S1_two_statements_reached`, `S1_signed_meanwhile_reached` | as S1 | violate their checks |
 | `L1_newest_refused` | S1, but a holder requires the newest statement it holds | violates `NeverRefused` |
+| `L2_newest_one_amount` | as L1: BUILT since ruling 20636 (c), nobody signs below the amount it holds | holds `OneAmount`, `OnlyALock` (4,882,448 states, 100 s, 2026-12-25) |
 | `W1_split_waits_for_good` | the ruling alone: some seats verified the lock, some did not | violates `NoneWaitsForGood` |
 | `W2_shown_holds` | a seat shown the lock asks the federation itself, which still holds it | holds (1,421,918 states, the same) |
 | `W2_reached` | as W2 | violates its check |
@@ -46,6 +47,11 @@ only where the player signed its entry.
 
 ## Left out
 
+- WHICH RULE IS BUILT. Until spec ruling 20636 it was S1: a holder required the amount it had held a settle window ago, and so signed a list at a
+  smaller statement for that long. Since 20636 (c) it is L1 and L2: the amount held now. So `NeverRefused` no longer holds for the amount. A larger
+  statement that reaches a holder just before it signs makes it refuse once; its refusal hands the statement back, the asker takes it and asks
+  again. The round's seats sign few statements, so that ends. That every holder then signs one list is `OneList` in `../slash-grown`, which has
+  no settle window. The settle window stays for a claim's version (`../slash-claims`).
 - One claim and one amount: X is nothing or all of one lock. Two locks of different size at different seats are a node test.
 - Silent seats: `NoneWaitsForGood` counts the five honest seats and no signature of the other two, so two silent seats are in it. Three are the
   limit the ruling names (node test).
