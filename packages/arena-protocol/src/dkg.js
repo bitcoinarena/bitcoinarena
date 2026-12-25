@@ -33,6 +33,7 @@ import { TAG, TYPE_DKG_CONTRIBUTION, TYPE_DKG_AGREEMENT, PROTOCOL_VERSION, speak
 import { taggedHash, toHex, bytesToBigInt } from './hash.js';
 import { bytesEqual, joinBytes } from './bytes.js';
 import { shareOpensTo, splitSecret, FIELD, SHARES_NEEDED, scalarFrom32, scalarTo32 } from './shares.js';
+import { isZeroPoint } from './frost.js';
 import { openShare, sealShare, VSS_SEALED_BYTES } from './seal.js';
 import { COMMITMENT_BYTES } from './handout.js';
 import { hashesFor } from './frost.js';
@@ -364,6 +365,7 @@ export function groupKeyOf(contributions, curve) {
     return { ok: false, why: `the contribution of ${bare && bare.from instanceof Uint8Array ? toHex(bare.from).slice(0, 16) : 'an unnamed signer node'} publishes no first commitment, so there is no key to compute` };
   const terms = contributions.map((c) => ({ point: c.commitments[0], coefficient: 1n }));
   const summed = curve.combinePoints(terms);
+  if (isZeroPoint(summed)) return { ok: false, why: 'the first commitments of those contributions cancel, and the identity is no key' };
 
   // AND ITS PARITY, WHICH IS WHERE A DEALERLESS KEY DIFFERS FROM A DEALT ONE.
   //

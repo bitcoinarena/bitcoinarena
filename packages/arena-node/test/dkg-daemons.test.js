@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
+import { DEAL_SIG_HEADER, dealDigest } from '../src/dkg.js';
 import { epochId, decodeContribution, dealContribution, encodeContribution } from '../../arena-protocol/src/dkg.js';
 import { scalarFrom32, scalarTo32, FIELD, SHARES_NEEDED, SHARES_TOTAL } from '../../arena-protocol/src/shares.js';
 import { signShare340, aggregate340 } from '../../arena-protocol/src/frost-bip340.js';
@@ -158,19 +159,25 @@ test('five of the seven sign under the key they made, and four do not', async ()
   } finally { await c.close(); }
 });
 
+/** A second deal of `dealer`, valid, to the daemons in the order of their keys. */
+async function dealBy(c, order, dealer) {
+  const scalar = () => scalarFrom32(rand(32)) % (FIELD - 1n) + 1n;
+  const e = rand(32);
+  const dealt = await dealContribution({ secret: scalarTo32(scalar()), signerNodes: order.map((n) => n.round.pubkey), epochId: epochId(c.signerNodes), from: dealer.round.pubkey,
+    ephemeralSecret: e, ephemeralPubkey: curve.pointX(e), coefficients: Array.from({ length: SHARES_NEEDED - 1 }, scalar), needed: SHARES_NEEDED, curve });
+  assert.equal(dealt.ok, true, dealt.why);
+  return dealt.contribution;
+}
+const byKey = (c) => [...c.nodes].sort((a, b) => (toHex(a.round.pubkey) < toHex(b.round.pubkey) ? -1 : 1));
+
 // kanban #7583 (the model is spec/tla/claim-key-deals): from version 40 a dealer's signed deal takes the place of its unsigned one
 for (let rank = 0; rank < SHARES_TOTAL; rank++)
   test(`the daemon of rank ${rank} deals one deal signed to three members and another one unsigned to three: the six hold one key`, async () => {
     const c = await daemons(SHARES_TOTAL, { windowMs: 2000, lateMs: 500 });
     try {
-      const order = [...c.nodes].sort((a, b) => (toHex(a.round.pubkey) < toHex(b.round.pubkey) ? -1 : 1));
+      const order = byKey(c);
       const dealer = order[rank], six = order.filter((n) => n !== dealer), three = six.slice(3);
-      const scalar = () => scalarFrom32(rand(32)) % (FIELD - 1n) + 1n;
-      const e = rand(32);
-      const dealt = await dealContribution({ secret: scalarTo32(scalar()), signerNodes: order.map((n) => n.round.pubkey), epochId: epochId(c.signerNodes), from: dealer.round.pubkey,
-        ephemeralSecret: e, ephemeralPubkey: curve.pointX(e), coefficients: Array.from({ length: SHARES_NEEDED - 1 }, scalar), needed: SHARES_NEEDED, curve });
-      assert.equal(dealt.ok, true, dealt.why);
-      const other = encodeContribution(dealt.contribution);
+      const other = encodeContribution(await dealBy(c, order, dealer));
       const at = (n) => `http://127.0.0.1:${n.port}`;
       const isDeal = (url, method, n) => String(url).startsWith(`${at(n)}/dkg?`) && method === 'GET';
       let handed = 0;
@@ -190,6 +197,32 @@ for (let rank = 0; rank < SHARES_TOTAL; rank++)
       assert.equal(new Set(held.map((h) => toHex(h.pool.groupPublicKey))).size, 1, 'one key');
     } finally { await c.close(); }
   });
+
+test('a daemon posts one signed deal without a share for two members and says no more: the six hold one key without it', async () => {   // kanban #7596
+  const c = await daemons(SHARES_TOTAL, { windowMs: 2000, lateMs: 500 });
+  try {
+    const order = byKey(c), dealer = order[3], six = order.filter((n) => n !== dealer);
+    const whole = await dealBy(c, order, dealer);
+    const bytes = encodeContribution({ ...whole, shares: whole.shares.slice(2) });
+    const sig = toHex(schnorr.sign(dealDigest(epochId(c.signerNodes), bytes), dealer.round.identity.secret));
+    for (const node of six) await node.dkg.deal(c.signerNodes);
+    const v40 = { signedDealsOnly: true };
+    const answers = [];
+    for (const node of six) {
+      const r = await fetch(`http://127.0.0.1:${node.port}/dkg?epoch=${toHex(epochId(c.signerNodes))}`, { method: 'POST', body: bytes, headers: { [DEAL_SIG_HEADER]: sig } });
+      answers.push(`${r.status} ${(await r.text()).trim()}`);
+    }
+    const only = { ...c, nodes: six };
+    for (const node of six) await node.dkg.run(c.signerNodes, undefined, v40);
+    pastDeadline(c);
+    await runsUntilHeld(only, 40, v40);
+    const held = six.map((node) => node.dkg.signerNodeFor(c.signerNodes));
+    assert.deepEqual(held.map((h) => h.ok), Array(6).fill(true), held.map((h) => h.why).join(' | '));
+    assert.equal(new Set(held.map((h) => toHex(h.pool.groupPublicKey))).size, 1, 'one key');
+    assert.equal(new Set(answers).size, 1, 'one answer at every door');
+    assert.match(answers[0], /^409 .*not dealt to exactly this committee/);
+  } finally { await c.close(); }
+});
 
 test('a daemon deals once and serves the same bytes after a restart', async () => {
   // THE WHOLE COMMITTEE, because the threshold is five: three signer nodes cannot

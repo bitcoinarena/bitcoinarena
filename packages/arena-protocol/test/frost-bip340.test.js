@@ -15,7 +15,8 @@ import {
   TR_CONTEXT, SIGNATURE_BYTES, nonceGenerate340, xOnly, hasEvenY, challenge340, evenGroupSecret, signShare340, aggregate340,
   enoughToSign, keyName, verifyShare340,
 } from '../src/frost-bip340.js';
-import { trustedDealerSplit, bindingFactors, groupCommitment } from '../src/frost.js';
+import { trustedDealerSplit, bindingFactors, groupCommitment, verify } from '../src/frost.js';
+import { poolPublicShare } from '../src/pool.js';
 import { FIELD } from '../src/shares.js';
 import * as curve from '../../arena-node/src/curve.js';
 
@@ -159,4 +160,21 @@ test('nonceGenerate340 is a function of its randomness and the share', () => {
   assert.notEqual(nonceGenerate340(r, shareOf(1)), nonceGenerate340(new Uint8Array(32).fill(8), shareOf(1)));
   assert.equal(typeof nonceGenerate340(r, shareOf(1)), 'bigint');
   assert.equal(TR_CONTEXT, 'FROST-secp256k1-SHA256-TR-v1');
+});
+
+test('the identity is refused by name as a nonce point, a key and a moved public share (kanban #7596)', () => {
+  const none = new Uint8Array(33), G = curve.pointFromScalar(1n);
+  // D + rho * E is the identity
+  const commitments = [{ id: 1, hiding: curve.pointFromScalar(FIELD - 5n), binding: G }], factors = [{ id: 1, factor: 5n }];
+  assert.throws(() => groupCommitment({ commitments, factors, curve }), /the identity is no nonce point/);
+  for (const [R, key] of [[none, PK], [G, none], [none, none]])
+    assert.match(verify({ signature: new Uint8Array([...R, ...new Uint8Array(32)]), groupPublicKey: key, message: MSG, curve }).why, /the identity is no nonce point and no key/);
+  assert.throws(() => poolPublicShare({ publicShare: curve.pointFromScalar(FIELD - 9n), tweak: 9n, negated: false, curve }), /the identity, which is no public share/);
+});
+
+test('combinePoints: terms that cancel are the identity, as pointFromScalar writes it, and a sum goes on past one (kanban #7596)', () => {
+  const P = curve.pointFromScalar(7n), minus = curve.pointFromScalar(FIELD - 7n), Q = curve.pointFromScalar(3n);
+  const sum = (...points) => hex(curve.combinePoints(points.map((point) => ({ point, coefficient: 1n }))));
+  assert.equal(sum(P, minus), hex(curve.pointFromScalar(0n)));
+  assert.equal(sum(P, minus, Q), hex(Q));
 });
