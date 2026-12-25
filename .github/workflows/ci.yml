@@ -18,7 +18,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}   # a started push run ends and only the newest waiting one follows: each merge used to cancel the run before, 53 of 237 ended. A newer push to a pull request still cancels its older run
 
 env:
   SHARDS: 8   # arena-node's test files are split into this many jobs (the matrix below names each one)

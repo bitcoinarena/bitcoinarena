@@ -27,6 +27,14 @@ test('ci.yml runs on pushes to the release branches and on pull requests', () =>
   assert.match(t, /push:[\s\S]*branches:[^\n]*worktree-health-199/);
 });
 
+// operator 12-25: every merge into the 2.0 line cancelled the run before it, so of 237 push runs 53 ended
+test('ci.yml cancels a run in progress for a pull request only: a push waits for it to end', () => {
+  const m = /\nconcurrency:\n {2}group: ci-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: \$\{\{ (.+?) \}\} *\n/.exec(code(wf('ci.yml')));
+  assert.ok(m, 'cancel-in-progress is an expression on the event, per ref');
+  const cancels = new Function('github', `return ${m[1].replace(/([!=])=/g, '$1==')}`);
+  assert.deepEqual(['push', 'pull_request', 'workflow_dispatch'].map((event_name) => cancels({ event_name })), [false, true, false]);
+});
+
 test('ci.yml runs npm test in every package that has one, arena-node in shards that cover every test file', () => {
   const t = code(wf('ci.yml'));
   // the apps are not this repository's (kanban #575: placed at their pins by fetch-apps, tested in their own repositories)
