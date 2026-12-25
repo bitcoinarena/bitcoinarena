@@ -13,7 +13,7 @@ const counts = { decoded: 0 };
 mock.module('../../arena-protocol/src/contracts.js', { namedExports: { ...real, decodeRoundContract: (b) => { counts.decoded += 1; return real.decodeRoundContract(b); } } });
 const { openStore } = await import('../src/store.js');
 const { Round } = await import('../src/round.js');
-const { DayLevel, ASK_EVERY_MS } = await import('../src/day-level.js');
+const { DayLevel, ASK_EVERY_MS, VOID_AFTER_MS } = await import('../src/day-level.js');
 const { CANDLE_S } = await import('../../arena-protocol/src/day-level.js');
 const { toHex } = await import('../../arena-protocol/src/hash.js');
 
@@ -80,4 +80,17 @@ test('a round closed while the beat waits is still read for in that beat, a dele
   now += ASK_EVERY_MS;
   await day.beat();
   assert.deepEqual(read(), [1, 1, 'gone', 1]);
+});
+
+test('over the kept list the beat acts on a day round from its start until it is VOID, not a moment before or after', async () => {
+  const { round, add } = seat();
+  add(START);
+  const readsAt = async (now) => {
+    let reads = 0;
+    await new DayLevel(round, { dayRound: () => true, now: () => now, log: () => {}, readDay: async () => { reads += 1; throw new Error('no source'); } }).beat();
+    return reads;
+  };
+  const got = [];
+  for (const now of [START - 1, START, START + VOID_AFTER_MS - 1, START + VOID_AFTER_MS]) got.push(await readsAt(now));
+  assert.deepEqual(got, [0, 1, 1, 0]);
 });
