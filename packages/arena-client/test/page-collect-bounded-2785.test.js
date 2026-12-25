@@ -15,14 +15,16 @@ import { fileURLToPath } from 'node:url';
 const PAGE = process.env.PAGE_2785 ? new URL(`file://${process.env.PAGE_2785}`) : new URL('../../../src/arena-ui/index.html', import.meta.url);
 const START = '    const orderClear = async () =>';
 const END = '    // RESCAN FOR MISSING MONEY';
+// the page's own answer for a round of the wallet frame, asked before each collect (kanban #5845): null here, where no pocket stands
+const FRAMED = '    window.ARENA_FRAMED_LOOK = async';
 
 function lift() {
   const src = readFileSync(fileURLToPath(PAGE), 'utf8');
-  const at = src.indexOf(START), end = src.indexOf(END);
+  const at = src.indexOf(START), end = src.indexOf(END), framed = src.indexOf(FRAMED);
   return pageFunction(PAGE, ['ARENACLIENT', 'window', 'performance', 'keptRecords', 'newestKept', 'backKey', 'withRecordPhrase', 'lookRound',
     'collectHeld', 'collectFailed', 'collectNote', 'lookSaid', 'noteStakeBack', 'roundAsk', 'stakeBack', 'vault', 'paintHistory', 'paintWallet',
     'roundFeedbackOnce', 'rescanWanted'],
-  [src.slice(at, end)], 'return { lookThePayout, asking: () => payoutAsking };', 'let payoutAsking = false, payoutAskingSince = 0;');
+  [src.slice(framed, src.indexOf('\n    };\n', framed) + '\n    };\n'.length), src.slice(at, end)], 'return { lookThePayout, asking: () => payoutAsking };', 'let payoutAsking = false, payoutAskingSince = 0;');
 }
 
 test('a kept record whose look never returns: the records after it are still looked at and collected, and the pass ends', async () => {
