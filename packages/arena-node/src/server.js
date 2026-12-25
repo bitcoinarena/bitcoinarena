@@ -9159,13 +9159,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return said && (!sits || own <= BigInt(said.amountMsat)) ? null : againMs ? { againMs } : 0;
   };
   const statements = createStatementSeeker({ seek: seekStatement, firstMs: servedFileGiven?.lockedRetryMs });
-  // WHERE THE HOLDERS CANNOT JUDGE A CLAIM ALIKE (claim-words.js): the shares of each census key that holds money of the slash, and its holders' words
+  // WHERE THE HOLDERS CANNOT JUDGE A CLAIM ALIKE (claim-words.js): the shares of each census key that holds money of the slash, and its holders' words.
+  // Holders and threshold are of the key's generation at the slash, both: a reshare since then changes neither who may speak for this slash nor how
+  // many it takes (the payout itself is signed by the holders of now, served-file-payout-run.js)
   const claimWords = createClaimWords({ me: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret), verify: verifyBip340,
     bearersOf: async (proofHex) => {
       if (servedFileGiven?.bearersOf) return servedFileGiven.bearersOf(proofHex);
       if (typeof censusKey?.scan?.holdersAt !== 'function') return [];
       const rows = round.db.prepare('SELECT census_key, MIN(height) AS height FROM slash_holds WHERE proof_id = ? AND census_key IS NOT NULL GROUP BY census_key').all(proofHex);
-      const keys = await Promise.all(rows.map(async (r) => ({ shares: new Map((await censusKey.scan.holdersAt(r.census_key, Number(r.height))).map((h) => [h.key, h.shares])), need: censusKey.scan.thresholdOf(r.census_key) })));
+      const keys = await Promise.all(rows.map(async (r) => ({ shares: new Map((await censusKey.scan.holdersAt(r.census_key, Number(r.height))).map((h) => [h.key, h.shares])), need: censusKey.scan.thresholdOf(r.census_key, Number(r.height)) })));
       return keys.filter((k) => k.need > 0 && k.shares.size);
     },
     basesOf: async (proofHex) => { const slash = servedFileSlashOf(proofHex); return slashBases(slash && await slashCensus(slash)); },

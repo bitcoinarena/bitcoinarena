@@ -26,7 +26,9 @@ import { decodeCensusDeal, joinSignedCensusDeal, splitSignedCensusDeal, censusDe
 import { BOND_MATURITY_OFFSET } from '../../arena-protocol/src/bond-script.js';
 import { clocksFor } from '../../arena-protocol/src/federation-slash.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
-import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
+import { serve } from '../src/server.js';
+import { slashClaimDigest, slashClaimTimeDigest, slashClaimLockedDigest } from '../../arena-protocol/src/served-file.js';
 
 const NETWORK = 'regtest', E = BOND_MATURITY_OFFSET.regtest, WINDOW = clocksFor(NETWORK).clocks.foundingWindow, CONF = 1;
 const NET = new Uint8Array(32).fill(9), EPOCH = 3, START = EPOCH * E, FIRST = START;
@@ -578,6 +580,56 @@ test('a key no bond names, that a spent hold does (kanban #6134), goes through t
   const planWith = async (named) => { needed = named; w.nodes[1].build(); return w.nodes[1].scan.planAt(EPOCH + 3); };
   assert.equal((await planWith(hex)).reshare.key, hex);
   assert.equal((await planWith(null)).reshare, null);
+});
+
+// WHO SPEAKS FOR A SLASH (kanban #6149, server.js bearersOf): the holders of the census key as it stood at the slash, and the threshold of that
+// same generation. A reshare since then changes neither.
+test('#6149 a census key reshared since a slash: what a claim\'s player locked is attested by the key\'s holders at the slash, counted against its threshold of then', async () => {
+  const before = [2n, 2n, 3n, 4n, 3n].map((n, i) => ({ ...person(i), bond: n * BOND })), after = [4n, 4n, 3n, 6n, 3n].map((n, i) => ({ ...person(i), bond: n * BOND }));
+  const of = (list, ids) => entriesOf(ids.map((i) => list[i])).map((e, k) => ({ ...e, advert: { endpoint: `http://n${ids[k]}` } }));
+  // the next epoch's census has larger bonds, and the third holder is out of it
+  const seated = (h) => (Math.floor((h + CONF) / E) - EPOCH < 1 ? of(before, [0, 1, 2, 3]) : of(after, [0, 1, 3, 4]));
+  let needed = null;
+  const w = network(before.map((p) => p.bond), { entries: of(before, [0, 1, 2, 3]), censusAt: seated, extraNamed: () => (needed ? { [needed]: 1 } : {}) });
+  await w.pass(2); await w.to(midpoint + 1); await w.pass(2);
+  w.c.mine(); await w.pass(2);
+  const { scan } = w.nodes[0], key = scan.standing()[0].publicKey, hex = needed = toHex(key);
+  const slashAt = scan.generationOf(hex).height + 1;
+  w.c.mine(2); await w.pass(2);
+  const T0 = Date.now() - 60000, PROOF = toHex(taggedHash('ARENA/test/Slash', Uint8Array.of(7))), ID = toHex(taggedHash('ARENA/test/Ticket', Uint8Array.of(1)));
+  const slashed = person(40), player = person(41), payTo = `5120${'ab'.repeat(32)}`, atMs = T0 + 1000, WHOLE = '20000000', STATEMENT = 'ee'.repeat(32);
+  const claim = { slash: PROOF, ticket: { id: ID }, sigs: [], payTo, sig: toHex(schnorr.sign(slashClaimDigest({ slashId: PROOF, payTo }), player.secret)),
+    stamp: { seat: toHex(before[0].key), atMs, sig: toHex(schnorr.sign(slashClaimTimeDigest({ slashId: PROOF, ticketId: ID, atMs }), before[0].secret)) } };
+  const attestedBy = (ids) => ({ ...claim, locked: { amountMsat: WHOLE, hash: STATEMENT, sigs: [], attests: ids.map((i) => ({ seat: toHex(before[i].key),
+    sig: toHex(schnorr.sign(slashClaimLockedDigest({ slashId: PROOF, ticketId: ID, statement: STATEMENT, lockedMsat: WHOLE }), before[i].secret)) })) } });
+  /** A seat that reads the key off this chain takes the claim at a statement of nothing locked, cannot read a statement after that, and is shown one that these holders attest: what it lists as due then. */
+  const dueAfter = async (attesters) => {
+    let reads = true;
+    const d = await serve(openStore(':memory:'), { port: 0,
+      censusKey: { network: NETWORK, everyMs: 1e9, tipHeight: async () => w.c.tip, blockHashAt: async (h) => w.c.hashAt(h), censusEntriesAt: async (h) => seated(h),
+        scan: { scannedTo: scan.scannedTo, standing: scan.standing, pass: async () => {}, readDead: async () => {}, holdersAt: scan.holdersAt, thresholdOf: scan.thresholdOf, totalOf: scan.totalOf } },
+      servedFileGiven: { peers: () => [], ticketStands: () => ({ id: ID, hoster: toHex(slashed.key), round: 'cd'.repeat(32), player: toHex(player.key), amountMsat: BigInt(WHOLE), issuedMs: T0 - 7200e3, expiryMs: T0 + 3600e3, lockedMsat: reads ? 0n : null }),
+        slashOf: () => ({ id: PROOF, node: toHex(slashed.key), offenceMs: T0 - 3600e3, slashMs: T0, confirmedMs: T0, escrowMsat: 10n ** 9n, markerHeight: slashAt }) } });
+    try {
+      // the row a seat keeps of the slash's start (slash-release-run.js readStart): this seat runs no slash watch, so it is written here
+      d.round.db.exec('CREATE TABLE IF NOT EXISTS slash_holds (start TEXT PRIMARY KEY, height INTEGER NOT NULL, round_id TEXT, proof_id TEXT, node TEXT NOT NULL, bond TEXT NOT NULL, seen_ms INTEGER NOT NULL, census_key TEXT)');
+      d.round.db.prepare('INSERT INTO slash_holds (start, height, proof_id, node, bond, seen_ms, census_key) VALUES (?, ?, ?, ?, ?, ?, ?)').run('aa', slashAt, PROOF, toHex(slashed.key), 'bb', T0, hex);
+      const at = `http://127.0.0.1:${d.port}`, post = async (b) => { const r = await fetch(`${at}/slash-claim`, { method: 'POST', body: JSON.stringify(b) }); await r.arrayBuffer(); return r.status; };
+      const due = async () => (await (await fetch(`${at}/slash-payout?proof=${PROOF}`)).json()).due.map((x) => x.msat);
+      assert.equal(await post(claim), 201);
+      assert.deepEqual(await due(), [WHOLE], 'nothing locked: the whole ticket is due');
+      reads = false;
+      await post(attestedBy(attesters));
+      return await due();
+    } finally { await d.close(); }
+  };
+  const sharesAt = async (h) => (await scan.holdersAt(hex, h)).reduce((n, x) => n + x.shares, 0);
+  assert.deepEqual([await sharesAt(slashAt), scan.thresholdOf(hex, slashAt)], [11, 8], 'at the slash: one share more than a payout can do without is 4');
+  assert.deepEqual(await dueAfter([0]), [WHOLE], 'two shares attest nothing');
+  await reshare(w, key, EPOCH + 1);
+  assert.deepEqual([await sharesAt(slashAt), scan.thresholdOf(hex, slashAt), scan.thresholdOf(hex)], [11, 8, 12], 'the key\'s newest record takes more shares than the key had at the slash');
+  assert.deepEqual(await dueAfter([0]), [WHOLE], 'two shares of the slash\'s 11 attest nothing after the reshare either');
+  assert.deepEqual(await dueAfter([0, 2]), [], 'five do, one of them of a holder that has left the census since: the ticket was locked whole, nothing is due');
 });
 
 test('key 0 is a key like any other: genesis names its holders, the 80 % trigger reads them, and a reshare moves them on (kanban #1050)', async () => {
