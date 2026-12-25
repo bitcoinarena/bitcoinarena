@@ -70,6 +70,24 @@ test('a delta read of 12 new headers walks those 12, and so does nothing that wa
   assert.equal(walked, 0, 'the answer holds header objects nobody walked');
 });
 
+test('a tab that reads on for many blocks holds one chain, not the answer each new block came in', async () => {
+  // every seat answers whole, its headers views of one body, as httpProvider hands them
+  const views = (chain) => seats(chain).map((_, i) => {
+    const p = async () => {
+      const body = new Uint8Array(chain.length * HEADER_BYTES);
+      chain.forEach((h, at) => body.set(h, at * HEADER_BYTES));
+      return chain.map((_h, at) => body.subarray(at * HEADER_BYTES, (at + 1) * HEADER_BYTES));
+    };
+    p.tag = `seat-${i}`;
+    return p;
+  });
+  let got;
+  for (let n = 40; n <= CHAIN.length; n++) got = await read(views(CHAIN.slice(0, n)));
+  assert.deepEqual(hex(got.headers), hex(CHAIN));
+  const held = [...new Set(got.headers.map((h) => h.buffer))].reduce((sum, b) => sum + b.byteLength, 0);
+  assert.equal(held, CHAIN.length * HEADER_BYTES);
+});
+
 test('a byte changed below the walked part is walked and refused in chainWork\'s words', async () => {
   const chain = CHAIN.slice(0, 40);
   await read(seats(chain));
