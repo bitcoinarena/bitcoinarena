@@ -34,7 +34,7 @@ test('#3010: still two providers required - with one answering (the rest never),
   const never = new Set(['https://h/guardian-2', 'https://h/guardian-3', 'https://h/fed2-7']);
   const ac = new AbortController(); setTimeout(() => ac.abort(), 200);
   const f = fetcherWith(new Set(), never);
-  const e = await evidenceFor('b2'.repeat(32), { censusRoot: new Uint8Array(32).fill(0x42) }, nodes, { fetcher: (u, o) => f(u, { ...o, signal: ac.signal }) });
+  const e = await evidenceFor('b2'.repeat(32), { censusRoot: new Uint8Array(32).fill(0x42) }, nodes, { fetcher: (u, o) => f(u, { ...o, signal: ac.signal }), order: inListOrder });
   assert.equal(e.ok, false);
   assert.equal(e.lookOnly, true);
 });
@@ -44,12 +44,12 @@ const LIST = Array.from({ length: 60 }, (_, i) => ({ txid: String(i).padStart(64
 const bodyOf = (list) => Buffer.from(JSON.stringify({ entries: list }));
 const GOOD = { body: bodyOf(LIST) }, SILENT = { silent: true }, REFUSES = { status: 404, body: Buffer.from('no') }, JUNK = { body: Buffer.from('<html>') };
 let roots = 0;
-/** `order: null`: the order the page itself takes. */
-async function read(kinds, { rate = 1e6, latency = 50, order = inListOrder, nodes, ...more } = {}) {
+/** `order: null`: the order the page itself takes. `deaf`: a fetcher that does not hear when a read is given up. */
+async function read(kinds, { rate = 1e6, latency = 50, order = inListOrder, nodes, deaf = false, ...more } = {}) {
   const urls = kinds.map((_, i) => `https://s${i}.example`);
   const link = sharedLink(Object.fromEntries(kinds.map((k, i) => [`s${i}.example`, k])), { rate, latency });
   return withClock(async () => {
-    const { ms, value } = await link.run(evidenceFor('b3'.repeat(32), { censusRoot: new Uint8Array(32).fill(0x80 + roots++) }, nodes || urls, { fetcher: link.fetcher, ...(order && { order }), ...more }));
+    const { ms, value } = await link.run(evidenceFor('b3'.repeat(32), { censusRoot: new Uint8Array(32).fill(0x80 + roots++) }, nodes || urls, { fetcher: deaf ? (url) => link.fetcher(url) : link.fetcher, ...(order && { order }), ...more }));
     const taken = (value.fromNodes || []).map((u) => new URL(u).host.split('.')[0]).sort();
     return { ms, got: value, taken, asked: link.asked.map((a) => a.host.split('.')[0]), ...link.stats };
   });
@@ -121,12 +121,28 @@ test('#5985: however many seats asked first are slow alike, the healthy ones are
   }
 });
 
+test('#5985: seats that need longer than one look to begin are waited for, not given up one after another', async () => {
+  const drips = { body: bodyOf([...LIST, ...LIST, ...LIST, ...LIST]), slow: 5e3 }, late = { ...GOOD, after: 2000 };
+  for (const [name, first] of [['three dripping', many(3, drips)], ['two dripping, one silent', [drips, drips, SILENT]]]) {
+    const r = await read([...first, ...many(11, late)]);
+    assert.equal(r.got.ok, true, `${name}: ${r.got.why}`);
+    assert.ok(r.ms <= 4 * CENSUS_HEDGE_MS, `${name}: ${r.ms} ms`);
+  }
+});
+
 test('#5985: a seat whose place another took is not counted as a refusal, and is asked again when it is needed', async () => {
   const later = { ...GOOD, slow: 8e3 }, breaks = { ...GOOD, slow: 8e3, cutAt: 40e3 };
   const r = await read([breaks, breaks, breaks, later, later]);
   assert.equal(r.got.ok, true, r.got.why);
   assert.deepEqual(r.taken, ['s3', 's4']);
   assert.ok(r.got.refused.every((why) => /broke off/.test(why)), r.got.refused.join('; '));
+});
+
+test('#1333, #5985: a seat given up and asked again is one provider, also when both its answers come', async () => {
+  const breaks = { ...GOOD, slow: 8e3, cutAt: 40e3 };
+  const r = await read([breaks, breaks, breaks, { ...GOOD, slow: 8e3 }, { ...GOOD, slow: 1e3, cutAt: 20e3 }], { deaf: true });
+  assert.ok(r.asked.filter((s) => s === 's3').length > 1, 'the seat was not asked twice: this case proves nothing');
+  assert.deepEqual([r.got.ok, r.got.lookOnly], [false, true]);
 });
 
 test('#1333, #5985: with fewer than two usable lists every seat was asked, and it is for looking only', async () => {
