@@ -90,7 +90,8 @@ test('the order-batch tick reads a just-closed round\'s book from the other seat
 });
 
 /** The rounds `rounds.look` answers with those waiting, as their numbers. */
-const looked = (rounds, ...waiting) => rounds.look(new Map(waiting.map((n) => [toHex(rid(n)), new Uint8Array(rid(n))])))
+const looked = (rounds, ...waiting) => lookedAt(rounds, 1000, ...waiting);
+const lookedAt = (rounds, at, ...waiting) => rounds.look(new Map(waiting.map((n) => [toHex(rid(n)), new Uint8Array(rid(n))])), at)
   .map((r) => { assert.equal(toHex(r.rid), r.hex); return Buffer.from(r.rid).readUInt32BE(28); });
 
 test('the tick\'s rounds: in id order; one let go stays out through a late order and is back at its place while a batch of it waits', async () => {
@@ -103,11 +104,26 @@ test('the tick\'s rounds: in id order; one let go stays out through a late order
   assert.deepEqual(looked(rounds), [1, 2, 3]);
   put.run('d', rid(0));
   assert.deepEqual(looked(rounds, 9), [0, 1, 2, 3, 9], 'a new row takes its place; a waiting round with no row comes last');
-  rounds.letGo(toHex(rid(1)));
+  rounds.letGo(toHex(rid(1)), 1000);
   put.run('e', rid(1));
   assert.deepEqual(looked(rounds), [0, 2, 3], 'a late order does not bring it back');
   assert.deepEqual(looked(rounds, 1), [0, 1, 2, 3], 'a waiting batch does, at its place');
   assert.deepEqual(looked(rounds), [0, 1, 2, 3], 'and it stays until let go again');
+});
+
+test('the tick\'s rounds: one let go while the clock ran ahead is back once the clock is put right', async () => {
+  const { orderTickRounds } = await import('../src/order-tick-rounds.js');
+  const db = openStore(':memory:');
+  const put = db.prepare(PUT_ORDER);
+  const rounds = orderTickRounds(db);
+  put.run('a', rid(1)); put.run('b', rid(2));
+  assert.deepEqual(lookedAt(rounds, 1000), [1, 2]);
+  rounds.letGo(toHex(rid(2)), 1000);
+  rounds.letGo(toHex(rid(1)), 9000);
+  assert.deepEqual(lookedAt(rounds, 9000), []);
+  assert.deepEqual(lookedAt(rounds, 1500), [1, 2], 'both are looked at again, and the tick lets go of the closed one');
+  rounds.letGo(toHex(rid(2)), 1500);
+  assert.deepEqual(lookedAt(rounds, 1600), [1]);
 });
 
 test('the tick\'s rounds: orders deleted and their rowids given out again are read, and a table emptied', async () => {

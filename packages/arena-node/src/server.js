@@ -4685,7 +4685,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const k = Math.floor((at - orderBatchGraceMs) / orderBatchMs) - 1;
     // the rounds with orders: an entry with a limit price, open or within one interval of its close
     const waiting = new Map(openBatchesQ.all().map((r) => { const rid = new Uint8Array(r.round_id); return [toHex(rid), rid]; }));
-    const rounds = tickRounds.look(waiting);
+    const rounds = tickRounds.look(waiting, Number(at));
     for (const { rid, hex } of rounds) {
       let close = entryCloseOf.get(hex);
       if (close === undefined) {
@@ -4697,7 +4697,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // is read from the round's other seats (order-batch.js sync) - the settlement then finds the read kept. Only a book closed
         // within the hour: a restart does not read every closed round this seat ever held
         // Past that hour the tick has nothing left to do for the round: it is let go (a batch of it waiting again brings it back)
-        if (Number(at) >= close + 3600000) tickRounds.letGo(hex);
+        if (Number(at) >= close + 3600000) tickRounds.letGo(hex, Number(at));
         else if (!bookSyncedAtClose.has(hex)) {
           bookSyncedAtClose.add(hex);
           if (bookSyncedAtClose.size > 4096) bookSyncedAtClose.delete(bookSyncedAtClose.values().next().value);
