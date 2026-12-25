@@ -6334,10 +6334,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const lockSetReplan = () => {
     lockSetPlanSeq = Number(round.openSeq || 0);
     let ids = [];
-    try { ids = round.openRoundIds(); } catch { return; }
+    try { ids = round.openHeld(); } catch { return; }   // the store's kept list (kanban #5233): the open rows are not read again
     const open = new Set();
     for (const rid of ids) {
-      const k = toHex(rid); open.add(k);
+      const k = round.hexOf(rid); open.add(k);
       if (lockSetPlan.has(k)) continue;
       let c = null;
       try { c = lockSetRound(rid); } catch { c = null; }
