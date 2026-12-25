@@ -27,6 +27,19 @@ function mount(props) {
 }
 const html = (m) => renderToStaticMarkup(React.createElement(React.Fragment, null, m.render()));
 
+// first in the file: no timer of an earlier test is still running
+test('a paid deposit that funds the round leaves no two-minute timer behind (kanban #7588)', async () => {
+  const timers = () => process.getActiveResourcesInfo().filter((x) => x === 'Timeout').length;
+  const { o, paid } = offerOf({ outcome: Promise.resolve({ funded: true }) });
+  const before = timers();
+  const m = mount({ offer: o });
+  paid();
+  await wait(0);
+  assert.equal(timers(), before + 1, 'only the window\'s close, 2.5 s later');
+  m.componentWillUnmount();
+  assert.equal(timers(), before);
+});
+
 test('the tabs, the first chosen: its invoice, the QR, Copy, the gateway named; Close closes the offer', async () => {
   const { o, asked } = offerOf();
   const m = mount({ offer: o, title: 'Deposit into your player wallet' });

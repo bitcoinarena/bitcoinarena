@@ -149,6 +149,9 @@ const factsOf = (contract) => {
 const parses = (contract) => factsOf(contract) !== null;
 // closed rounds read at a time (eachClosedRound, kanban #3238)
 const CLOSED_PAGE = 512;
+// where a RoundContract holds committee_time, as SQL's substr counts (from 1): 8 bytes big-endian behind fields that all have a fixed width in
+// every version (arena-protocol contracts.js; posted-ahead-restart.test.js ties this number to the encoder)
+const COMMITTEE_TIME_AT = 270;
 // a settlement's winners' shares as kept (lock_settlement_shares, lock_settlement_txids.shares); 'null' is a round's shares marked unknown (kanban #2277)
 const sharesToJson = (shares) => JSON.stringify(shares.map((x) => ({ pubkey: Buffer.from(x.pubkey).toString('hex'), msat: String(x.msat) })));
 const sharesFromJson = (json) => {
@@ -402,6 +405,18 @@ export class Round {
   signerNodes(roundIdBytes) {
     return this.db.prepare('SELECT pubkey FROM signer_nodes WHERE round_id = ? ORDER BY pubkey')
       .all(roundIdBytes).map((r) => new Uint8Array(r.pubkey));
+  }
+
+  /**
+   * The stored rounds with no signer nodes whose committee time is `fromMs` (a BigInt) or later, as { round_id, contract } rows. The time is
+   * read off the stored bytes first, so a round long past costs no look into signer_nodes and no row (kanban #5530). A contract too short to
+   * hold it, or one that does not decode, may be among them or not: the caller decodes.
+   */
+  unassignedRounds(fromMs) {
+    const from = Buffer.alloc(8);
+    from.writeBigUInt64BE(fromMs > 0n ? fromMs : 0n);
+    return this.db.prepare(`SELECT round_id, contract FROM rounds r WHERE substr(contract, ${COMMITTEE_TIME_AT}, 8) >= ? `
+      + 'AND NOT EXISTS (SELECT 1 FROM signer_nodes s WHERE s.round_id = r.round_id)').all(from);
   }
 
   /** This node's public key, which is what a client checks a receipt against. */
