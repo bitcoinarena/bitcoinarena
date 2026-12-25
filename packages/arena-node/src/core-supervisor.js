@@ -81,6 +81,8 @@ export function runnerCommand(mode = 'auto', { script = RUNNER, flags = [] } = {
 export function stepDown(asked, started) {
   return asked === 'auto' && started === 'bwrap' ? 'node' : null;
 }
+/** So many bwraps of one core killed in a row before one is ready are taken for a machine that cannot run it. */
+const KILLED_MAX = 3;
 /** kanban #4871: what a mode holds (node 24's permission model does not close the network; only bubblewrap does). */
 export function isolationOf(mode) {
   if (!mode) return null;
@@ -132,6 +134,7 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
   // what the owner set (ARENA_CORE_PROCESS); only 'auto' steps down when a core process does not start
   const asked = String(workerData.coreProcess || 'auto');
   let mode = asked;
+  const killedInARow = new Map();   // group -> its bwraps ended by a signal before their 'ready', since its last 'ready'
   const childOf = (group) => {
     const had = children.get(group);
     if (had) { if (had.idle) { clearTimeout(had.idle); had.idle = null; } return had; }
@@ -147,7 +150,9 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
     p.on('message', (m) => {
       if (!m || typeof m !== 'object') return;
       if (m.t === 'ready') {
-        k.ready = true;
+        // a runner can outlive a bwrap killed as it starts, and say 'ready' after its exit: lost() has handed on what waited
+        if (!k.queued) return;
+        k.ready = true; killedInARow.delete(group);
         const q = k.queued; k.queued = null;
         for (const x of q) p.send(x);
         return;
@@ -162,9 +167,10 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
         Atomics.notify(c.ctrl, C.STATE);
       } else if (m.t === 'exit') gone(m.id, m);
     });
-    const lost = (why) => {
+    const lost = (why, killed = false) => {
       if (children.get(group) !== k) return;
       children.delete(group);
+      if (p.connected) p.disconnect();   // ends a runner that outlived its bwrap: a whole node process, kept for as long as the channel is open
       if (k.idle) { clearTimeout(k.idle); k.idle = null; }
       if (k.said.trim()) console.log(`[sandbox] the core process ended (${why}): ${k.said.trim().slice(0, 300)}`);
       // A BWRAP THAT NEVER STARTED THE RUNNER (no user namespaces on this machine, say) is the machine's, not a core's: in 'auto' the core
@@ -176,8 +182,15 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
         // kanban #4299 (audit q93-longrun-hosting-2): runnerCommand resolves 'auto' locally, so `mode` stayed 'auto', never equal to what was
         // started - no step down, and the same command was forked again at once without end (8,944 forks in 3 s for one core)
         if (mode === k.started || mode === 'auto') {
-          mode = stepDown(asked, k.started);
-          console.log('[sandbox] bwrap could not start the core process: it runs under node\'s permission model alone, with the network open (kanban #3557, #4871)');
+          // A KILL SAYS NOTHING ABOUT THE MACHINE (kanban #5184): one killed at its start is started again under bwrap; the KILLED_MAX-th in a row of the
+          // same core steps down (of one core: a machine short of memory kills several at once)
+          const kills = killed ? (killedInARow.get(group) || 0) + 1 : KILLED_MAX;
+          killedInARow.set(group, kills);
+          if (kills < KILLED_MAX) console.log(`[sandbox] bwrap was killed as it started the core process (${why}): it is started again under bwrap`);
+          else {
+            mode = stepDown(asked, k.started);
+            console.log(`[sandbox] bwrap ${killed ? `was killed ${KILLED_MAX} times in a row as it started` : 'could not start'} the core process (${why}): it runs under node's permission model alone, with the network open (kanban #3557, #4871)`);
+          }
         }
         const q = k.queued || []; k.queued = null;
         for (const x of q) toChild(group, x);
@@ -188,7 +201,8 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
       // only this process's cores: every other core's process is its own (kanban #3732)
       for (const id of [...k.cores]) gone(id, { code: 1, error: `the core process ended (${why})` });
     };
-    p.on('exit', (code, signal) => lost(signal || `exit ${code}`));
+    // bwrap answers 128 + the signal where the process inside it was killed
+    p.on('exit', (code, signal) => lost(signal || `exit ${code}`, !!signal || code > 128));
     p.on('error', (e) => lost(String((e && e.code) || e).slice(0, 100)));
     p.unref();
     if (p.channel && typeof p.channel.unref === 'function') p.channel.unref();
