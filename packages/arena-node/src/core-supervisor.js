@@ -147,6 +147,8 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
     p.on('message', (m) => {
       if (!m || typeof m !== 'object') return;
       if (m.t === 'ready') {
+        // a runner can outlive a bwrap killed as it starts, and say 'ready' after its exit: lost() has handed on what waited
+        if (children.get(group) !== k) return;
         k.ready = true;
         const q = k.queued; k.queued = null;
         for (const x of q) p.send(x);
