@@ -8,15 +8,14 @@
 // Safe: a second reporter (another cf-connecting-ip) still gets a link code after one stranger used up his own 20.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { randomBytes, createHash } from 'node:crypto';
 import { eventId } from '../src/nostr-relay.js';
 import { HTTP_AUTH_KIND } from '../src/feedback-store.js';
+import { faucetFixture } from './faucet-fixture.js';
 
 const hex = (b) => Buffer.from(b).toString('hex');
 const BASE = 'https://bitcoinarena.io/api/faucet/feedback';
@@ -31,11 +30,9 @@ const auth = (body = '') => { const secret = randomBytes(32); const e = { pubkey
 const SITE_S2 = readFileSync(new URL('../../../src/website/worker.js', import.meta.url), 'utf8').includes('S2_DOORS');
 test('audit-faucet-r2-2: one stranger through the site Worker does not use up every reporter\'s link codes', { skip: !SITE_S2 && 'the site Worker has no Season 2 doors on this line' }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'audit-faucet-r2-2-'));
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: 'ignore',
-    env: { ...process.env, FAUCET_PORT: String(port), FAUCET_FEEDBACK_DB: join(dir, 'feedback.db'), FAUCET_BOOK: join(dir, 'book.json'),
-      FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOUNTY_S2_DB: join(dir, 's2.db'), FAUCET_BOUNTY_S2_BASES: BASE, FAUCET_WORKER_KEY: KEY } });
-  const origin = `http://127.0.0.1:${port}`;
+  const faucet = await faucetFixture(dir, { FAUCET_FEEDBACK_DB: join(dir, 'feedback.db'), FAUCET_BOOK: join(dir, 'book.json'),
+      FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOUNTY_S2_DB: join(dir, 's2.db'), FAUCET_BOUNTY_S2_BASES: BASE, FAUCET_WORKER_KEY: KEY });
+  const origin = faucet.url;
   const realFetch = globalThis.fetch;
   const seen = [];
   // the tunnel in front of the faucet: the request as the Worker sent it, plus the x-forwarded-for hop Cloudflare names (the Worker's egress)
@@ -45,7 +42,6 @@ test('audit-faucet-r2-2: one stranger through the site Worker does not use up ev
     return realFetch(u, { ...init, headers: h });
   };
   try {
-    for (let i = 0; i < 80; i++) { try { await realFetch(`${origin}/feedback/paid-log`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
     const worker = (await import('../../../src/website/worker.js')).default;
     const env = { FAUCET_ORIGIN: origin, FAUCET_WORKER_KEY: KEY };
     const ask = async (ip) => (await worker.fetch(new Request('https://bitcoinarena.io/api/faucet/feedback/link', { method: 'POST',
@@ -56,7 +52,7 @@ test('audit-faucet-r2-2: one stranger through the site Worker does not use up ev
     console.log(`  MEASURED: stranger took ${stranger} codes; the next reporter (another address) answered ${JSON.stringify(honest).slice(0, 140)}; headers the Worker sent: ${Object.keys(seen[0] || {}).join(',')}`);
     assert.equal(stranger, 20, 'control: the stranger gets his own 20 codes');
     assert.ok(honest.ok && honest.code, `another reporter is refused a link code because the stranger used up the Worker's one shared address: ${honest.why}`);
-  } finally { globalThis.fetch = realFetch; faucet.kill(); }
+  } finally { globalThis.fetch = realFetch; faucet.close(); }
 });
 
 

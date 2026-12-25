@@ -17,6 +17,7 @@ import { LiveMemo } from '../src/live-memo.js';
 import { Round } from '../src/round.js';
 import { REFUSAL } from '../src/settle-backoff.js';
 import { openStore } from '../src/store.js';
+import { timerPasses } from '../src/timer-pass.js';
 
 test('the sweep reads each open round once, whatever their number; a round no longer open is forgotten', () => {
   const memo = new LiveMemo();
@@ -48,7 +49,7 @@ function sweepOver(db, answer) {
   round.settlementState = (rid) => states.get(toHex(rid)) || null;
   const settle = async (rid) => { const k = toHex(rid); asked.push(k); return answer(k, states); };
   const sweep = createAttestedSweep({ roundOf: () => round, settlementsOf: () => ({ settle }), chainTip: async () => at.tip, deadlineOf: () => null,
-    handOn: async () => {}, sweepMs: 1000000, noEntryWaitMs: 1800000 });
+    handOn: async () => {}, timerPass: timerPasses({ stopped: () => false }).pass, sweepMs: 1000000, noEntryWaitMs: 1800000 });
   return { round, states, asked, at, sweep };
 }
 const refusedForever = async () => ({ ok: false, code: REFUSAL.NOT_A_SEAT, why: 'not a seat of it' });
