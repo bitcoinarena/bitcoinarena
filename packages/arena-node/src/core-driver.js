@@ -74,19 +74,10 @@ const startOptions = (runTicks, items, slot, level) => ({ runTicks, ...(Array.is
 
 /** REPLAY ONE RUN: the loop replay.js describes, here and nowhere else. The node checked the transcript before. */
 // `hashAt` [tick]: the state hash at each, clamped to the run (kanban #1383: an AUDIT's tick hash takes the state at min(t, the run's last tick))
-// THE RUN'S RESULT NEVER DEPENDS ON THE MARKS ASKED (kanban #4692): a core's stateHash (or a state the v40 walk reaches through a Proxy) may
-// write the state, so a replay that called it at the marks' ticks scored the same inputs differently from the seats' close, which hands no
-// marks - an objection or an audit replay of an honest committee's signed run held. When marks or hashAt are asked, the outcome, score,
-// heat, bot, final hash and counts now come from a second run of the same inputs that asks none - the very loop the close runs - and the
-// marked run answers only what it is for: the marks checked, where they diverged, the hashes asked and the pictures.
-function replay(args) {
-  const asks = (Array.isArray(args.marks) && args.marks.length) || (Array.isArray(args.hashAt) && args.hashAt.length);
-  if (!asks) return replayOnce(args);
-  const signed = replayOnce({ ...args, marks: [], pictures: [], hashAt: [] });
-  const marked = replayOnce(args);
-  return { ...signed, taken: marked.taken, checked: marked.checked, divergedAt: marked.divergedAt, hashes: marked.hashes };
-}
-function replayOnce({ seedWord, config, runTicks, items, slot, level, start, words, events: ev, marks, pictures, hashAt = [] }) {
+// ONE RUN PER CALL (kanban #5138): the #4692 second run of a re-check is a second call, made by replay.js, so each runs in a sandbox of
+// its own - played here after the first, it found what the first run left in the core's module scope (a counter of runs, the bytes kept
+// against the #4483 budget) and checked an honest run's marks against a state the close never reached.
+function replay({ seedWord, config, runTicks, items, slot, level, start, words, events: ev, marks, pictures, hashAt = [] }) {
   const want = new Map(marks);
   const wanted = new Set(pictures);
   const taken = [];
