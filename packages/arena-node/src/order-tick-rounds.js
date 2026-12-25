@@ -19,12 +19,14 @@ export function orderTickRounds(db) {
   const add = (hex, rid) => { open.set(hex, { rid, hex }); changed = true; };
   const addRow = (r) => { const rid = new Uint8Array(r.round_id), hex = toHex(rid); if (!open.has(hex) && !gone.has(hex)) add(hex, rid); };
   const readAll = () => {
+    started = false;   // a read that throws on the way leaves half a list: the next look reads whole again
     open.clear(); gone.clear(); goneAt = -Infinity; changed = true;
     for (const t of tables) {
       for (const r of t.rounds.iterate()) addRow(r);
       const last = t.last.get();
       t.n = last ? Number(last.n) : 0; t.id = last ? last.id : null;
     }
+    started = true;
   };
   // each read starts AT the last row read: that row gone, or another at its rowid, means rows were deleted and their rowids may be given
   // out again - false, and both tables are read whole
@@ -44,7 +46,7 @@ export function orderTickRounds(db) {
   });
   return {
     look(waiting, at) {
-      if (!started || at < goneAt || !readNew()) { readAll(); started = true; }
+      if (!started || at < goneAt || !readNew()) readAll();
       for (const [hex, rid] of waiting) if (gone.delete(hex)) add(hex, rid);
       if (changed) { sorted = [...open.values()].sort((a, b) => (a.hex < b.hex ? -1 : 1)); changed = false; }
       return [...sorted, ...[...waiting].filter(([hex]) => !open.has(hex)).map(([hex, rid]) => ({ rid, hex }))];

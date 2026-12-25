@@ -141,3 +141,23 @@ test('the tick\'s rounds: orders deleted and their rowids given out again are re
   put.run('e', rid(5));
   assert.deepEqual(looked(rounds), [5]);
 });
+
+for (const table of ['market_orders', 'market_book_events']) {
+  test(`the tick's rounds: a whole read again that fails at ${table} loses none, the next look has them all`, async () => {
+    const { orderTickRounds } = await import('../src/order-tick-rounds.js');
+    const db = openStore(':memory:'), prepare = db.prepare.bind(db);
+    let fails = false;
+    db.prepare = (sql) => {
+      const st = prepare(sql);
+      return sql === `SELECT DISTINCT round_id FROM ${table}` ? { iterate: () => { if (fails) { fails = false; throw new Error('disk I/O error'); } return st.iterate(); } } : st;
+    };
+    const rounds = orderTickRounds(db);
+    db.prepare(PUT_ORDER).run('a', rid(1)); db.prepare(PUT_ORDER).run('b', rid(2));
+    db.prepare("INSERT INTO market_book_events (event_id, round_id, kind, entry_id, body, received_ms, batch) VALUES ('c', ?, 'sell', 'x', '{}', 1, NULL)").run(rid(3));
+    assert.deepEqual(lookedAt(rounds, 1000), [1, 2, 3]);
+    rounds.letGo(toHex(rid(2)), 9000);
+    fails = true;
+    assert.throws(() => lookedAt(rounds, 1500), /disk I\/O error/);
+    assert.deepEqual(lookedAt(rounds, 1600), [1, 2, 3]);
+  });
+}
