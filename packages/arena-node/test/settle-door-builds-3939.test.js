@@ -18,8 +18,8 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 function seat(facts, { anyFed = false, ms = 10 } = {}) {
   const round = { ...moneyWriters(), get: () => null, lockSettlement: () => null, fedLockSettlementsOf: () => [] };
   const s = new LockSettlement(round, { curve, random: (n) => new Uint8Array(randomBytes(n)), dkg: {}, stakeSecrets: { open: async () => ({ ok: true, preimage: new Uint8Array(32).fill(1) }) },
-    port: { settle: async (a) => ({ message: 'cc'.repeat(32), txid: String(a.nonce[0]).padStart(2, '0').repeat(32) }) }, now: () => Date.now() });
-  const seen = { plans: 0, working: 0, most: 0, workedMs: 0 };
+    port: { settle: async (a) => { seen.builds++; if (facts.buildMs) await pause(facts.buildMs); return { message: 'cc'.repeat(32), txid: String(a.nonce[0]).padStart(2, '0').repeat(32) }; } }, now: () => Date.now() });
+  const seen = { plans: 0, working: 0, most: 0, workedMs: 0, builds: 0 };
   s.planOf = async () => {
     const locks = facts.locks, began = performance.now();
     seen.plans++; seen.working++; seen.most = Math.max(seen.most, seen.working);
@@ -98,3 +98,13 @@ test('#3939 a build that throws reaches those who asked for it, and the next ask
   facts.throws = false;
   assert.equal((await s.commit(RID)).ok, true);
 });
+
+for (const [what, opts, anyFed] of [['the round', {}, false], ['a federation of it', { federation: REAL }, true]]) {
+  test(`#3939 strangers who never stop asking for ${what} do not have a finished build made again and again`, async () => {
+    const { s, seen } = seat({ locks: 1, buildMs: 120 }, { anyFed, ms: 5 });
+    const until = performance.now() + 1500, asks = [];
+    while (performance.now() < until) { asks.push(s.commit(RID, opts)); await pause(5); }
+    for (const r of await Promise.all(asks)) assert.equal(r.ok, true, r.why);
+    assert.ok(seen.builds <= 2, `${seen.builds} builds`);
+  });
+}

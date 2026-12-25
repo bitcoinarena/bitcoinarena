@@ -621,11 +621,11 @@ export class LockSettlement {
 
   /**
    * What a door builds of a round's settlement, or of its part in the federation the asker names. A build this seat keeps answers at once; one
-   * that the run before kept while the asker waited may be older than his ask, so his run drops it first.
+   * that the run before kept while the asker waited may be older than his ask, so his run builds again.
    */
   async #doorBuild(roundIdBytes, federation) {
     const rid = toHex(roundIdBytes), fid = federation && String(federation).toLowerCase();
-    if (!fid) return this.built.has(rid) ? this.message(roundIdBytes) : this.#shareNext(rid, () => { this.built.delete(rid); return this.message(roundIdBytes); });
+    if (!fid) return this.built.has(rid) ? this.message(roundIdBytes) : this.#shareNext(rid, () => this.message(roundIdBytes, { again: true }));
     if (this.built.has(`${rid}:fed:${fid}`)) return this.fedMessage(roundIdBytes, fid);
     // a federation the round moves nothing in never gets a run of its own: the asker names what he likes
     const held = await this.#shareNext(`${rid}:feds`, async () => {
@@ -636,18 +636,18 @@ export class LockSettlement {
     if (!held.ok) return held;
     if (!held.feds) return refuse('that round settles in its one federation: it has no per-federation settlement');
     if (!held.feds.has(fid)) return refuse(`that round's settlement moves nothing in federation ${fid.slice(0, 16)}`, 404);
-    return this.#shareNext(`${rid}:fed:${fid}`, () => { this.built.delete(`${rid}:fed:${fid}`); return this.fedMessage(roundIdBytes, fid); });
+    return this.#shareNext(`${rid}:fed:${fid}`, () => this.fedMessage(roundIdBytes, fid, { again: true }));
   }
 
   /**
    * ONE FEDERATION'S SETTLEMENT BYTES of a round that takes any federation (2026.0.3): that federation's part of the split -
    * its claimed locks (each loser's P opened as message() opens it), its payouts, its nonce - built by that federation's port.
    */
-  async fedMessage(roundIdBytes, fid) {
+  async fedMessage(roundIdBytes, fid, { again = false } = {}) {
     { const held = this.#contestedHold(roundIdBytes); if (held) return held; }
     const key = `${toHex(roundIdBytes)}:fed:${String(fid).toLowerCase()}`;
     const kept = this.built.get(key);
-    if (kept) return kept;
+    if (kept && !again) return kept;
     await this.#pullPublication(roundIdBytes);
     const got = await this.planOf(roundIdBytes);
     if (!got.ok) return got;
@@ -662,8 +662,8 @@ export class LockSettlement {
       const opened = await this.stakeSecrets.open({ roundId: roundIdBytes, entryId, needed: receiptsNeeded(got.contract.settlementSlots) });
       if (!opened.ok) {
         // ONE LOSER NEVER FREEZES A ROUND (kanban #4323, ruling #4360 C): a lock whose gathered shares do not open it is left out and the round planned again
-        if (opened.definitive && this.#leaveOut(roundIdBytes, c.pubkey, opened.why)) return this.fedMessage(roundIdBytes, fid);
-        if (!opened.definitive && this.#pastG(got.contract) && this.#leaveOutUnheld(roundIdBytes, c.pubkey, entryId, opened.why)) return this.fedMessage(roundIdBytes, fid);
+        if (opened.definitive && this.#leaveOut(roundIdBytes, c.pubkey, opened.why)) return this.fedMessage(roundIdBytes, fid, { again });
+        if (!opened.definitive && this.#pastG(got.contract) && this.#leaveOutUnheld(roundIdBytes, c.pubkey, entryId, opened.why)) return this.fedMessage(roundIdBytes, fid, { again });
         return refuse(`a loser's P could not be opened: ${opened.why}`);
       }
       claims.push({ ...c, preimage: opened.preimage }); openedP.push([entryId, opened.preimage, c.pubkey]);
@@ -1420,14 +1420,14 @@ export class LockSettlement {
   }
 
   /** WHAT THIS SIGNER NODE WILL SIGN, rebuilt from its own store and the stock client - or the refusal. */
-  async message(roundIdBytes) {
+  async message(roundIdBytes, { again = false } = {}) {
     { const held = this.#contestedHold(roundIdBytes); if (held) return held; }
     { const held = this.#attestedHold(roundIdBytes); if (held) return held; }
     const key = toHex(roundIdBytes);
     const kept = this.built.get(key);
     // A POOL BUILT BEFORE A CERTIFICATE MADE THE ROUND A BOOK (kanban #1666) is dropped, never signed: the book's plan is built instead
     if (kept && kept.pool && this.orderBook && this.orderBook.isBook(roundIdBytes)) { this.built.delete(key); this.byPlan.delete(key); }
-    else if (kept) return kept;
+    else if (kept && !again) return kept;
     await this.#pullPublication(roundIdBytes);
     const got = await this.planOf(roundIdBytes, { withSends: true });
     if (!got.ok) return got;
@@ -1450,9 +1450,9 @@ export class LockSettlement {
         // ONE LOSER NEVER FREEZES A ROUND (kanban #4323, ruling #4360 C): shares gathered that do not open the stake are the same at every
         // seat (opened.definitive) - that lock is left out, expires back to its player, and the round is planned again without it. Too few
         // shares is not definitive (a seat down for a while): the round waits for them, as before.
-        if (opened.definitive && this.#leaveOut(roundIdBytes, c.pubkey, opened.why)) return this.message(roundIdBytes);
+        if (opened.definitive && this.#leaveOut(roundIdBytes, c.pubkey, opened.why)) return this.message(roundIdBytes, { again });
         // FROM G NO SEAT HOLDING ITS P IS NOT A HOLD (kanban #4323, ruling #4408 4): left out here, taken back in as soon as any seat sends its P
-        if (!opened.definitive && this.#pastG(contract) && this.#leaveOutUnheld(roundIdBytes, c.pubkey, entryId, opened.why)) return this.message(roundIdBytes);
+        if (!opened.definitive && this.#pastG(contract) && this.#leaveOutUnheld(roundIdBytes, c.pubkey, entryId, opened.why)) return this.message(roundIdBytes, { again });
         return refuse(`a loser's P could not be opened: ${opened.why}`);
       }
       const lock = locks.get(toHex(c.pubkey));
@@ -2333,7 +2333,7 @@ export class LockSettlement {
     const { seatKeys, threshold } = batchKeys(m);
     const dropped = [];
     for (;;) {
-      const own = await this.commit(roundIdBytes, { ...opts, acks: held.acks });
+      const own = await this.commit(roundIdBytes, { ...opts, acks: held.acks, own: true });
       if (!own.ok) return own;
       const ask = this.#askHeaders(roundIdBytes, m, q, ASK_COMMIT, held.acks);
       // enough counts distinct seats, not answers: a relayed copy of a seat's word does not end the wait for that seat's own base (kanban #4553)
