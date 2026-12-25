@@ -53,6 +53,7 @@ const keptByBytes = (answers, id, make) => {
   let got = answers.get(id);
   if (got === undefined) got = make();          // a throw keeps nothing: the next call throws again
   else answers.delete(id);
+  if (got === false) return got;                // nor does a refusal: the library says false too when the check itself fails (no stack left)
   answers.set(id, got);
   if (answers.size > PAGE_CURVE_KEPT_MAX) answers.delete(answers.keys().next().value);
   return got;
