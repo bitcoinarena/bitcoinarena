@@ -122,3 +122,19 @@ test('#6086 one book alone settles nothing', async () => {
   const w = page(); said(w); w.end = 'refused'; const f = w.fetch; let up = 1; w.shares = 0; w.fetch = (u, o) => (u.includes('/book') && SEATS.findIndex((s) => u.startsWith(s)) >= up ? Promise.reject(new Error('timeout')) : f(u, o));
   await w.order(); w.shares = 165000; w.end = 'placed'; await sleep(1500); assert.equal(w.told.length, 0); assert.equal((await w.order()).ok, false, 'settled on one book'); up = 7; await sleep(2500); assert.equal(w.told.length, 1);
 });
+// Up to f of the round's seats may say anything: shares they invent are no trade, and do not hold the player's next order until the close
+const liars = (w, n) => { const f = w.fetch, lie = { entry: E1, shares: [165000, 0], cancelled: true }; w.fetch = async (u, o) => { const x = new URL(u);
+  return x.pathname === '/book' && SEATS.indexOf(x.origin) < n ? { ok: true, status: 200, json: async () => ({ positions: [lie] }) } : f(u, o); }; };
+// (these run 20 times faster than the clock and close 2 minutes on: the look after the close ends inside the test)
+const soon = (w) => { w.speed = 20; w.ARENA_LOBBY_ROWS[0].entryCloseMs = w.Date.now() + 120000; };
+test('#6086 two seats of seven invent shares: the player is not told that his order went in', async () => {
+  const w = page(); said(w); liars(w, 2); soon(w); w.end = 'refused'; await w.order(); await sleep(7600); assert.deepEqual(w.told, []); assert.equal(w.handed.length, 0);
+});
+test('#6086 one seat invents shares: the next order goes once enough books show the cancel; the entry is looked at again after the close', async () => {
+  const w = page(); said(w); liars(w, 1); soon(w); const t0 = Date.now(); w.end = 'refused'; await w.order();
+  // (an order's own expiry is a minute of the clock, 3 s of this page: ordered as soon as the take-back is over)
+  while (w.ARENA_ORDER_ACTS.takingBack(R) && Date.now() - t0 < 2500) await sleep(50);
+  w.end = 'placed'; const two = await w.order(); assert.equal(two.ok, true, two.why); assert.equal(w.told.length, 0);
+  // it had traded all the same, and the honest books show it only now: said after the close, so the entry was not taken as settled
+  w.shares = 165000; w.cancelled = true; await sleep(Math.max(0, 7600 - (Date.now() - t0))); assert.equal(w.told.length, 1, 'he was not told'); assert.match(w.told[0], /did go in/);
+});

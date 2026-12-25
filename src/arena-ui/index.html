@@ -8159,13 +8159,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         await new Promise((r) => setTimeout(r, Math.max(0, closeMs + 12000 - Date.now())));
         for (const e of open()) for (let i = 0; i < 5; i++) {
           const { books, held } = await booksOf(round, e, seats);
-          if (held >= Math.min(2, seats.length)) { wentIn(round, e, true); break; }
+          if (held >= ARENACLIENT.orderPlacedSeats(seats.length)) { wentIn(round, e, true); break; }
           if (books.length * 2 > seats.length) break;
           await new Promise((r) => setTimeout(r, 3000));
         }
       };
       const takeBack = async (round, index, closeMs) => {
-        const k = round + ':' + index, done = new Set(), sent = new Set(), sure = new Set(); let closedAt = closeMs; const seats = roundSeats(round), going = window.ARENA_ORDERS_GOING = window.ARENA_ORDERS_GOING || new Set();
+        const k = round + ':' + index, done = new Set(), sent = new Set(), sure = new Set(), doubted = new Map(); let closedAt = closeMs; const seats = roundSeats(round), going = window.ARENA_ORDERS_GOING = window.ARENA_ORDERS_GOING || new Set();
         const made = () => (window.ARENA_ORDER_MADE || {})[k] || { entries: [], nodes: [] };
         taken.set(k, closeMs);
         const joins = () => { const j = window.ARENA_JOIN; return !!(j && j.round === round && j.state === 'joining'); };   // its join may still make an entry
@@ -8189,13 +8189,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               while (!over && (shut || Date.now() < closeMs)) {
                 const { books, rows, held: h } = await booksOf(round, e, own); held = h;
                 const gone = rows.filter((p) => p.cancelled).length, enough = Math.min(2, own.length);   // never on one book's word
-                over = shut || (gone >= enough && gone * 2 > books.length && held !== 1) || (books.length >= enough && !rows.length && Date.now() - from > 12000);
-                if (over && !shut) sure.add(e);
+                // shares on some books but fewer than f + 1 are no trade (f seats may say anything), nor proof there is none: looked at for 12 s more, then the next order
+                // is taken and this entry is left to the look after the close, not held as settled
+                const shown = gone >= enough && gone * 2 > books.length, doubt = held > 0 && held < ARENACLIENT.orderPlacedSeats(own.length);
+                if (shown && doubt && !doubted.has(e)) doubted.set(e, Date.now());
+                over = shut || (shown && (!doubt || Date.now() - doubted.get(e) > 12000)) || (books.length >= enough && !rows.length && Date.now() - from > 12000);
+                if (over && !shut && !doubt) sure.add(e);
                 if (!over) { await new Promise((r) => setTimeout(r, 1000)); if (rows.length && Date.now() - from > 4000) break; }
               }
               if (!over && Date.now() < closeMs) continue;   // its cancel again
               done.add(e);
-              if (held >= 2) { sure.add(e); console.log('[arena] #6086 order ' + e.slice(0, 16) + ' had traded before its cancel');
+              if (held >= ARENACLIENT.orderPlacedSeats(own.length)) { sure.add(e); console.log('[arena] #6086 order ' + e.slice(0, 16) + ' had traded before its cancel');
                 wentIn(round, e, true); }
             }
             if (joins() || made().entries.some((e) => !done.has(e))) await new Promise((r) => setTimeout(r, 2000));
