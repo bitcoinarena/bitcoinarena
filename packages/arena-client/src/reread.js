@@ -41,8 +41,8 @@ export async function readWithOneRetry(fetcher, url, opts) {
 // seat hands it over. Asked one after another, one silent seat at the head of the list held an opened round for READ_MS.
 export const NEXT_SEAT_MS = 1000;
 const RE_ASKS = 3;   // seats asked again at the same time: a browser opens six connections to the seats' host, and hanging seats would hold them all
-/** Did the seat say nothing at all: its read ran into a limit (the caller's own too), or the link failed? */
-const unanswered = (e, signal) => signal.aborted || e?.silent === true || e instanceof TypeError || e?.name === 'TimeoutError' || e?.name === 'AbortError';
+/** Did the seat say nothing at all: its read ran into a limit (the caller's own too), or the link failed? An answer that is too long is one. */
+const unanswered = (e, signal) => signal.aborted || (e?.silent === true && !e.tooLong) || e instanceof TypeError || e?.name === 'TimeoutError' || e?.name === 'AbortError';
 /**
  * The first answer of `ask(node, signal)` that does not throw. The seats are asked in their order: the next when one has failed, or has said
  * nothing for NEXT_SEAT_MS and goes on being waited for. The answer ends the other reads; null when no seat gives one.
