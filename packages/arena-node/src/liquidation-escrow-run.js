@@ -23,7 +23,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { gatherCensusSignature } from './census-sign.js';
 import { isStandardPegInScript } from './pegin-script.js';
-import { keyedPay, payoutOf, PAYOUT } from './keyed-payout.js';
+import { keyedPay, payoutOf, PAYOUT, carriedState } from './keyed-payout.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const display = (internalHex) => toHex(fromHex(internalHex).reverse());
@@ -418,13 +418,6 @@ export function createLiquidationEscrow({ asker = null, secret, me, networkId, c
 
   // ---- THE CARRIERS PAY THEIR CLAIMS ----
   const carrying = new Set();
-  // Read pre-#4957 completion records without exposing the old sentinel as a transaction id.
-  function carriedState(raw) {
-    const state = JSON.parse(raw);
-    if (state.paidTxid === 'nothing') return { ...state, paidTxid: null, paidNothing: true };
-    return state;
-  }
-
   async function carry() {
     const done = [];
     if (!db.prepare("SELECT 1 FROM slash_pegins WHERE use = 'liquidation' LIMIT 1").get()) return done;
