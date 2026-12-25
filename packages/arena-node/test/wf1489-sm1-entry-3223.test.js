@@ -31,14 +31,9 @@ test('#1489 sm1-entry-2 a lower entry of the same player key does not take the s
     await nameAddress([w.a, w.b], played);
     await lockAndPlay(w, LOSER);   // another player who loses: the round has money to pay
     assert.ok(w.nodes.every((d) => d.round.stakeSeen(played.eid)), 'precondition: the played run is staked at both seats');
-    // a second entry of the same player key (a second device on the seed), its entry and handout at both seats, no lock yet; dealt again
-    // until its entry id is the lower one (every entry has a fresh session key, so its id is a coin flip)
-    let second = null;
-    for (let i = 0; i < 16 && !second; i++) {
-      const p = await lockAndPlay(w, { ...LOSER, name: `device-2-${i}`, key }, { noMarks: true, only: [] });
-      if (Buffer.compare(Buffer.from(p.eid), Buffer.from(played.eid)) < 0) second = p;
-    }
-    assert.ok(second, 'no lower entry id in 16 tries');
+    // a second entry of the same player key (a second device on the seed), its entry and handout at both seats, no lock yet, its entry id
+    // the lower one
+    const second = await lockAndPlay(w, { ...LOSER, name: 'device-2', key }, { noMarks: true, only: [], below: played.eid });
     const said = [];
     for (const d of w.nodes) {
       const base = `http://127.0.0.1:${d.port}`;

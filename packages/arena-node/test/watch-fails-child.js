@@ -447,6 +447,7 @@ CASES['a second close beside the watch that stands'] = async () => {
   assert.ok(await until(() => new Set(before).size === 2, 5000), 'each second close threw');
   for (const d of w.nodes) await brokenRounds(d, w);
   await wait(1500);
+  await resultsHeld(w);   // each seat posts and fetches only inside a close: both hold both before the hour passes
   const { now } = Date;
   Date.now = () => now() + 3601000;   // an hour later
   watchHealed = true;
