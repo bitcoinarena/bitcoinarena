@@ -908,6 +908,51 @@
     }
    }
   },
+  "/batch-reports": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Signed proposals kept for batch k",
+    "description": "The seats' signed proposals this seat keeps beside its record of batch k, none when it keeps none (market order book).\n\nAccess: none\n\nReturns: 200 JSON {reports[]}; 400\n\nSource: `packages/arena-node/src/server.js` line 18160.",
+    "operationId": "get_batch_reports",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "Round id, 64 hex (32 bytes).",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "k",
+      "in": "query",
+      "required": true,
+      "description": "Batch number.",
+      "schema": {
+       "type": "integer"
+      },
+      "example": 0
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{reports[]}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Malformed id or request.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
   "/batch-signatures": {
    "get": {
     "tags": [
@@ -15613,6 +15658,111 @@
     "x-changes-state": true
    }
   },
+  "/slash-entry-proofs": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Entry proofs of a slashed round",
+    "description": "A slash whose table could not settle every entry keeps a part in its escrow for 30 days. Until that close anyone may prove that an entry stood in the round. This lists the ids of the proofs this seat holds, 1024 at most, or shows one of them by its id. From the close until 6 blocks after it only the proofs this seat held at the close.\n\nAccess: none\n\nReturns: 200 JSON {round, closed, proofs:[{id, inTime}]}, with id {round, id, inTime, bytes}; 400/404\n\nSource: `packages/arena-node/src/server.js` line 20360.",
+    "operationId": "get_slash_entry_proofs",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "Round id, 64 hex (32 bytes).",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "id",
+      "in": "query",
+      "required": false,
+      "description": "Proof id, 64 hex: that proof with its bytes.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{round, closed (the round takes no more proofs), proofs:[{id, inTime (held at the close)}]}; with id: {round, id, inTime, bytes (hex)}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Malformed round or proof id.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "404": {
+      "description": "This seat shows no proof with that id.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "Prove an entry of a slashed round",
+    "description": "A slash whose table could not settle every entry keeps a part in its escrow for 30 days. Until that close anyone may prove that an entry stood in the round. A proof is the entry's contract with five FINAL signatures on its run and that run's result, or with the round's lock-set certificate. It is checked, kept, and handed to the escrow's signers.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none: the proof stands on the signatures in it\n\nReturns: 200 JSON {ok, kept}; 400/409/503\n\nSource: `packages/arena-node/src/server.js` line 20360.",
+    "operationId": "post_slash_entry_proofs",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "Round id, 64 hex (32 bytes).",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "description": "{proof (hex), toAll (optional, true from a sender that hands it to every signer itself)}.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{ok:true, kept (false when it was held already)}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Malformed round id or body.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "409": {
+      "description": "The proof does not stand, or the round takes no more proofs.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "503": {
+      "description": "This seat reads no escrow of that round that waits for proofs.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
   "/slash-owing": {
    "get": {
     "tags": [
@@ -15880,7 +16030,7 @@
      "Nodes"
     ],
     "summary": "A started bond's release and fallback",
-    "description": "What this seat built for one started template-3 bond (spec 5A.3B): the payout table and spend of its release and of its fallback, its own signature on the release and the other panel members' signatures it holds over the same bytes, and what it carried as a carrier. Panel members read each other's signatures here. For a table that left money in escrow (RULED 2026-11-03, kanban #1085), `escrow` lists the escrow spends this seat found on the chain and its own proposals for the escrow now, each outputs[] with the height it names and the signatures it holds over the same bytes; panel members read each other's here, and anyone the spends.\n\nAccess: none\n\nReturns: 200 JSON { node, start, release?: { tableId, table, txid, feeSats, sent, own: { node, signature }, signatures[] }, fallback?: {...}, carried[], escrow?: { tableId, spends[{ escrow, path, txid, outputs }], proposals[{ escrow, path, outputsId, loadHeight, outputs, txid, sent, own, signatures[] }] } }; 400\n\nSource: `packages/arena-node/src/server.js` line 20034.",
+    "description": "What this seat built for one started template-3 bond (spec 5A.3B): the payout table and spend of its release and of its fallback, its own signature on the release and the other panel members' signatures it holds over the same bytes, and what it carried as a carrier. Panel members read each other's signatures here. For a table that left money in escrow (RULED 2026-11-03, kanban #1085), `escrow` lists the escrow spends this seat found on the chain and its own proposals for the escrow now, each outputs[] with the height it names and the signatures it holds over the same bytes; panel members read each other's here, and anyone the spends. Of the closings of an escrow that holds a part (kanban #6134) only the newest by each path has its outputs[]; the older ones have null. `confirmed` is the table that spent the hold, as this seat read it on the chain. `waits` says in words what a person has to do before a closing can go on, for example connect the seat to a Bitcoin node that has the old blocks.\n\nAccess: none\n\nReturns: 200 JSON { node, start, release?: { tableId, table, txid, feeSats, sent, own: { node, signature }, signatures[] }, fallback?: {...}, carried[], confirmed?: { path, table }, waits?: [text], escrow?: { tableId, spends[{ escrow, path, txid, outputs }], proposals[{ escrow, path, outputsId, loadHeight, outputs | null, txid, sent, own, signatures[] }] } }; 400\n\nSource: `packages/arena-node/src/server.js` line 20034.",
     "operationId": "get_slash_release",
     "parameters": [
      {

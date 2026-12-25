@@ -19,6 +19,7 @@ import { lockActions, CLAIM } from '../../arena-protocol/src/lock-action.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { OFFENCES, REPLAY_CONTRADICTS, AUDIT_CONTRADICTED, TWO_RESULTS, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY, slashDistribution } from '../../arena-protocol/src/slash.js';
 import { SLASH_REMAINDERS } from '../../arena-protocol/src/constants.js';
+import { entriesAsRead } from '../src/slash-held-run.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf } from '../../arena-protocol/src/address-announcement.js';
 import { auditEligible } from '../../arena-protocol/src/auditor.js';
@@ -67,13 +68,14 @@ const cut = src.slice(src.indexOf('  const roundSeatKeys = ('), src.indexOf('  /
 const signer = (answer, { drawn = { game: range(9), settlement: range(9) }, round = contract, stored = () => false, tip = null, capAt = null, spy = {} } = {}) => {
   const urls = new Map(nodeHex.map((k, i) => [k, `http://node${i}`]));
   let also = null;
-  const env = { ...arbiter, settledEntries: (x) => (spy.read = arbiter.settledEntries(x)), slashLosses: (x) => { spy.asked = x; return arbiter.slashLosses(x); }, toHex, fromHex, auditRunFetch, slotsForRole, decodeEntryContract, decodePlayerResult, splitSignedResult, entryFederation, withGoneStakes, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY, AUDIT_CONTRADICTED, refundKeyOf,
+  const env = { ...arbiter, entriesAsRead, settledEntries: (x) => (spy.read = arbiter.settledEntries(x)), slashLosses: (x) => { spy.asked = x; return arbiter.slashLosses(x); }, toHex, fromHex, auditRunFetch, slotsForRole, decodeEntryContract, decodePlayerResult, splitSignedResult, entryFederation, withGoneStakes, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY, AUDIT_CONTRADICTED, refundKeyOf,
     runIdOf: runId, CLAIM_ACTION: CLAIM, urlOfKey: urls, urlOfSeat: (k) => urls.get(k), hosted: new Map(), console: { log: () => {} },
     roster: { committeeFor: (rid, role) => ({ ok: true, drawn: drawn[role].map((i) => ({ pubkey: nodes[i] })), committee: drawn[role].slice(0, 7).map((i) => ({ pubkey: nodes[i] })) }) },
     round: { pubkey: b32(77), get: () => null }, auditEntries: () => [], windowsOf: () => ({ finalAfterMs: FINAL_AFTER }), payoutRuleOfRound: () => ({ ok: true, payoutShares: null }),
     lockActionsOf: lockActions, settlements: { portForFederation: async () => ({ arenaStatus: async (o) => (stored(o) ? { stored: { blocksLeft: 100 } } : {}) }) },
     fetch: async (u) => { const said = answer(Number(/node(\d+)/.exec(u)[1])); return said ? new Response(JSON.stringify({ entries: said.length && also ? [...said, also] : said })) : new Response('', { status: 503 }); } };
-  const lossesFor = new Function(...Object.keys(env), `${cut}\nreturn slashLossesFor;`)(...Object.values(env));
+  const { slashLossesFor: lossesFor, slashLossesOver: over } = new Function(...Object.keys(env), `${cut}\nreturn { slashLossesFor, slashLossesOver };`)(...Object.values(env));
+  spy.over = over;
   return async (held) => {
     also = held.also || null;
     const r = await lossesFor({ contract: round, rid: ROUND, held, tip, capAt });
@@ -468,6 +470,35 @@ test('a search over random rounds: no signer builds another table than the hones
   if (process.env.SLASH_SEARCH) console.log(JSON.stringify({ rounds: n, ...sum, wrong: wrong.length, kinds }, null, 1));
   assert.deepEqual(wrong.slice(0, 5), []);
   assert.ok(sum.built > n, `most readings build: ${JSON.stringify(sum)}`);
+});
+
+test('kanban #6134: a closing over the entries a table counted reads the table\'s losses, at every offence; what no seat shows is a wait, and a rule that reads nothing is said apart', async () => {
+  const names = (list) => list.map((e) => ({ entryId: idOf(e), runId: e === LOST ? toHex(runId(body(6, 0, 0))) : runOf(e), finalProven: true }));
+  for (const [name, held] of Object.entries(HELD)) {
+    const spy = {}, rows = [...ROWS, ...(held.also ? [held.also] : [])];
+    await signer(seats(0, 0, null, () => rows), { spy })(held);
+    const over = (entries, more = {}) => spy.over({ contract, rid: ROUND, held, entries, shown: [], settled: true, ...more });
+    const got = await over(names([A, B, C, ...(held.also ? [LOST] : [])]));
+    assert.ok(got.ok, `${name}: ${got.why}`);
+    assert.deepEqual([...got.losses].map(([k, v]) => [k, String(v), toHex(got.entryIds.get(k))]).sort(), honest[name].losses, name);
+    const lacks = await over([...names([A]), { entryId: idOf(entry(9)), runId: null, finalProven: false }]);
+    assert.deepEqual([lacks.ok, lacks.unreadable, /is not shown here/.test(lacks.why)], [false, undefined, true], name);
+  }
+  // A SECOND ENTRY OF THE ACCUSED PLAYER, counted in the round: neither a table nor a closing takes it for a harmed player's (kanban #6136)
+  for (const second of [entry(3, 1000n, 1), entry(3, 1000n, 2)]) {
+    const spy = {}, held = HELD[REPLAY_CONTRADICTS], rows = [...ROWS, row(second)];
+    const table = await signer(seats(0, 0, null, () => rows), { spy })(held);
+    const got = await spy.over({ contract, rid: ROUND, held, entries: [...names([A, B, C]), { entryId: idOf(second), runId: null, finalProven: false }], shown: [], settled: true });
+    assert.ok(got.ok, got.why);
+    assert.equal(got.losses.has(toHex(C.playerPubkey)), false);
+    assert.deepEqual([...got.losses].map(([k, v]) => [k, String(v), toHex(got.entryIds.get(k))]).sort(), table.losses);
+  }
+  // NO COUNTED ENTRY AND NOTHING PROVEN: what the rule says of a forfeit over an empty round
+  const spy = {}, held = HELD[FORFEIT_OF_LOST_ENTRY];
+  await signer(seats(0, 0, null, () => ROWS), { spy })(held);
+  const empty = await spy.over({ contract, rid: ROUND, held, entries: [], shown: [], settled: false });
+  assert.deepEqual([empty.ok, empty.unreadable], [false, true], empty.why);
+  assert.deepEqual([...(await spy.over({ contract, rid: ROUND, held: {}, entries: [], shown: [], settled: true })).losses], [], 'an offence nobody lost by');
 });
 
 // ---- A LATER PROOF OF A ROUND (kanban #6136): the arbitration tool's `handle`, after the slash of an earlier proof corrected a run; its chain and judges are stubbed
