@@ -44,10 +44,13 @@ test('own FINAL signed once; the peers asked at ~5, ~10, ~20 s while nothing new
   let passes = 0;
   globalThis.setTimeout = (f, ms, ...rest) => { if (ms === 250) passes += 1; return plainTimeout(f, ms, ...rest); };
   const asked = async (n) => { for (let i = 0; peer.asks.length < n; i++) { assert.ok(i < 400, `ask ${n} never came: ${peer.asks.length}`); await sleep(25); } };
-  /** Ask n + 1 comes `s` seconds after ask n on that clock: a second short of it the watch passes with nothing asked, then it comes. */
+  const pass = async (n, k) => { for (let i = 0, from = passes; passes < from + k; i++) { assert.ok(i < 400, `the watch stopped passing after ask ${n}`); await sleep(25); } };
+  /** Ask n + 1 comes `s` seconds after ask n on that clock: short of it the watch passes with nothing asked, then it comes. The seat sets that
+   *  wait when it has READ answer n, which on a slow machine is after the peer saw the ask: so a pass first, then the clock moves. */
   const next = async (n, s) => {
-    ahead += s * 1000 - 1000;
-    for (let i = 0, from = passes; passes < from + 3; i++) { assert.ok(i < 400, `the watch stopped passing after ask ${n}`); await sleep(25); }
+    await pass(n, 1);
+    ahead += s * 1000 - 2000;
+    await pass(n, 2);
     assert.equal(peer.asks.length, n, `asked again under ${s} s after ask ${n}`);
     ahead += 1000;
     await asked(n + 1);
