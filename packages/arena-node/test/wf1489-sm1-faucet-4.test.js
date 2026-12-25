@@ -7,14 +7,12 @@
 // The real tools/faucet.mjs, a fake bitcoind wallet RPC (a slow sendtoaddress) and a fake lncli that pays.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtempSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const HASH = 'ef'.repeat(32);
 
 test('#1489 sm1-faucet-4: a refill booked while an installer payment runs stays in the book', { timeout: 60000 }, async () => {
@@ -37,19 +35,17 @@ console.log('{}');
     return answer(null);
   }); });
   await new Promise((r) => rpc.listen(0, '127.0.0.1', r));
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: `http://127.0.0.1:${rpc.address().port}/wallet/faucet`, FAUCET_COOKIE: join(dir, 'cookie'), FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`,
-    FAUCET_REFILL_TOKEN_FILE: join(dir, 'token'), FAUCET_SWEEP_MS: '3600000' }, stdio: 'ignore' });
+    FAUCET_REFILL_TOKEN_FILE: join(dir, 'token'), FAUCET_SWEEP_MS: '3600000' });
   const book = () => { try { return JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { return {}; } };
   try {
-    for (let i = 0; i < 60; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
     // an installer asks: pay() has read the book and waits for sendtoaddress
-    const installer = fetch(`http://127.0.0.1:${port}/faucet`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
+    const installer = fetch(`${child.url}/faucet`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.7' },
       body: JSON.stringify({ address: 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx', sats: 100000 }) }).then((r) => r.json());
     await new Promise((ok) => setTimeout(ok, 600));
     // the test opponent's top-up meanwhile: paid and booked
-    const refill = await (await fetch(`http://127.0.0.1:${port}/refill`, { method: 'POST', body: JSON.stringify({ token: 'refill-token', invoice: `lntb200u1p${'q'.repeat(40)}` }) })).json();
+    const refill = await (await fetch(`${child.url}/refill`, { method: 'POST', body: JSON.stringify({ token: 'refill-token', invoice: `lntb200u1p${'q'.repeat(40)}` }) })).json();
     const during = (book().refills || []).length;
     const paid = await installer;
     const after = book();
@@ -58,5 +54,5 @@ console.log('{}');
     assert.equal(during, 1);
     assert.equal(paid.ok, true);
     assert.equal((after.refills || []).length, 1, 'the paid refill is gone from the book: pay() saved the copy it read before its awaits');
-  } finally { child.kill(); rpc.close(); }
+  } finally { child.close(); rpc.close(); }
 });

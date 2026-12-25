@@ -91,6 +91,11 @@ export function isolationOf(mode) {
 if (parentPort && workerData && workerData.arenaCoreSupervisor) {
   const cores = new Map();   // id -> { ctrl, port, group }
   let report = null;         // the port the node reads deaths on (receiveMessageOnPort)
+  // kanban #6772: every core process started here whose exit this thread has not seen. A child is reaped only by the event
+  // loop of the thread that started it, so a thread that ends first leaves it a zombie for the life of the seat
+  const unreaped = new Set();
+  let closing = null;        // the flag the node thread waits on until `unreaped` is empty
+  const closedCheck = () => { if (closing && !unreaped.size) { Atomics.store(closing, 0, 1); Atomics.notify(closing, 0); closing = null; } };
   // kanban #3732: ONE CORE PROCESS PER CORE (its files' hash, core-sandbox.js groupOf), not one for every core of the seat. A core's
   // run-time heap overrun can be V8's FatalProcessOutOfMemory, which aborts the whole process (SIGABRT) - as #3067/#3386 showed for
   // the compile - and with one shared process every other game's core thread in it died with it. Now an abort ends only the cores
@@ -136,6 +141,7 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
     const p = spawn(cmd[0], cmd[1], { env: {}, stdio: ['ignore', 'ignore', 'pipe', 'ipc'], serialization: 'advanced', windowsHide: true });
     // `queued`: what was sent before the child said it is ready (a bwrap that cannot start is not the core's fault)
     const k = { p, ready: false, queued: [], said: '', started: cmd[2], cores: new Set(), idle: null };
+    if (p.pid !== undefined) { unreaped.add(p); p.on('exit', () => { unreaped.delete(p); closedCheck(); }); }
     p.stderr.setEncoding('utf8');
     p.stderr.on('data', (s) => { if (k.said.length < 2048) k.said += s; });
     p.on('message', (m) => {
@@ -198,6 +204,16 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
   };
   parentPort.on('message', (m) => {
     if (m.type === 'report') { report = m.port; report.unref(); return; }
+    // kanban #6772: the node thread is about to end. Every core process is ended (out of `children` first, so lost() says
+    // nothing and starts nothing) and the flag is set once each one's exit was seen
+    if (m.type === 'close') {
+      for (const k of children.values()) if (k.idle) clearTimeout(k.idle);
+      children.clear();
+      for (const p of unreaped) { try { p.kill('SIGKILL'); } catch { /* gone */ } }
+      closing = new Int32Array(m.done);
+      closedCheck();
+      return;
+    }
     if (m.type === 'spawn') {
       const ctrl = new Int32Array(m.ctrl);
       const port = m.port;

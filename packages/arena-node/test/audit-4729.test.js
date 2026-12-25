@@ -18,13 +18,16 @@ import { sandboxFor } from '../src/core-sandbox.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'wf20-d1-1-'));
 const coreOf = (name, src) => { const file = join(dir, `${name}.mjs`); writeFileSync(file, src); return { name, hash: createHash('sha256').update(src).digest('hex'), url: pathToFileURL(file).href }; };
-const body = (tag, n) => `// ${tag}\nlet x = 0;\nfor (let i = 0; i < ${n}; i++) x = (x + i) | 0;\nexport const DECIDE = { name: "slow-load-" + (x & 1), decide() { return {}; } };\n`;
 const ask = (core) => { const t0 = Date.now(); try { sandboxFor(core); return { ok: true, ms: Date.now() - t0 }; } catch (e) { return { ok: false, why: e.message, ms: Date.now() - t0 }; } };
 
+// Atomics.wait is how this thread waits for a core it loads (core-sandbox.js blocking()): a refusal kept is thrown with no wait at all
+const realWait = Atomics.wait;
+let waits = 0;
+Atomics.wait = (...args) => { waits++; return realWait(...args); };
+
 test('a core process killed by the machine while the core loads is not kept as the core\'s refusal', () => {
-  // the machine (OOM killer) SIGKILLs the core process once its tree has run 0.4 s of CPU, so the kill lands inside the load. Not at a
-  // time sized from twin loads: the same loop loads in ~0.4 s or ~3.4 s as V8 optimizes it or not (CI 2026-12-18 and the test host)
-  const n = 1.5e9;
+  // the core's load never ends by itself, so every kill lands inside a load: the machine (OOM killer) SIGKILLs each core process
+  // once its tree has run 0.4 s of CPU
   const killer = spawn(process.execPath, ['-e', `
 const fs = require('fs');
 const procs = () => fs.readdirSync('/proc').filter((d) => /^[0-9]+$/.test(d)).flatMap((p) => {
@@ -32,16 +35,18 @@ const procs = () => fs.readdirSync('/proc').filter((d) => /^[0-9]+$/.test(d)).fl
 const cpuOf = (all, pid) => all.filter((x) => x.pid === pid || x.ppid === pid).reduce((t, x) => t + (x.pid === pid ? x.cpu : cpuOf(all, x.pid)), 0);
 const runner = (pid) => { try { return pid !== process.pid && fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').includes('core-runner'); } catch { return false; } };
 setInterval(() => { const all = procs();
-  for (const c of all.filter((x) => x.ppid === ${process.pid} && runner(x.pid))) if (cpuOf(all, c.pid) >= 40) { process.kill(c.pid, 'SIGKILL'); process.exit(0); } }, 50);
-setTimeout(() => process.exit(0), 30000);`], { stdio: 'ignore' });
+  for (const c of all.filter((x) => x.ppid === ${process.pid} && runner(x.pid))) if (cpuOf(all, c.pid) >= 40) try { process.kill(c.pid, 'SIGKILL'); } catch {} }, 50);
+setTimeout(() => process.exit(0), 60000);`], { stdio: 'ignore' });
   killer.unref();
-  const core = coreOf('victim', body('victim', n));
-  const a = ask(core);
-  const b = ask(core);
-  console.log('  FACTS wf20-d1-1:', JSON.stringify({ n, a, b }));
-  assert.equal(a.ok, false, 'the kill landed inside the load (else the test proves nothing)');
-  assert.match(a.why, /core process ended/);
-  // the next ask loads the core again: it may end as any fresh load does (in V8's slower mode the load can run past LOAD_MS, which is
-  // accepted), but it is never the kept refusal of the machine's kill
-  assert.ok(b.ok || (b.why !== a.why && b.ms >= 100), `the next ask loads the core again; got the kept refusal after ${b.ms} ms: ${b.why}`);
+  const core = coreOf('victim', 'let x = 0;\nfor (;;) x = (x + 1) | 0;\nexport const DECIDE = { name: "never-loaded", decide() { return {}; } };\n');
+  try {
+    const a = ask(core);
+    waits = 0;
+    const b = ask(core);
+    console.log('  FACTS wf20-d1-1:', JSON.stringify({ a, b, waits }));
+    assert.equal(a.ok, false);
+    assert.match(a.why, /core process ended/, 'the kill landed inside the load (else the test proves nothing)');
+    assert.ok(waits > 0, `the next ask loads the core again; got the kept refusal after ${b.ms} ms: ${b.why}`);
+    assert.match(b.why, /core process ended/);
+  } finally { killer.kill('SIGKILL'); }
 });

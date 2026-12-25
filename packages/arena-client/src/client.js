@@ -65,6 +65,8 @@ import { decodeGhost } from '../../arena-protocol/src/ghost.js';
 import { TYPE_GHOST } from '../../arena-protocol/src/constants.js';
 import { playOwnerDigest } from '../../arena-protocol/src/play-owner.js';   // kanban #3764, #3799
 import { discover } from './directory.js';
+import { EntryVotes, TOOK } from './entry-elsewhere.js';   // kanban #7028
+import { bindsIdentity } from '../../arena-protocol/src/identity-proof.js';
 import { readWithOneRetry, reasonUpTo } from './reread.js';   // reasonUpTo: kanban #4017
 import { readJsonUpTo } from './item-buy.js';   // kanban #4017
 import { NO_SHARES } from '../../arena-protocol/src/handout.js';
@@ -304,7 +306,7 @@ export async function postEntry(url, body, { fetcher = (...a) => fetch(...a), tr
     const said = entryWords(r.bytes);
     // AND A SEAT WHOSE SEATING CERTIFICATE IS STILL ON ITS WAY (the owner's report 2026-11-10 08:54Z, round 0ff01991: the six seats had signed the seating,
     // the certificate reached them after the entry, which came 9 s before the close; the join ended with the stake locked) - asked again the same 8 s
-    if (n + 1 >= tries || !/publish the handout first|that round is not seated yet/.test(said)) throw new Error(`the node refused the entry: ${said}`);
+    if (n + 1 >= tries || !/publish the handout first|that round is not seated yet/.test(said)) throw Object.assign(new Error(`the node refused the entry: ${said}`), { status: r.status });
     await new Promise((res) => setTimeout(res, waitMs));
   }
 }
@@ -406,21 +408,33 @@ const entryWords = (bytes) => new TextDecoder().decode(bytes.subarray(0, 4096)).
 // only a seat's own refusal - or no seat holding it by then - ends the join.
 export const ENTRY_HELD_WAIT_MS = 60000;
 const ENTRY_HELD_EVERY_MS = 1000;
-async function entryHeldAnywhere(mine, seats, { until, fetcher = (...a) => fetch(...a) } = {}) {
-  const id = toHex(mine);
+async function entryHeldAnywhere(mine, seats, { until, enough, fetcher = (...a) => fetch(...a) } = {}) {
+  const id = toHex(mine), held = new Set(), reading = new Map();
+  const read = async (seat) => {
+    try {
+      const r = await fetcher(`${String(seat).replace(/\/+$/, '')}/entry?id=${id}`, { signal: AbortSignal.timeout(ENTRY_ANSWER_MS) });
+      if (r.status !== 200) return;
+      agrees(mine, entryId(decodeEntryContract(await bytesCapped(r, ENTRY_ANSWER_BYTES_MAX))), 'entry');   // kanban #4027: read to a bound
+      held.add(seat);
+    } catch { /* not held, as far as this seat says */ }
+  };
   while (Date.now() < until) {
-    const held = await Promise.all(seats.map(async (seat) => {
-      try {
-        const r = await fetcher(`${String(seat).replace(/\/+$/, '')}/entry?id=${id}`, { signal: AbortSignal.timeout(ENTRY_ANSWER_MS) });
-        if (r.status !== 200) return false;
-        return agrees(mine, entryId(decodeEntryContract(await bytesCapped(r, ENTRY_ANSWER_BYTES_MAX))), 'entry');   // kanban #4027: read to a bound
-      } catch { return false; }
-    }));
-    if (held.some(Boolean)) return true;
-    await new Promise((res) => setTimeout(res, ENTRY_HELD_EVERY_MS));
+    // a read that stalls holds up no other seat's next one (kanban #7028)
+    const next = new Promise((res) => setTimeout(res, ENTRY_HELD_EVERY_MS));
+    for (const s of seats) if (!held.has(s) && !reading.has(s)) reading.set(s, read(s).finally(() => reading.delete(s)));
+    await Promise.race([Promise.all(reading.values()), next]);
+    if (enough([...held])) return true;
+    await next;
   }
-  return false;
+  // a slow honest seat is heard out before the join is given up
+  while (reading.size && !enough([...held])) await Promise.race(reading.values());
+  return enough([...held]);
 }
+
+// HOW LONG THE JOIN WAITS for the play socket of a new home seat to open, and how long it asks who holds an entry three seats refuse and fewer
+// say they took (kanban #7028: an honest seat that took it has relayed it by then)
+const HOME_SOCKET_WAIT_MS = 3000;
+const ENTRY_RELAYED_WAIT_MS = 3000;
 
 const OPENED_ROUNDS = new Map();
 
@@ -770,6 +784,7 @@ export class Client {
     // receipt must carry is known before a single mark is sent - no census,
     // no directory, nothing taken on a node's word.
     this.nodes = [...contract.nodes];
+    this.boundIdentity = bindsIdentity(contract.protocolVersion);
     this.gameVerifySlots = contract.gameVerifySlots || this.nodes.length;
     const mine = roundId(contract);
     // THE NODE'S ANSWER FOR THIS ROUND IS KEPT FOR THE PAGE (2026-10-02, the join's 2-3 s): POST /round took 1.4 s
@@ -797,16 +812,26 @@ export class Client {
     // THE ENTRY THE STAKE LOCK IS NAMED IN, KEPT BEFORE THE ENTRY GOES OUT (kanban #1162): a lock already named in another entry throws here,
     // and this entry is not sent - the seats that took the first refuse the lock under any other
     if (this.stakeLock && typeof this.stakeLock.onNamed === 'function') this.stakeLock.onNamed(mine);
-    let r;
+    const votes = new EntryVotes((seat, tries) => this.#postTo(seat, entry, tries));
+    let socket = null;
     // THE ENTRY PROOF (kanban #3824): the session key - the one this client signs the marks with - signs the entry id; sent for every round
     // (a seat of an older round ignores the header, a round of ENTRY_PROOF_VERSION or later takes no entry without it)
     this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null);   // kanban #4601: and the round key's, given one
-    try { r = await postEntry(`${this.base}/entry`, encodeEntryContract(entry), { headers: this.entryProofHeaders }); } catch (e) {
+    try {
+      const seat = await votes.take({ home: this.base, others: this.peers, keys: this.nodes, verify: this.verify, bound: this.boundIdentity, fetcher: (...a) => fetch(...a) });
+      // A SEAT THAT TOOK IT WHEN THE HOME SEAT DID NOT IS THE HOME SEAT FROM HERE (kanban #7028)
+      if (seat !== this.base) {
+        const was = this.base;
+        this.base = seat;
+        this.deliverTo([was, ...this.peers]);
+        socket = this.#socketFollowsHome();
+      }
+    } catch (e) {
       // a seat's own refusal stands; silence is asked about (kanban #3673)
-      if (/^the node refused the entry/.test(String(e && e.message))) throw e;
-      const seats = [this.base, ...(Array.isArray(this.peers) ? this.peers : [])];
-      if (!(await entryHeldAnywhere(mine, seats, { until: Date.now() + ENTRY_HELD_WAIT_MS }))) throw e;
-      r = { status: 201, bytes: mine };
+      if (!e.unheard && /^the node refused the entry/.test(String(e && e.message))) throw e;
+      // no other seat to ask: a home seat that named another entry has said what it has
+      if (!this.peers.length && /^the node calls this entry /.test(String(e && e.message))) throw e;
+      if (!(await entryHeldAnywhere(mine, [this.base, ...this.peers], { until: Date.now() + ENTRY_HELD_WAIT_MS, enough: votes.heldBy(e.agreed) }))) throw e;
     }
 
     // WHO THIS CLIENT JOINED, kept for the ghost field. A reload keeps the
@@ -817,7 +842,6 @@ export class Client {
     // and the chip named it because its frozen run had gone furthest.
     this.playerPubkey = entry.playerPubkey;
 
-    const joined = agrees(mine, r.bytes, 'entry');
     // THE PLAYER'S CLAIM ON THE ENTRY'S LOCKS beside it (kanban #1897, #1938): what binds the stake and fee lock to this entry and no copy
     // (not waited on: it never throws, and the join's time is the player's - `lockClaimed` holds each seat's answer to come)
     this.lockClaimed = [];
@@ -832,7 +856,10 @@ export class Client {
     // the peers that took the entry are the `needed` seats of the round's stake lock, join goes on - a peer still answering lands in
     // `peerJoins` when it does, and the lock hand-off below asks every seat again until each took the lock. Without a stake lock (no
     // count to go by) every peer's bounded answer is waited for, as before.
-    await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity);
+    await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity, votes);
+    // A JOIN THREE SEATS REFUSE AND FEWER THAN THREE BEAR OUT IS NONE (kanban #7028): their reason is thrown
+    const against = votes.against();
+    if (against && !(await entryHeldAnywhere(mine, votes.seats.flatMap((s) => s.urls), { until: Date.now() + ENTRY_RELAYED_WAIT_MS, enough: votes.heldBy(true) }))) throw against;
 
     // AND THE STAKE LOCK GOES TO EVERY SIGNER NODE NOW THAT THE ENTRY IS THERE (§23.1
     // step 5, W1b). A signer node verifies it in the federation and only then counts
@@ -848,22 +875,38 @@ export class Client {
       // LOCK_HAND_MS passes. `lockHanding` is the whole of it, for a caller that wants to wait.
       this.lockHanding = this.#handLocksUntilTaken(mine);
     }
-    return joined;
+    await socket;
+    return mine;
   }
 
-  #joinPeers(needed) {
+  // THE PLAY SOCKET GOES WHERE THE HOME SEAT GOES (kanban #7028): the page opens it beside the join (connectFirst), so it is open, or opening,
+  // to the seat that was home. The run is not set yet (setRound follows the join), so that socket has carried nothing of it.
+  async #socketFollowsHome() {
+    if (this.connectingSock) return this.connectingSock.close();   // connect() carries the same attempt to the new seat
+    const old = this.sock;
+    if (!old) return;
+    this.sock = null;
+    for (const w of this.said.splice(0)) w(`${CLOSED}the home seat changed`);
+    old.close();
+    const again = this.connectFirst().then(() => { if (this.watchingWhat) this.watch(this.watchingWhat.round, this.watchingWhat.entry); }).catch(() => {});   // asked for while it was opening
+    await Promise.race([again, this.sleep(HOME_SOCKET_WAIT_MS)]);
+  }
+
+  #joinPeers(needed, votes) {
     const peers = this.peers;
     const joins = peers.map((base) => ({ base, ok: false, why: 'no answer yet', pending: true }));
     this.peerJoins = joins;
     if (!peers.length) return Promise.resolve(joins);
     return new Promise((done) => {
-      let answered = 0, took = 1;   // the home seat took it
-      peers.forEach((base, i) => this.joinOn(base).then((j) => {
+      let answered = 0, took = 1, timer = null;   // the home seat took it
+      peers.forEach((base, i) => this.joinOn(base, votes.ask(base, 1)).then((j) => {
         joins[i] = j;
         answered++;
         if (j.ok) took++;
-        if (answered === peers.length || took >= needed) done(joins);
+        if (answered === peers.length || (votes.full ? votes.of(TOOK).length : took) >= needed) { clearTimeout(timer); done(joins); }
       }));
+      // a seat that keeps saying it is not ready is asked again for longer than this (postEntry's tries)
+      timer = setTimeout(done, ENTRY_ANSWER_MS, joins);
     });
   }
 
@@ -1026,15 +1069,21 @@ export class Client {
     });
   }
 
-  /** Signer nodes this client's entry on one other committee node. */
-  async joinOn(base) {
+  /** The entry to one seat: its answer, or a throw; a 201 that is not this entry's id is no answer (kanban #7028). */
+  async #postTo(seat, entry, tries) {
+    const a = await postEntry(`${seat}/entry`, encodeEntryContract(entry), { headers: this.entryProofHeaders || null, tries });   // with its proof (#3824)
+    return agrees(entryId(entry), a.bytes, 'entry');
+  }
+
+  /** Signer nodes this client's entry on one other committee node; `posted`: its post already under way (EntryVotes). */
+  async joinOn(base, posted = null) {
     try {
-      const p = await entryAnswered((...a) => fetch(...a), `${base}/entry`, encodeEntryContract(this.joinedEntry), ENTRY_ANSWER_MS, this.entryProofHeaders || null);   // bounded (kanban #3596); with its proof (#3824)
+      await (posted || this.#postTo(base, this.joinedEntry, 1));   // bounded (kanban #3596)
       // and the player's claim on its locks (kanban #1897, #1938)
-      if (p.status === 201 && this.stakeLock && typeof this.stakeLock.claimFor === 'function')
+      if (this.stakeLock && typeof this.stakeLock.claimFor === 'function')
         (this.lockClaimed = this.lockClaimed || []).push(postLockClaim({ node: base, entryId: entryId(this.joinedEntry), claimFor: this.stakeLock.claimFor }));
-      return { base, ok: p.status === 201, why: p.status === 201 ? null : entryWords(p.bytes) };
-    } catch (e) { return { base, ok: false, why: e.message }; }
+      return { base, ok: true, why: null };
+    } catch (e) { return { base, ok: false, why: String(e.message).replace(/^the node refused the entry: /, '') }; }
   }
 
   /**
@@ -1308,7 +1357,14 @@ export class Client {
    */
   connect() {
     return new Promise((resolve, reject) => {
-      const sock = new WebSocket(`${this.base.replace(/^http/, 'ws')}/play`);
+      const base = this.base;
+      const sock = new WebSocket(`${base.replace(/^http/, 'ws')}/play`);
+      // THE HOME SEAT CHANGED WHILE THIS ONE WAS OPENING (kanban #7028): the same attempt goes to the new seat
+      const moved = () => {
+        if (base === this.base || this.connectingSock !== sock) return false;
+        this.connect().then(resolve, reject);
+        return true;
+      };
       // ONE ATTEMPT AT A TIME (kanban #2213): the newest connect() is the only socket that may become `this.sock`. An
       // attempt connectFirst gave up on (timed out before 'open') is closed by it through `connectingSock`, and if it opens
       // anyway it is closed at once - it never takes the place of the socket connectFirst answered with, so one socket
@@ -1318,7 +1374,7 @@ export class Client {
       // silently EMPTY rather than an error - measured: a 139-byte receipt
       // read back as a zero-length array and the reply was never understood.
       sock.binaryType = 'arraybuffer';
-      sock.addEventListener('error', (e) => reject(new Error(e.message || 'socket error')));
+      sock.addEventListener('error', (e) => { if (!moved()) reject(new Error(e.message || 'socket error')); });
       sock.addEventListener('message', (e) => {
         if (typeof e.data !== 'string') {
           const bytes = new Uint8Array(e.data);
@@ -1353,6 +1409,7 @@ export class Client {
       // name, or it would wait for one that can no longer arrive - a publish
       // that never settles stops the queue behind it for the rest of the run.
       sock.addEventListener('close', () => {
+        if (moved()) return;
         if (this.ended) return;                         // the run is over, not dropped
         if (this.sock !== sock) return;                 // already replaced
         this.sock = null;
@@ -1392,7 +1449,7 @@ export class Client {
         // The attempt that has not opened is not `this.sock`: close it too, or it opens later beside the next (kanban #2213).
         if (this.connectingSock) { const sk = this.connectingSock; this.connectingSock = null; try { sk.close(); } catch { /* gone */ } }
         backoff = backoff ? Math.min(backoff * 2, 8000) : 1000;
-        if (this.ended || now() + backoff >= untilMs) throw new Error(`${this.error} (${this.firstTries} tries)`);
+        if (this.ended || this.leftPage || now() + backoff >= untilMs) throw new Error(`${this.error} (${this.firstTries} tries)`);
         await this.sleep(backoff);
       }
     }
@@ -3437,6 +3494,7 @@ export class Client {
     this.stakeWatchStopped = true;
     this.leftPage = true;              // the page left: the final mark is not re-offered any more
     if (this.sock) this.sock.close();
+    if (this.connectingSock) { const s = this.connectingSock; this.connectingSock = null; s.close(); }
     for (const link of this.peerLinks.values()) if (link.sock) link.sock.close();
   }
 }

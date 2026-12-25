@@ -213,12 +213,13 @@ test('a series added to the file while the node runs is written on the next pass
   const first = seriesTemplate(base(nodes), k0 + 1);
   const second = seriesTemplate(base(nodes), k0 + 2);
   const answers = [null, () => { throw new Error('half-written file'); }, [first, second], null];
-  let asked = 0;
-  const seriesReload = () => { const a = answers[Math.min(asked++, answers.length - 1)]; return typeof a === 'function' ? a() : a; };
+  let asked = 0, before = null;
+  // the file with the second series comes once the list of before is read: a slow machine makes three passes sooner than that
+  const seriesReload = () => { if (asked === 2 && !before) return null; const a = answers[Math.min(asked++, answers.length - 1)]; return typeof a === 'function' ? a() : a; };
   const s = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, roundClock: () => NOW, series: [first], seriesEveryMs: 100, seriesReload });
   try {
     const ids = async () => (await (await fetch(`http://127.0.0.1:${s.port}/series`)).json()).series.map((x) => x.series);
-    const before = await ids();
+    before = await ids();
     for (let t = Date.now(); Date.now() - t < 5000 && asked < 4; await new Promise((r) => setTimeout(r, 100)));
     const after = await ids();
     console.log('  FACTS:', JSON.stringify({ before: before.map((x) => x.slice(0, 8)), after: after.map((x) => x.slice(0, 8)), asked }));

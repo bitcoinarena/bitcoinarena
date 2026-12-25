@@ -5,14 +5,12 @@
 // only for a booked row, puts the handed-out note back on the shelf at the next restart: the next player gets the same note.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, chmodSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const FED = '44'.repeat(32);
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 
@@ -33,13 +31,11 @@ console.log('{}');
   return { dir, pool, fake };
 }
 async function start({ dir, pool, fake }) {
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const child = spawn(process.execPath, [FAUCET], { stdio: 'ignore', env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_ECASH_POOL: pool,
-    FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '600', FAUCET_PAY_POLL_MS: '200' } });
-  for (let i = 0; i < 60; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
-  const ask = async (ip, body) => (await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': ip }, body: JSON.stringify(body) })).json();
-  const stop = () => new Promise((ok) => { child.once('exit', ok); child.kill(); });
+    FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '600', FAUCET_PAY_POLL_MS: '200' });
+  const ask = async (ip, body) => (await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': ip }, body: JSON.stringify(body) })).json();
+  const stop = () => child.close();
   return { ask, stop };
 }
 
