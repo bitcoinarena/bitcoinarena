@@ -58,7 +58,7 @@ export function roundsFollower(db, { name, columns, where = '', params = () => [
 }
 
 // the first one among the table's first rows; stops at it
-const AMONG_FIRST_ROWS = 'SELECT n FROM (SELECT rowid AS n, opened_ms FROM rounds ORDER BY rowid LIMIT ?) WHERE opened_ms > ? LIMIT 1';
+const AMONG_FIRST_ROWS = 'SELECT n FROM (SELECT rowid AS n, opened_ms FROM rounds ORDER BY rowid LIMIT ?) WHERE opened_ms > ? ORDER BY n LIMIT 1';
 // `+rowid`: from the rounds_by_opened index alone. A bare MIN(rowid) walks the table from its first row up to the answer (kanban #5530)
 const BY_OPENED_INDEX = 'SELECT MIN(+rowid) AS n FROM rounds WHERE opened_ms > ?';
 
