@@ -12,7 +12,7 @@ import { Roster } from '../src/roster.js';
 import { PriceFeed } from '../src/price-feed.js';
 import { openStore } from '../src/store.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
-import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH, NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
+import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH, NEXTBLOCK_GAME_ID, NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
@@ -109,6 +109,13 @@ test('a round this store closed is taken out of the kept open list, a new one ap
   round.openList.askedMs = 0;
   assert.deepEqual(round.openHeld().map((id) => round.hexOf(id)), [ids[2], new Uint8Array(roundId(c))].map((id) => round.hexOf(id)));
   assert.ok(asked.some((q) => /WHERE state = \? ORDER BY opened_ms/.test(q)), 'the full read');
+});
+
+test('a round this store opens is on the kept open list at the next ask, not after the time the list is kept', () => {
+  const round = new Round(openStore(':memory:'), () => 1790600000000, { plugins: [NEXTBLOCK] }), first = round.open(contractAt(1790600000000));
+  assert.deepEqual(round.openHeld().map((id) => round.hexOf(id)), [round.hexOf(first)]);
+  const second = round.open(contractAt(1790600600000));
+  assert.deepEqual(round.openHeld().map((id) => round.hexOf(id)), [first, second].map((id) => round.hexOf(id)));
 });
 
 // kanban #5233: the lock-set plan and the day level's beat take the kept list, so it must be the table's own open rows whatever happened to them
