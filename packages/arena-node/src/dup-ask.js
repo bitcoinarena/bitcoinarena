@@ -9,7 +9,7 @@
 // that starts within DUP_SOON_MS is asked again every minute; only the rest waits DUP_ASK_MS.
 
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
 export const DUP_SOON_MS = 6 * 3600000;
 export const DUP_SOON_ASK_MS = 60000;
@@ -72,11 +72,13 @@ export function dayDropWaits(rows) {
  * certificates were written or deleted since, listed by temp triggers (they see this connection's writes; no writer moves a row to another
  * round). A rowid would not find them: the prune frees rowids and a new certificate takes one again. A round's series is read once, at its first
  * certificate: none where the round is not stored by then, until a restart. Throws where there is no seating table yet.
+ * A series missing here can cost a seated posting for good, so every WHOLE_READ_MS all certificates are read again, whatever wrote them.
  */
-export function seatedSeries(db) {
+export const WHOLE_READ_MS = 3600000;
+export function seatedSeries(db, { clock = () => performance.now() } = {}) {
   const series = new Map();   // series id hex -> the certified rounds of it
   const held = new Map(), gone = new Map();   // round id hex -> its series id hex (null: none): certified now / no certificate any more
-  let readAll = false;
+  let watching = false, wholeAt = -Infinity;
   const seriesOf = (rid) => {
     try {
       const row = db.prepare('SELECT contract FROM rounds WHERE round_id = ?').get(rid);
@@ -95,13 +97,18 @@ export function seatedSeries(db) {
     if (n) series.set(sid, n); else series.delete(sid);
   };
   function read() {
-    if (!readAll) {
+    if (!watching) {
       db.exec('CREATE TEMP TABLE IF NOT EXISTS dup_certs_written (round_id BLOB)');
       for (const [ev, row] of [['INSERT', 'NEW'], ['DELETE', 'OLD']]) {
         db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS dup_certs_written_${ev.toLowerCase()} AFTER ${ev} ON main.seat_certs BEGIN INSERT INTO dup_certs_written (round_id) VALUES (${row}.round_id); END`);
       }
-      for (const r of db.prepare('SELECT DISTINCT round_id FROM seat_certs').iterate()) set(r.round_id, true);   // row by row: all of them at once took longer
-      readAll = true;
+      watching = true;
+    }
+    if (clock() - wholeAt >= WHOLE_READ_MS) {
+      const missing = new Set(held.keys());
+      for (const r of db.prepare('SELECT DISTINCT round_id FROM seat_certs').iterate()) { set(r.round_id, true); missing.delete(toHex(r.round_id)); }   // row by row: all of them at once took longer
+      for (const k of missing) set(fromHex(k), false);
+      wholeAt = clock();
     }
     const written = db.prepare('SELECT DISTINCT round_id FROM dup_certs_written').all();
     if (!written.length) return;
