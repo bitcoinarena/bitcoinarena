@@ -8041,7 +8041,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // when a sweep starts and again at most every UNUSED_USED_KEEP_MS; the marks made in between reach each pass through the store's
   // temp triggers (readUsedRounds), so a round marked during the sweep is never deleted
   const UNUSED_USED_KEEP_MS = 10 * 60000;
-  let unusedUsed = null, unusedReading = null;
+  let unusedUsed = null, unusedReading = null, unusedSweep = null;
   const unusedPass = () => {
     if (shuttingDown || process.env.ARENA_LEAN_PRUNE === '0' || Date.now() < unusedIdleUntil) return;
     // kanban #2905: READ IN SLICES, NOT IN ONE HOLD - one readUsedRounds held a live seat's loop 13.9 s (890,906 used ids), and such holds at a
@@ -8056,11 +8056,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       return;
     }
     try {
-      const r = pruneUnusedRounds({ db, nowMs: Number(round.now()), afterRowid: unusedAfter, batch: UNUSED_PASS, maxMs: UNUSED_PASS_MS, used: unusedUsed,
+      const r = pruneUnusedRounds({ db, nowMs: Number(round.now()), afterRowid: unusedAfter, batch: UNUSED_PASS, maxMs: UNUSED_PASS_MS, used: unusedUsed, sweep: unusedSweep,
         contractOf: (rid) => round.contractOf(new Uint8Array(rid)),
         onDeleted: (rid) => { round.forget(new Uint8Array(rid)); if (seating && seating.forget) seating.forget(toHex(new Uint8Array(rid))); } });
       unusedTally.deleted += r.deleted; unusedTally.rows += r.rows; unusedTally.passes += 1; unusedTally.lastAtMs = Date.now();
-      unusedAfter = r.done ? 0 : r.lastRowid; unusedUsed = r.done ? null : r.used;
+      unusedAfter = r.done ? 0 : r.lastRowid; unusedUsed = r.done ? null : r.used; unusedSweep = r.done ? null : r.sweep;
       if (r.done) { unusedIdleUntil = Date.now() + PRUNE_EVERY_MS; unusedTally.caughtUpAtMs = Date.now();
         console.log(`[lean] unused rounds: ${unusedTally.deleted} deleted (${unusedTally.rows} rows) in ${unusedTally.passes} passes; next look in an hour`); }
     } catch (e) { console.error(`[lean] unused rounds: ${e.message}`); }

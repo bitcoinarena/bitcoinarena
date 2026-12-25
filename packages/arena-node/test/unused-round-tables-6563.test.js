@@ -12,8 +12,9 @@ import { heartbeatAgent } from '../src/heartbeat-agent.js';
 import { presenceBook } from '../src/presence-book.js';
 import { stallBook } from '../src/stall-book.js';
 import { pruneUnusedRounds, readUsedRounds, readUsedRoundsSliced, usedMarkerTables, unusedRoundGoesAt, COMMITTEE_TABLES, ROUND_INDEX_TABLES,
-  TRANSCRIPT_TABLES, MARK_WHEN, WITNESS_KEEP_MS, STALL_WITNESS_KEEP_MS, USED_PAGE } from '../src/transcript-prune.js';
+  TRANSCRIPT_TABLES, MARK_WHEN, UNUSED_KEEP_MS, STALL_UNUSED_KEEP_MS, USED_PAGE } from '../src/transcript-prune.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
+import { encodeSeatingCertificate } from '../../arena-protocol/src/seating.js';
 import { headToHeadResults } from '../../arena-protocol/src/head-to-head.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
@@ -111,19 +112,67 @@ test('a round nobody entered goes with every row of the tables that mark nothing
   const a = addRound(db, unused), b = addRound(db, used);
   for (const put of Object.values(PUT)) { put(db, a); put(db, b); }
   enter(db, b);
-  assert.equal(pruneUnusedRounds({ db, nowMs: goesAt(used) + STALL_WITNESS_KEEP_MS }).deleted, 1);
+  assert.equal(pruneUnusedRounds({ db, nowMs: goesAt(used) }).deleted, 1);
   for (const t of ['rounds', 'signer_nodes', ...Object.keys(PUT)]) assert.deepEqual([t, countOf(db, t, a), countOf(db, t, b)], [t, 0, 1]);
 });
 
-test('a round this seat witnessed stays while a census claim can name it, and no longer; the others go when they went before', () => {
-  for (const [network, keep] of [[NETWORK_ID_TESTNET4, WITNESS_KEEP_MS], [null, STALL_WITNESS_KEEP_MS]])
-    for (const t of Object.keys(PUT)) {
+test('an unused round stays while a census claim can name it, and no longer, whether or not this seat has a row about it', () => {
+  for (const [network, keep] of [[NETWORK_ID_TESTNET4, UNUSED_KEEP_MS], [null, STALL_UNUSED_KEEP_MS]])
+    for (const t of [null, ...Object.keys(PUT)]) {
       const db = seatStore(), c = contractOn(network, 1), rid = addRound(db, c);
-      PUT[t](db, rid);
-      const until = ['hosting_probes', 'presence_proofs'].includes(t) ? Number(roundEndMs(c)) + Number(c.objectionWindowMs) + keep : goesAt(c);
+      if (t) PUT[t](db, rid);
+      const until = Number(roundEndMs(c)) + Number(c.objectionWindowMs) + keep;
       assert.equal(pruneUnusedRounds({ db, nowMs: until - 1 }).deleted, 0, `${t}: held to the last millisecond`);
       assert.equal(pruneUnusedRounds({ db, nowMs: until }).deleted, 1, `${t}: gone at its time`);
     }
+});
+
+// A table (known-game.js tableAnchorOf): round i of one series, 8 s apart, seated by round 0 or by a check-in
+const tableRound = (i, series = 0x5e) => { const c = contractOn(NETWORK_ID_TESTNET4, 0);
+  return { ...c, gameId: Uint8Array.from(Buffer.from('a75f54fd4f978a29ab6d39d9ef85c7adbe0576614634c679ae33d3e1c06164ea', 'hex')), seriesId: new Uint8Array(32).fill(series), roundIndex: i,
+    nodes: [], startTimeMs: c.startTimeMs + BigInt(i) * 8000n, entryCloseMs: c.entryCloseMs + BigInt(i) * 8000n }; };
+const seat = (db, c, seated) => {
+  const rid = roundId(c);
+  db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(rid, 'settlement', encodeSeatingCertificate({ roundId: rid, role: 'settlement', seated,
+    signatures: seated.map((k) => ({ nodePubkey: k, signature: new Uint8Array(64) })) }));
+  if (c.roundIndex) db.prepare('INSERT INTO seat_reseats (round_id, role, anchor, idx) VALUES (?, ?, ?, ?)').run(rid, 'settlement', Buffer.from(roundId(tableRound(0))).toString('hex'), c.roundIndex);
+};
+// who seats a round, as a seat started on this store says it
+const seatedOn = (db, c) => seatingAgent({ round: { db, pubkey: KEYS[0], get: (r) => db.prepare('SELECT * FROM rounds WHERE round_id = ?').get(Buffer.from(r)) || null }, roster: [], sign: () => new Uint8Array(64), verify: () => true })
+  .seatedFor(roundId(tableRound(0)), 'settlement', roundId(c));
+
+test('a table\'s seating stays with an entered round of the table: its first round and its check-in, not its other unused rounds', () => {
+  const db = seatStore(), rounds = [0, 1, 3, 200, 201, 205, 300].map((i) => tableRound(i)), [first, plain, played, checkIn, , late, last] = rounds;
+  const rids = rounds.map((c) => addRound(db, c));
+  seat(db, first, KEYS.slice(0, 5)); seat(db, checkIn, KEYS.slice(2, 7)); seat(db, last, KEYS.slice(1, 6));
+  enter(db, rids[rounds.indexOf(played)]); enter(db, rids[rounds.indexOf(late)]);
+  const seatedAt = () => [played, late].map((c) => seatedOn(db, c)), before = seatedAt();
+  assert.deepEqual(before.map((s) => s && s.length), [5, 5]); assert.notDeepEqual(before[0], before[1]);
+  for (const days of [0, 2, 400]) pruneUnusedRounds({ db, nowMs: goesAt(last) + days * 86400000 });
+  assert.deepEqual(rids.map((r) => countOf(db, 'rounds', r)), [1, 0, 1, 1, 0, 1, 0]);
+  assert.deepEqual(seatedAt(), before, 'the entered rounds are seated as they were');
+  assert.equal(countOf(db, 'rounds', roundId(plain)), 0);
+});
+
+test('a table nobody entered goes whole: its other rounds at their time, its seating a day later', () => {
+  const db = seatStore(), a = tableRound(0), b = tableRound(7), due = goesAt(a) + 86400000, rids = [a, b].map((c) => addRound(db, c));
+  seat(db, a, KEYS.slice(0, 5));
+  pruneUnusedRounds({ db, nowMs: due - 1 });
+  assert.deepEqual(rids.map((r) => countOf(db, 'rounds', r)), [1, 0]);
+  assert.equal(pruneUnusedRounds({ db, nowMs: due, afterRowid: 0, batch: 1 }).done, false, 'not before the sweep has seen every round');
+  assert.equal(countOf(db, 'rounds', rids[0]), 1);
+  assert.equal(pruneUnusedRounds({ db, nowMs: due }).deleted, 1);
+});
+
+test('a sweep that has not seen a table\'s later round used does not delete its seating', () => {
+  // the later round is looked at before its time, entered after that, and the first round is past its own time when the sweep comes to it
+  const db = seatStore(), a = tableRound(0), b = tableRound(7), late = goesAt(a) + 86400000, rb = addRound(db, b), ra = addRound(db, a);
+  const p = pruneUnusedRounds({ db, nowMs: goesAt(b) - 1, batch: 1 });
+  enter(db, rb);
+  pruneUnusedRounds({ db, nowMs: late, afterRowid: p.lastRowid, used: p.used, sweep: p.sweep });
+  assert.equal(countOf(db, 'rounds', ra), 1);
+  pruneUnusedRounds({ db, nowMs: late, afterRowid: p.lastRowid });
+  assert.equal(countOf(db, 'rounds', ra), 1, 'nor a pass from the middle that was given no sweep');
 });
 
 test('a decision that names an entry marks its round, also one written or changed after the used ids were read', async () => {
@@ -158,16 +207,24 @@ test('a store full of decisions that mark nothing is read a page a call, the loo
 test('a pass stops once its time is up, and the next one goes on from there: every unused round goes, the entered one stays', () => {
   const db = seatStore(), cs = Array.from({ length: 7 }, (_, n) => contractOn(null, n + 1)), rids = cs.map((c) => addRound(db, c));
   enter(db, rids[3]);
-  let now = 0, after = 0, used = null; const passes = [];
-  for (let p; !(p && p.done) && passes.length < 10; after = p.lastRowid, used = p.used) {
-    p = pruneUnusedRounds({ db, nowMs: goesAt(cs[6]), afterRowid: after, batch: 100, used, maxMs: 2, clock: () => now, onDeleted: () => { now += 1; } });
+  let now = 0, after = 0, used = null, sweep = null; const passes = [];
+  for (let p; !(p && p.done) && passes.length < 10; after = p.lastRowid, used = p.used, sweep = p.sweep) {
+    p = pruneUnusedRounds({ db, nowMs: goesAt(cs[6]), afterRowid: after, batch: 100, used, sweep, maxMs: 2, clock: () => now, onDeleted: () => { now += 1; } });
     passes.push([p.deleted, p.looked, p.done]);
   }
   assert.deepEqual(passes, [[2, 2, false], [2, 3, false], [2, 2, true]]);
   assert.deepEqual(rids.map((r) => countOf(db, 'rounds', r)), [0, 0, 0, 1, 0, 0, 0]);
   const late = pruneUnusedRounds({ db, nowMs: 0, batch: 100, maxMs: 0, clock: () => (now += 1) });
   assert.equal(late.looked, 1, 'a pass that starts late still looks at one round');
-  assert.match(readFileSync(new URL('../src/server.js', import.meta.url), 'utf8'), /pruneUnusedRounds\(\{ db,[^;]*maxMs: UNUSED_PASS_MS/, 'the seat gives its pass a time');
+  assert.match(readFileSync(new URL('../src/server.js', import.meta.url), 'utf8'), /pruneUnusedRounds\(\{ db,[^;]*maxMs: UNUSED_PASS_MS, used: unusedUsed, sweep: unusedSweep,/, 'the seat gives its pass a time and what the sweep saw');
+});
+
+test('a slow read before the first round takes nothing from the pass: its rounds are looked at', () => {
+  const db = seatStore(), cs = [1, 2, 3].map((n) => contractOn(null, n)), prepare = db.prepare.bind(db);
+  for (const c of cs) addRound(db, c);
+  let now = 0;
+  db.prepare = (sql) => { now += 1000; return prepare(sql); };
+  assert.deepEqual([pruneUnusedRounds({ db, nowMs: goesAt(cs[2]), maxMs: 50, clock: () => now })].map((p) => [p.looked, p.deleted]), [[3, 3]]);
 });
 
 test('the prune deletes by an index in every table it deletes from', () => {

@@ -46,8 +46,8 @@ test('the prune deletes only the rounds whose window ended, from ticks, batches 
 // any row in a table outside that set, an entry or an equivocation proof alike - and a future one stay; passes go in batches.
 test('unused rounds past their time go with every committee and seating row; used and future rounds stay; batches resume', async () => {
   const { pruneUnusedRounds, unusedRoundGoesAt, usedMarkerTables, COMMITTEE_TABLES } = await import('../src/transcript-prune.js');
-  assert.equal(unusedRoundGoesAt({ objectionWindowMs: 600000n, rules: { claimWindowDays: 1 } }, 1000), 1000 + 600000 + DAY_MS);
-  assert.equal(unusedRoundGoesAt({ objectionWindowMs: 600000n }, 1000), 1000 + 600000 + DAY_MS, 'no claim window named: a day');
+  assert.equal(unusedRoundGoesAt({ objectionWindowMs: 600000n, rules: { claimWindowDays: 5 } }, 1000), 1000 + 600000 + 5 * DAY_MS);
+  assert.equal(unusedRoundGoesAt({ objectionWindowMs: 600000n }, 1000), 1000 + 600000 + 3 * DAY_MS, 'no claim window named: as long as a census claim can name it (kanban #6563)');
   const db = openStore(':memory:');
   db.exec(`CREATE TABLE IF NOT EXISTS seat_presents (round_id BLOB, role TEXT, node TEXT, bytes BLOB);
     CREATE TABLE IF NOT EXISTS seat_sigs (round_id BLOB, role TEXT, seating TEXT, node TEXT, signature BLOB);

@@ -14,10 +14,10 @@ test('after the sliced read is in, the next unused-round pass prunes and the swe
   let reads = 0; const prunes = [];
   const readUsedRoundsSliced = async () => { reads += 1; return { ids: new Set(), tables: '', builtMs: Date.now() }; };
   const pruneUnusedRounds = ({ afterRowid, used }) => { prunes.push(afterRowid); return { deleted: 0, rows: 1000, done: prunes.length >= 3, lastRowid: afterRowid + 1000, used }; };
-  const make = new Function('readUsedRoundsSliced', 'pruneUnusedRounds', 'db', 'round', 'seating', 'toHex', 'PRUNE_EVERY_MS', 'UNUSED_PASS', 'shuttingDown', 'process',
+  const make = new Function('readUsedRoundsSliced', 'pruneUnusedRounds', 'db', 'round', 'seating', 'toHex', 'PRUNE_EVERY_MS', 'UNUSED_PASS', 'UNUSED_PASS_MS', 'shuttingDown', 'process',
     `${body}; return { pass: unusedPass, after: () => unusedAfter };`);
   const env = { env: { ARENA_UNUSED_FIRST_MS: '0' } };
-  const { pass, after } = make(readUsedRoundsSliced, pruneUnusedRounds, {}, { now: () => 0n, contractOf: () => null, forget: () => {} }, null, (x) => x, 3600000, 1000, false, env);
+  const { pass, after } = make(readUsedRoundsSliced, pruneUnusedRounds, {}, { now: () => 0n, contractOf: () => null, forget: () => {} }, null, (x) => x, 3600000, 1000, 50, false, env);
   for (let k = 0; k < 6; k++) { pass(); await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); }
   assert.ok(prunes.length >= 3, `the pass prunes once the read is in (${prunes.length} prunes, ${reads} reads)`);
   assert.equal(reads, 1, 'one read for the sweep, not one per pass');
