@@ -1,6 +1,6 @@
 # Which of two complete seatings stands
 
-Kanban #6477, ruled 2026-12-23. Mirrors commit `14986a8f48`; all scenarios run on 2026-12-24. `COVERS` names the mirrored code.
+Kanban #6477, ruled 2026-12-23. Mirrors commit `cf59a42217`; all scenarios run on 2026-12-25. `COVERS` names the mirrored code.
 
 Two seatings E and L of one round are both complete. Members of both may have signed again, bound to a step from one to the other. The one more than
 half of the members both seat stepped to stands; with no such majority, or one each way, the draw's order or the lower list hash decides
