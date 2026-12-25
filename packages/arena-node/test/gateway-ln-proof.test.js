@@ -10,6 +10,9 @@ import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { signGatewayClaim, checkGatewayClaim, gatewayClaimHash, checkGatewayLnProof, gatewayLnProofMessage, lightningMessageDigest, lightningSigned,
   zbase32Encode, zbase32Decode, gatewayLnProofRequired, GATEWAY_LN_PROOF_FROM, gatewayLnProofRequiredAt } from '../../arena-protocol/src/gateway-claim.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const recover = (sig64, bit, digest) => secp256k1.recoverPublicKey(Uint8Array.from([bit, ...sig64]), digest, { prehash: false });

@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { resolve, dirname } from 'node:path';
 import { nodeState, defaultHome } from '../src/state.js';
 import { createCustodyAgent } from '../src/custody-agent.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+// THE TAG SWITCH'S NETWORK (kanban #5012): an installer's node runs testnet4 (state.js, wizard.js), and the claims its agent signs follow its point
+setTagNetwork('testnet4');
 const args = process.argv.slice(2);
 const i = args.indexOf('--home');
 const home = resolve(i >= 0 ? args[i + 1] : defaultHome());

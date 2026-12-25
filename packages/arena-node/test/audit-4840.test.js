@@ -12,6 +12,8 @@ import { readSeatedGateways } from '../src/seated-gateways.js';
 import { signGatewayClaim } from '../../arena-protocol/src/gateway-claim.js';
 import { payoutGateway, sendPlanStands } from '../../arena-protocol/src/winnings-send.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const fid = 'f0'.repeat(32);
 const keys = [1, 2, 3].map((n) => { const secret = new Uint8Array(32).fill(n); return { secret, hex: toHex(schnorr.getPublicKey(secret)) }; });
