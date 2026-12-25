@@ -672,6 +672,12 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   const claimsHeld = (most = 200) => db.prepare('SELECT root, claim FROM absent_claims ORDER BY kept_ms DESC LIMIT ?').all(most)
     .map((r) => { try { return { root: r.root, claim: JSON.parse(r.claim) }; } catch { return null; } }).filter(Boolean);
   const parsed = (r) => { try { return JSON.parse(r.claim); } catch { return null; } };
+  // WHETHER ANY CLAIM HELD NAMES THE WATCHED KEY: standClaim and keepClaim write every row claimFor reads, so the two tables are searched once
+  // and each write says so itself. It only turns true: after a dropped offer the walk runs and finds nothing. The whole `node` field is
+  // searched for - a certificate inside a claim holds the keys of seats no claim names.
+  let watched = null, watchedNamed = false;
+  const nodeField = (key) => `"node":"${key}"`;
+  const noteNamed = (text) => { if (watched !== null && !watchedNamed && text.includes(nodeField(watched))) watchedNamed = true; };
   /** The claim for a census root (hex): the one that stood here, else the newest offered - { claims, certs } - or null. */
   const claimFor = (rootHex) => {
     const root = String(rootHex).toLowerCase();
@@ -707,7 +713,9 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   const standClaim = (rootHex, claim) => {
     const root = String(rootHex).toLowerCase();
     if (!HEX64.test(root) || !claim || !Array.isArray(claim.claims)) return false;
-    db.prepare('INSERT OR REPLACE INTO absent_claims (root, claim, kept_ms) VALUES (?, ?, ?)').run(root, JSON.stringify(claim), Date.now());
+    const text = JSON.stringify(claim);
+    db.prepare('INSERT OR REPLACE INTO absent_claims (root, claim, kept_ms) VALUES (?, ?, ?)').run(root, text, Date.now());
+    noteNamed(text);
     return true;
   };
   /**
@@ -798,6 +806,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     if (!held && db.prepare('SELECT COUNT(*) AS n FROM absent_offers WHERE root = ?').get(root).n >= OFFERS_PER_ROOT)
       return { ok: false, full: true, root, kept, why: `${OFFERS_PER_ROOT} offers are held for that root; a later one does not replace them` };
     db.prepare('INSERT OR IGNORE INTO absent_offers (root, digest, claim, kept_ms, size) VALUES (?, ?, ?, ?, ?)').run(root, digest, text, Date.now(), text.length);
+    noteNamed(text);
     // kanban #4576: the bound across roots - past OFFERS_MOST rows or OFFERS_BYTES_MOST bytes the oldest go
     // ONLY OFFERS FOR ROOTS NO HELD ROUND NAMES ARE PUSHED OUT (kanban #5388, audit wf1489 r41 census 1): the bound counted every root, so a
     // stranger posting 1024+ junk offers under invented roots pushed out the posting node's real claim for a live round's census root (the
@@ -821,6 +830,12 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   function roundsToReturn(me, nowMs, ahead = 60000n) {
     const now = BigInt(nowMs), meHex = String(me).toLowerCase();
     const out = [];
+    // NO ROUND CAN NAME A KEY NO CLAIM NAMES: nothing to walk. The first call for a key walks whatever the tables hold, so the rounds stored
+    // before a start are read here as before; a round stored later is read by the first caller that needs it.
+    if (watched !== meHex) {
+      watchedNamed = !!db.prepare('SELECT 1 FROM absent_claims WHERE instr(claim, ?1) UNION ALL SELECT 1 FROM absent_offers WHERE instr(claim, ?1) LIMIT 1').get(nodeField(meHex));
+      watched = meHex;
+    } else if (!watchedNamed) return out;
     const w = { fromMs: now, toMs: now + ahead };
     for (const rid of roundsIn(w)) {
       const root = rootOf(rid);
