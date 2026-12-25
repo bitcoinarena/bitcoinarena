@@ -21,6 +21,7 @@ import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { tweakPoint } from '../src/curve.js';
 import { SLASH_CLOSE_SEC } from '../src/slash-held-run.js';
 import { createSlashRelease } from '../src/slash-release-run.js';
+import { startedIn } from '../src/slash-starts.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const person = (n) => { const secret = taggedHash('ARENA/test/ReleaseRun', Uint8Array.from([n])); return { secret, key: schnorr.getPublicKey(secret), hex: toHex(schnorr.getPublicKey(secret)) }; };
@@ -129,7 +130,7 @@ test('a fallback carries the same OP_RETURN fields and a table of the same forma
 
 // ---- THE RUN: eight panel members, each with its own store, reading each other at their doors ----
 function world({ lossesOk = true, federationsOf = async () => federations, tip = () => START_HEIGHT + 1, cut = () => false, serve = (k, body) => body, handles = undefined, logs = null,
-  portOf = null, hang = () => false, txOut = undefined, chainTimeAt = null, strangers = new Map() } = {}) {
+  portOf = null, hang = () => false, txOut = undefined, chainTimeAt = null, strangers = new Map(), rules = contract, steppedOut = false, feeCoinRead = true, prevoutsOf = undefined } = {}) {
   let lossReads = 0;
   const members = [...A, ...B];
   const runs = new Map();
@@ -147,12 +148,16 @@ function world({ lossesOk = true, federationsOf = async () => federations, tip =
     if (u.pathname === '/slash-pegin') { try { return answer(await run.ownPegIn(u.searchParams.get('start'), u.searchParams.get('federation'), u.searchParams.get('use') || 'players')); } catch (e) { return answer({ why: e.message }, 409); } }
     return answer({}, 404);
   };
-  const entries = [{ pubkey: accused.key, txid: bond.txid, vout: bond.vout, bondSats: String(BOND), script: fromHex(`5120${'74'.repeat(32)}`), hold: { txid: toHex(startTxid), vout: 0, height: START_HEIGHT },
-    advert: { bondScriptTemplateVersion: 3, censusKey: census.key, ownerPubkey: accused.key, bondMaturityHeight: MATURITY } },
+  const started = { pubkey: accused.key, txid: bond.txid, vout: bond.vout, bondSats: String(BOND), script: fromHex(`5120${'74'.repeat(32)}`), hold: { txid: toHex(startTxid), vout: 0, height: START_HEIGHT },
+    advert: { bondScriptTemplateVersion: 3, censusKey: census.key, ownerPubkey: accused.key, bondMaturityHeight: MATURITY } };
+  // `steppedOut`: the accused's newest advertisement says serving = false, so the census at the tip leaves its node out and the started bond is among what it left out (main.js censusStartedAt)
+  const entries = [...(steppedOut ? [] : [started]),
   ...members.map((p) => ({ pubkey: p.key, txid: b32(1), vout: 0, bondSats: String(BOND), advert: { bondScriptTemplateVersion: 3, censusKey: census.key, ownerPubkey: accused.key, bondMaturityHeight: MATURITY } })),
   ...[...strangers.keys()].map((hex) => ({ pubkey: fromHex(hex), txid: b32(1), vout: 0, bondSats: String(BOND), advert: {} }))];
   const feeFunding = serializeSpend({ version: 2, locktime: 0, inputs: [{ txid: b32(9), vout: 0, sequence: 0 }], outputs: [{ value: 700n, script: feeCoin.script }], witnesses: [[new Uint8Array(64)]] });
-  const rawTx = async (txid) => (txid === startHex ? startRaw : txid === toHex([...feeCoin.txid].reverse()) ? feeFunding : null);
+  // `feeCoinRead` false: the seat's node has no transaction index and the fee coin is older than the blocks it reads for one; `prevoutsOf` what the start's own block says its inputs spent
+  const rawTx = async (txid) => (txid === startHex ? startRaw : feeCoinRead && txid === toHex([...feeCoin.txid].reverse()) ? feeFunding : null);
+  const spentByStart = async () => [{ value: BOND, script: started.script }, parseTransaction(feeFunding).outputs[0]];
   // EACH SEAT'S STORE OUTLIVES ITS RUN: `restart(k)` makes seat k's run again on the same store, as a stopped seat comes back (kanban #1192)
   const dbs = new Map(members.map((p) => [p.hex, new DatabaseSync(':memory:')]));
   const make = (p) => {
@@ -163,7 +168,8 @@ function world({ lossesOk = true, federationsOf = async () => federations, tip =
     if (portOf) Object.assign(port, portOf(p, port, paid));
     runs.set(p.hex, createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db: dbs.get(p.hex), tweakPoint,
       tipHeight: async () => tip(), entriesAtTip: async () => entries, rawTx, unspent: async () => true, txOut, chainTimeAt,
-      fetchProof: async () => proofBytes, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'X' } }), { read: () => ({ ok: true, roundId, contract }) }),
+      ...(steppedOut ? { startedAtTip: async () => startedIn({ entries, excluded: [{ ...started, step: 'update', why: 'the newest update of that node says serving = false' }] }) } : {}), ...(prevoutsOf ? { prevoutsOf: prevoutsOf === true ? spentByStart : prevoutsOf } : {}),
+      fetchProof: async () => proofBytes, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'X' } }), { read: () => ({ ok: true, roundId, contract: rules }) }),
       panelsOf: () => ({ ok: true, ...panels }), ...(handles ? { handles } : {}), ...(logs ? { log: (l) => logs.push(l) } : {}), lossesFor: async () => (lossReads++, (typeof lossesOk === 'function' ? lossesOk(p.hex) : lossesOk) ? { ok: true, losses: new Map([[player.hex, LOSS]]), entryIds: new Map([[player.hex, b32(0x31)]]) } : { ok: false, why: 'no seat answers' }),
       federations: federationsOf, portFor: async () => port, scriptOf: (address) => fromHex(`5120${toHex(taggedHash('ARENA/test/Address', new TextEncoder().encode(address)))}`),
       reserveKeyOf: async (fid) => reserveKey(fid), keepReserveRow: (row) => kept.push({ carrier: p.hex, row }), urlOf, send: async (hex) => { sent.push({ by: p.hex, hex }); if (hang(p.hex)) return new Promise(() => {}); return toHex([...parseTransaction(fromHex(hex)).txid].reverse()); }, fetchFn: fetchOf(p.hex) }));
@@ -209,6 +215,32 @@ test('eight panel members build one table, read each other\'s signatures, and th
   const before = w.paid.length;
   await w.runs.get(first).carry();
   assert.equal(w.paid.length, before, 'paid once');
+});
+
+/** The table every signer serves for the start after two passes of all eight, and the world they ran in. */
+async function releasedIn(how) {
+  const w = world(how);
+  for (let i = 0; i < 2; i++) for (const p of w.members) await w.runs.get(p.hex).pass();
+  const tables = w.members.map((p) => (w.runs.get(p.hex).served(startHex).release || {}).table);
+  return { w, tables };
+}
+
+test('#7187, the second half: a node that steps out after its start and stays out is released all the same, by the very table its signers build with the node in the census', async () => {
+  const stays = await releasedIn({}), out = await releasedIn({ steppedOut: true });
+  assert.ok(stays.tables[0]);
+  assert.deepEqual(out.tables, stays.tables, 'every signer, byte for byte the table of a node that stayed');
+  assert.ok(out.w.sent.length >= 1, 'and the release goes out');
+  assert.equal(new Set([...out.w.sent, ...stays.w.sent].map((x) => toHex(parseTransaction(fromHex(x.hex)).txid))).size, 1, 'one transaction, whoever sends it, and the one of a node that stayed');
+});
+
+test('a fee coin this seat cannot read by itself: off the start\'s own block the same table byte for byte, and with neither read no table and no signature, said once', async () => {
+  const indexed = await releasedIn({}), off = await releasedIn({ feeCoinRead: false, prevoutsOf: true });
+  assert.deepEqual(off.tables, indexed.tables, 'the fee rate off the block\'s record of what the start spent is the one off the coin\'s transaction');
+  assert.ok(off.w.sent.length >= 1);
+  const logs = [], none = await releasedIn({ feeCoinRead: false, prevoutsOf: async () => { throw new Error('no previous outputs'); }, logs });
+  assert.deepEqual([none.tables.filter(Boolean), none.w.sent], [[], []], 'no table is built on a fee rate this seat has not read');
+  for (const p of none.w.members) assert.deepEqual({ ...none.w.dbs.get(p.hex).prepare('SELECT height, round_id, rate FROM slash_holds WHERE start = ?').get(startHex) }, { height: START_HEIGHT, round_id: toHex(roundId), rate: null }, 'the start has its row, of its round');
+  assert.equal(logs.filter((l) => /cannot read what its fee input spent/.test(l)).length, none.w.members.length, 'each seat says it once');
 });
 
 test('#1129: a signer that has not read a standing federation\'s reserve key signs no table without its reserves\' row, and signs the full one once it has', async () => {
@@ -475,7 +507,7 @@ const heldTable = { networkId: NETWORK_ID_REGTEST, roundId, proofId: EARLIER.pro
   version: 2, counted: [], unsure: [], proofs: [], settled: true, heldSats: 990_000n, holdAll: false };
 const heldTableId = toHex(slashPayoutTableId(heldTable));
 const closingOutputs = encodeSlashEscrowOutputs({ version: 2, tableId: fromHex(heldTableId), loadHeight: 390, marginMsat: 0n, marginOff: 'reserves', outputs: [{ value: 980_000n, script: scriptOfKey(A[0].hex, fedA), pays: 'player_carrier' }],
-  closing: { first: null, proofs: [], entries: [{ entryId: b32(0x31), playerPubkey: player.key, lossMsat: 200_000_000n }] } });
+  closing: { first: null, offence: b32(0), proofs: [], proven: [], missing: [], entries: [{ entryId: b32(0x31), playerPubkey: player.key, lossMsat: 200_000_000n }] } });
 const putEarlier = (db, confirmed, closed = true) => {
   db.prepare('INSERT INTO slash_holds (start, height, round_id, proof_id, node, bond, seen_ms, census_key, rate) VALUES (?, ?, ?, ?, ?, ?, 0, ?, 2)').run(EARLIER.start, EARLIER.height, toHex(roundId), toHex(EARLIER.proofId), A[0].hex, 'b:1', census.hex);
   if (!confirmed) return;
@@ -492,6 +524,54 @@ test('kanban #6134: a later table pays nothing an earlier bond\'s closing pays: 
   for (; tip < at + 5; tip++) { const said = await seat.pass(); assert.ok(!seat.served(startHex).release, `${tip - at + 1} deep: no table yet (${said.map((r) => r.why).filter(Boolean).join()})`); }
   await seat.pass();
   assert.deepEqual(decodeSlashPayoutTable(fromHex(seat.served(startHex).release.table)).entries.map((e) => [toHex(e.playerPubkey), e.lossMsat]), [[player.hex, 100_000_000n]], '300,000 sat lost, 200,000 paid by the closing');
+});
+
+test('kanban #6134: what an earlier bond paid is taken off also once its row has gone and only its table and its closing are kept', async () => {
+  const w = world({ tip: () => START_HEIGHT + 10, txOut: async () => ({ confirmations: 1 }) });
+  for (const db of w.dbs.values()) {
+    putEarlier(db, true);
+    db.prepare('INSERT INTO slash_ended (start, height, round_id, proof_id, node) SELECT start, height, round_id, proof_id, node FROM slash_holds WHERE start = ?').run(EARLIER.start);
+    db.prepare('DELETE FROM slash_holds WHERE start = ?').run(EARLIER.start);
+  }
+  const seat = w.runs.get(A[0].hex);
+  await seat.pass();
+  assert.deepEqual(decodeSlashPayoutTable(fromHex(seat.served(startHex).release.table)).entries.map((e) => e.lossMsat), [100_000_000n]);
+});
+
+test('kanban #6134: in a round of 44 no table is built while an earlier hold, spent, may be of that round; one still unspent has paid nobody and holds nothing up', async () => {
+  for (const [version, spent, built] of [[44, true, false], [44, false, true], [42, true, true]]) {
+    const tip = START_HEIGHT + 1, w = world({ tip: () => tip, rules: { ...contract, protocolVersion: version }, txOut: async (txid) => (txid !== EARLIER.start ? { confirmations: 1 } : spent ? null : { confirmations: tip - EARLIER.height + 1 }) });
+    for (const db of w.dbs.values()) {
+      putEarlier(db, false);
+      db.prepare('UPDATE slash_holds SET round_id = NULL, spent_txid = ?, spent_height = ?, spent_table = ? WHERE start = ?').run(...(spent ? ['e4'.repeat(32), EARLIER.height + 2, 1] : [null, null, null]), EARLIER.start);
+    }
+    const seat = w.runs.get(A[0].hex), said = await seat.pass();
+    assert.equal(!!seat.served(startHex).release, built, `version ${version}, ${spent ? 'spent' : 'unspent'}: ${said.map((r) => r.why).filter(Boolean).join()}`);
+  }
+});
+
+test('kanban #6134: a carrier that pays on after the slash is over keeps its reserve row all the same', async () => {
+  const w = world(), first = A[0].hex, db = w.dbs.get(first);
+  for (let i = 0; i < 2; i++) for (const p of w.members) await w.runs.get(p.hex).pass();
+  db.exec("INSERT OR IGNORE INTO slash_tables (table_id, bytes) SELECT table_id, tbl FROM slash_spends WHERE path = 'release'");
+  db.prepare("INSERT OR IGNORE INTO slash_confirmed (start, path, table_id, txid, height) SELECT start, path, table_id, txid, ? FROM slash_spends WHERE path = 'release'").run(START_HEIGHT + 1);
+  db.exec('INSERT INTO slash_ended (start, height, round_id, proof_id, node) SELECT start, height, round_id, proof_id, node FROM slash_holds; DELETE FROM slash_holds');
+  await w.runs.get(first).carry();
+  assert.ok(w.kept.some((k) => k.carrier === first && k.row.item === 'slash' && toHex(k.row.roundId) === toHex(roundId)));
+});
+
+test('kanban #6243: an earlier bond whose start a reorg took back pays nothing: the later table pays the whole loss, and waits for no table of it', async () => {
+  const bondTxid = 'b7'.repeat(32); let tip = START_HEIGHT + 1, back = false;
+  const w = world({ tip: () => tip, txOut: async (txid) => (txid === EARLIER.start ? (back ? null : { confirmations: tip - EARLIER.height + 1 }) : txid === bondTxid && !back ? null : { confirmations: 1 }) });
+  for (const db of w.dbs.values()) { putEarlier(db, false); db.prepare('UPDATE slash_holds SET bond = ? WHERE start = ?').run(`${bondTxid}:1`, EARLIER.start); }
+  const seat = w.runs.get(A[0].hex), db = w.dbs.get(A[0].hex), row = () => db.prepare('SELECT height FROM slash_holds WHERE start = ?').get(EARLIER.start);
+  await seat.pass();
+  assert.ok(!seat.served(startHex).release, 'its start stands: what it pays is not known yet');
+  assert.equal(row().height, EARLIER.height);
+  back = true; tip++;
+  await seat.pass();
+  assert.equal(row(), undefined);
+  assert.deepEqual(decodeSlashPayoutTable(fromHex(seat.served(startHex).release.table)).entries.map((e) => e.lossMsat), [LOSS]);
 });
 
 test('kanban #6134: while an earlier bond\'s closing is only signed or in the mempool: a bond that started after that close gets no table, one that started before it does, and none past its return height', async () => {

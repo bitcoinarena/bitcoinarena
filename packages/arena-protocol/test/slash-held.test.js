@@ -23,9 +23,9 @@ import { serializeSpend, tapSighash } from '../src/bond-spend.js';
 import { parseTransaction } from '../src/tx.js';
 import { carrierEscrowPegInId } from '../src/census-key.js';
 import {
-  RELEASE_OFF_TABLE, SLASH_UNSURE_MAX, decodeSlashEscrowOutputs, decodeSlashPayoutTable, encodeSlashEscrowOutputs, encodeSlashPayoutTable, slashEscrowOutputsId, slashHoldsOnEscrowSpend, slashPayoutTableId,
+  RELEASE_OFF_TABLE, SLASH_UNSURE_MAX, closingPays, decodeSlashEscrowOutputs, decodeSlashPayoutTable, encodeSlashEscrowOutputs, encodeSlashPayoutTable, slashDistribution, slashEscrowOutputsId, slashHoldsOnEscrowSpend, slashOffenceId, slashPayoutTableId,
 } from '../src/slash.js';
-import { escrowSlices, escrowWitness, slashEscrowOutput, slashEscrowSpend } from '../src/slash-release.js';
+import { closingPaid, escrowSlices, escrowWitness, slashEscrowOutput, slashEscrowSpend } from '../src/slash-release.js';
 import { ENTRY_PROOF_MAX_FINALS, NO_RUN, PROVEN_BY_FINALS, PROVEN_BY_LOCK_SET, decodeSlashEntryProof, encodeSlashEntryProof, entryProofId, entryProofStands } from '../src/slash-entry-proof.js';
 import { tweakPoint } from '../../arena-node/src/curve.js';
 
@@ -42,7 +42,8 @@ const heldPart = { version: 2, counted: [{ entryId: b32(0xe1), runId: b32(0x71),
 const heldTable = { ...plain, ...heldPart };
 const HOLD_ALL = { ...heldTable, entries: [], counted: [], unsure: [], proofs: [], heldSats: 90_000n, holdAll: true };
 const outs = { tableId: b32(0x61), loadHeight: 700, marginMsat: 5n, marginOff: 'players', outputs: plain.outputs };
-const closing = { first: null, proofs: [b32(0xb1), b32(0xb2)], entries: [{ entryId: b32(0xe2), playerPubkey: b32(0xa2), lossMsat: 7n }] };
+const NO_ENTRY = { first: null, offence: b32(0x0f), proofs: [], proven: [], missing: [], entries: [] };
+const closing = { ...NO_ENTRY, proofs: [b32(0xb1), b32(0xb2)], proven: [{ entryId: b32(0xe2), runId: b32(0x72), read: 'finals' }], entries: [{ entryId: b32(0xe2), playerPubkey: b32(0xa2), lossMsat: 7n }] };
 
 test('version 1 tables and escrow outputs keep their bytes, and an object that names no version is one', () => {
   const v1 = encodeSlashPayoutTable(plain), h = (n, x) => x.toString(16).padStart(n, '0');
@@ -93,13 +94,44 @@ test('a version 2 table that contradicts itself is neither written nor read', ()
   assert.throws(() => decodeSlashPayoutTable(Uint8Array.of(3, ...bytes.subarray(1))), /version 1 or 2/);
 });
 
-test('an escrow spend names its closing: the first with its proofs, a later one with the first and no proof of its own', () => {
+test('an escrow spend names its closing: the first with its proofs and the entries they prove, a later one with the first and neither, or with what is missing and nobody paid', () => {
   const of = (c) => ({ version: 2, ...outs, closing: c });
-  for (const c of [null, closing, { ...closing, first: b32(0x77), proofs: [] }]) assert.deepEqual(decodeSlashEscrowOutputs(encodeSlashEscrowOutputs(of(c))), of(c));
+  const later = { ...closing, first: b32(0x77), proofs: [], proven: [] }, lost = { ...later, missing: [b32(0xe2)], entries: [] };
+  for (const c of [null, closing, later, lost]) assert.deepEqual(decodeSlashEscrowOutputs(encodeSlashEscrowOutputs(of(c))), of(c));
   assert.notEqual(toHex(slashEscrowOutputsId(of(null))), toHex(slashEscrowOutputsId(outs)));
-  assert.throws(() => encodeSlashEscrowOutputs(of({ ...closing, first: b32(0x77) })), /only the round's first closing names proofs/);
-  assert.throws(() => encodeSlashEscrowOutputs(of({ ...closing, entries: [closing.entries[0], closing.entries[0]] })), /not sorted/);
+  const h = (n, x) => x.toString(16).padStart(n, '0'), plainly = encodeSlashEscrowOutputs(of(null)), id = (n) => toHex(b32(n));
+  assert.equal(toHex(encodeSlashEscrowOutputs(of(closing)).subarray(plainly.length - 1)), `01${id(0)}${id(0x0f)}0002${id(0xb1)}${id(0xb2)}0001${id(0xe2)}${id(0x72)}0200000001${id(0xe2)}${id(0xa2)}${h(16, 7)}`, 'field by field');
+  const bad = (c, why) => assert.throws(() => encodeSlashEscrowOutputs(of(c)), why), [one] = closing.entries;
+  bad({ ...later, proofs: closing.proofs }, /only the round's first closing names proofs/);
+  bad({ ...later, proven: closing.proven }, /only the round's first closing names proofs/);
+  bad({ ...closing, missing: [b32(0xe2)] }, /first closing names no missing entry/);
+  bad({ ...lost, entries: closing.entries }, /names a missing entry pays no player/);
+  bad({ ...closing, entries: [one, { ...one, entryId: b32(0xe3) }] }, /names a player once/);
+  bad({ ...closing, entries: [{ ...one, entryId: b32(0xe3) }, { ...one, playerPubkey: b32(0xa3) }] }, /not sorted/);
+  bad({ ...closing, proven: [closing.proven[0], closing.proven[0]] }, /not sorted/);
   assert.throws(() => decodeSlashEscrowOutputs(Uint8Array.of(3, ...encodeSlashEscrowOutputs(outs).subarray(1))), /version 1 or 2/);
+});
+
+test('an offence has one id: its name, its player and the run or the claim it is about, each alone makes another', () => {
+  const x = { offence: 'REPLAY_CONTRADICTS', playerPubkey: b32(1), about: b32(2) }, id = (over = {}) => toHex(slashOffenceId({ ...x, ...over }));
+  assert.equal(id(), id());
+  const ids = [id(), id({ offence: 'AUDIT_CONTRADICTED' }), id({ playerPubkey: b32(2) }), id({ about: b32(3) }), id({ about: null }), id({ playerPubkey: null }), id({ playerPubkey: x.about, about: x.playerPubkey })];
+  assert.equal(new Set(ids).size, ids.length);
+  assert.equal(id({ about: null }), id({ about: b32(0) }), 'an offence about no run has zeros there');
+});
+
+test('what a closing pays: all it names where there is enough, their shares where there is not, the odd msat one each, and nobody with nothing', () => {
+  const e = (n, lossMsat) => ({ entryId: b32(0xe0 + n), playerPubkey: b32(0xa0 + n), lossMsat }), of = { ...NO_ENTRY, entries: [e(1, 100n), e(2, 200n), e(3, 1n)] };
+  const pays = (haveMsat) => closingPays({ closing: of, roundId: b32(0x51), haveMsat }).map((x) => x.lossMsat);
+  assert.deepEqual([pays(301n), pays(9_000n), pays(0n), pays(-5n)], [[100n, 200n, 1n], [100n, 200n, 1n], [], []]);
+  for (const have of [1n, 2n, 150n, 300n]) {
+    const got = closingPays({ closing: of, roundId: b32(0x51), haveMsat: have }), sum = got.reduce((a, x) => a + x.lossMsat, 0n);
+    assert.equal(sum, have, 'every msat there is, and no more');
+    assert.ok(got.every((x) => x.lossMsat <= of.entries.find((y) => y.entryId === x.entryId).lossMsat));
+  }
+  // THE SAME SHARES AS THE LOSS RULE GIVES, to the msat
+  const big = [e(1, 1_001n), e(2, 777n), e(3, 5_003n)], rule = slashDistribution({ escrowSats: 1n, roundId: b32(0x51), contract: { slashRemainder: 'SPLIT' }, losses: new Map(big.map((x) => [toHex(x.playerPubkey), x.lossMsat])) });
+  assert.deepEqual(closingPays({ closing: { ...of, entries: big }, roundId: b32(0x51), haveMsat: 1_000n }).map((x) => [toHex(x.playerPubkey), x.lossMsat]), [...rule.players]);
 });
 
 // ---- THE PROOFS OF AN ENTRY ----
@@ -179,7 +211,7 @@ const E1 = { entryId: b32(0xe1), playerPubkey: b32(0xa1), lossMsat: 1_000_000n }
 const tableOf = (over = {}) => ({ ...plain, ...heldPart, entries: [E1], outputs: [{ value: ESCROW, script: output.script, pays: 'escrow' }], heldSats: 150_000n, ...over });
 const v1Of = () => { const { version, counted, unsure, proofs, settled, heldSats, holdAll, ...t } = tableOf(); return t; };
 const inputs = (table, over = {}) => ({ path: 'release', escrow: { txid: b32(0x99), vout: 1, value: ESCROW }, output, table, tableId: slashPayoutTableId(table), loadHeight: 700, carriers, playersFederation: fedA, federations: ROOM, rate: 2n, panels, fallbackBlocks: 24, ...over });
-const first = (entries = [E2], over = {}) => ({ first: null, proofs: [b32(0xb1)], entriesFor: () => entries, ...over });
+const first = (entries = [E2], over = {}) => ({ ...NO_ENTRY, proofs: [b32(0xb1)], proven: [{ entryId: b32(0xe2), runId: b32(0x72), read: 'finals' }], entries, ...over });
 const paysOf = (b) => b.outputs.outputs.map((o) => [o.pays, o.value]);
 const total = (b, pays) => b.outputs.outputs.filter((o) => o.pays === pays).reduce((a, o) => a + o.value, 0n);
 const asSpend = (b, value) => ({ value, ...b.outputs });
@@ -203,7 +235,7 @@ test('the closing pays what its entries lost, beside what the table still owes, 
   assert.equal(total(b, 'reserves'), ESCROW - 102_000n - b.feeSats);
   assert.equal(total(b, 'escrow'), 0n);
   assert.equal(b.spend.tx.locktime, CLOSE - 1);
-  assert.deepEqual(b.outputs.closing, { first: null, proofs: [b32(0xb1)], entries: [E2] });
+  assert.deepEqual(b.outputs.closing, first());
   assert.deepEqual(decodeSlashEscrowOutputs(b.bytes), b.outputs);
   const { remaining, spends: [cut] } = escrowSlices({ table: tableOf(), spends: [asSpend(b, ESCROW)] });
   assert.deepEqual([remaining, cut.flatMap((c) => c.slices.map((x) => x.msat))], [[], [1_000_000n, 101_000_000n]]);
@@ -241,11 +273,19 @@ test('no readable loss: the closing pays nobody and the reserves take the rest; 
   assert.equal(slashEscrowSpend(inputs(hold, { escrow: { txid: b32(0x99), vout: 1, value: 700n }, closing: first([]), lockTime: CLOSE - 1 })).spent, true, 'an escrow that cannot pay its closing');
 });
 
-test('entriesFor is asked for what is left past the fee and the table\'s own debt, and again as the fee grows', () => {
-  const asked = [];
-  const b = ok(slashEscrowSpend(inputs(tableOf(), { closing: first([], { entriesFor: (sats) => { asked.push(sats); return [{ ...E2, lossMsat: sats * 1000n }]; } }), lockTime: CLOSE - 1 })));
-  assert.equal(asked.at(-1), ESCROW - 1_000n - b.feeSats);
-  assert.equal(total(b, 'player_carrier') + b.feeSats, ESCROW, 'a bond too small for its losses pays all it has past its fee');
+test('a bond too small for its losses names what is owed and pays all it has past its fee and its table; what it paid follows from its outputs', () => {
+  const E3 = { entryId: b32(0xe3), playerPubkey: b32(0xa3), lossMsat: 303_000_000n }, table = tableOf();
+  const b = ok(slashEscrowSpend(inputs(table, { closing: first([E2, E3]), lockTime: CLOSE - 1 }))), left = (ESCROW - 1_000n - b.feeSats) * 1000n;
+  assert.deepEqual(b.outputs.closing.entries, [E2, E3], 'the full amounts');
+  assert.equal(total(b, 'player_carrier') + b.feeSats, ESCROW);
+  const paid = closingPaid({ table, spends: [asSpend(b, ESCROW)] });
+  assert.deepEqual(paid, closingPays({ closing: first([E2, E3]), roundId: table.roundId, haveMsat: left }));
+  assert.equal(paid.reduce((a, e) => a + e.lossMsat, 0n), left);
+  assert.ok(paid[0].lossMsat - left / 4n <= 1n && paid[1].lossMsat - (left * 3n) / 4n <= 1n, 'pro rata');
+  const { spends: [cut], remaining } = escrowSlices({ table, spends: [asSpend(b, ESCROW)] });
+  assert.deepEqual(remaining, [], 'the escrow owes nobody the rest: a later bond does');
+  assert.equal(cut.flatMap((c) => c.slices).reduce((a, x) => a + x.msat, 0n), left + 1_000_000n);
+  assert.deepEqual([closingPaid({ table, spends: [] }), closingPaid({ table: v1Of(), spends: [asSpend(b, ESCROW)] })], [[], []]);
 });
 
 test('a version 1 escrow gets the version 1 spend whatever closing is asked', () => {
@@ -310,6 +350,12 @@ test('fraud rule: the closing pays its entries and leaves nothing held; one a bl
   guilty(judge(changed(b, [{ ...carrier, value: carrier.value + 1n }, { ...reserve, value: reserve.value - 1n }])), /to players/);
 });
 
+test('fraud rule: a closing that names more than its escrow has answers to its table; its reserves get nothing', () => {
+  const b = ok(slashEscrowSpend(inputs(tableOf(), { closing: first([{ ...E2, lossMsat: 900_000_000n }]), lockTime: CLOSE - 1 }))), [carrier] = b.outputs.outputs;
+  clean(judge(said(b)));
+  guilty(judge(changed(b, [{ ...carrier, value: carrier.value - 1_000n }, { value: 1_000n, script: p2tr(7), pays: 'reserves' }])), /to reserves/);
+});
+
 test('fraud rule: after the closing a spend answers to that closing\'s entries, a second closing is an offence', () => {
   const c = ok(slashEscrowSpend(inputs(tableOf(), { carriers: [], federations: [], closing: first(), lockTime: CLOSE - 1 })));
   const left = ESCROW - c.feeSats, next = inputs(tableOf(), { spends: [asSpend(c, ESCROW)], escrow: { txid: b32(0x98), vout: 1, value: left } });
@@ -317,13 +363,13 @@ test('fraud rule: after the closing a spend answers to that closing\'s entries, 
   clean(judge({ ...said(out), earlier: [said(c)] }));
   const [carrier, reserve] = out.outputs.outputs;
   guilty(judge({ ...changed(out, [{ ...carrier, value: carrier.value + 1n }, { ...reserve, value: reserve.value - 1n }]), earlier: [said(c)] }), /to players/);
-  guilty(judge({ ...changed(out, out.outputs.outputs, { closing: { first: null, proofs: [], entries: [] } }), earlier: [said(c)] }), /second closing/);
+  guilty(judge({ ...changed(out, out.outputs.outputs, { closing: NO_ENTRY }), earlier: [said(c)] }), /second closing/);
   // AN ACCUSER CANNOT HIDE THE CLOSING: another list than the one that spend committed to, or none of it
   assert.match(judge({ ...said(out), earlier: [{ ...said(c), said: { ...c.outputs, closing: null } }] }).why, /not that escrow's spends in their order/);
 });
 
 test('fraud rule: a closing of an escrow that holds nothing back is an offence, and its entries owe nobody', () => {
-  const table = tableOf({ heldSats: 0n }), b = ok(slashEscrowSpend(inputs(table))), none = { first: null, proofs: [], entries: [] };
+  const table = tableOf({ heldSats: 0n }), b = ok(slashEscrowSpend(inputs(table))), none = NO_ENTRY;
   clean(judge({ table, ...said(b) }));
   guilty(judge({ table, ...changed(b, b.outputs.outputs, { closing: none }) }), /holds nothing back/);
   const [carrier, reserve] = b.outputs.outputs, more = [{ ...carrier, value: carrier.value + 101_000n }, { ...reserve, value: reserve.value - 101_000n }];
@@ -339,5 +385,5 @@ test('fraud rule: a closing of an escrow that holds nothing back is an offence, 
 test('fraud rule: a version 1 escrow is judged as before, whatever its spend says of a closing', () => {
   const b = ok(slashEscrowSpend(inputs(v1Of())));
   clean(judge({ table: v1Of(), ...said(b) }));
-  clean(judge({ table: v1Of(), ...changed(b, b.outputs.outputs, { version: 2, closing: { first: null, proofs: [], entries: [E2] } }) }));
+  clean(judge({ table: v1Of(), ...changed(b, b.outputs.outputs, { version: 2, closing: { ...NO_ENTRY, entries: [E2] } }) }));
 });
