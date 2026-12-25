@@ -24,7 +24,7 @@ const verify = (s, m, k) => {
 };
 
 /**
- * dishonest: seat -> answer({ sig, relay, at, asker }) -> { sig, relay } as handed to `asker` at `at` ms after the close
+ * dishonest: seat -> answer({ sig, relay, presents, at, asker }) -> { sig, relay, presents (left away: its own) } as handed to `asker` at `at` ms after the close
  * down: seats that never run; cut(from, to, at): `from` does not reach `to`; agentOf(seat): the seat's build; onVerify(seat, signature, at): each signature a seat checks
  * censusOf(seat): { absent, stalled } node keys (hex), as that seat reads the round's census
  */
@@ -49,8 +49,8 @@ export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = 
     const j = JSON.parse(a.batchJsonOf(u.searchParams.get('rounds').split(',')));
     if (dishonest[to] && j.rounds[h]) {
       const r = j.rounds[h];
-      const said = dishonest[to]({ sig: r.sig[ROLE], relay: (r.relay || {})[ROLE] || [], at: net.at, asker: from });
-      j.rounds[h] = { ...r, sig: { [ROLE]: said.sig ?? null }, relay: { [ROLE]: said.relay ?? [] }, cert: {} };
+      const said = dishonest[to]({ sig: r.sig[ROLE], relay: (r.relay || {})[ROLE] || [], presents: r.presents, at: net.at, asker: from });
+      j.rounds[h] = { ...r, sig: { [ROLE]: said.sig ?? null }, relay: { [ROLE]: said.relay ?? [] }, presents: said.presents ?? r.presents, cert: {} };
     }
     return json(j);
   };
@@ -96,6 +96,20 @@ export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = 
       signature: signSeen({ roundId: rid, role: ROLE, seating: seatingId({ roundId: rid, role: ROLE, seated: of }), present, leftOut: [] }, signer(i)) });
     spoil(bytes);
     return { ...sig, signature: toHex(signSeatingBound({ roundId: rid, role: ROLE, seated: sig.seated.map(fromHex) }, signer(i), bytes)), justification: toHex(bytes) };
+  };
+  /** Seat `i`'s signature with its SEEN over `list` ('0124567'); `past`: { from, member }, its silent step from the seating it signed first. */
+  const signedOver = new Map();   // the same bytes each time, so signed once
+  net.signOver = (i, list, past = null) => {
+    const key = JSON.stringify([i, list, past]);
+    if (!signedOver.has(key)) signedOver.set(key, signOver(i, list, past));
+    return signedOver.get(key);
+  };
+  const signOver = (i, list, past) => {
+    const keys = (l) => [...l].map((k) => nodes[k].pubkey), sorted = (l) => keys(l).map(toHex).sort();
+    const seenOf = (l) => signSeen({ roundId: rid, role: ROLE, seating: seatingId({ roundId: rid, role: ROLE, seated: keys(l) }), present: sorted(l).map(fromHex), leftOut: [] }, signer(i));
+    const why = past ? encodeJustification({ silent: true, of: keys(past.from), present: sorted(past.from).map(fromHex), leftOut: [], member: nodes[past.member].pubkey, signature: seenOf(past.from) }) : null;
+    return { node: hex[i], seated: keys(list).map(toHex), signature: toHex(signSeatingBound({ roundId: rid, role: ROLE, seated: keys(list) }, signer(i), why)),
+      ...(why ? { justification: toHex(why) } : {}), seen: { present: sorted(list), leftOut: [], signature: toHex(seenOf(list)) } };
   };
   net.trail = () => net.logs.map((l, i) => `seat ${i}: ` + l.filter((x) => /signed|back on|certificate|joined|followed|refused/.test(x)).map((x) => x.replace(/\[seating\] \w+ game: /, '')).join(' | ')).join('\n');
   return net;

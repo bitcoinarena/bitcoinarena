@@ -50,6 +50,7 @@ function net() {
           for (const role of ['game', 'settlement']) {
             const mine = part.sig && part.sig[role];
             if (!mine || !Array.isArray(mine.seated)) continue;
+            if (st.own) { part.sig[role] = { ...mine, signature: toHex(randomBytes(64)) }; part.relay[role] = []; continue; }
             part.relay[role] = Array.from({ length: 7 }, (_, k) => ({ node: st.members ? String(mine.seated[k % mine.seated.length]) : toHex(schnorr.getPublicKey(randomBytes(32))), seated: mine.seated, signature: toHex(randomBytes(64)) }));
           }
         }
@@ -75,13 +76,15 @@ function net() {
   return st;
 }
 
-async function run(members) {
+async function run(members, own = false) {
   const st = net();
+  st.own = own;
   st.members = members;
   for (const t of [-55000, -40000, -25000, -10000]) { st.now = CLOSE + t; await st.tickAll(); }
   // seated member 6 answered PRESENT and then went quiet (a loaded or restarting seat): no certificate stands until the silent rule (75 s) -
   // the very window #5204's relay is for
   st.down.add(6);
+  st.junk = own;   // its own from the close on: one held already is not read again
   for (const t of [1000, 6000]) { st.now = CLOSE + t; await st.tickAll(); }   // every seat has signed its seating
   const signed = st.rounds.filter((r) => st.agents.get(0).mySignature(r.rid, 'game')).length;
   assert.ok(signed > 0, 'seat 0 signed its seatings');
@@ -106,4 +109,9 @@ test('5383: junk relayed seating signatures by made-up keys cost at most BAD_VER
 test('5383: junk relayed seating signatures naming seated members cost at most BAD_VERIFIES_PER_BATCH failed checks per tick', async () => {
   const perTick = await run(true);
   for (const [i, n] of perTick.entries()) assert.ok(n <= BOUND, `tick ${i + 1}: ${n} failed signature checks from one seat's /seating-batch answers - at most ${BOUND}`);
+});
+
+test('7440: its own junk signature under every round and role counts into the same budget', async () => {
+  const perTick = await run(false, true);
+  for (const [i, n] of perTick.entries()) assert.ok(n <= BOUND, `tick ${i + 1}: ${n} failed signature checks of one seat's own signatures - at most ${BOUND}`);
 });
