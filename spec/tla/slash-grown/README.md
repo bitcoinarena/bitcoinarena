@@ -3,12 +3,17 @@
 Kanban #6149, review of 25280954f3 (round 8). `node/` = `packages/arena-node/src/`. `../slash-disputed` has the words without the amounts.
 
 Seven holders, five sign. Four honest ones can judge the claim, one honest one cannot and takes it only on the holders' words, two are dishonest.
-The round's seats first sign a smaller statement of what the player locked and later a larger one. A word is over one statement, so the words of
-the smaller one do not carry the larger. The claim exists in two versions: a census seat, a dishonest one too, can stamp it again with another time.
+The round's seats first sign a smaller statement of what the player locked and later a larger one. The claim exists in two versions: a census
+seat, a dishonest one too, can stamp it again with another time.
 
-RESULT: the rule proposed in round 8 ("a claim held alone requires nothing, its version neither") closes the split of round 8 (`N1`). It does not
-hold all four properties: a holder signs the claim at a smaller statement than it holds (`N2`, at 25280954f3 already: `H2`), and where the larger
-statement names the whole ticket the holders split for good under both rules (`H3`, `N3`).
+RESULT, three rules:
+
+- `held` (25280954f3) and `nothing` (round 8's proposal, "a claim held alone requires nothing, its version neither"): a word is over one
+  statement, so a larger statement makes the claim alone again. `nothing` closes the split of round 8 (`N1`). Under both a holder signs the claim
+  at a smaller statement than it holds (`H2`, `N2`), and where the larger statement names the whole ticket the holders split for good (`H3`, `N3`).
+- `split` (candidate D, NOT BUILT): two questions with two answers. The words say that the claim is real, once and without an amount. The amount
+  is the largest statement: a judge takes it from the statement, a holder that cannot judge takes the largest amount that `Attests` holders attest,
+  one more than can be dishonest. Nobody signs a claim below the amount it holds. It holds every property in every setting here (`D1` to `D5`).
 
 ## Properties
 
@@ -18,26 +23,37 @@ statement names the whole ticket the holders split for good under both rules (`H
 | `NotOverpaid` | No honest holder signs the claim at a smaller statement than it holds. | the other claimants and the reserves: the difference leaves the escrow |
 | `HonestIn` | A claim every honest holder can judge is in the closing list, whoever asks. | the claimant |
 | `PlaceKept` | No honest holder signs a later stamp of the claim than it holds. Not one of the four: it is the price round 8 named for its rule. | the claimant, where the escrow does not cover every claim |
-| `NoneApart`, `NoneGrownPaid`, `NoneWithout`, `NoneAlone`, `NoneSettled` | Must fail: the scenarios that hold are not empty. | |
+| `AdmittedIn` | `split`: a claim with the words at one honest holder ends with the words at every one, at the judges' statement and stamp. A statement that grows loses it nowhere. | the claimant |
+| `NoMadeUp` | No honest holder holds an amount the round's seats did not sign. | the claimant: he is paid too little, or nobody is paid |
+| `None...` | Must fail: the scenarios that hold are not empty. | |
 
 ## Scenarios
 
+Two statements and two stamps unless said otherwise.
+
 | Scenario | Rule | Result expected |
 |---|---|---|
-| `H1_version_split` | 25280954f3 | violates `OneList`: the split of round 8 |
-| `H2_held_overpays` | 25280954f3 | violates `NotOverpaid` |
-| `H3_whole_split` | 25280954f3, the larger statement names the whole ticket | violates `OneList` |
-| `H4_place_kept`; `H4_paid_reached` | 25280954f3 | holds; violates its check |
-| `N1_one_list`; `N1_apart_reached`, `N1_grown_paid_reached`, `N1_without_reached` | proposed | holds; violate their checks |
-| `N2_nothing_overpays` | proposed | violates `NotOverpaid`, as `H2` |
-| `N3_whole_split` | proposed, whole ticket | violates `OneList`, as `H3` |
-| `N4_place` | proposed | violates `PlaceKept` |
-| `A1_all_judge_held`; `A1_held_settled_reached`, `A1_held_paid_reached` | 25280954f3, all five honest holders judge | holds `HonestIn`, `OneList`, `NotOverpaid`, `PlaceKept`; violate their checks |
-| `A1_all_judge_nothing`; `A1_alone_reached`, `A1_settled_reached` | proposed, all five judge | holds `HonestIn`, `OneList`, `NotOverpaid`; violate their checks |
-| `A2_nothing_place` | proposed, all five judge | violates `PlaceKept` |
+| `H1_version_split` | held | violates `OneList`: the split of round 8 |
+| `H2_held_overpays` | held | violates `NotOverpaid` |
+| `H3_whole_split` | held, the larger statement names the whole ticket | violates `OneList` |
+| `H4_place_kept`; `H4_paid_reached` | held | holds; violates its check |
+| `N1_one_list`; `N1_apart_reached`, `N1_grown_paid_reached`, `N1_without_reached` | nothing | holds; violate their checks |
+| `N2_nothing_overpays` | nothing | violates `NotOverpaid`, as `H2` |
+| `N3_whole_split` | nothing, whole ticket | violates `OneList`, as `H3` |
+| `N4_place` | nothing | violates `PlaceKept` |
+| `A1_all_judge_held`; `A1_held_settled_reached`, `A1_held_paid_reached` | held, all five honest holders judge | holds `HonestIn`, `OneList`, `NotOverpaid`, `PlaceKept`; violate their checks |
+| `A1_all_judge_nothing`; `A1_alone_reached`, `A1_settled_reached` | nothing, all five judge | holds `HonestIn`, `OneList`, `NotOverpaid`; violate their checks |
+| `A2_nothing_place` | nothing, all five judge | violates `PlaceKept` |
+| `D1_split_holds`; `D1_admitted_reached`, `D1_left_out_reached`, `D1_ahead_reached`, `D1_paid_reached`, `D1_without_reached` | split, three statements, one stamp | holds `OneList`, `NotOverpaid`, `AdmittedIn`, `NoMadeUp`; violate their checks |
+| `D2_whole_holds`; `D2_admitted_reached` | split, three statements, the third the whole ticket | holds the same four; violates its check |
+| `D3_stamps_hold`; `D3_admitted_reached`, `D3_paid_reached` | split, the coalition of `H1` | holds the same four and `PlaceKept`; violate their checks |
+| `D4_three_judges`; `D4_admitted_reached`, `D4_left_out_reached`, `D4_paid_reached` | split, three statements, three judges and two that cannot judge | holds the same four; violate their checks |
+| `D5_all_judge`; `D5_settled_reached`, `D5_paid_reached` | split, three statements, all five judge | holds `HonestIn` and the same four; violate their checks |
+| `D6_two_attest_lie`, `D6_two_attest_split` | split, two attesters are enough | violate `NoMadeUp`, `OneList`: the dishonest two raise the amount by a lie |
+| `D7_four_attest_held_down` | split, three judges, four attesters needed | violates `OneList`: the dishonest two hold the amount down by silence |
 
-Run 2026-12-25 with TLC 1.7.4 through `tlc.sh`: all 19 as expected, 16 s the longest (`H4_place_kept`, 14,112 states), 15,810 states the largest
-(`N1_one_list`). The judges are a symmetry set.
+Run 2026-12-25 with TLC 1.7.4 through `tlc.sh`: all 40 as expected, 58 s the longest and 39,705 states the
+largest (`D3_stamps_hold`). The honest holders of a kind are a symmetry set.
 
 Shown on the code at 25280954f3 by two probes (not kept as tests): a holder that holds 5,000 sats as locked alone, asked with the claim at 0, builds
 its list with the whole 20,000 sats due and names nothing to refuse; a holder that holds the whole ticket as locked answers the claim at 5,000 sats
@@ -56,7 +72,16 @@ with "nothing was lost to the node" and names it as one it cannot judge. The dis
   refuses `n`'s list, and `n` refuses every list without the claim.
 - `N4` (3 steps): a judge alone holds the earlier stamp; an asker names the later one, and it signs.
 - `A2` (5 steps): the larger statement has reached one judge. Before it is passed on, a second judge asks for words over 1, gets four and is alone;
-  an asker names a later stamp to it. Under 25280954f3 it refuses, and the three other judges at 1 sign that list with the dishonest two all the same.
+  an asker names a later stamp to it. Under `held` it refuses, and the three other judges at 1 sign that list with the dishonest two all the same.
+
+## What `split` ends in
+
+- Four judges, one that cannot (`D1` to `D3`): with the word of one dishonest holder, given once at any statement, all five end with the claim at
+  the largest statement and sign one list with it. Without it the claim is alone at the four judges: the day's wait, then one list without it.
+- Three judges, two that cannot (`D4`): the same two ends. The words need both dishonest holders (three and two make five); the amount needs
+  none of them (three judges attest it). So their silence after the words changes nothing, and their silence before them leaves the claim out.
+- A holder that cannot judge can be ahead of a judge the larger statement has not reached (`D1_ahead_reached`): one judge and the dishonest two
+  attest it. It then refuses the smaller lists until the statement is passed on. It never holds an amount no statement names.
 
 ## Actions and code
 
@@ -69,14 +94,31 @@ with "nothing was lost to the node" and names it as one it cannot judge. The dis
 | `Bear` | `node/claim-words.js` `ask`; `node/served-file-claims.js` `borne`, `aloneDue`; `node/server.js` `bearClaim`, `bearInsisted`, `bearAlone`, `learnRefusedClaims` |
 | `Agrees` | `node/server.js` `takeAskedClaims`, `slashList`; `node/served-file-claims.js` `known`, `claims`, `beyond`, `unborne`, `closingWait`; `check`, `checkFallback` |
 | `AskHonest`, `AskLiars` | `node/served-file-payout-run.js` `pass`; `node/slash-release-run.js` the fallback |
+| `Attest` | none yet: `split` only |
+
+## `split` against the code at 25280954f3
+
+- A word today signs 72 bytes under the tag `ARENA/v1/SlashClaimWord`: slash id, ticket id, and the msat of the statement. Those bytes are what
+  `split` calls an attestation. The word that a claim is real is new: slash id and ticket id under a tag of its own.
+- Shares count, not heads (`node/claim-words.js` `enough`): a node can hold several shares of a census key. "Three of seven" is `total - need + 1`
+  shares of one key. Every key's `need` is `floor(2 x total / 3) + 1`, key 0 included, so the judges whose words admit a claim always hold that many.
+  The code counts the words under any one census key that holds money of the slash; the amount would have to say under which.
+- `take` drops the words and the mark alone when the statement grows, and `ownWord` gives a word only over the very statement asked for.
+- `judgeSlashClaim` answers a claim whose ticket is wholly locked with 409, and `takeAskedClaims` reads that as a claim that does not stand.
+- `claims` lets a holder sign a claim it holds alone at the asker's smaller statement.
+- A holder that takes a claim on words keeps the amount the words name and signs in the same check. Under `split` it holds the claim without an
+  amount until it has the attestations, so the refusal or the request must carry them, or it signs one ask later.
+- No seat runs any of it: the word exists on this branch only, and no round runs the pocket rule yet.
 
 ## Left out, and assumed
 
 - AN ASK IS ONE STEP. Each holder's check changes only its own claim, so the checks of one ask are taken at once. A holder that first asks for
   words (`bearInsisted`) does so in `Bear` and answers at the next ask.
 - THE DAY (`Calm`): a holder that holds the claim alone signs a closing list without it only once every pass-on has reached it and the honest
-  holders, asked again, do not decide it. That is the 144 blocks of `SLASH_ALONE_CLOSE_BLOCKS`, taken to be longer than any pass-on and second ask.
+  holders, asked again, add nothing. That is the 144 blocks of `SLASH_ALONE_CLOSE_BLOCKS`, taken to be longer than any pass-on and second ask.
   The blocks themselves are counted by node tests. A list inside the window is not modelled: what it leaves out, the next batch can pay.
+  Under `split` a holder with the words and no amount yet waits the same way.
+- `Attest` takes the attestations of every judge at once, each over the statement it holds then. One that came earlier names no more.
 - `kn`: whether a holder still remembers the smaller statement (`known`, kept in memory for the settle window and lost at a restart). It decides
   only `H3`/`N3`, and "for good" is judged without it.
 - Holders that do not answer, the settle window (`../slash-claims`), a claim without a statement (`../slash-locked`), several disputed claims.
