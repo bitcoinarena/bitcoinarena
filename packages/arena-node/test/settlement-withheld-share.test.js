@@ -207,7 +207,7 @@ test('one federation\'s settlement is not pinned either', async () => {
   const w = seven({ misbehave: (k, path) => (k === 6 && path === '/settle-share' ? refused() : undefined) });
   for (const s of w.seats) {
     s.round.get = () => ({ contract });
-    s.planOf = async () => ({ ok: true, plan: { stakeShares: [] }, split: { settlements: [{ federation: FED, claims: [], payouts: [], nonce: new Uint8Array(32), poolMsat: 0n, feePoolMsat: 0n }] } });
+    s.planOf = async () => ({ ok: true, anyFed: true, plan: { stakeShares: [] }, split: { settlements: [{ federation: FED, claims: [], payouts: [], nonce: new Uint8Array(32), poolMsat: 0n, feePoolMsat: 0n }] } });
     s.portForFederation = async () => w.port;
   }
   const got = await w.seats[0].settle(RID);

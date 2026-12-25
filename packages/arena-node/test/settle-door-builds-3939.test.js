@@ -65,16 +65,19 @@ test('#3939 strangers who never stop asking keep a seat busy with a bounded part
   assert.ok(seen.workedMs < took * 0.55, `${Math.round(seen.workedMs)} ms of plans in ${Math.round(took)} ms`);
 });
 
-for (const [what, opts, anyFed] of [['the round', {}, false], ['a federation of it', { federation: REAL }, true]]) {
-  test(`#3939 an ask for ${what} after a new lock never gets the plan that began before it, also beside a stranger's`, async () => {
-    const facts = { locks: 0 }, { s, seen } = seat(facts, { anyFed, ms: 30 });
-    const stranger = s.commit(RID, opts);
+for (const [what, opts, anyFed] of [['the round', {}, false], ['a federation of it', { federation: REAL }, true]]) for (const before of [0, 1]) {
+  test(`#3939 an ask for ${what} after a new lock never gets the plan that began before it, though a stranger's run ${before ? 'kept its build' : 'refused'} meanwhile`, async () => {
+    const facts = { locks: before }, { s, seen } = seat(facts, { anyFed, ms: 30 });
+    const txid = async (ask) => { const m = await ask; return m.ok ? [...s.built.values()].at(-1).txid : m.why; };
+    const stranger = txid(s.commit(RID, opts));
     while (!seen.working) await pause(1);
     facts.locks = 2;
-    const [early, honest] = await Promise.all([stranger, s.commit(RID, opts)]);
-    assert.equal(early.ok, false, 'who asked before gets the answer of then');
-    assert.equal(honest.ok, true, honest.why);
-    assert.equal([...s.built.values()].at(-1).txid, ofLocks(2));
+    const honest = txid(s.commit(RID, opts));
+    // (his ask for a federation has two runs, the second may see the new lock)
+    if (!anyFed) assert.match(await stranger, before ? /^01/ : /no lock is claimed/, 'who asked before gets the answer of then');
+    await stranger;
+    assert.equal(await honest, ofLocks(2));
+    assert.equal(await txid(s.commit(RID, opts)), ofLocks(2));
   });
 }
 

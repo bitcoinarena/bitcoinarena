@@ -619,10 +619,13 @@ export class LockSettlement {
     return line.next;
   }
 
-  /** What a door builds of a round's settlement, or of its part in the federation the asker names. A build this seat keeps answers at once. */
+  /**
+   * What a door builds of a round's settlement, or of its part in the federation the asker names. A build this seat keeps answers at once; one
+   * that the run before kept while the asker waited may be older than his ask, so his run drops it first.
+   */
   async #doorBuild(roundIdBytes, federation) {
     const rid = toHex(roundIdBytes), fid = federation && String(federation).toLowerCase();
-    if (!fid) return this.built.has(rid) ? this.message(roundIdBytes) : this.#shareNext(rid, () => this.message(roundIdBytes));
+    if (!fid) return this.built.has(rid) ? this.message(roundIdBytes) : this.#shareNext(rid, () => { this.built.delete(rid); return this.message(roundIdBytes); });
     if (this.built.has(`${rid}:fed:${fid}`)) return this.fedMessage(roundIdBytes, fid);
     // a federation the round moves nothing in never gets a run of its own: the asker names what he likes
     const held = await this.#shareNext(`${rid}:feds`, async () => {
@@ -633,7 +636,7 @@ export class LockSettlement {
     if (!held.ok) return held;
     if (!held.feds) return refuse('that round settles in its one federation: it has no per-federation settlement');
     if (!held.feds.has(fid)) return refuse(`that round's settlement moves nothing in federation ${fid.slice(0, 16)}`, 404);
-    return this.#shareNext(`${rid}:fed:${fid}`, () => this.fedMessage(roundIdBytes, fid));
+    return this.#shareNext(`${rid}:fed:${fid}`, () => { this.built.delete(`${rid}:fed:${fid}`); return this.fedMessage(roundIdBytes, fid); });
   }
 
   /**
@@ -2026,7 +2029,7 @@ export class LockSettlement {
     const commitments = signers.map((s) => s.commitment).sort((a, b) => a.id - b.id);
     const named = stallsOut(m.contract);
     const shares = [], gave = [], failed = [], withheld = [], refusers = [...refusedBy];
-    const mine = await this.share(roundIdBytes, commitments, own);
+    const mine = await this.share(roundIdBytes, commitments, { ...own, ownPass: true });
     if (!mine.ok) return mine;
     shares.push(mine.share);
     // EVERY PEER ON THE LIST AT ONCE, WITHIN THE BOUND (kanban #1061): there is no threshold here, the binding factors are over the whole list, and each share is over the one list,
@@ -2368,7 +2371,7 @@ export class LockSettlement {
       const body = encodeNamedList(list);
       const partialsBy = new Map();
       if (signers.includes(own.seat)) {
-        const mine = await this.share(roundIdBytes, body, opts);
+        const mine = await this.share(roundIdBytes, body, { ...opts, ownPass: true });
         if (!mine.ok) return mine;
         partialsBy.set(own.seat, mine.partials);
       }
@@ -2938,8 +2941,8 @@ export class LockSettlement {
   }
 
   /** ROUND TWO: this signer node's signature share over the txid it rebuilt, for ONE commitment list. */
-  async share(roundIdBytes, commitments, { entry = null, federation = null, door = false, ask = null, named = null, fallback = false } = {}) {
-    const m = fallback ? await this.fallbackMessage(roundIdBytes) : entry && !federation ? await this.lateMessage(roundIdBytes, entry) : await this.#doorBuild(roundIdBytes, federation);
+  async share(roundIdBytes, commitments, { entry = null, federation = null, door = false, ask = null, named = null, fallback = false, ownPass = false } = {}) {
+    const m = fallback ? await this.fallbackMessage(roundIdBytes) : entry && !federation ? await this.lateMessage(roundIdBytes, entry) : await (!ownPass ? this.#doorBuild(roundIdBytes, federation) : federation ? this.fedMessage(roundIdBytes, federation) : this.message(roundIdBytes));
     if (!m.ok) return m;
     if (named !== null && named !== !!m.named) return refuse(m.named ? 'that round is signed by a named signer set (protocol 27): ask with its list' : 'that round is signed by its claim key: a named list is not taken', 400);
     // ONLY A SEAT OF THE ROUND ASKS (kanban #1075): a share spends this seat's nonce pair for the pass, so a stranger's list never reaches it
