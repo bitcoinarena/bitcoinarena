@@ -1,4 +1,4 @@
-sync bf5f6152d0
+sync a54a8e49f9
 packages/arena-node/src/dkg.js async take(bytes, { pushed = false, sig = null } = {}) {
 packages/arena-node/src/dkg.js standing(c, bytes, sigBytes) {
 packages/arena-node/src/dkg.js copyGivesWay(epochIdBytes, copy) {
