@@ -174,6 +174,7 @@ import { cancelId, BATCH_MS } from '../../arena-protocol/src/order-book.js';
 import { runsCancelReady, cancelListAnswer, carryCancelReady, cancelDecisionMs, cancelReadyCutMs } from './cancel-ready.js';   // kanban #4181, rulings #4422/#4425
 import { PEER_READ_MS } from './peer-ask.js';   // kanban #4587: a signing READY pass ends before the READY cut
 import { OrderBook, sourcePoolLeft } from './order-batch.js';
+import { orderTickRounds } from './order-tick-rounds.js';
 import { createPolymarketRouter } from './polymarket.js';
 import { PriceFeed, priceRefusalAsJson } from './price-feed.js';
 import { DayLevel } from './day-level.js';
@@ -4700,23 +4701,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // batch: ~7 % of the seat's main thread). A round's entry close never changes: read once, kept; a round closed more than two batch
   // intervals ago is passed over, unless one of its batches still waits for its certificate.
   const entryCloseOf = new Map();          // round id hex -> its entry close (ms), 0 when unreadable
-  // AND NOT EVERY ORDER EACH 500 ms (the same profile: the tick's own query - a DISTINCT over every order, book event and batch, each
-  // tick of BATCH_MS - was most of its cost): the rounds with orders or book events are read again only once a new one arrived (the
-  // tables' last rowid, read off the end of the index), the batches waiting for a certificate by their own index
-  const orderRoundsQ = round.db.prepare('SELECT DISTINCT round_id FROM market_orders UNION SELECT DISTINCT round_id FROM market_book_events');
-  const lastOrderQ = round.db.prepare('SELECT (SELECT max(rowid) FROM market_orders) AS o, (SELECT max(rowid) FROM market_book_events) AS e');
+  // AND NOT EVERY ORDER EACH 500 ms: only the orders and book events added since the last tick are read (order-tick-rounds.js), the batches
+  // waiting for a certificate by their own index
+  const tickRounds = orderTickRounds(round.db);
   const openBatchesQ = round.db.prepare('SELECT DISTINCT round_id FROM market_batches WHERE certificate IS NULL');
-  let orderRounds = [], orderRoundsAt = null;
   const bookSyncedAtClose = new Set();     // round id hex: its closed book read from the other seats once (kanban #740)
   const orderBatchTick = async () => {
     const at = round.now();
     const k = Math.floor((at - orderBatchGraceMs) / orderBatchMs) - 1;
     // the rounds with orders: an entry with a limit price, open or within one interval of its close
-    const last = lastOrderQ.get(); const seen = `${last.o}:${last.e}`;
-    if (seen !== orderRoundsAt) { orderRounds = orderRoundsQ.all().map((r) => { const rid = new Uint8Array(r.round_id); return { rid, hex: toHex(rid) }; }); orderRoundsAt = seen; }
     const waiting = new Map(openBatchesQ.all().map((r) => { const rid = new Uint8Array(r.round_id); return [toHex(rid), rid]; }));
-    const listed = new Set(orderRounds.map((x) => x.hex));
-    const rounds = [...orderRounds, ...[...waiting].filter(([hex]) => !listed.has(hex)).map(([hex, rid]) => ({ rid, hex }))];
+    const rounds = tickRounds.look(waiting, Number(at));
     for (const { rid, hex } of rounds) {
       let close = entryCloseOf.get(hex);
       if (close === undefined) {
@@ -4727,7 +4722,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // THE CLOSED BOOK AS THE OTHER SEATS HOLD IT (kanban #740): once, in the background, every certified batch this seat missed
         // is read from the round's other seats (order-batch.js sync) - the settlement then finds the read kept. Only a book closed
         // within the hour: a restart does not read every closed round this seat ever held
-        if (!bookSyncedAtClose.has(hex) && Number(at) < close + 3600000) {
+        // Past that hour the tick has nothing left to do for the round: it is let go (a batch of it waiting again brings it back)
+        if (Number(at) >= close + 3600000) tickRounds.letGo(hex, Number(at));
+        else if (!bookSyncedAtClose.has(hex)) {
           bookSyncedAtClose.add(hex);
           if (bookSyncedAtClose.size > 4096) bookSyncedAtClose.delete(bookSyncedAtClose.values().next().value);
           orderBook.sync(rid).catch(() => {});
