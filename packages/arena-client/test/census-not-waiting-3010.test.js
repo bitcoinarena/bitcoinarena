@@ -44,11 +44,12 @@ const LIST = Array.from({ length: 60 }, (_, i) => ({ txid: String(i).padStart(64
 const bodyOf = (list) => Buffer.from(JSON.stringify({ entries: list }));
 const GOOD = { body: bodyOf(LIST) }, SILENT = { silent: true }, REFUSES = { status: 404, body: Buffer.from('no') }, JUNK = { body: Buffer.from('<html>') };
 let roots = 0;
+/** `order: null`: the order the page itself takes. */
 async function read(kinds, { rate = 1e6, latency = 50, order = inListOrder, nodes, ...more } = {}) {
   const urls = kinds.map((_, i) => `https://s${i}.example`);
   const link = sharedLink(Object.fromEntries(kinds.map((k, i) => [`s${i}.example`, k])), { rate, latency });
   return withClock(async () => {
-    const { ms, value } = await link.run(evidenceFor('b3'.repeat(32), { censusRoot: new Uint8Array(32).fill(0x80 + roots++) }, nodes || urls, { fetcher: link.fetcher, order, ...more }));
+    const { ms, value } = await link.run(evidenceFor('b3'.repeat(32), { censusRoot: new Uint8Array(32).fill(0x80 + roots++) }, nodes || urls, { fetcher: link.fetcher, ...(order && { order }), ...more }));
     const taken = (value.fromNodes || []).map((u) => new URL(u).host.split('.')[0]).sort();
     return { ms, got: value, taken, asked: link.asked.map((a) => a.host.split('.')[0]), ...link.stats };
   });
@@ -72,7 +73,7 @@ test('#5985: a caller that names three providers gets three', async () => {
 
 test('#5985: the seats asked first are not the same ones for every read', async () => {
   const first = new Set();
-  for (let i = 0; i < 60; i++) for (const s of (await read(many(6), { order: undefined, latency: 10, rate: 1e8 })).asked) first.add(s);
+  for (let i = 0; i < 60; i++) for (const s of (await read(many(6), { order: null, latency: 10, rate: 1e8 })).asked) first.add(s);
   assert.equal(first.size, 6);
 });
 
