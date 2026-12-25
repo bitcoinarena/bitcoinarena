@@ -1741,8 +1741,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return out;
   };
   // AN ATTESTED ROUND SETTLES ONCE ITS OUTCOME IS FINAL (§0A.7a slice 2): a sweep over the rounds holding an attestation and
-  // no ACCEPTED settlement, every 5 s while any is waiting - each asked to settle; the settlement itself holds one that is
-  // not final yet, or DISPUTED, so a round is only ever settled on a final outcome. Started by the first attestation held.
+  // neither an ACCEPTED settlement nor a VOID answer, every 5 s while any is waiting - each asked to settle; the settlement
+  // itself holds one that is not final yet, or DISPUTED, so a round is only ever settled on a final outcome. Started by the first
+  // attestation held.
   let attestedSweep = null;
   const attestedWhy = new Map();
   // a round refused without a settlement state is asked again after a doubling wait, up to 60 s (kanban #576: 1,961 attested
@@ -1751,6 +1752,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // AN ACCEPTED SETTLEMENT IS FINAL, so its round is not read again; and a waiting round's state is read only when it is due
   // (kanban #576, measured 2026-10-23: every 5 s the sweep read the settlement state of all ~2,350 attested rounds a seat holds)
   const attestedDone = new Set();
+  // A VOID ANSWER IS FINAL TOO (kanban #5959): the market state VOID and a contested lock set are both kept in the store and never
+  // change. Its round is not asked again, and leaves the sweep once its hand-on duty below has ended.
+  const attestedVoid = new Set();
   const NO_COUNTED_ENTRY_WAIT_MS = Number(process.env.ARENA_NO_ENTRY_SETTLE_WAIT_MS || 1800000);
   // NOT THIS NODE'S TURN UNTIL A HEIGHT: the takeover order is the chain's (settlement.js turn: place k may combine at the
   // beacon + 2k), so a round refused for its turn is asked again once the chain reaches the height its refusal names - not
@@ -1770,6 +1774,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (sweeping) return;
       sweeping = true;
       try {
+      // THE CHAIN IS READ BEFORE THE ROUNDS (kanban #5959): while a sweep runs, settleAttestedSoon starts no other, so a pass that ends the
+      // sweep must not have waited after its id query - a round arriving in that wait would be missed. The one wait below, settle(), comes
+      // only once anyWaiting is set.
+      let anyWaiting = false, tipNow = NaN;
+      try { tipNow = typeof chainTip === 'function' ? Number(await chainTip()) : NaN; } catch { tipNow = NaN; }
       // AND THE MARKETS ON GAMES HOLDING A SOURCE RESULT THAT PAYS AN OUTCOME (feature 6) - not one held VOID: nothing
       // of it is settled, every stake comes back by the return door on the seat's own record
       const ids = round.db.prepare(`SELECT DISTINCT round_id FROM outcome_attestations UNION SELECT DISTINCT round_id FROM game_outcomes WHERE outcome <> ${GAME_MARKET_REFUND}`)
@@ -1778,17 +1787,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const openKeys = new Set(open.map(({ k }) => k));
       attestedWait.keep(openKeys);
       handOnDeadline.keep(openKeys);   // kanban #4890
-      let anyWaiting = false, tipNow = NaN;
-      try { tipNow = typeof chainTip === 'function' ? Number(await chainTip()) : NaN; } catch { tipNow = NaN; }
       for (const { rid, k } of open) {
         // THE HAND-ON DUTY SURVIVES A RESTART (kanban #2423): while a market is inside the grace past its deadline, each attestation it took
         // in time is handed on again to the peers that do not hold it yet (handOutcomeOn: once done, it posts nothing more)
         const D = handOnDeadline.of(k, () => {
           try { const c = decodeRoundContract(new Uint8Array(round.get(rid).contract)), p = attestedOf(c), d = p ? marketDeadlineOf(p.manifest, c) : null; return d === null ? null : Number(d); } catch { return null; }
         });
-        if (D !== null && Number(round.now()) < D + ATTEST_HANDON_GRACE_MS)
+        const handOnDue = D !== null && Number(round.now()) < D + ATTEST_HANDON_GRACE_MS;
+        if (handOnDue)
           for (const r of (round.outcomeAttestations ? round.outcomeAttestations(rid) : []).filter((x) => Number(x.received_ms) < D))
             handOutcomeOn(rid, new Uint8Array(r.bytes), D + ATTEST_HANDON_GRACE_MS, { fresh: false }).catch(() => null);
+        if (attestedVoid.has(k)) { if (handOnDue) anyWaiting = true; else { attestedDone.add(k); attestedVoid.delete(k); } continue; }
         const turnAt = attestedTurnAt.get(k);
         if (turnAt !== undefined) { if (!(tipNow >= turnAt)) { anyWaiting = true; continue; } attestedTurnAt.delete(k); }
         if (!attestedWait.due(k)) { anyWaiting = true; continue; }
@@ -1796,6 +1805,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (st === 'ACCEPTED') { attestedDone.add(k); attestedWait.clear(k); continue; }
         anyWaiting = true;
         const got = await settlements.settle(rid).catch((e) => ({ ok: false, why: e.message }));
+        if (got && got.state === 'VOID') attestedVoid.add(k);
         if (got && got.state && got.state !== 'HELD') console.log(`[outcome] ${k.slice(0, 16)} settlement: ${got.state} - ${got.why || ''}`);
         // WHY A FINAL ROUND IS NOT SETTLED, said once per reason (a paid market round final for minutes, its
         // settlement silent - the sweep logged only answers with a state, and a plan's refusal carries none)
