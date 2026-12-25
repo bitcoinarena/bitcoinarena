@@ -1,4 +1,4 @@
-sync 262ea75be3
+sync 8abf1f52d8
 packages/arena-protocol/src/served-file.js export function slashClaimWordDigest
 packages/arena-node/src/claim-words.js async function ask(
 packages/arena-node/src/served-file-claims.js function borne(
