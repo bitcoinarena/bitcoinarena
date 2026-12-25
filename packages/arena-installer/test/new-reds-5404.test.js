@@ -419,7 +419,7 @@ async function cli(api, args = [], env = {}) {
 const apiJob = (id, name, conclusion, stepName = 'npm test') => ({ id, name, status: 'completed', conclusion, html_url: `https://github.com/o/r/actions/runs/1/job/${id}`, steps: [{ name: stepName, conclusion: conclusion === 'skipped' ? 'skipped' : conclusion }] });
 const headRun = (log, more = {}) => ({
   'actions/runs/1': { workflow_id: 7 },
-  'actions/runs/1/jobs?per_page=100': { jobs: [apiJob(12, 'suite (arena-installer)', 'failure'), apiJob(13, 'node (1)', 'success'), { id: 15, name: 'new-reds', status: 'in_progress', conclusion: null, steps: [] }] },
+  'actions/runs/1/jobs?per_page=100': { jobs: [apiJob(11, 'tree', 'skipped'), apiJob(12, 'suite (arena-installer)', 'failure'), apiJob(13, 'node (1)', 'success'), { id: 15, name: 'new-reds', status: 'in_progress', conclusion: null, steps: [] }] },
   'actions/runs/2/jobs?per_page=100': { jobs: [apiJob(22, 'suite (arena-installer)', 'failure'), apiJob(23, 'node (1)', 'failure')] },
   'actions/jobs/12/logs': runLog(['npm test', log.split('\n')]), 'actions/jobs/22/logs': runLog(['npm test', nodeOut({ 'test/old.test.mjs': red(500) }).split('\n')]),
   ...more,
@@ -431,6 +431,7 @@ test('the CLI exits 0, reads the base logs of the jobs that did not pass at the 
     const { code, fetched, summary } = await cli(headRun(nodeOut({ [f.rel]: red(404) })));
     assert.equal(code, 0);
     assert.deepEqual(fetched.filter((p) => p.endsWith('/logs')).sort(), ['actions/jobs/12/logs', 'actions/jobs/22/logs']);
+    assert.ok(!fetched.some((p) => p.startsWith('git/commits/')), 'the push run ran the failed job: no other run is looked for');
     assert.match(summary, /^2 failures at head: 0 failed alone at the head and passed alone at the base, 1 failed alone at both(.|\n)*, 1 failing steps and jobs; 0 incomplete jobs\n/);
     assert.match(summary, new RegExp(`- test ${f.rel.replaceAll('.', '\\.')} > red \\(suite \\(arena-installer\\)\\)\\n {2}- head CI: failed, 1 time:`));
     assert.match(summary, /- alone at the head: failed, 1 time:\n {4}```\n {4}test at test\/\.new-reds-\d+\/red\.mjs:4:1\n {4}✖ red/);
@@ -438,6 +439,22 @@ test('the CLI exits 0, reads the base logs of the jobs that did not pass at the 
     assert.match(summary, /\nRun alone: 1 test file\(s\) at the head, 1 at the merge base, \d+ s in all, the longest [\d.]+ s\.\n/);
     assert.doesNotMatch(summary, FORBIDDEN);
   } finally { f.done(); }
+});
+
+test('a merge base whose push run stood on a pull request run of its tree shows that run\'s jobs', { skip: NO_SETSID }, async () => {
+  const mergeBase = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+  const { code, fetched, summary } = await cli(headRun(nodeOut({ 'test/x.test.mjs': red(404) }), {
+    'actions/runs/2/jobs?per_page=100': { jobs: [apiJob(21, 'tree', 'success'), apiJob(22, 'suite', 'skipped'), apiJob(23, 'node', 'skipped')] },
+    [`git/commits/${mergeBase}`]: { tree: { sha: 'T' }, parents: [{ sha: 'B' }, { sha: 'H' }] },
+    'actions/workflows/ci.yml/runs?head_sha=H&event=pull_request&status=completed&per_page=20': { workflow_runs: [{ id: 3, html_url: 'https://github.com/o/r/actions/runs/3' }] },
+    'actions/runs/3/artifacts?name=tested-tree-T': { total_count: 1 },
+    'actions/runs/3/jobs?per_page=100': { jobs: [apiJob(31, 'checks', 'success'), apiJob(32, 'suite (arena-installer)', 'failure'), apiJob(33, 'node (1)', 'success'), apiJob(34, 'perf', 'success')] },
+    'actions/jobs/32/logs': runLog(['npm test', nodeOut({ 'test/old.test.mjs': red(500) }).split('\n')]),
+  }), ['--budget-min', '0']);
+  assert.equal(code, 0);
+  assert.ok(fetched.includes('actions/jobs/32/logs'));
+  assert.match(summary, /- suite \(arena-installer\): failure; its failing-tests list(.|\n)*500 !== 200/);
+  assert.match(summary, /1 completed push run\(s\) of this workflow there, and the pull request run of its tree https:\/\/github\.com\/o\/r\/actions\/runs\/3\./);
 });
 
 test('round 6 medium: a missing base checkout is said as such, not as no CI evidence, and its run alone is neither made nor counted', { skip: NO_SETSID }, async () => {
