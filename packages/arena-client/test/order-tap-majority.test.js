@@ -11,8 +11,8 @@ const from = PAGE.indexOf('    window.ARENA_ORDER_ACTS = (() => {');
 const ACTS = PAGE.slice(from, PAGE.indexOf('\n    })();\n', from) + 10);
 const ENTRY = 'ab'.repeat(32), HANGS = null;
 
-/** The page's acts on one order over seven seats; `answers[i]` is seat i's status, HANGS for one that never answers. */
-function order(answers, { host = (i) => `http://s${i}.test` } = {}) {
+/** The page's acts on one order over seven seats; `answers[i]` is seat i's status, HANGS for one that never answers; `own`: the seats that run the round. */
+function order(answers, { host = (i) => `http://s${i}.test`, own = [] } = {}) {
   const nodes = answers.map((_, i) => host(i)), posted = [], kept = [], late = [], ended = [];
   const pick = { entryIdHex: ENTRY, roundIdHex: 'cd'.repeat(32), nodes, order: { sessionKeyPkcs8: '00' } };
   const fetch = async (url, { signal }) => {
@@ -20,8 +20,9 @@ function order(answers, { host = (i) => `http://s${i}.test` } = {}) {
     if (answers[i] === HANGS) await new Promise((r, no) => { late.push(r); signal.addEventListener('abort', () => { ended.push(i); no(signal.reason); }); });
     return { ok: answers[i] === 200, status: answers[i] ?? 503, text: async () => 'busy' };
   };
-  const ARENACLIENT = { fromHex: (h) => Uint8Array.from(Buffer.from(h, 'hex')), toHex: (b) => Buffer.from(b).toString('hex'), orderCancelId: () => new Uint8Array(32), orderSellId: () => new Uint8Array(32) };
-  const window = {}, crypto = { subtle: { importKey: async () => ({}), sign: async () => new ArrayBuffer(64) } };
+  const ARENACLIENT = { fromHex: (h) => Uint8Array.from(Buffer.from(h, 'hex')), toHex: (b) => Buffer.from(b).toString('hex'), orderCancelId: () => new Uint8Array(32), orderSellId: () => new Uint8Array(32),
+    handoffRecordOf: () => ({ hosters: own.map((i) => ({ node: `n${i}`, origin: host(i) })) }), orderPlacedSeats: (n) => Math.floor((n - 1) / 3) + 1 };
+  const window = { ARENA_BROWSER_STORE: () => ({ getItem: () => null }) }, crypto = { subtle: { importKey: async () => ({}), sign: async () => new ArrayBuffer(64) } };
   new Function('window', 'readPicks', 'rememberPick', 'ARENACLIENT', 'crypto', 'fetch', 'setTimeout', ACTS)(window, () => [pick], (x) => kept.push(structuredClone(x.order)), ARENACLIENT, crypto, fetch, (f, ms) => setTimeout(f, ms).unref());
   return { acts: window.ARENA_ORDER_ACTS, pick, posted, kept, late, ended };
 }
@@ -62,9 +63,24 @@ for (const [name, press] of Object.entries(presses)) {
     } finally { mock.timers.reset(); }
   });
 
+  test(`${name}: a majority of the seats that run the round is enough on a longer list (kanban #6086)`, async () => {
+    assert.equal((await first(press(order([200, 200, 200, HANGS, HANGS, HANGS, HANGS], { own: [0, 1, 2, 3] })))).ok, true);
+    assert.equal(await first(press(order([200, 200, 503, HANGS, HANGS, HANGS, 200], { own: [0, 1, 2, 3] }))), 'still waiting');
+  });
+
   test(`${name}: seats behind one host are counted by address`, async () => {
     const one = (i) => `http://host.test/seat${i}`;
     assert.equal((await first(press(order([200, 200, 200, 200, HANGS, HANGS, HANGS], { host: one })))).ok, true);
     assert.equal(await first(press(order([200, 200, 200, HANGS, HANGS, HANGS, HANGS], { host: one }))), 'still waiting');
   });
 }
+
+// "no such entry" is a verdict only as every seat's word, or that of f + 1 seats of the round (kanban #6086)
+test('an order taken back waits for every seat: the first "no such entry" does not settle it', async () => {
+  const o = order([404, HANGS, 404]), taken = o.acts.cancel('ef'.repeat(32), { ...o.pick, entryIdHex: 'ef'.repeat(32) });
+  assert.equal(await first(taken), 'still waiting');
+  o.late[0]();
+  assert.equal((await taken).ok, false, 'one seat could not say');
+  assert.equal((await order([404, 404, 404]).acts.cancel('ef'.repeat(32), { ...o.pick, entryIdHex: 'ef'.repeat(32) })).ok, true);
+  assert.equal(o.kept.length, 0);
+});

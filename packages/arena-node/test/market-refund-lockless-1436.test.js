@@ -8,9 +8,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { lockRound, lockAndPlay, closeRound } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32 as b32w, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign, attestorSignValue, testAttestedGame } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -49,7 +49,7 @@ test('nobody who staked picked the outcome, one lockless entry did: every stake 
     const played = [await lockAndPlay(w, player(0), { noMarks: true, pick: 0 }), await lockAndPlay(w, player(1), { noMarks: true, pick: 1 })];
     // the griefer: an entry picking 2 at both seats, no lock handed anywhere
     const free = await lockAndPlay(w, player(9), { noMarks: true, pick: 2, only: [] });
-    await closeRound(w);
+    await closePickRound(w);
     const at = w.c.entryCloseMs + 1n;
     await Promise.all(w.nodes.map((d) => post(d, w.rid, signedBy({ roundId: w.rid, outcome: 2, observedAtMs: at }, [A0, A2]))));
     skipTo(Number((await outcome(w.a, w.rid)).finalAtMs) + 100);

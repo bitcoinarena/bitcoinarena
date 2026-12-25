@@ -58,11 +58,11 @@ export async function liarSeat({ v1, closeMs, n, why = 'x'.repeat(200) }) {
   return { liar, ids, posts, url: `http://127.0.0.1:${liar.address().port}` };
 }
 
-export async function daemon({ dir, seats, log = null, port }) {
+export async function daemon({ dir, seats, log = null, port, more = [] }) {
   const args = [new URL('../bin/arena-attestor.mjs', import.meta.url).pathname,
     '--name', 'T', '--key', join(dir, 'key'), '--sources', 'none,none', '--game', 'btc-updown-15m', '--period-ms', String(PERIOD),
     '--seats', seats.join(','), '--attestors', toHex(ME.pubkey), '--threshold', '1', '--port', String(port),
-    '--samples-file', join(dir, 'samples'), '--markets-every-ms', '1000', ...(log ? ['--log', log] : [])];
+    '--samples-file', join(dir, 'samples'), '--markets-every-ms', '1000', ...(log ? ['--log', log] : []), ...more];
   const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   const lines = [];
   child.stdout.on('data', (d) => lines.push(...String(d).split('\n').filter(Boolean)));

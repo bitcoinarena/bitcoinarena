@@ -8,41 +8,10 @@
 // it fills, and the player who cancelled pays for a position they believe was withdrawn. Safe behaviour: the cancel stands only when
 // enough of the round's seats took it (a book threshold, at least two seats); one seat's 200 against the others' failures is not
 // a cancel and the kept order is not marked cancelled.
+// The page's own function and the seats it counts by are cut out in market-acts-4272.js; the second test takes the majority out of the page and must see it.
 import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { assertBites, assertNotDone } from './market-acts-4272.js';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const root = join(here, '..', '..', '..');
-const html = readFileSync(join(root, 'src/arena-ui/index.html'), 'utf8');
-
-function block(src, head) {
-  const at = src.indexOf(head);
-  assert.ok(at >= 0, `found ${head}`);
-  let i = src.indexOf('{', at + head.length - 1), depth = 0;
-  for (let j = i; j < src.length; j++) {
-    if (src[j] === '{') depth++;
-    else if (src[j] === '}') { depth--; if (depth === 0) return src.slice(at, j + 1); }
-  }
-  throw new Error('unbalanced');
-}
-
-test('one seat\'s lone 200 to POST /cancel (the other 4 seats 503) does not mark the order cancelled', async () => {
-  const src = block(html, 'cancel: async (entryIdHex) => {').replace(/^cancel: /, '');
-  const ENTRY = 'ab'.repeat(32), ROUND = 'cd'.repeat(32);
-  const nodes = ['http://liar.test', 'http://seat1.test', 'http://seat2.test', 'http://seat3.test', 'http://seat4.test'];
-  const pick = { entryIdHex: ENTRY, roundIdHex: ROUND, nodes, order: { limitPrice: 48000 } };
-  const remembered = [];
-  const fetchStub = async (url) => (url.startsWith('http://liar.test')
-    ? { ok: true, status: 200, text: async () => '' }
-    : { ok: false, status: 503, text: async () => 'busy, try again' });
-  const ARENACLIENT = { fromHex: (h) => Uint8Array.from(Buffer.from(h, 'hex')), orderCancelId: () => new Uint8Array(32) };
-  const cryptoStub = { subtle: { importKey: async () => ({}), sign: async () => new ArrayBuffer(64) } };
-  const cancel = new Function('readPicks', 'orderKeyOf', 'crypto', 'ARENACLIENT', 'fetch', 'rememberPick', 'AbortSignal', `return (${src});`)(
-    () => [pick], async () => '00', cryptoStub, ARENACLIENT, fetchStub, (x) => remembered.push(JSON.parse(JSON.stringify(x))), { timeout: () => undefined });
-  const got = await cancel(ENTRY);
-  assert.equal(pick.order.cancelled, undefined, `the order was marked cancelled on one seat's 200 while ${got.seats.filter((s) => s.status !== 200).length} seats did not take the cancel`);
-  assert.equal(got.ok, false, 'the cancel is not reported done on one seat\'s word');
-});
+const nodes = ['http://liar.test', 'http://seat1.test', 'http://seat2.test', 'http://seat3.test', 'http://seat4.test'], took = (n) => n === 'http://liar.test';
+test('one seat\'s lone 200 to POST /cancel (the other 4 seats 503) does not mark the order cancelled', () => assertNotDone('cancel', { nodes, took }));
+test('this test sees a page that believes one seat, and more than half of the seats are believed', () => assertBites('cancel', { nodes, took }));

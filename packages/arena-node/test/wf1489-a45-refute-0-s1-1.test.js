@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 
 import { WinningsSend } from '../src/winnings-send.js';
+import { SEND_PLAN_ASK_HEADER } from '../src/send-plan-ask.js';
 import { encodeCommitments, decodeCommitments, encodeShare } from '../src/pool-wire.js';
 import * as curve from '../src/curve.js';
 import { evenGroupSecret } from '../../arena-protocol/src/frost-bip340.js';
@@ -31,45 +32,50 @@ const hang = (o) => new Promise((_, reject) => {
   if (o && o.signal) o.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
 });
 
-/** One send's row, as every seat keeps it after the plan was agreed. */
-function stubRound() {
+/** One send's row, as every seat keeps it after the plan was agreed; `secret` the seat's node key, none for a seat that signs no ask. */
+function stubRound(secret = null) {
   const row = { entryId: ENTRY, roundId: RID, attempt: 0, address: 'w@example.com', invoice: 'lnbcrt1', paymentHash: HASH, invoiceMsat: 900n, payoutMsat: 1000n,
     owedMsat: 1000n, gatewayUrl: 'http://gw', gatewayPk: '02'.padEnd(66, '1'), expiration: 500n, state: 'SENDING', txid: 'ab'.repeat(32), donation: false };
   const r = { row, paid: [], sendAttemptsOf: () => [row], sendPlansOf: () => [row], now: () => 0,
-    markSend: (x) => { if (x.state === 'PAID') r.paid.push(x); }, putWinnings: () => {}, putSendPlan: () => {} };
+    markSend: (x) => { if (x.state === 'PAID') r.paid.push(x); }, putWinnings: () => {}, putSendPlan: () => {},
+    ...(secret ? { identity: { secret }, pubkey: schnorr.getPublicKey(secret) } : {}) };
   return r;
 }
 
 /** The seven seats. `misbehave(k, path, o)` answers for seat k at that door, throws, or hangs; undefined is the honest door. */
-function seven({ misbehave = () => undefined, seed = 0x76, boundMs = BOUND_MS, wire = [], lnurlFetch = () => { throw new Error('no LNURL here'); } } = {}) {
+function seven({ misbehave = () => undefined, seed = 0x76, boundMs = BOUND_MS, wire = [], signed = false, lnurlFetch = () => { throw new Error('no LNURL here'); } } = {}) {
   const seats = [];
   const refusals = [];
+  // seats that sign their asks hold node keys, and the round's contract names them
+  const secrets = signed ? [0, 1, 2, 3, 4, 5, 6].map((k) => sha256(Uint8Array.from([0x51, k]))) : [];
+  const nodes = secrets.map((x) => schnorr.getPublicKey(x));
   for (let k = 0; k < 7; k++) {
     let drawn = 0;
     const random = (n) => { const d = drawn++; return sha256(Uint8Array.from([seed, k, d & 255, (d >> 8) & 255, (d >> 16) & 255, n])); };   // a counter that does not wrap at 256 draws
     const peers = [0, 1, 2, 3, 4, 5, 6].filter((j) => j !== k).map(base);
-    const s = new WinningsSend({ round: stubRound(), port: null, curve, random, peersFor: () => peers, lnurlFetch, peerAskMs: boundMs, peerGraceMs: GRACE_MS, lnurlMs: boundMs,
+    const s = new WinningsSend({ round: stubRound(secrets[k]), port: null, curve, random, peersFor: () => peers, lnurlFetch, peerAskMs: boundMs, peerGraceMs: GRACE_MS, lnurlMs: boundMs,
       dkg: { publicSharesFor: () => ({ ok: true, shares: PUBLIC_SHARES }) },
       fetcher: async (u, o) => {
         const url = new URL(u);
         const to = seatOf(u);
         const body = o && o.body ? (typeof o.body === 'string' ? new TextEncoder().encode(o.body) : new Uint8Array(o.body)) : new Uint8Array();
         wire.push(`${k} ${(o && o.method) || 'GET'} ${u} ${toHex(body)}`);
-        const own = misbehave(to, url.pathname, o);
+        const own = misbehave(to, url.pathname, o, url);
         if (own !== undefined) return own;
-        const r = await serve(seats[to], url, body);
+        const r = await serve(seats[to], url, body, (o && o.headers) || {});
         if (!r.ok) refusals.push(`${k}->${to} ${url.pathname}: ${await r.clone().text()}`);
         return r;
       } });
     s.messageFor = async () => MSG;
-    s.built = { ok: true, claimPk: DEAL.groupPublicKey, needed: 5, contract: { nodes: [] }, signerNode: { id: DEAL.shares[k].id, share: DEAL.shares[k].share } };
+    s.built = { ok: true, claimPk: DEAL.groupPublicKey, needed: 5, contract: { nodes }, signerNode: { id: DEAL.shares[k].id, share: DEAL.shares[k].share } };
     seats.push(s);
   }
   return { seats, refusals, wire };
 }
 
 // WHAT server.js ANSWERS at /send-commit, /send-share, /winnings-paid and /resend-sends
-async function serve(seat, url, body) {
+async function serve(seat, url, body, headers = {}) {
+  const header = headers[SEND_PLAN_ASK_HEADER] || null;
   const rid = fromHex(url.searchParams.get('round'));
   const eHex = url.searchParams.get('entry');
   const kind = url.searchParams.get('kind') === 'resend' ? 'resend' : 'auth';
@@ -80,11 +86,11 @@ async function serve(seat, url, body) {
   }
   if (url.pathname === '/resend-sends') return new Response('taken', { status: 201 });
   if (url.pathname === '/send-commit') {
-    const got = await seat.commit(rid, eHex, seat.built, kind, attempt, { hash: url.searchParams.get('hash') });
+    const got = await seat.commit(rid, eHex, seat.built, kind, attempt, { hash: url.searchParams.get('hash'), header, ask: url.searchParams.get('ask'), at: url.searchParams.get('at') });
     return got.ok ? new Response(encodeCommitments([got.commitment])) : new Response(got.why, { status: 409 });
   }
   if (url.pathname === '/send-share') {
-    const got = await seat.share(rid, eHex, seat.built, decodeCommitments(body), kind, attempt);
+    const got = await seat.share(rid, eHex, seat.built, decodeCommitments(body), kind, attempt, { header });
     return got.ok ? new Response(encodeShare(got.share)) : new Response(got.why, { status: got.status || 409 });
   }
   throw new Error(`no such door ${url.pathname}`);
@@ -93,16 +99,21 @@ async function serve(seat, url, body) {
 
 const verifies = (got) => !!(got && got.ok && schnorr.verify(got.signature, MSG, DEAL.groupPublicKey.subarray(1)));
 
-test('wf1489-a45-refute-0-s1-1: a stranger flooding /send-commit cannot push out the asker\'s pair before its share', async () => {
+// both askers a seat serves: one that signs its ask, and a seat on an older build that does not (taken for attempt 0)
+for (const signed of [true, false]) test(`wf1489-a45-refute-0-s1-1: a stranger flooding /send-commit cannot push out the asker's pair before its share (${signed ? 'a signed ask' : 'an unsigned ask'})`, async (t) => {
+  // A PAIR ALSO AGES OUT (nonce-pool.js #expire), here after 2 x (400 + 100) ms, and the flood below runs inside each seat's answer: at half a
+  // core every asker's pair was past that before its share. The pool's clock stands still, so only the flood can push a pair out (kanban #7568)
+  t.mock.timers.enable({ apis: ['Date'] });
   let w;
-  let flooded = 0;
+  let flooded = 0, signedTaken = 0;
   const eHex = toHex(ENTRY);
   const q = `round=${toHex(RID)}&entry=${eHex}&kind=auth&attempt=0&hash=${HASH}`;
   // THE ATTACKER: right after a seat answers an asker's /send-commit, it asks the same public door 256 more times (no share, no seat key)
-  w = seven({ misbehave: (k, path) => {
+  w = seven({ signed, misbehave: (k, path, o, url) => {
     if (path !== '/send-commit') return undefined;
     return (async () => {
-      const honest = await serve(w.seats[k], new URL(`${base(k)}/send-commit?${q}`), new Uint8Array());
+      const honest = await serve(w.seats[k], url, new Uint8Array(), (o && o.headers) || {});
+      if (honest.ok && o && o.headers && o.headers[SEND_PLAN_ASK_HEADER]) signedTaken++;
       for (let i = 0; i < 256; i++) { const r = await serve(w.seats[k], new URL(`${base(k)}/send-commit?${q}`), new Uint8Array()); if (r.ok) flooded++; }
       return honest;
     })();
@@ -116,6 +127,8 @@ test('wf1489-a45-refute-0-s1-1: a stranger flooding /send-commit cannot push out
     if (got.ok) break;
   }
   console.log(`  FACTS: stranger drew ${flooded} pairs; passes: ${passes.join(' | ')}`);
+  assert.equal(signedTaken > 0, signed, `${signedTaken} signed asks were taken`);
+  assert.ok(flooded >= 256, `the stranger drew only ${flooded} pairs`);
   assert.ok(verifies(got), `a stranger's commit flood kept the winner's send unsigned: ${passes.join(' | ')}`);
 });
 
