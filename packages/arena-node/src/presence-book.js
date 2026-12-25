@@ -88,7 +88,8 @@ export const BAD_PROOFS_PER_BODY = 8;
  * A HELD ROUND OF A SERIES (kanban #1372): -> `roundOfSeries(sidHex)`, the first stored round of the series or null; the rounds' contracts
  * read once, by rowid, as they arrive. NOT DECODED where a kept series' id stands at a kept series' place, counted from the contract's end
  * (kanban #5530: a start decoded every stored contract here in one turn) - that row's series is known. Only a series' own creator can put
- * another series' id there on purpose, and hides only the own one.
+ * another series' id there on purpose, and hides only the own one. It rests on every stored series id being the hash of its
+ * template, checked before a round is stored (series-writer.js, server.js `seriesRefusal`): so no id is a creator key someone already holds.
  */
 export function seriesFirstRounds(db, { decode = decodeRoundContract } = {}) {
   const rounds = new Map(), places = new Set(); let lastRow = 0;
