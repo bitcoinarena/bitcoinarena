@@ -48,15 +48,6 @@ This repo is public and a push cannot be taken back. Code, docs, tests, comments
 - "Works", "fixed" or "live" is said only after a real round in a real browser: login page, seat, wallet, paid entry, played, result signed. Fixed means merged, live on the seats, the play test green for every game and line, values on the card. A signed or FINAL result is not a payout: proven is a round with a loser, the winner's wallet before and after, and the words the winner reads.
 - A deadline is no reason to ship on partial tests: say what is missing.
 
-# Before a fault is analysed
-
-- Another line may have cured it already, and curing it twice wastes agents, tests and CI. So first `git fetch`, then `node tools/known-cure.mjs <file | function | test file | card number>` on the branch you work on; name the function to keep the list short, and take over or rule out on the card what it lists, before the analysis starts.
-- Compute is counted too:
-  - One push per CI run.
-  - Run the tests a change can affect.
-  - No test waits on the clock: it waits for the event, with an end.
-  - Count before you build: measure how often the work runs and what it costs.
-
 # Before anything goes live: all green, or it does not go live
 
 For a new game version, a grid at a new version, or a page swap. Missing or UNKNOWN counts as red, also when it is urgent. The real output is on the card. (Next Block v14 passed its devnet at protocol 41 and was unplayable for everyone at 42.)
