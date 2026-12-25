@@ -240,7 +240,8 @@ const SERIES_KEPT = new Map();
 export const SERIES_LINE_BYTES_MAX = 256 * 1024;
 const SERIES_ASKING = new Map();   // a series' template being asked for: the rounds of one series share the read
 async function seriesTemplateOf(seriesIdHex, nodes, fetcher) {
-  if (SERIES_ASKING.has(seriesIdHex)) await SERIES_ASKING.get(seriesIdHex);
+  const asked = `${seriesIdHex} ${nodes.map(seatKey).join(' ')}`;   // of the same seats: another list's silent seats are not waited for
+  if (!SERIES_KEPT.has(seriesIdHex) && SERIES_ASKING.has(asked)) await SERIES_ASKING.get(asked);
   if (SERIES_KEPT.has(seriesIdHex)) return SERIES_KEPT.get(seriesIdHex);
   const asking = firstAnswer(nodes, async (node, signal) => {
     const r = await readWithOneRetry(fetcher, node.replace(/\/+$/, '') + '/series-template?id=' + seriesIdHex, { signal });
@@ -249,9 +250,9 @@ async function seriesTemplateOf(seriesIdHex, nodes, fetcher) {
     if (toHex(seriesId(t)) !== seriesIdHex) throw new Error('its template is another series');
     return t;
   });
-  SERIES_ASKING.set(seriesIdHex, asking);
+  SERIES_ASKING.set(asked, asking);
   const t = await asking;
-  if (SERIES_ASKING.get(seriesIdHex) === asking) SERIES_ASKING.delete(seriesIdHex);
+  if (SERIES_ASKING.get(asked) === asking) SERIES_ASKING.delete(asked);
   if (!t) return null;
   SERIES_KEPT.set(seriesIdHex, t);
   if (SERIES_KEPT.size > 256) SERIES_KEPT.delete(SERIES_KEPT.keys().next().value);
@@ -305,18 +306,17 @@ export async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null } = 
   let done = false;
   const run = (async () => {
     try {
-      const refused = [];
-      const got = await firstAnswer(nodes, async (node, signal) => {
+      const refused = new Map();
+      const own = nodes.filter((n, i) => !seenInFlight.has(seatKey(n)) && nodes.findIndex((x) => seatKey(x) === seatKey(n)) === i);
+      const got = await firstAnswer(own, async (node, signal) => {
         const keptNow = ROUNDS_KEPT.get(id);
         if (keptNow) return { ...keptNow, kept: true };
-        const sk = seatKey(node);
-        if (entry.tried.has(sk) || seenInFlight.has(sk)) throw new Error('asked already');
-        entry.tried.add(sk);
+        entry.tried.add(seatKey(node));
         try {
           if (round404Until(id, node, clock())) throw new Error('answered 404 (backing off)');
           return { contract: await roundOfSeat(id, node, nodes, { fetcher, signal, clock }), from: node };
         } catch (e) {
-          refused.push(`${node}: ${e.message}`);
+          refused.set(node, `${node}: ${e.message}`);
           throw e;
         }
       });
@@ -324,9 +324,9 @@ export async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null } = 
       if (got) {
         clearRound404(id, got.from);
         keepRoundContract(id, got.contract, got.from);
-        return { contract: got.contract, from: got.from, refused: [...refused] };
+        return { contract: got.contract, from: got.from, refused: [...refused.values()] };
       }
-      throw new Error('no node holds the round this URL names: ' + refused.join('; '));
+      throw new Error('no node holds the round this URL names: ' + [...refused.values()].join('; '));
     } finally {
       done = true;
       if (ROUNDS_ASKING.get(id) === entry) ROUNDS_ASKING.delete(id);

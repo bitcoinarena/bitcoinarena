@@ -43,11 +43,14 @@ export const NEXT_SEAT_MS = 1000;
 /**
  * The first answer of `ask(node, signal)` that does not throw. The seats are asked in their order: the next when one has failed, or has said
  * nothing for NEXT_SEAT_MS and goes on being waited for. The answer ends the other reads; null when every seat failed.
+ * A LINK THAT DROPS LOSES EVERY READ UNDER WAY: a seat whose read ran into READ_MS is asked again, for as long as the seats asked one after
+ * another would have taken, so a link that comes back within that time still gets its answer.
  */
 export function firstAnswer(nodes, ask) {
   return new Promise((resolve) => {
     const reads = new Set();
-    let at = 0, over = false, waiting;
+    const left = [...nodes], start = performance.now();
+    let over = false, waiting;
     const end = (answer) => {
       over = true;
       clearTimeout(waiting);
@@ -56,13 +59,19 @@ export function firstAnswer(nodes, ask) {
     };
     const next = () => {
       clearTimeout(waiting);
-      if (at >= nodes.length) { if (!reads.size) end(null); return; }
+      if (!left.length) { if (!reads.size) end(null); return; }
+      const node = left.shift();
       const read = new AbortController();
       read.limit = setTimeout(() => read.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), READ_MS);
       reads.add(read);
       waiting = setTimeout(next, NEXT_SEAT_MS);
       const ended = () => { clearTimeout(read.limit); reads.delete(read); };
-      ask(nodes[at++], read.signal).then((answer) => { ended(); if (!over) end(answer); }, () => { ended(); if (!over) next(); });
+      ask(node, read.signal).then((answer) => { ended(); if (!over) end(answer); }, () => {
+        ended();
+        if (over) return;
+        if (read.signal.aborted && performance.now() - start < (nodes.length - 0.5) * READ_MS) left.push(node);
+        next();
+      });
     };
     next();
   });

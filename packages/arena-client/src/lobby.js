@@ -92,6 +92,9 @@ async function bodyUpTo(r, maxBytes) {
 export function answerWithin(fetcher, ms = SIGNER_ANSWER_MS, maxBytes = LOBBY_ROUNDS_BYTES_MAX) {
   return (url, opts = {}) => {
     const abort = typeof AbortController === 'function' ? new AbortController() : null;
+    // a caller that ends its read ends this one too: a read nobody waits for holds one of the browser's few connections to the seats' host
+    const ends = opts.signal, stop = () => abort.abort(ends.reason);
+    if (abort && ends) { if (ends.aborted) stop(); else ends.addEventListener('abort', stop, { once: true }); }
     let timer;
     const late = new Promise((_, reject) => {
       timer = setTimeout(() => {
@@ -108,7 +111,7 @@ export function answerWithin(fetcher, ms = SIGNER_ANSWER_MS, maxBytes = LOBBY_RO
       const body = [101, 204, 205, 304].includes(r.status) ? null : await bodyUpTo(r, maxBytes);   // kanban #3835: counted as it arrives, dropped past maxBytes
       return new Response(body, { status: r.status, statusText: r.statusText, headers: r.headers });
     });
-    return Promise.race([asked, late]).finally(() => clearTimeout(timer));
+    return Promise.race([asked, late]).finally(() => { clearTimeout(timer); if (ends) ends.removeEventListener('abort', stop); });
   };
 }
 

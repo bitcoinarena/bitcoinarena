@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fetchRound, forgetRounds } from '../src/join.js';
 import { READ_MS } from '../src/reread.js';
+import { answerWithin } from '../src/lobby.js';
 import { seriesRound } from '../../arena-protocol/src/series.js';
 import { seriesLineOf } from '../../arena-protocol/src/series-line.js';
 import { decodeRoundContract, encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
@@ -34,9 +35,11 @@ function fleet(said) {
   });
   return f;
 }
+/** Lets `ms` go by in steps of half a second. */
+const pass = async (t, ms) => { for (let at = 0; at < ms; at += 500) { t.mock.timers.tick(500); await settle(); } };
 const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); await new Promise(setImmediate); };
 
-beforeEach((t) => { forgetRounds(); t.mock.timers.enable({ apis: ['setTimeout'] }); });
+beforeEach((t) => { forgetRounds(); t.mock.timers.enable({ apis: ['setTimeout', 'Date'] }); t.mock.method(performance, 'now', () => Date.now()); });
 
 test('one silent seat costs a second, and its read is ended', async (t) => {
   const f = fleet((seat) => (seat === 's0' ? SILENT : BYTES));
@@ -80,9 +83,36 @@ test('when no seat ever answers, the read ends with every seat named', async (t)
   const f = fleet(() => SILENT);
   const got = assert.rejects(fetchRound(ID, seats(3), { fetcher: f.fetcher }), /no node holds the round.*s0\.test.*s1\.test.*s2\.test/);
   await settle();
-  for (let ms = 0; ms < READ_MS + 2000; ms += 500) { t.mock.timers.tick(500); await settle(); }
+  await pass(t, 3 * READ_MS + 3000);
   await got;
   assert.equal(f.open, 0);
+  assert.ok(f.most <= 3, 'one read of a seat at a time');
+});
+
+for (const [backAt, by] of [[10, 30], [40, 60], [70, 90]]) {
+  test(`a link that is down for ${backAt} s and loses the reads sent meanwhile: the round is there after ${by} s, as when the seats were asked in turn`, async (t) => {
+    const f = fleet(() => (performance.now() < backAt * 1000 ? SILENT : BYTES)), got = fetchRound(ID, seats(4), { fetcher: f.fetcher });
+    let at = null; got.then(() => { at = performance.now(); }, () => { at = Infinity; });
+    await settle(); await pass(t, 4 * READ_MS);
+    assert.ok(at <= by * 1000, `after ${at} ms`);
+  });
+}
+
+test('the lobby\'s reads that lost are ended too', async (t) => {
+  const f = fleet((seat) => (seat === 's0' ? SILENT : BYTES));
+  const got = fetchRound(ID, seats(3), { fetcher: answerWithin(f.fetcher) });
+  await settle(); t.mock.timers.tick(1000);
+  assert.equal((await got).from, 'http://s1.test'); await settle();
+  assert.deepEqual([f.ended, f.open], [['s0'], 0]);
+});
+
+test('a template asked of a silent seat by one caller does not hold up another caller\'s seats', async () => {
+  const contract = seriesRound(TEMPLATE, 1), id = toHex(roundId(contract)), line = seriesLineOf(TEMPLATE);
+  const f = fleet((seat, path) => (seat === 's0' && path === '/series-template' ? SILENT : path === '/round' ? encodeRoundContract(contract) : line));
+  const other = seriesRound(TEMPLATE, 2);
+  const slow = fetchRound(toHex(roundId(other)), ['http://s0.test'], { fetcher: (u, o) => (u.includes('/round') ? Promise.resolve(new Response(encodeRoundContract(other))) : f.fetcher(u, o)) });
+  slow.catch(() => {}); await settle();
+  assert.equal((await fetchRound(id, ['http://s1.test'], { fetcher: f.fetcher })).from, 'http://s1.test');
 });
 
 test('the rounds of one series ask for its template once, and a silent seat costs that read a second too', async (t) => {
