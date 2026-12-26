@@ -69,3 +69,13 @@ test('#3236 a round id key: equal bytes one key, distinct bytes distinct, a text
   assert.equal(keys.size, 512);
   assert.equal(idKey(7), 'o7');
 });
+
+test('views on one shared list share the answers asked of it; a list that can change shares none (kanban #5530)', () => {
+  const transactions = [Uint8Array.from([1, 0, 0, 0, 1, ...new Array(36).fill(0), 1, 0, 255, 255, 255, 255, 1, ...new Array(8).fill(0), 0, 0, 0, 0, 0])];
+  const hex = Buffer.from(parseTransaction(transactions[0]).txid).toString('hex');
+  const asked = (blocks) => [1, 2].map(() => whereInView({ firstHeight: 7, blocks }, hex));
+  const [a, b] = asked(Object.freeze([{ transactions }]));
+  assert.ok(a && a === b, 'the second view walked the blocks again');
+  const [c, d] = asked([{ transactions }]);
+  assert.ok(c !== d && c.position === 0);
+});

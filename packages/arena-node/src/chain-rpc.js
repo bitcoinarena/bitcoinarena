@@ -356,6 +356,98 @@ export async function blocksOver(call, from, to, { cache = null } = {}) {
   return view;
 }
 
+/** The most chains, one per first height, whose longest list a block cache keeps, and the most shorter lists it remembers (sharedBlocksOver). */
+export const CHAINS_KEPT = 4;
+export const CUTS_REMEMBERED = 1024;
+// a frozen list of blocks checked to be one chain -> the hash of each: what lets two views hold the same list
+const HASHES_OF_CHAIN = new WeakMap();
+const CHECKED_AT_ONCE = 1000;
+const hashNameOf = (block) => Buffer.from(blockHashOf(block.header)).reverse().toString('hex');
+
+/** Is every block the one its hash names, on the block before it? Only such a list is shared. Checked in parts, the loop given back between them. */
+async function oneChain(blocks, hashes) {
+  for (let i = 0; i < blocks.length; i++) {
+    if (i % CHECKED_AT_ONCE === 0) await new Promise((r) => setImmediate(r));
+    if (hashNameOf(blocks[i]) !== hashes[i] || (i > 0 && !follows(blocks[i - 1].header, blocks[i].header))) return false;
+  }
+  return true;
+}
+const firstOf = (list, n) => [...list].slice(0, n);   // a frozen list's own slice is ~20 times slower than a plain one's
+function shareChain(cache, from, blocks, hashes) {
+  HASHES_OF_CHAIN.set(Object.freeze(blocks), Object.freeze(hashes));
+  const key = `${from}:${hashes[hashes.length - 1]}`;
+  cache.cuts.delete(key);
+  cache.cuts.set(key, new WeakRef(blocks));
+  if (cache.cuts.size > CUTS_REMEMBERED) cache.cuts.delete(cache.cuts.keys().next().value);
+  return blocks;
+}
+// the shared list from `from` that ends at the block named `top` at height `to`: one a view still holds, or cut from the longest
+function sharedChainTo(cache, from, to, top) {
+  const n = to - from + 1;
+  const cut = cache.cuts.get(`${from}:${top}`)?.deref();
+  if (cut && cut.length === n) return cut;
+  const longest = cache.chains.get(from);
+  const hashes = longest && HASHES_OF_CHAIN.get(longest);
+  return hashes && hashes[n - 1] === top ? shareChain(cache, from, firstOf(longest, n), firstOf(hashes, n)) : null;
+}
+// keeps a chain just read as the longest from its first height; another view may have kept the same one while this was read
+function keepChain(cache, from, blocks, hashes) {
+  const held = sharedChainTo(cache, from, from + blocks.length - 1, hashes[hashes.length - 1]);
+  if (held) return held;
+  const chain = shareChain(cache, from, blocks.slice(), hashes.slice());
+  cache.chains.delete(from);
+  cache.chains.set(from, chain);
+  if (cache.chains.size > CHAINS_KEPT) cache.chains.delete(cache.chains.keys().next().value);
+  return chain;
+}
+// a shared list read on up to the block named `top` at `to`, or null when the blocks after it are not on it. `top` is compared, not only the
+// links: blocksOver may know the heights near a top from before a reorganisation, and those link to a list of that same branch
+async function readChainOn(call, chain, from, to, top, cache) {
+  const more = await blocksOver(call, from + chain.length, to, { cache });
+  if (more.hashes[more.hashes.length - 1] !== top || !(await oneChain(more.blocks, more.hashes)) || !follows(chain[chain.length - 1].header, more.blocks[0].header)) return null;
+  return keepChain(cache, from, [...chain, ...more.blocks], [...HASHES_OF_CHAIN.get(chain), ...more.hashes]);
+}
+
+/**
+ * THE VIEW blocksOver READS, ITS LISTS SHARED WITH EVERY OTHER VIEW OF THE SAME BLOCKS (kanban #5530): each round names its own committee
+ * time, so a seat keeps up to 512 views (views-kept.js) of the same ~11,000 blocks, and each had two lists of its own. A block's hash fixes
+ * every block below it: bitcoind is asked for the hash at `to`, and where a kept chain has that block there, the view is that chain up to it.
+ * Otherwise the blocks are read, and kept only when they are one chain. Nothing waits between a look at the kept chains and the use of it
+ * (the check does, on lists no other view has yet), and a kept chain is right in itself, whichever read finished last.
+ */
+export async function sharedBlocksOver(call, from, to, { cache }) {
+  if (to < from) return blocksOver(call, from, to, { cache });
+  const top = String(await call('getblockhash', [to]));
+  let blocks = sharedChainTo(cache, from, to, top);
+  const longest = cache.chains.get(from);
+  if (!blocks && longest && longest.length <= to - from) blocks = await readChainOn(call, longest, from, to, top, cache);
+  if (!blocks) {
+    const read = await blocksOver(call, from, to, { cache });
+    if (!(await oneChain(read.blocks, read.hashes))) return read;
+    blocks = keepChain(cache, from, read.blocks, read.hashes);
+  }
+  const view = { blocks, firstHeight: from };
+  Object.defineProperty(view, 'hashes', { value: HASHES_OF_CHAIN.get(blocks), enumerable: false });
+  return view;
+}
+
+/** The blocks of a held view read on up to `to`, shared as above; null when the chain has left the view's last block. */
+export async function blocksReadOn(call, view, to, { cache }) {
+  const { blocks, firstHeight } = view;
+  const next = firstHeight + blocks.length;
+  if (to < next) return blocks;
+  const hashes = HASHES_OF_CHAIN.get(blocks);
+  if (hashes) {
+    const top = String(await call('getblockhash', [to]));
+    const held = sharedChainTo(cache, firstHeight, to, top);
+    if (held) return HASHES_OF_CHAIN.get(held)[blocks.length - 1] === hashes[blocks.length - 1] ? held : null;
+    return readChainOn(call, blocks, firstHeight, to, top, cache);
+  }
+  // the index's partial view (arena-index.js), or one that is not one chain: its own list, as it was read
+  const more = await blocksOver(call, next, to, { cache });
+  return follows(blocks[blocks.length - 1].header, more.blocks[0].header) ? [...blocks, ...more.blocks] : null;
+}
+
 /**
  * ONE BLOCK BY ITS HASH, THROUGH THE SAME CACHE AND THE SAME READ IN FLIGHT AS blocksOver (kanban #925 part 2): a reader that walks the
  * chain by hash - the census-key scan (census-key-chain.js) - takes the views' copy of a block, and a block it reads first is the views'
@@ -405,6 +497,8 @@ export function blockCache({ max = 50000 } = {}) {
       if (kept.size > max) kept.delete(kept.keys().next().value);
     },
     hashes,
+    chains: new Map(),                       // first height -> the longest list of blocks read from it (sharedBlocksOver)
+    cuts: new Map(),                         // `<first height>:<top hash>` -> a WeakRef of the list views share (sharedBlocksOver)
     topHashes: new Map(),                    // height -> hash near the views' tops, valid while topBest is bitcoind's best (blocksOver)
     topBest: null, bestInFlight: null,
     hashInFlight: new Map(),                 // `d<height>` / `t<best>:<height>` -> the getblockhash still out (blocksOver)
@@ -498,6 +592,7 @@ export async function censusWithFreshHashes({ read, derive, cache }) {
 /** Does every block of a view (blocksOver's answer) name the block before it? The link check alone - no work, no merkle roots. */
 export function viewLinks(view) {
   const blocks = (view && view.blocks) || [];
+  if (HASHES_OF_CHAIN.has(blocks)) return true;   // checked when it was first shared, and frozen since
   // kanban #5527: compared in place (chain.js follows), no hash copy or subarray per block per read
   for (let i = 1; i < blocks.length; i++) if (!follows(blocks[i - 1].header, blocks[i].header)) return false;
   return true;
