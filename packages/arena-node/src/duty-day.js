@@ -908,8 +908,8 @@ export function createDayDuty(o) {
       const listingSaid = listing ? ` (${listing.why})` : '';
       for (const k of ks) if (k.verdict && k.verdict.chainDrawable) k.verdict.why += listingSaid;
       // the version an emergency grid of it is built at: its own primary's; that not seen, the one most seats list; else
-      // its backup's or emergency grid's; else the newest
-      const dayGame = (primary ? null : guard.listedGame(rounds, { gameIds: ids, fromMs: leftMs, toMs: day.endMs })) || (own ? own.gameId : null);
+      // its backup's or emergency grid's; else the newest. An upgrade day the operator names (#5131) gets the newest, whatever its own grid is
+      const dayGame = upgradeNamed(day.startMs) ? null : (primary ? null : guard.listedGame(rounds, { gameIds: ids, fromMs: leftMs, toMs: day.endMs })) || (own ? own.gameId : null);
       if (foreign.some((m) => m.tag === tag)) {
         // ANOTHER NODE'S PRIMARY, DRAWABLE BY THE CHAIN (kanban #4421): its marker in a block below the beacon of the day's committee time, that
         // beacon DUTY_BEACON_DEPTH deep - the same read at every node, whatever the seats list yet
@@ -969,7 +969,9 @@ export function createDayDuty(o) {
         const dayName = new Date(day.startMs).toISOString().slice(0, 10);
         const newestIds = new Set([...(await familyIds())].map((x) => String(x).toLowerCase()));
         const postings = [...ks.map((k) => ({ gameId: k.gameId || null, dead: !!(k.verdict && k.verdict.state === 'dead') })),
-          ...foreign.map((m) => ({ gameId: m.gameId, dead: false }))];
+          ...foreign.map((m) => ({ gameId: m.gameId, dead: false })),
+          // a grid the seats draw is live, also when its marker is out of the 300 blocks read (25 h at a block every 5 min) or not readable (#7678)
+          ...(covers(drawnNow) ? [{ gameId: null, dead: false }] : [])];
         const ups = ks.filter((k) => k.upgrade);
         const u = guard.upgradeDayDue({ nowMs, day, newestIds, newestDrawn: covers(newestNow), postings, emergencies, inFlight,
           upgrades: ups.length, tries: upgradeTries, liveUpgrade: ups.some((k) => !(k.verdict && k.verdict.state === 'dead')
