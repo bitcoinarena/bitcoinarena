@@ -458,11 +458,11 @@ export function createDayDuty(o) {
     const postFeds = await fedsNow();
     if (!postFeds.length) throw new Error('no federation to post the day in');
     const { startMs, endMs } = targetDay(slot);
-    const base = await gridBase(game, slot, { ...(backup ? { depth: DUTY_BACKUP_CENSUS_DEPTH } : {}), ...(emergency && emergency.gameId ? { gameId: emergency.gameId, gameFailed: emergency.failed.get(emergency.gameId) || null } : {}) });
+    const base = await gridBase(game, slot, { ...(backup ? { depth: DUTY_BACKUP_CENSUS_DEPTH } : {}), ...(emergency && emergency.gameId ? { gameId: emergency.gameId, gameFailed: (emergency.failed.get(emergency.gameId) || {}).why || null } : {}) });
     if (!base.ok) throw new Error(`nothing published: ${base.why}`);
-    // A VERSION THAT FAILED THE DAY IS NOT PAID FOR AGAIN (kanban #7678, `failed` in watch); an upgrade day's grids are counted by upgradeTries
-    const failedWhy = emergency && emergency.failed ? emergency.failed.get(String(base.id || '').toLowerCase()) : null;
-    if (failedWhy) throw new Error(`no further emergency grid of the day: version ${base.version ?? '?'} (${String(base.id).slice(0, 16)}), the newest that can be posted, failed it already: ${failedWhy}`);
+    // A SPENT VERSION IS NOT PAID FOR AGAIN (kanban #7678, `failed` in watch); an upgrade day's grids are counted by upgradeTries
+    const spent = emergency && emergency.failed ? emergency.failed.get(String(base.id || '').toLowerCase()) : null;
+    if (spent && (spent.refused || spent.times >= guard.DUTY_VERSION_TRIES)) throw new Error(`no further emergency grid of the day: version ${base.version ?? '?'} (${String(base.id).slice(0, 16)}), the newest that can be posted, failed it already (${spent.refused ? 'refused' : `${spent.times} times`}): ${spent.why}`);
     // AN UPGRADE DAY'S GRID (kanban #5131) is of the newest version or it is not posted: the census drawing only an older one posts no second day of it
     const upgrade = !!(emergency && emergency.upgradeIds);
     if (upgrade && !emergency.upgradeIds.has(String(base.id || '').toLowerCase()))
@@ -591,6 +591,7 @@ export function createDayDuty(o) {
       const posted = [];
       for (const line of k.lines) { try { posted.push(await postSeries(line)); } catch (e) { posted.push({ took: 0, of: 1, refused: [{ who: '-', why: e.message }] }); } }
       k.posted = posted.map((p) => ({ took: p.took, of: p.of }));
+      k.firstPostedAtMs = k.firstPostedAtMs ?? k.postedAtMs ?? nowMs;   // the grace to draw runs from here: a line one seat does not take is posted again all day
       k.postedAtMs = nowMs;
       keep(k);
       say({ dutyDay: 'posted', item, slot: k.slot, emergency: !!k.emergency, seats: posted.map((p) => `${p.took}/${p.of}`), refused: posted.flatMap((p) => p.refused || []).slice(0, 3) });
@@ -697,7 +698,7 @@ export function createDayDuty(o) {
     // CONFLICTED (a fee raise elsewhere replaced the coin under it, 10-26 d2a9c0c7 / 094e6875): the wallet's confirmations < 0
     let conflicted = false;
     if (pubHeight === null) { try { conflicted = Number((await walletRpc('gettransaction', [k.txid])).confirmations) < 0; } catch { conflicted = false; } }
-    const v = guard.postingVerdict({ conflicted, censusOnChain, seatsAgree, pubHeight, beaconAt, tip: idx.tip, draw, postedAtMs: k.postedAtMs ?? null, nowMs });
+    const v = guard.postingVerdict({ conflicted, censusOnChain, seatsAgree, pubHeight, beaconAt, tip: idx.tip, draw, postedAtMs: k.firstPostedAtMs ?? k.postedAtMs ?? null, nowMs });
     // STILL UNCONFIRMED DUTY_BUMP_WITHIN_MS (3 h) BEFORE ITS COMMITTEE TIME: its fee raised to maxFeeRate, once (it is replaceable)
     let changed = !k.verdict || k.verdict.state !== v.state || k.verdict.stage !== v.stage;
     if (v.stage === 'unconfirmed' && bumpOf(k) === BUMP.NONE && mtpMs >= committeeMs - guard.DUTY_BUMP_WITHIN_MS && !dry) {
@@ -873,23 +874,27 @@ export function createDayDuty(o) {
         // WRITTEN DEAD (kanban #3380): postKept reads the file, and a refused posting's line posted again every pass held the engine for minutes
         if (why) { verdicts[i] = ks[i].verdict = { state: 'dead', stage: 'refused', why }; keep(ks[i]); }
       }
-      // THE VERSIONS THAT FAILED THE DAY (kanban #7678): game id -> why. A version whose grid of the day the seats refuse, or whose emergency grid of it they
-      // did not draw or list, is not posted for that day again: the newest is, once, and with that one failed too nothing more. Before, a dead grid was
-      // simply replaced - by the same version, at every pass (30 paid grids in 30 min). Kept with the posting, so a restart knows it
-      const failed = new Map(), rounds = await seatRounds(), minSeats = Math.min(DUTY_MIN_SEATS, Math.max(1, rounds.length));
+      // THE VERSIONS THAT FAILED THE DAY (kanban #7678): game id -> { refused, times, why }, of this node's own grids. After a version failed once the next
+      // grid is of the newest one; a version is spent - not paid for again that day - when the seats refuse its grid, or did not draw or list two emergency
+      // grids of it (the first may have failed for a passing reason). Before, a dead grid was simply replaced, by the same version at every pass (30 paid
+      // grids in 30 min). Kept with the posting, so a restart knows it. Another node's refused grid says something of its series, not of the version
+      const failed = new Map(), failedOnce = (gameId, { refused, why }) => { const id = String(gameId).toLowerCase(), was = failed.get(id);
+        failed.set(id, { refused: refused || !!(was && was.refused), times: (was ? was.times : 0) + 1, why }); };
+      const rounds = await seatRounds(), minSeats = Math.min(DUTY_MIN_SEATS, Math.max(1, rounds.length));
       for (let i = 0; i < ks.length; i++) {
         const k = ks[i], v = k.verdict, fromMs = Number(k.firstStartMs ?? day.startMs);
         let why = v.state === 'dead' && (v.stage === 'refused' || (k.emergency && v.stage === 'draw')) ? v.why : null;
         // an emergency grid no seat lists once it has started: it was "on its way" for the rest of the day (the day's own is asked in emergencyDue)
-        if (!why && k.emergency && k.gameId && v.chainDrawable && nowMs >= Math.max(fromMs, Number(k.postedAtMs || 0) + guard.DUTY_DRAW_GRACE_MS)) {
+        if (!why && k.emergency && k.gameId && v.chainDrawable && nowMs >= Math.max(fromMs, Number(k.firstPostedAtMs ?? k.postedAtMs ?? 0) + guard.DUTY_DRAW_GRACE_MS)) {
           const l = guard.seatsListing(rounds, { gameIds: [k.gameId], fromMs, toMs: day.endMs, minSeats });
           if (l.state === guard.LISTING.UNLISTED) { why = `past its first start ${new Date(fromMs).toISOString()}: ${l.why}`; verdicts[i] = { state: 'dead', stage: 'draw', why }; }
         }
-        if (why && !k.failed) { k.failed = why; keep(k); }   // before the verdict is set: its line is still posted again to seats that do not hold it
+        const refused = v.stage === 'refused';
+        if (why && (!k.failed || (refused && !k.failed.refused))) { k.failed = { refused, why }; keep(k); }   // before the verdict is set: its line is still posted again to seats that do not hold it
         k.verdict = verdicts[i];
         // when it died: now, or - first judged after its committee time, by a duty that was not running - then
         if (k.emergency && k.verdict.state === 'dead' && !k.diedAtMs) { k.diedAtMs = unjudged.has(k) ? Math.min(nowMs, Number(k.committeeMs) || nowMs) : nowMs; keep(k); }
-        if (k.failed && k.gameId) failed.set(String(k.gameId).toLowerCase(), k.failed);
+        if (k.failed && k.gameId) failedOnce(k.gameId, k.failed);
       }
       const stop = guard.paidStop(ks.filter((k) => k.emergency && !k.late), nowMs);
       // AND ANOTHER MACHINE'S POSTING OF IT (its marker, no kept file here): pending until the seats draw it
@@ -901,7 +906,11 @@ export function createDayDuty(o) {
           && !ks.some((k) => (k.replaced || []).includes(m.txid)))) continue;
         // ANOTHER NODE'S POSTING EVERY SEAT REFUSES (kanban #3380) is not the day's: not pending, not under the cap
         const refused = await refusedOf(m.series);
-        if (refused) { if (m.gameId) failed.set(m.gameId, refused); continue; }
+        if (refused) {
+          // one by this node's own key is its own (its folder was lost)
+          if (m.gameId && [...local].some((x) => String(x).toLowerCase() === m.creator)) failedOnce(m.gameId, { refused: true, why: refused });
+          continue;
+        }
         foreign.push(m);
       }
       // THE DAY'S GRIDS AND THE VERSION THEY NAME (kanban #7678): this node's postings, the other nodes' that count and the day's backups, as far as their

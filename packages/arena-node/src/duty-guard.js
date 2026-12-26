@@ -73,6 +73,8 @@ export const DUTY_EMERGENCY_MAX = 3;
 // included, and after one that died the next waits. 2026-10-27, the worst day so far, needed a fourth
 export const DUTY_DAY_PAID_MAX = 6;
 export const DUTY_AFTER_DEATH_MS = 30 * 60000;
+/** Emergency grids of one version a node pays for on one day when the seats do not draw or list them; refused ones: one. */
+export const DUTY_VERSION_TRIES = 2;
 export const DUTY_REPOST_EVERY_MS = 10 * 60000;
 export const DUTY_BUMP_WITHIN_MS = 3 * HOUR;
 // HOW LONG THE SEATS MAY TAKE TO DRAW once the beacon is deep and the series posted, before an undrawn posting counts as dead
@@ -383,7 +385,7 @@ export function chainAgreement({ hash, answers, minAnswers = 3 }) {
  *   seatsAgree     chainAgreement's answer for that block, or null (not asked)
  *   pubHeight      the publication's block, or null;  beaconAt  the beacon block (first median past committee time), or null;  tip
  *   draw           { drawn, undrawn, of, why } - the seats' GET /rounds rows of the posting's game in its day, or null (not asked)
- *   postedAtMs     when its series were last posted to the seats (the grace before an undrawn posting is dead; null: posted before
+ *   postedAtMs     when its series were first posted to the seats (the grace before an undrawn posting is dead; null: posted before
  *                  this was kept, no grace)
  *   conflicted     the wallet's word that a transaction in a block spends what the publication spends (confirmations < 0): it is never mined
  * -> { state: 'dead' | 'drawable' | 'pending', stage, why }
