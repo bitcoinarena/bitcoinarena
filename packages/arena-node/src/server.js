@@ -26,7 +26,7 @@ import { gzipSync } from 'node:zlib';
 import { tableAnchorOf, feeOfKnownGame } from '../../arena-protocol/src/known-game.js';
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 import { timerPasses, faultOf } from './timer-pass.js';
-import { seriesWriter, writeGuarded, writeInOneCommit, eachSeriesApart } from './series-writer.js';
+import { seriesWriter, seriesEndIn, seriesCountOf, writeGuarded, writeInOneCommit, eachSeriesApart } from './series-writer.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
 import { SERIES_WRITE_AHEAD_MS, seriesRoundCheck, seriesId, seriesRound, ROUNDS_PER_SERIES, roundsPerSeries, isGridSeries, seriesLeadIsValid, findSeriesPublication, seriesPublicationOutput, seriesPublicationSigned, seriesPublicationMessage } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine, readSeriesLines, seriesLineOf } from './series-line.js';
@@ -5662,6 +5662,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     holdsOf: (rid, contract) => holdsOfRound(rid, contract),
     log: (m) => console.log(m), windowOf: marketWindowFor,
     // A V2 ROUND'S SEATS (2026.0.2): the settlement seating's certified seated set is the round's 7 signer nodes
+    tableEndOf: (contract) => { try { return seriesEndIn(writers, contract.seriesId); } catch { return null; } },   // `writers` is set further down
+    takeEntry: (rid, entryHex, bases) => takeAcceptedEntry(rid, entryHex, bases),
     onSeated: (rid, role, seated, contract = null, { replaced = false } = {}) => {
       // A SEATING THAT REPLACED THE ONE HELD (kanban #2245) DROPS EVERY KEPT COPY OF THE OLD ONE, for both roles (kanban #2363, wf1489 a45 refute 5 s3):
       // committeeOf keeps a round's seated committees once both roles are seated, and the GET /rounds listings are kept too - a seat that served one
@@ -11320,7 +11322,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const keys = donationKeysForNetworkId(fromHex(report.networkId));
     for (const t of report.series) {
       const sid = toHex(seriesId(t)), tag = sid.slice(0, 12) + '…';
-      const count = Number.isInteger(t.seriesCutFrom) ? t.seriesCutFrom : (Number.isInteger(t.seriesCount) ? t.seriesCount : roundsPerSeries(t.seriesPeriodMs ?? undefined));
+      const count = seriesCountOf(t);
       let why = null;
       for (const i of [...new Set([0, count - 1])]) {
         let c; try { c = seriesRound(t, i); } catch (e) { why = `round ${i} does not derive: ${e.message}`; break; }
