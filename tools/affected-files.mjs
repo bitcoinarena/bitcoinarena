@@ -4,7 +4,8 @@
 // THE TEST FILES A CHANGE CAN REACH (kanban #7569): a test file runs when the change touches it, or anything it loads or names, directly or
 // through others. Read from git alone, both sides of the change, so it needs no checkout, no record and no test run. In doubt it takes more:
 //   - an import, and any text in the code that names a tracked file or folder, by path or by its last name, counts as a use of it;
-//   - a file that lists a folder uses all that is in it;
+//   - a file that lists a folder uses all that is in it, and so does a test that names a folder with its last slash ('fixtures/' + name);
+//   - a data file (no code, page, script or prose) also takes every test of its own package: its name may be put together in any way;
 //   - a package whose tests start with a build: its files that name something built use the build script, and so all it builds from;
 //   - EVERYTHING: a change of CI, a lock file, the test tools, the protocol package, what the games of other repositories load (they are
 //     fetched in CI and not in git here, so nobody sees which tests load them), and any code file no test leads to;
@@ -71,7 +72,8 @@ export function wordsOf(path, source) {
       if (words.has(word) || !(lists || /[./]/.test(word))) continue;
       const at = new Set([posix.dirname(path), pkg, ...(word.startsWith('.') ? [] : ['.'])].map((from) => posix.normalize(posix.join(from, word)).replace(/\/$/, '')));
       words.set(word, { at: [...at], bare: !word.includes('/'),
-        folder: lists ? [...at].filter((d) => d !== '.' && (aTest || (/\w.*\/|\/.*\w/.test(word) && d !== pkg && d !== 'packages' && !OUTSIDE.test(`${d}/`)))) : [] });
+        folder: lists ? [...at].filter((d) => d !== '.' && (aTest || (/\w.*\/|\/.*\w/.test(word) && d !== pkg && d !== 'packages' && !OUTSIDE.test(`${d}/`))))
+          : aTest && /\w\/$/.test(word) ? [...at].filter((d) => d !== '.' && d !== pkg && d !== 'packages' && !/(^|\/)(src|test|tools)$/.test(d)) : [] });
     }
   }
   return { inTests, pkg, words, whole: lists && aTest && [...words.values()].some((w) => w.at.includes('.') || w.at.includes('packages')) };
@@ -131,6 +133,7 @@ export function choose(changed, sides) {
     // by name only: a test that lists the folder a code file is in reads it, but need not run it
     const named = sides.flatMap(({ users }) => [...reached(c, (path) => users(path))]), hit = new Set(sides.flatMap(({ users }) => [...reached(c, users)]).filter(isTest));
     if (named.some((p) => APPS_LOAD.test(p))) return every(`the games load ${c}`);
+    if (!CODE.test(c) && !NAMES.test(c) && !PROSE.test(c)) for (const p of head) if (isTest(p) && c.startsWith(p.slice(0, p.indexOf('/test/') + 1))) hit.add(p);
     if (!PROSE.test(c) && !(CODE.test(c) ? named.some(isTest) : hit.size)) return every(`no test leads to ${c}`);
     for (const t of hit) if (have.has(t) && !tests.has(t)) tests.set(t, c);
   }

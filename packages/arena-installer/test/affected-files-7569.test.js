@@ -43,6 +43,9 @@ const FILES = {
   [`${N}/src/started.js`]: 'listen();',
   [`${N}/test/start.test.js`]: "spawn('sh', [join(HERE, '../tools/start.sh')]);",
   [`${N}/src/run.js`]: 'main();',
+  [`${C}/brand/icon.svg`]: '',
+  [`${C}/test/plain.test.js`]: 'check();',
+  [`${N}/test/icons.test.js`]: 'readFileSync(new URL(`../../arena-client/brand/${name}.svg`, import.meta.url));',
   'packages/arena-installer/src/service.js': 'unit(`WorkingDirectory=${release}`);',
   'packages/arena-installer/test/service.test.js': "import '../src/service.js';",
   [`${N}/src/core-hash.js`]: "import './core-nest.js';",
@@ -70,6 +73,7 @@ test('a change takes the tests that load it, through others too, that import it 
 
 test('a test that lists a folder takes a change in it; one that lists the repository takes every change', () => {
   assert.deepEqual(chosen([`${N}/pages/index.html`]), ['folder', 'page', 'repo']);
+  assert.deepEqual(chosen([`${C}/brand/icon.svg`]), ['bundle', 'icons', 'plain', 'repo'], 'a data file: the tests of its package, and one that puts its name together');
   assert.deepEqual(chosen(['docs/guide.md']), ['repo'], 'prose no test leads to');
 });
 
