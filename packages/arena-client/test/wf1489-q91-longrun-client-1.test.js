@@ -24,14 +24,14 @@ import { donationSetId } from '../../arena-protocol/src/donation.js';
 
 const QUOTA = 5000000;
 function quotaStorage() {
-  const m = new Map(); let used = 0;
+  const m = new Map(); let used = 0, keys = null;
   return {
-    get length() { return m.size; }, key: (i) => [...m.keys()][i] ?? null,
+    get length() { return m.size; }, key: (i) => (keys ??= [...m.keys()])[i] ?? null,
     getItem: (k) => (m.has(k) ? m.get(k) : null),
     setItem(k, v) { v = String(v); const was = m.has(k) ? k.length + m.get(k).length : 0; const now = k.length + v.length;
       if (used - was + now > QUOTA) { const e = new Error("Setting the value of '" + k + "' exceeded the quota."); e.name = 'QuotaExceededError'; throw e; }
-      m.set(k, v); used += now - was; },
-    removeItem(k) { if (m.has(k)) { used -= k.length + m.get(k).length; m.delete(k); } },
+      if (!m.has(k)) keys = null; m.set(k, v); used += now - was; },
+    removeItem(k) { if (m.has(k)) { used -= k.length + m.get(k).length; m.delete(k); keys = null; } },
     get used() { return used; },
   };
 }
