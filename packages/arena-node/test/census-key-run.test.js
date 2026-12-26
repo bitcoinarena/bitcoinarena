@@ -27,6 +27,8 @@ import { BOND_MATURITY_OFFSET } from '../../arena-protocol/src/bond-script.js';
 import { clocksFor } from '../../arena-protocol/src/federation-slash.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const NETWORK = 'regtest', E = BOND_MATURITY_OFFSET.regtest, WINDOW = clocksFor(NETWORK).clocks.foundingWindow, CONF = 1;
 const NET = new Uint8Array(32).fill(9), EPOCH = 3, START = EPOCH * E, FIRST = START;

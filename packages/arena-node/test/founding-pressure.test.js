@@ -10,6 +10,8 @@ import { toHex, taggedHash } from '../../arena-protocol/src/hash.js';
 import { foundingPressureReader, highestVerified } from '../src/founding-pressure.js';
 import { guardiansOf } from '../src/federation-records.js';
 import { createFoundingSeat } from '../src/founding-seat.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const NET = new Uint8Array(32).fill(0x10);
 const inviteFederationId = (inv) => Uint8Array.from(Buffer.from(String(inv).split(':')[1], 'hex'));

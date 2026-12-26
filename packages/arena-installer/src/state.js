@@ -228,6 +228,13 @@ export function appsSetting(s, release) {
 }
 
 /**
+ * THE NETWORK THE SEAT RUNS ON (ARENA_DONATION_NETWORK, arena.conf donation_network; kanban #5364): testnet4, whatever the state
+ * names, until the mainnet switch-on (main.js refuses a mainnet seat), which makes it follow the state. seatEnv writes it and the
+ * custody agent names its tag point from it, so the claims the agent signs are the ones its seat checks.
+ */
+export const seatNetworkOf = (_state) => 'testnet4';
+
+/**
  * THE SEAT'S SETTINGS (main.js reads them): a systemd EnvironmentFile, KEY=VALUE per line. Bitcoin Core by its cookie file (user and
  * password go into a cookie-format file of our own, main.js reads only a cookie). Answers the text.
  */
@@ -236,7 +243,7 @@ export function seatEnv(s, { home, release }) {
     '# The Arena node\'s settings, written by the installer. An update keeps this file.',
     // a direct node listens on every interface; behind a tunnel only cloudflared on this machine reaches it
     `ARENA_BIND=${s.reach && s.reach.mode === 'direct' ? '0.0.0.0' : '127.0.0.1'}`,
-    'ARENA_DONATION_NETWORK=testnet4',
+    `ARENA_DONATION_NETWORK=${seatNetworkOf(s)}`,
     'ARENA_CLOSE_AT_END=1',
     `ARENA_APPS=${appsSetting(s, release)}`,
     `ARENA_PLUGINS_DIR=${join(home, 'node.db.plugins')}`,

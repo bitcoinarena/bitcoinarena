@@ -40,6 +40,9 @@ import { federationRecords } from '../src/federation-records.js';
 import { createEndpointsOf } from '../src/federation-endpoints.js';
 import { createHalts } from '../src/halts.js';
 import { decodeFederationRecord, splitSignedRecord } from '../../arena-protocol/src/federation-record.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+// THE TAG SWITCH'S NETWORK: the point of the network this tool and the seats it serves in its own process run on (spec ruling, kanban #5012 comment 15918): regtest's
+setTagNetwork('regtest');
 
 const P = process.env.P, B = process.env.BITCOIN_CLI, ARGS = (process.env.BTC_ARGS || '').split(' ').filter(Boolean);
 const F = process.env.FEDIMINT_BIN, FH = process.env.FEDIMINT_HOME, BURL = process.env.BITCOIND_URL, COOKIE = process.env.BITCOIND_COOKIE;
