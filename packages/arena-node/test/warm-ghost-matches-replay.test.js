@@ -35,8 +35,8 @@ import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 
 // POSES ARE COMPARED HERE, NOT THE SEAT'S LIMITS FOR A SLOW GHOST (kanban #7692): on a slow runner the truck used up KEPT_SLOW_MS, or one step took
 // longer than STEP_MS, and the ghost was refused. The sandbox counts what an ask held the thread by performance.now(), so with that clock still
-// nothing is counted, and the truck is loaded here first with a longer step limit (an ask still ends after KEPT_SLOW_MS plus its free time, 2.1 s
-// or more). The limits have their own tests: ghost-catchup-slow-5377, wf1489-r20-hosting-3-3883, core-main-thread-3556.
+// nothing is counted, and the truck is loaded here first with a longer step limit (a step still ends after KEPT_SLOW_MS plus its free time, 2.1 s
+// or more, any other ask after ASK_MS, 2 s). The limits have their own tests: ghost-catchup-slow-5377, wf1489-r20-hosting-3-3883, core-main-thread-3556.
 mock.method(performance, 'now', () => 0);
 sandboxFor(TRUCK, { stepMs: 60000 });
 
