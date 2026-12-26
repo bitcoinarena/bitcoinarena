@@ -188,7 +188,8 @@ export function createGridBase({ chainCall, prepare = null, censusEntriesAt, con
     return got;
   };
   // `gameId` (kanban #7678): the version of the day's own grid, which its emergency grid is built at. Only when that version cannot be posted on this
-  // census (no longer listed) is it the newest, `versionWhy` saying so - a census or a catalog not read raises nothing
+  // census (no longer listed) is it the newest, `versionWhy` saying so - a census or a catalog not read raises nothing. That newest one (owner
+  // 2026-12-26) is a version the seats list - no pin, no built-in stands in - and none above the version the operator names for the day (pinnedFor)
   async function newestFields(game, { censusHeight, slot, gameId = null }) {
     let cat = null, entries = null, why = '';
     try { cat = await seatCatalog(); } catch { cat = null; }
@@ -201,13 +202,17 @@ export function createGridBase({ chainCall, prepare = null, censusEntriesAt, con
     if (!gameId) return fieldsFrom(game, { ...read, cat });
     if (!cat || !cat.size || !entries) return { ok: false, why: !cat || !cat.size ? 'no seat answered GET /games' : why };
     const g = cat.get(gameId);
-    const own = g ? await fieldsFrom(game, { ...read, cat: new Map([[gameId, g]]), named: true }) : { ok: false, why: 'no seat lists it' };
+    const own = g ? await fieldsFrom(game, { ...read, cat: new Map([[gameId, g]]), listedOnly: true }) : { ok: false, why: 'no seat lists it' };
     if (own.ok) return own;
-    const newest = await fieldsFrom(game, { ...read, cat });
-    return newest.ok ? { ...newest, versionWhy: `version ${newest.version}, the newest: the day's own ${g ? g.version : '?'} (${gameId.slice(0, 16)}) cannot be posted (${own.why})` } : newest;
+    const ownWhy = `the day's own ${g ? g.version : '(no number known)'} (${gameId.slice(0, 16)}) cannot be posted (${own.why})`;
+    const pin = pinnedFor(game, slot), pinId = pin && pin.gameId ? toHex(pin.gameId) : null, bar = pinId ? cat.get(pinId) : null;
+    if (pinId && !bar) return { ok: false, why: `${ownWhy}, and no seat lists the version the operator names (${pinId.slice(0, 16)}): which versions are above it is not known` };
+    const newest = await fieldsFrom(game, { ...read, cat: bar ? new Map([...cat].filter(([, x]) => x.version <= bar.version)) : cat, listedOnly: true });
+    const upTo = bar ? ` up to ${bar.version}, which the operator names` : '';
+    return newest.ok ? { ...newest, versionWhy: `version ${newest.version}, the newest${upTo}: ${ownWhy}` } : { ok: false, why: `${ownWhy}, nor any listed version${upTo}: ${newest.why}` };
   }
-  // the fields of the newest version of `cat` that can be posted on this census; `named`: `cat` is one version, no pin or built-in stands in for it
-  async function fieldsFrom(game, { slot, cat, entries, why, contract, capital, named = false }) {
+  // the fields of the newest version of `cat` that can be posted on this census; `listedOnly`: no pin and no built-in stands in for them
+  async function fieldsFrom(game, { slot, cat, entries, why, contract, capital, listedOnly = false }) {
     // A FAMILY'S NEWEST LISTED VERSION WITH A DUTY TEMPLATE IS POSTED FROM IT (§25A.4, kanban #3970) - at protocol 40, so only where 80 % of the
     // census's capital lists 40 (#3921); otherwise a legacy app's day is the newest version below 40, exactly as before, and a family that is
     // no legacy app posts nothing
@@ -236,9 +241,9 @@ export function createGridBase({ chainCall, prepare = null, censusEntriesAt, con
     const picked = cat && cat.size && entries
       ? guard.pickNewestVersion({ name, dev, catalog: cat, protocol: below, hosts: (id) => guard.hostsOf(entries, contract, fromHex(id)) })
       : { ok: false, tried: [], why: !cat || !cat.size ? 'no seat answered GET /games' : why };
-    if (named && !picked.ok) return { ok: false, why: picked.why };
-    const pin = named ? null : pinnedFor(game, slot);
-    const v = guard.pinVerdict({ pinId: pin && pin.gameId ? toHex(pin.gameId) : null, picked, catalog: cat });
+    if (listedOnly && !picked.ok) return { ok: false, why: picked.why };
+    const pin = pinnedFor(game, slot);
+    const v = guard.pinVerdict({ pinId: !listedOnly && pin && pin.gameId ? toHex(pin.gameId) : null, picked, catalog: cat });
     if (v.loud) say({ dutyVersion: v.use === 'pick' ? 'PIN REFUSED' : v.use === 'pin' ? 'PIN USED, NEWEST UNKNOWN' : 'BUILT-IN USED, NEWEST UNKNOWN', game, why: v.why, tried: picked.tried });
     if (v.use === 'pick') {
       const f = guard.dutyFieldsOf(game, picked.pick, { core: game === 'nextblock' ? cores.nextblock : cores.rps,

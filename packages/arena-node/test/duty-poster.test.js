@@ -599,29 +599,31 @@ test('kanban #3970: a template day posts every stake as its own table, the shape
 // KANBAN #7678 (live 2026-12-25 23:58:47Z): the 12-26 day had a confirmed grid of version 16, drawn on 5 of 5 seats; 17 got listed during the day, the
 // duty asked the seats only about 17, read "drawn on 0 of 0 seats" as "no seat lists its first rounds" and posted an emergency grid of 17 beside it.
 // The grid base is the real one (createGridBase) over a census that lists `listed`.
-const V16 = '16'.repeat(32), V17 = '17'.repeat(32), S16 = 0x61, S17 = 0x62;
+const V15 = '15'.repeat(32), V16 = '16'.repeat(32), V17 = '17'.repeat(32), S16 = 0x61, S17 = 0x62;
 const NEXT = dayStartMs(DAY + 1), FIVE = [1, 2, 3, 4, 5].map((n) => `http://s${n}`);
 const markerTx = (item, seriesByte) => txOf([dutyMarkerOutput(DAY, item), seriesPublicationOutput(new Uint8Array(32).fill(seriesByte))]);
 const drawnRow = (id, ms) => ({ game: { id }, startTime: new Date(ms).toISOString(), committee: { drawn: { game: ['k'], settlement: ['k'] } } });
 const unreadRow = (id, ms) => ({ game: { id }, startTime: new Date(ms).toISOString(), committee: { drawn: false, why: 'this node has no chain view for that round, so it cannot say who is bonded' } });
 const comingRows = (id, nowMs, rowOf = drawnRow) => [1, 2, 3].map((i) => Math.max(NEXT, nowMs) + i * 90000).filter((ms) => ms < NEXT + 24 * H && ms - nowMs <= 3 * H).map((ms) => rowOf(id, ms));
-function versionWorld({ nowMs, grids = [[markerTx('nextblock-day', S16), T0 + 20 * MIN]], rounds = () => [], listed = [V16, V17], held = { [S16]: V16, [S17]: V17 }, dir = null }) {
+function versionWorld({ nowMs, grids = [[markerTx('nextblock-day', S16), T0 + 20 * MIN]], rounds = () => [], listed = [V16, V17], held = { [S16]: V16, [S17]: V17 }, dir = null, pin = null, builtin = undefined }) {
   // today's own rounds are drawn, so tomorrow (DAY) is the only day a pass could post for
   const today = nowMs < NEXT ? [drawnRow(V17, nowMs + 60000)] : [];
   // every key is this node's: rank 0 on both days, so no rank's wait hides a grid that is due
   const w = world({ nowMs, dir, local: KEYS, seats: FIVE, inBlocks: grids.map(([tx, atMs]) => ({ raw: tx.raw, atMs })),
     seatRounds: (url) => { const own = rounds(FIVE.findIndex((s) => url.startsWith(s))); if (own === null) throw new Error('fetch failed'); return { rounds: [...today, ...own] }; } });
-  const manifests = [[V16, 16], [V17, 17]].map(([id, version]) => ({ id, m: { gameName: 'nextblock', version, gameDevPubkey: fromHex(DEV), requiredProtocolVersion: 2, cores: [{ hash: 'cc'.repeat(32), configs: [] }] } }));
-  const hdr = header(1793000000, 7), hash = toHex(Uint8Array.from(blockHashOf(hdr)).reverse());
+  const manifests = [[V15, 15], [V16, 16], [V17, 17]].map(([id, version]) => ({ id, m: { gameName: 'nextblock', version, gameDevPubkey: fromHex(DEV), requiredProtocolVersion: 2, cores: [{ hash: 'cc'.repeat(32), configs: [] }] } }));
+  const said = [], hdr = header(1793000000, 7), hash = toHex(Uint8Array.from(blockHashOf(hdr)).reverse());
   const gb = createGridBase({ chainCall: async (m) => (m === 'getblockcount' ? w.tip : hash), contractAt: () => ({ networkId: NETWORK_ID_TESTNET4 }),
     censusEntriesAt: async () => listed && [1, 2, 3].map((n) => ({ roles: ['game', 'verify', 'settlement'], hostedGames: listed.map(fromHex), pubkey: new Uint8Array(32).fill(n) })),
     catalogSeats: async () => FIVE, chainSeats: async () => FIVE, localCount: 1, devOf: { nextblock: DEV }, donationSetAt: () => new Uint8Array(32), now: () => nowMs,
+    say: (o) => said.push(o), ...(pin ? { pinnedFor: (game, slot) => (slot === DAY ? { gameId: fromHex(pin), fields: { gameId: fromHex(pin) } } : null) } : {}),
+    ...(builtin ? { builtinFor: () => ({ gameId: fromHex(builtin), fields: { gameId: fromHex(builtin) } }) } : {}),
     decode: (bytes) => manifests.find((g) => g.id === toHex(bytes)).m, idOf: (m) => fromHex(manifests.find((g) => g.m === m).id), manifestSigned: () => true, blockHashOf,
     fetchFn: async (url) => (url.endsWith('/games') ? { ok: true, json: async () => ({ games: manifests.map((g) => ({ id: g.id, manifest: g.id })) }) } : { ok: true, arrayBuffer: async () => hdr.buffer.slice(0) }) });
   Object.assign(w.opts, { gridBase: gb.gridBase, seatCatalog: gb.seatCatalog,
     seriesInfoOf: async (id) => { const game = held[parseInt(id.slice(0, 2), 16)]; return game ? { creator: toHex(ORDER[0]), gameId: game, firstCloseMs: NEXT + 45000 } : null; } });
   const run = async () => { const st = await createDayDuty(w.opts).look(); const day = st.days[new Date(NEXT).toISOString().slice(0, 10)];
-    return { day, state: st, built: w.did.published.filter((p) => p.marker.slot === DAY && p.marker.tag === tagOf('nextblock-day-emergency')).map((p) => toHex(p.kind.fields.gameId)) }; };
+    return { day, state: st, said, built: w.did.published.filter((p) => p.marker.slot === DAY && p.marker.tag === tagOf('nextblock-day-emergency')).map((p) => toHex(p.kind.fields.gameId)) }; };
   return { ...w, run };
 }
 
@@ -659,6 +661,29 @@ test('#7678 the day\'s own version no longer listed by the census: the emergency
   assert.match((await w.run()).day.postings[0].versionWhy, /the day's own 16/, 'kept with the posting');
   // a census that could not be read says nothing of the version: nothing is posted this pass
   assert.deepEqual((await versionWorld({ nowMs: NEXT - H, listed: null }).run()).built, []);
+});
+
+test('#7678 in place of the day\'s own version: only a version the seats list, none above the one the operator names, both versions in one log line', async () => {
+  const gone = (o) => versionWorld({ nowMs: NEXT - H, ...o }).run();
+  // no version is listed: neither the pin nor the built-in stands in, on a seat (which has neither) or a runner
+  for (const o of [{}, { builtin: V17 }, { pin: V17 }]) {
+    const r = await gone({ listed: [], ...o });
+    assert.equal(r.state.mine.length, 0);
+    assert.match(r.day.emergency.failed, /the day's own 16 \(1616\w+\) cannot be posted .*, nor any listed version/);
+  }
+  // the operator names 16 for the day: not 17, but an older listed one; names 17: 17
+  const barred = await gone({ listed: [V17], pin: V16 });
+  assert.deepEqual(barred.built, []); assert.match(barred.day.emergency.failed, /nor any listed version up to 16, which the operator names/);
+  assert.deepEqual((await gone({ listed: [V15, V17], pin: V16 })).built, [V15]);
+  assert.deepEqual((await gone({ listed: [V15, V17], pin: V17 })).built, [V17]);
+  // a named version no seat lists: what is above it is not known
+  const unknown = await gone({ listed: [V17], pin: '18'.repeat(32) });
+  assert.deepEqual(unknown.built, []); assert.match(unknown.day.emergency.failed, /no seat lists the version the operator names \(1818/);
+  const line = (await gone({ listed: [V17] })).said.filter((l) => l.versionWhy);
+  assert.equal(line.length, 1);
+  console.log('  LOG #7678:', JSON.stringify(line[0]));
+  assert.deepEqual([line[0].version, line[0].dayGame, line[0].gameId], [17, V16.slice(0, 16), V17.slice(0, 16)]);
+  assert.match(line[0].versionWhy, /^version 17, the newest: the day's own 16 /);
 });
 
 test('#7678 a day nothing was posted for gets the newest version; one whose grid only the seats still show is covered', async () => {
