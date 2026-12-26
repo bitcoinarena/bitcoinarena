@@ -23,6 +23,7 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { inviteForGuardians } from '../src/invite.js';
 import { networkPackageOf } from '../src/network-check.js';
 import { HOSTED } from './plugins/hosted.js';
+import { closeEach } from './close-each.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
@@ -31,23 +32,27 @@ import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donatio
 const url = (s) => `http://127.0.0.1:${s.port}`, net = toHex(NETWORK_ID_REGTEST);
 const inviteA = inviteForGuardians(TEST_FEDERATION_ID, [{ url: 'ws://127.0.0.1:1/', peer: 0 }]);
 async function setup(answer) {
-  const a1 = await serve(openStore(), { plugins: HOSTED, port: 0, chain: 'bitcoin-regtest', federationInvite: inviteA, donationSets: [TEST_DONATION_SET_REGTEST] });
-  const honest = await (await fetch(`${url(a1)}/network?network=${net}`)).json();
-  const st = { asks: 0 };
-  const x = createServer((req, res) => {
-    const u = new URL(req.url, 'http://x');
-    res.writeHead(200, { 'content-type': 'application/json' });
-    if (u.pathname === '/games') return res.end(JSON.stringify({ games: [] }));
-    if (u.pathname === '/network') { st.asks++; return res.end(JSON.stringify(answer(st.asks, honest))); }
-    res.end('{}');
-  });
-  await new Promise((ok) => x.listen(0, '127.0.0.1', ok));
-  const X = `http://127.0.0.1:${x.address().port}`;
-  const dir = mkdtempSync(join(tmpdir(), 'wf1489-r1120b-16-s2-'));
-  const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
-  const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
-  const ownerOpt = { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } };
-  return { a1, x, X, dir, secret, ownerOpt, st };
+  let a1 = null, x = null;
+  // kanban #5210: a setup step that throws closes the seat and the stub it already started, or they hold the test file open forever
+  try {
+    a1 = await serve(openStore(), { plugins: HOSTED, port: 0, chain: 'bitcoin-regtest', federationInvite: inviteA, donationSets: [TEST_DONATION_SET_REGTEST] });
+    const honest = await (await fetch(`${url(a1)}/network?network=${net}`)).json();
+    const st = { asks: 0 };
+    x = createServer((req, res) => {
+      const u = new URL(req.url, 'http://x');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (u.pathname === '/games') return res.end(JSON.stringify({ games: [] }));
+      if (u.pathname === '/network') { st.asks++; return res.end(JSON.stringify(answer(st.asks, honest))); }
+      res.end('{}');
+    });
+    await new Promise((ok) => x.listen(0, '127.0.0.1', ok));
+    const X = `http://127.0.0.1:${x.address().port}`;
+    const dir = mkdtempSync(join(tmpdir(), 'wf1489-r1120b-16-s2-'));
+    const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
+    const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
+    const ownerOpt = { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } };
+    return { a1, x, X, dir, secret, ownerOpt, st };
+  } catch (e) { await closeEach([a1 && (() => a1.close()), x && (() => new Promise((ok) => x.close(ok)))], true); throw e; }
 }
 // SKEPTIC 2 (#3026, lens: a stranger/peer source seat + reload): the automatic update now compares the federation ID of the package taken,
 // but a package naming the SAME federation id with the source seat's own guardian URLs in its invite passes every check (the package id
@@ -60,11 +65,11 @@ test('#3026 s2-2: an automatic update keeps the federation id but swaps the invi
   const evil = networkPackageOf({ chain: 'bitcoin-regtest', networkId: NETWORK_ID_REGTEST, invite: inviteEvil, sets: [TEST_DONATION_SET_REGTEST] });
   const { id: _d, ...evilNoId } = evil; void _d;
   const { a1, x, X, dir, secret, ownerOpt, st } = await setup(() => evilNoId);
-  process.env.ARENA_AUTO_UPDATE_MS = '300';
-  const b = await serve(openStore(), { plugins: HOSTED, port: 0, pluginsDir: dir, chain: 'bitcoin-regtest', donationSets: [TEST_DONATION_SET_REGTEST], owner: ownerOpt });
-  delete process.env.ARENA_AUTO_UPDATE_MS;
-  let b2 = null;
+  let b = null, b2 = null;
   try {
+    process.env.ARENA_AUTO_UPDATE_MS = '300';
+    b = await serve(openStore(), { plugins: HOSTED, port: 0, pluginsDir: dir, chain: 'bitcoin-regtest', donationSets: [TEST_DONATION_SET_REGTEST], owner: ownerOpt });
+    delete process.env.ARENA_AUTO_UPDATE_MS;
     const B = url(b);
     const node = (await (await fetch(`${B}/owner`)).json()).node;
     const req = (action, args) => signOwnerRequest({ node, action, args, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });

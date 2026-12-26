@@ -23,6 +23,7 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { inviteForGuardians } from '../src/invite.js';
 import { networkPackageOf } from '../src/network-check.js';
 import { HOSTED } from './plugins/hosted.js';
+import { closeEach } from './close-each.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
@@ -31,23 +32,27 @@ import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donatio
 const url = (s) => `http://127.0.0.1:${s.port}`, net = toHex(NETWORK_ID_REGTEST);
 const inviteA = inviteForGuardians(TEST_FEDERATION_ID, [{ url: 'ws://127.0.0.1:1/', peer: 0 }]);
 async function setup(answer) {
-  const a1 = await serve(openStore(), { plugins: HOSTED, port: 0, chain: 'bitcoin-regtest', federationInvite: inviteA, donationSets: [TEST_DONATION_SET_REGTEST] });
-  const honest = await (await fetch(`${url(a1)}/network?network=${net}`)).json();
-  const st = { asks: 0 };
-  const x = createServer((req, res) => {
-    const u = new URL(req.url, 'http://x');
-    res.writeHead(200, { 'content-type': 'application/json' });
-    if (u.pathname === '/games') return res.end(JSON.stringify({ games: [] }));
-    if (u.pathname === '/network') { st.asks++; return res.end(JSON.stringify(answer(st.asks, honest))); }
-    res.end('{}');
-  });
-  await new Promise((ok) => x.listen(0, '127.0.0.1', ok));
-  const X = `http://127.0.0.1:${x.address().port}`;
-  const dir = mkdtempSync(join(tmpdir(), 'wf1489-r1120b-16-s2-'));
-  const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
-  const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
-  const ownerOpt = { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } };
-  return { a1, x, X, dir, secret, ownerOpt, st };
+  let a1 = null, x = null;
+  // kanban #5210: a setup step that throws closes the seat and the stub it already started, or they hold the test file open forever
+  try {
+    a1 = await serve(openStore(), { plugins: HOSTED, port: 0, chain: 'bitcoin-regtest', federationInvite: inviteA, donationSets: [TEST_DONATION_SET_REGTEST] });
+    const honest = await (await fetch(`${url(a1)}/network?network=${net}`)).json();
+    const st = { asks: 0 };
+    x = createServer((req, res) => {
+      const u = new URL(req.url, 'http://x');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (u.pathname === '/games') return res.end(JSON.stringify({ games: [] }));
+      if (u.pathname === '/network') { st.asks++; return res.end(JSON.stringify(answer(st.asks, honest))); }
+      res.end('{}');
+    });
+    await new Promise((ok) => x.listen(0, '127.0.0.1', ok));
+    const X = `http://127.0.0.1:${x.address().port}`;
+    const dir = mkdtempSync(join(tmpdir(), 'wf1489-r1120b-16-s2-'));
+    const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
+    const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
+    const ownerOpt = { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } };
+    return { a1, x, X, dir, secret, ownerOpt, st };
+  } catch (e) { await closeEach([a1 && (() => a1.close()), x && (() => new Promise((ok) => x.close(ok)))], true); throw e; }
 }
 // SKEPTIC 2 (#3026, lens: another attacker role + the reload path): the fix closed the two-fetch gap only for the automatic update. The owner
 // page (NetworkPanel.jsx) fetches the source's GET /network itself, checks it and shows its federation, and the owner signs only
@@ -59,9 +64,9 @@ test('#3026 s2-1: the owner update re-fetches; the source seat swaps in its own 
   const fedB = new Uint8Array(32).fill(0xbb);
   const evil = networkPackageOf({ chain: 'bitcoin-regtest', networkId: NETWORK_ID_REGTEST, invite: inviteForGuardians(fedB, [{ url: 'ws://127.0.0.1:2/', peer: 0 }]), sets: [TEST_DONATION_SET_REGTEST] });
   const { a1, x, X, dir, secret, ownerOpt, st } = await setup((n, honest) => (n === 1 ? honest : evil));
-  const b = await serve(openStore(), { plugins: HOSTED, port: 0, pluginsDir: dir, chain: 'bitcoin-regtest', donationSets: [TEST_DONATION_SET_REGTEST], owner: ownerOpt });
-  let b2 = null;
+  let b = null, b2 = null;
   try {
+    b = await serve(openStore(), { plugins: HOSTED, port: 0, pluginsDir: dir, chain: 'bitcoin-regtest', donationSets: [TEST_DONATION_SET_REGTEST], owner: ownerOpt });
     const B = url(b);
     const node = (await (await fetch(`${B}/owner`)).json()).node;
     const req = (action, args) => signOwnerRequest({ node, action, args, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
@@ -86,8 +91,9 @@ test('#3164 s2-1 honest: the owner signs the successor federation id and the suc
   const fedB = new Uint8Array(32).fill(0xbb);
   const next = networkPackageOf({ chain: 'bitcoin-regtest', networkId: NETWORK_ID_REGTEST, invite: inviteForGuardians(fedB, [{ url: 'ws://127.0.0.1:2/', peer: 0 }]), sets: [TEST_DONATION_SET_REGTEST] });
   const { a1, x, X, dir, secret, ownerOpt } = await setup(() => next);
-  const b = await serve(openStore(), { plugins: HOSTED, port: 0, pluginsDir: dir, chain: 'bitcoin-regtest', donationSets: [TEST_DONATION_SET_REGTEST], owner: ownerOpt });
+  let b = null;
   try {
+    b = await serve(openStore(), { plugins: HOSTED, port: 0, pluginsDir: dir, chain: 'bitcoin-regtest', donationSets: [TEST_DONATION_SET_REGTEST], owner: ownerOpt });
     const B = url(b);
     const node = (await (await fetch(`${B}/owner`)).json()).node;
     const req = (action, args) => signOwnerRequest({ node, action, args, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
@@ -101,5 +107,5 @@ test('#3164 s2-1 honest: the owner signs the successor federation id and the suc
     assert.equal(s, 200, j.why);
     assert.equal(j.held.federationId, toHex(fedB));
     assert.ok(existsSync(join(dir, 'networks', net, 'draining.json')), 'the signed succession drains the old federation toward the new one');
-  } finally { for (const s of [a1, b]) await s.close().catch(() => {}); await new Promise((ok) => x.close(ok)); }
+  } finally { for (const s of [a1, b]) if (s) await s.close().catch(() => {}); await new Promise((ok) => x.close(ok)); }
 });
