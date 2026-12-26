@@ -4,6 +4,7 @@
 // new deposits (known-federations noNewDeposits, #807): the welcome found no e-cash ready there and no invoice may be made - the wallet stayed at 0.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { pickFederation, depositFederation } from '../src/federations.js';
 
 const B2 = '4dc88be70830d3619fd8742eaf639ab297774850cc68a203aad5b10a21e1fe98', A = 'b18947f085d40df3ce4bc8ac64df9c45256223e88fe7fdbdebf3eae13fb10b73',
@@ -15,4 +16,9 @@ test('#5121 a deposit (and so the welcome and the login page\'s handover) never 
   assert.equal(pickFederation(st, { need: 'join' }).federation, B2, 'other needs unchanged');
   assert.equal(pickFederation([st[0]], { need: 'deposit' }), null);
   assert.equal(depositFederation({ lobbyInvite: 'fed1b2', statuses: st }).federation, A);
+});
+
+test('#5121 the login page hands over the deposit pick', () => {
+  const vp = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
+  assert.match(vp, /pickFederation\(\[\.\.\.all\.values\(\)\]\.filter\(\(f\) => f && f\.invite\), \{ need: 'deposit' \}\)/);
 });
