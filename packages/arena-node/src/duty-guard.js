@@ -401,6 +401,17 @@ export function postingVerdict({ conflicted = false, censusOnChain = true, seats
   return { state: 'pending', stage: 'seats', why: `drawn on ${draw.drawn} of ${draw.of} seats so far` };
 }
 
+/**
+ * THE GRID THAT NAMES THE DAY'S VERSION (kanban #7678), of `grids` [{ gameId | null, kind: GRID, height | null }]: a primary before a backup before an
+ * emergency grid (an emergency grid of a newer version beside the day's own does not make it the day's), one whose game is read before one whose
+ * game is not (a made-up marker never hides a real grid of its kind), then the earliest block. null: no grid of the day.
+ */
+export const GRID = Object.freeze({ PRIMARY: 0, BACKUP: 1, EMERGENCY: 2 });
+export function dayGrid(grids) {
+  const at = (g) => (Number.isInteger(g.height) ? g.height : Infinity);
+  return [...(grids || [])].sort((a, b) => a.kind - b.kind || (a.gameId ? 0 : 1) - (b.gameId ? 0 : 1) || (at(a) === at(b) ? 0 : at(a) - at(b)))[0] || null;
+}
+
 /** A day's state from its postings' verdicts: drawable when one is, dead when every one is (or there is none), else pending. */
 export function dayVerdict(verdicts) {
   const v = verdicts || [];
@@ -421,9 +432,10 @@ export function dayVerdict(verdicts) {
  * as possible; kanban #689 c): the day has not ended, no emergency grid of it is in flight, fewer than `max` were posted, and either every
  * posting of it is dead, or nothing was posted while the duty's own hours for it are over, or it is not drawable `drawableByMs` before it
  * starts (or while it runs) - or, when a posting is still on its way (`pendingCommitteeMs`, its committee time), DUTY_DRAW_ALLOW_MS after
- * that committee time, if that is later.
+ * that committee time, if that is later. `listing` (seatsListing, kanban #7678): only seats that answered, read their chain and list none of the
+ * day's rounds make a day drawable by the chain dead; no answer, or a seat still reading, is asked again.
  */
-export function emergencyDue({ nowMs, day, verdict, emergencies = 0, inFlight = false, postedAny = true, dutyOverMs = null,
+export function emergencyDue({ nowMs, day, verdict, emergencies = 0, inFlight = false, postedAny = true, dutyOverMs = null, listing = null,
   drawableByMs = DUTY_DRAWABLE_BY_MS, pendingCommitteeMs = null, max = DUTY_EMERGENCY_MAX, confirmedAny = true, confirmedByMs = DUTY_CONFIRMED_BY_MS }) {
   // A POSTING STILL ON ITS WAY GETS ITS BEACON 6 DEEP AND ITS DRAW FIRST (DUTY_DRAW_ALLOW_MS after its committee time): a day posted at the
   // old 6 h lead is drawn ~21:00Z, after the 20:00Z mark - an emergency grid then would run beside it, not instead of it
@@ -438,7 +450,10 @@ export function emergencyDue({ nowMs, day, verdict, emergencies = 0, inFlight = 
   // rounds no seat lists DUTY_LISTED_BY_MS (1 h) before its first start (inside the 3 h listing horizon) is dead then: a series no seat took
   if (verdict.chainDrawable) {
     const firstStartMs = Number.isFinite(Number(verdict.firstStartMs)) ? Number(verdict.firstStartMs) : day.startMs;
-    if (nowMs >= firstStartMs - DUTY_LISTED_BY_MS) return { due: true, why: `drawable by the chain, but no seat lists its first rounds by ${new Date(firstStartMs - DUTY_LISTED_BY_MS).toISOString()}` };
+    if (nowMs >= firstStartMs - DUTY_LISTED_BY_MS) {
+      if (listing && listing.state !== LISTING.UNLISTED) return { due: false, why: listing.why };
+      return { due: true, why: `drawable by the chain, but no seat lists its first rounds by ${new Date(firstStartMs - DUTY_LISTED_BY_MS).toISOString()}${listing ? ` (${listing.why})` : ''}` };
+    }
     return { due: false, why: verdict.why };
   }
   // AND NO CONFIRMED ROUNDS 8 H BEFORE IT (16:00 UTC the day before, kanban #775): a posting still unconfirmed, or another node's marker whose
@@ -633,15 +648,39 @@ const drawnEnough = (r, need) => {
 // (within UNSEATED_AT_MS of its start, or past it, at the time the seat listed it: GET /rounds nowMs) and that no role seated is a round of a day that is not drawable on this seat
 export const UNSEATED_AT_MS = 60000;
 const seatedNone = (r) => r && r.committee && r.committee.seated && r.committee.seated.game === false && r.committee.seated.settlement === false;
-export function drawCount(listings, { gameId, fromMs, toMs, need = DUTY_SEAT_THRESHOLD, nowMs = null }) {
-  let drawn = 0, undrawn = 0, of = 0, why = '';
-  const g = String(gameId).toLowerCase();
+// A SEAT STILL READING ITS VIEW (after a reorg, a restart) says nothing either way: "no chain view", "view ... pending"
+const viewPending = (rows) => !rows.some((r) => r.committee && r.committee.drawn) && rows.every((r) => /no chain view|view .*pending/i.test(String((r.committee || {}).why || '')));
+const inWindow = (ms, fromMs, toMs) => ms >= fromMs && ms < toMs;
+const dayRows = (l, ids, fromMs, toMs) => l.rounds.filter((r) => r && r.game && ids.has(String(r.game.id).toLowerCase()) && inWindow(Date.parse(r.startTime), fromMs, toMs));
+
+/**
+ * WHY NO SEAT LISTS THE ROUNDS OF `gameIds` IN [fromMs, toMs) (kanban #7678: "drawn on 0 of 0 seats" was read as "no seat lists them", whatever the
+ * reason), asked when drawCount's `of` is 0 for each game - so a seat that has rows of them still reads its chain. UNLISTED: at least `minSeats`
+ * answered, read their chain and list none; READING: too few did, one still reads; SILENT: too few answered. -> { state, asked, answered, reading, why }
+ */
+export const LISTING = Object.freeze({ UNLISTED: 'unlisted', READING: 'reading', SILENT: 'silent' });
+export function seatsListing(listings, { gameIds, fromMs, toMs, minSeats }) {
+  const ids = new Set([...gameIds].map((x) => String(x).toLowerCase()));
+  const asked = (listings || []).length;
+  let answered = 0, reading = 0;
   for (const l of listings || []) {
     if (!l || !Array.isArray(l.rounds)) continue;
-    const rows = l.rounds.filter((r) => r && r.game && String(r.game.id).toLowerCase() === g && Date.parse(r.startTime) >= fromMs && Date.parse(r.startTime) < toMs);
-    if (!rows.length) continue;
-    // A SEAT STILL READING ITS VIEW (after a reorg, a restart) says nothing either way: "no chain view", "view ... pending"
-    if (!rows.some((r) => r.committee && r.committee.drawn) && rows.every((r) => /no chain view|view .*pending/i.test(String((r.committee || {}).why || '')))) continue;
+    answered++;
+    if (dayRows(l, ids, fromMs, toMs).length) reading++;
+  }
+  const none = answered - reading, of = { asked, answered, reading };
+  if (none >= minSeats) return { state: LISTING.UNLISTED, ...of, why: `${answered} of ${asked} seats answered, none lists its rounds${reading ? `, ${reading} still reading their chain` : ''}` };
+  if (reading) return { state: LISTING.READING, ...of, why: `${answered} of ${asked} seats answered, ${reading} still reading their chain` };
+  return { state: LISTING.SILENT, ...of, why: answered ? `only ${answered} of ${asked} seats answered (${minSeats} needed)` : `no seat answered (0 of ${asked})` };
+}
+
+export function drawCount(listings, { gameId, fromMs, toMs, need = DUTY_SEAT_THRESHOLD, nowMs = null }) {
+  let drawn = 0, undrawn = 0, of = 0, why = '';
+  const ids = new Set([String(gameId).toLowerCase()]);
+  for (const l of listings || []) {
+    if (!l || !Array.isArray(l.rounds)) continue;
+    const rows = dayRows(l, ids, fromMs, toMs);
+    if (!rows.length || viewPending(rows)) continue;
     of++;
     const at = Number(l.nowMs) || nowMs;
     const closedUnseated = !at ? [] : rows.filter((r) => Date.parse(r.startTime) - at <= UNSEATED_AT_MS && drawnEnough(r, need) && seatedNone(r));
@@ -663,7 +702,7 @@ export function drawCount(listings, { gameId, fromMs, toMs, need = DUTY_SEAT_THR
 export function statusLine({ item, day, verdict, postings = [], emergency = null }) {
   return { dutyStatus: item, day: new Date(day.startMs).toISOString().slice(0, 10), state: verdict.state, why: verdict.why || undefined,
     postings: postings.map((p) => ({ txid: String(p.txid || '').slice(0, 16), version: p.version ?? null, game: String(p.gameId || '').slice(0, 16), emergency: !!p.emergency,
-      firstStart: p.firstStartMs ? new Date(Number(p.firstStartMs)).toISOString() : null, state: p.verdict.state, stage: p.verdict.stage, why: p.verdict.why })),
+      ...(p.versionWhy ? { versionWhy: p.versionWhy } : {}), firstStart: p.firstStartMs ? new Date(Number(p.firstStartMs)).toISOString() : null, state: p.verdict.state, stage: p.verdict.stage, why: p.verdict.why })),
     ...(emergency ? { emergency } : {}) };
 }
 
