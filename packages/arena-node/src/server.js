@@ -1779,6 +1779,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   // the installed games off for time only, while they are asked again (kanban #7586)
   const lateAsked = new Set([...lateInstalled.map((r) => r.id), ...(hosted.late || []).map(({ p }) => toHex(gameIdOf(p.manifest)))]);
+  const lateAtStart = new Set(lateAsked);
   if (ownAdvert) {
     const apps = advertisedAppsCheck(ownAdvert, hosted);
     // kanban #7586: an advertised game that is off for time only is asked again while the node runs, so the node starts without it
@@ -5670,7 +5671,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     leftOutOf: (rid) => { const c = roster.censusFor(rid); return c && c.ok && Array.isArray(c.absent) ? c.absent.map((x) => x.node) : []; },
     // A FEED GAME'S ROUND IS SERVED ONLY WITH THE FEED (kanban #2780, ruling #2781 (c)): a sample needs readings of 5 of the round's 7 seats,
     // and a seated node that signs none takes a place one that does could hold - so without the feed this node signs no PRESENT for it
-    servesRound: (c) => { try { return !!priceFeed || !c || !priceRound(c); } catch { return true; } },
+    // AND NO ROUND OF A GAME OFF FOR TIME SINCE THE START (kanban #7586), nor of one a later check refused for good
+    servesRound: (c) => {
+      const game = c && c.gameId instanceof Uint8Array ? toHex(c.gameId) : null;
+      if (lateAtStart.has(game) && !hosted.has(game)) return false;
+      try { return !!priceFeed || !c || !priceRound(c); } catch { return true; }
+    },
     sign: (digest) => schnorr.sign(digest, round.identity.secret),
     verify: verifySchnorrKept,   // kept per (sig, msg, key): a PRESENT refused once is not checked again (kanban #587)
     // WHAT THE ROUND ASKS OF ITS TEMPLATE-3 BONDS (5A.3B, kanban #972): the panels leave out its attestors, and those are the game's
