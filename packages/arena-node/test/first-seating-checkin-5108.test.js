@@ -653,6 +653,46 @@ test('#5216: of the ids its witnesses list an ask tries four, the ones more of t
     assert.deepEqual([has(w, r), w.asked.filter((p) => p === 'nobody has it').length], real ? [true, 0] : [false, 4]);
   }
 });
+test('#5216: each ask tries the next four of the ids listed, whatever order they are listed in', async () => {
+  const w = tableWorld({ only: true, indices: [0] }), r = w.rounds[0], ids = idsOf(9), at = (...order) => order.map((i) => ids[i]);
+  r.cert = toHex(certOfSeven(r)); r.nobodyHas = ids.filter((_, i) => i !== 5);
+  r.listed = ids;
+  await w.tick(r.start + 1);
+  assert.equal(has(w, r), false);
+  r.listed = at(0, 1, 2, 3, 4, 6, 7, 8, 5);
+  await w.tick(r.start + 61000);
+  assert.equal(has(w, r), true);
+});
+test('#5216: a seat restarted between two asks waits out the pause it had reached, not a minute', async () => {
+  const w = tableWorld({ only: true, indices: [0] }), r = w.rounds[0], asks = () => w.asked.filter((p) => p === '/seating').length / 6, at = (s) => w.tick(r.start + s * 1000);
+  r.cert = toHex(certOfSeven(r));
+  for (const s of [1, 62, 183, 424]) await at(s);
+  assert.equal(asks(), 4);
+  w.restart();
+  for (const s of [425, 500, 903]) await at(s);
+  assert.equal(asks(), 4, 'eight minutes after the fourth');
+  await at(905);
+  assert.equal(asks(), 5);
+  await at(1800);
+  assert.equal(asks(), 5, 'and sixteen after the fifth');
+});
+test('#5211: a certificate posted while strangers fill their half of the asks is asked for once the seat reads it itself, and only then', async () => {
+  const strangers = Array.from({ length: 256 }, (_, i) => i + 1), w = tableWorld({ only: true, indices: [0, ...strangers], protocolVersion: 40, verify: () => true }), r = w.rounds[0];
+  const signed = (x, list) => { const signatures = keys(list).map((nodePubkey) => ({ nodePubkey, signature: new Uint8Array(64).fill(1) }));
+    return encodeSeatingCertificate({ roundId: x.rid, role, seated: keys(list), signatures, justifications: [], presigs: [], seen: [{ present: hex([0, 1, 2, 3, 4, 5, 6, 7]).sort().map(fromHex), leftOut: [], signatures }] }); };
+  const kept = () => w.db.prepare('SELECT COUNT(*) AS n FROM seat_entry_asks').get().n, now = w.rounds[256].start + 1, held = [0, 1, 2, 3, 4, 5, 7];
+  w.at(r.start - 1);
+  assert.equal(w.agent.keepCert(r.rid, role, signed(r, held)).ok, true);
+  w.at(now);
+  for (const i of strangers) w.agent.keepCert(w.rounds[i].rid, role, signed(w.rounds[i], SEVEN), { from: `198.51.100.${i >> 5}` });
+  for (let i = 0; i < 2; i++) w.agent.keepCert(r.rid, role, signed(r, SEVEN), { from: '203.0.113.1' });
+  assert.equal(kept(), 256);
+  w.agent.keepCert(r.rid, role, signed(r, SEVEN));
+  assert.equal(kept(), 257);
+  r.shown = toHex(signed(r, SEVEN)); r.listed = [ENTRY];
+  for (let i = 0; i < 70; i++) await w.tick(now + i * 100);
+  assert.deepEqual(w.agent.seatedFor(r.rid, role), hex(SEVEN));
+});
 test('#5216: a witness that gives no answer is asked for one round of an ask, and the entry is found without it', async () => {
   const w = tableWorld({ indices: [0, 1, 2, 3, 4, 5, 6, 7] }), r = w.rounds[0];
   r.cert = toHex(certOfSeven(r)); w.rounds[3].listed = [ENTRY]; w.silent.add(6);   // 3: the last of the eight that is read

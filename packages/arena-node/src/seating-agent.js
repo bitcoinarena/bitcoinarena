@@ -235,7 +235,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     CREATE TABLE IF NOT EXISTS seat_lower_stands (round_id BLOB NOT NULL, role TEXT NOT NULL, PRIMARY KEY (round_id, role));
     CREATE TABLE IF NOT EXISTS seat_copies (round_id BLOB NOT NULL, role TEXT NOT NULL, cert BLOB NOT NULL);
     CREATE INDEX IF NOT EXISTS seat_copies_round ON seat_copies (round_id, role);
-    CREATE TABLE IF NOT EXISTS seat_entry_asks (cert_of BLOB NOT NULL, role TEXT NOT NULL, seating TEXT NOT NULL, round_index INTEGER, until_ms INTEGER NOT NULL, contract BLOB NOT NULL, cert BLOB NOT NULL,
+    CREATE TABLE IF NOT EXISTS seat_entry_asks (cert_of BLOB NOT NULL, role TEXT NOT NULL, seating TEXT NOT NULL, round_index INTEGER, until_ms INTEGER NOT NULL, contract BLOB NOT NULL, cert BLOB NOT NULL, asks INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (cert_of, role, seating));
     CREATE TABLE IF NOT EXISTS seat_moved (round_id BLOB NOT NULL, role TEXT NOT NULL, PRIMARY KEY (round_id, role));
     CREATE TABLE IF NOT EXISTS seat_attempts (round_id BLOB NOT NULL PRIMARY KEY, attempt INTEGER NOT NULL);
@@ -522,7 +522,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   const mayTake = (rid, role, seated, contract) => !heldPastClose(contract) || wasEntered(rid, role, seated);
   // each is kept in the store too, for a restart: with its contract and its end, as the series are read later; its column is not named `round_id`, for the prune, like seat_owed's
   const entryAsks = new Map();      // enteredKey -> { rid, role, bytes, index, contract, seated, untilMs, asks, askedMs, at, last }
-  const keepAsk = (key, ask) => entryAsks.set(key, { ...ask, asks: 0, askedMs: -Infinity, at: 0, last: Infinity });
+  const keepAsk = (key, ask) => entryAsks.set(key, { asks: 0, askedMs: -Infinity, at: 0, last: Infinity, ...ask });
   // An ask stays until it is answered or a day old, so posting its certificate again starts nothing anew. One more counts toward its caller's REFUSED_A_MINUTE, and
   // callers fill half the list at most: the certificates this seat reads itself have the rest
   const askForEntry = (rid, role, bytes, seated, index, contract, from) => {
@@ -535,14 +535,16 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     round.db.prepare('INSERT OR IGNORE INTO seat_entry_asks (cert_of, role, seating, round_index, until_ms, contract, cert) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(rid, role, toHex(seatingId({ roundId: rid, role, seated })), index, untilMs, encodeRoundContract(contract), bytes);
   };
+  const askRow = (a) => [a.rid, a.role, toHex(seatingId({ roundId: a.rid, role: a.role, seated: a.seated.map(fromHex) }))];
   const askNoMore = (key) => {
     const a = entryAsks.get(key);
     if (!entryAsks.delete(key)) return;
-    round.db.prepare('DELETE FROM seat_entry_asks WHERE cert_of = ? AND role = ? AND seating = ?').run(a.rid, a.role, toHex(seatingId({ roundId: a.rid, role: a.role, seated: a.seated.map(fromHex) })));
+    round.db.prepare('DELETE FROM seat_entry_asks WHERE cert_of = ? AND role = ? AND seating = ?').run(...askRow(a));
   };
   for (const x of round.db.prepare('SELECT * FROM seat_entry_asks ORDER BY rowid').all()) {
     const rid = new Uint8Array(x.cert_of), bytes = new Uint8Array(x.cert), { seated } = decodeSeatingCertificate(bytes);
-    keepAsk(enteredKey(rid, x.role, seated), { rid, role: x.role, bytes, index: x.round_index, contract: decodeRoundContract(new Uint8Array(x.contract)), seated: seated.map(toHex), untilMs: x.until_ms });
+    keepAsk(enteredKey(rid, x.role, seated), { rid, role: x.role, bytes, index: x.round_index, contract: decodeRoundContract(new Uint8Array(x.contract)), seated: seated.map(toHex), untilMs: x.until_ms,
+      asks: x.asks, ...(x.asks && { askedMs: nowMs() }) });   // the pause it was in starts again: a full list does not ask everybody at once
   }
   const NOT_ENTERED = 'entry close has passed and no entry of a round it seats is known to stand under it (kanban #5211)';
   // REPLACEMENTS REFUSED FOR GOOD (kanban #2083): entries never leave a round, so a replacement refused for them is refused again without its signatures checked
@@ -705,7 +707,12 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // kanban #5211: found entered since it was refused, it is judged once more
     const lifts = wasEntered(rid, role, c.seated) && !(mine && (listOf(c) === listOf(mine) || wasEntered(rid, role, mine.seated) || !heldPastClose(contractAt(rid, index))));
     if (!brings && !lifts) {
-      if (listOf(c) !== listOf(mine)) return { ok: false, superseded: true, why: SUPERSEDED };
+      if (listOf(c) !== listOf(mine)) {
+        // read by this seat itself after a post of it that found the callers' half of the asks full
+        const contract = contractAt(rid, index), copy = from === undefined && heldPastClose(contract) && copiesOf(rid, role).find((x) => listOf(x) === listOf(c));
+        if (copy) askForEntry(rid, role, encodeSeatingCertificate(copy), copy.seated, index, contract);
+        return { ok: false, superseded: true, why: SUPERSEDED };
+      }
       if (index !== null) { const posted = contractOf(rid, index); if (posted) noteReseat(rid, role, mine.seated.map(seatedHexOf), posted); }
       return { ok: true, kept: false };
     }
@@ -1850,6 +1857,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       const mine = certs.get(`${ridHex}:${a.role}`);
       if (nowMs() >= a.untilMs || (mine && (mine.join() === a.seated.join() || !heldPastClose(a.contract) || wasEntered(a.rid, a.role, mine.map(fromHex))))) { askNoMore(key); continue; }
       a.askedMs = nowMs(); a.asks++;
+      round.db.prepare('UPDATE seat_entry_asks SET asks = ? WHERE cert_of = ? AND role = ? AND seating = ?').run(a.asks, ...askRow(a));
       askingEntry.set(ridHex, askEntry(key, a).catch((e) => log(`[seating] ${ridHex.slice(0, 16)} ${a.role}: ${e.message}`)).finally(() => askingEntry.delete(ridHex)));
     }
   }
@@ -1890,9 +1898,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       const listed = new Map();     // entry -> the witnesses that list it
       await Promise.all([...witnesses].map(async (b) => { try { for (const e of await viewOf(b, toHex(rid))) listed.set(e, [...(listed.get(e) || []), b]); } catch { witnesses.delete(b); /* no answer: not waited for again in this ask */ } }));
       const held = new Set((round.entriesOf ? round.entriesOf(rid) : []).map((x) => toHex(x.entryId)));
-      const named = [...listed].filter(([, by]) => by.length >= needed).sort(([, x], [, y]) => y.length - x.length);
+      const named = [...listed].filter(([, by]) => by.length >= needed).sort(([d, x], [e, y]) => y.length - x.length || (d < e ? -1 : 1));
       if (named.some(([e]) => held.has(e))) return true;
-      for (const [e, by] of named) {
+      const turn = (a.asks - 1) * ENTRY_ASK_ENTRIES % (named.length || 1);   // each ask tries the next ones
+      for (const [e, by] of [...named.slice(turn), ...named.slice(0, turn)]) {
         if (stopped() || !tries) return false;
         if (/^[0-9a-f]{64}$/.test(e) && round.get(rid) && tries-- && (await takeEntry(rid, e, by)).ok) return true;
       }
