@@ -213,6 +213,7 @@ async function stands(t, within, seats = honest(t.w)) {
 }
 
 test('#7028 the home seat refuses, ignores or hides the entry, alone or with a second seat: it stands at the honest seats', { concurrency: true }, async (s) => {
+  const slow = [];
   for (const [name, how, within] of [
     ['one refuses', ['refuses'], 1500],
     ['two refuse', ['refuses', 'refuses'], 1500],
@@ -233,7 +234,9 @@ test('#7028 the home seat refuses, ignores or hides the entry, alone or with a s
       console.log(`  ${name}: stood after ${ms} ms`);
     });
     if (within < HEAD_MS) await run;   // the quick ones alone: beside the others a loaded machine takes them past their limit
+    else slow.push(run);
   }
+  await Promise.all(slow);
 });
 
 test('#7028 a liar listed twice beside nodes that sit in no committee: the refusals of one seat are one', async () => {
