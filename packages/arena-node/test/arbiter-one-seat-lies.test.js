@@ -14,7 +14,7 @@ test('five false signers and one made-up entry: every one of the five bonds is s
   const forms = { 'of a stranger': [rows.stranger], 'of the loser': [madeUp(rows.B, 1)], 'of the winner': [madeUp(rows.A, 2)], 'two of strangers, signed by two': [rows.stranger, rows.stranger2] };
   const five = (more) => pooled(() => service(dishonest(2, { rows: (r) => [...r, ...more] }), { slashes: { slashes: allListed }, every: true }));
   assert.equal(allListed.length, 5);
-  await Promise.all(Object.entries(forms).map(([form, more]) => t.test(form, async () => {
+  await Promise.all(Object.entries(forms).map(([form, more]) => t.test(form, { timeout: 400000 }, async () => {   // its own: a subtest takes the command's limit, not its parent's (kanban #7692)
     const got = await five(more);
     assert.deepEqual([got.slashed, got.paid], [5, { A: 190000 }]);
   })));
