@@ -57,6 +57,10 @@ const FILES = {
   [`${N}/test/core-hash.test.js`]: "import '../src/core-hash.js';",
   'packages/arena-sdk/src/core-hash.js': "export * from '../../arena-node/src/core-hash.js';",
   [`${N}/test/serves-built.test.js`]: "readFileSync(join(HERE, '../../arena-web/dist/owner.js'));",
+  [`${N}/src/sums.js`]: "export const core = coreOf(new URL('../sim/', import.meta.url));",
+  [`${N}/sim/road.js`]: 'export const road = 1;',
+  [`${N}/test/sums.test.js`]: "import '../src/sums.js'; import '../sim/road.js';",
+  [`${N}/test/hosted.test.js`]: "import '../src/sums.js';",
   'docs/guide.md': '',
   'packages/arena-protocol/src/hash.js': '',
   '.github/workflows/ci.yml': '',
@@ -79,6 +83,7 @@ test('a change takes the tests that load it, through others too, that import it 
 test('a test that lists a folder takes a change in it; one that lists the repository takes every change', () => {
   assert.deepEqual(chosen([`${N}/pages/index.html`]), ['folder', 'page', 'repo']);
   assert.deepEqual(chosen([`${C}/brand/icon.svg`]), ['bundle', 'icons', 'plain', 'repo'], 'a data file: the tests of its package, and one that puts its name together');
+  assert.deepEqual(chosen([`${N}/sim/road.js`]), ['hosted', 'repo', 'sums'], 'product code hands the folder to code that lists it');
   assert.deepEqual(chosen(['docs/guide.md']), ['repo'], 'prose no test leads to');
 });
 

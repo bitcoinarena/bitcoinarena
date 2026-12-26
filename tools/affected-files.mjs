@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE TEST FILES A CHANGE CAN REACH (kanban #7569): a test file runs when the change touches it, or anything it loads or names, directly or
-// through others. Read from git alone, both sides of the change, so it needs no checkout, no record and no test run. In doubt it takes more:
-//   - an import, and any text in the code that names a tracked file or folder, by path or by its last name, counts as a use of it;
-//   - a file that lists a folder uses all that is in it, and so does a test that names a folder with its last slash ('fixtures/' + name),
-//     other than its package and folders called src, test or tools;
+// through others. Both sides of the change are read from git: no record, no test run, but arena-node's packages must be installed (acorn).
+// In doubt it takes more:
+//   - an import, and any text in the code that names a tracked file or folder, by path or by its last name, counts as a use of it; not read are
+//     texts of over TEXT_MAX characters and, in a file that lists no folder, words without a dot or a slash;
+//   - a file that lists a folder uses all that is in it, and so do a test that names a folder with its last slash ('fixtures/' + name) and
+//     product code that names one so from where it is ('../src/sim/'), other than its package and folders called src, test or tools;
 //   - a data file (no code, page, script or prose) also takes every test of its own package: its name may be put together in any way;
 //   - a package whose tests start with a build: its files that name something built use the build script, and so all it builds from;
 //   - EVERYTHING: a change of CI, a lock file, the test tools, the protocol package, what the games of other repositories load (they are
-//     fetched in CI and not in git here, so nobody sees which tests load them), and any code file no test leads to;
+//     fetched in CI and not in git here, so nobody sees which tests load them), and any file but prose that no test leads to;
 //   - on every change: the tests that list the whole repository (sideOf's `whole`), and ALWAYS, whose reading is not seen in their text.
 //
 //     node tools/affected-files.mjs <base> <head> [--json]     the test files, one per line; stderr says why
@@ -50,6 +52,8 @@ const EVERYTHING = [
 const APPS_LOAD = /^packages\/arena-sdk\/src\//;
 export const ALWAYS = ['packages/arena-installer/test/license-headers-5074.test.js', 'packages/arena-node/test/owner-bundle-fresh.test.js', 'packages/arena-node/test/client-reads-gate-5113.test.js'];
 
+/** A longer text is a page or a program written into the code; the few names of files in such texts are comments and links, not uses. */
+const TEXT_MAX = 4000;
 const LISTS = /\b(readdir(Sync)?|opendir(Sync)?|glob(Sync)?|cpSync)\b|ls-files|ls-tree/;
 
 /** Every text in the code: its strings and the fixed parts of its templates. A file that is no plain JavaScript gives every run of characters. */
@@ -69,13 +73,13 @@ export function textsOf(source) {
 export function wordsOf(path, source) {
   const lists = LISTS.test(source), inTests = OUTSIDE.test(path), aTest = /(^|\/)(test|e2e)\//.test(path), parts = path.split('/'), pkg = parts[0] === 'packages' ? parts.slice(0, 2).join('/') : '.', words = new Map();
   for (const text of textsOf(source)) {
-    if (text.length > 4000) continue;
+    if (text.length > TEXT_MAX) continue;
     for (const word of text.match(/[\w@./-]+/g) || []) {
       if (words.has(word) || !(lists || /[./]/.test(word))) continue;
       const at = new Set([posix.dirname(path), pkg, ...(word.startsWith('.') ? [] : ['.'])].map((from) => posix.normalize(posix.join(from, word)).replace(/\/$/, '')));
       words.set(word, { at: [...at], bare: !word.includes('/'),
         folder: lists ? [...at].filter((d) => d !== '.' && (aTest || (/\w.*\/|\/.*\w/.test(word) && d !== pkg && d !== 'packages' && !OUTSIDE.test(`${d}/`))))
-          : aTest && /\w\/$/.test(word) ? [...at].filter((d) => d !== '.' && d !== pkg && d !== 'packages' && !/(^|\/)(src|test|tools)$/.test(d)) : [] });
+          : (aTest || word.startsWith('.')) && /\w\/$/.test(word) ? [...at].filter((d) => d !== '.' && d !== pkg && d !== 'packages' && !/(^|\/)(src|test|tools)$/.test(d)) : [] });
     }
   }
   return { inTests, pkg, words, whole: lists && aTest && [...words.values()].some((w) => w.at.includes('.') || w.at.includes('packages')) };
@@ -143,7 +147,7 @@ export function choose(changed, sides) {
   return { all: null, tests };
 }
 
-/** The files whose text is read: code, pages and scripts of this repository, not what a build or somebody else made. */
+/** The files whose text is read: code, pages, scripts and app.json of this repository, not what a build or somebody else made. */
 export const isRead = (path) => (CODE.test(path) || NAMES.test(path)) && !/\/(dist|vendor)\/|\.min\.js$/.test(path);
 /** One side of a change: all its paths, and path -> wordsOf for those that are read. */
 export function sideFrom(paths, words) {
