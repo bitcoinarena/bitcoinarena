@@ -105,7 +105,7 @@ test('#3081 refused by the guardians: not paid, the kept record dropped, the nex
 });
 
 // TWO GAMES OF ONE NAME (kanban #4234, #7696): another developer's game may carry this game's name and sell an item of the same id. A purchase kept from
-// it - paid, no seat keeps the record - is never taken for this game's item
+// it - paid, no seat keeps the record - and naming its developer is not taken for this game's item
 const COPYCAT = { ...MANIFEST, gameDevPubkey: b32(0xee) };
 const OLD_KEY = `${PAID_PURCHASE_PREFIX}nextblock.large-truck.${toHex(player.pubkey).slice(0, 16)}`;   // as records were kept before #4234
 function shopper() {
