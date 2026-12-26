@@ -652,8 +652,24 @@ export const UNSEATED_AT_MS = 60000;
 const seatedNone = (r) => r && r.committee && r.committee.seated && r.committee.seated.game === false && r.committee.seated.settlement === false;
 // A SEAT STILL READING ITS VIEW (after a reorg, a restart) says nothing either way: "no chain view", "view ... pending"
 const viewPending = (rows) => !rows.some((r) => r.committee && r.committee.drawn) && rows.every((r) => /no chain view|view .*pending/i.test(String((r.committee || {}).why || '')));
-const inWindow = (ms, fromMs, toMs) => ms >= fromMs && ms < toMs;
-const dayRows = (l, ids, fromMs, toMs) => l.rounds.filter((r) => r && r.game && ids.has(String(r.game.id).toLowerCase()) && inWindow(Date.parse(r.startTime), fromMs, toMs));
+// A SEAT'S ROWS BY GAME, once per answer read (kanban #7678: a pass walked all rows, up to 8,000 a seat, for each version and day): the answer's own
+// array is the key, so its index goes with it. An answer is not changed after it was read
+const rowsOfAnswer = new WeakMap();
+const rowsByGame = (rounds) => {
+  let by = rowsOfAnswer.get(rounds);
+  if (by) return by;
+  by = new Map();
+  for (const r of rounds) {
+    if (!r || !r.game) continue;
+    const id = String(r.game.id).toLowerCase(), atMs = Date.parse(r.startTime);
+    if (by.has(id)) by.get(id).push({ r, atMs }); else by.set(id, [{ r, atMs }]);
+  }
+  rowsOfAnswer.set(rounds, by);
+  return by;
+};
+const gameRows = (l, id) => rowsByGame(l.rounds).get(id) || [];
+const inWindow = (fromMs, toMs) => ({ atMs }) => atMs >= fromMs && atMs < toMs;
+const listsAny = (l, id, fromMs, toMs) => gameRows(l, id).some(inWindow(fromMs, toMs));
 
 /**
  * WHY NO SEAT LISTS THE ROUNDS OF `gameIds` IN [fromMs, toMs) (kanban #7678: "drawn on 0 of 0 seats" was read as "no seat lists them", whatever the
@@ -662,13 +678,13 @@ const dayRows = (l, ids, fromMs, toMs) => l.rounds.filter((r) => r && r.game && 
  */
 export const LISTING = Object.freeze({ UNLISTED: 'unlisted', READING: 'reading', SILENT: 'silent' });
 export function seatsListing(listings, { gameIds, fromMs, toMs, minSeats }) {
-  const ids = new Set([...gameIds].map((x) => String(x).toLowerCase()));
+  const ids = [...gameIds].map((x) => String(x).toLowerCase());
   const asked = (listings || []).length;
   let answered = 0, reading = 0;
   for (const l of listings || []) {
     if (!l || !Array.isArray(l.rounds)) continue;
     answered++;
-    if (dayRows(l, ids, fromMs, toMs).length) reading++;
+    if (ids.some((id) => listsAny(l, id, fromMs, toMs))) reading++;
   }
   const none = answered - reading, of = { asked, answered, reading };
   if (none >= minSeats) return { state: LISTING.UNLISTED, ...of, why: `${answered} of ${asked} seats answered, none lists its rounds${reading ? `, ${reading} still reading their chain` : ''}` };
@@ -678,12 +694,12 @@ export function seatsListing(listings, { gameIds, fromMs, toMs, minSeats }) {
 
 /** The game of `gameIds` (oldest version first) that more than half of the seats that answered list a round of in [fromMs, toMs), drawn or not; or null. */
 export function listedGame(listings, { gameIds, fromMs, toMs }) {
-  const seats = new Map([...gameIds].map((x) => [String(x).toLowerCase(), 0])), ids = new Set(seats.keys());
+  const seats = new Map([...gameIds].map((x) => [String(x).toLowerCase(), 0]));
   let answered = 0;
   for (const l of listings || []) {
     if (!l || !Array.isArray(l.rounds)) continue;
     answered++;
-    for (const id of new Set(dayRows(l, ids, fromMs, toMs).map((r) => String(r.game.id).toLowerCase()))) seats.set(id, seats.get(id) + 1);
+    for (const [id, n] of seats) if (listsAny(l, id, fromMs, toMs)) seats.set(id, n + 1);
   }
   let best = { id: null, seats: 0 };
   for (const [id, n] of seats) if (n > best.seats) best = { id, seats: n };
@@ -692,14 +708,14 @@ export function listedGame(listings, { gameIds, fromMs, toMs }) {
 
 export function drawCount(listings, { gameId, fromMs, toMs, need = DUTY_SEAT_THRESHOLD, nowMs = null }) {
   let drawn = 0, undrawn = 0, of = 0, why = '';
-  const ids = new Set([String(gameId).toLowerCase()]);
+  const id = String(gameId).toLowerCase();
   for (const l of listings || []) {
     if (!l || !Array.isArray(l.rounds)) continue;
-    const rows = dayRows(l, ids, fromMs, toMs);
+    const rows = gameRows(l, id).filter(inWindow(fromMs, toMs)).map((x) => x.r);
     if (!rows.length || viewPending(rows)) continue;
     of++;
     const at = Number(l.nowMs) || nowMs;
-    const closedUnseated = !at ? [] : rows.filter((r) => Date.parse(r.startTime) - at <= UNSEATED_AT_MS && drawnEnough(r, need) && seatedNone(r));
+    const closedUnseated = !at ? [] : rows.filter((r) => seatedNone(r) && drawnEnough(r, need) && Date.parse(r.startTime) - at <= UNSEATED_AT_MS);
     if (closedUnseated.length && !rows.some((r) => r.committee && r.committee.seated && (r.committee.seated.game || r.committee.seated.settlement))) {
       undrawn++;
       why = why || `drawn but not seated: round ${String(closedUnseated[0].id || '').slice(0, 8)} drew ${need}+ nodes and none of its roles was seated by its start`;
