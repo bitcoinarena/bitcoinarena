@@ -19,6 +19,7 @@ and the hosting it waits, and meanwhile the automatic update, the owner's instal
 ## State of the runs
 
 Run on 2026-12-26 with TLC 1.7.4: all eleven as the table says, none at a cap; the largest has 528 states.
+The code has changed since only outside the modelled order: `host` is `hostOneMore`, and the walk after a take-up is made once a round of asks.
 
 | Scenario | Expects |
 |---|---|
