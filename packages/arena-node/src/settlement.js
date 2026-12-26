@@ -618,9 +618,10 @@ export class LockSettlement {
       const from = performance.now(), began = ++this.#ticks, going = Promise.resolve().then(run);
       Object.assign(line, { next: null, going, began, before: this.built.get(name) });
       let timer;
-      const ended = going.then(() => {}, () => {}).then(() => {
+      const ended = going.then(() => {
         if ((this.#keptSince.get(name) || 0) > began) this.built.delete(name); else this.#keptSince.set(name, began);
-      });
+        if (line.going !== going) line.before = this.built.get(name);   // ended late, beside a later run: what it kept is the older one
+      }).catch(() => {});
       line.free = Promise.race([ended, new Promise((go) => { timer = setTimeout(go, this.doorRunMostMs); })])
         .then(() => { clearTimeout(timer); line.going = null; return new Promise((go) => { setTimeout(go, Math.min(DOOR_REST_MOST_MS, 4 * (performance.now() - from))); }); });
       line.free.then(() => { if (!line.next) this.#nextRuns.delete(name); });
@@ -639,7 +640,7 @@ export class LockSettlement {
       const line = this.#nextRuns.get(name), newer = line && (line.next || line.going);
       if (!newer || (line.going && line.before !== this.built.get(name))) return kept();   // (the seat's own pass built it while that run went on)
       let timer;
-      return Promise.race([newer, new Promise((go) => { timer = setTimeout(() => go(kept()), this.doorRunMostMs); })]).finally(() => clearTimeout(timer));
+      return Promise.race([newer.catch(() => kept()), new Promise((go) => { timer = setTimeout(() => go(kept()), this.doorRunMostMs); })]).finally(() => clearTimeout(timer));
     };
     if (!fid) return this.built.has(rid) ? keptOrNewer(rid, () => this.message(roundIdBytes)) : this.#shareNext(rid, () => this.message(roundIdBytes, { again: true }));
     const key = `${rid}:fed:${fid}`, kept = () => this.fedMessage(roundIdBytes, fid);

@@ -167,3 +167,32 @@ test('#3939 what the seat\'s own pass has built answers at once while a stranger
   assert.equal((await s.commit(RID)).ok, true);
   assert.ok(performance.now() - began < 1000);
 });
+
+test('#3939 a newer build that throws leaves the kept one standing for who asked meanwhile', async () => {
+  const facts = { locks: 1 }, { s, seen } = seat(facts, { ms: 30 });
+  const first = s.commit(RID);
+  while (!seen.working) await pause(1);
+  const second = s.commit(RID);
+  await first;
+  facts.throws = true;
+  const third = s.commit(RID);
+  await assert.rejects(second, /the store is busy/);
+  assert.equal((await third).ok, true);
+});
+
+test('#3939 a run that ends late beside a later one does not put its older build before who asks then', async () => {
+  const answers = [], held = () => new Promise((go) => { answers.push(go); });
+  const facts = { locks: 1, hangs: held() }, { s, seen } = seat(facts, { doorRunMostMs: 200 });
+  const first = s.commit(RID);
+  while (!seen.builds) await pause(1);
+  Object.assign(facts, { locks: 2, hangs: held() });
+  const second = s.commit(RID);
+  while (seen.builds < 2) await pause(1);
+  answers[0]();
+  await first;
+  const third = s.commit(RID).then(() => [...s.built.values()].at(-1).txid);
+  await pause(20);
+  answers[1]();
+  await second;
+  assert.equal(await third, ofLocks(2));
+});
