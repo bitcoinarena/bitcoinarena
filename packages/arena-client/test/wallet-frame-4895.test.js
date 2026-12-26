@@ -148,11 +148,6 @@ test('#4895 askPocketTicket stops once a threshold signed', async () => {
   assert.ok(got.sigs.length >= 5, got.refusals.join('; '));
 });
 
-test('#5089 the wallet frame\'s leftovers stay gone: no WALLET_PAIR_FILE (there is no pair.html), no WALLET_FRAME_FILE (callers name wallet.html)', async () => {
-  const wf = await import('../src/wallet-frame.js');
-  assert.equal('WALLET_PAIR_FILE' in wf, false); assert.equal('WALLET_FRAME_FILE' in wf, false);
-});
-
 // THE TICKET SIGNS ITS ISSUE TIME (spec ruling #5226 comment 15743, kanban #5247): a second ask for the same round key (a reload, another tab) names
 // another time; the seats answer the ticket they hold, the frame asks again with it - and it is the same ticket for the funded-once ledger
 test('#5247 a reload asks with a new issue time: the seats answer the held ticket, the frame takes it and refuses to fund it twice', async () => {

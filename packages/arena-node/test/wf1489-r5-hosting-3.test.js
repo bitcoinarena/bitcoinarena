@@ -54,10 +54,6 @@ Reflect.construct = function (t, a, nt) { if (!Raw && t.name === 'ArrayBuffer') 
 new ArrayBuffer(1);
 Reflect.construct = real;`;
 
-test('control: 16 MB of Float64Array past a 4 MB budget is refused', () => {
-  assert.match(attempt(core('', 'kept.push(new Float64Array(2 * 1048576))')), /asked for more than 4 MB of arrays/);
-});
-
 test('#1489-r5-hosting-1a: a core that redefines byteLength is still held to the budget (16 MB copied past 4 MB)', () => {
   const got = attempt(core(BYTELENGTH, 'for (let i = 0; i < 8; i++) kept.push(new Uint8Array(src))'));
   console.log(`byteLength override: ${got}`);

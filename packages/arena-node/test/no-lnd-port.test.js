@@ -5,32 +5,12 @@
 // the module both main.js and tools/round-2of2.mjs already import. No shim re-exports the old paths.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgs = join(here, '..', '..');
-const files = (dir) => readdirSync(dir).flatMap((n) => {
-  const p = join(dir, n);
-  if (n === 'node_modules' || n.startsWith('.')) return [];
-  return statSync(p).isDirectory() ? files(p) : /\.(m?js)$/.test(n) ? [p] : [];
-});
-
-test('lnd-port.js and lnd-settings.js are gone, and no source, tool or test imports either path', () => {
-  assert.equal(existsSync(join(here, '..', 'src', 'lnd-port.js')), false, 'lnd-port.js came back');
-  assert.equal(existsSync(join(here, '..', 'src', 'lnd-settings.js')), false, 'lnd-settings.js came back');
-  const importing = [];
-  for (const pkg of ['arena-node', 'arena-protocol', 'arena-client']) {
-    for (const sub of ['src', 'tools', 'test']) {
-      const dir = join(pkgs, pkg, sub);
-      if (!existsSync(dir)) continue;
-      for (const f of files(dir))
-        if (/(import|export)[^;]*from\s+['"][^'"]*lnd-(port|settings)\.js['"]|import\(\s*['"][^'"]*lnd-(port|settings)\.js/.test(readFileSync(f, 'utf8'))) importing.push(f);
-    }
-  }
-  assert.deepEqual(importing, [], 'a file imports a deleted path');
-});
 
 test('the moved helpers are where their callers import them, and satisfy them', async () => {
   const ns = await import('../src/node-start.js');

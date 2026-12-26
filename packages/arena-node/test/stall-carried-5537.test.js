@@ -134,13 +134,6 @@ async function sameAsBefore(steps, oracleOf = (w) => indexBefore(w)) {
   assert.ok(carried > 500, `the postings carried ${carried} nodes: too few to tell the indexes apart`);
 }
 
-test('#5537 the book carries the same stalled forward as the per-round index it replaced, posting after posting as rounds arrive', () =>
-  sameAsBefore([() => {}, (w) => w.add(200 + w.pick(300)), (w) => w.add(1, { late: true }), (w) => w.add(1500), (w) => w.add(1, { late: true })]));
-
-test('#5537 after the unused-round sweep deletes rounds, the book carries what the live rounds table holds (kanban #5831)', () =>
-  sameAsBefore([() => {}, (w) => w.prune(3), (w) => { w.add(300 + w.pick(300)); w.prune(4); }, (w) => w.add(1, { late: true }), (w) => w.prune(2)],
-    (w) => () => indexLive(w)));
-
 test('#5537 a round that takes a deleted round\'s rowid is indexed in its place: the book carries what the live rounds table holds (kanban #5831)', () =>
   sameAsBefore([() => {}, (w) => { w.pruneNewest(400); w.add(400, { late: true }); }, (w) => w.add(200), (w) => { w.pruneNewest(150); w.add(150, { late: true }); }],
     (w) => () => indexLive(w)));

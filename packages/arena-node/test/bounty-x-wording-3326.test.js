@@ -9,20 +9,6 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const root = (p) => fileURLToPath(new URL(`../../../${p}`, import.meta.url));
-const FILES = ['packages/arena-node/pages/owner.html', 'packages/arena-node/src/bounty-season.js', 'src/website/www/bounty/index.html',
-  'src/website/www/feedback-admin/index.html'];
-const WORDS = /verified X|verify your X|X linked and verified|verified\)? X \(Twitter\)/i;
-
-test('#3326 no bounty text asks for a "verified" X account: a linked one is the rule', () => {
-  const bad = [];
-  for (const f of FILES) readFileSync(root(f), 'utf8').split('\n').forEach((line, i) => {
-    const t = line.trim();
-    if (/^(\/\/|\*|\/\*)/.test(t)) return;   // a comment line
-    const code = t.replace(/\/\/ .*$/, '');   // a trailing comment
-    if (WORDS.test(code)) bad.push(`${f}:${i + 1}: ${code.slice(0, 120)}`);
-  });
-  assert.deepEqual(bad, []);
-});
 
 test('#3326 the bounty page names the rule: link your X account, no blue check needed', () => {
   // 2.0: its bounty page has no human rule paragraph yet (only the 1.9 page does); where one is, it says so

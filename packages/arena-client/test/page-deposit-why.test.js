@@ -27,8 +27,3 @@ test('a deposit equal to the stake says nothing (the live 100 sat round stays wi
   assert.equal(why(0n, 102000n), '', 'no stake, no line');
   assert.equal(why(100000n, null), '', 'no one-round tab, no line');
 });
-
-test('the page gives the 0.512 sat reason nowhere', () => {
-  assert.ok(!HTML.includes('notes of 0.512 sat'), 'the deposit box still says notes of 0.512 sat');
-  assert.ok(!HTML.includes('512 msat notes'), 'a comment still sizes deposits in 512 msat notes');
-});

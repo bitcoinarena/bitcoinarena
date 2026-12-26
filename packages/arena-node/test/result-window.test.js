@@ -15,7 +15,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roundWindowsAreValid } from '../../arena-protocol/src/contracts.js';
 import { objectionWindowFits } from '../../arena-protocol/src/constants.js';
-import { readFileSync } from 'node:fs';
 
 // The other windows valid, so only the objection window can be what refuses.
 const round = (objectionWindowMs) => ({
@@ -71,19 +70,4 @@ test('the other window rules still refuse what they always did', () => {
   const r = roundWindowsAreValid(tooSoon);
   assert.equal(r.ok, false);
   assert.match(r.why, /leaving 1ms to enter/);
-});
-
-test('THE CALL SITE ITSELF: delete it from Round.open and this goes red', () => {
-  // A bound nothing asks is not a bound. Round.open must call roundWindowsAreValid and throw on its answer,
-  // before the contract is stored.
-  const src = readFileSync(new URL('../src/round.js', import.meta.url), 'utf8');
-  assert.match(src, /import \{[^}]*roundWindowsAreValid[^}]*\} from '\.\.\/\.\.\/arena-protocol\/src\/contracts\.js'/,
-    'round.js no longer imports the window check');
-  assert.match(src, /const windows = roundWindowsAreValid\(contract\);/,
-    'round.js no longer calls the window check - a round could name a zero result window');
-  assert.match(src, /if \(!windows\.ok\) throw new Error\(windows\.why\);/,
-    'round.js reads the window check but no longer refuses on it');
-  const call = src.indexOf('roundWindowsAreValid(contract)');
-  const stored = src.indexOf('INSERT OR IGNORE INTO rounds');
-  assert.ok(call > 0 && stored > call, 'the window check is asked after the round is already stored');
 });

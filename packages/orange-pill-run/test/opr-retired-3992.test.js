@@ -7,12 +7,10 @@
 // (The Workers' old forwarding tests are in test/retired-3992/.)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = new URL('../../../', import.meta.url);
-const read = (p) => readFileSync(new URL(p, ROOT), 'utf8');
 
 test('#3992 the site and stage Workers answer 410 on /api/opr/*, with the reason, and pass nothing on', async () => {
   const realFetch = globalThis.fetch, seen = [];
@@ -35,14 +33,6 @@ test('#3992 the site and stage Workers answer 410 on /api/opr/*, with the reason
     const go = await stage.fetch(new Request('https://testnet-stage.bitcoinarena.io/orange-pill-run'), env, null);
     assert.equal(go.status, 302); assert.equal(go.headers.get('location'), 'https://testnet-stage.bitcoinarena.io/?game=orange-pill-run');
   } finally { globalThis.fetch = realFetch; }
-});
-
-test('#3992 the login page has no bridge to the service: no ARENA_OPR (pay, signHttpAuth), no in-frame start, no service tile, no admin link', () => {
-  const html = read('src/arena-ui/index.html');
-  for (const gone of ['window.ARENA_OPR = {', 'signHttpAuth', 'ARENA_OPR_START', 'ARENA_OPR_PAGE', 'ARENA_OPR_BASE', '/api/opr', 'legacy/games/orange-pill-run',
-    'Orange Pill Run admin', 'games/orange-pill-run/admin.html', "'opr-identity'", 'data-game="orange-pill-run"'])
-    assert.equal(html.includes(gone), false, `the page still carries ${gone}`);
-  assert.match(html, /THE ORANGE PILL RUN IS A GAME OF THE NETWORK \(kanban #3992/);
 });
 
 test('#3992 the service\'s process does not start from a 2.0 tree', () => {

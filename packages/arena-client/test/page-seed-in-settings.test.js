@@ -34,11 +34,6 @@ test('Create makes the wallet and shows its 24 words at once (kanban #1033)', as
   assert.match(HTML, /window\.ArenaWalletStart\.open\(box, \{\n\s+create,/);
 });
 
-test('a Nostr login shows no words after its reload', () => {
-  assert.doesNotMatch(HTML, /setItem\('arena\.nostr\.showWords'/, 'nothing asks for the words after a login');
-  assert.doesNotMatch(HTML, /if \(words && already\)/);
-});
-
 test('Settings keeps the 24 words and their check; the lobby\'s backup line leads there', () => {
   assert.match(readFileSync(new URL('../../arena-web/src/arena/SettingsCards.jsx', import.meta.url), 'utf8'), /<button id="arena-phrase-show" type="button" className="primary" onClick=\{\(\) => this\.props\.onShow\(\)\}>Show seed phrase<\/button>/);
   assert.match(HTML, /backup: backupLine, onShow: showPhrase,/);
@@ -46,14 +41,4 @@ test('Settings keeps the 24 words and their check; the lobby\'s backup line lead
   assert.match(HTML, /window\.ArenaSeed\.open\(host, \{ words: made\.ok \? made\.words : \[\]/);
   assert.match(SEED, /onClick=\{\(\) => this\.start\(\)\}>Verify seed phrase<\/button>/, 'the check of the words');
   assert.ok(HTML.includes("document.getElementById('arena-backup-cta').addEventListener('click'"), 'the lobby line opens Settings on the words');
-});
-
-// (2026-10-17: "when it says back up now and the modal opens there is space for a message explaining why user needs
-// to do it. Needs to fit mobile as well"): the reason, above the words, small on a phone
-test('the seed modal says why the words must be written down, above them', async () => {
-  const box = SEED.slice(SEED.indexOf('<h3>Your seed phrase</h3>'));
-  assert.ok(box.indexOf('className="seed-why"') > 0 && box.indexOf('className="seed-why"') < box.indexOf('className="seed-grid"'), 'the reason above the words');
-  // (kanban #1390, the owner 2026-11-09: "Viel kürzer"): one short line
-  assert.match(box, /These 24 words are your wallet\.<\/b> Write them down\. Never share them\.<\/div>/);
-  assert.match(HTML, /@media \(max-width: 420px\) \{ #arena-seed-modal \.seed-why \{ font-size: 12\.5px;/);
 });

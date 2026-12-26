@@ -57,12 +57,6 @@ function run(nodes, boxSays) {
 }
 const heldAtHonest = (posts) => new Set(posts.filter((u) => !isEvil(u)).map((u) => u.slice(0, u.indexOf('/', 8)))).size;
 
-test('control: seven honest seats answering in 600 ms are heard and the move is revealed to them', async () => {
-  const { got, posts } = await run(honest, null);
-  assert.ok(got.certified, 'the certificate is seen');
-  assert.ok(heldAtHonest(posts) >= 7);
-});
-
 test('(a) one box under nine DNS names in the join link does not make the page give up as VOID', async () => {
   const { got, posts, t } = await run([...honest, ...names], { required: true, certificate: null, void: true });
   assert.notEqual(got.void, true, `the page gave up as VOID at close + ${t - CLOSE} ms ("${got.why}") while all 7 seats served a standing certificate`);

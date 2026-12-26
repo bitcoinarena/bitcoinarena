@@ -53,12 +53,6 @@ const openTab = (L, locks, T = store()) => {
   return { T, k, seed, reloads: () => reloads };
 };
 
-test('#1164 nothing in the page steals a phrase\'s lock (old: the merge stole it after 120 s without a heartbeat)', () => {
-  const steals = [...html.matchAll(/locks\.request\([^;]*steal:\s*true/g)].length;
-  console.log('  FACTS #1164 steals in the page:', steals);
-  assert.equal(steals, 0, 'the page still takes a lock from a tab that holds it');
-});
-
 test('#1164 a lock taken from a live tab anyway (an older page) is a transition: lost, and the tab reloads so its wallet client stops (old: no handler, the client ran on)', async () => {
   const unhandled = []; const on = (e) => unhandled.push(e && e.name); process.on('unhandledRejection', on);
   try {

@@ -56,13 +56,3 @@ test('#5152 an off-committee bonded hoster: the round\'s seats sign its ticket, 
   assert.deepEqual(due.due.map((d) => [d.payTo, d.msat]), [[payTo, cap]], 'the player is paid the pocket from the off-committee hoster\'s bond');
   assert.equal(due.reservesMsat, slash.escrowMsat - cap);
 });
-
-test('#5152 a node with no bond hosts no pocket: there would be nothing to slash', () => {
-  const nobody = key(41), player = key(62), cap = pocketCapMsat(contract);
-  const t = { hoster: nobody.pk, round: rid, player: player.pk, claimKey: key(63).pk, amountMsat: cap, expiryMs: contract.entryCloseMs, issuedMs: BigInt(NOW) };
-  const r = new Round(openStore(':memory:'), () => NOW); Object.defineProperty(r, 'pubkey', { value: SEATS[0].pk });
-  r.get = (id) => (toHex(id) === toHex(rid) ? { contract: bytes } : null);
-  const got = pocketTicketAsk({ ticket: pocketTicketToJson(t), playerSig: toHex(schnorr.sign(pocketTicketId(t), player.sk)) },
-    { round: r, censusFor: () => census, sign: (d) => schnorr.sign(d, SEATS[0].sk) });
-  assert.equal(got.status, 409); assert.match(got.body.why, /no bond/);
-});

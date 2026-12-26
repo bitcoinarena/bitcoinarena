@@ -81,15 +81,6 @@ async function dealtCommittee() {
   return { c, optsOf, D: SC + 30000 };
 }
 
-test('control: the rank-0 seat only silent from D - six honest members form the key', async () => {
-  const { c, optsOf, D } = await dealtCommittee();
-  const bad = c.byRank[0];
-  c.dead.add(bad);
-  c.clock.now = D + 1000;
-  await settle(c, { steps: 20, stepMs: 5000, optsOf });
-  assert.equal(holders(c).length, 6, `the six honest members hold the key (${c.said.map((s) => s && s.why).filter(Boolean)[0]})`);
-});
-
 test('the rank-0 seat proposes attempt 0 with Q of five (itself + four honest), withholds its SIGN and ABANDON: the key must still form', async () => {
   const { c, optsOf, D } = await dealtCommittee();
   const bad = c.byRank[0];

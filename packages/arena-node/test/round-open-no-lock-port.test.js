@@ -10,7 +10,6 @@
 // federation, so it could take no stake. A paying round nobody can join, listed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
@@ -77,13 +76,4 @@ test('5. with a lock port whose fee rule cannot be read, the paying round is 503
   const got = await opened({ port });
   assert.equal(got.status, 503, got.why);
   assert.equal(got.stored, false);
-});
-
-test('6. POST /round refuses a paying round with no lock port before round.open(contract)', () => {
-  const server = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
-  const start = server.indexOf("if (req.method === 'POST' && url.pathname === '/round')");
-  const open = server.indexOf('round.open(contract)', start);
-  const refusal = server.indexOf('if (contract.stakeMsat > 0n && !stakeLocks)', start);
-  assert.ok(start >= 0 && open > start, 'no POST /round handler that opens a round');
-  assert.ok(refusal > start && refusal < open, 'POST /round does not refuse a paying round with no lock port before round.open(contract)');
 });

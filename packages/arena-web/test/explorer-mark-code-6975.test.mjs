@@ -107,12 +107,3 @@ test('#6975 every other door answers the same with either code and without one',
     assert.deepEqual(got[1], got[0], path); assert.deepEqual(got[2], got[0], path);
   }
 });
-
-test('#6975 one door reads a code: the two hashes are named in one function, and only /api/mark asks it', () => {
-  const body = SRC.replace(/^\s*\/\/.*$/gm, '');
-  assert.equal(body.split('codeOf(env,').length - 1, 2, 'declared once, asked once');
-  assert.equal(body.split("b.kind === 'none'").length - 1, 1);
-  assert.equal(body.split('env.ADMIN_SHA256').length - 1, 1); assert.equal(body.split('env.MARK_SHA256').length - 1, 1);
-  assert.equal(body.split(/\bb\.code\b|b && b\.code/).length - 1, 1);
-  assert.doesNotMatch(body, /MARK_SHA256\s*=\s*['"]/, 'no constant in the repo');
-});

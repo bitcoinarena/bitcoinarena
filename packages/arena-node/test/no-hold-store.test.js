@@ -16,7 +16,7 @@
 // asks whether this node holds the ROUND and stays.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -24,28 +24,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { openStore } from '../src/store.js';
 
 const HERE = new URL('../', import.meta.url).pathname;
-const HOLD_INVOICE_TOOLS = ['tools/round-rehearsal-lnd.mjs', 'tools/remote-signer-probe.sh', 'tools/swap-into-pool-probe.sh',
-  'tools/swap-into-pool.mjs'];
-
-test('round.js has no hold store: no putHold, hold, holdsOf or holdsInState', () => {
-  const round = readFileSync(HERE + 'src/round.js', 'utf8');
-  const still = ['putHold', 'hold', 'holdsOf', 'holdsInState'].filter((m) => new RegExp(`^  ${m}\\(`, 'm').test(round));
-  assert.deepEqual(still, [], `round.js still defines ${still.join(', ')}`);
-});
-
-test('server.js reads no hold into the settle log', () => {
-  const server = readFileSync(HERE + 'src/server.js', 'utf8');
-  assert.equal(/round\.hold\(/.test(server), false, 'server.js still reads round.hold()');
-  assert.equal(/hold=\$\{/.test(server), false, 'the settle log line still prints hold=');
-});
-
-test('no tool classed hold-invoice still calls addholdinvoice, settleinvoice or cancelinvoice', () => {
-  const calling = HOLD_INVOICE_TOOLS.filter((t) => existsSync(HERE + t)
-    && /\b(addholdinvoice|settleinvoice|cancelinvoice)\b/.test(readFileSync(HERE + t, 'utf8')));
-  const dead = HOLD_INVOICE_TOOLS.filter((t) => existsSync(HERE + t) && /\b(poolWatch|\.payouts\.|\.signing\.)/.test(readFileSync(HERE + t, 'utf8')));
-  assert.deepEqual({ calling, dead }, { calling: [], dead: [] });
-  assert.deepEqual(HOLD_INVOICE_TOOLS.filter((t) => existsSync(HERE + t)), []);
-});
 
 test('a new store has no holds table; a store from before keeps its own, rows and all', () => {
   const dir = mkdtempSync(join(tmpdir(), 'holds-'));

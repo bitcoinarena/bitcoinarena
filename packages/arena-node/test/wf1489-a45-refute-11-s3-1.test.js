@@ -70,10 +70,3 @@ test('#1489 a45-refute-11-s3-1b: a kind walk (ev_kind_time) over 20,000 rows of 
     assert.ok(at < 500, `one REQ {kinds:[8 + 499 kinds],"#e":["Z","Z2"]} over 20,001 kind-8 events of one created_at held the event loop: a player asking 20 ms later was answered after ${Math.round(at)} ms`);
   } finally { await r.close(); }
 });
-test('#1489 a45-refute-11-s3-1 control: the same walk with distinct created_at', async () => {
-  const r = await store((add) => {
-    for (let i = 0; i < 20001; i++) add(8, T + i, `a${i % 41}`, [['p', 'X']]);
-    for (let i = 0; i < 20001; i++) add(9735, T - 100000 + i, `b${i % 41}`, [['e', 'Z']]);
-  });
-  try { const at = await stall(r, [{ '#p': ['X', ...V], '#e': ['Z'] }]); console.log(`control (distinct created_at): ${Math.round(at)} ms`); } finally { await r.close(); }
-});

@@ -58,24 +58,3 @@ for (const oldTags of [false, true]) {
     } finally { await r.close(); }
   });
 }
-
-test('#1720 every filter shape reads events and tags only through an index', { todo: 'kanban #1489: tests r.plans(), the introspection helper of the v1 query engine, which the merge replaced by the a45 engine' }, async () => {
-  const r = await startRelay({ port: 0 });
-  try {
-    for (const f of FILTERS.filter((x) => x.limit !== 0 && !(x.since > x.until))) {
-      const plans = r.plans(f);
-      const none = (f.authors || []).every((a) => a.length < 64) && f.authors;   // only prefixes: matches nothing, runs nothing
-      assert.ok(none ? plans.length === 0 : plans.length >= 2, JSON.stringify(f));
-      for (const { sql, plan } of plans) {
-        const txt = plan.join(' | ');
-        assert.doesNotMatch(txt, /\bSCAN (events|tags|e|t)\b(?! USING)/, `${JSON.stringify(f)}: ${sql} -> ${txt}`);
-        if (/^SELECT id, created_at FROM/.test(sql)) {   // a stream: one index range, newest first, no sort
-          assert.match(txt, /USING (COVERING )?INDEX (ev_time|ev_kind_time|ev_author_time|ev_author_kind_time|tag_value_time|tag_value_kind_time)\b/, `${sql} -> ${txt}`);
-          assert.doesNotMatch(txt, /TEMP B-TREE/, `${sql} -> ${txt}`);
-        } else {
-          assert.match(txt, /SEARCH e USING INDEX sqlite_autoindex_events_1 \(id=\?\)/, `${sql} -> ${txt}`);
-        }
-      }
-    }
-  } finally { await r.close(); }
-});

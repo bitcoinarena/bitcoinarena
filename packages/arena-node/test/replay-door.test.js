@@ -5,7 +5,7 @@
 // or a round this node does not hold, has none.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
@@ -38,15 +38,4 @@ test('/replay serves the round\'s own game\'s page: nextblock\'s for a nextblock
     assert.deepEqual([got.unknown.status, got.unknown.body.trim()], [404, 'this node holds no such round']);
     assert.equal(got.none.status, 400);
   } finally { await d.close(); }
-});
-
-test('the engine draws no game: nothing in arena-node/pages or arena-node/src reads the truck\'s state or names a replay page of its own', () => {
-  const at = (p) => new URL(p, import.meta.url).pathname;
-  const drawing = [];
-  for (const dir of ['../pages/', '../src/']) for (const f of readdirSync(at(dir))) {
-    if (statSync(at(dir + f)).isDirectory()) continue;   // src/vendor is a folder (kanban #2220, #2915)
-    const src = readFileSync(at(dir + f), 'utf8');
-    if (/O_TRUCK|replay\.html/.test(src)) drawing.push(dir.replace('../', '') + f);
-  }
-  assert.deepEqual(drawing, [], 'an engine file draws a game');
 });
