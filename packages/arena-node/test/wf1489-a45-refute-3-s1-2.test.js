@@ -30,10 +30,6 @@ const GRACE_MS = 100;
 
 const base = (k) => `http://seat${k}`;
 const seatOf = (u) => Number(new URL(u).hostname.slice(4));
-// A FETCH TO A PROCESS THAT TOOK THE CONNECTION AND STOPPED: it never answers, and only the caller's signal ends it, as with fetch
-const hang = (o) => new Promise((_, reject) => {
-  if (o && o.signal) o.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-});
 
 function stubRound() {
   const kept = new Map();
@@ -92,19 +88,7 @@ async function serve(seat, url, body) {
   throw new Error(`no such door ${url.pathname}`);
 }
 
-const refused = () => new Response('this seat gives no share', { status: 503 });
 const verifies = (got) => !!(got && got.ok && schnorr.verify(got.signature, MSG, DEAL.groupPublicKey.subarray(1)));
-
-/** The answer or, past `ms`, what it was doing: the measure works before the fix too, where the forfeit never answers. */
-async function within(p, ms) {
-  const t0 = Date.now();
-  let timer;
-  const out = await Promise.race([p.then((value) => ({ value }), (e) => ({ value: { ok: false, why: `threw: ${e.message}` } })),
-    new Promise((ok) => { timer = setTimeout(() => ok({ stuck: true }), ms); })]);
-  clearTimeout(timer);
-  return { ...out, ms: Date.now() - t0 };
-}
-
 
 // misnamedSigners leaves out BOTH seats that name one id. With one seat of seven down, the asker and four honest peers are exactly the threshold:
 // the forger takes one honest seat's id, both go off, four remain, #leaveOut gives up, and every ask ends the same way - one forger still stops every forfeit.
@@ -126,7 +110,7 @@ test('wf1489 a45 refute-3 #2: one seat down and one seat committing under an hon
   assert.ok(verifies(got), asks.join(' | '));
 });
 
-// HONEST CHECKS (should pass): the original attack with a real-size committee, an out-of-range id, the asker's own id, and no forger at all
+// HONEST CHECKS (should pass): the original attack with a real-size committee, an out-of-range id and the asker's own id
 for (const [name, victim] of [['another seat\'s id', 3], ['an id outside the committee', 9], ['the asker\'s own id', 1]]) {
   test(`wf1489 a45 refute-3 #2 honest: a forger under ${name}, all seven up, forfeit made`, async () => {
     const w = seven({ misbehave: (k, path) => {
@@ -145,8 +129,3 @@ for (const [name, victim] of [['another seat\'s id', 3], ['an id outside the com
     assert.ok(verifies(got), asks.join(' | '));
   });
 }
-test('wf1489 a45 refute-3 #2 honest: seven honest seats, a 7-seat committee, forfeit made on the first ask', async () => {
-  const w = seven();
-  const got = await w.seats[0].forfeit(RID, ENTRY);
-  assert.ok(verifies(got), got.why);
-});

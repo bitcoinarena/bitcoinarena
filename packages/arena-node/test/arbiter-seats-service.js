@@ -54,7 +54,8 @@ export async function service(lies = {}, { slashes = { slashes: [listing] }, nam
   const state = join(dir, `state-${runs++}.json`);
   writeFileSync(state, JSON.stringify({ handled }));
   try {
-    const ran = await new Promise((done) => execFile(process.execPath, [TOOL, '--once'], { timeout: 90000, env: { ...process.env, ARENA_ARBITER_NETWORK: 'regtest', ARENA_ARBITER_SEATS: [...doors.bases, ...aliases(doors.bases)].join(','),
+    // `every`: five proofs in one run, 50 to 76 s on GitHub and over 90 s on its slow machines (kanban #7692)
+    const ran = await new Promise((done) => execFile(process.execPath, [TOOL, '--once'], { timeout: every ? 300000 : 90000, env: { ...process.env, ARENA_ARBITER_NETWORK: 'regtest', ARENA_ARBITER_SEATS: [...doors.bases, ...aliases(doors.bases)].join(','),
       ARENA_BITCOIND_URL: chain.url, ARENA_BITCOIND_COOKIE: join(dir, 'cookie'), ARENA_ARBITER_PORT: '0', ARENA_ARBITER_STATE: state, ARENA_ARBITER_LOOKBACK: '20', ARENA_ROUTE_MAP: routes(doors.bases).join(','),
       ARENA_APPS: new URL('../../nextblock/plugin/nextblock.js', import.meta.url).href } }, (err, out, errOut) => done({ err, out: String(out), errOut: String(errOut) })));
     assert.equal(ran.err, null, `${ran.out}\n${ran.errOut}`);

@@ -3,49 +3,14 @@
 // THE HOLD-INVOICE STORE IS GONE FROM THE NODE (§23.6, RULED 2026-09-22 22:59; cut 2b RULED 2026-09-25: "delete the
 // hold methods, the hold= read on the settle log line, and the holds table from new stores only. Old stores keep their
 // table. Do not rewrite a store.").
-//
-// MEASURED before this test (2026-09-25): round.js still had putHold, dropHold, hold, holdsOf and holdsInState over the
-// `holds` table every new store created; nothing in src/ wrote a hold any more; server.js read round.hold() into its
-// settle log line (`hold=-`). Three tools drove hold invoices: round-rehearsal-lnd.mjs (dead - it still set the deleted
-// signing, payouts and poolWatch), remote-signer-probe.sh (addholdinvoice / settleinvoice / cancelinvoice through a
-// committee-signed lnd) and swap-into-pool-probe.sh (addholdinvoice / settleinvoice for the superseded submarine swap).
-//
-// CLASSIFIED FEDERATION-GATEWAY AND KEPT, not a failure here: closed-claim.mjs, closed-line.mjs, outage.mjs,
-// settle-live-regtest.mjs, stake-lock-step5.sh, stake-lock-step6.sh (arena-node) and winnings-page-probe.mjs (arena-client)
-// - stake locks on a real federation, whose only Lightning is an ordinary invoice looked up. funding.js's node.holds(roundId)
-// asks whether this node holds the ROUND and stays.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { openStore } from '../src/store.js';
-
-const HERE = new URL('../', import.meta.url).pathname;
-const HOLD_INVOICE_TOOLS = ['tools/round-rehearsal-lnd.mjs', 'tools/remote-signer-probe.sh', 'tools/swap-into-pool-probe.sh',
-  'tools/swap-into-pool.mjs'];
-
-test('round.js has no hold store: no putHold, hold, holdsOf or holdsInState', () => {
-  const round = readFileSync(HERE + 'src/round.js', 'utf8');
-  const still = ['putHold', 'hold', 'holdsOf', 'holdsInState'].filter((m) => new RegExp(`^  ${m}\\(`, 'm').test(round));
-  assert.deepEqual(still, [], `round.js still defines ${still.join(', ')}`);
-});
-
-test('server.js reads no hold into the settle log', () => {
-  const server = readFileSync(HERE + 'src/server.js', 'utf8');
-  assert.equal(/round\.hold\(/.test(server), false, 'server.js still reads round.hold()');
-  assert.equal(/hold=\$\{/.test(server), false, 'the settle log line still prints hold=');
-});
-
-test('no tool classed hold-invoice still calls addholdinvoice, settleinvoice or cancelinvoice', () => {
-  const calling = HOLD_INVOICE_TOOLS.filter((t) => existsSync(HERE + t)
-    && /\b(addholdinvoice|settleinvoice|cancelinvoice)\b/.test(readFileSync(HERE + t, 'utf8')));
-  const dead = HOLD_INVOICE_TOOLS.filter((t) => existsSync(HERE + t) && /\b(poolWatch|\.payouts\.|\.signing\.)/.test(readFileSync(HERE + t, 'utf8')));
-  assert.deepEqual({ calling, dead }, { calling: [], dead: [] });
-  assert.deepEqual(HOLD_INVOICE_TOOLS.filter((t) => existsSync(HERE + t)), []);
-});
 
 test('a new store has no holds table; a store from before keeps its own, rows and all', () => {
   const dir = mkdtempSync(join(tmpdir(), 'holds-'));

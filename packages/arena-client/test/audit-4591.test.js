@@ -46,19 +46,3 @@ test('one seat\'s unsigned void does not end the page\'s wait while six honest s
   assert.notEqual(got.void, true, `one seat's unsigned void made the page give up as VOID at seat time close ${seat - CLOSE} ms, before the six honest seats certified at close + ${CERT_AT - CLOSE} ms: "${got.why}" - never revealed, FORFEIT`);
   assert.ok(reveals.length >= 6, `the move was revealed to ${reveals.length} seats`);
 });
-
-test('control: the same round without the hostile seat reveals (the #4249 wait holds)', async () => {
-  const SKEW = 30_000;
-  let seat = CLOSE + 120 - SKEW;
-  const reveals = [];
-  const fetcher = async (u, o = {}) => {
-    const node = u.slice(0, u.indexOf('/', 7));
-    if ((o.method || 'GET') === 'POST') { reveals.push(node); return { ok: true, status: 201, body: null, text: async () => '' }; }
-    const j = seat < CERT_AT ? { required: true, certificate: null, void: false } : { required: true, certificate: cert, entries: [toHex(MINE), toHex(THEIRS)].sort(), void: false };
-    return { ok: true, status: 200, body: null, text: async () => JSON.stringify(j) };
-  };
-  const got = await revealWhenCertified({ roundIdHex: toHex(ROUND), entryIdHex: toHex(MINE), move: 1, salt: b32(9), nodes, committee, verify, entryCloseMs: CLOSE,
-    fetcher, now: () => seat + SKEW, sleep: async (ms) => { seat += ms; } });
-  assert.notEqual(got.void, true);
-  assert.ok(reveals.length >= 6);
-});

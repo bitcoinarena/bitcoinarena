@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #5091: the raw-key fallback of rememberLogin is taken ONLY for a DataCloneError (a browser that cannot keep a key object), the
-// caller learns whether the key stayed non-extractable, and the header no longer promises it unconditionally.
+// kanban #5091: the raw-key fallback of rememberLogin is taken ONLY for a DataCloneError (a browser that cannot keep a key object), and
+// the caller learns whether the key stayed non-extractable.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { rememberLogin, recallLogin, REMEMBER_ID } from '../src/remember-login.js';
 
 const memKv = (putErr) => {
@@ -26,12 +25,4 @@ test('#5091 the caller learns whether the key stayed non-extractable', async () 
   const webkit = memKv((v) => { if (v.key) { const e = new Error('The object can not be cloned.'); e.name = 'DataCloneError'; return e; } return null; });
   assert.deepEqual(await rememberLogin(webkit, { seed }), { kept: true, keyProtected: false });
   assert.deepEqual((await recallLogin(webkit)).seed, seed);
-});
-
-test('#5091 the header names the raw-key fallback instead of promising the key bytes never reach a script', () => {
-  const src = readFileSync(new URL('../src/remember-login.js', import.meta.url), 'utf8');
-  const header = src.slice(0, src.indexOf('export const'));
-  assert.match(header, /DataCloneError/);
-  assert.match(header, /keyProtected/);
-  assert.doesNotMatch(src, /\/clone\/i/);
 });

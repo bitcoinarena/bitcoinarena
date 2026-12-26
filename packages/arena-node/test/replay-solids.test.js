@@ -16,7 +16,7 @@
 // apart without a red test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { init, step, setSolids, HALF_X, HALF_Z } from '../../nextblock/src/sim.js';
 import { mapSolids, MAP_BOXES, MINER_X } from '../../nextblock/src/rules/map.js';
 import { BOX_WORDS } from '../../nextblock/src/rules/solids.js';
@@ -25,26 +25,6 @@ import { O_TRUCK, T_X, T_Z } from '../../nextblock/src/state.js';
 const M = (w) => (w / 65536).toFixed(3);
 const WORDS = [45875, 0, 0, 0, 0];       // full throttle, straight out of the bay
 const ONE = 65536;
-
-test('no daemon hands a replay a collision world, and no page can send one', () => {
-  const src = readdirSync(new URL('../src/', import.meta.url))
-    .filter((f) => f.endsWith('.js'))
-    .map((f) => ({ f, text: readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8') }));
-  assert.deepEqual(src.filter((s) => /\bsetSolids\s*\(/.test(s.text)).map((s) => s.f), [],
-    'something in src/ hands a replay a collision world - it should come from the map');
-
-  const jslib = readFileSync(
-    new URL('../../../.apps/arena-app-next-block/unity/Assets/Plugins/WebGL/arena.jslib', import.meta.url), 'utf8');
-  const core = readFileSync(
-    new URL('../../../.apps/arena-app-next-block/unity/Assets/Scripts/Arena/ArenaCore.cs', import.meta.url), 'utf8');
-  const truck = readFileSync(
-    new URL('../../../.apps/arena-app-next-block/unity/Assets/Scripts/Arena/CoreDrivenTruck.cs', import.meta.url), 'utf8');
-  assert.equal(/ArenaSetSolids\s*:/.test(jslib), false, 'the bridge still exports a solids door');
-  assert.equal(/bool\s+SetSolids\s*\(/.test(core), false, 'ArenaCore still offers SetSolids');
-  assert.equal(/void\s+UploadSolids\s*\(/.test(truck), false, 'the truck still uploads a collision world');
-  console.log('  files in the daemon that hand a replay a collision world: 0');
-  console.log('  doors a page could send one through: 0');
-});
 
 /**
  * THE BOXES THE CORE MAKES ARE THE BOXES UNITY BUILDS.

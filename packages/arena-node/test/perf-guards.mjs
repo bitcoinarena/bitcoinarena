@@ -39,9 +39,12 @@ export function perfFiles(files = testFiles(), guards = PERF_GUARDS) {
 /** Each test file's milliseconds in CI, as tools/shard-timings.mjs measured them. */
 export const TIMINGS = new Map(Object.entries(JSON.parse(readFileSync(new URL('timings.json', import.meta.url), 'utf8')).files));
 
+/** What a test file costs on GitHub beside its tests: its process, and the loading of what it imports (kanban #7671: 43 minutes over 2,874 files). */
+export const START_MS = 900;
+
 /**
  * Shard k of n: of the test files that are not speed guards, longest first (a file timings.json lacks counts the median), each goes to the
- * shard with the least time so far, the lower shard on a tie. The shard lists its files by name: node --test sorts them, whatever order it is
+ * shard with the least time so far, START_MS a file included, the lower shard on a tie. The shard lists its files by name: node --test sorts them, whatever order it is
  * given, and tools/shard-timings.mjs reads a shard's log by this list.
  */
 export function shardFiles(k, n, files = testFiles(), guards = PERF_GUARDS, times = TIMINGS) {
@@ -54,7 +57,7 @@ export function shardFiles(k, n, files = testFiles(), guards = PERF_GUARDS, time
   const load = new Array(n).fill(0), mine = [];
   for (const f of cut.sort((a, b) => ms(b) - ms(a) || (a < b ? -1 : 1))) {
     const s = load.indexOf(Math.min(...load));
-    load[s] += ms(f);
+    load[s] += ms(f) + START_MS;
     if (s === k) mine.push(f);
   }
   return mine.sort();

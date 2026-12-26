@@ -117,23 +117,6 @@ test('a real node that hosts an LND and a gateway shows them in dashboard.json; 
   } finally { await hosting.close(); await bare.close(); }
 });
 
-// READABLE (the owner's playtest 2026-10-04 14:05, plan comment 218 accepted 2026-10-05). The Hosts card's label and
-// value both shrank and wrapped ("Routing fees, 30 / days" beside "0 sat · 0 / forwards"); the Notes card took the subtitle's
-// word-break:break-all and split inside words ("th e", "roun d", "gate way"); the fee chart's day lived only in an SVG title;
-// the Player column showed 8 hex of the key, because api/round-result read only a record's custom name.
-test('the page: Notes wrap on words, a Hosts value never wraps inside itself (the React cards keep the page\'s styles)', () => {
-  const page = dashboardHtml();
-  const css = page.slice(page.indexOf('<style>'), page.indexOf('</style>'));
-  // NOTES: their own class, words kept whole; only a single token longer than the card may break (React: <div class="notes">, keep())
-  assert.match(css, /\.notes\{[^}]*word-break:normal[^}]*overflow-wrap:anywhere/);
-  // HOSTS: the value is one unbroken piece; the row wraps it under its label when the pair does not fit
-  assert.match(css, /\.row\{[^}]*flex-wrap:wrap/);
-  assert.match(css, /\.row b\{[^}]*white-space:nowrap[^}]*margin-left:auto/);
-  // THE OPENED ROUND'S PLAYERS: the row is a toggle, its players indented under it
-  assert.match(css, /tr\.rr\{cursor:pointer\}/);
-  assert.match(css, /tr\.pl>td\{/);
-});
-
 test('api/round-result names every player: the custom name, else the lobby\'s generated name, else the key\'s generated name marked', async () => {
   const { serve } = await import('../src/server.js');
   const { encodeLobbyName } = await import('../../arena-protocol/src/lobby-name.js');

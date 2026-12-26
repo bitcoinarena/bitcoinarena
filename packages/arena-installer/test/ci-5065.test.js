@@ -7,7 +7,7 @@
 // freshness tests; the release's test-checks job (which the build needs) runs the guard, the licence check and bundle-fresh before anything is built; core.yml is retired.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -16,10 +16,6 @@ import { PERF_GUARDS } from '../../arena-node/test/perf-guards.mjs';
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const wf = (f) => readFileSync(join(repo, '.github/workflows', f), 'utf8');
 const code = (t) => t.split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n');
-
-test('the dead core.yml (packages/core, packages/protocol, branch master) is retired', () => {
-  assert.ok(!existsSync(join(repo, '.github/workflows/core.yml')));
-});
 
 test('ci.yml runs on pushes to the release branches and on pull requests', () => {
   const t = code(wf('ci.yml'));

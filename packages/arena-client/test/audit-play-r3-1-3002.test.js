@@ -7,7 +7,7 @@
 // (2) It just drops the play socket and takes no new one (named in #2515's own report, not covered by its fix): batch()
 // and drain() publish only over the home socket, so nothing reaches the honest peers either. Either way the committee
 // holds a run that stopped at the tick the home seat chose (§15: a stopped run is scored FAILED, not refunded).
-// Rig: wf1489-r12-play-1.test.js's (the #2515 test).
+// Rig: the #2515 test's.
 // kanban #1489 audit r12 (play): ONE SEAT - the player's home seat - refusing the player's own signed batches ends the run,
 // although every other committee seat would take them. Rig: resume-forged-1567.test.js's.
 // (was) KANBAN #1567 (feedback #013 by Hexbox Tools): a bypass of #1503. A seat takes a batch only signed by the entry's session

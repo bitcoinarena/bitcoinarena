@@ -43,23 +43,27 @@ async function trickling(headers, gapMs) {
   return { server: s, url: `http://127.0.0.1:${s.address().port}/headers` };
 }
 
-test('#5373 a chain still arriving is not cut at the wait: 3 headers 40 ms apart, wait 60 ms', async () => {
-  const a = await trickling(MAINNET, 40), b = await trickling(MAINNET, 40);
+// the whole answer takes longer than the wait, and each part comes half a second before it: a wait of 60 ms was over on a busy runner before
+// the first byte came (kanban #7692)
+const GAP_MS = 300, WAIT_MS = 800;
+
+test('#5373 a chain still arriving is not cut at the wait: 3 headers 300 ms apart, wait 800 ms', async () => {
+  const a = await trickling(MAINNET, GAP_MS), b = await trickling(MAINNET, GAP_MS);
   try {
-    const got = await agreedChain([httpProvider(a.url), httpProvider(b.url)], { anchor: ANCHOR, timeoutMs: 60 });
+    const got = await agreedChain([httpProvider(a.url), httpProvider(b.url)], { anchor: ANCHOR, timeoutMs: WAIT_MS });
     assert.equal(got.ok, true, got.why + ' ' + (got.refused || ''));
     assert.equal(got.headers.length, 3);
   } finally { a.server.closeAllConnections(); b.server.closeAllConnections(); a.server.close(); b.server.close(); }
 });
 
 test('#5373 a provider that never answers still stops at the wait', async () => {
-  const a = await trickling(MAINNET, 40), b = await trickling(MAINNET, 40), c = await trickling(MAINNET, null);
+  const a = await trickling(MAINNET, GAP_MS), b = await trickling(MAINNET, GAP_MS), c = await trickling(MAINNET, null);
   try {
     const t0 = Date.now();
-    const got = await agreedChain([httpProvider(a.url), httpProvider(b.url), httpProvider(c.url)], { anchor: ANCHOR, timeoutMs: 60 });
+    const got = await agreedChain([httpProvider(a.url), httpProvider(b.url), httpProvider(c.url)], { anchor: ANCHOR, timeoutMs: WAIT_MS });
     assert.equal(got.ok, true, got.why);
-    assert.match(got.refused.join('; '), /provider 2: no answer in 60 ms/);
-    assert.ok(Date.now() - t0 < 2000);
+    assert.match(got.refused.join('; '), /provider 2: no answer in 800 ms/);
+    assert.ok(Date.now() - t0 < 10000);
   } finally { for (const x of [a, b, c]) { x.server.closeAllConnections(); x.server.close(); } }
 });
 

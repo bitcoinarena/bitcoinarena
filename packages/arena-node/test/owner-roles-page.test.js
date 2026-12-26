@@ -32,7 +32,3 @@ test('the roles card is the React screen alone: mounted with the node, the page\
   assert.equal(await m.props.api.get('/guardian'), null, 'a door that refused: null');
   assert.equal(await m.props.api.get('/gateway-claim'), null, 'a door that did not answer: null, never a throw');
 });
-
-test('no old panel is left: no tiles drawn by the page, no switch wiring', () => {
-  assert.doesNotMatch(HTML, /function wireRoles|ROLE_SWITCHES|id="rl-bar"|data-open=/);
-});

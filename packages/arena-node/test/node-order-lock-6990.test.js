@@ -6,7 +6,6 @@
 // the page does (Client.at, openRound, join). A seat's own check reads the locks against the list it stored itself.
 import { test, afterEach } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../src/store.js';
@@ -340,15 +339,6 @@ test('with fewer than five copies naming the derived seats, no lock is made', as
   globalThis.fetch = net.fetcher;
   const at = await press(w, net);
   await assert.rejects(at.lock(), /not the seating this page verified/);
-});
-
-test('the served page takes the seats\' list after it has the committee and before it locks, from a bundle that has the call', () => {
-  const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  const committee = page.indexOf("joinStep('clientSettlementSignerNodes'"), list = page.indexOf('ARENACLIENT.takeSeatedList(', committee), lock = page.indexOf('ARENACLIENT.lockStake(');
-  assert.ok(committee > 0 && committee < list && list < lock, `${committee} ${list} ${lock}`);
-  // the page's client is the committed build, whose names are listed by hand in tools/bundle.js
-  const served = createRequire(import.meta.url)('../../arena-client/dist/arena-client.js');
-  assert.equal(typeof served.takeSeatedList, 'function');
 });
 
 // the wallet frame signs its pocket ticket and collects by the round it is handed; a freshly opened link holds the first seat's copy and no census

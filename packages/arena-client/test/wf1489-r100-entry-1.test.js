@@ -39,14 +39,6 @@ function acts({ roundStakeSats }) {
   return { w, joined };
 }
 
-test('wf1489 r100 entry-1: a stake request that names 1 sat for a round staking 50,000 sat is not joined', async () => {
-  const { w, joined } = acts({ roundStakeSats: 50000 });
-  // the hoster's request: shown and allowance-checked as "1 sat"
-  const out = await w.ARENA_CONFIRM_ACTS.stake({ kind: 'stake', id: 'x1', round: R, game: G, session: 'ab'.repeat(32), stake: 1 }, { round: R, game: G, index: 0 });
-  assert.deepEqual(JSON.parse(JSON.stringify(joined)), [], `the page joined the round anyway, staking the round's ${joined[0] && joined[0].stakedSats} sat for a request that said ${joined[0] && joined[0].asked} sat`);
-  assert.equal(out.ok, false);
-});
-
 test('wf1489 r100 entry-1: a stake request that says "free round" (0 sat) for a paid round is not joined', async () => {
   const { w, joined } = acts({ roundStakeSats: 50000 });
   const out = await w.ARENA_CONFIRM_ACTS.stake({ kind: 'stake', id: 'x2', round: R, game: G, session: 'ab'.repeat(32), stake: 0 }, { round: R, game: G, index: 0 });

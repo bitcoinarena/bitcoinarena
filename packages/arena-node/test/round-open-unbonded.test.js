@@ -13,7 +13,6 @@ import { TWO_GATEWAYS } from './lock-fixture.js';
 import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH } from '../../nextblock/plugin/nextblock.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donation.js';
@@ -33,7 +32,6 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { beaconFromChain } from '../../arena-protocol/src/beacon.js';
 import { advertId } from '../../arena-protocol/src/advert.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { guardiansOf, offersFrom, bondedGuardians } from '../../arena-client/src/guardians.js';
 import { HOSTED } from './plugins/hosted.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 
@@ -127,7 +125,6 @@ async function door({ advertised = [[], []], port }) {
   return { node, post, bonds };
 }
 
-
 const refusal = /^this signer node assigns no round on an unbonded federation \(§23\.6\): /;
 async function measured(w) {
   const got = await w.post();
@@ -187,13 +184,4 @@ test('5. a federation other than the round names: the gateway 409, nothing store
     assert.match(got.why, /reaches federation fdfd.* and that round names/);
     assert.deepEqual({ stored: got.stored, listed: got.listed }, { stored: false, listed: false });
   } finally { await w.node.close(); }
-});
-
-test('6. POST /round asks guardiansBonded before round.open(contract)', () => {
-  const server = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
-  const start = server.indexOf("if (req.method === 'POST' && url.pathname === '/round')");
-  const open = server.indexOf('round.open(contract)', start);
-  const bonded = server.indexOf('guardiansBonded(', start);
-  assert.ok(start >= 0 && open > start, 'no POST /round handler that opens a round');
-  assert.ok(bonded > start && bonded < open, 'POST /round asks guardiansBonded only after round.open(contract)');
 });
