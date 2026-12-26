@@ -15,8 +15,8 @@ import assert from 'node:assert/strict';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
-import { epochId, decodeContribution } from '../../arena-protocol/src/dkg.js';
-import { scalarFrom32, SHARES_NEEDED, SHARES_TOTAL } from '../../arena-protocol/src/shares.js';
+import { epochId, decodeContribution, dealContribution, encodeContribution } from '../../arena-protocol/src/dkg.js';
+import { scalarFrom32, scalarTo32, FIELD, SHARES_NEEDED, SHARES_TOTAL } from '../../arena-protocol/src/shares.js';
 import { signShare340, aggregate340 } from '../../arena-protocol/src/frost-bip340.js';
 import { nonceGenerate } from '../../arena-protocol/src/frost.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -31,24 +31,26 @@ const FUNDED = { funded: () => true };
 
 // kanban #4056 (ruling #4055): nothing is signed before the DKG deadline - a short one here, and the runs go on past it
 const DEADLINE_MS = 1500;
-const pastDeadline = () => new Promise((r) => setTimeout(r, DEADLINE_MS + 100));
-// each attempt step goes through a peer's GET /dkg-attempts, which a door answers from a copy up to 500 ms old (DOOR_CACHE, kanban #2901)
-async function runsUntilHeld(c, passes = 10) {
-  for (let p = 0; p < passes && !c.nodes.every((node) => node.dkg.signerNodeFor(c.signerNodes).ok); p++) {
-    for (const node of c.nodes) await node.dkg.run(c.signerNodes);
-    await new Promise((r) => setTimeout(r, 600));
+const STEP_MS = 600;
+const pastDeadline = (c) => { c.clock.now += DEADLINE_MS + 100; };
+// the attempts' clock is the test's own (dkgTiming `now`): it goes on STEP_MS after each pass over the daemons, and nobody waits
+async function runsUntilHeld(c, passes = 10, opts = {}, holders = c.nodes) {
+  for (let p = 0; p < passes && !holders.every((node) => node.dkg.signerNodeFor(c.signerNodes).ok); p++) {
+    for (const node of c.nodes) await node.dkg.run(c.signerNodes, undefined, opts);
+    c.clock.now += STEP_MS;
   }
 }
 
-/** `n` daemons, each on its own store and its own port, told about each other. */
-async function daemons(n = SHARES_TOTAL) {
+/** `n` daemons, each on its own store and its own port, told about each other; one clock for their key attempts. */
+async function daemons(n = SHARES_TOTAL, timing = {}) {
+  const clock = { now: Date.now() };
   const nodes = [];
   for (let i = 0; i < n; i++)
-    nodes.push(await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, poolCurve: curve, dkgTiming: { deadlineMs: DEADLINE_MS } }));
+    nodes.push(await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, poolCurve: curve, dkgTiming: { deadlineMs: DEADLINE_MS, now: () => clock.now, ...timing } }));
   for (const node of nodes)
     node.dkg.peers = nodes.filter((o) => o !== node).map((o) => `http://127.0.0.1:${o.port}`);
   const signerNodes = nodes.map((x) => x.round.pubkey);
-  return { nodes, signerNodes, close: () => Promise.all(nodes.map((x) => x.close())) };
+  return { nodes, signerNodes, clock, close: () => Promise.all(nodes.map((x) => x.close())) };
 }
 
 test('every daemon deals once, keeps one share, and they all name the same key', async () => {
@@ -71,7 +73,7 @@ test('every daemon deals once, keeps one share, and they all name the same key',
     // again, which is harmless: the deal is made once and the contributions
     // are keyed by dealer.
     for (const node of c.nodes) await node.dkg.run(c.signerNodes);
-    await pastDeadline();
+    pastDeadline(c);
     await runsUntilHeld(c);
 
     const held = c.nodes.map((node) => node.dkg.signerNodeFor(c.signerNodes));
@@ -121,7 +123,7 @@ test('five of the seven sign under the key they made, and four do not', async ()
   try {
     for (const node of c.nodes) await node.dkg.run(c.signerNodes);
     for (const node of c.nodes) await node.dkg.run(c.signerNodes);
-    await pastDeadline();
+    pastDeadline(c);
     await runsUntilHeld(c);
     const held = c.nodes.map((node) => node.dkg.signerNodeFor(c.signerNodes));
     for (const h of held) assert.equal(h.ok, true, h.why);
@@ -155,6 +157,39 @@ test('five of the seven sign under the key they made, and four do not', async ()
     console.log('  5 of 7 verify, 4 of 7 do not, and any five will do');
   } finally { await c.close(); }
 });
+
+// kanban #7583 (the model is spec/tla/claim-key-deals): from version 40 a dealer's signed deal takes the place of its unsigned one
+for (let rank = 0; rank < SHARES_TOTAL; rank++)
+  test(`the daemon of rank ${rank} deals one deal signed to three members and another one unsigned to three: the six hold one key`, async () => {
+    const c = await daemons(SHARES_TOTAL, { windowMs: 2000, lateMs: 500 });
+    try {
+      const order = [...c.nodes].sort((a, b) => (toHex(a.round.pubkey) < toHex(b.round.pubkey) ? -1 : 1));
+      const dealer = order[rank], six = order.filter((n) => n !== dealer), three = six.slice(3);
+      const scalar = () => scalarFrom32(rand(32)) % (FIELD - 1n) + 1n;
+      const e = rand(32);
+      const dealt = await dealContribution({ secret: scalarTo32(scalar()), signerNodes: order.map((n) => n.round.pubkey), epochId: epochId(c.signerNodes), from: dealer.round.pubkey,
+        ephemeralSecret: e, ephemeralPubkey: curve.pointX(e), coefficients: Array.from({ length: SHARES_NEEDED - 1 }, scalar), needed: SHARES_NEEDED, curve });
+      assert.equal(dealt.ok, true, dealt.why);
+      const other = encodeContribution(dealt.contribution);
+      const at = (n) => `http://127.0.0.1:${n.port}`;
+      const isDeal = (url, method, n) => String(url).startsWith(`${at(n)}/dkg?`) && method === 'GET';
+      let handed = 0;
+      for (const node of three) node.dkg.fetcher = (url, o = {}) => (isDeal(url, o.method || 'GET', dealer) ? (handed++, Promise.resolve(new Response(other))) : fetch(url, o));
+      const own = toHex(dealer.round.pubkey);
+      dealer.dkg.fetcher = (url, o = {}) => (o.method === 'POST' && three.some((n) => String(url).startsWith(`${at(n)}/dkg?`)) && toHex(decodeContribution(new Uint8Array(o.body)).from) === own
+        ? Promise.reject(new Error('not sent')) : fetch(url, o));
+      const v40 = { signedDealsOnly: true };
+      // the three that are handed the unsigned deal run first, so each of them keeps it before a member relays the signed one
+      for (const node of [dealer, ...three, ...six.slice(0, 3)]) await node.dkg.deal(c.signerNodes);
+      for (const node of [...three, ...six.slice(0, 3), dealer]) await node.dkg.run(c.signerNodes, undefined, v40);
+      assert.ok(handed >= 3, 'the three were handed the unsigned deal');
+      pastDeadline(c);
+      await runsUntilHeld(c, 40, v40, six);
+      const held = six.map((node) => node.dkg.signerNodeFor(c.signerNodes));
+      assert.deepEqual(held.map((h) => h.ok), Array(6).fill(true), held.map((h) => h.why).join(' | '));
+      assert.equal(new Set(held.map((h) => toHex(h.pool.groupPublicKey))).size, 1, 'one key');
+    } finally { await c.close(); }
+  });
 
 test('a daemon deals once and serves the same bytes after a restart', async () => {
   // THE WHOLE COMMITTEE, because the threshold is five: three signer nodes cannot

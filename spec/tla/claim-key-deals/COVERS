@@ -1,0 +1,9 @@
+sync a54a8e49f9
+packages/arena-node/src/dkg.js async take(bytes, { pushed = false, sig = null } = {}) {
+packages/arena-node/src/dkg.js standing(c, bytes, sigBytes) {
+packages/arena-node/src/dkg.js copyGivesWay(epochIdBytes, copy) {
+packages/arena-node/src/dkg.js async finishAttempts(epochIdBytes, held, peers, { extra = null } = {}) {
+packages/arena-node/src/dkg.js async run(signerNodes, peers = this.peers, opts = {}) {
+packages/arena-node/src/round.js rememberContribution({ epochId, dealer, bytes }) {
+packages/arena-node/src/round.js replaceContribution({ epochId, dealer, was, bytes, sigText }) {
+packages/arena-node/src/dkg-attempts.js export function proposalValid(p, { epochId, S, t, verify }) {
