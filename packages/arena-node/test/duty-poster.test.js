@@ -627,6 +627,22 @@ function versionWorld({ nowMs, grids = [[markerTx('nextblock-day', S16), T0 + 20
   return { ...w, run };
 }
 
+// ONE DUTY LOOKING EVERY 15 MIN from `fromMs` (12:30Z: the hours of the day's regular posting are over), `at(nowMs)` the world then -> its first emergency grid of the day: when, its game, its first start
+async function firstEmergency(at, fromMs = NEXT - 11.5 * H, toMs = NEXT + 6 * H) {
+  let nowMs = fromMs, w = versionWorld({ nowMs, ...at(nowMs) });
+  const now = (k) => (...a) => w.opts[k](...a);
+  const duty = createDayDuty({ ...w.opts, now: () => nowMs, chain: { ...w.opts.chain, view: () => w.opts.chain.view() }, ...Object.fromEntries(['chainCall', 'gridBase', 'openGrid', 'fetchFn', 'seatCatalog', 'seriesInfoOf'].map((k) => [k, now(k)])) });
+  for (; nowMs < toMs; nowMs += 15 * MIN) {
+    const o = at(nowMs);
+    w = versionWorld({ nowMs, ...o, grids: (o.grids || [[OWN16, T0 + 20 * MIN]]).filter(([, t]) => t <= nowMs) });
+    await duty.look();
+    const p = w.did.published.find((x) => x.marker.slot === DAY && x.marker.tag === tagOf('nextblock-day-emergency'));
+    if (p) return { at: hhmm(nowMs), game: toHex(p.kind.fields.gameId).slice(0, 2), start: hhmm(p.firstCloseMs - 45000) };
+  }
+  return null;
+}
+const OWN16 = markerTx('nextblock-day', S16), hhmm = (ms) => `${ms < NEXT ? '' : '+1 '}${new Date(ms).toISOString().slice(11, 16)}`;
+
 test('#7678 a day whose own grid the seats draw gets no emergency grid of a newer listed version, at any pass from 4 h before it to its end', async () => {
   const posted = [], notDrawable = [];
   for (let nowMs = NEXT - 4 * H; nowMs < NEXT + 24 * H; nowMs += 30 * MIN) {
@@ -709,21 +725,37 @@ test('#7678 no answer, a seat still reading its chain, and seats that list nothi
   assert.deepEqual(none.built, [V16]); assert.match(none.why, /5 of 5 seats answered, none lists its rounds, 2 still reading/);
 });
 
-test('#7678 a grid whose series no seat gives the line of is unknown: it waits until 1 h before the day, then the seats\' listing decides', async () => {
-  const held = {}, waits = await versionWorld({ nowMs: NEXT - 4 * H, held }).run();
+test('#7678 seats that go on reading their chain hold the emergency grid no longer than 30 min from when they began', async () => {
+  const from = (ms, seats) => (nowMs) => ({ rounds: (i) => (nowMs >= ms && i < seats ? comingRows(V16, nowMs, unreadRow) : []) });
+  assert.deepEqual(await firstEmergency(from(0, 5)), { at: '23:00', game: '16', start: '+1 02:31' }, 'reading since the seats list the day: nothing is lost');
+  assert.deepEqual(await firstEmergency(from(0, 3)), { at: '23:00', game: '16', start: '+1 02:31' }, '3 reading, 2 list none');
+  assert.equal((await firstEmergency(from(NEXT - 75 * MIN, 5))).at, '23:15');
+  assert.equal((await firstEmergency((nowMs) => (nowMs < NEXT - H ? { rounds: () => comingRows(V16, nowMs) } : from(0, 5)(nowMs)))).at, '23:30', 'restarted as the hour came');
+  assert.equal((await firstEmergency((nowMs) => (nowMs < NEXT - 15 * MIN ? { rounds: () => comingRows(V16, nowMs) } : from(0, 5)(nowMs)))).at, '+1 00:15', 'a drawn day whose seats all restart');
+});
+
+test('#7678 the day\'s primary out of the blocks read, an emergency grid of the newer version in them: the older one drawn covers the day', async () => {
+  const nowMs = NEXT + 8 * H, em = [markerTx('nextblock-day-emergency', S17), T0 + 23 * H], rounds = () => comingRows(V16, nowMs);
+  const { built, day } = await versionWorld({ nowMs, grids: [em], rounds }).run();
+  assert.deepEqual([built, day.state], [[], 'drawable']);
+  // with the primary seen, a drawn leftover of an older version does not hide that it is dead
+  const left = await versionWorld({ nowMs: NEXT - H, rounds: () => comingRows(V15, NEXT - H) }).run();
+  assert.deepEqual(left.built, [V16], JSON.stringify(left.day));
+});
+
+test('#7678 a grid whose series no seat gives the line of is unknown: it waits until 8 h before the day, and the day loses no round', async () => {
+  const held = {}, waits = await versionWorld({ nowMs: NEXT - 9 * H, held }).run();
   assert.deepEqual(waits.built, [], JSON.stringify(waits.day));
-  assert.match(waits.day.emergency.waits, /version is not known .*: until .*T23:00:00/);
-  const nowMs = NEXT - H;
+  assert.match(waits.day.emergency.waits, /version is not known .*: until .*T16:00:00/);
+  assert.deepEqual(await firstEmergency(() => ({ held })), { at: '16:00', game: '17', start: '+1 00:00' });
+  assert.equal(await firstEmergency((nowMs) => ({ held: nowMs < NEXT - 9 * H ? {} : undefined, rounds: () => comingRows(V16, nowMs) })), null, 'its line read meanwhile');
+  // at the hour the seats list rounds, those say its version, drawn or not
+  const nowMs = NEXT - H, undrawn = (id, ms) => ({ ...drawnRow(id, ms), committee: { drawn: false, why: 'no committee' } });
   const drawn = await versionWorld({ nowMs, held, rounds: () => comingRows(V16, nowMs) }).run();
   assert.deepEqual([drawn.built, drawn.day.state], [[], 'drawable']);
-  const undrawn = (id, ms) => ({ ...drawnRow(id, ms), committee: { drawn: false, why: 'no committee' } });
-  assert.deepEqual((await versionWorld({ nowMs, held, rounds: () => comingRows(V16, nowMs, undrawn) }).run()).built, [V16], 'the version the seats list');
-  const reading = await versionWorld({ nowMs, held, rounds: () => comingRows(V16, nowMs, unreadRow) }).run();
-  assert.deepEqual(reading.built, []); assert.match(reading.day.emergency.waits, /5 still reading their chain/);
-  // a made-up marker takes no day's rounds: no seat lists any version, so there is no grid
-  assert.deepEqual((await versionWorld({ nowMs, held }).run()).built, [V17]);
+  for (const row of [undrawn, unreadRow]) assert.deepEqual((await versionWorld({ nowMs, held, rounds: () => comingRows(V16, nowMs, row) }).run()).built, [V16]);
   // a series read and of another day is no unknown grid
-  const w = versionWorld({ nowMs: NEXT - 4 * H });
+  const w = versionWorld({ nowMs: NEXT - 9 * H });
   w.opts.seriesInfoOf = async () => ({ creator: toHex(ORDER[0]), gameId: V16, firstCloseMs: T0 + 45000 });
   assert.deepEqual((await w.run()).built, [V17]);
 });

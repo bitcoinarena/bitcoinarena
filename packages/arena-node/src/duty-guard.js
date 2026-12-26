@@ -44,6 +44,9 @@ export const DUTY_DAY_RANK_CAP = 2;
 export const DUTY_DRAWABLE_BY_MS = 4 * HOUR;
 // THE LATE LISTING CHECK (kanban #4421): a day drawable by the chain whose first rounds no seat lists 1 h before its first start gets its emergency grid
 export const DUTY_LISTED_BY_MS = 1 * HOUR;
+// AND HOW LONG THAT CHECK WAITS FOR SEATS STILL READING THEIR CHAIN (kanban #7678), from when they were first seen reading: seats that
+// read since 30 min before the check delay nothing
+export const DUTY_READING_MS = 30 * 60000;
 // NO CONFIRMED ROUNDS OF A DAY 8 H BEFORE IT STARTS (16:00 UTC the day before) AND ITS EMERGENCY GRID IS POSTED (kanban #775, a tester
 // 2026-10-28 ~14:55Z: "By 12:00 of the previous day the rounds must be posted. If there are no confirmed rounds by 16:00 the emergency round
 // post takes place"; the 10-29 Up/Down and RPS days were posted on a branch the chain left, and the seats waited for them until 22:00Z)
@@ -432,8 +435,8 @@ export function dayVerdict(verdicts) {
  * as possible; kanban #689 c): the day has not ended, no emergency grid of it is in flight, fewer than `max` were posted, and either every
  * posting of it is dead, or nothing was posted while the duty's own hours for it are over, or it is not drawable `drawableByMs` before it
  * starts (or while it runs) - or, when a posting is still on its way (`pendingCommitteeMs`, its committee time), DUTY_DRAW_ALLOW_MS after
- * that committee time, if that is later. `listing` (seatsListing, kanban #7678): only seats that answered, read their chain and list none of the
- * day's rounds make a day drawable by the chain dead; no answer, or a seat still reading, is asked again.
+ * that committee time, if that is later. `listing` (seatsListing, kanban #7678): seats
+ * still reading their chain since `sinceMs` are asked again for DUTY_READING_MS before a day drawable by the chain counts as listed by none.
  */
 export function emergencyDue({ nowMs, day, verdict, emergencies = 0, inFlight = false, postedAny = true, dutyOverMs = null, listing = null,
   drawableByMs = DUTY_DRAWABLE_BY_MS, pendingCommitteeMs = null, max = DUTY_EMERGENCY_MAX, confirmedAny = true, confirmedByMs = DUTY_CONFIRMED_BY_MS }) {
@@ -451,7 +454,7 @@ export function emergencyDue({ nowMs, day, verdict, emergencies = 0, inFlight = 
   if (verdict.chainDrawable) {
     const firstStartMs = Number.isFinite(Number(verdict.firstStartMs)) ? Number(verdict.firstStartMs) : day.startMs;
     if (nowMs >= firstStartMs - DUTY_LISTED_BY_MS) {
-      if (listing && listing.state !== LISTING.UNLISTED) return { due: false, why: listing.why };
+      if (listing && listing.state === LISTING.READING && nowMs < listing.sinceMs + DUTY_READING_MS) return { due: false, why: listing.why };
       return { due: true, why: `drawable by the chain, but no seat lists its first rounds by ${new Date(firstStartMs - DUTY_LISTED_BY_MS).toISOString()}${listing ? ` (${listing.why})` : ''}` };
     }
     return { due: false, why: verdict.why };
@@ -672,6 +675,18 @@ export function seatsListing(listings, { gameIds, fromMs, toMs, minSeats }) {
   if (none >= minSeats) return { state: LISTING.UNLISTED, ...of, why: `${answered} of ${asked} seats answered, none lists its rounds${reading ? `, ${reading} still reading their chain` : ''}` };
   if (reading) return { state: LISTING.READING, ...of, why: `${answered} of ${asked} seats answered, ${reading} still reading their chain` };
   return { state: LISTING.SILENT, ...of, why: answered ? `only ${answered} of ${asked} seats answered (${minSeats} needed)` : `no seat answered (0 of ${asked})` };
+}
+
+/** The game of `gameIds` (oldest version first) most seats list a round of in [fromMs, toMs), drawn or not -> { id | null, seats }. */
+export function listedGame(listings, { gameIds, fromMs, toMs }) {
+  const seats = new Map([...gameIds].map((x) => [String(x).toLowerCase(), 0])), ids = new Set(seats.keys());
+  for (const l of listings || []) {
+    if (!l || !Array.isArray(l.rounds)) continue;
+    for (const id of new Set(dayRows(l, ids, fromMs, toMs).map((r) => String(r.game.id).toLowerCase()))) seats.set(id, seats.get(id) + 1);
+  }
+  let best = { id: null, seats: 0 };
+  for (const [id, n] of seats) if (n > best.seats) best = { id, seats: n };
+  return best;
 }
 
 export function drawCount(listings, { gameId, fromMs, toMs, need = DUTY_SEAT_THRESHOLD, nowMs = null }) {
