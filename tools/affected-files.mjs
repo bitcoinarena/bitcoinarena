@@ -4,10 +4,9 @@
 // THE TEST FILES A CHANGE CAN REACH (kanban #7569): a test file runs when the change touches it, or anything it loads or names, directly or
 // through others. Both sides of the change are read from git: no record, no test run, but arena-node's packages must be installed (acorn).
 // In doubt it takes more:
-//   - an import, and any text in the code that names a tracked file or folder, by path or by its last name, counts as a use of it; not read are
-//     texts of over TEXT_MAX characters and, in a file that lists no folder, words without a dot or a slash;
-//   - a file that lists a folder uses all that is in it, and so do a test that names a folder with its last slash ('fixtures/' + name) and
-//     product code that names one so from where it is ('../src/sim/'), other than its package and folders called src, test or tools;
+//   - an import, and a text in the code that names a tracked file, by path or by its last name (product code: only its own package's), counts as a use of it;
+//   - a folder that the code names and lists, or names to put a file's name behind it or to hand it on, counts as a use of all that is in it.
+//     wordsOf says which texts are read and which folders count;
 //   - a data file (no code, page, script or prose) also takes every test of its own package: its name may be put together in any way;
 //   - a package whose tests start with a build: its files that name something built use the build script, and so all it builds from;
 //   - EVERYTHING: a change of CI, a lock file, the test tools, the protocol package, what the games of other repositories load (they are
@@ -56,7 +55,7 @@ export const ALWAYS = ['packages/arena-installer/test/license-headers-5074.test.
 const TEXT_MAX = 4000;
 const LISTS = /\b(readdir(Sync)?|opendir(Sync)?|glob(Sync)?|cpSync)\b|ls-files|ls-tree/;
 
-/** Every text in the code: its strings and the fixed parts of its templates. A file that is no plain JavaScript gives every run of characters. */
+/** Every text in the code: its strings and the fixed parts of its templates. A file that is no plain JavaScript gives every run of three or more characters. */
 export function textsOf(source) {
   for (const sourceType of ['module', 'script']) {
     const out = [];
@@ -68,8 +67,14 @@ export function textsOf(source) {
   return source.match(/[\w@./-]{3,}/g) || [];
 }
 
-/** The words of a file that can name another, once each, with the paths each may mean, whether the file lists folders, and
- * whether it is a test, or a test's helper, that lists the whole repository. */
+/** The words of a file that can name another, once each, with the paths each may mean, the file's package, whether it is in a test, tools or e2e folder, and
+ * whether it is a test, or a test's helper, that lists the whole repository. Not read: a text of over TEXT_MAX characters and, in a file that lists
+ * nothing, a word without a dot or a slash. `folder`, the paths that count as a use of a whole folder:
+ *   - a test, or a file in a test or e2e folder, that lists: every folder it names but the top one, which like packages/ makes it `whole`;
+ *   - other code that lists: a folder named with a slash ('src/', '../sim'), but not its package, packages/, or one that is or lies in a test, tools or
+ *     e2e folder;
+ *   - a test that does not list: a folder named with its last slash ('fixtures/' + name); other code: such a one named from where it is ('../src/sim/').
+ *     Neither counts for the package, packages/, or a folder called src, test or tools. */
 export function wordsOf(path, source) {
   const lists = LISTS.test(source), inTests = OUTSIDE.test(path), aTest = /(^|\/)(test|e2e)\//.test(path), parts = path.split('/'), pkg = parts[0] === 'packages' ? parts.slice(0, 2).join('/') : '.', words = new Map();
   for (const text of textsOf(source)) {
