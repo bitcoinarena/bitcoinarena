@@ -113,6 +113,16 @@ test('a listed 2.0 version with a template is the legacy app\'s day at 40 - and 
   assert.equal(legacyOnly.version, 7);
 });
 
+test('#7678 the version of the day\'s own grid is posted from its own template beside a newer listed one; unlisted, the newest is, and why', async () => {
+  const v8 = entry(8, { version: 8, duty: NB_DUTY, required: 40 }), v9 = entry(9, { version: 9, duty: NB_DUTY, required: 40 });
+  const ask = (hosted, o) => gridBaseWith({ games: [v8, v9], entries: census(10, hosted) }).newestFields('nextblock', { censusHeight: 1994, slot: 1, ...o });
+  const own = await ask([v8.id, v9.id], { gameId: v8.id }), newest = await ask([v8.id, v9.id], {}), gone = await ask([v9.id], { gameId: v8.id });
+  assert.deepEqual([own.version, own.versionWhy, own.template.perDay], [8, undefined, 960]);
+  assert.deepEqual([newest.version, newest.versionWhy], [9, undefined]);
+  assert.equal(gone.version, 9);
+  assert.match(gone.versionWhy, /^version 9, the newest: the day's own 8 /);
+});
+
 test('a family that is no legacy app posts only from its template, and nothing when it is unlisted', async () => {
   const s1 = entry(0x51, { name: 'stacker', dev: DEV2, version: 1, duty: NB_DUTY, required: 40 });
   const fam = { name: 'stacker', dev: DEV2, shapeIndex: 0 };

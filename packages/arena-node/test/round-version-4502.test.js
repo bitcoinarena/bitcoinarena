@@ -33,6 +33,14 @@ test('#4502 a day is written at min(the network\'s newest, the game\'s highest):
   assert.equal((await at(HOSTING_VERSION, Math.max(...SUPPORTED_PROTOCOL_VERSIONS))).version, HOSTING_VERSION, 'a game to 41 stays at 41 with 42 in force (kanban #5109)');
 });
 
+test('#7678 a template of a newer version does not lift an older version\'s grid above the protocol it speaks', async () => {
+  const at = (o) => gridProtocolOf({ templateVersion: 42, required: 40, floor: null, most: 40, ...fits, ...o });
+  assert.deepEqual(await at({}), { version: 40, raised: false, why: null });
+  assert.equal((await at({ inForce: 42, floor: 42 })).version, 40);
+  assert.equal((await at({ most: 41 })).version, 41);
+  assert.equal((await at({ most: null })).version, 42, 'no ceiling named: the template\'s');
+});
+
 test('#4502 a seat takes a round below the version in force when the game speaks no higher one, and only then', () => {
   assert.equal(writtenVersionRefusal({ written: 40, inForce: 41, gameMost: 40 }), null);
   assert.match(String(writtenVersionRefusal({ written: 40, inForce: 41, gameMost: 41 })), /version in force at its census height is 41/);

@@ -228,7 +228,8 @@ export async function gridProtocolOf({ templateVersion, required, floor, drawabl
   if (capped && Number.isInteger(floor) && floor > most) floor = most;
   // AT LEAST THE VERSION IN FORCE AT THE DAY'S CENSUS HEIGHT (kanban #4189, ruling #4393 2 and 4: "a duty poster republishes at the version in
   // force"): 2026-12-05 the 12-05 days were posted at 11 (Next Block) and 3 (Up/Down) with 33 in force, and every seat on the floor refused them
-  const base = Math.max(Number(templateVersion || 3), Number(required || 0), Number.isInteger(inForce) ? inForce : 0);
+  // the template may be a newer version's (kanban #7678: an emergency grid is built at the day's own, older version): no higher than this one speaks
+  const base = Math.max(capped ? Math.min(Number(templateVersion || 3), most) : Number(templateVersion || 3), Number(required || 0), Number.isInteger(inForce) ? inForce : 0);
   const want = Number.isInteger(floor) && floor > base ? floor : base;
   // 40 ONLY ON 80 % OF THE CAPITAL (kanban #3921, RULED 2026-11-28): a version of TWO_ZERO_VERSION or above is written only when the nodes
   // listing it meet every role's census minimum (drawableAt) AND hold TWO_ZERO_CAPITAL_BPS of the census's bonded capital (capitalAt(v) ->
