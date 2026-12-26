@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { PERF_GUARDS, TIMINGS, shardFiles, testFiles } from '../../arena-node/test/perf-guards.mjs';
-import { placeTests, testsOf } from '../../../tools/shard-timings.mjs';
+import { timesOf, placeTests, testsOf } from '../../../tools/shard-timings.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -44,6 +44,12 @@ test('ci.yml prints each shard\'s files in the form tools/shard-timings.mjs read
   assert.ok(pick && print, 'the node job picks its files and prints them');
   const out = execFileSync('bash', ['-ec', `${pick}\n${print}`], { cwd: join(repo, 'packages/arena-node'), encoding: 'utf8', env: { ...process.env, SHARD: '3', SHARDS: '8' } });
   assert.deepEqual(testsOf(`2026-12-18T07:52:04.1699639Z ${out}`).listed, shardFiles(3, 8));
+});
+
+test('a file\'s time is the median over the runs that had it as the newest run has it; a file that run lacks has none', () => {
+  const run = (o) => ({ blobs: new Map(Object.entries(o).map(([f, [blob]]) => [f, blob])), ms: new Map(Object.entries(o).filter(([, [, ms]]) => ms != null).map(([f, [, ms]]) => [f, ms])) });
+  const runs = [run({ 'cut': ['b2', 60], 'same': ['b1', 30], 'unplaced': ['b1', null] }), run({ 'cut': ['b1', 500], 'same': ['b1', 10], 'unplaced': ['b1', 7], 'gone': ['b1', 9] }), run({ 'cut': ['b1', 520], 'same': ['b1', 20] })];
+  assert.deepEqual([...timesOf(runs)], [['cut', 60], ['same', 20], ['unplaced', 7]]);
 });
 
 test('the log reader: top-level tests with their times (todo and failing ones too), the summary\'s files, nested tests and other lines left out', () => {
