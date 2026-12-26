@@ -8,6 +8,8 @@
 // runs the ledger over them - and a batch that should be certified inside its 0.5 s interval takes seconds, every interval, for the whole
 // market. It costs the player one small order and nothing per sell (no lock, no fee: a sell that never fills owes nothing).
 // SAFE: the seats bound what one entry keeps pending (or refuse a sell its entry cannot back), so a batch still certifies inside its interval.
+// WHAT IS COUNTED (kanban #7568): the signature checks made of the flooded sells - the work that held the batch - not the milliseconds of a
+// lead. All seven seats and the dishonest one share this process's loop, their key work included, so an unflooded lead took 54 to 500 ms.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -21,6 +23,8 @@ import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { sellId, YES, NO } from '../../arena-protocol/src/order-book.js';
 import { UP_DOWN_OUTCOMES } from '../../arena-protocol/src/up-down.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { MAX_UNBATCHED_SELLS } from '../src/order-batch.js';
+import { watchChecks, checksMade } from './signature-checks.js';
 
 const UPDOWN = testAttestedGame({ name: 'btc-updown-15m-wf1489-3', outcomes: [...UP_DOWN_OUTCOMES] });
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
@@ -77,12 +81,20 @@ test('wf1489-v1-refute-56-s1-1: one seat\'s proposal of fresh unbacked sells doe
       const list = signed();
       const k = nextK();
       flood(k, list);
-      results.push(await batch(k));
+      watchChecks(list.map((x) => x.id));
+      // the proof that the flood reached the leader: the most sells one seat's proposal handed it
+      const leader = w.nodes.find((d) => d.orderBook.leads(w.rid, k)).orderBook, ask = leader.fetcher;
+      let handed = 0;
+      leader.fetcher = async (url, o) => { const got = await ask(url, o); if (url.includes('/batch-proposal')) handed = Math.max(handed, (await got.clone().json()).sells.length); return got; };
+      const led = await batch(k);
+      leader.fetcher = ask;
+      results.push({ ...led, checks: checksMade(), handed });
     }
-    console.log('  MEASURED:', JSON.stringify({ baselineLeadMs: base.ms, rounds: results.map((x) => ({ ms: x.ms, certified: x.certified, sells: x.sells, why: x.why })), intervalMs: B }));
+    console.log('  MEASURED:', JSON.stringify({ baselineLeadMs: base.ms, rounds: results.map((x) => ({ ms: x.ms, checks: x.checks, handed: x.handed, certified: x.certified, sells: x.sells, why: x.why })), intervalMs: B }));
     for (const x of results) {
+      assert.ok(x.handed >= SELLS, `the leader was handed ${x.handed} of the ${SELLS} flooded sells`);
+      assert.ok(x.checks <= MAX_UNBATCHED_SELLS, `one seat's ${SELLS} fresh unbacked sells in its proposal cost ${x.checks} signature checks (at most ${MAX_UNBATCHED_SELLS} of one order)`);
       assert.equal(x.certified, true, x.why);
-      assert.ok(x.ms < B, `one seat's ${SELLS} fresh unbacked sells in its proposal held the batch ${x.ms} ms (interval ${B} ms; baseline ${base.ms} ms)`);
     }
   } finally { await w.close(); }
 });

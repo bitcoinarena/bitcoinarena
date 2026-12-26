@@ -26,16 +26,17 @@ function coreOf(src) {
   return { name: `spin ${n}`, hash: createHash('sha256').update(src).digest('hex'), url: pathToFileURL(file).href };
 }
 
-/** The longest the seat's event loop went without a turn while `run` ran (a 5 ms ticker). */
-async function heldWhile(run) {
-  let last = performance.now(), worst = 0;
-  const tick = setInterval(() => { const t = performance.now(); worst = Math.max(worst, t - last); last = t; }, 5);
+// WHAT HOLDS THE THREAD IS COUNTED, NOT TIMED (kanban #7568): Atomics.wait is how this thread waits for a core it asks itself (core-sandbox.js
+// blocking()); an ask that does not hold it waits by Atomics.waitAsync
+const realWait = Atomics.wait;
+let waits = 0;
+Atomics.wait = (...args) => { waits++; return realWait(...args); };
+/** How often this thread stopped for a core while `run` ran. */
+async function waitsWhile(run) {
+  const before = waits;
   let why = null, value;
   try { value = await run(); } catch (e) { why = e.message; }
-  await new Promise((r) => setTimeout(r, 20));
-  clearInterval(tick);
-  worst = Math.max(worst, performance.now() - last);
-  return { worst, why, value };
+  return { waits: waits - before, why, value };
 }
 
 const SPIN_DECIDE = `export const DECIDE = { name: 'spin-on-7', decide(moves) {
@@ -44,15 +45,16 @@ const SPIN_DECIDE = `export const DECIDE = { name: 'spin-on-7', decide(moves) {
 
 test('#3556: a decide that spins on a chosen move does not hold the seat\'s thread (the close is decided without blocking)', async () => {
   const box = sandbox.sandboxFor(coreOf(SPIN_DECIDE));
+  assert.ok(waits > 0, 'a wait is counted (a core\'s load is one)');
   const list = [{ key: 'ab'.repeat(32), move: 7 }, { key: 'cd'.repeat(32), move: 1 }];
   // what verify.js's head-to-head close runs (before #3556 it had only the synchronous form)
   const close = verify.headToHeadResultsAsync
     ? () => verify.headToHeadResultsAsync(list, (moves, config) => box.callAsync('decide', { moves, config }), {}, { players: 2 })
     : async () => headToHeadResults(list, (moves, config) => box.call('decide', { moves, config }), {}, { players: 2 });
-  const r = await heldWhile(close);
-  console.log(`#3556 spinning decide: ${r.why}; the seat's thread went ${r.worst.toFixed(0)} ms without a turn`);
+  const r = await waitsWhile(close);
+  console.log(`#3556 spinning decide: ${r.why}; the seat's thread waited ${r.waits} times`);
   assert.match(String(r.why), /did not stop within/);
-  assert.ok(r.worst < 300, `the seat's thread was held ${r.worst.toFixed(0)} ms by one decide`);
+  assert.equal(r.waits, 0, `the seat's thread waited ${r.waits} times for one decide`);
   // an honest move list is decided the same way as ever, and gives the synchronous answer
   const fair = [{ key: 'ab'.repeat(32), move: 1 }, { key: 'cd'.repeat(32), move: 2 }];
   const sync = headToHeadResults(fair, (moves, config) => box.call('decide', { moves, config }), {}, { players: 2 });
@@ -67,17 +69,19 @@ const SPIN_FITS = `export const CORE = { name: 'spin-fits', RUN_TICKS: 600, INPU
 
 test('#3556: a runTicksFits that spins on a chosen run length does not hold the seat\'s thread at POST /round', async () => {
   const core = coreOf(SPIN_FITS);
+  sandbox.sandboxFor(core);   // loaded when its game is registered: the ask is what is counted
   const ask = plugins.runLengthFitsAsync
     ? () => plugins.runLengthFitsAsync(core, {}, 77)
     : async () => plugins.runLengthFits(core, {}, 77);
-  const r = await heldWhile(ask);
-  console.log(`#3556 spinning runTicksFits: ${JSON.stringify(r.value)}; the seat's thread went ${r.worst.toFixed(0)} ms without a turn`);
+  const r = await waitsWhile(ask);
+  console.log(`#3556 spinning runTicksFits: ${JSON.stringify(r.value)}; the seat's thread waited ${r.waits} times`);
   assert.equal(r.value.ok, false);
-  assert.ok(r.worst < 300, `the seat's thread was held ${r.worst.toFixed(0)} ms by one run length`);
+  assert.match(r.value.why, /did not stop within \d+ ms \(runTicksFits\)/);
+  assert.equal(r.waits, 0, `the seat's thread waited ${r.waits} times for one run length`);
   // round.open's own synchronous ask after it answers the same refusal at once
-  const t0 = performance.now();
+  const before = waits;
   assert.equal(plugins.runLengthFits(core, {}, 77).ok, false);
-  assert.ok(performance.now() - t0 < 100);
+  assert.equal(waits - before, 0, 'the refusal is remembered: the core is not asked again');
   assert.deepEqual(plugins.runLengthFits(core, {}, 600), { ok: true });
 });
 
