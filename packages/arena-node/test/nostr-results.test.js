@@ -275,3 +275,19 @@ test('a real node: /nostr-results serves the event it publishes once its settlem
     assert.notEqual(res.headers.get('x-nostr-published'), 'no');
   } finally { await node.close(); await relay.close(); }
 });
+
+test('#7586: a result this node could not say without its game is asked again once the skipped ones are forgotten', async () => {
+  const now = 1760400000000;
+  const { db, ids } = settledDb(1, now);
+  let hosted = false;
+  const book = nostrResults({ db, secret: SECRET, relays: [], now: () => now, log: () => {},
+    resultOf: (rid) => (hosted ? { ok: true, result: resultFor(rid) } : { ok: false, status: 404, why: 'this node does not host the game' }) });
+  await book.tick();
+  hosted = true;
+  await book.tick();
+  assert.equal(book.row(ids[0]), null, 'skipped: not asked at every pass');
+  book.forgetSkipped();
+  await book.tick();   // the walk hands an owed round on every other pass
+  await book.tick();
+  assert.ok(book.row(ids[0]), 'its event is made');
+});

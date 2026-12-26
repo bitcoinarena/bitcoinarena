@@ -14,11 +14,14 @@ import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donation.js';
 import { openStore } from '../src/store.js';
-import { Round } from '../src/round.js';
+import { Round, noteNextblockGames } from '../src/round.js';
 import { encodeInputBatch } from '../../arena-protocol/src/batch.js';
 import { GENESIS } from '../../arena-protocol/src/transcript.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { HOSTED } from './plugins/hosted.js';
+import { TALLY, TALLY_CORE_HASH, TALLY_CONFIG_HASH } from './plugins/tally/index.js';
+import { TALLY_RUN_TICKS } from './plugins/tally/core.js';
+import { toHex } from '../../arena-protocol/src/hash.js';
 import { CORE } from '../../nextblock/src/adapter.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
@@ -69,4 +72,14 @@ test('wf1489-r1-play-2: a staked run\'s batch with practice ticks is refused at 
   } catch (e) { why = e.message; }
   console.log(`[r1-play-2] paid round (stake 100000 msat), 30 practice ticks: took=${took} why=${why}`);
   assert.equal(took, null, 'a practice tick in a staked run is not stored as the player\'s run');
+});
+
+test('#7586: a staked round stored before its game was named a Next Block version refuses practice ticks once it is', () => {
+  const r = new Round(openStore(), () => 1234, { plugins: [TALLY] });
+  const rid = r.open({ ...contract(), gameId: TALLY.gameId, simCoreHash: TALLY_CORE_HASH, configHash: TALLY_CONFIG_HASH, blockTicks: TALLY_RUN_TICKS });
+  const eid = r.enter(entryFor(rid));
+  assert.ok(r.get(rid), 'the stored round is read before its game is named');
+  noteNextblockGames(new Map([[toHex(TALLY.gameId), { name: 'nextblock' }]]));   // as a late hosting names a version
+  assert.throws(() => r.batch(encodeInputBatch({ roundId: rid, entryId: eid, previousHash: GENESIS, firstTick: 0,
+    ticks: Array.from({ length: 30 }, () => [65536, 0, 0, 0, 65536]), liquidations: [] })), /no practice ticks/);
 });
