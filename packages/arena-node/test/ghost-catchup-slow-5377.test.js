@@ -34,11 +34,12 @@ const WORDS = Array.from({ length: 150 }, () => [0, 0, 0, 0, 0]);
 /** 150-tick steps over a run of 6000 ticks, each holding the thread msPerStep by the sandbox's clock, until one is refused. */
 function catchUp(tag, msPerStep) {
   const box = sandbox.sandboxFor(coreOf(STEP(tag)));
-  const id = box.call('open', { seedWord: 1, config: {}, runTicks: 6000 });
-  let at = Math.ceil(performance.now()), asking = false;
-  const clock = mock.method(performance, 'now', () => { if (asking) at += msPerStep; asking = !asking; return at; });
+  let at = Math.ceil(performance.now()), asking = false, cost = 0;
+  const clock = mock.method(performance, 'now', () => { if (asking) at += cost; asking = !asking; return at; });
   let steps = 0, refused = null;
   try {
+    const id = box.call('open', { seedWord: 1, config: {}, runTicks: 6000 });   // costs nothing by this clock, however long the thread takes to load
+    cost = msPerStep;
     for (let from = 1; from + 149 <= 6000 && !refused; from += 150) {
       asking = false;
       try { box.call('stepTo', { id, events: EVENTS, from, words: WORDS }); steps++; } catch (e) { refused = e.message; }

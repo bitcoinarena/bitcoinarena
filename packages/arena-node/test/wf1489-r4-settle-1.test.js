@@ -95,7 +95,7 @@ async function within(p, ms) {
 // commitment") at every seat he reaches, and the round's settlement - every winner's payout - never forms while he keeps doing it.
 // Safe behaviour: the honest seats still combine and submit the settlement.
 test('a stranger flooding /settle-commit between the asker\'s commit and share does not stop the settlement', async () => {
-  // no seat hangs here, but 64 commits for each of five seats run on this one thread: past BOUND_MS on a busy runner (kanban #7692)
+  // no seat hangs here, but 64 commits for each of the seven seats run on this one thread: past BOUND_MS on a busy runner (kanban #7692)
   const w = seven({ boundMs: 5000 });
   let flooded = 0;
   // the stranger's 64 commits land right before each honest share request reaches its seat

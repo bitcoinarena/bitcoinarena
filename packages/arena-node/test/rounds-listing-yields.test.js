@@ -3,7 +3,7 @@
 // A SEAT KEEPS ANSWERING WHILE IT LISTS ROUNDS (2026-10-04 07:15: "One listing held seat 1's loop 7.1 s. Cut that.").
 // Measured live before the cut: seat 7, one uncached GET /rounds of 1709 rounds held the loop 6368 ms and /identity waited
 // 6383 ms. Here a node holding four series (every round of the next 72 h) is asked for its whole listing while /identity
-// is asked every 10 ms: no turn of the loop may work long on the listing, and two listings asked together are one build, one answer.
+// is asked every 10 ms: no large share of the work may be in one turn of the loop, and two listings asked together are one build, one answer.
 // Counted is the processor time of the seat's thread in one turn, not how long /identity waited: on a runner busy with other test files that
 // was up to 481 ms with no turn at fault (kanban #7692). A turn that waits without working, as on a slow disk, is therefore not seen here.
 import { test } from 'node:test';
@@ -72,7 +72,7 @@ test('a whole /rounds listing does not hold the loop: /identity is answered whil
     assert.ok(rows >= 20, `the node lists ${rows} rounds`);
     assert.equal(a, b, 'two listings asked together answered differently');
     assert.ok(asks >= 3, `/identity was answered ${asks} times while ${rows} rounds were listed in ${Math.round(listMs)} ms`);
-    // the share of the work that is in the same turn as a millisecond of it taken at random: what an ask waits behind, and the same on a fast and a slow
+    // the share of the work that is in the same turn as a millisecond of it taken at random: what an ask waits behind, and about the same on a fast and a slow
     // runner. Measured, free and on one processor shared with a busy program: 0.05 to 0.08 in slices of LISTING_SLICE_MS, 0.27 to 0.39 without them
     assert.ok(held < 0.15, `a listing of ${rows} rounds held the loop: ${held.toFixed(2)} of its ${Math.round(worked)} ms are in one turn, the longest ${Math.round(longest)} ms`);
   } finally { await s.close(); }
