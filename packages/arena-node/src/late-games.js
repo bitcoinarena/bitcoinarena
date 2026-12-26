@@ -56,6 +56,23 @@ if (!isMainThread && workerData && workerData.arenaLateGame) {
 }
 
 /**
+ * THE VERSIONS THE AUTOMATIC UPDATE'S CHECK REFUSED, by game id: one refused for what it is waits `keepMs`; one refused only for time
+ * (`outOfTime`, kanban #7586) is asked again after LATE_PAUSES_MS, then once an hour. At most `max` are kept.
+ */
+export function updateRefusals({ keepMs, max, now = Date.now }) {
+  const kept = new Map();   // game id -> { until, late: its refusals for time in a row }
+  return {
+    waits: (id) => { const r = kept.get(id); return r !== undefined && now() < r.until; },
+    refused(id, { outOfTime = false } = {}) {
+      const late = outOfTime ? (kept.get(id)?.late || 0) + 1 : 0;
+      kept.delete(id);
+      if (kept.size >= max) kept.delete(kept.keys().next().value);
+      kept.set(id, { until: now() + (late ? LATE_PAUSES_MS[Math.min(late, LATE_PAUSES_MS.length) - 1] : keepMs), late });
+    },
+  };
+}
+
+/**
  * The start's late refusals, each { id, name, why, ask }: `installed` as loadInstalled refused them, and what hostedPlugins left out
  * of `hosted`. ask() answers { ok } or { ok: false, why }, or throws the refusal.
  */
@@ -79,7 +96,7 @@ export function lateGames({ hosted, installed = [], verify, check = checkApart, 
       if (removed()) return removed();
       const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
       const { unloaded, ...registration } = await registrationFromPackage(dir, pkg, { title: seatTitleAt(dir), load: false });
-      return host(registration);
+      return removed() || host(registration);
     } };
   };
   const fromStart = ({ p, why }) => {
@@ -96,9 +113,10 @@ export function lateGames({ hosted, installed = [], verify, check = checkApart, 
 
 /**
  * Asked after each of `pauses`, then after the last one again for as long as the reason is time. `wait(ms)` answers false once the
- * node is closing. `advertised()` answers the ids the node's advertisement says it hosts: a line names those it does not.
+ * node is closing. `advertised()` answers the ids the node's advertisement says it hosts: a line names those it does not. `ended(id)` hears
+ * each game that is not asked again.
  */
-export async function askAgain(games, { wait, log = (l) => console.log(l), pauses = LATE_PAUSES_MS, gapMs = LATE_GAP_MS, advertised = () => new Set() }) {
+export async function askAgain(games, { wait, log = (l) => console.log(l), pauses = LATE_PAUSES_MS, gapMs = LATE_GAP_MS, advertised = () => new Set(), ended = () => {} }) {
   const missing = (list) => {
     const ids = advertised(), named = list.filter((g) => ids.has(g.id));
     return named.length ? `; this node's advertisement names ${named.map(label).join(', ')}, which it does not host` : '';
@@ -120,6 +138,8 @@ export async function askAgain(games, { wait, log = (l) => console.log(l), pause
       else if (got.again || got.outOfTime) still.push({ ...g, why: got.why, lingering: got.lingering });
       else log(`[games] ${label(g)}: refused, not asked again: ${got.why}${missing([g])}`);
     }
+    const waiting = new Set(still.map((g) => g.id));
+    for (const g of off) if (!waiting.has(g.id)) ended(g.id);
     off = still;
   }
   log('[games] all asked: none is waiting');

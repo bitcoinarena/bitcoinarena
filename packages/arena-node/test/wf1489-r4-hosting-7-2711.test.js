@@ -8,7 +8,8 @@
 // thread lingers at start - an adapter tuned to finish its trial in ~1.2 s on an idle seat (it is installed) and to miss the
 // 1.5 s deadline inside one long sort under start-up load (its developer grinds its game id to sort first) - takes every
 // installed game after it off the seat at each restart: their rounds refused, their head-to-head closes unsigned.
-// Safe behaviour: an honest installed package is hosted at start whatever the trial of the package before it did.
+// Safe behaviour: an honest installed package is hosted, at the start or a little later (kanban #7586), whatever the trial of the package
+// before it did.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -39,7 +40,7 @@ const SORT = `${LCG} const a = new Array(6e6); for (let i = 0; i < a.length; i++
 const LINGER = (tag) => `let done = 0;\nexport const DECIDE = { name: "${tag}", decide(moves) { if (!done) { done = 1; ${SORT} }\nconst out = {}; for (const m of moves) out[m.key] = "DRAW"; return out; } };`;
 const HONEST = `export const DECIDE = { name: "honest", decide(moves) { const out = {}; for (const m of moves) out[m.key] = moves[0].move === moves[1].move ? "DRAW" : "WIN"; if (moves[0].move !== moves[1].move) out[moves[1].key] = "LOSS"; return out; } };`;
 
-test('an honest installed game is hosted at start even when the installed game before it lingers in its trial', async () => {
+test('an honest installed game is hosted when the trial thread of the game before it outlives the start\'s three waits', { timeout: 115000 }, async () => {
   const honest = pkgOf(HONEST, { name: 'honest-installed' });
   // the attacker grinds a game id that sorts before the honest one (readdir order)
   let bad = null;
@@ -48,10 +49,21 @@ test('an honest installed game is hosted at start even when the installed game b
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-r4-hosting-7-'));
   installPackage(dir, bad.pkg, bad.id);
   installPackage(dir, honest.pkg, honest.id);
-  const { registrations, refused } = await loadInstalled(dir, { verify: verifyEd25519 });
-  console.log('refused at start:', refused.map((r) => `${r.dir.slice(-16)}: ${String(r.why).slice(0, 140)}`));
-  const hosted = registrations.map((r) => toHex(r.gameId));
-  assert.ok(hosted.includes(honest.id), `the honest installed game was left out at start: ${(refused.find((r) => r.dir.endsWith(honest.id)) || {}).why}`);
+  // the clock is the test's: every 10 ms count as 5 s once the start waits, so the three waits of 15 s end while the sort still runs
+  const real = Date.now;
+  let ahead = 0;
+  Date.now = () => real() + ahead;
+  const leap = setInterval(() => { if (lingeringCores()) ahead += 5000; }, 10);
+  let got;
+  try { got = await loadInstalled(dir, { verify: verifyEd25519 }); } finally { clearInterval(leap); Date.now = real; }
+  assert.ok(ahead >= 45000, `${ahead} ms: the thread outlived the three waits`);
+  assert.deepEqual(got.registrations, []);
+  const why = got.refused.find((r) => r.id === honest.id || r.dir.endsWith(honest.id));
+  assert.equal(why.late, true, `the honest installed game was left out at start: ${why.why}`);
+  const { lateGames, askAgain } = await import('../src/late-games.js');
+  const hosted = new Map();
+  await askAgain(lateGames({ hosted, installed: [why], verify: verifyEd25519 }), { wait: async () => true, log: (l) => console.log(l) });
+  assert.deepEqual([...hosted.keys()], [honest.id]);
   for (let t = Date.now(); lingeringCores() && Date.now() - t < 60000;) await new Promise((r) => setTimeout(r, 50));
 });
 
@@ -103,6 +115,24 @@ test('#7586: a game a start refused only for time is asked again while the node 
   assert.ok(!logs[0].includes('late-wrong'), logs[0]);
   assert.match(logs.at(-1), /every 3600 s until it is for something else; this node's advertisement names late-never [0-9a-f]{16}, which it does not host$/);
   assert.ok(logs.some((l) => /late-wrong|late-turns .*refused, not asked again/.test(l)), logs.join('\n'));
+});
+
+test('#7586: the automatic update asks a version refused only for time again after growing pauses, any other after a day', async () => {
+  const { updateRefusals, LATE_PAUSES_MS } = await import('../src/late-games.js');
+  const DAY = 24 * 3600000;
+  let now = 1000;
+  const refusals = updateRefusals({ keepMs: DAY, max: 3, now: () => now });
+  const waited = (id) => { const from = now; while (refusals.waits(id)) now += 1000; return now - from; };
+  assert.equal(refusals.waits('new'), false);
+  const asks = [];
+  for (let n = 0; n < LATE_PAUSES_MS.length + 2; n++) { refusals.refused('slow', { outOfTime: true }); asks.push(waited('slow')); }
+  assert.deepEqual(asks, [...LATE_PAUSES_MS, LATE_PAUSES_MS.at(-1), LATE_PAUSES_MS.at(-1)]);
+  refusals.refused('slow', { outOfTime: false, why: SLOW });
+  assert.equal(waited('slow'), DAY, 'the words of a refusal decide nothing');
+  refusals.refused('slow', { outOfTime: true });
+  assert.equal(waited('slow'), LATE_PAUSES_MS[0], 'counted anew after a refusal for something else');
+  for (const id of ['a', 'b', 'c', 'd']) refusals.refused(id);
+  assert.deepEqual(['a', 'b', 'c', 'd'].map(refusals.waits), [false, true, true, true], 'the oldest goes');
 });
 
 test('#7586: only the node\'s own deadline makes a refusal one for time: a core\'s message, a game\'s name and a bad signature do not', async () => {

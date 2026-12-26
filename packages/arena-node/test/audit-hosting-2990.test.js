@@ -33,16 +33,16 @@ const sha = (b) => createHash('sha256').update(b).digest('hex');
 const srcDir = mkdtempSync(join(tmpdir(), 'audit-hosting-r2-1-'));
 const ticSource = (tag) => `export const DECIDE = { name: 'tic ${tag}', decide(moves) { const out = {}; const best = Math.max(...moves.map((m) => m.move));
   const winners = moves.filter((m) => m.move === best).length; for (const m of moves) out[m.key] = winners === moves.length ? 'DRAW' : m.move === best ? 'WIN' : 'LOSS'; return out; } };\n`;
-function ticGame({ version, parent = NO_PARENT, tag = 'v' + version }) {
-  const src = ticSource(tag), file = join(srcDir, `decide-${tag}.mjs`);
+function ticGame({ version, parent = NO_PARENT, tag = 'v' + version, name = 'tic', src = ticSource(tag) }) {
+  const file = join(srcDir, `decide-${tag}.mjs`);
   writeFileSync(file, src);
   const hash = sha(Buffer.from(src)), cfg = '22'.repeat(32);
   const set = testDonationSet('tic');
   const key = testDevKey('tic dev');
-  const manifest = signManifest({ gameName: 'tic', gameDevPubkey: key.pubkey, version, parentManifestId: parent, resultType: RESULT_TYPE.HEAD_TO_HEAD,
+  const manifest = signManifest({ gameName: name, gameDevPubkey: key.pubkey, version, parentManifestId: parent, resultType: RESULT_TYPE.HEAD_TO_HEAD,
     cores: [{ hash: Buffer.from(hash, 'hex'), configs: [Buffer.from(cfg, 'hex')] }], runTicksMax: 0, roundPeriodMs: 0n, payoutRule: PAYOUT_RULE.RANK_CURVE,
     rankNumerator: 3, rankDenominator: 4, minScore: 2, clients: [], gameDonationSetId: donationSetId(set), players: 2, moveCount: 3, revealWindowMs: 60000n }, key);
-  return { name: 'tic', manifest, gameId: gameIdOf(manifest), donationSet: set, clientUrls: [],
+  return { name, manifest, gameId: gameIdOf(manifest), donationSet: set, clientUrls: [],
     cores: new Map([[hash, { name: `tic ${tag}`, hash, url: pathToFileURL(file).href, configs: new Map([[cfg, {}]]) }]]) };
 }
 
@@ -106,3 +106,48 @@ test('r2-1b: one relaying seat listed first makes the auto-updating seat skip th
   } finally { await b.close(); await c.close(); await new Promise((ok) => r.close(ok)); }
 });
 
+test('#7586: a version whose check ran out of time is asked for again soon, one refused for what it is only after a day', { timeout: 115000 }, async () => {
+  const of = (name, body) => {
+    const v1 = ticGame({ name, version: 1, tag: `${name}1` });
+    return { v1, v2: ticGame({ name, version: 2, parent: v1.gameId, tag: `${name}2`, src: `export const DECIDE = { name: '${name}', decide(moves) { ${body} } };\n` }) };
+  };
+  const slow = of('slow', 'while (moves.length) {}');
+  const wrong = of('wrong', "throw new Error('the core did not stop within 1500 ms: the trial did not finish within 1500 ms');");
+  const c = await serve(openStore(), { plugins: [slow, wrong].map(({ v1, v2 }) => ({ ...v2, ancestors: [v1.manifest] })), port: 0 });
+  const asked = new Map();
+  let sweeps = 0;
+  const r = createServer(async (req, res) => {
+    const u = new URL(req.url, 'http://seat');
+    if (u.pathname === '/games') sweeps++;
+    if (u.pathname === '/plugin') asked.set(u.searchParams.get('game'), (asked.get(u.searchParams.get('game')) || 0) + 1);
+    const got = await fetch(`http://127.0.0.1:${c.port}${req.url}`);
+    res.writeHead(got.status, { 'content-type': got.headers.get('content-type') || 'application/json' });
+    res.end(Buffer.from(await got.arrayBuffer()));
+  });
+  await new Promise((ok) => r.listen(0, '127.0.0.1', ok));
+  const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
+  const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1, settings: { autoUpdate: true, sources: [`http://127.0.0.1:${r.address().port}`], takeMarkets: false } };
+  process.env.ARENA_AUTO_UPDATE_MS = '200';
+  const real = Date.now;
+  let ahead = 0;
+  Date.now = () => real() + ahead;
+  const b = await serve(openStore(), { plugins: [slow.v1, wrong.v1], port: 0, pluginsDir: mkdtempSync(join(tmpdir(), 'w7586-update-')),
+    owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
+  delete process.env.ARENA_AUTO_UPDATE_MS;
+  const counts = () => [slow, wrong].map(({ v2 }) => asked.get(toHex(v2.gameId)) || 0);
+  // three listings read after the last ask: at least one whole sweep decided not to ask
+  const settled = async (want) => {
+    for (let i = 0; i < 600 && counts().some((n, k) => n < want[k]); i++) await new Promise((ok) => setTimeout(ok, 50));
+    const from = sweeps;
+    for (let i = 0; i < 600 && sweeps < from + 3; i++) await new Promise((ok) => setTimeout(ok, 50));
+    assert.ok(sweeps >= from + 3, 'the sweeps go on');
+    assert.deepEqual(counts(), want);
+  };
+  try {
+    await settled([1, 1]);
+    ahead += 3600000 + 1000;   // past the first pause, and past the hour a family waits whose trial thread still ended
+    await settled([2, 1]);
+    ahead += 24 * 3600000;
+    await settled([3, 2]);
+  } finally { Date.now = real; await b.close(); await c.close(); await new Promise((ok) => r.close(ok)); }
+});

@@ -391,7 +391,7 @@ import { carriesName } from './published-transcript.js';
 import { decodeTranscript, checkTranscript, transcriptHash as hashOfTranscriptObj } from '../../arena-protocol/src/transcript.js';   // the relay door's check (kanban #1532, #2242)
 import { federationIsBonded } from '../../arena-protocol/src/federation.js';
 import { hostedPlugins, pluginForRound, advertisedAppsCheck, payoutRuleOfRound, runLengthFitsAsync, noteRunLength, setDayLevelSource } from './plugins.js';
-import { lateGames, askAgain } from './late-games.js';
+import { lateGames, askAgain, updateRefusals } from './late-games.js';
 import { gameMarkets, gameMarketSweep, heldOutcomes, gameVoidOf, gameEvidenceOf, attestedTable, marketFinalityOf, marketStateOf, marketDeadlineOf, VALUE_HELD_OUTCOME, DEADLINE_VOID_GRACE_MS } from './game-market.js';
 import { isHeadToHead, marketOfRound, isGameMarket, isScalar, isDrawnAttest } from '../../arena-protocol/src/manifest.js';
 import { decodeValueAttestation, valueAttestationStands, valueAttestationBodyId, isValueAttestationBytes } from '../../arena-protocol/src/scalar.js';
@@ -1777,11 +1777,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try { rememberRefusedGame(toHex(roundIdOf(contract)), game); } catch { /* a contract with no id names nothing to remember */ }
     return `this node does not host game ${game.slice(0, 16)}: it plays only the games it hosts (§0A.4) - not selectable for that round, it serves nothing there, and is not slashed`;
   };
+  // the installed games off for time only, while they are asked again (kanban #7586)
+  const lateAsked = new Set([...lateInstalled.map((r) => r.id), ...(hosted.late || []).map(({ p }) => toHex(gameIdOf(p.manifest)))]);
   if (ownAdvert) {
     const apps = advertisedAppsCheck(ownAdvert, hosted);
     // kanban #7586: an advertised game that is off for time only is asked again while the node runs, so the node starts without it
-    const late = new Set([...lateInstalled.map((r) => r.id), ...(hosted.late || []).map(({ p }) => toHex(gameIdOf(p.manifest)))]);
-    if (!apps.ok && !apps.notHosted.every((g) => late.has(g))) throw new Error(apps.why);
+    if (!apps.ok && !apps.notHosted.every((g) => lateAsked.has(g))) throw new Error(apps.why);
     if (!apps.ok) console.error(`[games] this node's advertisement names ${apps.notHosted.map((g) => g.slice(0, 16)).join(', ')}, off for time only: started without, and asked again; it plays no round of it until then`);
     if (apps.unadvertised.length)
       console.error(`[games] hosting ${apps.unadvertised.join(', ')}, which this node's advertisement does not name: not drawn for it until an advertisement update names it`);
@@ -2252,9 +2253,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // the game id (autoUpdate remembers it like the trial's); `checked` - it reached the checks, so the sweep is done with it.
     try { reg = await registrationFromPackage(at, pkg, { title: pkg.title }); }
     catch (e) {
-      try { renameSync(at, joinPath(pluginsDir, `.removed-${Date.now()}-${game}`)); } catch { /* left where it is */ }
+      // one installed before that is off for time only stays: it is asked again (kanban #7586)
+      if (!(e.outOfTime === true && lateAsked.has(game))) try { renameSync(at, joinPath(pluginsDir, `.removed-${Date.now()}-${game}`)); } catch { /* left where it is */ }
       console.log(`[plugins] refused ${game.slice(0, 16)} from ${from}: it does not load: ${e.message}`);
-      return { ok: false, status: 500, checked: true, loads: false, why: `it passed the checks, but it does not load: ${e.message}` };
+      return { ok: false, status: 500, checked: true, loads: false, outOfTime: e.outOfTime === true, why: `it passed the checks, but it does not load: ${e.message}` };
     }
     // a package this seat cannot host is refused, never thrown out of an autoUpdate sweep (kanban #1814)
     let entry;
@@ -2262,6 +2264,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try { entry = hostedPlugins([reg], { donors: [...hosted.values()] }).get(game); } catch (e) { return { ok: false, status: 422, why: `kept, but it cannot be hosted: ${e.message}` }; }
     hosted.set(game, entry);
     noteNextblockGames(new Map([[game, entry]]));   // kanban #2991
+    if (lateAsked.has(game)) takeUpHosted(entry);   // kanban #7586: off for time until now
     if (replaces !== null) superseded.set(replaces, game);
     console.log(`[plugins] ${replaces ? `updated ${replaces.slice(0, 16)} to` : 'installed'} ${v.name} v${v.version} (${game.slice(0, 16)}) from ${from}: running now`);
     return { ...v, ok: true, game, from, installedAt: at, running: true, replaces };
@@ -2386,8 +2389,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // refusal before the trial (a seat handing other bytes) or a `retry` (no verdict yet) is not kept: no seat can make this one
   // refuse another seat's genuine copy.
   const TRIAL_REFUSED_MS = 24 * 3600000, TRIAL_REFUSED_MAX = 4096;
-  const trialRefused = new Map();
-  const refusedByTrial = (id) => { const at = trialRefused.get(id); if (at === undefined) return false; if (Date.now() - at < TRIAL_REFUSED_MS) return true; trialRefused.delete(id); return false; };
+  // One refused only for time is asked again soon (kanban #7586): the mark is the check's own (out-of-time.js), never the refusal's text
+  const trialRefused = updateRefusals({ keepMs: TRIAL_REFUSED_MS, max: TRIAL_REFUSED_MAX });
   // kanban #4019: when each version was taken by the sweep (its family waits AUTO_FAMILY_MS for the next take), and the versions refused as no
   // update of the family's head (kept like the trial's verdict: the verdict is on that id's checked chain)
   const AUTO_FAMILY_MS = Number(process.env.ARENA_AUTO_UPDATE_FAMILY_MS || 3600000), AUTO_FAMILY_TRIES = 3;
@@ -2427,7 +2430,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       for (const g of listedGames(got)) {
         if (typeof g?.id !== 'string' || hosted.has(g.id)) continue;
         const gid = g.id.toLowerCase();
-        if (seen.has(gid) || refusedByTrial(gid) || notAnUpdate(gid)) continue;   // kanban #1880, #1913, #4019
+        if (seen.has(gid) || trialRefused.waits(gid) || notAnUpdate(gid)) continue;   // kanban #1880, #1913, #4019
+        if (lateAsked.has(gid)) continue;   // kanban #7586: installed here and being asked again already
         if (fromIds.has(gid)) continue;   // kanban #4612
         let m; try { m = decodeManifest(fromHex(String(g?.manifest || ''))); } catch { continue; }
         let id; try { id = toHex(gameIdOf(m)); } catch { continue; }
@@ -2488,7 +2492,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           // a version that reached the checks (taken, refused by the trial, does not load, no update of the head) is done for this sweep;
           // one a seat did not hand over, or handed other bytes for, may still come whole from the next source (kanban #1880, #1913, #2058, #2078)
           if (r.ok || r.trial || r.retry || r.checked) seen.add(o.id);
-          if (r.trial || r.loads === false) { if (trialRefused.size >= TRIAL_REFUSED_MAX) trialRefused.delete(trialRefused.keys().next().value); trialRefused.set(o.id, Date.now()); }
+          if (r.trial || r.loads === false) trialRefused.refused(o.id, r);
           else if (!r.ok && r.checked) { if (notUpdates.size >= TRIAL_REFUSED_MAX) notUpdates.delete(notUpdates.keys().next().value); notUpdates.set(o.id, Date.now()); }
           console.log(`[plugins] automatic update of ${h.id.slice(0, 16)} (${h.manifest.gameName} v${h.manifest.version}) to v${o.m.version} from ${from}: ${r.ok ? 'taken' : r.why}`);
           if (r.ok) { autoTakenAt.set(o.id, Date.now()); if (autoTakenAt.size > TRIAL_REFUSED_MAX) autoTakenAt.delete(autoTakenAt.keys().next().value); }
@@ -22294,11 +22298,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const takeUpLateGame = async (g) => {
     if (shuttingDown) return;
     const hex = toHex(g.gameId);
+    lateAsked.delete(hex);
     noteNextblockGames(new Map([[hex, g]])); keepReplayCores([g]);
     round.forgetGameAnswers();
     lockSetRounds.clear(); lockSetPlan.clear(); lockSetPlanAt = 0;
     heldKept.clear();
     auditContracts.clear();
+    prices.forgetGames();
     h2hRows = h2hFollow();
     seriesVersion++;
     nostr.forgetSkipped();
@@ -22316,8 +22322,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     await resumingCloses;
     await resumeWalk(hex);
   };
-  const late = lateGames({ hosted, installed: lateInstalled, verify: verifyEd25519,
-    onHosted: (g) => takeUpLateGame(g).catch((e) => console.error(`[games] ${toHex(g.gameId).slice(0, 16)} hosted, but not all was taken up: ${e.message}`)) });
+  const takeUpHosted = (g) => { takeUpLateGame(g).catch((e) => console.error(`[games] ${toHex(g.gameId).slice(0, 16)} hosted, but not all was taken up: ${e.message}`)); };
+  const late = lateGames({ hosted, installed: lateInstalled, verify: verifyEd25519, onHosted: takeUpHosted });
   const pause = (ms) => new Promise((ok) => { lateAskTimer = setTimeout(() => ok(!shuttingDown), ms); lateAskTimer.unref(); });
   // as handed at start, and as the newest census read says
   const advertisedGames = () => {
@@ -22325,7 +22331,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const read = ((cn && cn.entries) || []).filter((e) => e && e.pubkey && e.advert && toHex(e.pubkey) === me).map((e) => e.advert);
     return new Set([ownAdvert, ...read].flatMap((a) => (a && a.hostedGames) || []).map((x) => (typeof x === 'string' ? x : toHex(x))));
   };
-  if (late.length) askAgain(late, { wait: lateWait || pause, advertised: advertisedGames }).catch((e) => console.error(`[games] asking again: ${e.message}`));
+  if (late.length) askAgain(late, { wait: lateWait || pause, advertised: advertisedGames, ended: (id) => lateAsked.delete(id) }).catch((e) => console.error(`[games] asking again: ${e.message}`));
   return new Promise((resolve) => {
     http.listen(port, host, () => { dutyAttach(); resolve({
       http, wss, round, host, verifier, ghosts, roster, stakeSecrets, lockSets,

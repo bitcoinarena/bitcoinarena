@@ -5,11 +5,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { schnorr } from '@noble/curves/secp256k1.js';
 import { serve } from '../src/server.js';
 import { openStore } from '../src/store.js';
+import { ownerSecretFromSeed, signOwnerRequest } from '../src/owner.js';
 import { packageOf, installPackage, loadInstalled } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { seriesLineOf } from '../src/series-line.js';
@@ -18,7 +20,7 @@ import { inviteForGuardians } from '../src/invite.js';
 import { lockRound, lockAndPlay, curve } from './lock-round-fixture.js';
 import { b32, opts, contractFor, presentDay } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
-import { testHeadToHeadGame } from './plugins/sign.js';
+import { testGame, testHeadToHeadGame } from './plugins/sign.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { RPS, RPS_CORE_HASH, RPS_CONFIG_HASH, RPS_GAME_ID } from './plugins/rps/index.js';
 import { TALLY, TALLY_CORE_HASH, TALLY_CONFIG_HASH } from './plugins/tally/index.js';
@@ -206,4 +208,65 @@ test('#7586: the auditors ask again for the rounds this seat held while their ga
     await until('the head-to-head round asked for', () => asked.has(ids[0]), 100);
     await until('the replayed round asked for', () => asked.has(ids[1]), 100);
   } finally { await node.close(); }
+});
+
+test('#7586: a seat takes the prices of a round it held while its game was off', { timeout: 60000 }, async () => {
+  // a round plays against the price by its game's name
+  const game = testGame({ name: 'nextblock', cores: TALLY.cores, runTicksMax: TALLY_RUN_TICKS });
+  const { dir, refused } = await lateInstall(game);
+  const store = openStore(':memory:');
+  let ahead = 0, reads = 0;
+  const start = (plugins, more = {}) => serve(store, { plugins, port: 0, funded: () => true, roundClock: () => Date.now() + ahead, ...more });
+  const first = await start([game, RPS]);
+  let rid;
+  try {
+    const c = presentDay({ ...contractFor([first.round.pubkey]), protocolVersion: AUDITOR_VERSION, gameId: game.gameId, simCoreHash: TALLY_CORE_HASH,
+      configHash: TALLY_CONFIG_HASH, blockTicks: TALLY_RUN_TICKS, startDeadlineTicks: START_DEADLINE }, Date.now() + 600000);
+    rid = toHex(first.round.open(c));
+    ahead = Number(c.startTimeMs) - Date.now();
+  } finally { await first.close(); }
+  const g = gate();
+  const node = await start([RPS], { pluginsDir: dir, lateInstalled: refused, lateWait: g.lateWait, priceFeed: { readPrice: async () => { reads++; return 8650012; } } });
+  try {
+    const samples = async () => (await get(node, `/price-samples?round=${rid}`)).samples.length;
+    // a mark of the feed has its reading and then its beat: at the third reading a whole beat has looked at the open rounds
+    await until('a beat of the feed without the game', () => reads >= 3, 600);
+    assert.equal(await samples(), 0);
+    g.open();
+    await until('the late game listed', () => listed(node, toHex(game.gameId)));
+    await until('a price sample of the round', async () => await samples() > 0);
+  } finally { await node.close(); }
+});
+
+test('#7586: the owner installs a game by hand while it is off for time: out of time again it stays installed, hosted it is taken up at once', { timeout: 60000 }, async () => {
+  const { dir, refused } = await lateInstall(RPS), kept = join(dir, RPS_HEX, 'package.json');
+  const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
+  const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1, settings: { sources: [], takeMarkets: false } };
+  const from = await serve(openStore(':memory:'), { port: 0, plugins: [RPS] });
+  const configured = gridAt(0);
+  const node = await serve(openStore(':memory:'), { port: 0, chain: 'bitcoin-regtest', plugins: [NEXTBLOCK], pluginsDir: dir, funded: () => true, roundClock: () => NOW,
+    donationSets: [TEST_DONATION_SET_REGTEST], series: [configured], lateInstalled: refused, lateWait: gate().lateWait,
+    owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
+  const real = Date.now;
+  try {
+    const self = (await get(node, '/owner')).node;
+    const install = async () => {
+      const body = signOwnerRequest({ node: self, action: 'install', args: { game: RPS_HEX, from: url(from, '') }, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
+      const r = await fetch(url(node, '/owner/plugins/install'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return [r.status, (await r.json()).why];
+    };
+    // the clock leaps once the package is written, so the load after the trial is out of time
+    utimesSync(kept, 1, 1);
+    let ahead = 0;
+    Date.now = () => { if (statSync(kept, { throwIfNoEntry: false })?.mtimeMs > 1000) ahead += 5000; return real() + ahead; };
+    const [status, why] = await install();
+    Date.now = real;
+    assert.equal(status, 500, why);
+    assert.match(why, /it does not load: .*within \d+ ms/);
+    assert.ok(existsSync(kept), 'an installed game off for time only was moved aside');
+    assert.deepEqual((await get(node, '/series')).series, []);
+    const [ok, no] = await install();
+    assert.equal(ok, 200, no);
+    await until('its configured series held, with no late ask made', async () => (await get(node, '/series')).series.length === 1);
+  } finally { Date.now = real; await node.close(); await from.close(); }
 });
