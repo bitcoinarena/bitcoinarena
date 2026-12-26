@@ -19,6 +19,9 @@ test('the cut takes the longest file first, each to the shard with the least tim
   // without slow (a speed guard): 100 60 50 40 10, median 50, so new runs after c: a→0, b→1, c→1, new→0, d→1, e→0 (a tie, the lower shard)
   assert.deepEqual(shardFiles(0, 2, files, ['slow.test.js'], times), ['a.test.js', 'e.test.js', 'new.test.js']);
   assert.deepEqual(shardFiles(1, 2, files, ['slow.test.js'], times), ['b.test.js', 'c.test.js', 'd.test.js']);
+  // starting a file costs START_MS: four files of 10 ms do not all go beside one of 1000 ms (kanban #7671)
+  const short = new Map([['a', 1000], ['b', 10], ['c', 10], ['d', 10], ['e', 10]].map(([f, ms]) => [`${f}.test.js`, ms]));
+  assert.deepEqual(shardFiles(0, 2, [...short.keys()], [], short), ['a.test.js', 'e.test.js']);
 });
 
 test('the real cut: every file in exactly one shard, no speed guard, by name as node --test runs them, the same twice, no shard over the mean plus the longest file', () => {

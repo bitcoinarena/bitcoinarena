@@ -177,8 +177,9 @@ async function main(argv) {
     const ks = node.map((j) => Number(/\d+/.exec(j.name)[0])).sort((a, b) => a - b);
     if (ks.join() !== [...Array(shardsAt(run.head_sha)).keys()].join()) continue;
     let tests = 0, failures = 0;
-    for (const job of node) {
-      const t = fileTimes(await logOf(job), run.head_sha, Number(/\d+/.exec(job.name)[0]));
+    const texts = await Promise.all(node.map(logOf));   // read together: one after another, five runs took over two minutes (kanban #7671)
+    for (const [i, job] of node.entries()) {
+      const t = fileTimes(texts[i], run.head_sha, Number(/\d+/.exec(job.name)[0]));
       for (const m of t.misplaced) console.error(`run ${run.id} ${job.name}: misplaced ${m}`);
       if (t.empty.length) console.error(`run ${run.id} ${job.name}: no test placed in ${t.empty.join(', ')}`);
       for (const [f, ms] of t.ms) (seen.get(f) ?? seen.set(f, []).get(f)).push(ms);
