@@ -26,6 +26,7 @@ import { Dkg, DEAL_SIG_HEADER, dealDigest } from '../src/dkg.js';
 import { decodeAttemptMessage, decodeBundle, encodeAttemptMessage, encodeBundle, makeAbandon, makeProposal, makeSign } from '../src/dkg-attempts.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { LockSettlement, encodeCommitments, decodeCommitments, encodeShare } from '../src/settlement.js';
+import { moneyWriters } from './money-store-stub.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { dealContribution, encodeContribution, decodeContribution, contributionId, groupKeyOf, openMyContribution } from '../../arena-protocol/src/dkg.js';
 import { scalarFrom32, scalarTo32, FIELD } from '../../arena-protocol/src/shares.js';
@@ -812,7 +813,7 @@ for (const [who, up, answer] of [['five others, its dealer away', [1, 2, 3, 5, 6
     };
     for (let id = 1; id <= 7; id++) {
       let row = null;
-      const round = { get: () => null, lockSettlement: () => row, putLockSettlement: (r) => { row = r; }, putLockSettlementMoves: () => {} };
+      const round = { ...moneyWriters(), get: () => null, lockSettlement: () => row, putLockSettlement: (r) => { row = r; } };
       const s = new LockSettlement(round, { curve, random: rand, peersFor: () => [1, 2, 3, 4, 5, 6, 7].filter((j) => j !== id).map(url), dkg: c.dkgs[honest[0]],
         port: { settle: async (x) => { settled.push(x.signature); return { accepted: true, payoutsStored: [{ id: 'payout-0' }], locksAfter: [null] }; } },
         fetcher: (u, o) => door(Number(new URL(u).hostname.slice(4)), new URL(u), o && o.body ? new Uint8Array(o.body) : new Uint8Array()) });

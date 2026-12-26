@@ -5,6 +5,7 @@
 // byPlan is capped at 4096 (NODE-OPT-1648), summaries at 4096, fedSummaries/fedSettled capped; built is not, and a byPlan hit even puts the
 // entry back. A seat up for weeks (thousands of settled lock rounds a day with market bots) grows its heap by every round it ever settled.
 // The safe behaviour: the per-round build cache is bounded like its siblings (finished rounds let go of).
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -14,7 +15,7 @@ import * as curve from '../src/curve.js';
 const ROUNDS = 6000;
 
 test('the settlement build cache does not keep every round this seat ever settled', async () => {
-  const round = { get: () => null, lockSettlement: () => null };
+  const round = { ...moneyWriters(), get: () => null, lockSettlement: () => null };
   const msg = 'ab'.repeat(2048);   // a settlement transaction's bytes, ~2 KB
   const s = new LockSettlement(round, { curve, random: () => new Uint8Array(32), dkg: {},
     port: { settle: async () => ({ message: msg, txid: 'cd'.repeat(32) }) } });
