@@ -613,7 +613,8 @@ export class OrderBook {
           return refuse('a sell is { entry, outcome, price, sharesMsat, nonce, signature }', 400);
         ids.push(toHex(sellId({ roundId: roundIdBytes, entryId: fromHex(String(x.entry)), outcome: x.outcome, price: BigInt(x.price), sharesMsat: BigInt(x.sharesMsat), nonce: BigInt(x.nonce) })));
       }
-      return { ok: true, id: toHex(bookBatchId({ roundId: roundIdBytes, k: BigInt(record.k), orderIds: ids })) };
+      // its cancels' and sells' ids too, in #recordId's order (kanban #5198): what #lateSign looks up before any signature is verified
+      return { ok: true, id: toHex(bookBatchId({ roundId: roundIdBytes, k: BigInt(record.k), orderIds: ids })), events: ids.slice(record.orders.length) };
     } catch (e) { return refuse(e.message, 400); }
   }
 
@@ -1328,6 +1329,12 @@ export class OrderBook {
     // here before the leader's signature and the lapse were looked at - one seat's pending records of its own lapsed k's (64 of them, 112
     // sells each) made every seat verify them on each void ask: the #2114 variant's batch 2.0 s instead of 0.5 s. The record is first held to
     // what an honest leader takes and to the id it names by the ids it hashes; its items are verified only for a k this seat may still sign
+    // NEVER PAST THE LAPSE (kanban #4317, audit #4138): a late signature skips maxLagMs, so a leader that signed a set at its cutoff, handed it to
+    // nobody and asked for it with a void ask once the outcome was known had it signed - 957 s late, 2-of-2 on its own word - and certified: a
+    // back-dated batch, a free option on fills. A seat signs late only while k can still be decided by its signers' asks, within BATCH_LAPSE_MS of
+    // its cutoff (the #4356 window); past it k is lapsed here and only a certificate signed in time decides it. Looked at before the record's ids are
+    // hashed and its signatures counted (kanban #5198): the lapse needs only k, and a lapsed k is refused whatever the record holds
+    if (this.lapsed(k)) return refuse(`batch ${k} lapsed here ${this.now() - this.cutoffOf(k)} ms after its cutoff: no late signature of it`);
     if (this.#recordTooBig(m, record)) return refuse('that void ask\'s record is not the set it names');
     const pre = this.#recordIdUnchecked(roundIdBytes, record);
     if (!pre.ok || pre.id !== ask.batchId) return refuse('that void ask\'s record is not the set it names');
@@ -1337,11 +1344,24 @@ export class OrderBook {
     // n - needed + 1 signatures #2103 asked for are no longer needed - a signer that withholds its signature no longer keeps the absent seats
     // from signing (2 + 4 = 6 >= 5). The leader's signature was checked by #askStands; `counted` stays for the record
     if (!counted.length) return refuse(`batch ${k}'s record carries no valid signature of its leader`);
-    // NEVER PAST THE LAPSE (kanban #4317, audit #4138): a late signature skips maxLagMs, so a leader that signed a set at its cutoff, handed it to
-    // nobody and asked for it with a void ask once the outcome was known had it signed - 957 s late, 2-of-2 on its own word - and certified: a
-    // back-dated batch, a free option on fills. A seat signs late only while k can still be decided by its signers' asks, within BATCH_LAPSE_MS of
-    // its cutoff (the #4356 window); past it k is lapsed here and only a certificate signed in time decides it
-    if (this.lapsed(k)) return refuse(`batch ${k} lapsed here ${this.now() - this.cutoffOf(k)} ms after its cutoff: no late signature of it`);
+    // EVERY SELL AND CANCEL HELD HERE IN TIME, BEFORE ANY OF THEM IS VERIFIED (kanban #5198, the #2114 variant): below version 40 accept() signs
+    // only a record whose cancels and sells this seat took itself in time for k (#check, kanban #4261), and that needs only their ids - yet
+    // #recordId Ed25519-verified every sell of the record first. One seat's pending records of its own k's (112 sells each, never sent to any
+    // seat) cost each seat 112 verifies per void ask of a k not lapsed yet, only to be refused there: the #2114 variant's batch 1.1-1.7 s
+    // against its 1 s budget. The same refusal, now from the ids (#check keeps its own check: nothing is signed on this one alone)
+    if (!proposesEvents(m.contract)) {
+      const limit = this.#eventLimit(m, BigInt(k)), at = this.db.prepare('SELECT received_ms FROM market_book_events WHERE event_id = ? AND round_id = ?');
+      const rid = Buffer.from(roundIdBytes);
+      for (const id of pre.events) {
+        const row = at.get(id, rid);
+        if (!row || Number(row.received_ms) >= limit) return refuse(`a sell or cancel of batch ${k} (${String(id).slice(0, 16)}) never reached this seat in time: it is signed only by seats that took it (kanban #4261)`);
+      }
+    } else {
+      // from version 40 the evidence is the signed proposals the record carries (ruling #4432 (c), #reportsShown): accept() refuses a record
+      // without them, or with a sell fewer than f + 1 of them name, after #recordId - looked at here first, as above (a few Schnorr verifies)
+      const shown = this.#reportsShown(roundIdBytes, m, k, record);
+      if (!shown.ok) return shown;
+    }
     const rec = this.#recordId(roundIdBytes, record);
     if (!rec.ok || rec.id !== ask.batchId) return refuse('that void ask\'s record is not the set it names');
     // RULED #5533 (a), comment 16583: judged on the same evidence as in time - k's signed proposals from the asker's record, else from the
