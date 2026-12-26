@@ -57,7 +57,8 @@ if (!isMainThread && workerData && workerData.arenaLateGame) {
 
 /**
  * THE VERSIONS THE AUTOMATIC UPDATE'S CHECK REFUSED, by game id: one refused for what it is waits `keepMs`; one refused only for time
- * (`outOfTime`, kanban #7586) is asked again after LATE_PAUSES_MS, then once an hour. At most `max` are kept.
+ * (`outOfTime`, kanban #7586) is asked again after each of LATE_PAUSES_MS, then after `keepMs`
+ * too: this check holds the node's own thread (#7587). At most `max` are kept.
  */
 export function updateRefusals({ keepMs, max, now = Date.now }) {
   const kept = new Map();   // game id -> { until, late: its refusals for time in a row }
@@ -67,7 +68,7 @@ export function updateRefusals({ keepMs, max, now = Date.now }) {
       const late = outOfTime ? (kept.get(id)?.late || 0) + 1 : 0;
       kept.delete(id);
       if (kept.size >= max) kept.delete(kept.keys().next().value);
-      kept.set(id, { until: now() + (late ? LATE_PAUSES_MS[Math.min(late, LATE_PAUSES_MS.length) - 1] : keepMs), late });
+      kept.set(id, { until: now() + (LATE_PAUSES_MS[late - 1] ?? keepMs), late });
     },
   };
 }

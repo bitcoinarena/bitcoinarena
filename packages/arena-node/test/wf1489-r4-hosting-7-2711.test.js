@@ -117,7 +117,7 @@ test('#7586: a game a start refused only for time is asked again while the node 
   assert.ok(logs.some((l) => /late-wrong|late-turns .*refused, not asked again/.test(l)), logs.join('\n'));
 });
 
-test('#7586: the automatic update asks a version refused only for time again after growing pauses, any other after a day', async () => {
+test('#7586: the automatic update asks a version refused only for time again after four growing pauses, then after a day, any other after a day', async () => {
   const { updateRefusals, LATE_PAUSES_MS } = await import('../src/late-games.js');
   const DAY = 24 * 3600000;
   let now = 1000;
@@ -126,7 +126,7 @@ test('#7586: the automatic update asks a version refused only for time again aft
   assert.equal(refusals.waits('new'), false);
   const asks = [];
   for (let n = 0; n < LATE_PAUSES_MS.length + 2; n++) { refusals.refused('slow', { outOfTime: true }); asks.push(waited('slow')); }
-  assert.deepEqual(asks, [...LATE_PAUSES_MS, LATE_PAUSES_MS.at(-1), LATE_PAUSES_MS.at(-1)]);
+  assert.deepEqual(asks, [60000, 300000, 900000, 3600000, DAY, DAY]);
   refusals.refused('slow', { outOfTime: false, why: SLOW });
   assert.equal(waited('slow'), DAY, 'the words of a refusal decide nothing');
   refusals.refused('slow', { outOfTime: true });
