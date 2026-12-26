@@ -12,6 +12,8 @@ import { liquiditySeatingFrom } from '../src/liquidity-seating.js';
 import { taprootAddress, addressScript } from '../src/address.js';
 import { bech32Encode, convertBits } from '../src/bech32.js';
 import { toHex } from '../src/hash.js';
+import { setTagNetwork } from '../src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const b64 = (b) => Buffer.from(b).toString('base64');

@@ -22,7 +22,7 @@ const hx = (idx) => idx.map((i) => toHex(nodes[i].pubkey));
 const A = [0, 1, 2, 3, 4, 5, 8], B = [0, 1, 2, 3, 4, 6, 7];
 
 function seat(db) {
-  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, protocolVersion: 2 };
+  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 600000n, protocolVersion: 2 };
   const bytes = encodeRoundContract(c), rid = roundIdOf(c);
   db.exec('CREATE TABLE IF NOT EXISTS rounds (round_id BLOB, contract BLOB)');
   if (!db.prepare('SELECT 1 FROM rounds WHERE round_id = ?').get(rid)) db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(rid, bytes);

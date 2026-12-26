@@ -6,6 +6,7 @@
 //
 // Seven real LockSettlement instances with a real 5-of-7 FROST key: each seat's own commit, share and take, reached through a fetcher that answers as server.js does, and
 // misbehaves for the seats a test names. Only the settlement's bytes are stubbed (`message`), not the signing.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -32,7 +33,7 @@ const seatOf = (u) => Number(new URL(u).hostname.slice(4));
 /** What a stub round keeps, enough for a settlement, a late settlement and one federation's. */
 function stubRound() {
   const rows = { settlement: null, late: null, fed: null };
-  return {
+  return { ...moneyWriters(),
     get: () => null, lockSettlement: () => rows.settlement, putLockSettlement: (r) => { rows.settlement = r; }, putLockSettlementMoves: () => {},
     lateLockSettlement: () => rows.late, putLateLockSettlement: (r) => { rows.late = r; },
     fedLockSettlement: () => rows.fed, putFedLockSettlement: (r) => { rows.fed = r; },
@@ -206,7 +207,7 @@ test('one federation\'s settlement is not pinned either', async () => {
   const w = seven({ misbehave: (k, path) => (k === 6 && path === '/settle-share' ? refused() : undefined) });
   for (const s of w.seats) {
     s.round.get = () => ({ contract });
-    s.planOf = async () => ({ ok: true, plan: { stakeShares: [] }, split: { settlements: [{ federation: FED, claims: [], payouts: [], nonce: new Uint8Array(32), poolMsat: 0n, feePoolMsat: 0n }] } });
+    s.planOf = async () => ({ ok: true, anyFed: true, plan: { stakeShares: [] }, split: { settlements: [{ federation: FED, claims: [], payouts: [], nonce: new Uint8Array(32), poolMsat: 0n, feePoolMsat: 0n }] } });
     s.portForFederation = async () => w.port;
   }
   const got = await w.seats[0].settle(RID);

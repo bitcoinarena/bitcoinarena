@@ -76,7 +76,9 @@ test('the check names a name nothing defines, wherever it stands, and no other',
 });
 
 test('no source or tool of the packages names what nothing defines', () => {
-  const files = readdirSync(ROOT, { withFileTypes: true }).filter((d) => d.isDirectory())
+  // an app fetched at its pin is another repository's code, its page scripts read the client bundle's globals
+  const fetched = new Set(Object.values(JSON.parse(readFileSync(`${ROOT}../apps.lock.json`, 'utf8')).apps).map((a) => a.copy.replace('packages/', '')));
+  const files = readdirSync(ROOT, { withFileTypes: true }).filter((d) => d.isDirectory() && !fetched.has(d.name))
     .flatMap(({ name }) => ['src', 'tools', 'page'].flatMap((dir) => { try { return readdirSync(`${ROOT}${name}/${dir}`, { recursive: true }).map((f) => `${name}/${dir}/${f}`); } catch { return []; } }))
     .filter((f) => /\.m?js$/.test(f) && !f.includes('node_modules'));
   assert.ok(files.length > 500, `${files.length} files are read`);

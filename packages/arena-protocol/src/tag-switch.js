@@ -36,16 +36,23 @@ export const TAG_SWITCH = Object.freeze({
 
 export const EPOCH_BLOCKS = 144;
 
-let network = 'testnet4';
+// NO NETWORK UNTIL ONE IS NAMED (kanban #5012, spec ruling #5242 Q3 (b)): a process that never names its network computes no tag, rather
+// than every tag under testnet4's point - a tool or an entry point on regtest or mainnet would sign and check under another network's.
+let network;
 let given;   // a test's own point; undefined: the network's
-/** Which network's point this process uses (a node, a provider and a custody agent name theirs at start). */
+/** Which network's point this process uses: a seat names its chain's, a provider and a custody agent theirs, at start; a test its fixtures'. */
 export function setTagNetwork(name) {
   if (!Object.prototype.hasOwnProperty.call(TAG_SWITCH, name)) throw new Error(`no tag switch for network ${name}`);
   network = name;
 }
 /** A test's own point ({ height, timeMs } or null); undefined goes back to the network's. Answers the one it replaced. */
 export function setTagSwitchForTests(sw) { const was = given; given = sw; return was; }
-export const tagSwitch = () => (given !== undefined ? given : TAG_SWITCH[network]);
+/** This process's point: a test's own, else its network's. Throws while no network is named. */
+export function tagSwitch() {
+  if (given !== undefined) return given;
+  if (network === undefined) throw new Error("the tag switch's network is not named: call setTagNetwork('mainnet' | 'testnet4' | 'regtest') before the first tag use (kanban #5012)");
+  return TAG_SWITCH[network];
+}
 
 const reached = (at, sw) => {
   if (!sw || !at) return false;

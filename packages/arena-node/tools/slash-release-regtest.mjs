@@ -428,7 +428,7 @@ async function runAll() {
       let open = 0;
       for (const s of sent) for (const [i, u] of allUrls.entries()) {
         const x = await getJson(`${u}/slash-release?start=${s.start}`).catch(() => null);
-        for (const c2 of (x && x.carried) || []) { if (c2.paidTxid) out.push({ carrier: i < N ? i + 1 : `guardian ${i - N + 1}`, start: s.start.slice(0, 12), ...c2 }); else open += 1; }
+        for (const c2 of (x && x.carried) || []) { if (c2.paidTxid || c2.paidNothing) out.push({ carrier: i < N ? i + 1 : `guardian ${i - N + 1}`, start: s.start.slice(0, 12), ...c2 }); else open += 1; }
       }
       const due = tables.reduce((a, t) => a + t.outputs.filter((o) => /^(player_carrier|reserves)/.test(o)).length, 0);
       // AND THE PLAYERS' LOSSES PAID, BY WHATEVER PATH (measured 11-04 on the main test host, run 9: round 1's releases were built while no carrier of panel A

@@ -120,6 +120,8 @@ test('load: every OPEN federation at or above 80 % of its cap for abandon_blocks
 import { buildFederationRecord, statusFor } from '../../arena-protocol/src/federation-record.js';
 import { signDeparture } from '../../arena-protocol/src/absence.js';
 import { noticeTriggers, guardingOpenOf } from '../src/founding-seat.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const F = taggedHash('TEST/fed', Uint8Array.of(1)), G = taggedHash('TEST/fed', Uint8Array.of(2));
 const sKeys = Array.from({ length: 8 }, (_, i) => key(`s${i}`));             // s0..s3 guard F, s4 'node15', s5 op5, s6 op6, s7 the decoy (guards G)

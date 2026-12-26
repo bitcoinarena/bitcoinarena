@@ -24,7 +24,7 @@ test('only the table\'s first round is seated; a later round of the table takes 
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
   const series = new Uint8Array(32).fill(0x5e);
   const base = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: series, nodes: [], gameVerifySlots: 7, settlementSlots: 7 };
-  const c0 = { ...base, roundIndex: 0, startTimeMs: START }, c5 = { ...base, roundIndex: 5, startTimeMs: START + 40000n };
+  const c0 = { ...base, roundIndex: 0, startTimeMs: START, entryCloseMs: START + 600000n }, c5 = { ...base, roundIndex: 5, startTimeMs: START + 40000n, entryCloseMs: START + 40000n + 600000n };
   const rows = new Map();
   for (const c of [c0, c5]) { const b = encodeRoundContract(c); const id = roundIdOf(c); rows.set(toHex(id), b); db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(id, b); }
   const rid0 = roundIdOf(c0), rid5 = roundIdOf(c5);
@@ -59,7 +59,7 @@ test('a seat that never wrote the table\'s first round keeps its certificate, dr
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
   const series = new Uint8Array(32).fill(0x6e);
   const base = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: series, nodes: [], gameVerifySlots: 7, settlementSlots: 7 };
-  const c0 = { ...base, roundIndex: 0, startTimeMs: START }, c5 = { ...base, roundIndex: 5, startTimeMs: START + 40000n };
+  const c0 = { ...base, roundIndex: 0, startTimeMs: START, entryCloseMs: START + 600000n }, c5 = { ...base, roundIndex: 5, startTimeMs: START + 40000n, entryCloseMs: START + 40000n + 600000n };
   const rows = new Map([[toHex(roundIdOf(c5)), encodeRoundContract(c5)]]);   // round 5 held, round 0 never written
   const rid0 = roundIdOf(c0), rid5 = roundIdOf(c5);
   const round = { db, pubkey: nodes[0].pubkey, get: (id) => (rows.has(toHex(id)) ? { contract: rows.get(toHex(id)) } : null) };
@@ -84,7 +84,7 @@ test('a seat holding a table\'s later rounds but not its first asks the table\'s
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
   const series = new Uint8Array(32).fill(0x7e);
   const base = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: series, nodes: [], gameVerifySlots: 7, settlementSlots: 7 };
-  const c0 = { ...base, roundIndex: 0, startTimeMs: START }, c5 = { ...base, roundIndex: 5, startTimeMs: START + 40000n };
+  const c0 = { ...base, roundIndex: 0, startTimeMs: START, entryCloseMs: START + 600000n }, c5 = { ...base, roundIndex: 5, startTimeMs: START + 40000n, entryCloseMs: START + 40000n + 600000n };
   const rid0 = roundIdOf(c0), rid5 = roundIdOf(c5);
   const b5 = encodeRoundContract(c5);
   db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(rid5, b5);
@@ -118,11 +118,11 @@ const reseatFixture = ({ failingNode = true, lastSeated = 6, withReserve = true 
   const series = new Uint8Array(32).fill(0x7e);
   const base = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: series, nodes: [], gameVerifySlots: 7, settlementSlots: 7 };
   const Q = 900000n, period = 8000n, t0 = 100n * Q;
-  const c0 = { ...base, roundIndex: 0, startTimeMs: t0 };
+  const c0 = { ...base, roundIndex: 0, startTimeMs: t0, entryCloseMs: t0 + 600000n };
   const index = Number(Q / period) + 1;        // the first round of the next quarter
-  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period };
-  const cBefore = { ...base, roundIndex: index - 1, startTimeMs: t0 + BigInt(index - 1) * period };
-  const cAfter = { ...base, roundIndex: index + 1, startTimeMs: t0 + BigInt(index + 1) * period };
+  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period, entryCloseMs: t0 + BigInt(index) * period + 600000n };
+  const cBefore = { ...base, roundIndex: index - 1, startTimeMs: t0 + BigInt(index - 1) * period, entryCloseMs: t0 + BigInt(index - 1) * period + 600000n };
+  const cAfter = { ...base, roundIndex: index + 1, startTimeMs: t0 + BigInt(index + 1) * period, entryCloseMs: t0 + BigInt(index + 1) * period + 600000n };
   const rows = new Map();
   for (const c of [c0, cBefore, cIn, cAfter]) { const b = encodeRoundContract(c); const id = roundIdOf(c); rows.set(toHex(id), b); db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(id, b); }
   const rid0 = roundIdOf(c0), ridIn = roundIdOf(cIn), ridBefore = roundIdOf(cBefore), ridAfter = roundIdOf(cAfter);
@@ -137,7 +137,7 @@ const reseatFixture = ({ failingNode = true, lastSeated = 6, withReserve = true 
   const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
   let now = Number(cIn.startTimeMs) - 170000;
   let contractOf = () => null;
-  const agent = seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(me), verify, fetcher, nowMs: () => now,
+  const agent = seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(me), verify, fetcher, nowMs: () => now, tableEndOf: () => ({ index: 959, closeMs: t0 + 86400000n }),
     endpointOf: undefined, contractOf: (rid, index) => contractOf(rid, index) });
   const seat7 = nodes.slice(0, 7);
   const certFor = (rid, list) => { const keys = list.map((n) => n.pubkey);
@@ -234,7 +234,7 @@ test('a round asked about before its row is written still takes its table\'s sea
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
   const base = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: new Uint8Array(32).fill(0x5f), nodes: [], gameVerifySlots: 7, settlementSlots: 7 };
-  const c0 = { ...base, roundIndex: 0, startTimeMs: START }, c5 = { ...base, roundIndex: 5, startTimeMs: START + 40000n };
+  const c0 = { ...base, roundIndex: 0, startTimeMs: START, entryCloseMs: START + 600000n }, c5 = { ...base, roundIndex: 5, startTimeMs: START + 40000n, entryCloseMs: START + 40000n + 600000n };
   const rid0 = roundIdOf(c0), rid5 = roundIdOf(c5);
   const rows = new Map([[toHex(rid0), encodeRoundContract(c0)]]);
   db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(rid0, rows.get(toHex(rid0)));

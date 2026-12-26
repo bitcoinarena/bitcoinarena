@@ -7,6 +7,7 @@
 // asker's commit: the forfeit (a winner's stake back, an ENTRY_VOID refund) never forms while he keeps doing it. Here the stranger fills the pool
 // once at each seat, all within one hold, and three askers try in turn at the live bound.
 // Safe behaviour: the honest seats still combine the forfeit.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -36,7 +37,7 @@ const hang = (o) => new Promise((_, reject) => {
 
 function stubRound() {
   const kept = new Map();
-  return { forfeit: (key) => kept.get(toHex(key)) || null, putForfeit: (r) => { kept.set(toHex(r.entryId), r); }, entryVoid: () => null, kept };
+  return { ...moneyWriters(), forfeit: (key) => kept.get(toHex(key)) || null, putForfeit: (r) => { kept.set(toHex(r.entryId), r); }, entryVoid: () => null, kept };
 }
 
 /**
