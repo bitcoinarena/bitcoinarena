@@ -37,6 +37,53 @@ export async function readWithOneRetry(fetcher, url, opts) {
   }
 }
 
+// A SEAT THAT HANGS COSTS A SECOND, NOT ITS WHOLE LIMIT: for an answer that proves itself (a contract that hashes to the round's id), whichever
+// seat hands it over. Asked one after another, one silent seat at the head of the list held an opened round for READ_MS.
+export const NEXT_SEAT_MS = 1000;
+const RE_ASKS = 3;   // seats asked again at the same time: a browser opens six connections to the seats' host, and hanging seats would hold them all
+/** Did the seat say nothing at all: its read ran into a limit (the caller's own too), or the link failed? An answer that is too long is one. */
+const unanswered = (e, signal) => signal.aborted || (e?.silent === true && !e.tooLong) || e instanceof TypeError || e?.name === 'TimeoutError' || e?.name === 'AbortError';
+/**
+ * The first answer of `ask(node, signal)` that does not throw. The seats are asked in their order: the next when one has failed, or has said
+ * nothing for NEXT_SEAT_MS and goes on being waited for. The answer ends the other reads; null when no seat gives one.
+ * A LINK THAT DROPS LOSES EVERY READ UNDER WAY: asked one after another, the seats at the end of the list were asked after it was back. So seats that
+ * said nothing are asked again, one each NEXT_SEAT_MS, none sent later than all the first reads would have taken one after another.
+ */
+export function firstAnswer(nodes, ask) {
+  return new Promise((resolve) => {
+    const reads = new Set(), left = [...nodes], lost = [], start = performance.now();
+    let firsts = nodes.length, inTurnMs = 0, over = false, waiting;
+    const end = (answer) => {
+      over = true;
+      clearTimeout(waiting);
+      for (const read of reads) { clearTimeout(read.limit); read.abort(); }
+      resolve(answer);
+    };
+    const again = () => lost.length > 0 && (firsts > 0 || performance.now() - start < inTurnMs);
+    const send = (node, first) => {
+      const read = new AbortController(), sent = performance.now();
+      read.limit = setTimeout(() => read.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), READ_MS);
+      reads.add(read);
+      const ended = () => { clearTimeout(read.limit); reads.delete(read); };
+      ask(node, read.signal).then((answer) => { ended(); if (!over) end(answer); }, (e) => {
+        ended();
+        if (over) return;
+        if (unanswered(e, read.signal)) lost.push(node);
+        const tookMs = performance.now() - sent;
+        if (first) { firsts -= 1; inTurnMs += tookMs; }
+        if (left.length || tookMs >= NEXT_SEAT_MS) next(); else if (!reads.size && !again()) end(null);
+      });
+    };
+    const next = () => {
+      clearTimeout(waiting);
+      waiting = setTimeout(next, NEXT_SEAT_MS);
+      if (left.length) send(left.shift(), true);
+      else if (again()) { if (reads.size - firsts < RE_ASKS) send(lost.shift(), false); } else if (!reads.size) end(null);
+    };
+    if (left.length) next(); else end(null);
+  });
+}
+
 // A SEAT'S ANSWER READ UP TO A BOUND (kanban #2740; moved here from committee.js for kanban #3848 so join.js can use it without a
 // circular import): chunk by chunk, the stream cancelled past `max` (a Content-Length over it refused unread); over = that seat refused.
 export async function bytesUpTo(r, max) {
