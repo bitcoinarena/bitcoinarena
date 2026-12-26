@@ -7106,6 +7106,23 @@ function dayEntryPlayerHolds({ entryId, playerPubkey, proof, verify }) {
   try { return !!verify(proof.subarray(64), dayEntryPlayerDigest(entryId), playerPubkey); } catch { return false; }
 }
 
+// AN ENTRY PAID FROM A POCKET IS ITS PLAYER'S OWN TOO (kanban #6149, spec rulings 19753 and 19760): what a player locked is taken off his claim on a
+// slashed hoster, and anybody can make a lock that refunds to his key. So the player's round key - the pocket ticket's player - signs the entry id,
+// which binds round, session key and lock. It travels as a day round's consent does (128 bytes), under a tag of its own: a day round's consent, which
+// the wallet frame gives for any entry id, is never one.
+const POCKET_ENTRY_TAG = 'ARENA/v1/PocketEntry';
+const pocketEntryDigest = (entryId) => {
+  if (!(entryId instanceof Uint8Array) || entryId.length !== 32) throw new Error('an entry id is 32 bytes');
+  return taggedHash(POCKET_ENTRY_TAG, entryId);
+};
+/** The round key's 64 bytes of an entry proof, or null. */
+const playerSigOf = (proof) => (proof instanceof Uint8Array && proof.length === DAY_ENTRY_PROOF_BYTES ? proof.slice(64) : null);
+/** Did the player sign this entry with `sig` (64 bytes)? `verify(sig, msg, pubkey)` is BIP340 (x-only). Never throws. */
+function pocketEntryHolds({ entryId, playerPubkey, sig, verify }) {
+  if (!(sig instanceof Uint8Array) || sig.length !== 64 || !(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32) return false;
+  try { return !!verify(sig, pocketEntryDigest(entryId), playerPubkey); } catch { return false; }
+}
+
 // A HEAD-TO-HEAD REVEAL IS SIGNED BY THE ENTRY'S SESSION KEY TOO (kanban #4381, ruling #4439 (a), version 40): POST /reveal, and every reveal a seat
 // carries from a peer (GET /reveals), carries `proof` - the session key's signature over tagged_hash("ARENA/v1/RevealProof", round_id || entry_id ||
 // move (1 byte) || salt). A seat takes no unsigned reveal of a round of ENTRY_PROOF_VERSION or later. It binds a reveal to its entry, not only to the
@@ -17705,6 +17722,33 @@ function slashClaimTimeDigest({ slashId, ticketId, atMs }) {
   const m = new Uint8Array(72); m.set(id, 0); m.set(t, 32); new DataView(m.buffer).setBigUint64(64, BigInt(atMs));
   return taggedHash(SLASH_CLAIM_TIME_TAG, m);
 }
+/**
+ * A CENSUS KEY HOLDER'S WORD THAT A CLAIM IS REAL (kanban #6149, spec ruling 20636): it judged the ticket, its seats and the player's signature itself.
+ * It says nothing of what was locked, so a statement that grows leaves it standing.
+ */
+const SLASH_CLAIM_WORD_TAG = 'ARENA/v1/SlashClaimWord';
+function slashClaimWordDigest({ slashId, ticketId }) {
+  const id = fromHex(slashId), t = fromHex(ticketId);
+  if (!sfIs32(id) || !sfIs32(t)) throw new Error('a claim word names a 32-byte slash id and a 32-byte ticket id');
+  const m = new Uint8Array(64); m.set(id, 0); m.set(t, 32);
+  return taggedHash(SLASH_CLAIM_WORD_TAG, m);
+}
+/**
+ * A HOLDER'S ATTESTATION OF WHAT WAS LOCKED (spec ruling 20636): it read the statement of the round's seats itself. It names that one statement by
+ * `statement`, the hash its seats signed (pocket.js pocketLockedDigest), and the amount it carries, for a holder that cannot read it.
+ */
+const SLASH_CLAIM_LOCKED_TAG = 'ARENA/v1/SlashClaimLocked';
+function slashClaimLockedDigest({ slashId, ticketId, statement, lockedMsat }) {
+  const id = fromHex(slashId), t = fromHex(ticketId), st = fromHex(statement);
+  if (!sfIs32(id) || !sfIs32(t) || !sfIs32(st)) throw new Error('an attestation names a 32-byte slash id, a 32-byte ticket id and a 32-byte statement hash');
+  const m = new Uint8Array(104); m.set(id, 0); m.set(t, 32); m.set(st, 64); new DataView(m.buffer).setBigUint64(96, BigInt(lockedMsat));
+  return taggedHash(SLASH_CLAIM_LOCKED_TAG, m);
+}
+/**
+ * ONE RULE BETWEEN TWO CLAIMS FOR ONE TICKET (kanban #6149): the one with the earlier stamped time is kept, and of two stamped at the same time the
+ * one with the lower payTo. Below 0: `a` beats `b`.
+ */
+const slashClaimOrder = (a, b) => (Number(a.atMs) - Number(b.atMs)) || (a.payTo < b.payTo ? -1 : a.payTo > b.payTo ? 1 : 0);
 /** One claim judged: { ok, stakeMsat, why }. */
 function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }) {
   const t = claim && claim.ticket;
@@ -17815,21 +17859,22 @@ function slashPaidKeys(paid, claims) {
 }
 /**
  * WHAT IS DUE NOW: { due: [{ ticket, payTo, msat, player, claimKey }], reservesMsat (only once the window ended, else null), waitUntilMs, rule,
- * proRata }. `paid` what earlier batches paid ([{ ticket, claimKey, player }], or bare ticket ids - slashPaidKeys), `escrowMsat` what the escrow
+ * proRata, restsOn }. `restsOn` the tickets whose claims decide this list: those due, and the first one the escrow cannot cover (kanban #6149: a
+ * holder asked to sign gets those claims). `paid` what earlier batches paid ([{ ticket, claimKey, player }], or bare ticket ids - slashPaidKeys), `escrowMsat` what the escrow
  * still holds. `nowMs` the evaluation cut-off: the caller passes chain time (the median time of the block the payout is judged at,
  * served-file-payout-run.js), so seats at the same block judge alike. `deferred` names why nothing is paid yet when an earlier payment's keys
  * cannot be read.
  */
 function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, nowMs, paid = [], lockedMsat = () => 0n, verify }) {
   const from = slashWindowFromMs(slash);
-  if (from === null) return { due: [], reservesMsat: null, refused: [], proRata: false, waitUntilMs: null, rule, deferred: 'the slash names no confirmation time' };
+  if (from === null) return { due: [], reservesMsat: null, refused: [], proRata: false, restsOn: [], waitUntilMs: null, rule, deferred: 'the slash names no confirmation time' };
   const end = from + SLASH_CLAIM_WINDOW_MS, over = nowMs >= end;
   if (rule !== 'in-order') throw new Error(`no payout rule ${rule}`);
   // THE KEYS ALREADY PAID ARE TAKEN FIRST (review of #5226 findings 1 and 6; cross-family review finding 1, kanban #5247): from the payments
   // themselves, not from whichever claim bodies this seat holds - a seat holding a paid ticket's id but another claim's body of the same claim key
   // never proposes that other claim. A paid id whose keys cannot be read defers the whole list.
   const taken = slashPaidKeys(paid, claims);
-  if (taken.unknown.length) return { due: [], reservesMsat: null, refused: [], proRata: false, waitUntilMs: over ? null : end, rule,
+  if (taken.unknown.length) return { due: [], reservesMsat: null, refused: [], proRata: false, restsOn: [], waitUntilMs: over ? null : end, rule,
     deferred: `the keys of ${taken.unknown.length} paid ticket(s) cannot be read here (${taken.unknown[0].slice(0, 16)}...): no payout until they are` };
   const done = taken.tickets;
   // CLAIM ORDER, THE SAME AT EVERY SEAT: by the agreed claim time, ties by ticket id
@@ -17841,12 +17886,12 @@ function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, n
   let left = escrowMsat; const due = [];
   if (!over) {
     for (const p of open) { if (p.msat > left) break; due.push(p); left -= p.msat; }
-    return { due, reservesMsat: null, refused: r.refused, proRata: false, waitUntilMs: end, rule };
+    return { due, reservesMsat: null, refused: r.refused, proRata: false, restsOn: open.slice(0, due.length + 1).map((p) => p.ticket), waitUntilMs: end, rule };
   }
   const owed = open.reduce((a, p) => a + p.msat, 0n);
   const proRata = owed > left;
   for (const p of open) { const msat = proRata ? (p.msat * left) / owed : p.msat; if (msat > 0n) due.push({ ...p, msat }); }
-  return { due, reservesMsat: left - due.reduce((a, p) => a + p.msat, 0n), refused: r.refused, proRata, waitUntilMs: null, rule };
+  return { due, reservesMsat: left - due.reduce((a, p) => a + p.msat, 0n), refused: r.refused, proRata, restsOn: open.map((p) => p.ticket), waitUntilMs: null, rule };
 }
 
 /** THE PAYOUT LIST, SIGNED (the set's word on what an escrow pays): digest over slash id, each (ticket id, pay_to, msat) in order, reserves msat. */
@@ -44349,16 +44394,18 @@ const ENTRY_ANSWER_MS = 15000;
 /** kanban #3824: the header carrying an entry's proof, made by `sign` (the session key's async signer); null when there is no signer or it fails. */
 // kanban #4601: `signPlayer` (the round key's BIP340 signer, a day round's entry only) appends the round key's consent - a day round takes no entry
 // without it (entry-proof.js dayEntryPlayerDigest); null from it, or a throw, sends the session key's proof alone and the seats say why.
-async function entryProofHeadersFor(entryIdBytes, sign, signPlayer = null) {
+// kanban #6149: an entry paid from a pocket carries the round key's signature the same way (pocketEntryDigest); a throw with `stop` ends the join here,
+// before the entry is out: `entryBytes` what the wallet frame reads before it signs.
+async function entryProofHeadersFor(entryIdBytes, sign, signPlayer = null, entryBytes = null) {
   if (typeof sign !== 'function') return null;
   try {
     const sig = await sign(entryProofDigest(entryIdBytes));
     if (!(sig && sig.length === 64)) return null;
     let tail = null;
     // kanban #4895: the entry id too - a wallet frame signs only the digest it makes itself
-    if (typeof signPlayer === 'function') { try { const t = await signPlayer(dayEntryPlayerDigest(entryIdBytes), entryIdBytes); tail = t && t.length === 64 ? t : null; } catch { tail = null; } }
+    if (typeof signPlayer === 'function') { try { const t = await signPlayer(dayEntryPlayerDigest(entryIdBytes), entryIdBytes, entryBytes); tail = t && t.length === 64 ? t : null; } catch (e) { if (e && e.stop) throw e; tail = null; } }
     return { [ENTRY_PROOF_HEADER]: toHex(sig) + (tail ? toHex(tail) : '') };
-  } catch { return null; }
+  } catch (e) { if (e && e.stop) throw e; return null; }
 }
 async function entryAnswered(fetcher, url, body, ms = ENTRY_ANSWER_MS, headers = null) {
   let timer;
@@ -44783,14 +44830,15 @@ class Client {
    */
   async join(entry) {
     const mine = entryId(entry);
+    // THE ENTRY PROOF (kanban #3824): the session key - the one this client signs the marks with - signs the entry id; sent for every round
+    // (a seat of an older round ignores the header, a round of ENTRY_PROOF_VERSION or later takes no entry without it). Before the lock is named in the
+    // entry: a wallet frame that does not sign it (kanban #6149) leaves the lock free for a try again
+    this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null, encodeEntryContract(entry));   // kanban #4601: and the round key's, given one
     // THE ENTRY THE STAKE LOCK IS NAMED IN, KEPT BEFORE THE ENTRY GOES OUT (kanban #1162): a lock already named in another entry throws here,
     // and this entry is not sent - the seats that took the first refuse the lock under any other
     if (this.stakeLock && typeof this.stakeLock.onNamed === 'function') this.stakeLock.onNamed(mine);
     const votes = new EntryVotes((seat, tries) => this.#postTo(seat, entry, tries));
     let socket = null;
-    // THE ENTRY PROOF (kanban #3824): the session key - the one this client signs the marks with - signs the entry id; sent for every round
-    // (a seat of an older round ignores the header, a round of ENTRY_PROOF_VERSION or later takes no entry without it)
-    this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null);   // kanban #4601: and the round key's, given one
     try {
       const seat = await votes.take({ home: this.base, others: this.peers, keys: this.nodes, verify: this.verify, bound: this.boundIdentity, fetcher: (...a) => fetch(...a) });
       // A SEAT THAT TOOK IT WHEN THE HOME SEAT DID NOT IS THE HOME SEAT FROM HERE (kanban #7028)
@@ -58963,6 +59011,61 @@ function pocketTicketStands(ticket, sigs, { seats, need, verify }) {
     : { ok: false, id, seats: [...good], why: `the pocket ticket is signed by ${good.size} of the round's seats, ${need} are needed` };
 }
 
+/**
+ * WHAT A PLAYER LOCKED IN A ROUND (spec ruling 19517 on kanban #6149): "player P locked X msat in round R" on this network, signed by the seats that
+ * sign the round's pocket tickets, each only for locks it verified with the federation itself and only after the round's entry close. X = 0 is a
+ * statement too. A claim on a slashed hoster pays the ticket less X; of two statements for one (P, R) the larger X counts.
+ */
+const POCKET_LOCKED_TAG = 'ARENA/v1/PocketLocked';
+function pocketLockedDigest({ networkId, round, player, amountMsat }) {
+  const m = new Uint8Array(32 * 3 + 8);
+  m.set(b32(networkId, 'network'), 0); m.set(b32(round, 'round'), 32); m.set(b32(player, 'player'), 64);
+  new DataView(m.buffer).setBigUint64(96, u64P(amountMsat, 'locked amount'));
+  return taggedHash(POCKET_LOCKED_TAG, m);
+}
+/**
+ * THE LOCK A SEAT SHOWS BESIDE ITS WORD, signed by that seat over the word and the lock's own bytes: its word alone is public, and anybody could
+ * show it again with a made-up lock. `lock` { entry, playerSig, stake, fee } as it travels.
+ */
+const POCKET_LOCK_SHOWN_TAG = 'ARENA/v1/PocketLockShown';
+function pocketLockShownDigest({ networkId, round, player, amountMsat, lock }) {
+  const word = pocketLockedDigest({ networkId, round, player, amountMsat }), shown = new TextEncoder().encode(JSON.stringify([lock.entry, lock.playerSig, lock.stake, lock.fee]));
+  const m = new Uint8Array(32 + shown.length);
+  m.set(word, 0); m.set(shown, 32);
+  return taggedHash(POCKET_LOCK_SHOWN_TAG, m);
+}
+/**
+ * A SEAT'S OWN ASK FOR SUCH A SIGNATURE: signed with its node key, for the seat it asks (`to`), at its clock, so that seat counts it against the asking
+ * seat and not against the address it came from.
+ */
+const POCKET_LOCKED_ASK_TAG = 'ARENA/v1/PocketLockedAsk';
+function pocketLockedAskDigest({ to, round, player, atMs }) {
+  const m = new Uint8Array(32 * 3 + 8);
+  m.set(b32(to, 'asked seat'), 0); m.set(b32(round, 'round'), 32); m.set(b32(player, 'player'), 64);
+  new DataView(m.buffer).setBigUint64(96, u64P(atMs, 'ask time'));
+  return taggedHash(POCKET_LOCKED_ASK_TAG, m);
+}
+/**
+ * DOES A STATEMENT STAND: `locked` { amountMsat (decimal string), sigs: [{ seat hex, sig hex }] } for (network, round, player) under the seats and the
+ * threshold of the ticket (as pocketTicketStands). One signature a seat is read, and no more than `need` are kept. { ok, amountMsat (string), sigs }.
+ */
+function pocketLockedStands(locked, { networkId, round, player, hoster, seats, need, verify }) {
+  const amountMsat = String(locked?.amountMsat ?? '');
+  if (!/^(0|[1-9]\d{0,18})$/.test(amountMsat)) return { ok: false, why: 'a statement of what was locked names its amount as a decimal string' };
+  const id = pocketLockedDigest({ networkId, round, player, amountMsat }), not = toHex(b32(hoster, 'hoster'));
+  const left = new Set((seats || []).map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k)))), sigs = [];
+  left.delete(not);
+  for (const s of Array.isArray(locked.sigs) ? locked.sigs : []) {
+    if (sigs.length === need) break;
+    const seat = String(s?.seat || '').toLowerCase(), sig = String(s?.sig || '').toLowerCase();
+    if (!left.delete(seat) || !/^[0-9a-f]{128}$/.test(sig)) continue;
+    let good = false; try { good = verify(fromHex(sig), id, fromHex(seat)) === true; } catch { good = false; }
+    if (good) sigs.push({ seat, sig });
+  }
+  return need > 0 && sigs.length >= need ? { ok: true, amountMsat, sigs, why: null }
+    : { ok: false, why: `what was locked is signed by ${sigs.length} of the round's seats, ${need} are needed` };
+}
+
 /** THE SESSION KEY'S SCOPE (ruling 14792 point 3), signed by the player's identity key. `origin` (kanban #5086 ruling: the hoster origin the
  *  frame takes asks from, scheme://host[:port]) is signed too when the scope names one: a length byte and its UTF-8 after the four fields. */
 function pocketScopeDigest({ session, ticketId, mostMsat, expiryMs, origin = null }) {
@@ -59078,7 +59181,7 @@ const WALLET_CALL_MS = 20000;
  *  a payment, a give-back and a collect took longer than WALLET_CALL_MS on a loaded testnet (devnet RPS pocket round 0a7c0b52, 12-18: player B
  *  refused with "the wallet did not answer" while the frame was still funding). They wait this long; the plain reads keep WALLET_CALL_MS. */
 const WALLET_LONG_CALL_MS = 90000;
-const WALLET_LONG_ASKS = Object.freeze(['pocket.fund', 'pocket.key', 'pocket.return', 'pocket.dayconsent', 'pay', 'collect', 'deposit', 'receive']);
+const WALLET_LONG_ASKS = Object.freeze(['pocket.fund', 'pocket.key', 'pocket.return', 'pocket.dayconsent', 'pocket.entry', 'pay', 'collect', 'deposit', 'receive']);
 /** Each seat is asked for its ticket signature at most this long; a threshold answering is enough. */
 const POCKET_TICKET_ASK_MS = 6000;
 
@@ -59148,7 +59251,7 @@ const notesHash = (ecash) => toHex(sha256(new TextEncoder().encode(String(ecash)
 
 /**
  * THE TICKETS THIS WALLET FUNDED (state machine audit #5152 F3/F5): ticket id -> { state funding | funded | unsent | returned, round, amountMsat,
- * paidMsat, notes (hash of the notes sent), at }. Over `store` ({ getItem, setItem }: the login origin's localStorage, which every tab and every
+ * paidMsat, notes (hash of the notes sent), at, entryId (the one entry signed for it, pocket.entry) }. Over `store` ({ getItem, setItem }: the login origin's localStorage, which every tab and every
  * frame of that origin at one node shares) it is read fresh on every ask, so a reloaded frame or another tab sees what was sent; without a
  * store it lives in memory. Old entries (past the round's close + a day) are dropped when it grows past 500.
  */
@@ -59256,7 +59359,8 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
       // WRITE AHEAD, UNDER THE LOCK EVERY TAB SHARES (#5152 F3): the ticket is marked before the notes leave; two asks (or two tabs) cannot both pass
       const took = await lock(`arena-pocket-ticket-${tid}`, async () => {
         if (fundedOnce(ledger.get(tid))) return { ok: false };
-        ledger.set(tid, { state: 'funding', round: ridHex, amountMsat: String(amount.amountMsat), paidMsat: '0', at: now() });
+        const signed = ledger.get(tid)?.entryId;   // a ticket funded again after its notes came back still has its one entry
+        ledger.set(tid, { state: 'funding', round: ridHex, amountMsat: String(amount.amountMsat), paidMsat: '0', at: now(), ...(signed && { entryId: signed }) });
         return { ok: true };
       });
       if (!took.ok) return refuse(TICKET_FUNDED);
@@ -59329,6 +59433,35 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
       let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
       const k = roundKeyOf(roundId(c), n);
       return { ok: true, sig: toHex(await k.sign(dayEntryPlayerDigest(fromHex(String(entryId))))) };
+    },
+    /**
+     * THE PLAYER'S SIGNATURE UNDER THE ENTRY HIS POCKET PAYS FOR (kanban #6149, spec ruling 19760): { round, session, order (of its round key), entry (its bytes, hex) }, asked once
+     * the lock is made and before the entry goes out. There is no tap, so the frame signs only its own: an entry of a round and round key it holds a
+     * ticket for, of a stake no larger than the ticket (a seat counts a lock only at exactly the amount its entry names), and one entry a ticket. The
+     * same entry is signed again however often, also after a reload. Without `entry` it only says which one is signed: the page asks before it locks.
+     */
+    'pocket.entry': async ({ round, session, order = 0, entry }) => {
+      const p = pockets.get(String(round || '').toLowerCase());
+      if (!p || !p.ticketId || !p.ticket || (Number(p.order) || 0) !== Number(order)) return refuse('this wallet holds no ticket for that entry', { noTicket: true });
+      const no = scopeHolds(p, session, { live: false }); if (no) return no;
+      const signedOne = () => ledger.get(p.ticketId)?.entryId || p.entryId || null;
+      if (entry === undefined) return { ok: true, signed: signedOne() };
+      let e; try { e = decodeEntryContract(fromHex(String(entry))); } catch { return refuse('that is not an entry'); }
+      const rk = keys ? roundKeyOf(fromHex(p.round), Number(p.order) || 0) : identity, t = pocketTicketFromJson(p.ticket.ticket);
+      if (toHex(e.roundId) !== p.round) return refuse('that entry is for another round than the ticket');
+      if (toHex(e.playerPubkey) !== toHex(rk.pubkey)) return refuse('that entry is under another key than the ticket', { noTicket: true });
+      if (e.stakeMsat > t.amountMsat) return refuse(`that entry stakes ${e.stakeMsat} msat, more than the ticket's ${t.amountMsat} msat`);
+      const id = entryId(e), idHex = toHex(id);
+      // written before it is signed, under the lock every tab shares: two asks at once cannot both be the first
+      const took = await lock(`arena-pocket-ticket-${p.ticketId}`, async () => {
+        const signed = signedOne();
+        if (signed && signed !== idHex) return { ok: false, signed };
+        ledger.set(p.ticketId, { state: 'funded', round: p.round, amountMsat: String(p.amountMsat), paidMsat: String(p.paidMsat), at: now(), ...ledger.get(p.ticketId), entryId: idHex });
+        return { ok: true };
+      });
+      if (!took.ok) return refuse('your wallet signed another entry for this round\'s ticket already: one entry a ticket', { signed: took.signed });
+      p.entryId = idHex; saved();
+      return { ok: true, sig: toHex(await rk.sign(pocketEntryDigest(id))) };
     },
     // WHAT A ROUND OWES THIS FRAME'S ROUND KEY, INTO THE MAIN WALLET (its payout, its stake back, its refund): only this frame holds the key
     collect: async ({ contract: hexContract, order }) => {
@@ -59546,6 +59679,7 @@ function walletFrameClient(frame, trustedOrigin, { listen = (f) => globalThis.ad
     pay: (round, bolt11, session) => ask('pay', { round, bolt11, session }),
     receive: (ecash, round = null) => ask('receive', { ecash, round }), deposit: (msat) => ask('deposit', { msat: String(msat) }),
     key: (contract, order = 0) => ask('pocket.key', { contract, order }), collect: (contract, order = 0) => ask('collect', { contract, order }),
+    entrySig: (o) => ask('pocket.entry', o),
     dayConsent: (contract, order, entryId) => ask('pocket.dayconsent', { contract, order, entryId }) };
 }
 
@@ -59587,7 +59721,7 @@ function savePockets(storage, pockets) {
   const rows = [...pockets.values()].map((p) => ({ round: p.round, amountMsat: String(p.amountMsat), state: p.state, ticketId: p.ticketId || null,
     paidMsat: String(p.paidMsat || 0n), closeMs: Number(p.closeMs), ...(p.scope ? { scope: p.scope } : {}), ...(p.ticket ? { ticket: p.ticket } : {}),
     ...(p.answers ? { answers: p.answers } : {}), ...(Number.isInteger(p.order) ? { order: p.order } : {}), ...(typeof p.contract === 'string' ? { contract: p.contract } : {}),
-    ...(p.collected ? { collected: true } : {}) }));
+    ...(p.collected ? { collected: true } : {}), ...(p.entryId ? { entryId: p.entryId } : {}) }));
   try { storage.setItem(WALLET_POCKETS_KEY, JSON.stringify(rows)); return true; } catch { return false; }
 }
 function loadPockets(storage, nowMs = Date.now()) {
@@ -59602,7 +59736,8 @@ function loadPockets(storage, nowMs = Date.now()) {
       ...(ticketRow(r.ticket) ? { ticket: ticketRow(r.ticket) } : {}), ...(answersRow(r.answers) ? { answers: answersRow(r.answers) } : {}),
       // protocol 42 (kanban #4895): the order of the entry's round key and the round's contract, so a reloaded frame still knows the pocket's key
       ...(Number.isInteger(r.order) && r.order >= 0 && r.order <= 0xffffffff ? { order: r.order } : {}),
-      ...(typeof r.contract === 'string' && /^[0-9a-f]{2,20000}$/.test(r.contract) ? { contract: r.contract } : {}), ...(r.collected === true ? { collected: true } : {}) });
+      ...(typeof r.contract === 'string' && /^[0-9a-f]{2,20000}$/.test(r.contract) ? { contract: r.contract } : {}), ...(r.collected === true ? { collected: true } : {}),
+      ...(/^[0-9a-f]{64}$/.test(String(r.entryId)) ? { entryId: String(r.entryId) } : {}) });   // the one entry signed for its ticket (pocket.entry)
   }
   return out;
 }
@@ -59876,6 +60011,8 @@ function pocketLobby({ client, sessionSeedHex, curve, verify, now = () => Date.n
     deposit: (msat) => client.deposit(msat),
     /** THE ENTRY'S ROUND KEY FROM THE FRAME (frame-signed entries): { ok, player, order, identityPubkey, identitySig } as hex. */
     key: (contractHex, order = 0) => client.key(String(contractHex), order),
+    /** THE PLAYER'S SIGNATURE UNDER THE ENTRY A POCKET PAYS FOR (kanban #6149; `entry` its bytes as hex), or, without `entry`, the id of the one signed. */
+    entrySig: (round, order, entry) => client.entrySig({ round: String(round), order: Number(order) || 0, session, ...(entry !== undefined && { entry }) }),
     /** WHAT A ROUND OWES THE FRAME'S ROUND KEY, COLLECTED BY THE FRAME INTO THE MAIN WALLET. */
     collect: (contractHex, order = 0) => client.collect(String(contractHex), order),
   };
@@ -59908,6 +60045,12 @@ function framedRoundOf(framed, roundIdHex, order = 0) {
   const r = framed[`${String(roundIdHex).toLowerCase()}:${Number(order) || 0}`];
   return r && typeof r === 'object' && typeof r.contractHex === 'string' ? r : null;
 }
+/** A framed round noted, in place: a join tried again keeps what the row knows (`funded`, how far its collect is). -> the map with it. */
+function noteFramedRound(framed, roundIdHex, order, contractHex) {
+  const all = framed && typeof framed === 'object' ? framed : {}, n = Number(order) || 0;
+  all[`${String(roundIdHex).toLowerCase()}:${n}`] = Object.assign(framedRoundOf(all, roundIdHex, n) || {}, { contractHex, order: n });
+  return all;
+}
 /** The tab's own look read the round final: the frame is asked on the next step, its backoff started again. */
 function framedSawFinal(r) {
   if (!r || r.finalSeen) return;
@@ -59933,6 +60076,63 @@ function framedHold(r) {
   if (r && r.collectedMsat !== undefined) return { state: 'collected', creditedMsat: BigInt(/^\d+$/.test(String(r.collectedMsat)) ? r.collectedMsat : 0) };
   if (!r || r.nothingOwed || r.done || (r.afterFinal || 0) >= FRAMED_AFTER_FINAL_ASKS) return { state: 'released' };
   return { state: 'hold' };
+}
+
+/**
+ * THE ENTRIES A POCKET PAYS FOR, SIGNED BY THE PLAYER (kanban #6149, spec rulings 19753 and 19760). The seats take such an entry only with the round
+ * key's signature, that key is the frame's, and the frame signs ONE entry a ticket. A join that is tried again - a refused entry, a lost answer, a reload -
+ * therefore sends the same bytes: every entry is kept in this tab with its choice and secrets BEFORE the frame is asked for it, and `kept` gives it back.
+ * `pocket` and `framed` answer the page's ARENA_POCKET and ARENA_POCKET_FRAMED. A throw carries `stop`: the entry must not go out.
+ */
+const POCKET_ENTRIES_KEY = 'arena.pocket.entries';
+const ENTRY_SIGN_WAIT_MS = 60000;   // a frame that is not connected yet, or does not answer, is asked again this long
+function pocketEntries({ pocket, framed, session, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  let all = null;   // this page's own copy, should the storage take nothing
+  const read = () => { if (!all) { try { all = JSON.parse(session.getItem(POCKET_ENTRIES_KEY) || '{}') || {}; } catch { all = {}; } } return all; };
+  const lockOf = (o) => (o && o.txid ? `${toHex(o.txid)}:${String(o.outIdx)}` : '');
+  const slot = (roundIdHex, order) => `${String(roundIdHex).toLowerCase()}:${Number(order) || 0}`;
+  const stop = (why) => Object.assign(new Error(why), { stop: true });
+  const ask = async (roundIdHex, order, hex) => {
+    const P = pocket(), until = now() + ENTRY_SIGN_WAIT_MS;
+    for (;;) {
+      let r; try { r = P ? await P.entrySig(roundIdHex, order, hex) : null; } catch (e) { r = { ok: false, why: (e && e.message) || String(e) }; }
+      if (r && (r.ok || (!r.wait && !/did not answer/.test(String(r.why || ''))))) return r;
+      if (now() >= until) return r || { ok: false, why: 'your wallet at the login page is not connected' };
+      await sleep(1500);
+    }
+  };
+  return {
+    /** Why no lock may be made for this entry, or null: asked before the lock, as a lock the frame signs no entry for is stuck until it runs out. */
+    async refusal(roundIdHex, order = 0) {
+      const f = framedRoundOf(framed(), roundIdHex, order); if (!f) return null;
+      const r = await ask(roundIdHex, order);
+      if (r.ok) return r.signed ? 'your wallet signed an entry for this round already, and it signs one a round. Nothing was locked: join another round' : null;
+      if (r.noTicket) return f.funded ? 'your wallet at the login page no longer holds this round\'s ticket. Nothing was locked: join another round' : null;
+      return `your wallet at the login page cannot sign this entry: ${r.why}. Nothing was locked`;
+    },
+    /** The entry made before for this very lock and choice, { entry, keep }, or null. Another choice after the frame signed the first: a throw. */
+    async kept(roundIdHex, order, outpoint, choice) {
+      if (!framedRoundOf(framed(), roundIdHex, order)) return null;
+      const k = read()[slot(roundIdHex, order)];
+      if (!k || !lockOf(outpoint) || k.lock !== lockOf(outpoint)) return null;
+      const entry = decodeEntryContract(fromHex(k.entry));
+      if (k.choice === String(choice)) return { entry, keep: k.keep };
+      const r = await ask(roundIdHex, order);
+      if (!r.ok && !r.noTicket) throw stop(`your wallet at the login page did not say what it signed: ${r.why}. Try again`);
+      if (r.signed !== toHex(entryId(entry))) return null;
+      throw stop('your wallet signed your first choice for this round already, and one stake carries one choice. Make the same choice again, or leave the round: the stake comes back when its lock runs out');
+    },
+    /** The player's signature under the entry (`bytes`) as hex, '' where no ticket pays for it. */
+    async sign(roundIdHex, order, bytes, { choice, keep = {} } = {}) {
+      if (!framedRoundOf(framed(), roundIdHex, order)) return '';
+      read()[slot(roundIdHex, order)] = { lock: lockOf(decodeEntryContract(bytes).stakeLockOutpoint), choice: String(choice), entry: toHex(bytes), keep };
+      try { session.setItem(POCKET_ENTRIES_KEY, JSON.stringify(all)); } catch { /* this page only */ }
+      const r = await ask(roundIdHex, order, toHex(bytes));
+      if (r.ok && /^[0-9a-f]{128}$/.test(String(r.sig))) return String(r.sig);
+      if (r.noTicket) return '';
+      throw stop(`your wallet at the login page did not sign this entry: ${r.why || 'no signature came'}. It was not sent. Try again; a stake left locked comes back when its lock runs out`);
+    },
+  };
 }
 
 /**
@@ -59976,6 +60176,7 @@ function startPocketLobby({ win = globalThis.window, doc = globalThis.document, 
     key: async (contractHex, order = 0) => (m.state.paired ? m.client.key(String(contractHex), order) : notPaired()),
     collect: async (contractHex, order = 0) => (m.state.paired ? after(await m.client.collect(String(contractHex), order)) : notPaired()),
     dayConsent: async (contractHex, order, entryId) => (m.state.paired ? m.client.dayConsent(String(contractHex), order, String(entryId)) : notPaired()),
+    entrySig: async (round, order, entry) => (m.state.paired ? pocket().entrySig(round, order, entry) : { ...notPaired(), wait: true }),
     framedKeys: async () => { if (!m.state.paired) return false; const h = await m.client.hello(); return !!(h && h.ok && h.framedKeys); },
     connect: (el) => m.overlay(el),
     stop: () => clearInterval(timer),
@@ -60133,7 +60334,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          entryUnlocks: entryUnlocks, itemUnlocksOf: itemUnlocksOf,
          entryBreakdown: entryBreakdown, pendingWindowLine: pendingWindowLine, savedLockExpiration: savedLockExpiration,
          localHostName: localHostName, keptNodes: keptNodes, putRoomy: putRoomy,
-         pocketMode: pocketMode, pocketLobby: pocketLobby, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer,
+         pocketMode: pocketMode, pocketLobby: pocketLobby, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer, pocketEntries: pocketEntries, noteFramedRound: noteFramedRound,
          framedRoundOf: framedRoundOf, framedSawFinal: framedSawFinal, collectFramedRound: collectFramedRound, framedHold: framedHold,
          locksForRound: locksForRound, oneRoundNeedMsat: oneRoundNeedMsat, inviteFederationId: inviteFederationId,
          toHex: toHex, fromHex: fromHex };

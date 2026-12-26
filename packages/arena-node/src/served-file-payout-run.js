@@ -3,7 +3,8 @@
 // A SEAT PAYS THE STAKES BACK FROM A SERVED_FOREIGN_FILE ESCROW (kanban #4894, owner decisions 2026-12-14, spec 14810; served-file-payout.js).
 // Each pass, for each slash with no round whose proof is SERVED_FOREIGN_FILE and whose fallback is confirmed: the escrow it stands at now (the
 // fallback's escrow output, then each payout's change), the list due under SLASH_PAYOUT_RULE from this seat's own claims, and - for a holder of
-// the census key, on its turn - the spend, signed by a threshold of holders who each rebuild it from their own claims (kind 'served-file-payout').
+// the census key, on its turn - the spend, signed by a threshold of holders who each rebuild it (kind 'served-file-payout') from the asker's claims
+// and their own (served-file-claims.js).
 // The first escrow waits its leaf's CSV (slash_fallback_blocks); every payout escrow after it pays SLASH_PAYOUT_BATCH_BLOCKS (6) blocks after it
 // confirmed - a batch every 6 blocks for the claims come in since the last one (spec 14814 4', kept by ruling #5239 R3).
 import { schnorr } from './schnorr.js';
@@ -14,6 +15,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { SLASH_PAYOUT_BATCH_BLOCKS } from '../../arena-protocol/src/served-file.js';   // spec ruling #5239 R3
 import { gatherCensusSignature } from './census-sign.js';
+import { closingWait } from './served-file-claims.js';
 
 const display = (internal) => toHex(Uint8Array.from(fromHex(internal)).reverse());
 /**
@@ -24,13 +26,15 @@ export const payoutLegOpens = ({ firstLeg, confHeight, tip, fallbackBlocks }) =>
 const ALREADY = /txn-same-nonwitness-data-in-mempool|already in (the )?(mempool|block ?chain)|txn-already-known|txn-already-in-mempool|already known/i;
 
 /**
- * `payoutOf(proofHex, escrowMsat, paid, { nowMs })` -> { due: [{ ticket, payTo, msat, claimKey, player }], reservesMsat|null, deferred? } or null:
- * the server's list under the rule, `paid` what earlier spends carried here ([{ ticket, claimKey, player }]; a row from before keeps bare ticket
- * ids), `nowMs` the cut-off (chain time). `chainTimeAt(height)` the median time of a block in ms (kanban #5247). Everything else as slash-release-run
- * hands its runs.
+ * `payoutOf(proofHex, escrowMsat, paid, { nowMs, asked })` -> { due: [{ ticket, payTo, msat, claimKey, player }], reservesMsat|null, claims,
+ * closing?, deferred? } or null: the server's list under the rule, `paid` what earlier spends carried here ([{ ticket, claimKey, player }]; a row from before
+ * keeps bare ticket ids), `nowMs` the cut-off (chain time). `claims.take(proofHex, claims)`, `claims.unborne(proofHex, restsOn, took)` and
+ * `claims.refusal(proofHex, restsOn, took)` a holder's steps with the asker's claims (server.js takeAskedClaims, bearInsisted),
+ * `claims.learn(proofHex, refused)` the asker's with what the holders handed back. `chainTimeAt(height)` the median time of a block in ms (kanban #5247).
+ * Everything else as slash-release-run hands its runs.
  */
 export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf,
-  fetchFn = fetch, send, confirmedOf, payoutOf, now = Date.now, log = () => {}, feeSats = 1000n, chainTimeAt = null }) {
+  fetchFn = fetch, send, confirmedOf, payoutOf, claims = null, now = Date.now, log = () => {}, feeSats = 1000n, chainTimeAt = null }) {
   db.exec(`CREATE TABLE IF NOT EXISTS sf_payouts (start TEXT NOT NULL, seq INTEGER NOT NULL, escrow_in TEXT NOT NULL, txid TEXT NOT NULL, paid TEXT NOT NULL, change_vout INTEGER, change_value INTEGER, closing INTEGER NOT NULL,
     sent TEXT, PRIMARY KEY (start, seq))`);
   const contexts = new Map();
@@ -86,22 +90,24 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
    * named in its request, so every holder judges the window's end at the same moment. A run with no chain time reader (tests) takes its clock.
    */
   async function cutOffAt(height) {
-    if (typeof chainTimeAt !== 'function') return { ok: true, atMs: now() };
+    if (typeof chainTimeAt !== 'function') return { ok: true, height, atMs: now() };
     let ms = null; try { ms = Number(await chainTimeAt(height)); } catch { ms = null; }
-    return Number.isFinite(ms) && ms > 0 ? { ok: true, atMs: ms } : { ok: false, why: `the median time of block ${height} cannot be read here` };
+    return Number.isFinite(ms) && ms > 0 ? { ok: true, height, atMs: ms } : { ok: false, why: `the median time of block ${height} cannot be read here` };
   }
-  function build(ctx, w, atMs) {
-    const got = payoutOf(ctx.proofHex, w.cur.value * 1000n, w.paid, { nowMs: atMs });
+  async function build(ctx, w, cut, asked = null) {
+    const got = payoutOf(ctx.proofHex, w.cur.value * 1000n, w.paid, { nowMs: cut.atMs, asked });
     if (!got) return { ok: false, why: 'no standing slash of that proof here' };
     if (got.deferred) return { ok: false, why: got.deferred };
+    const waits = await closingWait(got.closing, { height: cut.height, timeAt: chainTimeAt, now });   // kanban #6149: no batch follows a closing one
+    if (waits) return { ok: false, due: false, closingWaits: true, why: waits };
     const out = w.cur.firstLeg ? ctx.first : ctx.change;
     const spend = servedFilePayoutSpend({ escrow: { txid: fromHex(w.cur.txid).reverse(), vout: w.cur.vout, value: w.cur.value, leafHash: w.cur.firstLeg ? out.leaves.fallback : out.leafHash,
       sequence: w.cur.firstLeg ? clocks.fallbackBlocks : 0xfffffffd, script: out.script }, proofId: fromHex(ctx.proofHex), due: got.due, reservesMsat: got.reservesMsat, change: ctx.change, reserves: ctx.reserves, feeSats });
-    if (!spend.ok) return spend;
+    if (!spend.ok) return { ...spend, claims: got.claims };
     // EACH PAYMENT IS KEPT WITH ITS CLAIM KEY AND ROUND KEY (cross-family review finding 1, kanban #5247): the next batch takes them as paid even
     // when this seat no longer holds that claim's body
     const byTicket = new Map(got.due.map((d) => [String(d.ticket), d]));
-    return { ...spend, paidKeys: spend.paid.map((t) => { const d = byTicket.get(String(t)) || {}; return { ticket: String(t), claimKey: d.claimKey || null, player: d.player || null }; }) };
+    return { ...spend, claims: got.claims, paidKeys: spend.paid.map((t) => { const d = byTicket.get(String(t)) || {}; return { ticket: String(t), claimKey: d.claimKey || null, player: d.player || null }; }) };
   }
   const opens = (w, tip) => payoutLegOpens({ firstLeg: w.cur.firstLeg, confHeight: w.cur.confHeight, tip, fallbackBlocks: clocks.fallbackBlocks });
   function keep(ctx, w, b) {
@@ -122,14 +128,18 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
       if (!w.cur || !opens(w, tip)) continue;
       const cut = await cutOffAt(tip);
       if (!cut.ok) { log(`[served-file] the payout of ${ctx.start.slice(0, 16)} waits: ${cut.why}`); continue; }
-      const b = build(ctx, w, cut.atMs);
+      const b = await build(ctx, w, cut);
       if (!b.ok) { if (b.due !== false) log(`[served-file] the payout of ${ctx.start.slice(0, 16)} waits: ${b.why}`); continue; }
       const holders = (await holdersOf(toHex(ctx.censusKey), ctx.h.height)).map((x) => x.key);
       const threshold = thresholdOf(toHex(ctx.censusKey));
       if (!threshold) continue;
-      const request = { kind: 'served-file-payout', start: ctx.start, escrow: w.cur.name, outputsId: b.outputsId, atHeight: tip };
+      const request = { kind: 'served-file-payout', start: ctx.start, escrow: w.cur.name, outputsId: b.outputsId, atHeight: tip, ...(b.claims && { claims: b.claims }) };
       const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: ctx.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), own: heldKey(ctx.censusKey) ? signer() : null, fetchFn });
-      if (!got.ok) { log(`[served-file] the payout of ${ctx.start.slice(0, 16)} was not signed: ${got.why}`); done.push({ start: ctx.start, ok: false, why: got.why }); continue; }
+      if (!got.ok) {
+        if (claims) await claims.learn(ctx.proofHex, got.refused);   // the next pass builds with them
+        log(`[served-file] the payout of ${ctx.start.slice(0, 16)} was not signed: ${got.why}`); done.push({ start: ctx.start, ok: false, why: got.why });
+        continue;
+      }
       const witness = w.cur.firstLeg ? escrowWitness({ escrow: ctx.first, path: 'fallback', signature: got.signature }) : scriptPathWitness({ stack: [got.signature], script: ctx.change.leaf, controlBlock: ctx.change.controlBlock });
       const raw = serializeSpend({ ...b.tx, witnesses: [witness] });
       const txid = keep(ctx, w, b);
@@ -158,9 +168,18 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
     }
     const cut = await cutOffAt(at);
     if (!cut.ok) return cut;
-    const b = build(ctx, w, cut.atMs);
-    if (!b.ok) return b;
-    if (b.outputsId !== String(request.outputsId)) return { ok: false, why: 'this seat\'s own list builds other outputs' };
+    // THE ASKER'S CLAIMS FIRST (kanban #6149): a holder that was down when one came takes it here, before it builds
+    const took = claims && Array.isArray(request.claims) ? await claims.take(ctx.proofHex, request.claims) : null;
+    if (took?.refused) return { ok: false, why: took.why };
+    let b = await build(ctx, w, cut, took?.asked);
+    const another = () => !b.ok || b.outputsId !== String(request.outputsId);
+    // it insists on a claim only with the words of enough holders: one that has none leaves its list, and it builds again
+    while (took && another() && await claims.unborne(ctx.proofHex, b.claims || [], took)) b = await build(ctx, w, cut, took.asked);
+    if (b.closingWaits) return { ok: false, why: b.why };
+    if (another()) {
+      const refusal = took && claims.refusal(ctx.proofHex, b.claims || [], took);
+      return { ok: false, ...(refusal || { why: b.ok ? 'this seat\'s own list builds other outputs' : b.why }) };
+    }
     keep(ctx, w, b);
     return { ok: true, digest: b.digest, publicKey: ctx.censusKey };
   }

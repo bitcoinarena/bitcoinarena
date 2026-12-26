@@ -19,7 +19,8 @@ async function harness({ confirmedMs, escrowMsat }) {
   const PROOF = 'ab'.repeat(32);
   const keyOf = (i) => Uint8Array.from(Buffer.alloc(32, 70 + i));
   const tickets = new Map();
-  const ticketOf = (i, amountMsat) => { const t = { id: `t${i}`, hoster: BAD, round: 'cd'.repeat(32), player: hex(schnorr.getPublicKey(keyOf(i))), amountMsat, issuedMs: confirmedMs - 7200e3, expiryMs: confirmedMs + 3600e3 /* protocol 42: a ticket signs its issue time */ }; tickets.set(t.id, t); return { id: t.id }; };
+  const idOf = (i) => String(i).padStart(64, '0');
+  const ticketOf = (i, amountMsat) => { const t = { id: idOf(i), hoster: BAD, round: 'cd'.repeat(32), player: hex(schnorr.getPublicKey(keyOf(i))), amountMsat, issuedMs: confirmedMs - 7200e3, expiryMs: confirmedMs + 3600e3 /* protocol 42: a ticket signs its issue time */ }; tickets.set(t.id, t); return { id: t.id }; };
   const s = await joinedWithLock({ servedFileGiven: { peers: () => [],
     slashOf: (p) => (p === PROOF ? { id: PROOF, node: BAD, offenceMs: confirmedMs - 3600e3, slashMs: confirmedMs, confirmedMs, escrowMsat } : null),
     ticketStands: (json) => tickets.get(json.id) || null } });
@@ -30,7 +31,7 @@ async function harness({ confirmedMs, escrowMsat }) {
       sig: hex(schnorr.sign(slashClaimDigest({ slashId: PROOF, payTo }), keyOf(i))), ...extra }) });
     return { status: r.status, body: await r.json().catch(() => ({})) };
   };
-  return { s, base, claim, PROOF };
+  return { s, base, claim, idOf, PROOF };
 }
 
 test('r41-settle-1a: a claim filed after the 30-day claims window is refused, whatever atMs its body names', async () => {
@@ -52,7 +53,7 @@ test('r41-settle-1b: in-order pays in the order claims reached the seat - a late
     assert.equal((await h.claim(2, 2_000_000n, { atMs: 1 })).status, 201, 'the attacker\'s claim, filed second, dated atMs 1');
     const list = await (await fetch(`${h.base}/slash-payout?proof=${h.PROOF}`)).json();
     const due = Object.fromEntries(list.due.map((d) => [d.ticket, d.msat]));
-    assert.equal(due.t1, '2000000', `the claim filed first is short-paid: due ${JSON.stringify(list.due)} - the one filed second took the escrow first by naming atMs 1`);
+    assert.equal(due[h.idOf(1)], '2000000', `the claim filed first is short-paid: due ${JSON.stringify(list.due)} - the one filed second took the escrow first by naming atMs 1`);
   } finally { await h.s.d.close(); }
 });
 
@@ -65,7 +66,7 @@ test('5391-c: a relayed claim keeps the relayer\'s time only within 60 s of the 
     const list = await (await fetch(`${h.base}/slash-payout?proof=${h.PROOF}`)).json();
     // protocol 42 (kanban #5247): a body's atMs is never taken - the claim is timed by this seat's clock (or a census seat's signed stamp), so the
     // forged relay stands after t1; rule 'in-order' (ruling #5239): t1 in full now, t2 waits for what the escrow cannot cover
-    assert.equal(list.due[0] && list.due[0].ticket, 't1', JSON.stringify(list.due));
+    assert.equal(list.due[0] && list.due[0].ticket, h.idOf(1), JSON.stringify(list.due));
     assert.ok(list.due.reduce((a, d) => a + BigInt(d.msat), 0n) <= 3_000_000n, 'the escrow is paid out once, never more');
   } finally { await h.s.d.close(); }
 });

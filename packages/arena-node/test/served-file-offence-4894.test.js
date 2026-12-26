@@ -181,7 +181,8 @@ test('#4894 the claim door: a pocket ticket of the slashed hoster, signed by its
   const PROOF = 'ab'.repeat(32);
   const keyOf = (i) => Uint8Array.from(Buffer.alloc(32, 70 + i));
   const tickets = new Map();
-  const ticketOf = (i, o = {}) => { const t = { id: `t${i}`, hoster: BAD, round: 'cd'.repeat(32), player: hex(schnorr.getPublicKey(keyOf(i))), claimKey: hex(schnorr.getPublicKey(keyOf(i + 50))),   /* ruling 16257/16263: the player key claims */ amountMsat: 2_000_000n * BigInt(i), issuedMs: T0 - 7200e3, expiryMs: T0 + 3600e3, ...o }; tickets.set(t.id, t); return { id: t.id }; };
+  const idOf = (i) => String(i).padStart(64, '0');
+  const ticketOf = (i, o = {}) => { const t = { id: idOf(i), hoster: BAD, round: 'cd'.repeat(32), player: hex(schnorr.getPublicKey(keyOf(i))), claimKey: hex(schnorr.getPublicKey(keyOf(i + 50))),   /* ruling 16257/16263: the player key claims */ amountMsat: 2_000_000n * BigInt(i), issuedMs: T0 - 7200e3, expiryMs: T0 + 3600e3, ...o }; tickets.set(t.id, t); return { id: t.id }; };
   const s = await joinedWithLock({ servedFileGiven: { peers: () => [],
     slashOf: (p) => (p === PROOF ? { id: PROOF, node: BAD, offenceMs: T0 - 3600e3, slashMs: T0, confirmedMs: T0, escrowMsat: 5_000_000n } : null),
     ticketStands: (json) => tickets.get(json.id) || null } });
@@ -191,7 +192,7 @@ test('#4894 the claim door: a pocket ticket of the slashed hoster, signed by its
       body: JSON.stringify({ slash: PROOF, ticket: t, sigs: [], payTo, sig: hex(schnorr.sign(slashClaimDigest({ slashId: PROOF, payTo }), secret)) }) }); return { status: r.status, body: await r.json() }; };
     const a = await claim(1, ticketOf(1));
     assert.equal(a.status, 201, a.body.why); assert.equal(a.body.stakeMsat, '2000000'); assert.equal(a.body.rule, 'in-order');
-    assert.equal((await claim(1, { id: 't1' })).status, 200, 'one claim per ticket');
+    assert.equal((await claim(1, { id: idOf(1) })).status, 200, 'one claim per ticket');
     assert.equal((await claim(2, ticketOf(2))).status, 201);
     assert.equal((await claim(3, ticketOf(3, { hoster: 'ef'.repeat(32) }))).status, 409, 'a ticket of another hoster');
     assert.equal((await claim(4, ticketOf(4), keyOf(9))).status, 409, 'signed by another key');
@@ -201,7 +202,7 @@ test('#4894 the claim door: a pocket ticket of the slashed hoster, signed by its
     // spec ruling #5239 R3: paid at once in claim order while the escrow covers each claim in full - t1 (2 M of 5 M); t2 (4 M) does not fit
     // what is left (3 M) and waits for the window's end, where only such an overshoot is shared pro rata
     assert.equal(list.rule, 'in-order');
-    assert.deepEqual(list.due.map((d) => [d.ticket, d.msat]), [['t1', '2000000']], 'the first claim in full at once; the one past the escrow waits');
+    assert.deepEqual(list.due.map((d) => [d.ticket, d.msat]), [[idOf(1), '2000000']], 'the first claim in full at once; the one past the escrow waits');
     assert.equal(list.reservesMsat, null, 'the reserves wait for the window end');
     const digest = slashPayoutDigest({ slashId: PROOF, due: list.due.map((d) => ({ ...d, msat: BigInt(d.msat) })), reservesMsat: 0n });
     assert.equal(schnorr.verify(Buffer.from(list.sig, 'hex'), digest, Buffer.from(list.signer, 'hex')), true, 'the list is signed by the seat');

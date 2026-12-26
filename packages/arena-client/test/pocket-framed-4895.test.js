@@ -8,11 +8,11 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { walletFrameServer, WALLET_FRAME_PROTO } from '../src/wallet-frame.js';
 import { framedPlayer, pocketStands } from '../src/pocket-lobby.js';
-import { claimPocketsAfterSlash } from '../src/pocket-claims.js';
+import { claimPocketsAfterSlash, claimWords } from '../src/pocket-claims.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { playerSecretFor, identitySecretFor } from '../../arena-protocol/src/player-key.js';
-import { pocketClaimSecret, pocketPayoutSecret, pocketPayoutScript, pocketTicketFromJson, pocketTicketId } from '../../arena-protocol/src/pocket.js';
+import { pocketClaimSecret, pocketLockedDigest, pocketLockedStands, pocketPayoutSecret, pocketPayoutScript, pocketTicketFromJson, pocketTicketId } from '../../arena-protocol/src/pocket.js';
 import { slashClaimDigest } from '../../arena-protocol/src/served-file.js';
 import { dayEntryPlayerDigest } from '../../arena-protocol/src/entry-proof.js';
 import { openStore } from '../../arena-node/src/store.js';
@@ -164,4 +164,111 @@ test('#4895 after a slash the login page finds its open tickets by claim key and
   assert.ok(c.sigs.length >= 5, 'a threshold of seat signatures');
   assert.ok(!c.sigs.some((x) => x.seat === hoster), 'never the slashed hoster\'s word');
   await assert.rejects(claimPocketsAfterSlash({ seed: new Uint8Array(3), curve, seats, fetcher: fetcherOf(true) }), /own seed/);
+});
+
+test('#6149 the claim goes to the seats of the slash\'s census: a seat that joined later refuses, and a seat the page only learns from GET /slash-seats takes it', async () => {
+  const s = seatRounds();
+  const f = frame({ s });
+  await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '120000', session: 'ab'.repeat(32), order: 0 });
+  const SLASH = 'cd'.repeat(32), hoster = SEATS[0].hex;
+  const own = s.list.map((x) => ({ base: x.endpoint, pubkey: x.pubkey }));
+  // nine seats only the census names: none takes it but the last two, so the page has to go past its first seven
+  const others = Array.from({ length: 9 }, (_, i) => ({ node: toHex(new Uint8Array(32).fill(0x40 + i)), base: `https://census${i}.testnet.example` }));
+  const run = async ({ census, takes }) => {
+    const posted = [];
+    const fetcher = async (url, init) => {
+      const u = new URL(url), base = `${u.protocol}//${u.host}`, at = s.rounds.get(base);
+      const json = (status, body) => ({ ok: status === 200, status, json: async () => body });
+      if (u.pathname === '/served-file-proofs') return json(200, { proofs: at ? [{ node: hoster, proof: SLASH, slashed: true }] : [] });
+      if (u.pathname === '/pocket-tickets') return json(200, pocketTicketsOfClaim(u.searchParams.get('claim'), { round: at.r, sign: (d) => schnorr.sign(d, at.s.sk) }).body);
+      if (u.pathname === '/slash-seats') return census && at ? json(200, { ok: true, seats: [...census, { node: hoster, base: 'https://slashed.testnet.example' }] }) : json(404, {});
+      if (u.pathname !== '/slash-claim') return json(404, {});
+      posted.push(base);
+      return takes(base) ? json(201, { ok: true }) : json(409, { why: 'this node is not in the census of this slash - ask another seat' });
+    };
+    const r = await claimPocketsAfterSlash({ seed: SEED, curve, seats: own, fetcher });
+    return { r, posted };
+  };
+  const late = await run({ census: others, takes: (base) => /census[78]\./.test(base) });
+  assert.equal(late.r.claims[0].status, 201, late.r.claims[0].why);
+  assert.deepEqual(late.posted.filter((b) => b.includes('census')), others.map((x) => x.base), 'every census seat until two took it');
+  assert.ok(!late.posted.includes('https://slashed.testnet.example'), 'never the slashed node');
+  const quick = await run({ census: others, takes: (base) => base.includes('census') });
+  assert.equal(quick.posted.length, 7, 'the first seven census seats took it: no more asked');
+  const none = await run({ census: null, takes: () => true });
+  assert.deepEqual(none.posted.slice().sort(), own.map((x) => x.base).sort(), 'no census named: every seat the page knows, as before');
+});
+
+test('#6149 the claim carries what the round\'s seats sign as locked: the largest amount a threshold signs, and without one it is filed and its row says it waits', async () => {
+  const s = seatRounds(), f = frame({ s });
+  const got = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '120000', session: 'ab'.repeat(32), order: 0 });
+  const SLASH = 'cd'.repeat(32), hoster = SEATS[0].hex, seats = s.list.map((x) => ({ base: x.endpoint, pubkey: x.pubkey }));
+  const run = async (amounts) => {
+    const posted = [], asked = [];
+    const fetcher = async (url, init) => {
+      const u = new URL(url), base = `${u.protocol}//${u.host}`, { r, s: seat } = s.rounds.get(base);
+      const json = (status, body) => ({ ok: status === 200, status, json: async () => body });
+      if (u.pathname === '/served-file-proofs') return json(200, { proofs: [{ node: hoster, proof: SLASH, slashed: true }] });
+      if (u.pathname === '/pocket-tickets') return json(200, pocketTicketsOfClaim(u.searchParams.get('claim'), { round: r, sign: (d) => schnorr.sign(d, seat.sk) }).body);
+      if (u.pathname === '/pocket-locked') {
+        asked.push(JSON.parse(init.body));
+        const amountMsat = amounts[seats.findIndex((x) => x.base === base)];
+        if (amountMsat === null) throw new Error('connect ECONNREFUSED');
+        const { round, player } = asked.at(-1);
+        return json(200, { ok: true, seat: seat.hex, amountMsat, sig: toHex(schnorr.sign(pocketLockedDigest({ networkId: contractV(42).networkId, round, player, amountMsat }), seat.sk)) });
+      }
+      if (u.pathname !== '/slash-claim') return json(404, {});
+      const body = JSON.parse(init.body);
+      posted.push(body);
+      return json(201, { ok: true, ...(!body.locked && { waits: 'this claim waits' }) });
+    };
+    return { ...(await claimPocketsAfterSlash({ seed: SEED, curve, seats, fetcher })), locked: posted[0].locked, asked };
+  };
+  const all = await run(Array(7).fill('100000'));
+  assert.deepEqual(all.asked[0], { round: ridHex, player: got.ticket.player });
+  assert.equal(all.locked.amountMsat, '100000');
+  assert.equal(all.claims[0].state, 'listed');
+  const stands = pocketLockedStands(all.locked, { networkId: contractV(42).networkId, round: ridHex, player: got.ticket.player, hoster, seats: SEATS.map((x) => x.pk), need: 5, verify });
+  assert.equal(stands.ok, true, stands.why);
+  const split = await run(['0', '0', '0', '0', '100000', '100000', '100000']);
+  assert.equal(split.locked, undefined, 'no amount has a threshold: the seats gather it');
+  assert.deepEqual([split.claims[0].status, split.claims[0].state], [201, 'waiting']);
+  assert.match(claimWords(split), /^1 claim waits and is not paid yet/);
+  assert.equal((await run(Array(7).fill(null))).claims[0].status, 201, 'silent seats do not stop the filing');
+});
+
+test('#6149 the page says how each claim stands, read from the seats, also when it is opened again: a claim that waits or was left out is never called paid', async () => {
+  const s = seatRounds(), f = frame({ s });
+  const got = await ask(f, 'pocket.fund', { contract: hexContract, needMsat: '120000', session: 'ab'.repeat(32), order: 0 });
+  const id = toHex(pocketTicketId(pocketTicketFromJson(got.ticket)));
+  const SLASH = 'cd'.repeat(32), hoster = SEATS[0].hex, seats = s.list.map((x) => ({ base: x.endpoint, pubkey: x.pubkey }));
+  /** A fresh page: `says(i)` the state seat i names, null where it holds no claim; `files` what its claim door answers. */
+  const open = async (says, { file = false, files = [201, { ok: true }] } = {}) => {
+    let posted = 0;
+    const fetcher = async (url) => {
+      const u = new URL(url), base = `${u.protocol}//${u.host}`, { r, s: seat } = s.rounds.get(base), i = seats.findIndex((x) => x.base === base);
+      const json = (status, body) => ({ ok: status === 200, status, json: async () => body });
+      if (u.pathname === '/served-file-proofs') return json(200, { proofs: [{ node: hoster, proof: SLASH, slashed: true }] });
+      if (u.pathname === '/pocket-tickets') return json(200, pocketTicketsOfClaim(u.searchParams.get('claim'), { round: r, sign: (d) => schnorr.sign(d, seat.sk) }).body);
+      if (u.pathname === '/slash-payout') { assert.deepEqual([u.searchParams.get('proof'), u.searchParams.get('ticket')], [SLASH, id]); return says(i) === undefined ? json(503, {}) : json(200, { claims: says(i) ? [{ ticket: id, state: says(i) }] : [] }); }
+      if (u.pathname === '/slash-claim') { posted++; return json(...files); }
+      return json(404, {});
+    };
+    const r = await claimPocketsAfterSlash({ seed: SEED, curve, seats, fetcher, file });
+    return { words: claimWords(r), state: r.claims[0].state, posted };
+  };
+  const waits = await open(() => 'waiting');
+  assert.equal(waits.posted, 0, 'opening the page files nothing');
+  assert.equal(waits.words, '1 claim waits and is not paid yet: too few seats have confirmed your ticket or what you locked with it. The seats keep asking; look here again later.');
+  assert.match((await open(() => 'left out')).words, /^1 claim was left out of the payout and not paid: too few seats had confirmed your ticket/);
+  assert.match((await open(() => 'listed')).words, /^1 claim is in the payout: paid on chain to your wallet's payout key at its turn\.$/);
+  assert.match((await open(() => null)).words, /^1 ticket\(s\) of yours at a slashed node are not claimed yet\.$/);
+  assert.equal((await open((i) => (i < 3 ? 'listed' : 'waiting'))).state, 'waiting', 'what most seats say, never the slashed node\'s word');
+  assert.equal((await open((i) => (i === 1 ? 'listed' : i === 2 ? 'left out' : undefined))).state, 'left out', 'the worse of two that are even');
+  const late = await open(() => 'left out', { file: true, files: [409, { ok: false, why: 'the claims window has ended' }] });
+  assert.match(late.words, /^1 claim was left out of the payout and not paid/, 'filed again after the close: the door\'s refusal is not what the player reads');
+  for (const r of [waits, late]) assert.doesNotMatch(r.words, /taken|paid on chain/);
+  assert.equal(claimWords({ slashes: 0, claims: [] }), 'No node is slashed for a foreign file.');
+  assert.equal(claimWords({ slashes: 1, claims: [] }), 'No open ticket of yours at a slashed node.');
+  assert.equal(claimWords({ slashes: 1, claims: [{ status: 409, why: 'that ticket does not stand' }] }), '1 claim was not taken: that ticket does not stand');
 });

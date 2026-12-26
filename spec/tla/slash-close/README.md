@@ -135,6 +135,8 @@ A second offence (`Read2`) costs a 2, b 1 and u nothing.
 - Different holders for table and closing, a census key that is reshared or lost. The key's life has no order of events of its own: it is a function of the chain at one height, the same at every node.
 - A loss with unsettled locks where signers' clients disagree at the cap: then there is no table and the hold-all follows.
 - Limits of ruling 18640: a forfeit without FINALs, off-table level 2 with too few readers, too few signers before the return height.
+- The claims of a served-file fallback. A signer first takes the claims the asker's table rests on and refuses a table that is not its own, naming the claims (`checkFallback`;
+  `../slash-disputed`, `../slash-grown`). Which tables it signed and hands out is as here: a table is kept as given only once it is signed.
 
 ## Run
 
