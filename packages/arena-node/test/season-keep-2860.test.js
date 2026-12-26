@@ -105,12 +105,18 @@ test('#3702 a seat answers GET /season-rounds from its keep at once past 5 minut
     assert.deepEqual(rounds(stale.body), rounds(first.body), 'the kept rounds');
     for (let i = 0; i < 100 && reads === 0; i++) await new Promise((r) => setTimeout(r, 50));
     assert.equal(reads, 1, 'read again behind the answer, once');
-    mock.timers.setTime(t0 + 6 * 60000 + 61000);   // past the door cache (DOOR_SLOW_CACHE_MS, 60 s), inside the new keep
-    const next = await curl(base + q);
+    // each ask past the door cache (DOOR_SLOW_CACHE_MS, 60 s); until the read has signed its rounds the kept ones are the right answer
+    let at = t0 + 6 * 60000, next;
+    for (let i = 0; i < 20; i++) {
+      mock.timers.setTime(at += 61000);
+      next = await curl(base + q);
+      if (rounds(next.body).length > rounds(first.body).length) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
     assert.equal(rounds(next.body).length, rounds(first.body).length + 1, 'the round added since is in it');
     assert.equal(reads, 1, 'no further read');
     // past SEASON_STALE_MS (30 min) nothing that old is handed on: read on the request
-    mock.timers.setTime(t0 + 6 * 60000 + 31 * 60000);
+    mock.timers.setTime(at + 31 * 60000);
     await curl(base + q);
     assert.equal(reads, 2, 'a keep over 30 minutes old is read again before the answer');
   } finally { mock.restoreAll(); mock.timers.reset(); await a.close?.(); }
