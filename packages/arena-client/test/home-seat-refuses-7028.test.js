@@ -212,10 +212,6 @@ async function stands(t, within, seats = honest(t.w)) {
   return first;
 }
 
-// every test has its own seats and its own tab and spends its time waiting for them: side by side
-describe('a home seat that does not take the entry', { concurrency: 4 }, () => {
-  // a client offers its lock for 120 s to a listed node that never takes it: with the tests over, it waits for no next turn
-  after(() => { for (const c of clients) c.sleep = () => new Promise(() => {}); });
 test('#7028 the home seat refuses, ignores or hides the entry, alone or with a second seat: it stands at the honest seats', { concurrency: true }, async (s) => {
   for (const [name, how, within] of [
     ['one refuses', ['refuses'], 1500],
@@ -417,6 +413,10 @@ test('#7028 a home seat that answers in time: each seat is posted to once, nobod
   assert.equal(t.client.base, t.w.urls[0]);
 });
 
+// the long ones, side by side: each has its own seats and its own tab, waits most of its time, and none has a tight time limit
+describe('the long waits', { concurrency: true }, () => {
+  // a client offers its lock for 120 s to a listed node that never takes it: with the tests over, it waits for no next turn
+  after(() => { for (const c of clients) c.sleep = () => new Promise(() => {}); });
 test('#7028 a slow honest home seat: the same entry goes to the others, and each is posted to once', { concurrency: true }, async (s) => {
   // 20 s is past the page's own bound for one answer (15 s): that post ends unanswered
   for (const slow of [5000, 20000]) {
