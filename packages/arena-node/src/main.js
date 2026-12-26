@@ -43,7 +43,7 @@ import { TESTNET4_DONATION_SET_KEYS } from '../../arena-protocol/src/testnet4-do
 import { openStore } from './store.js';
 import { tipHeaderView } from './tip-view.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
-import { bitcoindRpc, chainSources, blocksOver, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
+import { bitcoindRpc, chainSources, blocksOver, sharedBlocksOver, blocksReadOn, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
 import { openArenaIndex, syncArenaIndex, indexServesCensus, displayHash } from './arena-index.js';
 import { spentHoldsOf, startedIn, startsAmong } from './slash-starts.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
@@ -462,7 +462,7 @@ if (url) {
         } catch (e) { console.error(`[index] census ${censusHeight} reads whole blocks: ${e.message}`); }
       }
     }
-    return blocksOver(call, from, to, { cache: blocksKept });
+    return sharedBlocksOver(call, from, to, { cache: blocksKept });
   };
   // THE TRANSACTIONS OF A SLASH START'S SHAPE IN THE BLOCKS `from`..`to` (kanban #6134, slash-starts.js): a seat lists the starts it missed off its own chain, so no peer names one to it.
   // Out of the index where it serves a census of those heights and holds them under bitcoind's own block at `to`: it keeps every spend of a bond, so this is one query. Else out of whole
@@ -826,12 +826,10 @@ if (url) {
             // past the census lookback; ten rounds re-reading theirs on the 10 s clock finished minutes after their entry
             // closed, measured). A first new block that does not link to the held tip - a reorganised chain - reads the
             // whole view again.
-            const end = had.firstHeight + had.blocks.length - 1;
             const to = Math.min(tip, Math.max(contract.censusHeight, seen.height + contract.censusConfirmations - 1));
-            const more = to > end ? await blocksOver(call, end + 1, to, { cache: blocksKept }) : { blocks: [] };
-            const links = !more.blocks.length || toHexMain(more.blocks[0].header.subarray(4, 36)) === toHexMain(blockHashOf(had.blocks[had.blocks.length - 1].header));
-            if (!links) { views.set(key, await viewOf(contract)); return; }
-            const view = { ...had, blocks: [...had.blocks, ...more.blocks] };
+            const blocks = await blocksReadOn(call, had, to, { cache: blocksKept });
+            if (!blocks) { views.set(key, await viewOf(contract)); return; }
+            const view = { ...had, blocks };
             Object.defineProperty(view, 'shortOfBeacon', { value: tip < contract.censusHeight, enumerable: false });
             Object.defineProperty(view, 'readAtMs', { value: Date.now(), enumerable: false, writable: true });
             Object.defineProperty(view, 'tipAtRead', { value: tip, enumerable: false });

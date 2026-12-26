@@ -285,9 +285,9 @@ test('a round view that does not link is read once more with the kept hashes dro
   assert.deepEqual([once === good, reads, cache.hashes.size], [true, 1, 1]);
   // and the seat reads its rounds' views through it
   const main = (await import('node:fs')).readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  // through censusBlocks since kanban #925 step 3: the index's view where it serves, else blocksOver from censusFirstBlock with the same cache
+  // through censusBlocks since kanban #925 step 3: the index's view where it serves, else sharedBlocksOver from censusFirstBlock with the same cache
   assert.match(main, /viewWithFreshHashes\(\{ read: \(\) => censusBlocks\(contract\.networkId, contract\.censusHeight, to\), cache: blocksKept \}\)/);
-  assert.match(main, /return blocksOver\(call, from, to, \{ cache: blocksKept \}\);/);
+  assert.match(main, /return sharedBlocksOver\(call, from, to, \{ cache: blocksKept \}\);/);
 });
 
 // THE SERIES WRITER BACKS OFF A REFUSED ASSIGNMENT (kanban #576): a refusal that cost a census waits a minute; a view not read yet,
