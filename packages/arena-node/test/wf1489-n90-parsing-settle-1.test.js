@@ -51,7 +51,8 @@ test('one seat posts the honest first plan with attempt 1 on every row: no seat 
   try {
     await lockAndPlay(w, WALKER, { noMarks: true });
     await closeRound(w);
-    const st = await untilSettled(w, 60000);
+    // asked of the seat that settles: two of the three seats are enough, and a third that signs FINAL late hears of it only from a chain, which this test has none of (kanban #7692)
+    const st = await untilSettled({ ...w, a: asker }, 60000);
     let sends = [];
     for (const stop = Date.now() + 30000; Date.now() < stop; await wait(250)) {
       sends = asker.round.sendPlansOf(w.rid).filter((r) => r.donation);

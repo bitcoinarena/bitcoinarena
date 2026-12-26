@@ -27,7 +27,8 @@ const COPIES = 3000;
 
 test('a45-refute-22-s3-1: one guardian peer\'s padded /leaderboard-winners evidence costs at most one verify per (account, seat)', async () => {
   let calls = 0;
-  const verify = (s, m, k) => { calls++; if (s[0] === 0xee) return false; return schnorr.verify(s, m, k); };
+  // every byte is looked at: one real signature in 256 starts with ee too, and the round's five need all their seats (kanban #7692)
+  const verify = (s, m, k) => { calls++; if (s.every((b) => b === 0xee)) return false; return schnorr.verify(s, m, k); };
   const db = openStore(':memory:');
   const book = createWinnersBook({ db, paramsOf: async () => ({ ok: true, ...SEASON }), collect: async () => answersOf([R1]),
     seatsOf: DRAW, verify, now: () => SEASON.toMs + FREEZE_GRACE_MS });
