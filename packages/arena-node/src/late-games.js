@@ -115,9 +115,9 @@ export function lateGames({ hosted, installed = [], verify, check = checkApart, 
 /**
  * Asked after each of `pauses`, then after the last one again for as long as the reason is time. `wait(ms)` answers false once the
  * node is closing. `advertised()` answers the ids the node's advertisement says it hosts: a line names those it does not. `ended(id)` hears
- * each game that is not asked again.
+ * each game that is not asked again, `roundDone()` the end of each round of asks.
  */
-export async function askAgain(games, { wait, log = (l) => console.log(l), pauses = LATE_PAUSES_MS, gapMs = LATE_GAP_MS, advertised = () => new Set(), ended = () => {} }) {
+export async function askAgain(games, { wait, log = (l) => console.log(l), pauses = LATE_PAUSES_MS, gapMs = LATE_GAP_MS, advertised = () => new Set(), ended = () => {}, roundDone = () => {} }) {
   const missing = (list) => {
     const ids = advertised(), named = list.filter((g) => ids.has(g.id));
     return named.length ? `; this node's advertisement names ${named.map(label).join(', ')}, which it does not host` : '';
@@ -142,6 +142,7 @@ export async function askAgain(games, { wait, log = (l) => console.log(l), pause
     const waiting = new Set(still.map((g) => g.id));
     for (const g of off) if (!waiting.has(g.id)) ended(g.id);
     off = still;
+    roundDone();
   }
   log('[games] all asked: none is waiting');
 }

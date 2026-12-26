@@ -2265,7 +2265,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try { entry = hostedPlugins([reg], { donors: [...hosted.values()] }).get(game); } catch (e) { return { ok: false, status: 422, why: `kept, but it cannot be hosted: ${e.message}` }; }
     hosted.set(game, entry);
     noteNextblockGames(new Map([[game, entry]]));   // kanban #2991
-    if (lateAsked.has(game)) takeUpHosted(entry);   // kanban #7586: off for time until now
+    if (lateAsked.has(game)) { takeUpHosted(entry); walkLateGames(); }   // kanban #7586: off for time until now
     if (replaces !== null) superseded.set(replaces, game);
     console.log(`[plugins] ${replaces ? `updated ${replaces.slice(0, 16)} to` : 'installed'} ${v.name} v${v.version} (${game.slice(0, 16)}) from ${from}: running now`);
     return { ...v, ok: true, game, from, installedAt: at, running: true, replaces };
@@ -7869,7 +7869,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   // A READ THAT THROWS ENDS NO WALK (kanban #6881): the round it threw at is looked at again, the others go on, and a walk whose list itself did
   // not read through is walked again without the rounds already decided - each time after twice the wait, up to an hour.
-  // `only` (kanban #7586): the same walk again for the rounds of one game, hosted after the start; it keeps no start mark
+  // `only` (kanban #7586): the same walk again for the rounds of these games (a set of ids), hosted after the start; it keeps no start mark
   const resumeWalk = async (only = null) => {
     const picked = [], lapsed = [];
     let again = [];   // { rid, key }: a read threw at them
@@ -7917,7 +7917,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       return true;
     };
     const look = async (rid, key, undecided) => {
-      if (only) { const c = round.contractOf(rid); if (!c || !(c.gameId instanceof Uint8Array) || toHex(c.gameId) !== only) return; }
+      if (only) { const c = round.contractOf(rid); if (!c || !(c.gameId instanceof Uint8Array) || !only.has(toHex(c.gameId))) return; }
       if (!round.signerNodes(rid).some((s) => toHex(s) === self)) return;
       const held = round.entriesOf(rid);
       const short = held.filter(({ entryId }) => !voidStands(rid, entryId) && !round.noQuorum(entryId)
@@ -7979,7 +7979,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         await lookAt(rounds);
         if (whole) return;
         whole = await lookAt(unseen());
-        console.log(`[close] the ${only ? 'late game' : "start"}'s walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked, ${lapsed.length} lapsed${again.length ? `, ${again.length} to look at again` : ''}${whole ? '' : shuttingDown ? ', stopped by the shutdown' : ', not to its end: walked again'}`);
+        console.log(`[close] the ${only ? 'late games\'' : "start's"} walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked, ${lapsed.length} lapsed${again.length ? `, ${again.length} to look at again` : ''}${whole ? '' : shuttingDown ? ', stopped by the shutdown' : ', not to its end: walked again'}`);
         if (!whole) return;
         if (only) return;
         const closedBefore = Math.max(kept ? kept.closedBefore : 0, walkStart - RESUME_LAG_MS);
@@ -22301,9 +22301,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   http.requestTimeout = REQUEST_MS; http.headersTimeout = Math.min(http.headersTimeout || 60000, REQUEST_MS);
   // A GAME HOSTED AFTER THE START (kanban #7586): what this seat remembers about a round or a series may have been decided with the
   // game absent. Each such memory is forgotten, or its work run again, here and nowhere else.
-  const takeUpLateGame = async (g) => {
+  const walkDue = new Set();   // the games taken up whose ended rounds are still to be walked
+  const takeUpLateGame = (g) => {
     if (shuttingDown) return;
     const hex = toHex(g.gameId);
+    walkDue.add(hex);
     lateAsked.delete(hex);
     noteNextblockGames(new Map([[hex, g]])); keepReplayCores([g]);
     round.forgetGameAnswers();
@@ -22325,10 +22327,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!got.ok) console.error(`[series] a grid from the grid file refused: ${got.why}`);
     }
     if (writers.length) { startSeriesTimer(); if (writeSeriesNow) setImmediate(writeSeriesNow); }
-    await resumingCloses;
-    await resumeWalk(hex);
   };
-  const takeUpHosted = (g) => { takeUpLateGame(g).catch((e) => console.error(`[games] ${toHex(g.gameId).slice(0, 16)} hosted, but not all was taken up: ${e.message}`)); };
+  // one walk reads every closed round, so the games of one round of asks share it
+  const walkLateGames = () => resumingCloses.then(() => {
+    const games = new Set([...walkDue].filter((id) => hosted.has(id)));
+    walkDue.clear();
+    return games.size && !shuttingDown ? resumeWalk(games) : null;
+  }).catch((e) => console.error(`[close] the late games' walk: ${e.message}`));
+  const takeUpHosted = (g) => { try { takeUpLateGame(g); } catch (e) { console.error(`[games] ${toHex(g.gameId).slice(0, 16)} hosted, but not all was taken up: ${e.message}`); } };
   const late = lateGames({ hosted, installed: lateInstalled, verify: verifyEd25519, onHosted: takeUpHosted });
   const pause = (ms) => new Promise((ok) => { lateAskTimer = setTimeout(() => ok(!shuttingDown), ms); lateAskTimer.unref(); });
   // as handed at start, and as the newest census read says
@@ -22337,7 +22343,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const read = ((cn && cn.entries) || []).filter((e) => e && e.pubkey && e.advert && toHex(e.pubkey) === me).map((e) => e.advert);
     return new Set([ownAdvert, ...read].flatMap((a) => (a && a.hostedGames) || []).map((x) => (typeof x === 'string' ? x : toHex(x))));
   };
-  if (late.length) askAgain(late, { wait: lateWait || pause, advertised: advertisedGames, ended: (id) => lateAsked.delete(id) }).catch((e) => console.error(`[games] asking again: ${e.message}`));
+  if (late.length) askAgain(late, { wait: lateWait || pause, advertised: advertisedGames, ended: (id) => lateAsked.delete(id), roundDone: walkLateGames }).catch((e) => console.error(`[games] asking again: ${e.message}`));
   return new Promise((resolve) => {
     http.listen(port, host, () => { dutyAttach(); resolve({
       http, wss, round, host, verifier, ghosts, roster, stakeSecrets, lockSets,

@@ -53,4 +53,5 @@ Run on 2026-12-26 with TLC 1.7.4: all eleven as the table says, none at a cap; t
 - The pauses, and several late games: they are asked one after the other.
 - Two starts on one plugins directory: a seat's store is held by one process.
 - A checking thread that ends without an answer: it is asked again like one out of time.
-- The take-up itself, which walks the ended rounds: `resumeWalk` is the start's own walk.
+- The take-up itself. The walk over the ended rounds (`resumeWalk`, the start's own) runs once after each round of asks, for the games
+  hosted in it that are still hosted.
