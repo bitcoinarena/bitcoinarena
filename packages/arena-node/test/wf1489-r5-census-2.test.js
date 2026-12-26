@@ -160,7 +160,7 @@ test('wf1489 r5 census-1: one seat repeating a bond in upper-case hex does not r
   };
   const nodes = ['https://bad.example', 'https://seat-a.example', 'https://seat-b.example', 'https://seat-c.example'];
   const anchorAt = { hash: blockHashOf(headersOf(view)[0]), height: view.firstHeight };
-  const got = await clientCommittee(toHex(rid), contract, nodes, { curve: pageCurve, fetcher, anchorAt, compare: false });
+  const got = await clientCommittee(toHex(rid), contract, nodes, { curve: pageCurve, fetcher, anchorAt, compare: false, order: (x) => x });
   console.log('  MEASURED r5 census-1:', JSON.stringify({ ok: got.ok, why: got.why || null, censusRefused: got.censusRefused || null }));
   assert.equal(got.ok, true, `one seat's duplicated bond refused the round for the client: ${got.why}`);
   assert.deepEqual(keys(got.committees.settlement), keys(roster.committeeFor(rid, 'settlement').committee.map((e) => e.pubkey)));
