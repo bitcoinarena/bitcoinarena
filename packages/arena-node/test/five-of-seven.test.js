@@ -80,6 +80,7 @@ test('5 of 7, a stake lock, path 2: signer nodes 0-3 record ENTRY_VOID, then a l
     const run = await joinWithTwoFirstMarks(w, 'lock');
     const voidedFirst = await voidAtZeroToThree(w, run);
     await w.back(4);
+    for (let t = Date.now(); Date.now() - t < 10000 && !w.signerNodes[4].round.entryVoid(run.eid); await wait(200));   // it reads the full receipts from 0-3 before they go down
     await w.down(0, 1, 2, 3);                                                   // signer node 4 alone: its forward goes nowhere
     const said4 = [];
     for (const m of run.late) said4.push(answer(await say(w.signerNodes[4].port, m)));
