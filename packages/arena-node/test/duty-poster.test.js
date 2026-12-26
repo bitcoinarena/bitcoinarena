@@ -19,7 +19,7 @@ import { dutyDrawOrder, dutyMarkerOutput, backupMarkerOutput, dayStartMs, itemTa
 import { serializeUnsigned } from '../src/fund-at-rate.js';
 import { createDayDuty, createGridBase } from '../src/duty-day.js';
 import { walletVerdict, dutySetting, planFederations, posterOf, dayTemplate, DUTY_TEMPLATE, RPS_TICKS, esploraSender } from '../src/duty-poster.js';
-import { catalogOf, dayGrid, GRID } from '../src/duty-guard.js';
+import { catalogOf, dayGrid, drawCount, GRID } from '../src/duty-guard.js';
 
 const H = 3600000, MIN = 60000;
 const DAY = 20753;                                   // 2026-10-27: its duty posts the rounds of 10-28
@@ -662,6 +662,10 @@ test('#7678 the day\'s own grid listed by no seat 1 h before it: an emergency gr
   // an emergency grid of the newer version stands beside it, first in the chain: the day's own is still the primary's
   const both = await versionWorld({ nowMs, grids: [[markerTx('nextblock-day-emergency', S17), T0 + 10 * MIN], [markerTx('nextblock-day', S16), T0 + 20 * MIN]] }).run();
   assert.deepEqual(both.built, [V16], JSON.stringify(both.day));
+  // so it is when every seat lists the newer one's rounds, not drawn
+  const outvoted = await versionWorld({ nowMs, grids: [[markerTx('nextblock-day-emergency', S17), T0 + 10 * MIN], [markerTx('nextblock-day', S16), T0 + 20 * MIN]],
+    rounds: () => comingRows(V17, nowMs, (id, ms) => ({ ...drawnRow(id, ms), committee: { drawn: false, why: 'no committee' } })) }).run();
+  assert.deepEqual(outvoted.built, [V16], JSON.stringify(outvoted.day));
   // and this node's own dead posting names the version too
   const dir = mkdtempSync(join(tmpdir(), 'duty-'));
   keptPosting(dir, { slot: DAY, txid: 'c1'.repeat(32), gameId: V16, version: 16, committeeMs: NEXT - 12 * H, firstStartMs: NEXT });
@@ -829,4 +833,9 @@ test('#7678 of two primaries of a day the one in the earlier block names its ver
   assert.deepEqual((await two(S17, S16)).built, [V17]);
   const at = (height, gameId) => ({ kind: GRID.PRIMARY, gameId, height });
   assert.equal(dayGrid([at(null, V17), at(9, V16)]).gameId, V16);
+});
+
+test('#7678 a seat\'s rows are found whatever the case of their game id, and a round that starts as the day ends is not the day\'s', () => {
+  const of = (id, ms) => drawCount([{ rounds: [drawnRow(id, ms)] }], { gameId: 'ab'.repeat(32), fromMs: NEXT, toMs: NEXT + 24 * H }).of;
+  assert.deepEqual([of('AB'.repeat(32), NEXT), of('ab'.repeat(32), NEXT + 24 * H - 1), of('ab'.repeat(32), NEXT + 24 * H)], [1, 1, 0]);
 });
