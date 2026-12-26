@@ -15,10 +15,10 @@ const madeUp = () => randomBytes(32).toString('hex');
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** A seat whose plan reads the round's facts, then works for `ms`, as the real one does. `facts.locks` 0: the plan refuses. */
-function seat(facts, { anyFed = false, ms = 10 } = {}) {
+function seat(facts, { anyFed = false, ms = 10, doorRunMostMs = undefined } = {}) {
   const round = { ...moneyWriters(), get: () => null, lockSettlement: () => null, fedLockSettlementsOf: () => [] };
   const s = new LockSettlement(round, { curve, random: (n) => new Uint8Array(randomBytes(n)), dkg: {}, stakeSecrets: { open: async () => ({ ok: true, preimage: new Uint8Array(32).fill(1) }) },
-    port: { settle: async (a) => { seen.builds++; if (facts.buildMs) await pause(facts.buildMs); return { message: 'cc'.repeat(32), txid: String(a.nonce[0]).padStart(2, '0').repeat(32) }; } }, now: () => Date.now() });
+    port: { settle: async (a) => { seen.builds++; if (facts.hangs) await facts.hangs; if (facts.buildMs) await pause(facts.buildMs); return { message: 'cc'.repeat(32), txid: String(a.nonce[0]).padStart(2, '0').repeat(32) }; } }, now: () => Date.now(), doorRunMostMs });
   const seen = { plans: 0, working: 0, most: 0, workedMs: 0, builds: 0 };
   s.planOf = async () => {
     const locks = facts.locks, began = performance.now();
@@ -106,5 +106,32 @@ for (const [what, opts, anyFed] of [['the round', {}, false], ['a federation of 
     while (performance.now() < until) { asks.push(s.commit(RID, opts)); await pause(5); }
     for (const r of await Promise.all(asks)) assert.equal(r.ok, true, r.why);
     assert.ok(seen.builds <= 2, `${seen.builds} builds`);
+  });
+}
+
+for (const [what, opts, anyFed] of [['the round', {}, false], ['a federation of it', { federation: REAL }, true]]) {
+  const txidThen = (s, ask) => ask.then((m) => (m.ok ? [...s.built.values()].at(-1).txid : m.why));
+  test(`#3939 a run for ${what} that never ends holds the asks behind it no longer than its bound, and what it keeps when it ends late does not stand`, async () => {
+    let answer;
+    const facts = { locks: 1, hangs: new Promise((go) => { answer = go; }) }, { s, seen } = seat(facts, { anyFed, doorRunMostMs: 200 });
+    const hung = s.commit(RID, opts);
+    while (!seen.builds) await pause(1);
+    Object.assign(facts, { hangs: null, locks: 2 });
+    const began = performance.now();
+    assert.equal(await txidThen(s, s.commit(RID, opts)), ofLocks(2));
+    assert.ok(performance.now() - began < 2500, `${Math.round(performance.now() - began)} ms`);
+    answer();
+    assert.equal((await hung).ok, true, 'who asked first gets his answer when it comes');
+    await pause(5);
+    assert.equal(await txidThen(s, s.commit(RID, opts)), ofLocks(2));
+  });
+  test(`#3939 an ask for ${what} that comes while others wait for a newer build waits for it with them`, async () => {
+    const facts = { locks: 1, buildMs: 30 }, { s, seen } = seat(facts, { anyFed });
+    const stranger = s.commit(RID, opts);
+    while (!seen.builds) await pause(1);
+    facts.locks = 2;
+    const second = txidThen(s, s.commit(RID, opts));
+    await stranger;
+    assert.deepEqual([await txidThen(s, s.commit(RID, opts)), await second, seen.builds], [ofLocks(2), ofLocks(2), 2]);
   });
 }

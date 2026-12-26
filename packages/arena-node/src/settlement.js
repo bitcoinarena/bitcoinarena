@@ -259,6 +259,8 @@ const LATE_SENDERS_MAX = 4096;
 const BUILT_MAX = 4096;
 // how long a door's build rests at most after a run (kanban #3939)
 const DOOR_REST_MOST_MS = 1000;
+/** And how long the asks behind a run wait for its end: a run whose federation never answers holds nobody longer, and an honest seat's ask (PEER_ASK_MS) still comes through. */
+const DOOR_RUN_MOST_MS = 15000;
 class BoundedMap extends Map {
   constructor(max) { super(); this.max = max; }
   set(k, v) { if (this.has(k)) this.delete(k); super.set(k, v); if (this.size > this.max) this.delete(this.keys().next().value); return this; }
@@ -392,7 +394,7 @@ export class LockSettlement {
   constructor(round, { dkg, port, curve, random, stakeSecrets, peersFor = () => [], fetcher = (u, o) => fetch(u, o),
     signerNodesFor = (rid, contract) => ({ gameVerify: contract.nodes, settlement: contract.nodes }), winnings = null,
     turnClock = null, donationSetFor = null, donationTargetFor = null, orderBook = null, now = () => Date.now(), conflictsFor = null,
-    reserveKeyFor = null, auditedRoundOf = () => false, payeesFor = null, feesFor = null, peerKeyOf = () => null, peerAskMs = PEER_ASK_MS, peerReadMs = PEER_READ_MS, peerGraceMs = PEER_GRACE_MS, lockSetContested = null, pickResync = null, askPointOf = undefined, finalityOf = resultFinality, settledOf = settledResult, publicationPull = null } = {}) {
+    reserveKeyFor = null, auditedRoundOf = () => false, payeesFor = null, feesFor = null, peerKeyOf = () => null, peerAskMs = PEER_ASK_MS, peerReadMs = PEER_READ_MS, peerGraceMs = PEER_GRACE_MS, lockSetContested = null, pickResync = null, askPointOf = undefined, finalityOf = resultFinality, settledOf = settledResult, publicationPull = null, doorRunMostMs = DOOR_RUN_MOST_MS } = {}) {
     requireWriters(round, 'LockSettlement', SETTLEMENT_WRITERS);
     this.round = round;
     // WHERE A NETWORK'S SETTLEMENT_ASK_HEIGHT LIES (kanban #1075): constants.js settlementAskPoint; a harness's own to read a round below it
@@ -409,6 +411,7 @@ export class LockSettlement {
     this.pickResync = pickResync;
     // HOW LONG A SEAT IS WAITED FOR (peer-ask.js, kanban #1061)
     this.peerAskMs = peerAskMs;
+    this.doorRunMostMs = doorRunMostMs;
     this.peerReadMs = peerReadMs;
     this.peerGraceMs = peerGraceMs;
     // WHOSE DOOR A BASE IS (§5A.3 "Stalled in its rounds"): `peerKeyOf(rid, base)` a seat's node key, hex, or null. A refusal is not signed, so the address says who refused
@@ -612,7 +615,10 @@ export class LockSettlement {
     line.next ||= line.free.then(() => {
       line.next = null;
       const began = performance.now(), going = Promise.resolve().then(run);
-      line.free = going.then(() => {}, () => {}).then(() => new Promise((go) => { setTimeout(go, Math.min(DOOR_REST_MOST_MS, 4 * (performance.now() - began))); }));
+      let timer, late = false;
+      const ended = going.then(() => {}, () => {}).then(() => { if (late) this.built.delete(name); });   // what it kept may be older than a later run's
+      const most = new Promise((go) => { timer = setTimeout(() => { late = true; go(); }, this.doorRunMostMs); });
+      line.free = Promise.race([ended, most]).then(() => { clearTimeout(timer); return new Promise((go) => { setTimeout(go, Math.min(DOOR_REST_MOST_MS, 4 * (performance.now() - began))); }); });
       line.free.then(() => { if (!line.next) this.#nextRuns.delete(name); });
       return going;
     });
@@ -620,13 +626,14 @@ export class LockSettlement {
   }
 
   /**
-   * What a door builds of a round's settlement, or of its part in the federation the asker names. A build this seat keeps answers at once; one
-   * that the run before kept while the asker waited may be older than his ask, so his run builds again.
+   * What a door builds of a round's settlement, or of its part in the federation the asker names. A build this seat keeps answers at once, unless
+   * somebody waits for a newer one; one that the run before kept while the asker waited may be older than his ask, so his run builds again.
    */
   async #doorBuild(roundIdBytes, federation) {
     const rid = toHex(roundIdBytes), fid = federation && String(federation).toLowerCase();
-    if (!fid) return this.built.has(rid) ? this.message(roundIdBytes) : this.#shareNext(rid, () => this.message(roundIdBytes, { again: true }));
-    if (this.built.has(`${rid}:fed:${fid}`)) return this.fedMessage(roundIdBytes, fid);
+    const stands = (name) => this.built.has(name) && !this.#nextRuns.get(name)?.next;
+    if (!fid) return stands(rid) ? this.message(roundIdBytes) : this.#shareNext(rid, () => this.message(roundIdBytes, { again: true }));
+    if (stands(`${rid}:fed:${fid}`)) return this.fedMessage(roundIdBytes, fid);
     // a federation the round moves nothing in never gets a run of its own: the asker names what he likes
     const held = await this.#shareNext(`${rid}:feds`, async () => {
       await this.#pullPublication(roundIdBytes);
