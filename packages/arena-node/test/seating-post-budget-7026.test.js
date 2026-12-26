@@ -3,6 +3,9 @@
 // POST /seating judges every certificate it has not refused before (kanban #7026). A served seat: 60 refused from one caller address in a minute, then 429.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, renameSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
@@ -23,6 +26,11 @@ import { Roster } from '../src/roster.js';
 import { bondSetFor } from '../src/curve.js';
 import { bondFor } from './curve.js';
 import { HOSTED } from './plugins/hosted.js';
+import { packageOf, installPackage, loadInstalled } from '../src/plugin-package.js';
+import { verifyEd25519 } from '../src/ed25519.js';
+import { testGame } from './plugins/sign.js';
+import { TALLY, TALLY_CORE_HASH, TALLY_CONFIG_HASH } from './plugins/tally/index.js';
+import { TALLY_RUN_TICKS } from './plugins/tally/core.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const HEIGHT = 900000, TIP = HEIGHT + 10, FROM = HEIGHT - 20;
@@ -47,20 +55,27 @@ const contractFor = (nodes, censusRoot) => ({
   rankNumerator: 3, rankDenominator: 4, nodes,
 });
 
-test('#7026: POST /seating checks 60 refused certificates a minute for one caller address, then answers 429; another address is still judged', async () => {
+/** A round (`change`: its own contract fields) that a seat, whose store is `db`, and one other node are drawn for. */
+async function drawnRound(change = {}) {
+  const mk = (nodes, root) => ({ ...contractFor(nodes, root), ...change });
   const first = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true });
   const keys = [first.round.pubkey, b32(9)];
   const bonds = keys.map(bondOf);
   const view = chainWith(bonds);
   const byTxid = new Map(view.blocks.flatMap((b) => b.transactions).map((raw) => [toHex(parseTransaction(raw).txid), raw]));
-  const census = deriveCensus(view, { contract: decodeRoundContract(encodeRoundContract(contractFor(keys, b32(2)))), bond: bondSetFor('regtest'),
+  const census = deriveCensus(view, { contract: decodeRoundContract(encodeRoundContract(mk(keys, b32(2)))), bond: bondSetFor('regtest'),
     resolve: (e) => { const raw = byTxid.get(toHex(e.txid)); return raw ? { transaction: raw } : null; } });
   assert.equal(census.ok, true, census.why);
-  const c = contractFor(keys, census.root), published = chainWith(bonds, c);
+  const c = mk(keys, census.root), published = chainWith(bonds, c);
   const named = beaconFromChain(c, { headers: published.blocks.map((b) => b.header), firstHeight: published.firstHeight });
   const chain = { chainFor: () => published, randomnessFor: () => ({ hash: named.hash, height: named.height, timeMs: named.timeMs }) };
   const db = first.round.db;
   await first.close();
+  return { c, chain, db };
+}
+
+test('#7026: POST /seating checks 60 refused certificates a minute for one caller address, then answers 429; another address is still judged', async () => {
+  const { c, chain, db } = await drawnRound();
   const seat = await serve(db, { plugins: HOSTED, port: 0, funded: () => true, seatingOn: true, ...chain });
   try {
     const rid = seat.round.open(c);
@@ -74,5 +89,38 @@ test('#7026: POST /seating checks 60 refused certificates a minute for one calle
     assert.equal((await post(61))[0], 429);
     // behind this seat's own proxy, the caller is the address it names
     assert.equal((await post(62, { 'x-forwarded-for': '203.0.113.9' }))[0], 409);
+  } finally { await seat.close(); }
+});
+
+// PRESENT says that a drawn seat serves the round. One whose game is off for time serves none of its rounds: with a PRESENT it takes a place
+// that a reserve could fill (ruling #2781 (c)).
+for (const later of ['hosted', 'refused for good']) test(`#7586: a seat signs no PRESENT for a round of its advertised game while that is off for time; later ${later}`, { timeout: 60000 }, async () => {
+  const game = testGame({ name: 'other', cores: TALLY.cores, runTicksMax: TALLY_RUN_TICKS });
+  const dir = mkdtempSync(join(tmpdir(), 'w7586-present-'));
+  installPackage(dir, packageOf(game), toHex(game.gameId));
+  const { refused } = await loadInstalled(dir, { verify: verifyEd25519, trial: () => ({ ok: false, outOfTime: true, cases: 0, why: 'the trial did not finish within 1500 ms' }) });
+  const start = BigInt(Date.now() + 150000);
+  const { c, chain, db } = await drawnRound({ gameId: game.gameId, simCoreHash: TALLY_CORE_HASH, configHash: TALLY_CONFIG_HASH, blockTicks: TALLY_RUN_TICKS, startTimeMs: start, entryCloseMs: start - 30000n });
+  // the round is stored while the game is hosted, as before a restart
+  const before = await serve(db, { plugins: [...HOSTED, game], port: 0, funded: () => true, ...chain });
+  const rid = before.round.open(c);
+  await before.close();
+  let open;
+  const gate = new Promise((ok) => { open = ok; });
+  const seat = await serve(db, { plugins: HOSTED, pluginsDir: dir, lateInstalled: refused, lateWait: () => gate, ownAdvert: { hostedGames: [game.gameId] },
+    port: 0, funded: () => true, seatingOn: true, ...chain });
+  const presents = async (ms) => {
+    const until = Date.now() + ms;
+    for (;;) {
+      const roles = seat.round.db.prepare('SELECT role FROM seat_presents WHERE round_id = ? AND node = ?').all(Buffer.from(rid), toHex(seat.round.pubkey)).map((r) => r.role);
+      if (roles.length || Date.now() > until) return roles;
+      await new Promise((ok) => setTimeout(ok, 50));
+    }
+  };
+  try {
+    assert.deepEqual(await presents(4000), [], 'the game is off');
+    if (later !== 'hosted') renameSync(join(dir, toHex(game.gameId)), join(dir, '.removed'));
+    open(true);
+    assert.deepEqual(await presents(later === 'hosted' ? 20000 : 4000), later === 'hosted' ? ['settlement'] : []);
   } finally { await seat.close(); }
 });

@@ -7978,7 +7978,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         await lookAt(rounds);
         if (whole) return;
         whole = await lookAt(unseen());
-        console.log(`[close] the ${only ? 'late games\'' : "start's"} walk read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked, ${lapsed.length} lapsed${again.length ? `, ${again.length} to look at again` : ''}${whole ? '' : shuttingDown ? ', stopped by the shutdown' : ', not to its end: walked again'}`);
+        console.log(`[close] ${only ? `the walk for ${only.size} late game(s)` : "the start's walk"} read ${read} closed round(s) in ${((Date.now() - walkWall) / 1000).toFixed(1)} s${kept ? ' (from its kept mark)' : ''}, ${picked.length} picked, ${lapsed.length} lapsed${again.length ? `, ${again.length} to look at again` : ''}${whole ? '' : shuttingDown ? ', stopped by the shutdown' : ', not to its end: walked again'}`);
         if (!whole) return;
         if (only) return;
         const closedBefore = Math.max(kept ? kept.closedBefore : 0, walkStart - RESUME_LAG_MS);

@@ -201,7 +201,7 @@ test('#7586: the auditors ask again for the rounds this seat held while their ga
   try { ids = [late, replayed, control].map((c) => toHex(first.round.open(c))); } finally { await first.close(); }
   const g = gate();
   const walks = [], said = console.log;
-  console.log = (l, ...more) => { if (/late games' walk read/.test(l)) walks.push(l); said(l, ...more); };
+  console.log = (l, ...more) => { const walk = /the walk for (\d+) late game/.exec(l); if (walk) walks.push(Number(walk[1])); said(l, ...more); };
   const node = await start([other], { pluginsDir: dir, lateInstalled: refused, lateWait: g.lateWait });
   try {
     await until('a pass of the head-to-head auditor without the games', () => asked.has(ids[2]));
@@ -211,8 +211,7 @@ test('#7586: the auditors ask again for the rounds this seat held while their ga
     await until('the head-to-head round asked for', () => asked.has(ids[0]), 100);
     await until('the replayed round asked for', () => asked.has(ids[1]), 100);
     await until('the closed rounds walked', () => walks.length > 0);
-    await new Promise((ok) => setTimeout(ok, 500));
-    assert.equal(walks.length, 1, 'two games hosted in one round of asks share a walk');
+    assert.deepEqual(walks, [2], 'two games hosted in one round of asks share a walk');
   } finally { console.log = said; await node.close(); }
 });
 

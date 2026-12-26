@@ -21,6 +21,25 @@ import { TALLY_CORE, TALLY_CONFIG_HASH } from './plugins/tally/index.js';
 import { TALLY_RUN_TICKS } from './plugins/tally/core.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
+// this process's own children, by their state ('Z': ended, and nobody took its exit)
+const children = () => readdirSync('/proc').filter((p) => /^\d+$/.test(p)).map((p) => {
+  try { const [state, parent] = readFileSync(`/proc/${p}/stat`, 'utf8').split(') ')[1].split(' '); return Number(parent) === process.pid ? state : null; } catch { return null; }
+}).filter(Boolean);
+
+// first in this file: the seats of the tests below load cores of their own
+test('#7586: a late check leaves no dead process behind', { skip: process.platform === 'linux' ? false : 'reads /proc' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'w7586-start-'));
+  installPackage(dir, packageOf(RPS), toHex(RPS.gameId));
+  assert.deepEqual(children(), []);
+  let most = 0;
+  const watch = setInterval(() => { most = Math.max(most, children().length); }, 5);
+  for (let i = 0; i < 3; i++) assert.deepEqual(await checkApart({ dir: join(dir, toHex(RPS.gameId)), id: toHex(RPS.gameId), parents: [] }), { ok: true });
+  clearInterval(watch);
+  assert.ok(most > 0, 'the check ran its core in a process of its own');
+  while (children().some((state) => state !== 'Z')) await new Promise((ok) => setTimeout(ok, 20));
+  assert.deepEqual(children(), []);
+});
+
 // The launcher's registration and an installed version on the same core and config hash: the config's object is only in the launcher's,
 // a package carries its hash alone (kanban #3371)
 const CONFIG_HEX = toHex(TALLY_CONFIG_HASH);
@@ -63,17 +82,4 @@ test('#7586: a game the owner installs has the config of a launcher\'s registrat
     assert.equal(r.status, 200, await r.text());
     assert.deepEqual(configOf(node.round.plugins), CONFIG);
   } finally { await node.close(); await from.close(); }
-});
-
-const deadChildren = () => readdirSync('/proc').filter((p) => /^\d+$/.test(p)).filter((p) => {
-  try { const [state, parent] = readFileSync(`/proc/${p}/stat`, 'utf8').split(') ')[1].split(' '); return state === 'Z' && Number(parent) === process.pid; } catch { return false; }
-}).length;
-
-test('#7586: a late check leaves no dead process behind', { skip: process.platform === 'linux' ? false : 'reads /proc' }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'w7586-start-'));
-  installPackage(dir, packageOf(RPS), toHex(RPS.gameId));
-  const before = deadChildren();
-  for (let i = 0; i < 3; i++) assert.deepEqual(await checkApart({ dir: join(dir, toHex(RPS.gameId)), id: toHex(RPS.gameId), parents: [] }), { ok: true });
-  await new Promise((ok) => setTimeout(ok, 500));
-  assert.equal(deadChildren() - before, 0);
 });
