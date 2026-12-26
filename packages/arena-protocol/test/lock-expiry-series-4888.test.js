@@ -3,7 +3,7 @@
 // A ROUND OF A DAY'S GRID SERIES NAMES ITS GRID'S LOCK SPAN (kanban #4888, the owner 2026-12-13: Up/Down v28 round f46b1cc1 - round 17 of the
 // day, committee 03:54:57Z, entry close 10:30Z - named 1241 blocks; its own life needs 446, and the #4668 cap took at most 892, so every
 // early round of the day refused every entry). grid-build.js sizes the whole grid by its last round; a series round may name up to a day of
-// rounds past its committee time - and no more (the #4668 freeze stays refused).
+// rounds past its committee time. That it may name no more is tested in lock-expiry-series-5866.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { stakeExpiryFits, marketExpiryBlocks } from '../src/lock-expiry.js';

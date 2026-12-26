@@ -2,11 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE §23.5 FEE'S HOLD STORE IS GONE FROM THE NODE (RULED 2026-09-25: "the same dead hold-invoice record as the
 // hold-store cut. It does not stay so an old round can decode. Delete it.").
-//
-// MEASURED before this test (2026-09-25): round.js defined putFeeHold, feeHold and feeHoldsOf over a `fee_holds` table
-// every new store created, and nothing in src/, test/ or tools/ called any of the three. There was no drop helper.
-// funding.js's node.holds(roundId) is NOT this store - it is server.js's fundingView, which reads the rounds table - and
-// stays.
+// A store from before keeps its table and its row.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -16,12 +12,9 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { openStore } from '../src/store.js';
 
-const HERE = new URL('../', import.meta.url).pathname;
-const PACKAGES = new URL('../../', import.meta.url).pathname;
-const SELF = new URL(import.meta.url).pathname;
 const tablesOf = (db) => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
 
-test('3. a store from before keeps its fee_holds table and its row, unread and unrewritten', () => {
+test('a store from before keeps its fee_holds table and its row, unread and unrewritten', () => {
   const dir = mkdtempSync(join(tmpdir(), 'fee-holds-old-'));
   try {
     const path = join(dir, 'old.sqlite');
@@ -37,7 +30,3 @@ test('3. a store from before keeps its fee_holds table and its row, unread and u
     assert.equal(rows, 1, 'a store from before lost its fee_holds table or its row');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
-
-// OUTSIDE CALLERS ONLY (RULED 2026-09-25, option a): src/round.js is where the methods are defined, and feeHoldsOf's own
-// this.feeHold() sits inside the code assertion 1 covers - so this scan does not read it.
-const DEFINING = join(PACKAGES, 'arena-node', 'src', 'round.js');

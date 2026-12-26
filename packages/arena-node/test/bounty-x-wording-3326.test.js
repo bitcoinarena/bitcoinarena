@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // KANBAN #3326 (feedback #385): the bounty texts said "link a verified X (Twitter) account" and "humans only: link and verify your X account",
 // which reads as a blue check. The rule (the owner 2026-11-16: "Ein bestaetigtes X-Konto reicht") is an X account linked through the Feedback
-// form's link step (its name checked live) - no blue check. Every text a reporter or the owner reads says that now; comments are not text.
+// form's link step (its name checked live) - no blue check.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

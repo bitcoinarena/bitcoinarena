@@ -2,8 +2,8 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE SEED CHECK IS IN SETTINGS, NOT IN THE FIRST RUN (2026-10-11: "The wallet should be deterministic, so
 // showing the seed and forcing a check interrupts the flow. Put the seed display and the mandatory check in settings, as a
-// backup."). On the page's own code: Create on the start screen makes the wallet and opens no dialog; a Nostr login shows no
-// words after its reload; Settings keeps the 24 words and their check, and the lobby's backup line leads there.
+// backup."). On the page's own code: Create on the start screen makes the wallet and opens no dialog; Settings
+// keeps the 24 words and their check, and the lobby's backup line leads there.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

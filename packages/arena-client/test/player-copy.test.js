@@ -70,6 +70,11 @@ export function stringLiterals(src) {
   return out;
 }
 
+test('the scanner reads string text and skips comments and template code', () => {
+  const got = stringLiterals("// a seat here is a comment\nconst a = 'free seat'; /* seats */ const b = `x ${c.seatsAgree} y`; const r = /['\"]/; const d = \"seated\";");
+  assert.deepEqual(got, ['free seat', 'x   y', 'seated']);
+});
+
 test('no string the player can be shown says signer node: the client library', () => {
   const dir = new URL('../src/', import.meta.url);
   const hits = [];
@@ -111,4 +116,10 @@ test('no string the player can be shown says signer node: the page', () => {
     .replace(/<[^>]+>/g, ' ');
   if (SIGNER_NODE.test(visible)) hits.push(`markup: ${JSON.stringify(visible.match(new RegExp('.{0,40}' + SIGNER_NODE.source + '.{0,40}', 'i'))[0])}`);
   assert.deepEqual(hits, [], `the page still says signer node:\n${hits.join('\n')}`);
+});
+
+// AN APP FROM ITS OWN REPOSITORY (apps.lock.json `copy`, e.g. packages/nextblock) is reworded there, with its next version: listed here, not failed
+test('the apps\' own page parts say seat too (reworded in their own repositories)', (t) => {
+  const hits = gamePageHits(true);
+  if (hits.length) t.todo(`${hits.length} line(s) in app repositories still say signer node:\n${hits.join('\n')}`);
 });

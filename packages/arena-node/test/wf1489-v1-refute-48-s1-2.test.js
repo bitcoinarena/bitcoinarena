@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #1720 (#1489 v1 refute 48, after #1543): every filter shape is read through an index, never a walk of events or tags, and the bounded
-// two-step answer gives exactly what a full scan gives on a store its streams cover - on a fresh store and on one whose tags table the build
+// kanban #1720 (#1489 v1 refute 48, after #1543): the bounded two-step answer gives exactly what a full scan gives on a store its streams cover - on a fresh store and on one whose tags table the build
 // before wrote (id, name, value only).
 import test from 'node:test';
 import assert from 'node:assert/strict';

@@ -26,8 +26,9 @@ import { keyFor, bondFor } from './curve.js';
 import { deriveCensus } from '../../arena-protocol/src/census.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { bondSetFor } from '../src/curve.js';
+import { committeeFromChain, absenceFromChain } from '../../arena-protocol/src/client-committee.js';
 import { presenceWindow, censusTimeMs } from '../../arena-protocol/src/presence.js';
-import { signSeatingBound, signSeen, seatingId, encodeSeatingCertificate } from '../../arena-protocol/src/seating.js';
+import { signSeatingBound, signSeen, seatingId, encodeSeatingCertificate, signPresent } from '../../arena-protocol/src/seating.js';
 import { PRESENCE_VERSION } from '../../arena-protocol/src/constants.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TALLY, TALLY_CORE_HASH, TALLY_CONFIG_HASH, TALLY_GAME_ID } from './plugins/tally/index.js';
@@ -194,6 +195,15 @@ function world({ over = {}, absent = [STOPPED], rounds = 8, selfPosted = 0, wron
 const proofsOf = (list) => list.map((s) => ({ roundId: s.roundId, role: s.role }));
 /** A claim of `node` at `list` seatings, with `certs` (default: each signed honestly). */
 const claimOf = (node, list, certs = Object.fromEntries(list.map((s) => [`${s.roundId}:${s.role}`, certOf(s)]))) => ({ claims: [{ node, proofs: proofsOf(list) }], certs });
+/** The client's check: the claim, the rounds' contracts and census evidence a seat hands over, the headers. */
+const client = (W, claim) => {
+  // the round's own census as the client checked it (none where the seat serves it no census: nothing to hold the claim against)
+  const ev = W.roster.censusEvidenceFor(W.rid);
+  const own = ev.ok ? committeeFromChain({ contract: W.contract, roundId: W.rid, headers: W.view.blocks.map((b) => b.header), firstHeight: W.view.firstHeight,
+    evidence: ev.entries, bond: bondSetFor('regtest'), verify }) : null;
+  return absenceFromChain({ contract: W.contract, claim: { ...claim, contracts: W.contracts, publications: W.publications, primaries: W.primaries, creators: W.creators }, headers: W.view.blocks.map((b) => b.header),
+    firstHeight: W.view.firstHeight, evidenceOf: (r) => W.roster.censusEvidenceFor(fromHex(r)).entries, bond: bondSetFor('regtest'), verify, entries: own && own.ok ? own.checkedCensus.entries : [] });
+};
 const keys = (list) => list.map((k) => toHex(k)).sort();
 
 import { clientCommittee } from '../../arena-client/src/committee.js';
@@ -253,4 +263,14 @@ test('wf20 d0-seat-client 2c: a round that leaves nobody out (no seat holds a cl
   const got = await clientCommittee(toHex(W.rid), W.contract, nodes, { ...ASK(W), nowMs: AFTER_COMMITTEE + 86400000 * 30, fetcher: seatsOf(W, null, { liar }) });
   assert.doesNotMatch(String(got.why || ''), /leaves out a node without proof/,
     `one seat (last of four) refused a round no seat holds an absent claim for: ${got.why}`);
+});
+
+test('wf20 d0-seat-client 2 (control): with honest seats only the absent claim stands at the page', async () => {
+  const W = world();
+  const held = claimOf(STOPPED, W.seatings.slice(0, 3));
+  assert.equal(W.book.keepClaim(toHex(W.contract.censusRoot), held).ok, true);
+  const nodes = ['https://h1.example', 'https://h2.example', 'https://h3.example'];
+  const got = await clientCommittee(toHex(W.rid), W.contract, nodes, { ...ASK(W), nowMs: AFTER_COMMITTEE + 86400000 * 60, fetcher: seatsOf(W, held) });
+  assert.doesNotMatch(String(got.why || ''), /leaves out a node without proof|no agreed headers|census/, `control: ${got.why}`);
+  assert.deepEqual(got.absent, [STOPPED]);
 });

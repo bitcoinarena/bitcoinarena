@@ -1,21 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE PAGE'S MARKET LINES FOR PROTOCOLS 6 AND 7 (docs/PLATFORM-RESEARCH.md items 6 and 8): a scalar market's value and
-// a market on a game's source result, each checked by the page itself before a line says what a pick won - the value against the
-// attestors its manifest names, the source result against the committee the page derives (never the seats' list).
+// THE PAGE'S MARKET LINES FOR A MARKET ON A GAME (docs/PLATFORM-RESEARCH.md item 8): the page itself checks the source result against the
+// committee it derives (never the seats' list) before a line says what a pick won.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign, verify as edVerify, createPublicKey } from 'node:crypto';
 import { marketForRound, checkMarketOutcome, marketLines, pickRecord } from '../src/market.js';
-import { encodeManifest, manifestBodyId, gameIdOf, decodeManifest, RESULT_TYPE, PAYOUT_RULE, NO_PARENT, SOURCE_KIND, GAME_MARKET_REFUND,
-  SCALAR_SIDES } from '../../arena-protocol/src/manifest.js';
+import { encodeManifest, manifestBodyId, gameIdOf, decodeManifest, RESULT_TYPE, PAYOUT_RULE, NO_PARENT, SOURCE_KIND, GAME_MARKET_REFUND } from '../../arena-protocol/src/manifest.js';
 import { pariMutuelTable } from '../../arena-protocol/src/attested.js';
 // THE SEATS' TABLES AS GET /outcome SENDS THEM, built by the protocol's own rule: the page rebuilds each and refuses one that differs
 // (kanban #1615; #2153, #2221, #2299, #2354), so a hand-made table no seat would send reads as unverified
 const asJson = (t) => JSON.parse(JSON.stringify(t, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
 const ent = (id, pick, stakeMsat = 100000n, feeMsat = 1500n, donationMsat = 0n) => ({ entryId: id.repeat(32), stakeMsat, feeMsat, donationMsat, pick });
 import { roundId } from '../../arena-protocol/src/contracts.js';
-import { GAME_MARKET_VERSION, SCALAR_VERSION } from '../../arena-protocol/src/constants.js';
+import { GAME_MARKET_VERSION } from '../../arena-protocol/src/constants.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { MANIFEST_V2_HEX as NEXTBLOCK_V2_HEX } from '../../nextblock/plugin/nextblock-v2.js';
@@ -35,14 +33,7 @@ const BASE = {
 const MARKET_BODY = { version: 1, parentManifestId: NO_PARENT, resultType: RESULT_TYPE.ATTESTED, cores: [], runTicksMax: 0, roundPeriodMs: 0n,
   payoutRule: PAYOUT_RULE.PARI_MUTUEL, rankNumerator: 0, rankDenominator: 0, minScore: 0, clients: [], gameDonationSetId: b32(0xd0) };
 
-// ---- A SCALAR MARKET ---------------------------------------------------------------------------------------------------------
 const DEV = edKey();
-const ATTESTORS = [edKey(), edKey(), edKey()].sort((x, y) => Buffer.compare(Buffer.from(x.pub), Buffer.from(y.pub)));
-const SCALAR_M = signed(DEV, { ...MARKET_BODY, gameName: 'btc-at-18', gameDevPubkey: DEV.pub, outcomes: [...SCALAR_SIDES], attestors: ATTESTORS.map((a) => a.pub),
-  attestThreshold: 2, scalar: { low: 8000000n, high: 9000000n, unit: 'USD cents' }, requiredProtocolVersion: SCALAR_VERSION,
-  marketTerms: { nodeFeeBps: 100, donationBps: 50, question: 'BTC/USD at 18:00 UTC?', resolveAfterCloseMs: 3600000n, deadlineAfterResolveMs: 3600000n, sourceRule: 'median, cents' } });
-const SCALAR_ROUND = { ...BASE, protocolVersion: SCALAR_VERSION, gameId: gameIdOf(SCALAR_M), simCoreHash: new Uint8Array(32), configHash: new Uint8Array(32), nodes: [] };
-const SCALAR_RID = roundId(SCALAR_ROUND);
 
 // ---- A MARKET ON A GAME ------------------------------------------------------------------------------------------------------
 const COMMITTEE = Array.from({ length: 7 }, edKey);

@@ -110,7 +110,7 @@ test('wf1489 a45 refute-3 #2: one seat down and one seat committing under an hon
   assert.ok(verifies(got), asks.join(' | '));
 });
 
-// HONEST CHECKS (should pass): the original attack with a real-size committee, an out-of-range id, the asker's own id, and no forger at all
+// HONEST CHECKS (should pass): the original attack with a real-size committee, an out-of-range id and the asker's own id
 for (const [name, victim] of [['another seat\'s id', 3], ['an id outside the committee', 9], ['the asker\'s own id', 1]]) {
   test(`wf1489 a45 refute-3 #2 honest: a forger under ${name}, all seven up, forfeit made`, async () => {
     const w = seven({ misbehave: (k, path) => {

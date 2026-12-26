@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #3992 (#3926 step 7, spec §25A.8): THE ORANGE PILL RUN ROUND SERVICE ENDS on the 2.0 line - /api/opr with its invoices and payouts, and
-// the login page's ARENA_OPR.pay / signHttpAuth bridge. The site and stage Workers answer 410 on /api/opr/* (whatever their secrets say), the
-// login page carries no bridge, no in-frame start, no tile fed by the service and no link to its admin page, and the service's process does
-// not start from this tree. The game is played as a game of the network (#3991: its hosted client; part 1: the login page's day entry).
+// kanban #3992 (#3926 step 7, spec §25A.8): THE ORANGE PILL RUN ROUND SERVICE ENDS on the 2.0 line - /api/opr with its invoices and payouts.
+// The site and stage Workers answer 410 on /api/opr/* (whatever their secrets say), and the service's process does not start from this tree. The game is played as a game of the network (#3991: its hosted client; part 1: the login page's day entry).
 // (The Workers' old forwarding tests are in test/retired-3992/.)
 import test from 'node:test';
 import assert from 'node:assert/strict';

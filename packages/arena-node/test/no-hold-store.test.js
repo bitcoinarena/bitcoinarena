@@ -3,17 +3,6 @@
 // THE HOLD-INVOICE STORE IS GONE FROM THE NODE (§23.6, RULED 2026-09-22 22:59; cut 2b RULED 2026-09-25: "delete the
 // hold methods, the hold= read on the settle log line, and the holds table from new stores only. Old stores keep their
 // table. Do not rewrite a store.").
-//
-// MEASURED before this test (2026-09-25): round.js still had putHold, dropHold, hold, holdsOf and holdsInState over the
-// `holds` table every new store created; nothing in src/ wrote a hold any more; server.js read round.hold() into its
-// settle log line (`hold=-`). Three tools drove hold invoices: round-rehearsal-lnd.mjs (dead - it still set the deleted
-// signing, payouts and poolWatch), remote-signer-probe.sh (addholdinvoice / settleinvoice / cancelinvoice through a
-// committee-signed lnd) and swap-into-pool-probe.sh (addholdinvoice / settleinvoice for the superseded submarine swap).
-//
-// CLASSIFIED FEDERATION-GATEWAY AND KEPT, not a failure here: closed-claim.mjs, closed-line.mjs, outage.mjs,
-// settle-live-regtest.mjs, stake-lock-step5.sh, stake-lock-step6.sh (arena-node) and winnings-page-probe.mjs (arena-client)
-// - stake locks on a real federation, whose only Lightning is an ordinary invoice looked up. funding.js's node.holds(roundId)
-// asks whether this node holds the ROUND and stays.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -22,8 +11,6 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { openStore } from '../src/store.js';
-
-const HERE = new URL('../', import.meta.url).pathname;
 
 test('a new store has no holds table; a store from before keeps its own, rows and all', () => {
   const dir = mkdtempSync(join(tmpdir(), 'holds-'));

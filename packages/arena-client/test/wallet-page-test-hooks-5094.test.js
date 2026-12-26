@@ -10,6 +10,13 @@ import { readFileSync, existsSync } from 'node:fs';
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const GLOBALS = /ARENA_FRAME_WALLET|ARENA_FRAME_COMMITTEE/;
 
+test('wallet-page.js reads no ARENA_FRAME_* page global', () => {
+  const code = read('../src/wallet-page.js').replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(code, GLOBALS);
+  assert.doesNotMatch(code, /(window|globalThis|self)\s*\.\s*ARENA_FRAME_/);
+  assert.match(code, /export function useFrameHooks\(/);
+});
+
 test('the shipped wallet.html carries no ARENA_FRAME_* global and no test entry', () => {
   const page = read('../../../src/arena-ui/wallet.html');
   assert.doesNotMatch(page, GLOBALS);

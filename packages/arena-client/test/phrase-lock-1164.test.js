@@ -3,7 +3,7 @@
 // KANBAN #1164 (the 2026-11-06 state-machine audit): ONE TAB PER PHRASE - the phrase's lock was stolen from a live tab.
 //
 // The page's own arenaSeedKeeper and withRecordPhrase, lifted from index.html, on fake storages and fake Web Locks that can be stolen and
-// released; the merge's lock calls read from the page; the wallet open (openPlayerWallet) behind the keeper's gate. On the old page each
+// released; the wallet open (openPlayerWallet) behind the keeper's gate. On the old page each
 // test fails: the measure is the FACTS line each prints.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

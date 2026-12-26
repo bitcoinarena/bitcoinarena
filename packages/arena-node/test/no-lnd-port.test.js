@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THRESHOLD_LN CUT (2026-10-03: "Cut lnd-port.js and lnd-settings.js"): the two files are gone, nothing imports
-// either path again, and what their callers still use - lndPort, lightningFromEnv, LND_SETTINGS - lives in node-start.js,
+// THRESHOLD_LN CUT (2026-10-03: "Cut lnd-port.js and lnd-settings.js"): the two files are gone, and what
+// their callers still use - lndPort, lightningFromEnv, LND_SETTINGS - lives in node-start.js,
 // the module both main.js and tools/round-2of2.mjs already import. No shim re-exports the old paths.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +10,6 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const pkgs = join(here, '..', '..');
 
 test('the moved helpers are where their callers import them, and satisfy them', async () => {
   const ns = await import('../src/node-start.js');

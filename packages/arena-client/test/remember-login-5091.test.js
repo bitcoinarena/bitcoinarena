@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #5091: the raw-key fallback of rememberLogin is taken ONLY for a DataCloneError (a browser that cannot keep a key object), the
-// caller learns whether the key stayed non-extractable, and the header no longer promises it unconditionally.
+// kanban #5091: the raw-key fallback of rememberLogin is taken ONLY for a DataCloneError (a browser that cannot keep a key object), and
+// the caller learns whether the key stayed non-extractable.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { rememberLogin, recallLogin, REMEMBER_ID } from '../src/remember-login.js';

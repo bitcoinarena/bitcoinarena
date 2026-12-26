@@ -2,8 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A DONATION RECIPIENT THAT DOES NOT ANSWER, AND WHY (kanban #1044 B1 phase 4, ruling #1145 A). Measured on four devnet runs (s29b-s29e): every
 // settlement held both donation shares "the recipient did not answer", and the harness's door on 18777 was never asked.
-//   1. the seat's reason is whole: fetch says only "fetch failed", the reason (ECONNREFUSED 127.0.0.1:port) is in its cause - said now
-//   2. the cause: tools/named-offence-devnet.mjs closed the recipients' door inside its watch loop's first pass, before the round ended
+// The seat's reason is whole: fetch says only "fetch failed", the reason (ECONNREFUSED 127.0.0.1:port) is in its cause - said now
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';

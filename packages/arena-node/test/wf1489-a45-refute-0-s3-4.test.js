@@ -3,9 +3,8 @@
 // kanban #2386, #2389 (wf1489-a45-refute-0-s3-4): THE FORFEIT'S COPY of the two holes WinningsSend closed in #2308 / #2322 and the settlement in
 // #2386 - forfeit.js kept one shared cap of PAIRS_PER_FORFEIT pairs per forfeit (a door commit refused with 503 once full of pairs younger than
 // holdMs) and spent a pair on the first list that carried its commitment, with /forfeit-commit and /forfeit-share open to anyone. So a stranger
-// refilling each seat's cap kept every peer's commit refused, and one committee seat handed the asker's list re-posted it with its own commitment
-// swapped: the honest seats signed that list and refused the asker's. Either way a qualifier's refund (an ENTRY_VOID lock, a cancelled order's
-// locks) never formed. Seven real Forfeit instances with a real 5-of-7 FROST key, each seat a node key of the round's contract.
+// refilling each seat's cap kept every peer's commit refused, and a qualifier's refund (an ENTRY_VOID lock, a cancelled order's locks) never
+// formed. The second hole, a seat that re-posts the list with its own commitment swapped, is tested in sup-2408-forfeit-share-front-run. Seven real Forfeit instances with a real 5-of-7 FROST key, each seat a node key of the round's contract.
 import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

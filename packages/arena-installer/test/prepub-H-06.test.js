@@ -3,9 +3,8 @@
 // kanban #4853 (prepub H-06): the release workflow's test job was red on a fresh checkout. Its first step ran
 // `rm packages/arena-node/node_modules`, a path no longer tracked (kanban #739), so the step failed before anything was installed; and
 // the installer's tests had no node_modules of their own (nor arena-client's sources they import), so every file that reaches
-// @noble/curves, bcryptjs or ws failed - ws was not even declared by the installer, whose own-chain-api test imports it. Now the step
-// removes only what is there (rm -f), gives the installer and arena-client arena-node's node_modules exactly as the release build does
-// (build-release.sh links them), and every third-party package an installer source, binary or test imports is declared and locked.
+// @noble/curves, bcryptjs or ws failed - ws was not even declared by the installer, whose own-chain-api test imports it. Now every
+// third-party package an installer source, binary or test imports is declared and locked.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';

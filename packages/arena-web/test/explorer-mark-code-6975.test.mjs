@@ -9,7 +9,6 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import worker, { MARK_NEW_A_DAY } from '../../../src/website/explorer/worker.js';
 
-const SRC = readFileSync(new URL('../../../src/website/explorer/worker.js', import.meta.url), 'utf8');
 const MIG = new URL('../../../src/website/explorer/migrations/', import.meta.url);
 const sha = (t) => createHash('sha256').update(t).digest('hex');
 const ADMIN = 'a test admin code', MARK = 'a test mark code', hex = (n) => n.toString(16).padStart(64, '0');

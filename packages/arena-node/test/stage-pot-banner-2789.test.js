@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // KANBAN #2789 (the owner 2026-11-15, stage only): the pot warning on the stage /bounty/ page and the stage Feedback form, per threshold with a simulated
-// pot. 2.0 port: the faucet part only (the stage pages and their banner function are 1.9 only).
+// pot. 2.0 port: the report store's count only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
