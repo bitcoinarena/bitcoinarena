@@ -14,12 +14,13 @@
 // This drives the same two paths with no daemon and no network: one transcript, a cold replay for the poses, and a
 // warm run stepped in slices the size the live pusher uses. They must be the same pose at every tick.
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { replay, RunInProgress } from '../src/replay.js';
 import { TRUCK, TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH } from '../../nextblock/plugin/nextblock.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
+import { sandboxFor } from '../src/core-sandbox.js';
 import { Ghosts } from '../src/ghosts.js';
 import { Round } from '../src/round.js';
 import { openStore } from '../src/store.js';
@@ -31,6 +32,13 @@ import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { seedWordForEntry } from '../../arena-protocol/src/seed.js';
 import { HOSTED } from './plugins/hosted.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
+
+// POSES ARE COMPARED HERE, NOT THE SEAT'S LIMITS FOR A SLOW GHOST (kanban #7692): on a slow runner the truck used up KEPT_SLOW_MS, or one step took
+// longer than STEP_MS, and the ghost was refused. The sandbox counts what an ask held the thread by performance.now(), so with that clock still
+// nothing is counted, and the truck is loaded here first with a longer step limit (an ask still ends after KEPT_SLOW_MS plus its free time, 2.1 s
+// or more). The limits have their own tests: ghost-catchup-slow-5377, wf1489-r20-hosting-3-3883, core-main-thread-3556.
+mock.method(performance, 'now', () => 0);
+sandboxFor(TRUCK, { stepMs: 60000 });
 
 const JOIN = 0;
 const TICKS = 3000;
