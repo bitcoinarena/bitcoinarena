@@ -78,8 +78,9 @@ test('#7586: a staked round stored before its game was named a Next Block versio
   const r = new Round(openStore(), () => 1234, { plugins: [TALLY] });
   const rid = r.open({ ...contract(), gameId: TALLY.gameId, simCoreHash: TALLY_CORE_HASH, configHash: TALLY_CONFIG_HASH, blockTicks: TALLY_RUN_TICKS });
   const eid = r.enter(entryFor(rid));
-  assert.ok(r.get(rid), 'the stored round is read before its game is named');
+  const batch = (firstTick, practice) => encodeInputBatch({ roundId: rid, entryId: eid, previousHash: r.head(rid, eid), firstTick,
+    ticks: Array.from({ length: 30 }, () => [65536, 0, 0, 0, practice]), liquidations: [] });
+  r.batch(batch(0, 0));   // an honest batch before the game is named: what the contract says is read and kept then
   noteNextblockGames(new Map([[toHex(TALLY.gameId), { name: 'nextblock' }]]));   // as a late hosting names a version
-  assert.throws(() => r.batch(encodeInputBatch({ roundId: rid, entryId: eid, previousHash: GENESIS, firstTick: 0,
-    ticks: Array.from({ length: 30 }, () => [65536, 0, 0, 0, 65536]), liquidations: [] })), /no practice ticks/);
+  assert.throws(() => r.batch(batch(30, 65536)), /no practice ticks/);
 });
