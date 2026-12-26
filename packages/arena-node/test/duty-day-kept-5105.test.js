@@ -10,6 +10,8 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const crash = { armed: false, writes: 0, at: 0 };
 const step = (name, f) => { if (process.env.T5105) console.log("fs", name, String(f).split("/").pop(), crash.armed, crash.writes); if (!crash.armed) return; crash.writes += 1; if (crash.writes === crash.at) { crash.armed = false; throw new Error(`crashed at ${name}`); } };

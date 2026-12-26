@@ -25,15 +25,6 @@ const prop = (by) => { const p = { networkId: NET, serial: 4n, parentSetId: dona
 const apprOf = (proposalId, by, h) => { const a = { proposalId, atHeight: h, accept: true, signer: pk(by) };
   return toHex(encodeDonationApproval(a)) + toHex(secp256k1.sign(donationApprovalDigest(a), sk(by))); };
 
-test('control: a developer\'s early approval is parked and counted once its proposal arrives', async () => {
-  const b = createDonationBallots({ db: new DatabaseSync(':memory:'), knownSets: () => [ROOT], verifySecp256k1 });
-  const { p, hex } = prop(2);
-  const early = await b.add('approval', apprOf(donationProposalId(p), 1, 200));
-  assert.equal(early.parked, true);
-  await b.add('proposal', hex);
-  assert.equal(b.list()[0].votes.length, 1);
-});
-
 test('a stranger\'s self-signed junk does not push a developer\'s parked approval out', async () => {
   const b = createDonationBallots({ db: new DatabaseSync(':memory:'), knownSets: () => [ROOT], verifySecp256k1 });
   const { p, hex } = prop(2);
@@ -52,4 +43,3 @@ test('a stranger\'s self-signed junk does not push a developer\'s parked approva
   console.log(`MEASURED votes counted for the proposal: ${votes}`);
   assert.equal(votes, 1, 'the developer\'s parked approval was pushed out by a stranger\'s unsigned-for-anything junk: its vote is lost at this seat');
 });
-

@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { slotOf, slotStartMs, targetWindow, anchorHeight, dutyOrder, dutyDrawOrder, dutyMarkerOutput, dutyMarkersOf, itemTag, slotsToPost,
   DUTY_SLOT_MS, DUTY_MISS_GRACE_MS } from '../src/duty.js';
 import { toHex } from '../src/hash.js';
+import { setTagNetwork } from '../src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const NET = b32(0x99);

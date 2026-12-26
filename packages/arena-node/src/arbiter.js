@@ -748,7 +748,7 @@ export async function payOutSlash({ proof, v, set, rpc, keep = () => {}, say = (
       if (got > cap) return { why: `the tool answers ${got} msat claimed for a peg-in of ${p.sats} sats: not this deposit alone` };
       p.claimedMsat = String(got); keep();
     }
-    if (p.paidTxid) continue;
+    if (p.paidTxid || p.paidNothing) continue;
     // THE LOSSES FIRST, WHOLE WHILE THE CLAIM CARRIES THEM, THE REST TO THE RESERVE KEY; a bond too short pays them pro rata and the next proof pays the rest
     const spendable = BigInt(p.claimedMsat) - REMAINDER_FEE_MARGIN_MSAT;
     const due = stage.players ? v.players.filter((x) => x.federation === p.federation) : [];
@@ -757,7 +757,7 @@ export async function payOutSlash({ proof, v, set, rpc, keep = () => {}, say = (
     const rest = spendable - pays.reduce((t, x) => t + x.msat, 0n);
     let toReserves = p.reserveKey && rest > 0n ? rest : 0n;
     const list = [...pays.map((x) => `${x.key}:${x.msat}`), ...(toReserves > 0n ? [`${p.reserveKey}:${toReserves}`] : [])];
-    if (!list.length && payoutOf(p.pay) !== PAYOUT.ASKED) { p.paidTxid = 'nothing'; keep(); continue; }
+    if (!list.length && payoutOf(p.pay) !== PAYOUT.ASKED) { p.paidTxid = null; p.paidNothing = true; keep(); continue; }
     // THE PAYOUT ONCE (kanban #1174, keyed-payout.js): ASKED - its key (the proof, the stage, the federation) and its list - written before the tool;
     // after a stop the recorded list is read back under its key (the pays below are taken from it), never paid twice
     if (!p.pay) p.pay = {};

@@ -48,8 +48,9 @@ export function standingLiquiditySeating({ signed = [], federationId, epoch, sea
   const byBody = new Map();
   for (const s of signed) {
     if (!s || String(s.federationId).toLowerCase() !== String(federationId).toLowerCase() || s.epoch !== epoch || !allowed.has(String(s.guardian).toLowerCase())) continue;
+    const tags = tagsAccepted('liquiditySeating', { epoch: s.epoch });   // outside the try: with no network named this throws, not "not signed" (kanban #5012)
     let good = false;
-    try { good = tagsAccepted('liquiditySeating', { epoch: s.epoch }).some((t) => verify(fromHex(s.signature), liquiditySeatingHash(s, t), fromHex(s.guardian))); } catch { good = false; }
+    try { good = tags.some((t) => verify(fromHex(s.signature), liquiditySeatingHash(s, t), fromHex(s.guardian))); } catch { good = false; }
     if (!good) continue;
     // kanban #4320 (audit #4138 n90-crypto-census-1): fromHex reads '+a' as 0x0a, so a copy with a re-spelled node key kept the honest
     // signatures and stood under a key no fee table finds (its tie-break string sorted first). A list is grouped and named by the bytes its

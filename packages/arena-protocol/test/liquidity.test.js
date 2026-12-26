@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { signLiquidityClaim, checkLiquidityClaim, assignLiquidity, liquidityWeight, liquidityTicket, LIQUIDITY_TERMS } from '../src/liquidity.js';
 import { toHex } from '../src/hash.js';
+import { setTagNetwork } from '../src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const prov = (n, over = {}) => { const secret = new Uint8Array(32).fill(n); const node = toHex(schnorr.getPublicKey(secret));

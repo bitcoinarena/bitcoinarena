@@ -25,6 +25,8 @@ import { seriesPublicationOutput } from '../../arena-protocol/src/series.js';
 import { dutyDrawOrder, dutyMarkerOutput, backupMarkerOutput, dayStartMs, itemTag } from '../../arena-protocol/src/duty.js';
 import { serializeUnsigned } from '../src/fund-at-rate.js';
 import { createDayDuty } from '../src/duty-day.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const H = 3600000, MIN = 60000;
 const DAY = 20753;

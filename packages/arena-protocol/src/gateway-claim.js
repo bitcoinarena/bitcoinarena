@@ -163,7 +163,8 @@ export function checkGatewayClaim(c, verify) {
   if (c.lightningProof !== undefined && (typeof c.lightningProof !== 'string' || !/^[ybndrfg8ejkmcpqxot1uwisza345h769]{1,200}$/.test(c.lightningProof)))
     return { ok: false, why: 'a claim\'s Lightning-key proof is LND\'s signmessage answer (zbase32)' };
   if (!/^[0-9a-f]{128}$/.test(c.signature || '')) return { ok: false, why: 'a claim is signed' };
+  const tags = tagsAccepted('gatewayClaim', { ms: c.atMs });   // outside the try: with no network named this throws, not "not signed" (kanban #5012)
   let good = false;
-  try { good = tagsAccepted('gatewayClaim', { ms: c.atMs }).some((t) => verify(fromHex(c.signature), gatewayClaimHash(c, t), fromHex(c.node))); } catch { good = false; }
+  try { good = tags.some((t) => verify(fromHex(c.signature), gatewayClaimHash(c, t), fromHex(c.node))); } catch { good = false; }
   return good ? { ok: true } : { ok: false, why: 'the claim is not signed by its node key' };
 }

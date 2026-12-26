@@ -10,9 +10,9 @@
 // Safe behaviour: a pool pick's lock new to a seat after its round's entry close is refused, as a relayed round's is.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lockRound, lockAndPlay, closeRound } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32, LOSER, wait, say } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -59,8 +59,7 @@ test('#1489 a44-refute-83-2 a seat does not pull a pool pick\'s late locks from 
     await wait(3000);
     const before = !!honest.round.stakeSeen(opt.eid);
     // the round closes (or a restarted honest seat resumes its close): it pulls the pick's locks from its peer (pullPickLocks, kanban #1790)
-    // kanban #5839: no fixed 20 s - the honest seat's close pull is waited for until it has run (pickPulls), then what it took is read
-    const pulls0 = honest.pickPulls(w.rid).runs;
+    // the honest seat's close pull is waited for until it has run (closePickRound), then what it took is read
     const optHex = toHex(opt.eid);
     let peerAsks = 0;
     lax.http.on('request', (req) => {
@@ -68,10 +67,8 @@ test('#1489 a44-refute-83-2 a seat does not pull a pool pick\'s late locks from 
       const u = new URL(req.url, 'http://127.0.0.1');
       if (u.pathname === '/order-locks' && u.searchParams.get('entry') === optHex) peerAsks += 1;
     });
-    await closeRound(w);
-    let after = false;
-    for (const stop = Date.now() + 20000; Date.now() < stop && !after && honest.pickPulls(w.rid).runs <= pulls0; await wait(250)) after = !!honest.round.stakeSeen(opt.eid);
-    after = after || !!honest.round.stakeSeen(opt.eid);
+    await closePickRound(w);
+    const after = !!honest.round.stakeSeen(opt.eid);
     const closeAsks = peerAsks;
     const pulled = honest.pickPulls(w.rid).runs;
     const at = w.c.entryCloseMs + 1n;

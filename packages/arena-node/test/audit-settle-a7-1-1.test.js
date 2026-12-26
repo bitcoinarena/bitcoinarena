@@ -7,6 +7,7 @@
 // gifts, committee, fees) on the seat's event loop. #2737 named this cycle and fixed only the miss path; #3312 fixed the same cycle
 // only for fedSummary (any-federation rounds), with a store of 20,000 for settled rounds.
 // SAFE: a settled round whose summary was rebuilt once is not rebuilt again on each further public read.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -17,7 +18,7 @@ const ROUNDS = 4097;
 const ridOf = (i) => { const r = new Uint8Array(32); r[0] = 0x5e; r[1] = (i >> 16) & 0xff; r[2] = (i >> 8) & 0xff; r[3] = i & 0xff; return r; };
 
 test('summaryOf: reading 4097 settled rounds in turn does not rebuild every plan on every read', async () => {
-  const round = {
+  const round = { ...moneyWriters(),
     get: () => null,
     lockSettlement: () => ({ state: 'ACCEPTED', txid: 'aa'.repeat(32) }),
     // the moves this seat kept at signing: 1 claim, 1 payout - the rebuilt plan matches them, so the summary is kept

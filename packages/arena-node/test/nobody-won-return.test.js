@@ -3,12 +3,14 @@
 // NOBODY WON: a loser's stake lock is forfeited back to its player at settlement, not at expiry (2026-10-03, "1 is
 // fine") - only on this signer node's own record: settlement ACCEPTED, no winner's share, the lock not claimed, no entry
 // still inside its window; a walk-away (FORFEIT) never.
+import { moneyWriters } from './money-store-stub.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Forfeit } from '../src/forfeit.js';
 
 const lock = { outpoint: 'aa:0' };
 const roundWith = (o = {}) => ({
+  ...moneyWriters(),
   lockSettlement: () => ('settlement' in o ? o.settlement : { state: 'ACCEPTED' }),
   lockSettlementMoves: () => ('moves' in o ? o.moves : { claims: [], payouts: 7 }),
   lockSettlementShares: () => ('shares' in o ? o.shares : []),

@@ -260,6 +260,63 @@ test('where the round mints, an entry that names a fee lock and never hands it o
   } finally { await w.close(); }
 });
 
+// kanban #5147: when seat A hands a stake lock on to seat B before the caller posts it to seat B, seat B's "already
+// verified here" answer still carries the fee-lock note while the stake waits for its fee lock, and drops it once seen.
+test('a stake lock handed on to seat B before the caller posts it still carries the fee-lock note until its fee lock is verified (kanban #5147)', async () => {
+  const w = await lockRound({ stakeMsat: 1000000n });
+  try {
+    const who = { key: b32(0x09), worldSecret: b32(0x19) };
+    const session = ed25519.utils.randomSecretKey();
+    const preimage = secretScalar();
+    const e = rand(32);
+    const feeSecret = rand(32);
+    const feeOutpoint = { txid: rand(32), outIdx: 1n };
+    const dealt = await dealHandout({ preimage, signerNodes: w.c.nodes, roundId: w.rid, playerPubkey: who.key,
+      ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e), coefficients: [scalarFrom32(rand(32)) % FIELD], needed: 2, curve: feldmanGroup });
+    const outpoint = { txid: rand(32), outIdx: 0n };
+    const entry = {
+      roundId: w.rid, playerPubkey: who.key, sessionPubkey: ed25519.getPublicKey(session),
+      stakeCommitment: sha256(preimage), stakeMsat: w.c.stakeMsat, feeMsat: entryFeeMsat(w.c.stakeMsat), donationMsat: 0n,
+      joinTick: 0, worldSecret: who.worldSecret, vssSharesRef: handoutId(dealt.handout), stakePoint: dealt.handout.commitments[0],
+      feePreimage: feeSecret, stakeLockOutpoint: outpoint, feeLockOutpoint: feeOutpoint, claimKeyAttestationRef: b32(0x9a),
+    };
+    const eid = entryId(entry);
+    const fields = { paymentImage: { kind: 'point', bytes: entry.stakePoint }, amountMsat: netStakeMsat(entry), claimPk: w.claimPk,
+      refundPk: refundKeyOf(who.key), expiration: w.port.height + 200 };
+    const feeFields = { paymentImage: { kind: 'hash', bytes: sha256(feeSecret) }, amountMsat: entry.feeMsat, claimPk: w.claimPk,
+      refundPk: refundKeyOf(who.key), expiration: w.port.height + 200 };
+    await w.port.put(outpoint, fields);
+    await w.port.put(feeOutpoint, feeFields);
+    for (const d of [w.a, w.b]) {
+      const base = `http://127.0.0.1:${d.port}`;
+      assert.equal((await fetch(`${base}/handout`, { method: 'POST', body: encodeHandout(dealt.handout) })).status, 201);
+      assert.equal((await fetch(`${base}/entry`, { method: 'POST', body: encodeEntryContract(entry) })).status, 201);
+    }
+    const atA = await fetch(`http://127.0.0.1:${w.a.port}/lock?entry=${toHex(eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(fields)) });
+    assert.equal(atA.status, 201);
+    assert.match(await atA.text(), /counted once its fee lock is verified \(this round mints fee locks\)/);
+    // force seat A's hand-on (handLocksOn) to arrive at seat B before the caller posts to seat B
+    for (const stop = Date.now() + 10000; Date.now() < stop && !w.b.round.stakeLock(eid); await wait(25)) ;
+    assert.ok(w.b.round.stakeLock(eid), 'seat A did not hand the stake lock on to seat B');
+    assert.equal(!!w.b.round.stakeSeen(eid), false, 'stake must not be counted before its fee lock is verified');
+    const atB = await fetch(`http://127.0.0.1:${w.b.port}/lock?entry=${toHex(eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(fields)) });
+    const saidB = await atB.text();
+    assert.equal(atB.status, 201);
+    assert.match(saidB, /already verified here/);
+    assert.match(saidB, /counted once its fee lock is verified \(this round mints fee locks\)/);
+    assert.equal(!!w.b.round.stakeSeen(eid), false, 'replaying the stake lock must not count it without its fee lock');
+    // once the fee lock is verified at seat B, the stake is counted and a later replay drops the waiting note
+    const feeB = await fetch(`http://127.0.0.1:${w.b.port}/fee-lock?entry=${toHex(eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(feeFields)) });
+    assert.equal(feeB.status, 201, await feeB.text());
+    assert.ok(w.b.round.stakeSeen(eid), 'stake counted once its fee lock is verified');
+    const afterB = await fetch(`http://127.0.0.1:${w.b.port}/lock?entry=${toHex(eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(fields)) });
+    const saidAfter = await afterB.text();
+    assert.equal(afterB.status, 201);
+    assert.match(saidAfter, /already verified here/);
+    assert.doesNotMatch(saidAfter, /counted once its fee lock is verified/);
+  } finally { await w.close(); }
+});
+
 test('where the round mints, a fee lock handed before its stake lock counts the stake once the stake lock comes: either order commits it, and the round settles as before', async () => {
   const w = await lockRound({ stakeMsat: 1000000n });
   try {

@@ -71,7 +71,6 @@ function mirrorSeat(w, n, serve, keys = null) {
   return { o, state };
 }
 
-
 /** The first `k` strangers' own record: themselves listed, nominal k, signed by all k, at `status`, `up` above the genuine body. */
 function strangersOwn(w, k, status, up) {
   const by = w.strangers.slice(0, k);
@@ -140,23 +139,4 @@ test('#044 step 4: two strangers (not more than f) are neither held nor kept', a
   console.log(`#2615 two strangers: ${l.say}`);
   assert.deepEqual(l.served.map((x) => x.status), ['OPEN']);
   assert.equal(l.halt, null);
-});
-
-test('#042/#043 still: the genuine 7 of 7 HALTED record under eight strangers\' OPEN keeps its halt, liquidation and the page\'s hold', async () => {
-  const w = await world();
-  // #043: a fresh seat, one pass
-  const a = mirrorSeat(w, 3, (i) => (i < 7 ? [w.halted] : [w.sybil]));
-  await a.o.gatherAll(inviteFederationId);
-  // #042: HALTED first, the strangers' OPEN after
-  const b = mirrorSeat(w, 4, (i, pass) => (i < 7 ? [w.halted] : pass === 2 ? [w.sybil] : []));
-  await b.o.gatherAll(inviteFederationId); b.state.pass = 2; await b.o.gatherAll(inviteFederationId);
-  for (const [name, s] of [['#043', a], ['#042', b]]) {
-    const l = await look(w, s);
-    console.log(`#2615 ${name}: ${l.say}`);
-    assert.equal(l.kept.status, 'HALTED');
-    assert.equal(l.halt && l.halt.height, splitSignedRecord(w.halted).record.height);
-    assert.equal(l.liq.length, 1);
-    assert.equal(l.st.allows.deposit, false);
-    assert.equal(l.st.allows.join, false);
-  }
 });

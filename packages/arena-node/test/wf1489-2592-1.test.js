@@ -16,7 +16,7 @@ import { encodeEntryContract, entryId } from '../../arena-protocol/src/contracts
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
-const LATE = { name: 'late', key: b32(6), worldSecret: b32(0xc1), ticks: 1000 };
+const LATE = { name: 'late', key: b32(6), worldSecret: b32(0xc0), ticks: 1000 };
 const key = (o) => `${toHex(o.txid)}:${o.outIdx}`;
 
 test('#2592 a lockless copy of the winner\'s entry, sorted after it, does not keep the winner from the late loser\'s stake', async () => {

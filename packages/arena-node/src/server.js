@@ -26,7 +26,7 @@ import { gzipSync } from 'node:zlib';
 import { tableAnchorOf, feeOfKnownGame } from '../../arena-protocol/src/known-game.js';
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 import { timerPasses, faultOf } from './timer-pass.js';
-import { seriesWriter, writeGuarded, writeInOneCommit, eachSeriesApart } from './series-writer.js';
+import { seriesWriter, seriesEndIn, seriesCountOf, writeGuarded, writeInOneCommit, eachSeriesApart } from './series-writer.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
 import { SERIES_WRITE_AHEAD_MS, seriesRoundCheck, seriesId, seriesRound, ROUNDS_PER_SERIES, roundsPerSeries, isGridSeries, seriesLeadIsValid, findSeriesPublication, seriesPublicationOutput, seriesPublicationSigned, seriesPublicationMessage } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine, readSeriesLines, seriesLineOf } from './series-line.js';
@@ -142,7 +142,7 @@ import { censusKeyDeadWarning, censusKeyFailingWarning } from '../../arena-proto
 import { createCensusKeyRun } from './census-key-run.js';
 import { createOperatorTokens, operatorUri } from './operator-tokens.js';
 import { isBackupPublication, playedOfWindow, dayMarkersOf, itemTag } from '../../arena-protocol/src/duty.js';
-import { nextToAsk, dayPostingsKept, dayDropWaits } from './dup-ask.js';
+import { nextToAsk, dayPostingsKept, dayDropWaits, seatedSeries } from './dup-ask.js';
 import { decodeRoundContract, encodeRoundContract, contractWarnings, decodeEntryContract, publicationRelaysAreValid, custodyFieldsAreValid, roundId as roundIdOf, entryFederation } from '../../arena-protocol/src/contracts.js';
 import { revealStands, headToHeadCommit } from '../../arena-protocol/src/head-to-head.js';
 import { certifiesLockSet, LOCK_SET_WINDOW_MS, LOCK_SET_MAX_ENTRIES, lockSetViewsAllSeen, certifiedSeats } from '../../arena-protocol/src/lock-set.js';   // kanban #2561, #3257
@@ -174,6 +174,7 @@ import { cancelId, BATCH_MS } from '../../arena-protocol/src/order-book.js';
 import { runsCancelReady, cancelListAnswer, carryCancelReady, cancelDecisionMs, cancelReadyCutMs } from './cancel-ready.js';   // kanban #4181, rulings #4422/#4425
 import { PEER_READ_MS } from './peer-ask.js';   // kanban #4587: a signing READY pass ends before the READY cut
 import { OrderBook, sourcePoolLeft } from './order-batch.js';
+import { orderTickRounds } from './order-tick-rounds.js';
 import { createPolymarketRouter } from './polymarket.js';
 import { PriceFeed, priceRefusalAsJson } from './price-feed.js';
 import { DayLevel } from './day-level.js';
@@ -250,7 +251,7 @@ import { createHalts, createGuardianHaltSigner, wsSessionCount, silentFederation
 import { encodeGuardianHaltObservation } from '../../arena-protocol/src/halt-proof.js';
 import { reserveMembersOf } from './reserve-members.js';
 import { stageDecision, signReleaseAnswer, createStageBook, verifiedAnswer } from './update-stage.js';
-import { createSettleBackoff, refusedForGood, REFUSAL } from './settle-backoff.js';
+import { createAttestedSweep } from './attested-sweep.js';
 import { produceSpentSet, publishSpentSet } from './spent-set-producer.js';
 import { verifySchnorrKept, verifyEd25519Kept, keptVerifierOf } from './verified.js';
 import { DrawnAttestor, drawnStoreOf, drawnTimers, DUE_AFTER_END_MS, KEEP_MS as DRAWN_KEEP_MS } from './drawn-attestor.js';
@@ -392,7 +393,7 @@ import { federationIsBonded } from '../../arena-protocol/src/federation.js';
 import { hostedPlugins, pluginForRound, advertisedAppsCheck, payoutRuleOfRound, runLengthFitsAsync, noteRunLength, setDayLevelSource } from './plugins.js';
 import { lateGames, askAgain } from './late-games.js';
 import { gameMarkets, gameMarketSweep, heldOutcomes, gameVoidOf, gameEvidenceOf, attestedTable, marketFinalityOf, marketStateOf, marketDeadlineOf, VALUE_HELD_OUTCOME, DEADLINE_VOID_GRACE_MS } from './game-market.js';
-import { isHeadToHead, marketOfRound, isGameMarket, isScalar, isDrawnAttest, GAME_MARKET_REFUND } from '../../arena-protocol/src/manifest.js';
+import { isHeadToHead, marketOfRound, isGameMarket, isScalar, isDrawnAttest } from '../../arena-protocol/src/manifest.js';
 import { decodeValueAttestation, valueAttestationStands, valueAttestationBodyId, isValueAttestationBytes } from '../../arena-protocol/src/scalar.js';
 import { encodeManifest, decodeManifest, gameIdOf, manifestStands, developerSigned, continuesFamily, MARKET_SOURCE_KIND, RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
 import { gameTypeOf, gameInfoStands } from '../../arena-protocol/src/game-info.js';
@@ -428,7 +429,6 @@ import { encodeClaimKeyAttestation, claimKeyAttestationId, decodeClaimKeyAttesta
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { schnorr } from './schnorr.js';
 import { signOnce, signMemo } from './sign-memo.js';
-import { LiveMemo } from './live-memo.js';
 import { createDonationBallots } from './donation-ballots.js';
 import { createContributionBook, contributionLagOf } from './contribution-book.js';
 import { FEE_SIGNAL_CHAIN_HEIGHT, encodeFeeSignal, feeSignalMessage } from '../../arena-protocol/src/fee-signal-chain.js';
@@ -463,7 +463,7 @@ import { Forfeit, lostForfeitAllowed, lockFateOf, LOCK_FATE } from './forfeit.js
 import { LockSettlement, locksStake, SUBMITTING, decodeCarried, CARRIED_MOST, roundLockKeyOf, roundKeyHeld } from './settlement.js';
 const CARRIED_BODY_MOST = 64 + CARRIED_MOST * 140 * 2;   // an ask's carried P (kanban #4323, ruling #4408): entry, P and player key hex per loser, bounded
 import { decodeCommitments, encodeCommitments, encodeShare, COMMITMENT_BYTES, MOST_COMMITMENTS } from './pool-wire.js';
-import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+import { setTagNetwork, TAG_SWITCH } from '../../arena-protocol/src/tag-switch.js';
 import { keptRead } from './kept-read.js';
 import { guardianAnswers } from './guardian-probe.js';
 import { messageBudget, requestBudgetKey } from './body-budget.js';
@@ -1322,12 +1322,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   nostrBadgesTickMs = 60000,
   // kanban #5953: told once when the start is over (the donation backfill below); main.js gives the seat's memory release
   onStartDone = null } = {}) {
+  // THE TAG SWITCH'S NETWORK (tag-switch.js, kanban #525): the chain this seat follows names whose BLWP/v1 -> ARENA/v1 point it uses
+  // (kanban #5364: mainnet's too). A chain with no point is refused, as serve's promise, before anything is set up.
+  const tagNetwork = chain ? String(chain).replace(/^bitcoin-/, '') : null;
+  if (tagNetwork !== null && !Object.hasOwn(TAG_SWITCH, tagNetwork)) {
+    return Promise.reject(new Error(`serve: chain ${chain} is not bitcoin-regtest, bitcoin-testnet4 or bitcoin-mainnet: refused`));
+  }
   // A standalone harness can serve without a chain. main always checks, including an unnamed network.
   if (chain || process.env.ARENA_DONATION_NETWORK) checkRuleSwitches(process.env, chain);
+  if (tagNetwork !== null) setTagNetwork(tagNetwork);
   // a seasonFetch handed in (a test's seats, a harness) reads its answers through the same bound as `fetch` (kanban #2637, #1469)
   seasonFetch = answersUpTo(seasonFetch);
-  // THE TAG SWITCH'S NETWORK (tag-switch.js, kanban #525): the chain this seat follows names whose BLWP/v1 -> ARENA/v1 point it uses
-  { const n = { 'bitcoin-regtest': 'regtest', 'bitcoin-testnet4': 'testnet4' }[chain]; if (n) setTagNetwork(n); }
   let shuttingDown = false;
   const { pass: timerPass, failed: timerFailed } = timerPasses({ stopped: () => shuttingDown });
   let bondWarned = false;   //: a foreign bond proof is said once
@@ -1748,91 +1753,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
     return out;
   };
-  // AN ATTESTED ROUND SETTLES ONCE ITS OUTCOME IS FINAL (§0A.7a slice 2): a sweep over the rounds holding an attestation and
-  // neither an ACCEPTED settlement nor a VOID answer, every 5 s while any is waiting - each asked to settle; the settlement
-  // itself holds one that is not final yet, or DISPUTED, so a round is only ever settled on a final outcome. Started by the first
-  // attestation held.
-  let attestedSweep = null;
-  const attestedWhy = new Map();
-  // a round refused without a settlement state is asked again after a doubling wait, up to 60 s (kanban #576: 1,961 attested
-  // rounds asked every 5 s were a third of a core per seat)
-  const attestedWait = createSettleBackoff({ now: () => round.now() });
-  // AN ACCEPTED SETTLEMENT IS FINAL, so its round is not read again; and a waiting round's state is read only when it is due
-  // (kanban #576, measured 2026-10-23: every 5 s the sweep read the settlement state of all ~2,350 attested rounds a seat holds)
-  const attestedDone = new Set();
-  // A VOID ANSWER IS FINAL TOO (kanban #5959): the market state VOID and a contested lock set are both kept in the store and never
-  // change. Its round is not asked again, and leaves the sweep once its hand-on duty below has ended.
-  const attestedVoid = new Set();
-  const NO_COUNTED_ENTRY_WAIT_MS = Number(process.env.ARENA_NO_ENTRY_SETTLE_WAIT_MS || 1800000);
-  // NOT THIS NODE'S TURN UNTIL A HEIGHT: the takeover order is the chain's (settlement.js turn: place k may combine at the
-  // beacon + 2k), so a round refused for its turn is asked again once the chain reaches the height its refusal names - not
-  // every 60 s before it can change (kanban #576). A round this node signed into (SUBMITTING) keeps the backoff: its ask
-  // looks in the federation whether the settlement went in.
-  const attestedTurnAt = new Map();   // round hex -> the height its turn can come
-  // round hex -> its market deadline (ms) or null (kanban #2423); kept while the round is open in the sweep (kanban #4890: a FIFO cap of 8,192
-  // under ~10,000+ open rounds read and decoded every round's contract again every 5 s)
-  const handOnDeadline = new LiveMemo();
+  // THE ATTESTED ROUNDS' SETTLE SWEEP (attested-sweep.js): started by the first attestation held
   // kanban #5839: ARENA_ATTESTED_SWEEP_MS (regtest, tests) sets the attested sweep's 5 s; unset or not 3-5 digits it stays 5000
-  const attestedSweepMs = /^\d{3,5}$/.test(process.env.ARENA_ATTESTED_SWEEP_MS || '') ? Number(process.env.ARENA_ATTESTED_SWEEP_MS) : 5000;
-  const settleAttestedSoon = () => {
-    if (attestedSweep || !settlements) return;
-    let sweeping = false, anyWaiting = false, tipNow = NaN;
-    const settleOne = timerPass('attested sweep', ({ rid, k }) => {
-      // THE HAND-ON DUTY SURVIVES A RESTART (kanban #2423): while a market is inside the grace past its deadline, each attestation it took
-      // in time is handed on again to the peers that do not hold it yet (handOutcomeOn: once done, it posts nothing more)
-      const D = handOnDeadline.of(k, () => {
-        try { const c = decodeRoundContract(new Uint8Array(round.get(rid).contract)), p = attestedOf(c), d = p ? marketDeadlineOf(p.manifest, c) : null; return d === null ? null : Number(d); } catch { return null; }
-      });
-      const handOnDue = D !== null && Number(round.now()) < D + ATTEST_HANDON_GRACE_MS;
-      if (handOnDue)
-        for (const r of (round.outcomeAttestations ? round.outcomeAttestations(rid) : []).filter((x) => Number(x.received_ms) < D))
-          handOutcomeOn(rid, new Uint8Array(r.bytes), D + ATTEST_HANDON_GRACE_MS, { fresh: false }).catch(() => null);
-      if (attestedVoid.has(k)) { if (handOnDue) anyWaiting = true; else { attestedDone.add(k); attestedVoid.delete(k); } return; }
-      const turnAt = attestedTurnAt.get(k);
-      if (turnAt !== undefined) { if (!(tipNow >= turnAt)) { anyWaiting = true; return; } attestedTurnAt.delete(k); }
-      if (!attestedWait.due(k)) { anyWaiting = true; return; }
-      const st = stateOf(round, rid);
-      if (st === 'ACCEPTED') { attestedDone.add(k); attestedWait.clear(k); return; }
-      anyWaiting = true;
-      return settlements.settle(rid).catch((e) => ({ ok: false, why: e.message })).then((got) => {
-        if (got && got.state === 'VOID') attestedVoid.add(k);
-        if (got && got.state && got.state !== 'HELD') console.log(`[outcome] ${k.slice(0, 16)} settlement: ${got.state} - ${got.why || ''}`);
-        // WHY A FINAL ROUND IS NOT SETTLED, said once per reason (a paid market round final for minutes, its
-        // settlement silent - the sweep logged only answers with a state, and a plan's refusal carries none)
-        if (got && !got.ok && !got.state && got.why) {
-          // a round refused for good (a closed, attested round with no counted entry, or nothing to claim, or a seat that signs nothing for it): its long wait
-          // BY THE REFUSAL'S CODE (kanban #1186), never its text
-          attestedWait.refused(k, refusedForGood(got) ? { maxMs: NO_COUNTED_ENTRY_WAIT_MS } : undefined);
-          if (got.code === REFUSAL.NOT_MY_TURN && Number.isInteger(got.takeoverAt) && st !== 'SUBMITTING') attestedTurnAt.set(k, got.takeoverAt);
-          const was = attestedWhy.get(k);
-          if (was !== got.why) { attestedWhy.set(k, got.why); console.log(`[outcome] ${k.slice(0, 16)} not settled yet: ${got.why}`); }
-        } else attestedWait.clear(k);
-      });
-    }, { threw: () => { anyWaiting = true; }, of: ({ k }) => k });
-    attestedSweep = setInterval(timerPass('attested sweep', async () => {
-      // one sweep at a time: a sweep still settling is not started again on top of itself
-      if (sweeping) return;
-      sweeping = true;
-      try {
-      // THE CHAIN IS READ BEFORE THE ROUNDS (kanban #5959): while a sweep runs, settleAttestedSoon starts no other, so a pass that ends the
-      // sweep must not have waited after its id query - a round arriving in that wait would be missed. The one wait below, settle(), comes
-      // only once anyWaiting is set.
-      anyWaiting = false; tipNow = NaN;
-      try { tipNow = typeof chainTip === 'function' ? Number(await chainTip()) : NaN; } catch { tipNow = NaN; }
-      // AND THE MARKETS ON GAMES HOLDING A SOURCE RESULT THAT PAYS AN OUTCOME (feature 6) - not one held VOID: nothing
-      // of it is settled, every stake comes back by the return door on the seat's own record
-      const ids = round.db.prepare(`SELECT DISTINCT round_id FROM outcome_attestations UNION SELECT DISTINCT round_id FROM game_outcomes WHERE outcome <> ${GAME_MARKET_REFUND}`)
-        .all().map((r) => new Uint8Array(r.round_id));
-      const open = ids.map((rid) => ({ rid, k: toHex(rid) })).filter(({ k }) => !attestedDone.has(k));
-      const openKeys = new Set(open.map(({ k }) => k));
-      attestedWait.keep(openKeys);
-      handOnDeadline.keep(openKeys);   // kanban #4890
-      for (const item of open) { const asked = settleOne(item); if (asked) await asked; }
-      if (!anyWaiting) { clearInterval(attestedSweep); attestedSweep = null; }
-      } finally { sweeping = false; }
-    }), attestedSweepMs);
-    if (attestedSweep.unref) attestedSweep.unref();
-  };
+  const attestedSweep = createAttestedSweep({ roundOf: () => round, settlementsOf: () => settlements, chainTip, timerPass,
+    deadlineOf: (c) => { const p = attestedOf(c); return p ? marketDeadlineOf(p.manifest, c) : null; },
+    handOn: (rid, bytes, untilMs) => handOutcomeOn(rid, bytes, untilMs, { fresh: false }),
+    sweepMs: /^\d{3,5}$/.test(process.env.ARENA_ATTESTED_SWEEP_MS || '') ? Number(process.env.ARENA_ATTESTED_SWEEP_MS) : 5000,
+    noEntryWaitMs: Number(process.env.ARENA_NO_ENTRY_SETTLE_WAIT_MS || 1800000) });
+  const settleAttestedSoon = () => attestedSweep.soon();
   // A LISTING GROUPED BY GAME: each hosted game with the ids of its rounds in the listing, in listing order
   const groupedByGame = (rows) => {
     const by = new Map();
@@ -4711,23 +4639,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // batch: ~7 % of the seat's main thread). A round's entry close never changes: read once, kept; a round closed more than two batch
   // intervals ago is passed over, unless one of its batches still waits for its certificate.
   const entryCloseOf = new Map();          // round id hex -> its entry close (ms), 0 when unreadable
-  // AND NOT EVERY ORDER EACH 500 ms (the same profile: the tick's own query - a DISTINCT over every order, book event and batch, each
-  // tick of BATCH_MS - was most of its cost): the rounds with orders or book events are read again only once a new one arrived (the
-  // tables' last rowid, read off the end of the index), the batches waiting for a certificate by their own index
-  const orderRoundsQ = round.db.prepare('SELECT DISTINCT round_id FROM market_orders UNION SELECT DISTINCT round_id FROM market_book_events');
-  const lastOrderQ = round.db.prepare('SELECT (SELECT max(rowid) FROM market_orders) AS o, (SELECT max(rowid) FROM market_book_events) AS e');
+  // AND NOT EVERY ORDER EACH 500 ms: only the orders and book events added since the last tick are read (order-tick-rounds.js), the batches
+  // waiting for a certificate by their own index
+  const tickRounds = orderTickRounds(round.db);
   const openBatchesQ = round.db.prepare('SELECT DISTINCT round_id FROM market_batches WHERE certificate IS NULL');
-  let orderRounds = [], orderRoundsAt = null;
   const bookSyncedAtClose = new Set();     // round id hex: its closed book read from the other seats once (kanban #740)
   const orderBatchTick = async () => {
     const at = round.now();
     const k = Math.floor((at - orderBatchGraceMs) / orderBatchMs) - 1;
     // the rounds with orders: an entry with a limit price, open or within one interval of its close
-    const last = lastOrderQ.get(); const seen = `${last.o}:${last.e}`;
-    if (seen !== orderRoundsAt) { orderRounds = orderRoundsQ.all().map((r) => { const rid = new Uint8Array(r.round_id); return { rid, hex: toHex(rid) }; }); orderRoundsAt = seen; }
     const waiting = new Map(openBatchesQ.all().map((r) => { const rid = new Uint8Array(r.round_id); return [toHex(rid), rid]; }));
-    const listed = new Set(orderRounds.map((x) => x.hex));
-    const rounds = [...orderRounds, ...[...waiting].filter(([hex]) => !listed.has(hex)).map(([hex, rid]) => ({ rid, hex }))];
+    const rounds = tickRounds.look(waiting, Number(at));
     for (const { rid, hex } of rounds) {
       let close = entryCloseOf.get(hex);
       if (close === undefined) {
@@ -4738,7 +4660,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // THE CLOSED BOOK AS THE OTHER SEATS HOLD IT (kanban #740): once, in the background, every certified batch this seat missed
         // is read from the round's other seats (order-batch.js sync) - the settlement then finds the read kept. Only a book closed
         // within the hour: a restart does not read every closed round this seat ever held
-        if (!bookSyncedAtClose.has(hex) && Number(at) < close + 3600000) {
+        // Past that hour the tick has nothing left to do for the round: it is let go (a batch of it waiting again brings it back)
+        if (Number(at) >= close + 3600000) tickRounds.letGo(hex, Number(at));
+        else if (!bookSyncedAtClose.has(hex)) {
           bookSyncedAtClose.add(hex);
           if (bookSyncedAtClose.size > 4096) bookSyncedAtClose.delete(bookSyncedAtClose.values().next().value);
           orderBook.sync(rid).catch(() => {});
@@ -5749,6 +5673,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     holdsOf: (rid, contract) => holdsOfRound(rid, contract),
     log: (m) => console.log(m), windowOf: marketWindowFor,
     // A V2 ROUND'S SEATS (2026.0.2): the settlement seating's certified seated set is the round's 7 signer nodes
+    tableEndOf: (contract) => { try { return seriesEndIn(writers, contract.seriesId); } catch { return null; } },   // `writers` is set further down
+    takeEntry: (rid, entryHex, bases) => takeAcceptedEntry(rid, entryHex, bases),
     onSeated: (rid, role, seated, contract = null, { replaced = false } = {}) => {
       // A SEATING THAT REPLACED THE ONE HELD (kanban #2245) DROPS EVERY KEPT COPY OF THE OLD ONE, for both roles (kanban #2363, wf1489 a45 refute 5 s3):
       // committeeOf keeps a round's seated committees once both roles are seated, and the GET /rounds listings are kept too - a seat that served one
@@ -6373,10 +6299,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const lockSetReplan = () => {
     lockSetPlanSeq = Number(round.openSeq || 0);
     let ids = [];
-    try { ids = round.openRoundIds(); } catch { return; }
+    try { ids = round.openHeld(); } catch { return; }   // the store's kept list (kanban #5233): the open rows are not read again
     const open = new Set();
     for (const rid of ids) {
-      const k = toHex(rid); open.add(k);
+      const k = round.hexOf(rid); open.add(k);
       if (lockSetPlan.has(k)) continue;
       let c = null;
       try { c = lockSetRound(rid); } catch { c = null; }
@@ -7894,7 +7820,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // A LATER ROUND OF A TABLE IS SEATED BY ITS TABLE (seating-agent.js seatedAt): its certificate is kept under the table's round 0, or under a
     // check-in at or below its index (seat_reseats), never under its own id. A seat that runs no seating (its
     // seat_certs are empty: presence-book.js makes the table) or holds no such table cannot tell whether a round was seated: it lapses nothing
-    // A check-in's certificate kept without its reseat row gets one from the seating agent's first tick (seating-agent.js backfillReseats), so such
+    // A check-in's certificate kept without its reseat row gets one from the seating agent's first tick (seating-agent.js settleOwed), so such
     // a round is decided once that has run (null here until then); if it failed, the round is kept this start
     const seatedNow = (rid, c) => {
       if (!certHeld || certHeld.get(rid)) return true;
@@ -10945,8 +10871,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   if (chainFor) {
     try {
       // ONLY THE ROUNDS WITH NO SIGNER NODES (measured on seat 1 2026-10-18: 1,891 of 53,658 rounds, found in
-      // 72 ms - every round read and decoded was 0.8 s on the loop at each start)
-      for (const r of round.db.prepare('SELECT round_id, contract FROM rounds r WHERE NOT EXISTS (SELECT 1 FROM signer_nodes s WHERE s.round_id = r.round_id)').all()) {
+      // 72 ms - every round read and decoded was 0.8 s on the loop at each start), and of those only the ones not long past (kanban #5530)
+      for (const r of round.unassignedRounds(BigInt(round.now()) - 600000n)) {
         const rid = new Uint8Array(r.round_id);
         let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
         if (BigInt(round.now()) <= c.committeeTimeMs + 600000n) awaitingBeacon.add(toHex(rid));
@@ -11241,7 +11167,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // series no posting names; a posting only comes with a block, and a day is decided hours before it begins)
   const DUP_ASK_MS = Number(process.env.ARENA_DUP_ASK_MS || 600000);
   const dupSaid = new Set();
-  const seatedRead = { at: 0, series: new Set(), of: new Map() };   // of: round id hex -> its series id hex (null: none), read once
+  const seated = seatedSeries(round.db);
+  let seatedReadAt = 0;
   const dupPass = timerPass('one posting a day', () => {
     if (typeof chainFor !== 'function') return;
     const now = Date.now();
@@ -11273,23 +11200,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
     }
     // A POSTING WITH A SEATED ROUND IS ALWAYS KEPT (measured 2026-10-29 09:4xZ: seven Up/Down series of more than one posting were seated
-    // that day): the series of every round this seat holds a seating certificate for, read again at most every minute
-    if (now - seatedRead.at > 60000) {
-      seatedRead.at = now;
-      try {
-        const out = new Set();
-        for (const r of round.db.prepare('SELECT DISTINCT lower(hex(round_id)) AS h FROM seat_certs').all()) {
-          if (!seatedRead.of.has(r.h)) {
-            let c = null; try { const row = round.db.prepare('SELECT contract FROM rounds WHERE round_id = ?').get(fromHex(r.h)); c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { c = null; }
-            seatedRead.of.set(r.h, c && c.seriesId instanceof Uint8Array ? toHex(c.seriesId) : null);
-          }
-          const sid = seatedRead.of.get(r.h); if (sid) out.add(sid);
-        }
-        seatedRead.series = out;
-      } catch { /* no seating table yet: nothing seated */ }
+    // that day): the series of every round this seat holds a seating certificate for, brought up to the store at most every minute
+    if (now - seatedReadAt > 60000) {
+      seatedReadAt = now;
+      try { seated.read(); } catch { /* no seating table yet: nothing seated */ }
     }
     const seatedPostings = new Set();
-    for (const [k, p] of gridPosting) if (seatedRead.series.has(k)) seatedPostings.add(p.txid);
+    for (const [k, p] of gridPosting) if (seated.series.has(k)) seatedPostings.add(p.txid);
     const groups = new Map();
     // A SERIES THIS SEAT REFUSES (its config not one its core runs, kanban #3380) is no posting of its day: it does not take the lead
     const runsConfig = (x) => { try { const f = pluginForRound(x, hosted); if (!f.ok || !f.core || !(f.core.configs instanceof Map) || !(x.configHash instanceof Uint8Array)) return true;
@@ -11424,7 +11341,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const keys = donationKeysForNetworkId(fromHex(report.networkId));
     for (const t of report.series) {
       const sid = toHex(seriesId(t)), tag = sid.slice(0, 12) + '…';
-      const count = Number.isInteger(t.seriesCutFrom) ? t.seriesCutFrom : (Number.isInteger(t.seriesCount) ? t.seriesCount : roundsPerSeries(t.seriesPeriodMs ?? undefined));
+      const count = seriesCountOf(t);
       let why = null;
       for (const i of [...new Set([0, count - 1])]) {
         let c; try { c = seriesRound(t, i); } catch (e) { why = `round ${i} does not derive: ${e.message}`; break; }
@@ -18670,7 +18587,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // (GET /lock-namer, a lockTaken pass of GET /order-locks), with no limit. Nothing is new, so nothing is asked or relayed
         { const held = round.stakeLock(eid);
           if (held && JSON.stringify(held.fields) === JSON.stringify(lockFieldsToJson(fields)))
-            return text(res, 201, `stake lock verified: contract ${held.contractId} holds ${fields.amountMsat} msat - already verified here`); }
+            return text(res, 201, `stake lock verified: contract ${held.contractId} holds ${fields.amountMsat} msat - already verified here`
+              + (!round.stakeSeen(eid) ? ' - counted once its fee lock is verified (this round mints fee locks)' : '')); }
         // WHERE A SLOW LOCK'S TIME WENT (kanban #605: POST /lock took up to 107 s on the test host seats, 0 ms on the loop)
         // AND EVERY LOCK'S STEPS, NOT ONLY A SLOW ONE'S (kanban #618, step-log.js): the federation's own steps (verifyStakeLock's timing) with them
         const steps = stepLog('lock', toHex(eid), { keep: txRecord.keep }).on(res); steps.at('entry');
@@ -22448,7 +22366,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // NO RE-GATHER OUTLIVES THE DAEMON.
         shuttingDown = true;
         clearInterval(settleRecoverTimer); clearInterval(listingTimer); clearInterval(cancelHandOnTimer); clearInterval(transcriptPruneClock); clearInterval(unusedClock); clearInterval(donationBackfillClock); clearTimeout(donationBackfillTimer); clearInterval(donationBackfillClock); clearTimeout(donationBackfillTimer);
-        if (attestedSweep) { clearInterval(attestedSweep); attestedSweep = null; }
+        attestedSweep.stop();
         if (marketsTimer) clearInterval(marketsTimer);
         clearInterval(keyEpochTimer); if (keyEpochSoonTimer) clearTimeout(keyEpochSoonTimer); clearInterval(earlyReseatTimer);
         if (seatingTimer) clearInterval(seatingTimer);   // kanban #4784

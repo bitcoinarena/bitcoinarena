@@ -141,19 +141,23 @@ test('#6477: a seat that cannot draw the round while the steps are handed on tak
   assert.equal(net.certOf(BLIND), E, net.trail());
 });
 
-test('#6477: and one restarted since it confirmed, long after the start, with nobody to hand it the steps', async () => {
-  const BLIND = 8, blind = blindable(BLIND), net = seats({ agentOf: blind.agentOf, cut: (from, to) => blind.alone && to === BLIND });
+// Ten minutes after the start a seat reads only the rounds it did not confirm, and entry is closed: it moves only for an entry made under the later seating (kanban #5211)
+for (const [what, listed] of [['and one restarted since it confirmed, long after the start, with nobody to hand it the steps, once the others list an entry', ['5a'.repeat(32)]], ['that one keeps what it confirmed when nobody entered', []]]) test(`#6477: ${what}`, async () => {
+  const BLIND = 8, blind = blindable(BLIND), net = seats({ listed, agentOf: blind.agentOf, cut: (from, to) => blind.alone && to === BLIND });
   for (const i of ALL) post(net, i, certOf(net.rid, L));
   await net.run(130000);
   assert.equal(net.one, L, net.trail());
-  net.at = 730000;   // over 10 minutes after the start: a seat reads only the rounds it did not confirm
+  const later = certOf(net.rid, E, steps(net.rid, [0, 1, 2], L, 3));
+  net.at = 710000;   // entry closes at 720000
+  for (const i of ALL) if (i !== BLIND) post(net, i, later);
+  net.at = 730000;
   net.boot(BLIND);
   blind.alone = blind.on = true;
-  for (const i of ALL) assert.equal(post(net, i, certOf(net.rid, E, steps(net.rid, [0, 1, 2], L, 3))).status, i === BLIND ? 425 : undefined);
+  assert.equal(post(net, BLIND, later).status, 425);
   assert.deepEqual(ALL.map(net.certOf), ALL.map((i) => (i === BLIND ? L : E)));
   blind.on = false;
   await net.run(740000);
-  assert.equal(net.certOf(BLIND), E, net.trail());
+  assert.equal(net.certOf(BLIND), listed.length ? E : L, net.trail());
 });
 
 test('#6477: a seat that has no room for what it is handed for over a minute is handed it again, and no more once it took it', async () => {

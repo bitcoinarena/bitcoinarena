@@ -141,8 +141,9 @@ export function standingSeating({ signed = [], federationId, epoch, seated, thre
     // kanban #4320: only canonical hex seat keys and decimal peg-ins (fromHex reads '+a' as 0x0a; a re-spelled key is no seat)
     if (!Array.isArray(s.seats) || !s.seats.every((x) => /^[0-9a-f]{64}$/i.test(String(x)))) continue;
     if (s.pegIns && (typeof s.pegIns !== 'object' || !Object.entries(s.pegIns).every(([n, v]) => /^[0-9a-f]{64}$/i.test(n) && /^(0|[1-9]\d*)$/.test(String(v))))) continue;
+    const tags = tagsAccepted('gatewaySeating', { epoch: s.epoch });   // outside the try: with no network named this throws, not "not signed" (kanban #5012)
     let good = false;
-    try { good = tagsAccepted('gatewaySeating', { epoch: s.epoch }).some((t) => verify(fromHex(s.signature), gatewaySeatingHash(s, t), fromHex(s.guardian))); } catch { good = false; }
+    try { good = tags.some((t) => verify(fromHex(s.signature), gatewaySeatingHash(s, t), fromHex(s.guardian))); } catch { good = false; }
     if (!good) continue;
     // the same seats with the same proved peg-ins are one body: a guardian that proved another amount signs a different one
     const seatsKey = [...s.seats].map((x) => String(x).toLowerCase()).sort().join(',');

@@ -21,7 +21,7 @@ const CWD = new URL('..', import.meta.url).pathname;
 
 function startMain(store) {
   const child = spawn(process.execPath, [MAIN, '0', store], { cwd: CWD, env: { ...process.env, ARENA_BITCOIND_URL: '', ARENA_BITCOIND_COOKIE: '',
-    ARENA_STAKE_LOCK_BIN: '', ARENA_FEDERATION_CLIENT_DIR: '', ARENA_APPS: '',
+    ARENA_STAKE_LOCK_BIN: '', ARENA_FEDERATION_CLIENT_DIR: '', ARENA_APPS: '', ARENA_DONATION_NETWORK: 'regtest',
     PATH: process.env.PATH.split(':').filter((d) => !/fedimint|patched/.test(d)).join(':') }, stdio: ['ignore', 'pipe', 'pipe'] });
   child.out = ''; child.err = '';
   child.stdout.on('data', (d) => { child.out += d; });

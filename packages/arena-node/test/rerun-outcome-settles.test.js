@@ -24,7 +24,7 @@ import { splitSignedResult, decodePlayerResult, resultId } from '../../arena-pro
 import { encodeRerunResult, rerunResultId, joinSignedRerun } from '../../arena-protocol/src/rerun.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
-const THIRD = { name: 'third', key: b32(6), worldSecret: b32(0xc1), ticks: 1000 };
+const THIRD = { name: 'third', key: b32(6), worldSecret: b32(0xc0), ticks: 1000 };
 const key = (o) => `${toHex(o.txid)}:${o.outIdx}`;
 const OPTS = { serveOpts: { plugins: [NEXTBLOCK], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], finality: { everyMs: 100, lateEveryMs: 200 } } };
 const until = async (ok, ms = 30000) => { for (const stop = Date.now() + ms; Date.now() < stop; await wait(100)) if (ok()) return true; return ok(); };

@@ -80,7 +80,8 @@ export class DepositModal extends React.Component {
     if (o.watch) o.watch(this.watcher(o));
     o.claimed.then(async () => {
       const greenAt = Date.now();
-      const out = o.outcome ? await Promise.race([o.outcome, new Promise((r) => setTimeout(() => r({ funded: true }), 120000))]) : { funded: true };
+      let cap;   // cleared with the race: the outcome is mostly there at once, and the two minutes ran on (kanban #7588)
+      const out = o.outcome ? await Promise.race([o.outcome, new Promise((r) => { cap = setTimeout(() => r({ funded: true }), 120000); })]).finally(() => clearTimeout(cap)) : { funded: true };
       if (o !== this.active || this.gone) return;
       if (out.funded || !out.rest) { this.later(() => this.done(), 2500); return; }
       await new Promise((r) => setTimeout(r, Math.max(0, 2000 - (Date.now() - greenAt))));

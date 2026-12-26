@@ -84,3 +84,13 @@ test('a served script that differs by one byte is a MISMATCH, and a missing one 
   assert.match(lineOf(partial.out, 'arena-client.js'), /missing/);
   assert.equal(partial.code, 1);
 });
+
+// kanban #5017 (owner, 2026-12-18): the bundle a87ae861 let 15 of 4096 stranger keys open a NIP-04 envelope (fixed by b749aeb2dc). A
+// revoked hash is on no list the tool reads, so a page serving that bundle is a MISMATCH, and the generator never adds it back.
+test('a revoked client hash is on no list, and the NIP-04-flawed bundle is revoked', () => {
+  const FLAWED = 'a87ae8617e67625698b57361ebb20db898183cb0618d85416d4de22c7944892c';
+  assert.ok(LIST.revoked?.[FLAWED], 'the NIP-04-flawed bundle is not revoked');
+  // every file any list names, a game's later-version lists included (pinnedV5's cores are named only there)
+  const names = new Set([...Object.keys(LIST.pinned), ...Object.values(LIST.games).flatMap((g) => Object.values(g).filter((l) => l && typeof l === 'object' && !Array.isArray(l)).flatMap(Object.keys))]);
+  for (const h of Object.keys(LIST.revoked)) for (const name of names) assert.ok(!pinsOf(name).includes(h), `${name} still pins revoked ${h}`);
+});

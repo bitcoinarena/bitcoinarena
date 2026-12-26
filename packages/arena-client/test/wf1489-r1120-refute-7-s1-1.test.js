@@ -9,6 +9,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { scanLostDeposits, recordReceived, ledgerRows } from '../src/page-lock.js';
 
+// page-lock's withinMs leaves its 60 s timer running after the claim it bounds has ended: unref'd here, it does not hold the file
+// open for that minute (kanban #7585)
+const plainTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (f, ms, ...rest) => { const t = plainTimeout(f, ms, ...rest); if (ms === 60000) t.unref(); return t; };
+
 const PLUS = new Set(['deposit', 'winnings', 'refund', 'returned', 'slash-payout', 'moved-in', 'swapped-in', 'referral', 'zap-in']);
 test('#3087 refute: a claimed lost deposit is one plus row in the history, not two', async () => {
   const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');

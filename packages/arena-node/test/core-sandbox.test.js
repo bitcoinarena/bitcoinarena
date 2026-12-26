@@ -91,11 +91,15 @@ const RUN = [
   ['endless microtask chain', 'endless loop', { step: 'const go = () => Promise.resolve().then(go); go()' }, /did not stop within 400 ms \(replay\): its thread was ended|thread died in replay \(out of its heap\)/],
 ];
 
+// ONLY AN ENDLESS LOOP IS GIVEN A SHORT LIMIT (kanban #7568): every other attack is refused by what it does, under the seat's own limits - with
+// 400 ms for all of them a busy machine's slow thread start was read as the refusal
+const limitOf = (kind) => (kind === 'endless loop' ? 400 : undefined);
+
 const rows = [];
 test('every load-time attack is refused before a line of the core runs, and the node keeps answering', async () => {
   for (const [name, kind, parts, says] of LOAD) {
     const c = core(parts);
-    assert.throws(() => sandboxFor(c, { loadMs: 400 }), says, name);
+    assert.throws(() => sandboxFor(c, { loadMs: limitOf(kind) }), says, name);
     const r = run(c);
     assert.equal(r.ok, false, name);
     assert.match(r.why, /does not load in one/, name);
@@ -107,7 +111,7 @@ test('every load-time attack is refused before a line of the core runs, and the 
 test('every run-time attack throws inside the sandbox: the replay is not ok, with the reason, and the node keeps answering', async () => {
   for (const [name, kind, parts, says] of RUN) {
     const c = core({ ...parts, step: parts.step.replace('${PORT}', String(PORT)) });
-    sandboxFor(c, { callMs: 400 });
+    sandboxFor(c, { callMs: limitOf(kind) });
     const r = run(c);
     assert.equal(r.ok, false, `${name}: ${JSON.stringify(r)}`);
     assert.match(r.why, says, name);

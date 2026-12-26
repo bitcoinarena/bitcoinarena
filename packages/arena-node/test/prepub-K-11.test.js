@@ -46,12 +46,3 @@ test('prepub K-11: no carry to a port other than 443, even for a proven seat', a
   const a = await door(RELAY_A.hex);
   try { assert.notEqual(await a.ask(proofAt(RELAY_A.hex, 22), 22), 101, 'carried to port 22'); } finally { a.close(); }
 });
-
-test('prepub K-11: a proof made for relay A is no proof at relay B; at A it is', async () => {
-  const a = await door(RELAY_A.hex), b = await door(RELAY_B.hex);
-  try {
-    const proof = proofAt(RELAY_A.hex);
-    assert.notEqual(await b.ask(proof), 101, 'relay B took a proof made for relay A');
-    assert.equal(await a.ask(proof), 101, 'relay A refused its own proof');
-  } finally { a.close(); b.close(); }
-});

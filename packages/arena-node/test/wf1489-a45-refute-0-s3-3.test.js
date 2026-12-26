@@ -11,6 +11,7 @@
 //
 // Seven real LockSettlement instances with a real 5-of-7 FROST key and real acks, reached through a fetcher that answers as server.js does (headers included). Only the
 // settlement's bytes are stubbed (`message`), not the signing. The round's census height is 500 on regtest; `askPointOf` puts the height above or below it.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -43,7 +44,7 @@ const signer = (secret) => (digest) => schnorr.sign(digest, secret);
 
 function stubRound(k) {
   const rows = { settlement: null, late: null };
-  return {
+  return { ...moneyWriters(),
     get: () => null, lockSettlement: () => rows.settlement, putLockSettlement: (r) => { rows.settlement = r; }, putLockSettlementMoves: () => {},
     lateLockSettlement: () => rows.late, putLateLockSettlement: (r) => { rows.late = r; },
     identity: { secret: KEYS[k] }, pubkey: NODES[k], rows,
