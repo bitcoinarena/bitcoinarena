@@ -45,7 +45,7 @@ Init ==
   /\ lists = {} /\ later = {} /\ stood = {} /\ late = {} /\ took = {} /\ last = (IF Table THEN "open" ELSE "over") /\ proved = {}
 
 Complete(c) == \A k \in Seats(c) : <<k, c>> \in signed
-Built == Rule \in {"built", "own", "moves"}
+Built == Rule \in {"built", "own", "moves", "voice"}
 Base(i) == Rule = "base" \/ i \in Old
 
 \* ---- who counts as naming an entry held: `of` the honest holders; `lies`: the dishonest name it too
@@ -53,7 +53,9 @@ Counting(of, c, lies) ==
   LET all == of \cup (IF lies THEN Dishonest ELSE {})
       seated == IF Rule = "drawn" THEN all ELSE all \cap Seats(c)
   IN IF Built \/ Rule \in {"same", "gate"} THEN {k \in seated : k \in Dishonest \/ has[k] = c} ELSE seated
-Enough(i, of, c, lies) == Cardinality(Counting(of, c, lies) \ {i}) >= (IF Rule = "any" THEN 1 ELSE Needed)
+\* "voice": the late seat's own signature over the seating counts as one of those that name it
+OwnVoice(i, c) == IF Rule = "voice" /\ has[i] = "none" /\ <<i, c>> \in signed THEN 1 ELSE 0
+Enough(i, of, c, lies) == Cardinality(Counting(of, c, lies) \ {i}) + OwnVoice(i, c) >= (IF Rule = "any" THEN 1 ELSE Needed)
 Evidence(i, c, lies) == i \in lists \cup later \/ Enough(i, lists, c, lies) \/ (Table /\ Enough(i, later, c, lies))
 
 TableOpen == Table /\ last = "open"
@@ -162,6 +164,7 @@ W_NoneApart == ~(Quiet /\ Table /\ last = "over" /\ \A c \in Seatings : Holds(c)
 W_NotAllHoldLater == ~(Cardinality(later) = Cardinality(Honest) /\ TableOpen)
 W_NoneReplaced == \A i \in Honest : ~(time # "open" /\ has[i] # "none" /\ stood # {} /\ ReplaceIf(i))
 W_NoneRefusedLast == ~(Quiet /\ Table /\ last = "over" /\ \E i \in New : has[i] = "none" /\ stood # {})
+W_NoneLeftOut == ~(Quiet /\ Cardinality(lists) = Needed - 1 /\ \E i \in New : has[i] = "none")
 W_NoneTook == \A x \in took : x[1] \in Old
 W_NoneLeftUnsigned == ~(Quiet /\ \E i \in New \cap SeatsE : <<i, "E">> \notin signed /\ \A k \in SeatsE \ {i} : <<k, "E">> \in signed)
 W_NoneRefused == ~(Quiet /\ \E i \in New : has[i] = "none" /\ \E c \in Seatings : Complete(c))

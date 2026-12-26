@@ -1,4 +1,4 @@
-sync 629249d702
+sync e1d577d1c9
 packages/arena-node/src/seating-agent.js const closed = (contract) =>
 packages/arena-node/src/seating-agent.js const lastRoundOf = (contract) => {
 packages/arena-node/src/seating-agent.js const mayTake = (rid, role, seated, contract) =>

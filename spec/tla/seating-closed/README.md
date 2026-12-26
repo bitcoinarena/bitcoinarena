@@ -1,6 +1,6 @@
 # A seating once entry is closed
 
-Kanban #5211, #5216; ruled in #5206 and, for what this model showed, in #5211 on 2026-12-26. Mirrors commit `629249d702`: `Rule = "built"` is the code, `"base"` the code before
+Kanban #5211, #5216; ruled in #5206 and, for what this model showed, in #5211 on 2026-12-26. Mirrors commit `e1d577d1c9`: `Rule = "built"` is the code, `"base"` the code before
 it, the others are designs it was chosen from. All scenarios run on 2026-12-26. `COVERS` names the mirrored code.
 
 After entry close nobody signs a seating. A seat that holds no certificate takes one only when `needed` of the keys it seats name that seating as their own and list an
@@ -32,6 +32,9 @@ entry of a round it covers. The signatures of the certificate are checked before
   - One round entered at four of seven, the others away across the close: it is never played (`K7`).
   - A certificate that seats only as many as an entry needs, the late seat among them: the seat never takes it, as one fewer than needed are left to name it and list the
     entry. With six seated and one more of them away it is the same.
+  - Two seats of seven stay silent: a seat that missed the round's certificate cannot take it after the close, because five other seats must name that seating. The round
+    is then not played, its stakes go back, and the seat is back for the table's next round (`K11`). That the seat signed the seating itself before the close does not
+    count as one of the five: "I agreed to it" is not "it stood" (`X8`, one dishonest seat of two is enough there).
   - A table past the close of its last round: as one round. While a later round is open nothing is lost (`K3`), but for the next point.
   - A seat that comes back between two check-ins of a table to sign a first round already closed signs nothing: if no certificate stood, the table waits for its next check-in.
 - **An entry proves that a certificate stood, not which one** (`L1`, `L2`). The members of two seatings overlap. A dishonest member that held back its signature over one
@@ -70,7 +73,7 @@ one that held the first without an entry moves to a seating handed 1 ms after th
 
 - Seven seats of nine drawn, five needed; eight drawn in `L`, `S`, `X4`, `X5`, `O1` (a majority is five there too), seven where no reserve matters. One entry a round.
 - The answers of an ask are used in one step. That is safe because a holder never loses an entry and an entry counts only once enough hold it.
-- No seat restarts. The code keeps a certificate it asks an entry for in the store (`seat_entry_asks`) and asks on after a restart; a test shows it, not the model.
+- No seat restarts. The code keeps a certificate it asks an entry for in the store (`seat_entry_asks`) and asks on after a restart, in the pause it had reached; a test shows it, not the model.
 - What an ask costs, how often it is made, which of a table's rounds it reads and that it finds the entry among junk ids are not in the model.
 - `Take` allows every lie of the dishonest seats, `Quiet` none of their help.
 - `K9`, `K10` and `X7` run at five seats of six drawn, four needed, one dishonest member in both seatings: the seats of `K1` on a table are too many states.
@@ -106,6 +109,8 @@ one that held the first without an entry moves to a seating handed 1 ms after th
 | `F4_table` | holds | 669,082 | as F2 on a table: an entry in a later round counts |
 | `K10_idle_two_on_a_table` | holds | 389,198 | both seatings stood, all there: the seats meet on one while a round is open, and on the one a round was entered under |
 | `K10_reached_apart` | violates `W_NoneApart` | 8,318 | two groups that did not meet before the last close stay apart when no round was entered under one of them |
+| `K11_two_silent` | violates `W_NoneLeftOut` | 3,624 | one round entered at four of seven, one seat away, the two others silent: it is left out for good (the price the ruling takes) |
+| `K12_two_seats` | holds | 20 | a round of two seats, both needed, one away that had signed, the other dishonest |
 | `K1_reached` | violates `W_NoTwo` | 24,398 | K1 reaches two complete seatings, the round entered and a late seat served |
 | `K1_two_seatings` | holds | 25,058 | two seatings signed before the close, one completed after it, two dishonest, one away |
 | `K2_one_round` | holds | 14,744 | one seating, one seat away, one dishonest |
@@ -148,3 +153,4 @@ one that held the first without an entry moves to a seating handed 1 ms after th
 | `X6_own_entry_is_proof` | violates `P4_ThatOneStood` | 15,844 | as K1, but an entry the seat holds itself is proof enough: it was pulled under the other seating |
 | `X7_table_moves_after_last_close` | violates `P4_ThatOneStood` | 249,987 | K9 when a held certificate gives way on a table after its last close too, as X4 for one round |
 | `X7_turns_late` | violates `P11_NoneTurnsLate` | 2,130 | the same: seats that were there turn to the seating completed after the last close |
+| `X8_own_signature_counts` | violates `P3_OneStood` | 19 | K12 when the signature the late seat made before the close counts as one of those that name the seating |
