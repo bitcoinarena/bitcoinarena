@@ -42,7 +42,8 @@ test('two nodes hosting different games: each opens, lists, pays and refuses by 
     // EACH SETTLES A PAYING ROUND OF ITS OWN GAME
     await lockAndPlay(A, WINNER, { address: true }); await lockAndPlay(A, LOSER);
     await lockAndPlay(B, HIGH, { game: TALLY_PLAY, address: true }); await lockAndPlay(B, LOW, { game: TALLY_PLAY });
-    await closeRound(A); await closeRound(B);
+    // B closes inside A's window: both rounds share the fixtures' clock, and the end of A's close moves it past B's window too (kanban #7692)
+    await closeRound(A, { inside: () => closeRound(B) });
     const settled = { A: await untilSettled(A), B: await untilSettled(B) };
 
     // EACH REFUSES THE OTHER'S ROUND AT /round AND AN ENTRY INTO IT AT /entry, BY THE GAME
