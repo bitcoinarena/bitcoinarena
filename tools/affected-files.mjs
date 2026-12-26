@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE TEST FILES A CHANGE CAN REACH (kanban #7569): a test file runs when the change touches it, or anything it loads or names, directly or
+// through others. Read from git alone, both sides of the change, so it needs no checkout, no record and no test run. In doubt it takes more:
+//   - an import, and any text in the code that names a tracked file or folder, by path or by its last name, counts as a use of it;
+//   - a file that lists a folder uses all that is in it;
+//   - EVERYTHING: a change of CI, a lock file, the test tools, the protocol package, and any code file no test leads to;
+//   - on every change: the tests that list the whole repository (sideOf's `whole`), and ALWAYS, whose reading is not seen in their text.
+//
+//     node tools/affected-files.mjs <base> <head> [--json]     the test files, one per line; stderr says why
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { posix } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const acorn = createRequire(new URL('../packages/arena-node/package.json', import.meta.url))('acorn');
+
+/** A test file as ci.yml runs it: directly in the test folder of one of these packages. */
+const TEST = /^packages\/(arena-node|arena-client|arena-protocol|arena-installer|arena-web|orange-pill-run)\/test\/[^/]+\.test\.m?js$/;
+export const isTest = (path) => TEST.test(path);
+const CODE = /\.[cm]?js$/;
+/** Tests, their helpers and the tools: what they mention by its bare name counts, and they may use a test file. Product code does neither. */
+const OUTSIDE = /(^|\/)(test|tools|e2e)\//;
+const PROSE = /(^|\/)(spec|docs|legacy|attic|notes)\/|\.(md|txt)$|(^|\/)(LICENSE|NOTICE)[^/]*$/;
+const EVERYTHING = [
+  [/^\.github\//, 'CI'],
+  [/(^|\/)(package|package-lock|apps\.lock)\.json$/, 'a lock file'],
+  [/^tools\/(test-tmp|test-keep-alive|fetch-apps|affected-files|same-tree|new-reds)\.mjs$|\/test\/(perf-guards\.mjs|timings\.json)$/, 'the test tools'],
+  [/^packages\/arena-protocol\//, 'the protocol package'],
+];
+export const ALWAYS = ['packages/arena-installer/test/license-headers-5074.test.js', 'packages/arena-node/test/owner-bundle-fresh.test.js'];
+
+const LISTS = /\b(readdir(Sync)?|opendir(Sync)?|glob(Sync)?|cpSync)\b|ls-files|ls-tree/;
+
+/** Every text in the code: its strings and the fixed parts of its templates. A file that does not parse gives every quoted run of characters. */
+export function textsOf(source) {
+  for (const sourceType of ['module', 'script']) {
+    const out = [];
+    try {
+      acorn.parse(source, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: true, onToken: (t) => { if ((t.type.label === 'string' || t.type.label === 'template') && t.value) out.push(t.value); } });
+      return out;
+    } catch { /* the other kind, then the plain reading */ }
+  }
+  return source.match(/[\w@./-]{3,}/g) || [];
+}
+
+/** The words of a file that can name another, once each, with the paths each may mean, whether the file lists folders, and
+ * whether it is a test, or a test's helper, that lists the whole repository. */
+export function wordsOf(path, source) {
+  const lists = LISTS.test(source), inTests = OUTSIDE.test(path), parts = path.split('/'), pkg = parts[0] === 'packages' ? parts.slice(0, 2).join('/') : '.', words = new Map();
+  for (const text of textsOf(source)) {
+    if (text.length > 4000) continue;
+    for (const word of text.match(/[\w@./-]+/g) || []) {
+      if (words.has(word) || !(lists || /[./]/.test(word))) continue;
+      const at = new Set([posix.dirname(path), pkg, ...(word.startsWith('.') ? [] : ['.'])].map((from) => posix.normalize(posix.join(from, word)).replace(/\/$/, '')));
+      words.set(word, { at: [...at], bare: inTests && !word.includes('/'),
+        folder: lists ? [...at].filter((d) => d !== '.' && (inTests || (/\w.*\/|\/.*\w/.test(word) && d !== pkg && d !== 'packages' && !OUTSIDE.test(`${d}/`)))) : [] });
+    }
+  }
+  return { inTests, words, whole: lists && /\/test\//.test(path) && [...words.values()].some((w) => w.at.includes('.') || w.at.includes('packages')) };
+}
+
+/** What a file names in one tree (see treeOf), by its words: { files, folders }. */
+export function usesOf(path, { inTests, words }, tree) {
+  const files = new Set(), folders = new Set();
+  for (const [word, { at, bare, folder }] of words) {
+    for (const f of at) if (tree.files.has(f)) files.add(f);
+    for (const d of folder) if (tree.folders.has(d)) folders.add(d);
+    if (bare) for (const f of tree.byName.get(word) || []) if (!isTest(f)) files.add(f);
+  }
+  files.delete(path);
+  if (!inTests) for (const f of files) if (isTest(f)) files.delete(f);
+  return { files, folders };
+}
+
+export function treeOf(paths) {
+  const files = new Set(paths), folders = new Set(['.']), byName = new Map();
+  for (const p of paths) {
+    for (let d = posix.dirname(p); !folders.has(d); d = posix.dirname(d)) folders.add(d);
+    const name = posix.basename(p);
+    byName.get(name)?.push(p) ?? byName.set(name, [p]);
+  }
+  return { files, folders, byName };
+}
+
+/** (path, changed) -> the files that use it, over a whole tree; those that list a folder it is in only when it changed itself: they read
+ * its text, and do not run what it uses. uses: path -> { files, folders }. */
+export function usersOf(uses) {
+  const users = new Map(), readers = new Map(), add = (m, k, v) => { (m.get(k) ?? m.set(k, new Set()).get(k)).add(v); };
+  for (const [path, u] of uses) { for (const f of u.files) add(users, f, path); for (const d of u.folders) add(readers, d, path); }
+  return (path, changed = false) => {
+    const out = new Set(users.get(path));
+    if (changed) for (let d = posix.dirname(path); d !== '.'; d = posix.dirname(d)) for (const r of readers.get(d) || []) out.add(r);
+    return out;
+  };
+}
+
+/** The test files `changed` leads to by one tree's users, as a Set. */
+export function reached(changed, users) {
+  const seen = new Set([changed]), todo = [changed];
+  for (let at; (at = todo.pop());) for (const u of users(at, at === changed)) if (!seen.has(u)) { seen.add(u); todo.push(u); }
+  return new Set([...seen].filter(isTest));
+}
+
+/** The choice: { all: why | null, tests: Map path -> why }. sides: [{ paths, users, whole }] of base and head. */
+export function choose(changed, sides) {
+  const head = sides.at(-1).paths, tests = new Map(), every = (why) => ({ all: why, tests: new Map(head.filter(isTest).map((p) => [p, why])) });
+  for (const c of changed) for (const [re, what] of EVERYTHING) if (re.test(c)) return every(`${what}: ${c}`);
+  const have = new Set(head);
+  for (const c of changed) {
+    const hit = new Set(sides.flatMap(({ users }) => [...reached(c, users)]));
+    if (!hit.size && !PROSE.test(c)) return every(`no test leads to ${c}`);
+    for (const t of hit) if (have.has(t) && !tests.has(t)) tests.set(t, c);
+  }
+  for (const t of [...ALWAYS, ...sides.at(-1).whole]) if (have.has(t) && !tests.has(t)) tests.set(t, 'on every change');
+  return { all: null, tests };
+}
+
+const git = (args, input) => execFileSync('git', args, { input, maxBuffer: 1 << 30, stdio: ['pipe', 'pipe', 'inherit'] });
+const read = new Map();   // blob and path -> its words: both sides of a change share nearly all files
+/** One side of a change, read from git. */
+export function sideOf(commit) {
+  const rows = git(['ls-tree', '-r', commit]).toString().split('\n').filter(Boolean).map((l) => /^(\d+) \w+ (\w+)\t(.*)$/.exec(l)).filter((m) => m && m[1] !== '120000');
+  const paths = rows.map((m) => m[3]), tree = treeOf(paths), code = rows.filter((m) => CODE.test(m[3]) && !/\/(dist|vendor)\/|\.min\.js$/.test(m[3]));
+  const key = (m) => `${m[2]} ${m[3]}`, need = code.filter((m) => !read.has(key(m)));
+  const out = need.length ? git(['cat-file', '--batch'], need.map((m) => m[2]).join('\n') + '\n') : Buffer.alloc(0);
+  for (let at = 0, i = 0; i < need.length; i++) {
+    const nl = out.indexOf(10, at), size = Number(out.subarray(at, nl).toString().split(' ')[2]);
+    read.set(key(need[i]), wordsOf(need[i][3], out.subarray(nl + 1, nl + 1 + size).toString())); at = nl + 1 + size + 1;
+  }
+  const users = usersOf(new Map(code.map((m) => [m[3], usesOf(m[3], read.get(key(m)), tree)])));
+  return { paths, users, whole: new Set(code.filter((m) => read.get(key(m)).whole).flatMap((m) => [...reached(m[3], users)])) };
+}
+export const changedBetween = (base, head) => git(['diff', '--name-only', '--no-renames', '-z', base, head]).toString().split('\0').filter(Boolean);
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [base, head] = process.argv.slice(2);
+  if (!head) { console.error('usage: node tools/affected-files.mjs <base> <head> [--json]'); process.exit(2); }
+  const got = choose(changedBetween(base, head), [sideOf(base), sideOf(head)]);
+  if (process.argv.includes('--json')) console.log(JSON.stringify({ all: got.all, tests: [...got.tests] }));
+  else for (const t of [...got.tests.keys()].sort()) console.log(t);
+  console.error(got.all ? `every test file (${got.tests.size}): ${got.all}` : `${got.tests.size} test files`);
+}
