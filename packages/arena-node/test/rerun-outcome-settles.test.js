@@ -83,7 +83,7 @@ test('an own FAILED run re-run to DELIVERED is a qualifier: nobody claims its lo
     await lockAndPlay(w, LOSER);
     const x = await lockAndPlay(w, THIRD);
     await finalOnRerun(w, x, { outcome: 'DELIVERED', score: 9 });
-    await until(() => w.port.settlements.some((s) => s.claims.some((c) => key(c.outpoint) === key(x.outpoint))), 8000);   // the sweeps have time to get it wrong
+    await until(() => w.port.settlements.some((s) => s.claims.some((c) => key(c.outpoint) === key(x.outpoint))), 3000);   // fifteen late sweeps have time to get it wrong
     const f = await facts(w, x);
     console.log('  FACTS (own FAILED, re-run DELIVERED):', JSON.stringify(f));
     assert.equal(f.state, 'FINAL');

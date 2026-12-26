@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A HOME SEAT THAT DOES NOT TAKE THE ENTRY AFTER THE LOCK COSTS THE PLAYER NOTHING (kanban #7028). The page's own ARENA_HOSTED_GO and kept-entry
 // read (index.html) over seven seats that prove their keys; one or two of them, the home seat first, answer everything but the entry.
-import { test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -162,6 +162,7 @@ const keyOf = async (t, draw) => {
   return t.keys.get(draw);
 };
 
+const clients = [];
 const libOf = (t, window) => ({
   toHex, fromHex, entryId, keptLockUse,
   dayGameOf: () => null, roundEndMs: (c) => Number(c.entryCloseMs),
@@ -172,6 +173,7 @@ const libOf = (t, window) => ({
     client.deliverTo(discovery.nodes);
     client.stakeLock = { fields: FIELDS, needed: 5, onNamed: (eid) => bindLockEntry(t.vault, { ...t.who, entryId: eid }) };
     t.client = client;
+    clients.push(client);
     // as the in-page bridge does: the play socket is opened before the join
     if (t.socketFirst) { client.onDrop = () => { t.drops++; }; t.opened = client.connectFirst(); }
     return client;
@@ -210,6 +212,10 @@ async function stands(t, within, seats = honest(t.w)) {
   return first;
 }
 
+// every test has its own seats and its own tab and spends its time waiting for them: side by side
+describe('a home seat that does not take the entry', { concurrency: 4 }, () => {
+  // a client offers its lock for 120 s to a listed node that never takes it: with the tests over, it waits for no next turn
+  after(() => { for (const c of clients) c.sleep = () => new Promise(() => {}); });
 test('#7028 the home seat refuses, ignores or hides the entry, alone or with a second seat: it stands at the honest seats', { concurrency: true }, async (s) => {
   for (const [name, how, within] of [
     ['one refuses', ['refuses'], 1500],
@@ -507,4 +513,5 @@ test('#7028 no seat takes it: the page says so, and after a reload the same lock
       assert.equal(lockRecordOf(t.vault, t.who).record.entry, named);
     });
   }
+});
 });

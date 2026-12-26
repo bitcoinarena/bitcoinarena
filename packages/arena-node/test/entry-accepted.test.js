@@ -113,7 +113,7 @@ test('during a roll: seats on the old build still sign the two entries they hold
     skipTo(Number(w.c.entryCloseMs) + 500);
     await reveal(w, a, SCISSORS, sa);
     await reveal(w, b, ROCK, sb, w.nodes.slice(0, 4));
-    await closeRound(w);
+    await closeRound(w, { awaited: [a.eid] });   // the two old seats never agree on b
     const { resultFinality } = await import('../src/finality.js');
     const decided = (d) => ['FINAL', 'VOID'].includes(resultFinality(d.round, w.rid, a.eid).state);
     for (const stop = Date.now() + 25000; Date.now() < stop && !w.nodes.every(decided);) await new Promise((r) => setTimeout(r, 250));

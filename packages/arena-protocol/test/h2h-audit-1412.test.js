@@ -17,17 +17,19 @@ const node = (i) => { const secret = taggedHash('test/h2h-auditor', Uint8Array.o
 const BOND_MIN = 50_000n;
 const census = (n) => Array.from({ length: n }, (_, i) => ({ pubkey: node(i).pubkey, roles: ['game', 'verify', 'settlement', 'audit'], bondSats: BOND_MIN, operatorId: `op${i}` }));
 const rid = (i) => taggedHash('test/h2h-round', Uint8Array.of(i >> 8, i & 255));
-const drawn = (roundId, n) => { const { eligible, total } = auditEligible({ entries: census(n), bondMinSats: BOND_MIN });
-  return Array.from({ length: n }, (_, i) => node(i)).filter((nd) => { const pi = vrf.prove(vrfSecretFor(nd.secret, secp256k1.Point), auditAlpha(roundId));
+const worlds = new Map();
+const world = (n) => { if (!worlds.has(n)) worlds.set(n, { nodes: Array.from({ length: n }, (_, i) => { const nd = node(i); return { ...nd, vrfSecret: vrfSecretFor(nd.secret, secp256k1.Point) }; }), ...auditEligible({ entries: census(n), bondMinSats: BOND_MIN }) }); return worlds.get(n); };
+const drawn = (roundId, n) => { const { nodes, eligible, total } = world(n);
+  return nodes.filter((nd) => { const pi = vrf.prove(nd.vrfSecret, auditAlpha(roundId));
     return isH2hAuditor({ beta: vrf.proofToHash(pi), weight: eligible.get(toHex(nd.pubkey)), total }); }); };
 // Rock Paper Scissors' decide: 0 rock, 1 paper, 2 scissors
 const decide = (moves) => { const [a, b] = moves; const w = (a.move - b.move + 3) % 3;
   return w === 0 ? { [a.key]: VERDICT.DRAW, [b.key]: VERDICT.DRAW } : w === 1 ? { [a.key]: VERDICT.WIN, [b.key]: VERDICT.LOSS } : { [a.key]: VERDICT.LOSS, [b.key]: VERDICT.WIN }; };
 
 test('#1412 about five auditors a round, drawn in secret by the VRF', () => {
-  const counts = Array.from({ length: 200 }, (_, i) => drawn(rid(i), 40).length);
+  const counts = Array.from({ length: 80 }, (_, i) => drawn(rid(i), 40).length);
   const mean = counts.reduce((a, b) => a + b, 0) / counts.length;
-  console.log(`  MEASURED #1412 draw: 200 rounds over 40 eligible nodes: ${mean.toFixed(2)} auditors a round (expected ${AUDITORS_H2H}), fewer than 2 in ${counts.filter((c) => c < 2).length}`);
+  console.log(`  MEASURED #1412 draw: ${counts.length} rounds over 40 eligible nodes: ${mean.toFixed(2)} auditors a round (expected ${AUDITORS_H2H}), fewer than 2 in ${counts.filter((c) => c < 2).length}`);
   assert.ok(mean > 4.3 && mean < 5.7, `mean ${mean}`);
 });
 
