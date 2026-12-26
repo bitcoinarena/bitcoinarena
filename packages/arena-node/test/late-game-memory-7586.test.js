@@ -221,7 +221,7 @@ test('#7586: a seat takes the prices of a round it held while its game was off',
   const game = testGame({ name: 'nextblock', cores: TALLY.cores, runTicksMax: TALLY_RUN_TICKS });
   const { dir, refused } = await lateInstall(game);
   const store = openStore(':memory:');
-  let ahead = 0, reads = 0;
+  let ahead = 0, reads = 0, startMs = 0;
   const start = (plugins, more = {}) => serve(store, { plugins, port: 0, funded: () => true, roundClock: () => Date.now() + ahead, ...more });
   const first = await start([RPS]);
   let rid;
@@ -230,7 +230,8 @@ test('#7586: a seat takes the prices of a round it held while its game was off',
       configHash: TALLY_CONFIG_HASH, blockTicks: TALLY_RUN_TICKS, startDeadlineTicks: START_DEADLINE }, Date.now() + 600000);
     rid = toHex(roundId(c));
     first.round.db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, ?)').run(roundId(c), encodeRoundContract(c), Date.now());
-    ahead = Number(c.startTimeMs) - Date.now();
+    startMs = Number(c.startTimeMs);
+    ahead = startMs - 60000 - Date.now();
   } finally { await first.close(); }
   const g = gate();
   const node = await start([RPS], { pluginsDir: dir, lateInstalled: refused, lateWait: g.lateWait, priceFeed: { readPrice: async () => { reads++; return 8650012; } } });
@@ -243,6 +244,8 @@ test('#7586: a seat takes the prices of a round it held while its game was off',
     g.open();
     await until('the late game listed', () => listed(node, toHex(game.gameId)));
     assert.ok(nextblockGameIds().includes(toHex(game.gameId)), 'its staked rounds refuse practice ticks');
+    // the round plays for some 20 s: it starts only now, however long a slow machine took to get here
+    ahead = startMs - Date.now();
     await until('a price sample of the round', async () => await samples() > 0);
   } finally { await node.close(); }
 });
