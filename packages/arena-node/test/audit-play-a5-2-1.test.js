@@ -60,9 +60,9 @@ const receiptFrom = (sk, id, ms) => {
 // whether the batch is already held (`seen`). A held batch's bytes are public (GET /transcript, /replay/transcript) and so is
 // its session-key signature (GET /batch-signatures), so anybody can rebuild its signed frame and send it again and again on
 // /play: each copy answers "0" (nothing new) and costs the seat's one thread every signature check again.
-// Safe: a re-send of a batch the seat already holds costs about what a junk frame costs (no price checks again).
+// Safe: a re-send of a batch the seat already holds has no price checked again (counted, not timed: kanban #7568).
 test('audit play r2-1: a re-sent held batch is not price-checked again', () => {
-  const { r, rid, eid } = rig();
+  const { r, rid, eid, need } = rig();
   const { joinSignedBatch } = SIGNED;
   const T = 2400;
   const samples = []; const attests = [];
@@ -76,13 +76,16 @@ test('audit play r2-1: a re-sent held batch is not price-checked again', () => {
   const b = { roundId: rid, entryId: eid, previousHash: GENESIS, firstTick: 0, ticks: words(T), liquidations: [], samples, attests };
   const bytes = encodeInputBatch(b);
   const frame = joinSignedBatch(bytes, ed25519.sign(batchId(b), session));
+  // every signature of an attestation is looked up here before it is verified (round.js, the ones that stood): a check of the prices is counted by it
+  const stood = r.priceSigsStood, has = stood.has.bind(stood);
+  let looked = 0;
+  stood.has = (k) => { looked++; return has(k); };
   const took = r.signedBatch(frame);
-  // a junk frame of the same size: the same batch under a wrong signature (refused at the signature)
-  const junk = joinSignedBatch(bytes, new Uint8Array(64).fill(1));
-  const time = (f, n) => { const t0 = performance.now(); for (let k = 0; k < n; k++) { try { r.signedBatch(f); } catch { /* refused */ } } return (performance.now() - t0) / n; };
-  time(frame, 3); time(junk, 3);
-  const resendMs = time(frame, 20), junkMs = time(junk, 20);
-  console.log('  FACTS:', JSON.stringify({ took, bytes: frame.length, attests: attests.length, sigsEach: 7, resendMs: resendMs.toFixed(2), junkMs: junkMs.toFixed(2), ratio: (resendMs / junkMs).toFixed(1) }));
+  const first = looked;
+  const again = Array.from({ length: 20 }, () => r.signedBatch(frame));
+  console.log('  FACTS:', JSON.stringify({ took, again: again[0], bytes: frame.length, attests: attests.length, sigsEach: 7, first, resends: looked - first }));
   assert.equal(took, T);
-  assert.ok(resendMs < 3 * junkMs + 2, `each re-send of the held batch held the thread ${resendMs.toFixed(1)} ms, a junk frame of the same size ${junkMs.toFixed(1)} ms`);
+  assert.deepEqual(again, Array(20).fill(0), 'a re-send brings nothing new');
+  assert.ok(first >= attests.length * need, `the first copy's prices are checked, and counted (${first})`);
+  assert.equal(looked - first, 0, `20 re-sends of the held batch had ${looked - first} price signatures checked again`);
 });
