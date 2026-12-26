@@ -13,6 +13,8 @@
 // closed, and a slash's fraud proof as long as slash-keep.js says, after a version 2 table for good.
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
+import { stallsOut } from '../../arena-protocol/src/stall.js';
+import { SERIES_MAX_MS } from '../../arena-protocol/src/series.js';
 import { slashNeeds } from './slash-keep.js';
 
 export const DAY_MS = 86400000;
@@ -127,29 +129,61 @@ export const COMMITTEE_TABLES = Object.freeze(['rounds', 'signer_nodes', 'round_
   'seat_attempts', 'seat_copies',
   // a loose handout (kanban #4199, audit #4138 q91-longrun-entry-1): POST /handout is free and open, so one stranger's handout kept any round
   // from the prune forever; a handout an entry used or a lock shows marks the round by that entry or lock table, never by itself
-  'handouts']);
+  'handouts',
+  // the seat's own look at the round's hosters and the stages its stall book is done with (kanban #6563), a PRESENT handed over as a proof
+  // (#6809), the creator's signature over the round's id (#6874): written for rounds nobody entered
+  'hosting_probes', 'stall_noted', 'presence_proofs', 'round_creators']);
 // kanban #4744 (audit #4535 c1-longrun-play-1): a run's per-tick events (Round.batch writes them; Round.transcript serves them) are
 // transcript rows too - before, nothing deleted them, so every run (and any stranger's free entries) grew the seat's disk for good and
 // a pruned run still served its orphan events. Never a mark of use: an entry row marks its round.
 const TRANSCRIPT_EVENT_TABLES = ['tapes', 'samples', 'liquidations', 'loads'];
-const TRANSCRIPT_TABLES = ['ticks', 'batches', 'checkpoints', ...TRANSCRIPT_EVENT_TABLES];
+export const TRANSCRIPT_TABLES = ['ticks', 'batches', 'checkpoints', ...TRANSCRIPT_EVENT_TABLES];
 // A MARKER TABLE WHOSE ROW MARKS ITS ROUND ONLY UNDER A CONDITION (kanban #4671, audit #4535 c1-longrun-attest-2): a deadline VOID in
 // market_states is what any read of an unused market round past its deadline persists (marketStateOf) - one unauthenticated GET /outcome, or
 // the page's own GET /api/rounds - and it holds no evidence: nobody entered, nobody attested. Counted as a mark, it kept every unused market
 // round with its committee and seating rows from the prune forever. A deadline VOID now marks nothing; every other market state (ATTESTED,
 // FINAL, a dispute or game VOID) still marks its round. `p` the column prefix ('' in a SELECT, 'NEW.' in a trigger).
-const MARK_WHEN = { market_states: (p) => `NOT (${p}state = 'VOID' AND ${p}reason IS 'deadline')` };
+//
+// AND THE DECISION OF A HEAD-TO-HEAD ROUND THAT DECIDED NOTHING (kanban #6563): until #3915 the close of a round nobody entered kept one, with no
+// result and no reveal (863,304 rows on a seat, 2026-12-02). Only that exact text marks nothing; a decision that names an entry marks its round,
+// and so does the entry itself. Nothing reads such a row: a close with no entry returns before it.
+const EMPTY_DECISION = '{"results":{},"reveals":[]}';
+export const MARK_WHEN = Object.freeze({ market_states: (p) => `NOT (${p}state = 'VOID' AND ${p}reason IS 'deadline')`,
+  head_to_head_decisions: (p) => `${p}decision <> '${EMPTY_DECISION}'` });
 const markWhere = (t, p = '') => (MARK_WHEN[t] ? MARK_WHEN[t](p) : '1');
 /** At most this many rounds looked at in one pass: the backlog goes in steps, never one long stall of the seat. */
 export const UNUSED_BATCH = 5000;
+/** A seat's pass stops deleting after this long on the loop, and the next one goes on from there (kanban #6563: 900,000 rounds become free at once). */
+export const UNUSED_PASS_MS = 50;
 /** An unreadable round's keep after it was stored: a week, far past any window a readable one has. */
 export const UNREADABLE_KEEP_MS = 7 * DAY_MS;
 
-/** When an unused round may go, in ms: its end (roundEndMs, else entry close) + W + its claim window (a day where none is named). */
+/**
+ * HOW LONG AN UNUSED ROUND CAN STILL BE ASKED FOR. A census is checked against the rounds its claim names, entered or not, by every seat - also
+ * one that is in none of their committees - and a seat that no longer holds one answers "not yet" for every round of that census. An absent
+ * claim names seatings of the 24 h before the census, and the census's own rounds run for up to two days after it: 3 days. Where the stall rule
+ * runs, a hosting miss proves a stalled node and a day without standing too: seatings of 72 h, a posting a day ahead, the day's attests held
+ * 4 days after it (hosting-book.js HOSTING_KEEP_DAYS): the 7 days the stall book keeps its notes. Counted from the round's end + W.
+ */
+export const UNUSED_KEEP_MS = 3 * DAY_MS;
+export const STALL_UNUSED_KEEP_MS = 7 * DAY_MS;
+
+/** When an unused round may go, in ms: its end (roundEndMs, else entry close) + W + the longer of its claim window (a day where none is named) and the keep above. */
 export function unusedRoundGoesAt(contract, endMs) {
   const days = contract && contract.rules && Number.isInteger(contract.rules.claimWindowDays) ? contract.rules.claimWindowDays : 1;
-  return Number(endMs) + Number(contract.objectionWindowMs) + days * DAY_MS;
+  return Number(endMs) + Number(contract.objectionWindowMs) + Math.max(days * DAY_MS, stallsOut(contract) ? STALL_UNUSED_KEEP_MS : UNUSED_KEEP_MS);
 }
+
+/**
+ * A TABLE'S SEATING STAYS WITH THE ROUNDS IT SEATS (kanban #6563). A table's rounds are seated by its first round, or by the newest check-in at or
+ * before them (known-game.js tableAnchorOf, seating-agent.js seatedAt): the certificate, the peers and the presigs of an entered round lie under
+ * a round that may have no entry, and without them the seat takes the draw's first seats for the seated ones. So an unused round that seats
+ * others waits for the sweep's end: it stays if the sweep met a used later round of its series. It must have been past its time, and a series'
+ * longest (a day) more, when the sweep began: every later round was past its own by then, so the sweep saw it used or deleted it. Told by the
+ * store alone, not by the game's manifest, which a seat may no longer hold: a series' first round, or a round with a seat_reseats row.
+ */
+const newSweep = (startMs, whole) => ({ startMs, whole, lastUsed: new Map(), waiting: [] });
+const seriesKey = (c) => Buffer.from(c.seriesId).toString('hex');
 
 // AN INDEX OF THE ROUNDS TABLE ITSELF IS NO MARK OF USE (kanban #5867). round_census (store.js, kanban #5836) keeps a row for EVERY round - its
 // census root by the rounds rowid - and names the round in a round_id column, so it counted as a marker table: every round was used and none
@@ -206,6 +240,16 @@ export class UsedIds {
 }
 const MARKS = 'arena_round_marks';
 /**
+ * The TEMP triggers that write each mark made from now on into MARKS, emptied here: the caller reads the tables in full after it. A table whose
+ * row marks only under a condition is watched for a change of any column, since a change can make the row a mark.
+ */
+function watchMarks(db, tables) {
+  db.exec(`CREATE TEMP TABLE IF NOT EXISTS ${MARKS} (round_id)`);
+  for (const t of tables) for (const [name, event] of [['i', 'INSERT'], ['u', MARK_WHEN[t] ? 'UPDATE' : 'UPDATE OF round_id']])
+    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_${name} AFTER ${event} ON main.${t} WHEN ${markWhere(t, 'NEW.')} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
+  db.exec(`DELETE FROM temp.${MARKS}`);
+}
+/**
  * THE USED IDS READ ONCE PER SWEEP, NOT ONCE PER PASS (kanban #2859, CDP profile of testnet4 seat 7 2026-11-15: rebuilding them on every
  * 10 s pass of 1,000 rounds - SELECT DISTINCT round_id over every marker table, 200,528 rounds, ~200 passes a sweep - was ~37 % of the
  * seat's CPU). Answers { ids, tables, builtMs } for pruneUnusedRounds({ used }). A MARK ADDED AFTER THIS READ STILL COUNTS: a TEMP
@@ -217,13 +261,8 @@ const MARKS = 'arena_round_marks';
  */
 export function readUsedRounds(db, { nowMs = Date.now() } = {}) {
   const tables = usedMarkerTables(db);
-  db.exec(`CREATE TEMP TABLE IF NOT EXISTS ${MARKS} (round_id)`);
-  for (const t of tables) {
-    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_i AFTER INSERT ON main.${t} WHEN ${markWhere(t, 'NEW.')} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
-    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_u AFTER UPDATE OF round_id ON main.${t} WHEN ${markWhere(t, 'NEW.')} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
-  }
   // the marks folded so far are in what is read now (one synchronous step: nothing writes between)
-  db.exec(`DELETE FROM temp.${MARKS}`);
+  watchMarks(db, tables);
   const ids = new UsedIds();
   for (const t of tables) for (const u of db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE ${markWhere(t)}`).iterate()) ids.add(idKey(u.round_id));
   return { ids: ids.seal(), tables: tables.join(','), builtMs: Number(nowMs) };
@@ -248,16 +287,23 @@ export const USED_PAGE = 2000;
 export async function readUsedRoundsSliced(db, { nowMs = Date.now(), sliceMs = USED_SLICE_MS, page = USED_PAGE,
   yieldNow = () => new Promise((r) => setImmediate(r)), clock = () => performance.now() } = {}) {
   const tables = usedMarkerTables(db);
-  db.exec(`CREATE TEMP TABLE IF NOT EXISTS ${MARKS} (round_id)`);
-  for (const t of tables) {
-    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_i AFTER INSERT ON main.${t} WHEN ${markWhere(t, 'NEW.')} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
-    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_u AFTER UPDATE OF round_id ON main.${t} WHEN ${markWhere(t, 'NEW.')} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
-  }
-  db.exec(`DELETE FROM temp.${MARKS}`);
+  watchMarks(db, tables);
   const ids = new UsedIds();
   let started = clock();
   const breathe = async () => { if (clock() - started >= sliceMs) { await yieldNow(); started = clock(); } };
   for (const t of tables) {
+    // A CONDITION IS ANSWERED PER ROW, NEVER FILTERED IN SQL (kanban #6563): with 860,000 rows that mark nothing, a `WHERE` with a LIMIT would walk
+    // them all in one call. In rowid order, so each page reads the table once, in its own order.
+    if (MARK_WHEN[t]) {
+      const rows = db.prepare(`SELECT round_id, ${markWhere(t)} AS marks, rowid AS n FROM ${t} WHERE rowid > ? ORDER BY rowid LIMIT ?`);
+      for (let after = 0, got; ; after = got[got.length - 1].n) {
+        got = rows.all(after, page);
+        for (const u of got) if (u.marks) ids.add(idKey(u.round_id));
+        await breathe();
+        if (got.length < page) break;
+      }
+      continue;
+    }
     const led = db.prepare(`PRAGMA index_list(${t})`).all()
       .some((i) => { const cols = db.prepare(`PRAGMA index_info(${JSON.stringify(i.name)})`).all(); return cols.length && cols.sort((a, b) => a.seqno - b.seqno)[0].name === 'round_id'; });
     if (!led) {
@@ -295,19 +341,35 @@ export async function readUsedRoundsSliced(db, { nowMs = Date.now(), sliceMs = U
 
 /**
  * One pass over at most `batch` rounds after rowid `afterRowid`: the unused ones past their time are deleted with their committee
- * and seating rows. `goesAt(row)` answers a rounds row's time (default: its contract's). Answers { deleted, rows, looked, lastRowid,
- * done } - done when the pass reached the table's end; the next pass starts from 0 again.
+ * and seating rows. `goesAt(row)` answers a rounds row's time (default: its contract's). It stops early once `maxMs` have gone by, after at
+ * least one round. `sweep`: what the pass before answered, null at a sweep's start; a pass from the middle without it keeps every round that
+ * seats a table. Answers { deleted, rows, looked, lastRowid, done, sweep } - done when the pass reached the table's end and nothing waits; the
+ * next pass starts from 0 again.
  */
 // `contractOf(round_id)`: the seat's decoded contract (Round.contractOf, kept while the round is open - kanban #742), or null where it
 // does not parse; unnamed, each row's contract is decoded here.
-export function pruneUnusedRounds({ db, nowMs = Date.now(), afterRowid = 0, batch = UNUSED_BATCH, goesAt = null, contractOf = null, used = null, onDeleted = () => {} }) {
+export function pruneUnusedRounds({ db, nowMs = Date.now(), afterRowid = 0, batch = UNUSED_BATCH, goesAt = null, contractOf = null, used = null, onDeleted = () => {},
+  maxMs = Infinity, clock = () => performance.now(), sweep = null }) {
   // A CONTRACT THIS SEAT CANNOT READ (measured on test host seat 1: its oldest 3,000 rounds, stored 2026-09-28, all fail with "custody
   // byte 94 is not a custody of this network" - an older format) can be neither served nor settled by it: it goes UNREADABLE_KEEP_MS
   // after it was stored, still only when nothing marks it used
-  const at = goesAt || ((row) => {
-    let c; try { c = contractOf ? contractOf(row.round_id) : decodeRoundContract(new Uint8Array(row.contract)); } catch { c = null; }
-    if (!c) return Number(row.opened_ms) + UNREADABLE_KEEP_MS;
-    let end; try { end = Number(roundEndMs(c)); } catch { end = Number(c.entryCloseMs); } return unusedRoundGoesAt(c, end); });
+  const present = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
+  const checkIn = present.has('seat_reseats') ? db.prepare('SELECT 1 AS x FROM seat_reseats WHERE round_id = ? LIMIT 1') : null;
+  const state = sweep || newSweep(nowMs, afterRowid === 0);
+  const decoded = (row) => { try { return decodeRoundContract(new Uint8Array(row.contract)); } catch { return null; } };
+  const read = (row) => { if (!contractOf) return decoded(row); try { return contractOf(row.round_id); } catch { return null; } };
+  /** May this unused round go now? One that seats others is put with the waiting instead. */
+  const goesNow = (row) => {
+    if (goesAt) return nowMs >= goesAt(row);
+    const c = read(row);
+    if (!c) return nowMs >= Number(row.opened_ms) + UNREADABLE_KEEP_MS;
+    let end; try { end = Number(roundEndMs(c)); } catch { end = Number(c.entryCloseMs); }
+    const goes = unusedRoundGoesAt(c, end);
+    if (!(nowMs >= goes)) return false;
+    if (!c.seriesId || !(c.roundIndex === 0 || (checkIn && checkIn.get(row.round_id)))) return true;
+    if (state.startMs >= goes + Number(SERIES_MAX_MS)) state.waiting.push({ roundId: row.round_id, series: seriesKey(c), index: c.roundIndex });
+    return false;
+  };
   // THE USED IDS READ AT MOST ONCE PER PASS (kanban #705, profiled on test host seat 4 2026-10-26 12:55Z: 90 % of its loop, the seat silent
   // for minutes): a lookup per round and marker table was a full scan of each of the 17 tables without a round_id index - 17,000 scans
   // a pass. And not even that where the caller keeps them (`used` from readUsedRounds, kanban #2859): the marks made since are folded in.
@@ -316,25 +378,37 @@ export function pruneUnusedRounds({ db, nowMs = Date.now(), afterRowid = 0, batc
   else for (const m of db.prepare(`SELECT round_id FROM temp.${MARKS}`).iterate()) kept.ids.add(idKey(m.round_id));
   if (kept === used) db.exec(`DELETE FROM temp.${MARKS}`);
   const usedIds = kept.ids;
-  const present = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
   const dels = [...COMMITTEE_TABLES.filter((t) => t !== 'rounds' && present.has(t)), ...TRANSCRIPT_TABLES.filter((t) => present.has(t)), 'rounds']
     .map((t) => db.prepare(`DELETE FROM ${t} WHERE round_id = ?`));
-  // kanban #4671: a deadline VOID (no mark) goes with its round, after the rounds row (store.js market_states_terminal_delete lets only that go)
-  if (present.has('market_states')) dels.push(db.prepare("DELETE FROM market_states WHERE round_id = ? AND state = 'VOID' AND reason IS 'deadline'"));
+  // a row that is no mark goes with its round (kanban #4671, #6563), after the rounds row: store.js market_states_terminal_delete lets a deadline
+  // VOID go only then
+  for (const t of Object.keys(MARK_WHEN)) if (present.has(t)) dels.push(db.prepare(`DELETE FROM ${t} WHERE round_id = ? AND NOT (${markWhere(t)})`));
   const rowsOf = db.prepare('SELECT rowid, round_id, contract, opened_ms FROM rounds WHERE rowid > ? ORDER BY rowid LIMIT ?').all(afterRowid, batch);
-  let deleted = 0, rows = 0, lastRowid = afterRowid;
+  let deleted = 0, rows = 0, looked = 0, lastRowid = afterRowid;
+  const started = clock();   // the rounds' own time: a slow read above does not leave the pass one round
+  const late = () => looked + deleted > 0 && clock() - started >= maxMs;
+  const remove = (rid) => { for (const d of dels) rows += Number(d.run(rid).changes); deleted += 1; onDeleted(rid); };
+  let ended = false;
   db.exec('BEGIN');
   try {
     for (const r of rowsOf) {
-      lastRowid = r.rowid;
-      // a used round is kept whatever its time: asked first, so its contract is not decoded for nothing (kanban #742)
-      if (usedIds.has(idKey(r.round_id))) continue;
-      let when; try { when = at(r); } catch { continue; }
-      if (!(nowMs >= when)) continue;
-      for (const d of dels) rows += Number(d.run(r.round_id).changes);
-      deleted += 1; onDeleted(r.round_id);
+      if (late()) break;
+      lastRowid = r.rowid; looked += 1;
+      // a used round is kept whatever its time; its series is noted for the round that seats it
+      if (usedIds.has(idKey(r.round_id))) {
+        const c = goesAt ? null : decoded(r);
+        if (c && c.seriesId) state.lastUsed.set(seriesKey(c), Math.max(c.roundIndex, state.lastUsed.get(seriesKey(c)) ?? 0));
+        continue;
+      }
+      let now; try { now = goesNow(r); } catch { continue; }
+      if (now) remove(r.round_id);
+    }
+    ended = looked === rowsOf.length && looked < batch;
+    while (ended && state.waiting.length && !late()) {
+      const w = state.waiting.pop();
+      if (state.whole && !usedIds.has(idKey(w.roundId)) && !(state.lastUsed.get(w.series) > w.index)) remove(w.roundId);
     }
     db.exec('COMMIT');
   } catch (e) { try { db.exec('ROLLBACK'); } catch { /* none open */ } throw e; }
-  return { deleted, rows, looked: rowsOf.length, lastRowid, done: rowsOf.length < batch, used: kept };
+  return { deleted, rows, looked, lastRowid, done: ended && !state.waiting.length, used: kept, sweep: state };
 }
