@@ -981,3 +981,112 @@ export function confirmWorkingWords({ raw = '', startedMs = 0, nowMs = Date.now(
   if (moving || arriving) out.note = 'Your sats are in another federation than this round\u2019s; moving them can take a minute or two. Nothing is spent until your stake is locked.';
   return out;
 }
+
+// ------------------------------------------------------------ THE ROUND HANDED OVER, AND NO PRIVATE ADDRESS (kanban #5196)
+// Measured 2026-12-16 (#5187): after its load a hosted client spent 2-6 s reading what the lobby that framed it already held - GET /games of
+// every committee seat, then GET /round seat by seat, GET /series-template seat by seat and GET /bond - and asked a committee endpoint at a
+// tailnet name, which Chrome holds behind its local-network prompt (66 s on a test laptop). The handoff itself stays the §25B.4 fields (an
+// extra field is refused by name in every client already built), so the round comes in a message of its own: the framing lobby posts
+// { type: 'arena-hosted-round', v: 1, round, contract, series, bonds, manifest, routes } to the client's window at the hoster's origin, and
+// the client takes it only from window.parent at the handoff's back origin, for its own round, bounded. Nothing in it is believed for being
+// handed: the contract must hash to the round, the series line to its series id and the round must fit it, a bond's advertisement must be of
+// the round's committee and is proven against the chain as a seat's answer is, the manifest must be the handoff's game and its developer's
+// (join.js joinFromHanded, games.js handedGame). A part that fails is read from the seats as before.
+export const HANDOFF_ROUND_MSG = 'arena-hosted-round';
+/** What the client asks its framing lobby for (the lobby may also post the round unasked, at the frame's load). */
+export const HANDOFF_ROUND_WANT = 'arena-hosted-want';
+const HANDOFF_CONTRACT_HEX_MAX = 2 * 64 * 1024;       // a contract is at most 64 KiB (join.js ROUND_ANSWER_MAX)
+const HANDOFF_SERIES_MAX = 256 * 1024;                // join.js SERIES_LINE_BYTES_MAX
+const HANDOFF_MANIFEST_HEX_MAX = 2 * 256 * 1024;
+const HANDOFF_BOND_HEX_MAX = 2 * 1024 * 1024;
+const HANDOFF_BONDS_MAX = 7;
+const HANDOFF_ROUTES_MAX = 64;
+const handoffHexOf = (x) => (typeof x === 'string' ? x.toLowerCase() : x instanceof Uint8Array ? toHex(x) : null);
+
+/**
+ * A PRIVATE HOST (kanban #5196, the page's own rule - index.html ARENA_PRIVATE_HOST, kanban #5121): a tailnet name (*.ts.net), *.local,
+ * localhost, or an address in 127/8, 10/8, 0/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16, ::1, fc00::/7, fe80::/10.
+ */
+export function handoffPrivateHost(host) {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return false;
+  if (h === 'localhost' || /\.localhost$/.test(h) || /(^|\.)local$/.test(h) || /(^|\.)ts\.net$/.test(h)) return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (m) { const a = +m[1], b = +m[2]; return a === 127 || a === 10 || a === 0 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254); }
+  if (h.indexOf(':') >= 0) return h === '::1' || /^f[cd][0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]?:/.test(h);
+  return false;
+}
+const handoffHostnameOf = (u) => { try { return new URL(String(u).replace(/^ws(s?):/i, 'http$1:')).hostname; } catch { return ''; } };
+const handoffRootOf = (u) => String(u || '').replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, '');
+
+/**
+ * A URL AT A PRIVATE ROOT, MOVED TO THE PUBLIC ROUTE HANDED FOR IT: `routes` { '<private root>': '<public root>' } (roots as http(s)
+ * origin[/path]); the longest root the URL starts with, by whole path segments, wins; ws(s) stays ws(s). -> the moved URL, or null.
+ */
+export function handoffRoutedUrl(url, routes) {
+  const s = String(url || '');
+  const ws = /^wss?:/i.test(s);
+  const asHttp = s.replace(/^ws(s?):/i, 'http$1:');
+  let best = null;
+  for (const k of Object.keys(routes || {})) {
+    const root = handoffRootOf(k);
+    if (!root || !(asHttp === root || asHttp.startsWith(root + '/') || asHttp.startsWith(root + '?'))) continue;
+    if (!best || root.length > best.root.length) best = { root, to: handoffRootOf(routes[k]) };
+  }
+  if (!best || !/^https?:\/\//.test(best.to) || handoffPrivateHost(handoffHostnameOf(best.to))) return null;
+  const out = best.to + asHttp.slice(best.root.length);
+  return ws ? out.replace(/^http(s?):/, 'ws$1:') : out;
+}
+
+/**
+ * THE SEATS A HOSTED CLIENT ASKS (kanban #5196): the handoff's committee endpoints as http(s) roots, each once, in rank order - and on a
+ * client served from a public host (`pageHost`) none at a private host: such a seat is asked at the public route the lobby handed for it
+ * (`routes`), else left out. A client served from a private host itself (a devnet) asks what it was handed. -> { seats, moved, skipped }.
+ */
+export function handoffPublicSeats(committee, { pageHost = '', routes = {} } = {}) {
+  const seats = [], skipped = [];
+  let moved = 0;
+  const publicPage = !handoffPrivateHost(pageHost);
+  for (const c of committee || []) {
+    const e = c && c.endpoint;
+    if (!e || !/^(https?|wss?):\/\//i.test(String(e))) continue;
+    let at = handoffRootOf(e);
+    if (publicPage && handoffPrivateHost(handoffHostnameOf(at))) {
+      const alt = handoffRoutedUrl(at, routes);
+      if (!alt) { skipped.push(handoffHostnameOf(at)); continue; }
+      at = alt; moved += 1;
+    }
+    if (!seats.includes(at)) seats.push(at);
+  }
+  return { seats, moved, skipped };
+}
+
+/**
+ * THE MESSAGE A LOBBY HANDS ITS FRAMED CLIENT (kanban #5196): `round` (id), `contract` (its bytes or hex), `series` (the series line, or null),
+ * `bonds` [{ where: '<seat>/bond', body: the seat's /bond answer }], `manifest` (the game's manifest, bytes or hex), `routes` (private root ->
+ * public root, for the committee's addresses the lobby knows a public route of).
+ */
+export function handoffRoundMessage({ round, contract, series = null, bonds = [], manifest = null, routes = {} }) {
+  return { type: HANDOFF_ROUND_MSG, v: 1, round: handoffHexOf(round), contract: handoffHexOf(contract), series: typeof series === 'string' ? series : null,
+    bonds: (bonds || []).map((b) => ({ where: String(b && b.where || ''), body: b && b.body })), manifest: manifest === null ? null : handoffHexOf(manifest), routes: { ...(routes || {}) } };
+}
+
+/**
+ * THE ROUND HANDED BY THE FRAMING LOBBY, OR NULL (kanban #5196): only a message from `parent` (window.parent) at `origin` (the handoff's back
+ * origin), for `round`, of this shape and within bounds - every part is still checked before it is used (joinFromHanded, handedGame).
+ */
+export function handoffRoundOf(event, { parent, origin, round }) {
+  const d = event && event.data;
+  if (!event || !parent || event.source !== parent || !origin || event.origin !== origin) return null;
+  if (!d || typeof d !== 'object' || d.type !== HANDOFF_ROUND_MSG || d.v !== 1 || d.round !== round) return null;
+  const hexUpTo = (x, max) => typeof x === 'string' && x.length <= max && x.length % 2 === 0 && /^[0-9a-f]*$/.test(x);
+  if (!hexUpTo(d.contract, HANDOFF_CONTRACT_HEX_MAX) || !d.contract) return null;
+  if (d.series !== null && d.series !== undefined && !(typeof d.series === 'string' && d.series.length <= HANDOFF_SERIES_MAX)) return null;
+  if (d.manifest !== null && d.manifest !== undefined && !hexUpTo(d.manifest, HANDOFF_MANIFEST_HEX_MAX)) return null;
+  const bonds = (Array.isArray(d.bonds) ? d.bonds : []).filter((b) => b && typeof b.where === 'string' && b.where.length <= 512 && /^https?:\/\//.test(b.where)
+    && b.body && typeof b.body === 'object' && hexUpTo(b.body.hex, HANDOFF_BOND_HEX_MAX)).slice(0, HANDOFF_BONDS_MAX);
+  const routes = {};
+  if (d.routes && typeof d.routes === 'object') for (const k of Object.keys(d.routes).slice(0, HANDOFF_ROUTES_MAX))
+    if (typeof d.routes[k] === 'string' && k.length <= 512 && d.routes[k].length <= 512) routes[k] = d.routes[k];
+  return { round: d.round, contract: d.contract, series: d.series || null, bonds, manifest: d.manifest || null, routes };
+}

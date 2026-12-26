@@ -1251,9 +1251,59 @@ export async function joinFromQuery(search, { fetcher = fetch, kept = fetcher ==
 // THE SIGNED ADVERTISEMENT A JOIN LINK NAMES BY URL IS READ UP TO A BOUND (kanban #4017): it was read with r.text() whole. Its one honest
 // answer is 128 hex characters and maybe a line end; 1 KiB is eight times that. Over it, the join fails as for any answer not a signature.
 export const ADVERT_ANSWER_BYTES_MAX = 1024;
-async function readJoin(named, fetcher) {
+/**
+ * THE ROUND THE FRAMING LOBBY HANDED, CHECKED AS A SEAT'S ANSWER IS (kanban #5196): `handed` is handoff.js handoffRoundOf's { contract, series,
+ * bonds } (or null). The contract must hash to the round the address names and name an allowed objection window; a series round must fit the
+ * handed series line, whose own id must be the round's series id - else the contract is read from the seats (fetchRound) as before. -> the
+ * contract, or null.
+ */
+export function handedRoundContract(idHex, handed) {
+  if (!handed || typeof handed.contract !== 'string') return null;
+  let contract;
+  try { contract = decodeRoundContract(fromHex(handed.contract)); } catch { return null; }
+  if (toHex(roundId(contract)) !== idHex || !objectionWindowAllowed(contract.objectionWindowMs)) return null;
+  if (contract.seriesId !== undefined && contract.seriesId !== null) {
+    let t;
+    try { t = typeof handed.series === 'string' ? parseSeriesLine(handed.series) : null; } catch { t = null; }
+    if (!t || toHex(seriesId(t)) !== toHex(contract.seriesId) || !seriesRoundCheck(contract, [t]).ok) return null;
+    SERIES_KEPT.set(toHex(contract.seriesId), t);
+    if (SERIES_KEPT.size > 256) SERIES_KEPT.delete(SERIES_KEPT.keys().next().value);
+  }
+  return contract;
+}
+/**
+ * THE COMMITTEE BONDS THE LOBBY HANDED (kanban #5196): each { where, body } taken only for an address committeeBonds would ask (the named
+ * bond, or a named node's /bond) and only when its advertisement's node key is of the round's committee - as committeeBonds takes a seat's
+ * answer; the proof against the chain is the bond prover's, unchanged. -> [{ where, body }] in the order committeeBonds would keep.
+ */
+export function handedCommitteeBonds({ bond, nodes = [], committee = [], handed = [] } = {}) {
+  const keys = new Set((committee || []).map((k) => toHex(k)));
+  const candidates = [...new Set([bond, ...(nodes || []).map((n) => `${String(n).replace(/\/+$/, '')}/bond`)].filter(Boolean))];
+  const out = [];
+  for (const b of handed || []) {
+    if (!b || !candidates.includes(b.where) || out.some((x) => x.where === b.where)) continue;
+    let a = null;
+    try { a = b.body && typeof b.body.hex === 'string' ? advertInTransaction(fromHex(b.body.hex)) : null; } catch { a = null; }
+    if (a && a.nodePubkey instanceof Uint8Array && keys.has(toHex(a.nodePubkey))) out.push({ where: b.where, body: b.body });
+  }
+  return out.sort((x, y) => candidates.indexOf(x.where) - candidates.indexOf(y.where));
+}
+/**
+ * A JOIN FROM WHAT THE FRAMING LOBBY HANDED (kanban #5196): as joinFromQuery, with the handed contract, series line and committee bonds taken
+ * where they pass the checks above - no seat asked for them - and every part that does not read from the seats as before. `from` is
+ * 'handed' when the contract was the lobby's.
+ */
+export async function joinFromHanded(search, handed, { fetcher = fetch } = {}) {
+  const named = joinQuery(search);
+  if (!named) return null;
+  if (!handed) return joinFromQuery(search, { fetcher });
+  return readJoin(named, fetcher, handed);
+}
+async function readJoin(named, fetcher, handed = null) {
 
-  const { contract, from, refused } = await fetchRound(named.round, named.nodes, { fetcher });
+  const own = handedRoundContract(named.round, handed);
+  if (own) keepRoundContract(named.round, own, 'handed');
+  const { contract, from, refused } = own ? { contract: own, from: 'handed', refused: [] } : await fetchRound(named.round, named.nodes, { fetcher });
   const advert = !named.advert ? undefined   // kanban #3968: none named - the bond's witness carries it
     : /^[0-9a-f]{128}$/i.test(named.advert)
     ? named.advert.toLowerCase()
@@ -1283,7 +1333,8 @@ async function readJoin(named, fetcher) {
       seatsRead: contract.nodes, bond: named.bond,
       // EVERY COMMITTEE SEAT FOUND, UP TO COMMITTEE_BONDS_ASKED, each with the /bond it answered; the named bond when none did
       bonds: await (async () => {
-        const found = await committeeBonds({ bond: named.bond, nodes: named.nodes, committee: contract.nodes, fetcher, enough: COMMITTEE_BONDS_ASKED });
+        const given = handed ? handedCommitteeBonds({ bond: named.bond, nodes: named.nodes, committee: contract.nodes, handed: handed.bonds }) : [];
+        const found = given.length ? given : await committeeBonds({ bond: named.bond, nodes: named.nodes, committee: contract.nodes, fetcher, enough: COMMITTEE_BONDS_ASKED });
         return found.length ? found.slice(0, COMMITTEE_BONDS_ASKED).map((b) => bondProvider(b.where, { fetcher, body: b.body }))
           : [bondProvider(named.bond, { fetcher })];
       })(),
