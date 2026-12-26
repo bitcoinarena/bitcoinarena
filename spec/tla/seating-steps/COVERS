@@ -1,4 +1,4 @@
-sync cf59a42217
+sync f09ac38229
 packages/arena-protocol/src/seating.js export function seatingSteps(c, held) {
 packages/arena-protocol/src/seating.js function signaturesOf(copies) {
 packages/arena-protocol/src/seating.js export function seatingBrings(c, held) {

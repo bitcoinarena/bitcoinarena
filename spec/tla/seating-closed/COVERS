@@ -1,5 +1,10 @@
-sync cf59a42217
-packages/arena-node/src/seating-agent.js const retryExpired = (t) =>
+sync f09ac38229
+packages/arena-node/src/seating-agent.js const closed = (contract) =>
+packages/arena-node/src/seating-agent.js const lastRoundOf = (contract) => {
+packages/arena-node/src/seating-agent.js const mayTake = (rid, role, seated, contract) =>
+packages/arena-node/src/seating-agent.js const heldPastClose = (contract) =>
+packages/arena-node/src/seating-agent.js async function askEntry(key, a) {
+packages/arena-node/src/seating-agent.js async function entryStands(a) {
 packages/arena-node/src/seating-agent.js const seatsEntries = (rid, role, contract) => {
 packages/arena-node/src/seating-agent.js const weigh = (rid, role, {
 packages/arena-node/src/seating-agent.js const keepCertOnce = (rid, role, bytes, {
