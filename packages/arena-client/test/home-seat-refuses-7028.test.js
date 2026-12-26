@@ -414,16 +414,7 @@ test('#7028 a home seat that answers in time: each seat is posted to once, nobod
   assert.equal(t.client.base, t.w.urls[0]);
 });
 
-test('#7028 a refusal the honest seats give too ends at once with their reason, after three seats', async () => {
-  const t = tab(world(Array(7).fill('refuses'), { mirrors: 2 }));
-  const t0 = Date.now();
-  await assert.rejects(play(t), /the node refused the entry: that round's entry closed/);
-  assert.ok(Date.now() - t0 < 1500);
-  assert.equal(t.w.posts.filter((u) => t.w.urls.includes(u)).length, 3);
-  assert.equal(t.handedOff.length, 0);
-});
-
-// the long ones, side by side: each has its own seats and its own tab, waits most of its time, and none has a tight time limit
+// the long ones, side by side: each has its own seats and its own tab, waits most of its time and has seconds of room; the refusal that ends at once takes under 0.1 s of its 1.5 s
 describe('the long waits', { concurrency: true }, () => {
   // a client offers its lock for 120 s to a listed node that never takes it: with the tests over, it waits for no next turn
   after(() => { for (const c of clients) c.sleep = () => new Promise(() => {}); });
@@ -441,6 +432,15 @@ test('#7028 a slow honest home seat: the same entry goes to the others, and each
       assert.deepEqual([...t.w.posts].sort(), [...t.w.urls].sort());
     });
   }
+});
+
+test('#7028 a refusal the honest seats give too ends at once with their reason, after three seats', async () => {
+  const t = tab(world(Array(7).fill('refuses'), { mirrors: 2 }));
+  const t0 = Date.now();
+  await assert.rejects(play(t), /the node refused the entry: that round's entry closed/);
+  assert.ok(Date.now() - t0 < 1500);
+  assert.equal(t.w.posts.filter((u) => t.w.urls.includes(u)).length, 3);
+  assert.equal(t.handedOff.length, 0);
 });
 
 // the home seat's silence or slowness is not its refusal: what it did with the entry is waited for, whatever the others say
