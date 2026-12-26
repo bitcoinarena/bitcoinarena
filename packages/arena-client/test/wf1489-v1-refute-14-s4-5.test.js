@@ -41,5 +41,7 @@ test('wf1489-v1-refute-14-s4-5: a seat answering every /round?id= with the right
   const ms = Date.now() - t0;
   console.log(`  FACTS ${N} owed rounds, one seat answering the right contract at 2100 ms (honest seats at 150 ms): ${found.length} found after ${ms} ms, ${lateReads} reads of it`);
   assert.equal(found.length, N);
-  assert.ok(ms < 5000, `one seat answering at 2100 ms (honest seats at 150 ms) held the owed scan ${ms} ms for ${N} rounds (${lateReads} reads of it): its valid answer kept it first`);
+  // the reads it was asked for are counted, not the milliseconds (kanban #7568): the first four rounds are read at once, from the first seat in the
+  // list, and each such read costs OWED_NEXT_MS; a machine that holds a timer up may ask it once more for each of them
+  assert.ok(lateReads >= 1 && lateReads <= 8, `one seat answering at 2100 ms (honest seats at 150 ms) was asked for ${lateReads} of ${N} owed rounds: its valid answer kept it first`);
 });

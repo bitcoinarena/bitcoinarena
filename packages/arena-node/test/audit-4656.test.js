@@ -26,6 +26,8 @@ import { BOND_MATURITY_OFFSET } from '../../arena-protocol/src/bond-script.js';
 import { clocksFor } from '../../arena-protocol/src/federation-slash.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const NETWORK = 'regtest', E = BOND_MATURITY_OFFSET.regtest, WINDOW = clocksFor(NETWORK).clocks.foundingWindow, CONF = 1;
 const NET = new Uint8Array(32).fill(9), EPOCH = 3, START = EPOCH * E, FIRST = START;
@@ -144,4 +146,43 @@ test('audit-4656 (wf20-c0-1): one holder dealing two signed deals to two halves 
   assert.ok(honest.every((s) => Number.isInteger(s.complete)), 'the five honest holders (threshold 5 of 6) make the key despite one equivocating dealer');
   // kanban #4656: every honest holder keeps the proof and names the dealer of two deals, and the set it signed leaves that dealer out
   for (const n of w.nodes.slice(0, 5)) assert.deepEqual(n.run.heldOf(toHex(id)).twins, [toHex(evil.key)], 'the proof is held and passed on');
+});
+
+// KANBAN #5207: dealOnce stored the signed deal (keepDeal, durable) and only then marked the run dealt (setState). A seat stopped between the two came back with the deal
+// on its disk and the run not dealt, so its next pass signed a second, different deal and pushed it: peers then held two signed deals of one dealer and dropped it (#4656).
+// The stop is injected right after keepDeal; the restart is a new run over the same store.
+test('#5207 a holder stopped between storing its deal and marking it dealt pushes the stored deal after a restart, never a second one', async () => {
+  const w = network(Array.from({ length: 3 }, () => BOND));
+  const holder = w.nodes[2], said = [], pushed = [];
+  const watched = async (url, opts = {}) => { if (opts.method === 'POST' && new URL(url).pathname === '/census-dkg/deal') pushed.push(toHex(opts.body)); return w.fetchFn(url, opts); };
+  const build = (n) => n.build({ log: (m) => said.push(m), ...(n === holder ? { fetchFn: watched } : {}) });
+  w.nodes.forEach(build);
+  const keepDeal = holder.store.keepDeal.bind(holder.store);
+  let stored = null;
+  holder.store.keepDeal = (runId, dealer, wire, opts) => {
+    const kept = keepDeal(runId, dealer, wire, opts);
+    if (opts && opts.durable && !stored) { stored = toHex(wire); throw new Error('stopped after keepDeal'); }
+    return kept;
+  };
+  for (const n of w.nodes.slice(0, 2)) { await n.scan.pass(); await n.run.pass(); }
+  await holder.scan.pass();
+  await assert.rejects(holder.run.pass(), /stopped after keepDeal/);
+  const id = fromHex(w.nodes[0].run.status().run.runId);
+  assert.equal(toHex(holder.store.dealOf(id, holder.key)), stored, 'the deal is on the disk');
+  assert.equal(holder.store.runState(id).dealt, undefined, 'the run is not marked dealt');
+  build(holder);                                    // the restart
+  await w.pass(2);
+  await w.to(midpoint + 1);
+  await w.pass(4);
+  const peers = w.nodes.slice(0, 2).map((n) => toHex(n.store.dealOf(id, holder.key)));
+  const twins = w.nodes.map((n) => n.store.twinDealers(id));
+  const states = w.nodes.map((n) => n.run.status().run.state);
+  console.log('  MEASURED #5207:', JSON.stringify({ pushed: pushed.length, pushedStored: pushed.filter((p) => p === stored).length, peersHoldStored: peers.map((p) => p === stored),
+    twins: twins.map((t) => t.length), twoDealsSaid: said.filter((m) => /signed two deals/.test(m)).length, complete: states.map((s) => s.complete ?? null) }));
+  assert.ok(pushed.length > 0, 'the holder pushed its deal after the restart');
+  assert.deepEqual(pushed.map((p) => p === stored), pushed.map(() => true), 'every deal the holder pushed is the stored one, byte for byte');
+  assert.deepEqual(peers, [stored, stored], 'each peer holds the stored deal');
+  assert.deepEqual(twins, [[], [], []], 'no node holds a proof that the holder dealt twice');
+  assert.deepEqual(said.filter((m) => /signed two deals/.test(m)), [], 'no node says the holder signed two deals');
+  assert.ok(states.every((s) => Number.isInteger(s.complete)), 'the key is made');
 });

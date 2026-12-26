@@ -1,6 +1,6 @@
 # Which of two complete seatings stands
 
-Kanban #6477, ruled 2026-12-23. Mirrors commit `14986a8f48`; all scenarios run on 2026-12-24. `COVERS` names the mirrored code.
+Kanban #6477, ruled 2026-12-23. Mirrors commit `e1d577d1c9`; all scenarios run on 2026-12-26. `COVERS` names the mirrored code.
 
 Two seatings E and L of one round are both complete. Members of both may have signed again, bound to a step from one to the other. The one more than
 half of the members both seat stepped to stands; with no such majority, or one each way, the draw's order or the lower list hash decides
@@ -50,6 +50,7 @@ seats come to hold the same. `X2` is the rule of commit `ba370354be`, `X3` that 
 - A seat without a draw, which takes nothing in and reads again once it has one.
 - The budget on `POST /seating` (#7026) and the 8 tries of `handOn`: a hand that failed is made again here.
 - A restart (`seat_certs` and `seat_copies` are kept, what was handed is handed once more), the prune, a new attempt, a reorg.
+- Entry close (kanban #5211): in a round of one a seating a seat learns of only after it does not move that seat, unless the round was entered under it. See `../seating-closed`.
 - The page (`packages/arena-client/src/committee.js`): it asks `seatingStanding` over the certificates the seats answer.
 - How the members come to sign the two seatings: `../seating-seen`.
 

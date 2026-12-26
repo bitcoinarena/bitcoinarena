@@ -20,6 +20,8 @@ import { serializeUnsigned } from '../src/fund-at-rate.js';
 import { createDayDuty, createGridBase } from '../src/duty-day.js';
 import { walletVerdict, dutySetting, planFederations, posterOf, dayTemplate, DUTY_TEMPLATE, RPS_TICKS, esploraSender } from '../src/duty-poster.js';
 import { catalogOf } from '../src/duty-guard.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const H = 3600000, MIN = 60000;
 const DAY = 20753;                                   // 2026-10-27: its duty posts the rounds of 10-28

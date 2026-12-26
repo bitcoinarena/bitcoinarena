@@ -3465,6 +3465,19 @@ export class Round {
   }
 
   /**
+   * A dealer's signed deal in the place of the unsigned one kept of it (kanban #7583): only over the deal `was` the caller read, and the deal and
+   * its signature's row land together or not at all. True when the row changed.
+   */
+  replaceContribution({ epochId, dealer, was, bytes, sigText }) {
+    return transact(this.db, () => {
+      const changed = this.db.prepare('UPDATE dkg_contributions SET bytes = ?, accepted_ms = ? WHERE epoch_id = ? AND dealer = ? AND bytes = ?')
+        .run(Buffer.from(bytes), this.now(), Buffer.from(epochId), Buffer.from(dealer), Buffer.from(was)).changes > 0;
+      if (changed) this.keepDkgAttempt(epochId, `dealsig-${toHex(dealer)}`, 0, sigText);
+      return changed;
+    }, { durable: true });   // on the disk like a signature kept beside a first deal (keepDkgAttempt)
+  }
+
+  /**
    * THE SET THIS NODE SIGNED FOR AN EPOCH (kanban #4051): written once - INSERT OR IGNORE - and the one kept is answered, so two
    * callers racing to sign two sets both get the first one back.
    */
@@ -5241,8 +5254,9 @@ export class Round {
 
   // `signers` (protocol 27, kanban #1044 B1): the seat indices a named forfeit names; `claimPk` then their KeyAgg (02 || x)
   putForfeit({ entryId, roundId, message, signature, claimPk, signers = null }) {
-    this.db.prepare('INSERT OR IGNORE INTO forfeits (entry_id, round_id, message, signature, claim_pk, made_ms, signers) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(Buffer.from(entryId), Buffer.from(roundId), Buffer.from(message), Buffer.from(signature), Buffer.from(claimPk), this.now(), signers ? JSON.stringify(signers) : null);
+    // on the disk before the forfeit is handed on (kanban #4948)
+    durably(this.db, () => this.db.prepare('INSERT OR IGNORE INTO forfeits (entry_id, round_id, message, signature, claim_pk, made_ms, signers) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(Buffer.from(entryId), Buffer.from(roundId), Buffer.from(message), Buffer.from(signature), Buffer.from(claimPk), this.now(), signers ? JSON.stringify(signers) : null));
   }
 
   /** A round's retry row (kanban #1186): { state, tries, nextAtHeight, why } or null. */
@@ -5414,8 +5428,9 @@ export class Round {
   putSettlementAcks({ roundId, scope, txid, tableId, table, acks }) {
     const held = this.db.prepare('SELECT length(acks) AS n FROM settlement_acks WHERE round_id = ? AND scope = ? AND txid = ?').get(Buffer.from(roundId), scope, String(txid));
     if (held && Number(held.n) >= acks.length) return;
-    this.db.prepare('INSERT OR REPLACE INTO settlement_acks (round_id, scope, txid, table_id, tbl, acks, made_ms) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(Buffer.from(roundId), scope, String(txid), Buffer.from(tableId), Buffer.from(table), Buffer.from(acks), this.now());
+    // on the disk before this seat's share stands on them (kanban #4948)
+    durably(this.db, () => this.db.prepare('INSERT OR REPLACE INTO settlement_acks (round_id, scope, txid, table_id, tbl, acks, made_ms) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(Buffer.from(roundId), scope, String(txid), Buffer.from(tableId), Buffer.from(table), Buffer.from(acks), this.now()));
   }
 
   /** The rounds this seat took an entry of since `sinceMs` (kanban #1044 B1: read again for a named claim's offence, acked or not). */

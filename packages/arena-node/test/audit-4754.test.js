@@ -17,6 +17,8 @@ import { createGatewayWatch } from '../src/gateway-watch.js';
 import { signGatewayClaim } from '../../arena-protocol/src/gateway-claim.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { signHeldRead } from '../../arena-protocol/src/held-proof.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const fid = 'f0'.repeat(32);
 const keys = [1, 2, 3, 4].map((n) => { const secret = new Uint8Array(32).fill(n); return { secret, hex: toHex(schnorr.getPublicKey(secret)) }; });

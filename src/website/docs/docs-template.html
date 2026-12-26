@@ -743,9 +743,10 @@ node packages/arena-node/tools/devnet.mjs replay</pre>
 node tools/fetch-apps.mjs
 
 # start a node on port 31221 with its database in node.db, hosting Tick Tock, Next Block
-ARENA_APPS=packages/nextblock/plugin/nextblock-v7.js node packages/arena-node/src/main.js 31221 node.db</pre>
+ARENA_DONATION_NETWORK=testnet4 ARENA_APPS=packages/nextblock/plugin/nextblock-v7.js node packages/arena-node/src/main.js 31221 node.db</pre>
   <p>The node listens on <code>127.0.0.1</code>; put a proxy or tunnel in front. <b>Back up <code>node.db</code></b>: it holds the node's key. The main settings (environment variables):</p>
   <div class="tbl"><table><thead><tr><th>Setting</th><th>What it does</th></tr></thead><tbody>
+    <tr><td><code>ARENA_DONATION_NETWORK</code></td><td>Required: the network the node runs on, <code>testnet4</code> or <code>regtest</code>.</td></tr>
     <tr><td><code>ARENA_BIND</code></td><td>Listen address (default <code>127.0.0.1</code>).</td></tr>
     <tr><td><code>ARENA_BITCOIND_URL</code>, <code>ARENA_BITCOIND_COOKIE</code></td><td>Your <code>bitcoind</code>'s RPC address and cookie.</td></tr>
     <tr><td><code>ARENA_APPS</code></td><td>The games this node hosts: registration modules, comma-separated, each exporting <code>GAME</code> (an app's <code>app.json</code> lists every version still played).</td></tr>

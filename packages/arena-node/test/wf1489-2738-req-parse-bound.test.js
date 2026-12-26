@@ -6,7 +6,7 @@
 // single-letter ones are counted, MAX_TAG_ROWS), and each becomes a JS array on parse and a Set entry in eventTagSets. Keys are free and the
 // per-author quota is 500 events / 4 MB, so ~100 keys keep 5000 such kind-8 awards; then one REQ (60 per 10 s per socket, sockets free) holds
 // the relay's one event loop - every login, NIP-46 signing and NWC payment - for seconds, and allocates gigabytes.
-// Safe: one REQ does not hold the event loop for a second (the answer is bounded in bytes/work before it is parsed, not after).
+// Safe: the answer is bounded in bytes before it is parsed, not after (the bytes are counted, not the milliseconds: kanban #7568).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import WebSocket from 'ws';
@@ -17,7 +17,9 @@ import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { startRelay } from '../src/nostr-relay.js';
 
-test('#1489 r6-nostr-1: one REQ for kept events with many tags does not stall the relay', async () => {
+const READ_MOST = 8 * 1024 * 1024;   // what one REQ may read (kanban #2738)
+
+test('#1489 r6-nostr-1: one REQ for kept events with many tags does not stall the relay', async (ctx) => {
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-r6-nostr-1-'));
   const path = join(dir, 'relay.db');
   const r0 = await startRelay({ port: 0, dbPath: path }); await r0.close();   // the relay's schema
@@ -41,16 +43,17 @@ test('#1489 r6-nostr-1: one REQ for kept events with many tags does not stall th
     const ws = new WebSocket(`ws://127.0.0.1:${relay.port}`); await new Promise((x) => ws.on('open', x));
     // ten filters (MAX_FILTERS), disjoint windows of 500 each: 5000 events
     const filters = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => ({ kinds: [8], since: 1_700_000_000 + i * 500, until: 1_700_000_000 + i * 500 + 499, limit: 500 }));
-    let last = Date.now(), worst = 0;
-    const tick = setInterval(() => { const n = Date.now(); worst = Math.max(worst, n - last); last = n; }, 10);
-    const done = new Promise((x) => ws.on('message', (raw) => { const m = JSON.parse(String(raw)); if (m[0] === 'EOSE' || m[0] === 'CLOSED') x(m[0]); }));
-    last = Date.now();
+    // the relay runs in this thread: every stored event it parses passes here (a message this client is sent starts with '[')
+    const parse = JSON.parse;
+    let events = 0, chars = 0;
+    JSON.parse = (s, ...more) => { if (typeof s === 'string' && s.length > 30000 && s[0] === '{') { events++; chars += s.length; } return parse(s, ...more); };
+    ctx.after(() => { JSON.parse = parse; });
+    const done = new Promise((x) => ws.on('message', (raw) => { const m = JSON.parse(String(raw)); if (m[0] === 'EOSE' || m[0] === 'CLOSED') x(m[0]); }).on('close', x));   // over its unsent bound the relay cuts the socket
     ws.send(JSON.stringify(['REQ', 's', ...filters]));
     await done;
-    await new Promise((x) => setTimeout(x, 50));
-    clearInterval(tick);
     ws.terminate();
-    console.log(`worst event-loop stall during one REQ: ${worst} ms`);
-    assert.ok(worst < 1000, `one REQ held the relay's event loop ${worst} ms`);
+    console.log(`one REQ matching 5000 stored events made the relay parse ${events} of them, ${(chars / 1e6).toFixed(1)} MB`);
+    assert.ok(events > 0, 'the stored events the relay parses are counted');
+    assert.ok(chars <= READ_MOST, `one REQ made the relay parse ${(chars / 1e6).toFixed(1)} MB of stored events in one turn`);
   } finally { await relay.close(); }
 });

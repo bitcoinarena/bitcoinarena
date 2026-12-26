@@ -4,6 +4,7 @@
 // scope. Before #4598 they sat in LockSettlement.pairs, never dropped; since #4598 they sit in the nonce pool, which was swept only once full
 // (PAIRS_ALL over every signing), so a seat up for weeks kept every finished round's session - its public nonces, a copy of its signing
 // secret and the unspent BIP-327 secret nonces - in memory. The safe behaviour: a round's sessions are let go of once past the hold.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -22,7 +23,7 @@ test('a protocol-27 seat does not keep the nonce sessions of rounds long past th
   try {
     const seats = [1, 2, 3, 4, 5, 6, 7].map((n) => { const secret = b32(0x40 + n); return { secret, pubkey: schnorr.getPublicKey(secret) }; });
     const me = seats[0];
-    const round = { pubkey: me.pubkey, identity: { secret: me.secret }, get: () => null, lockSettlement: () => null, now: () => Date.now() };
+    const round = { ...moneyWriters(), pubkey: me.pubkey, identity: { secret: me.secret }, get: () => null, lockSettlement: () => null, now: () => Date.now() };
     const s = new LockSettlement(round, { curve, dkg: {}, port: {}, random: (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) });
     const contract = { protocolVersion: 1, nodes: seats.map((x) => x.pubkey), settlementSlots: 7 };
     s.message = async (rid) => ({ ok: true, named: true, message: rid, txid: toHex(rid), contract, payouts: [] });

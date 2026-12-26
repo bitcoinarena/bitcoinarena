@@ -893,13 +893,9 @@ async function moveNode({ home, newRelease, port, node = process.execPath, asset
     await svc.prepare(newRelease);
     const stop = await svc.stop(moving, from);
     step(`stopped: ${stop.ok ? 'ok' : stop.why}`);
-    if (!stop.ok) {
-      // the old services start again: nothing was changed
-      journal = journalStep(home, journal.id, U.ROLLING_BACK, { why: stop.why });
-      await svc.start(runAgain(svc, moving, oldStopped), oldStopped).catch(() => null);
-      journalStep(home, journal.id, U.ROLLED_BACK);
-      return { ok: false, why: stop.why };
-    }
+    // A STOP THAT FAILED HALF WAY (kanban #5044) left some units stopped: rolled back like any failure after the journal began, so the
+    // old release is asked whether it answers and the auto updater backs off a day instead of stopping the node again at its next check
+    if (!stop.ok) return await failedAfterStop(new Error(stop.why));
     // and the processes of those older releases (Windows ends a release's processes by its folder; elsewhere the units above stop them)
     const olders = [...new Set(moving.flatMap((f) => oldersIn(oldTexts.get(f))))];
     if (platform === 'win32') for (const o of olders) await svc.stop([], o);

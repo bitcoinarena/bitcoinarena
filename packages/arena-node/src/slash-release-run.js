@@ -40,7 +40,7 @@ import { createServedFilePayout } from './served-file-payout-run.js';   // kanba
 import { closingWait } from './served-file-claims.js';
 import { fallbackClaims } from '../../arena-protocol/src/served-file-payout.js';
 import { roundlessTableInputs } from '../../arena-protocol/src/liquidation-escrow.js';
-import { keyedPay, payoutOf, PAYOUT } from './keyed-payout.js';
+import { keyedPay, payoutOf, PAYOUT, carriedState } from './keyed-payout.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const display = (internalHex) => toHex(fromHex(internalHex).reverse());
@@ -699,8 +699,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
   // ---- THE CARRIERS PAY ----
   const carrying = new Set();
   const tagOf = (name) => `${name.start}:${name.path}:${name.index}`;
-  const stateOf = (name) => { const row = db.prepare('SELECT state FROM slash_carried WHERE start = ? AND path = ? AND out_index = ?').get(name.start, name.path, name.index); return row ? JSON.parse(row.state) : {}; };
-  const keepState = (name, state) => db.prepare('INSERT OR REPLACE INTO slash_carried (start, path, out_index, state) VALUES (?, ?, ?, ?)').run(name.start, name.path, name.index, JSON.stringify(state));
+  const stateOf = (name) => { const row = db.prepare('SELECT state FROM slash_carried WHERE start = ? AND path = ? AND out_index = ?').get(name.start, name.path, name.index); return row ? carriedState(row.state) : {}; };
+  const keepState = (name, state) => db.prepare('INSERT OR REPLACE INTO slash_carried (start, path, out_index, state) VALUES (?, ?, ?, ?)').run(name.start, name.path, name.index, JSON.stringify(state.paidNothing ? { ...state, paidTxid: 'nothing' } : state));   // the old word on disk: an older version read a null as unpaid and paid the reserves again (kanban #5183)
   /** THE UNUSED MARGIN THIS CARRIER OWES A FEDERATION'S RESERVE KEY (kanban #1086): what its payouts' fees left of the margins it kept back, paid with its next reserves' payout there. */
   const owedMarginOf = (fid) => BigInt((db.prepare('SELECT msat FROM slash_margin_owed WHERE federation = ?').get(fid) || { msat: '0' }).msat);
   const balanceOf = async (port) => (typeof port.ecashBalance === 'function' ? BigInt(await port.ecashBalance()) : null);
@@ -716,7 +716,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
   async function payOn({ name, startHex, txid, vout, o, peg, slices, marginMsat }) {
     const tag = tagOf(name);
     const state = stateOf(name);
-    if (state.paidTxid || carrying.has(tag)) return null;
+    if (state.paidTxid || state.paidNothing || carrying.has(tag)) return null;
     // THE PEG-IN RECEIVED THE SLICE: the chain holds that output, to this carrier's script, for exactly the table's value
     if (!state.claimedMsat) {
       const got = await txOut(txid, vout).catch(() => null);
@@ -756,7 +756,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
         for (const x of list) x.msat = byKey.get(x.key) ?? 0n;
         for (const [k, m] of byKey) if (!list.some((x) => x.key === k)) list.push({ key: k, msat: m, ...(k === (reserveKey && toHex(reserveKey)) ? { reserves: true } : {}) });
       }
-      if (!list.length && !asked) { state.paidTxid = 'nothing'; } else {
+      if (!list.length && !asked) { state.paidTxid = null; state.paidNothing = true; } else {
         const before = asked ? (state.pay.balanceBeforeMsat !== undefined && state.pay.balanceBeforeMsat !== null ? BigInt(state.pay.balanceBeforeMsat) : null) : await balanceOf(port).catch(() => null);
         if (!asked) state.pay = { balanceBeforeMsat: before === null ? null : String(before) };
         const got = await keyedPay({ rec: state.pay, save: () => keepState(name, state), list: list.map((x) => ({ key: x.key, msat: x.msat })), key: `slash:${tag}`,
@@ -791,7 +791,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
         keepState(name, state);
         db.exec('COMMIT');
       } catch (x) { if (db.isTransaction) { try { db.exec('ROLLBACK'); } catch (r) { if (x && typeof x === 'object') x.rollbackError = r; } } throw x; }   // kanban #4940: the cause, not a failed ROLLBACK
-      log(`[slash] carried ${name.path} ${startHex.slice(0, 16)} output ${name.index}: claimed ${state.claimedMsat} msat, ${(state.players || []).length} player(s) paid${state.reserves ? `, ${state.reserves.msat} msat to the reserves` : ''}, margin ${margin} msat, ${unused} unused and owed on: ${state.paidTxid}`);
+      log(`[slash] carried ${name.path} ${startHex.slice(0, 16)} output ${name.index}: claimed ${state.claimedMsat} msat, ${(state.players || []).length} player(s) paid${state.reserves ? `, ${state.reserves.msat} msat to the reserves` : ''}, margin ${margin} msat, ${unused} unused and owed on: ${state.paidTxid || 'nothing to pay'}`);
       return { start: startHex, path: name.path, index: name.index, ...state };
     } catch (x) { log(`[slash] carrying ${startHex.slice(0, 16)} output ${name.index} waits: ${x.message}`); return { start: startHex, index: name.index, why: x.message }; }
     finally { carrying.delete(tag); }
@@ -923,7 +923,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     // EVERY CHECKED PEG-IN IT HOLDS, for the others to take (#1130)
     const pegins = heldPegIns(start);
     if (pegins.length) out.pegins = pegins;
-    out.carried = db.prepare('SELECT path, out_index, state FROM slash_carried WHERE start = ?').all(start).map((r) => ({ path: r.path, index: r.out_index, ...JSON.parse(r.state) }));
+    out.carried = db.prepare('SELECT path, out_index, state FROM slash_carried WHERE start = ?').all(start).map((r) => ({ path: r.path, index: r.out_index, ...carriedState(r.state) }));
     const waits = escrow.waitsOf(start);
     if (waits.length) out.waits = waits;
     const esc = escrow.served(start);
@@ -932,7 +932,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     // part to the escrow (#1034 answer 6), and a carrier pays it from an escrow spend later - measured 11-04 on the main test host, run 9: the player was paid 36,000,000 msat
     // at its key that way, and no door said so, because this list held only the start's own carries
     for (const sp of (esc && esc.spends) || []) {
-      for (const r of db.prepare('SELECT path, out_index, state FROM slash_carried WHERE start = ?').all(`escrow:${sp.escrow}`)) out.carried.push({ path: r.path, index: r.out_index, escrow: sp.escrow, ...JSON.parse(r.state) });
+      for (const r of db.prepare('SELECT path, out_index, state FROM slash_carried WHERE start = ?').all(`escrow:${sp.escrow}`)) out.carried.push({ path: r.path, index: r.out_index, escrow: sp.escrow, ...carriedState(r.state) });
     }
     const liq = liquidation.served(start);
     if (liq) out.liquidation = liq;

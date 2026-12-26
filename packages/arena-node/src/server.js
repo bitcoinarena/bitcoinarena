@@ -26,7 +26,7 @@ import { gzipSync } from 'node:zlib';
 import { tableAnchorOf, feeOfKnownGame } from '../../arena-protocol/src/known-game.js';
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 import { timerPasses, faultOf } from './timer-pass.js';
-import { seriesWriter, writeGuarded, writeInOneCommit, eachSeriesApart } from './series-writer.js';
+import { seriesWriter, seriesEndIn, seriesCountOf, writeGuarded, writeInOneCommit, eachSeriesApart } from './series-writer.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
 import { SERIES_WRITE_AHEAD_MS, seriesRoundCheck, seriesId, seriesRound, ROUNDS_PER_SERIES, roundsPerSeries, isGridSeries, seriesLeadIsValid, findSeriesPublication, seriesPublicationOutput, seriesPublicationSigned, seriesPublicationMessage } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine, readSeriesLines, seriesLineOf } from './series-line.js';
@@ -467,7 +467,7 @@ import { Forfeit, lostForfeitAllowed, lockFateOf, LOCK_FATE } from './forfeit.js
 import { LockSettlement, locksStake, SUBMITTING, decodeCarried, CARRIED_MOST, roundLockKeyOf, roundKeyHeld } from './settlement.js';
 const CARRIED_BODY_MOST = 64 + CARRIED_MOST * 140 * 2;   // an ask's carried P (kanban #4323, ruling #4408): entry, P and player key hex per loser, bounded
 import { decodeCommitments, encodeCommitments, encodeShare, COMMITMENT_BYTES, MOST_COMMITMENTS } from './pool-wire.js';
-import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+import { setTagNetwork, TAG_SWITCH } from '../../arena-protocol/src/tag-switch.js';
 import { keptRead } from './kept-read.js';
 import { guardianAnswers } from './guardian-probe.js';
 import { messageBudget, requestBudgetKey } from './body-budget.js';
@@ -1322,12 +1322,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   nostrBadgesTickMs = 60000,
   // kanban #5953: told once when the start is over (the donation backfill below); main.js gives the seat's memory release
   onStartDone = null } = {}) {
+  // THE TAG SWITCH'S NETWORK (tag-switch.js, kanban #525): the chain this seat follows names whose BLWP/v1 -> ARENA/v1 point it uses
+  // (kanban #5364: mainnet's too). A chain with no point is refused, as serve's promise, before anything is set up.
+  const tagNetwork = chain ? String(chain).replace(/^bitcoin-/, '') : null;
+  if (tagNetwork !== null && !Object.hasOwn(TAG_SWITCH, tagNetwork)) {
+    return Promise.reject(new Error(`serve: chain ${chain} is not bitcoin-regtest, bitcoin-testnet4 or bitcoin-mainnet: refused`));
+  }
   // A standalone harness can serve without a chain. main always checks, including an unnamed network.
   if (chain || process.env.ARENA_DONATION_NETWORK) checkRuleSwitches(process.env, chain);
+  if (tagNetwork !== null) setTagNetwork(tagNetwork);
   // a seasonFetch handed in (a test's seats, a harness) reads its answers through the same bound as `fetch` (kanban #2637, #1469)
   seasonFetch = answersUpTo(seasonFetch);
-  // THE TAG SWITCH'S NETWORK (tag-switch.js, kanban #525): the chain this seat follows names whose BLWP/v1 -> ARENA/v1 point it uses
-  { const n = { 'bitcoin-regtest': 'regtest', 'bitcoin-testnet4': 'testnet4' }[chain]; if (n) setTagNetwork(n); }
   let shuttingDown = false;
   const { pass: timerPass, failed: timerFailed } = timerPasses({ stopped: () => shuttingDown });
   let bondWarned = false;   //: a foreign bond proof is said once
@@ -5662,6 +5667,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     holdsOf: (rid, contract) => holdsOfRound(rid, contract),
     log: (m) => console.log(m), windowOf: marketWindowFor,
     // A V2 ROUND'S SEATS (2026.0.2): the settlement seating's certified seated set is the round's 7 signer nodes
+    tableEndOf: (contract) => { try { return seriesEndIn(writers, contract.seriesId); } catch { return null; } },   // `writers` is set further down
+    takeEntry: (rid, entryHex, bases) => takeAcceptedEntry(rid, entryHex, bases),
     onSeated: (rid, role, seated, contract = null, { replaced = false } = {}) => {
       // A SEATING THAT REPLACED THE ONE HELD (kanban #2245) DROPS EVERY KEPT COPY OF THE OLD ONE, for both roles (kanban #2363, wf1489 a45 refute 5 s3):
       // committeeOf keeps a round's seated committees once both roles are seated, and the GET /rounds listings are kept too - a seat that served one
@@ -11677,7 +11684,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const keys = donationKeysForNetworkId(fromHex(report.networkId));
     for (const t of report.series) {
       const sid = toHex(seriesId(t)), tag = sid.slice(0, 12) + '…';
-      const count = Number.isInteger(t.seriesCutFrom) ? t.seriesCutFrom : (Number.isInteger(t.seriesCount) ? t.seriesCount : roundsPerSeries(t.seriesPeriodMs ?? undefined));
+      const count = seriesCountOf(t);
       let why = null;
       for (const i of [...new Set([0, count - 1])]) {
         let c; try { c = seriesRound(t, i); } catch (e) { why = `round ${i} does not derive: ${e.message}`; break; }
@@ -18921,7 +18928,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // (GET /lock-namer, a lockTaken pass of GET /order-locks), with no limit. Nothing is new, so nothing is asked or relayed
         { const held = round.stakeLock(eid);
           if (held && JSON.stringify(held.fields) === JSON.stringify(lockFieldsToJson(fields)))
-            return text(res, 201, `stake lock verified: contract ${held.contractId} holds ${fields.amountMsat} msat - already verified here`); }
+            return text(res, 201, `stake lock verified: contract ${held.contractId} holds ${fields.amountMsat} msat - already verified here`
+              + (!round.stakeSeen(eid) ? ' - counted once its fee lock is verified (this round mints fee locks)' : '')); }
         // WHERE A SLOW LOCK'S TIME WENT (kanban #605: POST /lock took up to 107 s on the test host seats, 0 ms on the loop)
         // AND EVERY LOCK'S STEPS, NOT ONLY A SLOW ONE'S (kanban #618, step-log.js): the federation's own steps (verifyStakeLock's timing) with them
         const steps = stepLog('lock', toHex(eid), { keep: txRecord.keep }).on(res); steps.at('entry');

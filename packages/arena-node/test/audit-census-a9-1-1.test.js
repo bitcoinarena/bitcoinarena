@@ -30,7 +30,7 @@ function world({ slow }) {
   const byId = new Map();
   const rids = [];
   for (let i = 0; i < ROUNDS; i++) {
-    const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START + BigInt(i) };
+    const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START + BigInt(i), entryCloseMs: START + BigInt(i) + 600000n };
     const bytes = encodeRoundContract(c); const rid = roundIdOf(c);
     db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(rid, bytes);
     byId.set(toHex(rid), bytes); rids.push(rid);

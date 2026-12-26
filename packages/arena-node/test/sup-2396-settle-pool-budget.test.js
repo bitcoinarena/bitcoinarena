@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -34,7 +35,7 @@ const base = (k) => `http://seat${k}`;
 
 function stubRound() {
   const rows = { settlement: null };
-  return { get: () => null, lockSettlement: () => rows.settlement, putLockSettlement: (r) => { rows.settlement = r; }, putLockSettlementMoves: () => {}, lockSettlementMoves: () => null, rows };
+  return { ...moneyWriters(), get: () => null, lockSettlement: () => rows.settlement, putLockSettlement: (r) => { rows.settlement = r; }, putLockSettlementMoves: () => {}, lockSettlementMoves: () => null, rows };
 }
 
 function seven({ beforeShare = async () => {} } = {}) {
@@ -57,8 +58,9 @@ function seven({ beforeShare = async () => {} } = {}) {
         if (url.pathname === '/settle-share' && !r.ok) shareWhy.push(`${to}: ${await r.clone().text()}`);
         return r;
       } });
-    s.message = async (rid) => ({ ok: true, txid: toHex(msgOf(rid)), message: msgOf(rid), claimPk: DEAL.groupPublicKey, needed: 5, claims: [],
-      plan: { payouts: [], claims: [], nonce: new Uint8Array(32), stakeShares: [] }, signerNode: { id: DEAL.shares[k].id, share: DEAL.shares[k].share } });
+    // kept as the seat keeps its own (kanban #3939): else each of the 12,000 asks would wait for a build of its own
+    s.message = async (rid) => { const m = { ok: true, txid: toHex(msgOf(rid)), message: msgOf(rid), claimPk: DEAL.groupPublicKey, needed: 5, claims: [],
+      plan: { payouts: [], claims: [], nonce: new Uint8Array(32), stakeShares: [] }, signerNode: { id: DEAL.shares[k].id, share: DEAL.shares[k].share } }; s.built.set(toHex(rid), m); return m; };
     seats.push(s);
   }
   return { seats, port, flooding, shareWhy };

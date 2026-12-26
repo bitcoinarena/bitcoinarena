@@ -2,6 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // KANBAN #1331 (1), §13A.1 RULED 2026-11-07: the auditors' unpaid remainder goes to the protocol reserves - for a round that takes any federation,
 // each federation's part to its own reserve key (the plan names RESERVE_LATER_PK, splitByFederation re-keys it, as a market's reserve).
+import { moneyWriters } from './money-store-stub.js';
 import { NAMED_CLAIM_VERSION } from '../../arena-protocol/src/arena-lock.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -52,7 +53,7 @@ test('#1331 a round taking any federation: the auditors\' remainder is split, ea
 
 test('#1331 a late loser of a round taking any federation: its plan carries its lock\'s federation\'s reserve key; with none named, the old rule', async () => {
   const asked = [];
-  const seat = new LockSettlement({}, { signerNodesFor: () => ({ gameVerify: [], settlement: [] }), auditedRoundOf: () => true, reserveKeyFor: async (f) => { asked.push(f); return KB; } });
+  const seat = new LockSettlement(moneyWriters(), { signerNodesFor: () => ({ gameVerify: [], settlement: [] }), auditedRoundOf: () => true, reserveKeyFor: async (f) => { asked.push(f); return KB; } });
   const any = { protocolVersion: 22, stakeMsat: 1000n, federationId: new Uint8Array(32), nodes: [] };
   const late = await seat.signerNodesWithReserve(RID, any, B);
   assert.equal(toHex(late.signerNodes.auditReserveKey), toHex(KB));

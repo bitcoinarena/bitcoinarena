@@ -26,7 +26,7 @@ test('a seat started from the unpacked Linux package answers /identity (kanban #
   const state = join(dir, 'state'); mkdirSync(state); mkdirSync(join(dir, 'wasm'));
   const child = spawn(nodeBin, ['src/main.js', '0', join(state, 'node.db')], { cwd: join(root, 'packages/arena-node'),
     env: { PATH: '/usr/bin:/bin', HOME: state, ARENA_BITCOIND_URL: '', ARENA_BITCOIND_COOKIE: '', ARENA_STAKE_LOCK_BIN: '',
-      ARENA_FEDERATION_CLIENT_DIR: '', ARENA_APPS: '', ARENA_DEV_WASM_PKG: join(dir, 'wasm'), ARENA_DEV_CLIENTS_ROOT: join(state, 'dev-clients') },
+      ARENA_FEDERATION_CLIENT_DIR: '', ARENA_APPS: '', ARENA_DONATION_NETWORK: 'testnet4', ARENA_DEV_WASM_PKG: join(dir, 'wasm'), ARENA_DEV_CLIENTS_ROOT: join(state, 'dev-clients') },
     stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '', err = '';
   child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { err += d; });

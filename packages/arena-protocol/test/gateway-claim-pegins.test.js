@@ -8,6 +8,8 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { signGatewayClaim, checkGatewayClaim, gatewayClaimHash, pegInOutpointsOf, pegInItem, pegInAgeStands, pegInItemsWithHeights } from '../src/gateway-claim.js';
 import { PEG_IN_MAX_AGE, pegInMaxAgeOf } from '../src/constants.js';
 import { toHex } from '../src/hash.js';
+import { setTagNetwork } from '../src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const secret = new Uint8Array(32).fill(5), node = toHex(schnorr.getPublicKey(secret));
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };

@@ -157,7 +157,7 @@ function world({ ledger, tip = START_HEIGHT + 1, walletv2 = false, recordsAt = (
       return clients.get(fid);
     };
     const s = {};
-    s.run = createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db: new DatabaseSync(':memory:'), tweakPoint,
+    s.run = createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db: (s.db = new DatabaseSync(':memory:')), tweakPoint,
       tipHeight: async () => c.tip, entriesAtTip: async () => live.entries, rawTx, unspent: async (t, v) => !!(await c.txOut(t, v)), txOut: c.txOut,
       fetchProof: async () => proofBytes, judge, panelsOf: () => ({ ok: false }), seatsOf: async () => [], lossesFor: async () => ({ ok: false, why: 'no round' }),
       federations: async () => RECORDS, federationsAt: async (h) => recordsAt(h), portFor: async (fid) => portOf(fid), scriptOf: scriptOfAddress, reserveKeyOf: async (fid) => reserveKey(fid), urlOf,
@@ -373,4 +373,52 @@ test('#1093: one player\'s claims share a key: each is listed with its own outpu
   assert.equal(rows[0].into, fedB, 'paid in the safe federation');
   assert.deepEqual(rows[0].payouts.map((x) => [x.nonce, x.payoutPk, x.msat, x.outIdx]),
     [[claim(1, 0).nonce, pk, '150000000', 0], [claim(5, 0).nonce, pk, '150000000', 1], [claim(6, 0).nonce, pk, '60000000', 2]], 'each claim its own output');
+});
+
+/** A liquidation whose one carrier had nothing to pay, carried to its end. */
+async function nothingPaid() {
+  const w = world({ ledger: () => ({ accepted: [], coveredMsat: new Map(), afterWindow: true }) });
+  w.c.tip = START_HEIGHT + clocks.fallbackBlocks - 1;
+  await w.passAll();
+  w.c.mine();
+  w.live.entries = w.live.entries.filter((e) => !e.hold);
+  await w.passAll();
+  w.c.tip += clocks.fallbackBlocks;
+  await w.passAll();
+  w.c.mine();
+  // No deposit credit in this fixture, so the reserve output has no payable remainder.
+  await w.carryAll();
+  return { w, carried: () => holders.flatMap(([p]) => w.run(p).liquidation.listed(fedL)).flatMap((r) => r.carried) };
+}
+
+test('#4957 a carrier with nothing to pay records completion without a transaction id', async () => {
+  const { w, carried } = await nothingPaid();
+  const rows = carried();
+  assert.ok(rows.length);
+  for (const row of rows) {
+    assert.equal(row.paidTxid, null);
+    assert.equal(row.paidNothing, true);
+    assert.deepEqual(row.payouts, []);
+  }
+  await w.carryAll();
+  assert.deepEqual(carried(), rows);
+  assert.equal(w.paid.length, 0);
+});
+
+test('#4957 a record an older version kept with the word "nothing" is shown the new way, left as it is and never paid', async () => {
+  const { w, carried } = await nothingPaid();
+  const kept = () => holders.flatMap(([p]) => { const { db } = w.seats.get(p.hex); return db.prepare('SELECT escrow, out_index, state FROM liq_carried').all().map((r) => ({ ...r, db })); });
+  assert.ok(kept().length);
+  for (const { db, escrow, out_index: index, state } of kept()) {
+    const { paidNothing, ...older } = JSON.parse(state);
+    assert.equal(paidNothing, true);
+    db.prepare('UPDATE liq_carried SET state = ? WHERE escrow = ? AND out_index = ?').run(JSON.stringify({ ...older, paidTxid: 'nothing' }), escrow, index);
+  }
+  const before = kept().map((r) => r.state);
+  assert.deepEqual(await w.carryAll(), []);
+  assert.deepEqual(kept().map((r) => r.state), before);
+  assert.equal(w.paid.length, 0);
+  const rows = carried();
+  assert.ok(rows.length);
+  for (const row of rows) { assert.equal(row.paidTxid, null); assert.equal(row.paidNothing, true); }
 });
