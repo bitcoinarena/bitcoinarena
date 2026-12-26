@@ -1,0 +1,153 @@
+name: test-map
+
+# WHICH TEST FILE RUNS WHAT (kanban #7569): records, for every test file, the functions of our source it runs (child processes and workers
+# included) and keeps the result as the artifact test-map-<commit>, which tools/affected-tests.mjs reads with --map. It decides nothing and
+# holds nothing back: ci.yml runs every test as before. A red test is recorded too (the selection treats its entry as incomplete), so this
+# run is green whatever the tests say; the log names each red file. A second pass records, for the test files that run the large functions
+# of the order, key and settlement code, which blocks of them ran (tools/affected-record.mjs --blocks).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [worktree-health-199]
+
+permissions:
+  contents: read
+
+# one record at a time, and the newest waiting one after it: a busy branch must not cancel every record before it is done
+concurrency:
+  group: test-map
+  cancel-in-progress: false
+
+env:
+  SHARDS: 8
+
+jobs:
+  record:
+    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 4   # the organisation runs 20 jobs at once and one ci run takes 16
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: dependencies
+        run: |
+          rm -f packages/arena-node/node_modules
+          for p in arena-node arena-protocol arena-client arena-web; do (cd "packages/$p" && npm ci --no-audit --no-fund --ignore-scripts); done
+          ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
+      - name: apps at their pins
+        run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
+      # what `npm test` of these two packages builds before its tests
+      - name: client bundles and web pages
+        run: |
+          (cd packages/arena-client && node tools/bundle.js && node tools/bundle-curve.js)
+          (cd packages/arena-web && node tools/build.mjs)
+      - name: record (shard ${{ matrix.shard }} of 8)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          node tools/affected-record.mjs --dir "$RUNNER_TEMP/results" --shard "$SHARD" "$SHARDS" --jobs 3
+      # what was recorded is kept when the step above stops: a file the record misses runs in every selection
+      - name: pack
+        if: ${{ !cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: node tools/affected-record.mjs --out "$RUNNER_TEMP/part-$SHARD.json.gz" --dir "$RUNNER_TEMP/results"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: test-map-part-${{ matrix.shard }}
+          path: ${{ runner.temp }}/part-${{ matrix.shard }}.json.gz
+          retention-days: 1
+
+  # the second pass: the test files that run the large functions of the order, key and settlement code once more, counting blocks
+  blocks:
+    needs: record
+    if: ${{ !cancelled() }}
+    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: dependencies
+        run: |
+          rm -f packages/arena-node/node_modules
+          for p in arena-node arena-protocol arena-client arena-web; do (cd "packages/$p" && npm ci --no-audit --no-fund --ignore-scripts); done
+          ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
+      - name: apps at their pins
+        run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
+      # what `npm test` of these two packages builds before its tests
+      - name: client bundles and web pages
+        run: |
+          (cd packages/arena-client && node tools/bundle.js && node tools/bundle-curve.js)
+          (cd packages/arena-web && node tools/build.mjs)
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
+        with:
+          pattern: test-map-part-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/parts
+      - name: blocks (shard ${{ matrix.shard }} of 8)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          node tools/affected-record.mjs --out "$RUNNER_TEMP/first.json.gz" --merge "$RUNNER_TEMP"/parts/part-*.json.gz
+          node tools/affected-record.mjs --blocks "$RUNNER_TEMP/first.json.gz" --dir "$RUNNER_TEMP/results" --shard "$SHARD" "$SHARDS" --jobs 3 --until "$(($(date +%s) + 3600))"
+      - name: pack
+        if: ${{ !cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: node tools/affected-record.mjs --out "$RUNNER_TEMP/blocks-$SHARD.json.gz" --dir "$RUNNER_TEMP/results"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: test-map-blocks-${{ matrix.shard }}
+          path: ${{ runner.temp }}/blocks-${{ matrix.shard }}.json.gz
+          retention-days: 1
+
+  map:
+    needs: [record, blocks]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: dependencies
+        run: |
+          rm -f packages/arena-node/node_modules
+          (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
+        with:
+          pattern: test-map-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/parts
+      - name: one record
+        run: |
+          node tools/affected-record.mjs --out "$RUNNER_TEMP/map.json.gz" --merge "$RUNNER_TEMP"/parts/*.json.gz
+          node tools/affected-tests.mjs --check --map "$RUNNER_TEMP/map.json.gz"
+          ls -l "$RUNNER_TEMP/map.json.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
+        with:
+          name: test-map-${{ github.sha }}
+          path: ${{ runner.temp }}/map.json.gz
+          retention-days: 30
