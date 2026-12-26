@@ -5,6 +5,7 @@
 // through others. Read from git alone, both sides of the change, so it needs no checkout, no record and no test run. In doubt it takes more:
 //   - an import, and any text in the code that names a tracked file or folder, by path or by its last name, counts as a use of it;
 //   - a file that lists a folder uses all that is in it;
+//   - a package whose tests start with a build: its files that name something built use the build script, and so all it builds from;
 //   - EVERYTHING: a change of CI, a lock file, the test tools, the protocol package, and any code file no test leads to;
 //   - on every change: the tests that list the whole repository (sideOf's `whole`), and ALWAYS, whose reading is not seen in their text.
 //
@@ -19,8 +20,15 @@ const acorn = createRequire(new URL('../packages/arena-node/package.json', impor
 /** A test file as ci.yml runs it: directly in the test folder of one of these packages. */
 const TEST = /^packages\/(arena-node|arena-client|arena-protocol|arena-installer|arena-web|orange-pill-run)\/test\/[^/]+\.test\.m?js$/;
 export const isTest = (path) => TEST.test(path);
-const CODE = /\.[cm]?js$/;
-/** Tests, their helpers and the tools: what they mention by its bare name counts, and they may use a test file. Product code does neither. */
+const CODE = /\.[cm]?jsx?$/;
+/** Read for what they name, although they are no JavaScript. */
+const NAMES = /\.(html|sh)$/;
+/** folder of built files -> the scripts that build it first in that package's own `npm test`. Other packages load the built files git has. */
+const BUILT = {
+  'packages/arena-web/dist': ['packages/arena-web/tools/build.mjs'],
+  'packages/arena-client/dist': ['packages/arena-client/tools/bundle.js', 'packages/arena-client/tools/bundle-curve.js'],
+};
+/** Tests, their helpers and the tools: a bare name they mention may be any file. Product code names its own package's files, and nothing in a test folder. */
 const OUTSIDE = /(^|\/)(test|tools|e2e)\//;
 const PROSE = /(^|\/)(spec|docs|legacy|attic|notes)\/|\.(md|txt)$|(^|\/)(LICENSE|NOTICE)[^/]*$/;
 const EVERYTHING = [
@@ -29,18 +37,18 @@ const EVERYTHING = [
   [/^tools\/(test-tmp|test-keep-alive|fetch-apps|affected-files|same-tree|new-reds)\.mjs$|\/test\/(perf-guards\.mjs|timings\.json)$/, 'the test tools'],
   [/^packages\/arena-protocol\//, 'the protocol package'],
 ];
-export const ALWAYS = ['packages/arena-installer/test/license-headers-5074.test.js', 'packages/arena-node/test/owner-bundle-fresh.test.js'];
+export const ALWAYS = ['packages/arena-installer/test/license-headers-5074.test.js', 'packages/arena-node/test/owner-bundle-fresh.test.js', 'packages/arena-node/test/client-reads-gate-5113.test.js'];
 
 const LISTS = /\b(readdir(Sync)?|opendir(Sync)?|glob(Sync)?|cpSync)\b|ls-files|ls-tree/;
 
-/** Every text in the code: its strings and the fixed parts of its templates. A file that does not parse gives every quoted run of characters. */
+/** Every text in the code: its strings and the fixed parts of its templates. A file that is no plain JavaScript gives every run of characters. */
 export function textsOf(source) {
   for (const sourceType of ['module', 'script']) {
     const out = [];
     try {
       acorn.parse(source, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: true, onToken: (t) => { if ((t.type.label === 'string' || t.type.label === 'template') && t.value) out.push(t.value); } });
       return out;
-    } catch { /* the other kind, then the plain reading */ }
+    } catch { /* the other kind, then every run of characters */ }
   }
   return source.match(/[\w@./-]{3,}/g) || [];
 }
@@ -48,29 +56,32 @@ export function textsOf(source) {
 /** The words of a file that can name another, once each, with the paths each may mean, whether the file lists folders, and
  * whether it is a test, or a test's helper, that lists the whole repository. */
 export function wordsOf(path, source) {
-  const lists = LISTS.test(source), inTests = OUTSIDE.test(path), parts = path.split('/'), pkg = parts[0] === 'packages' ? parts.slice(0, 2).join('/') : '.', words = new Map();
+  const lists = LISTS.test(source), inTests = OUTSIDE.test(path), aTest = /(^|\/)(test|e2e)\//.test(path), parts = path.split('/'), pkg = parts[0] === 'packages' ? parts.slice(0, 2).join('/') : '.', words = new Map();
   for (const text of textsOf(source)) {
     if (text.length > 4000) continue;
     for (const word of text.match(/[\w@./-]+/g) || []) {
       if (words.has(word) || !(lists || /[./]/.test(word))) continue;
       const at = new Set([posix.dirname(path), pkg, ...(word.startsWith('.') ? [] : ['.'])].map((from) => posix.normalize(posix.join(from, word)).replace(/\/$/, '')));
-      words.set(word, { at: [...at], bare: inTests && !word.includes('/'),
-        folder: lists ? [...at].filter((d) => d !== '.' && (inTests || (/\w.*\/|\/.*\w/.test(word) && d !== pkg && d !== 'packages' && !OUTSIDE.test(`${d}/`)))) : [] });
+      words.set(word, { at: [...at], bare: !word.includes('/'),
+        folder: lists ? [...at].filter((d) => d !== '.' && (aTest || (/\w.*\/|\/.*\w/.test(word) && d !== pkg && d !== 'packages' && !OUTSIDE.test(`${d}/`)))) : [] });
     }
   }
-  return { inTests, words, whole: lists && /\/test\//.test(path) && [...words.values()].some((w) => w.at.includes('.') || w.at.includes('packages')) };
+  return { inTests, pkg, words, whole: lists && aTest && [...words.values()].some((w) => w.at.includes('.') || w.at.includes('packages')) };
 }
 
 /** What a file names in one tree (see treeOf), by its words: { files, folders }. */
-export function usesOf(path, { inTests, words }, tree) {
+export function usesOf(path, { inTests, pkg, words }, tree) {
   const files = new Set(), folders = new Set();
   for (const [word, { at, bare, folder }] of words) {
-    for (const f of at) if (tree.files.has(f)) files.add(f);
+    for (const f of at) {
+      if (tree.files.has(f)) files.add(f);
+      for (const [built, by] of Object.entries(BUILT)) if (`${f}/`.startsWith(`${built}/`) && built.startsWith(`${pkg}/`)) for (const b of by) if (tree.files.has(b)) files.add(b);
+    }
     for (const d of folder) if (tree.folders.has(d)) folders.add(d);
-    if (bare) for (const f of tree.byName.get(word) || []) if (!isTest(f)) files.add(f);
+    if (bare) for (const f of tree.byName.get(word) || []) if (!isTest(f) && (inTests || f.startsWith(`${pkg}/`))) files.add(f);
   }
   files.delete(path);
-  if (!inTests) for (const f of files) if (isTest(f)) files.delete(f);
+  if (!inTests) for (const f of files) if (/(^|\/)test\//.test(f)) files.delete(f);
   return { files, folders };
 }
 
@@ -110,11 +121,20 @@ export function choose(changed, sides) {
   const have = new Set(head);
   for (const c of changed) {
     const hit = new Set(sides.flatMap(({ users }) => [...reached(c, users)]));
-    if (!hit.size && !PROSE.test(c)) return every(`no test leads to ${c}`);
+    // a test that lists the folder a code file is in reads it, but need not run it
+    if (!PROSE.test(c) && !(CODE.test(c) ? sides.some(({ users }) => reached(c, (path) => users(path)).size) : hit.size)) return every(`no test leads to ${c}`);
     for (const t of hit) if (have.has(t) && !tests.has(t)) tests.set(t, c);
   }
   for (const t of [...ALWAYS, ...sides.at(-1).whole]) if (have.has(t) && !tests.has(t)) tests.set(t, 'on every change');
   return { all: null, tests };
+}
+
+/** The files whose text is read: code, pages and scripts of this repository, not what a build or somebody else made. */
+export const isRead = (path) => (CODE.test(path) || NAMES.test(path)) && !/\/(dist|vendor)\/|\.min\.js$/.test(path);
+/** One side of a change: all its paths, and path -> wordsOf for those that are read. */
+export function sideFrom(paths, words) {
+  const tree = treeOf(paths), users = usersOf(new Map([...words].map(([p, w]) => [p, usesOf(p, w, tree)])));
+  return { paths, users, whole: new Set([...words].filter(([, w]) => w.whole).flatMap(([p]) => [...reached(p, (path) => users(path))])) };
 }
 
 const git = (args, input) => execFileSync('git', args, { input, maxBuffer: 1 << 30, stdio: ['pipe', 'pipe', 'inherit'] });
@@ -122,15 +142,14 @@ const read = new Map();   // blob and path -> its words: both sides of a change 
 /** One side of a change, read from git. */
 export function sideOf(commit) {
   const rows = git(['ls-tree', '-r', commit]).toString().split('\n').filter(Boolean).map((l) => /^(\d+) \w+ (\w+)\t(.*)$/.exec(l)).filter((m) => m && m[1] !== '120000');
-  const paths = rows.map((m) => m[3]), tree = treeOf(paths), code = rows.filter((m) => CODE.test(m[3]) && !/\/(dist|vendor)\/|\.min\.js$/.test(m[3]));
+  const code = rows.filter((m) => isRead(m[3]));
   const key = (m) => `${m[2]} ${m[3]}`, need = code.filter((m) => !read.has(key(m)));
   const out = need.length ? git(['cat-file', '--batch'], need.map((m) => m[2]).join('\n') + '\n') : Buffer.alloc(0);
   for (let at = 0, i = 0; i < need.length; i++) {
     const nl = out.indexOf(10, at), size = Number(out.subarray(at, nl).toString().split(' ')[2]);
     read.set(key(need[i]), wordsOf(need[i][3], out.subarray(nl + 1, nl + 1 + size).toString())); at = nl + 1 + size + 1;
   }
-  const users = usersOf(new Map(code.map((m) => [m[3], usesOf(m[3], read.get(key(m)), tree)])));
-  return { paths, users, whole: new Set(code.filter((m) => read.get(key(m)).whole).flatMap((m) => [...reached(m[3], users)])) };
+  return sideFrom(rows.map((m) => m[3]), new Map(code.map((m) => [m[3], read.get(key(m))])));
 }
 export const changedBetween = (base, head) => git(['diff', '--name-only', '--no-renames', '-z', base, head]).toString().split('\0').filter(Boolean);
 
