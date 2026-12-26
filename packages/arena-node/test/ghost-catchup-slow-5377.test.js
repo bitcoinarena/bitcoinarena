@@ -5,7 +5,8 @@
 // KEPT_FREE_MS against KEPT_SLOW_MS, a later step's deadline was cut to ~227 ms, it missed, and the thread was ended (ghost-live.test.js
 // "a truck already far into its run" failed in CI). The sandbox reads performance.now() before and after each ask, and here the test says what
 // it reads: each step costs exactly what the case names, on any machine. (A core that really worked that long was measured once and then
-// judged by the runner's speed of that moment: red in 5 of 5 CI runs on 2026-12-26, green alone. Kanban #7689.)
+// judged by the runner's speed of that moment: red in 5 of 5 CI runs on 2026-12-26, green alone. Kanban #7692.) That the two reads
+// stand around the ask is not checked here: wf1489-r20-hosting-3-3883.test.js holds the thread for real.
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';

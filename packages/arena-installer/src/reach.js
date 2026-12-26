@@ -288,14 +288,14 @@ export const tunnelLogTail = (file, tails = [1 << 20, 8 << 20, 64 << 20]) => {
 // arena-tunnel.service, the first node's unit, which the test host does not have)
 export async function quickTunnelUrl({ unit = `${named('arena-tunnel')}.service`, sh = run, waitMs = 45000, home = null, platform = process.platform, readLog = tunnelLogTail, sinceMs = null }) {
   const until = Date.now() + waitMs;
-  while (Date.now() < until) {
+  do {   // it looks once however short the wait (kanban #7692)
     let text = '';
     if (platform === 'linux') text = (await sh('journalctl', ['--user', '-u', unit, '-o', 'cat', '--no-pager', '-n', '200'])).out;
     else if (home) { try { text = readLog(join(home, 'tunnel.log')); } catch { text = ''; } }
     const url = tunnelNameSince(text, sinceMs);
     if (url) return url;
     await new Promise((ok) => setTimeout(ok, 1500));
-  }
+  } while (Date.now() < until);
   return null;
 }
 
