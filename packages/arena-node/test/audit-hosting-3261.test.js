@@ -16,6 +16,7 @@ import { treeHashHex } from '../src/plugin-check.js';
 import { verifyPackage } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { testHeadToHeadGame, testDonationSet } from './plugins/sign.js';
+import { askedAgain } from './asked-again.js';
 
 const adapter = "export const DECIDE = { name: 'one-file tree', decide(moves) { const out = {};\n"
   + "  for (const x of moves) { const w = moves.some((y) => y !== x && (x.move - y.move + 3) % 3 === 1), l = moves.some((y) => y !== x && (y.move - x.move + 3) % 3 === 1);\n"
@@ -36,8 +37,8 @@ test('#1489 r21-hosting-1: the stream of a tree hashes to the tree hash (the one
   assert.equal(createHash('sha256').update(STREAM).digest('hex'), HASH);
 });
 
-test('#1489 r21-hosting-1: the genuine tree package is verified and passes the trial', () => {
-  const r = check(genuine());
+test('#1489 r21-hosting-1: the genuine tree package is verified and passes the trial', async () => {
+  const r = await askedAgain(() => check(genuine()));
   assert.equal(r.ok, true, r.why);
 });
 

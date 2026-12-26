@@ -8,7 +8,7 @@
 //
 // It takes the tracked files of the commit (git archive: nothing of a working tree), the apps at the commits apps.lock.json pins (each file
 // checked against apps.files.json, as a node fetches them), Next Block's WebGL client as src/arena-ui/apps/nextblock.webgl-pin.json pins it
-// (each file checked against its SHA-256), checks that the page's arena-client.js, blwp-core.js and arena-curve.js are the build of the
+// (each file checked against its SHA-256), checks that each page script packages/arena-client/tools/page-builds.mjs names is the build of the
 // commit's source, and assembles the page with tools/build-arena-page.mjs (the UI number is the release version). It writes:
 //
 //   <out>/app/                the bundle: every file PAGE-SHA256SUMS lists and nothing else, at its path - the directory the pointer's cid
@@ -35,6 +35,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pageHashesText, pagePointerText, parsePageHashes, policyOf, isLegacyPath, MAIN_PLACE, PAGE_HASHES_FILE, PAGE_POINTER_FILE } from '../../packages/arena-node/src/app-bundle.js';
 import { parseSums } from '../../packages/arena-installer/src/release-verify.js';
 import { directoryCid } from './unixfs-cid.mjs';
+import { PAGE_BUILDS, ESBUILD } from '../../packages/arena-client/tools/page-builds.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -217,20 +218,12 @@ async function clientOf(pin, cache) {
 }
 
 /** Each page script that is a build of the source, rebuilt from the stage and compared: [{ name, ok, why }]; the curve needs esbuild. */
-function freshness(stage) {
+export function freshness(stage) {
   const out = [];
   const tmp = mkdtempSync(join(tmpdir(), 'page-fresh-'));
-  const builds = [
-    ['arena-client.js', 'packages/arena-client/tools/bundle.js', null],
-    ['arena-curve.js', 'packages/arena-client/tools/bundle-curve.js', 'packages/arena-client/node_modules/esbuild/bin/esbuild'],
-    ['blwp-core.js', 'packages/nextblock/tools/bundle.js', null],
-    // kanban #3999: the verify page - its one inline script is the build of packages/arena-client/src/verify-page.js
-    ['verify.html', 'packages/arena-client/tools/bundle-verify.js', 'packages/arena-client/node_modules/esbuild/bin/esbuild'],
-    // kanban #4895: the wallet frame's page, next to the login page - its one inline script is the build of packages/arena-client/src/wallet-page.js
-    ['wallet.html', 'packages/arena-client/tools/bundle-wallet.js', 'packages/arena-client/node_modules/esbuild/bin/esbuild'],
-  ];
   try {
-    for (const [name, tool, needs] of builds) {
+    for (const { name, tool, esbuild } of PAGE_BUILDS) {
+      const needs = esbuild ? ESBUILD : null;
       if (!existsSync(join(stage, tool))) { out.push({ name, ok: false, why: `${tool} is not in the source` }); continue; }
       if (needs && !existsSync(join(stage, needs))) { out.push({ name, ok: null, why: `not rebuilt: ${needs} is not installed (npm ci in packages/arena-client)` }); continue; }
       const r = spawnSync(process.execPath, [join(stage, tool)], { env: { ...process.env, ARENA_BUNDLE_OUT: tmp }, encoding: 'utf8' });

@@ -52,7 +52,7 @@ Set `COMPAT_EXTENSION_ADAPTER=sidecar` or `COMPAT_EXTENSION_ADAPTER=alby` to che
 
 ## Amber on a local Android emulator (#2952)
 
-`compat-amber.mjs` checks the actual online Android APK through its UI and NIP-46. It runs on an operator's own machine; this change adds no GitHub runner, installation workflow or schedule. The runner drives the emulator for a catalog entry with `check: android`; `planned.json` lists Amber as `check: manual` today, so set it to `android` on the machine that has the emulator. Without an explicitly selected emulator, the runner skips Amber and retains version reminders.
+`compat-amber.mjs` checks the actual online Android APK through its UI and NIP-46. It runs on an operator's own machine; this change adds no GitHub runner, installation workflow or schedule. The runner drives the emulator for a catalog entry with `check: android`, as `planned.json` lists Amber. Without an explicitly selected emulator, the runner skips Amber and retains version reminders.
 
 Use a dedicated English-language AVD named **arena-compat-amber**, with Android API 35 and host loopback reachable as `10.0.2.2`. Start it before running the check and wait for `adb shell getprop sys.boot_completed` to return `1`. Serialize runs on that AVD. The adapter disables Android animations in this dedicated test device and waits between UI actions. The adapter refuses physical device serials and other AVD names. It **clears Amber's app data before and after each check**; never put a personal key in this AVD.
 
