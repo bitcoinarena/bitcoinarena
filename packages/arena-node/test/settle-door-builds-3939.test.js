@@ -155,3 +155,15 @@ test('#3939 a kept build answers after the bound when the newer one hangs', asyn
   assert.equal((await s.commit(RID)).ok, true);
   assert.ok(performance.now() - began < 1000);
 });
+
+test('#3939 what the seat\'s own pass has built answers at once while a stranger\'s run hangs', async () => {
+  const facts = { locks: 1, hangs: new Promise(() => {}) }, { s, seen } = seat(facts, { doorRunMostMs: 2000 });
+  s.commit(RID).catch(() => {});
+  while (!seen.builds) await pause(1);
+  s.commit(RID).catch(() => {});
+  facts.hangs = null;
+  assert.equal((await s.commit(RID, { own: true })).ok, true);
+  const began = performance.now();
+  assert.equal((await s.commit(RID)).ok, true);
+  assert.ok(performance.now() - began < 1000);
+});

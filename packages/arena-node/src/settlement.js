@@ -608,15 +608,15 @@ export class LockSettlement {
    * run never answers an ask that came after its start. One that does not end holds the asks behind it `doorRunMostMs` and no longer: what it
    * keeps when it ends stays, unless a later run has ended before it. The seat's own passes do not wait here.
    */
-  #nextRuns = new Map();                               // name -> { free, next, going, began }, the line of one thing asked for
+  #nextRuns = new Map();                               // name -> { free, next, going, began, before (the build kept then) }
   #ticks = 0;                                          // the order of asks and of the starts of runs
   #keptSince = new BoundedMap(BUILT_MAX);              // name -> when the run began that ended last
   #shareNext(name, run) {
     let line = this.#nextRuns.get(name);
-    if (!line) this.#nextRuns.set(name, line = { free: Promise.resolve(), next: null, going: null, began: 0 });
+    if (!line) this.#nextRuns.set(name, line = { free: Promise.resolve(), next: null, going: null, began: 0, before: undefined });
     line.next ||= line.free.then(() => {
       const from = performance.now(), began = ++this.#ticks, going = Promise.resolve().then(run);
-      Object.assign(line, { next: null, going, began });
+      Object.assign(line, { next: null, going, began, before: this.built.get(name) });
       let timer;
       const ended = going.then(() => {}, () => {}).then(() => {
         if ((this.#keptSince.get(name) || 0) > began) this.built.delete(name); else this.#keptSince.set(name, began);
@@ -637,7 +637,7 @@ export class LockSettlement {
     const asked = ++this.#ticks, rid = toHex(roundIdBytes), fid = federation && String(federation).toLowerCase();
     const keptOrNewer = (name, kept) => {
       const line = this.#nextRuns.get(name), newer = line && (line.next || line.going);
-      if (!newer) return kept();
+      if (!newer || (line.going && line.before !== this.built.get(name))) return kept();   // (the seat's own pass built it while that run went on)
       let timer;
       return Promise.race([newer, new Promise((go) => { timer = setTimeout(() => go(kept()), this.doorRunMostMs); })]).finally(() => clearTimeout(timer));
     };
