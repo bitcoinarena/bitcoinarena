@@ -44,6 +44,10 @@ const FILES = {
   [`${N}/test/start.test.js`]: "spawn('sh', [join(HERE, '../tools/start.sh')]);",
   [`${N}/src/run.js`]: 'main();',
   [`${C}/brand/icon.svg`]: '',
+  'packages/orange-pill-run/app.json': '{ "registrations": ["plugin/opr-v1.js"] }',
+  'packages/orange-pill-run/plugin/opr-v1.js': 'export const GAME = 1;',
+  'packages/arena-installer/src/apps.js': 'load(join(dir, name));',
+  'packages/arena-installer/test/apps.test.js': "import '../src/apps.js';",
   [`${C}/test/plain.test.js`]: 'check();',
   [`${N}/test/icons.test.js`]: 'readFileSync(new URL(`../../arena-client/brand/${name}.svg`, import.meta.url));',
   'packages/arena-installer/src/service.js': 'unit(`WorkingDirectory=${release}`);',
@@ -64,6 +68,7 @@ test('a change takes the tests that load it, through others too, that import it 
   assert.deepEqual(chosen([`${N}/src/money.js`]), ['money', 'repo', 'server', 'tool', 'wizard']);
   assert.deepEqual(chosen([`${N}/bin/keeper.mjs`]), ['repo', 'wizard'], 'a file of the package named by its last part');
   assert.deepEqual(chosen([`${N}/src/run.js`]), ['repo', 'service'], 'the installer starts it under a name put together at run time');
+  for (const p of ['app.json', 'plugin/opr-v1.js']) assert.deepEqual(chosen([`packages/orange-pill-run/${p}`]), ['apps', 'repo'], 'what an app registers');
   assert.deepEqual(chosen([`${N}/src/started.js`]), ['names-it', 'repo', 'start'], 'a shell script starts it, and a test of another package names its last part');
   assert.deepEqual(chosen([`${N}/pages/page.js`]), ['folder', 'page', 'repo'], 'a script its page names');
   assert.deepEqual(chosen([`${N}/src/worker.js`]), ['repo', 'server'], 'a worker named by its URL');

@@ -4,7 +4,8 @@
 // THE TEST FILES A CHANGE CAN REACH (kanban #7569): a test file runs when the change touches it, or anything it loads or names, directly or
 // through others. Read from git alone, both sides of the change, so it needs no checkout, no record and no test run. In doubt it takes more:
 //   - an import, and any text in the code that names a tracked file or folder, by path or by its last name, counts as a use of it;
-//   - a file that lists a folder uses all that is in it, and so does a test that names a folder with its last slash ('fixtures/' + name);
+//   - a file that lists a folder uses all that is in it, and so does a test that names a folder with its last slash ('fixtures/' + name),
+//     other than its package and folders called src, test or tools;
 //   - a data file (no code, page, script or prose) also takes every test of its own package: its name may be put together in any way;
 //   - a package whose tests start with a build: its files that name something built use the build script, and so all it builds from;
 //   - EVERYTHING: a change of CI, a lock file, the test tools, the protocol package, what the games of other repositories load (they are
@@ -23,8 +24,9 @@ const acorn = createRequire(new URL('../packages/arena-node/package.json', impor
 const TEST = /^packages\/(arena-node|arena-client|arena-protocol|arena-installer|arena-web|orange-pill-run)\/test\/[^/]+\.test\.m?js$/;
 export const isTest = (path) => TEST.test(path);
 const CODE = /\.[cm]?jsx?$/;
-/** Read for what they name, although they are no JavaScript. */
-const NAMES = /\.(html|sh)$/;
+/** Read for what they name, although they are no JavaScript: pages, scripts, and an app's list of the modules it registers. */
+const NAMES = /\.(html|sh)$|(^|\/)app\.json$/;
+const DATA = /^(?!.*\.([cm]?jsx?|html|sh)$)/;
 /** folder of built files -> the scripts that build it first in that package's own `npm test`. Other packages load the built files git has. */
 export const BUILT = {
   'packages/arena-web/dist': ['packages/arena-web/tools/build.mjs'],
@@ -33,7 +35,7 @@ export const BUILT = {
 /** file -> what it starts or loads under a name it puts together at run time (the function record of kanban #7569 saw it). */
 export const STARTS = {
   'packages/arena-installer/src/service.js': ['packages/arena-node/src/run.js'],
-  'packages/arena-installer/src/apps.js': ['packages/orange-pill-run/plugin/opr.js'],
+  'packages/arena-installer/src/apps.js': ['packages/orange-pill-run/app.json'],
 };
 /** Tests, their helpers and the tools: a bare name they mention may be any file. Product code names its own package's files, and nothing in a test folder. */
 const OUTSIDE = /(^|\/)(test|tools|e2e)\//;
@@ -133,7 +135,7 @@ export function choose(changed, sides) {
     // by name only: a test that lists the folder a code file is in reads it, but need not run it
     const named = sides.flatMap(({ users }) => [...reached(c, (path) => users(path))]), hit = new Set(sides.flatMap(({ users }) => [...reached(c, users)]).filter(isTest));
     if (named.some((p) => APPS_LOAD.test(p))) return every(`the games load ${c}`);
-    if (!CODE.test(c) && !NAMES.test(c) && !PROSE.test(c)) for (const p of head) if (isTest(p) && c.startsWith(p.slice(0, p.indexOf('/test/') + 1))) hit.add(p);
+    if (DATA.test(c) && !PROSE.test(c)) for (const p of head) if (isTest(p) && c.startsWith(p.slice(0, p.indexOf('/test/') + 1))) hit.add(p);
     if (!PROSE.test(c) && !(CODE.test(c) ? named.some(isTest) : hit.size)) return every(`no test leads to ${c}`);
     for (const t of hit) if (have.has(t) && !tests.has(t)) tests.set(t, c);
   }
