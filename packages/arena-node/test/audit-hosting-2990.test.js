@@ -113,7 +113,9 @@ test('#7586: a version whose check ran out of time is asked for again soon, one 
   };
   const slow = of('slow', 'while (moves.length) {}');
   const wrong = of('wrong', "throw new Error('the core did not stop within 1500 ms: the trial did not finish within 1500 ms');");
-  const c = await serve(openStore(), { plugins: [slow, wrong].map(({ v1, v2 }) => ({ ...v2, ancestors: [v1.manifest] })), port: 0 });
+  // its version 2 is installed on the seat already, off for time, and the seat asks it again itself
+  const off = of('off', ticSource('off').match(/decide\(moves\) \{([^]*)\} \};/)[1]);
+  const c = await serve(openStore(), { plugins: [slow, wrong, off].map(({ v1, v2 }) => ({ ...v2, ancestors: [v1.manifest] })), port: 0 });
   const asked = new Map();
   let sweeps = 0;
   const r = createServer(async (req, res) => {
@@ -131,10 +133,11 @@ test('#7586: a version whose check ran out of time is asked for again soon, one 
   const real = Date.now;
   let ahead = 0;
   Date.now = () => real() + ahead;
-  const b = await serve(openStore(), { plugins: [slow.v1, wrong.v1], port: 0, pluginsDir: mkdtempSync(join(tmpdir(), 'w7586-update-')),
+  const b = await serve(openStore(), { plugins: [slow.v1, wrong.v1, off.v1], port: 0, pluginsDir: mkdtempSync(join(tmpdir(), 'w7586-update-')),
+    lateInstalled: [{ id: toHex(off.v2.gameId), dir: '/nowhere', name: 'off', why: 'out of time', late: true }], lateWait: () => new Promise(() => {}),
     owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
   delete process.env.ARENA_AUTO_UPDATE_MS;
-  const counts = () => [slow, wrong].map(({ v2 }) => asked.get(toHex(v2.gameId)) || 0);
+  const counts = () => [slow, wrong, off].map(({ v2 }) => asked.get(toHex(v2.gameId)) || 0);
   // three listings read after the last ask: at least one whole sweep decided not to ask
   const settled = async (want) => {
     for (let i = 0; i < 600 && counts().some((n, k) => n < want[k]); i++) await new Promise((ok) => setTimeout(ok, 50));
@@ -144,10 +147,10 @@ test('#7586: a version whose check ran out of time is asked for again soon, one 
     assert.deepEqual(counts(), want);
   };
   try {
-    await settled([1, 1]);
+    await settled([1, 1, 0]);
     ahead += 3600000 + 1000;   // past the first pause, and past the hour a family waits whose trial thread still ended
-    await settled([2, 1]);
+    await settled([2, 1, 0]);
     ahead += 24 * 3600000;
-    await settled([3, 2]);
+    await settled([3, 2, 0]);
   } finally { Date.now = real; await b.close(); await c.close(); await new Promise((ok) => r.close(ok)); }
 });

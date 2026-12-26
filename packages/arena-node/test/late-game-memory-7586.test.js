@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { serve } from '../src/server.js';
 import { openStore } from '../src/store.js';
+import { nextblockGameIds } from '../src/round.js';
 import { ownerSecretFromSeed, signOwnerRequest } from '../src/owner.js';
 import { packageOf, installPackage, loadInstalled } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
@@ -217,12 +218,13 @@ test('#7586: a seat takes the prices of a round it held while its game was off',
   const store = openStore(':memory:');
   let ahead = 0, reads = 0;
   const start = (plugins, more = {}) => serve(store, { plugins, port: 0, funded: () => true, roundClock: () => Date.now() + ahead, ...more });
-  const first = await start([game, RPS]);
+  const first = await start([RPS]);
   let rid;
   try {
     const c = presentDay({ ...contractFor([first.round.pubkey]), protocolVersion: AUDITOR_VERSION, gameId: game.gameId, simCoreHash: TALLY_CORE_HASH,
       configHash: TALLY_CONFIG_HASH, blockTicks: TALLY_RUN_TICKS, startDeadlineTicks: START_DEADLINE }, Date.now() + 600000);
-    rid = toHex(first.round.open(c));
+    rid = toHex(roundId(c));
+    first.round.db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, ?)').run(roundId(c), encodeRoundContract(c), Date.now());
     ahead = Number(c.startTimeMs) - Date.now();
   } finally { await first.close(); }
   const g = gate();
@@ -232,8 +234,10 @@ test('#7586: a seat takes the prices of a round it held while its game was off',
     // a mark of the feed has its reading and then its beat: at the third reading a whole beat has looked at the open rounds
     await until('a beat of the feed without the game', () => reads >= 3, 600);
     assert.equal(await samples(), 0);
+    assert.ok(!nextblockGameIds().includes(toHex(game.gameId)));
     g.open();
     await until('the late game listed', () => listed(node, toHex(game.gameId)));
+    assert.ok(nextblockGameIds().includes(toHex(game.gameId)), 'its staked rounds refuse practice ticks');
     await until('a price sample of the round', async () => await samples() > 0);
   } finally { await node.close(); }
 });
