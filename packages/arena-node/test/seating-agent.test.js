@@ -32,7 +32,7 @@ const certOnce = (rid, role) => {
 function world({ withhold = null, leftNode = () => false, now = NOW, servesCert = false, servesRound = undefined, hold = null } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
-  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START };
+  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 600000n };
   const bytes = encodeRoundContract(c);
   const rid = roundIdOf(c);
   db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(rid, bytes);
@@ -171,7 +171,7 @@ test('a started round\'s PRESENTs are neither taken nor checked: only its certif
 test('a 22 round: the seated sign who was present, and the certificate names the seated, the present reserve and a node coming back - never the stopped one', async () => {
   const back = (() => { const secret = new Uint8Array(32).fill(40); return { secret, pubkey: schnorr.getPublicKey(secret) }; })();
   const db0 = () => { const db = new DatabaseSync(':memory:'); db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)'); return db; };
-  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, protocolVersion: 22 };
+  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 600000n, protocolVersion: 22 };
   const bytes = encodeRoundContract(c);
   const rid = roundIdOf(c);
   const drawn = nodes.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
@@ -228,7 +228,7 @@ test('a 22 round: the seated sign who was present, and the certificate names the
 const upTo = (n) => Array.from({ length: n }, (_, i) => i);
 async function seatingNet({ slow = 3, protocolVersion = 20, lateStrips = () => [], sigOf = (from, to, sig) => sig } = {}) {
   const hears = (from, to) => (from !== slow || [0, 1, 2, 4].includes(to)) && (to !== slow || [0, 1, 2, 4].includes(from));
-  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, protocolVersion };
+  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 600000n, protocolVersion };
   const bytes = encodeRoundContract(c);
   const rid = roundIdOf(c);
   const drawn = nodes.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
@@ -457,7 +457,7 @@ const keysOf = (idx) => idx.map((i) => nodes[i].pubkey);
 const sigBy = (rid, i, idx, j = null) => signSeatingBound({ roundId: rid, role: 'game', seated: keysOf(idx) }, signer(nodes[i]), j);
 const H0 = justificationHash(null);
 function chainSeat() {
-  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, protocolVersion: 22 };
+  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 600000n, protocolVersion: 22 };
   const bytes = encodeRoundContract(c);
   const rid = roundIdOf(c);
   const db = new DatabaseSync(':memory:');
@@ -601,7 +601,7 @@ test('kanban #4053 (protocol 22): S7 never completes (member 6 gave no signature
 // its seating signs the seating of what it holds next. Its ninth departure would carry 9 steps: it keeps the seating it holds.
 test('kanban #744 (protocol 22): a seat refuses a second signature whose justification would carry more than 8 steps', async () => {
   const all = Array.from({ length: 14 }, (_, i) => { const secret = new Uint8Array(32).fill(i + 1); return { secret, pubkey: schnorr.getPublicKey(secret), endpoint: `http://seat-${i}` }; });
-  const c = { ...contractFor(all.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, protocolVersion: 22 };
+  const c = { ...contractFor(all.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 600000n, protocolVersion: 22 };
   const bytes = encodeRoundContract(c), rid = roundIdOf(c);
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
@@ -703,7 +703,7 @@ function tableWorld({ now }) {
   const base = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), gameId: RPS_V2, seriesId: new Uint8Array(32).fill(0x51), protocolVersion: 2 };
   const rows = new Map();
   for (const [i, start] of [[0, T0], [7, BigInt(now) + 60000n]]) {
-    const c = { ...base, roundIndex: i, startTimeMs: start };
+    const c = { ...base, roundIndex: i, startTimeMs: start, entryCloseMs: start + 600000n };
     const bytes = encodeRoundContract(c), rid = roundIdOf(c);
     db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(rid, bytes);
     rows.set(toHex(rid), { rid, contract: bytes });
@@ -751,10 +751,10 @@ test('kanban #765: a held first round whose seating is still open is not asked f
 // Nine live nodes here; `dead` (third in score order) reaches everyone, and every request to it gets Cloudflare's 530.
 function deadNet(dead, { warm = false, protocolVersion = 20 } = {}) {
   const S0 = START + 600000n;          // room for the earlier round before it
-  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: S0, protocolVersion };
+  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: S0, entryCloseMs: S0 + 600000n, protocolVersion };
   const bytes = encodeRoundContract(c);
   const rid = roundIdOf(c);
-  const earlier = { ...c, startTimeMs: S0 - 240000n };
+  const earlier = { ...c, startTimeMs: S0 - 240000n, entryCloseMs: S0 - 240000n + 600000n };
   const rows = new Map([[toHex(rid), bytes], ...(warm ? [[toHex(roundIdOf(earlier)), encodeRoundContract(earlier)]] : [])]);
   const drawn = nodes.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
   const net = { now: Number((warm ? earlier.startTimeMs : S0) - 180000n), rid, drawn, agents: new Map(), logs: new Map(), dbs: new Map(), lost: new Set() };
@@ -848,7 +848,7 @@ test('#1271 PRESENTs of rounds this seat does not hold, or of nodes not drawn, c
   const { MAX_PRESENTS_PER_BATCH } = await import('../src/seating-agent.js');
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
-  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START };
+  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 600000n };
   const bytes = encodeRoundContract(c), rid = roundIdOf(c);
   db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(rid, bytes);
   const round = { db, pubkey: nodes[0].pubkey, get: (id) => (toHex(id) === toHex(rid) ? { contract: bytes } : null) };

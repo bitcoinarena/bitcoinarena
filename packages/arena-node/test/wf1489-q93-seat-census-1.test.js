@@ -28,10 +28,10 @@ test('a table round that took entries before a check-in: the seating door serves
   const series = new Uint8Array(32).fill(0x7e);
   const base = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: series, nodes: [], gameVerifySlots: 7, settlementSlots: 7 };
   const Q = 900000n, period = 8000n, t0 = 100n * Q;
-  const c0 = { ...base, roundIndex: 0, startTimeMs: t0 };
+  const c0 = { ...base, roundIndex: 0, startTimeMs: t0, entryCloseMs: t0 + 600000n };
   const index = Number(Q / period) + 1;                       // the first round of the next quarter: a check-in
-  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period };
-  const cAfter = { ...base, roundIndex: index + 3, startTimeMs: t0 + BigInt(index + 3) * period };
+  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period, entryCloseMs: t0 + BigInt(index) * period + 600000n };
+  const cAfter = { ...base, roundIndex: index + 3, startTimeMs: t0 + BigInt(index + 3) * period, entryCloseMs: t0 + BigInt(index + 3) * period + 600000n };
   const seat7 = nodes.slice(0, 7);
   const rows = new Map();
   const entries = new Map();
@@ -46,7 +46,7 @@ test('a table round that took entries before a check-in: the seating door serves
     entriesOf: (id) => entries.get(toHex(id)) || [] };
   const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
   const agent = seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(me), verify,
-    fetcher: async () => new Response(JSON.stringify({ rounds: {} }), { status: 200 }), nowMs: () => Number(cIn.startTimeMs) - 100000 });
+    fetcher: async () => new Response(JSON.stringify({ rounds: {} }), { status: 200 }), nowMs: () => Number(cIn.startTimeMs) - 100000, tableEndOf: () => ({ index: 959, closeMs: t0 + 86400000n }) });
   const certFor = (rid, list) => { const keys = list.map((n) => n.pubkey);
     return encodeSeatingCertificate({ roundId: rid, role: 'settlement', seated: keys, signatures: list.map((n) => ({ nodePubkey: n.pubkey, signature: signSeating({ roundId: rid, role: 'settlement', seated: keys }, signer(n)) })) }); };
   assert.equal(agent.keepCert(rid0, 'settlement', certFor(rid0, seat7)).ok, true);

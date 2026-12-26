@@ -31,17 +31,17 @@ const seat = (meIndex) => {
   const series = new Uint8Array(32).fill(0x7e);
   const base = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: series, nodes: [], gameVerifySlots: 7, settlementSlots: 7 };
   const Q = 900000n, period = 8000n, t0 = 100n * Q;
-  const c0 = { ...base, roundIndex: 0, startTimeMs: t0 };
+  const c0 = { ...base, roundIndex: 0, startTimeMs: t0, entryCloseMs: t0 + 600000n };
   const index = Number(Q / period) + 1;
-  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period };
-  const cAfter = { ...base, roundIndex: index + 1, startTimeMs: t0 + BigInt(index + 1) * period };
+  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period, entryCloseMs: t0 + BigInt(index) * period + 600000n };
+  const cAfter = { ...base, roundIndex: index + 1, startTimeMs: t0 + BigInt(index + 1) * period, entryCloseMs: t0 + BigInt(index + 1) * period + 600000n };
   const rows = new Map();
   for (const c of [c0, cIn, cAfter]) { const b = encodeRoundContract(c); const id = roundIdOf(c); rows.set(toHex(id), b); db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(id, b); }
   const me = nodes[meIndex];
   const round = { db, pubkey: me.pubkey, get: (id) => (rows.has(toHex(id)) ? { contract: rows.get(toHex(id)) } : null) };
   const drawn = nodes.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
   const mk = () => seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(me), verify,
-    fetcher: async () => new Response(JSON.stringify({ rounds: {} }), { status: 200 }), nowMs: () => Number(cIn.startTimeMs) - 170000 });
+    fetcher: async () => new Response(JSON.stringify({ rounds: {} }), { status: 200 }), nowMs: () => Number(cIn.startTimeMs) - 170000, tableEndOf: () => ({ index: 959, closeMs: t0 + 86400000n }) });
   const agent = mk();
   return { agent, mk, db, round, rid0: roundIdOf(c0), ridIn: roundIdOf(cIn), ridAfter: roundIdOf(cAfter) };
 };
