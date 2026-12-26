@@ -135,3 +135,23 @@ for (const [what, opts, anyFed] of [['the round', {}, false], ['a federation of 
     assert.deepEqual([await txidThen(s, s.commit(RID, opts)), await second, seen.builds], [ofLocks(2), ofLocks(2), 2]);
   });
 }
+
+test('#3939 a federation that takes longer than the bound for every build still gets its settlement kept', async () => {
+  const { s, seen } = seat({ locks: 1, buildMs: 250 }, { doorRunMostMs: 60 });
+  assert.equal((await s.commit(RID)).ok, true);
+  assert.equal((await s.commit(RID)).ok, true);
+  assert.equal(seen.builds, 1);
+});
+
+test('#3939 a kept build answers after the bound when the newer one hangs', async () => {
+  const facts = { locks: 1 }, { s, seen } = seat(facts, { ms: 30, doorRunMostMs: 200 });
+  const first = s.commit(RID);
+  while (!seen.working) await pause(1);
+  s.commit(RID).catch(() => {});   // waits for the run that hangs
+  await first;
+  Object.assign(facts, { locks: 2, hangs: new Promise(() => {}) });
+  while (seen.builds < 2) await pause(1);
+  const began = performance.now();
+  assert.equal((await s.commit(RID)).ok, true);
+  assert.ok(performance.now() - began < 1000);
+});

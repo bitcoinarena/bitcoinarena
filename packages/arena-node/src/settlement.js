@@ -259,7 +259,7 @@ const LATE_SENDERS_MAX = 4096;
 const BUILT_MAX = 4096;
 // how long a door's build rests at most after a run (kanban #3939)
 const DOOR_REST_MOST_MS = 1000;
-/** And how long the asks behind a run wait for its end: a run whose federation never answers holds nobody longer, and an honest seat's ask (PEER_ASK_MS) still comes through. */
+// and how long the asks behind a run wait for its end: well under the time an honest seat waits for its ask (PEER_ASK_MS)
 const DOOR_RUN_MOST_MS = 15000;
 class BoundedMap extends Map {
   constructor(max) { super(); this.max = max; }
@@ -605,20 +605,24 @@ export class LockSettlement {
   /**
    * THE DOORS' BUILDS, ONE AT A TIME FOR EACH ROUND (kanban #3939): a stranger's ask - a made-up federation, a round whose plan refuses - built the
    * whole plan again each time. Asks for one thing wait for its next run and share it, and after a run it rests four times as long as it took. A
-   * run never answers an ask that came after its start, so nobody gets a plan older than his ask, and nothing is remembered between runs.
-   * The seat's own passes do not wait here.
+   * run never answers an ask that came after its start. One that does not end holds the asks behind it `doorRunMostMs` and no longer: what it
+   * keeps when it ends stays, unless a later run has ended before it. The seat's own passes do not wait here.
    */
-  #nextRuns = new Map();
+  #nextRuns = new Map();                               // name -> { free, next, going, began }, the line of one thing asked for
+  #ticks = 0;                                          // the order of asks and of the starts of runs
+  #keptSince = new BoundedMap(BUILT_MAX);              // name -> when the run began that ended last
   #shareNext(name, run) {
     let line = this.#nextRuns.get(name);
-    if (!line) this.#nextRuns.set(name, line = { free: Promise.resolve(), next: null });
+    if (!line) this.#nextRuns.set(name, line = { free: Promise.resolve(), next: null, going: null, began: 0 });
     line.next ||= line.free.then(() => {
-      line.next = null;
-      const began = performance.now(), going = Promise.resolve().then(run);
-      let timer, late = false;
-      const ended = going.then(() => {}, () => {}).then(() => { if (late) this.built.delete(name); });   // what it kept may be older than a later run's
-      const most = new Promise((go) => { timer = setTimeout(() => { late = true; go(); }, this.doorRunMostMs); });
-      line.free = Promise.race([ended, most]).then(() => { clearTimeout(timer); return new Promise((go) => { setTimeout(go, Math.min(DOOR_REST_MOST_MS, 4 * (performance.now() - began))); }); });
+      const from = performance.now(), began = ++this.#ticks, going = Promise.resolve().then(run);
+      Object.assign(line, { next: null, going, began });
+      let timer;
+      const ended = going.then(() => {}, () => {}).then(() => {
+        if ((this.#keptSince.get(name) || 0) > began) this.built.delete(name); else this.#keptSince.set(name, began);
+      });
+      line.free = Promise.race([ended, new Promise((go) => { timer = setTimeout(go, this.doorRunMostMs); })])
+        .then(() => { clearTimeout(timer); line.going = null; return new Promise((go) => { setTimeout(go, Math.min(DOOR_REST_MOST_MS, 4 * (performance.now() - from))); }); });
       line.free.then(() => { if (!line.next) this.#nextRuns.delete(name); });
       return going;
     });
@@ -626,14 +630,22 @@ export class LockSettlement {
   }
 
   /**
-   * What a door builds of a round's settlement, or of its part in the federation the asker names. A build this seat keeps answers at once, unless
-   * somebody waits for a newer one; one that the run before kept while the asker waited may be older than his ask, so his run builds again.
+   * What a door builds of a round's settlement, or of its part in the federation the asker names. A build this seat keeps answers, unless a newer
+   * one is on its way: that one answers then, or the kept one after `doorRunMostMs`.
    */
   async #doorBuild(roundIdBytes, federation) {
-    const rid = toHex(roundIdBytes), fid = federation && String(federation).toLowerCase();
-    const stands = (name) => this.built.has(name) && !this.#nextRuns.get(name)?.next;
-    if (!fid) return stands(rid) ? this.message(roundIdBytes) : this.#shareNext(rid, () => this.message(roundIdBytes, { again: true }));
-    if (stands(`${rid}:fed:${fid}`)) return this.fedMessage(roundIdBytes, fid);
+    const asked = ++this.#ticks, rid = toHex(roundIdBytes), fid = federation && String(federation).toLowerCase();
+    const keptOrNewer = (name, kept) => {
+      const line = this.#nextRuns.get(name), newer = line && (line.next || line.going);
+      if (!newer) return kept();
+      let timer;
+      return Promise.race([newer, new Promise((go) => { timer = setTimeout(() => go(kept()), this.doorRunMostMs); })]).finally(() => clearTimeout(timer));
+    };
+    if (!fid) return this.built.has(rid) ? keptOrNewer(rid, () => this.message(roundIdBytes)) : this.#shareNext(rid, () => this.message(roundIdBytes, { again: true }));
+    const key = `${rid}:fed:${fid}`, kept = () => this.fedMessage(roundIdBytes, fid);
+    if (this.built.has(key)) return keptOrNewer(key, kept);
+    const build = () => this.#shareNext(key, () => this.fedMessage(roundIdBytes, fid, { again: true }));
+    if (this.#nextRuns.has(key)) return build();
     // a federation the round moves nothing in never gets a run of its own: the asker names what he likes
     const held = await this.#shareNext(`${rid}:feds`, async () => {
       await this.#pullPublication(roundIdBytes);
@@ -643,7 +655,11 @@ export class LockSettlement {
     if (!held.ok) return held;
     if (!held.feds) return refuse('that round settles in its one federation: it has no per-federation settlement');
     if (!held.feds.has(fid)) return refuse(`that round's settlement moves nothing in federation ${fid.slice(0, 16)}`, 404);
-    return this.#shareNext(`${rid}:fed:${fid}`, () => this.fedMessage(roundIdBytes, fid, { again: true }));
+    // a run that began while he waited for that list is as new as his ask
+    const line = this.#nextRuns.get(key);
+    if (line?.going && line.began > asked) return line.going;
+    if (!line?.next && this.built.has(key) && this.#keptSince.get(key) > asked) return kept();
+    return build();
   }
 
   /**
