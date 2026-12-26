@@ -22,6 +22,12 @@ export function payoutStep(rec, to, fields = {}) {
   return true;
 }
 
+/** A carrier's kept state of one output, read (kanban #4957, #5183): an empty payout is `paidTxid` null with `paidNothing`. A row an older version kept with the word 'nothing' reads the same. */
+export function carriedState(raw) {
+  const state = JSON.parse(raw);
+  return state.paidTxid === 'nothing' ? { ...state, paidTxid: null, paidNothing: true } : state;
+}
+
 const listOf = (list) => list.map((x) => ({ key: String(x.key).toLowerCase(), msat: String(x.msat) }));
 // the recorded list as the tool is handed it: msat as BigInt
 const asked = (rec) => rec.list.map((x) => ({ key: x.key, msat: BigInt(x.msat) }));

@@ -6,6 +6,7 @@
 // thousands of made-up tables carrying no ack of any seat; a stranger's one POST /settle-ack with another txid marks the round suspect
 // (the ack door asks no signature), and the honest seat re-runs its stock client once per made-up table, every 5 minutes for 6 hours.
 // SAFE BEHAVIOUR: a pair that carries no verifying ack by a seat of the round over that table and txid is not rebuilt.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -46,7 +47,7 @@ test('audit-4805: made-up tables that no seat acked are not rebuilt by the false
   const eid = entryId(entry);
   assert.equal(toHex(entryId(entry)), toHex(eid));
   void encodeEntryContract;
-  const round = {
+  const round = { ...moneyWriters(),
     pubkey: nodes[6], identity: { secret: secrets[6] }, plugins: [],
     get: (r) => (toHex(r) === toHex(rid) ? { contract: contractBytes } : null),
     signerNodes: () => nodes,
@@ -99,7 +100,7 @@ test('audit-4805: a pair a seat of the round acked is still rebuilt and judged',
     stakeLockOutpoint: { txid: b32(0x27), outIdx: 0n }, feeLockOutpoint: { txid: b32(0x28), outIdx: 1n }, claimKeyAttestationRef: b32(0),
   };
   const eid = entryId(entry);
-  const round = {
+  const round = { ...moneyWriters(),
     pubkey: nodes[6], identity: { secret: secrets[6] }, plugins: [],
     get: (r) => (toHex(r) === toHex(rid) ? { contract: contractBytes } : null),
     signerNodes: () => nodes, settlementAcksOf: () => [], entriesOf: () => [{ entryId: eid, entry }], results: () => [], entryFinalSigs: () => [],

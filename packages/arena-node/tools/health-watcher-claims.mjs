@@ -16,6 +16,9 @@
 import { secp256k1, schnorr } from '@noble/curves/secp256k1.js';
 import { checkGatewayClaim, checkGatewayLnProof } from '../../arena-protocol/src/gateway-claim.js';
 import { GATEWAY_MINIMUMS } from '../../arena-protocol/src/gateway-seats.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+// THE TAG SWITCH'S NETWORK (kanban #5012): this watcher reads testnet4's seats (its least peg-in below is testnet4's)
+setTagNetwork('testnet4');
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const recover = (sig, bit, digest) => secp256k1.recoverPublicKey(Uint8Array.from([bit, ...sig]), digest, { prehash: false });

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE FALLBACK CLAIM'S INPUTS FROM THE SEAT'S STORE (spec §23.2, kanban #1281): FINALs, the seats' signed results by content, the node row by the signed data held (kanban #4838).
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -61,7 +62,7 @@ test('kanban #1347: the fallback takes an entry with no FINAL as written and pay
   for (const s of [0, 1, 2]) result(s, 2, 'DELIVERED', 3, FA + 1000, db);
   const standings = [{ state: 'FINAL', rerunResult: { outcome: 'DELIVERED', score: 5 } }, { state: 'PROVISIONALLY_FINAL', why: 'no FINAL formed' }, { state: 'SUSPENDED', why: 'an objection' }, { state: null, holdsRound: true, why: 'no quorum' }];
   const ent = (i) => ({ entryId: eid(i), entry: { playerPubkey: player(i), stakeMsat: 100000n, feeMsat: 4000n, donationMsat: 0n, feePreimage: new Uint8Array(32) } });
-  const round = { entriesOf: () => [0, 1, 2, 3].map(ent), stakeSeen: () => true, entryVoid: () => null, noQuorum: () => null, firstMarkHeld: () => true };
+  const round = { ...moneyWriters(), entriesOf: () => [0, 1, 2, 3].map(ent), stakeSeen: () => true, entryVoid: () => null, noQuorum: () => null, firstMarkHeld: () => true };
   const ls = new LockSettlement(round, { finalityOf: (_r, _rid, entryId) => standings[[0, 1, 2, 3].find((i) => toHex(eid(i)) === toHex(entryId))] });
   // the claim: refused while any entry has no FINAL
   const claim = ls.entriesOnRecord(rid, {});

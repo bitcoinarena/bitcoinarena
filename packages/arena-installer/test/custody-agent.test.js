@@ -19,6 +19,8 @@ import { readAdvertUpdate, checkAgainstBond } from '../../arena-protocol/src/adv
 import { inviteForGuardians } from '../../arena-node/src/invite.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 // THIS NODE'S LND (kanban #3739): its node key signs the claim's Lightning-key proof (SignMessage: compact, zbase32), as LND answers it
 const LN_SECRET = new Uint8Array(32).fill(44), LNPK = toHex(secp256k1.getPublicKey(LN_SECRET, true));

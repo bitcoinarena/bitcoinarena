@@ -23,6 +23,9 @@ import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { createFoundingSeat, cliSetup } from '../src/founding-seat.js';
 import { wsAdminStatus } from '../src/absence-producer.js';
 import { wsSessionCount } from '../src/halts.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+// THE TAG SWITCH'S NETWORK: the point of the network this tool runs on (spec ruling, kanban #5012 comment 15918): regtest's
+setTagNetwork('regtest');
 
 const P = process.env.P, B = process.env.BITCOIN_CLI, ARGS = (process.env.BTC_ARGS || '').split(' ').filter(Boolean);
 const F = process.env.FEDIMINT_BIN, FH = process.env.FEDIMINT_HOME, N = Number(process.env.NODES || 6), SILENT = Number(process.env.SILENT ?? 1);

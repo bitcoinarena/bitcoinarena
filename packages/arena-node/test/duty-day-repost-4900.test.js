@@ -16,6 +16,8 @@ import { dutyDrawOrder, dutyMarkerOutput, dayStartMs, itemTag } from '../../aren
 import { serializeUnsigned } from '../src/fund-at-rate.js';
 import { createDayDuty } from '../src/duty-day.js';
 import * as guard from '../src/duty-guard.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const H = 3600000, MIN = 60000, DAY = 20800, T0 = dayStartMs(DAY);
 const KEYS = [1, 2, 3, 4, 5].map((n) => new Uint8Array(32).fill(n));

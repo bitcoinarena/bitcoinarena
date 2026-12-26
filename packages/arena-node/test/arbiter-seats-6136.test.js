@@ -415,3 +415,12 @@ test('an empty list from every node after an earlier correction of the round is 
     payoutRuleOfRound: () => ({ ok: true }), set: {}, PATH_B_FEE_SATS: 1n, buildSlash: () => { built = true; return { ok: false, why: 'built' }; } } });
   assert.deepEqual([built, /an earlier proof of the round corrected one/.test(got.why)], [false, true], got.why);
 });
+
+test('a halt record is read with guardian keys whose invite is held to its signers', async () => {
+  const source = readFileSync(TOOL, 'utf8'), from = source.indexOf('async function verifyHalt('), body = source.slice(from, source.indexOf('\n}\n', from) + 2);
+  const asked = [], signs = /^const (verifySig) = .*$/m.exec(source)[0];
+  const env = { splitSignedRecord: () => ({ record: { height: 7 } }), recordInviteSource: (bytes, verify) => ({ bytes, verify }), guardianKeysFor: async (_fid, sources) => { asked.push(...sources); return null; }, schnorr };
+  const verifyHalt = new Function(...Object.keys(env), `${signs}\n${body}\nreturn verifyHalt;`)(...Object.values(env));
+  assert.match((await verifyHalt('ab', new Uint8Array(1))).why, /holds no guardian keys/);
+  assert.equal(asked[0].verify(new Uint8Array(64), new Uint8Array(32), new Uint8Array(32)), false);
+});

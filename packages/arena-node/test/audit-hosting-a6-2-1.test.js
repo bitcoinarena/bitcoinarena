@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { loadCore } from '../src/core-sandbox.js';
 import { trialRun } from '../src/plugin-trial.js';
 import { scanSource } from '../src/plugin-check.js';
+import { askedAgain } from './asked-again.js';
 import { RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
 
 // the runtime tools/release/build-release.sh bundles (its NODE_VER) - every installer seat runs it: this Node when it is that version
@@ -41,9 +42,9 @@ const decideHere = () => {
   try { return box.call('decide', { moves: MOVES, config: {} }); } finally { box.end(); }
 };
 
-test('the adapter passes the package scan and the plugin trial', () => {
+test('the adapter passes the package scan and the plugin trial', async () => {
   assert.deepEqual(scanSource(ADAPTER), [], 'the scan finds nothing in it');
-  const t = trialRun(ADAPTER, { resultType: RESULT_TYPE.HEAD_TO_HEAD, players: 2, moveCount: 3 });
+  const t = await askedAgain(() => trialRun(ADAPTER, { resultType: RESULT_TYPE.HEAD_TO_HEAD, players: 2, moveCount: 3 }));
   assert.equal(t.ok, true, `the trial passes it: ${t.why}`);
 });
 

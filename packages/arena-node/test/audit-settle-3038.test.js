@@ -6,6 +6,7 @@
 // from the store (entries, finality of every run, locks, fee locks, gifts, each federation's fee rule, federationPlans) - on EVERY read.
 // #2737 gave summaryOf (one-federation rounds, GET /settled) a kept summary and a kept miss; fedSummary has neither.
 // The safe behaviour: a settled any-federation round's moves are not rebuilt from the store on every public read.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -16,7 +17,7 @@ const RID = new Uint8Array(32).fill(0x6a);
 const FED = 'ab'.repeat(32);
 
 test('GET /lock-settlement: an any-federation round settled here is not rebuilt whole on every public read', async () => {
-  const round = {
+  const round = { ...moneyWriters(),
     get: () => null,
     lockSettlement: () => null,
     fedLockSettlementsOf: () => [{ roundId: RID, federation: FED, state: 'ACCEPTED', txid: 'cd'.repeat(32) }],

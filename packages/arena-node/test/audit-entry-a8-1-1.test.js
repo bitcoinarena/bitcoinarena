@@ -3,7 +3,7 @@
 // here already, and if so runs #recordId over the POSTED record - every sell through #sellStands (entry decode + Ed25519 verify) - before
 // #check, so before #recordTooBig and before the leader's signature. Any stranger holding one order of the market (lockless is enough)
 // signs thousands of sells with his own session key and POSTs /batch-certificate naming a k that is already certified at that seat.
-// SAFE: such a certificate is refused without verifying thousands of sells (well under a second).
+// SAFE: such a certificate is refused without verifying one of its sells (the checks are counted, not timed: kanban #7568).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -17,6 +17,7 @@ import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { sellId, bookBatchId, YES } from '../../arena-protocol/src/order-book.js';
 import { UP_DOWN_OUTCOMES } from '../../arena-protocol/src/up-down.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { watchChecks, checksMade } from './signature-checks.js';
 
 const UPDOWN = testAttestedGame({ name: 'btc-updown-15m-a81', outcomes: [...UP_DOWN_OUTCOMES] });
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
@@ -49,21 +50,26 @@ test('a8 entry-1 #1: a certificate for an already certified batch is refused wit
 
     // the stranger's (here: the order holder's) forged certificate for the same k: 4000 of his own fresh sells, junk leader signature
     const N = 4000;
-    const sells = [];
+    const sells = [], messages = [];
     for (let i = 0; i < N; i++) {
       const s = { entry: toHex(X.eid), outcome: YES, price: '10000', sharesMsat: '1000', nonce: String(5000 + i) };
-      s.signature = toHex(ed25519.sign(sellId({ roundId: w.rid, entryId: X.eid, outcome: YES, price: 10000n, sharesMsat: 1000n, nonce: BigInt(s.nonce) }), X.session));
+      const sell = sellId({ roundId: w.rid, entryId: X.eid, outcome: YES, price: 10000n, sharesMsat: 1000n, nonce: BigInt(s.nonce) });
+      s.signature = toHex(ed25519.sign(sell, X.session));
+      messages.push(toHex(sell));
       sells.push(s);
     }
     const forged = { k: String(k), orders: ids, cancels: [], sells, leader: toHex(L.round.pubkey), leaderSig: '11'.repeat(64) };
     const body = JSON.stringify({ record: forged, sigs: [] });
-    const t0 = performance.now();
+    watchChecks(messages);
     const r = await fetch(`${base(d)}/batch-certificate?round=${rid}`, { method: 'POST', body });
     const why = (await r.text()).trim();
-    const ms = Math.round(performance.now() - t0);
-    console.log('  a8 entry-1 #1:', JSON.stringify({ sells: N, bodyBytes: body.length, status: r.status, why: why.slice(0, 120), ms }));
+    const checks = checksMade();
+    console.log('  a8 entry-1 #1:', JSON.stringify({ sells: N, bodyBytes: body.length, status: r.status, why: why.slice(0, 120), checks }));
     assert.notEqual(r.status, 201);
     // SAFE: an honest batch carries at most nodes x MAX_PROPOSAL_SELLS = 1792 sells; this is refused by count/leader first
-    assert.ok(ms < 1000, `one forged certificate for an already certified batch held the seat ${ms} ms (${N} sell signatures verified before the leader's)`);
+    assert.equal(checks, 0, `one forged certificate for an already certified batch cost ${checks} sell signature checks before the leader's`);
+    // the count is alive: one of these sells handed to the door is checked
+    d.orderBook.ask(w.rid, 'sell', sells[0]);
+    assert.ok(checksMade() > 0, 'a sell\'s signature check is counted');
   } finally { await w.close(); }
 });

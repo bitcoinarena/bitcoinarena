@@ -6,6 +6,7 @@
 // refilling each seat's cap kept every peer's commit refused, and one committee seat handed the asker's list re-posted it with its own commitment
 // swapped: the honest seats signed that list and refused the asker's. Either way a qualifier's refund (an ENTRY_VOID lock, a cancelled order's
 // locks) never formed. Seven real Forfeit instances with a real 5-of-7 FROST key, each seat a node key of the round's contract.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -40,7 +41,7 @@ const hang = (o) => new Promise((_, reject) => {
 
 function stubRound(k) {
   const kept = new Map();
-  return { identity: { secret: NODE_KEYS[k].secret }, pubkey: NODE_KEYS[k].pubkey, forfeit: (key) => kept.get(toHex(key)) || null, putForfeit: (r) => { kept.set(toHex(r.entryId), r); }, entryVoid: () => null, kept };
+  return { ...moneyWriters(), identity: { secret: NODE_KEYS[k].secret }, pubkey: NODE_KEYS[k].pubkey, forfeit: (key) => kept.get(toHex(key)) || null, putForfeit: (r) => { kept.set(toHex(r.entryId), r); }, entryVoid: () => null, kept };
 }
 
 /**

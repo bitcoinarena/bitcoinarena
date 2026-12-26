@@ -67,7 +67,7 @@ export async function lookAtMembers({ roundId, roundHex, peers, slots, needed, p
 /** A SEAT'S VIEW OF A ROUND: the entries it holds, as a Set of hex, or throws if it did not answer. */
 export const seatView = (fetcher) => async (base, roundHex) => {
   const r = await fetcher(`${base}/api/round-result?round=${roundHex}`, { signal: AbortSignal.timeout(VIEW_WAIT_MS) });
-  if (r.status === 404) return new Set();                  // it holds no such round, so it holds no entry of it
+  if (r.status === 404) { try { await r.body?.cancel(); } catch { /* gone */ } return new Set(); }   // it holds no such round, so it holds no entry of it
   if (!r.ok) { try { await r.body?.cancel(); } catch { /* gone */ } throw new Error(`${r.status}`); }
   const j = await peerJsonUpTo(r, VIEW_MAX_BYTES);       // kanban #1870, #1901: capped, not a bare r.json()
   return new Set((j.players || []).map((p) => String(p.entry)));

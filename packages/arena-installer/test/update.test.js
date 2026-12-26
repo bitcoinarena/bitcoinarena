@@ -284,7 +284,7 @@ test('a node on a quick tunnel: the tunnel starts first, its new name goes into 
   t.after(() => { sys.stopAll(); rmSync(root, { recursive: true, force: true }); });
   const v1 = releaseFrom(join(root, 'releases/arena-node-0.1.0-rc.16-darwin-arm64')), v2 = releaseFrom(join(root, 'releases/arena-node-0.1.0-rc.18-darwin-arm64'));
   const old = 'https://conventional-cube-iron-caused.trycloudflare.com', fresh = 'https://cult-turns-subscriptions-monitors.trycloudflare.com';
-  writeFileSync(join(home, 'node.env'), `ARENA_BIND=127.0.0.1\nARENA_WSS_${port}=${old}\nARENA_GUARDIAN_ENDPOINT_${port}=${old.replace('https:', 'wss:')}/guardian\n`);
+  writeFileSync(join(home, 'node.env'), `ARENA_BIND=127.0.0.1\nARENA_DONATION_NETWORK=testnet4\nARENA_WSS_${port}=${old}\nARENA_GUARDIAN_ENDPOINT_${port}=${old.replace('https:', 'wss:')}/guardian\n`);
   writeFileSync(join(home, 'state.json'), JSON.stringify({ network: 'testnet4', roles: ['verify'], done: { service: 1 }, reach: { mode: 'quick', port, url: old } }));
   const seat = join(agents, `${LAUNCHD_LABEL}.plist`), tunnel = join(agents, `${LAUNCHD_LABEL}.tunnel.plist`);
   writeFileSync(seat, legacyPlist({ node: process.execPath, release: v1, home, port }));
@@ -325,7 +325,7 @@ test('a gateway left on the old folder layout moves with the update, its data pa
   const sys = fakeLaunchd();
   t.after(() => { sys.stopAll(); rmSync(root, { recursive: true, force: true }); });
   const v1 = releaseFrom(join(root, 'releases/arena-node-2026.1.8-darwin-arm64')), v2 = releaseFrom(join(root, 'releases/bitcoin-arena-node-2026.1.9-darwin-arm64'));
-  writeFileSync(join(home, 'node.env'), 'ARENA_BIND=127.0.0.1\n');
+  writeFileSync(join(home, 'node.env'), 'ARENA_BIND=127.0.0.1\nARENA_DONATION_NETWORK=testnet4\n');
   writeFileSync(join(home, 'state.json'), JSON.stringify({ network: 'testnet4', roles: ['verify'], done: { service: 1 } }));
   const seat = join(agents, `${LAUNCHD_LABEL}.plist`);
   writeFileSync(seat, legacyPlist({ node: process.execPath, release: v1, home, port }));
@@ -365,7 +365,7 @@ test('an update with a temp HOME and no pathDirs links the command only inside i
   const sys = fakeLaunchd();
   t.after(() => { sys.stopAll(); rmSync(root, { recursive: true, force: true }); });
   const v1 = releaseFrom(join(root, 'releases/arena-node-2026.1.8-darwin-arm64')), v2 = releaseFrom(join(root, 'releases/bitcoin-arena-node-2026.1.9-darwin-arm64'));
-  writeFileSync(join(home, 'node.env'), 'ARENA_BIND=127.0.0.1\n');
+  writeFileSync(join(home, 'node.env'), 'ARENA_BIND=127.0.0.1\nARENA_DONATION_NETWORK=testnet4\n');
   writeFileSync(join(home, 'state.json'), JSON.stringify({ network: 'testnet4', roles: ['verify'], done: { service: 1 } }));
   const seat = join(agents, `${LAUNCHD_LABEL}.plist`);
   writeFileSync(seat, legacyPlist({ node: process.execPath, release: v1, home, port }));
@@ -530,7 +530,7 @@ test('the new release\'s apps are fetched first: one that cannot be fetched leav
   const env = { XDG_CONFIG_HOME: join(root, 'config'), USER: 'test' };
   const home = join(root, 'home'); mkdirSync(home, { recursive: true });
   const v1 = join(root, 'releases/arena-node-2026.1.1-linux-x64'), v2 = join(root, 'releases/arena-node-2026.1.2-linux-x64');
-  writeFileSync(join(home, 'node.env'), 'ARENA_BIND=127.0.0.1\n');
+  writeFileSync(join(home, 'node.env'), 'ARENA_BIND=127.0.0.1\nARENA_DONATION_NETWORK=testnet4\n');
   writeFileSync(join(home, 'state.json'), JSON.stringify({ network: 'testnet4' }));
   mkdirSync(unitDir(env), { recursive: true });
   writeFileSync(join(unitDir(env), UNIT), legacySeatUnit({ node: process.execPath, release: v1, home, port: 1 }));
@@ -561,7 +561,7 @@ test('an LND older than the pin is named, its service moved to the pinned one; a
   const env = { XDG_CONFIG_HOME: join(root, 'config'), USER: 'test' };
   const home = join(root, 'home'); mkdirSync(home, { recursive: true });
   const v1 = join(root, 'releases/arena-node-2026.1.7-linux-x64'), v2 = join(root, 'releases/arena-node-2026.1.8-linux-x64');
-  writeFileSync(join(home, 'node.env'), 'ARENA_BIND=127.0.0.1\n');
+  writeFileSync(join(home, 'node.env'), 'ARENA_BIND=127.0.0.1\nARENA_DONATION_NETWORK=testnet4\n');
   writeFileSync(join(home, 'state.json'), JSON.stringify({ network: 'testnet4' }));
   mkdirSync(unitDir(env), { recursive: true });
   writeFileSync(join(unitDir(env), UNIT), legacySeatUnit({ node: process.execPath, release: v1, home, port: 1 }));

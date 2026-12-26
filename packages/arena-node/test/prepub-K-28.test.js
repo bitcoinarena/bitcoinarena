@@ -10,14 +10,15 @@ import { packageOf, verifyPackage } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { ROCK_PAPER_SCISSORS } from '../../rock-paper-scissors/plugin/rock-paper-scissors.js';
 import { testHeadToHeadGame, testDonationSet } from './plugins/sign.js';
+import { askedAgain } from './asked-again.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest } from '../../arena-protocol/src/manifest.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const LINT = /lint/i, NOT_BOUNDARY = /not a security boundary/i;
 
-test('#4878 a core that passes is shown as passing a lint, not a security boundary', () => {
-  const v = verifyPackage(packageOf(ROCK_PAPER_SCISSORS), { verify: verifyEd25519, want: toHex(ROCK_PAPER_SCISSORS.gameId) });
+test('#4878 a core that passes is shown as passing a lint, not a security boundary', async () => {
+  const v = await askedAgain(() => verifyPackage(packageOf(ROCK_PAPER_SCISSORS), { verify: verifyEd25519, want: toHex(ROCK_PAPER_SCISSORS.gameId) }));
   assert.equal(v.ok, true, v.why);
   const rows = v.checks.filter((c) => /^core /.test(c.check) && /scan|lint/i.test(c.check));
   assert.equal(rows.length, 1, JSON.stringify(v.checks.map((c) => c.check)));

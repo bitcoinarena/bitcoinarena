@@ -9,7 +9,7 @@
 // moves. A series that leaves less than the 72 h lead is refused whole, by the spec's rule.
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { roundId } from '../../arena-protocol/src/contracts.js';
-import { SERIES_WRITE_AHEAD_MS, seriesLeadIsValid, seriesId, seriesRound, seriesRoundsWithin, seriesRunFits, isGridSeries } from '../../arena-protocol/src/series.js';
+import { SERIES_WRITE_AHEAD_MS, seriesLeadIsValid, seriesId, seriesRound, seriesRoundsWithin, seriesRunFits, isGridSeries, roundsPerSeries } from '../../arena-protocol/src/series.js';
 import { pluginForRound } from './plugins.js';
 import { seriesPeriodFits } from '../../arena-protocol/src/manifest.js';
 import { transact } from './store.js';
@@ -75,6 +75,16 @@ export function eachSeriesApart(db, writers, fn, log = (l) => console.error(l), 
   }
   return threw;
 }
+
+/** How many rounds a series has: up to its cut, where it was cut. */
+export const seriesCountOf = (t) => (Number.isInteger(t.seriesCutFrom) ? t.seriesCutFrom : Number.isInteger(t.seriesCount) ? t.seriesCount : roundsPerSeries(t.seriesPeriodMs ?? undefined));
+/** The last round of a series one of `writers` writes, as { index, closeMs }: when the last entry of its table closes (kanban #5211). Null: none writes it, or it has no round. */
+export const seriesEndIn = (writers, id) => {
+  const t = writers.find((w) => toHex(w.id) === toHex(id))?.template;
+  if (!t || seriesCountOf(t) < 1) return null;
+  const last = seriesRound(t, seriesCountOf(t) - 1);
+  return { index: last.roundIndex, closeMs: last.entryCloseMs };
+};
 
 export function seriesWriter(round, template, { horizonMs: given = SERIES_HORIZON_MS } = {}) {
   const horizonMs = isGridSeries(template) && BigInt(given) > GRID_HORIZON_MS ? GRID_HORIZON_MS : given;

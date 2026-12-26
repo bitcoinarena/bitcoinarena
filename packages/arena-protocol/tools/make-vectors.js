@@ -22,6 +22,8 @@ import { encodeCheckpoint, checkpointId, NO_PREVIOUS, CHECKPOINT_BYTES, SIGNED_C
 import { encodeCheckpointReceipt, receiptId, RECEIPT_BYTES, SIGNED_RECEIPT_BYTES } from '../src/receipt.js';
 import { encodeAdvert, advertId, ADVERT_SIGNATURE_BYTES } from '../src/advert.js';
 import { chainOf as minedChain } from './chainview.js';
+import { setTagNetwork } from '../src/tag-switch.js';
+setTagNetwork('testnet4');   // the vectors' tags are testnet4's, as they were made (plainIdAtTheTagSwitch: ARENA/ from 157,064; kanban #5012)
 
 /**
  * A view spanning the census height: from it to `tip`. A view that begins

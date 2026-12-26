@@ -139,7 +139,9 @@ export const combinePoints = (terms) => {
     const p = k === 1n ? P : P.multiplyUnsafe(k);
     sum = sum === null ? p : sum.add(p);
   }
-  return sum === null ? new Uint8Array(33) : sum.toBytes(true);
+  // terms that cancel are the identity too, in the same 33 zero bytes (kanban #7596): toBytes throws on it, so a share of 0 on a correct
+  // polynomial was refused by the one member it was dealt to. A caller that needs a real point refuses it by name (isZeroPoint)
+  return sum === null || sum.equals(secp256k1.Point.ZERO) ? new Uint8Array(33) : sum.toBytes(true);
 };
 
 /**

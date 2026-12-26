@@ -20,7 +20,8 @@ import {
   groupKeyOf, combineShares, proveKnowledge, knowledgeIsProven, contributionSetOf, encodeAgreement, decodeAgreement,
   agreementId, splitSignedAgreement, agreementHolds, PROOF_BYTES, AGREEMENT_SIGNATURE_BYTES,
 } from '../src/dkg.js';
-import { reconstruct, scalarFrom32, FIELD } from '../src/shares.js';
+import { reconstruct, scalarFrom32, scalarTo32, FIELD } from '../src/shares.js';
+import { combineCensusKey } from '../src/census-dkg.js';
 import * as curve from '../../arena-node/src/curve.js';
 
 const KEYS = Array.from({ length: 7 }, (_, i) => new Uint8Array(32).fill(i + 11));   // signer nodes 1..7
@@ -286,4 +287,22 @@ test('the agreement is refused by name: another set, a node signing two, a missi
   assert.deepEqual(holds(all, { verify: undefined }), { ok: false, why: 'checking an agreement needs a verifier, and none was injected' });
   assert.deepEqual(holds(all, { signerNodes: [] }), { ok: false, why: 'an agreement is over a committee, and that is nobody' });
   assert.equal(holds(undefined).have, 0);
+});
+
+test('first commitments that cancel make no key: groupKeyOf and combineShares refuse the identity by name (kanban #7596)', async () => {
+  const secret = scalarTo32(FIELD - scalarFrom32(new Uint8Array(32).fill(0x40)));
+  const two = PUBS.slice(0, 2), epoch = epochId(two);
+  const [a, b] = await Promise.all([deal(0, 0x40, { signerNodes: two, epochId: epoch, coefficients: [1n], needed: 2 }),
+    deal(1, 0x40, { signerNodes: two, epochId: epoch, coefficients: [2n], needed: 2, secret })]);
+  assert.equal(a.ok && b.ok, true, a.why || b.why);
+  const contributions = [a.contribution, b.contribution];
+  assert.match(groupKeyOf(contributions, curve).why, /the identity is no key/);
+  const opened = await Promise.all(contributions.map((c) => openMyContribution(c, { pubkey: PUBS[0], secret: KEYS[0], curve })));
+  assert.match(combineShares({ opened, signerNodes: two, contributions, curve }).why, /the identity is no key/);
+});
+
+test('a census key whose first commitments cancel is refused by name (kanban #7596)', () => {
+  const holders = PUBS.slice(0, 2).map((k, i) => ({ key: hex(k), shares: 1, ids: [i + 1] }));
+  const opened = [5n, FIELD - 5n].map((a, i) => ({ deal: { from: PUBS[i], commitments: [curve.pointFromScalar(a), curve.pointFromScalar(3n)] }, shares: [] }));
+  assert.match(combineCensusKey({ opened, holders, threshold: 2, curve }).why, /the identity is no key/);
 });

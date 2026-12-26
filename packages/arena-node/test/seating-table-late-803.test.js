@@ -24,7 +24,7 @@ const LATER = Number(START) + 30 * 60000;     // half an hour after the table's 
 function table({ roundIndex = 0, others = 4, game = RPS_V2, hangPosts = null } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
-  const c = { ...contractFor([]), gameId: game, protocolVersion: 2, seriesId: new Uint8Array(32).fill(0x80), nodes: [], gameVerifySlots: 7, settlementSlots: 7, roundIndex, startTimeMs: START };
+  const c = { ...contractFor([]), gameId: game, protocolVersion: 2, seriesId: new Uint8Array(32).fill(0x80), nodes: [], gameVerifySlots: 7, settlementSlots: 7, roundIndex, startTimeMs: START, entryCloseMs: BigInt(LATER) + 60000n };
   const b = encodeRoundContract(c); const rid = roundIdOf(c);
   db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(rid, b);
   const drawn = nodes.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
@@ -78,8 +78,8 @@ test('a later round of a table, and any started round that is no table\'s first,
 test('the tick does not wait for the tables\' certificate asks (kanban #803: 35 s of a 35.2 s tick on test host seat 7)', async () => {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
-  const c0 = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: new Uint8Array(32).fill(0x90), nodes: [], gameVerifySlots: 7, settlementSlots: 7, roundIndex: 0, startTimeMs: START };
-  const c5 = { ...c0, roundIndex: 5, startTimeMs: START + 40000n };
+  const c0 = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: new Uint8Array(32).fill(0x90), nodes: [], gameVerifySlots: 7, settlementSlots: 7, roundIndex: 0, startTimeMs: START, entryCloseMs: START + 600000n };
+  const c5 = { ...c0, roundIndex: 5, startTimeMs: START + 40000n, entryCloseMs: START + 40000n + 600000n };
   const b5 = encodeRoundContract(c5);
   db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(roundIdOf(c5), b5);
   const drawn = nodes.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
