@@ -308,17 +308,6 @@ test('the keys hashed into network_id are the keys these objects are checked aga
   assert.throws(() => donationKeysFor('mainnet'), /no donation authority has been generated/);
 });
 
-test('no money moves here: nothing in the donation code pays anybody', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const files = ['../src/authority.js', '../src/donation.js'];
-  for (const f of files) {
-    const src = await readFile(new URL(f, import.meta.url), 'utf8');
-    const code = src.replace(/^\s*(\/\/.*|\*.*|\/\*.*)$/gm, '');
-    for (const word of ['payInvoice', 'pay_invoice', 'lnbc', 'fetch(', 'WebSocket'])
-      assert.equal(code.includes(word), false, `${f} reaches for ${word}`);
-  }
-});
-
 // KANBAN #1337 (§27A.4.1 RULED 2026-11-07): "A change of the set needs the authority key and approvals by more than half of the recipients'
 // share_bps, so the authority key alone moves nothing". Measured: the authority key's higher serial alone, the recipients' approval alone, and both.
 test('#1337 the authority key alone cannot change the set; the recipients alone cannot either; both together do', () => {

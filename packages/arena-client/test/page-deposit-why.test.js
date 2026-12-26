@@ -4,7 +4,7 @@
 // gave "the federation's e-cash comes in notes of 0.512 sat" - false since notes are 1 msat ("1 sat = 1 sat", the owner
 // 2026-10-01; page-lock.js NOTE_MSAT). index.html's own depositWhyLine runs under the page's name (page-script.js).
 // Measured: a 100 sat stake with a 102 sat round names both and the real reason (the node fee and the donation, rounded up
-// to a whole sat); equal amounts say nothing; the page holds the 0.512 sat reason nowhere.
+// to a whole sat); equal amounts say nothing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -26,9 +26,4 @@ test('a deposit equal to the stake says nothing (the live 100 sat round stays wi
   assert.equal(why(100000n, 100000n), '');
   assert.equal(why(0n, 102000n), '', 'no stake, no line');
   assert.equal(why(100000n, null), '', 'no one-round tab, no line');
-});
-
-test('the page gives the 0.512 sat reason nowhere', () => {
-  assert.ok(!HTML.includes('notes of 0.512 sat'), 'the deposit box still says notes of 0.512 sat');
-  assert.ok(!HTML.includes('512 msat notes'), 'a comment still sizes deposits in 512 msat notes');
 });

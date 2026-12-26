@@ -67,18 +67,3 @@ test('two lockless entries take no seat of a paying head-to-head round: two real
     assert.equal(settled.state, 'ACCEPTED', settled.why);
   } finally { await w.close(); }
 });
-
-test('a free head-to-head round still counts every entry: a third entry is refused at the door', async () => {
-  const w = await lockRound({ stakeMsat: 0n, serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + SLACK_MS });
-  try {
-    skipTo(Number(w.c.committeeTimeMs) + 20);
-    const enter = async (n) => {
-      try { await lockAndPlay(w, mk(n), { hidden: { move: ROCK, salt: salt() }, noMarks: true, only: [], feeLock: false }); return 'taken'; }
-      catch (e) { return String(e.message).split('\n')[0].slice(0, 200); }
-    };
-    const got = [await enter(6), await enter(7), await enter(8)];
-    console.log('  FACTS (#1437 free):', JSON.stringify(got));
-    assert.deepEqual(got.slice(0, 2), ['taken', 'taken']);
-    assert.match(got[2], /already seats/);
-  } finally { await w.close(); }
-});

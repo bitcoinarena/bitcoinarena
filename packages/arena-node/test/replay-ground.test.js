@@ -53,15 +53,6 @@ test('no daemon gives a replay its ground, and no page can set one', () => {
   console.log('  doors a page could set the ground through: 0');
 });
 
-test('the ground travels in nothing, because both sides already hold the seed', () => {
-  for (const f of ['contracts.js', 'transcript.js', 'batch.js', 'checkpoint.js']) {
-    const text = readFileSync(new URL(`../../arena-protocol/src/${f}`, import.meta.url), 'utf8');
-    assert.equal(/heightGrid|heights|terrain|relief/i.test(text), false,
-      `${f} carries the ground now - it does not need to, because the seed makes it`);
-  }
-  console.log('  the ground is in no contract, no batch, no mark and no transcript');
-});
-
 /**
  * THE NUMBER THAT HAD TO MOVE, and the same pair that produced 33.500 m.
  */

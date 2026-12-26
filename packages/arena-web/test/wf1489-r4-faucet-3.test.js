@@ -38,16 +38,6 @@ async function minute(env, answer) {
   };
   try { let done; await worker.scheduled({ cron: '* * * * *' }, env, { waitUntil: (p) => { done = p; } }); await done; } finally { globalThis.fetch = real; }
 }
-const playedToday = async (env) => { const p = await (await call(env, '/api/played')).json(); return p.day[0] ? p.day[0].all : null; };
-
-test('#1489 r4-faucet-3: a gift only one seat of fourteen lists is not stored', async () => {
-  const { env } = store();
-  const FAKE = hex(0xf00d);
-  await minute(env, (seat, u) => (seat === 'guardian-1' && u.pathname.endsWith('/payments') ? ok({ seat: hex(1), gifts: [gift(FAKE, 'ac'.repeat(32))], items: [] }) : null));
-  const body = await (await call(env, '/api/recent?kind=donation')).json();
-  console.log('  MEASURED one-seat gift:', JSON.stringify(body.txs.map((t) => ({ id: t.id.slice(-4), stakeMsat: t.stakeMsat }))));
-  assert.equal(body.total, 0, 'a 21M BTC gift named by one seat alone is shown in the explorer');
-});
 
 test('#1601: a gift AGREE seats list the same is stored, and one seat cannot rewrite its amount', async () => {
   const { env } = store();

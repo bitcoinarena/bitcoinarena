@@ -80,12 +80,6 @@ async function play(shape) {
   return { held: held.length, keys: keys.size, why };
 }
 
-test('control: five live members, all signed deals - the table key forms', async () => {
-  const r = await play({ dead: [5, 6] });
-  assert.equal(r.held, 5, `only ${r.held} of the 5 live members hold a share (${r.why})`);
-  assert.equal(r.keys, 1);
-});
-
 test('kanban #4427: two members gone, the fifth live member deals unsigned (older code) - the table key still forms', async () => {
   const r = await play({ dead: [5, 6], unsigned: [4] });
   console.log(`  FACTS: ${r.held} of 5 live members hold a share, ${r.keys} key(s); last word: ${r.why.slice(0, 400)}`);

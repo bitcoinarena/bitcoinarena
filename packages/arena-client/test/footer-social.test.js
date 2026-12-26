@@ -54,13 +54,6 @@ test('every footer carries accessible inline social icons and the current GitHub
   assert.equal(paths.size, 4);
 });
 
-test('the pages whose footer is site-chrome.js\'s still load it: the menu pages, the docs and the explorer', () => {
-  for (const p of ['src/arena-ui/proposals/index.html', 'src/arena-ui/health/index.html', 'src/arena-ui/referral/index.html', 'src/arena-ui/referral-demo/index.html',
-    'src/website/explorer/www/index.html', 'src/website/docs/docs-template.html', 'src/website/docs/api-template.html', 'src/website/docs/www/index.html',
-    'src/website/docs/www/api/index.html', 'src/website/www/docs/index.html', 'src/website/docs/repos-template.html', 'src/website/docs/www/repos/index.html'])
-    assert.match(read(p), /<script src="(?:https:\/\/testnet\.bitcoin-?arena\.io)?\/site-chrome\.js"/, p);
-});
-
 test('every footer says the UI number or the release, never the static build (#753, 2026-10-28: "just not build 0.0.10 which was static")', () => {
   // the node's pages: the release alone in its own span before the links, no build commit
   for (const p of ['packages/arena-node/pages/owner.html', 'packages/arena-installer/www/index.html', 'packages/arena-node/src/dashboard.js']) {

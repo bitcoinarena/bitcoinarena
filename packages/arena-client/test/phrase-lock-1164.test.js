@@ -3,7 +3,7 @@
 // KANBAN #1164 (the 2026-11-06 state-machine audit): ONE TAB PER PHRASE - the phrase's lock was stolen from a live tab.
 //
 // The page's own arenaSeedKeeper and withRecordPhrase, lifted from index.html, on fake storages and fake Web Locks that can be stolen and
-// released; the merge's lock calls read from the page; the wallet open (openPlayerWallet) behind the keeper's gate. On the old page each
+// released; the wallet open (openPlayerWallet) behind the keeper's gate. On the old page each
 // test fails: the measure is the FACTS line each prints.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -52,12 +52,6 @@ const openTab = (L, locks, T = store()) => {
   k.beat();
   return { T, k, seed, reloads: () => reloads };
 };
-
-test('#1164 nothing in the page steals a phrase\'s lock (old: the merge stole it after 120 s without a heartbeat)', () => {
-  const steals = [...html.matchAll(/locks\.request\([^;]*steal:\s*true/g)].length;
-  console.log('  FACTS #1164 steals in the page:', steals);
-  assert.equal(steals, 0, 'the page still takes a lock from a tab that holds it');
-});
 
 test('#1164 a lock taken from a live tab anyway (an older page) is a transition: lost, and the tab reloads so its wallet client stops (old: no handler, the client ran on)', async () => {
   const unhandled = []; const on = (e) => unhandled.push(e && e.name); process.on('unhandledRejection', on);

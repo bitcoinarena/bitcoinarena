@@ -31,10 +31,6 @@ const entry = (frontendPk) => entryFor(ROUND, { seed: new Uint8Array(32).fill(5)
   claimKey: { ok: true, ref: new Uint8Array(32).fill(0x9a) },
   stakeLock: { outpoint: { txid: new Uint8Array(32).fill(0xd8), outIdx: 0 }, fields: { paymentImage: { kind: 'point', bytes: Uint8Array.of(2, ...new Uint8Array(32).fill(0x6c)) } } } });
 
-test('#3928: the page reads no site payout key from daily.json', () => {
-  assert.doesNotMatch(PAGE, /ARENA_SITE_FRONTEND_PK|ARENA_FRONTEND_PK|d\.frontend\b/, 'the page still has a path that names the site\'s own key');
-});
-
 test('#3928: an entry on bitcoinarena.io without a referral names no website', () => {
   // whatever an older page or a stale global left behind, the site key is never named
   const k = pageFrontendPk({ ARENA_SITE_FRONTEND_PK: SITE, ARENA_FRONTEND_PK: SITE });

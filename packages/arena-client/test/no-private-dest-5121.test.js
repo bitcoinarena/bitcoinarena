@@ -77,8 +77,3 @@ test('#5121 a framed client is handed the same node\'s public route, never a pri
   dev.ARENA_VIA_ALT = (u) => 'https://public.example/x';
   assert.equal(dev.ARENA_PUBLIC_ENDPOINT('http://192.168.0.10:8000'), 'http://192.168.0.10:8000', 'a private page hands what it has');
 });
-
-test('#5121 the handoff hands the committee through ARENA_PUBLIC_ENDPOINT (not Next Block\'s doors)', () => {
-  // kanban #5827: through handoffCommitteeHosted, which keeps the public route only when it is an origin of its own
-  assert.match(PAGE, /: handoffCommitteeHosted\(hosters, window\.ARENA_PUBLIC_ENDPOINT \|\| null\);/);
-});

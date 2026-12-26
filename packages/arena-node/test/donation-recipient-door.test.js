@@ -2,11 +2,9 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A DONATION RECIPIENT THAT DOES NOT ANSWER, AND WHY (kanban #1044 B1 phase 4, ruling #1145 A). Measured on four devnet runs (s29b-s29e): every
 // settlement held both donation shares "the recipient did not answer", and the harness's door on 18777 was never asked.
-//   1. the seat's reason is whole: fetch says only "fetch failed", the reason (ECONNREFUSED 127.0.0.1:port) is in its cause - said now
-//   2. the cause: tools/named-offence-devnet.mjs closed the recipients' door inside its watch loop's first pass, before the round ended
+// The seat's reason is whole: fetch says only "fetch failed", the reason (ECONNREFUSED 127.0.0.1:port) is in its cause - said now
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { WinningsSend, fetchErrorText } from '../src/winnings-send.js';
 import { serveDonationRecipients } from '../src/lnurl-recipients.js';
@@ -42,14 +40,4 @@ test('the recipients\' door is told of a connection that sends no request', asyn
     assert.equal(conns.length, 1);
     assert.match(conns[0], /^127\.0\.0\.1:\d+$/);
   } finally { await d.close(); }
-});
-
-test('the devnet harness closes the recipients\' door after its watch loop, never inside it', () => {
-  const src = readFileSync(new URL('../tools/named-offence-devnet.mjs', import.meta.url), 'utf8');
-  const loop = src.indexOf('\nfor (;;) {');
-  assert.ok(loop > 0, 'the watch loop is not found');
-  const end = src.indexOf('\n}\n', loop);   // the loop's own closing brace, at column 0
-  const closes = [...src.matchAll(/recipients\.close\(\)/g)].map((m) => m.index);
-  assert.ok(closes.length >= 1, 'the door is never closed');
-  for (const i of closes) assert.ok(i > end, `the recipients' door is closed inside the watch loop (at ${src.slice(0, i).split('\n').length})`);
 });

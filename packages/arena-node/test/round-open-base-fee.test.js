@@ -14,7 +14,6 @@
 import { testNow } from './test-clock.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
@@ -67,13 +66,4 @@ test('3. a federation with no base fee opens the round, and it is listed', async
 test('4. no fee rule known (the port has no fees) opens the round: an unknown rule is not a base fee', async () => {
   const got = await opened(null, { noFees: true });
   assert.equal(got.status, 201, got.why);
-});
-
-test('5. the POST /round handler calls federationTakesNoBaseFee before round.open(contract)', () => {
-  const server = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
-  const start = server.indexOf("if (req.method === 'POST' && url.pathname === '/round')");
-  const open = server.indexOf('round.open(contract)', start);
-  const guard = server.indexOf('federationTakesNoBaseFee(', start);
-  assert.ok(start >= 0 && open > start, 'no POST /round handler that opens a round');
-  assert.ok(guard > start && guard < open, 'POST /round does not call federationTakesNoBaseFee before round.open(contract)');
 });

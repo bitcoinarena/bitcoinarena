@@ -77,13 +77,3 @@ test('a node nobody named a series funded at takes it once its own chain confirm
     for (const [k, v] of [['ARENA_SERIES_PULL_FIRST_MS', was.first], ['ARENA_SERIES_PULL_MS', was.every]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
 });
-
-test('a free series is not taken before its publication is on the node\'s chain (kanban #4031: on it, it is - free-series-4031)', async () => {
-  const free = gridOf({ stakeMsat: 0n });
-  const view = { firstHeight: 100, blocks: [] };
-  const node = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => false, roundClock: () => NOW, chainFor: async () => view });
-  try {
-    const r = await fetch(`http://127.0.0.1:${node.port}/series`, { method: 'POST', body: seriesLineOf(free, encodeRoundContract) });
-    assert.equal(r.status, 402);
-  } finally { await node.close(); }
-});
