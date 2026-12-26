@@ -8,15 +8,15 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ALWAYS, choose, isRead, sideFrom, wordsOf } from '../../../tools/affected-files.mjs';
+import { ALWAYS, BUILT, STARTS, choose, isRead, sideFrom, wordsOf } from '../../../tools/affected-files.mjs';
 
-const N = 'packages/arena-node', W = 'packages/arena-web';
+const N = 'packages/arena-node', W = 'packages/arena-web', C = 'packages/arena-client';
 const FILES = {
   [`${N}/src/money.js`]: "export const pay = 1;",
   [`${N}/src/server.js`]: "import { pay } from './money.js'; import { readdirSync } from 'node:fs'; readdirSync('..'); readdirSync('../test/x'); new Worker(new URL('./worker.js', import.meta.url));",
   [`${N}/src/worker.js`]: "it isn't a module that parses {",
   [`${N}/src/lonely.js`]: "export const x = 1;",
-  [`${N}/src/wizard.js`]: "start(join(BIN, 'keeper.mjs')); see('money.test.js');",
+  [`${N}/src/wizard.js`]: "start(join(BIN, 'keeper.mjs')); see('money.test.js', '../test/fixture.js');",
   [`${N}/bin/keeper.mjs`]: "import '../src/money.js';",
   [`${N}/tools/run.mjs`]: "import '../src/money.js';",
   [`${N}/test/fixture.js`]: "export * from '../src/server.js';",
@@ -35,6 +35,20 @@ const FILES = {
   [`${W}/tools/build.mjs`]: "build({ entryPoints: [join(root, 'src/owner/Panel.jsx')], outfile: join(root, 'dist/test/panel.mjs') });",
   [`${W}/test/panel.test.mjs`]: "const { Panel } = await import('../dist/test/panel.mjs');",
   [`${W}/dist/owner.js`]: 'built',
+  [`${W}/test/names-it.test.mjs`]: "assert.match(text, /x/, 'started.js');",
+  [`${C}/src/client.js`]: 'export const client = 1;',
+  [`${C}/tools/bundle.js`]: "walk(SRC + 'client.js');",
+  [`${C}/test/bundle.test.js`]: "readFileSync(new URL('../dist/arena-client.js', import.meta.url));",
+  [`${N}/tools/start.sh`]: 'exec node src/started.js',
+  [`${N}/src/started.js`]: 'listen();',
+  [`${N}/test/start.test.js`]: "spawn('sh', [join(HERE, '../tools/start.sh')]);",
+  [`${N}/src/run.js`]: 'main();',
+  'packages/arena-installer/src/service.js': 'unit(`WorkingDirectory=${release}`);',
+  'packages/arena-installer/test/service.test.js': "import '../src/service.js';",
+  [`${N}/src/core-hash.js`]: "import './core-nest.js';",
+  [`${N}/src/core-nest.js`]: 'export const nest = 1;',
+  [`${N}/test/core-hash.test.js`]: "import '../src/core-hash.js';",
+  'packages/arena-sdk/src/core-hash.js': "export * from '../../arena-node/src/core-hash.js';",
   [`${N}/test/serves-built.test.js`]: "readFileSync(join(HERE, '../../arena-web/dist/owner.js'));",
   'docs/guide.md': '',
   'packages/arena-protocol/src/hash.js': '',
@@ -46,8 +60,11 @@ const chosen = (changed, base = FILES, head = FILES) => { const got = choose(cha
 test('a change takes the tests that load it, through others too, that import it later, or that name the tool that does', () => {
   assert.deepEqual(chosen([`${N}/src/money.js`]), ['money', 'repo', 'server', 'tool', 'wizard']);
   assert.deepEqual(chosen([`${N}/bin/keeper.mjs`]), ['repo', 'wizard'], 'a file of the package named by its last part');
+  assert.deepEqual(chosen([`${N}/src/run.js`]), ['repo', 'service'], 'the installer starts it under a name put together at run time');
+  assert.deepEqual(chosen([`${N}/src/started.js`]), ['names-it', 'repo', 'start'], 'a shell script starts it, and a test of another package names its last part');
   assert.deepEqual(chosen([`${N}/pages/page.js`]), ['folder', 'page', 'repo'], 'a script its page names');
   assert.deepEqual(chosen([`${N}/src/worker.js`]), ['repo', 'server'], 'a worker named by its URL');
+  assert.deepEqual(chosen([`${N}/test/fixture.js`]), ['repo', 'server'], 'a helper of the tests, although the wizard names it');
   assert.deepEqual(chosen([`${N}/test/money.test.js`]), ['money', 'repo'], 'a test alone, although the server lists a folder of the tests and the wizard names one');
 });
 
@@ -58,6 +75,7 @@ test('a test that lists a folder takes a change in it; one that lists the reposi
 
 test('a test that loads what its package builds first takes a change of the source and of the build script', () => {
   for (const p of ['src/owner/Panel.jsx', 'src/owner/rows.js', 'tools/build.mjs']) assert.deepEqual(chosen([`${W}/${p}`]), ['panel', 'repo'], p);
+  assert.deepEqual(chosen([`${C}/src/client.js`]), ['bundle', 'repo']);
   assert.deepEqual(chosen([`${W}/dist/owner.js`]), ['repo', 'serves-built'], 'another package loads the built file git has');
 });
 
@@ -66,10 +84,10 @@ test('a file taken away is followed by the side that had it, and a test taken aw
   assert.deepEqual(chosen([`${N}/src/money.js`, `${N}/test/money.test.js`], FILES, head), ['repo', 'server', 'tool', 'wizard']);
 });
 
-test('everything runs for CI, a lock file, the test tools, the protocol package, and code that no test leads to', () => {
+test('everything runs for CI, a lock file, the test tools, the protocol package, what the games load, and code that no test leads to', () => {
   for (const [path, why] of [['.github/workflows/ci.yml', /^CI: /], ...['package-lock', 'package', 'apps.lock'].map((n) => [`${W}/${n}.json`, /^a lock file: /]),
     ...['test-tmp', 'test-keep-alive', 'fetch-apps', 'affected-files', 'same-tree', 'new-reds'].map((n) => [`tools/${n}.mjs`, /^the test tools: /]), [`${N}/test/perf-guards.mjs`, /^the test tools: /], [`${N}/test/timings.json`, /^the test tools: /],
-    ['packages/arena-protocol/src/hash.js', /^the protocol package: /], [`${N}/src/lonely.js`, /^no test leads to /]]) assert.match(chosen([path, 'docs/guide.md']), why);
+    ['packages/arena-protocol/src/hash.js', /^the protocol package: /], ...['packages/arena-sdk/src/core-hash.js', `${N}/src/core-hash.js`, `${N}/src/core-nest.js`].map((p) => [p, /^the games load /]), [`${N}/src/lonely.js`, /^no test leads to /]]) assert.match(chosen([path, 'docs/guide.md']), why);
 });
 
 test('a code file that only a test listing its folder reads counts as code no test leads to', () => {
@@ -82,10 +100,13 @@ test('the command reads both commits from git', () => {
   git('init', '-q');
   write({ ...FILES, ...Object.fromEntries(ALWAYS.map((p) => [p, ''])) });
   write({ [`${N}/src/money.js`]: 'export const pay = 2;' });
-  const out = execFileSync(process.execPath, [fileURLToPath(new URL('../../../tools/affected-files.mjs', import.meta.url)), 'HEAD^', 'HEAD'], { cwd: at, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  assert.deepEqual(out.trim().split('\n'), [...ALWAYS, ...['money', 'repo', 'server', 'tool', 'wizard'].map((n) => `${N}/test/${n}.test.js`)].sort());
+  const run = () => execFileSync(process.execPath, [fileURLToPath(new URL('../../../tools/affected-files.mjs', import.meta.url)), 'HEAD^', 'HEAD'], { cwd: at, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n');
+  const tests = (...names) => [...ALWAYS, ...names.map((n) => `${N}/test/${n}.test.js`)].sort();
+  assert.deepEqual(run(), tests('money', 'repo', 'server', 'tool', 'wizard'));
+  git('mv', `${N}/pages/page.js`, `${N}/src/drawn.js`); write({ [`${N}/test/drawn.test.js`]: "import '../src/drawn.js';" });
+  assert.deepEqual(run(), tests('drawn', 'folder', 'page', 'repo'), 'a renamed file is followed by its old name too');
 });
 
-test('the tests named as always run exist', () => {
-  for (const p of ALWAYS) assert.ok(existsSync(fileURLToPath(new URL(`../../../${p}`, import.meta.url))), p);
+test('every file the tool names in its tables exists', () => {
+  for (const p of [...ALWAYS, ...[BUILT, STARTS].flatMap((t) => Object.values(t).flat()), ...Object.keys(STARTS)]) assert.ok(existsSync(fileURLToPath(new URL(`../../../${p}`, import.meta.url))), p);
 });

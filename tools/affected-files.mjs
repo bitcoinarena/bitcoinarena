@@ -6,7 +6,8 @@
 //   - an import, and any text in the code that names a tracked file or folder, by path or by its last name, counts as a use of it;
 //   - a file that lists a folder uses all that is in it;
 //   - a package whose tests start with a build: its files that name something built use the build script, and so all it builds from;
-//   - EVERYTHING: a change of CI, a lock file, the test tools, the protocol package, and any code file no test leads to;
+//   - EVERYTHING: a change of CI, a lock file, the test tools, the protocol package, what the games of other repositories load (they are
+//     fetched in CI and not in git here, so nobody sees which tests load them), and any code file no test leads to;
 //   - on every change: the tests that list the whole repository (sideOf's `whole`), and ALWAYS, whose reading is not seen in their text.
 //
 //     node tools/affected-files.mjs <base> <head> [--json]     the test files, one per line; stderr says why
@@ -24,9 +25,14 @@ const CODE = /\.[cm]?jsx?$/;
 /** Read for what they name, although they are no JavaScript. */
 const NAMES = /\.(html|sh)$/;
 /** folder of built files -> the scripts that build it first in that package's own `npm test`. Other packages load the built files git has. */
-const BUILT = {
+export const BUILT = {
   'packages/arena-web/dist': ['packages/arena-web/tools/build.mjs'],
   'packages/arena-client/dist': ['packages/arena-client/tools/bundle.js', 'packages/arena-client/tools/bundle-curve.js'],
+};
+/** file -> what it starts or loads under a name it puts together at run time (the function record of kanban #7569 saw it). */
+export const STARTS = {
+  'packages/arena-installer/src/service.js': ['packages/arena-node/src/run.js'],
+  'packages/arena-installer/src/apps.js': ['packages/orange-pill-run/plugin/opr.js'],
 };
 /** Tests, their helpers and the tools: a bare name they mention may be any file. Product code names its own package's files, and nothing in a test folder. */
 const OUTSIDE = /(^|\/)(test|tools|e2e)\//;
@@ -37,6 +43,8 @@ const EVERYTHING = [
   [/^tools\/(test-tmp|test-keep-alive|fetch-apps|affected-files|same-tree|new-reds)\.mjs$|\/test\/(perf-guards\.mjs|timings\.json)$/, 'the test tools'],
   [/^packages\/arena-protocol\//, 'the protocol package'],
 ];
+/** The one door the games of other repositories load this one through. */
+const APPS_LOAD = /^packages\/arena-sdk\/src\//;
 export const ALWAYS = ['packages/arena-installer/test/license-headers-5074.test.js', 'packages/arena-node/test/owner-bundle-fresh.test.js', 'packages/arena-node/test/client-reads-gate-5113.test.js'];
 
 const LISTS = /\b(readdir(Sync)?|opendir(Sync)?|glob(Sync)?|cpSync)\b|ls-files|ls-tree/;
@@ -71,7 +79,7 @@ export function wordsOf(path, source) {
 
 /** What a file names in one tree (see treeOf), by its words: { files, folders }. */
 export function usesOf(path, { inTests, pkg, words }, tree) {
-  const files = new Set(), folders = new Set();
+  const files = new Set((STARTS[path] || []).filter((f) => tree.files.has(f))), folders = new Set();
   for (const [word, { at, bare, folder }] of words) {
     for (const f of at) {
       if (tree.files.has(f)) files.add(f);
@@ -107,11 +115,11 @@ export function usersOf(uses) {
   };
 }
 
-/** The test files `changed` leads to by one tree's users, as a Set. */
+/** `changed` and every file it leads to by one tree's users, as a Set. */
 export function reached(changed, users) {
   const seen = new Set([changed]), todo = [changed];
   for (let at; (at = todo.pop());) for (const u of users(at, at === changed)) if (!seen.has(u)) { seen.add(u); todo.push(u); }
-  return new Set([...seen].filter(isTest));
+  return seen;
 }
 
 /** The choice: { all: why | null, tests: Map path -> why }. sides: [{ paths, users, whole }] of base and head. */
@@ -120,9 +128,10 @@ export function choose(changed, sides) {
   for (const c of changed) for (const [re, what] of EVERYTHING) if (re.test(c)) return every(`${what}: ${c}`);
   const have = new Set(head);
   for (const c of changed) {
-    const hit = new Set(sides.flatMap(({ users }) => [...reached(c, users)]));
-    // a test that lists the folder a code file is in reads it, but need not run it
-    if (!PROSE.test(c) && !(CODE.test(c) ? sides.some(({ users }) => reached(c, (path) => users(path)).size) : hit.size)) return every(`no test leads to ${c}`);
+    // by name only: a test that lists the folder a code file is in reads it, but need not run it
+    const named = sides.flatMap(({ users }) => [...reached(c, (path) => users(path))]), hit = new Set(sides.flatMap(({ users }) => [...reached(c, users)]).filter(isTest));
+    if (named.some((p) => APPS_LOAD.test(p))) return every(`the games load ${c}`);
+    if (!PROSE.test(c) && !(CODE.test(c) ? named.some(isTest) : hit.size)) return every(`no test leads to ${c}`);
     for (const t of hit) if (have.has(t) && !tests.has(t)) tests.set(t, c);
   }
   for (const t of [...ALWAYS, ...sides.at(-1).whole]) if (have.has(t) && !tests.has(t)) tests.set(t, 'on every change');
@@ -134,7 +143,7 @@ export const isRead = (path) => (CODE.test(path) || NAMES.test(path)) && !/\/(di
 /** One side of a change: all its paths, and path -> wordsOf for those that are read. */
 export function sideFrom(paths, words) {
   const tree = treeOf(paths), users = usersOf(new Map([...words].map(([p, w]) => [p, usesOf(p, w, tree)])));
-  return { paths, users, whole: new Set([...words].filter(([, w]) => w.whole).flatMap(([p]) => [...reached(p, (path) => users(path))])) };
+  return { paths, users, whole: new Set([...words].filter(([, w]) => w.whole).flatMap(([p]) => [...reached(p, (path) => users(path))].filter(isTest))) };
 }
 
 const git = (args, input) => execFileSync('git', args, { input, maxBuffer: 1 << 30, stdio: ['pipe', 'pipe', 'inherit'] });
