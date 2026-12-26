@@ -68,7 +68,7 @@ export const LOBBY_ROUNDS_BYTES_MAX = 8 * 1024 * 1024;
 
 async function bodyUpTo(r, maxBytes) {
   const len = Number(r.headers && typeof r.headers.get === 'function' ? r.headers.get('content-length') : NaN);
-  const over = () => Object.assign(new Error(`its answer is over ${maxBytes} bytes`), { silent: true });
+  const over = () => Object.assign(new Error(`its answer is over ${maxBytes} bytes`), { silent: true, tooLong: true });
   if (Number.isFinite(len) && len > maxBytes) { try { await r.body?.cancel(); } catch { /* gone already */ } throw over(); }
   if (!r.body || typeof r.body.getReader !== 'function') {
     const b = await r.arrayBuffer();
@@ -92,6 +92,9 @@ async function bodyUpTo(r, maxBytes) {
 export function answerWithin(fetcher, ms = SIGNER_ANSWER_MS, maxBytes = LOBBY_ROUNDS_BYTES_MAX) {
   return (url, opts = {}) => {
     const abort = typeof AbortController === 'function' ? new AbortController() : null;
+    // a caller that ends its read ends this one too: a read nobody waits for holds one of the browser's few connections to the seats' host
+    const ends = opts.signal, stop = () => abort.abort(ends.reason);
+    if (abort && ends) { if (ends.aborted) stop(); else ends.addEventListener('abort', stop, { once: true }); }
     let timer;
     const late = new Promise((_, reject) => {
       timer = setTimeout(() => {
@@ -108,7 +111,7 @@ export function answerWithin(fetcher, ms = SIGNER_ANSWER_MS, maxBytes = LOBBY_RO
       const body = [101, 204, 205, 304].includes(r.status) ? null : await bodyUpTo(r, maxBytes);   // kanban #3835: counted as it arrives, dropped past maxBytes
       return new Response(body, { status: r.status, statusText: r.statusText, headers: r.headers });
     });
-    return Promise.race([asked, late]).finally(() => clearTimeout(timer));
+    return Promise.race([asked, late]).finally(() => { clearTimeout(timer); if (ends) ends.removeEventListener('abort', stop); });
   };
 }
 
@@ -276,12 +279,12 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
   // and read again after it; a failed read is never kept, so a seat is asked again at once
   const keptFor = LOBBY_KEPT.get(fetcher) || new Map(); LOBBY_KEPT.set(fetcher, keptFor);
   const answer = (status, text) => ({ ok: status >= 200 && status < 300, status, json: async () => JSON.parse(text), text: async () => text });
-  const ask = async (url) => {
+  const ask = async (url, opts) => {
     const k = keptFor.get(url);
     // only a seat's listing is kept: every other ask (a round's contract, binary) goes through as before
-    if (!(rereadMs > 0) || !/\/rounds\?/.test(String(url))) return asked(url);
+    if (!(rereadMs > 0) || !/\/rounds\?/.test(String(url))) return asked(url, opts);
     if (k && Date.now() - k.at < rereadMs) return answer(k.status, k.text);
-    const r = await asked(url);
+    const r = await asked(url, opts);
     if (!r || !r.ok) return r;
     const text = await r.text();
     keptFor.set(url, { at: Date.now(), status: r.status, text });

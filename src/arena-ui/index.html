@@ -8229,30 +8229,41 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const own = roundSeats(x.roundIdHex), all = [...new Set(x.nodes.concat(own).map((n) => String(n).replace(/\/+$/, '')))];
             // A DEADLINE PER SEAT (kanban #3352, audit client a6-1-3): one seat that took the POST and never answered held the press for good - the
             // honest seat's 200 was never read and the order never marked cancelled; each seat now has 15 s, its answer's body read inside them
+            const end = new AbortController(), endIn = (ms) => setTimeout(() => end.abort(new DOMException('The operation timed out.', 'TimeoutError')), ms), limits = [endIn(made ? 5000 : 15000)];
             // A CANCEL A BATCH ALREADY CARRIES IS DONE (kanban #3276): the seats answer 409 "that cancel is already carried by batch N" to a
             // second tap - the order is cancelled, not refused
             const cancelTaken = (r) => (r.status >= 200 && r.status < 300) || (r.status === 409 && /already carried by batch/.test(String(r.why || '')));
-            const seats = await Promise.all(all.map((n) => fetch(String(n).replace(/\/+$/, '') + '/cancel?entry=' + entryIdHex, { method: 'POST', body: sig, signal: AbortSignal.timeout(made ? 5000 : 15000) })
-              .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message }))));
+            const posts = all.map((n) => fetch(String(n).replace(/\/+$/, '') + '/cancel?entry=' + entryIdHex, { method: 'POST', body: sig, signal: end.signal })
+              .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message })));
             // NOT ON ONE SEAT'S WORD (kanban #3880, audit r40-client-93): any one 2xx marked the order cancelled for good, so a seat that
             // answered 200 and kept nothing while the book seats were busy (503) or slow left the order resting - and filling - in every honest
             // seat's book. The cancel stands only when two hosts of the round took it (one when all its seats sit on one host; one host is
             // one vote, as the round result read counts them); otherwise the order stays open and a second tap posts it again (a seat that
             // already holds it answers the #3276 409, which counts)
             const hostKey = (n) => { try { const u = new URL(String(n).trim()); if (u.hostname) return u.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return String(n).replace(/\/+$/, ''); };
-            const hosts = new Set(x.nodes.map(hostKey)), listed = seats.filter((r) => x.nodes.some((n) => String(n).replace(/\/+$/, '') === r.node)), took = new Set(listed.filter(cancelTaken).map((r) => hostKey(r.node)));
+            const hosts = new Set(x.nodes.map(hostKey));
             // TWO ADDRESSES ON A ONE-HOST LIST (kanban #4157, audit #4138 q90-page-gossip-2; the rule #3829 uses for reveals): the live seats
             // share one tunnel host and differ by path, so the bar above was 1 and one seat path's 200 against four 503s cancelled the order
             const addrKey = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
-            const addrs = new Set(x.nodes.map(addrKey)), tookAddrs = new Set(listed.filter(cancelTaken).map((r) => addrKey(r.node)));
+            const addrs = new Set(x.nodes.map(addrKey));
             // A MAJORITY OF THE ROUND'S SEATS, NOT TWO (kanban #4272, audit #4138 q92-collusion-client-3): two colluding seats of seven, each on its
             // own host, answered 200 and kept nothing while the five book seats were busy - the bar of two marked the order cancelled for good and
             // it filled in every honest book. The cancel stands when more than half of the round's hosts took it (on a one-host list, more than
             // half of its addresses); otherwise the order stays open and the next tap posts it again
             // MORE THAN HALF OF THE SEATS THAT RUN THE ROUND (kanban #6086): on a list with other seats in it the bar above was out of reach. For an order taken back
             // (`made`) f + 1 seats of the round that hold no such entry are enough too: the others are too few to trade it; so is a list of which every seat says so
-            const S = seatsOf(x.roundIdHex), at = (f) => new Set(seats.filter(f).map((r) => S.of(r.node)).filter(Boolean)).size;
-            const ok = (took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2)) || (S.n > 0 && at(cancelTaken) > S.n / 2) || (!!made && S.n > 0 && at((r) => r.status === 404) >= ARENACLIENT.orderPlacedSeats(S.n)) || (!!made && seats.length > 0 && seats.every((r) => r.status === 404));
+            const S = seatsOf(x.roundIdHex), at = (seats, f) => new Set(seats.filter(f).map((r) => S.of(r.node)).filter(Boolean)).size;
+            const stands = (seats) => {
+              const taken = seats.filter((r) => cancelTaken(r) && x.nodes.some((n) => String(n).replace(/\/+$/, '') === r.node)), took = new Set(taken.map((r) => hostKey(r.node))), tookAddrs = new Set(taken.map((r) => addrKey(r.node)));
+              return (took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2)) || (S.n > 0 && at(seats, cancelTaken) > S.n / 2);
+            };
+            // ANSWERED ONCE THAT MAJORITY TOOK IT: no later answer undoes it, so a seat that hangs does not hold the press for its 15 s; the other posts
+            // go on for 3 s, then they are ended: each holds one of the six connections a browser opens to the seats' host, and the next cancel needs them.
+            // Short of a majority every seat is waited for, and always for an order taken back: a seat's "no such entry" counts there
+            let seats = [];
+            await new Promise((enough) => { Promise.all(posts.map(async (post) => { const r = await post; seats = [...seats, r]; if (!made && stands(seats)) enough(); })).then(() => { limits.forEach(clearTimeout); enough(); }); });
+            const ok = stands(seats) || (!!made && S.n > 0 && at(seats, (r) => r.status === 404) >= ARENACLIENT.orderPlacedSeats(S.n)) || (!!made && seats.length > 0 && seats.every((r) => r.status === 404));
+            if (ok) limits.push(endIn(3000));
             if (ok && x !== made) { x.order.cancelled = true; rememberPick(x); }
             return { ok, seats };
           },
@@ -8275,17 +8286,24 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, key, id));
             const body = JSON.stringify({ entry: entryIdHex, outcome, price: String(price), sharesMsat: String(sharesMsat), nonce: String(nonce), signature: ARENACLIENT.toHex(sig) });
             const own = roundSeats(x.roundIdHex), all = [...new Set(x.nodes.concat(own).map((n) => String(n).replace(/\/+$/, '')))];
-            const seats = await Promise.all(all.map((n) => fetch(String(n).replace(/\/+$/, '') + '/sell?round=' + x.roundIdHex, { method: 'POST', body, signal: AbortSignal.timeout(15000) })   // kanban #3352
-              .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message }))));
+            const end = new AbortController(), endIn = (ms) => setTimeout(() => end.abort(new DOMException('The operation timed out.', 'TimeoutError')), ms), limits = [endIn(15000)];
+            const posts = all.map((n) => fetch(String(n).replace(/\/+$/, '') + '/sell?round=' + x.roundIdHex, { method: 'POST', body, signal: end.signal })   // kanban #3352
+              .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message })));
             // NOT ON ONE SEAT'S WORD (kanban #4161, audit #4138 q90-page-gossip-1, the gap #3880 left): one seat answering 200 and keeping nothing
             // while the book seats answered 503 recorded the sell as resting - its shares counted as offered, the ask in no honest book. The
             // cancel's bar (#3880, #4157): two hosts of the round took it, and on a one-host list two of its addresses
             const hostKey = (n) => { try { const u = new URL(String(n).trim()); if (u.hostname) return u.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return String(n).replace(/\/+$/, ''); };
             const addrKey = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
-            const yes = (r) => r.status >= 200 && r.status < 300, taken = seats.filter((r) => yes(r) && x.nodes.some((n) => String(n).replace(/\/+$/, '') === r.node)), S = seatsOf(x.roundIdHex);
-            const hosts = new Set(x.nodes.map(hostKey)), took = new Set(taken.map((r) => hostKey(r.node)));
-            const addrs = new Set(x.nodes.map(addrKey)), tookAddrs = new Set(taken.map((r) => addrKey(r.node)));
-            const ok = took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2) || (S.n > 0 && new Set(seats.filter(yes).map((r) => S.of(r.node)).filter(Boolean)).size > S.n / 2);   // kanban #4272: a majority, as the cancel; #6086: of the round's own seats
+            const hosts = new Set(x.nodes.map(hostKey)), addrs = new Set(x.nodes.map(addrKey)), S = seatsOf(x.roundIdHex), yes = (r) => r.status >= 200 && r.status < 300;
+            const stands = (seats) => {
+              const taken = seats.filter((r) => yes(r) && x.nodes.some((n) => String(n).replace(/\/+$/, '') === r.node)), took = new Set(taken.map((r) => hostKey(r.node))), tookAddrs = new Set(taken.map((r) => addrKey(r.node)));
+              return (took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2)) || (S.n > 0 && new Set(seats.filter(yes).map((r) => S.of(r.node)).filter(Boolean)).size > S.n / 2);   // kanban #4272: a majority, as the cancel; #6086: of the round's own seats
+            };
+            // answered once that majority took it, as the cancel
+            let seats = [];
+            await new Promise((enough) => { Promise.all(posts.map(async (post) => { const r = await post; seats = [...seats, r]; if (stands(seats)) enough(); })).then(() => { limits.forEach(clearTimeout); enough(); }); });
+            const ok = stands(seats);
+            if (ok) limits.push(endIn(3000));
             const sellIdHex = ARENACLIENT.toHex(id);
             if (ok) { x.order.sells = [...(x.order.sells || []), { id: sellIdHex, outcome, price: String(price), sharesMsat: String(sharesMsat), atMs: Date.now() }]; rememberPick(x); }
             return { ok, seats, id: sellIdHex };
@@ -11865,9 +11883,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (window.ARENA_FED_TRIED || window.ARENA_FED_EARLY || !nodes || !nodes.length) return;
         window.ARENA_FED_EARLY = true;
         const GAMES_SCREEN_COMMITTEE_MS = 60000;   // kanban #4708
-        for (const node of nodes.slice(0, 3)) {
+        const asked = nodes.slice(0, 3);
+        for (const node of asked) {
           try {
-            const rows = await (await fetch(node.replace(/\/+$/, '') + '/rounds?next=2', { cache: 'no-store' })).json();
+            // 10 s, then the next seat; the last one has no limit, so a link slower than that still gets its list
+            const rows = await (await fetch(node.replace(/\/+$/, '') + '/rounds?next=2', { cache: 'no-store', signal: node === asked[asked.length - 1] ? undefined : AbortSignal.timeout(10000) })).json();
             // A ROUND THE SEATS ARE ASSIGNED TO, and the next one if a contract does not read here (measured, the first
             // paying row listed was a dead grid's - no signer nodes, a contract this page cannot read - and nothing was checked)
             // AND THE NEWEST CENSUS FIRST: the round with the latest committee time - a v2 round's census names
@@ -11875,18 +11895,21 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             // THE NEWEST PROTOCOL FIRST (measured 2026-10-13 ~20:10Z: the newest committee was a v1 Tick Tock round, whose
             // census the page checks counts federation A's 7 only - a v2 round's counts both federations' 14): up to 6 candidates read,
             // the highest protocol version taken, the newest committee among those
-            const read = [];
             // A ROUND WITH ITS COMMITTEE DRAWN (playtest 2026-10-20 05:02Z, the owner: the balance popup said "Not checked yet" for 337ae01a): from
             // protocol 2 a contract no longer names its draw, so every round's signerNodes is 0 and this filter found no round at all - the
             // federations' records were never checked from the games screen
-            for (const r of (rows.rounds || []).filter((x) => !x.free && x.phase === 'open' && (Number(x.signerNodes) > 0 || (x.committee && x.committee.drawn))
+            const listed = (rows.rounds || []).filter((x) => !x.free && x.phase === 'open' && (Number(x.signerNodes) > 0 || (x.committee && x.committee.drawn))
                 && Number(x.startTimeMs || 0) > Date.now() - 300000)
-              .sort((x, y) => Number(x.startTimeMs || 0) - Number(y.startTimeMs || 0)).slice(0, 8)) {
+              .sort((x, y) => Number(x.startTimeMs || 0) - Number(y.startTimeMs || 0)).slice(0, 8);
+            const readOne = async (r) => {
               try {
                 const got = await ARENACLIENT.fetchRound(r.id, nodes);
-                if (got && got.contract && ARENACLIENT.roundLocks(got.contract)) read.push({ r, c: got.contract });
-              } catch (e) { console.log('[arena] federation records from the games screen, round ' + r.id.slice(0, 8) + ': ' + (e && e.message ? e.message : e)); }
-            }
+                return got && got.contract && ARENACLIENT.roundLocks(got.contract) ? { r, c: got.contract } : null;
+              } catch (e) { console.log('[arena] federation records from the games screen, round ' + r.id.slice(0, 8) + ': ' + (e && e.message ? e.message : e)); return null; }
+            };
+            // four at a time: a browser opens six connections to the seats' host, and the games screen asks there too
+            const read = [];
+            for (let at = 0; at < listed.length; at += 4) read.push(...(await Promise.all(listed.slice(at, at + 4).map(readOne))).filter(Boolean));
             // THE ROUNDS BEING PLAYED NOW FIRST (kanban #631, measured 2026-10-26 00:3xZ: the newest committee time was a dead 10-25 grid's, posted
             // on a branch the chain left, whose committee no client can build - "no beacon" - while the 10-26 rounds starting every 90 s drew
             // fine; three dead rounds were tried and the Federations tab said "Not checked yet"): the highest protocol, then the soonest start

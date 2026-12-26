@@ -11,6 +11,7 @@
 // Kept per census and committee time: every round of a series shares them, so a series' second join asks nothing new.
 import { verifySeating, seatingLater, seatingStanding } from '../../arena-protocol/src/seating.js';
 import { slotsForRole } from '../../arena-protocol/src/sortition.js';
+import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { committeeFromChain, absenceFromChain, censusKeyRecordFromEvidence, censusKeyRecordDueFromItem, evidenceNamesCensusKey } from '../../arena-protocol/src/client-committee.js';
 import { dropsAbsent } from '../../arena-protocol/src/presence.js';
 import { blockHashOf, TESTNET4_ANCHOR_HEIGHT } from '../../arena-protocol/src/chain.js';
@@ -29,7 +30,7 @@ import { agreedChain, agreedChainKey, httpProvider, headerSources, keepAgreedCha
 import { fetchRound } from './join.js';
 import { explorerAgrees } from './explorer-check.js';
 import { chainAnchorsFor } from './directory.js';
-import { readWithOneRetry } from './reread.js';
+import { readWithOneRetry, READ_MS } from './reread.js';
 import { noteAdverts } from './seat-identity.js';
 import { bytesUpTo } from './reread.js';   // kanban #2740 reader, moved there for join.js fetchRound (kanban #3848)
 // A SEAT'S ANSWER IS READ UP TO A BOUND (kanban #2740, #1489 r6-census-1): GET /census, /committee and /seating were read whole (json, arrayBuffer,
@@ -39,7 +40,7 @@ const CENSUS_ANSWER_MAX = 4 * 1024 * 1024, COMMITTEE_ANSWER_MAX = 64 * 1024;
 export const SEATING_ANSWER_MAX = 256 * 1024;
 // the reader itself now lives in reread.js, shared with join.js fetchRound (kanban #3848)
 // a test's stand-in answer with no stream and no arrayBuffer is read by its own json()/text()
-const jsonUpTo = async (r, max) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.json === 'function' ? r.json() : JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max))));
+const jsonUpTo = async (r, max, onBytes) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.json === 'function' ? r.json() : JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max, onBytes))));
 const textUpTo = async (r, max) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.text === 'function' ? r.text() : new TextDecoder().decode(await bytesUpTo(r, max)));
 
 /**
@@ -104,21 +105,43 @@ const baseOf = (u) => String(u).replace(/\/+$/, '');
  * signing member drew it from its own chain. null: no reseat stands - the page's own seating stays.
  * `base` the certified settlement seating (keys), `drawn` this page's settlement draw (keys).
  */
-const RESEAT_ANSWERS = new Map();   // table hex -> { at, answers }: the seats' GET /reseat answers, read again after RESEAT_KEEP_MS
+const RESEAT_ANSWERS = new Map();   // table hex -> { at, nodes, answers }: the seats' GET /reseat answers (a promise), read again after RESEAT_KEEP_MS
 const RESEAT_KEEP_MS = 15000;
 export const forgetReseats = () => RESEAT_ANSWERS.clear();
-export async function earlyReseatOf({ anchorHex, contract, nodes, fetcher = fetch, verify, base, drawn, now = Date.now() }) {
-  if (!Array.isArray(base) || !base.length || !Array.isArray(nodes) || !nodes.length) return null;
+// THE SEATS' ANSWERS, WAITED FOR ONLY WHILE THEY CAN MATTER (kanban #5195: one silent seat held each check of a table SEATING_ASK_MS). A reseat
+// stands on `need` signatures of different seats, one in each answer: once fewer than that are still to come and none names a reseat, none can stand.
+function reseatAnswersOf({ anchorHex, contract, nodes, fetcher, now }) {
   const kept = RESEAT_ANSWERS.get(anchorHex);
-  const answers = kept && now - kept.at < RESEAT_KEEP_MS && kept.nodes === nodes.join() ? kept.answers : await Promise.all(nodes.map(async (u) => {
+  if (kept && now - kept.at < RESEAT_KEEP_MS && kept.nodes === nodes.join()) return kept.answers;
+  // a silent seat's connection is given back once the answer is known
+  const over = new AbortController(), limit = setTimeout(() => over.abort(), SEATING_ASK_MS);
+  const ask = async (u) => {
     try {
-      const r = await fetcher(`${baseOf(u)}/reseat?table=${anchorHex}`, { signal: AbortSignal.timeout(SEATING_ASK_MS) });
+      const r = await fetcher(`${baseOf(u)}/reseat?table=${anchorHex}`, { signal: over.signal });
       if (!r.ok) return null;
       const j = JSON.parse(new TextDecoder().decode(await bytesUpTo(r, SEATING_ANSWER_MAX)));
       return j && Array.isArray(j.reseats) && typeof j.node === 'string' ? j : null;
     } catch { return null; }
-  }));
-  if (!kept || kept.answers !== answers) { RESEAT_ANSWERS.set(anchorHex, { at: now, nodes: nodes.join(), answers }); if (RESEAT_ANSWERS.size > 64) RESEAT_ANSWERS.delete(RESEAT_ANSWERS.keys().next().value); }
+  };
+  let need = 0;    // a settlement committee of a size with no threshold: every answer is waited for
+  try { need = receiptsNeeded(slotsForRole(contract, 'settlement')); } catch { /* judged by the reader of the answers */ }
+  const answers = new Promise((resolve) => {
+    const got = new Array(nodes.length).fill(null);
+    let left = nodes.length, named = false;
+    nodes.forEach(async (u, i) => {
+      got[i] = await ask(u);
+      left -= 1;
+      if (got[i] && got[i].reseats.length) named = true;
+      if (!left || (!named && left < need)) { resolve(got.slice()); clearTimeout(limit); over.abort(); }
+    });
+  });
+  RESEAT_ANSWERS.set(anchorHex, { at: now, nodes: nodes.join(), answers });
+  if (RESEAT_ANSWERS.size > 64) RESEAT_ANSWERS.delete(RESEAT_ANSWERS.keys().next().value);
+  return answers;
+}
+export async function earlyReseatOf({ anchorHex, contract, nodes, fetcher = fetch, verify, base, drawn, now = Date.now() }) {
+  if (!Array.isArray(base) || !base.length || !Array.isArray(nodes) || !nodes.length) return null;
+  const answers = await reseatAnswersOf({ anchorHex, contract, nodes, fetcher, now });
   // each distinct reseat (by what its members sign) with every signature handed for it. kanban #4653: the digest does not cover the
   // STALLED words the checks read H and the exclusions from, so one seat ahead of the honest ones handing the signed reseat with its
   // words emptied must not shadow theirs - every distinct words list handed for a digest is kept and checked with the pooled signatures
@@ -281,7 +304,7 @@ export const CENSUS_PROVIDERS_TO_LOCK = 2;
  * One provider alone answers { ok: false, lookOnly: true }. Not yet here: §25.1's completeness from BIP158 filters since a census checkpoint
  * (no filter source in the browser yet).
  */
-export async function evidenceFor(roundIdHex, contract, nodes, { fetcher, skip = new Set(), providers = CENSUS_PROVIDERS_TO_LOCK }) {
+export async function evidenceFor(roundIdHex, contract, nodes, { fetcher, skip = new Set(), providers = CENSUS_PROVIDERS_TO_LOCK, order = inRandomOrder }) {
   const key = toHex(contract.censusRoot);
   if (keptCensus.has(key) && !skip.size) return { ok: true, entries: keptCensus.get(key), from: 'kept' };
   // ONE READ OF A CENSUS AT A TIME (kanban #3289, measured on the live page: 56 GET /census in one load, every seat asked by each of four
@@ -290,29 +313,37 @@ export async function evidenceFor(roundIdHex, contract, nodes, { fetcher, skip =
   if (!skip.size && providers === CENSUS_PROVIDERS_TO_LOCK) {
     const going = censusReads.get(key);
     if (going) { const got = await going.catch(() => null); if (got && got.ok) return got; }
-    const read = readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key });
+    const read = readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, order });
     censusReads.set(key, read);
     try { return await read; } finally { if (censusReads.get(key) === read) censusReads.delete(key); }
   }
-  return readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key });
+  return readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, order });
 }
 const censusReads = new Map();    // census root -> the read under way
-async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key }) {
-  // EVERY SEAT ASKED AT ONCE, THE FIRST `providers` DISTINCT ONES THAT HAND A USABLE CENSUS TAKEN (kanban #3010, feedback #348: an RPS tap with 7-9 s on the
-  // timer was "too late"; measured live 2026-11-19 05:42Z, one tap's seat wait was 5.7 s while guardian-2/-3/-4 and fed2-7 answered "signal timed
-  // out" over tn4): the seats were asked one after another, each read allowed READ_MS, so a slow seat early in the list held the tap until it answered.
-  // The set required is unchanged - `providers` distinct seats, each list checked as before; only the order of asking is: all at once, the slow tail
-  // not waited for once enough have answered.
-  const refused = [], got = [], roots = new Set();
-  const asked = [];
-  const ask = async (u) => {
-    const root = String(baseOf(u)).toLowerCase();
+// A FEW SEATS, NOT EVERY ONE (kanban #5985): one more than needed is asked, in random order so the seats share the load, and every CENSUS_HEDGE_MS
+// the seats still answering are looked at. 1.5 s is past a first answer over a cold 300 ms link (four round trips), so a healthy seat is not
+// taken for a silent one. Silent seats among the first asked cost one such wait, two when their replacements are silent too or when all
+// asked are slow alike, and one more for each further seat as slow as those (kanban #3010: a slow seat early in the list held a tap 5.7 s).
+export const CENSUS_HEDGE_MS = 1500;
+const CENSUS_PACE_MIN = 4096;   // fewer bytes than this between two looks is no answer
+const CENSUS_ALL_ASKED_LOOKS = 16;   // 24 s
+const inRandomOrder = (list) => {
+  const a = [...list];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+};
+async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, order }) {
+  const refused = [], got = [];
+  let over = null;          // why nothing more is read
+  const ask = async (u, seat, onBytes) => {
+    const refuse = (why) => { if (!seat.dropped && got.length < providers) refused.push(`${u}: ${why}`); };
     try {
-      const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census?round=${roundIdHex}`);
-      if (!r.ok) { refused.push(`${u}: ${r.status}`); return; }
-      const j = await jsonUpTo(r, CENSUS_ANSWER_MAX);   // kanban #2740: bounded
-      if (!j || !Array.isArray(j.entries)) { refused.push(`${u}: no entries`); return; }
-      if (got.length >= providers || roots.has(root)) return;
+      if (over) throw over;
+      const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census?round=${roundIdHex}`, { signal: seat.stop.signal });
+      if (!r.ok) { refuse(r.status); return; }
+      const j = await jsonUpTo(r, CENSUS_ANSWER_MAX, onBytes);   // kanban #2740: bounded
+      if (!j || !Array.isArray(j.entries)) { refuse('no entries'); return; }
+      if (got.length >= providers || seat.dropped) return;
       // the nodes this seat left out for their protocol version: shown, never counted
       // EACH ITEM'S SHAPE TOO (kanban #4145, audit #4138 q90-page-census-1): one seat's speaks 'x' (or {}) threw in approvalWords for every
       // paying lobby row of that census root and froze the lobby; speaks is a short list of small integers, else the item is dropped
@@ -321,20 +352,59 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
       const tooOld = (Array.isArray(j.tooOld) ? j.tooOld : []).slice(0, 64).filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))
         && (x.speaks === undefined || (Array.isArray(x.speaks) && x.speaks.length <= 64 && x.speaks.every((v) => Number.isSafeInteger(v) && v >= 0 && v < 65536))))
         .map((x) => ({ node: String(x.node), speaks: Array.isArray(x.speaks) ? x.speaks.slice() : [] }));
-      roots.add(root); got.push({ from: u, entries: j.entries, tooOld });
-    } catch (e) { refused.push(`${u}: ${e.message}`); }
+      got.push({ from: u, entries: j.entries, tooOld });
+      return true;
+    } catch (e) { refuse(e.message); }
   };
   const seen = new Set();
-  for (const u of nodes) {
+  const queue = order(nodes.filter((u) => {
     const root = String(baseOf(u)).toLowerCase();
-    if (skip.has(u) || seen.has(root)) continue;
-    seen.add(root); asked.push(ask(u));
-  }
+    return !skip.has(u) && !seen.has(root) && seen.add(root);
+  }));
+  // the seats being read: { u, stop, bytes, whole, began }, `bytes` since the last look, `whole` when asked no later than it, `began` once a byte came
+  const open = new Set();
+  const end = (why) => { over = why; for (const seat of open) seat.stop.abort(why); };
+  // one deadline for the whole read, so a refusal comes no later than when every seat was asked at the start
+  const deadline = setTimeout(() => end(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), READ_MS);
+  let looking = null;
   await new Promise((resolve) => {
-    let left = asked.length;
-    if (!left) return resolve();
-    for (const a of asked) a.then(() => { left--; if (got.length >= providers || left === 0) resolve(); });
+    let fastest = 0, looks = 0, wide = false, unasked = queue.length, tried = [];
+    const askMore = (n, whole) => queue.splice(0, n).map((u) => {
+      const seat = { u, stop: new AbortController(), bytes: 0, whole, began: false };
+      open.add(seat);
+      unasked = Math.max(0, unasked - 1);
+      ask(u, seat, (b) => { seat.began = true; seat.bytes += b; fastest = Math.max(fastest, seat.bytes); }).then((handed) => {
+        open.delete(seat);
+        if (got.length >= providers) return resolve();
+        if (seat.dropped) return;
+        if (!handed) askMore(refused.length, false);   // as many as have failed so far: many refusals reach the last seat in a few turns
+        if (!open.size) resolve();
+      });
+      return seat;
+    });
+    looking = setInterval(() => {
+      // BY PACE, NOT BY TIME ALONE: on a slow link every answer is slow and more of them only slow it further. A seat under half the pace of
+      // the fastest since the last look is slow (at half it, a list the fastest hands within one look is whole in two).
+      const pace = Math.max(CENSUS_PACE_MIN, fastest / 2);
+      let moving = 0;
+      for (const seat of open) { if (!seat.whole || seat.bytes >= pace) moving++; seat.bytes = 0; seat.whole = true; }
+      looks++; fastest = 0;
+      if (got.length + moving < providers) { askMore(wide ? queue.length : providers + 1, true); wide = true; tried = []; return; }
+      if (!queue.length) return;
+      // ALL ALIKE IS A SLOW LINK OR SLOW SEATS, and only another seat tells: each look tries the next one in the place of the last tried, which
+      // was no faster and goes to the end of the queue. So a slow link carries one answer more, not one more each look, and every seat is
+      // asked by CENSUS_ALL_ASKED_LOOKS, with time left to answer before READ_MS. One that sent no byte yet was not seen to be slow, and takes
+      // nothing of the link: it stays, or seats that all need longer than one look to begin would each be given up before they answer.
+      const last = tried.filter((seat) => open.has(seat) && seat.began);
+      const n = looks < CENSUS_ALL_ASKED_LOOKS / 2 ? 1 : Math.max(1, Math.ceil(unasked / Math.max(1, CENSUS_ALL_ASKED_LOOKS - looks)));
+      tried = askMore(n, true);
+      for (const seat of last) { seat.dropped = true; open.delete(seat); queue.push(seat.u); seat.stop.abort(); }
+    }, CENSUS_HEDGE_MS);
+    askMore(providers + 1, true);
+    if (!open.size) resolve();
   });
+  clearInterval(looking); clearTimeout(deadline);
+  end(new Error('enough lists are in'));   // the answers no longer needed leave the link
   if (!got.length) return { ok: false, why: `no node handed over the census: ${refused.join('; ')}` };
   if (got.length >= providers) {
     const byAll = got[0].tooOld.filter((x) => got.every((g) => g.tooOld.some((y) => y.node === x.node)));
@@ -472,45 +542,69 @@ export async function standingKeysFor({ contract, nodes, chain, bond, verify, ge
 // each under ABSENT_ASK_MS and ABSENT_ANSWER_MAX; each distinct claim is checked on its own (its census reads bounded the same way), and the first
 // that stands is taken. A claim that does not stand is named in `refused` and refuses the round only when every seat that answered at all
 // answered a claim and none stood (no seat said "no claim"). A seat that could not be read leaves a claimless answer `partial` (not kept).
+// A SILENT SEAT DOES NOT HOLD THE ROUND (kanban #5195: one of 14 held every committee check ABSENT_ASK_MS): what a majority answered, and the
+// rest within COMPARE_GRACE_MS, is judged first. A claim that stands, or a seat that says "no claim", lets the round through whatever the late
+// seats answer, so that verdict is taken; any other one, a refusal above all, waits for every seat.
 const ABSENT_ASK_MS = 8000, ABSENT_ANSWER_MAX = 4 * 1024 * 1024;
 const within = (p, ms) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`no answer within ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
-async function absenceFor(contract, nodes, { fetcher, headers, firstHeight, entries, bond, verify }) {
+// `whenWhole(absence)`: a claimless answer given before the last seat's, once every seat was read and none brought a claim not checked here.
+export async function absenceFor(contract, nodes, { fetcher, headers, firstHeight, entries, bond, verify, whenWhole = () => {} }) {
   const rootHex = toHex(contract.censusRoot);
   const readJson = (url) => within((async () => {
     const r = await readWithOneRetry(fetcher, url, { signal: AbortSignal.timeout(ABSENT_ASK_MS) });
     return r.ok ? { body: await jsonUpTo(r, ABSENT_ANSWER_MAX) } : { body: null };
   })(), ABSENT_ASK_MS);
-  const said = await Promise.all(nodes.map((u) => readJson(`${baseOf(u)}/absent?root=${rootHex}`).catch(() => null)));
-  const unread = said.some((s) => s === null);
-  const noClaim = said.some((s) => s !== null && !(s.body && Array.isArray(s.body.claims)));
-  const claims = [];    // distinct claims in the nodes' order: { claim, from }
-  const seen = new Set();
-  said.forEach((s, i) => {
-    if (!s || !s.body || !Array.isArray(s.body.claims)) return;
-    let k; try { k = JSON.stringify(s.body); } catch { return; }
-    if (!seen.has(k)) { seen.add(k); claims.push({ claim: s.body, from: nodes[i] }); }
-  });
-  if (!claims.length) return { ok: true, absent: [], ...(unread ? { partial: true } : {}) };
-  const refused = [];
+  const said = new Array(nodes.length).fill(undefined);    // undefined: not answered yet; null: could not be read
+  const asked = nodes.map(async (u, i) => { said[i] = await readJson(`${baseOf(u)}/absent?root=${rootHex}`).catch(() => null); });
+  const isClaim = (s) => !!(s && s.body && Array.isArray(s.body.claims));
+  const seen = new Set(), refused = [];
   let last = null;
-  for (const { claim, from } of claims) {
-    const order = [from, ...nodes.filter((x) => x !== from)];
-    const evidence = new Map();
-    await Promise.all(Object.keys(claim.contracts || {}).slice(0, 64).map(async (rid) => {
-      for (const u of order) {
-        try { const j = (await readJson(`${baseOf(u)}/census?round=${rid}`)).body; if (j && Array.isArray(j.entries)) { evidence.set(rid, j.entries); return; } } catch { /* the next */ }
-      }
-    }));
-    let r;
-    try { r = absenceFromChain({ contract, claim, evidenceOf: (rid) => evidence.get(rid) || [], headers, firstHeight, bond, verify, entries }); }
-    catch (e) { r = { ok: false, why: `its claim cannot be checked: ${e && e.message ? e.message : String(e)}` }; }
-    if (r.ok) return { ...r, from, refused };
-    refused.push({ node: from, why: `its absent claim: ${r.why}` });
-    last = { ...r, from };
+  for (const enough of [majorityThenGrace(asked, COMPARE_GRACE_MS), Promise.all(asked)]) {
+    await enough;
+    const now = said.slice();    // answers that come while the claims are checked are judged in the next turn
+    const claims = [];    // distinct claims in the nodes' order: { claim, from }
+    now.forEach((s, i) => {
+      if (!isClaim(s)) return;
+      let k; try { k = JSON.stringify(s.body); } catch { return; }
+      if (!seen.has(k)) { seen.add(k); claims.push({ claim: s.body, from: nodes[i] }); }
+    });
+    for (const { claim, from } of claims) {
+      const order = [from, ...nodes.filter((x) => x !== from)];
+      const evidence = new Map();
+      await Promise.all(Object.keys(claim.contracts || {}).slice(0, 64).map(async (rid) => {
+        for (const u of order) {
+          try { const j = (await readJson(`${baseOf(u)}/census?round=${rid}`)).body; if (j && Array.isArray(j.entries)) { evidence.set(rid, j.entries); return; } } catch { /* the next */ }
+        }
+      }));
+      let r;
+      try { r = absenceFromChain({ contract, claim, evidenceOf: (rid) => evidence.get(rid) || [], headers, firstHeight, bond, verify, entries }); }
+      catch (e) { r = { ok: false, why: `its claim cannot be checked: ${e && e.message ? e.message : String(e)}` }; }
+      if (r.ok) return { ...r, from, refused };
+      refused.push({ node: from, why: `its absent claim: ${r.why}` });
+      last = { ...r, from };
+    }
+    // no claim stood: a seat that said it holds none is believed over the seats whose claims fail; with none such the round is refused
+    if (now.some((s) => s && !isClaim(s))) {
+      const absence = { ok: true, absent: [], refused };
+      if (now.every(Boolean)) return absence;
+      Promise.all(asked).then(() => { if (said.every((s) => s && (!isClaim(s) || seen.has(JSON.stringify(s.body))))) whenWhole(absence); }).catch(() => {});
+      return { ...absence, partial: true };
+    }
   }
-  // no claim stood: a seat that said it holds none is believed over the seats whose claims fail; with none such the round is refused
-  if (noClaim) return { ok: true, absent: [], refused, ...(unread ? { partial: true } : {}) };
+  if (!last) return { ok: true, absent: [], partial: true };    // no seat could be read
   return { ...last, refused };
+}
+/**
+ * absenceFor, asked once per census root: an answer every seat was read for is kept, also when the last seat came after the verdict (else one
+ * seat slower than the grace had every seat asked again at each committee check). What was refused is said by the check that asked.
+ */
+export async function keptAbsenceFor(contract, nodes, opts) {
+  const rootHex = toHex(contract.censusRoot), kept = keptAbsence.get(rootHex);
+  if (kept) return { ...kept, refused: [] };
+  const keep = (a) => { if (a.from || !keptAbsence.has(rootHex)) keptAbsence.set(rootHex, a); };    // "no claim" never in the place of one that stood
+  const absence = await absenceFor(contract, nodes, { ...opts, whenWhole: keep });
+  if (absence.ok && !absence.partial) keep(absence);    // kanban #4642: a claimless answer short of a seat's read is not kept
+  return absence;
 }
 
 /**
@@ -518,7 +612,8 @@ async function absenceFor(contract, nodes, { fetcher, headers, firstHeight, entr
  * Answers { ok, committees: { game, settlement }, beacon, census, headers: { from, agreed, firstHeight, count }, seats: [{ node,
  * agrees, why }] } or { ok: false, why }. `compare: false` skips asking the nodes' /committee.
  */
-// `anchorAt` ({ hash, height }) is for a test's own chain only: a page never passes it, and takes the network's compiled-in one.
+// `anchorAt` ({ hash, height }) is for a test's own chain only: a page never passes it, and takes the network's compiled-in one. `order` likewise:
+// a test fixes which seats are asked for the census first.
 // A SEATING CERTIFICATE CHECKED ONCE (kanban #1391, the owner 2026-11-09 "Make sure it is everything fast"; profiled on live UI 604: 2.1 s of every minute of an
 // RPS page went to verifySeating - every seat hands the same table certificate, for every round of the table): its answer kept under everything it was
 // checked with - the certificate, the round, the role, the drawn keys, the slots
@@ -540,7 +635,7 @@ export function joinVersionRefusal(contract, entries) {
 }
 
 export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = fetch, least = 2, compare = true, nowMs = Date.now(),
-  roles = ['game', 'settlement'], anchorAt = null, explorer = null, genesis = null } = {}) {
+  roles = ['game', 'settlement'], anchorAt = null, explorer = null, genesis = null, order } = {}) {
   if (!Array.isArray(nodes) || !nodes.length) return { ok: false, why: 'no node to ask for the chain and the census' };
   if (!curve || typeof curve.bondTweakPoint !== 'function' || typeof curve.bondCombine !== 'function' || typeof curve.verify !== 'function')
     return { ok: false, why: 'this page brings no curve to rebuild the bonds with' };
@@ -555,7 +650,7 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
   const g = BOND_TERMS[network];
   if (!g) return { ok: false, why: `this client carries no bond terms for ${network}` };
   const t0 = Date.now();
-  let [chain, evidence] = await Promise.all([chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer }), evidenceFor(roundIdHex, contract, nodes, { fetcher })]);
+  let [chain, evidence] = await Promise.all([chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer }), evidenceFor(roundIdHex, contract, nodes, { fetcher, order })]);
   if (!chain.ok) {
     // A CENSUS THAT DOES NOT STAND OUTSIDE THE NETWORK IS OBJECTED (§5A.4): handed to every seat, each checks it on its
     // own chain against the same explorer; upheld, the round takes no new entry there - so other clients refuse it too
@@ -620,7 +715,7 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
       if (bad.length && bad.length < providers.length) faulty = bad;
     }
     for (const n of faulty) skip.add(n);
-    evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip });
+    evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip, order });
   }
   if (!got.ok) return { ...got, censusRefused };
   // A ROUND WRITTEN BELOW THE VERSION IN FORCE AT ITS CENSUS HEIGHT IS NOT JOINED (kanban #4189, ruling #4393 2): the seats refuse it as a new
@@ -638,14 +733,9 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
   // on that draw. A wrong proof refuses the round. No claim at any node: nothing named, nothing to check - an omission without a claim
   // is a root no honest seat serves.
   if (dropsAbsent(contract)) {
-    const rootHex = toHex(contract.censusRoot);
-    let absence = keptAbsence.get(rootHex);
-    if (!absence) {
-      absence = await absenceFor(contract, nodes, { fetcher, headers: chain.chain.headers, firstHeight: chain.firstHeight, entries: got.checkedCensus ? got.checkedCensus.entries : [],
-        bond: bondRead, verify: curve.verify });
-      if (absence.ok && !absence.partial) keptAbsence.set(rootHex, absence);    // kanban #4642: a claimless answer short of a seat's read is not kept
-      for (const x of absence.refused || []) censusRefused.push(x);
-    }
+    const absence = await keptAbsenceFor(contract, nodes, { fetcher, headers: chain.chain.headers, firstHeight: chain.firstHeight, entries: got.checkedCensus ? got.checkedCensus.entries : [],
+      bond: bondRead, verify: curve.verify });
+    for (const x of absence.refused || []) censusRefused.push(x);
     if (!absence.ok) return { ok: false, why: `the round's census leaves out a node without proof: ${absence.why}`, absentRefused: absence };
     got.absent = absence.absent;
     if (absence.stalled) got.stalled = absence.stalled;
