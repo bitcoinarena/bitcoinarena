@@ -68,6 +68,11 @@ export const DUTY_EMERGENCY_COMMITTEE_LEAD_MS = 2 * HOUR;
 export const DUTY_SEED_WAIT_MS = 140 * 60000;
 export const DUTY_BEACON_DEPTH = 6;
 export const DUTY_EMERGENCY_MAX = 3;
+// WHAT A NODE PAYS FOR AT MOST FOR ONE DAY (kanban #7678): DUTY_EMERGENCY_MAX counts live grids, so that dead ones do not keep a good one away - but with
+// each one dying the next went out at the next pass, all day. So its own emergency and upgrade grids of a day are counted too, dead and refused ones
+// included, and after one that died the next waits. 2026-10-27, the worst day so far, needed a fourth
+export const DUTY_DAY_PAID_MAX = 6;
+export const DUTY_AFTER_DEATH_MS = 30 * 60000;
 export const DUTY_REPOST_EVERY_MS = 10 * 60000;
 export const DUTY_BUMP_WITHIN_MS = 3 * HOUR;
 // HOW LONG THE SEATS MAY TAKE TO DRAW once the beacon is deep and the series posted, before an undrawn posting counts as dead
@@ -412,6 +417,13 @@ export const GRID = Object.freeze({ PRIMARY: 0, BACKUP: 1, EMERGENCY: 2 });
 export function dayGrid(grids) {
   const at = (g) => (Number.isInteger(g.height) ? g.height : Infinity);
   return [...(grids || [])].sort((a, b) => a.kind - b.kind || (at(a) === at(b) ? 0 : at(a) - at(b)))[0] || null;
+}
+
+/** May this node pay for one more emergency or upgrade grid of a day: `kept` its own of that day, [{ diedAtMs | null }] -> null, or { limit, why }. */
+export function paidStop(kept, nowMs) {
+  if (kept.length >= DUTY_DAY_PAID_MAX) return { limit: true, why: `this node paid for ${kept.length} emergency and upgrade grids of the day already, the most it does` };
+  const untilMs = Math.max(0, ...kept.map((k) => Number(k.diedAtMs) || 0)) + DUTY_AFTER_DEATH_MS;
+  return nowMs < untilMs ? { limit: false, why: `until ${new Date(untilMs).toISOString()}: its last grid of the day died` } : null;
 }
 
 /** A day's state from its postings' verdicts: drawable when one is, dead when every one is (or there is none), else pending. */
