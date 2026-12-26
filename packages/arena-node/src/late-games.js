@@ -7,9 +7,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { hostedPlugins } from './plugins.js';
+import { hostOneMore } from './plugins.js';
 import { loadLate, registrationFromPackage, seatTitleAt } from './plugin-package.js';
-import { sandboxChecked } from './core-sandbox.js';
+import { sandboxChecked, endCoreProcesses } from './core-sandbox.js';
 import { coreRulesOf } from './plugin-trial.js';
 import { verifyEd25519 } from './ed25519.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -52,7 +52,9 @@ export function checkApart(job, { spawn = checkThread } = {}) {
 }
 
 if (!isMainThread && workerData && workerData.arenaLateGame) {
-  checkLate(workerData.arenaLateGame).then((m) => parentPort.postMessage(m), (e) => parentPort.postMessage({ ok: false, why: e.message }));
+  // its core processes end before it does: left to die with the thread, each stays a dead process of the node's (kanban #6772)
+  const answer = (m) => { endCoreProcesses(); parentPort.postMessage(m); };
+  checkLate(workerData.arenaLateGame).then(answer, (e) => answer({ ok: false, why: e.message }));
 }
 
 /**
@@ -82,9 +84,7 @@ export function lateGames({ hosted, installed = [], verify, check = checkApart, 
   const host = (registration) => {
     const id = toHex(gameIdOf(registration.manifest));
     if (hosted.has(id)) return { ok: true };   // taken meanwhile: an update or the owner
-    const game = hostedPlugins([registration], { verify, donors: [...hosted.values()], log: () => {}, load: () => {} }).get(id);
-    hosted.set(id, game);
-    onHosted(game);
+    onHosted(hostOneMore(hosted, registration, { verify, log: () => {}, load: () => {} }));
     return { ok: true };
   };
   const fromDisk = ({ id, dir, name, why, lingering }) => {

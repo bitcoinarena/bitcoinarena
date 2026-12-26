@@ -24,8 +24,7 @@ import { createHash } from 'node:crypto';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { verifyEd25519 } from './ed25519.js';
 import { gameInfoStands, gameInfoJson } from '../../arena-protocol/src/game-info.js';
-import { sandboxFor, sandboxChecked } from './core-sandbox.js';
-import { timeError } from './out-of-time.js';
+import { sandboxFor, sandboxChecked, timeError } from './core-sandbox.js';
 
 const sleepNow = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
@@ -73,6 +72,7 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
   if (registrations.length && !out.size) throw new Error(`no game this node can host: ${refused.join('; ')}`);
   Object.defineProperty(out, 'refused', { value: Object.freeze(refused) });
   Object.defineProperty(out, 'late', { value: Object.freeze(lateOnes()) });
+  Object.defineProperty(out, 'handed', { value: Object.freeze([...registrations]) });
   return out;
   // A HOSTED CLIENT'S ASSETS (kanban #3975, spec §25B.3): a registration's `assets` ([{ url, type, hash? }], a file: URL each) read and hashed
   // here, and every asset its clients name ("/asset/<hash>", plugin-check.js assetRefsOf) must be one of them: a node hosts a game only with all.
@@ -162,6 +162,17 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
       info: (() => { if (!p.info) return null; const i = gameInfoStands(p.info, { gameId: stands.gameId, manifest: p.manifest, verify });
         return i.ok ? Object.freeze({ ...gameInfoJson(p.info) }) : null; })() }));
   }
+}
+
+/**
+ * ONE MORE GAME for the map a node serves from, checked as a start checks it, against the same donors and parents: what the node hosts and
+ * every registration its start was handed, hosted or not (kanban #7586). Answers its entry, or throws the refusal.
+ */
+export function hostOneMore(hosted, registration, opts = {}) {
+  const id = toHex(gameIdOf(registration.manifest));
+  const entry = hostedPlugins([registration], { ...opts, donors: [...hosted.values(), ...(hosted.handed || [])] }).get(id);
+  hosted.set(id, entry);
+  return entry;
 }
 
 /**

@@ -9,14 +9,13 @@
 // 256 MB of kept arrays, accepted). Now it runs exactly as the seat would run it once installed: core-sandbox.js loadCore from
 // the package's bytes (its own worker thread, heap limits, the 64 MB array budget, the RSS backstop, no Date or Math.random),
 // and the whole trial - load, loadCore's own meta ask (kanban #1719) and every call - has ONE deadline, TRIAL_MS, inside a core ask's ASK_MS. The thread is ended after.
-import { loadCore, lingeringCores, ASK_MS, ARRAY_BUDGET, SINGLE_ENTRY } from './core-sandbox.js';
+import { loadCore, lingeringCores, timeError, ASK_MS, ARRAY_BUDGET, SINGLE_ENTRY } from './core-sandbox.js';
 import { RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 // THE TRIAL RUNS THE VERSION-40 BOUNDS (kanban #4453, ruling #4445 item 3, #4446 (b)): a core of a manifest that requires protocol 40 or later is
 // tried as the seat runs it - the per-call allocation count and the engine's errors replaced - so a version-40 game that does not fit is never hosted
 export const coreRulesOf = (manifest) => (Number(manifest && manifest.requiredProtocolVersion) >= TWO_ZERO_VERSION ? { v40: true } : {});
 import { randomBytes } from 'node:crypto';
-import { timeError } from './out-of-time.js';
 
 const VERDICTS = new Set(['WIN', 'DRAW', 'LOSS']);
 /** The whole trial, load included: inside ASK_MS, with room for the checks before it and the thread's end after. */

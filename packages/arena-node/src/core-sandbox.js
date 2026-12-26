@@ -38,7 +38,10 @@ import { fileURLToPath } from 'node:url';
 import { coreTree, coreRelPath, coreBytesHashHex } from './core-hash.js';
 import { instrumentCore, coreBudget } from './core-depth.js';
 import { compileApart } from './core-compile-apart.js';
-import { timeError } from './out-of-time.js';
+
+// A VERDICT THAT ONLY RAN OUT OF TIME is marked where a deadline, the machine's signal or a lingering trial thread is seen, and the
+// mark travels as data (kanban #7586): a core and a manifest write the text of a refusal, so no text is read for it.
+export const timeError = (message, outOfTime = true) => Object.assign(new Error(message), { outOfTime });
 
 /** The longest a replay may run: a whole replay of the longest run (10800 ticks) is a few seconds; this is the ceiling. kanban #5405:
  *  ARENA_CALL_MS sets it for a test (a rule switch: regtest and devnet only), so a spinning core is ended in seconds, not two minutes. */

@@ -113,7 +113,7 @@ import { publicationFee, publisherPayoutMsat } from '../../arena-protocol/src/pu
 import { seriesRoundIdOf, stakePointIsTheHandouts, entryId as idOfEntry } from '../../arena-protocol/src/contracts.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { readAdvertUpdate } from '../../arena-protocol/src/advert-update.js';
-import { createAdvertSelf, firstCheckDelayMs } from './advert-self.js';
+import { createAdvertSelf, firstCheckDelayMs, gamesToName } from './advert-self.js';
 import { createUpdateNow } from './reach-update-now.js';   // kanban #4081
 import { paysBondMarker } from '../../arena-protocol/src/chain.js';
 import { createServer, request as httpRequest } from 'node:http';
@@ -390,7 +390,7 @@ import { SIGNED_POSTING_BYTES, decodeTranscriptPosting, splitSignedPosting } fro
 import { carriesName } from './published-transcript.js';
 import { decodeTranscript, checkTranscript, transcriptHash as hashOfTranscriptObj } from '../../arena-protocol/src/transcript.js';   // the relay door's check (kanban #1532, #2242)
 import { federationIsBonded } from '../../arena-protocol/src/federation.js';
-import { hostedPlugins, pluginForRound, advertisedAppsCheck, payoutRuleOfRound, runLengthFitsAsync, noteRunLength, setDayLevelSource } from './plugins.js';
+import { hostedPlugins, hostOneMore, pluginForRound, advertisedAppsCheck, payoutRuleOfRound, runLengthFitsAsync, noteRunLength, setDayLevelSource } from './plugins.js';
 import { lateGames, askAgain, updateRefusals } from './late-games.js';
 import { gameMarkets, gameMarketSweep, heldOutcomes, gameVoidOf, gameEvidenceOf, attestedTable, marketFinalityOf, marketStateOf, marketDeadlineOf, VALUE_HELD_OUTCOME, DEADLINE_VOID_GRACE_MS } from './game-market.js';
 import { isHeadToHead, marketOfRound, isGameMarket, isScalar, isDrawnAttest } from '../../arena-protocol/src/manifest.js';
@@ -2261,9 +2261,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
     // a package this seat cannot host is refused, never thrown out of an autoUpdate sweep (kanban #1814)
     let entry;
-    // kanban #3371: a package's empty configs take the objects the seat already hosts for the same core and config
-    try { entry = hostedPlugins([reg], { donors: [...hosted.values()] }).get(game); } catch (e) { return { ok: false, status: 422, why: `kept, but it cannot be hosted: ${e.message}` }; }
-    hosted.set(game, entry);
+    // kanban #3371: a package's empty configs take the objects the seat was handed for the same core and config, hosted or not (#7586)
+    try { entry = hostOneMore(hosted, reg); } catch (e) { return { ok: false, status: 422, why: `kept, but it cannot be hosted: ${e.message}` }; }
     noteNextblockGames(new Map([[game, entry]]));   // kanban #2991
     if (lateAsked.has(game)) { takeUpHosted(entry); walkLateGames(); }   // kanban #7586: off for time until now
     if (replaces !== null) superseded.set(replaces, game);
@@ -2390,7 +2389,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // refusal before the trial (a seat handing other bytes) or a `retry` (no verdict yet) is not kept: no seat can make this one
   // refuse another seat's genuine copy.
   const TRIAL_REFUSED_MS = 24 * 3600000, TRIAL_REFUSED_MAX = 4096;
-  // One refused only for time is asked again soon (kanban #7586): the mark is the check's own (out-of-time.js), never the refusal's text
+  // One refused only for time is asked again soon (kanban #7586): the mark is the check's own (core-sandbox.js timeError), never the refusal's text
   const trialRefused = updateRefusals({ keepMs: TRIAL_REFUSED_MS, max: TRIAL_REFUSED_MAX });
   // kanban #4019: when each version was taken by the sweep (its family waits AUTO_FAMILY_MS for the next take), and the versions refused as no
   // update of the family's head (kept like the trial's verdict: the verdict is on that id's checked chain)
@@ -11255,20 +11254,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   if (dupTimer.unref) dupTimer.unref();
   // THE GRIDS POSTED BEFORE A RESTART, read back - one whose last entry closed a day ago only for its settlements
   const refusedGrids = [];   // of a game not hosted then: taken again if it is hosted later (kanban #7586)
+  const takeFromGridFile = (t) => {
+    const lastClose = t.entryCloseMs + BigInt(t.seriesCount - 1) * t.seriesPeriodMs;
+    if (BigInt(round.now()) > lastClose + 86400000n) {
+      const id = toHex(seriesId(t));
+      if (!offChainSeries.has(id)) pastSeries.set(id, t);
+      return;
+    }
+    const got = takeGridSeries(t, { persist: false });
+    if (!got.ok) console.error(`[series] a grid from the grid file refused: ${got.why}`);
+    if (!got.ok && t.gameId instanceof Uint8Array && !hosted.has(toHex(t.gameId))) refusedGrids.push(t);
+  };
   if (gridSeriesFile && existsSync(gridSeriesFile)) {
     let lines = [];
     try { lines = readSeriesLines(readFileSync(gridSeriesFile, 'utf8')); } catch (e) { console.error(`[series] the grid file did not read: ${e.message}`); }
-    for (const t of lines) {
-      const lastClose = t.entryCloseMs + BigInt(t.seriesCount - 1) * t.seriesPeriodMs;
-      if (BigInt(round.now()) > lastClose + 86400000n) {
-        const id = toHex(seriesId(t));
-        if (!offChainSeries.has(id)) pastSeries.set(id, t);
-        continue;
-      }
-      const got = takeGridSeries(t, { persist: false });
-      if (!got.ok) console.error(`[series] a grid from the grid file refused: ${got.why}`);
-      if (!got.ok && t.gameId instanceof Uint8Array && !hosted.has(toHex(t.gameId))) refusedGrids.push(t);
-    }
+    for (const t of lines) takeFromGridFile(t);
   }
   // THE SERIES THIS NODE DOES NOT HOLD, PULLED FROM THE NODES IT KNOWS (kanban #757, series-pull.js): the poster's push reaches a node
   // only at the address its advert names, and a node no operator of the series runs refused it as unfunded. Every node asks a few
@@ -12555,7 +12555,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       pubkey: round.pubkey, secret: round.identity.secret,
       mine: () => [guardian, guardianNext].filter((g) => g && g.dataDir).map((g) => entryOf(g.dataDir)).filter(Boolean),
       // kanban #4019: the versions it serves - the ones GET /games lists - not everything it has ever held
-      hostedGames: () => { const listed = listedVersions(); return [...new Set([...hosted.values()].filter((h) => h && h.gameId && listed.has(toHex(h.gameId))).map((h) => toHex(h.gameId)))]; },
+      hostedGames: () => { const listed = listedVersions();
+        return gamesToName({ hosted: [...hosted.values()].filter((h) => h && h.gameId && listed.has(toHex(h.gameId))).map((h) => toHex(h.gameId)),
+          late: lateAsked, named: gameIdsOf(advertNow()), upMs: Date.now() - selfFrom }); },
       servedOnly: true,
       selfFile,
       ownerRoles: () => ownerJournal.last('roles'),   // kanban #2182: the owner's roles change still unconfirmed is built on
@@ -22322,10 +22324,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!refusedSeries.delete(id) || droppedSeries.has(id) || offChainSeries.has(id) || writers.some((w) => toHex(w.id) === id) || refuseSeries(t)) continue;
       try { writers.push(seriesWriter(round, t)); } catch (e) { console.error(`[series] ${id.slice(0, 16)} not written: ${e.message}`); }
     }
-    for (const t of refusedGrids.filter((x) => toHex(x.gameId) === hex)) {
-      const got = takeGridSeries(t, { persist: false });
-      if (!got.ok) console.error(`[series] a grid from the grid file refused: ${got.why}`);
-    }
+    for (const t of refusedGrids.filter((x) => toHex(x.gameId) === hex)) takeFromGridFile(t);
     if (writers.length) { startSeriesTimer(); if (writeSeriesNow) setImmediate(writeSeriesNow); }
   };
   // one walk reads every closed round, so the games of one round of asks share it
@@ -22337,12 +22336,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const takeUpHosted = (g) => { try { takeUpLateGame(g); } catch (e) { console.error(`[games] ${toHex(g.gameId).slice(0, 16)} hosted, but not all was taken up: ${e.message}`); } };
   const late = lateGames({ hosted, installed: lateInstalled, verify: verifyEd25519, onHosted: takeUpHosted });
   const pause = (ms) => new Promise((ok) => { lateAskTimer = setTimeout(() => ok(!shuttingDown), ms); lateAskTimer.unref(); });
-  // as handed at start, and as the newest census read says
-  const advertisedGames = () => {
+  const gameIdsOf = (adverts) => new Set(adverts.flatMap((a) => (a && a.hostedGames) || []).map((x) => (typeof x === 'string' ? x : toHex(x))));
+  // this node's advertisement as the newest census read has it, else as handed at start
+  const advertNow = () => {
     const cn = fedRecords && fedRecords.censusNewestAt ? fedRecords.censusNewestAt() : null, me = toHex(round.pubkey);
     const read = ((cn && cn.entries) || []).filter((e) => e && e.pubkey && e.advert && toHex(e.pubkey) === me).map((e) => e.advert);
-    return new Set([ownAdvert, ...read].flatMap((a) => (a && a.hostedGames) || []).map((x) => (typeof x === 'string' ? x : toHex(x))));
+    return read.length ? read : [ownAdvert];
   };
+  const advertisedGames = () => gameIdsOf([ownAdvert, ...advertNow()]);
   if (late.length) askAgain(late, { wait: lateWait || pause, advertised: advertisedGames, ended: (id) => lateAsked.delete(id), roundDone: walkLateGames }).catch((e) => console.error(`[games] asking again: ${e.message}`));
   return new Promise((resolve) => {
     http.listen(port, host, () => { dutyAttach(); resolve({

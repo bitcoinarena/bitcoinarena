@@ -23,7 +23,7 @@ import { hostedPlugins } from '../src/plugins.js';
 import { testDonationSet, testDevKey } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-protocol/src/manifest.js';
-import { timeError } from '../src/out-of-time.js';
+import { timeError } from '../src/core-sandbox.js';
 import { signManifest } from '../../arena-donor/src/manifest-sign.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 

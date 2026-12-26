@@ -46,6 +46,39 @@ Run on 2026-12-26 with TLC 1.7.4: all eleven as the table says, none at a cap; t
 - One version, one life of the seat, three times out of time, three acts of the owner. A fair scheduler: a check that is asked often enough has its time.
 - `Adopted` finds a removed directory and does not host. In the code only microtasks lie between the write and `hosted.set`, so no request comes between.
 
+## What a start does with a game, and what the late path does
+
+The late path is right when it ends where the start would have ended. In the order of the start; `shared` is one function for both.
+
+| Start | Where | Late path |
+|---|---|---|
+| read the package and its bodies from disk | `loadInstalled`, `packageAt` | shared, `packageAt` |
+| a superseded idle version stays unloaded | `loadInstalled` `keepUnloaded` | not asked: its cores are loaded for the check, and by the seat when a round first needs them |
+| check signatures, hashes, the scan; the trial | `loadOne` | shared, in the checking thread. A lingering trial ends the ask, not three waits: the next ask is the retry |
+| known parents: the versions checked before it, and the ancestors in the package | `loadInstalled` `parentOf` | the hosted versions, and the ancestors in the package |
+| keep the mark of a passed trial | `loadOne` `markTrialPassed` | shared |
+| the registration: title, assets, donation set | `registrationFromPackage` | shared, `load: false` |
+| a launcher's game before an installed one of the same id | `main.js` | the one hosted first; the other finds it hosted |
+| an empty config takes the object of another registration of the same core and config, hosted or not | `hostedPlugins` | shared, `hostOneMore`: donors are the hosted games and all the start was handed (`hosted.handed`) |
+| manifest, size, donation set, cores and configs listed, assets, shared world | `hostedPlugins` `hostOne` | shared, `hostOneMore` |
+| load each core in its sandbox | `hostOne` `load` | the same `sandboxChecked`, in the checking thread, which ends its core processes before it answers |
+| a refusal: the reason in the log, the version left on disk | `main.js`, `hostedPlugins` | the same; for time only it is asked again |
+| Next Block's versions named for the practice rule | `noteNextblockGames` | shared |
+| the advertisement names what is hosted, or the seat does not start | `advertisedAppsCheck` | a game off for time only is let through and named in the log; an own update keeps naming it for its first asks (`gamesToName`) |
+| keep the replay file of each core | `keepReplayCores` | shared |
+| round store, order book, ghosts, verifier, settlement, doors | `serve` | they read the live map at each call; `dayKept` is forgotten |
+| the price feed's open rounds | `PriceFeed` | `forgetGames` |
+| drawn attestors, own sources, the markets' sweep: worked out once | `serve` | an attested game has no core, so it is never off for time |
+| the auditors' contracts, the head-to-head rows, the lock-set plan, the listing's kept rounds | `serve` | forgotten, then read as at the start |
+| a writer for each configured series | `refuseSeries`, `seriesWriter` | shared, for the series refused at the start |
+| the grid file's series; one a day past its last entry only for its settlements | `takeFromGridFile` | shared, for the lines refused at the start |
+| installed network packages | `activateInstalledNetworks` | shared |
+| the Nostr posts skipped without a game | `nostr` | `forgetSkipped` |
+| PRESENT for a round it is seated in | `servesRound` | not signed while the game is off, signed once it is hosted |
+| the walk over the ended rounds | `resumeWalk` | shared, once after each round of asks, for its games only |
+
+The owner's install and the automatic update go through `adoptPackage`: `hostOneMore` too, and the same take-up when the version was off for time.
+
 ## Not modelled
 
 - The checking thread reading files while an install writes the same bytes again: its hash check may then refuse the version for good. The install
