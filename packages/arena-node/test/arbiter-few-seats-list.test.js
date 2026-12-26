@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #6136: the arbitration service waits for an entry few seats list only where that entry could change the result, as a seat's table does,
-// and for too few answers.
+// and for too few answers. Also which addresses it asks, whose answers count towards a majority, and how it reads a halt record.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

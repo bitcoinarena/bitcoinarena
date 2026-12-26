@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #6136: what a single seat lists, serves or announces falsely does not stop the arbitration service, and five false signers are each slashed.
+// kanban #6136: what one or two seats list, serve or announce falsely does not stop the arbitration service, five false signers are each slashed,
+// and a seat is heard at the address it is routed or moved to.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';

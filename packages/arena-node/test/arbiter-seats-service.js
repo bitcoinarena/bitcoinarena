@@ -93,7 +93,8 @@ export const pooled = async (run) => {
 };
 export const dishonest = (f, lie) => Object.fromEntries(Array.from({ length: f }, (_, i) => [i, lie]));
 let honestRun;
-export const honest = () => (honestRun ||= pooled(() => service()));
+/** The run with seven honest seats, which the others are compared to: the winner is paid what the false run took. */
+export const honest = () => (honestRun ||= pooled(() => service()).then((got) => { assert.deepEqual(got.paid, { A: 190000 }, got.why); return got; }));
 
 export const madeUp = (row, player) => {
   const entry = { ...decodeEntryContract(fromHex(row.entry)), joinTick: 77 + player };
