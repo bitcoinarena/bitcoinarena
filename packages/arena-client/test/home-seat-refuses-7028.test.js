@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A HOME SEAT THAT DOES NOT TAKE THE ENTRY AFTER THE LOCK COSTS THE PLAYER NOTHING (kanban #7028). The page's own ARENA_HOSTED_GO and kept-entry
 // read (index.html) over seven seats that prove their keys; one or two of them, the home seat first, answer everything but the entry.
-import { test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -162,6 +162,7 @@ const keyOf = async (t, draw) => {
   return t.keys.get(draw);
 };
 
+const clients = [];
 const libOf = (t, window) => ({
   toHex, fromHex, entryId, keptLockUse,
   dayGameOf: () => null, roundEndMs: (c) => Number(c.entryCloseMs),
@@ -172,6 +173,7 @@ const libOf = (t, window) => ({
     client.deliverTo(discovery.nodes);
     client.stakeLock = { fields: FIELDS, needed: 5, onNamed: (eid) => bindLockEntry(t.vault, { ...t.who, entryId: eid }) };
     t.client = client;
+    clients.push(client);
     // as the in-page bridge does: the play socket is opened before the join
     if (t.socketFirst) { client.onDrop = () => { t.drops++; }; t.opened = client.connectFirst(); }
     return client;
@@ -211,16 +213,17 @@ async function stands(t, within, seats = honest(t.w)) {
 }
 
 test('#7028 the home seat refuses, ignores or hides the entry, alone or with a second seat: it stands at the honest seats', { concurrency: true }, async (s) => {
+  const slow = [];
   for (const [name, how, within] of [
     ['one refuses', ['refuses'], 1500],
     ['two refuse', ['refuses', 'refuses'], 1500],
+    ['one takes it and tells nobody', ['keeps'], 1000],
+    ['two take it and tell nobody', ['keeps', 'keeps'], 1000],
     ['one refuses, one is silent', ['refuses', 'silent'], HEAD_MS + 2500],
     ['one is silent', ['silent'], HEAD_MS + 2500],
     ['two are silent', ['silent', 'silent'], HEAD_MS + 2500],
-    ['one takes it and tells nobody', ['keeps'], 1000],
-    ['two take it and tell nobody', ['keeps', 'keeps'], 1000],
   ]) {
-    s.test(name, async () => {
+    const run = s.test(name, async () => {
       const t = tab(world(how));
       await play(t);
       const ms = await stands(t, within);
@@ -230,7 +233,10 @@ test('#7028 the home seat refuses, ignores or hides the entry, alone or with a s
       if (how[0] !== 'keeps') assert.ok(honest(t.w).map((i) => t.w.urls[i]).includes(t.client.base), 'the home seat from here took it');
       console.log(`  ${name}: stood after ${ms} ms`);
     });
+    if (within < HEAD_MS) await run;   // the quick ones alone: beside the others a loaded machine takes them past their limit
+    else slow.push(run);
   }
+  await Promise.all(slow);
 });
 
 test('#7028 a liar listed twice beside nodes that sit in no committee: the refusals of one seat are one', async () => {
@@ -411,6 +417,10 @@ test('#7028 a home seat that answers in time: each seat is posted to once, nobod
   assert.equal(t.client.base, t.w.urls[0]);
 });
 
+// the long ones, side by side: each has its own seats and its own tab, waits most of its time and has seconds of room; the refusal that ends at once takes under 0.1 s of its 1.5 s
+describe('the long waits', { concurrency: true }, () => {
+  // a client offers its lock for 120 s to a listed node that never takes it: with the tests over, it waits for no next turn
+  after(() => { for (const c of clients) c.sleep = () => new Promise(() => {}); });
 test('#7028 a slow honest home seat: the same entry goes to the others, and each is posted to once', { concurrency: true }, async (s) => {
   // 20 s is past the page's own bound for one answer (15 s): that post ends unanswered
   for (const slow of [5000, 20000]) {
@@ -507,4 +517,5 @@ test('#7028 no seat takes it: the page says so, and after a reload the same lock
       assert.equal(lockRecordOf(t.vault, t.who).record.entry, named);
     });
   }
+});
 });

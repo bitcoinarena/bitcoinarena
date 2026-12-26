@@ -515,7 +515,8 @@ export const standing = async (d, w) => (await fetch(`http://127.0.0.1:${d.port}
 // end + 600 s + 5 s), where a seat decides the window and may sign FINAL. `window: false` stays inside the window.
 // `inside`: an async step run INSIDE the window, once every run is agreed and published and before the clock skips past
 // final_after - what an auditor does there (§13A.1: its AUDIT is taken until window_close, never after).
-export async function closeRound(w, { window = true, inside = null } = {}) {
+// `awaited`: the ids of the entries to wait for, when another one is never agreed at some seat and would sit out the whole 30 s.
+export async function closeRound(w, { window = true, inside = null, awaited = null } = {}) {
   const nodes = w.nodes || [w.a, w.b];
   const said = await Promise.all(nodes.map((d) => say(d.port, `close ${toHex(w.rid)}`)));
   for (const d of nodes) for (const p of d.verifier.done || []) { try { await p; } catch { /* a close that failed says so itself */ } }
@@ -527,6 +528,7 @@ export async function closeRound(w, { window = true, inside = null } = {}) {
     const win = windowsOf(w.c);
     skipTo(Number(win.openMs) + 1000);
     const ready = () => nodes.every((d) => d.round.entriesOf(w.rid).every(({ entryId }) => {
+      if (awaited && !awaited.some((id) => toHex(id) === toHex(entryId))) return true;
       if (d.round.entryVoid(entryId) || d.round.noQuorum(entryId)) return true;
       const f = resultFinality(d.round, w.rid, entryId);
       return f.state === PROVISIONALLY_FINAL && f.published === true;
