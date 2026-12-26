@@ -64,6 +64,7 @@ function seatOn(db, { id = 1, locks = 3 } = {}) {
   const random = (n) => crypto.getRandomValues(new Uint8Array(n));
   const ls = new LockSettlement(round, { curve, random });
   for (const built of ['message', 'fedMessage', 'lateMessage']) ls[built] = async () => m;
+  ls.planOf = async () => ({ ok: true, anyFed: true, split: { settlements: [{ federation: FED }] } });
   ls.confirmSoon = () => {};
   const forfeit = new Forfeit(round, { curve, random });
   forfeit.message = async () => ({ ...m, outpoint: `${toHex(b32(0x52))}:9` });
