@@ -28,7 +28,8 @@ const hex = (list) => keys(list).map(toHex);
 // `naming` (every peer): the peers that name `cert` at GET /seating too; `listed`, `listedBy` (every peer): the entries they list; `entries`: held here.
 // `other`: the certificate the other peers name. `asked`: every request but the tick's batches.
 // `only`: a round of no table; `window`: entry close after the start; `drawn`: the draw, in score order.
-function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false, window = 0, drawn: drawnCount = 9, self = 0 } = {}) {
+// at: seat -> the seat whose address it gives as its own; end: the table's end as its series says it; silent: seats that answer no view, `views` the views each was asked
+function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false, window = 0, drawn: drawnCount = 9, self = 0, at = {}, end = null, verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } } } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
   const rows = new Map(), rounds = {};
@@ -44,8 +45,8 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
   // a peer's SEEN, handed with its signature from protocol 22 (a member that withholds it is a silent one, kanban #6174)
   const seenOf = (r, i, seated) => { const present = hex(r.present).sort();
     return { present, leftOut: [], signature: toHex(signSeen({ roundId: r.rid, role, seating: seatingId({ roundId: r.rid, role, seated: keys(seated) }), present: present.map(fromHex), leftOut: [] }, signer(nodes[i]))) }; };
-  const drawn = nodes.slice(0, drawnCount).map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
-  const asked = [];
+  const drawn = nodes.slice(0, drawnCount).map((n, i) => ({ pubkey: n.pubkey, advert: { endpoint: nodes[at[i] ?? i].endpoint } }));
+  const asked = [], silent = new Set(), views = {};
   let now = 0;
   const fetcher = async (url) => {
     const u = new URL(url), out = {}, who = nodes.findIndex((n) => n.endpoint === u.origin);
@@ -53,13 +54,16 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
     if (u.pathname === '/seating') {
       const all = Object.values(rounds), r = rows.get(u.searchParams.get('round')), to = rows.get(u.searchParams.get('at')) ?? r;
       // the newest seating at or below the round asked for, as the door answers
-      const by = all.filter((x) => x.index >= r.index && x.index <= to.index && x.cert).pop();
-      const cert = by && ((by.naming ?? drawn.map((_, k) => k)).includes(who) ? by.cert : by.other);
+      const by = all.filter((x) => x.index >= r.index && x.index <= to.index && (x.cert ?? x.shown)).pop();   // shown: named here, handed in no batch answer
+      const cert = by && ((by.naming ?? drawn.map((_, k) => k)).includes(who) ? by.cert ?? by.shown : by.other);
       return cert ? Response.json({ cert, index: by.index }) : new Response('none here', { status: 404 });
     }
     if (u.pathname === '/api/round-result') {
       const r = rows.get(u.searchParams.get('round'));
-      return Response.json({ players: ((r.listedBy ?? SEVEN.concat(7, 8)).includes(who) && r.listed || []).map((entry) => ({ entry })) });
+      views[who] = (views[who] ?? 0) + 1;
+      if (!r) return new Response('no such round', { status: 404 });
+      if (silent.has(who)) throw new Error('timeout');
+      return Response.json({ players: (r.listedOf ? r.listedOf(who) : (r.listedBy ?? SEVEN.concat(7, 8)).includes(who) && r.listed || []).map((entry) => ({ entry })) });
     }
     if (u.pathname === '/seating-batch') {
       const i = nodes.findIndex((n) => n.endpoint === u.origin);
@@ -82,13 +86,13 @@ function tableWorld({ indices = [0, 113, 225], protocolVersion = 2, only = false
   const round = { db, entriesOf: (id) => rows.get(toHex(id))?.entries ?? [], pubkey: nodes[self].pubkey, get: (id) => rows.get(toHex(id)) ?? null, playersOf: () => ({ joined: 0 }) };
   // restart(): a new agent on the same store, as a seat restarted
   const make = () => seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(nodes[self]), fetcher, nowMs: () => now,
-    log: (l) => logs.push(l), contractOf: () => null, takeEntry: async (id, e, by) => { rows.get(toHex(id)).entries = [{ entryId: fromHex(e) }]; asked.push(`taken of ${by.length}`); return { ok: true }; }, onSeated: (...a) => seatedCalls.push(a),
-    verify: (s, m, k) => { if (onVerify) onVerify(); try { return schnorr.verify(s, m, k); } catch { return false; } } });
+    log: (l) => logs.push(l), contractOf: () => null, tableEndOf: () => end, takeEntry: async (id, e, by) => { if (rows.get(toHex(id)).nobodyHas?.includes(e)) { asked.push('nobody has it'); return { ok: false }; } rows.get(toHex(id)).entries = [{ entryId: fromHex(e) }]; asked.push(`taken of ${by.length}`); return { ok: true }; }, onSeated: (...a) => seatedCalls.push(a),
+    verify: (...x) => { if (onVerify) onVerify(); return verify(...x); } });
   let agent = make();
   const tick = async (...times) => { for (now of times) { await agent.tick(); await agent.settled(); } };
   const mine = (r) => agent.mySignature(r.rid, role)?.seated;
   const attempt = (r) => agent.batchOf([toHex(r.rid)]).rounds[toHex(r.rid)]?.attempt ?? 0;
-  return { agent, asked, rounds, tick, mine, attempt, logs, seatedCalls, restart: () => (agent = make()), at: (ms) => { now = ms; }, onVerify: (f) => { onVerify = f; } };
+  return { agent, db, asked, silent, views, rounds, tick, mine, attempt, logs, seatedCalls, restart: () => (agent = make()), at: (ms) => { now = ms; }, onVerify: (f) => { onVerify = f; } };
 }
 
 test('#4892 rule 1: a check-in already in its start lead is never the target; the next not-started check-in is, and rounds before it stay unseated', async () => {
@@ -605,6 +609,86 @@ test('#5216: the seats\' newer check-in is not read as the seating a late seat w
   for (let i = 1; i <= 16; i++) await w.tick(last.start + 4000000 + i * 1800000);
   assert.equal(has(w, r), true, 'a round before it was');
 });
+test('#5216: in a table of 601 rounds the only entry, of round 5, is found at the second ask, and the one of round 595 too', async () => {
+  for (const entered of [5, 595]) {
+    const w = tableWorld({ indices: [0, entered, 600] }), r = w.rounds[0], end = w.rounds[600].start;
+    r.cert = toHex(certOfSeven(r)); w.rounds[entered].listed = [ENTRY];
+    w.at(end + 1);
+    w.agent.keepCert(r.rid, role, certOfSeven(r));
+    await w.tick(end + 1);
+    assert.equal(has(w, r), false, 'eight rounds an ask');
+    assert.equal(w.asked.filter((p) => p === '/api/round-result').length, 8 * 6);
+    await w.tick(end + 61000);
+    assert.equal(has(w, r), true, `the entry of round ${entered}`);
+  }
+});
+test('#5216: a seat restarted while it asks for an entry asks on, handed nothing again, and has nothing left to ask once it took the certificate', async () => {
+  for (const only of [true, false]) {
+    const w = tableWorld({ only, indices: [0] }), r = w.rounds[0], kept = () => w.db.prepare('SELECT COUNT(*) AS n FROM seat_entry_asks').get().n;
+    w.at(r.start + 1);
+    w.agent.keepCert(r.rid, role, certOfSeven(r));
+    await w.tick(r.start + 2);
+    assert.deepEqual([has(w, r), kept()], [false, 1]);
+    const agent = w.restart();
+    r.listed = [ENTRY]; r.shown = toHex(certOfSeven(r));
+    await w.tick(r.start + 700000);
+    assert.deepEqual([agent.seatedFor(r.rid, role), kept()], [hex(SEVEN), 0]);
+  }
+});
+test('#5216: a seated member that gives another\'s address as its own takes no witness away, and adds none', async () => {
+  for (const [at, taken] of [[{ 6: 1 }, true], [{ 6: 1, 5: 1 }, false]]) {
+    const w = tableWorld({ only: true, indices: [0], at }), r = w.rounds[0];
+    r.cert = toHex(certOfSeven(r)); r.listed = [ENTRY];
+    await w.tick(r.start + 1);
+    assert.equal(has(w, r), taken, `${new Set([1, 2, 3, 4, 5, 6].map((i) => at[i] ?? i)).size} addresses, five needed`);
+  }
+});
+const idsOf = (n) => Array.from({ length: n }, (_, i) => i.toString(16).padStart(64, 'a'));
+test('#5216: of the ids its witnesses list an ask tries four, the ones more of them list first', async () => {
+  for (const real of [false, true]) {
+    const w = tableWorld({ only: true, indices: [0] }), r = w.rounds[0], madeUp = idsOf(40);
+    r.cert = toHex(certOfSeven(r)); r.nobodyHas = madeUp;
+    r.listedOf = (who) => [...(who === 6 ? [] : madeUp), ...(real ? [ENTRY] : [])];
+    await w.tick(r.start + 1);
+    assert.deepEqual([has(w, r), w.asked.filter((p) => p === 'nobody has it').length], real ? [true, 0] : [false, 4]);
+  }
+});
+test('#5216: a witness that gives no answer is asked for one round of an ask, and the entry is found without it', async () => {
+  const w = tableWorld({ indices: [0, 1, 2, 3, 4, 5, 6, 7] }), r = w.rounds[0];
+  r.cert = toHex(certOfSeven(r)); w.rounds[3].listed = [ENTRY]; w.silent.add(6);   // 3: the last of the eight that is read
+  await w.tick(w.rounds[7].start + 1);
+  assert.deepEqual([has(w, r), w.views[6], w.views[5]], [true, 1, 8]);
+});
+test('#5216: a table cut before a certificate\'s own round ends at that round', async () => {
+  const w = tableWorld({ indices: [0, 113], end: { index: 50, closeMs: 1n } }), r = w.rounds[113];
+  r.cert = toHex(certOfSeven(r));
+  w.at(r.start + 1);
+  w.agent.keepCert(r.rid, role, certOfSeven(r));
+  await w.tick(r.start + 1);
+  assert.equal(has(w, r), false);
+  r.listed = [ENTRY];
+  await w.tick(r.start + 61000);
+  assert.deepEqual(w.agent.seatedFor(r.rid, role), hex(SEVEN));
+});
+test('#5216: certificates strangers post fill half the list of asks and no more, one caller 60 a minute, posted again too, and none a day old; what the seat reads itself is asked', async () => {
+  const w = tableWorld({ only: true, indices: Array.from({ length: 330 }, (_, i) => i), verify: () => true }), kept = () => w.db.prepare('SELECT COUNT(*) AS n FROM seat_entry_asks').get().n;
+  const signed = (r) => encodeSeatingCertificate({ roundId: r.rid, role, seated: keys(SEVEN), signatures: keys(SEVEN).map((nodePubkey) => ({ nodePubkey, signature: new Uint8Array(64).fill(1) })) });
+  const post = (i, from) => w.agent.keepCert(w.rounds[i].rid, role, signed(w.rounds[i]), { from });
+  const r = w.rounds[329], now = r.start + 1;
+  w.at(now);
+  for (let i = 0; i < 320; i++) assert.equal(post(i, `198.51.100.${Math.floor(i / 50)}`).late, true);
+  assert.equal(kept(), 256);
+  r.cert = toHex(signed(r)); r.listed = [ENTRY];
+  for (let i = 0; i < 70; i++) await w.tick(now + i * 100);
+  assert.equal(has(w, r), true, 'read in a batch answer, asked beside the 256');
+  assert.equal(w.asked.filter((p) => p === '/seating').length, 257 * 6, 'each once within its first minute');
+  await w.tick(w.rounds[99].start + 24 * 3600000);
+  assert.equal(kept(), 156, 'a hundred are a day old');
+  for (let i = 0; i < 100; i++) post(i, '203.0.113.1');
+  assert.equal(kept(), 156, 'and none of them is asked for again');
+  for (let i = 256; i < 320; i++) post(i, '203.0.113.2');
+  assert.equal(kept(), 156 + 60);
+});
 test('#5216: for a round nobody entered a seat asks at most 53 times in the day after its close, each seat of it twice, and then no more', async () => {
   const w = tableWorld({ only: true, indices: [0] }), r = w.rounds[0];
   r.present = SEVEN;
@@ -635,10 +719,11 @@ const certOf = (r, list, v) => {
       signatures: list.map((i) => ({ nodePubkey: nodes[i].pubkey, signature: signSeen({ roundId: r.rid, role, seating, present, leftOut: [] }, signer(nodes[i])) })) }] }) });
 };
 const LESS = [0, 1, 2, 3, 4, 5, 7], seats = (w, r) => w.agent.seatedFor(r.rid, role);
-for (const [v, first, last] of [[2, SEVEN, LESS], [40, LESS, SEVEN]]) {
+for (const [v, first, last, only] of [[2, SEVEN, LESS, true], [40, LESS, SEVEN, true], [2, SEVEN, LESS, false], [40, LESS, SEVEN, false]]) {
+  const kind = `protocol ${v}, ${only ? 'a round of one' : 'the last round of a table'}`;
   // it held `first` before the close, `last` was completed after it
   const holding = (opts = {}) => {
-    const w = tableWorld({ only: true, indices: [0], protocolVersion: v, ...opts }), r = w.rounds[0];
+    const w = tableWorld({ only, indices: [0], protocolVersion: v, ...opts }), r = w.rounds[0];
     w.at(r.start - 1);
     const k = w.agent.keepCert(r.rid, role, certOf(r, first, v));
     assert.equal(k.ok, true, k.why);
@@ -646,14 +731,14 @@ for (const [v, first, last] of [[2, SEVEN, LESS], [40, LESS, SEVEN]]) {
     return { w, r };
   };
   const times = (r) => [1, 6000, 40000, 120000, 300000].map((ms) => r.start + ms);
-  test(`#5211: protocol ${v}: a seating completed after entry close does not replace the one held while nobody entered`, async () => {
+  test(`#5211: ${kind}: a seating completed after entry close does not replace the one held while nobody entered`, async () => {
     const { w, r } = holding();
     w.at(r.start + 1);
     w.agent.keepCert(r.rid, role, certOf(r, last, v));
     await w.tick(...times(r));
     assert.deepEqual(seats(w, r), hex(first));
   });
-  test(`#5211: protocol ${v}: it replaces the one held once its seats list an entry, at a seat restarted since too`, async () => {
+  test(`#5211: ${kind}: it replaces the one held once its seats list an entry, at a seat restarted since too`, async () => {
     for (const restarts of [false, true]) {
       const { w, r } = holding();
       await w.tick(r.start + 1, r.start + 2);
@@ -664,8 +749,8 @@ for (const [v, first, last] of [[2, SEVEN, LESS], [40, LESS, SEVEN]]) {
       assert.deepEqual(agent.seatedFor(r.rid, role), hex(last), restarts ? 'restarted' : 'running');
     }
   });
-  test(`#5211: protocol ${v}: a late seat that holds the entry and is handed one of two seatings ends on the one the eight others show`, async () => {
-    const w = tableWorld({ only: true, indices: [0], protocolVersion: v }), r = w.rounds[0];
+  test(`#5211: ${kind}: a late seat that holds the entry and is handed one of two seatings ends on the one the eight others show`, async () => {
+    const w = tableWorld({ only, indices: [0], protocolVersion: v }), r = w.rounds[0];
     r.present = SEVEN;
     await w.tick(r.close - 50000);
     r.entries = [{ entryId: fromHex(ENTRY) }]; r.listed = [ENTRY];
@@ -676,3 +761,13 @@ for (const [v, first, last] of [[2, SEVEN, LESS], [40, LESS, SEVEN]]) {
     assert.deepEqual(seats(w, r), hex(first));
   });
 }
+test('#5211: while a later round of the table is open a held certificate still gives way to the seating that stands', async () => {
+  for (const open of [true, false]) {
+    const w = tableWorld({ indices: [0, 1], protocolVersion: 40 }), [r, later] = [w.rounds[0], w.rounds[1]];
+    await w.tick(r.start - 1);
+    assert.equal(w.agent.keepCert(r.rid, role, certOf(r, LESS, 40)).ok, true);
+    w.at(later.start + (open ? -1 : 1));
+    w.agent.keepCert(r.rid, role, certOf(r, SEVEN, 40));
+    assert.deepEqual(seats(w, r), hex(open ? SEVEN : LESS));
+  }
+});

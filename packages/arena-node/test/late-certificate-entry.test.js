@@ -8,6 +8,9 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH, NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
+import { ROCK_PAPER_SCISSORS } from '../../rock-paper-scissors/plugin/rock-paper-scissors.js';
+import { GAME as RPS_V2 } from '../../rock-paper-scissors/plugin/rock-paper-scissors-v2.js';
+import { GAME as RPS } from '../../rock-paper-scissors/plugin/rock-paper-scissors-v3.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
@@ -18,7 +21,7 @@ import { signSeating, encodeSeatingCertificate } from '../../arena-protocol/src/
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { encodeRoundContract, decodeRoundContract, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { chainOf, publicationOf } from '../../arena-protocol/tools/chainview.js';
 import { bondTransaction } from '../../arena-protocol/tools/bond.js';
 import { deriveCensus } from '../../arena-protocol/src/census.js';
@@ -28,6 +31,7 @@ import { bondFor } from './curve.js';
 import { beaconFromChain } from '../../arena-protocol/src/beacon.js';
 import { HOSTED } from './plugins/hosted.js';
 import { serve } from '../src/server.js';
+import { seatView } from '../src/entry-relay.js';
 import { seriesEndIn } from '../src/series-writer.js';
 import { seriesId, seriesRound } from '../../arena-protocol/src/series.js';
 
@@ -39,7 +43,7 @@ const BASE = Math.floor(Date.now() / 1000) - (TIP - FROM + 2) * SPACING;
 const timeOf = (i) => BASE + i * SPACING;
 const COMMITTEE_MS = BigInt(BASE + 15 * SPACING) * 1000n;
 const advertFor = (key, endpoint) => ({
-  nodePubkey: key, operatorId: 'operator', protocolVersions: [2], hostedGames: [NEXTBLOCK_GAME_ID], roles: ['game', 'settlement'], endpoint, region: 'eu-west',
+  nodePubkey: key, operatorId: 'operator', protocolVersions: [2], hostedGames: [NEXTBLOCK_GAME_ID, RPS.gameId], roles: ['game', 'settlement'], endpoint, region: 'eu-west',
   capacityClass: 1, softwareHash: b32(2), settlementCapabilities: 0, lightningCapabilities: 0, bondTxid: new Uint8Array(32), bondVout: 0, bondScriptTemplateVersion: 1,
   payoutPubkey: b32(3), guardianOf: [], timestamp: BigInt(BASE) * 1000n,
 });
@@ -59,6 +63,10 @@ const contractFor = (nodes, censusRoot) => ({
   stakeMsat: 0n, bondMinSats: 50000n, blockTicks: BLOCK_TICKS, exposureReference: 1000, corridorHalfWidth: 40,
   spawnFreeRadius: 20, timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4, nodes,
 });
+// a table of 900 rounds of 8 s, all begun: the entry close of its first round is 50 minutes back, that of its last an hour ahead
+const [RPS_CORE] = RPS.cores.values(), [RPS_CONFIG] = RPS_CORE.configs.keys(), NOW = BigInt(Date.now());
+const TABLE = { gameId: RPS.gameId, simCoreHash: fromHex(RPS_CORE.hash), configHash: fromHex(RPS_CONFIG), startTimeMs: NOW - 7440000n, entryCloseMs: NOW - 3000000n,
+  seriesGrid: true, seriesPeriodMs: 8000n, seriesCount: 900, minScore: 2, blockTicks: 600, startDeadlineTicks: 300 };
 const entryOf = (rid) => {
   const fields = {
     roundId: rid, playerPubkey: keyOf(0x61).pubkey, sessionPubkey: keyOf(0x71).pubkey, stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: entryFeeMsat(0n), donationMsat: 0n,
@@ -84,7 +92,7 @@ const peer = () => new Promise((resolve) => {
   p.server.listen(0, '127.0.0.1', () => { p.base = `http://127.0.0.1:${p.server.address().port}`; resolve(p); });
 });
 
-async function world(t) {
+async function world(t, { table = null } = {}) {
   const prior = process.env.ARENA_SEATING_TICK_MS;
   process.env.ARENA_SEATING_TICK_MS = '100';
   t.after(() => { if (prior === undefined) delete process.env.ARENA_SEATING_TICK_MS; else process.env.ARENA_SEATING_TICK_MS = prior; });
@@ -103,14 +111,14 @@ async function world(t) {
     resolve: (e) => { const raw = byTxid.get(toHex(e.txid)); return raw ? { transaction: raw } : null; },
   });
   assert.equal(census.ok, true, census.why);
-  const contract = contractFor(keys, census.root);
+  const template = { ...contractFor(keys, census.root), ...(table && TABLE) }, contract = table ? seriesRound(template, 0) : template;
   const published = chainWith(bonds, contract);
   const named = beaconFromChain(contract, { headers: published.blocks.map((x) => x.header), firstHeight: published.firstHeight });
   const beacon = { hash: named.hash, height: named.height, timeMs: named.timeMs };
   const chain = { chainFor: () => published, randomnessFor: () => beacon };
   const db = openStore(':memory:');
   adoptIdentity(db, ka.secret);
-  const a = await serve(db, { plugins: HOSTED, port: 0, funded: () => true, seatingOn: true, ...chain });
+  const a = await serve(db, { plugins: [...HOSTED, ROCK_PAPER_SCISSORS, RPS_V2, RPS], port: 0, funded: () => true, seatingOn: true, series: table === 'its series held' ? [template] : [], ...chain });
   t.after(() => a.close());
   const rid = a.round.open(contract);
   const roster = new Roster(a.round, chain);
@@ -147,10 +155,24 @@ test('it takes neither when four of the five seats and three unseated ones list 
   assert.equal(await w.status(w.seating), 404);
   assert.equal(await w.status(`/entry?id=${w.entry.hex}`), 404);
 });
+test('after the first close of a table a served seat takes its certificate while it holds the series, whose last round is open, and not without it', async (t) => {
+  for (const [table, status] of [['its series held', 201], ['only its first round held', 409]]) {
+    const w = await world(t, { table }), r = await w.hand();
+    assert.equal(r.status, status, `${table}: ${await r.text()}`);
+    assert.equal(await w.status(w.seating), status === 201 ? 200 : 404);
+  }
+});
+test('a view read of a seat that holds no such round closes the answer', async () => {
+  let closed = false;
+  const answer = new Response(new ReadableStream({ cancel: () => { closed = true; } }), { status: 404 });
+  assert.deepEqual([await seatView(async () => answer)('http://seat', '00'), closed], [new Set(), true]);
+});
 test('the end of a table is the entry close of its series\' last round; a series no writer holds has none', () => {
   const template = { ...contractFor([], b32(2)), nodes: [], seriesGrid: true, seriesPeriodMs: 8000n, seriesCount: 30 };
   const writer = { id: seriesId(template), template }, last = seriesRound(template, 29);
   assert.deepEqual(seriesEndIn([writer], writer.id), { index: 29, closeMs: last.entryCloseMs });
   assert.equal(last.entryCloseMs, template.entryCloseMs + 29n * 8000n);
   assert.equal(seriesEndIn([writer], b32(9)), null);
+  const cut = (seriesCutFrom) => seriesEndIn([{ id: writer.id, template: { ...template, seriesCutFrom } }], writer.id);
+  assert.deepEqual([cut(10), cut(0)], [{ index: 9, closeMs: template.entryCloseMs + 9n * 8000n }, null], 'cut: up to its cut');
 });

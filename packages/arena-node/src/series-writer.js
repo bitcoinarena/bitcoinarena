@@ -76,11 +76,13 @@ export function eachSeriesApart(db, writers, fn, log = (l) => console.error(l), 
   return threw;
 }
 
-/** The last round of a series one of `writers` writes, as { index, closeMs }: when the last entry of its table closes (kanban #5211). Null: none writes it. */
+/** How many rounds a series has: up to its cut, where it was cut. */
+export const seriesCountOf = (t) => (Number.isInteger(t.seriesCutFrom) ? t.seriesCutFrom : Number.isInteger(t.seriesCount) ? t.seriesCount : roundsPerSeries(t.seriesPeriodMs ?? undefined));
+/** The last round of a series one of `writers` writes, as { index, closeMs }: when the last entry of its table closes (kanban #5211). Null: none writes it, or it has no round. */
 export const seriesEndIn = (writers, id) => {
   const t = writers.find((w) => toHex(w.id) === toHex(id))?.template;
-  if (!t) return null;
-  const last = seriesRound(t, (Number.isInteger(t.seriesCount) ? t.seriesCount : roundsPerSeries(t.seriesPeriodMs ?? undefined)) - 1);
+  if (!t || seriesCountOf(t) < 1) return null;
+  const last = seriesRound(t, seriesCountOf(t) - 1);
   return { index: last.roundIndex, closeMs: last.entryCloseMs };
 };
 

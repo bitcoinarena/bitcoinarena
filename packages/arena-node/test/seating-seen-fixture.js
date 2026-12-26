@@ -26,9 +26,10 @@ const verify = (s, m, k) => {
 /**
  * dishonest: seat -> answer({ sig, relay, presents, at, asker }) -> { sig, relay, presents (left away: its own) } as handed to `asker` at `at` ms after the close
  * down: seats that never run; cut(from, to, at): `from` does not reach `to`; agentOf(seat): the seat's build; onVerify(seat, signature, at): each signature a seat checks
+ * listed: entries (hex) every seat lists for the round, and holds once it took them
  * censusOf(seat): { absent, stalled } node keys (hex), as that seat reads the round's census
  */
-export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = () => seatingAgent, protocolVersion = 40, onVerify = () => {}, censusOf = null }) {
+export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = () => seatingAgent, protocolVersion = 40, onVerify = () => {}, censusOf = null, listed = [] }) {
   const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 600000n, protocolVersion };
   const bytes = encodeRoundContract(c), rid = roundIdOf(c), h = toHex(rid);
   const drawn = nodes.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
@@ -41,6 +42,8 @@ export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = 
     const body = async () => new Uint8Array(await new Response(init.body).arrayBuffer());
     const json = (j, status = 200) => new Response(JSON.stringify(j), { status });
     if (u.pathname === '/presents') { const r = a.takePresents(await body()); return json(r, r.ok ? 201 : 400); }
+    if (u.pathname === '/api/round-result') return json({ players: listed.map((entry) => ({ entry })) });
+    if (u.pathname === '/seating' && !init.body) return json({ cert: a.certOf(rid, ROLE), index: 0 });
     if (u.pathname === '/seating') {
       if (dishonest[to] || dishonest[from]) return json({ ok: true }, 201);
       const b = await body(), r = a.keepCert(rid, decodeSeatingCertificate(b).role, b); return json(r, r.ok ? 201 : r.status || 409);
@@ -66,7 +69,7 @@ export function seats({ dishonest = {}, down = [], cut = () => false, agentOf = 
     const listed = (kind) => censusOf(i)[kind].map((node) => ({ node }));
     const roster = censusOf ? { committeeFor, censusFor: () => ({ ok: true, absent: listed('absent'), stalled: listed('stalled') }) } : { committeeFor };
     const leftOutOf = censusOf ? () => censusOf(i).absent : undefined;
-    net.agents.set(i, agentOf(i)({ round, roster, leftOutOf, sign: signer(i), fetcher: fetcherOf(i), nowMs: () => CLOSE + net.at, verify: (s, m, k) => { onVerify(i, s, net.at); return verify(s, m, k); }, log: (l) => net.logs[i].push(`${net.at / 1000}s ${l}`) }));
+    net.agents.set(i, agentOf(i)({ round, roster, leftOutOf, takeEntry: async () => ({ ok: true }), sign: signer(i), fetcher: fetcherOf(i), nowMs: () => CLOSE + net.at, verify: (s, m, k) => { onVerify(i, s, net.at); return verify(s, m, k); }, log: (l) => net.logs[i].push(`${net.at / 1000}s ${l}`) }));
   };
   nodes.forEach((_, i) => { if (!down.includes(i)) net.boot(i); });
   const listOf = (cert) => decodeSeatingCertificate(fromHex(cert)).seated.map((k) => hex.indexOf(toHex(k))).join('');
