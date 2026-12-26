@@ -405,14 +405,13 @@ export function postingVerdict({ conflicted = false, censusOnChain = true, seats
 }
 
 /**
- * THE GRID THAT NAMES THE DAY'S VERSION (kanban #7678), of `grids` [{ gameId | null, kind: GRID, height | null }]: a primary before a backup before an
- * emergency grid (an emergency grid of a newer version beside the day's own does not make it the day's), one whose game is read before one whose
- * game is not (a made-up marker never hides a real grid of its kind), then the earliest block. null: no grid of the day.
+ * THE GRID THAT NAMES THE DAY'S VERSION (kanban #7678), of `grids` [{ gameId, kind: GRID, height | null }]: a primary before a backup before an emergency
+ * grid (an emergency grid of a newer version beside the day's own does not make it the day's), then the earliest block. null: no grid of the day.
  */
 export const GRID = Object.freeze({ PRIMARY: 0, BACKUP: 1, EMERGENCY: 2 });
 export function dayGrid(grids) {
   const at = (g) => (Number.isInteger(g.height) ? g.height : Infinity);
-  return [...(grids || [])].sort((a, b) => a.kind - b.kind || (a.gameId ? 0 : 1) - (b.gameId ? 0 : 1) || (at(a) === at(b) ? 0 : at(a) - at(b)))[0] || null;
+  return [...(grids || [])].sort((a, b) => a.kind - b.kind || (at(a) === at(b) ? 0 : at(a) - at(b)))[0] || null;
 }
 
 /** A day's state from its postings' verdicts: drawable when one is, dead when every one is (or there is none), else pending. */
@@ -677,16 +676,18 @@ export function seatsListing(listings, { gameIds, fromMs, toMs, minSeats }) {
   return { state: LISTING.SILENT, ...of, why: answered ? `only ${answered} of ${asked} seats answered (${minSeats} needed)` : `no seat answered (0 of ${asked})` };
 }
 
-/** The game of `gameIds` (oldest version first) most seats list a round of in [fromMs, toMs), drawn or not -> { id | null, seats }. */
+/** The game of `gameIds` (oldest version first) that more than half of the seats that answered list a round of in [fromMs, toMs), drawn or not; or null. */
 export function listedGame(listings, { gameIds, fromMs, toMs }) {
   const seats = new Map([...gameIds].map((x) => [String(x).toLowerCase(), 0])), ids = new Set(seats.keys());
+  let answered = 0;
   for (const l of listings || []) {
     if (!l || !Array.isArray(l.rounds)) continue;
+    answered++;
     for (const id of new Set(dayRows(l, ids, fromMs, toMs).map((r) => String(r.game.id).toLowerCase()))) seats.set(id, seats.get(id) + 1);
   }
   let best = { id: null, seats: 0 };
   for (const [id, n] of seats) if (n > best.seats) best = { id, seats: n };
-  return best;
+  return best.seats * 2 > answered ? best.id : null;
 }
 
 export function drawCount(listings, { gameId, fromMs, toMs, need = DUTY_SEAT_THRESHOLD, nowMs = null }) {

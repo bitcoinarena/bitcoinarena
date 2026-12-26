@@ -881,18 +881,17 @@ export function createDayDuty(o) {
         if (await refusedOf(m.series)) continue;
         foreign.push(m);
       }
-      // THE DAY'S GRIDS AND THE VERSION THEY NAME (kanban #7678): this node's postings, the other nodes' that count, the day's backups, and the markers
-      // whose poster cannot be told yet - their version is unknown, so what the seats list of any version of the app speaks for them
+      // THE DAY'S GRIDS AND THE VERSION THEY NAME (kanban #7678): this node's postings, the other nodes' that count and the day's backups, as far as their
+      // game is known. A MARKER WHOSE SERIES CANNOT BE READ (`unread`) CHANGES ONLY THE TIME, NEVER THE RESULT: it feeds the wait below and nothing else
       const kindOf = (m) => (m.tag === tag ? guard.GRID.PRIMARY : m.tag === backupTag ? guard.GRID.BACKUP : guard.GRID.EMERGENCY);
       const unread = markers.filter((m) => m.slot === slot && (m.tag === tag || m.tag === emergencyTag) && m.standing === MARKER.UNREAD && (m.unread || m.creator));
       const grids = [...ks.map((k) => ({ gameId: k.gameId ? String(k.gameId).toLowerCase() : null, kind: k.emergency ? guard.GRID.EMERGENCY : guard.GRID.PRIMARY,
         height: [k.txid, ...(k.replaced || [])].map((t) => idx.at.get(t)).find(Number.isInteger) ?? null })),
-      ...[...foreign, ...markers.filter((m) => m.counts && m.slot === slot && m.tag === backupTag)].map((m) => ({ gameId: m.gameId, kind: kindOf(m), height: m.height })),
-      ...unread.map((m) => ({ gameId: null, kind: kindOf(m), height: m.height }))];
-      const own = guard.dayGrid(grids);
+      ...[...foreign, ...markers.filter((m) => m.counts && m.slot === slot && m.tag === backupTag)].map((m) => ({ gameId: m.gameId, kind: kindOf(m), height: m.height }))].filter((g) => g.gameId);
+      const own = guard.dayGrid(grids), primary = !!own && own.kind === guard.GRID.PRIMARY;
       // every version of the app while the day's own primary is not seen (its marker older than the 300 blocks read, or its series not readable): an
       // emergency grid of a newer version does not stand for it. With the primary seen, a leftover of an older version does not hide its death
-      const ids = new Set([...grids.map((g) => g.gameId).filter(Boolean), ...(own && own.gameId && own.kind === guard.GRID.PRIMARY ? [] : await allFamilyIds())]);
+      const ids = new Set([...grids.map((g) => g.gameId), ...(primary ? [] : await allFamilyIds())]);
       // WHAT THE SEATS DRAW OF THEM IN WHAT IS LEFT OF THE DAY, whoever posted it: drawn on a majority, the day is drawable - and so it is when they
       // draw the newest version's rounds of it
       const leftMs = Math.max(day.startMs, nowMs);
@@ -900,15 +899,17 @@ export function createDayDuty(o) {
       const covers = (d) => d.of > 0 && d.drawn * 2 > d.of;
       const covering = [drawnNow, newestNow].find(covers);
       if (covering) verdicts.push({ state: 'drawable', stage: 'drawn', why: `rounds of it drawn on ${covering.drawn} of ${covering.of} seats` });
-      const rounds = await seatRounds(), answered = rounds.filter((l) => l && Array.isArray(l.rounds)).length;
+      const rounds = await seatRounds();
       // no seat lists them: why not (null: one does)
       const listing = drawnNow.of ? null : guard.seatsListing(rounds, { gameIds: ids, fromMs: leftMs, toMs: day.endMs, minSeats: Math.min(DUTY_MIN_SEATS, Math.max(1, rounds.length)) });
-      if (listing && listing.state === guard.LISTING.READING) { if (!readingSince.has(slot)) readingSince.set(slot, nowMs); listing.sinceMs = readingSince.get(slot); } else readingSince.delete(slot);
+      // reading since: until a seat lists them, not until a pass finds enough seats that read (their number may go up and down around the mark)
+      if (!listing) readingSince.delete(slot);
+      else if (listing.state === guard.LISTING.READING) { if (!readingSince.has(slot)) readingSince.set(slot, nowMs); listing.sinceMs = readingSince.get(slot); }
       const listingSaid = listing ? ` (${listing.why})` : '';
       for (const k of ks) if (k.verdict && k.verdict.chainDrawable) k.verdict.why += listingSaid;
-      // the version an emergency grid of it is built at: its own grid's; not known, the one the seats list; no grid seen, the one most seats list; else the newest
-      const shown = own && own.gameId ? null : guard.listedGame(rounds, { gameIds: ids, fromMs: leftMs, toMs: day.endMs });
-      const dayGame = !shown ? own.gameId : own || shown.seats * 2 > answered ? shown.id : null;
+      // the version an emergency grid of it is built at: its own primary's; that not seen, the one most seats list; else
+      // its backup's or emergency grid's; else the newest
+      const dayGame = (primary ? null : guard.listedGame(rounds, { gameIds: ids, fromMs: leftMs, toMs: day.endMs })) || (own ? own.gameId : null);
       if (foreign.some((m) => m.tag === tag)) {
         // ANOTHER NODE'S PRIMARY, DRAWABLE BY THE CHAIN (kanban #4421): its marker in a block below the beacon of the day's committee time, that
         // beacon DUTY_BEACON_DEPTH deep - the same read at every node, whatever the seats list yet
@@ -937,9 +938,9 @@ export function createDayDuty(o) {
       let emergency = null;
       // A GRID WHOSE SERIES NO SEAT GIVES THE LINE OF (kanban #7678) IS NOT "NO GRID" YET: a line announced before a restart is told again once the seats
       // take it, past its beacon. It has until 8 h before the day, as a day without confirmed rounds (#775) - an emergency grid posted then still
-      // covers the whole day, whatever the poster's rank, so neither a lost line nor a made-up marker (#1168) costs it a round
+      // covers the whole day, whatever the poster's rank. With the day's own primary read there is nothing to wait for
       const readByMs = day.startMs - guard.DUTY_CONFIRMED_BY_MS;
-      if (due.due && own && !own.gameId && unread.length && nowMs < readByMs) {
+      if (due.due && !primary && unread.length && nowMs < readByMs) {
         emergency = { why: due.why, waits: `a grid of the day whose version is not known (no line of its series read): until ${new Date(readByMs).toISOString()}` };
         due = { due: false };
       }
