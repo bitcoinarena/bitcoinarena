@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { listingSigner } from '../src/listing-sign.js';
 
+// an ask took at most 1.2 s of processor time (measured 2026-12-27); a wait that spins takes the whole pause (kanban #7750)
+const BUSY_MS = 3000;
+
 const seat = async (...how) => {
   const p = spawn(process.execPath, ['--no-warnings', fileURLToPath(new URL('./listing-signer-dies-child.mjs', import.meta.url)), ...how], { stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '', err = ''; p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { err += d; });
@@ -28,6 +31,7 @@ test('#6958 the signer ends with several rows in hand: the seat lives, the next 
 test('#6958 a signer that dies each time is started a few times only, no asker waits, and the rounds are back within the pause', { timeout: 110000 }, async () => {
   const got = await seat('always');
   assert.equal(got.ok, got.asks, 'each asker is answered, with no unsigned row'); assert.ok(got.slowest < 5000, `an asker waited ${got.slowest} ms`);
+  assert.ok(got.busiest < BUSY_MS, `the seat used ${got.busiest} ms of processor time while an asker waited`);
   assert.ok(got.workers >= 2 && got.workers <= 5, `${got.workers} signers in 13 s`);
   assert.ok(got.back[0] > 1 && got.back[1] && got.back[2] <= 18000, `back after ${got.back[2]} ms`);
 });
