@@ -681,9 +681,17 @@ async function tipReadFails() {
     // a first round, and its beacon asked once: the eight share it, so their posts ask no tip of their own
     await postRound(port, f.contract);
     await until('the beacon held', 25000, async () => (await randomness(port, f.rid)).status === 200);
-    await new Promise((r) => setTimeout(r, 5100));   // the shared tip is read again after 5 s
-    // POST /round asks a tip of its own for the version floor, kept 5 s: a refused post reads it now, so that no post below waits
-    assert.match((await postRound(port, { ...f.contract, gameId: b32(7) })).text, /does not host game/);
+    // the shared tip is read again after 5 s without an ask. The node's own timers ask it too: had one renewed it just now, the views
+    // would go past it, and the ask that fails below would be one view's own, whose failure is that view's (kanban #7717)
+    const tips = () => btc.calls.filter((c) => c.method === 'getblockcount');
+    for (let quiet = false, tries = 1; !quiet; tries++) {
+      assert.ok(tries <= 5, 'the node asked the tip beside every refused post');
+      await until('the shared tip old', 30000, async () => Date.now() - tips().at(-1).atMs > 5100);
+      const before = tips().length;
+      // POST /round asks a tip of its own for the version floor, kept 5 s: a refused post reads it now, so that no post below waits
+      assert.match((await postRound(port, { ...f.contract, gameId: b32(7) })).text, /does not host game/);
+      quiet = tips().length === before + 1;
+    }
     const release = btc.holdBlocks('getblockcount');
     const rounds = Array.from({ length: 8 }, (_, i) => ({ ...f.contract, censusHeight: f.CENSUS - 1 - i }));
     const posting = Promise.all(rounds.map((c) => postRound(port, c)));
