@@ -12361,6 +12361,48 @@ function httpProvider(where, { tag, ...rest } = {}) {
 }
 
 const tips = (headers) => headers.map((h) => toHex(blockHashOf(h)));
+const walkedKept = new Map();   // network key -> the walk of the chain last agreed; replaced whole, never changed
+const sameAt = (h, bytes, at) => {
+  if (!(h instanceof Uint8Array) || h.length !== HEADER_BYTES) return false;
+  for (let i = 0; i < HEADER_BYTES; i++) if (h[i] !== bytes[at + i]) return false;
+  return true;
+};
+function workBelow(walk, m) {
+  const n = walk.objects.length, low = m <= n / 2;
+  let sum = 0n;
+  for (let i = low ? 0 : m; i < (low ? m : n); i++) sum += workOf(walk.bytes.subarray(i * HEADER_BYTES, (i + 1) * HEADER_BYTES));
+  return low ? sum : walk.work - sum;
+}
+const cutWalk = (walk, m) => (m === walk.objects.length ? walk : {
+  ok: true, bytes: walk.bytes.slice(0, m * HEADER_BYTES), objects: walk.objects.slice(0, m), hashes: walk.hashes.slice(0, m), work: workBelow(walk, m),
+});
+function walkHeaders(headers, walks) {
+  if (!headers.length) return chainWork(headers);
+  let from = null, known = 0;
+  for (const w of walks) {
+    const end = Math.min(headers.length, w.objects.length);
+    let i = 0;
+    while (i < end && sameAt(headers[i], w.bytes, i * HEADER_BYTES)
+      && (headers[i] === w.objects[i] || sameAt(w.objects[i], w.bytes, i * HEADER_BYTES))) i++;
+    if (i > known) { from = w; known = i; }
+    if (known === headers.length) return cutWalk(from, known);
+  }
+  const objects = known
+    ? from.objects.slice(0, known).concat(Array.from(headers).slice(known).map((h) => (h instanceof Uint8Array ? h.slice() : h)))
+    : Array.from(headers);
+  const seen = chainWork(known ? objects.slice(known - 1) : objects);
+  if (!seen.ok) return seen;
+  const bytes = new Uint8Array(objects.length * HEADER_BYTES);
+  if (known) bytes.set(from.bytes.subarray(0, known * HEADER_BYTES));
+  const hashes = known ? from.hashes.slice(0, known) : [];
+  for (let i = known; i < objects.length; i++) {
+    bytes.set(objects[i], i * HEADER_BYTES);
+    hashes.push(toHex(blockHashOf(objects[i])));
+  }
+  const walk = { ok: true, bytes, objects, hashes, work: (known ? workBelow(from, known - 1) : 0n) + seen.work };
+  walks.push(walk);
+  return walk;
+}
 const HEADER_READ_CAP_MS = 30000;
 const AGREED_KEPT_MS = 600000;
 const agreedChainKey = (networkId) => (networkId instanceof Uint8Array ? toHex(networkId)
@@ -12416,7 +12458,7 @@ function keptAgreedChain(key, { nowMs = Date.now(), maxAgeMs = AGREED_KEPT_MS } 
   const had = key ? agreedKept.get(key) : null;
   return had && nowMs - had.at < maxAgeMs ? { at: had.at, chain: had.chain } : null;
 }
-function forgetAgreedChains() { agreedKept.clear(); stored.clear(); }
+function forgetAgreedChains() { agreedKept.clear(); stored.clear(); walkedKept.clear(); }
 const DELTA_BACK_BLOCKS = 12;
 const DELTA_KEPT_MS = 6 * 3600 * 1000;
 const TIP_SPLIT_BLOCKS = 12;
@@ -12539,6 +12581,7 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
     return { headers: await p(ask, { signal, onProgress }), delta: false, whole: got.length ? 'its new headers do not link onto the proven chain' : 'it holds nothing past the proven chain' };
   };
 
+  const walks = keep && walkedKept.has(keep) ? [walkedKept.get(keep)] : [];
   const reads = providers.map(async (p, at) => {
     let timer;
     try {
@@ -12561,14 +12604,14 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
         Promise.resolve().then(() => read(p, stop.signal, onProgress)),
         late,
       ]);
-      const seen = chainWork(headers);
+      const seen = walkHeaders(headers, walks);
       if (!seen.ok) return { at, ok: false, why: seen.why };
-      const hashes = tips(headers);
+      const { hashes } = seen;
       const held = anchors.find((a) => hashes.includes(toHex(a)));
       if (!held)
         return { at, ok: false, why: `this chain does not contain ${anchors.map(toHex).join(' or ')}, the block this client is anchored to`
           + ` (it answered ${headers.length} headers, tip ${hashes[hashes.length - 1]})` };
-      return { at, ok: true, headers, work: seen.work, hashes, anchor: held, delta };
+      return { at, ok: true, headers: seen.objects, work: seen.work, hashes, anchor: held, delta, walk: seen };
     } catch (e) {
       const cause = e.cause ? `: ${[e.cause.code, e.cause.message].filter(Boolean).join(' ')}` : '';
       return { at, ok: false, why: `${e.message}${cause}` };
@@ -12614,7 +12657,11 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
 
   function done(result) {
     const out = { ...result, deltaReads: good.filter((a) => a.delta).length, ...(heldFrom ? { [heldFrom]: true } : {}) };
-    if (keep) keepAgreedChain(keep, out);
+    if (keep) {
+      const from = good.find((a) => a.at === out.from);
+      if (from) walkedKept.set(keep, cutWalk(from.walk, out.headers.length));
+      keepAgreedChain(keep, out);
+    }
     return out;
   }
   function weigh(best) {
@@ -35637,6 +35684,8 @@ async function bodyUpTo(r, maxBytes) {
 function answerWithin(fetcher, ms = SIGNER_ANSWER_MS, maxBytes = LOBBY_ROUNDS_BYTES_MAX) {
   return (url, opts = {}) => {
     const abort = typeof AbortController === 'function' ? new AbortController() : null;
+    const ends = opts.signal, stop = () => abort.abort(ends.reason);
+    if (abort && ends) { if (ends.aborted) stop(); else ends.addEventListener('abort', stop, { once: true }); }
     let timer;
     const late = new Promise((_, reject) => {
       timer = setTimeout(() => {
@@ -35649,7 +35698,7 @@ function answerWithin(fetcher, ms = SIGNER_ANSWER_MS, maxBytes = LOBBY_ROUNDS_BY
       const body = [101, 204, 205, 304].includes(r.status) ? null : await bodyUpTo(r, maxBytes);   // kanban #3835: counted as it arrives, dropped past maxBytes
       return new Response(body, { status: r.status, statusText: r.statusText, headers: r.headers });
     });
-    return Promise.race([asked, late]).finally(() => clearTimeout(timer));
+    return Promise.race([asked, late]).finally(() => { clearTimeout(timer); if (ends) ends.removeEventListener('abort', stop); });
   };
 }
 
@@ -35758,11 +35807,11 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
   const asked = answerWithin(fetcher, answerMs);
   const keptFor = LOBBY_KEPT.get(fetcher) || new Map(); LOBBY_KEPT.set(fetcher, keptFor);
   const answer = (status, text) => ({ ok: status >= 200 && status < 300, status, json: async () => JSON.parse(text), text: async () => text });
-  const ask = async (url) => {
+  const ask = async (url, opts) => {
     const k = keptFor.get(url);
-    if (!(rereadMs > 0) || !/\/rounds\?/.test(String(url))) return asked(url);
+    if (!(rereadMs > 0) || !/\/rounds\?/.test(String(url))) return asked(url, opts);
     if (k && Date.now() - k.at < rereadMs) return answer(k.status, k.text);
-    const r = await asked(url);
+    const r = await asked(url, opts);
     if (!r || !r.ok) return r;
     const text = await r.text();
     keptFor.set(url, { at: Date.now(), status: r.status, text });
