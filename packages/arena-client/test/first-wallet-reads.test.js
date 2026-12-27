@@ -29,10 +29,11 @@ function games({ list, round = async (id) => ({ contract: { id, protocolVersion:
 const rows = (n, start = (i) => 1000 * i) => ({ rounds: Array.from({ length: n }, (_, i) => ({ id: `round-${i}`, phase: 'open', free: false, signerNodes: 7, startTimeMs: Date.now() + start(i) })) });
 const nodes = ['http://a.test', 'http://b.test', 'http://c.test'];
 
-test('the rounds are read side by side, four at a time, and the soonest is still drawn first', async () => {
+// four at once took the browser's few connections to the seats' host: an order beside them was shown filled up to half a minute later
+test('the rounds are read one after another, and the soonest is drawn first', async () => {
   const { check, seen } = games({ list: async () => rows(8), round: async (id) => { await new Promise((r) => setTimeout(r, id === 'round-0' ? 40 : 5)); return { contract: { id, protocolVersion: 41, federationId: new Uint8Array(32) } }; } });
   await check(nodes);
-  assert.deepEqual([seen.most, seen.read.length], [4, 8]);
+  assert.deepEqual([seen.most, seen.read.length], [1, 8]);
   assert.deepEqual(seen.drawn, ['round-0']);
   assert.equal(seen.opened, 'fed1invite');
 });
