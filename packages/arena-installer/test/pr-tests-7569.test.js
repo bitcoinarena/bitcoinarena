@@ -41,10 +41,10 @@ test('as a job runs it, in its package\'s folder on the merge of a pull request:
   try {
     git('init', '-q', '-b', 'line');
     commit({ ...Object.fromEntries(ALWAYS.map((p) => [p, ''])), [mine]: '1;', 'packages/arena-installer/test/other.test.js': '' });
-    git('switch', '-qc', 'pr'); commit({ [mine]: '2;' });
+    git('switch', '-qc', 'pr'); commit({ [mine]: '2;', 'packages/arena-installer/test/zoé.test.js': '' });   // git quotes such a name in its lists
     git('switch', '-q', 'line'); commit({ 'packages/arena-installer/test/other.test.js': '3;' });
     git('merge', '-q', '--no-ff', '-m', 'merge', 'pr');
-    assert.equal(ask('arena-installer', 'suite', 'arena-installer').replace(/^.* --test-timeout=\d+ /, ''), [...of('arena-installer'), 'test/mine.test.js'].sort().join(' '));
+    assert.equal(ask('arena-installer', 'suite', 'arena-installer').replace(/^.* --test-timeout=\d+ /, ''), [...of('arena-installer'), 'test/mine.test.js', 'test/zoé.test.js'].sort().join(' '));
     assert.deepEqual(ask('arena-node', 'node', '0', '1').split('\n'), of('arena-node').sort());
     assert.equal(ask('arena-node', 'whole'), 'false');
   } finally { rmSync(at, { recursive: true }); }
