@@ -158,6 +158,8 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   // so its hot pass is answered from the index alone; proofsOf finds its rows by it. Made at start, also on a store from before it.
   db.exec('CREATE INDEX IF NOT EXISTS presence_proofs_by_close ON presence_proofs (close_ms, received_ms, node, role, round_id)');
   db.exec('CREATE INDEX IF NOT EXISTS hb_beats_by_close ON hb_beats (close_ms, node)');
+  // a round's PRESENTs, for the unused-round prune (kanban #6809): the key leads with the node, so each round's delete was a scan
+  db.exec('CREATE INDEX IF NOT EXISTS presence_proofs_by_round ON presence_proofs (round_id)');
   const nowMs = () => (typeof round.now === 'function' ? Number(round.now()) : Date.now());
 
   // EACH STORED ROUND'S SEATING CLOSE, read once: null for a round that seats nothing of its own (a table's later rounds)
