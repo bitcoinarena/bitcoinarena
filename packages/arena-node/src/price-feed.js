@@ -857,6 +857,9 @@ export class PriceFeed {
     return out;
   }
 
+  /** A game hosted after the start (kanban #7586): which open rounds play against the price is asked again. */
+  forgetGames() { this.kept = null; this.keptOut = null; }
+
   /** One beat of the timer (every 5 s): read the feed; lead the samples (and the tape) this seat leads in its open price rounds. */
   async beat() {
     await this.read();

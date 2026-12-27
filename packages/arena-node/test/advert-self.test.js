@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync, readdi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { advertSelfInWorker, createAdvertSelf, firstCheckDelayMs, READ_AGAIN_MS } from '../src/advert-self.js';
+import { advertSelfInWorker, createAdvertSelf, firstCheckDelayMs, gamesToName, LATE_NAMED_MS, READ_AGAIN_MS } from '../src/advert-self.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
 import { bondOutputKey, bondInternalKey } from '../../arena-protocol/src/bond-script.js';
 import { advertId } from '../../arena-protocol/src/advert.js';
@@ -136,6 +136,22 @@ test('(b) a seat whose census entry lacks its guardian and a game reads once, po
     assert.equal(calls(c).length, before, 'no call after the update was posted');
     assert.equal(await seatCheck(c, c.seats[0]).check(t0 + READ_AGAIN_MS + 1), 'read', 'read again only once the census has not taken it for 6 h');
   });
+});
+
+test('#7586: an update posted for a guardian keeps the game that is off for time only, for its first asks', async () => {
+  const c = chain(1), off = toHex(NEXTBLOCK_GAME_ID), here = toHex(GAME2);
+  const names = (upMs, late = [off]) => gamesToName({ hosted: [here], late, named: new Set([off]), upMs });
+  await withFake(c, async () => {
+    const s = seatCheck(c, c.seats[0], { servedOnly: true, hostedGames: () => names(600000) });
+    assert.equal(await s.check(), 'read');
+    const sent = calls(c).filter((x) => x.method === 'sendrawtransaction');
+    const read = readAdvertUpdate(fromHex(sent[1].params[0]), { network: 'testnet4' });
+    assert.ok(read.ok, read.why);
+    assert.equal(read.advert.guardianOf.length, 1);
+    assert.deepEqual(read.advert.hostedGames.map(toHex).sort(), [off, here].sort());
+  });
+  assert.deepEqual(names(LATE_NAMED_MS), [here], 'after that an update names what the seat hosts');
+  assert.deepEqual(names(0, ['ab'.repeat(32)]), [here], 'a game the census does not name is not added');
 });
 
 test('ARENA_ADVERT_SELF=dry reads once, sends nothing, and does not read again every 10 min (#741)', async () => {

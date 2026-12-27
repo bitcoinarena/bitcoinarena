@@ -43,6 +43,17 @@ export function wantedKey({ mine = [], hostedGames = [] }) {
   return `${g.join(',')}|${h.join(',')}`;
 }
 
+/** So long after a start an update keeps naming a game that is off for time only: its first four asks lie inside (late-games.js). */
+export const LATE_NAMED_MS = 90 * 60000;
+/**
+ * The games an update of this seat's advertisement names (ids, hex): those it hosts, and, for LATE_NAMED_MS after the start, the ones off for
+ * time only that the census already names (kanban #7586). An update made for another reason would otherwise drop such a game, and once hosted
+ * again it would wait up to READ_AGAIN_MS for the next. One the census does not name is never added before it is hosted.
+ */
+export function gamesToName({ hosted, late = [], named = new Set(), upMs = 0 }) {
+  return [...new Set([...hosted, ...(upMs < LATE_NAMED_MS ? [...late].filter((id) => named.has(id)) : [])])];
+}
+
 /**
  * IS A WALLET READ DUE? Off data the seat holds: `entries` its census (null when it reads none, [] when not read yet), `pubkey` its own key,
  * `last` the update it posted (`.advert-self.json`), `lastRead` its last read in this run. Answers { due, why, want }.

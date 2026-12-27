@@ -45,6 +45,7 @@ export const SOURCE_BENCH_MS = 30_000;
 const RPC_IN_WARMUP = -28;
 // an error that is the source's (it did not answer, refused this node, is still starting), so a list asks the next source
 const sourceFault = (e) => Object.assign(e, { sourceFault: true });
+const CONNECT_LATE = new Set(['EARENA_CONNECT_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT']);
 
 export function bitcoindRpc({ url, cookiePath, fetcher = fetch, readCookie, now = Date.now } = {}) {
   if (!url) throw new Error('a bitcoind rpc needs a url');
@@ -70,12 +71,19 @@ export function bitcoindRpc({ url, cookiePath, fetcher = fetch, readCookie, now 
   const post = async (payload, what) => {
     const ask = async () => {
       if (kept === null) kept = cookie();
+      const send = () => fetcher(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Basic ${Buffer.from(kept).toString('base64')}` },
+        body: JSON.stringify(payload),
+      });
       try {
-        return await fetcher(url, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Basic ${Buffer.from(kept).toString('base64')}` },
-          body: JSON.stringify(payload),
-        });
+        try { return await send(); }
+        catch (e) {
+          // kanban #7586: a connect that ran out of time sent nothing - one more before it rests the source and every block reader
+          if (!CONNECT_LATE.has(e.cause?.code)) throw e;
+          console.warn(`[chain] bitcoind at ${url}: no connection in time for ${what}, trying once more`);
+          return await send();
+        }
       } catch (e) {
         throw sourceFault(new Error(`bitcoind at ${url} did not answer ${what}: ${e.message}`));
       }
