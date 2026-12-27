@@ -19,6 +19,7 @@ import { checkPackage } from '../src/plugin-check.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { signManifest } from '../../arena-donor/src/manifest-sign.js';
 import { testDevKey, testDonationSet } from './plugins/sign.js';
+import { updateTaken } from './update-taken.js';
 import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf, encodeManifest } from '../../arena-protocol/src/manifest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -98,11 +99,12 @@ test('(2) with 130 versions of one family offered, a seat takes the head once, l
     const node = (await (await fetch(`${B}/owner`)).json()).node;
     const req = (action, args) => signOwnerRequest({ node, action, args, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
     const settings = async (sources) => assert.equal((await fetch(`${B}/owner/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req('settings', { autoUpdate: true, sources })) })).status, 200);
+    const head = updateTaken(toHex(fam[129].gameId), B, 30000);   // it listens before the first sweep can refuse
     await settings([C]);
-    let onB = [];
-    for (let i = 0; i < 150 && !onB.includes(130); i++) { await new Promise((ok) => setTimeout(ok, 200)); onB = await listed(B); }
+    const { ok: taken, why } = await head;
+    assert.ok(taken, why);
     await new Promise((ok) => setTimeout(ok, 1500));   // more sweeps: nothing in between is taken
-    onB = await listed(B, `?family=${toHex(DEV.pubkey)}&name=famgame`);
+    let onB = await listed(B, `?family=${toHex(DEV.pubkey)}&name=famgame`);
     console.log('  seat B holds', JSON.stringify(onB));
     assert.deepEqual(onB, [1, 130], 'the head is taken once over the 128 versions in between, none of which is taken');
     // a newer head inside the hour waits for the next take

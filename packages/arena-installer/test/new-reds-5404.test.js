@@ -2,14 +2,15 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5404: tools/new-reds.mjs lists every failure of a PR's CI run by what failed, with what CI printed at the head, and a test's file
 // run alone at the head and at the merge base. No test of one log is matched to a test of another: the merge base's CI run is shown as
-// its jobs' own failures. It compares no text and never fails the run itself.
+// its jobs' own failures. It compares no text. It fails the run for a red the PR brings or one it could not judge: a test red in the
+// run and green alone at the head, and a job that failed, was cancelled or timed out and named no test, included.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { baseHistory, build, check, failuresOfRun, jobOf, main, planFor, report, runAlone, SUMMARY_BYTES, testsOf } from '../../../tools/new-reds.mjs';
+import { baseHistory, build, check, failuresOfRun, jobOf, main, newReds, planFor, report, runAlone, SUMMARY_BYTES, testsOf } from '../../../tools/new-reds.mjs';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..');
 const T = '2026-12-17T21:49:07.0634211Z ';
@@ -418,6 +419,92 @@ async function cli(api, args = [], env = {}) {
   rmSync(join(summaryFile, '..'), { recursive: true });
   return { code, fetched, summary, log: logged.join('\n') };
 }
+/** The last line of a summary with these counts. */
+const verdict = ({ fresh = 0, onlyHead = 0, late = 0, noHead = 0, green = 0, silent = 0 } = {}) => `Verdict: ${fresh + onlyHead + late + noHead + green + silent ? 'RED' : 'green'}: ${fresh} new red(s), ${onlyHead} red only at the head, ${late} not run alone for lack of time, ${noHead} with no result alone at the head, ${green} red here, green alone, ${silent} job(s) that named no test.`;
+/** A merge base checkout of its own, in the temporary folder: a commit, the test wrapper, and the file rel of this package with body (none
+ * when body is null). */
+function baseTree(rel, body) {
+  const dir = mkdtempSync(join(tmpdir(), 'new-reds-base-')), pkg = join(dir, 'packages', 'arena-installer');
+  execFileSync('git', ['init', '-q', dir]);
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'base'], { cwd: dir });
+  mkdirSync(join(pkg, rel, '..'), { recursive: true });
+  mkdirSync(join(dir, 'tools'));
+  for (const f of ['test-tmp.mjs', 'test-keep-alive.mjs']) writeFileSync(join(dir, 'tools', f), readFileSync(join(ROOT, 'tools', f)));
+  if (body !== null) writeFileSync(join(pkg, rel), `import { test } from 'node:test'; import assert from 'node:assert/strict';\n${body}\n`);
+  return dir;
+}
+
+const GATE = [
+  ['(a) red alone at the head, green alone at the base', red(404), red(200), [], { fresh: 1 }],
+  ['(b) red at the head, the base has no such file', red(404), null, [], { onlyHead: 1 }],
+  ['(b) red at the head, the base file has no such test', red(404), "test('other', () => {});", [], { onlyHead: 1 }],
+  ['(c) not run alone: the time budget is used up', red(404), red(200), ['--budget-min', '0'], { late: 1 }],
+  ['(d) no result alone at the head: its run dies before its counts', "test('red', () => process.kill(process.ppid, 'SIGKILL'));", red(200), [], { noHead: 1 }],
+  ['red at both', red(404), red(500), [], {}],
+  ['(e) red in the run, green alone at the head', red(200), red(200), [], { green: 1 }],
+];
+for (const [name, head, base, args, counts] of GATE) {
+  const exit = Object.keys(counts).length ? 1 : 0;
+  test(`goes red by itself: ${name}: exit ${exit}`, { skip: NO_SETSID }, async () => {
+    const f = fixture(head);
+    try {
+      const { code, summary } = await cli(headRun(nodeOut({ [f.rel]: red(404) })), ['--base-dir', baseTree(f.rel, base), ...args]);
+      assert.ok(summary.endsWith(`\n${verdict(counts)}\n`), summary);
+      assert.equal(code, exit);
+    } finally { f.done(); }
+  });
+}
+
+test('what counts: a build that fails, a name twice in a file and a test whose file the log does not name; the step of a job that named a test does not', () => {
+  const F = nodeOut({ 'test/f.test.mjs': red(404) }), ok = nodeOut({ 'test/f.test.mjs': red(200) });
+  const of = (jobs, alone, opts) => newReds(judge(jobs, [], alone, opts).out);
+  const none = { fresh: 0, onlyHead: 0, late: 0, noHead: 0, green: 0, silent: 0 };
+  const suite = [shard('suite (arena-client)', F)], both = { head: { 'test/f.test.mjs': F }, base: { 'test/f.test.mjs': ok } };
+  assert.deepEqual(of(suite, both, { prepare: (side) => (side === 'head' ? 'node tools/bundle.js: exit 1' : null) }), { ...none, noHead: 1 });
+  assert.deepEqual(of(suite, both, { prepare: (side) => (side === 'base' ? 'node tools/bundle.js: exit 1' : null) }), { ...none, onlyHead: 1 });
+  assert.deepEqual(of(suite, both, { prepare: (side) => (side === 'base' ? 'x: not started, over the time budget' : null) }), { ...none, late: 1 });
+  const twice = (a, b) => nodeOut({ 'test/f.test.mjs': `${red(a)}\n${red(b)}` });
+  assert.deepEqual(of([shard('node (0)', F)], { head: { 'test/f.test.mjs': twice(200, 404) }, base: { 'test/f.test.mjs': twice(200, 200) } }), { ...none, fresh: 1 });
+  assert.deepEqual(of([shard('node (0)', F)], { head: { 'test/f.test.mjs': twice(200, 404) }, base: { 'test/f.test.mjs': twice(404, 200) } }), none);
+  const nameless = { kind: 'test', file: null };
+  assert.deepEqual(newReds([{ ...nameless, alone: [] }, { ...nameless, alone: [{ run: { state: 'no result', why: 'x' } }] }]), { ...none, noHead: 2 });
+  assert.deepEqual(newReds([{ ...nameless, alone: [{ run: { state: 'ran' } }] }, { kind: 'step' }, { kind: 'job' }, { kind: 'incomplete' }]), none);
+});
+
+test('red here, green alone: a test red in its group and passed alone at the head counts once, the echo of its step does not', () => {
+  const F = nodeOut({ 'test/f.test.mjs': red(404) }), ok = nodeOut({ 'test/f.test.mjs': red(200) });
+  const of = (jobs, alone) => newReds(judge(jobs, [], alone).out);
+  const run = [shard('node (2)', F)];
+  assert.deepEqual(of(run, { head: { 'test/f.test.mjs': ok }, base: {} }), { fresh: 0, onlyHead: 0, late: 0, noHead: 0, green: 1, silent: 0 });
+  assert.equal(of(run, { head: { 'test/f.test.mjs': nodeOut({ 'test/f.test.mjs': `${red(200)}\n${red(200)}` }) }, base: {} }).green, 1, 'a name twice, both passed');
+  assert.deepEqual(of(run, { head: { 'test/f.test.mjs': F }, base: { 'test/f.test.mjs': F } }), { fresh: 0, onlyHead: 0, late: 0, noHead: 0, green: 0, silent: 0 }, 'red at both');
+  const ran = (out) => ({ run: { state: 'ran', tests: testsOf(out) } }), nameless = (...alone) => newReds([{ kind: 'test', file: null, key: '? > red', alone }]).green;
+  assert.deepEqual([nameless(ran(ok)), nameless(ran(ok), ran(F)), nameless(ran(nodeOut({ 'test/g.test.mjs': "test('other', () => {});" })))], [1, 0, 0]);
+});
+
+test('a job that failed, was cancelled or timed out and names no test counts once; a skipped job and a job that names one do not', () => {
+  const silent = (jobs) => newReds(judge(jobs, [], { head: { 'test/f.test.mjs': nodeOut({ 'test/f.test.mjs': red(404) }) }, base: {} }).out).silent;
+  const dead = (conclusion, log = null) => jobOf({ name: 'node (4)', conclusion, html_url: URL_OF('x'), steps: [{ name: 'npm test', conclusion }] }, log);
+  for (const c of ['cancelled', 'timed_out']) assert.equal(silent([dead(c, runLog(['npm test', ['##[error]The operation was canceled.'], false]))]), 1, c);
+  assert.equal(silent([dead('failure', runLog(['npm test', ['FATAL out of memory']]))]), 1, 'died');
+  assert.equal(silent([jobOf({ name: 'perf', conclusion: 'failure', steps: [] }, '')]), 1, 'no failing step');
+  assert.equal(silent([oneStep('checks', 'a', ['x']), oneStep('perf', 'b', ['y'])]), 2);
+  assert.equal(silent([jobOf({ name: 'checks', conclusion: 'failure', steps: [{ name: 'a', conclusion: 'failure' }, { name: 'b', conclusion: 'failure' }] }, runLog(['a', ['x']], ['b', ['y']]))]), 1, 'two steps, one job');
+  assert.equal(silent([jobOf({ name: 'node (4)', conclusion: 'skipped', steps: [] }, null)]), 0);
+  assert.equal(silent([shard('node (2)', nodeOut({ 'test/f.test.mjs': red(404) }))]), 0);
+});
+
+test('the CLI is red for a job cancelled by its time limit that named no test', { skip: NO_SETSID }, async () => {
+  const { code, summary } = await cli({
+    'actions/runs/1': { workflow_id: 7 },
+    'actions/runs/1/jobs?per_page=100': { jobs: [apiJob(12, 'node (3)', 'cancelled')] },
+    'actions/runs/2/jobs?per_page=100': { jobs: [] },
+    'actions/jobs/12/logs': runLog(['npm test', ['##[error]The operation was canceled.'], false]),
+  });
+  assert.ok(summary.endsWith(`\n${verdict({ silent: 1 })}\n`), summary);
+  assert.equal(code, 1);
+});
+
 const apiJob = (id, name, conclusion, stepName = 'npm test') => ({ id, name, status: 'completed', conclusion, html_url: `https://github.com/o/r/actions/runs/1/job/${id}`, steps: [{ name: stepName, conclusion: conclusion === 'skipped' ? 'skipped' : conclusion }] });
 const headRun = (log, more = {}) => ({
   'actions/runs/1': { workflow_id: 7 },
@@ -427,7 +514,7 @@ const headRun = (log, more = {}) => ({
   ...more,
 });
 
-test('the CLI exits 0, reads the base logs of the jobs that did not pass at the head, runs a failing file alone at both sides and counts the runs that started', { skip: NO_SETSID }, async () => {
+test('the CLI exits 0 for a test red at both, reads the base logs of the jobs that did not pass at the head, runs a failing file alone at both sides and counts the runs that started', { skip: NO_SETSID }, async () => {
   const f = fixture(red(404));
   try {
     const { code, fetched, summary } = await cli(headRun(nodeOut({ [f.rel]: red(404) })));
@@ -439,6 +526,7 @@ test('the CLI exits 0, reads the base logs of the jobs that did not pass at the 
     assert.match(summary, /- alone at the head: failed, 1 time:\n {4}```\n {4}test at test\/\.new-reds-\d+\/red\.mjs:4:1\n {4}✖ red/);
     assert.match(summary, /- suite \(arena-installer\): failure; its failing-tests list(.|\n)*500 !== 200/);
     assert.match(summary, /\nRun alone: 1 test file\(s\) at the head, 1 at the merge base, \d+ s in all, the longest [\d.]+ s\.\n/);
+    assert.ok(summary.endsWith(`\n${verdict()}\n`), 'failed at both does not make it red');
     assert.doesNotMatch(summary, FORBIDDEN);
   } finally { f.done(); }
 });
@@ -462,7 +550,8 @@ test('a merge base whose push run stood on a pull request run of its tree shows 
     'actions/runs/3/jobs?per_page=100': { jobs: [apiJob(31, 'checks', 'success'), apiJob(32, 'suite (arena-installer)', 'failure'), apiJob(33, 'node (1)', 'success'), apiJob(34, 'perf', 'success')] },
     'actions/jobs/32/logs': runLog(['npm test', nodeOut({ 'test/old.test.mjs': red(500) }).split('\n')]),
   }), ['--budget-min', '0']);
-  assert.equal(code, 0);
+  assert.equal(code, 1, 'with no time the red of the stood-on run is not run alone');
+  assert.ok(summary.endsWith(`\n${verdict({ late: 1 })}\n`));
   assert.ok(fetched.includes('actions/jobs/32/logs'));
   assert.match(summary, /- suite \(arena-installer\): failure; its failing-tests list(.|\n)*500 !== 200/);
   assert.match(summary, /1 completed push run\(s\) of this workflow there, and the pull request run of its tree https:\/\/github\.com\/o\/r\/actions\/runs\/3\./);
@@ -472,7 +561,8 @@ test('round 6 medium: a missing base checkout is said as such, not as no CI evid
   const f = fixture(red(404));
   try {
     const { code, summary, fetched } = await cli(headRun(nodeOut({ [f.rel]: red(404) })), ['--base-dir', '/nonexistent/base']);
-    assert.equal(code, 0);
+    assert.equal(code, 1);
+    assert.ok(summary.endsWith(`\n${verdict({ onlyHead: 1 }).slice(0, -1)}; no merge base to compare with: the merge base checkout /nonexistent/base is missing.\n`));
     assert.ok(!fetched.some((p) => p.startsWith('actions/workflows/')), 'no merge base commit, no base CI run asked for');
     assert.match(summary, /- base CI: not read: the merge base checkout \/nonexistent\/base is missing/);
     assert.match(summary, /- alone at the base: not run: the merge base checkout \/nonexistent\/base is missing/);
@@ -503,7 +593,8 @@ test('the CLI with no time budget runs nothing alone and says how many tests tha
   });
   assert.equal(code, 0);
   assert.match(summary, /^0 failures at head: .*; 1 incomplete jobs\n\n### incomplete jobs \(1\)\n- job checks: skipped; that job there: success\n/);
-  assert.match(summary, /\nRun alone: no test file\.\n/);
+  assert.match(summary, /\nRun alone: no test file\.\nNo failed test in the logs of this run: nothing was run alone\.\n/);
+  assert.ok(summary.endsWith(`\n${verdict()}\n`));
 });
 
 /** The tool as CI runs it, a process of its own with its stdout a pipe, against a mocked Actions API: its exit code, all it printed, and
@@ -539,13 +630,13 @@ const stepsRun = (steps, more = {}) => ({
   'actions/runs/2/jobs?per_page=100': { jobs: [] },
   'actions/jobs/12/logs': runLog(...steps), ...more.logs,
 });
-const FOOT = /\nAdvisory: this job never fails the run [^\n]+\nRun alone: no test file\.\n$/;
+const FOOT = /\nThis job is red when [^\n]+\nRun alone: no test file\.\nNo failed test in the logs of this run: nothing was run alone\.\nVerdict: RED: [^\n]+, 0 red here, green alone, [1-9]\d* job\(s\) that named no test\.\n$/;
 const JOB_LOG = "\n    every line of the step is in its job's own log: https://github.com/o/r/actions/runs/1/job/12\n";
 
 test('round 10 high: 150,000 crash lines in one step next to another failed job print the whole report to a piped stdout, the step\'s lines sampled and counted', async () => {
   const { code, stdout, stderr, summary } = await piped(stepsRun([['guard', Array.from({ length: 150_000 }, () => 'FATAL END')]],
     { jobs: [apiJob(14, 'perf', 'failure', 'bench')], logs: { 'actions/jobs/14/logs': runLog(['bench', ['slower than the limit']]) } }));
-  assert.deepEqual([code, stderr], [0, '']);
+  assert.deepEqual([code, stderr], [1, '']);
   assert.match(stdout, /^2 failures at head: .*, 2 failing steps and jobs; 0 incomplete jobs\n/);
   assert.match(stdout, /\n- step "guard" of checks\n {2}- head CI: failed \(exit code 1\); 150000 line\(s\) not the test runner's own:\n(.|\n)*\n {4}the 150000 line\(s\) of them with a crash marker, each cut at 2000 characters:\n(.|\n)*\n {4}and 149950 more line\(s\) with a crash marker\n/);
   assert.ok(stdout.includes(JOB_LOG));
@@ -557,7 +648,7 @@ test('round 10 high: 150,000 crash lines in one step next to another failed job 
 test('round 10 high: a crash line of about 1 MB, multibyte, is cut at 2000 characters with its job\'s log linked, and a piped stdout has the report through to its footer', async () => {
   for (const size of [998_500, 1_050_000]) {
     const { code, stdout, summary } = await piped(stepsRun([['guard', [`FATAL ${'é'.repeat((size - 6) / 2)}`, 'the end marker']]]));
-    assert.equal(code, 0);
+    assert.equal(code, 1);
     assert.ok(stdout.includes(`\n    FATAL ${'é'.repeat(294)}… (${(size - 6) / 2 - 294} more characters)\n    the end marker\n`), `${size}: the line in the sample`);
     assert.ok(stdout.includes(`each cut at 2000 characters:\n    \`\`\`\n    FATAL ${'é'.repeat(1994)}… (${(size - 6) / 2 - 1994} more characters)\n    \`\`\`${JOB_LOG}`), `${size}: the crash line`);
     assert.match(stdout, FOOT);
@@ -569,7 +660,7 @@ test('round 10 high: a crash line of about 1 MB, multibyte, is cut at 2000 chara
 test('round 10 low: 3,000 failing steps keep the summary, its footer included, at or under its byte limit, and the notice counts every entry not shown', async () => {
   const steps = Array.from({ length: 3000 }, (_, i) => [`step ${i} ${'n'.repeat(i < 2500 ? 300 : 0)}`, [`FATAL ${'é'.repeat(250 + (i % 50))}`, `more ${'é'.repeat(290)}`]]);
   const { code, stdout, summary } = await piped(stepsRun(steps));
-  assert.equal(code, 0);
+  assert.equal(code, 1);
   const size = Buffer.byteLength(summary), [, named, dropped] = /\nOver this summary's budget of \d+ bytes, of 3000 entries: (\d+) by name only, with the link to its job's own log, (\d+) left out\.\n/.exec(summary).map(Number);
   assert.ok(size <= SUMMARY_BYTES && size > SUMMARY_BYTES - 150, `${size} bytes`);
   assert.ok(dropped > 1000, `${dropped} left out`);
@@ -582,15 +673,18 @@ test('round 10 low: 3,000 failing steps keep the summary, its footer included, a
 
 test('round 10: the tool exits by its exit code once its output is written: 2 with the error on stderr when the API fails', async () => {
   const { code, stdout, stderr, summary } = await piped({});
-  assert.deepEqual([code, stdout, stderr, summary], [2, '', 'GET actions/runs/1: 404\n', null]);
+  assert.deepEqual([code, stdout, stderr, summary], [2, '', 'GET actions/runs/1: 404\n', 'Verdict: RED: new-reds could not judge this run: GET actions/runs/1: 404\n']);
 });
 
 // operator 12-25: not on a draft; a run that stood on another has no test job, so new-reds asks whether that one had failures
-test('cost: the job runs only when a job it needs did not succeed, a cancelled or skipped one included, never on a draft, and it never fails the run', () => {
+test('cost: the job runs only when a job it needs did not succeed, a cancelled or skipped one included, never on a draft; its red fails the run and stops no other job', () => {
   const yml = readFileSync(join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   const block = yml.slice(yml.indexOf('\n  new-reds:'));
   const cond = /\n {4}if: \$\{\{ (.+) \}\}/.exec(block)[1], needs = /\n {4}needs: \[(.+)\]/.exec(block)[1].split(', ');
-  assert.match(block, /\n {4}continue-on-error: true\n/);
+  assert.doesNotMatch(block, /continue-on-error/);
+  assert.match(cond, /^!cancelled\(\) && /, 'not in a run a newer push cancelled');
+  assert.equal(yml.match(/fail-fast: false/g)?.length, yml.match(/\n {6}matrix:/g)?.length, 'no job is cancelled by another one\'s failure');
+  assert.doesNotMatch(yml, /\n {4}needs: [^\n]*new-reds/, 'no job waits for it');
   const runs = (results, { draft = false, standsOn = '' } = {}) => new Function('cancelled', 'github', 'needs', `return ${cond.replace(/([!=])=/g, '$1==')}`)(
     () => false, { event_name: 'pull_request', event: { pull_request: { draft } } },
     Object.fromEntries(needs.map((n) => [n, { result: results[n] ?? 'success', outputs: { stands_on: standsOn } }])));
