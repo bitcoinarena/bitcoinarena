@@ -59,10 +59,14 @@ test('wf1489 v1 refute 41-2: a seat\'s proposal carries a lockless order\'s sell
     const bad = w.nodes.find((d) => d !== leader);
     const real = bad.orderBook.proposal.bind(bad.orderBook);
     bad.orderBook.proposal = (rid, kk) => { const p = real(rid, kk); return { ...p, sells: [...p.sells, ...flood] }; };
+    const from = process.threadCpuUsage();
     const got = await leader.orderBook.lead(w.rid, k);
-    console.log('MEASURED', JSON.stringify({ doorOk: door.ok, doorWhy: door.why, flood: N, leadOk: got.ok, read, verified }));
+    const spent = process.threadCpuUsage(from), cpuMs = Math.round((spent.user + spent.system) / 1000);
+    console.log('MEASURED', JSON.stringify({ doorOk: door.ok, doorWhy: door.why, flood: N, leadOk: got.ok, read, verified, cpuMs }));
     assert.equal(door.ok, false, 'the door took a lockless sell (setup)');
     assert.ok(read > 0, 'the leader never read the flood: nothing was judged');
     assert.ok(verified <= MAX_UNBATCHED_SELLS, `the leader checked ${verified} signatures of one seat's proposal of ${N} sells of an order no seat verified the locks of`);
+    // and by any other verifier: 32 to 52 ms measured, on a loaded machine too, and 7,100 ms with every sell checked in JavaScript
+    assert.ok(cpuMs < 600, `the leader's lead() used ${cpuMs} ms of processor time on one seat's proposal of ${N} sells`);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await w.close?.(); }
 });
