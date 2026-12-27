@@ -74,6 +74,7 @@ const FAULTS = {
     'equal rows in names': 'the cap counts different rows',
     'a long text in by': 'no text cap', 'a long text in names.0': 'no text cap', 'a long text in note': 'no text cap',
     'a run of escapes in by': 'no text cap', 'a run of escapes in names.0': 'no text cap', 'a run of escapes in note': 'no text cap',
+    'a run of short lines in by': 'no text cap', 'a run of short lines in names.0': 'no text cap', 'a run of short lines in note': 'no text cap',
     'deep nesting in by': 'a list is read as its text', 'deep nesting in names': 'a list is read as its text',
     'deep nesting in names.0': 'a list is read as its text', 'deep nesting in note': 'a list is read as its text',
     'the same message again and again': 'a repeat is read again',

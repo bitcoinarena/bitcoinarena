@@ -4,17 +4,22 @@
 //
 // You give it a small world of your own:
 //   world()       a fresh instance of the code under test, sync or async: { hand(msg, from, how), read(), work?(), each?() }
-//                 hand  gives it one message `from` sent. It does not throw: catch the refusals your code throws.
+//                 hand  gives it one message `from` sent. It does not throw: catch the refusals your code throws. It encodes the message where the
+//                       code reads bytes, and drops what the door in front of the code drops (a size limit of the route).
 //                 read  the state that counts, after running whatever has to run. Small plain values, compared exactly.
-//                 work  totals so far, e.g. { checks, reads, bytes }.   each  the state at each honest seat, where the world has several.
+//                 work  counts so far, e.g. { checks, reads, bytes }: totals, or the dearest tick or post where the code's limit is one for each.
+//                 each  the state at each honest seat, where the world has several.
 //                 how   { address: 1 } the sender's second address; { to: 0 | 1 } which half of the honest seats gets it. Ignore what you do not model.
 //   say(from, n)  what `from` honestly says. n = 0 is the example, n > 0 another honest one (a new variant, a second version).
 // Each family returns [{ name, run }]:  for (const c of voiceCases({ ... })) test(c.name, c.run);
+// Each case builds its worlds anew, a voice case some 4 for each liar and field. Where one takes seconds, name few `liars` or filter the cases by name.
 //
 // WHICH FAMILY
 //   sizeCases   a message from outside gets a new door, parser, list or kept row. `budget` is what the largest honest message may cost.
 //     sizeCases({ world, say: () => ({ names: ['ab12'] }), budget: { checks: 8, reads: 8, bytes: 4096 } })
+//               Take the budget from a limit the code names, or from a run of the honest message, and write down which.
 //   voiceCases  something is decided by what seats say: a vote, a peer's list, a signature. `may` of them may lie.
+//               `twice` with may: 2 is two liars, one of them counted twice; with may: 1 a red says that the second address counts.
 //     voiceCases({ world, say: (seat) => signed(seat), seats: [0, 1, 2, 3, 4, 5, 6], may: 2, twice: true, versions: true })
 //   lateCases   state is built from events a seat can miss or get late. Give the hooks your code has: restart, wipe (a lost store).
 //     lateCases({ world, say, seats, restart: (w) => w.restart() })
@@ -118,6 +123,7 @@ export function sizeCases({ world, say, budget, from = 0, stranger = from, rows 
     ]),
     ...leaves.filter((f) => typeof f.leaf === 'string' || ArrayBuffer.isView(f.leaf)).map((f) => hostile(`a long text in ${named(f.path)}`, () => [set(honest, f.path, longText(f.leaf, text))])),
     ...leaves.filter((f) => typeof f.leaf === 'string').map((f) => hostile(`a run of escapes in ${named(f.path)}`, () => [set(honest, f.path, longText('\\"\n', text))])),
+    ...leaves.filter((f) => typeof f.leaf === 'string').map((f) => hostile(`a run of short lines in ${named(f.path)}`, () => [set(honest, f.path, longText('a\n', text))])),   // escapes with text between them and no quote
     ...all.filter((f) => f.path.length).map((f) => hostile(`deep nesting in ${named(f.path)}`, () => [set(honest, f.path, nested(get(honest, f.path), depth))])),
     hostile('the same message again and again', () => Array.from({ length: times }, () => honest)),
     hostile('a wrong one each time', () => Array.from({ length: times }, (_, k) => junk(honest, k))),
