@@ -528,12 +528,21 @@ function build() {
     if (budget.over() !== null) throw new Error(budget.over());
     return out;
   };
-  return { run, budget };
+  return { run, budget, meta: metaOf(driver.namespace.META) };
+}
+
+/** THE CORE'S DESCRIPTION, READ WITHOUT ASKING IT (kanban #7737): the fields the driver took at load, copied here as JSON, so no code of the
+ *  core runs between its load and its first call. null when the read failed or a field is not a plain short value: the node then asks meta. */
+function metaOf(m) {
+  if (m === null) return null;
+  const own = { ...m };   // the core may have put a toJSON on its own Object.prototype
+  const plain = (v) => v === null || typeof v === 'boolean' || typeof v === 'number' || (typeof v === 'string' && v.length <= 80);
+  return Object.values(own).every(plain) ? JSON.stringify(own) : null;
 }
 
 let loaded = false;
 let warm = null;     // the core's context: loaded again after it was dropped (past its array budget, or LIVE_CAP)
-try { warm = build(); loaded = true; answer({ ok: true }); } catch (e) { answer({ ok: false, why: said(e) }); }
+try { warm = build(); loaded = true; answer({ ok: true, meta: warm.meta }); } catch (e) { answer({ ok: false, why: said(e) }); }
 
 port.on('message', ({ op, json }) => {
   markFrom();   // (kanban #1813)

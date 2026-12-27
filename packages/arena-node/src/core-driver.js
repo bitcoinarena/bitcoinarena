@@ -40,7 +40,9 @@ const out = (v) => JSON.stringify(v === undefined ? null : v, (k, x) => {
 // was asked - on the trial's kept thread before any decide, never on the seat's fresh decide thread - so a CORE `name` getter still told the
 // two apart. Everything meta answers is now read here, at load, on every thread alike; meta only hands back what was read (a read that threw
 // throws again from meta, as before).
-let META = null, META_ERROR = null;
+// META is exported for core-host.js: it hands the node these fields with the load itself, without an ask (kanban #7737)
+export let META = null;
+let META_ERROR = null;
 try { META = readMeta(); } catch (e) { META_ERROR = e; }
 function meta() {
   if (META_ERROR) throw META_ERROR;

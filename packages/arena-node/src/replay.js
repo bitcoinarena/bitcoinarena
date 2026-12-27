@@ -107,10 +107,10 @@ function slotOf(entry, core) {
  * against the inputs that cover it. The same state is mark N+1 and ghost N.
  */
 /** The core's sandbox (core-sandbox.js), or why it has none: a core that cannot run in the sandbox is not run. */
-function sandboxOf(core) {
+function sandboxOf(core, options) {
   if (!core || typeof core.url !== 'string') return { ok: false, why: NO_CORE_RULE };
   let s;
-  try { s = sandboxFor(core); } catch (e) { return { ok: false, why: `that run's core is not run outside its sandbox, and it does not load in one: ${e.message}` }; }
+  try { s = sandboxFor(core, options); } catch (e) { return { ok: false, why: `that run's core is not run outside its sandbox, and it does not load in one: ${e.message}` }; }
   return s.meta.start ? { ok: true, s } : { ok: false, why: NO_CORE_RULE };
 }
 
@@ -137,9 +137,10 @@ function runTicksIn(core, s) {
 
 // `hashTicks` [tick]: the run's state hash at each, clamped to the run - min(t, its last tick) (kanban #1383, an AUDIT's tick hash)
 // `level` (kanban #3987): the round's level for a core that plays one (Orange Pill Run: { candles, seed }), else the core's own `level`
+// `oneReplay` (kanban #7737): this thread loads the core for this replay alone (the worker below), which runs on the thread that loaded it
 // `struck` (kanban #5838): this seat's pool struck the core at a limit before; the replay runs under STRUCK_CALL_MS, not CALL_MS
-export function replay(transcript, entry, { core, seedWord, roundRandomness, marks = [], pictures = [], hashTicks = [], level, struck = false } = {}) {
-  const box = sandboxOf(core);
+export function replay(transcript, entry, { core, seedWord, roundRandomness, marks = [], pictures = [], hashTicks = [], level, struck = false, oneReplay = false } = {}) {
+  const box = sandboxOf(core, { oneReplay });
   if (!box.ok) return { ok: false, why: box.why };
   const s = box.s;
   if (!Number.isInteger(seedWord)) {
@@ -327,7 +328,7 @@ if (!isMainThread && workerData && workerData.blwpReplay) {
     }
     // kanban #6772: the answer goes first; then this thread ends its core processes and sees them exit, before it ends
     try {
-      parentPort.postMessage(replay(inputs, entry, { ...options, core }));
+      parentPort.postMessage(replay(inputs, entry, { ...options, core, oneReplay: true }));
       parentPort.close();
     } finally { endCoreProcesses(); }
   }, (e) => {

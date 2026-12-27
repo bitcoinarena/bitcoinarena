@@ -272,7 +272,7 @@ function drainDeaths(sup) {
  *  driver's JSON, end(why), lastEnd, highWaterMb }. Throws when the core does not load. */
 function startThread(files, opts) {
   const t = spawnThread(files, opts);
-  t.load();
+  t.meta = t.load();
   return t;
 }
 /** THE SAME THREAD, ITS LOAD WAITED FOR WITHOUT BLOCKING this thread (kanban #3556): resolves to the same handle, whose
@@ -396,6 +396,7 @@ function spawnThread({ files, entry }, { callMs, stepMs, askMs, loadMs, name, ar
     loading = false;   // (kanban #2058) the load's own bound ends with the load
     // kanban #2165, #2232, #2304: a failure text past WHY_MAX (or not a string) is never thrown into the node
     if (!loaded.ok) { const why = whyBounded(loaded.why) ? loaded.why : `the core failed while loading with a message longer than ${WHY_MAX} characters`; yield* endG(why); throw new Error(why); }
+    return loaded.meta;
   }
 
   // `within`: a shorter deadline for this one call (kanban #1538: the plugin trial run gives all its calls one deadline in total)
@@ -457,7 +458,7 @@ const PURE_MAX = 4096;
  */
 export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS, askMs = ASK_MS, loadMs = LOAD_MS, name = entry,
   arrayBudget = ARRAY_BUDGET, liveCap = 0, oneThread = false, heap = HEAP_LIMITS, rssBackstop = RSS_BACKSTOP, answerMax = ANSWER_MAX, until = null, lingerAs = null, loadUntil = null,
-  budget = coreBudget(), v40 = false } = {}) {
+  budget = coreBudget(), v40 = false, oneReplay = false } = {}) {
   // answerMax (kanban #1691), until (kanban #1719), lingerAs (kanban #1880) and loadUntil (kanban #2058) reach every thread this core starts
   // v40 (kanban #4453, ruling #4445 items 2-3, #4446 (b)): a core named by a manifest that requires protocol 40 or later - instrumented with the
   // per-call allocation count and the engine's errors replaced (core-depth.js), in every thread it starts
@@ -477,6 +478,10 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
     if (!apart.ok) throw timeError(apart.why, apart.outOfTime === true);
   }
   let kept = startThread({ files, entry }, opts);
+  // `oneReplay` (kanban #7737): a replay worker loads the core for one replay, so the thread that loaded it runs that replay instead of a
+  // second one. Only while nothing was asked of it: its description came with the load (core-host.js metaOf), so the replay finds the
+  // core as on any thread started for it. Every later replay starts its own
+  let unasked = oneReplay && !oneThread && typeof kept.meta === 'string';
   let ended = null;
   let last = kept;
   const memo = new Map();
@@ -502,6 +507,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
     if (ended) throw new Error(ended);
     op = String(op);
     if (oneThread || KEPT.has(op)) {
+      unasked = false;
       // kanban #3556: A WARM GHOST THAT KEEPS MISSING ITS DEADLINE IS REFUSED: each miss held the seat's thread its whole deadline
       if (!oneThread && keptMisses >= KEPT_MISSES_MAX)
         throw new Error(`this core's warm ghost did not stop within its deadline ${keptMisses} times on this seat: it is not asked again here`);
@@ -551,7 +557,8 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
     // A heap death is set by the input (every seat that runs it dies), so ending the core here made every later
     // round fail on the seats that had replayed it ("it is not run again") while seats on other committees answered the
     // same round: the seat's history decided its answer again, as the array budget did before #1721.
-    const one = startThread({ files, entry }, opts);
+    const one = unasked && op === 'replay' ? kept : startThread({ files, entry }, opts);
+    if (one === kept) unasked = false;
     last = one;
     let json;
     try { json = one.call(op, input, within); }
@@ -581,7 +588,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
   // the core's meta from the thread just loaded, before it was asked anything: what a thread of its own would answer
   let meta;
   // the meta ask inside the trial's one deadline when one is given (kanban #1719)
-  try { meta = reviveFor('meta', kept.call('meta', {}, Number.isFinite(until) ? leftOf(askMs) : null)); } catch (e) { kept.end(e.message); throw e; }
+  try { meta = reviveFor('meta', unasked ? kept.meta : kept.call('meta', {}, Number.isFinite(until) ? leftOf(askMs) : null)); } catch (e) { kept.end(e.message); throw e; }
   memo.set(`meta\0${plain({})}`, JSON.stringify(meta));
   return Object.freeze({ call, callAsync, meta, end: () => end('ended by the node'), lastEnd: () => last.lastEnd(), endedWhy: () => ended, highWaterMb: () => last.highWaterMb() });
 }
