@@ -20,7 +20,7 @@ export const SIGN_CHUNK = 128;
 
 /**
  * A long-lived signer for `secret`: `sign(messages)` answers the 64-byte signatures of `messages` (32-byte Uint8Arrays),
- * same order; `close()` ends the worker. The worker does not hold the process up (unref), and a worker that dies is
+ * same order; with `first` they go ahead of every ask still waiting (a list's one signature, whose asker waits: kanban #6940); `close()` ends the worker. The worker does not hold the process up (unref), and a worker that dies is
  * started again on the next ask, the asks in flight refused by name.
  */
 export function listingSigner(secret, { chunk = SIGN_CHUNK } = {}) {
@@ -36,7 +36,7 @@ export function listingSigner(secret, { chunk = SIGN_CHUNK } = {}) {
   const pump = () => {
     if (busy) return;
     let pick = null;
-    for (const a of asks) if (!pick || a.chunks.length < pick.chunks.length) pick = a;
+    for (const a of asks) if (!pick || (a.first === pick.first ? a.chunks.length < pick.chunks.length : a.first)) pick = a;
     if (!pick) return;
     const next = { ask: pick, ...pick.chunks.shift() };
     if (!pick.chunks.length) asks.splice(asks.indexOf(pick), 1);
@@ -57,18 +57,19 @@ export function listingSigner(secret, { chunk = SIGN_CHUNK } = {}) {
       }
       pump();
     });
-    w.on('error', (e) => { if (worker === w) worker = null; failAll(`the listing signer failed: ${e.message}`); });
-    w.on('exit', (code) => { if (worker === w) worker = null; failAll(`the listing signer exited with ${code} before answering`); });
+    // a worker's error is followed by its exit: only the first fails what was asked of it, or the exit would fail what the next worker has in hand (kanban #6958)
+    w.on('error', (e) => { if (worker !== w) return; worker = null; failAll(`the listing signer failed: ${e.message}`); });
+    w.on('exit', (code) => { if (worker !== w) return; worker = null; failAll(`the listing signer exited with ${code} before answering`); });
     w.unref();
     return w;
   };
   return {
-    sign(messages) {
+    sign(messages, { first = false } = {}) {
       if (!messages.length) return Promise.resolve([]);
       return new Promise((resolve, reject) => {
         const chunks = [];
         for (let at = 0; at < messages.length; at += chunk) chunks.push({ at, messages: messages.slice(at, at + chunk) });
-        asks.push({ sigs: new Array(messages.length), left: chunks.length, chunks, resolve, reject });
+        asks.push({ sigs: new Array(messages.length), left: chunks.length, chunks, first, resolve, reject });
         pump();
       });
     },

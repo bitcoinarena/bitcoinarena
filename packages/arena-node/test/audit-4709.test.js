@@ -19,8 +19,10 @@ assert.ok(from > 0 && to > from, 'escrowsAvailableOf found in tools/arbiter.mjs'
 const escrowsAvailableOf = new Function('CARRIER_PAYOUT_FEE_MSAT', 'CARRIER_PEGIN_FEE_MSAT', 'network', `${src.slice(from, to)}\nreturn escrowsAvailableOf;`)(CARRIER_PAYOUT_FEE_MSAT, CARRIER_PEGIN_FEE_MSAT, 'regtest');
 
 const FID = '39'.repeat(32), PK = (n) => `02${String(n).padStart(2, '0').repeat(32)}`, RESERVE = `03${'77'.repeat(32)}`;
-const seat1 = { federation: FID, escrows: [{ start: 'aa'.repeat(32), seq: 0, sats: '1000000' }] };
-const seat2 = { federation: FID, escrows: [{ start: 'bb'.repeat(32), seq: 0, sats: '1000000' }] };
+// every seat that watches lists every confirmed escrow (kanban #7520): the two honest seats list both chains
+const CHAINS = [{ start: 'aa'.repeat(32), seq: 0, sats: '1000000' }, { start: 'bb'.repeat(32), seq: 0, sats: '1000000' }];
+const seat1 = { federation: FID, escrows: CHAINS };
+const seat2 = { federation: FID, escrows: CHAINS };
 // the attacker's seat: the honest chains' starts again at the SAME seq 0 (passes the #4529 seq >= 0 check), 0 sats, each listed 5 times in its
 // one listing: every duplicate is counted as one more 'listing' in the sats vote, so the lie outvotes the kept entry and the holding seat
 const lie = (start) => Array.from({ length: 5 }, () => ({ start, seq: 0, sats: '0' }));

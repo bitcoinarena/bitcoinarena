@@ -22,12 +22,18 @@ export const subjectOf = (event) => (event && event.kind === 'slash' ? event.pro
 export const eventKey = (event) => `${event.kind}:${subjectOf(event)}`;
 
 const arbitrationKeyHex = (x) => (typeof x === 'string' ? x.toLowerCase() : toHex(x));
+// A ROW'S FIELDS ARE READ BY TYPE (kanban #6318)
+const text = (x) => (typeof x === 'string' ? x : '');
+const num = (x) => (Number.isFinite(x) ? x : 0);
 
-/** Does a published event stand: its shape, and k valid signatures of distinct members of `keys` over it? */
-export function eventStands(said, { keys, k, verify }) {
+/** Does a published event stand: its shape, and k valid signatures of distinct members of `keys` over it? Never throws: a row that cannot be read does not stand. */
+export function eventStands(said, opts) {
+  try { return standsAsRead(said, opts); } catch { return { ok: false, why: 'that event cannot be read' }; }
+}
+function standsAsRead(said, { keys, k, verify }) {
   const e = said && said.event;
   if (!e || typeof e !== 'object' || !EVENT_KINDS.includes(e.kind)) return { ok: false, why: `an event is one of ${EVENT_KINDS.join(', ')}` };
-  if (!EVENT_SUBJECT_HEX.test(String(subjectOf(e) || ''))) return { ok: false, why: e.kind === 'slash' ? 'a slash names its proof (64 hex)' : 'a liquidation names its federation (64 hex)' };
+  if (!EVENT_SUBJECT_HEX.test(text(subjectOf(e)))) return { ok: false, why: e.kind === 'slash' ? 'a slash names its proof (64 hex)' : 'a liquidation names its federation (64 hex)' };
   if (!Number.isFinite(e.atMs) || !Number.isFinite(e.firstMs)) return { ok: false, why: 'an event says when it was first made and last changed (firstMs, atMs)' };
   if (canonicalJson(e).length > MAX_EVENT_BYTES) return { ok: false, why: 'that event is too large' };
   if (!Number.isInteger(k) || k < 1) return { ok: false, why: 'no arbitration threshold is known for this chain' };
@@ -35,8 +41,8 @@ export function eventStands(said, { keys, k, verify }) {
   const msg = eventMessage(e);
   const good = new Set();
   for (const s of Array.isArray(said.signatures) ? said.signatures : []) {
-    const key = String((s && s.key) || '').toLowerCase();
-    if (!members.has(key) || good.has(key) || !/^[0-9a-f]{128}$/.test(String(s.sig || ''))) continue;
+    const key = text(s && s.key).toLowerCase();
+    if (!members.has(key) || good.has(key) || !/^[0-9a-f]{128}$/.test(text(s.sig))) continue;
     let ok = false;
     try { ok = verify(fromHex(s.sig), msg, fromHex(key)); } catch { ok = false; }
     if (ok) good.add(key);
@@ -60,8 +66,8 @@ export function doorOk(door, network) {
  */
 export function standingLiquidation({ events, federation, network, keys, k, verify }) {
   const fid = String(federation || '').toLowerCase();
-  const mine = (Array.isArray(events) ? events : []).filter((r) => r && r.event && r.event.kind === 'liquidation' && String(r.event.federation || '').toLowerCase() === fid)
-    .sort((a, b) => Number(b.event.atMs) - Number(a.event.atMs));
+  const mine = (Array.isArray(events) ? events : []).filter((r) => r && r.event && r.event.kind === 'liquidation' && text(r.event.federation).toLowerCase() === fid)
+    .sort((a, b) => num(b.event.atMs) - num(a.event.atMs));
   if (!mine.length) return { ok: false, why: 'the arbitration set has published no liquidation of that federation' };
   let why = null;
   for (const r of mine) {

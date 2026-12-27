@@ -17,7 +17,7 @@
 //   SORTITION selectCommittee over the verified entries, the function a seat's Roster.committeeFor runs.
 // This package carries no curve and no signature scheme: `bond` brings the curve operations, `verify` BIP-340.
 import { tableAnchorOf } from './known-game.js';
-import { parseTransaction, commitmentsOf, witnessRunsOf } from './tx.js';
+import { parseTransaction, commitmentsOf, committedIds, witnessRunsOf } from './tx.js';
 import { splitSignedAdvert, decodeAdvert, advertId } from './advert.js';
 import { blockHashOf, provesTransaction, recognizeBond, merkleRootFromProof } from './chain.js';
 import { decodeAncestorAdvert } from './ancestor.js';
@@ -94,13 +94,13 @@ export function servedPublicationHolds({ contract, roundId: rid, publication, he
 
 /** The Arena advertisement a bond transaction commits to, with its signature. */
 function committedSigned(tx) {
-  const commitments = commitmentsOf(tx).filter((c) => c.length === 32);
+  const committed = committedIds(commitmentsOf(tx));
   for (const item of witnessRunsOf(tx)) {
     try {
       const { body, signature } = splitSignedAdvert(item);
       const advert = decodeAdvert(body);
       const id = advertId(advert);
-      if (commitments.some((c) => sameCC(c, id))) return { advert, signature, id };
+      if (committed(id)) return { advert, signature, id };
     } catch { /* not a signed body */ }
   }
   return null;

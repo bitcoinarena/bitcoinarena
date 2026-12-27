@@ -270,3 +270,39 @@ test('a heartbeat certificate of a self-posted round proves nothing: refused at 
   assert.equal(W.book.check(duty, { census, w: W.w }).ok, true);
   assert.equal(client(W, duty).ok, true);
 });
+
+// kanban #6592: a HEARD lists keys of the round's census only, and a certificate longer than a claim carries is not named as proof
+const JUNK = Array.from({ length: 3200 }, (_, i) => 'ee'.repeat(28) + i.toString(16).padStart(8, '0'));
+test('#6592 a HEARD naming a key outside the round\'s census is refused at the door, as a HEARTBEAT of such a node is', () => {
+  const W = world();
+  const rid = W.rids[0];
+  const [first] = agents(W, rid, { now: 0 }).values();
+  const heardOf = (node, heard, leftOut = []) => ({ round: toHex(rid), slot: 0, node, heard, leftOut, signature: toHex(signHeard({ roundId: rid, slot: 0, heard: heard.map(fromHex), leftOut: leftOut.map(fromHex) }, signBy(node))) });
+  const [a, b] = [...LIVE].sort();
+  for (const [heard, leftOut] of [[[...LIVE, JUNK[0]].sort(), []], [[...LIVE].sort(), [JUNK[0]]]]) {
+    const got = first.takeHeard([heardOf(a, heard, leftOut)]);
+    assert.equal(got.taken, 0);
+    assert.match(got.refused[0], /only nodes of the round's census/);
+  }
+  assert.deepEqual(first.takeHeard([heardOf(a, [...LIVE].sort()), heardOf(b, NODES.map((n) => toHex(keyFor(n))).sort())]), { ok: true, taken: 2, refused: [] },
+    'an honest HEARD is taken, one naming the whole census too');
+});
+
+test('#6592 a certificate longer than a claim carries is not named as proof: the claim the poster makes is one the seat takes', async () => {
+  const W = world();
+  const long = (r) => certOf(r, 0, LIVE, [...LIVE, ...JUNK].sort());
+  assert.ok(long(W.rids[0]).length > 200000);
+  for (const r of W.rids.slice(0, 3)) assert.equal(W.book.takeCert(fromHex(long(r))).ok, true);
+  for (const r of W.rids.slice(3, 6)) assert.equal(W.book.takeCert(fromHex(certOf(r, 0))).ok, true);
+  const census = NODES.map((n) => toHex(keyFor(n)));
+  const posted = await W.book.absentForPosting({ census, w: W.w });
+  assert.deepEqual(posted.claims.map((x) => x.node), [STOPPED], 'the proofs a claim can carry still leave the stopped node out');
+  assert.ok(Object.values(posted.certs).every((c) => c.length <= 200000));
+  const kept = W.book.keepClaim(toHex(W.contract.censusRoot), posted);
+  assert.equal(kept.ok, true, kept.why);
+  // a certificate that fits takes the place of one that does not, and keeps it against it
+  assert.equal(W.book.takeCert(fromHex(certOf(W.rids[0], 0))).ok, true);
+  assert.equal(W.book.takeCert(fromHex(long(W.rids[0]))).held, true);
+  const again = await W.book.absentForPosting({ census, w: W.w });
+  assert.ok(Object.values(again.certs).every((c) => c.length <= 200000));
+});

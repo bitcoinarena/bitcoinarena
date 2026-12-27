@@ -18,7 +18,7 @@
 import { decodeBolt11 } from './bolt11.js';
 import { invoiceAnswersPayRequest } from './lnurl-pay.js';
 import { federationGatewayCount } from './gateways.js';
-import { toHex, fromHex, taggedHash } from './hash.js';
+import { toHex, fromHex, sha256, taggedHash } from './hash.js';
 
 const refuse = (why) => ({ ok: false, why });
 
@@ -196,12 +196,16 @@ export function verifyUrlRefusal(verify, endpointHost) {
   return null;
 }
 
-/** Does the verify URL's answer prove the plan's invoice? { ok } or { ok: false, why }. */
-export function donationProofStands({ answer, invoice, paymentHash }) {
+/** The word for an invoice its address calls settled (LUD-21 `settled`, kanban #7012): it belongs to an earlier payment. Said by some addresses only. */
+export const INVOICE_SETTLED = 'the address says that invoice is settled already';
+/** Does the verify URL's answer prove the plan's invoice? { ok } or { ok: false, why }. `settledOk`: a plan that was made and paid before (kanban #7012). */
+export function donationProofStands({ answer, invoice, paymentHash, settledOk = false }) {
   if (!answer || typeof answer !== 'object') return { ok: false, why: 'the verify URL answered no JSON object' };
   if (answer.status !== 'OK') return { ok: false, why: `the verify URL answered status ${String(answer.status).slice(0, 40)}${answer.reason ? `: ${String(answer.reason).slice(0, 120)}` : ''}` };
   if (typeof answer.pr !== 'string' || answer.pr !== String(invoice)) return { ok: false, why: 'the verify URL names another invoice than the plan\'s' };
   let h; try { h = paymentHashOf(answer.pr); } catch (e) { return { ok: false, why: `the verified invoice does not decode: ${e.message}` }; }
   if (h !== String(paymentHash).toLowerCase()) return { ok: false, why: 'the verified invoice pays another payment hash than the plan\'s' };
+  const paid = answer.settled === true || (/^[0-9a-f]{64}$/i.test(String(answer.preimage)) && toHex(sha256(fromHex(String(answer.preimage).toLowerCase()))) === h);
+  if (paid && !settledOk) return { ok: false, why: INVOICE_SETTLED };
   return { ok: true };
 }

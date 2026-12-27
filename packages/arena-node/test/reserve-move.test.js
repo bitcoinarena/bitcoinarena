@@ -33,7 +33,8 @@ const GW = { url: 'https://gw.example/', lightningPublicKey: '02' + 'ab'.repeat(
 const RECEIVE_FEE = 1000n;
 
 function invoiceOf(msat, paymentHash) {
-  const words = []; let ts = 1792200000; const t = []; for (let i = 0; i < 7; i++) { t.unshift(ts % 32); ts = Math.floor(ts / 32); } words.push(...t);
+  const words = []; let ts = Math.floor(performance.timeOrigin / 1000);   // kanban #7012: a fresh invoice, one second for the whole run
+  const t = []; for (let i = 0; i < 7; i++) { t.unshift(ts % 32); ts = Math.floor(ts / 32); } words.push(...t);
   const field = (type, bytes) => { const w = convertBits([...bytes], 8, 5, true); words.push(type, Math.floor(w.length / 32), w.length % 32, ...w); };
   field(1, paymentHash); field(23, sha256(new TextEncoder().encode('Bitcoin Arena protocol reserves')));
   words.push(...new Array(104).fill(0));
@@ -41,7 +42,7 @@ function invoiceOf(msat, paymentHash) {
 }
 const json = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? String(v) : v instanceof Uint8Array ? toHex(v) : v));
 
-function world({ statusX = 'DRAINING', gatewayFails = false, downY = [], noGatewayX = false, refuseFirstCheck = false } = {}) {
+function world({ statusX = 'DRAINING', gatewayFails = false, downY = [], noGatewayX = false, refuseFirstCheck = false, opens = () => true } = {}) {
   const w = { height: 1000, gatewayFails, refuseFirstCheck, contracts: new Map(), incoming: new Map(), submits: [], payments: [], claims: [], invoices: 0, status: { [X]: statusX, [Y]: 'OPEN' }, kept: [] };
   const rows = [60000000n, 40000000n, 50000000n].map((m, i) => ({ outpoint: `${String(i + 1).padStart(2, '0').repeat(32)}:0`, amountMsat: String(m), verifiedMs: i + 1, fed: X }));
   for (const r of rows) w.contracts.set(r.outpoint, { fed: X, key: toHex(DX.groupPublicKey), msat: BigInt(r.amountMsat), expiration: 0, spent: false });
@@ -109,7 +110,9 @@ function world({ statusX = 'DRAINING', gatewayFails = false, downY = [], noGatew
     const me = keys[i];
     const s = { me, fed, down, inbox: [] };
     const rowsFor = (f) => [...rows.filter((r) => r.fed === f), ...w.kept.filter((k) => k.seat === s && k.fed === f).map((k) => k.row)];
-    s.api = createReservePayouts({ db: openStore(':memory:'), me, heightNow: () => chain.tip, curve, random: rand, network: 'testnet4', passed: () => [], sign: (d) => schnorr.sign(d, SECRET_OF.get(me)),
+    const db = openStore(':memory:');
+    s.start = (movesOpen) => {
+    s.api = createReservePayouts({ db, me, heightNow: () => chain.tip, curve, random: rand, movesOpen, network: 'testnet4', passed: () => [], sign: (d) => schnorr.sign(d, SECRET_OF.get(me)),
       reserveRows: (f) => rowsFor(f), portOf: async (f) => port(f), payRequest: async () => ({ ok: false }), invoiceFor: async () => ({ ok: false }),
       keepRow: (row) => { const o = `${toHex(row.outpoint.txid)}:${row.outpoint.outIdx}`, f = toHex(row.federationId);
         if (!w.kept.some((k) => k.seat === s && k.row.outpoint === o)) w.kept.push({ seat: s, fed: f, row: { outpoint: o, amountMsat: String(row.amountMsat), verifiedMs: 99 } }); },
@@ -121,6 +124,8 @@ function world({ statusX = 'DRAINING', gatewayFails = false, downY = [], noGatew
         peers: f === fed ? seats.filter((o) => o !== s && o.fed === fed).map((o) => ({ commit: async (b) => (o.down ? { ok: false, why: 'down' } : o.api.commit(b)), share: async (b) => (o.down ? { ok: false, why: 'down' } : o.api.share(b)) })) : [] }])) });
     // ONE CHAIN (kanban #1159): every seat reads the height the last pass ran at, as a seat reads its tip
     { const pass = s.api.round; s.api.round = (o = {}) => { chain.tip = o.height; return pass(o); }; }
+    };
+    s.start(opens(fed, i));
     return s;
   };
   for (let i = 0; i < 7; i++) seats.push(mk(X, KX, DX, i, false));
@@ -269,4 +274,48 @@ test('#2925 a CLAIMED record the destination does not hold is believed nowhere: 
   assert.equal(b.state, PAYOUT.CLAIMED, b.why);
   await deliver();
   assert.ok(seats.every((s) => s.api.stateOf(MOVE).state === PAYOUT.CLAIMED), 'the real claim still stands everywhere');
+});
+
+const HELD = 'a move of the reserve waits: held by this release';
+
+test('a move of the reserve is held unless switched on: nothing is invoiced or signed, it is said, and an operator reads it (kanban #6976)', async () => {
+  const { w, seats, xCoord } = world({ opens: () => false });
+  assert.deepEqual(await xCoord.api.round({ height: 500 }), [{ id: MOVE, ok: false, why: HELD }]);
+  for (const s of seats) await s.api.round({ height: 900 });
+  assert.deepEqual([w.invoices, w.submits.length, w.payments.length, w.claims.length], [0, 0, 0, 0]);
+  assert.deepEqual(xCoord.api.heldMoves(), [{ from: X, to: Y, status: HELD }]);
+  assert.ok(seats.every((s) => !s.api.stateOf(MOVE) && !s.api.spent().size), 'no plan, no reserve output set aside');
+});
+
+test('a held seat signs no move another seat opened, and keeps no plan of it (kanban #6976)', async () => {
+  const { w, seats, deliver, xCoord } = world({ opens: (fed, i) => fed === X && i === 0 });
+  const [a] = await xCoord.api.round({ height: 500 });
+  assert.equal(a.ok, false, a.why);
+  await deliver();
+  assert.deepEqual([w.submits.length, w.payments.length], [0, 0]);
+  assert.ok(seats.filter((s) => s.fed === X && s !== xCoord).every((s) => !s.api.stateOf(MOVE)), 'no co-signer keeps it');
+});
+
+test('a move whose transaction was accepted before the hold goes on to its end: paid and claimed, or returned (kanban #6976)', async () => {
+  for (const paid of [true, false]) {
+    const { w, seats, deliver, held, xCoord, yCoord } = world({ gatewayFails: true });
+    const [a] = await xCoord.api.round({ height: 500 });
+    assert.match(a.why, /gateway did not pay yet/);
+    await deliver();
+    for (const s of seats) s.start(false);
+    if (paid) {
+      w.gatewayFails = false;
+      const [b] = await xCoord.api.round({ height: 501 });
+      assert.equal(b.state, PAYOUT.PAID, b.why);
+      await deliver();
+      const [c] = await yCoord.api.round({ height: 502 });
+      assert.equal(c.state, PAYOUT.CLAIMED, c.why);
+    } else {
+      w.height = 1000 + 144 + 1;
+      const [b] = await xCoord.api.round({ height: 700 });
+      assert.equal(b.state, PAYOUT.REFUNDED, b.why);
+      await deliver();
+      assert.ok(held(seats[0], X) > 150000000n - 100000n, 'the reserves are back under the first key, less fees');
+    }
+  }
 });

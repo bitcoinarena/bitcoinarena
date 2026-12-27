@@ -46,7 +46,7 @@ import { textUpTo, binaryUpTo } from './peer-read.js';
 const PEER_SMALL_BYTES = 64 * 1024;
 const whyUpTo = async (r) => (r.body === undefined && typeof r.text === 'function' ? r.text() : textUpTo(r, PEER_SMALL_BYTES));
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
-import { encodeCommitments, decodeCommitments, decodeShare, commitmentListRefusal, decodePeerCommitment, peerCommitmentRefusal, leftOffLast, committedIds } from './pool-wire.js';
+import { encodeCommitments, decodeCommitments, decodeShare, commitmentListRefusal, decodePeerCommitment, peerCommitmentRefusal, leftOffLast, committedIds, MOST_COMMITMENTS } from './pool-wire.js';
 import { largestPayoutMsat, lnv2FeeMsat } from '../../arena-protocol/src/lock-settlement.js';
 import { urlOfLnurl } from '../../arena-protocol/src/bech32.js';
 import { stateOf } from './settlement-state.js';
@@ -58,6 +58,7 @@ import { sendHoldOn } from './test-named-offence.js';
 import { invoicePayee } from '../../arena-protocol/src/bolt11.js';
 import { SEND } from './send-state.js';
 import { transact } from './store.js';
+import { invoiceExpired } from './one-payout.js';
 import { PLAN_ASK, sendPlanAskHeaders, checkSendPlanAsk, sendCommitAskBody } from './send-plan-ask.js';
 import { readJsonBounded } from './lnurl-read.js';
 import { misnamedSigners, spoiltShares } from './signer-guard.js';
@@ -402,7 +403,7 @@ export class WinningsSend {
    * THE ADDRESS'S OWN PROOF OF AN INVOICE (kanban #3828, LUD-21): `verify` https on `endpoint`'s host, fetched by this seat itself (no redirect),
    * answering status OK and the same `pr`, of the plan's payment hash. { ok } or a refusal; never a guess.
    */
-  async proofHolds({ endpoint, verify, invoice, paymentHash }) {
+  async proofHolds({ endpoint, verify, invoice, paymentHash, settledOk = false }) {
     const bad = verifyUrlRefusal(verify, hostOf(endpoint));
     if (bad) return refuse(bad);
     if (!this.lnurlLocal(String(verify)) && !this.localHosts.includes(hostOf(verify))) { const why = await this.publicRefusal(String(verify)); if (why) return refuse(`the address's verify URL: ${why}`); }
@@ -414,9 +415,21 @@ export class WinningsSend {
         return readJsonBounded(r);
       }, this.lnurlMs);
     } catch (e) { return refuse(`the address's verify URL did not answer: ${fetchErrorText(e)}`); }
-    const s = donationProofStands({ answer, invoice, paymentHash });
+    const s = donationProofStands({ answer, invoice, paymentHash, settledOk });
     return s.ok ? { ok: true } : refuse(s.why);
   }
+
+  /** Why no payout of `entryId` is planned on that invoice (kanban #7012), or null: it is another payout's here, or another row's of the same plan. */
+  invoiceTaken(entryId, paymentHash, rows = []) {
+    const hash = String(paymentHash || '').toLowerCase(), entry = toHex(entryId);
+    if (!hash) return null;
+    if (rows.some((r) => String(r.paymentHash || '').toLowerCase() === hash && toHex(r.entryId) !== entry)
+      || (typeof this.round.invoiceOfAnother === 'function' && this.round.invoiceOfAnother(entryId, hash))) return 'that invoice belongs to another payout here: this one needs one of its own';
+    return null;
+  }
+
+  /** Why an invoice, a peer's or this seat's own, cannot carry that payout when a plan is judged first (kanban #7012), or null: another payout's, or ended. */
+  invoiceUnfit(entryId, { invoice, paymentHash }, rows = []) { return this.invoiceTaken(entryId, paymentHash, rows) || invoiceExpired(invoice, Date.now()); }
 
   /** The invoice for exactly `amountMsat`, checked by amount and LUD-06 description hash. `proof`: and proven by the address's LUD-21 verify (kanban #3828). */
   async invoiceFor(address, amountMsat, { proof = false } = {}) {
@@ -478,6 +491,8 @@ export class WinningsSend {
       const given = v40 && donation ? this.standingWords(roundIdBytes, entryId, address, words.get(eh) || []) : [];
       let inv = v40 && donation && given.length >= f1 ? refuse(`${given.length} seats of the round could not reach it`)
         : !v40 && donation && hold.has(address) ? refuse('a seat could not reach it') : await this.invoiceFor(address, invoiceMsat, { proof: !!donation && proves });
+      const own = (x) => { const t = x.ok ? this.invoiceUnfit(entryId, x, rows) : null; return t ? refuse(t) : x; };   // kanban #7012
+      inv = own(inv);
       // VERSION 40: HELD ONLY ON f + 1 SEATS' WORDS (kanban #4311) - this seat's own among them when it cannot reach the recipient either; short of
       // them, a seat's invoice for the recipient is planned (its peers check it as any), else the row goes held with the words it has, and the seats
       // that cannot reach it answer with theirs
@@ -486,7 +501,7 @@ export class WinningsSend {
         const mine = given.length >= f1 ? null : this.ownWord(roundIdBytes, entryId, address);
         unreachable = this.standingWords(roundIdBytes, entryId, address, [...given, ...(mine ? [mine] : [])]);
         if (unreachable.length < f1 && invoices.has(eh)) {
-          const peer = this.peerInvoice(invoices.get(eh), invoiceMsat);
+          const peer = own(this.peerInvoice(invoices.get(eh), invoiceMsat));
           if (peer.ok) inv = peer;
         }
       }
@@ -513,7 +528,10 @@ export class WinningsSend {
    * from the address, for the same amount, whose node key the plan's invoice must be signed by (kanban #1154). `from`: the hex node key of
    * the seat of the round that signed this plan (server.js checked it), or null when no seat's signature came with it.
    */
-  async check(roundIdBytes, base, proposed, { from = null } = {}) {
+  // `settledOk` (kanban #7012): a plan more seats keep than may be wrong may be paid already when a seat that was away takes it
+  // `mayGo` (kanban #7533, settlement.js runOutPlanStays): asked before a kept plan whose invoice has run out gives way to one that does not sort lower;
+  // answers why it stays, or null
+  async check(roundIdBytes, base, proposed, { from = null, settledOk = false, mayGo = null } = {}) {
     // A PLAN IS A LIST OF ROWS (kanban #4243, audit #4138): one seat's [null] threw out of every asker's settle pass for good
     if (!Array.isArray(proposed) || !proposed.every((p) => p && typeof p === 'object' && !Array.isArray(p))) return refuse('a send plan is a list of rows');
     // A FIRST PLAN IS ATTEMPT 0 (kanban #4326, audit #4138 n90-parsing-settle-1): its rows were stored with the attempt the proposer wrote, so one seat
@@ -526,13 +544,19 @@ export class WinningsSend {
     // their own invoice, the peers split 4 and 2, and neither plan ever reached the five a signature needs.
     this.dropIfStale(roundIdBytes, base);
     const kept = this.round.sendAttemptsOf(roundIdBytes).filter((x) => x.attempt === 0);
+    let ranOut = false;
     if (kept.length) {
       const same = kept.length === proposed.length && kept.every((k) => proposed.some((p) => String(p.entry) === toHex(k.entryId)
         && String(p.paymentHash).toLowerCase() === k.paymentHash && Number(p.attempt || 0) === k.attempt));
       if (same) return { ok: true, rows: kept };
       // A LOWER PLAN REPLACES THE KEPT ONE ONLY FROM A SEAT OF THE ROUND (kanban #1154): a planKey anyone can grind is no reason
       // to drop what this seat checked and kept
-      if (!(from && planKey(proposed) < planKey(kept) && this.replaceable(roundIdBytes)))
+      // OR A PLAN WHOSE INVOICE HAS RUN OUT (kanban #7533): no other seat takes it any more, so where the seats that keep it are few and one more seat is
+      // silent, the new plan stayed one signature short for as long as that seat was silent. It gives way to a plan of a seat of the round whose every row
+      // stands here, once `mayGo` has read that the old one cannot have been signed (below, right before it is dropped)
+      const lower = planKey(proposed) < planKey(kept);
+      ranOut = !lower && !!mayGo && planRanOut(kept);
+      if (!(from && (lower || ranOut) && this.replaceable(roundIdBytes)))
         return refuse(`this signer node keeps another send plan for that round, and does not replace it${from ? '' : ' with a plan no seat of the round signed'}`);
     }
     const wanting = new Map(this.wanting(base).map((w) => [toHex(w.entryId), w]));
@@ -579,17 +603,28 @@ export class WinningsSend {
       // reason a donation row's invoice does not stand here now names the recipient, so it is planned HELD (hole 1 (a)); winners' rows as before.
       if (!stands.ok && w.donation) return refuse(`the donation recipient does not answer here: ${w.address} (its invoice does not stand here: ${stands.why})${await this.answeredTail(roundIdBytes, w, p, { gw, g, seated, pr })}`);
       if (!stands.ok) return refuse(`the send plan does not stand here: ${stands.why}`);
+      // AN INVOICE OF ITS OWN (kanban #7012), not another payout's and not one long expired; a donation row named as above
+      const taken = settledOk ? this.invoiceTaken(w.entryId, p.paymentHash, rows) : this.invoiceUnfit(w.entryId, p, rows);
+      if (taken && w.donation) return refuse(`the donation recipient does not answer here: ${w.address} (${taken})${await this.answeredTail(roundIdBytes, w, p, { gw, g, seated, pr })}`);
+      if (taken) return refuse(`the send plan does not stand here: ${taken}`);
       // AND THE ADDRESS'S OWN PROOF OF THE PLAN'S INVOICE (kanban #3828, from DONATION_PROOF_VERSION): fetched here, before this seat keeps or signs it - a
       // plan that fails it is never kept, so it replaces nothing; named as a recipient this seat cannot use, so the proposer plans the share HELD
       const proven = w.donation && this.provesDonations(roundIdBytes);
       if (proven) {
-        const held = await this.proofHolds({ endpoint: pr.endpoint, verify: p.verify, invoice: p.invoice, paymentHash: p.paymentHash });
+        const held = await this.proofHolds({ endpoint: pr.endpoint, verify: p.verify, invoice: p.invoice, paymentHash: p.paymentHash, settledOk });
         if (!held.ok) return refuse(`the donation recipient does not answer here: ${w.address} (no LUD-21 proof that it issued the plan's invoice: ${held.why})${await this.answeredTail(roundIdBytes, w, p, { gw, g, seated, pr })}`);
       }
       rows.push({ entryId: w.entryId, roundId: roundIdBytes, attempt: 0, address: w.address, invoice: p.invoice,
         paymentHash: p.paymentHash, invoiceMsat: stands.invoiceMsat, payoutMsat: w.payout.msat, owedMsat: w.payout.owedMsat,
         gatewayUrl: p.gatewayUrl, gatewayPk: p.gatewayPk, expiration: BigInt(p.expiration), donation: !!w.donation, ...(proven ? { verify: String(p.verify) } : {}) });
     }
+    if (ranOut) {
+      const stays = await mayGo(kept);
+      if (stays) return refuse(`this signer node keeps another send plan for that round, its invoice run out, and does not replace it: ${stays}`);
+      if (planKey(this.round.sendAttemptsOf(roundIdBytes).filter((x) => x.attempt === 0)) !== planKey(kept)) return refuse('this signer node\'s kept send plan moved on while that one was checked, and it is not replaced');
+    }
+    // and not taken for another payout while this plan's rows were read
+    for (const r of rows) { const t = this.invoiceTaken(r.entryId, r.paymentHash); if (t) return refuse(`the send plan does not stand here: ${t}`); }
     // THE KEPT PLAN GIVES WAY ONLY ONCE EVERY ROW OF THE NEW ONE STOOD HERE - never dropped for a plan that is then refused
     // (and while it was checked - the LNURL asks wait - the settlement may have been signed: replaceable is asked again)
     if (kept.length && !(this.replaceable(roundIdBytes) && this.round.dropPlannedSends(roundIdBytes) > 0))
@@ -611,7 +646,7 @@ export class WinningsSend {
     const { seated, failed } = this.payoutSeating(roundIdBytes, toHex(w.entryId), g.gateways, -1);   // kanban #4459
     const gw = seated === undefined ? lowestLiveGateway(g.gateways) : payoutGateway({ payoutId: w.entryId, seated, listed: g.gateways, failed, feeMax: this.feeMaxFor(roundIdBytes) });
     const pr = gw ? await this.invoiceFor(w.address, sendableInvoiceMsat(w.payout.msat, gw.sendFeeDefault), { proof: this.provesDonations(roundIdBytes) }) : refuse('no gateway');
-    if (pr.ok) return ` [${ANSWERS_TAG} ${JSON.stringify({ entry: toHex(w.entryId).toLowerCase(), invoice: pr.invoice, ...(pr.verify ? { verify: pr.verify } : {}) })}]`;
+    if (pr.ok && !this.invoiceUnfit(w.entryId, pr)) return ` [${ANSWERS_TAG} ${JSON.stringify({ entry: toHex(w.entryId).toLowerCase(), invoice: pr.invoice, ...(pr.verify ? { verify: pr.verify } : {}) })}]`;
     return this.wordTail(roundIdBytes, w.entryId, w.address);
   }
 
@@ -629,7 +664,7 @@ export class WinningsSend {
     const proof = this.provesDonations(roundIdBytes);
     const feeMax = this.feeMaxFor(roundIdBytes);
     const own = await this.invoiceFor(w.address, sendableInvoiceMsat(w.payout.msat, gw.sendFeeDefault), { proof });
-    if (!own.ok) return word();
+    if (!own.ok || this.invoiceUnfit(w.entryId, own)) return word();   // kanban #7012: one it cannot be paid on is no answer
     const at = { gatewayUrl: gw.url, gatewayPk: gw.modulePublicKey, expiration: String(proposedExpiration(g.height, gw)) };
     const standsWith = (plan, payee) => sendPlanStands({ plan, payoutMsat: w.payout.msat, gateways: g.gateways, height: g.height, metadata: own.metadata,
       network: this.network, payee, payeeOf, seated, payoutId: w.entryId, feeMax });
@@ -656,7 +691,8 @@ export class WinningsSend {
     const state = stateOf(this.round, roundIdBytes);
     if (state === 'ACCEPTED' || state === 'SUBMITTING') return false;
     const wanting = new Map(this.wanting(base).map((w) => [toHex(w.entryId), w.payout.msat]));
-    const same = kept.length === wanting.size && kept.every((k) => wanting.get(toHex(k.entryId)) === k.payoutMsat);
+    const same = kept.length === wanting.size && kept.every((k) => wanting.get(toHex(k.entryId)) === k.payoutMsat)
+      && !kept.some((k) => this.invoiceTaken(k.entryId, k.paymentHash, kept));   // kanban #7012: nor one from before the record, on another payout's invoice
     if (same) return false;
     return this.round.dropPlannedSends(roundIdBytes) > 0;
   }
@@ -902,7 +938,8 @@ export class WinningsSend {
     const out = largestPayoutMsat(fees, prev.payoutMsat - lnv2FeeMsat(fees, prev.payoutMsat));
     const invoiceMsat = sendableInvoiceMsat(out, gw.sendFeeDefault);
     if (invoiceMsat <= 0n) return this.heldNamed(roundIdBytes, prev, 'HELD: the refunded winning does not cover the next gateway\'s fee (ruling #4471 5)');
-    const inv = await this.invoiceFor(prev.address, invoiceMsat, { proof: !!prev.donation && this.provesDonations(roundIdBytes) });   // kanban #3828
+    let inv = await this.invoiceFor(prev.address, invoiceMsat, { proof: !!prev.donation && this.provesDonations(roundIdBytes) });   // kanban #3828
+    { const t = inv.ok ? this.invoiceUnfit(prev.entryId, inv) : null; if (t) inv = refuse(t); }   // kanban #7012
     if (!inv.ok) {
       // SAID WHOLE, ONCE PER CHANGE (kanban #1044): the proposer's sweep asks every pass
       const k = `${toHex(roundIdBytes)}:${entryHex}`;
@@ -980,6 +1017,7 @@ export class WinningsSend {
       const held = await this.proofHolds({ endpoint: pr.endpoint, verify: p.verify, invoice: p.invoice, paymentHash: p.paymentHash });
       if (!held.ok) return refuse(`no LUD-21 proof that the donation address issued the re-send's invoice: ${held.why}`);
     }
+    { const t = this.invoiceUnfit(prev.entryId, p); if (t) return refuse(`the re-send does not stand here: ${t}`); }   // kanban #7012
     const verify = proven ? String(p.verify) : '';
     this.round.putSendPlan({ entryId: prev.entryId, roundId: roundIdBytes, attempt: prev.attempt + 1, address: prev.address, invoice: p.invoice,
       paymentHash: p.paymentHash, invoiceMsat: stands.invoiceMsat, payoutMsat: out, owedMsat: prev.owedMsat, gatewayUrl: p.gatewayUrl,
@@ -1556,6 +1594,11 @@ export function resendNonce({ roundId, lateEntryId = null, entryId, attempt }) {
     (attempt >>> 24) & 255, (attempt >>> 16) & 255, (attempt >>> 8) & 255, attempt & 255])).subarray(0, 8);
 }
 
+/** Has an invoice of that plan run out (one-payout.js: its end and INVOICE_CLOCK_MARGIN_MS more)? One is enough: no seat takes a plan with it anew. */
+export function planRanOut(rows, nowMs = Date.now()) {
+  return rows.some((r) => { try { return !!r.invoice && !!invoiceExpired(r.invoice, nowMs); } catch { return false; } });
+}
+
 /**
  * A plan's order key: its payment hashes, sorted and joined. Two plans for one round compare by it.
  * A HELD ROW SORTS BELOW EVERY INVOICE, AND MORE HELD ROWS LOWER (kanban #1782, wf1489 sm2-settle-2): a held row has no
@@ -1571,8 +1614,10 @@ export function planKey(rows) {
 
 /** A member of S at the re-send commit door (protocol 27): u8 seat index, then its public nonces (u16 k, k x 66 bytes). */
 export const encodeNamedResendCommit = (seat, pubnonces) => Uint8Array.from([seat, ...encodeNamedCommitment(pubnonces)]);
+// kanban #7485: a re-send signs one message, so every member holds ONE nonce pair - read off the length fields, before any point is decoded
+export const NAMED_RESEND_MEMBER_BYTES = 1 + 2 + 66;
 export function decodeNamedResendCommit(bytes) {
-  if (!(bytes instanceof Uint8Array) || bytes.length < 3) throw new Error('a re-send commit is a seat index and its nonces');
+  if (!(bytes instanceof Uint8Array) || bytes.length !== NAMED_RESEND_MEMBER_BYTES || bytes[1] !== 0 || bytes[2] !== 1) throw new Error('a re-send commit is a seat index and one nonce pair');
   return { seat: bytes[0], pubnonces: decodeNamedCommitment(bytes.subarray(1)) };
 }
 /** The list the re-send share door is asked over: u8 n, then per member u8 seat, u16 k and k public nonces - exactly S, ascending. */
@@ -1582,11 +1627,13 @@ export function encodeNamedResendList(members) {
   for (const p of parts) { out.set(p, at); at += p.length; }
   return out;
 }
-export function decodeNamedResendList(bytes) {
+export function decodeNamedResendList(bytes, members = MOST_COMMITMENTS) {
   const out = []; let at = 1;
   const n = bytes[0];
+  if (!(n <= members)) throw new Error(`a re-send list names at most ${members} members`);
   for (let i = 0; i < n; i++) {
     const seat = bytes[at]; const k = (bytes[at + 1] << 8) | bytes[at + 2];
+    if (k !== 1) throw new Error('a member of that list commits to another number of nonces');
     const end = at + 3 + 66 * k;
     if (end > bytes.length) throw new Error('the re-send list ends early');
     out.push({ seat, pubnonces: decodeNamedCommitment(bytes.subarray(at + 1, end)) });

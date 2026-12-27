@@ -66,6 +66,40 @@ export const cancelReadySigns = (contract, manifest, nowMs) => Number(nowMs) < c
 const HEX64 = /^[0-9a-f]{64}$/, HEX128 = /^[0-9a-f]{128}$/;
 /** kanban #4619: failed READY marks one peer answer may cost this seat in one pass before the rest of its marks are skipped. */
 const BAD_MARKS_MOST = 64;
+/** kanban #6489: and failed cancel signatures of one peer's list - an honest seat lists only cancels it verified, so it has none. */
+export const BAD_CANCELS_MOST = 64;
+/** A long list is read in pieces of this size, the thread handed back between them (kanban #6489). */
+const CANCELS_YIELD = 256;
+const yieldTurn = () => new Promise((r) => setImmediate(r));
+/** A listed cancel's two fields, each text of its own length (kanban #6227: a value wrapped in a list read as its text, and threw later). */
+const listedCancel = (x) => !!x && typeof x.entry === 'string' && HEX64.test(x.entry) && typeof x.signature === 'string' && HEX128.test(x.signature);
+
+/**
+ * ONE SEAT'S LISTED CANCELS THIS SEAT MAY TAKE, before the entry close (settlement.js #carryCancels): each of an entry of this round held
+ * here, signed by that entry's session key - [{ entryId, signature }]. An item that does not read is left out (kanban #6227); after
+ * BAD_CANCELS_MOST failed signatures the rest of the list is not read, and a long one hands the thread back between pieces (kanban #6489).
+ */
+export async function goodListedCancels(round, roundIdBytes, list) {
+  const out = [];
+  let wrong = 0, read = 0;
+  for (const c of Array.isArray(list) ? list : []) {
+    if (wrong >= BAD_CANCELS_MOST) break;
+    if (++read % CANCELS_YIELD === 0) await yieldTurn();
+    if (!listedCancel(c)) continue;
+    const entryId = fromHex(c.entry);
+    if (round.cancelled(entryId)) continue;
+    const raw = round.entry(entryId);
+    if (!raw) continue;
+    // a stored entry that no longer decodes (kanban #1889) is not in its round: skip it, do not stop the other cancels
+    let entry; try { entry = decodeEntryContract(raw); } catch { continue; }
+    if (toHex(entry.roundId) !== toHex(roundIdBytes)) continue;
+    const signature = fromHex(c.signature);
+    let good = false;
+    try { good = verifyEd25519Compat(signature, cancelId({ roundId: roundIdBytes, entryId }), entry.sessionPubkey); } catch { good = false; }
+    if (good) out.push({ entryId, signature }); else wrong++;
+  }
+  return out;
+}
 
 /** GET /cancels of a version-40 round: { round, cancels: [{ entry, signature, provisional? }], seat, listSig, ready: [{ entry, signature, seat, readySig }] }. */
 export function cancelListAnswer(round, roundIdBytes) {
@@ -101,11 +135,12 @@ export async function carryCancelReady({ round, roundIdBytes, peers, fetcher = (
     if (!checked.has(k)) checked.set(k, checkCancel(entryId, signature));
     return checked.get(k);
   };
+  // true: it stands; false: signed by another than its entry's session key; null: of no entry of this round held here (no signature tried)
   const checkCancel = (entryId, signature) => {
     const raw = round.entry(entryId);
-    if (!raw) return false;
-    let e; try { e = decodeEntryContract(raw); } catch { return false; }
-    if (toHex(e.roundId) !== toHex(roundIdBytes)) return false;
+    if (!raw) return null;
+    let e; try { e = decodeEntryContract(raw); } catch { return null; }
+    if (toHex(e.roundId) !== toHex(roundIdBytes)) return null;
     return verifyEd25519Compat(signature, cancelId({ roundId: roundIdBytes, entryId }), e.sessionPubkey);
   };
   const unitOf = (entryId, signature) => {
@@ -119,20 +154,26 @@ export async function carryCancelReady({ round, roundIdBytes, peers, fetcher = (
     const answer = await fetcher(`${String(peer).replace(/(?<!\/)\/+$/, '')}/cancels?round=${toHex(roundIdBytes)}`, { signal });
     return answer.ok ? jsonUpTo(answer, BODY_MOST) : null;
   }, { boundMs });
-  for (const { value: body } of asked) {
-    if (!body || typeof body !== 'object') continue;
+  // one peer's answer: what of it does not read is that seat's word left out, never the pass of the others (kanban #6227)
+  const readAnswer = async (body) => {
     // THE SIGNED LIST: every item well formed, the signature over exactly the items served, by a seat of the round other than this one
-    const seat = String(body.seat || '').toLowerCase();
+    const seat = typeof body.seat === 'string' ? body.seat.toLowerCase() : '';
+    const listSig = typeof body.listSig === 'string' ? body.listSig.toLowerCase() : '';
     const raw = Array.isArray(body.cancels) ? body.cancels : null;
-    if (raw && seats.has(seat) && seat !== me && HEX128.test(String(body.listSig || '').toLowerCase())
-      && raw.every((x) => x && HEX64.test(String(x.entry)) && HEX128.test(String(x.signature)))) {
+    if (raw && seats.has(seat) && seat !== me && HEX128.test(listSig) && raw.every(listedCancel)) {
       const items = raw.map((x) => ({ entryId: fromHex(x.entry), signature: fromHex(x.signature), provisional: x.provisional === true }));
       let signed = false;
-      try { signed = schnorr.verify(fromHex(String(body.listSig).toLowerCase()), cancelListId(roundIdBytes, items), fromHex(seat)); } catch { signed = false; }
+      try { signed = schnorr.verify(fromHex(listSig), cancelListId(roundIdBytes, items), fromHex(seat)); } catch { signed = false; }
+      // kanban #6489: after BAD_CANCELS_MOST signatures of one list fail, the rest of it is not read
+      let wrong = 0, read = 0;
       if (signed) for (const i of items) {
+        if (wrong >= BAD_CANCELS_MOST) break;
+        if (++read % CANCELS_YIELD === 0) await yieldTurn();
         const u = units.get(toHex(i.entryId));
         if (u && u.lists.has(seat)) continue;   // kanban #4619: an entry this list already counted for is not checked again
-        if (goodCancel(i.entryId, i.signature)) unitOf(i.entryId, i.signature).lists.add(seat);
+        const good = goodCancel(i.entryId, i.signature);
+        if (good) unitOf(i.entryId, i.signature).lists.add(seat);
+        else if (good === false) wrong++;
       }
     }
     // READY MARKS: each counts for the seat that signed it, whoever serves it. kanban #4619: an honest seat serves only marks it verified, so
@@ -141,8 +182,8 @@ export async function carryCancelReady({ round, roundIdBytes, peers, fetcher = (
     for (const x of (Array.isArray(body.ready) ? body.ready : []).slice(0, 4096)) {
       if (bad >= BAD_MARKS_MOST) break;
       try {
-        const s = String((x && x.seat) || '').toLowerCase();
-        if (!seats.has(s) || !HEX64.test(String(x.entry)) || !HEX128.test(String(x.signature)) || !HEX128.test(String(x.readySig))) continue;
+        const s = x && typeof x.seat === 'string' ? x.seat.toLowerCase() : '';
+        if (!seats.has(s) || !listedCancel(x) || typeof x.readySig !== 'string' || !HEX128.test(x.readySig)) continue;
         const entryId = fromHex(x.entry), signature = fromHex(x.signature), readySig = fromHex(x.readySig);
         const u = units.get(x.entry);
         if (u && u.ready.has(s)) continue;
@@ -151,6 +192,10 @@ export async function carryCancelReady({ round, roundIdBytes, peers, fetcher = (
         round.putCancelReady({ roundId: roundIdBytes, entryId, seat: fromHex(s), signature, readySig });
       } catch { bad++; /* not counted */ }
     }
+  };
+  for (const { value: body } of asked) {
+    if (!body || typeof body !== 'object') continue;
+    try { await readAnswer(body); } catch (e) { console.warn(`[cancels] ${toHex(roundIdBytes).slice(0, 16)}: a seat's answer was not read: ${e && e.message}`); }
   }
   // READY (point 2): 2f + 1 seats' lists name it, or f + 1 seats' marks over it verify; once READY, it stays.
   // kanban #4587: only before the READY cut (sign false from it on: the pass only gathers marks)

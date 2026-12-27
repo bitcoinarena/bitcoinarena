@@ -18,7 +18,7 @@ import { dutyDrawOrder, dutyMarkerOutput, backupMarkerOutput, dayStartMs, itemTa
   DUTY_BACKUP_COMMITTEE_LEAD_MS } from '../../arena-protocol/src/duty.js';
 import { serializeUnsigned } from '../src/fund-at-rate.js';
 import { createDayDuty, createGridBase } from '../src/duty-day.js';
-import { walletVerdict, dutySetting, planFederations, posterOf, dayTemplate, DUTY_TEMPLATE, RPS_TICKS, esploraSender } from '../src/duty-poster.js';
+import { walletVerdict, dutySetting, planFederations, posterOf, dayTemplate, DUTY_TEMPLATE, RPS_TICKS, esploraSender, templateStands, TEMPLATE_AHEAD_MS } from '../src/duty-poster.js';
 import { catalogOf, dayGrid, drawCount, GRID } from '../src/duty-guard.js';
 import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
 setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
@@ -435,6 +435,28 @@ test('the day\'s template is the last one this node holds of the app, else the b
   assert.equal(b.from, 'built-in'); assert.equal(b.contract.blockTicks, 301); assert.deepEqual(b.contract.publicationRelays, ['https://n.example']);
   assert.equal(DUTY_TEMPLATE.stakeMsat, 100000n);
   void catalogOf;
+});
+
+// kanban #6183: the day's shape is read only from a grid that starts soon, names a window a round may have, and - as the poster asks it - was
+// created by a census node, this node or a named creator
+test('#6183 the day\'s template is taken only from a grid of a known creator that starts soon and names an allowed window', () => {
+  const nowMs = T0 + H, creators = new Set([toHex(ORDER[0])]);
+  const own = { seriesGrid: true, networkId: NETWORK_ID_TESTNET4, gameId: fromHex(GID), startTimeMs: BigInt(nowMs + 24 * H), objectionWindowMs: 600000n, stakeMsat: 100000n,
+    publicationRelays: ['https://ours'], creatorPubkey: ORDER[0] };
+  const other = { ...own, startTimeMs: own.startTimeMs + 1000n, publicationRelays: ['https://theirs'] };   // later than ours: the newest held
+  const shape = (held, over = {}) => dayTemplate({ held, family: new Set([GID]), networkId: NETWORK_ID_TESTNET4, game: 'nextblock', relays: [], creators, nowMs, ...over }).contract.publicationRelays;
+  assert.deepEqual(shape([own]), ['https://ours'], 'the honest day is carried on');
+  assert.deepEqual(shape([own, { ...other, creatorPubkey: undefined }]), ['https://ours'], 'a series naming no creator');
+  assert.deepEqual(shape([own, { ...other, creatorPubkey: new Uint8Array(32).fill(0x77) }]), ['https://ours'], 'a creator outside census and named creators');
+  assert.deepEqual(shape([own, { ...other, startTimeMs: BigInt(nowMs + TEMPLATE_AHEAD_MS + 1) }]), ['https://ours'], 'a start far ahead, even by a census node');
+  assert.deepEqual(shape([own, { ...other, objectionWindowMs: 1n }]), ['https://ours'], 'a window no round may have');
+  assert.deepEqual(shape([own, other]), ['https://theirs'], 'a newer day of a known creator is carried, as before');
+  assert.equal(dayTemplate({ held: [{ ...other, creatorPubkey: undefined }], family: new Set([GID]), networkId: NETWORK_ID_TESTNET4, game: 'nextblock', relays: [], creators, nowMs }).from, 'built-in');
+  assert.equal(templateStands({ ...own, objectionWindowMs: 60000n }, { creators, nowMs }), true, 'a head-to-head day keeps standing');
+  // the poster asks with its creators, for the shape and for the federations it names
+  const src = readFileSync(new URL('../src/duty-poster.js', import.meta.url), 'utf8');
+  assert.match(src, /dayTemplate\(\{ held: seat\.heldTemplates\(\), creators: await shapeCreators\(\)/);
+  assert.match(src, /templateStands\(t, \{ creators, nowMs \}\)/);
 });
 
 test('the node\'s poster: off says so on GET /duty and runs nothing; auto on an Electrum chain says why it cannot pay', async () => {

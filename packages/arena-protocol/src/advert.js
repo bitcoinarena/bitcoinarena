@@ -272,6 +272,47 @@ export function decodeAdvert(bytes) {
   return a;
 }
 
+// THE FIELDS AFTER THE TIMESTAMP, each written or not, always in this order (encodeAdvert): their marker byte and their length with it
+const ADVERT_TAILS = [[OPERATOR_SIG_MARKER, 65], [HOST_GROUP_MARKER, 33], [DECLARES_MARKER, 17], [EMERGENCY_MARKER, 33], [SLASH_PRESIG_MARKER, 1 + SLASH_PRESIG_BYTES], [NOT_SERVING_MARKER, 1]];
+const TAIL_LENGTHS = [...new Set(ADVERT_TAILS.reduce((all, [, n]) => all.concat(all.map((x) => x + n)), [0]))].sort((a, b) => a - b);
+/** Whether the `n` bytes `byteAt(0..)` can be the fields after the timestamp: parts in their order, each behind its marker, nothing left. */
+function tailReads(byteAt, n) {
+  let at = 0;
+  for (const [marker, length] of ADVERT_TAILS) if (at < n && at + length <= n && byteAt(at) === marker) at += length;
+  return at === n;
+}
+/**
+ * WHERE A SIGNED ADVERTISEMENT THAT BEGINS AT `from` CAN END, in bytes[from, to): every end, ascending, at which decodeAdvert or ancestor.js
+ * decodeAncestorAdvert could read a body with its 64-byte signature behind it. [] when neither can. The layout is a walk over length fields: up to
+ * hosted_games there is one way to read it, after it the few fields of ADVERT_TAILS. It says where to look, not that an advertisement is there.
+ * Any change of decodeAdvert's layout changes this function with it (test advert-ends-6996).
+ */
+export function signedAdvertEnds(bytes, from = 0, to = bytes.length) {
+  let at = from;
+  const room = (n) => at + n <= to;
+  const skip = (n) => { at += n; return at <= to; };
+  const sized = (each) => { if (!room(2)) return false; const n = (bytes[at] << 8) | bytes[at + 1]; return skip(2 + n * each); };   // a u16 count or length, and what it counts
+  if (!room(3) || bytes[at] !== TYPE_ADVERT || !speaksVersion((bytes[at + 1] << 8) | bytes[at + 2])) return [];
+  // node_pubkey; operator_id; protocol_versions; roles; endpoint; region; capacity_class, software_hash, two capabilities, the bond's txid and vout
+  if (!skip(3 + 32) || !sized(1) || !sized(2) || !sized(1) || !sized(1) || !sized(1) || !skip(1 + 32 + 4 + 4 + 32 + 4) || !room(2)) return [];
+  const template = (bytes[at] << 8) | bytes[at + 1];
+  // the template and what it adds; payout_pubkey; guardian_of; guardian_capable; guardian_endpoint
+  if (!skip(2 + (template === 2 || template === 3 ? 4 : 0) + (template === 3 ? 64 : 0) + 32) || !sized(32 + GUARDIAN_KEY_BYTES) || !skip(1) || !sized(1)) return [];
+  const games = at, ends = new Set();
+  // the ancestor's layout: no hosted_games. Its decoder puts their count, 0, before the last 8 bytes of the body and reads on: `spliced` is what it reads
+  for (const n of TAIL_LENGTHS) {
+    const end = games + 8 + n;
+    if (end + ADVERT_SIGNATURE_BYTES > to) break;
+    const spliced = (i) => (i < n ? bytes[games + i] : i < n + 2 ? 0 : bytes[games + i - 2]);
+    if (spliced(0) === 0 && spliced(1) === 0 && tailReads((i) => spliced(10 + i), n)) ends.add(end + ADVERT_SIGNATURE_BYTES);
+  }
+  if (sized(32) && skip(8)) for (const n of TAIL_LENGTHS) {
+    if (at + n + ADVERT_SIGNATURE_BYTES > to) break;
+    if (tailReads((i) => bytes[at + i], n)) ends.add(at + n + ADVERT_SIGNATURE_BYTES);
+  }
+  return [...ends].sort((a, b) => a - b);
+}
+
 /**
  * What the bond output commits to.
  *

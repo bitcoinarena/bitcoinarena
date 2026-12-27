@@ -6,18 +6,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
+import { lockPort } from './lock-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { testAttestedGame } from './plugins/sign.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
-import { bookBatchId, YES, NO } from '../../arena-protocol/src/order-book.js';
+import { bookBatchId, cancelId, sellId, YES, NO } from '../../arena-protocol/src/order-book.js';
 import { UP_DOWN_OUTCOMES } from '../../arena-protocol/src/up-down.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { proposalDigest } from '../src/order-batch.js';
 
+process.env.ARENA_DONATION_NETWORK = 'regtest';
+process.env.ARENA_TEST_NAMED_CLAIM_HEIGHT = '999999999';   // the version-40 market below locks as before the named claims
 const UPDOWN = testAttestedGame({ name: 'btc-updown-15m-4361', outcomes: [...UP_DOWN_OUTCOMES] });
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
 const ROUND = { gameId: UPDOWN.registration.gameId, simCoreHash: b32(0), configHash: b32(0), donationSetId: donationSetId(NETWORK), entryCloseMs: 900000n };
@@ -70,5 +74,85 @@ test('#4361 a record carrying the proposals: a forged one, an omission the thres
     assert.equal(droppedAnswer.ok, false, 'the seat whose in-time proposal the record dropped signed it');
     assert.match(droppedAnswer.why, /leaves out this seat's proposal/);
     assert.equal(a3.filter((x) => x.ok).length, 6, 'the six seats whose proposals it carries sign it');
+  } finally { await w.close(); }
+});
+
+// ONE BAD ITEM FROM ONE SEAT, OR ONE ODD ORDER, IS LEFT OUT - THE BATCH GOES ON (version 40; kanban #6363, #7140, #7418, #6417)
+test('one bad item from one seat or one odd order is left out and the batches go on - seven seats, version 40', { timeout: 175000 }, async () => {
+  const port = lockPort(); port.moduleVersion = async () => ({ major: 1, minor: 100 });
+  const w = await lockRound({ port, n: 7, stakeMsat: 10_000n, round: { ...ROUND, protocolVersion: 40, marketKind: 'book' }, endMs: testNow() + 1800000,
+    serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
+  skipTo(Number(w.c.committeeTimeMs) + 100);
+  for (const d of w.nodes) d.orderBook.intervalMs = B;
+  const rid = toHex(w.rid), base = (d) => `http://127.0.0.1:${d.port}`;
+  const X = w.nodes[3];   // the one seat that answers badly; it leads none of the batches below
+  let players = 10;
+  const order = (pick, cents) => lockAndPlay(w, player(++players), { noMarks: true, pick, order: { price: BigInt(cents) * 1000n } });
+  const crossing = async () => [await order(YES, 70), await order(NO, 35)];
+  // `place` before the cutoff of a later batch honest seats lead (and led before); `bad(answer, k)`: what X's proposal is turned into on the way
+  const batch = async (place = async () => {}, bad = null) => {
+    let k = Math.floor(testNow() / B) + 60;
+    while (X.orderBook.leads(w.rid, k) || X.orderBook.leads(w.rid, k - 1)) k++;   // as with a seat down, its own turn skips the next
+    await place();
+    assert.ok(testNow() < (k + 1) * B, 'placed after the cutoff');
+    skipTo((k + 1) * B + 20); await wait(5);
+    const L = w.nodes.find((d) => d.orderBook.leads(w.rid, k)), fetcher = L.orderBook.fetcher;
+    if (bad) L.orderBook.fetcher = async (u, o) => {
+      const r = await fetcher(u, o);
+      if (!u.startsWith(`${base(X)}/batch-proposal?`) || !r.ok) return r;
+      return new Response(JSON.stringify(bad(await r.json(), k)), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    try {
+      const got = await L.orderBook.lead(w.rid, k);
+      await wait(50);
+      const carried = L.orderBook.reportsOf(w.rid, k).map((p) => p.seat);
+      return { k, L, certified: got.certified === true, orders: (got.orderIds || []).length, sells: got.sells, cancels: got.cancels, carried, why: got.why || (got.refused || [])[0] || null };
+    } finally { L.orderBook.fetcher = fetcher; }
+  };
+  const signAs = (p, k) => ({ ...p, signature: toHex(schnorr.sign(proposalDigest(w.rid, k, p.orders, p.events), X.round.identity.secret)) });
+  const sellBody = (e, sharesMsat, nonce) => ({ entry: toHex(e.eid), outcome: YES, price: '95000', sharesMsat: String(sharesMsat), nonce: String(nonce),
+    signature: toHex(ed25519.sign(sellId({ roundId: w.rid, entryId: e.eid, outcome: YES, price: 95000n, sharesMsat, nonce }), e.session)) });
+  const toAll = (path, body) => Promise.all(w.nodes.map(async (d) => (await fetch(`${base(d)}${path}`, { method: 'POST', body })).status));
+  const sell = (e, shares, nonce) => toAll(`/sell?round=${rid}`, JSON.stringify(sellBody(e, shares, nonce)));
+  const cancel = (e) => toAll(`/cancel?entry=${toHex(e.eid)}`, ed25519.sign(cancelId({ roundId: w.rid, entryId: e.eid }), e.session));
+  try {
+    let X1, waiting;
+    const control = await batch(async () => { [X1] = await crossing(); waiting = await order(YES, 10); });
+    assert.equal(control.certified, true, `control: ${control.why}`);
+    const xSeat = toHex(X.round.pubkey);
+    assert.ok(control.carried.includes(xSeat), 'control: an honest proposal of that seat is carried');
+
+    // #6363: an answer whose signature does not verify is no answer
+    const junk = await batch(crossing, (p) => ({ ...p, signature: '11'.repeat(64) }));
+    assert.deepEqual([junk.certified, junk.orders, junk.carried.includes(xSeat)], [true, 2, false], `a junk signature: ${junk.why}`);
+    // #7140: a cancel only that seat names waits; the order it would take out stays, the new orders trade
+    const alone = { entry: toHex(waiting.eid), signature: toHex(ed25519.sign(cancelId({ roundId: w.rid, entryId: waiting.eid }), waiting.session)) };
+    const named = await batch(crossing, (p, k) => signAs({ ...p, cancels: [alone], events: [toHex(cancelId({ roundId: w.rid, entryId: waiting.eid }))] }, k));
+    assert.deepEqual([named.certified, named.orders, named.cancels], [true, 2, 0], `a cancel named by one seat alone: ${named.why}`);
+
+    // #7418: a sell that stands is carried; a second sell of the same shares is refused at the door (ruling 21027) and the batches go on
+    const shares = w.nodes[0].orderBook.ledger(w.rid).positions.get(toHex(X1.eid)).shares[YES];
+    assert.ok(shares > 0n, 'the first buyer holds shares');
+    const one = await batch(async () => { assert.ok((await sell(X1, shares, 1n)).every((s) => s < 300)); await crossing(); });
+    assert.deepEqual([one.certified, one.sells], [true, 1], `the honest sell: ${one.why}`);
+    let second;
+    const two = await batch(async () => { second = await sell(X1, shares, 2n); await crossing(); });
+    assert.ok(second.every((s) => s === 409), `the door refuses the second sell: ${second}`);
+    assert.deepEqual([two.certified, two.orders, two.sells], [true, 2, 0], `after a sell the book refuses: ${two.why}`);
+    // and a sell followed by the cancel of its entry, before one cutoff: the cancel is carried, the sell is not
+    let X2;
+    assert.equal((await batch(async () => { [X2] = await crossing(); })).certified, true);
+    const both = await batch(async () => { await sell(X2, 1000n, 3n); await cancel(X2); await crossing(); });
+    assert.deepEqual([both.certified, both.cancels, both.sells], [true, 1, 0], `a sell and its cancel: ${both.why}`);
+    assert.equal((await batch(crossing)).certified, true, 'and the batch after it');
+
+    // #6417: a field of another type is refused at the door, nothing of it is kept or served; a whole number is still taken
+    const wrapped = sellBody(X1, 1000n, 7n);
+    for (const body of [{ ...wrapped, nonce: [['7']] }, { ...wrapped, price: ['95000'] }, { ...wrapped, sharesMsat: ['1000'] }]) {
+      assert.deepEqual([...new Set(await toAll(`/sell?round=${rid}`, JSON.stringify(body)))], [400], JSON.stringify(body));
+    }
+    assert.notEqual(w.nodes[0].orderBook.ask(w.rid, 'sell', { ...wrapped, price: 95000, sharesMsat: 1000, nonce: 7 }).status, 400, 'whole numbers are still a sell');
+    const k = Math.floor(testNow() / B);
+    assert.equal((await fetch(`${base(w.nodes[0])}/batch-proposal?round=${rid}&k=${k}`)).status, 200);
   } finally { await w.close(); }
 });

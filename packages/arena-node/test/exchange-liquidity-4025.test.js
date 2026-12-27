@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { keepPass, seatTargets, servedFederations, createSeatExchangeKeeper, fundWhy, seatExchangeKeeperFromEnv, parseLevels } from '../src/exchange-liquidity.js';
+import { exchangeFederations } from '../src/exchange-federations.js';
 import { passTargets } from '../tools/exchange-liquidity-keeper.mjs';
 
 const H = '337ae01ad1e9bb35b5628faad3457e62d69d036efe8a34bcfc20cb31b42bb75e';
@@ -144,7 +145,7 @@ test('#4025 the seat keeper fills its own clients of every federation it serves,
   const minted = [], signals = [];
   const wallet = { fund: async () => ({ ok: true }), mint: async (f, msat) => { minted.push([f, msat]); return { file: 'n', ecash: `fedimint-${f.slice(0, 4)}`, msat }; },
     leftovers: async () => [], markUsed: async () => {}, walletMsat: async () => 0n };
-  const k = createSeatExchangeKeeper({ federations: async () => [{ federation: H, status: 'OPEN' }, { federation: A, status: 'OPEN' }, { federation: B, status: 'DRAINING' }, { federation: C, status: 'CLOSED' }],
+  const k = createSeatExchangeKeeper({ trusted: () => true, federations: async () => [{ federation: H, status: 'OPEN' }, { federation: A, status: 'OPEN' }, { federation: B, status: 'DRAINING' }, { federation: C, status: 'CLOSED' }],
     portOf: async (f) => (held[f] !== undefined ? port(f) : null), wallet, signal: async (t) => { signals.push(t); }, gateways: ['G'], lowSat: 8000, fillSat: 25000, daySat: 200000 });
   const rows = await k.pass();
   assert.deepEqual(got, [[A, 'fedimint-4dc8']]);
@@ -219,4 +220,22 @@ test('#4025 a payment LND calls FAILED ends the fund at once with its reason (no
   assert.equal(r.code, 4, r.out);
   assert.ok(r.ms < 10000, `${r.ms} ms`);
   assert.equal(fundWhy({ lines: r.lines, err: '', code: 4 }), 'not paid: FAILURE_REASON_INCORRECT_PAYMENT_DETAILS');
+});
+
+test('#6747 the keeper buys e-cash only of federations the exchange deals in: in the seat and in the tool, a served one not on the list is neither filled, joined nor an alert', async () => {
+  const bought = [], signals = [], asked = [];
+  const wallet = { fund: async (f) => { bought.push(f); return { ok: true }; }, mint: async (f, msat) => ({ file: 'n', ecash: 'fedimint1', msat }), leftovers: async () => [], markUsed: async () => {}, walletMsat: async () => 0n };
+  const keeper = (extra) => createSeatExchangeKeeper({ federations: async () => [H, A, C].map((federation) => ({ federation, status: 'OPEN' })), wallet, signal: async (t) => { signals.push(t); }, gateways: ['G'],
+    portOf: async (f) => { asked.push(f); return { ecashBalance: async () => 0n, ecashReceive: async () => ({ state: 'Success' }) }; }, lowSat: 8000, fillSat: 25000, daySat: 200000, ...extra });
+  await keeper({ trusted: exchangeFederations({ network: 'testnet4' }) }).pass();
+  assert.deepEqual(bought, [H, A]); assert.ok(!asked.includes(C)); assert.deepEqual(signals, []);
+  bought.length = 0;
+  assert.deepEqual(await keeper({}).pass(), [], 'no list: none'); assert.deepEqual(bought, []);
+  const dir = mkdtempSync(join(tmpdir(), 'exl-6747-'));
+  writeFileSync(join(dir, 'seats.json'), JSON.stringify(SEATS.slice(0, 1)));
+  const offers = [];
+  const pass = (env) => passTargets({ KEEPER_SEATS: join(dir, 'seats.json'), ...env }, { learn: async () => ({ federations: [H, C], invites: new Map() }), offerAll: async (_u, f) => { offers.push(f); }, exists: () => true });
+  assert.deepEqual((await pass({})).targets.map((t) => t.federation), [H]);
+  assert.deepEqual((await pass({ ARENA_EXCHANGE_FEDERATIONS: C })).targets.map((t) => t.federation), [H, C]);
+  assert.deepEqual(offers, [[H], [H, C]]);
 });

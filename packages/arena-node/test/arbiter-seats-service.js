@@ -18,20 +18,26 @@ import { decodeEntryContract, encodeEntryContract, entryId } from '../../arena-p
 // ARBITER_TOOL: the same cases against another copy of the service (the base of a change)
 export const TOOL = process.env.ARBITER_TOOL || fileURLToPath(new URL('../tools/arbiter.mjs', import.meta.url));
 export let w, rows, players, proofId, listing, allListed, doubled, puppet, contract;
-let view, proofs, dir, runs = 0;
+let round, view, proofs, dir, runs = 0;
 
-before(async () => {
-  const round = await falseRound();
+let ready;
+const setUp = () => (ready ||= (async () => {
+  round = await falseRound();
   ({ w, rows, players, allListed, view, contract, proofs } = round);
   listing = allListed[0];
   proofId = listing.proof;
-  // the sixth signer, whose results in the round are honest
-  doubled = round.doubleOf(w.others[5]);
-  puppet = await round.puppetOf(w.others[5]);
   dir = mkdtempSync(join(tmpdir(), 'arbiter-6136-'));
   writeFileSync(join(dir, 'cookie'), 'u:p');
-});
+})());
+before(setUp);
 after(async () => { await w.close(); rmSync(dir, { recursive: true, force: true }); });
+
+/** The two proofs that pay no player, filed by the sixth signer, whose results in the round are honest: a file that asks for them adds this to `before`. */
+export async function fileMoreProofs() {
+  await setUp();   // the two `before` hooks of a file do not wait for each other
+  doubled = round.doubleOf(w.others[5]);
+  puppet = await round.puppetOf(w.others[5]);
+}
 
 export const honestRows = () => [rows.A, rows.B, rows.C];
 export const json = (value) => [200, JSON.stringify(value)];

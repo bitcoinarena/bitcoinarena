@@ -118,7 +118,7 @@ export async function presentNotes({ events, network, arbitration = arbitrationO
   const out = [];
   if (typeof verify !== 'function') return [{ ok: false, why: 'nothing handed over: no signature check was given to read the arbitration set with' }];
   const mine = [...new Set((held || []).map((f) => String(f).toLowerCase()))];
-  const listed = [...new Set((events || []).filter((r) => r && r.event && r.event.kind === 'liquidation').map((r) => String(r.event.federation || '').toLowerCase()))];
+  const listed = [...new Set((events || []).filter((r) => r && r.event && r.event.kind === 'liquidation').map((r) => (typeof r.event.federation === 'string' ? r.event.federation.toLowerCase() : '')))];
   for (const fid of mine.filter((f) => listed.includes(f))) {
     const st = standingLiquidation({ events, federation: fid, network, keys: arbitration && arbitration.keys, k: arbitration && arbitration.k, verify });
     if (!st.ok) { out.push({ federation: fid, ok: false, why: `nothing handed over: ${st.why}` }); continue; }
@@ -420,7 +420,7 @@ export function liquidationDoors({ events, network, arbitration = arbitrationOf(
   const byFid = new Map();
   for (const r of events || []) {
     if (!r || !r.event || r.event.kind !== 'liquidation') continue;
-    const fid = String(r.event.federation || '').toLowerCase();
+    const fid = typeof r.event.federation === 'string' ? r.event.federation.toLowerCase() : '';
     if (!byFid.has(fid)) byFid.set(fid, []);
     byFid.get(fid).push(r);
   }

@@ -35,6 +35,7 @@ import { networkOf, namesNoDraw, SEATED_GUARDIAN_VERSION } from '../../arena-pro
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { guardianPayoutKeyOf } from '../../arena-protocol/src/guardian-payout.js';
 import { timed } from './slow.js';
+import { contractName } from './round-contract.js';
 import { committeeSeedFromBeacon, beaconFromChain, beaconIsTheChains } from '../../arena-protocol/src/beacon.js';
 import { findPublication, publicationIsBeforeBeacon, publicationLeadHolds, headerTimeMs } from '../../arena-protocol/src/publication.js';
 import { seriesPublicationPayload, seriesPublicationSigned, findSeriesPublication as findSeriesPublicationIn } from '../../arena-protocol/src/series.js';
@@ -47,6 +48,8 @@ import { commitmentsOf } from '../../arena-protocol/src/tx.js';
 // object and a series' publication is a set lookup per block. The same answer as findSeriesPublication: the first block of the
 // view whose transactions commit the series' payload, by height.
 const commitmentsKept = new WeakMap();      // block object -> Set of its transactions' commitment payloads (hex)
+/** Read a block's commitments ahead of the first chain check that asks for them (kanban #6104). */
+export const warmCommitments = (block) => { blockCommitments(block); };
 function blockCommitments(block) {
   let got = commitmentsKept.get(block);
   if (!got) {
@@ -233,12 +236,23 @@ export function revivedBytes(hex) {
 }
 export const censusReviver = (k, v) => (v && typeof v === 'object' && typeof v.u8 === 'string' && Object.keys(v).length === 1 ? revivedBytes(v.u8)
   : v && typeof v === 'object' && typeof v.big === 'string' && Object.keys(v).length === 1 ? BigInt(v.big) : v);
+/** A stored census's text as censusReviver reads it, without its call per value (kanban #6104: 50-94 ms of the loop for each one read back). */
+export function censusFromText(text) {
+  const revive = (v) => {
+    if (v === null || typeof v !== 'object') return v;
+    if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) if (typeof v[i] === 'object') v[i] = revive(v[i]); return v; }
+    let keys = 0; for (const k in v) { keys++; if (v[k] !== null && typeof v[k] === 'object') v[k] = revive(v[k]); }
+    if (keys === 1) { if (typeof v.u8 === 'string') return revivedBytes(v.u8); if (typeof v.big === 'string') return BigInt(v.big); }
+    return v;
+  };
+  return revive(JSON.parse(text));
+}
 function readKeptCensus(round, key) {
   const db = round && round.db;
   if (!db) return null;
   try {
     const row = db.prepare('SELECT body FROM census_kept WHERE key = ?').get(key);
-    return row ? JSON.parse(row.body, censusReviver) : null;
+    return row ? censusFromText(row.body) : null;
   } catch { return null; }
 }
 function keepCensus(round, key, census) {
@@ -471,6 +485,10 @@ export function censusEvidenceOf(census, view) {
   return { ok: true, entries };
 }
 
+// WHAT THE PUBLICATION CHECK OF A SERIES READS OF A CONTRACT beside its times (kanban #7352): whether the round is paid (a free one needs none) and
+// whether its version asks for the creator's signature. In the key, as a posted contract's answer must not stand for the held rounds of its series
+const publicationReads = (contract) => `${BigInt(contract.stakeMsat) > 0n ? 'paid' : 'free'}${seriesPublicationSigned(contract) ? '-signed' : ''}`;
+
 export class Roster {
   constructor(round, { chainFor = NO_CHAIN_VIEW, randomnessFor = NO_BEACON, seatedFor = null, absence = null, standingKeys = null, tweakPoint = null, hosting = null } = {}) {
     this.round = round;
@@ -581,7 +599,7 @@ export class Roster {
     const beacon = this.randomnessFor({ contract, roundIdBytes });
     const beaconHash = beacon instanceof Uint8Array ? beacon : beacon && beacon.hash;
     const kept = view && Array.isArray(view.blocks)
-      ? `${toHex(roundIdBytes)}:${view.firstHeight}:${view.blocks.length}:${beaconHash ? toHex(beaconHash) : '-'}` : null;
+      ? `${toHex(roundIdBytes)}:${contractName(contract)}:${view.firstHeight}:${view.blocks.length}:${beaconHash ? toHex(beaconHash) : '-'}` : null;
     if (kept && this.seeds.has(kept)) return this.seeds.get(kept);
     // TIMED WHERE THE PROFILE POINTED: this is the chain check - every header hashed, its proof of work read - and it
     // runs when the view is new or a header has arrived, never twice for the same one.
@@ -638,7 +656,7 @@ export class Roster {
     // depth, one randomness, one publication - and at ~220 ms a round, past a 64-entry cache, ~484 rounds held GET
     // /rounds past 90 s. Kept by series (or round), randomness and the view's extent; a new header asks again.
     const chainKey = view && Array.isArray(view.blocks) && view.blocks.length
-      ? `${contract.seriesId instanceof Uint8Array ? `series:${toHex(contract.seriesId)}` : toHex(roundIdBytes)}:${contract.committeeTimeMs}:`
+      ? `${contract.seriesId instanceof Uint8Array ? `series:${toHex(contract.seriesId)}` : toHex(roundIdBytes)}:${publicationReads(contract)}:${contract.committeeTimeMs}:`
         + `${contract.censusConfirmations}:${toHex(randomness)}:${view.firstHeight}:${view.blocks.length}` : null;
     // HELD TO THE VIEW'S TIP AND KEPT FOR EVERY ROUND ASKED ABOUT (kanban #5243): the answer stands only for the tip it was computed on
     // (a chain on another branch of the same extent asks again; the entry is replaced, not kept beside it), and the answers are kept
@@ -1175,7 +1193,7 @@ export class Roster {
     // same first height and length) that took the publication back, or mined it below the beacon, is answered for the branch now held
     const last = view.blocks[view.blocks.length - 1];
     if (!last || !(last.header instanceof Uint8Array)) return { ok: false, why: 'this node\'s chain view for that round holds no headers' };
-    const key = `${series ? `series:${toHex(contract.seriesId)}` : toHex(roundIdBytes)}:${contract.committeeTimeMs}:${contract.censusConfirmations}:${view.firstHeight}:${view.blocks.length}:${hashOfBlock(last)}`;
+    const key = `${series ? `series:${toHex(contract.seriesId)}` : toHex(roundIdBytes)}:${publicationReads(contract)}:${contract.committeeTimeMs}:${contract.censusConfirmations}:${view.firstHeight}:${view.blocks.length}:${hashOfBlock(last)}`;
     if (this.publishedChecks.has(key)) return this.publishedChecks.get(key);
     let answer;
     const named = beaconFromChain(contract, { headers: view.blocks.map((b) => b.header), firstHeight: view.firstHeight });
@@ -1233,6 +1251,8 @@ export class Roster {
   // `asCommitted`: drawn on the census as its root commits, its absent claim's proofs not checked again - a seating named as proof
   // of an absence (presence-book drawOf, kanban #727), never a round this seat serves
   // `served` (kanban #4208): the contract is one of GET /served's rounds (drawnOfServed), drawn on the served budget
+  // THE CONTRACT ITSELF IS IN EVERY KEY (kanban #7352): a series round's id does not hash it, so a posted copy with other slots had its draw kept and
+  // answered for the genuine round once this seat held it (contractName; '' for a round of no series)
   committeeFor(roundIdBytes, role, { posted = null, asCommitted = false, served = false } = {}) {
     const held = this.#held(roundIdBytes);
     const contract = held || posted;
@@ -1247,7 +1267,7 @@ export class Roster {
     const anchor = contract ? tableAnchorOf(contract) : null;
     const seated = this.seatedFor ? this.seatedFor(anchor ? anchor.anchorId : roundIdBytes, role, roundIdBytes) : null;   // the seating at this round (kanban #1020)
     const kept = census && census.ok && seeded && seeded.ok && seeded.seed
-      ? `${toHex(roundIdBytes)}:${role}:${toHex(census.root)}:${toHex(seeded.seed)}:${seated ? seated.join(',') : '-'}${asCommitted ? ':committed' : ''}` : null;
+      ? `${toHex(roundIdBytes)}:${contractName(contract)}:${role}:${toHex(census.root)}:${toHex(seeded.seed)}:${seated ? seated.join(',') : '-'}${asCommitted ? ':committed' : ''}` : null;
     if (kept && this.committees.has(kept)) return this.committees.get(kept);
     const answer = timed(`committee assigned ${toHex(roundIdBytes).slice(0, 8)}`,
       () => this.#committeeFor(roundIdBytes, role, seated, given, asCommitted, served), { over: 20 });
@@ -1298,7 +1318,7 @@ export class Roster {
     if (!census.entries.some(presignedBond)) return { ok: true, plan: new Map() };
     const seeded = this.seedFor(roundIdBytes, contract);
     if (!seeded.ok) return { ok: false, why: seeded.why, root: census.root };
-    const kept = `${toHex(roundIdBytes)}:holds:${toHex(census.root)}:${toHex(seeded.seed)}`;
+    const kept = `${toHex(roundIdBytes)}:${contractName(contract)}:holds:${toHex(census.root)}:${toHex(seeded.seed)}`;
     if (this.committees.has(kept)) return this.committees.get(kept);
     const answer = roundPresigPlan({ entries: census.entries, contract, panels: drawPanels({ entries: census.entries, contract, committeeSeed: seeded.seed }), tweakPoint: this.tweakPoint });
     if (answer.ok) {

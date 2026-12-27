@@ -86,3 +86,21 @@ test('the processor time in the line is what this thread really used', async () 
     assert.ok(used >= 100, `200 ms were burnt and the line says: ${said[0]}`);
   } finally { watch.stop(); }
 });
+
+test('#6104 the work after a phase\'s first await is named by the phase it ends, and a short phase does not name a long hold', async (t) => {
+  // on the played machine like the cases above; its clock starts past the windows they left in the ring. The waits are real: only the watcher's interval is played
+  const m = machine(t); m.now = 1e6;
+  const said = [], watch = watchLoop({ every: 20, over: 80, say: (l) => said.push(l) });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    await timed('door GET /figures', async () => { await wait(5); m.spin(700); }, { over: 1e9 }); m.turn(20);
+    assert.equal(said.length, 1, said.join(' | ')); assert.match(said[0], /by something nobody timed, at its end ended door GET \/figures; this thread used/);
+    // the live seats' case: 16 ms of a timed phase in a hold of seconds
+    said.length = 0; await timed('door GET /figures', async () => { await wait(5); timed('a small window', () => m.spin(16), { over: 1e9 }); m.spin(700); }, { over: 1e9 }); m.turn(20);
+    assert.match(said[0], /in it ran 1 phase\(s\) totalling \d+ ms, longest a small window \d+ ms, [67]\d\d ms of it by something nobody timed, at its end ended door GET \/figures;/);
+    // a phase that failed ends too; one that ended before the hold is not named; a hold its phases account for says nothing more
+    said.length = 0; await timed('a step that fails', async () => { await wait(5); m.spin(600); throw new Error('no'); }, { over: 1e9 }).catch(() => {}); m.turn(20); assert.match(said[0], /at its end ended a step that fails;/);
+    said.length = 0; await timed('over before', async () => { await wait(5); }, { over: 1e9 }); m.turn(20); m.spin(600); m.turn(20); assert.match(said[0], /by something nobody timed; this thread/);
+    said.length = 0; timed('a long sum', () => m.spin(700), { over: 1e9 }); m.turn(20); assert.match(said[0], /longest a long sum \d+ ms; this thread/);
+  } finally { watch.stop(); }
+});

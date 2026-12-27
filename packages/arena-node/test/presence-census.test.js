@@ -12,7 +12,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { Roster } from '../src/roster.js';
-import { presenceBook } from '../src/presence-book.js';
+import { presenceBook, STEP_SAID_MS } from '../src/presence-book.js';
 import { chainOf, FIRST_TIME, publicationOf } from '../../arena-protocol/tools/chainview.js';
 // AN HOUR A BLOCK, so the fixture chain spans 30 h and its earlier rounds sit an hour apart inside the census's 24 h, each with a beacon
 // of its own (the 3 missed closes of a proof lie at least 1 h apart, presence.js ABSENCE_PROOF_SPACING_MS)
@@ -568,4 +568,203 @@ test('kanban #4784: a seat closed while it reads the first table of its pass nev
   assert.deepEqual(drawnAfterClose, [], 'no table drawn after the close');
   assert.deepEqual(asked.slice(sent), [], 'nobody asked after the close');
   assert.ok(!asked.some((u) => u.includes(anchors[1])), 'the second table is never asked');
+});
+
+// ---- kanban #6104: the 24 h read in slices, with the world moving under it
+const plain6104 = (x) => JSON.stringify(x, (k, v) => (typeof v === 'bigint' ? String(v) : v));
+/** What a book holds of a window, in one order: read in one go by a book that checked nothing yet. */
+const inOneGo = (book, w) => ({ seatings: book.seatingsIn(w).map(plain6104).sort(), presents: [...book.presentsIn(w)].sort() });
+const asRead = (r) => ({ seatings: [...r.seatings.values()].map(plain6104).sort(), presents: [...r.presents].sort() });
+/** A seat over the world's store that has checked nothing yet; its chain can be replaced; `at(n, fn)`: fn runs between two slices, once n signatures were checked. */
+function freshSeat(W, view = W.view) {
+  const s = { view, checks: 0, hook: null };
+  s.roster = new Roster(W.round, { chainFor: () => s.view, randomnessFor: ({ contract: c }) => beaconOf(s.view, c) });
+  s.book = presenceBook({ round: W.round, roster: s.roster, verify: (...a) => { if (++s.checks === (s.hook && s.hook.n)) setTimeout(s.hook.fn, 0); return verify(...a); } });
+  s.at = (n, fn) => { s.hook = { n, fn }; };
+  return s;
+}
+const keepCert = (W, s, cert = certOf(s)) => W.round.db.prepare('INSERT OR IGNORE INTO presence_certs (round_id, role, close_ms, cert) VALUES (?, ?, ?, ?)')
+  .run(fromHex(s.roundId), s.role, Number(decodeRoundContract(new Uint8Array(W.round.get(fromHex(s.roundId)).contract)).startTimeMs) - 60000, fromHex(cert));
+const chainKeys = (W) => W.roster.censusFor(W.rid, null, { asRoundsOwn: false }).entries.map((e) => toHex(e.pubkey));
+
+test('the claim of a posting off the sliced read is the one a read in one go gives, and names the node proven absent (kanban #6104)', async () => {
+  const W = world();
+  for (const s of W.seatings) keepCert(W, s);
+  const s = freshSeat(W), census = chainKeys(W);
+  const got = await s.book.absentForPosting({ census, w: W.w });
+  assert.deepEqual(got.claims.map((c) => c.node), [STOPPED]);
+  assert.equal(got.claims[0].proofs.length, 3);
+  const ref = freshSeat(W);
+  assert.deepEqual(asRead(await s.book.readWindow(W.w)), inOneGo(ref.book, W.w));
+  assert.equal(ref.book.check(got, { census, w: W.w }).ok, true);
+  assert.equal(s.book.check(got, { census, w: W.w, read: s.book.windowNow(W.w) }).ok, true);
+});
+
+test('certificates, a PRESENT and a posted round that come while the 24 h are read are in the answer (kanban #6104)', async () => {
+  const W = world();
+  const later = W.seatings.slice(-2), first = W.seatings.slice(0, -2);
+  for (const s of first) keepCert(W, s);
+  // one of the two rounds is not even stored when the read starts: a posting taken in the middle of it
+  const newRid = fromHex(later[0].roundId), row = W.round.db.prepare('SELECT * FROM rounds WHERE round_id = ?').get(newRid);
+  W.round.db.exec('PRAGMA foreign_keys = OFF');
+  W.round.db.prepare('DELETE FROM rounds WHERE round_id = ?').run(newRid);
+  const s = freshSeat(W);
+  let came = false, over = false;
+  s.at(3, () => {
+    assert.equal(over, false, 'the read is still going on');
+    const cols = Object.keys(row);
+    W.round.db.prepare(`INSERT INTO rounds (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => row[c]));
+    for (const x of later) keepCert(W, x);
+    W.round.db.prepare('INSERT INTO seat_presents (round_id, role, node, bytes, received_ms) VALUES (?, ?, ?, ?, NULL)').run(fromHex(first[0].roundId), 'game', 'ab'.repeat(32), new Uint8Array(1));
+    came = true;
+  });
+  const r = await s.book.readWindow(W.w); over = true;
+  assert.equal(came, true);
+  assert.equal(r.seatings.size, W.seatings.length, 'every certificate, the late ones too');
+  assert.ok(r.presents.has('ab'.repeat(32)));
+  assert.deepEqual(asRead(r), inOneGo(freshSeat(W).book, W.w));
+  // and what comes after the read is in the next answer, without the day being read again
+  const before = s.checks;
+  W.round.db.prepare('INSERT INTO seat_presents (round_id, role, node, bytes, received_ms) VALUES (?, ?, ?, ?, NULL)').run(fromHex(first[0].roundId), 'game', 'cd'.repeat(32), new Uint8Array(1));
+  assert.ok(s.book.windowNow(W.w).presents.has('cd'.repeat(32)));
+  assert.equal(s.checks, before);
+});
+
+test('a chain replaced while the 24 h are read, or after: nothing drawn on the old one is in the answer (kanban #6104)', async () => {
+  const W = world();
+  for (const s of W.seatings) keepCert(W, s);
+  // the same rounds and bonds on another branch from its second block on: every beacon, so every draw, is another
+  const contracts = W.round.db.prepare('SELECT contract FROM rounds').all().map((x) => decodeRoundContract(new Uint8Array(x.contract)));
+  const branch = chainWith(W.bonds, contracts, [b32(0x77)]);
+  const old = inOneGo(freshSeat(W).book, W.w), want = inOneGo(freshSeat(W, branch).book, W.w);
+  assert.notDeepEqual(old, want, 'the branch draws otherwise');
+  const s = freshSeat(W);
+  let over = false, came = false;
+  s.at(3, () => { assert.equal(over, false); s.view = branch; came = true; });
+  const during = await s.book.readWindow(W.w); over = true;
+  assert.equal(came, true);
+  assert.deepEqual(asRead(during), want);
+  // and back, after a read that ended: the kept window is not used again
+  s.view = W.view;
+  assert.deepEqual(asRead(await s.book.readWindow(W.w)), old);
+  s.view = branch;
+  assert.equal(s.book.windowNow(W.w), null, 'a check waits for the new read');
+  assert.deepEqual(asRead(await s.book.readWindow(W.w)), want);
+});
+
+test('all who ask for one window share one read, and GET /presence answers off it what it answered before (kanban #6104)', async () => {
+  const W = world();
+  for (const s of W.seatings) keepCert(W, s);
+  const one = freshSeat(W); await one.book.readWindow(W.w);
+  const s = freshSeat(W), nodes = [STOPPED, LIVE_ONE];
+  const [a, b, c] = await Promise.all([s.book.readWindow(W.w), s.book.readWindow(W.w), s.book.answerFor(nodes, W.w)]);
+  assert.equal(a, b);
+  assert.equal(s.checks, one.checks, 'the signatures were checked once for all of them');
+  const ref = freshSeat(W).book;
+  assert.deepEqual(c, { presents: ref.proofsOf(nodes, W.w), certs: ref.certsOf(nodes, W.w) });
+  assert.ok(c.certs.length > 0);
+});
+
+/**
+ * A store as a long-lived seat has it, and a day another duty posting was confirmed before (kanban #6104): `old` rounds of a series stored a month ago, and in the block
+ * of the honest postings, ahead of them, one of the same day and item that publishes series `sid`. Answers the view, and the seatings drawn on it with their certificates kept.
+ */
+function withEarlierPosting(W, { sid, old = 0 }) {
+  const contracts = W.round.db.prepare('SELECT contract FROM rounds').all().map((x) => decodeRoundContract(new Uint8Array(x.contract)));
+  const slots = [...new Set(contracts.filter((c) => c.creatorPubkey).map(dutySlotOf))];
+  const blocks = [];
+  for (let h = FROM; h <= TIP; h++) blocks.push({ transactions: h === FROM ? W.bonds : [] });
+  blocks[1] = { transactions: [...slots.map((slot, i) => serializeSpend({ inputs: [{ txid: b32(0xd0 + i), vout: 0, sequence: 0xffffffff }], outputs: [dutyMarkerOutput(slot, DUTY_ITEM), seriesPublicationOutput(sid)], witnesses: [[new Uint8Array(64)]] })),
+    ...publicationsOf(contracts)] };
+  const view = chainOf(blocks, FROM, { timeOf });
+  if (old) {
+    const bytes = encodeRoundContract(contractFor({ seriesId: b32(0x31), roundIndex: 0 }));
+    const put = W.round.db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 9, ?)');
+    W.round.db.exec('BEGIN');
+    for (let i = 0; i < old; i++) {
+      const c = Buffer.from(bytes); c.writeUInt32BE(i, c.length - 4);
+      const rid = Buffer.alloc(32, 0x32); rid.writeUInt32BE(i, 0);
+      put.run(rid, c, Number(AFTER_COMMITTEE) - 30 * 86400000 + i);
+    }
+    W.round.db.exec('COMMIT');
+  }
+  const s = freshSeat(W, view), seatings = [];
+  for (const c of contracts) {
+    if (!c.creatorPubkey) continue;
+    const rid = roundId(c);
+    for (const role of ['settlement', 'game']) {
+      const d = s.roster.committeeFor(rid, role); assert.equal(d.ok, true, d.why);
+      const drawn = d.drawn.map((e) => toHex(e.pubkey));
+      const x = { roundId: toHex(rid), role, drawn, seated: drawn.filter((h) => h !== STOPPED).slice(0, 3) };
+      seatings.push(x); keepCert(W, x);
+    }
+  }
+  return { view, seatings, slots };
+}
+/** The longest the event loop was held while `fn` ran, ms. */
+async function longestHold(fn) {
+  let last = performance.now(), most = 0, on = true;
+  const look = () => { const now = performance.now(); most = Math.max(most, now - last); last = now; if (on) setImmediate(look); };
+  await new Promise((r) => setImmediate(r)); last = performance.now(); setImmediate(look);
+  const out = await fn();
+  await new Promise((r) => setImmediate(r)); on = false;
+  return { out, most };
+}
+
+test('GET /presence of two windows, the first given up by its asker: no step holds the loop, though the seat stored 40,000 rounds before that day (kanban #6104)', async () => {
+  const W = world();
+  const { view, seatings } = withEarlierPosting(W, { sid: b32(0x33), old: 40000 });
+  const s = freshSeat(W, view), nodes = [STOPPED, LIVE_ONE], next = presenceWindow(W.w.toMs + 1800000n);
+  const { out, most } = await longestHold(async () => {
+    const first = await s.book.answerWithin(nodes, W.w, { waitMs: 1 });
+    const other = await s.book.answerWithin(nodes, next, { waitMs: 1 });
+    const full = await s.book.answerWithin(nodes, presenceWindow(W.w.toMs + 1n), { waitMs: 1, most: 2 });
+    const again = await s.book.answerWithin(nodes, W.w, { waitMs: 60000 });
+    const second = await s.book.answerWithin(nodes, next, { waitMs: 60000 });
+    return { first, other, full, again, second };
+  });
+  console.log(`  two windows, a first ask given up, 40,000 old rounds: longest hold ${most.toFixed(0)} ms, steps over ${STEP_SAID_MS} ms: ${JSON.stringify(s.book.longSteps)}`);
+  assert.equal(out.first, null); assert.equal(out.other, null); assert.equal(out.full, null, 'a third window waits outside');
+  const ref = freshSeat(W, view).book;
+  assert.deepEqual(out.again, { presents: ref.proofsOf(nodes, W.w), certs: ref.certsOf(nodes, W.w) });
+  assert.deepEqual(out.second, { presents: ref.proofsOf(nodes, next), certs: ref.certsOf(nodes, next) });
+  assert.ok(out.again.certs.length > 0);
+  assert.deepEqual(s.book.longSteps, []);
+  assert.ok(most < STEP_SAID_MS, `the loop was held ${most.toFixed(0)} ms`);
+  // the earlier posting's series is not held here: it takes no place, every round of the honest posting proves
+  const r = await s.book.readWindow(W.w);
+  for (const x of seatings) if (r.duty.has(x.roundId)) assert.equal(r.duty.get(x.roundId).ok, true, r.duty.get(x.roundId).why);
+});
+
+test('an earlier posting whose series this seat holds takes the day, by the sliced read as by a caller that cannot wait; one that would have to read many rounds first answers not yet (kanban #6104)', async () => {
+  const W = world(), sid = b32(0x34);
+  const { view, seatings, slots } = withEarlierPosting(W, { sid });
+  // the round of that series, by the day's second in order, starting on the marker's day
+  const like = W.round.db.prepare('SELECT contract FROM rounds').all().map((x) => decodeRoundContract(new Uint8Array(x.contract))).filter((c) => c.creatorPubkey);
+  const c = like.find((x) => dutySlotOf(x) === slots[0]);
+  const held = { ...c, creatorPubkey: dutyOrderOf(c)[1], seriesId: sid, roundIndex: 0 };
+  const put = (id, contract, atMs) => W.round.db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 9, ?)').run(id, encodeRoundContract(contract), atMs);
+  put(b32(0x35), held, Number(AFTER_COMMITTEE));
+  const mine = seatings.filter((x) => dutySlotOf(decodeRoundContract(new Uint8Array(W.round.get(fromHex(x.roundId)).contract))) === slots[0]);
+  const s = freshSeat(W, view), r = await s.book.readWindow(W.w), ref = freshSeat(W, view).book;
+  for (const x of mine) { assert.equal(r.duty.get(x.roundId).ok, false); assert.match(r.duty.get(x.roundId).why, /not the day's first confirmed/); }
+  for (const [id, a] of r.duty) assert.deepEqual(a, ref.dutyOf(id));
+  // more rounds of those days than a caller that cannot wait reads itself: not yet, and then the same answer
+  for (let i = 0; i < 600; i++) { const id = b32(0x36); id[0] = i >> 8; id[1] = i & 255; put(id, contractFor({ seriesId: b32(0x37), roundIndex: i }), Number(AFTER_COMMITTEE)); }
+  const cold = freshSeat(W, view).book;
+  assert.equal(cold.dutyOf(mine[0].roundId), null);
+  for (let i = 0; i < 200 && cold.dutyOf(mine[0].roundId) === null; i++) await new Promise((ok) => setTimeout(ok, 10));
+  assert.deepEqual(cold.dutyOf(mine[0].roundId), ref.dutyOf(mine[0].roundId));
+});
+
+test('a step that holds the loop too long is said by its name (kanban #6104)', async () => {
+  const W = world(); for (const s of W.seatings) keepCert(W, s);
+  const s = freshSeat(W), said = [], censusFor = s.roster.censusFor.bind(s.roster);
+  let once = true;
+  s.roster.censusFor = (...a) => { if (once) { once = false; const until = performance.now() + STEP_SAID_MS + 20; while (performance.now() < until); } return censusFor(...a); };
+  const book = presenceBook({ round: W.round, roster: s.roster, verify, log: (l) => said.push(l) });
+  await book.readWindow(W.w);
+  assert.equal(book.longSteps.length, 1);
+  assert.equal(book.longSteps[0].name, 'a census');
+  assert.ok(said.some((l) => /^\[slow\] presence window: one step - a census - held the loop \d+ ms/.test(l)), said.join('\n'));
 });

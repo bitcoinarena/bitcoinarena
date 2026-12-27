@@ -78,3 +78,36 @@ test('a stranger\'s REQs of identical filters over his own huge-tag events do no
     assert.ok(parsed < EVERY_TIME / 2, `two stranger sockets' REQs of 10 identical filters made the relay parse ${parsed} stored events (the bound is ${EVERY_TIME / 2}, half of what every REQ alone would read)`);
   } finally { await r.close(); }
 });
+
+// kanban #6292: REQs that match nothing build no backlog, so neither bound above stops them - what a REQ cost is charged to its address
+test('#6292: past its share a REQ runs on small budgets: an exact lookup is still answered, a broad one is CLOSED rate-limited, and the share comes back', { timeout: 120000 }, async () => {
+  let ahead = 0;
+  const r = await startRelay({ port: 0, now: () => Date.now() + ahead, limits: { reqWorkAddress: 500, verifyBurst: 1e6, verifyPerS: 1e6 } });
+  const socks = [];
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const me = keyOf(7);
+    const seed = sign(me, { kind: 30078, tags: [['d', 'bitcoin-arena/seed']], content: 'seed', created_at: now - 10 });
+    const events = [seed];
+    // half carry #a, half #b: both letters common, no event has both
+    for (let i = 0; i < 1400; i++) events.push(sign(keyOf(1 + (i % 4)), { kind: 8, tags: [[i % 2 ? 'a' : 'b', 'x']], created_at: now - 3000 + i }));
+    for (let i = 0; i < events.length; i += 50) {
+      const w = await client(r.port); socks.push(w);
+      for (const e of events.slice(i, i + 50)) w.send(['EVENT', e]);
+      const last = events[Math.min(i + 49, events.length - 1)].id;
+      const ok = await w.next((m) => m[0] === 'OK' && m[1] === last);
+      assert.equal(ok && ok[2], true, 'setup: the events are kept');
+      w.ws.terminate();
+    }
+    const c = await client(r.port); socks.push(c);
+    const broad = async (sid) => { c.send(['REQ', sid, { '#a': ['x'], '#b': ['x'], limit: 5 }]); return c.next((m) => m[1] === sid && m[0] !== 'EVENT' || (m[0] === 'NOTICE')); };
+    const login = async (sid) => { c.send(['REQ', sid, { kinds: [30078], authors: [me.pk], '#d': ['bitcoin-arena/seed'] }]); const got = await c.next((m) => m[0] === 'EVENT' && m[1] === sid); assert.equal(got && got[2].id, seed.id); assert.ok(await c.next((m) => m[0] === 'EOSE' && m[1] === sid)); };
+    assert.deepEqual(await broad('first'), ['EOSE', 'first'], 'inside its share the broad REQ is read to its end');
+    const second = await broad('second');
+    assert.equal(second[0], 'CLOSED', JSON.stringify(second));
+    assert.match(second[2], /^rate-limited:/);
+    await login('login');
+    ahead = 20000;   // the window has passed
+    assert.deepEqual(await broad('later'), ['EOSE', 'later']);
+  } finally { for (const s of socks) s.ws.terminate(); await r.close(); }
+});

@@ -23,13 +23,43 @@ import { decodeRoundContract, decodeEntryContract } from '../../arena-protocol/s
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { nodeFeeTable } from '../../arena-protocol/src/fee.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { runSliced, SEASON_ROUND_IDS_SQL } from './season-read.js';
 
 const DAY = 86400000;
 const hex = (b) => toHex(new Uint8Array(b));
 
+const drained = (steps) => { for (;;) { const s = steps.next(); if (s.done) return s.value; } };
+
+/**
+ * THE ROUNDS WITH ENTRIES, newest first, PAGE BY PAGE (kanban #6104): in one statement it walked the whole rounds table by its key, on the loop.
+ * Their ids come from the entries' index, DASHBOARD_IDS_PAGE at a time (SEASON_ROUND_IDS_SQL), each round by its key, and the sort keeps the ids'
+ * order where two rounds were joined in the same millisecond, as the one statement did (test/dashboard-before-6104.mjs).
+ */
+const DASHBOARD_IDS_PAGE = 256;
+function* roundRows(db) {
+  const page = db.prepare(SEASON_ROUND_IDS_SQL), one = db.prepare('SELECT round_id, contract, opened_ms FROM rounds WHERE round_id = ?');
+  const last = db.prepare('SELECT MAX(joined_ms) AS lastJoin FROM entries WHERE round_id = ?');
+  const rows = [];
+  let after = Buffer.alloc(0);
+  for (;;) {
+    const ids = page.all(after, DASHBOARD_IDS_PAGE);
+    for (const { round_id: rid } of ids) { const r = one.get(rid); if (r) rows.push({ ...r, lastJoin: last.get(rid).lastJoin }); }
+    yield;
+    if (ids.length < DASHBOARD_IDS_PAGE) break;
+    after = ids[ids.length - 1].round_id;
+  }
+  return rows.sort((a, b) => (a.lastJoin > b.lastJoin ? -1 : a.lastJoin < b.lastJoin ? 1 : 0));
+}
+
 /** The dashboard's figures, from `round` (a Round over this node's store) at `nowMs`. */
 // `matchFor(roundIdBytes)`: a head-to-head round's match record (match.js) - its score shown with the round
-export function dashboardData(round, { nowMs = Date.now(), roundsShown = 200, poolsFor = null, hosts = null, apps = null, matchFor = null, devClient = null, devClients = null, reserveKeys = [], marketRows = [] } = {}) {
+export function dashboardData(round, opts = {}) {
+  return drained(dashboardSteps(round, opts));
+}
+/** The same figures, in slices with the loop free between them (kanban #6104). Rounds read in different slices may be of different moments; each round's own figures are of one. */
+export function dashboardDataSliced(round, opts = {}, { sliceMs } = {}) { return runSliced(dashboardSteps(round, opts), { sliceMs, label: 'dashboard built: figures' }); }
+
+function* dashboardSteps(round, { nowMs = Date.now(), roundsShown = 200, poolsFor = null, hosts = null, apps = null, matchFor = null, devClient = null, devClients = null, reserveKeys = [], marketRows = [] } = {}) {
   const db = round.db;
   // WHAT EACH ROUND PAID THE PROTOCOL RESERVES: its rows under a federation's reserve key, as kept here
   const reserveKeyHexes = (reserveKeys || []).map((k) => String(k).toLowerCase());
@@ -44,17 +74,21 @@ export function dashboardData(round, { nowMs = Date.now(), roundsShown = 200, po
   }
   const me = hex(round.pubkey);
   const first = db.prepare('SELECT MIN(opened_ms) AS t FROM rounds').get();
+  yield;
   // THE ROUNDS WITH ENTRIES, newest first: the only rounds a fee can come from
-  const rows = db.prepare(`SELECT r.round_id, r.contract, r.opened_ms, COUNT(e.entry_id) AS n, MAX(e.joined_ms) AS lastJoin
-    FROM rounds r JOIN entries e ON e.round_id = r.round_id GROUP BY r.round_id ORDER BY lastJoin DESC`).all();
+  const rows = yield* roundRows(db);
+  const entriesIn = db.prepare('SELECT COUNT(entry_id) AS n FROM entries WHERE round_id = ?');
   const resultsOf = db.prepare('SELECT entry_id, bytes FROM results WHERE round_id = ? AND node_pubkey = ?');
   const entryOf = db.prepare('SELECT contract FROM entries WHERE entry_id = ?');
   const settlementOf = db.prepare('SELECT state, why, made_ms FROM lock_settlements WHERE round_id = ?');
   const rounds = [];
   const federations = new Map();
   for (const r of rows) {
+    yield;   // between two rounds: everything of one round is read in one slice
     let contract;
     try { contract = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
+    const count = entriesIn.get(r.round_id).n;
+    if (!count) continue;   // pruned since its id was read
     const fed = contract.federationId ? hex(contract.federationId) : null;
     if (fed && contract.stakeMsat > 0n) {
       const f = federations.get(fed) || { federation: fed, firstMs: Number(contract.startTimeMs), lastMs: 0, rounds: 0 };
@@ -95,11 +129,12 @@ export function dashboardData(round, { nowMs = Date.now(), roundsShown = 200, po
     let score = null;
     if (rt === 3 && matchFor) { try { const m = matchFor(new Uint8Array(r.round_id)); if (m) score = { score: m.score, identities: m.identities.map((k) => k.slice(0, 8)), continued: !!m.previousRound }; } catch { score = null; } }
     rounds.push({ id: hex(r.round_id), game: gameId, gameName: hostedAs ? hostedAs.name : null, kind, score, startMs: Number(contract.startTimeMs), free: contract.stakeMsat === 0n,
-      stakeMsat: String(contract.stakeMsat), entries: r.n, checked: mine.length,
+      stakeMsat: String(contract.stakeMsat), entries: count, checked: mine.length,
       settlement: s ? { state: s.state, madeMs: Number(s.made_ms), why: String(s.why || '').slice(0, 160) } : null,
       earned: s && s.state === 'ACCEPTED', gameVerifyMsat: String(gameVerify), settlementMsat: String(settlement), guardianMsat: String(guardian),
       reservesMsat: reserveByRound ? String(reserveByRound.get(hex(r.round_id)) || 0n) : null });
   }
+  yield;
   const checked = rounds.filter((r) => r.checked > 0);
   // TOTALS FOR THE DAY, THE MONTH, THE YEAR (UTC), earned only
   const zero = () => ({ gameVerifyMsat: 0n, settlementMsat: 0n, guardianMsat: 0n, otherMsat: 0n, lightningCostMsat: 0n, gatewayCostMsat: 0n });
@@ -227,10 +262,15 @@ export function keptPools(poolsOf, { fresh = (rid, contract, got) => got.pools, 
 // THE ROUNDS WHOSE POOLS dashboardData ASKS: a paying round with entries, its contract naming nodes, in which this seat signed a result -
 // ordered by what their census is read from (network, height, series), so the roster's bounded census cache serves neighbours in a row
 export function poolRounds(round) {
+  return drained(poolRoundsSteps(round));
+}
+function* poolRoundsSteps(round) {
   const db = round.db;
   const mine = new Set(db.prepare('SELECT DISTINCT round_id FROM results WHERE node_pubkey = ?').all(Buffer.from(round.pubkey)).map((x) => hex(x.round_id)));
   const out = [];
+  yield;
   for (const r of db.prepare('SELECT r.round_id, r.contract FROM rounds r WHERE r.round_id IN (SELECT DISTINCT round_id FROM entries)').all()) {
+    yield;
     if (!mine.has(hex(r.round_id))) continue;
     let contract;
     try { contract = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
@@ -244,13 +284,16 @@ export function poolRounds(round) {
 // EVERY POOL NOT KEPT YET, ASKED IN SLICES OF AT MOST `sliceMs` ON THE LOOP (one census derivation is the smallest step), yielding between
 // slices so the seat's other doors and timers run; `poolsFor` a keptPools. Resolves with how many it asked.
 export async function warmPools(round, poolsFor, { sliceMs = 25 } = {}) {
+  const named = { sliceMs, label: 'dashboard built: pools' };
+  return runSliced(askPoolsSteps(await runSliced(poolRoundsSteps(round), named), poolsFor), named);
+}
+function* askPoolsSteps(todo, poolsFor) {
   let asked = 0;
-  let t0 = performance.now();
-  for (const { rid, contract } of poolRounds(round)) {
+  for (const { rid, contract } of todo) {
     if (poolsFor.has(rid)) continue;
     try { poolsFor(rid, contract); } catch { /* dashboardData falls back to the contract's own nodes, as before */ }
     asked++;
-    if (performance.now() - t0 >= sliceMs) { await new Promise((r) => setImmediate(r)); t0 = performance.now(); }
+    yield;
   }
   return asked;
 }

@@ -33,7 +33,8 @@ const GW = { url: 'https://gw.example/', lightningPublicKey: '02' + 'ab'.repeat(
 const RECEIVE_FEE = 1000n;
 
 function invoiceOf(msat, paymentHash) {
-  const words = []; let ts = 1792200000; const t = []; for (let i = 0; i < 7; i++) { t.unshift(ts % 32); ts = Math.floor(ts / 32); } words.push(...t);
+  const words = []; let ts = Math.floor(performance.timeOrigin / 1000);   // kanban #7012: a fresh invoice, one second for the whole run
+  const t = []; for (let i = 0; i < 7; i++) { t.unshift(ts % 32); ts = Math.floor(ts / 32); } words.push(...t);
   const field = (type, bytes) => { const w = convertBits([...bytes], 8, 5, true); words.push(type, Math.floor(w.length / 32), w.length % 32, ...w); };
   field(1, paymentHash); field(23, sha256(new TextEncoder().encode('Bitcoin Arena protocol reserves')));
   words.push(...new Array(104).fill(0));
@@ -109,7 +110,7 @@ function world({ statusX = 'DRAINING', gatewayFails = false, downY = [], noGatew
     const me = keys[i];
     const s = { me, fed, down, inbox: [] };
     const rowsFor = (f) => [...rows.filter((r) => r.fed === f), ...w.kept.filter((k) => k.seat === s && k.fed === f).map((k) => k.row)];
-    s.api = createReservePayouts({ db: openStore(':memory:'), me, heightNow: () => chain.tip, curve, random: rand, network: 'testnet4', passed: () => [], sign: (d) => schnorr.sign(d, SECRET_OF.get(me)),
+    s.api = createReservePayouts({ db: openStore(':memory:'), me, heightNow: () => chain.tip, curve, random: rand, movesOpen: true, network: 'testnet4', passed: () => [], sign: (d) => schnorr.sign(d, SECRET_OF.get(me)),
       reserveRows: (f) => rowsFor(f), portOf: async (f) => port(f), payRequest: async () => ({ ok: false }), invoiceFor: async () => ({ ok: false }),
       keepRow: (row) => { const o = `${toHex(row.outpoint.txid)}:${row.outpoint.outIdx}`, f = toHex(row.federationId);
         if (!w.kept.some((k) => k.seat === s && k.row.outpoint === o)) w.kept.push({ seat: s, fed: f, row: { outpoint: o, amountMsat: String(row.amountMsat), verifiedMs: 99 } }); },

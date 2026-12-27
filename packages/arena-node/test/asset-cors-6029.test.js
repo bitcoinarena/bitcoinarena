@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import http from 'node:http';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { hostedPlugins } from '../src/plugins.js';
@@ -38,7 +39,17 @@ test('#6029 /asset/<hash> may be read by a page of another origin, bytes unchang
     assert.equal(r.headers.get('access-control-allow-origin'), '*', 'another seat\'s page may read a hash-named file');
     assert.equal(r.headers.get('etag'), `"${hash}"`);
     assert.match(r.headers.get('cache-control') || '', /immutable/);
-    assert.equal(r.headers.get('vary'), null, 'one type for these bytes: fetched ahead or loaded by a script tag, it is one cached copy');
+    // ONE DOWNLOAD IN CHROME: a kept answer is used again when the asker's headers named in `vary` are the same. The packing (kanban #5986) made `vary` name
+    // accept-encoding, which one browser sends alike for both; sec-fetch-dest, which differs, may not be there for bytes with one type (kanban #6942)
+    const ask = (dest) => ({ 'accept-encoding': 'gzip, deflate, br, zstd', 'sec-fetch-dest': dest });
+    const get = (headers) => new Promise((ok, no) => { http.get({ host: '127.0.0.1', port: seat.port, path: `/asset/${hash}`, headers }, (a) => {
+      const p = []; a.on('data', (d) => p.push(d)); a.on('end', () => ok({ headers: a.headers, body: Buffer.concat(p) })); a.on('error', no); }).on('error', no); });
+    const named = String(r.headers.get('vary') || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean);
+    assert.ok(named.includes('accept-encoding'), 'packed or plain by what the asker takes: a cache between must know');
+    assert.deepEqual(named.filter((h) => ask('empty')[h] !== ask('script')[h]), [], 'fetched ahead or loaded by a script tag, it is one cached copy');
+    const ahead = await get(ask('empty')), tag = await get(ask('script'));
+    assert.equal(ahead.headers.vary, tag.headers.vary); assert.equal(ahead.headers['content-type'], tag.headers['content-type']);
+    assert.ok(ahead.body.equals(tag.body) && sha(tag.body) === hash, 'the same bytes for both');
     const b = Buffer.from(await r.arrayBuffer());
     assert.equal(createHash('sha256').update(b).digest('hex'), hash, 'the bytes are the pinned file');
   } finally { await seat.close(); }

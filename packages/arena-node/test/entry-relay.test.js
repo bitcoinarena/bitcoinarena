@@ -62,10 +62,10 @@ test('a seat that does not answer costs nothing: no throw, the other seat is sti
 
 // WHO IS IN THE ROUND (kanban #1071, §17): seven seats, this one and six peers, 5 of 7
 const E = 'e1'.repeat(32), F = 'f2'.repeat(32);
-const look = (views, { held = [], take = async () => ({ ok: true }), players = 2 } = {}) => {
+const look = (views, { held = [], take = async () => ({ ok: true }), players = 2, certified = null } = {}) => {
   const voided = [], asked = [];
   return lookAtMembers({ roundId: new Uint8Array(32), roundHex: '00'.repeat(32), peers: views.map((_, i) => `http://p${i}`), slots: 7, needed: 5, players, held: new Set(held),
-    viewOf: async (base) => { const v = views[Number(base.slice(8))]; if (!v) throw new Error('down'); return new Set(v); },
+    viewOf: async (base) => { const v = views[Number(base.slice(8))]; if (!v) throw new Error('down'); return new Set(v); }, certified: certified && new Set(certified),
     take: async (r, e, from) => { asked.push({ e, from }); return take(r, e, from); }, voidEntry: async (r, e) => { voided.push(e); } }).then((got) => ({ ...got, voidedHere: voided, asked }));
 };
 
@@ -86,6 +86,19 @@ test('an entry three seats lack can never reach five: void where held, not taken
   assert.equal(short.wait, null);
   const silent = await look([[E, F], [E, F], [E], null, null, null], { held: [E, F] });
   assert.deepEqual(silent.voidedHere, []);
+});
+
+// kanban #6703: the certificate names the round's players; an entry outside it that this seat cannot take holds nothing up
+test('with a certified lock set a seat waits for a certified entry it cannot take, and for no other', async () => {
+  const G = 'a3'.repeat(32), five = [[E, F, G], [E, F, G], [E, F, G], [E, F, G], [E, F, G], null];
+  const refuse = async () => ({ ok: false, why: 'its share does not open' });
+  const outside = await look(five, { held: [E, F], certified: [E, F], take: refuse });
+  assert.deepEqual(outside.asked.map((a) => a.e), [G], 'it is still asked for');
+  assert.equal(outside.wait, null);
+  assert.deepEqual(outside.voidedHere, []);
+  const named = await look(five, { held: [E], certified: [E, F], take: async (r, e) => (e === F ? { ok: false, why: 'not handed over' } : { ok: false, why: 'its share does not open' }) });
+  assert.match(named.wait, /^f2f2.*not handed over$/, 'the certified one alone');
+  assert.match((await look(five, { held: [E, F], take: refuse })).wait, /share does not open/, 'with no certificate every entry that can reach the threshold is waited for');
 });
 
 test('a seat alone with an entry signs nothing while too few seats answered to rule another out; three answers rule it out', async () => {

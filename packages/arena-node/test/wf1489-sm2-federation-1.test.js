@@ -34,7 +34,7 @@ function seat({ holdsB = 150_000n, failFirstReceiveOf = null } = {}) {
       },
       ecashSent: async (key) => (log.has(key) ? { found: true, ...log.get(key) } : { found: false }) },
   };
-  const x = ex.createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null });
+  const x = ex.createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null });
   return { x, received, holdsB: () => holdsB };
 }
 

@@ -19,8 +19,10 @@ assert.ok(from > 0 && to > from, 'escrowsAvailableOf found in tools/arbiter.mjs'
 const escrowsAvailableOf = new Function('CARRIER_PAYOUT_FEE_MSAT', 'CARRIER_PEGIN_FEE_MSAT', 'network', `${src.slice(from, to)}\nreturn escrowsAvailableOf;`)(CARRIER_PAYOUT_FEE_MSAT, CARRIER_PEGIN_FEE_MSAT, 'regtest');
 
 const FID = '39'.repeat(32), PK = (n) => `02${String(n).padStart(2, '0').repeat(32)}`, RESERVE = `03${'77'.repeat(32)}`;
-const seat1 = { federation: FID, escrows: [{ start: 'aa'.repeat(32), seq: 0, sats: '1000000' }] };
-const seat2 = { federation: FID, escrows: [{ start: 'bb'.repeat(32), seq: 0, sats: '1000000' }] };
+// every seat that watches lists every confirmed escrow (kanban #7520): the two honest seats list both chains
+const CHAINS = [{ start: 'aa'.repeat(32), seq: 0, sats: '1000000' }, { start: 'bb'.repeat(32), seq: 0, sats: '1000000' }];
+const seat1 = { federation: FID, escrows: CHAINS };
+const seat2 = { federation: FID, escrows: CHAINS };
 // the attacker's seat: the honest chains' starts again, an earlier "seq", nothing in them
 const seat3 = { federation: FID, escrows: [{ start: 'aa'.repeat(32), seq: -1, sats: '0' }, { start: 'bb'.repeat(32), seq: -1, sats: '0' }] };
 const LIQ = { ok: true, federation: FID, haltHeight: 352, haltBy: 'theft', liquidatesAt: 362, claimWindowCloses: 452, lateClaimsUntil: 452, remainderSplitsAt: 453,

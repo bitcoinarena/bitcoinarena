@@ -19,7 +19,7 @@ import { certifiesLockSet, certifiedSeats, lockSetCertificateStands } from '../.
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { VOID } from '../../arena-protocol/src/payout.js';
 import { peerJsonUpTo } from './peer-body.js';
-import { auditRunFetch, breather, readSeats } from './round-auditor.js';
+import { auditRunFetch, breather, readSeats, recordsIn } from './round-auditor.js';
 import { H2H_REVEALS_CAP } from '../../arena-client/src/head-to-head.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { SALT_BYTES } from '../../arena-protocol/src/head-to-head.js';
@@ -182,7 +182,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
     if (typeof entryIdOf === 'function' && toHex(entryIdOf(entry, bytes)) !== toHex(entryId)) throw new Error('an entry\'s id is not the id of its bytes');
     if (entry.roundId instanceof Uint8Array && toHex(entry.roundId) !== toHex(roundId)) throw new Error('an entry of another round');
     const keys = new Set([entry.playerPubkey, entry.sessionPubkey].filter((k) => k instanceof Uint8Array).map(toHex));
-    const results = (x.results || []).slice(0, maxResults).map(fromHex).filter((b) => {
+    const results = recordsIn(x.results || [], maxResults).map(fromHex).filter((b) => {
       try { const r = decodePlayerResult(splitSignedResult(b).body); return toHex(r.roundId) === toHex(roundId) && keys.has(toHex(r.playerPubkey)); } catch { return false; }
     });
     return { entryId, entry, results };
@@ -287,19 +287,28 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
         const reads = [   // capped (kanban #4621)
           orLeave(async () => {
             const r = await auditRunFetch(fetcher, committee.length, timeoutMs)(`${base}/audit-run?round=${toHex(roundId)}`, { signal });
-            const run = r.ok ? await r.json() : null;
-            const entries = [];
-            for (const x of run.entries) {
+            const rows = [...(r.ok ? await r.json() : null).entries];
+            const entries = [], ids = new Set(), records = new Set();
+            let agreed = true;
+            for (const [n, x] of rows.entries()) {
+              rows[n] = null;   // a row is let go once it is read: two long answers are held side by side
               await breathe();
               signal.throwIfAborted();
-              entries.push(boundEntry(roundId, x, committee.length));   // kanban #4540: every row bound to this round and the entry it names
+              const row = boundEntry(roundId, x, committee.length);   // kanban #4540: every row bound to this round and the entry it names
+              // kanban #5389: a seat whose /audit-run names one entry twice gave no answer - the next seat is asked. Before, its rows reached the
+              // check, which threw 'two entries share an id' and ended the audit as 'no answer' for good, so one seat first in order stopped them all
+              if (ids.size === ids.add(toHex(row.entryId)).size) throw new Error('an entry is named twice');
+              // kanban #4513: one seat's short /audit-run does not stop the next seat being asked. An early way out only: countedOf counts again.
+              // Past the first entry that is not agreed the answer gives no check, and no row of it is kept (kanban #7530). Nor past a second entry
+              // agreed on one record: a record names its entry (recordHash), so countedOf would leave such a row without its results
+              if (agreed) {
+                const one = h2hAgreedResultsOf({ contract: c, committee, entries: [row] });
+                agreed = one.ok && records.size !== records.add(toHex(one.results[0].transcriptHash)).size;
+              }
+              if (agreed) entries.push(row); else entries.length = 0;
             }
-            // kanban #5389: a seat whose /audit-run names one entry twice gave no answer - the next seat is asked. Before, its rows reached the
-            // check, which threw 'two entries share an id' and ended the audit as 'no answer' for good, so one seat first in order stopped them all
-            if (new Set(entries.map((e) => toHex(e.entryId))).size !== entries.length) throw new Error('an entry is named twice');
             listed = true;
-            // kanban #4513: one seat's short /audit-run does not stop the next seat being asked. An early way out only: countedOf counts again
-            if (!(await agreedEach(c, committee, entries, undefined, signal))) throw new Error('not every entry is agreed');
+            if (!entries.length) throw new Error('not every entry is agreed');
             return entries;
           }),
           orLeave(async () => {
@@ -317,11 +326,10 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
   }
   // `rows`, each with `resultsOf` it and agreed by the committee, checked one at a time so that a long list does not hold the loop; null at the
   // first entry that is not agreed
-  async function agreedEach(contract, committee, rows, resultsOf = (e) => e.results, signal) {
+  async function agreedEach(contract, committee, rows, resultsOf) {
     const entries = [], results = [];
     for (const row of rows) {
       await breathe();
-      signal?.throwIfAborted();
       const entry = { ...row, results: resultsOf(row) };
       const one = h2hAgreedResultsOf({ contract, committee, entries: [entry] });
       if (!one.ok) return null;

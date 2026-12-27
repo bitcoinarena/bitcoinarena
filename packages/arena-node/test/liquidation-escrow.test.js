@@ -60,7 +60,7 @@ const advert = { bondScriptTemplateVersion: 3, censusKey: census.key, ownerPubke
 const scriptOfAddress = (address) => fromHex(`5120${toHex(taggedHash('ARENA/test/Address', new TextEncoder().encode(address)))}`);
 const hold = holdOutputKey({ ownerKey: accused.key, censusKey: census.key, panelA: [], panelB: [], bondMaturity: MATURITY, ...clocks }, { tweakPoint });
 const escrowBare = slashEscrowOutput({ censusKey: census.key, fallbackBlocks: clocks.fallbackBlocks }, { tweakPoint });
-const claim = (n, msat, height = 420) => ({ nonce: toHex(b32(0xc0 + n)), amountMsat: String(msat), payoutPk: `02${toHex(b32(0xd0 + n))}`, height });
+const claim = (n, msat, height = 420) => ({ nonce: toHex(b32(0xc0 + n)), amountMsat: String(msat), payoutPk: `02${toHex(schnorr.getPublicKey(b32(0xd0 + n)))}`, height });
 
 function startOf() {
   const tx = { version: 2, locktime: 0, inputs: [{ txid: bond.txid, vout: bond.vout, sequence: 0xfffffffd }, { txid: feeCoin.txid, vout: 0, sequence: 0xfffffffd }],
@@ -250,6 +250,9 @@ test('a theft\'s template-3 hold: the census key releases it to one census-key e
   // 2. CARRIERS PUBLISH their peg-ins; at the escrow's clock the census key spends it to the claims the ledger leaves
   await w.passAll();
   assert.equal(w.c.mempool.length, 0, 'not before the escrow\'s own clock');
+  // kanban #7520: listed from the table's confirmation, before any spend - the arbitration set sums what is available from this list and a spend waits for that sum
+  const escrowsListed = () => w.run(holders[0][0]).liquidation.listed(fedL).map((x) => [x.seq, x.escrow, x.sats, x.txid]);
+  assert.deepEqual(escrowsListed(), [[0, `${fallback.txid}:2`, String(table.outputs[1].value), null]], 'the unspent escrow, at its first value');
   w.c.tip += clocks.fallbackBlocks;
   const spent = await w.passAll();
   assert.equal(w.c.mempool.length, 1, `${JSON.stringify(spent.map((x) => x.why || x.path))} ${[...new Set(w.logs)].join(' | ')}`);
@@ -268,6 +271,7 @@ test('a theft\'s template-3 hold: the census key releases it to one census-key e
   assert.deepEqual(w.paid.map((x) => [x.federation, x.list.map((y) => [y.key, y.msat])]), [[fedB, [[claim(1, 0).payoutPk, 300_000_000n], [claim(2, 0).payoutPk, 100_000_000n], [toHex(reserveKey(fedB)), leftOver]]]],
     `the lowest-load safe federation (B), never the liquidating one; what the peg-in left of the margin to B's reserve key: ${JSON.stringify(carried.filter((x) => x.why))}`);
   assert.equal(w.paid[0].carrier, holders[0][0].hex, 'the holder with the most shares carries first');
+  assert.deepEqual(escrowsListed(), [[0, `${fallback.txid}:2`, String(table.outputs[1].value), m.txid]], 'once spent: the same chain at the same first value, one row');
   // 4. A LATER CLAIM: the escrow's change pays it, and nothing is paid twice
   ledger = { ...ledger, accepted: [...ledger.accepted, claim(4, 90_000_000, w.c.tip - 1)] };
   await w.passAll();
@@ -373,6 +377,25 @@ test('#1093: one player\'s claims share a key: each is listed with its own outpu
   assert.equal(rows[0].into, fedB, 'paid in the safe federation');
   assert.deepEqual(rows[0].payouts.map((x) => [x.nonce, x.payoutPk, x.msat, x.outIdx]),
     [[claim(1, 0).nonce, pk, '150000000', 0], [claim(5, 0).nonce, pk, '150000000', 1], [claim(6, 0).nonce, pk, '60000000', 2]], 'each claim its own output');
+});
+
+// ---- KANBAN #6529, #6491: ONE CARRIER'S SLICE OVER ONE TRANSACTION'S KEYS ----
+test('#6529: a carrier with more claims than one transaction holds pays them in several keyed payouts, each claim listed with its own transaction and output', async () => {
+  const keyed = (i) => `02${toHex(schnorr.getPublicKey(taggedHash('ARENA/test/k', new TextEncoder().encode(String(i)))))}`;
+  const many = Array.from({ length: 230 }, (_, i) => ({ nonce: toHex(taggedHash('ARENA/test/n', new TextEncoder().encode(String(i)))), amountMsat: '1000000', payoutPk: keyed(i), height: 420 }));
+  const w = world({ ledger: () => ({ accepted: many, coveredMsat: new Map(), afterWindow: false }) });
+  w.c.tip = START_HEIGHT + clocks.fallbackBlocks - 1;
+  await w.passAll(); w.c.mine(); w.live.entries = w.live.entries.filter((e) => !e.hold);
+  await w.passAll();
+  w.c.tip += clocks.fallbackBlocks;
+  await w.passAll();
+  w.c.mine();
+  claimAll(w, w.c.mined[w.c.mined.length - 1].tx);
+  const carried = await w.carryAll();
+  assert.equal(w.paid.length, 2, JSON.stringify(carried.filter((x) => x.why)));
+  assert.ok(w.paid.every((x) => x.list.length <= 200));
+  const rows = holders.flatMap(([p]) => w.run(p).liquidation.listed(fedL)).flatMap((r) => r.carried).filter((c) => c.paidTxid);
+  assert.deepEqual([rows.length, rows[0].claimsPaid, rows[0].payouts.length, new Set(rows[0].payouts.map((x) => x.nonce)).size], [1, 230, 230, 230]);
 });
 
 /** A liquidation whose one carrier had nothing to pay, carried to its end. */

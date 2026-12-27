@@ -168,6 +168,14 @@ export function gridListed({ entries, templates }) {
 }
 
 /**
+ * THE STAKES A DAY'S TABLES ARE POSTED AT (kanban #5955, owner 2026-12-19: no free Rock Paper Scissors games): the manifest's, without the free one for a
+ * game named in NO_FREE_LINE. A signed manifest keeps naming it; only the day's grid and the on-demand tables leave it out - so the absence of a free
+ * table of such a game is no missing grid.
+ */
+export const NO_FREE_LINE = Object.freeze(['rock-paper-scissors']);
+export const offeredStakes = (name, stakesSat) => (NO_FREE_LINE.includes(name) ? stakesSat.filter((k) => BigInt(k) !== 0n) : stakesSat);
+
+/**
  * THE STAKES A SHAPE POSTS THAT DAY (ruling 12016: "a stake above the bracket the census allows at the duty day's census height (§5A.10) is
  * skipped by the poster that day, not an error; 0 is always allowed"). A test network refuses nothing (census-health.js), so it skips none.
  * -> { stakesSat: [BigInt sat], skipped: [{ stakeSat, why }] }
@@ -225,12 +233,16 @@ export function templateFieldsOf(entry, shape, { preferCore = '', h2h = {}, from
 const developerSigned = (m) => manifestDeveloperSigned(m, verifyEd25519).ok;
 export function catalogOf(listings, { decode, idOf, signed = developerSigned, continues = (c, p) => continuesFamily(c, p, verifyEd25519).ok }) {
   const out = new Map();
-  for (const l of listings || []) for (const g of (l && l.games) || []) {
-    const id = String(g.id || '').toLowerCase();
+  for (const l of listings || []) for (const g of (l && Array.isArray(l.games) ? l.games : [])) {
+    // THE TYPE OF EACH FIELD IS CHECKED, AND A ROW OF THE WRONG TYPE IS LEFT OUT ON ITS OWN (kanban #6255)
+    if (!g || typeof g.id !== 'string' || typeof g.manifest !== 'string') continue;
+    const id = g.id.toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(id) || out.has(id) || !g.manifest) continue;
-    let m; try { m = decode(Uint8Array.from(Buffer.from(String(g.manifest), 'hex'))); } catch { continue; }
-    if (toHex(idOf(m)) !== id || !signed(m)) continue;
-    out.set(id, { id, name: m.gameName, version: Number(m.version), dev: toHex(m.gameDevPubkey), signer: toHex(m.gameDevPubkey), requiredProtocolVersion: Number(m.requiredProtocolVersion || 1), manifest: m });
+    try {
+      const m = decode(Uint8Array.from(Buffer.from(g.manifest, 'hex')));
+      if (toHex(idOf(m)) !== id || !signed(m)) continue;
+      out.set(id, { id, name: m.gameName, version: Number(m.version), dev: toHex(m.gameDevPubkey), signer: toHex(m.gameDevPubkey), requiredProtocolVersion: Number(m.requiredProtocolVersion || 1), manifest: m });
+    } catch { continue; }
   }
   let fams;
   try { fams = familiesOf(new Map([...out].map(([id, e]) => [id, e.manifest])), { continues }); } catch { fams = new Map(); }
@@ -676,14 +688,17 @@ const rowsByGame = (rounds) => {
   for (const r of rounds) {
     if (!r || !r.game) continue;
     const id = String(r.game.id).toLowerCase(), atMs = Date.parse(r.startTime);
-    if (by.has(id)) by.get(id).push({ r, atMs }); else by.set(id, [{ r, atMs }]);
+    const row = { r, atMs, openMs: Math.max(atMs, Number(r.entryCloseMs) || 0) };
+    if (by.has(id)) by.get(id).push(row); else by.set(id, [row]);
   }
   rowsOfAnswer.set(rounds, by);
   return by;
 };
 const gameRows = (l, id) => rowsByGame(l.rounds).get(id) || [];
-const inWindow = (fromMs, toMs) => ({ atMs }) => atMs >= fromMs && atMs < toMs;
-const listsAny = (l, id, fromMs, toMs) => gameRows(l, id).some(inWindow(fromMs, toMs));
+// `openAtMs` (kanban #6654): only the rounds still to start, or open for entry, at that time - Rock Paper Scissors takes entries 80 s past its start, and a
+// seat asked for the next round of a series names the one running
+const inWindow = (fromMs, toMs, openAtMs = null) => ({ atMs, openMs }) => atMs >= fromMs && atMs < toMs && (openAtMs === null || openMs >= openAtMs);
+const listsAny = (l, id, fromMs, toMs, openAtMs) => gameRows(l, id).some(inWindow(fromMs, toMs, openAtMs));
 
 /**
  * WHY NO SEAT LISTS THE ROUNDS OF `gameIds` IN [fromMs, toMs) (kanban #7678: "drawn on 0 of 0 seats" was read as "no seat lists them", whatever the
@@ -691,14 +706,14 @@ const listsAny = (l, id, fromMs, toMs) => gameRows(l, id).some(inWindow(fromMs, 
  * answered, read their chain and list none; READING: too few did, one still reads; SILENT: too few answered. -> { state, asked, answered, reading, why }
  */
 export const LISTING = Object.freeze({ UNLISTED: 'unlisted', READING: 'reading', SILENT: 'silent' });
-export function seatsListing(listings, { gameIds, fromMs, toMs, minSeats }) {
+export function seatsListing(listings, { gameIds, fromMs, toMs, minSeats, openAtMs = null }) {
   const ids = [...gameIds].map((x) => String(x).toLowerCase());
   const asked = (listings || []).length;
   let answered = 0, reading = 0;
   for (const l of listings || []) {
     if (!l || !Array.isArray(l.rounds)) continue;
     answered++;
-    if (ids.some((id) => listsAny(l, id, fromMs, toMs))) reading++;
+    if (ids.some((id) => listsAny(l, id, fromMs, toMs, openAtMs))) reading++;
   }
   const none = answered - reading, of = { asked, answered, reading };
   if (none >= minSeats) return { state: LISTING.UNLISTED, ...of, why: `${answered} of ${asked} seats answered, none lists its rounds${reading ? `, ${reading} still reading their chain` : ''}` };
@@ -707,25 +722,25 @@ export function seatsListing(listings, { gameIds, fromMs, toMs, minSeats }) {
 }
 
 /** The game of `gameIds` (oldest version first) that more than half of the seats that answered list a round of in [fromMs, toMs), drawn or not; or null. */
-export function listedGame(listings, { gameIds, fromMs, toMs }) {
+export function listedGame(listings, { gameIds, fromMs, toMs, openAtMs = null }) {
   const seats = new Map([...gameIds].map((x) => [String(x).toLowerCase(), 0]));
   let answered = 0;
   for (const l of listings || []) {
     if (!l || !Array.isArray(l.rounds)) continue;
     answered++;
-    for (const [id, n] of seats) if (listsAny(l, id, fromMs, toMs)) seats.set(id, n + 1);
+    for (const [id, n] of seats) if (listsAny(l, id, fromMs, toMs, openAtMs)) seats.set(id, n + 1);
   }
   let best = { id: null, seats: 0 };
   for (const [id, n] of seats) if (n > best.seats) best = { id, seats: n };
   return best.seats * 2 > answered ? best.id : null;
 }
 
-export function drawCount(listings, { gameId, fromMs, toMs, need = DUTY_SEAT_THRESHOLD, nowMs = null }) {
+export function drawCount(listings, { gameId, fromMs, toMs, need = DUTY_SEAT_THRESHOLD, nowMs = null, openAtMs = null }) {
   let drawn = 0, undrawn = 0, of = 0, why = '';
   const id = String(gameId).toLowerCase();
   for (const l of listings || []) {
     if (!l || !Array.isArray(l.rounds)) continue;
-    const rows = gameRows(l, id).filter(inWindow(fromMs, toMs)).map((x) => x.r);
+    const rows = gameRows(l, id).filter(inWindow(fromMs, toMs, openAtMs)).map((x) => x.r);
     if (!rows.length || viewPending(rows)) continue;
     of++;
     const at = Number(l.nowMs) || nowMs;

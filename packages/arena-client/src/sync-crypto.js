@@ -230,7 +230,8 @@ export async function openBlob(K, blob, rev) {
 const bip340Sign = (tag, body, secret) => schnorr.sign(taggedHash(tag, body), secret);
 const bip340Ok = (tag, body, sig, pub) => { try { return schnorr.verify(sig, taggedHash(tag, body), pub); } catch { return false; } };
 const edSign = (tag, body, secret) => ed25519.sign(taggedHash(tag, body), secret);
-const edOk = (tag, body, sig, pub) => { try { return ed25519.verify(sig, taggedHash(tag, body), pub); } catch { return false; } };
+// "no PIN yet" is an auth key of 32 zero bytes: it is nobody's key, so nothing is signed by it; strict verification refuses the other keys without an owner as well
+const edOk = (tag, body, sig, pub) => { try { return pub.some((x) => x !== 0) && ed25519.verify(sig, taggedHash(tag, body), pub, { zip215: false }); } catch { return false; } };
 
 /** SYNC_ANNOUNCE: type | version u16 | node (32) | oprf_pub (32) | max_record u16 | at_ms u64 | sig (64, BIP-340 by the node key). */
 export function encodeSyncAnnounce({ version = SYNC_VERSION, node, oprfPub, maxRecord = SYNC_RECORD_MAX, atMs }, nodeSecret) {

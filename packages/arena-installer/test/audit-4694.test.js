@@ -58,3 +58,23 @@ test('kanban #4694: the name is still found when more than the first tail of ERR
   writeFileSync(join(home, 'tunnel.log'), lines.join('\n') + '\n' + err.repeat(Math.ceil((3 << 20) / err.length)));
   assert.equal(await quickTunnelUrl({ home, platform: 'win32', waitMs: 50 }), NAME);
 });
+
+// kanban #6230: the node's tunnel name is read from cloudflared's banner line only
+const OTHER = 'https://some-other-persons-tunnel.trycloudflare.com';
+const asked = `2026-12-12T10:00:00Z ERR Request failed error="Incoming request ended abruptly: context canceled" connIndex=0 dest=${NAME}/identity?x=${OTHER} event=0 type=http`;
+const framed = `2026-12-12T10:00:01Z ERR Request failed connIndex=0 dest=${NAME}/?x=|  ${OTHER}  | event=0 type=http`;
+const nameOf = async (all, o = {}) => {
+  const home = mkdtempSync(join(tmpdir(), 'wf20-tunnel-log-'));
+  writeFileSync(join(home, 'tunnel.log'), all.join('\n') + '\n');
+  return quickTunnelUrl({ home, platform: 'darwin', waitMs: 50, ...o });
+};
+
+test('#6230 the tunnel\'s name is taken from the banner line only', async () => {
+  assert.equal(await nameOf([...lines, asked, framed, `${asked} dest=${OTHER}`]), NAME);
+  assert.equal(await nameOf([...lines, asked], { sinceMs: Date.parse('2026-12-11T22:00:00Z') }), NAME);
+  assert.equal(await nameOf([asked, framed]), null, 'no banner: no name');
+  // and many of them after the banner do not end the tail's read before it
+  assert.equal(await nameOf([...lines, ...Array(Math.ceil((3 << 20) / asked.length)).fill(asked)]), NAME);
+  // a later start's banner is the name, journal form too (no time before INF)
+  assert.equal(await nameOf([...lines, asked, 'INF |  https://fresh-name-after-restart.trycloudflare.com    |']), 'https://fresh-name-after-restart.trycloudflare.com');
+});

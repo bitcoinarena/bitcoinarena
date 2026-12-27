@@ -34,18 +34,17 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 
 import { openStore } from '../src/store.js';
-import { FORFEIT, DELIVERED } from '../../arena-protocol/src/payout.js';
 import { serve } from '../src/server.js';
 import { feldmanGroup } from '../src/curve.js';
 import { assumeAssigned, assumeStakeSeen } from './assignment.js';
 import { StakeSecrets, decodeShareAnswer, SEALED_ANSWER_BYTES } from '../src/stake-secret.js';
 import { dealHandout, encodeHandout } from '../../arena-protocol/src/handout.js';
 import { openShare } from '../../arena-protocol/src/seal.js';
-import { SHARES_NEEDED, reconstruct } from '../../arena-protocol/src/shares.js';
+import { reconstruct } from '../../arena-protocol/src/shares.js';
 import {
   encodeRoundContract, roundId, encodeEntryContract, entryId,
 } from '../../arena-protocol/src/contracts.js';
-import { encodeInputBatch, signedBatchOf, batchId } from '../../arena-protocol/src/batch.js';
+import { signedBatchOf, batchId } from '../../arena-protocol/src/batch.js';
 import {
   encodeCheckpoint, checkpointId, joinSigned, NO_PREVIOUS,
 } from '../../arena-protocol/src/checkpoint.js';
@@ -59,7 +58,6 @@ import { encodeTranscriptPosting, transcriptPostingId, joinSignedPosting } from 
 import { init, step } from '../../nextblock/src/sim.js';
 import { hash as stateHash } from '../../nextblock/src/state.js';
 import { seedWordForEntry } from '../../arena-protocol/src/seed.js';
-import { MIN_ENTRY_WINDOW_MS } from '../../arena-protocol/src/constants.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { GENESIS } from '../../arena-protocol/src/transcript.js';
@@ -475,27 +473,6 @@ test('a delivered run never gives up its preimage, and neither does one that is 
   } finally { for (const n of nodes) await n.close(); }
 });
 
-test('a point-locked stake with a false H(P) is opened by its point (ruling #4360 A, kanban #4323)', async () => {
-  // Decision B was written for HASH locks, where H(P) is the only binding. For an entry with a stake point the handout's A0 is that point
-  // (checked at /handout) and the lock pays to it: five shares on that polynomial rebuild the one P with P*G = stake point - that is the
-  // opening. A stakeCommitment that is not H(P) changes nothing (before: 'not the committed preimage', the round's settlement refused).
-  const nodes = await committee(7);
-  try {
-    const c = contractFor(nodes.map((n) => n.round.pubkey));
-    const rid = roundId(c);
-    const stake = await dealTo(nodes, rid);
-    const lying = { ...stake, stakeCommitment: sha256(rand(32)) };
-    const { eid } = await everyoneReplays(nodes, lying);
-    const opened = await new StakeSecrets(nodes[0].round, {
-      curve: feldmanGroup,
-      peers: nodes.slice(1).map((x) => `http://127.0.0.1:${x.port}`),
-      fetcher: (u) => fetch(u), random: rand,
-    }).open({ roundId: rid, entryId: eid });
-    assert.equal(opened.ok, true, opened.why);
-    assert.equal(toHex(opened.preimage), toHex(stake.preimage), 'the stake point\'s own scalar');
-  } finally { for (const n of nodes) await n.close(); }
-});
-
 test('Decision B, for hash locks: shares that open to another secret than the committed H(P) open nothing', () => {
   // A HASH-locked entry (no stake point) is bound by H(P) alone: reconstruct with the entry's stakeCommitment refuses a secret that is not
   // its preimage (ruling #4360: Decision B narrowed to hash locks; a door no longer takes an entry without a stake point, so it is shown here)
@@ -528,6 +505,12 @@ test('a signer node that never replayed the run hands over nothing', async () =>
     };
     const wid = entryId(entry);
     quiet.round.enter(entry);
+    // NO STAKE SEEN, NO SHARE : an entry with none has nothing to claim, so its share stays here
+    quiet.round.provenEquivocation = () => true;
+    assert.match(quiet.stakeSecrets.mayRelease(orid, wid).why, /seen no stake of that entry/);
+    assumeStakeSeen(quiet.round, entry);
+    assert.deepEqual(quiet.stakeSecrets.mayRelease(orid, wid), { ok: true, outcome: 'FORFEIT', proven: true }, 'the same with its stake seen is forfeit, as ever');
+    delete quiet.round.provenEquivocation;
 
     // EVERY OTHER SIGNER NODE SIGNED, and this one did not.
     const shape = decodePlayerResult(splitSignedResult(

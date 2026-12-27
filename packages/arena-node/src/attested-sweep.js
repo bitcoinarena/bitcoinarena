@@ -7,17 +7,17 @@ import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { AttestedRounds } from './attested-rounds.js';
 import { DEADLINE_VOID_GRACE_MS } from './game-market.js';
 import { LiveMemo } from './live-memo.js';
-import { createSettleBackoff, refusedForGood, REFUSAL } from './settle-backoff.js';
+import { createSettleBackoff, emptyRoundDone, refusedForGood, REFUSAL } from './settle-backoff.js';
 import { stateOf } from './settlement-state.js';
 
 /**
  * `roundOf()` the store, `settlementsOf()` the settlement (null: this seat settles nothing), `chainTip()` the height or null,
  * `deadlineOf(contract)` a market's deadline in ms or null, `handOn(rid, bytes, untilMs)` hands an attestation to the settlement peers.
  * `timerPass(place, run, { threw, of })` keeps a throw from ending the timer or the pass (timer-pass.js).
- * Answers { soon() starts the sweep unless it runs, stop(), pass() one sweep, running() }.
+ * Answers { soon() starts the sweep unless it runs, stop(), again(k) takes a round back into it, pass() one sweep, running() }.
  */
 export function createAttestedSweep({ roundOf, settlementsOf, chainTip = null, deadlineOf, handOn, timerPass, sweepMs, noEntryWaitMs }) {
-  let timer = null, sweeping = false, anyWaiting = false, tipNow = NaN;
+  let timer = null, sweeping = false, anyWaiting = false, tipNow = NaN, looked = 0;
   const attestedWhy = new Map();
   // a round refused without a settlement state is asked again after a doubling wait, up to 60 s (kanban #576: 1,961 attested
   // rounds asked every 5 s were a third of a core per seat)
@@ -52,11 +52,15 @@ export function createAttestedSweep({ roundOf, settlementsOf, chainTip = null, d
     const turnAt = attestedTurnAt.get(k);
     if (turnAt !== undefined) { if (!(tipNow >= turnAt)) { anyWaiting = true; return; } attestedTurnAt.delete(k); }
     if (!attestedWait.due(k)) { anyWaiting = true; return; }
+    // a round nobody was in, closed for three weeks, leaves the sweep (kanban #6654)
+    looked++;
+    if (emptyRoundDone(round.emptyClosedMs(rid), Number(round.now()))) { rounds.done(k); attestedWait.clear(k); return; }
     const st = stateOf(round, rid);
     if (st === 'ACCEPTED') { rounds.done(k); attestedWait.clear(k); return; }
     anyWaiting = true;
     return settlementsOf().settle(rid).catch((e) => ({ ok: false, why: e.message })).then((got) => {
-      if (got && got.state === 'VOID') attestedVoid.add(k);
+      // a VOID read before an outcome was taken late and answered after it (kanban #7117) is no longer the round's: it is asked again
+      if (got && got.state === 'VOID' && !['ATTESTED', 'FINAL'].includes((round.marketState(rid) || {}).state)) attestedVoid.add(k);
       if (got && got.state && got.state !== 'HELD') console.log(`[outcome] ${k.slice(0, 16)} settlement: ${got.state} - ${got.why || ''}`);
       // WHY A FINAL ROUND IS NOT SETTLED, said once per reason (a paid market round final for minutes, its
       // settlement silent - the sweep logged only answers with a state, and a plan's refusal carries none)
@@ -79,12 +83,18 @@ export function createAttestedSweep({ roundOf, settlementsOf, chainTip = null, d
       // THE CHAIN IS READ BEFORE THE ROUNDS (kanban #5959): while a sweep runs, soon() starts no other, so a pass that ends the sweep must not
       // have waited after its list of rounds - a round arriving in that wait would be missed. The one wait below, settle(), comes only once
       // anyWaiting is set.
-      anyWaiting = false; tipNow = NaN;
+      anyWaiting = false; tipNow = NaN; looked = 0;
       try { tipNow = typeof chainTip === 'function' ? Number(await chainTip()) : NaN; } catch { tipNow = NaN; }
       rounds ??= new AttestedRounds(roundOf().db);
       const { open, keys, left } = rounds.next();
       if (left) { attestedWait.keep(keys); handOnDeadline.keep(keys); }   // kanban #4890
-      for (const item of open) { const asked = settleOne(item); if (asked) await asked; }
+      let letGo = 0;
+      for (const item of open) {
+        const asked = settleOne(item);
+        if (asked) await asked;
+        // after a restart thousands of empty rounds are looked at in one pass, so the loop is let go now and then - with anyWaiting set first, as for settle()
+        if (looked - letGo >= 200) { letGo = looked; anyWaiting = true; await new Promise((ok) => setImmediate(ok)); }
+      }
       if (!anyWaiting) stop();
     } finally { sweeping = false; }
   });
@@ -95,5 +105,7 @@ export function createAttestedSweep({ roundOf, settlementsOf, chainTip = null, d
     timer = setInterval(pass, sweepMs);
     if (timer.unref) timer.unref();
   };
-  return { soon, stop, pass, running: () => timer !== null };
+  /** A round that was VOID and holds an outcome after all (kanban #7117): asked again as one never asked. */
+  const again = (k) => { rounds?.again(k); attestedVoid.delete(k); attestedTurnAt.delete(k); attestedWait.clear(k); soon(); };
+  return { soon, stop, again, pass, running: () => timer !== null };
 }

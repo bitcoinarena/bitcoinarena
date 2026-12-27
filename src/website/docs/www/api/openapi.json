@@ -2,7 +2,7 @@
  "openapi": "3.0.3",
  "info": {
   "title": "Bitcoin Arena node API",
-  "version": "2026-12-23",
+  "version": "2026-12-27",
   "description": "Every request a Bitcoin Arena node (`arena-node`) answers, generated from `packages/arena-node/src/server.js` by `src/website/docs/gen-docs.py`. Concepts and guides: https://docs.bitcoinarena.io/"
  },
  "servers": [
@@ -4551,6 +4551,126 @@
     "x-changes-state": true
    }
   },
+  "/forfeit-reason": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Why an entry was forfeited",
+    "description": "Why a seat signed FORFEIT where a replay cannot say it: the player's two marks for one tick (13B), or the run the entry copies with its receipts (13D). Each justification proves itself. A seat that held the round and holds none signs that for this ask. A judge finds a signer of FORFEIT guilty only when four of the round's seven seats sign it; with fewer it says nothing, so a false FORFEIT escapes only while fewer than four of them answer.\n\nAccess: none\n\nReturns: 200 JSON {reason} or {none:{node, sig}}; 400; 409 this seat can say neither\n\nSource: `packages/arena-node/src/server.js` line 21190.",
+    "operationId": "get_forfeit_reason",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "The round id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "entry",
+      "in": "query",
+      "required": true,
+      "description": "The entry id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "ask",
+      "in": "query",
+      "required": false,
+      "description": "32 random bytes, 64 hex: what the seat signs its answer for. Needed for an answer that it holds no justification.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{reason} or {none:{node, sig}}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Not the ids, or no ask.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "409": {
+      "description": "The round still runs, or this seat holds no whole record of it, or it can neither prove nor rule out a reason.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Hand in why an entry was forfeited",
+    "description": "Hands a seat the justification of a FORFEIT, from anybody. It is checked before it is kept, one per entry, for a round this seat holds or an entry it was asked to judge a proof about.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none\n\nReturns: 201 kept; 200 already kept; 400; 404; 413; 422\n\nSource: `packages/arena-node/src/server.js` line 21190.",
+    "operationId": "post_forfeit_reason",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "The round id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "entry",
+      "in": "query",
+      "required": true,
+      "description": "The entry id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "201": {
+      "description": "Kept.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "200": {
+      "description": "One is kept already.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "404": {
+      "description": "No such round here, and no proof about that entry.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "413": {
+      "description": "Over 4 MiB.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "422": {
+      "description": "It does not hold, and why.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
   "/forfeit-share": {
    "post": {
     "tags": [
@@ -7441,6 +7561,53 @@
      },
      "409": {
       "description": "Not an attested round.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
+  "/outcome-held": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Was a market's outcome held in time",
+    "description": "This seat's signed word that it took a market's outcome itself before the deadline, or, after the deadline, that it did not. A settlement seat that was down over the deadline takes the outcome late on three such words, and refunds the market once so many seats signed that they held none that three can no longer come.\n\nAccess: none\n\nReturns: 200 JSON {round, deadlineMs, held, none, against[]}; 400; 404 no such round; 409 no attested market with a deadline\n\nSource: `packages/arena-node/src/server.js` line 18581.",
+    "operationId": "get_outcome_held",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "The round id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{round, deadlineMs, held, none, against[]}: held or none signed by the seat, against the attestations of another outcome it holds.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Not a round id.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "404": {
+      "description": "No such round.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "409": {
+      "description": "No attested market with a deadline.",
       "content": {
        "text/plain": {}
       }
@@ -10818,11 +10985,11 @@
      "Nodes"
     ],
     "summary": "Page checks held",
-    "description": "The page checks held about one subject and its state, or every check held after a time (the pull) (kanban #3997).\n\nAccess: none\n\nReturns: 200 JSON {node, state, checks[up to 500]} or {since, checks[up to 2000], more}; 400\n\nSource: `packages/arena-node/src/server.js` line 18875.",
+    "description": "The page checks held about one subject and its state, or every check held after a time (the pull) (kanban #3997).\n\nAccess: none\n\nReturns: 200 JSON {node, state, checks[up to 500]} or {since, checks[up to 2000], more}; 400; 503 when too many asks wait\n\nSource: `packages/arena-node/src/server.js` line 18875.",
     "operationId": "get_page_checks",
     "responses": {
      "200": {
-      "description": "200 JSON {node, state, checks[up to 500]} or {since, checks[up to 2000], more}; 400"
+      "description": "200 JSON {node, state, checks[up to 500]} or {since, checks[up to 2000], more}; 400; 503 when too many asks wait"
      }
     }
    }
@@ -10833,11 +11000,11 @@
      "Players"
     ],
     "summary": "Page states of the node list",
-    "description": "The node list's page states, the login page's places and this node's own (kanban #3997, \u00a724C.6).\n\nAccess: none\n\nReturns: 200 JSON the page states\n\nSource: `packages/arena-node/src/server.js` line 18894.",
+    "description": "The node list's page states, the login page's places and this node's own (kanban #3997, \u00a724C.6).\n\nAccess: none\n\nReturns: 200 JSON the page states; 503 when too many asks wait\n\nSource: `packages/arena-node/src/server.js` line 18894.",
     "operationId": "get_page_states",
     "responses": {
      "200": {
-      "description": "200 JSON the page states"
+      "description": "200 JSON the page states; 503 when too many asks wait"
      }
     }
    }
@@ -13218,6 +13385,35 @@
     "responses": {
      "200": {
       "description": "{node, alarms}.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    }
+   }
+  },
+  "/reserve-key": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Reserve keys this seat lacks",
+    "description": "Whether this seat lacks a federation's reserve key, without which it cannot settle that federation's paid rounds; with no federation asked, every one it lacks and how many of the seats it asked lack it too.\n\nAccess: none\n\nReturns: 200 JSON {missing: true | false} for the federation asked; without one {missing: [{federation, otherSeatsWithout}]}\n\nSource: `packages/arena-node/src/server.js` line 19491.",
+    "operationId": "get_reserve_key",
+    "parameters": [
+     {
+      "name": "federation",
+      "in": "query",
+      "required": false,
+      "description": "Federation id, 64 hex (32 bytes).",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{missing}.",
       "content": {
        "application/json": {}
       }

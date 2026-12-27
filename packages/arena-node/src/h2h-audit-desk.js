@@ -42,7 +42,7 @@ export function h2hAgreedResultsOf({ contract, committee, entries }) {
     let r = null;
     for (const b of e.results) { try { const x = decodePlayerResult(splitSignedResult(b).body); if (toHex(runIdOf(x)) === seen.runId) { r = x; break; } } catch { /* not this one */ } }
     if (!r) return { ok: false, why: `entry ${toHex(e.entryId).slice(0, 16)}: no held result of its agreed run` };
-    results.push({ entryId: e.entryId, outcome: r.outcome, score: Number(r.score) });
+    results.push({ entryId: e.entryId, outcome: r.outcome, score: Number(r.score), transcriptHash: r.transcriptHash });
   }
   return { ok: true, results, resultsHash: h2hResultsHash(results) };
 }

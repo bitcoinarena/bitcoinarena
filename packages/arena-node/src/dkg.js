@@ -25,13 +25,13 @@ import {
 } from '../../arena-protocol/src/dkg.js';
 import {
   dealCensusKey, acceptCensusDeal, openCensusDeal, checkDealsBatched, makeCensusComplaint, censusComplaintHolds, censusSetId, censusRecordOf,
-  censusRecordAgreed, combineCensusKey, encodeCensusDeal, decodeCensusDeal, checkReshareDeals, encodeCensusComplaint, decodeCensusComplaint,
+  censusRecordAgreed, combineCensusKey, censusPointsHold, censusShareHolds, encodeCensusDeal, decodeCensusDeal, checkReshareDeals, encodeCensusComplaint, decodeCensusComplaint,
 } from '../../arena-protocol/src/census-dkg.js';
 import { censusKeyRecordId } from '../../arena-protocol/src/census-key.js';
 import { schnorr } from './schnorr.js';
 import { signOnce } from './sign-memo.js';
 import { createHash } from 'node:crypto';
-import { scalarFrom32, scalarTo32, FIELD, shareOpensTo } from '../../arena-protocol/src/shares.js';
+import { scalarFrom32, scalarTo32, FIELD } from '../../arena-protocol/src/shares.js';
 import { isZeroPoint } from '../../arena-protocol/src/frost.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { toHex, fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
@@ -61,7 +61,7 @@ export const ATTEMPT_CHECKS_MOST = 262144;
 export const ATTEMPT_CHECKS_IDLE_MS = 15 * 60 * 1000;
 const yieldLoop = () => new Promise((resolve) => setImmediate(resolve));
 /** A run's slicer: `await slice()` hands the loop back once ATTEMPT_SLICE_MS of work went by since the last time. */
-const slicer = () => {
+export const slicer = () => {
   let since = performance.now();
   return async () => { if (performance.now() - since < ATTEMPT_SLICE_MS) return; await yieldLoop(); since = performance.now(); };
 };
@@ -953,7 +953,7 @@ export class Dkg {
     const share = c.shares.find((s) => s.signerNode === k.x);
     if (!share || toHex(share.signerNodePubkey) !== toHex(k.node)) return answer(null);
     const sealed = [];
-    for (const s of c.shares) if (Number.isInteger(s.signerNode) && s.signerNode >= 1 && s.signerNode <= 0xffff) sealed[s.signerNode - 1] = { bytes: s.sealed };
+    for (const s of c.shares) if (Number.isInteger(s.signerNode) && s.signerNode >= 1 && s.signerNode <= 0xffff) sealed[s.signerNode - 1] = { x: s.signerNode, bytes: s.sealed };
     let proven = { ok: false };
     try {
       proven = await censusComplaintHolds({ complaint: k, deal: { runId: c.epochId, from: c.from, ephemeralPubkey: c.ephemeralPubkey, commitments: c.commitments, sealed },
@@ -1895,6 +1895,7 @@ export class CensusDkg {
     const shaped = acceptCensusDeal(deal, { holders, dealers: this.dealers, runId, needed, curve: this.curve });
     if (!shaped.ok) { this.bad.set(who, shaped.why); return shaped; }
     const opened = this.me ? await openCensusDeal(deal, { ids: this.me.ids, secret: this.secret, curve: this.curve }) : { ok: true, shares: [] };
+    if (opened.malformed) { this.bad.set(who, opened.why); return { ok: false, why: opened.why, from: who }; }
     this.deals.set(who, { bytes, deal, shares: opened.ok ? opened.shares : null, unopened: opened.ok ? null : opened.x });
     return { ok: true, from: who };
   }
@@ -1907,15 +1908,22 @@ export class CensusDkg {
       this.bad.set(toHex(deal.from), `a bad share at x ${x}`);
       this.deals.delete(toHex(deal.from));
     };
-    for (const held of [...this.deals.values()]) if (held.unopened) complain(held.deal, held.unopened);
+    // a deal with a point off the curve is no deal (kanban #6274): dropped, with nothing to complain of
+    const pointsHold = (deal) => {
+      const points = censusPointsHold(deal, this.curve);
+      if (!points.ok) { this.bad.set(toHex(deal.from), points.why); this.deals.delete(toHex(deal.from)); }
+      return points.ok;
+    };
+    for (const held of [...this.deals.values()]) if (held.unopened && pointsHold(held.deal)) complain(held.deal, held.unopened);
     let checks = 0;
     if (this.me) {
       const seen = checkDealsBatched({ opened: [...this.deals.values()].map((h) => ({ deal: h.deal, shares: h.shares })), random: this.random, curve: this.curve });
       checks = seen.checks;
       for (const deal of seen.bad) {
+        if (!pointsHold(deal)) continue;
         // the batch names the deal; a complaint has to name the x, so this node's shares of it are checked one by one
         const held = this.deals.get(toHex(deal.from));
-        const wrong = held.shares.find((s) => !shareOpensTo({ signerNode: s.x, value: s.value }, { commitments: deal.commitments, curve: this.curve }).ok);
+        const wrong = held.shares.find((s) => !censusShareHolds(s, { commitments: deal.commitments, curve: this.curve }));
         complain(deal, wrong.x);
       }
     }

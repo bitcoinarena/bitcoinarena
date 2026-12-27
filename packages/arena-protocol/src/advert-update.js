@@ -16,7 +16,7 @@
 //
 // WHAT THIS FILE DOES NOT DO: check the signature. The protocol package carries no curve; every reader passes its own
 // BIP-340 verify, as the census's advertisement check does, and an update nobody verified is never applied.
-import { parseTransaction, parseTransactionKept, keptForBlock, commitmentsOf, witnessRunsOf } from './tx.js';
+import { parseTransaction, parseTransactionKept, keptForBlock, commitmentsOf, committedIds, witnessRunsOf } from './tx.js';
 import { advertId, decodeAdvert, splitSignedAdvert } from './advert.js';
 import { paysBondMarker, provesTransaction } from './chain.js';
 import { positionIn } from './partial-view.js';
@@ -123,12 +123,13 @@ export function updatesInBlock(transactions, network) {
     const commitments = commitmentsOf(tx);
     if (!commitments.some((c) => readAdvertUpdatePayload(c))) {
       if (!paysBondMarker(tx, network)) return;
-      const bodies = [];
+      const bodies = [], committed = committedIds(commitments), once = new Set();
       for (const item of witnessRunsOf(tx)) {
         let body, signature, advert, id;
         try { ({ body, signature } = splitSignedAdvert(item)); advert = decodeAdvert(body); id = advertId(advert); } catch { continue; }
-        if (!commitments.some((c) => c.length === 32 && sameUpdateBytes(c, id))) continue;
-        bodies.push({ advert, id, signature });
+        if (!committed(id)) continue;
+        const same = `${id}:${signature}`; if (once.has(same)) continue; once.add(same);   // the same body signed the same says nothing twice (newestUpdates)
+        bodies.push({ advert: { nodePubkey: advert.nodePubkey, bondVout: advert.bondVout, timestamp: advert.timestamp }, id, signature: signature.slice() });   // what newestUpdates reads of it
       }
       if (bodies.length) out.push({ position, raw, tx, update: false, bodies });
       return;
