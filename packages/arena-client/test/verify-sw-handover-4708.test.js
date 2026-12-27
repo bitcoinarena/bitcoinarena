@@ -8,33 +8,34 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { LOGIN, searchOf, FROM_LOGIN, BROWSER } from './from-login-page.js';
 
 const HTML = readFileSync(new URL('../../../src/arena-ui/verify-sw.html', import.meta.url), 'utf8');
 const SCRIPT = /<script>([\s\S]*?)<\/script>/.exec(HTML)[1];
 const VP = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
 
-function registrar({ hash, guardSays }) {
+function registrar({ hash, guardSays, search = searchOf(hash), referrer = FROM_LOGIN.referrer, framed = false }) {
   const session = new Map(), local = new Map(), moves = [], replaced = [], posted = [];
-  const el = { textContent: '', className: '', style: {}, appendChild: () => {} };
+  const el = { textContent: '', className: '', style: {}, links: [], appendChild: (a) => { el.links.push(a); } };
   const reg = { update: async () => {}, active: { postMessage: (m, [port]) => { posted.push(m); setTimeout(() => port.postMessage(guardSays(m)), 0); } } };
   class MC { constructor() { this.port1 = {}; this.port2 = { postMessage: (d) => this.port1.onmessage && this.port1.onmessage({ data: d }) }; } }
   const win = {};
   const ctx = {
-    window: win, document: { getElementById: () => el, createElement: () => ({ style: {} }) }, MessageChannel: MC, JSON, setTimeout,
+    ...BROWSER, window: win, document: { referrer, getElementById: () => el, createElement: () => ({ style: {} }) }, MessageChannel: MC, JSON, setTimeout,
     navigator: { serviceWorker: { register: async () => reg, ready: Promise.resolve(reg) } }, caches: { delete: async () => true },
-    location: { hash, pathname: '/site/verify-sw.html', replace: (u) => replaced.push(u), assign: (u) => moves.push(u) },
+    location: { hash, search, hostname: 'seat6.testnet.example.org', pathname: '/site/verify-sw.html', replace: (u) => replaced.push(u), assign: (u) => moves.push(u) },
     history: { replaceState: (a, b, u) => moves.push(['replaceState', u]) },
     sessionStorage: { setItem: (k, v) => session.set(k, v), getItem: (k) => session.get(k) ?? null },
     localStorage: { setItem: (k, v) => local.set(k, v), getItem: (k) => local.get(k) ?? null },
     decodeURIComponent, Array, String,
   };
-  win.parent = win; ctx.window = win;
+  win.parent = framed ? { postMessage() {} } : win; ctx.window = win;
   vm.runInNewContext(SCRIPT, ctx);
   return { session, local, moves, replaced, posted, el };
 }
 const SELF = 'ab'.repeat(32), SEED = 'cd'.repeat(32);
 const handover = (o = {}) => '#arena-handover=' + encodeURIComponent(JSON.stringify({ list: 'arena-page-hashes/1\n', release: 'r', bundle: 'b', selfHash: SELF, seed: SEED,
-  nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { endpoint: 'http://10.0.0.1:1' }], back: 'https://login.example/login.html?net=testnet', alt: { 'seat-host.tail0000aa.ts.net/guardian-6': 'testnet.bitcoinarena.io', 'x/y': 'bad host/', }, federation: 'fed11' + 'q'.repeat(40), ...o }));
+  nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { endpoint: 'http://10.0.0.1:1' }], back: `${LOGIN}/login.html?net=testnet`, alt: { 'seat-host.tail0000aa.ts.net/guardian-6': 'testnet.bitcoinarena.io', 'x/y': 'bad host/', }, federation: 'fed11' + 'q'.repeat(40), ...o }));
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
 test('#4708 the registrar keeps the seed and the nodes only after the guard says it serves the signed files, then opens the lobby', async () => {
@@ -67,8 +68,10 @@ test('#4708 another guard, or a refused one: nothing is kept, no move to the lob
 test('#4708 the testnet login page moves to the node\'s registrar by default, the guard checked at /app/ and at /site/ first', () => {
   assert.match(VP, /get\('redirect'\) !== '0'/);
   // kanban #4894: each also signed by the node picked, under its path at the node
-  assert.match(VP, /fileOk\(`\$\{base\}\/app\/\$\{c\.bundle\}\/\$\{path\}`, path, `\/app\/\$\{c\.bundle\}\/\$\{path\}`\)\) \|\| !\(await fileOk\(`\$\{base\}\/site\/\$\{path\}`, path, `\/site\/\$\{path\}`\)\)/);
-  assert.match(VP, /location\.assign\(`\$\{base\}\/site\/verify-sw\.html#arena-handover=\$\{encodeURIComponent\(JSON\.stringify\(handover\)\)\}`\)/);
+  // (kanban #5989: the four at once; the move waits for all of them)
+  assert.match(VP, /\['verify-sw\.js', 'verify-sw\.html'\]\.flatMap\(\(path\) => \[`\/app\/\$\{c\.bundle\}\/\$\{path\}`, `\/site\/\$\{path\}`\]\.map\(\(at\) => step\(fileOk\(`\$\{base\}\$\{at\}`, path, at\)\)\)\)/);
+  assert.match(VP, /if \(!\(await guardP\)\.every\(Boolean\)\) \{/);
+  assert.match(VP, /toNode\(`\$\{base\}\/site\/verify-sw\.html\?h=\$\{h\}#arena-handover=\$\{made\}`\)/);
 });
 
 // kanban #4708 (measured on seat 6 at f928f432a, Chrome on a test machine): the handover reached /site/ under the guard and the app said "Open your login
@@ -99,9 +102,42 @@ test('#4708 the app on /site/ takes the routes the login page handed over', () =
 test('#4708 the hosters are asked at the public address their key was verified at', () => {
   const INDEX = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   const at = INDEX.indexOf('const verifiedAddr = new Map();');
-  const code = INDEX.slice(at, INDEX.indexOf('const hosters = ', at));
+  const code = INDEX.slice(at, INDEX.indexOf('return C.handoffHosters(', at));
   const kept = { 'arena.nodes.testnet': JSON.stringify([{ node: 'AA'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { node: 'bb'.repeat(32), endpoint: 'https://evil.example/path' }]) };
   const o = { committee: [{ node: 'aa'.repeat(32), endpoint: 'wss://seat-host.tail.ts.net/guardian-6' }, { node: 'bb'.repeat(32), endpoint: 'wss://seat-host.tail.ts.net/guardian-2' }, { node: 'cc'.repeat(32), endpoint: 'https://x.example' }] };
   const got = vm.runInNewContext(`(() => { ${code} return committeeAt; })()`, { o, Map, JSON, String, store: () => ({ getItem: (k) => kept[k] ?? null }) });
   assert.equal(JSON.stringify(got.map((c) => c.endpoint)), JSON.stringify(['https://seat6.testnet.example.org', 'wss://seat-host.tail.ts.net/guardian-2', 'https://x.example']));
+});
+
+// KANBAN #6937: the hand-over is taken only from the login page, as the page itself, and only the fragment that page made
+const READY = (m) => ({ t: 'arena-sw-ready', files: 52, release: 'r', selfHash: m.selfHash });
+// one link to tap, to a fresh copy of the login page
+const toLogin = (r, why) => { assert.equal(r.el.links.length, 1, why); assert.ok(r.el.links[0].href.startsWith(`${LOGIN}/login.html?net=testnet&at=`), `${why}: ${r.el.links[0].href}`); assert.match(r.el.links[0].href, /&at=\d+$/); };
+test('#6937 the hand-over is taken only from the login page: anything else keeps nothing, starts no guard and asks to sign in', async () => {
+  const hash = handover(), other = handover({ release: 'x' });
+  for (const [why, o] of Object.entries({ 'another page': { referrer: 'https://login.example/' }, 'no page named': { referrer: '' }, 'a like name': { referrer: `${LOGIN}.login.example/` }, 'framed': { framed: true },
+    'no sha256': { search: '' }, 'the sha256 of another fragment': { search: searchOf(other) }, 'this device, on a public node': { referrer: 'http://localhost:8000/' } })) {
+    const r = registrar({ hash, guardSays: READY, ...o }); await settle();
+    assert.deepEqual([r.session.size, r.local.size, r.posted.length, r.replaced.length], [0, 0, 0, 0], why);
+    assert.match(r.el.textContent, /^Please sign in again on the login page\./, why); toLogin(r, why); assert.deepEqual(r.moves, [['replaceState', '/site/verify-sw.html']], `${why}: the fragment leaves the address`);
+  }
+  const ok = registrar({ hash, guardSays: READY }); await settle(); assert.equal(ok.session.get('arena.player.seed'), SEED); assert.deepEqual(ok.replaced, ['./']);
+});
+test('#6937 the addresses in a hand-over are kept only when they are the login page\'s own', async () => {
+  const r = registrar({ hash: handover({ back: 'https://login.example/login.html', wallet: 'https://login.example/wallet.html', login: 'https://login.example/login.html' }), guardSays: READY }); await settle();
+  assert.deepEqual(['arena.login.back', 'arena.wallet.frame', 'arena.wallet.login'].map((k) => r.local.get(k)), [undefined, undefined, undefined]); assert.equal(r.posted[0].back, '');
+  const own = registrar({ hash: handover({ wallet: `${LOGIN}/wallet.html`, login: `${LOGIN}/login.html` }), guardSays: READY }); await settle();
+  assert.equal(own.local.get('arena.wallet.frame'), `${LOGIN}/wallet.html`); assert.equal(own.local.get('arena.login.back'), `${LOGIN}/login.html?net=testnet`);
+});
+test('#6937 a log out is taken only from the login page, and goes back only there', async () => {
+  const hash = '#arena-logout=' + encodeURIComponent(`${LOGIN}/login.html?logout=1`);
+  const no = registrar({ hash, referrer: '' }); await settle(); assert.match(no.el.textContent, /^Nothing was changed here/); toLogin(no, 'log out'); assert.equal(no.session.size, 0); assert.deepEqual(no.replaced, []);
+  const yes = registrar({ hash }); await settle(); assert.equal(yes.el.textContent, 'Logged out on this node.'); assert.deepEqual(yes.replaced, [`${LOGIN}/login.html?logout=1`]);
+  assert.deepEqual(registrar({ hash: '#arena-logout=' + encodeURIComponent('https://login.example/') }).replaced, []);
+});
+test('#6937 the login page names its origin on the way to a node and nowhere else; the three lists of its origins are one', () => {
+  const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
+  assert.match(read('../src/verify-page.html'), /<meta name="referrer" content="no-referrer">/);
+  assert.equal((VP.match(/strict-origin/g) || []).length, 1); assert.equal((VP.match(/toNode\(`/g) || []).length, 2); assert.doesNotMatch(VP, /location\.assign\(`\$\{base\}/);
+  assert.ok(HTML.includes(`const LOGINS = ['${LOGIN}'];`)); assert.ok(read('../../../src/arena-ui/verify-sw.js').includes(`u.origin!=='${LOGIN}'`));
 });

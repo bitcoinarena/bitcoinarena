@@ -17,7 +17,7 @@
 // one seat per hostname. Where the answers a door counts carry their own signatures (a lock-set certificate, a signed fee proposal) the door
 // checks those instead; where they do not, the most a door can do is keep those seats from outnumbering the round's proven ones.
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { identityBoundDigest, identityHostKey, bindsIdentity } from '../../arena-protocol/src/identity-proof.js';   // kanban #3800
+import { identityBoundDigest, identityHostKey, bindsIdentity, verifyIdentityAt } from '../../arena-protocol/src/identity-proof.js';   // kanban #3800
 import { sourceKey } from './join.js';
 import { endpointRoot } from './node-discovery.js';
 
@@ -42,7 +42,10 @@ const seatKeyHex = (k) => { try { return (typeof k === 'string' ? k : toHex(k)).
 // a proof is kept - a URL that proved nothing is asked again the next time
 export const PROOF_KEEP_MS = 300000;
 const PROVEN_KEYS = new Map(), PROVEN_KEYS_MAX = 2000;
-export const forgetProofs = () => PROVEN_KEYS.clear();
+export const forgetProofs = () => { PROVEN_KEYS.clear(); PROOFS_ASKING.clear(); PROOFS_TRIED.clear(); };
+// THE PROOFS ASKED AHEAD (kanban #6891, the critic 2026-12-23): an order counts only proven seats, so a seat whose GET /identity is late held it for as long. They are asked
+// when a round is shown or drawn, and again quietly PROOF_RENEW_MS before they run out; a seat that gave none is asked again after PROOF_AGAIN_MS
+const PROOFS_ASKING = new Map(), PROOFS_TRIED = new Map(), PROOF_RENEW_MS = 90000, PROOF_AGAIN_MS = 15000, PROOF_AHEAD_MS = 20000, PROOF_JOIN_MS = 1000;
 const proofNonce = () => { const n = new Uint8Array(32); globalThis.crypto.getRandomValues(n); return n; };
 
 // A PROOF BOUND TO THE ADDRESS ASKED (kanban #3800, RULED 2026-11-26, protocol 34): the seat signs, beside the nonce, the Host it was asked
@@ -68,6 +71,56 @@ export async function provenKeyAt(base, { fetcher = fetch, verify, ms = 8000, no
   const kept = PROVEN_KEYS.get(keptAs);
   if (kept && now - kept.at < PROOF_KEEP_MS) return kept.key;
   if (typeof verify !== 'function') return null;
+  const ahead = PROOFS_ASKING.get(keptAs), own = () => askProof(base, { fetcher, verify, ms, now, bound, keptAs });
+  if (!ahead) return own();
+  // one asked ahead is still under way: it counts when it comes, within this caller's own time; this caller asks too once it has waited PROOF_JOIN_MS or it brought none
+  return new Promise((done) => {
+    let mine = null, open = 1, timer = null, late = null;
+    const end = (k) => { clearTimeout(timer); clearTimeout(late); done(k); };
+    const came = (k) => { open -= 1; if (k) end(k); else if (!mine) ask(); else if (!open) end(null); };
+    const ask = () => { if (mine) return; clearTimeout(timer); open += 1; mine = own(); mine.then(came); };
+    timer = setTimeout(ask, PROOF_JOIN_MS); late = setTimeout(() => end(null), ms);
+    ahead.then(came);
+  });
+}
+/** Ask for the seats' proofs ahead of an order (`bound`: rounds of 34+). Never throws, answers nothing: provenKeyAt takes what came. */
+export function proofsAhead(nodes, { fetcher = fetch, verify, bound = true, now = Date.now() } = {}) {
+  if (typeof verify !== 'function') return;
+  for (const u of distinctSources(nodes)) {
+    const base = seatUrlTrimmed(u), keptAs = `${bound ? 'bound' : 'any'} ${base}`, kept = PROVEN_KEYS.get(keptAs);
+    if ((kept && now - kept.at < PROOF_KEEP_MS - PROOF_RENEW_MS) || PROOFS_ASKING.has(keptAs) || now - (PROOFS_TRIED.get(keptAs) ?? -Infinity) < PROOF_AGAIN_MS) continue;
+    if (PROOFS_TRIED.size >= PROVEN_KEYS_MAX) PROOFS_TRIED.delete(PROOFS_TRIED.keys().next().value);
+    PROOFS_TRIED.set(keptAs, now);
+    const p = askProof(base, { fetcher, verify, ms: PROOF_AHEAD_MS, now, bound, keptAs }).finally(() => { if (PROOFS_ASKING.get(keptAs) === p) PROOFS_ASKING.delete(keptAs); });
+    PROOFS_ASKING.set(keptAs, p);
+  }
+}
+/** The least members of a round whose signed time counts: two of its seven may lie, and the middle of four or five is then still an honest one's or between two. */
+export const CLOCK_SEATS_LEAST = 4;
+/**
+ * HOW FAR THIS DEVICE'S CLOCK IS OFF THE ROUND'S SEATS (kanban #6901): a game plays by the device's clock, and with one 26 s slow every mark of a Next Block run came
+ * too late, a FORFEIT nobody saw coming. Each member signs its own time over a fresh nonce and the URL asked (GET /identity?nonce=&url=, identity-proof.js), one voice
+ * a key. The middle of the first five, or of what came in `ms` when at least CLOCK_SEATS_LEAST did. -> { offMs (above 0: this device is slow), errMs, seats }, null: not known.
+ */
+export function seatsClockOff({ hosters, verify, fetcher = fetch, ms = 4000, now = Date.now } = {}) {
+  const rows = [...new Map((hosters || []).filter((h) => h && h.origin && h.node).map((h) => [String(h.node).toLowerCase(), seatUrlTrimmed(h.origin)]))], got = [];
+  if (rows.length < CLOCK_SEATS_LEAST || typeof verify !== 'function') return Promise.resolve(null);
+  return new Promise((done) => {
+    let left = rows.length; const timer = setTimeout(() => end(), ms);
+    const end = () => { clearTimeout(timer); const s = got.slice(0, 5).sort((a, b) => a.offMs - b.offMs); if (s.length < CLOCK_SEATS_LEAST) { done(null); return; }
+      const lo = s[Math.floor((s.length - 1) / 2)], hi = s[Math.floor(s.length / 2)], m = Math.abs(lo.offMs) <= Math.abs(hi.offMs) ? lo : hi;   // of two in the middle, the kinder one
+      done({ offMs: Math.round(m.offMs), errMs: Math.round(m.errMs), seats: s.length }); };
+    for (const [node, origin] of rows) (async () => {
+      try {
+        const nonce = proofNonce(), url = `${origin}/identity`, t0 = now(), r = await fetcher(`${url}?nonce=${toHex(nonce)}&url=${encodeURIComponent(url)}`, { cache: 'no-store', signal: AbortSignal.timeout(ms) }), t1 = now(), j = r && r.ok ? await r.json() : null;
+        // by its own time: how far that is off is the question here
+        if (j && verifyIdentityAt(j, { nonce, url, nowS: j.time, verify }) === node) got.push({ offMs: j.time * 1000 + 500 - (t0 + t1) / 2, errMs: 500 + Math.abs(t1 - t0) / 2 });
+      } catch { /* no answer: it says nothing */ }
+      left -= 1; if (!left || got.length >= 5) end();
+    })();
+  });
+}
+async function askProof(base, { fetcher, verify, ms, now, bound, keptAs }) {
   try {
     const nonce = proofNonce();
     const r = await fetcher(`${base}/identity?nonce=${toHex(nonce)}`, { signal: AbortSignal.timeout(ms) });
@@ -145,7 +198,8 @@ const advertKeys = (roots) => {
 // `bound` (kanban #3800): a round of 34+ (bindsIdentity) - a URL proves a key only with a proof bound to its host.
 // `ask` (kanban #4542): ask every URL for its proof even where no host has several URLs (a door that discounts unproven seats asks so the
 // round's real seats can prove themselves).
-export async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch, ms = 8000, advertised, bound = false, ask = false } = {}) {
+// `onProven(url, key)` (kanban #6891): told of each proof as it comes, before the last URL has answered.
+export async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch, ms = 8000, advertised, bound = false, ask = false, onProven = null } = {}) {
   const want = new Set((keys || []).map(seatKeyHex).filter(Boolean));
   const sources = distinctSources(nodes);
   const order = new Map(sources.map((u, i) => [u, i]));
@@ -157,7 +211,7 @@ export async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch
   if (!asking) {
     for (const [host, urls] of byHost) seats.push({ id: `host:${host}`, urls, key: null });
   } else {
-    const proven = await Promise.all(sources.map((u) => provenKeyAt(u, { fetcher, verify, ms, bound })));
+    const proven = await Promise.all(sources.map(async (u) => { const k = await provenKeyAt(u, { fetcher, verify, ms, bound }); if (k && onProven && want.has(k)) onProven(u, k); return k; }));
     const byKey = new Map();
     sources.forEach((u, i) => { const k = proven[i]; if (k && want.has(k)) { if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(u); } });
     const advertOf = advertLookup(advertised);

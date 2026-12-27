@@ -174,8 +174,9 @@ test('#4531 a repeat sign-in from the kept servers asks no seat and opens the wa
 
 test('#4531 the page: kept servers first, the seats in parallel with a short wait and a quorum, kept again after sign-in and create', () => {
   const VP = readFileSync(new URL('../../arena-client/src/verify-page.js', import.meta.url), 'utf8');
-  const sv = VP.slice(VP.indexOf('  const servers = async () => {'), VP.indexOf('  // ONE THING AT A TIME'));
-  assert.match(sv, /W\.syncServersFrom\(\{ seats: others, localOk, census: censusKeys, ms: SYNC_FIND_MS, most: SYNC_SEATS_ASKED, quorum: SYNC_SEATS_QUORUM \}\)/);
+  const sv = VP.slice(VP.indexOf('  const servers = async ('), VP.indexOf('  // ONE THING AT A TIME'));
+  assert.match(sv, /W\.syncServersFrom\(\{ seats: others, localOk, census: censusKeys, \.\.\.how \}\)/);   // #7431: the first ask and the later ones
+  assert.match(sv, /found\(\{ ms: SYNC_FIND_MS, most: SYNC_SEATS_ASKED, quorum: SYNC_SEATS_QUORUM \}\)/);
   assert.doesNotMatch(sv, /ms: 8000/, 'no 8 s wait for a kept seat');
   assert.match(sv, /Promise\.race\(\[pre, /, 'the kept seats not seen this visit are waited for only briefly');
   const si = VP.slice(VP.indexOf("  $('signin').onclick = async () => {"), VP.indexOf("  $('create').onclick = async () => {"));

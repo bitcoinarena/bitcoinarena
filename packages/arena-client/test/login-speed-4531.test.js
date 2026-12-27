@@ -40,9 +40,21 @@ test('#4531 no node file is downloaded before the move to the node\'s guarded /s
 
 test('#4531 the handover carries the federation the verified records name, read within FED_PICK_MS from the checked census', () => {
   assert.equal(FED_PICK_MS, 5000);
-  const f = VP.slice(VP.indexOf('const federationForHandover = async'), VP.indexOf('const goNodeSite = async'));
+  const f = VP.slice(VP.indexOf('const readFederation = async'), VP.indexOf('const goNodeSite = async'));
   assert.match(f, /federationStatuses\(\{ nodes, census: ch\.entries, verify: pageCurve\.verify, censusHeight: ch\.height \}\)/);
   assert.match(f, /depositFederation\(\{ lobbyInvite: null, statuses, known: federationIsKnown \}\)/);
   assert.match(VP, /if \(ch && ch\.ok && ch\.entries\) checkedCensus = ch;/);
-  assert.match(VP, /keys: new Set\(entries\.map\(\(e\) => hex\(e\.pubkey\)\)\), entries, round: r\.id/);
+  assert.match(VP, /keys: new Set\(entries\.map\(\(e\) => hex\(e\.pubkey\)\)\), entries, round: id/);
+});
+
+test('#6928 the page reads its whole own directory only where the app runs from it; a player who goes on to the node\'s /site/ downloads none of it beside his sign-in', async () => {
+  const src = VP.slice(VP.indexOf('  const goFast = async'), VP.indexOf('  const fastStart = async')), go = async (redirectMode) => {
+    const read = [], picked = []; await new Function('redirectMode', 'checkOwnDirectory', 'applyPick', 'T', 'say', '$', 'checkPick', 'hostName', 'location', `let picked = null, fullCheck = null, localOk = false, listNetwork = null;\n${src}\nreturn goFast;`)(
+      redirectMode, async (files) => { read.push(files); return { ok: true }; }, (n) => picked.push(n.node), () => {}, () => {}, () => ({}), async () => ({ ok: true, verified: 1 }), String, { href: 'https://login.example/login.html' })({ node: 'n', endpoint: 'https://n' }, { files: new Map([['a', {}]]) });
+    return [read.length, picked.join()]; };
+  assert.deepEqual(await go(true), [0, 'n']); assert.deepEqual(await go(false), [1, 'n'], 'the framed lobby, or a browser without service workers: read ahead as before');
+  // what decides is where it was: the page's own arena-client.js against the node's release before every sign-in, and every file before the framed app gets its address
+  assert.equal((VP.match(/await checkOwnDirectory\(new Map\(ownFiles\(\)\.filter/g) || []).length, 4);
+  assert.match(VP, /const own = await checkOwnDirectory\(checked\.files, location\.href\);\n    if \(!own\.ok\) \{ launchError\(picked, own\); return; \}/);
+  assert.match(VP, /if \(redirectMode && checked && checked\.listText\) goNodeSite\(\); else runApp\(\);/);
 });

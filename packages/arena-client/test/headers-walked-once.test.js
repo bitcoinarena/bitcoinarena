@@ -51,7 +51,7 @@ beforeEach(() => forgetAgreedChains());
 test('four equal answers walk each header once, and the same chain read again walks none', async () => {
   const chain = CHAIN.slice(0, 40);
   const first = await read(seats(chain));
-  assert.equal(walked, 40);
+  assert.equal(walked, 40 + 12);   // one seat read whole, then the last 12 again as the other three hand them (kanban #6017)
   const again = await read(seats(chain));
   assert.equal(walked, 0);
   assert.equal(again.deltaReads, 4);

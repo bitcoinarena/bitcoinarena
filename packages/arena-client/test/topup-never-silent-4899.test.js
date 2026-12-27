@@ -12,6 +12,7 @@ import vm from 'node:vm';
 const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const cut = (from, to) => { const a = html.indexOf(from); const b = html.indexOf(to, a); assert.ok(a > 0 && b > a, `the page holds ${from}`); return html.slice(a, b); };
 const noticeSrc = cut('window.ARENA_SHOW_NOTICE = (', "    // WHAT SETTINGS' DEPOSIT AND WITHDRAW WORK ON");
+const placeSrc = cut('    function depositPlace() {', '    function depositWait(');   // the notice asks it where to stand (kanban #6058)
 const topupSrc = cut('    // GET 300 SATS AT THE FOOT', '    // MOVE OPENS ITS WINDOW');
 
 class El {
@@ -43,6 +44,7 @@ function page({ seed = 'ab'.repeat(32), openMoney } = {}) {
     sessionStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null) }, ARENACLIENT: { FAUCET_GRANTS: { topup: { sats: 300 } } },
     openMoney: (...a) => openMoney(...a, { dep, body, byId }), setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.length; }, setInterval: () => 0, Promise, console };
   vm.createContext(ctx);
+  vm.runInContext(placeSrc, ctx);
   vm.runInContext(noticeSrc, ctx);
   vm.runInContext(topupSrc, ctx);
   const shown = () => { const box = dep.querySelector('.dep-notice'); return box && body.contains(dep) && dep.parentElement === body ? box.textContent : null; };

@@ -191,11 +191,23 @@ export function pocketHeardStands(msg, { nowMs, isCensusKey, verify, contract = 
   return { ok: true, status: 200, why: null, ticket: t, id, seat };
 }
 
-/** The seats a round's ticket needs: the round's own threshold (2 of 2, 5 of 7), else a majority of its seats. */
+/** The seats a round's ticket needs, of a seat list the caller wrote or checked ITSELF (a seat's stored round, where fewer may sit than its slots): its
+ *  threshold (2 of 2, 5 of 7), else a majority. Never of a contract a page hands in (pocketNeedOf, kanban #6157). */
 export function pocketThreshold(contract) {
   const n = Array.isArray(contract && contract.nodes) ? new Set(contract.nodes.map((k) => toHex(k))).size : 0;
   if (!n) return 0;
   try { return receiptsNeeded(n); } catch { return Math.floor(n / 2) + 1; }
+}
+
+/** The order numbers an entry with a pocket may have in one round, 0 to 255: those a claim after a slash looks for (kanban #6205). */
+export const POCKET_ORDERS = 256;
+/** The slots a paid round has (the genesis' 7, §5A.7; the test networks' paid rounds too): a pocket is funded for no smaller committee. */
+export const POCKET_SLOTS = 7;
+/** The seats that must sign before a wallet frame funds a pocket: of the round's slots, never of the `nodes` a page wrote in (kanban #6157). Throws. */
+export function pocketNeedOf(contract) {
+  const g = Number(contract && contract.gameVerifySlots), s = Number(contract && contract.settlementSlots);
+  if (g !== POCKET_SLOTS || s !== POCKET_SLOTS) throw new Error(`that round has ${g}/${s} seats, a paid round has ${POCKET_SLOTS}: no pocket is funded for it`);
+  return receiptsNeeded(s);
 }
 
 /**
@@ -321,6 +333,18 @@ export function pocketClaimSecret(seed, hoster) {
     if (v > 0n && v < FIELD) return secret;
   }
   throw new Error('no scalar of the group in 256 tries, which should not happen');
+}
+/**
+ * THE SESSION KEY OF A HOSTED ROUND IN POCKET MODE (kanban #6120): the lobby's own seed ends with its tab, and with it the key that opens a hidden
+ * move - so the wallet frame makes the key from the player's seed, the same after the tab is closed. Bound to the node whose page asks (`hoster`)
+ * and under a tag of its own: one node's page cannot get the key of a round entered through another node, nor an ordinary lobby's (handoff.js
+ * handoffSessionSecret). It signs one entry's play frames, no money; the seed cannot be read back from it. 32 secret bytes (an Ed25519 seed).
+ */
+export const POCKET_SESSION_KEY_TAG = 'ARENA/v1/PocketHostedSession';
+export function pocketSessionSecret(seed, hoster, roundId, index = 0, draw = 0) {
+  const msg = new Uint8Array(104), at = new DataView(msg.buffer);
+  msg.set(b32(seed, 'seed'), 0); msg.set(b32(hoster, 'hoster'), 32); msg.set(b32(roundId, 'round id'), 64); at.setUint32(96, index, false); at.setUint32(100, draw, false);
+  return taggedHash(POCKET_SESSION_KEY_TAG, msg);
 }
 /**
  * WHERE A CLAIM IS PAID (the slash's fallback or escrow pays an on-chain output): a P2TR output of a key the seed alone makes, one per seed -

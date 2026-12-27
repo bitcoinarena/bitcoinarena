@@ -30,4 +30,5 @@ assert im.size == (1448, 1086), f'the whole is {im.size}, not 1448x1086'
 for n, box in enumerate(BOXES, 1):
     panel = im.crop(box)
     panel.save(OUT / f'howto-{n}.png', optimize=True)
+    panel.save(OUT / f'howto-{n}.webp', quality=82, method=6)   # what the page asks for (kanban #6024); the .png stays for pages already open
     print(f'howto-{n}.png: {panel.size[0]}x{panel.size[1]} from {box}')

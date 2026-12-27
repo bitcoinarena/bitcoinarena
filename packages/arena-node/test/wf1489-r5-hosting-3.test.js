@@ -21,6 +21,7 @@ import { sandboxFor } from '../src/core-sandbox.js';
 import { trialRun } from '../src/plugin-trial.js';
 import { RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
 import { scanSource } from '../src/plugin-check.js';
+import { askedAgain } from './asked-again.js';
 
 const DIR = mkdtempSync(join(tmpdir(), 'wf1489-r5-hosting-3-'));
 let n = 0;
@@ -67,7 +68,7 @@ test('#1489-r5-hosting-1b: a core that captures the raw constructor through Refl
   assert.match(got, /asked for more than 4 MB of arrays|no raw constructor reached the core/);
 });
 
-test('#1489-r5-hosting-1c: a decide adapter that keeps 8 MB per call by the byteLength trick does not pass the plugin trial', () => {
+test('#1489-r5-hosting-1c: a decide adapter that keeps 8 MB per call by the byteLength trick does not pass the plugin trial', async () => {
   const adapter = `const TA = Object.getPrototypeOf(Uint8Array.prototype);
 Object.defineProperty(TA, 'byteLength', { get() { return 0; } });
 const src = new Uint8Array(8 * 1048576);
@@ -75,7 +76,8 @@ Object.defineProperty(src, 'length', { value: 0 });
 const kept = [];
 export const DECIDE = { name: 'hog', decide(moves) { kept.push(new Uint8Array(src)); const out = {}; for (const m of moves) out[m.key] = 'DRAW'; return out; } };`;
   assert.deepEqual(scanSource(adapter), [], 'the adapter passes the plugin scan');
-  const t = trialRun(adapter, { resultType: RESULT_TYPE.HEAD_TO_HEAD, moveCount: 3, players: 2 });
+  const t = await askedAgain(() => trialRun(adapter, { resultType: RESULT_TYPE.HEAD_TO_HEAD, moveCount: 3, players: 2 }));
   console.log(`trial: ok=${t.ok} cases=${t.cases} why=${t.why || ''} (kept ~${(t.cases || 0) * 2 * 8} MB of arrays, live cap 64 MB)`);
   assert.equal(t.ok, false, `an adapter that kept ${(t.cases || 0) * 2 * 8} MB of arrays passed the trial`);
+  assert.match(t.why, /it kept more than 64 MB of arrays alive/);
 });

@@ -165,8 +165,21 @@ test('with no status read by a join yet, the modal asks the seats for the signed
   await asking;
   assert.deepEqual(p.asked, ['status']);
   assert.deepEqual(p.dialog().rows[1], ['Status', 'OPEN \u00b7 6 of 7 guardians signed']);
-  const join = HTML.indexOf("const gate = await window.ARENA_FEDERATION_GATE({ round: named.round, invite: named.federation");
+  const join = HTML.indexOf("          await federationTrusted();\n          // AND WHAT ITS RULES WARN OF, CONFIRMED");
   const lock = HTML.indexOf("signerNodes = await joinStep('clientSettlementSignerNodes'");
   assert.ok(join > 0 && join < lock, 'the join asks before the signer nodes and the lock');
-  assert.match(HTML.slice(join, lock), /if \(!gate\.ok\) throw new Error\((named\.noInviteWhy \|\| )?gate\.why\)/);
+});
+
+const ASKED = slice('      let fedAsked = null;', '\n      };\n');
+const steps = (gate, pays = true) => { let n = 0; const window = { ARENA_FEDERATION_GATE: async (o) => { n += 1; assert.equal(o.invite, 'inv'); return gate; } };
+  return { ask: new Function('pays', 'window', 'named', ASKED + 'return federationTrusted;')(pays, window, { round: {}, federation: 'inv', roundIdHex: 'ab', nodes: [] }), asked: () => n }; };
+
+test('a join asks for the federation once, before the first step that moves sats; a no stops every step', async () => {
+  let answer; const s = steps(new Promise((r) => { answer = r; })), moved = [], step = async (x) => { await s.ask(); moved.push(x); };
+  const all = [step('deposit'), step('exchange'), step('lock')]; await new Promise((r) => setTimeout(r, 20)); assert.deepEqual(moved, [], 'no answer yet: nothing moves');
+  answer({ ok: true }); await Promise.all(all); assert.deepEqual(moved, ['deposit', 'exchange', 'lock']); assert.equal(s.asked(), 1);
+  const no = steps({ ok: false, why: 'not confirmed' }); for (let i = 0; i < 2; i++) await assert.rejects(no.ask(), /not confirmed/); assert.equal(no.asked(), 1);
+  const free = steps({ ok: false }, false); await free.ask(); assert.equal(free.asked(), 0, 'a free round asks nothing');
+  assert.match(HTML, /earlyDeposit = \(async \(\) => \{\n          try \{\n            await federationTrusted\(\);/);
+  assert.match(HTML, /funding = \(async \(\) => \{\n          await federationTrusted\(\);/, 'before the succession move, the exchange, the pocket and the deposit');
 });

@@ -36,9 +36,10 @@ test('#5126 which versions frame, as the tile sees them', () => {
 });
 
 test('#5126 a framing tile lists and joins only rounds of versions that frame', () => {
-  const i = PAGE.indexOf('const openRows = () => (window.ARENA_LOBBY_ROWS || []).filter(');
+  const i = PAGE.indexOf('const openRows = () => [...(window.ARENA_LOBBY_ROWS || [])');
   assert.ok(i > 0);
   const line = PAGE.slice(i, PAGE.indexOf('\n', PAGE.indexOf('\n', i) + 1));
-  assert.match(line, /&& \(!tileFrames \|\| framesOf\(ARENACLIENT\.toHex\(r\.contract\.gameId\)\)\)/);
+  // kanban #6442: a tile that offers free rounds (a day game) keeps its older versions' rounds too
+  assert.match(line, /&& \(!tileFrames \|\| freeOffered \|\| framesOf\(ARENACLIENT\.toHex\(r\.contract\.gameId\)\)\)/);
   assert.ok(PAGE.indexOf('const tileFrames = ') < i, 'defined before openRows');
 });

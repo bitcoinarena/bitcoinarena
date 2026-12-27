@@ -29,8 +29,9 @@
 // design expects, and the longer one simply carries it.
 import { chainWork, blockHashOf, targetOf, workOf, previousHashOf } from '../../arena-protocol/src/chain.js';
 import { HEADER_BYTES } from '../../arena-protocol/src/chain.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
-import { readWithOneRetry } from './reread.js';
+import { sha256, toHex } from '../../arena-protocol/src/hash.js';
+import { bytesUpTo, readWithOneRetry } from './reread.js';
+import { CHAIN_BASES } from './chain-base-compiled.js';
 
 /**
  * One provider's answer, over HTTP, as 80-byte records back to back.
@@ -124,6 +125,7 @@ export function httpProvider(where, { tag, ...rest } = {}) {
   return get;
 }
 
+const tips = (headers) => headers.map((h) => toHex(blockHashOf(h)));
 // A CHAIN IS WALKED ONCE, NOT ONCE PER SEAT AND PER READ (kanban #5985: four equal answers, and every delta read, had all ~13,200
 // headers looked up, added up and written out in hex again). A walk keeps the 80 bytes it walked (its own copy), the header objects chain.js has
 // hashed, their hashes and the work. An answer is taken from it only as far as its bytes are the same, byte for byte; from the first
@@ -199,13 +201,70 @@ export function keepAgreedChain(key, chain, nowMs = Date.now()) {
   // a shorter chain does not replace a longer one read less than a minute before it (two reads that ended out of order)
   if (had && nowMs - had.at < 60000 && had.chain.headers.length > chain.headers.length) return;
   agreedKept.set(key, { at: nowMs, chain });
+  storeAgreedChain(key, chain.headers, nowMs);   // kanban #5985
+}
+/**
+ * THE AGREED CHAIN KEPT BETWEEN PAGE LOADS (kanban #5985, the owner 2026-12-20 "Es dauert einfach EWIG"; measured on the live page: every
+ * page load read the whole chain again, 1.03 MB of /headers from each of 2-4 seats on the login page and again on the node's /site/, and on
+ * a slow link those reads were cut at 10-30 s and asked of the next seats - 62 reads, 3 whole, in three minutes after Play). The chain this
+ * client agreed is also written to this origin's storage; a later page load that holds no chain in memory takes the stored one as the base
+ * of its delta read (the seats asked only for the headers from DELTA_BACK_BLOCKS below its tip on).
+ *
+ * IT IS NEVER TRUSTED MORE THAN A FRESH READ. Storage is written by any script of this origin, so a stored chain is only a guess at the
+ * base: it is taken only when it is at most STORED_KEPT_MS old, whole headers, at most STORED_HEADERS_MAX of them, links and is mined
+ * (chainWork, the check every read gets) and holds the client's own anchor. Then it is used exactly as the in-memory chain: a seat's
+ * delta counts only if it links onto the stored block just below the asked height, and the spliced chain - stored part included - is
+ * weighed by chainWork, the anchor and the agreement of `least` sources like a whole read. A stored chain off the real one (tampered, or
+ * left behind by a reorganisation deeper than DELTA_BACK_BLOCKS) does not link onto the seats' new headers: they are read whole.
+ */
+export const STORED_KEPT_MS = 6 * 3600 * 1000;   // as DELTA_KEPT_MS: a delta base no older than the in-memory one may be
+export const STORED_HEADERS_MAX = 100000;
+const STORE_KEY = (key) => `arena.agreed-chain.${key}`;
+// the store: { get(key) -> Promise<{ at, bytes } | null>, set(key, { at, bytes }) -> Promise }; IndexedDB in a browser, none elsewhere
+let chainStore;
+export function setChainStore(store) { chainStore = store || null; stored.clear(); }
+const stored = new Map();   // network key -> the tip hash written last (one write per new tip)
+function idbChainStore() {
+  const idb = globalThis.indexedDB;
+  if (!idb || typeof idb.open !== 'function') return null;
+  let dbP = null;
+  const db = () => dbP || (dbP = new Promise((ok, no) => { const r = idb.open('arena-chain', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }));
+  const tx = async (mode, f) => { const d = await db(); return new Promise((ok, no) => { const t = d.transaction('kv', mode); const r = f(t.objectStore('kv')); t.oncomplete = () => ok(r && r.result); t.onerror = () => no(t.error); t.onabort = () => no(t.error); }); };
+  return { get: (k) => tx('readonly', (st) => st.get(k)), set: (k, v) => tx('readwrite', (st) => st.put(v, k)) };
+}
+const store = () => { if (chainStore === undefined) { try { chainStore = idbChainStore(); } catch { chainStore = null; } } return chainStore; };
+/** the page's own store (IndexedDB in a browser, setChainStore's in a test), or null - the census is kept in it too (committee.js) */
+export const pageStore = () => store();
+function storeAgreedChain(key, headers, nowMs) {
+  const st = store(); if (!st) return;
+  const tip = toHex(blockHashOf(headers[headers.length - 1]));
+  if (stored.get(key) === tip) return;
+  stored.set(key, tip);
+  const bytes = new Uint8Array(headers.length * HEADER_BYTES);
+  headers.forEach((h, i) => bytes.set(h, i * HEADER_BYTES));
+  Promise.resolve().then(() => st.set(STORE_KEY(key), { at: nowMs, bytes })).catch(() => { stored.delete(key); });
+}
+/** the stored chain of `key` when it stands on its own (see above), as headers - or null */
+export async function storedAgreedChain(key, { anchors, nowMs = Date.now() } = {}) {
+  const st = store(); if (!st || !key) return null;
+  let rec; try { rec = await st.get(STORE_KEY(key)); } catch { return null; }
+  if (!rec || !Number.isFinite(rec.at) || !(rec.bytes instanceof Uint8Array)) return null;
+  if (!(nowMs - rec.at < STORED_KEPT_MS) || rec.at > nowMs + 60000) return null;
+  if (!rec.bytes.length || rec.bytes.length % HEADER_BYTES || rec.bytes.length > STORED_HEADERS_MAX * HEADER_BYTES) return null;
+  const headers = [];
+  for (let at = 0; at < rec.bytes.length; at += HEADER_BYTES) headers.push(rec.bytes.slice(at, at + HEADER_BYTES));
+  const seen = chainWork(headers);
+  if (!seen.ok) return null;
+  const hashes = new Set(tips(headers));
+  if (!(anchors || []).some((a) => a instanceof Uint8Array && hashes.has(toHex(a)))) return null;
+  return headers;
 }
 export function keptAgreedChain(key, { nowMs = Date.now(), maxAgeMs = AGREED_KEPT_MS } = {}) {
   const had = key ? agreedKept.get(key) : null;
   return had && nowMs - had.at < maxAgeMs ? { at: had.at, chain: had.chain } : null;
 }
 /** for tests: forget every kept chain */
-export function forgetAgreedChains() { agreedKept.clear(); walkedKept.clear(); }
+export function forgetAgreedChains() { agreedKept.clear(); stored.clear(); walkedKept.clear(); }
 /**
  * HOW FAR BELOW THE PROVEN TIP A DELTA READ STARTS (kanban #5378): a reorganisation up to this deep is still read as a delta (the
  * seat's new blocks link onto a block both hold); a deeper one does not link and is read whole. The same depth as a tip split.
@@ -237,7 +296,129 @@ export const TIP_LAG_BLOCKS = 1;
  * THE HEADERS ANSWERED ARE READ ONLY: a later answer hands out the same objects (walkedKept). One written into is found by its bytes and
  * walked again, but an answer still held shows the change.
  */
-export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, anchor, proven, keep, back = DELTA_BACK_BLOCKS } = {}) {
+export async function agreedChain(providers, opts = {}) {
+  // ONE WHOLE READ OF A CHAIN AT A TIME (kanban #6023, daily play test 2026-12-20 21:45Z/22:35Z, a fresh player held to 300 KB/s: the
+  // round's committee and the door's proof each read /headers from four seats at the same moment - eight reads of 1,075,280 bytes, measured
+  // in one capped Chrome at 27.5-28.8 s for eight against 14.0-14.4 s for four, while the seats answer each in 0.1 s). A read under the same
+  // `keep` key that starts while one is under way waits for it; when that one agreed, its chain is kept (done below) and this read asks
+  // each of its own seats only for the headers past it (#5378), weighed by the same rule; when it did not, this read is a whole one, as before.
+  const key = opts && !opts.proven ? opts.keep : undefined;
+  if (!key) return agreedChainOnce(providers, opts);
+  const going = agreedReads.get(key);
+  const mine = (async () => {
+    if (going) await going.catch(() => null);
+    // ONE WHOLE READ, THE OTHER SEATS ONLY PAST IT (kanban #6017, daily play test 2026-12-21 rps-paid: every /headers read of a fresh
+    // player was a whole chain - two players, ~22 MB of /headers, 1,081,680 bytes per answer - because the delta of #5378 needs a chain
+    // this client already holds). With none held, one seat is read whole and the others are asked only for the headers past it: an
+    // answer that links onto that chain commits by its hashes to every block of it, so the agreement is the same two-source rule as a
+    // whole read, weighed over the other seats alone (the first one is not counted for itself). When the first read fails, or too few
+    // of the others link onto it, the read is the whole read of every seat, as before.
+    // A BASE HELD ALREADY COMES FIRST: the chain in memory, else the stored one (#5985), else the one the page ships (shippedChain); every
+    // seat is then asked only past it, and nothing is read whole
+    if (keptAgreedChain(key, { maxAgeMs: DELTA_KEPT_MS })) return agreedChainOnce(providers, opts);
+    const anchors = Array.isArray(opts.anchor) ? opts.anchor : [opts.anchor];
+    // a browser store that never answers costs STORED_WAIT_MS, not the whole read (critic 12-22: no seat was asked at all)
+    let late; const stored = await Promise.race([storedAgreedChain(key, { anchors }), new Promise((ok) => { late = setTimeout(() => ok(null), STORED_WAIT_MS); })]).finally(() => clearTimeout(late));
+    if (stored) return agreedChainOnce(providers, { ...opts, held: stored, heldFrom: 'storedBase' });
+    const shipped = await shippedChain(key, opts);
+    if (shipped) return agreedChainOnce(providers, { ...opts, held: shipped, heldFrom: 'shippedBase' });
+    if (providers && providers.length > (opts.least || 2) && providers.every((p) => p && p.delta)) {
+      const first = await oneWholeRead(providers[0], opts);
+      if (first) {
+        const rest = await agreedChainOnce(providers.slice(1), { ...opts, proven: first });
+        if (rest.ok) return { ...rest, firstWhole: true };
+      }
+    }
+    return agreedChainOnce(providers, opts);
+  })();
+  agreedReads.set(key, mine);
+  try { return await mine; } finally { if (agreedReads.get(key) === mine) agreedReads.delete(key); }
+}
+export const STORED_WAIT_MS = 1500;
+/** What a source that has not answered gets once more than half of the sources asked agree on the chain. */
+export const HEADERS_GRACE_MS = 400;
+const agreedReads = new Map();   // keep key -> the agreed read under way (kanban #6023)
+/**
+ * ONE PROVIDER'S WHOLE CHAIN, AS A BASE FOR THE OTHERS' DELTA READS (kanban #6017): mined and holding the client's anchor, or null. It is
+ * not taken as agreed by itself - agreedChain weighs only the other seats' answers that link onto it.
+ */
+async function oneWholeRead(p, { timeoutMs = 10000, ask, anchor } = {}) {
+  const anchors = Array.isArray(anchor) ? anchor : [anchor];
+  if (!anchors.length || anchors.some((a) => !(a instanceof Uint8Array) || a.length !== 32)) return null;
+  const stop = new AbortController();
+  const started = Date.now();
+  let timer;
+  const arm = (ms) => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), ms); if (timer.unref) timer.unref(); };
+  arm(timeoutMs / 3);   // not a byte in a third of the limit: every seat is asked instead (critic 12-22: one silent seat, asked alone first, cost its limit twice)
+  const onProgress = () => arm(Math.max(0, Math.min(timeoutMs, started + Math.max(timeoutMs, HEADER_READ_CAP_MS) - Date.now())));
+  try {
+    const headers = await Promise.race([p(ask, { signal: stop.signal, onProgress }),
+      new Promise((_, no) => stop.signal.addEventListener('abort', () => no(new Error('aborted')), { once: true }))]);
+    if (!Array.isArray(headers) || !headers.length || !chainWork(headers).ok) return null;
+    const hashes = tips(headers);
+    return anchors.some((a) => hashes.includes(toHex(a))) ? headers : null;
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+/**
+ * THE CHAIN THE PAGE SHIPS (kanban #6017): one static file, chain-<sha256>.bin, the chain up to BASE_DEEP blocks below the tip on the day it was
+ * made (tools/chain-base.mjs), so a browser that holds no chain asks the seats only for the blocks after it.
+ *
+ * HOW IT IS FOUND. Its hash is compiled into this library (chain-base-compiled.js), so the login page, the lobby and a hosted client each ask for
+ * the file their own code names, whatever origin they run at: beside arena-client.js, or beside the document for a page that carries this library
+ * inline; and at /asset/<sha256> for a hosted client, whose package carries the file as one of its own assets. No address is handed over.
+ *
+ * WHAT IT IS TRUSTED FOR: nothing a seat's answer is not. Its bytes are held to the hash, and then it is a base like the kept chain - a seat's new
+ * headers count only if they link onto it, and the spliced chain is weighed by work, anchor and the agreement of two sources. It never says what
+ * the tip is and is no checkpoint: seats that agree on a chain leaving it are read whole, and win.
+ *
+ * A file that is missing, changed or slow is no base: the read is what it is without one. An old one only makes the answers longer (80 bytes a block).
+ */
+let chainBases = CHAIN_BASES, chainBaseFetch = null;
+const SCRIPT_AT = typeof document !== 'undefined' && document.currentScript ? document.currentScript.src : '';
+export const chainBaseUrl = (sha, scriptAt = SCRIPT_AT, documentAt = typeof document !== 'undefined' ? document.baseURI : '') => {
+  const at = scriptAt || documentAt;
+  try { return new URL(/\/asset\/[0-9a-f]{64}$/.test(at) ? `/asset/${sha}` : `chain-${sha}.bin`, at).href; } catch { return null; }
+};
+/** for tests: other pins, and what is asked for the file (null: the compiled ones, over fetch) */
+export function setChainBases(bases, fetcher) { chainBases = bases || CHAIN_BASES; chainBaseFetch = fetcher || null; shippedReads.clear(); }
+const shippedReads = new Map();   // network key -> the one read of the file in this page
+/**
+ * The file's form: the first header's previous hash, then each header without its own (48 of its 80 bytes) - that hash is the header before it,
+ * hashed, and hashes do not compress. unpackChain(packChain(h)) is h.
+ */
+export function packChain(headers) {
+  const out = new Uint8Array(32 + headers.length * 48);
+  out.set(headers[0].subarray(4, 36), 0);
+  headers.forEach((h, i) => { out.set(h.subarray(0, 4), 32 + i * 48); out.set(h.subarray(36, 80), 36 + i * 48); });
+  return out;
+}
+export function unpackChain(bytes) {
+  const out = [];
+  let prev = bytes.subarray(0, 32);
+  for (let at = 32; at + 48 <= bytes.length; at += 48) {
+    const h = new Uint8Array(HEADER_BYTES);
+    h.set(bytes.subarray(at, at + 4), 0); h.set(prev, 4); h.set(bytes.subarray(at + 4, at + 48), 36);
+    prev = blockHashOf(h); out.push(h);
+  }
+  return out;
+}
+function shippedChain(key, opts) {
+  const pin = Object.prototype.hasOwnProperty.call(chainBases, key) ? chainBases[key] : null;
+  if (!pin) return null;
+  if (!shippedReads.has(key)) shippedReads.set(key, oneWholeRead(async (ask, { signal, onProgress }) => {
+    const url = chainBaseUrl(pin.sha256);
+    if (!url && !chainBaseFetch) return null;
+    const size = 32 + pin.headers * 48;
+    // its name is its hash, so a copy the browser holds is never out of date
+    const r = await (chainBaseFetch || fetch)(url || `chain-${pin.sha256}.bin`, { signal, cache: 'force-cache', credentials: 'omit' });
+    if (!r.ok) return null;
+    onProgress();
+    const bytes = await bytesUpTo(r, size + 4096, onProgress);   // the bound allows for a content-length counted over a compressed answer
+    return bytes.length === size && toHex(sha256(bytes)) === pin.sha256 ? unpackChain(bytes) : null;
+  }, opts));
+  return shippedReads.get(key);
+}
+async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, anchor, proven, keep, held: heldBase, heldFrom, back = DELTA_BACK_BLOCKS } = {}) {
   // AN ANCHOR IS NOT OPTIONAL, and it may not come from the page.
   //
   // Agreement and mining together still only prove that a set of headers is a
@@ -280,6 +461,8 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
   // link (a deeper reorganisation, another chain) is read whole, as before; an older seat that ignores the parameter answers whole anyway.
   let base = Array.isArray(proven) ? proven : proven && Array.isArray(proven.headers) ? proven.headers : null;
   if (!base && keep) { const kept = keptAgreedChain(keep, { maxAgeMs: DELTA_KEPT_MS }); base = kept ? kept.chain.headers : null; }
+  // kanban #5985, #6017: none in memory (a new page load) - the stored or the shipped one agreedChain found
+  if (!base && heldBase) base = heldBase;
   const from = base && base.length > back + 1 ? base.length - back : 0;
   const below = from ? blockHashOf(base[from - 1]) : null;
   const sameBytes = (x, y) => x.length === y.length && x.every((v, k) => v === y[k]);
@@ -297,7 +480,7 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
   };
 
   const walks = keep && walkedKept.has(keep) ? [walkedKept.get(keep)] : [];
-  const answers = await Promise.all(providers.map(async (p, at) => {
+  const reads = providers.map(async (p, at) => {
     let timer;
     try {
       // A provider that never answers must not stop the ones that did. The
@@ -342,7 +525,17 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
       const cause = e.cause ? `: ${[e.cause.code, e.cause.message].filter(Boolean).join(' ')}` : '';
       return { at, ok: false, why: `${e.message}${cause}` };
     } finally { clearTimeout(timer); }
-  }));
+  });
+  // NOT HELD FOR A DEAD SEAT (kanban #6928, measured 2026-12-23: one seat in a restart held a draw exactly these 10 s): once more than half of the sources ASKED hold
+  // one chain in common, no other answer can take a block of it away - a block needs that very majority (needAsked, kanban #4628) - so the rest get HEADERS_GRACE_MS and
+  // then count as silent, as after the whole wait. In common up to the newest block heard of: a source some blocks behind makes no majority for the blocks it lacks, and a late one could
+  // still make it (critic of #6928: a chain cut at the slowest seat's tip). Short of that majority, or a fork among them: every source is waited for, as before
+  const answers = await new Promise((resolve) => {
+    const got = new Array(reads.length); let out = reads.length, late = null;
+    const now = () => { clearTimeout(late); resolve(Array.from(got, (a, at) => a || { at, ok: false, why: 'not heard while the majority of the sources asked agreed' })); };
+    const common = () => { const ok = got.filter((a) => a && a.ok), most = Math.max(0, ...ok.map((a) => a.hashes.length)); return ok.some((a) => { if (a.hashes.length < most - TIP_LAG_BLOCKS) return false; const tip = a.hashes[a.hashes.length - 1]; return ok.filter((b) => b.hashes[a.hashes.length - 1] === tip || b.hashes.includes(tip)).length * 2 > reads.length; }); };
+    reads.forEach((p, at) => p.then((a) => { got[at] = a; out--; if (!out) now(); else if (!late && common()) late = setTimeout(now, HEADERS_GRACE_MS); }));
+  });
 
   const good = answers.filter((a) => a.ok);
   const bad = answers.filter((a) => !a.ok);
@@ -396,7 +589,7 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
 
   // kanban #5378: how many answers were delta reads, and the agreed chain kept for the next read
   function done(result) {
-    const out = { ...result, deltaReads: good.filter((a) => a.delta).length };
+    const out = { ...result, deltaReads: good.filter((a) => a.delta).length, ...(heldFrom ? { [heldFrom]: true } : {}) };
     if (keep) {
       const from = good.find((a) => a.at === out.from);
       if (from) walkedKept.set(keep, cutWalk(from.walk, out.headers.length));

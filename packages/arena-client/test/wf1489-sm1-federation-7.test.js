@@ -60,7 +60,7 @@ test('#1489 sm1 federation-7: winnings collected into a draining federation afte
     return migrateFromDraining({ from, to, record: { status: f.status, successorId: toId }, toFederationId: toId, fromFederationId: fromId,
       storage, onState, chunkMsat, gateways });
   };
-  const ARENACLIENT = { evacuatePlayerWallet, safeFederation, ledgerFederations: () => [OLD], federationIsKnown: () => true, federationConfirmed: () => true };
+  const ARENACLIENT = { toHex: (u) => Buffer.from(u).toString('hex'), evacuatePlayerWallet, safeFederation, ledgerFederations: () => [OLD], federationIsKnown: () => true, federationConfirmed: () => true };
   const window = { ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }), ARENA_BROWSER_STORE: () => ({}), ARENA_LEDGER_GATEWAYS: [],
     ARENA_MONEY_ALERT: { full: () => {} } };
   const quiet = { log: () => {}, warn: () => {} };

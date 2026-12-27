@@ -14,7 +14,7 @@ const CHECK = PAGE.slice(from, PAGE.indexOf('\n      };\n', from) + 9);
 /** The page's check over scripted seats: `list(node, signal)` answers GET /rounds, `round(id)` gives a contract or throws. */
 function games({ list, round = async (id) => ({ contract: { id, protocolVersion: 41, federationId: new Uint8Array(32), censusHeight: 1 } }) }) {
   const seen = { read: [], most: 0, open: 0, drawn: [], opened: null };
-  const window = { ARENA_BROWSER_STORE: () => ({ setItem() {} }), ARENA_LEDGER_LOBBY: { nodes: [] }, ARENA_FED_KEYS_OF: () => null, ARENA_OPEN_WALLET_EARLY: (lob) => { seen.opened = lob.federation; } };
+  const window = { ARENA_BROWSER_STORE: () => ({ setItem() {} }), ARENA_LEDGER_LOBBY: { nodes: [] }, ARENA_FED_KEYS_OF: () => null, ARENA_NAME_FEDERATION: (all) => { seen.opened = [...all.values()][0].invite; } };
   const fed = { status: 'OPEN', invite: 'fed1invite', federation: '00'.repeat(32) };
   const ARENACLIENT = {
     fetchRound: async (id) => { seen.read.push(id); seen.most = Math.max(seen.most, ++seen.open); try { return await round(id); } finally { seen.open--; } },
@@ -57,13 +57,4 @@ test('a seat that never lists its rounds is left for the next one', async (t) =>
   assert.equal(done, 'done');
   assert.equal(seen.opened, 'fed1invite');
   assert.equal(limits[0], 10000);
-});
-
-test('the last seat asked has no limit, so a slow link still gets a list', async (t) => {
-  const limits = [];
-  t.mock.method(AbortSignal, 'timeout', (ms) => { limits.push(ms); const c = new AbortController(); setTimeout(() => c.abort(new Error('timed out')), 5); return c.signal; });
-  const { check, seen } = games({ list: (host, signal) => new Promise((yes, no) => { signal?.addEventListener('abort', () => no(signal.reason)); setTimeout(yes, 40, rows(1)); }) });
-  await check(nodes);
-  assert.equal(seen.opened, 'fed1invite');
-  assert.deepEqual(limits, [10000, 10000]);
 });

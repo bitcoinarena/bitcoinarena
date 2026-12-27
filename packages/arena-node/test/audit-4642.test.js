@@ -274,3 +274,109 @@ test('wf20 d0-seat-client 2 (control): with honest seats only the absent claim s
   assert.doesNotMatch(String(got.why || ''), /leaves out a node without proof|no agreed headers|census/, `control: ${got.why}`);
   assert.deepEqual(got.absent, [STOPPED]);
 });
+
+// kanban #5989 (measured on the live page: 6 to 17 s for one round's committee): the reads that do not need each other run at once, and one silent
+// seat holds the absent claim's read for a grace, not for its whole limit
+// a client of its own for each: the module keeps a census's claim, and an earlier test's kept answer would be read instead of the seats
+const freshClient = async (n) => (await import(`../../arena-client/src/committee.js?fresh-5989-${n}`)).clientCommittee;
+const LIAR_CLAIM = (W) => new Response(JSON.stringify({ root: toHex(W.contract.censusRoot), claims: [{ node: LIVE_ONE, proofs: [] }], certs: {} }), { status: 200 });
+test('#5989 one seat that never answers GET /absent costs a grace, and the claim the others hold still stands', async () => {
+  const W = world();
+  const held = claimOf(STOPPED, W.seatings.slice(0, 3));
+  assert.equal(W.book.keepClaim(toHex(W.contract.censusRoot), held).ok, true);
+  const liar = { origin: 'https://v0.example', answer: (u) => (u.pathname === '/absent' ? new Promise(() => {}) : null) };
+  const nodes = ['https://v0.example', 'https://v1.example', 'https://v2.example', 'https://v3.example'];
+  const t0 = Date.now();
+  const got = await (await freshClient(1))(toHex(W.rid), W.contract, nodes, { ...ASK(W), nowMs: AFTER_COMMITTEE + 86400000 * 90, fetcher: seatsOf(W, held, { liar }) });
+  assert.deepEqual(got.absent, [STOPPED]);
+  assert.ok(Date.now() - t0 < 5000, `${Date.now() - t0} ms`);
+});
+
+test('#5989 a claim that does not stand refuses nothing before every seat was heard: the slow one that says "no claim" still counts', async () => {
+  const W = world({ absent: [] });
+  const honest = seatsOf(W, null);
+  const fetcher = async (url, o) => {
+    const u = new URL(String(url));
+    if (u.pathname !== '/absent') return honest(url, o);
+    if (u.origin !== 'https://w3.example') return LIAR_CLAIM(W);
+    await new Promise((r) => setTimeout(r, 1500));   // past the grace
+    return new Response('no claim', { status: 404 });
+  };
+  const nodes = ['https://w0.example', 'https://w1.example', 'https://w2.example', 'https://w3.example'];
+  const got = await (await freshClient(2))(toHex(W.rid), W.contract, nodes, { ...ASK(W), nowMs: AFTER_COMMITTEE + 86400000 * 120, fetcher });
+  assert.doesNotMatch(String(got.why || ''), /leaves out a node without proof/);
+  // and with no seat saying so, it is refused as ever, whatever the seating says
+  const all = async (url, o) => (new URL(String(url)).pathname === '/absent' ? LIAR_CLAIM(W) : honest(url, o));
+  const W2nodes = ['https://x0.example', 'https://x1.example', 'https://x2.example'];
+  const bad = await (await freshClient(3))(toHex(W.rid), W.contract, W2nodes, { ...ASK(W), nowMs: AFTER_COMMITTEE + 86400000 * 150, fetcher: all });
+  assert.equal(bad.ok, false);
+  assert.match(bad.why, /leaves out a node without proof/);
+});
+
+test('#5989 the absent claim and both roles\' seatings are asked at once', async () => {
+  const W = world();
+  const held = claimOf(STOPPED, W.seatings.slice(0, 3));
+  assert.equal(W.book.keepClaim(toHex(W.contract.censusRoot), held).ok, true);
+  const honest = seatsOf(W, held);
+  const open = new Set(); let together = 0;
+  const fetcher = async (url, o) => {
+    const u = new URL(String(url)), k = u.pathname === '/seating' ? `seating ${u.searchParams.get('role')}` : u.pathname;
+    if (!['/absent', 'seating game', 'seating settlement'].includes(k)) return honest(url, o);
+    open.add(k); together = Math.max(together, open.size);
+    await new Promise((r) => setTimeout(r, 100));
+    const a = await honest(url, o); open.delete(k); return a;
+  };
+  const nodes = ['https://y1.example', 'https://y2.example', 'https://y3.example'];
+  const got = await (await freshClient(4))(toHex(W.rid), W.contract, nodes, { ...ASK(W), nowMs: AFTER_COMMITTEE + 86400000 * 180, fetcher });
+  assert.deepEqual(got.absent, [STOPPED]);
+  assert.equal(together, 3);
+});
+
+// kanban #5990, #6017: two seats are asked for the census, the copy is kept between visits by its root, and neither moves what stands
+const CENSUS_NODES = ['https://c0.example', 'https://c1.example', 'https://c2.example', 'https://c3.example'];
+const pageStoreOf = async () => {
+  const kv = new Map();
+  (await import('../../arena-client/src/headers.js')).setChainStore({ get: async (k) => structuredClone(kv.get(k)), set: async (k, v) => { kv.set(k, structuredClone(v)); } });
+  return kv;
+};
+const counted = (inner) => { const asked = []; return { asked, fetcher: async (url, o) => { const u = new URL(String(url)); if (u.pathname === '/census') asked.push(u.origin.slice(8, 10)); return inner(url, o); } }; };
+const draw = async (name, W, nodes, fetcher, days) => (await freshClient(name))(toHex(W.rid), W.contract, nodes, { ...ASK(W), nowMs: AFTER_COMMITTEE + 86400000 * days, fetcher });
+
+test('#5990 a lying first seat costs one more list: two are asked, the honest one of them is not read twice, the round stands', async (t) => {
+  t.mock.method(Math, 'random', () => 0.999999);
+  (await import('../../arena-client/src/headers.js')).setChainStore(null);
+  const W = world({ absent: [] }), honest = seatsOf(W, null);
+  const liar = async (url, o) => {
+    const u = new URL(String(url));
+    // the honest second seat is a little behind: the liar's copy of each bond is the first in the union
+    if (u.origin === CENSUS_NODES[1] && u.pathname === '/census') await new Promise((r) => setTimeout(r, 30));
+    if (u.origin !== CENSUS_NODES[0] || u.pathname !== '/census') return honest(url, o);
+    const e = await (await honest(url, o)).json();
+    e.entries[0] = { ...e.entries[0], position: e.entries[0].position + 1 };
+    return new Response(JSON.stringify(e), { status: 200 });
+  };
+  const s = counted(liar), got = await draw('5990-liar', W, CENSUS_NODES, s.fetcher, 150);
+  assert.equal(got.ok, true, got.why);
+  assert.deepEqual(s.asked, ['c0', 'c1', 'c2']);
+  assert.equal(got.censusRefused.filter((x) => String(x.node).includes('c0')).length, 1, 'the liar is named');
+});
+
+test('#5990 the census is kept between visits by its root: the next visit reads none, and a copy that does not hash to the root is thrown out and read anew', async (t) => {
+  t.mock.method(Math, 'random', () => 0.999999);
+  const kv = await pageStoreOf();
+  const W = world({ absent: [] }), root = `arena.census.${toHex(W.contract.censusRoot)}`;
+  const first = counted(seatsOf(W, null)), a = await draw('5990-a', W, CENSUS_NODES, first.fetcher, 180);
+  assert.equal(a.ok, true, a.why); assert.deepEqual(first.asked, ['c0', 'c1']);
+  for (let i = 0; i < 20 && !kv.get(root); i++) await new Promise((r) => setImmediate(r));
+  const good = kv.get(root); assert.ok(good && good.entries.length, 'kept by its root');
+  const next = counted(seatsOf(W, null)), b = await draw('5990-b', W, CENSUS_NODES, next.fetcher, 210);
+  assert.equal(b.ok, true, b.why); assert.deepEqual(next.asked, [], 'the next visit asks no seat for it');
+  assert.deepEqual(keys(b.committees.settlement), keys(a.committees.settlement));
+  kv.set(root, { ...good, entries: good.entries.slice(1) });
+  const after = counted(seatsOf(W, null)), c = await draw('5990-c', W, CENSUS_NODES, after.fetcher, 240);
+  assert.equal(c.ok, true, c.why); assert.deepEqual(after.asked, ['c0', 'c1'], 'the wrong copy is thrown out and two seats are asked');
+  assert.deepEqual(keys(c.committees.settlement), keys(a.committees.settlement));
+  for (let i = 0; i < 20 && !(kv.get(root) && kv.get(root).entries.length === good.entries.length); i++) await new Promise((r) => setImmediate(r));
+  assert.equal(kv.get(root).entries.length, good.entries.length, 'and the right one is kept');
+  (await import('../../arena-client/src/headers.js')).setChainStore(null);
+});

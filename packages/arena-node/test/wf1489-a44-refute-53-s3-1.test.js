@@ -22,6 +22,7 @@ import { sandboxFor } from '../src/core-sandbox.js';
 import { trialRun } from '../src/plugin-trial.js';
 import { RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
 import { scanSource } from '../src/plugin-check.js';
+import { askedAgain } from './asked-again.js';
 
 const DIR = mkdtempSync(join(tmpdir(), 'wf1489-a44-53-s3-'));
 let n = 0;
@@ -82,9 +83,9 @@ test('a44-53-s3: one 512 MB Float64Array (pages written) from a lying array-like
   assert.ok(peak - before < 128 * MB, `the node grew by ${Math.round((peak - before) / MB)} MB`);
 });
 
-test('a44-53-s3: a plugin adapter making 64 MB per decide through a lying array-like does not pass the trial', () => {
+test('a44-53-s3: a plugin adapter making 64 MB per decide through a lying array-like does not pass the trial', async () => {
   // the adapter answers DRAW only when its N-1 getter was never reached (no 64 MB array made); once it was, it answers junk,
-  // which no trial passes - so a passing trial means nothing was allocated, and a refusal is the budget
+  // which no trial passes - so a passing trial means nothing was allocated
   for (const lies of [0, 1, 2, 3]) {
     const adapter = `function lying(N, r) {
   let reads = 0;
@@ -94,10 +95,10 @@ test('a44-53-s3: a plugin adapter making 64 MB per decide through a lying array-
 }
 export const DECIDE = { name: 'hog', decide(moves) { const r = { reached: false }; try { new Float64Array(lying(8 * 1048576, r)); } catch {} const out = {}; for (const m of moves) out[m.key] = r.reached ? 'JUNK' : 'DRAW'; return out; } };`;
     assert.deepEqual(scanSource(adapter), [], 'the adapter passes the plugin scan');
-    const t = trialRun(adapter, { resultType: RESULT_TYPE.HEAD_TO_HEAD, moveCount: 3, players: 2 });
+    const t = await askedAgain(() => trialRun(adapter, { resultType: RESULT_TYPE.HEAD_TO_HEAD, moveCount: 3, players: 2 }));
     console.log(`trial, ${lies} lying reads: ok=${t.ok} cases=${t.cases} why=${t.why || ''}`);
-    if (lies === 0) assert.equal(t.ok, false, 'an adapter asking for 64 MB per decide passed the trial');
-    else if (t.ok) assert.ok(true, 'passed: its 64 MB array was never made');
-    else assert.doesNotMatch(String(t.why), /JUNK|not one of|outcome/i, `refused for the junk answer - its 64 MB array was made: ${t.why}`);
+    // no lie: 64 MB is just inside the budget, so the array is made and the junk answer is the refusal
+    if (lies === 0) assert.match(String(t.why), /it answers something other than WIN, DRAW or LOSS/);
+    else assert.match(t.ok ? 'passed' : t.why, /^passed$|asked for more than \d+ MB of arrays/, 'refused for the junk answer: its 64 MB array was made');
   }
 });
