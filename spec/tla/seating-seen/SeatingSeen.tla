@@ -39,8 +39,9 @@ At(s, n) == CHOOSE k \in s : Rank(k, s) = n
 Before(a, b) == a # b /\ Cardinality(b) >= Cardinality(a) /\ \A n \in 1..Cardinality(a) : At(b, n) <= At(a, n)
 Replaces(a, b) == b \ a # {} /\ \A k \in a \ b : \A x \in b : k > x
 Subset(a, b) == a # b /\ (a \subseteq b \/ b \subseteq a)
-Ordered(a, b) == a = b \/ (~Subset(a, b) /\ (Replaces(a, b) \/ Replaces(b, a)))
-\* of two certificates the one that stands, the same at every seat
+\* a pair that names nobody (kanban #6477): a pure subset comes before the larger one in the draw's order
+Ordered(a, b) == a = b \/ Subset(a, b) \/ Replaces(a, b) \/ Replaces(b, a)
+\* of two certificates the one that stands, the same at every seat: of a subset pair the smaller, which the silent step led to (seatingLater)
 Stands(a, b) == IF a = {} THEN b ELSE IF b = {} \/ a = b THEN a ELSE IF Subset(a, b) THEN a \cap b ELSE IF Replaces(a, b) THEN a ELSE b
 RECURSIVE StandsOf(_, _)
 StandsOf(c, all) == IF all = {} THEN c ELSE LET x == CHOOSE x \in all : TRUE IN StandsOf(Stands(c, x), all \ {x})
@@ -152,5 +153,6 @@ P4_HonestKept == \A x \in left : x[2] \in Honest /\ x[3] => <<x[2], S>> \notin s
 W_NobodyLeft == left = {}
 W_NoTwoCertifiable == Cardinality(Certifiable) < 2
 W_NoSignedLeft == \A x \in left : ~x[3]
+W_NoHonestLeft == \A x \in left : x[2] \notin Honest
 W_NoneHeldAcross == \A i, j \in Honest : cert[i] = {} \/ cert[j] = {} \/ cert[i] = cert[j]
 =============================================================================

@@ -16,6 +16,8 @@ import { opts } from './window-fixture.js';
 import { HOSTED } from './plugins/hosted.js';
 import { signGatewaySeating } from '../../arena-protocol/src/gateway-seating.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 test('a seating this guardian signed is in its database and served again after the seat restarts', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'seatings-'));

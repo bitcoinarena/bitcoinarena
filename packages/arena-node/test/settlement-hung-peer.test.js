@@ -6,6 +6,7 @@
 //
 // Seven real LockSettlement instances with a real 5-of-7 FROST key: each seat's own commit, share and take, reached through a fetcher that
 // answers as server.js does, and hangs for the seats a test names. Only the settlement's bytes are stubbed (`message`), not the signing.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
@@ -35,7 +36,7 @@ const hang = (o) => new Promise((_, reject) => {
 
 function stubRound() {
   const rows = { settlement: null };
-  return {
+  return { ...moneyWriters(),
     get: () => null, lockSettlement: () => rows.settlement, putLockSettlement: (r) => { rows.settlement = r; }, putLockSettlementMoves: () => {},
     rows,
   };

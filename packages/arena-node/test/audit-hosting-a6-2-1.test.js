@@ -43,7 +43,8 @@ const decideHere = () => {
 
 test('the adapter passes the package scan and the plugin trial', () => {
   assert.deepEqual(scanSource(ADAPTER), [], 'the scan finds nothing in it');
-  const t = trialRun(ADAPTER, { resultType: RESULT_TYPE.HEAD_TO_HEAD, players: 2, moveCount: 3 });
+  // the trial's own clock (1.5 s for five core threads) is not judged here: a busy runner needs longer for a good adapter (kanban #7716)
+  const t = trialRun(ADAPTER, { resultType: RESULT_TYPE.HEAD_TO_HEAD, players: 2, moveCount: 3 }, { ms: 30000 });
   assert.equal(t.ok, true, `the trial passes it: ${t.why}`);
 });
 

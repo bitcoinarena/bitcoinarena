@@ -34,7 +34,7 @@ import { INPUT_WORDS } from '../../arena-protocol/src/batch.js';
 import { seedWordForEntry, worldSeedWord, worldSlot } from '../../arena-protocol/src/seed.js';
 // AND SINCE KANBAN (spec §0A.6) THE CORE RUNS ONLY IN ITS SANDBOX: no network, no file system, no clock. The loop
 // below is core-driver.js, inside it; this file checks what it hands in and reads back what the core said.
-import { sandboxFor, STRUCK_CALL_MS } from './core-sandbox.js';
+import { sandboxFor, endCoreProcesses, STRUCK_CALL_MS } from './core-sandbox.js';
 
 const hex = (b) => {
   if (typeof b === 'string') return b.toLowerCase();
@@ -312,8 +312,11 @@ if (!isMainThread && workerData && workerData.blwpReplay) {
       try { inputs = readTranscript(db, source.roundId, source.entryId); }
       finally { try { db.close(); } catch { /* closing */ } }
     }
-    parentPort.postMessage(replay(inputs, entry, { ...options, core }));
-    parentPort.close();
+    // kanban #6772: the answer goes first; then this thread ends its core processes and sees them exit, before it ends
+    try {
+      parentPort.postMessage(replay(inputs, entry, { ...options, core }));
+      parentPort.close();
+    } finally { endCoreProcesses(); }
   }, (e) => {
     parentPort.postMessage({ ok: false, why: `the core named for that run could not be loaded: ${e.message}` });
     parentPort.close();

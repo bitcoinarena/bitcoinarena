@@ -6,13 +6,11 @@
 // yet the account's welcome is refused forever ("already has its welcome sats") - a record that says paid for a payment that never happened.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 test('#1489 sm2-faucet-1: a welcome whose faucet died mid-payinvoice is not booked as paid forever', async () => {
@@ -35,17 +33,15 @@ if (a.includes('listpayments')) { console.log(JSON.stringify({ payments: [] }));
 console.log('{}');
 `);
   chmodSync(fake, 0o755);
-  const port = 20000 + Math.floor(Math.random() * 10000);
-  const env = { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const env = { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake,
     FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_PAY_WAIT_MS: '8000', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' };
   const start = async () => {
-    const c = spawn(process.execPath, [FAUCET], { env, stdio: 'ignore' });
-    for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await sleep(100); } }
+    const c = await faucetFixture(dir, env, { clock: true, lncli: true });
     return c;
   };
   const account = 'cd'.repeat(32);
-  const ask = (invoice) => fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.9' },
+  const ask = (invoice) => fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.9' },
     body: JSON.stringify({ kind: 'welcome', account, invoice }) }).then((r) => r.json(), (e) => ({ ok: false, why: `no answer: ${e.message}` }));
   let child = await start();
   try {
@@ -53,14 +49,14 @@ console.log('{}');
     // the faucet is inside payinvoice: killed there (SIGKILL, a crash)
     for (let i = 0; i < 100 && !existsSync(join(dir, 'pays.log')); i++) await sleep(50);
     assert.ok(existsSync(join(dir, 'pays.log')), 'payinvoice was asked');
-    child.kill('SIGKILL');
+    child.close();
     await first;
     const afterCrash = JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')).players || [];
     // restarted; the payer pays now; the sweep runs several times
     writeFileSync(join(dir, 'spec.json'), JSON.stringify({ pay: 'ok' }));
     child = await start();
-    await sleep(1500);
-    const again = await ask(`lntb30u1p${'z'.repeat(40)}`);
+    await child.pass(1500);
+    const again = await child.during(ask(`lntb30u1p${'z'.repeat(40)}`));
     const paid = existsSync(join(dir, 'paid.log')) ? readFileSync(join(dir, 'paid.log'), 'utf8').trim().split('\n').filter(Boolean).length : 0;
     const rows = (JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')).players || []).map((x) => ({ kind: x.kind, pending: !!x.pending }));
     console.log('  MEASURED sm2-faucet-1:', JSON.stringify({ afterCrash: afterCrash.map((x) => ({ kind: x.kind, pending: !!x.pending })), again, paymentsMade: paid, rows }));
@@ -68,5 +64,5 @@ console.log('{}');
     // gets its welcome (exactly one payment made in all)
     assert.equal(again.ok, true, `the account's welcome is refused although no payment was ever made: ${again.why}`);
     assert.equal(paid, 1);
-  } finally { child.kill('SIGKILL'); }
+  } finally { child.close(); }
 });

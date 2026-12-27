@@ -125,10 +125,15 @@ function socket(port) {
 }
 
 /** The player's own run, off the same core the client would be drawing from. */
+const played = new Map();   // by world and length: the tests share one entry, so one run
 function play(ticks, entry) {
-  const st = init(seedWordForEntry(entry, RANDOMNESS));
-  for (let t = 0; t < ticks; t++) step(st, ...wordsAt(t));
-  return hash(st);
+  const seed = seedWordForEntry(entry, RANDOMNESS), key = `${seed}:${ticks}`;
+  if (!played.has(key)) {
+    const st = init(seed);
+    for (let t = 0; t < ticks; t++) step(st, ...wordsAt(t));
+    played.set(key, hash(st));
+  }
+  return played.get(key);
 }
 
 /**

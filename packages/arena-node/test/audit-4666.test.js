@@ -6,7 +6,8 @@
 // and takes any number of players, five attempts each, 10,800 ticks a run: a stranger fills it with runs under fresh keys (cheap signed
 // batches), moves each by one tick (one 1-tick signed batch each) and asks GET /day-board once - the seat replays every run whole; a bare
 // GET of an unchanged board still reads every run.
-// Safe: a stranger's GET /day-board does not hold the seat's thread for 100 ms; moved runs are replayed off it, and the board still shows them.
+// Safe: a stranger's GET /day-board reads no more than one run's ticks between two turns of the seat's loop and replays nothing on it; moved
+// runs are replayed off the seat's thread, and the board still shows them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -61,6 +62,25 @@ function dayContract({ startMs = 1796083200000n, dayMs = DAY_ROUND_MS } = {}) {
 }
 
 const b32 = (n) => new Uint8Array(32).fill(n);
+// WHAT COSTS IS COUNTED, NOT TIMED: Atomics.wait is how this thread waits for a core it asks itself (core-sandbox.js blocking())
+const realWait = Atomics.wait;
+let waits = 0;
+Atomics.wait = (...args) => { waits++; return realWait(...args); };
+// the tick rows the seat's own store hands its thread between two turns of the loop: the most in one turn while `run` goes on
+async function tickRowsPerTurn(db, run) {
+  const prepare = db.prepare;
+  let rows = 0, most = 0;
+  // the first row of a turn books its end: nothing runs while no row is read
+  const read = (n) => { if (!rows && n) setImmediate(() => { most = Math.max(most, rows); rows = 0; }); rows += n; };
+  db.prepare = (sql) => {
+    const st = prepare.call(db, sql);
+    if (!/\bFROM ticks\b/.test(sql)) return st;
+    return { all: (...a) => { const got = st.all(...a); read(got.length); return got; }, get: (...a) => { read(1); return st.get(...a); },
+      iterate: function* (...a) { for (const row of st.iterate(...a)) { read(1); yield row; } } };
+  };
+  try { const value = await run(); return { value, most: Math.max(most, rows) }; }
+  finally { db.prepare = prepare; }
+}
 const DAY0 = 1796083200000n;
 const day = JSON.parse(readFileSync(new URL('../../orange-pill-run/test/fixtures/prototype-day.json', import.meta.url), 'utf8'));
 
@@ -102,17 +122,17 @@ test('kanban #4666: a stranger\'s GET /day-board does not read every run nor rep
     }
     const base = `http://127.0.0.1:${node.port}`;
     let asks = 0;   // each ask a query of its own, so the door cache answers none of them: the board itself is measured
+    // one run's inputs, handed to the board's worker, and one last-tick seek per run: the most a turn may read
+    const ONE_RUN = TICKS + 2 * RUNS;
     const ask = async () => {
-      let last = performance.now(), held = 0;
-      const tick = setInterval(() => { const now = performance.now(); held = Math.max(held, now - last); last = now; }, 5);
-      const t0 = performance.now();
-      const res = await fetch(`${base}/day-board?round=${toHex(rid)}&ask=${++asks}`);
-      const body = await res.json().catch(() => ({}));
-      const ms = performance.now() - t0;
-      await new Promise((ok) => setTimeout(ok, 15));
-      clearInterval(tick);
+      const before = waits;
+      const got = await tickRowsPerTurn(r.db, async () => {
+        const res = await fetch(`${base}/day-board?round=${toHex(rid)}&ask=${++asks}`);
+        return { status: res.status, body: await res.json().catch(() => ({})) };
+      });
+      const { status, body } = got.value;
       const one = body && Array.isArray(body.runs) ? body.runs[0] : null;
-      return { status: res.status, held: Math.round(held), ms: Math.round(ms), runs: body && body.runs ? body.runs.length : null, level: !!(body && body.level), ticks: one ? one.ticks : null, why: one && one.why ? String(one.why).slice(0, 80) : undefined };
+      return { status, rows: got.most, waits: waits - before, runs: body && body.runs ? body.runs.length : null, level: !!(body && body.level), ticks: one ? one.ticks : null, why: one && one.why ? String(one.why).slice(0, 80) : undefined };
     };
     const first = await ask();                       // every run replayed once (dayRuns)
     const same = [];
@@ -124,22 +144,28 @@ test('kanban #4666: a stranger\'s GET /day-board does not read every run nor rep
     console.log('  FACTS c0-3:', JSON.stringify({ runs: RUNS, ticksEach: TICKS, first, same, moved, allMoved }));
     assert.equal(first.status, 200, `the day board answers (${JSON.stringify(first)})`);
     assert.ok(first.level, 'the seat holds the day\'s level (else nothing is replayed)');
-    const worst = Math.max(...same.map((x) => x.held), moved.held, allMoved.held);
-    assert.ok(first.held < 100, `the first GET held the seat's thread ${first.held} ms`);
     // the replays still come, from the board's worker: a run is shown replayed, whole, with no refusal
-    let done = null, last = performance.now(), between = 0;
-    const watch = setInterval(() => { const now = performance.now(); between = Math.max(between, now - last); last = now; }, 5);
-    for (let i = 0; i < 120 && !done; i++) {
-      await new Promise((ok) => setTimeout(ok, 1000));
-      const b = await (await fetch(`${base}/day-board?round=${toHex(rid)}`)).json();
-      done = b.runs.find((x) => !x.replaying) || null;
-    }
-    clearInterval(watch);
-    console.log('  FACTS 4666 replayed:', JSON.stringify({ done, between: Math.round(between) }));
+    const before = waits;
+    const { value: done, most: between } = await tickRowsPerTurn(r.db, async () => {
+      for (let i = 0; i < 480; i++) {
+        await new Promise((ok) => setTimeout(ok, 250));
+        const b = await (await fetch(`${base}/day-board?round=${toHex(rid)}`)).json();
+        const found = b.runs.find((x) => !x.replaying);
+        if (found) return found;
+      }
+      return null;
+    });
+    console.log('  FACTS 4666 replayed:', JSON.stringify({ done, between }));
     assert.ok(done, 'a run of the board was replayed off the thread');
-    assert.ok(between < 100, `the board's replays held the seat's thread ${Math.round(between)} ms while they ran`);
+    assert.ok(between <= ONE_RUN, `the board's replays read ${between} tick rows on the seat's thread in one turn`);
+    assert.equal(waits - before, 0, 'the board\'s replays made the seat\'s thread wait for the core');
     assert.equal(done.why, undefined, `the worker replayed it (${done.why})`);
     assert.ok(done.ticks >= TICKS, `the board counts its ticks (${done.ticks})`);
-    assert.ok(worst < 100, `a stranger's GET /day-board of a day round with ${RUNS} runs of ${TICKS} ticks held the seat's thread ${worst} ms (unchanged: ${same.map((x) => x.held).join(', ')} ms; one tick later: ${moved.held} ms; every run one tick later: ${allMoved.held} ms) - every run's ticks read again on every ask, every moved run replayed from its start, no door cache`);
+    // no GET waits for a core, and none reads more than one run a turn
+    for (const [what, x] of [['first', first], ...same.map((x) => ['unchanged', x]), ['one tick later', moved], ['every run one tick later', allMoved]]) {
+      assert.equal(x.waits, 0, `${what}: the seat's thread waited for a core ${x.waits} times`);
+      assert.ok(x.rows <= ONE_RUN, `${what}: ${x.rows} tick rows read on the seat's thread in one turn, a day round of ${RUNS} runs of ${TICKS} ticks`);
+    }
+    assert.ok(allMoved.rows > 0 && waits > 0, 'rows and waits are counted (the round\'s opening waits for its core)');
   } finally { await node.close(); }
 });

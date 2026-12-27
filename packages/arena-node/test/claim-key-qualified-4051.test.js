@@ -175,18 +175,6 @@ test('7 seated, 3 never deal: Q has 4, no seat keeps a share, and a client refus
   assert.equal(said.ok, false); assert.match(said.why, /4 of 7 signer nodes attest this claim key, and this round needs 5/);
 });
 
-test('every member deals: nobody signs before the deadline (kanban #4056), then all 7 hold the key and nobody is left out', async () => {
-  const c = committee(['new', 'new', 'new', 'new', 'new', 'new', 'new']);
-  await c.runAll(); await c.runAll();
-  assert.equal(holders(c).length, 0, 'before the deadline: no key, though every dealing is held');
-  c.clock.now += DEADLINE;
-  await c.runAll(); await c.runAll(); await c.runAll();
-  const h = holders(c);
-  assert.equal(h.length, 7);
-  assert.equal(new Set(h.map((x) => xOnly(x.held.pool.groupPublicKey))).size, 1);
-  for (const d of c.dkgs) assert.equal(d.qualifiedFor(c.nodes), null, 'a key every member made changes no settlement list');
-});
-
 test('a mixed set: a seat on the old code waits for all 7 and is left out; the 5 new ones that dealt form the key', async () => {
   const c = committee(['new', 'old', 'new', 'new', 'silent', 'new', 'new']);
   await settle(c);

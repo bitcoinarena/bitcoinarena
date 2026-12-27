@@ -85,6 +85,8 @@ test('wf1489-v1-refute-55-s3-2: one peer\'s /equivocation answer does not grow e
     const own = w.a.round.db.prepare('SELECT COUNT(*) n FROM evidence_blocks WHERE entry_id = ? AND pulled_from IS NULL').get(run.eid).n;
     const fp = w.a.round.db.prepare('SELECT COUNT(*) n FROM fork_pairs WHERE entry_id = ?').get(run.eid).n;
     console.log('  FACTS:', JSON.stringify({ pairsServed: served, forkPairsAtA: fp, evidenceRowsAtA: ev, ofThemOwn: own }));
+    // the pairs are genuine forks: a pull that stored none of them never reached the bound under test
+    assert.ok(fp > 0 && ev > 0, `the pull wrote ${fp} fork_pairs and ${ev} evidence_blocks rows of ${served} pairs served`);
     assert.ok(ev <= 256 && fp <= 256, `one peer's /equivocation answers wrote ${fp} fork_pairs and ${ev} evidence_blocks rows (${own} as A's own) for one entry - no bound`);
   } finally { if (srv) srv.close(); await w.close(); }
 });

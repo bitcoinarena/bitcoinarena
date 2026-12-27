@@ -4102,7 +4102,10 @@ rule a round published by its creator follows. Inside the 24 h, before
 `series_start`, the beacon comes and reaches depth and the committee is
 drawn; there is no beacon slack in front of the 24 h. A testnet4 node
 refuses a series whose `series_start` is less than 24 h after its
-`committee_time`; the census cut 36 h before its start is the writer's rule - no node check yet (kanban #3906).
+`committee_time`. The writer cuts the census at least 36 h before a testnet4
+series starts (a rule of the writing tool, so operators can see who is in);
+nodes do not check this interval. Nodes check that the census height is below
+the series' beacon (kanban #3906).
 **Mainnet does not change**: 72 h, CENSUS3D-1401.
 
 **The writer's horizon is 72 h on every network (TN24-1405).** The node
@@ -4569,7 +4572,11 @@ and each seated node's signature in a 22 certificate is checked binding the
 justification the certificate carries for it (none: the empty string's hash).
 A seat counts another node's signature over a seating other than one it
 already holds of that node only with a justification whose chain leaves one
-held (or one held whose chain leaves this one), and refuses a signature whose
+held (or one held whose chain leaves this one), or when it is over a seating
+the seat itself signed *(RULED 2026-12-24, kanban #6985)*, with no
+justification or with one whose chain leaves nothing held: for that seating
+only, handed on like any other it holds, while the node's other signature
+without a justification stays held as evidence. It refuses a signature whose
 justification does not stand or that does not bind it; a certificate carrying
 one that does not stand does not stand either.
 
@@ -6865,9 +6872,11 @@ not rebuild from its table.
 ARENA_ROLES=verify | settlement | verify,settlement   (written by the installer; one set of 7 holds both roles since protocol 2, §5A.9)
 ```
 
-As built there is no `--roles` flag: `arena-node` takes a port and a db path, the
-installer writes `ARENA_ROLES=` (names `verify, audit, settlement, custody, liquidity`),
-and no node code reads it yet (kanban #3908).
+As built there is no `--roles` flag: `arena-node` takes a port and a db path. A
+node's roles are the `roles` of its bond advertisement in the census, which
+seating uses. The node never reads `ARENA_ROLES=` (the `roles` key of
+`arena.conf`): only the installer's updater reads it, to stage a guardian's
+updates, and `bitcoinarena status` shows it (kanban #3908).
 
 **GAME/VERIFY role:** receives entries and checkpoints; stores transcripts;
 replays the deterministic simulation; signs final results; **does not move
@@ -9155,9 +9164,15 @@ and the rules are:
   stock backup under that seed (AS BUILT,: through Fedimint's
   own recovery under that seed, in the browser, with no backup kept by the
   guardians, §23A.7). For contracts not yet redeemed, the client
-  asks each seat for the rounds it settled in the last 24 hours
-  (`GET /settled?since=`), each listed with the keys its settlement pays and
-  the refund keys of its verified locks - both public already. The client
+  asks each seat for its rounds since a time (`GET /settled?since=`: the page
+  asks for the last 24 hours when it loads and for 7 days on Rescan, and a
+  seat answers at most 7 days back). The answer lists the rounds the seat
+  settled and the rounds it closed whose locks came back without a
+  settlement (a refund, such as a head-to-head round with no opponent:
+  state `NONE`, no payouts), each with the keys its settlement pays and the
+  refund keys of its verified locks - both public already (#3791). Both kinds
+  share one limit of 500 rounds per answer, so on a busy seat refunded rounds
+  can push settled ones out of it (#5135). The client
   derives its key per round from the seed and matches it there; it asks
   nothing per round, so no seat learns which rounds it looks for. A matched
   round's contract comes from `/round` and must hash to its id; the round

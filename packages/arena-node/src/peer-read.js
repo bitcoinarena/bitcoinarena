@@ -163,3 +163,18 @@ export const answersUpTo = (fetchFn, maxBytes = PEER_ANSWER_BYTES, floor) => asy
   try { return capAnswer(await fetchFn(input, noRedirect(paced), ...rest), maxBytes, pace); }
   catch (e) { pace?.done(); throw e; }
 };
+
+/**
+ * WHAT SOME SEAT HAS, ASKED OF `most` SEATS A CALL (kanban #6134): the first answer `ask(seat)` gives, null where none of them has it; then the next call goes on with the seats after them.
+ * Asked from the front each time, the first `most` seats of a list could keep from this one what every other would give.
+ */
+export function askInTurn(most) {
+  let from = 0;
+  return async (seats, ask) => {
+    for (let i = 0; i < Math.min(most, seats.length); i++) {
+      try { const got = await ask(seats[(from + i) % seats.length]); if (got) return got; } catch { /* the next */ }
+    }
+    from = seats.length ? (from + most) % seats.length : 0;
+    return null;
+  };
+}

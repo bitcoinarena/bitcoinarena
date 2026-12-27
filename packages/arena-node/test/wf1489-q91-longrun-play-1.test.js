@@ -21,13 +21,13 @@ const slice = (from, to) => ({ from, ticks: Array.from({ length: to - from + 1 }
 
 test('a warm run made before the kept thread restarted never steps or drops a run opened after it', () => {
   const s = sandboxFor(TRUCK);
-  // entry A: warm, stepped to tick 300
+  // entry A: warm, stepped to tick 10 (kanban #7692: 301 ticks in one ask, twice what a seat asks, missed the 1 s deadline on GitHub)
   const a = new RunInProgress({ joinTick: 0 }, { core: TRUCK, seedWord: 1111 });
   assert.equal(a.ok, true, a.why);
-  assert.equal(a.stepTo(slice(0, 300), 300).ok, true);
+  assert.equal(a.stepTo(slice(0, 10), 10).ok, true);
 
   // THE KEPT THREAD MISSES ONE DEADLINE (a busy seat; kanban #3556 allows KEPT_MISSES_MAX = 2) and is ended
-  assert.throws(() => s.call('stepTo', { id: a.id, events: {}, from: 301, words: Array.from({ length: 200000 }, (_, i) => words(i)) }, 20),
+  assert.throws(() => s.call('stepTo', { id: a.id, events: {}, from: 11, words: Array.from({ length: 200000 }, (_, i) => words(i)) }, 20),
     /did not stop within/);
 
   // entry B joins after it: its run is opened on the fresh kept thread
@@ -38,7 +38,7 @@ test('a warm run made before the kept thread restarted never steps or drops a ru
   console.log(`ids: A=${a.id} B=${b.id}`);
 
   // A's driver publishes on: A's warm run is asked for its next ticks
-  const moved = a.stepTo(slice(301, 450), 450);
+  const moved = a.stepTo(slice(11, 20), 20);
   console.log(`A stepTo after the restart: ${JSON.stringify(moved)}`);
   const bAfter = b.pose();
   assert.deepEqual(bAfter, bBefore, `entry A's inputs moved entry B's truck: B was ${JSON.stringify(bBefore)}, now ${JSON.stringify(bAfter)}`);

@@ -19,6 +19,11 @@ const UNDRAWN_ASK_MS = 60000;
 /** Rounds read per statement by the index (kanban #3904). */
 export const LIVE_PAGE = 1024;
 
+// ONLY THE ENTRIES JOINED SINCE THEN ARE READ (kanban #4890: this scanned every entry the seat ever took). CROSS JOIN reads entries first,
+// and `+` keeps the grouping from choosing the round_id index over the joined_ms one; SQLite takes entries_by_joined with and without
+// ANALYZE, and a store without that index still answers.
+const LIVE_PLAYERS_SQL = 'SELECT e.round_id, COUNT(*) AS n FROM entries e CROSS JOIN rounds r ON r.round_id = e.round_id WHERE r.closed_ms IS NULL AND e.joined_ms > ? GROUP BY +e.round_id';
+
 export function gameLive(round, { nowMs = () => Date.now(), windowOf = () => null, drawable = null, pageRows = LIVE_PAGE } = {}) {
   const db = round.db;
   const rounds = new Map();        // round id hex -> { game, open: bigint, end: bigint }
@@ -68,7 +73,7 @@ export function gameLive(round, { nowMs = () => Date.now(), windowOf = () => nul
       }
       (by[r.game] = by[r.game] || { rounds: 0, players: 0 }).rounds++;
     }
-    for (const e of db.prepare('SELECT e.round_id, COUNT(*) AS n FROM entries e JOIN rounds r ON r.round_id = e.round_id WHERE r.closed_ms IS NULL AND e.joined_ms > ? GROUP BY e.round_id').all(Number(now) - 3 * 3600000)) {
+    for (const e of db.prepare(LIVE_PLAYERS_SQL).all(Number(now) - 3 * 3600000)) {
       const r = rounds.get(toHex(new Uint8Array(e.round_id)));
       if (!r || now < r.open || now > r.end || (drawable && r.drawn !== true)) continue;
       (by[r.game] = by[r.game] || { rounds: 0, players: 0 }).players += Number(e.n);

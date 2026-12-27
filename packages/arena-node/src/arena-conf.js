@@ -109,6 +109,8 @@ export function confToRun(values, { home = '.' } = {}) {
   // "no such door" at every seating door - the seat seats only with ARENA_SEATING=1, which no installer wrote - yet the census drew
   // them into rounds, a slot never present). A file written before this release has no `seating` line and is seated from its update.
   if (!('seating' in values)) env.ARENA_SEATING = '1';
+  // THE NETWORK OF A FILE THAT NAMES ONLY ITS CHAIN (kanban #5012): a seat with none named refuses to start, and `network` says it
+  if (!values.donation_network && values.network) env.ARENA_DONATION_NETWORK = values.network;
   return { port, database, env };
 }
 

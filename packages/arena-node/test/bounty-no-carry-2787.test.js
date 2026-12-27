@@ -34,7 +34,7 @@ test('#2787 past a season\'s pot (Season 2 and later): no bounty, not waiting', 
 
 test('#2787 faucet: a no-bounty plan is answered noBounty and noted on the report, never kept waiting', () => {
   const src = readFileSync(new URL('../tools/faucet.mjs', import.meta.url), 'utf8');
-  assert.match(src, /if \(p\.noBounty\) \{ FEEDBACK\.remark\(r\.id, p\.why, \{ by \}\); return send\(200, \{ ok: false, noBounty: true/);
+  assert.match(src, /if \(p\.noBounty\) \{ FEEDBACK\.remark\(r\.id, p\.why, \{ by, nowMs: Date\.now\(\) \}\); return send\(200, \{ ok: false, noBounty: true/);
   assert.match(src, /if \(p\.waits \|\| p\.noBounty\) \{ if \(p\.waits && p\.season !== a\.season\) S2\.wait\(/);
   assert.match(src, /usedUp: p\.season >= NO_CARRY_FROM_SEASON && p\.leftSats < Math\.floor\(\(LEVEL_SATS\.useful \* BOT_PCT\) \/ 100\), nextSeasonMs: seasonEnd\(p\.season\)/);   // kanban #3895: the last season ends at FAUCET_BOUNTY_LAST_SEASON
 });

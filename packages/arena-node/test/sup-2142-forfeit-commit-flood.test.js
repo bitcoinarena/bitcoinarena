@@ -3,6 +3,7 @@
 // kanban #2142 (a44-refute-25 of #1611): strangers filling /forfeit-commit no longer block the forfeit. Adapted to 1.9 by #2536: the card's
 // PairBook is gone - forfeit.js keeps its pairs in nonce-pool.js (#2011/#2044, per-asker pools #2386), which never refuses a commit for room.
 // The same flood (PAIRS_PER_KEY + 1 stranger commits at each of three seats, more than a full pool) and the asker's forfeit after it.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -20,7 +21,7 @@ test('#2142 (1.9): PAIRS_PER_KEY + 1 stranger commits at each of three seats: th
   const GROUP = evenGroupSecret(0x2142n, curve);
   const DEAL = trustedDealerSplit({ secret: GROUP.secret, max: 7, min: 5, coefficients: [5n, 6n, 7n, 8n], curve });
   const kept = new Map();
-  const round = { forfeit: () => null, putForfeit: (r) => kept.set(r.entryId, r), entryVoid: () => null };
+  const round = { ...moneyWriters(), forfeit: () => null, putForfeit: (r) => kept.set(r.entryId, r), entryVoid: () => null };
   const seats = [];
   for (let k = 0; k < 7; k++) {
     let d = 0;

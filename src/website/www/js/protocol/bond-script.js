@@ -721,6 +721,12 @@ export function escrowReleaseLeaf({ panelA, panelB }) {
   return cat(panelCount(panelA, OP_NUMEQUALVERIFY), panelCount(panelB, OP_NUMEQUAL));
 }
 
+/** The release leaf of the escrow a hold's release leaves, read out of that hold's own release leaf: the same panels without the wait. Null for a leaf that is no release after `holdBlocks`. */
+export function escrowLeafOfRelease(leaf, holdBlocks) {
+  const wait = relativeLock(holdBlocks);
+  return leaf.length > wait.length && wait.every((b, i) => leaf[i] === b) ? leaf.slice(wait.length) : null;
+}
+
 /**
  * RETURN: `<slash_return_blocks> CHECKSEQUENCEVERIFY DROP <bond_maturity> CHECKLOCKTIMEVERIFY DROP <owner_key> CHECKSIG` (kanban #1093 part 1,
  * ruling #1103: "owner key only. The owner signs it; there is no automatic return"): a false start nobody releases is taken back by the owner

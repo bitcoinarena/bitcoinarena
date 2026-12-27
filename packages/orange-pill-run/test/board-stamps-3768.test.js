@@ -12,7 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createOpr } from '../server/opr-service.mjs';
-import { stubSim, candles48, logOf, keypair, signIn, world, openRound } from './server-helpers.mjs';
+import { stubSim, candles48, logOf, keypair, signIn } from './server-helpers.mjs';
 
 /** Count the board builds: runsOf's read of every scored run of a round (as audit-opr-a8-1-2 does). */
 function countBuilds(opr) {
@@ -107,44 +107,6 @@ test('#3768: a board player sending its own name again rebuilds no board', async
   } finally { srv.close(); }
 });
 
-// 2.0 (kanban #4061): an entry fee is refused, no paid round is served - the paid-round cases are kept for the reference only
-test.skip('#3768: in a paid round, a fresh key\'s unpaid run (opened, sent while unpaid, never paid) rebuilds no board', async () => {
-  const w = world({ start: '2026-11-23T00:00:00Z' });
-  const r = await openRound(w);
-  w.clock.set(r.start_ms + 60000);
-  // a board: one paid, scored run
-  const kp0 = keypair();
-  const s0 = await w.opr.startAttempt(kp0.pk, { round: r.id }); assert.ok(s0.ok, s0.why);
-  w.lnd.pay(s0.invoice); assert.equal((await w.opr.checkAttempt(kp0.pk, s0.attempt)).state, 'started');
-  w.clock.add(70000);
-  assert.equal((await w.opr.submitChecked(kp0.pk, { attempt: s0.attempt, token: s0.token, log: logOf(20) })).state, 'scored');
-  const { srv, base } = await serve(w.opr);
-  const { get, post } = client(base, w.clock.now);
-  const builds = countBuilds(w.opr);
-  try {
-    const pot0 = (await get('/round')).round.potSats;
-    assert.equal((await get('/board')).board.length, 1);
-    builds.n = 0;
-    const late = [];
-    for (let i = 0; i < 5; i++) {
-      const kp = keypair();
-      const a = await post(kp, '/attempt', { round: r.id }); assert.equal(a.status, 200, a.why); assert.equal(a.state, 'pending-entry');
-      await get('/board'); await get('/round');
-      w.clock.add(3000);   // sent at once, the entry not paid: kept waiting ('awaiting'), not on the board
-      const x = await post(kp, '/submit', { attempt: a.attempt, token: a.token, log: logOf(1) }); assert.equal(x.status, 200, x.why); assert.equal(x.state, 'pending-entry');
-      await get('/board'); await get('/round');
-      late.push([kp, a]);
-    }
-    w.clock.add(60000);   // the entries' 30 s are over: never paid
-    for (const [kp, a] of late) {
-      const c = await post(kp, '/attempt/check', { attempt: a.attempt }); assert.equal(c.state, 'entry-not-paid');
-      await get('/board'); await get('/round');
-    }
-    assert.equal((await get('/round')).round.potSats, pot0);
-    assert.equal(builds.n, 0, `unpaid runs of fresh keys rebuilt the board ${builds.n} times`);
-  } finally { srv.close(); }
-});
-
 test('#3768 keeps #3354: every write the kept answers show is shown at once, in the same second', async () => {
   let t = Date.parse('2026-11-23T00:01:00Z');
   const opr = createOpr({ now: () => t, sim: stubSim, fetchCandles: async (d) => candles48(d), checkLevel: async () => ({ ok: true, seed: 7, tries: 1, hash: 'h' }),
@@ -179,23 +141,5 @@ test('#3768 keeps #3354: every write the kept answers show is shown at once, in 
     // that player's name, set now: shown at once (its run is on the board)
     assert.equal((await post(fresh, '/name', { name: 'New Leader' })).status, 200);
     assert.equal((await get('/board')).board[0].name, 'New Leader');
-  } finally { srv.close(); }
-});
-
-// 2.0 (kanban #4061): no paid entry, no pot
-test.skip('#3768 keeps #3354: a paid entry raises the pot at once', async () => {
-  const w = world({ start: '2026-11-23T00:00:00Z' });
-  const r = await openRound(w);
-  w.clock.set(r.start_ms + 60000);
-  const { srv, base } = await serve(w.opr);
-  const { get, post } = client(base, w.clock.now);
-  try {
-    const pot0 = (await get('/round')).round.potSats;
-    const kp = keypair();
-    const a = await post(kp, '/attempt', { round: r.id }); assert.equal(a.status, 200, a.why);
-    assert.equal((await get('/round')).round.potSats, pot0, 'an unpaid entry is not in the pot');
-    w.lnd.pay(a.invoice);
-    const c = await post(kp, '/attempt/check', { attempt: a.attempt }); assert.equal(c.state, 'started');
-    assert.equal((await get('/round')).round.potSats, pot0 + r.entry_sats, 'the paid entry is in the pot at once');
   } finally { srv.close(); }
 });

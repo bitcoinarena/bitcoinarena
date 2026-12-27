@@ -5,15 +5,14 @@
 // after the end says noReward; GET /feedback/season names the end. No end set: nothing changes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { openFeedbackStore } from '../src/feedback-store.js';
 import { openBountySeason, receivedAfterBountyEnd, bountyEndMsOf, lastSeasonOf } from '../src/bounty-season.js';
+import { faucetFixture } from './faucet-fixture.js';
 
 test('#3895 the end time: after it, not at it; no end, no change', () => {
   const end = bountyEndMsOf('2026-11-29T23:59:59Z');
@@ -37,19 +36,16 @@ async function withFaucet(endIso, fn, more = {}) {
     k.prepare(`INSERT INTO reports (id, pubkey, type, signed_at, received_ms, happened, expected, event, state, number) VALUES (?, ?, 'bug', 0, ?, 'x', '', '{}', 'new', ?)`).run(id, pk, at, n);
   k.close();
   writeFileSync(join(dir, 'token'), 'x');
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, FAUCET_PORT: String(port), FAUCET_FEEDBACK_DB: db, FAUCET_BOUNTY_S2_DB: s2db, FAUCET_BOUNTY_S2_START: new Date(now - 30 * 86400000).toISOString(),
+  const faucet = await faucetFixture(dir, { FAUCET_FEEDBACK_DB: db, FAUCET_BOUNTY_S2_DB: s2db, FAUCET_BOUNTY_S2_START: new Date(now - 30 * 86400000).toISOString(),
       FAUCET_BOUNTY_ORIGINS: 'https://testnet.bitcoinarena.io', FAUCET_ADMIN_SHA256: createHash('sha256').update(ADMIN).digest('hex'),
       FAUCET_BOOK: join(dir, 'book.json'), FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOUNTY_S2_SWEEP_MS: '3600000',
-      FAUCET_CHAT_URL: 'http://127.0.0.1:9', FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'), ...(endIso ? { FAUCET_BOUNTY_END: endIso } : {}), ...more } });
-  let err = ''; faucet.stderr.on('data', (d) => { err += d; });
-  const j = (p, o) => fetch(`http://127.0.0.1:${port}${p}`, o).then((r) => r.json());
+      FAUCET_CHAT_URL: 'http://127.0.0.1:9', FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'), ...(endIso ? { FAUCET_BOUNTY_END: endIso } : {}), ...more });
+  const j = (p, o) => fetch(`${faucet.url}${p}`, o).then((r) => r.json());
   const act = (b) => j('/feedback/admin/act', { method: 'POST', headers: { 'content-type': 'application/json', 'x-arena-admin': ADMIN }, body: JSON.stringify(b) });
   try {
     for (let i = 0; i < 80; i++) { try { await j('/feedback/season'); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
     await fn({ j, act, before, after, endMs });
-  } finally { faucet.kill(); if (err.trim()) console.log('  stderr:', err.slice(0, 400)); }
+  } finally { faucet.close(); }
 }
 
 test('#3895 a report received after the end is not approved for money and gets no reward link; one received before is approved', async () => {

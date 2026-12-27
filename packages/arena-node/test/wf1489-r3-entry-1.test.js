@@ -8,9 +8,9 @@
 // paid by the honest pickers. Safe: a lock new to the seat after the market's entry close is refused, as for orders and game rounds.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lockRound, lockAndPlay, closeRound } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32 as b32w, LOSER } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -36,7 +36,7 @@ test('wf1489-r3-entry-1: a market pick\'s locks handed only after the outcome is
     // an honest pick of outcome 1, staked at both seats; the attacker's pick of outcome 0 entered at both seats, locks made but handed nowhere
     await lockAndPlay(w, player(1), { noMarks: true, pick: 1 });
     const held = await lockAndPlay(w, player(2), { noMarks: true, pick: 0, only: [] });
-    await closeRound(w);
+    await closePickRound(w);
     const at = w.c.entryCloseMs + 1n;
     const posted = await Promise.all(w.nodes.map(async (d) => (await fetch(`http://127.0.0.1:${d.port}/outcome?round=${toHex(w.rid)}`,
       { method: 'POST', body: encodeAttestation(signedBy({ roundId: w.rid, outcome: 0, observedAtMs: at }, [A0, A2])) })).status));

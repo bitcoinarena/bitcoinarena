@@ -1,7 +1,34 @@
-sync 184ccadaf9
+sync 306ca60933
 packages/arena-node/src/slash-release-run.js async function paidBefore(
 packages/arena-node/src/slash-release-run.js async function confirmedOf(
+packages/arena-node/src/slash-release-run.js const signedTables =
+packages/arena-node/src/slash-release-run.js const tablesServed =
+packages/arena-node/src/slash-release-run.js async function checkFallback(
+packages/arena-node/src/slash-escrow-run.js async function closedEntries(
 packages/arena-node/src/slash-escrow-run.js async function buildAt(
 packages/arena-node/src/slash-escrow-run.js async function checkEscrow(
+packages/arena-node/src/slash-held-run.js async function mayClose(
+packages/arena-node/src/slash-held-run.js async function holdLeft(
+packages/arena-node/src/slash-held-run.js async function closingOf(
+packages/arena-node/src/slash-held-run.js export function closingHeight(
+packages/arena-node/src/slash-held-run.js async function proofsOf(
+packages/arena-node/src/slash-held-run.js function pullProofs(
+packages/arena-node/src/slash-held-run.js function handOn(
+packages/arena-node/src/slash-held-run.js const heldAtClose =
+packages/arena-node/src/slash-held-run.js const inTime =
 packages/arena-protocol/src/slash-release.js export function slashEscrowSpend(
 packages/arena-node/src/arbiter.js export function settledEntries({
+packages/arena-node/src/slash-escrow-run.js async function proposedAgain(
+packages/arena-node/src/slash-held-run.js export const offenceOf =
+packages/arena-node/src/slash-held-run.js function readingOf(
+packages/arena-node/src/slash-held-run.js const fixedEntries =
+packages/arena-node/src/slash-held-run.js function entriesOwed(
+packages/arena-node/src/slash-held-run.js function keepEntryBytes(
+packages/arena-node/src/slash-held-run.js async function learnBytes(
+packages/arena-node/src/slash-held-run.js async function lossOverFixed(
+packages/arena-node/src/slash-held-run.js async function holdsMissing(
+packages/arena-node/src/slash-held-run.js const closedFor =
+packages/arena-node/src/slash-held-run.js async function laterClosing(
+packages/arena-protocol/src/slash.js export function slashOffenceId(
+packages/arena-protocol/src/slash.js export function closingPays(
+packages/arena-protocol/src/slash-release.js export function closingPaid(

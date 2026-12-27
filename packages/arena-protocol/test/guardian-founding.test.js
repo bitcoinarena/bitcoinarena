@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import { drawGuardians, replaceNoShows, FOUNDING_WINDOW, foundingTrigger, FOUNDING_PRESSURE_HEIGHT, foundingPressurePoint, foundingRecordHeight, foundingCandidateVersion, triggerKey, bondMinGuardianOf, BOND_MIN_GUARDIAN } from '../src/guardian-founding.js';
 import { FOUNDING_PRESSURE_VERSION } from '../src/constants.js';
 import { toHex } from '../src/hash.js';
+import { setTagNetwork } from '../src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const node = (n, op, { capable = true, bond = 1000000n, endpoint = `wss://g${n}` } = {}) =>

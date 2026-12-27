@@ -5,13 +5,14 @@
 // ghosts.setFor once per DISTINCT viewer entry, and each setFor walks ghosts.latest over EVERY entry of the round: entries x entries per push,
 // on the thread that stores batches and marks, several times a second per driving player. Free entries (stake 0) are the attacker's own
 // if the round has too few.
-// Safe: one landed batch of a round watched by a stranger as every one of its entries does not hold the seat's thread for 100 ms.
+// Safe: one landed batch of a round watched by a stranger as every one of its entries makes each entry's picture once (counted, not timed: kanban #7568).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { WebSocket } from 'ws';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
+import { Ghosts } from '../src/ghosts.js';
 import { assumeAssigned } from './assignment.js';
 import { testNow } from './test-clock.js';
 import { CLOCK } from './block-clock.js';
@@ -34,7 +35,7 @@ const N = Number(process.env.C0_ENTRIES || 200);
 const [LOW] = CONFIGS;
 void COUNTER; void COUNTER_HASH;
 
-test('kanban #4730 (gap in #2796): a stranger watching every entry of a round makes each landed batch cost entries x entries on the seat\'s thread', { timeout: 280000 }, async () => {
+test('kanban #4730 (gap in #2796): a stranger watching every entry of a round makes each landed batch cost entries x entries on the seat\'s thread', { timeout: 280000 }, async (t) => {
   const a = await serve(openStore(':memory:'), { plugins: [COUNTER_GAME], port: 0, ...opts });
   const socks = [];
   try {
@@ -73,7 +74,11 @@ test('kanban #4730 (gap in #2796): a stranger watching every entry of a round ma
     const said = [];
     for (const p of players) { const s = await open(p.eid); socks.push(s.ws); said.push(s.said); }
     const watchingN = said.filter((x) => x.startsWith('watching')).length;
-    // one honest batch lands: measure how long the seat's thread is held by what follows it (the coalesced picture push)
+    // one honest batch lands: count the pictures the push after it asks for (the coalesced picture push, one piece of work on the seat's thread)
+    const latest = Ghosts.prototype.latest;
+    let asked = 0;
+    Ghosts.prototype.latest = function (...a) { asked++; return latest.apply(this, a); };
+    t.after(() => { Ghosts.prototype.latest = latest; });
     const player = players[0];
     const own = new WebSocket(`ws://127.0.0.1:${a.port}/play`);
     await new Promise((ok, no) => { own.on('open', ok); own.on('error', no); });
@@ -82,16 +87,16 @@ test('kanban #4730 (gap in #2796): a stranger watching every entry of a round ma
     for (let i = 0; i < 3; i++) {
       const b = player.batch(1);
       const frame = await signedBatchOf(b, (id) => ed25519.sign(id, player.key));
-      let last = performance.now(), held = 0;
-      const tick = setInterval(() => { const now = performance.now(); held = Math.max(held, now - last); last = now; }, 5);
+      asked = 0;
       const answer = await new Promise((ok) => { own.once('message', (d) => ok(d.toString())); own.send(frame); });
-      await new Promise((ok) => setTimeout(ok, 400));
-      clearInterval(tick);
-      pushes.push({ answer, held: Math.round(held) });
+      while (asked === 0) await new Promise((ok) => setTimeout(ok, 5));   // the push is one turn of the loop: begun is done (the test's own limit ends this)
+      pushes.push({ answer, asked });
     }
     console.log('  FACTS c0-4:', JSON.stringify({ entries: N, strangerSockets: N, watching: watchingN, firstSaid: said[0], pushes }));
     assert.equal(watchingN, N, `setup: every stranger socket is taken as a watcher (${said.find((x) => !x.startsWith('watching'))})`);
-    const worst = Math.max(...pushes.map((x) => x.held));
-    assert.ok(worst < 100, `one landed batch in a round of ${N} entries, each watched by a stranger socket, held the seat's thread ${worst} ms (pushes: ${pushes.map((x) => x.held).join(', ')} ms)`);
+    for (const x of pushes) {
+      assert.ok(x.asked >= N, `the push asked for every entry's picture, and they are counted (${x.asked})`);
+      assert.ok(x.asked <= 2 * N, `one landed batch in a round of ${N} entries, each watched by a stranger socket, asked for ${x.asked} pictures`);
+    }
   } finally { for (const s of socks) { try { s.terminate(); } catch { /* gone */ } } await a.close(); }
 });

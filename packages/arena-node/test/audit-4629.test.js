@@ -48,8 +48,13 @@ function dayContract(startMs = DAY0, blockTicks = RUN) {
 /** Plays one on-time run in the built hosted script on a virtual clock; `hang` the seat that takes sockets and never answers (or null). */
 async function playRun(hang) {
   let off = 0; const vnow = () => Date.now() + off;
-  // long timers (the 20 s socket timeout, the 1.5 s retry pause, the board's waits) pass in 20 ms of real time and move the clock by their length
-  const vSetTimeout = (f, ms = 0) => (ms >= 1000 ? setTimeout(() => { off += ms; f(); }, 20) : setTimeout(f, ms));
+  // long timers (the 20 s socket timeout, the 1.5 s retry pause, the board's waits) pass in 20 ms of real time and move the clock by their length,
+  // but never while an honest seat's answer is on its way: held up for 20 ms on a busy runner, it came after its own time limit and the message was
+  // sent twice (kanban #7692)
+  let onTheWay = 0;
+  const soon = (f) => { onTheWay++; setTimeout(() => { onTheWay--; f(); }, 1); };
+  const long = (f, ms) => { const t = setInterval(() => { if (onTheWay) return; clearInterval(t); off += ms; f(); }, 20); return t; };
+  const vSetTimeout = (f, ms = 0) => (ms >= 1000 ? long(f, ms) : setTimeout(f, ms));
   class VDate extends Date { constructor(...a) { if (a.length) super(...a); else super(vnow()); } static now() { return vnow(); } }
   const contract = dayContract(DAY0), rid = toHex(roundId(contract));
   const session = ed25519.utils.randomSecretKey(), pub = ed25519.getPublicKey(session);
@@ -73,11 +78,11 @@ async function playRun(hang) {
     return new Response('no', { status: 404 }); };
   // the seats' /play: honest seats answer at once (a batch's index, a mark's receipt); `hang` opens the socket and says nothing
   const got = new Map();   // seat -> [virtual ms each message arrived]
-  class FakeWS { constructor(u) { this.u = u; setTimeout(() => this.onopen && this.onopen(), 1); }
+  class FakeWS { constructor(u) { this.u = u; soon(() => this.onopen && this.onopen()); }
     send() { const seat = this.u.slice(5, 7); const at = got.get(seat) || []; at.push(vnow()); got.set(seat, at);
       if (seat === hang) return;
       const reply = at.length % 2 === 1 && at.length !== 2 ? '0' : new Uint8Array(SIGNED_RECEIPT_BYTES).fill(0x11).buffer;
-      setTimeout(() => this.onmessage && this.onmessage({ data: reply }), 1); }
+      soon(() => this.onmessage && this.onmessage({ data: reply })); }
     close() {} }
   const startMs = vnow() + 300;
   const W = { document: doc, addEventListener() {}, getComputedStyle: () => ({ getPropertyValue: () => '' }), matchMedia: () => ({ matches: false }), devicePixelRatio: 1,

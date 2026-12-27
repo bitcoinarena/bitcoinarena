@@ -54,12 +54,7 @@ test('audit entry r3-2: a lock handed after the outcome for a lower order of a f
     const got = await leader.orderBook.lead(w.rid, k);
     assert.equal(got.certified, true, got.why);
     // before the close: a second order of the NO player's key, entered at both seats with no lock handed, its id below the filled one's
-    let second = null;
-    for (let i = 0; i < 16 && !second; i++) {
-      const p = await lockAndPlay(w, { ...who(2), name: `second-${i}` }, { noMarks: true, pick: NO, order: { price: 1000n }, only: [] });
-      if (Buffer.compare(Buffer.from(p.eid), Buffer.from(no.eid)) < 0) second = p;
-    }
-    assert.ok(second, 'no lower entry id in 16 tries');
+    const second = await lockAndPlay(w, { ...who(2), name: 'second' }, { noMarks: true, pick: NO, order: { price: 1000n }, only: [], below: no.eid });
     skipTo(Number(w.c.entryCloseMs) + 2 * B + 10);
     await closeRound(w, { window: false });
     // the outcome: YES - the NO order lost

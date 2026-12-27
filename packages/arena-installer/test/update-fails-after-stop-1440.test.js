@@ -153,6 +153,34 @@ test('#1440 the auto updater records the failed move as rolled back: the next ch
   } finally { rmSync(n.root, { recursive: true, force: true }); }
 });
 
+test('#5044 a stop that fails half way rolls back: the old release answers, the auto updater backs off a day', async () => {
+  const n = linuxNode();
+  try {
+    const v1 = n.release('2026.1.9.26'), v2 = n.release('2026.1.9.27');
+    n.install(v1);
+    const sh0 = n.sh;
+    let once = true;
+    n.sh = async (c, a) => {
+      const out = await sh0(c, a);
+      if (once && a[1] === 'stop') { once = false; return { ok: false, out: '', err: 'Job for arena-node-tor.service canceled.' }; }
+      return out;
+    };
+    const s = served27();
+    const o = { home: n.home, latest: s.latest, fetcher: s.fetcher, platform: 'linux', arch: 'x64', verifyAsset: s.verifyAsset, unpack: s.unpack, apply: () => n.update(v2) };
+    const first = await checkOnce(o);
+    assert.equal(first.rolledBack, true, JSON.stringify(first));
+    assert.match(first.why, /did not stop/);
+    assert.equal(n.running, v1, 'the old release runs again');
+    assert.equal(n.unitRelease(), v1);
+    assert.equal(journalOf(n).phase, 'rolled-back');
+    assert.equal(journalOf(n).restored, true, 'the old release was asked and answers');
+    n.calls.length = 0;
+    const second = await checkOnce(o);
+    assert.match(String(second.skipped), /rolled back on this node/);
+    assert.deepEqual(n.calls.filter((c) => c.startsWith('stop')), [], 'nothing stopped by the next check');
+  } finally { rmSync(n.root, { recursive: true, force: true }); }
+});
+
 test('#1440 an update that throws is recorded too, so the back-off holds', async () => {
   const n = linuxNode();
   try {

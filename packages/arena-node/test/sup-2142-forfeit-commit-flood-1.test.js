@@ -7,6 +7,7 @@
 // Seven real Forfeit instances with a real 5-of-7 FROST key: each seat's own commit, share and take, reached through a fetcher that answers as server.js
 // does at /forfeit-commit, /forfeit-share and /forfeit-signature, and misbehaves or hangs for the seats a test names. Only what a seat signs (`message`,
 // the lock's contract id rebuilt from its own record) is stubbed, not the signing.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -36,7 +37,7 @@ const hang = (o) => new Promise((_, reject) => {
 
 function stubRound() {
   const kept = new Map();
-  return { forfeit: (key) => kept.get(toHex(key)) || null, putForfeit: (r) => { kept.set(toHex(r.entryId), r); }, entryVoid: () => null, kept };
+  return { ...moneyWriters(), forfeit: (key) => kept.get(toHex(key)) || null, putForfeit: (r) => { kept.set(toHex(r.entryId), r); }, entryVoid: () => null, kept };
 }
 
 /**
@@ -134,4 +135,26 @@ test('a stranger who refills the cap each minute keeps refusing every asker', as
   }
   console.log(`  FACTS: ${results.join(' | ')}`);
   assert.fail(`a stranger refilling 768 commits a minute held the forfeit up for 3 minutes at every asker: ${results[results.length - 1]}`);
+});
+
+// kanban #1489 r4: A STRANGER'S /forfeit-commit FLOOD EVICTS THE HONEST ASKER'S NONCE PAIR (a way around #1521). Each ask draws a fresh pair, but only
+// PAIRS_PER_FORFEIT (256) are kept per forfeit, oldest first out - and /forfeit-commit answers anyone. A stranger who posts 256 commits at each seat between
+// the honest asker's commit and his share request drops every honest pair: each seat answers "does not carry this signer node's own commitment", and the
+// forfeit (the player's refund) never forms while the stranger keeps posting. Safe: the honest asker's forfeit forms.
+test('256 stranger commits between the honest commit and the share do not stop the forfeit', async () => {
+  let flooded = 0;
+  const w = seven();
+  // misbehave must answer synchronously: wrap the fetcher by flooding in a pre-step instead
+  const seats = w.seats;
+  for (let k = 0; k < 7; k++) {
+    const f = seats[k]; const orig = f.fetcher;
+    f.fetcher = async (u, o) => {
+      const url = new URL(u);
+      if (url.pathname === '/forfeit-share') { const to = seatOf(u); for (let i = 0; i < 256; i++) { const c = await seats[to].commit(RID, ENTRY); if (c.ok) flooded++; } }
+      return orig(u, o);
+    };
+  }
+  const got = await seats[0].forfeit(RID, ENTRY).catch((e) => ({ ok: false, why: `threw: ${e.message}` }));
+  console.log(`  FACTS: ${flooded} stranger commits; forfeit: ${got.ok ? 'made' : got.why}`);
+  assert.ok(verifies(got), `the player's forfeit did not form: ${got.why}`);
 });

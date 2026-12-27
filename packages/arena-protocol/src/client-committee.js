@@ -213,8 +213,8 @@ function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, ver
     const roles = read.advert.roles || [];
     if (!sumsBonds(contract) && (!roles.length || !(read.advert.protocolVersions || []).includes(contract.protocolVersion)))
       return { ok: false, why: 'its newest update declares no role or not this round\'s version' };
-    // each output keeps its own maturity and template (census.js ownMaturity)
-    const advertNow = sumsBonds(contract) ? { ...read.advert, bondMaturityHeight: entry.advert.bondMaturityHeight, censusKey: entry.advert.censusKey, bondScriptTemplateVersion: entry.advert.bondScriptTemplateVersion } : read.advert;
+    // each output keeps its own maturity, census key, owner key and template (census.js ownMaturity)
+    const advertNow = sumsBonds(contract) ? { ...read.advert, bondMaturityHeight: entry.advert.bondMaturityHeight, censusKey: entry.advert.censusKey, ownerPubkey: entry.advert.ownerPubkey, bondScriptTemplateVersion: entry.advert.bondScriptTemplateVersion } : read.advert;
     entry = { ...entry, advert: advertNow, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames,
       upd: { height: uHeight, pos: Number.isInteger(u.position) ? u.position : 0, txid: read.txid, ts: typeof read.advert.timestamp === 'bigint' ? read.advert.timestamp : null,
         advert: read.advert, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames } };
@@ -315,7 +315,7 @@ function newestBodyDecides(entries, contract) {
     if (b && c.signed !== b.signed) { if (c.signed) best.set(k, c); continue; }
     if (!b || c.height > b.height || (c.height === b.height && (c.pos > b.pos || (c.pos === b.pos && c.tie > b.tie)))) best.set(k, c);
   }
-  const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);   // 2.0: census.js ownMaturity keeps the census key too
+  const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, ownerPubkey: own.ownerPubkey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);   // 2.0: census.js ownMaturity keeps the census key and the owner key too
   const kept = [], out = [];
   for (const raw of entries) {
     let e = raw;

@@ -61,7 +61,7 @@ test('unused rounds past their time go with every committee and seating row; use
     CREATE TABLE IF NOT EXISTS seat_reseats (round_id BLOB, role TEXT, anchor TEXT, idx INTEGER);`);   // kanban #4192
   // kanban #4931, #5099: the seating, heartbeat and presence bookkeeping tables and the seating attempts are committee tables too (made by
   // their own modules, not openStore)
-  for (const t of ['seat_seen', 'seat_switched', 'seat_moved', 'seat_lower_stands', 'hb_beats', 'hb_heard', 'hb_certs', 'presence_certs', 'seat_attempts'])
+  for (const t of ['seat_seen', 'seat_switched', 'seat_moved', 'seat_lower_stands', 'seat_copies', 'hb_beats', 'hb_heard', 'hb_certs', 'presence_certs', 'seat_attempts'])
     db.exec(`CREATE TABLE IF NOT EXISTS ${t} (round_id BLOB)`);
   assert.ok(!usedMarkerTables(db).some((t) => COMMITTEE_TABLES.includes(t)), 'the committee set never marks a round used');
   assert.ok(usedMarkerTables(db).includes('entries') && usedMarkerTables(db).includes('seat_equivocations'));

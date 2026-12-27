@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import * as seating from '../src/seating-agent.js';
-import { rowsCatchUp, firstRowidOpenedAfter, pageReads } from '../src/rows-catch-up.js';
+import { rowsCatchUp, firstRowidOpenedAfter, pageReads, ROUNDS_PAGE } from '../src/rows-catch-up.js';
 import { LockSettlement } from '../src/settlement.js';
 import { openStore } from '../src/store.js';
 import { encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
@@ -60,13 +60,67 @@ test('#4784 rowsCatchUp: a table of one page is read in the first step; a longer
   assert.equal(left, 0);
 });
 
-test('#4784 firstRowidOpenedAfter: the row before the first opened after the cut, from the index alone', () => {
+test('#4784 firstRowidOpenedAfter: the row before the first opened after the cut', () => {
   const db = openStore(':memory:');
   const put = db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, ?)');
   for (let i = 1; i <= 50; i++) put.run(new Uint8Array(32).fill(i), new Uint8Array(1), i * 1000);
   assert.equal(firstRowidOpenedAfter(db, 30500), 30);
   assert.equal(firstRowidOpenedAfter(db, 0), 0);
   assert.equal(firstRowidOpenedAfter(db, 999999), 50, 'none opened after it: from the last row on');
+  db.close();
+});
+
+// kanban #5530: the rowid MIN(rowid) gave, without reading the table up to it
+test('#5530 firstRowidOpenedAfter: the same rowid as MIN(rowid) - at the first page\'s edge, out of time order, with gaps, with and without the index', () => {
+  const former = (db, ms) => {
+    const r = db.prepare('SELECT MIN(rowid) AS n FROM rounds WHERE opened_ms > ?').get(ms);
+    if (r.n !== null) return Math.max(0, r.n - 1);
+    return db.prepare('SELECT MAX(rowid) AS n FROM rounds').get().n ?? 0;
+  };
+  const db = openStore(':memory:');
+  const same = (cuts, what) => { for (const ms of cuts) assert.equal(firstRowidOpenedAfter(db, ms), former(db, ms), `${what}, cut ${ms}`); };
+  same([0, 5, null], 'empty');
+  const put = db.prepare('INSERT INTO rounds (rowid, round_id, contract, state, opened_ms) VALUES (?, ?, ?, 0, ?)');
+  const add = (rowid, ms) => put.run(rowid, Buffer.from(String(rowid).padStart(32, '0')), new Uint8Array(1), ms);
+  add(7, 100);
+  same([99, 100, 101], 'one row');
+  // two pages of rows and more, rowids with gaps, times not in rowid order, many equal
+  for (let i = 1; i <= 2 * ROUNDS_PAGE + 10; i++) add(7 + 3 * i, 1000 + 10 * Math.floor(i / 4) - (i % 3 === 0 ? 500 : 0));
+  add(100000, 99000);
+  const at = (nth) => db.prepare('SELECT opened_ms AS ms FROM rounds ORDER BY rowid LIMIT 1 OFFSET ?').get(nth - 1).ms;
+  const cuts = [-1, 100, 999, at(ROUNDS_PAGE - 1), at(ROUNDS_PAGE), at(ROUNDS_PAGE + 1), at(ROUNDS_PAGE + 1) - 1, at(2 * ROUNDS_PAGE), 98999, 99000, 1e15, null];
+  same(cuts, 'as opened');
+  db.exec('ANALYZE');
+  same(cuts, 'analyzed');
+  db.prepare('DELETE FROM rounds WHERE rowid BETWEEN ? AND ?').run(1, 3000);
+  same(cuts, 'first rows deleted');
+  db.exec('DROP INDEX rounds_by_opened');
+  same(cuts, 'no index');
+  db.close();
+});
+
+test('#5530 firstRowidOpenedAfter reads a page of rows at most, then the opened_ms index alone', () => {
+  const db = openStore(':memory:');
+  const put = db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, ?)');
+  for (let i = 1; i <= 3 * ROUNDS_PAGE; i++) put.run(Buffer.from(String(i).padStart(32, '0')), new Uint8Array(1), i * 1000);
+  const prepare = db.prepare.bind(db);
+  // openStore keeps each compiled statement: the stage in the text, so no plan is one compiled before it
+  const plansOf = (cut, stage) => {
+    const ran = [];
+    db.prepare = (sql) => { ran.push(sql); return prepare(sql); };
+    firstRowidOpenedAfter(db, cut);
+    db.prepare = prepare;
+    return ran.map((sql) => prepare(`EXPLAIN QUERY PLAN ${sql} -- ${stage}`).all(...Array(sql.split('?').length - 1).fill(1)).map((r) => r.detail).join(' / '));
+  };
+  for (const stage of ['as opened', 'analyzed']) {
+    if (stage === 'analyzed') db.exec('ANALYZE');
+    const near = plansOf(0, stage);
+    assert.equal(near.length, 1, `${stage}: a cut before the first row reads no index range: ${near}`);
+    assert.match(near[0], /^CO-ROUTINE .* \/ SCAN rounds \/ SCAN /, stage);
+    const far = plansOf(2 * ROUNDS_PAGE * 1000, stage);
+    assert.equal(far.length, 2, `${stage}: ${far}`);
+    assert.equal(far[1], 'SEARCH rounds USING COVERING INDEX rounds_by_opened (opened_ms>?)', stage);
+  }
   db.close();
 });
 

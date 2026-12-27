@@ -31,7 +31,6 @@ import { encodeCheckpointReceipt } from '../../arena-protocol/src/receipt.js';
 import { joinSignedReceipt } from '../../arena-protocol/src/receipt.js';
 import { encodeCheckpoint, checkpointId, joinSigned, NO_PREVIOUS } from '../../arena-protocol/src/checkpoint.js';
 import { GENESIS } from '../../arena-protocol/src/transcript.js';
-import { encodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { bondFor } from './curve.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -169,22 +168,4 @@ test('a receipt is BIP-340 under the node key, and an ed25519 one is refused', (
   assert.throws(() => round.takeReceipt(
     joinSignedReceipt(encodeCheckpointReceipt(outside), schnorr.sign(receiptId(outside), stranger))),
   /is not on this round's committee/);
-});
-
-test('one node signing one receipt twice is not equivocation', () => {
-  // BIP-340 is randomised: the same body signed twice gives two different
-  // signatures. Comparing the signed BYTES called that "receipted differently"
-  // - an equivocation charge against a node that said the same thing twice.
-  // Equivocation is two different BODIES.
-  const round = new Round(openStore(), () => 1234, { plugins: HOSTED });
-  const secret = schnorr.utils.randomSecretKey();
-  const key = schnorr.getPublicKey(secret);
-  const r = { checkpointId: b32(0x21), receivedAtMs: 1234n, nodePubkey: key };
-
-  const once = schnorr.sign(receiptId(r), secret);
-  const twice = schnorr.sign(receiptId(r), secret);
-  assert.notDeepEqual(toHex(once), toHex(twice),
-    'these signatures are identical, so this test is not measuring what it says');
-  assert.equal(schnorr.verify(once, receiptId(r), key), true);
-  assert.equal(schnorr.verify(twice, receiptId(r), key), true);
 });

@@ -240,7 +240,7 @@ test('#5860 both certificates of the ordered pair at every seat, in either arriv
   }
 });
 
-test('#5943 keepSig skips verifyJustification for a held identical row, still keeps SEEN, and re-verifies changed justification bytes', async () => {
+test('#5943 keepSig skips verifyJustification for a held identical row, still keeps SEEN, and checks no other justification beside it (#7440)', async () => {
   const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 600000n, protocolVersion: 22 };
   const bytes = encodeRoundContract(c), rid = roundIdOf(c), rh = toHex(rid);
   const db = new DatabaseSync(':memory:');
@@ -289,8 +289,8 @@ test('#5943 keepSig skips verifyJustification for a held identical row, still ke
 
   mode = 'tampered'; now = CLOSE + 5000; verifies = 0;
   await agent.tick(); if (agent.settled) await agent.settled();
-  assert.equal(verifies, 8, 'changed justification bytes are re-verified and stop at BAD_VERIFIES_PER_BATCH');
-  assert.ok(logs.some((l) => /8 signatures from http:\/\/seat-1 do not verify/.test(l)), logs.join('\n'));
+  assert.equal(verifies, 0, 'one signature a seating is kept: another justification beside it is not checked');
+  assert.equal(toHex(new Uint8Array(db.prepare('SELECT justification FROM seat_sigs WHERE round_id = ? AND role = ? AND node = ?').get(rid, ROLE, toHex(nodes[1].pubkey)).justification)), toHex(jBytes), 'the one held stays');
 });
 
 test('#5943 keepSig re-verifies a held identical justification when the draw order changes or after a restart', async () => {

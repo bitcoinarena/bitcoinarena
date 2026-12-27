@@ -4,7 +4,7 @@
 // THE 2.0 VERSIONS ON A DEVNET (kanban #3970): the bodies of tools/manifest-v40.mjs - the ruled info, duty template and round facts - as
 // version 1 of a family under a devnet developer key (a fixed test key, never a real developer's), signed here, so a devnet hosts and lists
 // them and its duty poster posts from their templates before the real versions are signed (ruling 12016 "WHEN TO SIGN"). Writes, per game,
-// <out>/<game>.mjs: a registration module (the app's own GAME with this manifest) for DEVNET_GAMES.
+// <out>/<game>.mjs: a registration module (the app's own GAME with this manifest) for DEVNET_APPS.
 //     node tools/devnet-v40/make.mjs <out dir> [--nextblock-hosted <package dir>]
 // --nextblock-hosted (kanban #3980): Next Block's registration carries its hosted client and assets, as tools/hosted-nextblock/client.mjs built
 // them in <package dir> (its manifest names that client), under the name nextblock-hosted - a devnet's /open-paid?game=nextblock-hosted opens its rounds.

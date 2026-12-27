@@ -12,7 +12,7 @@ import { Roster } from '../src/roster.js';
 import { PriceFeed } from '../src/price-feed.js';
 import { openStore } from '../src/store.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
-import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH, NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
+import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH, NEXTBLOCK_GAME_ID, NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
@@ -109,4 +109,69 @@ test('a round this store closed is taken out of the kept open list, a new one ap
   round.openList.askedMs = 0;
   assert.deepEqual(round.openHeld().map((id) => round.hexOf(id)), [ids[2], new Uint8Array(roundId(c))].map((id) => round.hexOf(id)));
   assert.ok(asked.some((q) => /WHERE state = \? ORDER BY opened_ms/.test(q)), 'the full read');
+});
+
+test('a round this store opens is on the kept open list at the next ask, not after the time the list is kept', () => {
+  const round = new Round(openStore(':memory:'), () => 1790600000000, { plugins: [NEXTBLOCK] }), first = round.open(contractAt(1790600000000));
+  assert.deepEqual(round.openHeld().map((id) => round.hexOf(id)), [round.hexOf(first)]);
+  const second = round.open(contractAt(1790600600000));
+  assert.deepEqual(round.openHeld().map((id) => round.hexOf(id)), [first, second].map((id) => round.hexOf(id)));
+});
+
+// kanban #5233: the lock-set plan and the day level's beat take the kept list, so it must be the table's own open rows whatever happened to them
+test('the kept open list is what the table holds, over random opens, closes and deletes - also where a new round takes the rowid of a deleted one or a close is rolled back', () => {
+  const round = new Round(openStore(':memory:'), () => 1790600000000);
+  const put = round.db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, ?)');
+  const drop = round.db.prepare('DELETE FROM rounds WHERE round_id = ?');
+  const contract = encodeRoundContract(contractAt(1790600000000));
+  let seed = 5, opened = 0, reused = 0, undone = 0;
+  const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+  const newest = () => round.db.prepare('SELECT max(rowid) AS m FROM rounds').get().m;
+  const open = () => { opened++; const id = new Uint8Array(32); new DataView(id.buffer).setUint32(28, opened); put.run(id, contract, opened); };
+  const remove = (id) => { drop.run(id); round.forget(id); };
+  const hexes = (ids) => ids.map((id) => round.hexOf(id));
+  for (let step = 0; step < 3000; step++) {
+    const ids = round.openRoundIds(), move = rnd(11);
+    if (move < 4 || ids.length < 3) open();
+    else if (move < 6) round.close(ids[rnd(ids.length)]);
+    else if (move < 7) remove(ids[rnd(ids.length)]);
+    else if (move < 9) {                                                    // the newest rows deleted, and as many or more opened in their place
+      const at = newest(), n = 1 + rnd(2);
+      for (const id of ids.slice(-n)) remove(id);
+      for (let i = rnd(3) + n - 1; i > 0; i--) open();
+      if (newest() >= at) reused++;
+    } else if (move < 10) round.db.prepare('UPDATE rounds SET state = 1 WHERE round_id = ?').run(ids[rnd(ids.length)]);   // closed behind the store's back
+    else {                                                                  // a close that is rolled back, asked for inside or not; then another round goes
+      const [a, b] = [ids[0], ids[1 + rnd(ids.length - 1)]];
+      round.db.exec('BEGIN');
+      round.close(a);
+      if (rnd(2)) assert.deepEqual(hexes(round.openHeld()), hexes(round.openRoundIds()), `inside the transaction of step ${step}`);
+      round.db.exec('ROLLBACK');
+      if (rnd(2)) remove(b);
+      undone++;
+    }
+    if (rnd(3) === 0) continue;                                             // some moves are seen together
+    round.openList.askedMs = 0;
+    assert.deepEqual(hexes(round.openHeld()), hexes(round.openRoundIds()), `after step ${step}`);
+  }
+  assert.ok(reused > 100 && undone > 100, `only ${reused} times was a rowid given out again, ${undone} times a close rolled back`);
+});
+
+test('a clock set back does not freeze the kept open list', (t) => {
+  const { round, ids } = held();
+  t.mock.timers.enable({ apis: ['Date'], now: 1790600000000 });
+  assert.equal(round.openHeld().length, 3);
+  round.db.prepare('DELETE FROM rounds WHERE round_id = ?').run(ids[1]);
+  t.mock.timers.setTime(1790600000000 - 3600000);
+  assert.deepEqual(round.openHeld().map((id) => round.hexOf(id)), [ids[0], ids[2]].map((id) => round.hexOf(id)));
+});
+
+test('a round deleted inside a transaction is off the list asked for in it, and back on after the rollback', () => {
+  const { round, ids } = held(), hexes = (list) => list.map((id) => round.hexOf(id));
+  assert.equal(round.openHeld().length, 3);
+  round.db.exec('BEGIN');
+  round.db.prepare('DELETE FROM rounds WHERE round_id = ?').run(ids[1]);
+  assert.deepEqual(hexes(round.openHeld()), hexes([ids[0], ids[2]]));
+  round.db.exec('ROLLBACK');
+  assert.deepEqual(hexes(round.openHeld()), hexes(ids));
 });

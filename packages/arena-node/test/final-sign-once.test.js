@@ -35,6 +35,26 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('own FINAL signed once; the peers asked at ~5, ~10, ~20 s while nothing new comes, and at ~5 s again after a new signature', { timeout: 110000 }, async () => {
   const peer = await countingPeer();
+  // the wait between two asks runs on Date.now (server.js gatherWait): the test moves that clock and does not sit it out (kanban #7585)
+  const realNow = Date.now;
+  let ahead = 0;
+  Date.now = () => realNow() + ahead;
+  // the FINAL watch sets its 250 ms timer again after each pass (server.js watchRerun): the passes are counted by it
+  const plainTimeout = globalThis.setTimeout;
+  let passes = 0;
+  globalThis.setTimeout = (f, ms, ...rest) => { if (ms === 250) passes += 1; return plainTimeout(f, ms, ...rest); };
+  const asked = async (n) => { for (let i = 0; peer.asks.length < n; i++) { assert.ok(i < 400, `ask ${n} never came: ${peer.asks.length}`); await sleep(25); } };
+  const pass = async (n, k) => { for (let i = 0, from = passes; passes < from + k; i++) { assert.ok(i < 400, `the watch stopped passing after ask ${n}`); await sleep(25); } };
+  /** Ask n + 1 comes `s` seconds after ask n on that clock: short of it the watch passes with nothing asked, then it comes. The seat sets that
+   *  wait when it has READ answer n, which on a slow machine is after the peer saw the ask: so a pass first, then the clock moves. */
+  const next = async (n, s) => {
+    await pass(n, 1);
+    ahead += s * 1000 - 2000;
+    await pass(n, 2);
+    assert.equal(peer.asks.length, n, `asked again under ${s} s after ask ${n}`);
+    ahead += 1000;
+    await asked(n + 1);
+  };
   const w = await sevenSignerNodes(1000, undefined, { endMs: testNow() + 4000, finality: { everyMs: 250 }, peers: [peer.url] });
   try {
     w.sign('agrees', () => ({}), { posted: false });
@@ -54,13 +74,15 @@ test('own FINAL signed once; the peers asked at ~5, ~10, ~20 s while nothing new
     assert.deepEqual([toHex(body.runId), toHex(body.signerPubkey), body.signedAtMs], [toHex(runId), toHex(w.holder.round.pubkey), BigInt(at)], 'signed at the clock it was given');
 
     // the ticks run; the first three asks bring nothing
-    await (async () => { for (let i = 0; i < 160 && peer.asks.length < 3; i++) await sleep(250); })();
-    assert.ok(peer.asks.length >= 3, `three asks: ${peer.asks.length}`);
+    await asked(1);
+    await next(1, 5);
+    await next(2, 10);
     // the next ask (the fourth, ~20 s on) answers a new signature (another seat's), so the gap after it resets
     // signed when it is served: a FINAL signature counts only within 5 s of the receiver's clock
     peer.answerOnce(() => signFinalSig({ roundId: w.rid, entryId: eid, runId, signerPubkey: schnorr.getPublicKey(w.others[0]), signedAtMs: BigInt(w.holder.round.now()) },
       (d) => schnorr.sign(d, w.others[0])));
-    await (async () => { for (let i = 0; i < 200 && peer.asks.length < 5; i++) await sleep(250); })();
+    await next(3, 20);
+    await next(4, 5);
     const gaps = peer.asks.slice(1).map((t, i) => Math.round((t - peer.asks[i]) / 100) / 10);
     // asks: 0, ~5, ~15, ~35 (answered), ~40
     assert.ok(gaps.length >= 4, `gaps ${gaps.join(', ')}`);
@@ -75,5 +97,5 @@ test('own FINAL signed once; the peers asked at ~5, ~10, ~20 s while nothing new
     const theirs = w.holder.round.finalSigs(w.rid, eid, runId).filter((r) => toHex(r.signerPubkey) === toHex(schnorr.getPublicKey(w.others[0])));
     assert.equal(theirs.length, 1, 'the peer\'s new signature taken');
     console.log(`  gaps between asks (s): ${gaps.join(', ')}; asks ${peer.asks.length}`);
-  } finally { await w.close(); await peer.close(); }
+  } finally { Date.now = realNow; globalThis.setTimeout = plainTimeout; await w.close(); await peer.close(); }
 });

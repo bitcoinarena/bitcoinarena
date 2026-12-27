@@ -6,7 +6,8 @@
 // parse ten times what is sent. A stranger keeps ~130 of his own 63 KB kind-8 events of ~5,800 two-letter tags (three free keys, inside
 // the author quota), then sends REQs of 10 identical filters {authors, kinds:[8], limit:13}: each parses ~8 MB of JSON on the relay's one
 // thread and sends ~0.8 MB. Two sockets' 120 REQs hold the relay for seconds, and he may repeat it every 10 s per socket.
-// SAFE: an honest REQ sent behind the stranger's REQs is answered within a second.
+// SAFE: the relay parses the stranger's stored events once a REQ and not at all for a socket that does not read, so an honest REQ sent behind
+// the stranger's REQs waits for little (counted: the rows parsed, not the milliseconds).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import WebSocket from 'ws';
@@ -30,7 +31,7 @@ const client = async (port) => {
   return { ws, send: (m) => ws.send(JSON.stringify(m)), next, inbox };
 };
 
-test('a stranger\'s REQs of identical filters over his own huge-tag events do not hold the relay for everyone', { timeout: 120000 }, async () => {
+test('a stranger\'s REQs of identical filters over his own huge-tag events do not hold the relay for everyone', { timeout: 120000 }, async (t) => {
   const r = await startRelay({ port: 0 });
   try {
     const keys = [keyOf(1), keyOf(2), keyOf(3)];
@@ -52,15 +53,28 @@ test('a stranger\'s REQs of identical filters over his own huge-tag events do no
     const attackers = [await client(r.port), await client(r.port)];
     const honest = await client(r.port);
     await new Promise((res) => setTimeout(res, 100));
+    // the relay runs in this thread: every stored event it parses passes here, and so does each socket's last message
+    const parse = JSON.parse;
+    let parsed = 0, ended = 0;
+    JSON.parse = (s, ...more) => { if (typeof s === 'string') { if (s.length > 30000) parsed++; else if (s === '["DONE"]') ended++; } return parse(s, ...more); };
+    t.after(() => { JSON.parse = parse; });
+    const REQS = 59, EVERY_TIME = attackers.length * REQS * filter.limit;   // one socket's 60 messages in 10 s: the REQs and a last one
     // the stranger does not read his answers (nothing of them costs the test's own thread; the relay pays the reads and parses)
     for (const a of attackers) a.ws._socket.pause();
-    for (const a of attackers) for (let q = 0; q < 60; q++) a.send(['REQ', `x${q}`, ...Array.from({ length: 10 }, () => filter)]);
+    for (const a of attackers) {
+      for (let q = 0; q < REQS; q++) a.send(['REQ', `x${q}`, ...Array.from({ length: 10 }, () => filter)]);
+      a.send(['DONE']);
+    }
     const t0 = Date.now();
     honest.send(['REQ', 'login', { kinds: [30078], authors: [keyOf(7).pk], '#d': ['bitcoin-arena/seed'] }]);
     assert.ok(await honest.next((m) => m[0] === 'EOSE' && m[1] === 'login', 60000), 'the honest REQ is answered');
     const waited = Date.now() - t0;
-    console.log(`honest REQ waited ${waited} ms behind 120 stranger REQs (sockets not reading)`);
+    // one socket's messages are handled in order: its last one handled, all its REQs were. A relay over the bound may drop the socket
+    // before that, so the wait ends there too.
+    while (ended < attackers.length && parsed < EVERY_TIME / 2) await new Promise((res) => setTimeout(res, 5));
+    console.log(`honest REQ waited ${waited} ms behind ${attackers.length * REQS} stranger REQs (sockets not reading), ${parsed} stored events parsed`);
     for (const a of [...attackers, honest, w]) a.ws.terminate();
-    assert.ok(waited < 1000, `an honest REQ waited ${waited} ms behind two stranger sockets' REQs of 10 identical filters`);
+    assert.ok(parsed >= filter.limit, 'the stored events were read, and counted');
+    assert.ok(parsed < EVERY_TIME / 2, `two stranger sockets' REQs of 10 identical filters made the relay parse ${parsed} stored events (the bound is ${EVERY_TIME / 2}, half of what every REQ alone would read)`);
   } finally { await r.close(); }
 });

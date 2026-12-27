@@ -437,14 +437,6 @@ test('the bond step names the whole deposit from the start: custody 363,000 with
   // the step that shows it is React's BondStep (kanban #564): its first render names the total and its parts (arena-web's finish test)
 });
 
-test('a new node starts with game / verify and settlement ticked; custody and liquidity are chosen on purpose (rc.14 in the Windows VM ticked liquidity: 863,000 sat asked)', () => {
-  // the roles are drawn by React's RolesStep (kanban #564), with the same rule (arena-web's OPT_IN_ROLES and onAtStart, its wizard test)
-  const opt = ['custody', 'liquidity'];
-  const ticked = (st, k) => st.roles.includes(k) || (!st.roles.length && !opt.includes(k));
-  assert.deepEqual(['verify', 'settlement', 'custody', 'liquidity'].filter((k) => ticked({ roles: [] }, k)), ['verify', 'settlement']);
-  assert.deepEqual(['verify', 'settlement', 'custody', 'liquidity'].filter((k) => ticked({ roles: ['custody', 'verify'] }, k)), ['verify', 'custody'], 'a saved choice is shown as saved');
-});
-
 test('the intro: what a node is, one picture, what it earns and needs, then step 1', () => {
   const html = readFileSync(new URL('../www/index.html', import.meta.url), 'utf8');
   const intro = html.slice(html.indexOf('<section id="s-intro">'), html.indexOf('<section id="s-chain">'));

@@ -14,7 +14,9 @@ import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { RPS, RPS_CORE_HASH, RPS_CONFIG_HASH, RPS_GAME_ID } from './plugins/rps/index.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
-import { LOCK_SET_VERSION } from '../../arena-protocol/src/constants.js';
+import { CLOSED } from '../src/store.js';
+import { FINAL_TOLERANCE_MS, LOCK_SET_VERSION } from '../../arena-protocol/src/constants.js';
+import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { LOCK_SET_WINDOW_MS } from '../../arena-protocol/src/lock-set.js';
 
 // ON 2.0, 27 AND UP IS ALSO THE ARENA LOCK (as h2h-lock-set-2561.test.js): this fixture's locks are stock contracts, so the named-claim height is set past every round
@@ -37,6 +39,12 @@ test('kanban #3915: an RPS round with no entry makes no peer request at its clos
   const END = testNow() + SPAN_MS + 25000;
   const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], closeAtEnd: { everyMs: 250 } }, round: ROUND, minScore: 2, endMs: END });
   try {
+    // each seat's decide of this round, kept as it is called: the close's own work, and where an empty round would ask for a peer's lock set
+    const decides = w.nodes.map((d) => {
+      const seen = { run: null }, settle = d.verifier.settleRound.bind(d.verifier);
+      d.verifier.settleRound = (rid) => { const run = settle(rid); if (toHex(rid) === toHex(w.rid)) seen.run = run; return run; };
+      return seen;
+    });
     skipTo(Number(w.c.committeeTimeMs) + 20);
     await wait(300);
     counts.clear();
@@ -46,14 +54,21 @@ test('kanban #3915: an RPS round with no entry makes no peer request at its clos
     await wait(1500);
     skipTo(Number(w.c.entryCloseMs) + LOCK_SET_WINDOW_MS + 3000);
     await wait(1000);
-    // and past the round's end, where the end sweep closes it (closeAtEnd)
-    skipTo(END + 1000);
-    await wait(2000);
-    skipTo(END + 30000);
+    // and past the round's end, where the end sweep closes it (closeAtEnd). The end is the round's own (w.c), not END: the fixture moves a
+    // paying round later than its caller asked (kanban #4056), so a skip past END alone left it open
+    const closeMs = Number(roundEndMs(w.c) + FINAL_TOLERANCE_MS);   // a head-to-head round closes this long after its end
+    skipTo(closeMs + 100);
+    for (const stop = Date.now() + 30000; Date.now() < stop && decides.some((d) => !d.run);) await wait(50);
+    assert.ok(decides.every((d) => d.run), 'every seat closed the round and decided it');
+    await Promise.all(decides.map((d) => d.run));
+    // and the time an ask made after the decide has to show
+    skipTo(closeMs + 30000);
     await wait(2000);
     const closed = w.nodes.map((d) => d.round.get(w.rid).state);
     const asked = peerAsks();
     console.log('  FACTS (#3915 empty round):', JSON.stringify({ asked, closed }));
+    // a round no seat ever closed would ask nobody either
+    assert.deepEqual(closed, w.nodes.map(() => CLOSED));
     for (const d of PEER_DOORS) assert.equal(asked[d], 0, `an empty round asked its peers ${asked[d]} times at ${d}`);
   } finally { await w.close(); }
 });

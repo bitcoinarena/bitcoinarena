@@ -35,9 +35,10 @@ test('sm1-page-1: a home seat that takes the entry 16 s after the post is a join
         res.writeHead(200); return res.end(Buffer.from(encodeEntryContract(ENTRY)));
       }
       if (door === 'entry') {
-        // the home seat's door: its federation checks take 16 s, then round.enter stores it and the 201 goes out (the socket closed or not)
-        const slow = node === 0 ? 16000 : 0;
-        setTimeout(() => { stored.add(node); try { res.writeHead(201); res.end(Buffer.from(EID)); } catch { /* the client went */ } }, slow);
+        // the home seat's door: its federation checks take 16 s, then round.enter stores it, relays it to every seat (#1068) and the 201 goes
+        // out (the socket closed or not). The other seats never answer the post they get too (kanban #7028): GET /entry alone can show the join
+        if (node !== 0) return;
+        setTimeout(() => { for (const n of [0, 1, 2]) stored.add(n); try { res.writeHead(201); res.end(Buffer.from(EID)); } catch { /* the client went */ } }, 16000);
         return;
       }
       if (door === 'lock') { if (stored.has(node)) locks.add(node); else { res.writeHead(404); return res.end('no such entry'); } }

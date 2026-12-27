@@ -11,9 +11,9 @@
 // before the entry close - at its own door, or handed on by another seat's door to it - and never from a peer's list after that.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lockRound, lockAndPlay, closeRound, standing } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, standing } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -62,7 +62,7 @@ test('a cancel landing at one seat a few ms before the entry close does not stop
     await wait(600);
     const tooLate = await realFetch(`http://127.0.0.1:${w.b.port}/cancel?entry=${toHex(played[0].eid)}`, { method: 'POST', body: signCancel(w, played[0]) }).then((r) => r.status);
     const split = { atA, cancelledAtA: w.a.round.cancelled(played[1].eid), cancelledAtB: w.b.round.cancelled(played[1].eid) };
-    await closeRound(w);
+    await closePickRound(w);
     await attestBoth(w, 0);
     const o = await outcome(w.a, w.rid);
     skipTo(Number(o.finalAtMs) + 100);

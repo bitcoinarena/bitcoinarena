@@ -323,13 +323,14 @@ test('a load is applied once however many slices a watcher asks for', () => {
 test('a truck already far into its run does not stop the node: each picture replays at most STEP_BUDGET ticks, and the pictures catch up', () => {
   // 2026-09-17 17:05 / 17:12: ghosts a minute late. Measured on the Daily's signer-node process: 18.7 s and 20.0 s
   // with no answer within one minute - the first picture of a truck replayed its whole run on the shared event loop.
-  const TICKS = 6000;
+  // short enough that a replay of all of it in one call ends inside the seat's own 1000 ms for a step: the count below names the fault
+  const TICKS = 600;
   const { round, rid, eid, ghosts } = driving(TICKS);
-  let worst = 0, calls = 0, last = null;
+  let most = 0, calls = 0, last = null;
   while (calls < 200) {
-    const t0 = performance.now();
+    const before = ghosts.walked;
     const made = ghosts.latest(rid, eid);
-    worst = Math.max(worst, performance.now() - t0);
+    most = Math.max(most, ghosts.walked - before);
     calls++;
     assert.equal(made.ok, true, made.why);
     last = made.ghost.tick;
@@ -337,10 +338,10 @@ test('a truck already far into its run does not stop the node: each picture repl
   }
   const exact = ghostForChecked({ core: TRUCK, transcript: round.transcript(rid, eid), entry: decodeEntryContract(round.entry(eid)),
     batches: decodeTranscript(round.handOver(rid, eid).bytes).batches, roundId: rid, entryId: eid, tick: TICKS - 1, roundRandomness: BEACON.hash });
-  console.log(`  a truck at tick ${TICKS - 1}: ${calls} pictures to catch up, the slowest call ${worst.toFixed(0)} ms (${STEP_BUDGET} ticks a call)`);
+  console.log(`  a truck at tick ${TICKS - 1}: ${calls} pictures to catch up, at most ${most} ticks a call`);
   assert.equal(last, TICKS - 1, 'the pictures never caught up with the published tick');
   assert.ok(calls <= Math.ceil(TICKS / STEP_BUDGET) + 1, `${calls} calls to catch up`);
-  assert.ok(worst < 400, `one picture held the node ${worst.toFixed(0)} ms`);
+  assert.equal(most, STEP_BUDGET, `one picture replayed ${most} ticks on the node's thread`);
   assert.equal(exact.ok, true, exact.why);
   const caught = decodeGhost(ghosts.latest(rid, eid).bytes);
   assert.deepEqual([caught.x, caught.z, caught.heading], [exact.ghost.x, exact.ghost.z, exact.ghost.heading], 'the caught-up picture is not where a full replay puts the truck');

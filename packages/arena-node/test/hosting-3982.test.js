@@ -36,6 +36,8 @@ import { testHeadToHeadGame } from './plugins/sign.js';
 import { bondedChainSlot, bondedChainFor } from './lock-fixture.js';
 import { contractFor, opts } from './window-fixture.js';
 import { HOSTED } from './plugins/hosted.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };

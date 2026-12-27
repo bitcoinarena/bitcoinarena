@@ -153,7 +153,7 @@ try {
   ask('the next key stands at all five, the template-3 node among its holders', got.every((s) => s.keys[1].publicKey === second && second !== key), `key ${second.slice(0, 16)}`);
 
   const db = new DatabaseSync(stores[1], { readOnly: true });
-  const named = db.prepare("SELECT key FROM census_kept WHERE key LIKE 'chain:censuskey:%'").all().map((r) => r.key.replace(/^chain:censuskey:[0-9a-f]+:/, '').replace(/:[0-9a-f]{64}:/, ':'));
+  const named = db.prepare("SELECT key FROM census_kept WHERE key LIKE 'chain:censuskey-held:%'").all().map((r) => r.key.replace(/^chain:censuskey-held:[0-9a-f]+:/, '').replace(/:[0-9a-f]{64}:/, ':'));
   const held = db.prepare('SELECT epoch, length(shares) n FROM census_key_held ORDER BY epoch').all();
   const deals = db.prepare('SELECT count(*) n FROM census_key_deals').get().n;
   db.close();

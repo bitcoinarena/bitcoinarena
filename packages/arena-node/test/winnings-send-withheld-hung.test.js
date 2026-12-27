@@ -177,6 +177,7 @@ test('a nonce pair still signs one list once: the same list gets the same share,
   const shared = await a.share(RID, eHex, a.built, five, 'auth', 0);
   assert.equal(shared.ok, true);
   assert.equal((await a.share(RID, eHex, a.built, five, 'auth', 0)).share, shared.share, 'the same list is answered with the same share');
+  assert.equal((await a.share(RID, eHex, a.built, five.toReversed(), 'auth', 0)).share, shared.share, '#4956 the same set in reverse order reuses the share');
   assert.match((await a.share(RID, eHex, a.built, other, 'auth', 0)).why, /keeps no second pair/);
   const fresh = await of(a);
   assert.notEqual(toHex(fresh.hiding), toHex(five.find((x) => x.id === fresh.id).hiding), 'a spent nonce was handed out again');

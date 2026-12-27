@@ -4,15 +4,14 @@
 // and a public LNURL callback whose payment surely FAILED waits FAUCET_BOUNTY_FAIL_COOLDOWN_MS before that link is tried again.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { eventId } from '../src/nostr-relay.js';
 import { FEEDBACK_KIND, openFeedbackStore } from '../src/feedback-store.js';
+import { faucetFixture } from './faucet-fixture.js';
 
 const hex = (b) => Buffer.from(b).toString('hex');
 const key = (n) => { const secret = new Uint8Array(32).fill(n); return { secret, pubkey: hex(schnorr.getPublicKey(secret)) }; };
@@ -124,12 +123,7 @@ esac
 
   const chatServer = createServer((req, res) => { req.resume(); req.on('end', () => { res.writeHead(200); res.end('{}'); }); });
   await new Promise((r) => chatServer.listen(0, '127.0.0.1', r));
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      FAUCET_PORT: String(port),
+  const faucet = await faucetFixture(dir, {
       FAUCET_CHAT_URL: `http://127.0.0.1:${chatServer.address().port}`,
       FAUCET_CHAT_CHANNEL: '6',
       FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
@@ -142,14 +136,12 @@ esac
       FAUCET_PUBLIC_BASE: 'https://testnet.example/api/faucet',
       FAUCET_BOUNTY_ORIGINS: 'https://arena-fb-private.example',
       FAUCET_BOUNTY_NETWORK: 'testnet4',
-      FAUCET_BOUNTY_FAIL_COOLDOWN_MS: '600',
-    },
-  });
-  const base = `http://127.0.0.1:${port}`;
+      FAUCET_BOUNTY_FAIL_COOLDOWN_MS: '600'
+    });
+  const base = faucet.url;
   const cb = (k1, pr) => fetch(`${base}/lnurlw/${k1}/callback?k1=${k1}&pr=${pr}`).then((r) => r.json());
   const readLines = (p) => { try { return readFileSync(p, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
   try {
-    for (let i = 0; i < 80; i++) { try { await fetch(`${base}/feedback/mine`); break; } catch { await sleep(100); } }
 
     // 1. Wrong-amount invoice does NOT trigger the post-FAILED cooldown: honest immediate retry succeeds
     const wrongAmt = await cb(k1BadInv, `lntb900xbad${'a'.repeat(30)}`);
@@ -181,7 +173,7 @@ esac
     const recovered = await cb(k1Hold, `lntb1000xok${'g'.repeat(30)}`);
     assert.deepEqual(recovered, { status: 'OK' });
   } finally {
-    faucet.kill();
+    faucet.close();
     chatServer.close();
     rmSync(dir, { recursive: true, force: true });
   }

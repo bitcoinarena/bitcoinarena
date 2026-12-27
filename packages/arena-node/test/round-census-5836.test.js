@@ -5,7 +5,7 @@
 // before, in small steps after start (round-census.js). Guarded here: the tables come by openStore alone and again without harm; the steps fill a
 // page at a time and decode only rounds without a row; a round opened through Round gets its row at once; and the book answers the same whether
 // the index was filled before it asked, in steps between postings, or not at all (its fallback) - and the same as the decode-everything index
-// before #5537 (as stall-carried-5537 compares), also after deleted rounds and rowids taken again.
+// before #5537 (as stall-carried-5537 compares), and after deleted rounds and rowids taken again matches the live rounds table (kanban #5831).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, renameSync } from 'node:fs';
@@ -116,16 +116,28 @@ function postedBefore(w, byRoot, censusHeight) {
     baseWeight: ENTRIES.reduce((s, e) => s + e.bondSats, 0n), dutyOf: w.presence.dutyOf, carried: [...out.values()] });
 }
 
+/** The live rounds table scanned whole: { rid hex, height } by census root in rowid order for every parseable round currently present (kanban #5831). */
+function indexLive(w) {
+  const byRoot = new Map();
+  for (const r of w.db.prepare('SELECT rowid AS n, round_id, contract FROM rounds ORDER BY rowid').all()) {
+    let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
+    const k = toHex(c.censusRoot);
+    if (!byRoot.has(k)) byRoot.set(k, []);
+    byRoot.get(k).push({ rid: toHex(new Uint8Array(r.round_id)), height: Number(c.censusHeight) });
+  }
+  return byRoot;
+}
+
 /**
  * Three stores from one seed, the same changes on each: (a) nothing filled before the book asks (its fallback), (b) filled whole before each
- * posting, (c) filled a few rows at a time between changes. Every posting of the three books equals the index before #5537.
+ * posting, (c) filled a few rows at a time between changes. Every posting of the three books equals the oracle (`oracleOf`).
  */
-async function sameWithAndWithout(steps) {
+async function sameWithAndWithout(steps, oracleOf = (w) => indexBefore(w)) {
   let carried = 0;
   for (let seed = 1; seed <= 8; seed++) {
     const ws = [worldOf(seed), worldOf(seed), worldOf(seed)];
     const books = ws.map((w) => stallBook({ round: w.round, presence: w.presence, verify: () => true, sign: () => new Uint8Array(64) }));
-    const before = indexBefore(ws[0]);
+    const before = oracleOf(ws[0]);
     for (const w of ws) w.add(900 + w.pick(400));
     for (const step of steps) {
       for (const w of ws) step(w);
@@ -148,8 +160,9 @@ async function sameWithAndWithout(steps) {
 test('#5836 the book answers alike with the index filled before, in steps, or not at all - and as the decode-everything index', () =>
   sameWithAndWithout([() => {}, (w) => w.add(200 + w.pick(300)), (w) => w.add(1, { late: true }), (w) => w.add(1500), (w) => w.add(1, { late: true })]));
 
-test('#5836 alike after the unused-round sweep deletes rounds and new rounds take deleted rowids', () =>
-  sameWithAndWithout([() => {}, (w) => w.prune(3), (w) => { w.add(300 + w.pick(300)); w.prune(4); }, (w) => { w.pruneNewest(200); w.add(200, { late: true }); }, (w) => w.add(1, { late: true }), (w) => w.prune(2)]));
+test('#5836 alike after the unused-round sweep deletes rounds and new rounds take deleted rowids (kanban #5831: live index)', () =>
+  sameWithAndWithout([() => {}, (w) => w.prune(3), (w) => { w.add(300 + w.pick(300)); w.prune(4); }, (w) => { w.pruneNewest(200); w.add(200, { late: true }); }, (w) => w.add(1, { late: true }), (w) => w.prune(2)],
+    (w) => () => indexLive(w)));
 
 test('#5836 the tables come with openStore, empty, and opening the store again changes nothing', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rc5836-'));
@@ -161,14 +174,14 @@ test('#5836 the tables come with openStore, empty, and opening the store again c
   old.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, 0)').run(roundId(c), encodeRoundContract(c));
   old.close();
   let db = openStore(path);
-  assert.deepEqual(tables(db), ['round_census', 'round_census_by_n', 'round_census_fill']);
+  assert.deepEqual(tables(db), ['round_census', 'round_census_by_n', 'round_census_fill', 'round_census_insert', 'round_census_update']);
   assert.equal(db.prepare('SELECT count(*) AS n FROM round_census').get().n, 0, 'openStore fills nothing: the steps come after start');
   assert.equal(censusDoneTo(db), 0);
   assert.equal(fillRoundCensus(db).looked, 1);
   db.close();
   for (let i = 0; i < 2; i++) {
     db = openStore(path);
-    assert.deepEqual(tables(db), ['round_census', 'round_census_by_n', 'round_census_fill']);
+    assert.deepEqual(tables(db), ['round_census', 'round_census_by_n', 'round_census_fill', 'round_census_insert', 'round_census_update']);
     assert.equal(db.prepare('SELECT count(*) AS n FROM round_census').get().n, 1, 'the row stays across opens');
     assert.equal(censusDoneTo(db), 1);
     assert.deepEqual(roundsOfRoot(db, rootHex(1)).map((r) => [r.n, toHex(r.round_id), r.height]), [[1, toHex(roundId(c)), H]]);

@@ -211,7 +211,7 @@ test('#4784 a round whose only certificate is a verified one in presence_certs i
     { picked: [1, 2, 3, 4].map((n) => toHex(ridOf(n))).sort(), lapsed: [toHex(ridOf(5))] });
 });
 
-// A CHECK-IN'S CERTIFICATE KEPT WITHOUT ITS RESEAT ROW (seating-agent.js backfillReseats restores the row at the agent's first tick, after the
+// A CHECK-IN'S CERTIFICATE KEPT WITHOUT ITS RESEAT ROW (seating-agent.js settleOwed restores the row at the agent's first tick, after the
 // start's walk began): the walk decides a later round of that table only once the backfill has run, so the check-in still seats it
 test('#4784 a table whose round 5 certificate has no seat_reseats row: its round 9 is picked at the start, not lapsed', async (t) => {
   const db = openStore(':memory:');
@@ -376,7 +376,7 @@ test('#4784 a round read that fails at the backfill of round 5\'s reseat row kee
   putRound(db, 5, now - 5 * DAY, { ...TABLE, roundIndex: 5 });
   db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(ridOf(5), 'settlement', new Uint8Array([1]));
   putRound(db, 9, now - 4 * DAY, { ...TABLE, roundIndex: 9 });
-  const seen = failOnce(t, 'get', ['reseatAt', 'backfillReseats']);
+  const seen = failOnce(t, 'get', ['reseatAt', 'settleOwed']);
   const mark = await walkOnce(t, db, now);
   const rows = db.prepare('SELECT COUNT(*) AS n FROM seat_reseats').get().n;
   db.close();

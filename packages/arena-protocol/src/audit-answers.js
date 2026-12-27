@@ -32,7 +32,7 @@ const SIGNED_RERUN_MAX = RERUN_HEAD_BYTES + RESULT_FRONT_BYTES + RERUN_SIGNATURE
 export const BUNDLE_MIN_RATE = 1048576;
 
 let entryMax = 0;
-/** The widest entry contract the encoder writes: every optional tail, the longest item ids, and a donation outpoint for every key of both sets. */
+/** The widest entry contract the codec writes or reads: every optional tail, the longest item ids, and a donation outpoint for every key of both sets. */
 export function entryMaxBytes() {
   if (entryMax) return entryMax;
   const b32 = new Uint8Array(32).fill(1), point = fromHex('0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798');

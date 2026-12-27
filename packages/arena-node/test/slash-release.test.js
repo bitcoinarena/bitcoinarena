@@ -164,7 +164,7 @@ test('the PayoutTable\'s bytes are the ruling\'s, field by field, and its id is 
   assert.equal(toHex(encodeSlashPayoutTable(table)), want);
   assert.equal(toHex(slashPayoutTableId(table)), toHex(taggedHash('ARENA/v1/SlashPayoutTable', fromHex(want))));
   assert.equal(toHex(encodeSlashPayoutTable(decodeSlashPayoutTable(encodeSlashPayoutTable(table)))), want);
-  assert.throws(() => decodeSlashPayoutTable(Uint8Array.of(2, 0, 0)), /version 1/);
+  assert.throws(() => decodeSlashPayoutTable(Uint8Array.of(3, 0, 0)), /version 1 or 2/);
   // THE MARGIN IS IN THE BYTES (kanban #1086): its amount and where it came from, so no signer chooses it
   const named = { ...table, marginMsat: 10000n, marginOff: 'players' };
   assert.ok(toHex(encodeSlashPayoutTable(named)).includes(`${(10000n).toString(16).padStart(16, '0')}01`));

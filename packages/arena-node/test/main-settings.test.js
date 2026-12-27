@@ -18,7 +18,7 @@ import { join, dirname } from 'node:path';
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'main.js');
 const launch = (env) => spawnSync(process.execPath, [MAIN, '0', ':memory:'], {
-  env: { PATH: process.env.PATH, ...env }, encoding: 'utf8', timeout: 20000,
+  env: { PATH: process.env.PATH, ARENA_DONATION_NETWORK: 'regtest', ...env }, encoding: 'utf8', timeout: 20000,
 });
 
 test('half a chain is refused by name before anything starts', () => {

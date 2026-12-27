@@ -53,7 +53,10 @@ function msAt(t) { let ms = Math.floor((t * 50) / 3); while (Number(ticksForMs(B
 const OTHERS = Number(process.env.C0_ENTRIES || 300);   // > 256, the size of copiedRunOf
 const LEN = 40;                                          // each run: 40 one-tick batches
 
-test('kanban #4710 (wf20 c0-outsider-play #2) (gap in #4117): with more than 256 entries in a shared-world round, every stranger\'s 1-byte POST /objection rebuilds every other run', { timeout: 300000 }, async () => {
+test('kanban #4710 (wf20 c0-outsider-play #2) (gap in #4117): with more than 256 entries in a shared-world round, every stranger\'s 1-byte POST /objection rebuilds every other run', { timeout: 300000 }, async (t) => {
+  // THE CLOCK STANDS, AND MOVES ONLY WHERE THE TEST SKIPS IT (kanban #7568). A guess at the CI red, not reproduced: the round's clock ran
+  // on while 301 runs were set up, and past 1,500 ticks (25 s) a mark is refused as behind it
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const a = await serve(openStore(':memory:'), { plugins: [GAME], port: 0, ...opts });
   try {
     const START = BigInt(Math.ceil(testNow() / 1000) * 1000 + 20000);

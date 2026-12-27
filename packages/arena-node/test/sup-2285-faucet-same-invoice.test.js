@@ -12,13 +12,11 @@
 // Invariant: a welcome whose payment is not final is booked pending; a row leaves or stays only on its own payers' final word.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const HASH = 'ab'.repeat(32);
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -52,17 +50,15 @@ if (a.includes('listpayments')) {
 console.log('{}');
 `);
   chmodSync(fake, 0o755);
-  const port = 20000 + Math.floor(Math.random() * 10000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake,
-    FAUCET_PAYERS: `${dir}|127.0.0.1:1,${dir}|127.0.0.1:2`, FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' }, stdio: 'ignore' });
+    FAUCET_PAYERS: `${dir}|127.0.0.1:1,${dir}|127.0.0.1:2`, FAUCET_PAY_WAIT_MS: '800', FAUCET_PAY_SETTLE_MS: '1500', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' });
   const book = () => { try { return JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { return {}; } };
   const rows = () => (book().players || []).map((x) => `${x.account.slice(0, 2)}:${x.pending ? 'pending' : 'booked'}`);
   const A = 'a1'.repeat(32), B = 'b2'.repeat(32);
-  const ask = async (account, invoice, ip) => (await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': ip },
+  const ask = async (account, invoice, ip) => (await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': ip },
     body: JSON.stringify({ kind: 'welcome', account, invoice }) })).json();
   try {
-    for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await sleep(100); } }
     const SAME = `lntb5u1p${'q'.repeat(40)}`;
     const a = await ask(A, SAME, '198.51.100.1');
     spec({ '127.0.0.1:1': { pay: 'fail', state: 'HELD' }, '127.0.0.1:2': { pay: 'timeout', state: 'HELD' } });
@@ -82,5 +78,5 @@ console.log('{}');
     assert.deepEqual(both, ['a1:pending'], `A's welcome in flight is not pending: ${JSON.stringify(both)}`);
     assert.deepEqual(afterSweep, [], 'A\'s FAILED payment leaves no row');
     assert.equal(bAgain.ok, true, `B was never paid (its payment FAILED) yet is refused its welcome: ${bAgain.why}`);
-  } finally { child.kill(); }
+  } finally { child.close(); }
 });

@@ -7,16 +7,15 @@
 // Week 2 when the season file lists it (waiting included) or it came after the cutoff and is still new.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { eventId } from '../src/nostr-relay.js';
 import { FEEDBACK_KIND, HTTP_AUTH_KIND } from '../src/feedback-store.js';
+import { faucetFixture } from './faucet-fixture.js';
 import { readFileSync } from 'node:fs';
 
 const hex = (b) => Buffer.from(b).toString('hex');
@@ -32,27 +31,23 @@ test('#2639 after the Week 1 cutoff a report waits for Week 2, whatever the Week
   writeFileSync(join(dir, 'token'), 'x');
   const chatServer = createServer((req, res) => { req.resume(); req.on('end', () => { res.writeHead(200); res.end('{}'); }); });
   await new Promise((r) => chatServer.listen(0, '127.0.0.1', r));
-  const port = 20000 + Math.floor(Math.random() * 9000), db = join(dir, 'feedback.db'), s2db = join(dir, 'season2.db');
+  const db = join(dir, 'feedback.db'), s2db = join(dir, 'season2.db');
   const startMs = Date.now() + 3600000;
-  const env = (endMs) => ({ ...process.env, FAUCET_PORT: String(port), FAUCET_CHAT_URL: `http://127.0.0.1:${chatServer.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
+  const env = (endMs) => ({ FAUCET_CHAT_URL: `http://127.0.0.1:${chatServer.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
     FAUCET_FEEDBACK_DB: db, FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_BOUNTY_ORIGINS: PRIVATE,
     FAUCET_ADMIN_SHA256: createHash('sha256').update(ADMIN).digest('hex'), FAUCET_BOUNTY_S2_DB: s2db, FAUCET_BOUNTY_S2_BASES: STAGE,
     FAUCET_REWARD_RULES: JSON.stringify({ weeklyBudgetSats: 100000 }), FAUCET_BOUNTY_S2_START: new Date(startMs).toISOString(), FAUCET_BOUNTY_S1_END: new Date(endMs).toISOString() });
-  const base = `http://127.0.0.1:${port}`;
-  const j = (p, o) => fetch(`${base}${p}`, o).then(async (r) => ({ status: r.status, ...(await r.json()) }));
+  const j = (p, o) => fetch(`${faucet.url}${p}`, o).then(async (r) => ({ status: r.status, ...(await r.json()) }));
   const act = (b) => j('/feedback/admin/act', { method: 'POST', headers: { 'content-type': 'application/json', 'x-arena-admin': ADMIN }, body: JSON.stringify(b) });
   const reportOf = (id) => j(`/feedback/admin/report/${id}`, { headers: { 'x-arena-admin': ADMIN } });
-  const up = async () => { for (let i = 0; i < 50; i++) { try { await fetch(`${base}/feedback/paid-log`); return; } catch { await new Promise((r) => setTimeout(r, 100)); } } };
   const report = async (k, words) => { const ev = signed(k, FEEDBACK_KIND, [['t', 'bug']], JSON.stringify({ happened: words }));
     const r = await j('/feedback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ event: ev }) }); assert.equal(r.ok, true, JSON.stringify(r)); return ev.id; };
-  let faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: 'ignore', env: env(Date.now() + 3600000) });
+  let faucet = await faucetFixture(dir, env(Date.now() + 3600000));
   try {
-    await up();
     const before = await report(key(1), 'This report came in while Week 1 was still running, so it is approved in Week 1 as always');
-    faucet.kill(); await new Promise((r) => setTimeout(r, 300));
+    faucet.close();
     const cutoff = Date.now();
-    faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: 'ignore', env: env(cutoff) });
-    await up();
+    faucet = await faucetFixture(dir, env(cutoff));
     await new Promise((r) => setTimeout(r, 20));
     const after = await report(key(2), 'This report came in after the Week 1 cutoff, so it belongs to Week 2 whatever the budget says');
 
@@ -70,7 +65,7 @@ test('#2639 after the Week 1 cutoff a report waits for Week 2, whatever the Week
     assert.doesNotMatch(JSON.stringify([a2, early, r2.moves]), /Week/, 'the admin reads Season, not Week');
     const season = await j('/feedback/admin/season', { headers: { 'x-arena-admin': ADMIN } });
     assert.equal(season.s1EndMs, cutoff);
-  } finally { faucet.kill(); chatServer.close(); }
+  } finally { faucet.close(); chatServer.close(); }
 });
 
 test('#2639 the admin page\'s week of a report: Week 2 when the season file lists it (waiting too) or it came after the cutoff and is new', () => {

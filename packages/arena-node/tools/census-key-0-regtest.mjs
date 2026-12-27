@@ -201,7 +201,7 @@ try {
   ask('a real slash start, node presig and census key, spends the bond into its hold output', JSON.parse(cli('getrawtransaction', startTxid, '1')).confirmations === 1, `${JSON.parse(cli('getrawtransaction', startTxid, '1')).vsize} vB`);
   const keptCensus = (height) => {
     const d = new DatabaseSync(stores[0], { readOnly: true });
-    const row = d.prepare("SELECT body FROM census_kept WHERE key LIKE ?").get(`chain:censuskey:%:${height}:%`);
+    const row = d.prepare("SELECT body FROM census_kept WHERE key LIKE ?").get(`chain:censuskey-held:%:${height}:%`);
     d.close();
     return row ? JSON.parse(row.body) : null;
   };
@@ -224,7 +224,8 @@ try {
   await until('every seat scanned to 600', all, (s) => s.scannedTo >= 600, 180000);
   let after = null;
   for (let t = 0; t < 120 && !after; t++) { after = keptCensus(599); if (!after) await wait(500); }
-  ask('the census at 599 has lost that bond, and nothing names the first key', after && after.entries.length === 4 && !after.namedKeys[first], after ? `${after.entries.length} entries` : 'no census');
+  ask('the census at 599 has lost that bond, and no bond names the first key', after && after.entries.length === 4 && !after.namedKeys[first], after ? `${after.entries.length} entries` : 'no census');
+  ask('its spent hold still names it, for 31 days (kanban #6134)', after && after.heldKeys[first] === 1, JSON.stringify(after && after.heldKeys));
 } catch (e) { wrong += 1; console.error(`#1050 stopped: ${e.message}`); console.error(`#1050 logs in ${dir}`); env.CK_KEEP = '1'; }
 await stopAll();
 console.log(wrong ? `#1050 ${wrong} wrong` : '#1050 all as expected');

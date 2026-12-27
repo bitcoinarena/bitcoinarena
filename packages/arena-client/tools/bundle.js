@@ -356,7 +356,7 @@ out += '         replayLinkFor: replayLinkFor, httpsOfEndpoint: httpsOfEndpoint,
 out += '         askForWinnings: askForWinnings, resendWinnings: resendWinnings, winningsAddressOf: winningsAddressOf,\n';
 out += '         winningsQualify: winningsQualify,\n';
 // A MARKET (§0A.7a): the pick sheet's model, the pick handed to the seats, the outcome checked, the lines
-out += '         marketForRound: marketForRound, pickSheet: pickSheet, submitPick: submitPick, checkAttestation: checkAttestation,\n';
+out += '         marketForRound: marketForRound, pickSheet: pickSheet, submitPick: submitPick, orderPlacedSeats: orderPlacedSeats, checkAttestation: checkAttestation,\n';
 out += '         marketLines: marketLines, bookClaimOf: bookClaimOf, quietOrders: quietOrders, webCryptoEd25519: webCryptoEd25519, pickRecord: pickRecord,\n';
 // A SCALAR MARKET'S VALUE AND A MARKET ON A GAME'S SOURCE RESULT, CHECKED BY THE PAGE (protocols 7 and 6)
 out += '         checkMarketOutcome: checkMarketOutcome, scalarValueLine: scalarValueLine, fetchSeriesTemplate: fetchSeriesTemplate, seriesRoundCheck: seriesRoundCheck, roundOfPick: roundOfPick,\n';

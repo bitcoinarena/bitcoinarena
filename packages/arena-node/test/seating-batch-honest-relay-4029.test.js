@@ -30,7 +30,7 @@ function setup(listOf, { count = 6, initialNow = CLOSE - 5000 } = {}) {
   db.exec('CREATE TABLE rounds (round_id BLOB, contract BLOB)');
   const rounds = [];
   for (let i = 0; i < count; i++) {
-    const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START + BigInt(i) };
+    const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START + BigInt(i), entryCloseMs: START + BigInt(i) + 600000n };
     const bytes = encodeRoundContract(c);
     const rid = roundIdOf(c);
     db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(rid, bytes);

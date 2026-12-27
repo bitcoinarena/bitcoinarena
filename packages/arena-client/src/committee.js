@@ -9,7 +9,7 @@
 //   3. the beacon off the same headers, and the seat's own sortition.
 // The nodes' /committee answers are still read, and only compared: a seat naming another set is named in the answer.
 // Kept per census and committee time: every round of a series shares them, so a series' second join asks nothing new.
-import { verifySeating, seatingBefore } from '../../arena-protocol/src/seating.js';
+import { verifySeating, seatingLater, seatingStanding } from '../../arena-protocol/src/seating.js';
 import { slotsForRole } from '../../arena-protocol/src/sortition.js';
 import { committeeFromChain, absenceFromChain, censusKeyRecordFromEvidence, censusKeyRecordDueFromItem, evidenceNamesCensusKey } from '../../arena-protocol/src/client-committee.js';
 import { dropsAbsent } from '../../arena-protocol/src/presence.js';
@@ -35,7 +35,8 @@ import { bytesUpTo } from './reread.js';   // kanban #2740 reader, moved there f
 // A SEAT'S ANSWER IS READ UP TO A BOUND (kanban #2740, #1489 r6-census-1): GET /census, /committee and /seating were read whole (json, arrayBuffer,
 // text), bounded only by READ_MS - one seat streaming 64 MiB of whitespace made the tab hold all of it before the honest providers were asked
 // (a phone's tab froze; the join never finished). Each is read chunk by chunk up to its cap, the stream cancelled past it (that seat refused).
-const CENSUS_ANSWER_MAX = 4 * 1024 * 1024, COMMITTEE_ANSWER_MAX = 64 * 1024, SEATING_ANSWER_MAX = 256 * 1024;
+const CENSUS_ANSWER_MAX = 4 * 1024 * 1024, COMMITTEE_ANSWER_MAX = 64 * 1024;
+export const SEATING_ANSWER_MAX = 256 * 1024;
 // the reader itself now lives in reread.js, shared with join.js fetchRound (kanban #3848)
 // a test's stand-in answer with no stream and no arrayBuffer is read by its own json()/text()
 const jsonUpTo = async (r, max) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.json === 'function' ? r.json() : JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max))));
@@ -136,21 +137,36 @@ export async function earlyReseatOf({ anchorHex, contract, nodes, fetcher = fetc
   if (!byDigest.size) return null;
   const candidates = [...byDigest.values()].flatMap(({ copies, sigs }) => [...copies.values()].map((r) => ({ r, sigs })));
   const slots = slotsForRole(contract, 'settlement');
-  let cur = base.map((k) => toHex(k)).sort(), scope = 0, taken = null;
-  for (let link = 0; link < RESEATS_KEPT; link++) {
-    let next = null;
-    for (const { r, sigs } of candidates) {
-      if (r.scope !== scope) continue;
-      let seatingOf = cur;
+  // THE NEWEST RESEAT THAT STANDS, AS THE SEATS TAKE IT (kanban #5209, live 2026-12-16 ~21:55Z, RPS table 9fb81bd6: two early reseats of the
+  // one certified seating - H 166740 excluding two members, H 166752 excluding three others - eight seats answered the committee of the H 166752
+  // one, six that of the H 166740 one; this page took the LOWEST H and refused every paid join, "8 seats name other seats"). The seats seat a
+  // table's rounds by the newest reseat they hold (server.js seatedOfRound, early-reseat-seat latest(), ruling #4455 (5)); so does the page now:
+  // every reseat is checked against the seating it replaces (the certified one for scope 0, the reseat at its scope for a later link), in H
+  // order, and of those that stand the one of the highest H is taken.
+  // TWO AT ONE H: the seats keep one (early-reseat-seat.js ranksBefore, kanban #5367) - scope 0 before a link, then the lower base - so the first
+  // that stands at an H in that order is the one; the other is no seating of the table's, and nothing links on it. (An H or scope that is no whole
+  // number is dropped before the sort: it stands nowhere, and it would leave the order to the seat that sent it.)
+  const ranksBefore = (a, b) => (a.scope !== b.scope ? a.scope < b.scope : String(a.base) < String(b.base));
+  const inOrder = candidates.filter(({ r }) => Number.isInteger(r.H) && Number.isInteger(r.scope))
+    .sort((a, b) => a.r.H - b.r.H || (ranksBefore(a.r, b.r) ? -1 : ranksBefore(b.r, a.r) ? 1 : 0));
+  const base0 = base.map((k) => toHex(k)).sort();
+  const reach = new Map();   // H of a reseat that stands -> its settlement seating (sorted hex)
+  let taken = null;
+  for (const { r, sigs } of inOrder) {
+    if (reach.has(r.H)) continue;
+    let seatingOf;
+    if (r.scope === 0) {
+      seatingOf = base0;
       // the first link: the seating the words name may be one a certificate beside them proves (a check-in this page did not take)
       const wordsNodes = Array.isArray(r.words) && r.words[0] && Array.isArray(r.words[0].nodes) ? r.words[0].nodes : null;
-      if (scope === 0 && wordsNodes && wordsNodes.join() !== cur.join()
+      if (wordsNodes && wordsNodes.join() !== base0.join()
         && wordsSeatingProved(r.words, { anchor: anchorHex, seriesId: contract.seriesId, roundIndex: contract.roundIndex, nodesHex: wordsNodes, drawn, slots, verify })) seatingOf = wordsNodes;
-      const v = reseatChecks(r, { anchor: anchorHex, scope, nodes: seatingOf, sigs, verify, slots });
-      if (v.ok && (!next || r.H < next.H)) next = r;
-    }
-    if (!next) break;
-    taken = next; cur = [...next.seated.settlement].sort(); scope = next.H;
+    } else if (reach.has(r.scope)) seatingOf = reach.get(r.scope);
+    else continue;
+    const v = reseatChecks(r, { anchor: anchorHex, scope: r.scope, nodes: seatingOf, sigs, verify, slots });
+    if (!v.ok) continue;
+    reach.set(r.H, [...r.seated.settlement].sort());
+    taken = r;
   }
   return taken;
 }
@@ -688,7 +704,7 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
           if (!found || index > found.index || (index === found.index && seatingReplaces(v.seating.seated, found.seated, got.drawn[role])))
             found = { seated: v.seating.seated, from: u, index };
           { const hk = `${index}|${v.seating.seated.map((k) => toHex(k)).join(',')}`;
-            const e = handed.get(hk) || handed.set(hk, { seated: v.seating.seated, from: u, index, n: 0 }).get(hk); e.n++; }
+            const e = handed.get(hk) || handed.set(hk, { seated: v.seating.seated, cert: v.seating, copies: new Set(), from: u, index, n: 0 }).get(hk); e.n++; e.copies.add(v.seating); }
           continue;
         }
         if (/names another round/.test(String(v.why))) other.push(`${u}: ${v.why}`); else refused.push(`${u}: ${v.why}`);
@@ -697,8 +713,9 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
     // NOT THE FIRST CERTIFICATE THAT CHECKS, THE LATEST (kanban #2537, wf1489 r13 census-1): one member that drove the honest seats on and then
     // signed the seating they left completes it with their old signatures (#1812); the seats refuse it as superseded, and the page took it
     // whenever that member came first in `nodes` - every honest seat then "named another committee" and was called a liar. A seating that comes
-    // before another standing one (#738 order, the seats' own seatingBefore) is dropped from `handed`; two left at one index that are not ordered
-    // and neither replaces the other (#2564) are equivocation: the round is refused, naming the signers they share.
+    // before another standing one (the seats' own rule, seating.js seatingStanding, kanban #6477: the steps, then #738's order) is dropped from
+    // `handed`; two left at one index that are not ordered and neither replaces the other (#2564) are equivocation: the round is refused, naming the
+    // signers they share.
     // ON A TABLE'S ROUND TOO (kanban #4119, audit #1489 r80-census-1): the step ran only for a round of no table, so two colluding seats handing
     // S (signed before T, fewer seated) at a table's index beat the #2595 guard (it acts on a certificate ONE seat hands) and the page derived
     // the committee from S, naming every honest seat. Superseded is judged per index (the table's check-in), so it holds for tables as well.
@@ -709,7 +726,11 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
       // ONLY BY ONE HANDED BY AT LEAST AS MANY SEATS (kanban #4230, audit #4138): a withholder that signed the first seating S late (after the seats
       // certified its replacement R, #1509) and served S alone had R - before S in #738 order, every honest seat's - dropped as superseded, and
       // the page took S, the seats' refused certificate, past the #2595 guard
-      const superseded = all.filter((x) => all.some((y) => y.e.index === x.e.index && seatingBefore(drawnRank, x.hex, y.hex) && y.e.n >= x.e.n));
+      // WHAT A PAGE HOLDS IS EVERY COPY THE SEATS HANDED IT (kanban #6477): a step counts from any of them. A seat's certificate carries every step it holds
+      // to the seating it names, so where the seats that hold the same signatures name one, the page names it too; another copy can only add steps away
+      const standing = (index) => seatingStanding(drawnRank, all.filter((x) => x.e.index === index).flatMap((x) => [...x.e.copies]));
+      const later = (y, x) => (x.e.cert.seen ? y.e.copies.has(standing(x.e.index)) : seatingLater(drawnRank, y.e.cert, x.e.cert));
+      const superseded = all.filter((x) => all.some((y) => y !== x && y.e.index === x.e.index && later(y, x) && y.e.n >= x.e.n));
       for (const x of superseded) {
         (supersededOf[role] || (supersededOf[role] = new Set())).add([...x.hex].sort().join(','));
         handed.delete(x.hk);

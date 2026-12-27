@@ -20,7 +20,7 @@
 // 2026-09-29: the seven blwp-tn4-node units own the guardians; tools/run-testnet4-paid.mjs ARENA_ATTACH=1):
 //     ARENA_CLOSE_AT_END=1         this node closes every round that is over, itself
 //     ARENA_PRICE_FEED=1           this node reads BTC/USD every 5 s and signs the price samples of its nextblock rounds (§11)
-//     ARENA_DONATION_NETWORK       regtest | testnet4: the network's signed test donation set, which the rounds name - and
+//     ARENA_DONATION_NETWORK       REQUIRED: regtest | testnet4 (mainnet from its switch-on): the network's signed test donation set, which the rounds name - and
 //                                 the chain this seat reads, for the network store
 //     ARENA_FEDERATION_INVITE      the federation invite this seat hands out with its network (GET /network)
 //     ARENA_ATTACH_PROOF_DIR       the launcher's headers.bin and bond.json, served on GET /headers and GET /bond,
@@ -45,6 +45,7 @@ import { tipHeaderView } from './tip-view.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
 import { bitcoindRpc, chainSources, blocksOver, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
 import { openArenaIndex, syncArenaIndex, indexServesCensus, displayHash } from './arena-index.js';
+import { spentHoldsOf, startedIn, startsAmong } from './slash-starts.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 import { chainBeacon } from './beacon-source.js';
 import { lightningFromEnv } from './node-start.js';
@@ -77,9 +78,13 @@ import { CensusKeyStore } from './census-key-store.js';
 import { createCensusKeyPoster, createFeeCoin } from './census-key-anchor.js';
 import { censusKeyContract, standingKeysName } from '../../arena-protocol/src/census-key.js';
 import { censusKeyFirstHeight, genesisFor } from '../../arena-protocol/src/genesis.js';
+import { censusHoldsSpent, keysOfHolds } from '../../arena-protocol/src/census-key-held.js';
+import { holdClocksOf } from '../../arena-protocol/src/slash-presig.js';
+import { tweakPoint } from './curve.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { clocksFor } from '../../arena-protocol/src/federation-slash.js';
 import { censusFirstBlock, chainCensusContract } from '../../arena-protocol/src/census.js';
+import { inForceCensusContract } from './in-force-read.js';   // kanban #5939
 import { HOSTING_VERSION, HOSTING_DAY_MS } from '../../arena-protocol/src/hosting-standing.js';
 import { anchorHeight, DUTY_ANCHOR_BACK_MS } from '../../arena-protocol/src/duty.js';
 import { bondsOf } from '../../arena-protocol/src/abandoned-slash.js';
@@ -101,6 +106,9 @@ const seatLog = serviceLog({ env: process.env, tag: 'log' });
 seatLog.tag('log').env(['ARENA_BITCOIND_URL', 'ARENA_BITCOIND_COOKIE', 'ARENA_LNCLI', 'ARENA_LND_DIR', 'ARENA_LND_RPC', 'ARENA_LND_NETWORK', 'ARENA_STAKE_LOCK_BIN',
   'ARENA_FEDERATION_CLIENT_DIR', 'ARENA_FEDIMINTD', 'ARENA_FOUNDING', 'ARENA_APPS', 'ARENA_DONATION_NETWORK', 'ARENA_BIND', 'ARENA_TLS_CERT', 'ARENA_CLOSE_AT_END', 'ARENA_CENSUS_EXPLORERS', 'ARENA_PRICE_FEED'],
   'the settings that decide how this seat starts (chain, Lightning, custody, apps, network, address)');
+
+// EVERY SEAT NAMES ITS NETWORK (kanban #5012), before anything is opened: with none it started, and refused at its first tag, hours in
+if (!process.env.ARENA_DONATION_NETWORK) { console.error('ARENA_DONATION_NETWORK names the network this seat runs on: set it to testnet4 or regtest'); process.exit(2); }
 
 const port = Number(process.argv[2] || 8080);
 // kanban #4854 (prepub H-07): no database named -> one outside the repository, unless an existing ./round.db is kept where it is (db-path.js)
@@ -243,6 +251,9 @@ if (process.env.ARENA_PRICE_FEED === '1') options.priceFeed = true;
 if (process.env.ARENA_PRICE_FEED === '1' || process.env.ARENA_DAY_LEVEL === '1') options.dayLevel = true;
 {
   const net = process.env.ARENA_DONATION_NETWORK;
+  // NO MAINNET SEAT BEFORE THE MAINNET SWITCH-ON (kanban #5364 review): a seat on a test network's database could spend on mainnet for
+  // a saved test vote. The chain and tag plumbing below already takes mainnet; the switch-on takes out this line.
+  if (net === 'mainnet') { console.error('mainnet seats start only after the mainnet switch-on (kanban #5364)'); process.exit(2); }
   if (net && net !== 'regtest' && net !== 'testnet4') { console.error(`ARENA_DONATION_NETWORK is regtest or testnet4, not ${net}`); process.exit(2); }
   // testnet4 also holds the set series 3cfbe516 names, under the old id (PICK B, arena-protocol/src/old-series.js)
   // AND TESTNET4'S SET WITH REAL RECIPIENTS (LNURL-0822, serial 2): for the contracts that name it; a contract names its set
@@ -252,10 +263,12 @@ if (process.env.ARENA_PRICE_FEED === '1' || process.env.ARENA_DAY_LEVEL === '1')
 // ON REGTEST THE KEY SET WHEN ASKED: ARENA_REGTEST_DONATION_SET=keys - a market whose own game set pays keys
 // (the Up/Down test market) settles only beside a protocol set that pays keys too ("never one of each"); every other
 // regtest tool keeps the LNURL set
-// THE CHAIN THIS SEAT READS, as its network's genesis names it (the network store takes no package for another chain)
-if (net) options.chain = net === 'regtest' ? 'bitcoin-regtest' : 'bitcoin-testnet4';
+// THE CHAIN THIS SEAT READS, as its network's genesis names it (the network store takes no package for another chain; serve names
+// the tag switch's network from it, kanban #5364)
+if (net) options.chain = `bitcoin-${net}`;
 if (process.env.ARENA_FEDERATION_INVITE) options.federationInvite = process.env.ARENA_FEDERATION_INVITE.trim();
-if (net) options.donationSets = net === 'regtest' ? (process.env.ARENA_REGTEST_DONATION_SET === 'keys' ? [TEST_DONATION_SET_KEYS_REGTEST] : [TEST_DONATION_SET_REGTEST]) : [TESTNET4_DONATION_SET_KEYS, TESTNET4_DONATION_SET, TEST_DONATION_SET_TESTNET4, TEST_DONATION_SET_TESTNET4_BEFORE_SERIES_GENESIS];
+// mainnet has no test donation set (kanban #5364)
+if (net === 'regtest' || net === 'testnet4') options.donationSets = net === 'regtest' ? (process.env.ARENA_REGTEST_DONATION_SET === 'keys' ? [TEST_DONATION_SET_KEYS_REGTEST] : [TEST_DONATION_SET_REGTEST]) : [TESTNET4_DONATION_SET_KEYS, TESTNET4_DONATION_SET, TEST_DONATION_SET_TESTNET4, TEST_DONATION_SET_TESTNET4_BEFORE_SERIES_GENESIS];
 // ON REGTEST A SET THE TEST SIGNED ITSELF (kanban #1346): ARENA_REGTEST_EXTRA_DONATION_SET=<file of hex body || 64-byte signature> - a set the regtest
 // donation authority signed (a contribution agreement's set), beside the one above; the in-force rule (serial, valid_from) picks between them
 if (net === 'regtest' && process.env.ARENA_REGTEST_EXTRA_DONATION_SET) {
@@ -459,6 +472,23 @@ if (url) {
     }
     return blocksOver(call, from, to, { cache: blocksKept });
   };
+  // THE TRANSACTIONS OF A SLASH START'S SHAPE IN THE BLOCKS `from`..`to` (kanban #6134, slash-starts.js): a seat lists the starts it missed off its own chain, so no peer names one to it.
+  // Out of the index where it serves a census of those heights and holds them under bitcoind's own block at `to`: it keeps every spend of a bond, so this is one query. Else out of whole
+  // blocks, from blocksKept or read into it, resting the minute after a failed block read as every block reader does. Throws where the blocks are not to be had. Its own failed read gives
+  // the other readers no minute of rest: a seat on a pruned node, which fails here at every asking, must not hold its own census reads up by it. And it rests for the very blocks that
+  // failed alone: a read of other blocks, newer ones or fewer of the same, is tried at once.
+  let startsFailed = null;             // { atMs, error, from, to }: this reader's last failed block read
+  const slashStartsIn = async (from, to) => {
+    if (arenaIndex && indexServesCensus(arenaIndex.network, from) && from >= arenaIndex.firstHeight) {
+      const top = arenaIndex.top(), held = top && top.height >= to ? arenaIndex.headerAt(to) : null;
+      const kept = held && String(await call('getblockhash', [to])) === displayHash(held.hash) ? arenaIndex.range(from, to, { check: false }) : null;
+      if (kept && kept.ok) return startsAmong(kept.transactions.filter((t) => t.kinds.includes('spend')));
+    }
+    if (startsFailed && startsFailed.from === from && startsFailed.to === to && Date.now() - startsFailed.atMs < blockRestMs) throw startsFailed.error;
+    if (Date.now() - blocksFailedAtMs < blockRestMs) throw new Error('a block read failed less than a minute ago');
+    const view = await blocksOver(call, from, to, { cache: blocksKept }).catch((error) => { startsFailed = { atMs: Date.now(), error, from, to }; throw error; });
+    return startsAmong(view.blocks.flatMap((b, i) => b.transactions.map((raw) => ({ height: from + i, raw }))));
+  };
   // THE CHAIN'S CENSUS AT A HEIGHT, KEPT ACROSS A RESTART (2026-10-20: "the bonds take a long time to show up, if they show up at all";
   // measured all day: a restarted seat read 2,017 blocks again for every census height it was asked - minutes under load, while its
   // federation records, gateway operators and bonds waited): the census a height gives, kept in this node's store (census_kept, as the
@@ -472,7 +502,8 @@ if (url) {
   // `hold` false (the duty poster, #702): read even within a minute of another failed block read - measured on seat 4 2026-10-26 11:43Z, old
   // rounds' views timing out every few seconds held every census read, so the day's anchor census was never read and the node had no duty
   // order. One census a day, read once and kept; a read that fails is said and asked again at the next pass
-  const chainCensusKept = async (kind, networkIdHex, height, contract, { hold = true, hosting = true } = {}) => {
+  // `also(view)`: what a kind keeps beside its census, read off the same view (kanban #6134: a second read of the window for it would cost what the first did)
+  const chainCensusKept = async (kind, networkIdHex, height, contract, { hold = true, hosting = true, also = null } = {}) => {
     const hash = String(await call('getblockhash', [height]));
     // the first block in the key (kanban #820): a census kept from the old window is not this one
     // AND THE CENSUS KEYS IT READS (kanban #1041 answer 4): a census kept before a key's anchor was read holds that key's bonds out. A key at or below this height is
@@ -492,7 +523,8 @@ if (url) {
         await warmCensusView(viewRead, networkOf(contract.networkId));   // kanban #4063: its blocks read in slices, not in the census's one hold
         return viewRead;
       };
-      const census = await censusWithFreshHashes({ read, derive: (view) => censusOfView(view, contract, { standingKeys, hosting: hosting ? hostingHolder : null }), cache: blocksKept });
+      const derive = (view) => { const c = censusOfView(view, contract, { standingKeys, hosting: hosting ? hostingHolder : null }); return c.ok && also ? { ...c, ...also(view, c) } : c; };
+      const census = await censusWithFreshHashes({ read, derive, cache: blocksKept });
       // A REORG DURING THE READ IS NOT KEPT UNDER THE KEY'S HASH (kanban #1841): the key's hash is read first, the walk takes minutes
       // and reads the top heights last - a chain that moved to another branch meanwhile derived that branch's census, and kept under
       // the old block's hash it was answered for three days once the chain went back to it. The census height is read again, and the
@@ -672,6 +704,17 @@ if (url) {
       censusEntriesAt: async (networkIdHex, height) => {
         const census = await chainRead(networkIdHex, height);
         if (!census.ok) { console.error(`[founding] no census at ${height}: ${census.why}`); return null; }
+        return census.entries;
+      },
+      // THE ROUND CENSUS AT A HEIGHT, FOR THE VERSION IN FORCE THERE (kanban #5939, in-force-read.js): the census a round with that census
+      // height is seated from - the network's depth rule, read at the version every build speaks, no floor of its own - derived as the
+      // roster derives a round's and kept as every chain census is. The one census every rule reads the version in force from; the
+      // chain census above (lowest version, default bond_min per output) counts bonds no round is seated from and decides no version.
+      roundCensusEntriesAt: async (networkIdHex, height) => {
+        const contract = inForceCensusContract({ networkId: fromHex(networkIdHex), height });
+        if (!contract) return null;
+        const census = await chainCensusKept('inforce', networkIdHex, height, contract);
+        if (!census.ok) { console.error(`[in-force] no round census at ${height}: ${census.why}`); return null; }
         return census.entries;
       },
       // WHAT ENDED THE BONDS THAT CENSUS DROPPED (§23A.5, kanban #1054): the same census, its exclusions that name a spend. A federation record reads a guardian's spent bond from it
@@ -927,13 +970,23 @@ if (url) {
         negated: zero.held.negated, shares: new Map(zero.held.shares.map(([x, v]) => [x, BigInt(`0x${v}`)])), commitments: zero.held.commitments.map(fromHex) });
       const blockHashAt = async (height) => { try { return String(await call('getblockhash', [height])); } catch { return null; } };
       const tipHeight = async () => Number(await call('getblockcount'));
+      const clocks = holdClocksOf(networkId);
+      // UNDER A KIND OF ITS OWN: a census an older build kept says nothing of the keys its spent holds name. ONE WALK FOR THE KEYS AND FOR THE STARTS (`heldStarts`, kanban #6134): a
+      // census kept under this kind before it carried the starts has no such field, which slash-starts.js spentHoldsOf reads as not known, never as none
+      const keyCensusRead = (height) => chainCensusKept('censuskey-held', toHexMain(networkId), height, censusKeyContract({ networkId, network: net, height, censusConfirmations }),
+        { hold: false, also: (view, { entries }) => { const spent = censusHoldsSpent(view, { entries, height, network: net, clocks, tweakPoint }); return { heldKeys: keysOfHolds(spent), heldStarts: spent }; } });
       const keyCensusAt = async (height) => {
-        const census = await chainCensusKept('censuskey', toHexMain(networkId), height, censusKeyContract({ networkId, network: net, height, censusConfirmations }), { hold: false });
+        const census = await keyCensusRead(height);
         if (!census.ok) console.error(`[census-key] no census at ${height}: ${census.why}`);
         return census.ok ? census : null;
       };
       const censusEntriesAt = async (height) => { const census = await keyCensusAt(height); return census ? census.entries : null; };
-      const censusNamedAt = async (height) => { const census = await keyCensusAt(height); return census ? census.namedKeys : null; };
+      // THE STARTED BONDS OF THAT CENSUS, ALSO THOSE IT LEFT OUT FOR WHAT THEIR NODES SAY (kanban #6134, slash-starts.js startedIn): the same census, read for the bond
+      const censusStartedAt = async (height) => { const census = await keyCensusAt(height); return census ? startedIn(census) : null; };
+      const censusNamedAt = async (height) => { const census = await keyCensusAt(height); return census ? { ...census.heldKeys, ...census.namedKeys } : null; };
+      // THE SLASHES STILL OPEN AT THAT CENSUS, BY THEIR STARTS (kanban #6134, slash-starts.js spentHoldsOf): what a seat with no row of one finds it by. Those under a census key
+      // that stands alone: a stranger's start under a key of his own is none
+      const censusSpentAt = async (height) => { const census = await keyCensusAt(height); return census ? spentHoldsOf(census, censusKeyScan.standing()) : null; };
       censusKeyScan = createCensusKeyScan({ store: new CensusKeyStore(db), network: net, networkId, firstHeight: here, foundingWindow, censusConfirmations, censusKey0, tipHeight, blockHashAt,
         // THE VIEWS' BLOCKS, AND THEIR MINUTE AFTER A FAILED READ (kanban #925 part 2): the scan takes a block from blocksKept or reads it into it, and reads none
         // within a minute of a failed block read, as every census read holds (blocksFailedAtMs); since regtest's scan starts at block 0 (645f4f62a) it read every
@@ -949,14 +1002,18 @@ if (url) {
       const censusEvidenceAt = async (height) => {
         const name = `${height}:${await blockHashAt(height)}:${standingKeysName(censusKeyScan.standing(), height)}`;
         if (evidenceKept.has(name)) return evidenceKept.get(name);
-        const census = await chainCensusKept('censuskey', toHexMain(networkId), height, censusKeyContract({ networkId, network: net, height, censusConfirmations }), { hold: false });
+        const census = await keyCensusRead(height);
         if (!census.ok) return census;
         const got = censusEvidenceOf(census, await censusBlocks(networkId, height, height));
         if (got.ok) { evidenceKept.set(name, got); if (evidenceKept.size > 8) evidenceKept.delete(evidenceKept.keys().next().value); }
         return got;
       };
-      options.censusKey = { scan: censusKeyScan, network: net, networkId, firstHeight: here, foundingWindow, censusConfirmations, tipHeight, blockHashAt, censusEntriesAt, censusEvidenceAt,
-        rawTxAt: async (height, txid) => fromHex(String(await call('getrawtransaction', [txid, 0, await blockHashAt(height)]))),
+      options.censusKey = { scan: censusKeyScan, network: net, networkId, firstHeight: here, foundingWindow, censusConfirmations, tipHeight, blockHashAt, censusEntriesAt, censusEvidenceAt, startsIn: slashStartsIn,
+        rawTxAt: async (height, txid) => fromHex(String(await call('getrawtransaction', [txid, 0, await blockHashAt(height)]))), censusStartedAt, censusSpentAt,
+        // WHAT EACH INPUT OF A TRANSACTION IN THAT BLOCK SPENT, [{ value, script }] (kanban #6134): the block's own record of it, which a node keeps beside every block it has, so it
+        // needs no transaction index and the spent coin may be of any age. Null for an input the node names no previous output of (Bitcoin Core before 25 names none)
+        prevoutsAt: async (height, txid) => (await call('getrawtransaction', [txid, 2, await blockHashAt(height)])).vin
+          .map((i) => (i.prevout ? { value: BigInt(Math.round(Number(i.prevout.value) * 1e8)), script: fromHex(String(i.prevout.scriptPubKey.hex)) } : null)),
         post: createCensusKeyPoster({ call, walletCall: wallets, env: process.env }), feeCoin: createFeeCoin({ call, walletCall: wallets, env: process.env }), everyMs: Number(process.env.ARENA_CENSUS_KEY_EVERY_MS || 10000) };
     }
   }

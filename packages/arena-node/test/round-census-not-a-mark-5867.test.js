@@ -3,13 +3,13 @@
 // kanban #5867: round_census (kanban #5836) holds a row for every round and names it in a round_id column. The unused-rounds prune took every
 // table with such a column as a mark of use: with the table filled, every round was used and none was pruned, and the sweep read the whole
 // table in one query - a row object for each round a seat holds (966,568 measured on a copy of a seat's store); seats at their heap limit died
-// in that call. Guarded here: round_census marks nothing and is not read by the sweep; an unused round with its census row is pruned and a used
-// one stays; and a marker table without an index on round_id is read row by row - no query of the sweep answers more rows than one page.
+// in that call. Guarded here: round_census marks nothing and is not read by the sweep; an unused round with its census row is pruned (its
+// census row may stay and is never read as live, kanban #5831) and a used one stays; and a marker table without an index on round_id is read row by row - no query of the sweep answers more rows than one page.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { StatementSync } from 'node:sqlite';
 import { openStore } from '../src/store.js';
-import { fillRoundCensusAll } from '../src/round-census.js';
+import { fillRoundCensusAll, roundsOfRoot } from '../src/round-census.js';
 import { pruneUnusedRounds, usedMarkerTables, readUsedRounds, readUsedRoundsSliced, idKey, COMMITTEE_TABLES, ROUND_INDEX_TABLES, USED_PAGE } from '../src/transcript-prune.js';
 
 const id = (n) => { const b = Buffer.alloc(32); b.writeUInt32BE(n, 28); return b; };
@@ -38,16 +38,27 @@ test('round_census is no marker table and no committee table: a round\'s census 
   assert.ok(db.prepare('PRAGMA table_info(round_census)').all().some((c) => c.name === 'round_id'), 'and it names the round in a round_id column');
   assert.ok(!usedMarkerTables(db).includes('round_census'), 'it marks no round used');
   assert.ok(ROUND_INDEX_TABLES.includes('round_census'));
-  assert.ok(!COMMITTEE_TABLES.includes('round_census'), 'its rows stay when their round goes (store.js): the prune deletes none');
+  assert.ok(!COMMITTEE_TABLES.includes('round_census'), 'pruned rows may stay and are filtered on read (round-census.js): the prune deletes none');
 });
 
-test('an unused round with its census row is pruned; a used one stays; the census rows stay', () => {
+test('an unused round with its census row is pruned; a used one stays; a stale census row is never read as live', () => {
   const db = storeWith(3);
   db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(id(50), id(2), Buffer.from([2]));
   const p = pruneUnusedRounds({ db, nowMs: 2000, goesAt: () => 1000 });
   assert.equal(p.deleted, 2, 'the two rounds nobody used go');
   assert.deepEqual(db.prepare('SELECT round_id FROM rounds').all().map((r) => Buffer.from(r.round_id).readUInt32BE(28)), [2], 'the round with an entry stays');
-  assert.equal(db.prepare('SELECT count(*) AS n FROM round_census').get().n, 3, 'round_census keeps its rows');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM round_census').get().n, 3, 'round_census may keep pruned rows (no AFTER DELETE trigger)');
+  // With a spoken protocol version and shared root, roundsOfRoot returns only live round 2 and never pruned rounds 1 or 3.
+  const dbLive = openStore(':memory:');
+  const root = Buffer.alloc(32, 0xaa);
+  const vContract = () => { const b = Buffer.alloc(300, 0); b.writeUInt16BE(40, 1); root.copy(b, 237); return b; };
+  const put = dbLive.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)');
+  for (const n of [1, 2, 3]) put.run(id(n), vContract());
+  assert.equal(fillRoundCensusAll(dbLive), 3);
+  dbLive.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(id(50), id(2), Buffer.from([2]));
+  assert.equal(pruneUnusedRounds({ db: dbLive, nowMs: 2000, goesAt: () => 1000 }).deleted, 2);
+  assert.equal(dbLive.prepare('SELECT count(*) AS n FROM round_census').get().n, 3, 'stale rows remain on disk');
+  assert.deepEqual(roundsOfRoot(dbLive, root.toString('hex')).map((r) => Buffer.from(r.round_id).readUInt32BE(28)), [2], 'roundsOfRoot filters out pruned rows');
 });
 
 test('the sweep\'s used ids hold no round for its census row, in both readers', async () => {

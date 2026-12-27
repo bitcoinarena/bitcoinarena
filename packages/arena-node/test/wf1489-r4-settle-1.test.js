@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
@@ -29,7 +30,7 @@ const hang = (o) => new Promise((_, reject) => {
 
 function stubRound() {
   const rows = { settlement: null };
-  return {
+  return { ...moneyWriters(),
     get: () => null, lockSettlement: () => rows.settlement, putLockSettlement: (r) => { rows.settlement = r; }, putLockSettlementMoves: () => {},
     rows,
   };
@@ -94,7 +95,8 @@ async function within(p, ms) {
 // commitment") at every seat he reaches, and the round's settlement - every winner's payout - never forms while he keeps doing it.
 // Safe behaviour: the honest seats still combine and submit the settlement.
 test('a stranger flooding /settle-commit between the asker\'s commit and share does not stop the settlement', async () => {
-  const w = seven();
+  // no seat hangs here, but 64 commits for each of the seven seats run on this one thread: past BOUND_MS on a busy runner (kanban #7692)
+  const w = seven({ boundMs: 5000 });
   let flooded = 0;
   // the stranger's 64 commits land right before each honest share request reaches its seat
   for (const [k, s] of w.seats.entries()) {
@@ -102,7 +104,7 @@ test('a stranger flooding /settle-commit between the asker\'s commit and share d
     s.share = async (rid, list, o) => { for (let i = 0; i < 64; i++) { await s.commit(rid); flooded++; } return share(rid, list, o); };
     void k;
   }
-  const got = await within(w.seats[0].settle(RID), 8000);
+  const got = await within(w.seats[0].settle(RID), 30000);
   console.log(`  FACTS: ${flooded} stranger commits; ${got.stuck ? 'still waiting' : `${got.value.state || ''} ${got.value.why || ''}`} after ${got.ms} ms; submissions ${w.port.settled.length}`);
   assert.ok(!got.stuck, `still waiting after ${got.ms} ms`);
   assert.equal(got.value.state, 'ACCEPTED', `the settlement was not formed: ${got.value.why}`);

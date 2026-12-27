@@ -4,13 +4,11 @@
 // cannot be read" though LND B was up. The real tools/faucet.mjs against a fake lncli whose first payer refuses every call: B reads and pays.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const HASH = 'cd'.repeat(32);
 
 test('#3893 a refill is read and paid by LND B while LND A is down', async () => {
@@ -28,16 +26,14 @@ console.log('{}');
 `);
   chmodSync(fake, 0o755);
   writeFileSync(join(dir, 'token'), 'tok-3893');
-  const port = 20000 + Math.floor(Math.random() * 10000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_FEEDBACK_DB: join(dir, 'fb.db'), FAUCET_REFILL_TOKEN_FILE: join(dir, 'token'),
-    FAUCET_PAYERS: `${dir}|127.0.0.1:1,${dir}|127.0.0.1:2`, FAUCET_SWEEP_MS: '600000' }, stdio: 'ignore' });
+    FAUCET_PAYERS: `${dir}|127.0.0.1:1,${dir}|127.0.0.1:2`, FAUCET_SWEEP_MS: '600000' });
   try {
-    for (let i = 0; i < 80; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
-    const r = await (await fetch(`http://127.0.0.1:${port}/refill`, { method: 'POST', body: JSON.stringify({ token: 'tok-3893', invoice: `lntb30u1p${'q'.repeat(40)}` }) })).json();
+    const r = await (await fetch(`${child.url}/refill`, { method: 'POST', body: JSON.stringify({ token: 'tok-3893', invoice: `lntb30u1p${'q'.repeat(40)}` }) })).json();
     assert.deepEqual(r, { ok: true, sats: 3000 });
     const calls = readFileSync(join(dir, 'calls.log'), 'utf8');
     assert.match(calls, /127\.0\.0\.1:1 decodepayreq\n127\.0\.0\.1:2 decodepayreq/);
     assert.match(calls, /127\.0\.0\.1:2 payinvoice/);
-  } finally { child.kill(); }
+  } finally { child.close(); }
 });

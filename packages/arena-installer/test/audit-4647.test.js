@@ -18,6 +18,8 @@ import { nodeState } from '../src/state.js';
 import { inviteForGuardians } from '../../arena-node/src/invite.js';
 import { ineligibleWhy, GATEWAY_MINIMUMS } from '../../arena-protocol/src/gateway-seats.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 async function claimWith(members, { outsidePeer = null, initiator } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'wf20-custody-'));

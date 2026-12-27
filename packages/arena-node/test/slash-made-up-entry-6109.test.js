@@ -19,6 +19,7 @@ import { lockActions, CLAIM } from '../../arena-protocol/src/lock-action.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { OFFENCES, REPLAY_CONTRADICTS, AUDIT_CONTRADICTED, TWO_RESULTS, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY, slashDistribution } from '../../arena-protocol/src/slash.js';
 import { SLASH_REMAINDERS } from '../../arena-protocol/src/constants.js';
+import { entriesAsRead } from '../src/slash-held-run.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf } from '../../arena-protocol/src/address-announcement.js';
 import { auditEligible } from '../../arena-protocol/src/auditor.js';
@@ -67,13 +68,14 @@ const cut = src.slice(src.indexOf('  const roundSeatKeys = ('), src.indexOf('  /
 const signer = (answer, { drawn = { game: range(9), settlement: range(9) }, round = contract, stored = () => false, tip = null, capAt = null, spy = {} } = {}) => {
   const urls = new Map(nodeHex.map((k, i) => [k, `http://node${i}`]));
   let also = null;
-  const env = { ...arbiter, settledEntries: (x) => (spy.read = arbiter.settledEntries(x)), slashLosses: (x) => { spy.asked = x; return arbiter.slashLosses(x); }, toHex, fromHex, auditRunFetch, slotsForRole, decodeEntryContract, decodePlayerResult, splitSignedResult, entryFederation, withGoneStakes, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY, AUDIT_CONTRADICTED, refundKeyOf,
+  const env = { ...arbiter, entriesAsRead, settledEntries: (x) => (spy.read = arbiter.settledEntries(x)), slashLosses: (x) => { spy.asked = x; return arbiter.slashLosses(x); }, toHex, fromHex, auditRunFetch, slotsForRole, decodeEntryContract, decodePlayerResult, splitSignedResult, entryFederation, withGoneStakes, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY, AUDIT_CONTRADICTED, refundKeyOf,
     runIdOf: runId, CLAIM_ACTION: CLAIM, urlOfKey: urls, urlOfSeat: (k) => urls.get(k), hosted: new Map(), console: { log: () => {} },
     roster: { committeeFor: (rid, role) => ({ ok: true, drawn: drawn[role].map((i) => ({ pubkey: nodes[i] })), committee: drawn[role].slice(0, 7).map((i) => ({ pubkey: nodes[i] })) }) },
     round: { pubkey: b32(77), get: () => null }, auditEntries: () => [], windowsOf: () => ({ finalAfterMs: FINAL_AFTER }), payoutRuleOfRound: () => ({ ok: true, payoutShares: null }),
     lockActionsOf: lockActions, settlements: { portForFederation: async () => ({ arenaStatus: async (o) => (stored(o) ? { stored: { blocksLeft: 100 } } : {}) }) },
     fetch: async (u) => { const said = answer(Number(/node(\d+)/.exec(u)[1])); return said ? new Response(JSON.stringify({ entries: said.length && also ? [...said, also] : said })) : new Response('', { status: 503 }); } };
-  const lossesFor = new Function(...Object.keys(env), `${cut}\nreturn slashLossesFor;`)(...Object.values(env));
+  const { slashLossesFor: lossesFor, slashLossesOver: over } = new Function(...Object.keys(env), `${cut}\nreturn { slashLossesFor, slashLossesOver };`)(...Object.values(env));
+  spy.over = over;
   return async (held) => {
     also = held.also || null;
     const r = await lossesFor({ contract: round, rid: ROUND, held, tip, capAt });
@@ -470,22 +472,70 @@ test('a search over random rounds: no signer builds another table than the hones
   assert.ok(sum.built > n, `most readings build: ${JSON.stringify(sum)}`);
 });
 
+test('kanban #6134: a closing over the entries a table counted reads the table\'s losses, at every offence; what no seat shows is a wait, and a rule that reads nothing is said apart', async () => {
+  const names = (list) => list.map((e) => ({ entryId: idOf(e), runId: e === LOST ? toHex(runId(body(6, 0, 0))) : runOf(e), finalProven: true }));
+  for (const [name, held] of Object.entries(HELD)) {
+    const spy = {}, rows = [...ROWS, ...(held.also ? [held.also] : [])];
+    await signer(seats(0, 0, null, () => rows), { spy })(held);
+    const over = (entries, more = {}) => spy.over({ contract, rid: ROUND, held, entries, shown: [], settled: true, ...more });
+    const got = await over(names([A, B, C, ...(held.also ? [LOST] : [])]));
+    assert.ok(got.ok, `${name}: ${got.why}`);
+    assert.deepEqual([...got.losses].map(([k, v]) => [k, String(v), toHex(got.entryIds.get(k))]).sort(), honest[name].losses, name);
+    const lacks = await over([...names([A]), { entryId: idOf(entry(9)), runId: null, finalProven: false }]);
+    assert.deepEqual([lacks.ok, lacks.unreadable, /not shown here/.test(lacks.why), lacks.missing], [false, undefined, true, [idOf(entry(9))]], name);
+    assert.deepEqual(got.bytes.map((b) => toHex(b.entryId)).sort(), names([A, B, C, ...(held.also ? [LOST] : [])]).map((e) => e.entryId).sort(), 'the bytes of each entry it read');
+    if (name !== AUDIT_CONTRADICTED) continue;
+    // THE RUN AN AUDIT CONTRADICTS IS READ OFF THE ENTRIES THE CLOSING NAMES, not off a row this seat alone may have: with none of them it cost nobody anything
+    const without = await over(names([A, B]));
+    assert.deepEqual([without.ok, without.losses.size], [true, 0]);
+  }
+  // A SECOND ENTRY OF THE ACCUSED PLAYER, counted in the round: neither a table nor a closing takes it for a harmed player's (kanban #6136)
+  for (const second of [entry(3, 1000n, 1), entry(3, 1000n, 2)]) {
+    const spy = {}, held = HELD[REPLAY_CONTRADICTS], rows = [...ROWS, row(second)];
+    const table = await signer(seats(0, 0, null, () => rows), { spy })(held);
+    const got = await spy.over({ contract, rid: ROUND, held, entries: [...names([A, B, C]), { entryId: idOf(second), runId: null, finalProven: false }], shown: [], settled: true });
+    assert.ok(got.ok, got.why);
+    assert.equal(got.losses.has(toHex(C.playerPubkey)), false);
+    assert.deepEqual([...got.losses].map(([k, v]) => [k, String(v), toHex(got.entryIds.get(k))]).sort(), table.losses);
+  }
+  // NO COUNTED ENTRY AND NOTHING PROVEN: what the rule says of a forfeit over an empty round
+  const spy = {}, held = HELD[FORFEIT_OF_LOST_ENTRY];
+  await signer(seats(0, 0, null, () => ROWS), { spy })(held);
+  const empty = await spy.over({ contract, rid: ROUND, held, entries: [], shown: [], settled: false });
+  assert.deepEqual([empty.ok, empty.unreadable], [false, true], empty.why);
+  assert.deepEqual([...(await spy.over({ contract, rid: ROUND, held: {}, entries: [], shown: [], settled: true })).losses], [], 'an offence nobody lost by');
+});
+
+test('ruling A: an off-table claim\'s losses in a closing are over the entries it names and no other: what a judge\'s own store made of the claim changes nothing', async () => {
+  const names = (list) => list.map((e) => ({ entryId: idOf(e), runId: e === D ? null : runOf(e), finalProven: e !== D })), D = entry(8), key = toHex(refundKeyOf(D.playerPubkey));
+  const spends = [A, B].map((e) => ({ ...claim(e), outputs: [{ kind: 'outgoing', refund_pk: key, claim_pk: key, amount_msat: 1_500_000 }] })), none = new Set();
+  const held = (leftMsat, payees = { nodeKeys: none, donationKeys: none, reserveKeys: none }) => ({ offence: OFF_TABLE_CLAIM, spends, leftMsat, ...(payees ? { payees } : {}) });
+  const spy = {}, rows = [...ROWS, row(D)];
+  await signer(seats(0, 0, null, () => rows), { spy })(HELD[OFF_TABLE_CLAIM]);
+  const read = async (h, entries) => { const got = await spy.over({ contract, rid: ROUND, held: h, entries: names(entries), shown: [], settled: true }); assert.ok(got.ok, got.why); return [...got.losses].map(([k, v]) => [k, String(v)]).sort(); };
+  const said = await read(held(1_500_000n, null), [A, B, C]);
+  assert.ok(said.length > 0);
+  // one judge's store holds D's entry, and to it nothing left the round; another's does not
+  for (const left of [0n, 1_500_000n]) assert.deepEqual(await read(held(left), [A, B, C]), said, `the judge read ${left}`);
+  assert.deepEqual(await read(held(1_500_000n), [A, B, C, D]), await read(held(0n, null), [A, B, C, D]), 'D in the round: the claim paid one of its players');
+});
+
 // ---- A LATER PROOF OF A ROUND (kanban #6136): the arbitration tool's `handle`, after the slash of an earlier proof corrected a run; its chain and judges are stubbed
 // ARBITER_TOOL: the same cases against another copy of the service (the base of a change)
 const service = readFileSync(process.env.ARBITER_TOOL || new URL('../tools/arbiter.mjs', import.meta.url), 'utf8');
 const handling = service.slice(service.indexOf('async function announcedFor('), service.indexOf('// WHERE A SLASH\'S RESERVES MAY GO'));
-/** One proof the tool handles over a bond of `bondSats`, after the slashes in `handled`: { kept (what it records), pays } of the slash it posts, or { why }. */
-const tool = async (answer, held, { round, handled = {}, bondSats, payoutShares = null }) => {
+/** One proof the tool handles against node `accused` over its bond of `bondSats`, after the slashes in `handled`: { kept (what it records), pays } of the slash it posts, or { why }. */
+const tool = async (answer, held, { round, handled = {}, bondSats, payoutShares = null, accused = 0 }) => {
   const census = nodes.slice(0, 9).map((pubkey, i) => ({ pubkey, nodeSigned: false, roles: ['audit'], bondSats: 100_000n, operatorId: `o${i}`, txid: b32(i), vout: 0, advert: { endpoint: `ws://node${i}` } }));
   const audit = held.offence === AUDIT_CONTRADICTED;
   const verdict = { ...held, slashed: true, ...(audit ? { proof: { ...held.proof, contradictedRunId: fromHex(held.contradictedRunId) } } : {}) };
   const env = { ...arbiter, toHex, fromHex, decodeEntryContract, entryIdOf: entryId, runId, decodePlayerResult, splitSignedResult, checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf, parseRoutes, routed,
     decodeFraudProof: () => ({ evidence: null, contract: null, entry: new Uint8Array(0), bundle: null }), fraudProofHash: () => b32(1), decodeRoundContract: () => ({ ...round, censusRoot: b32(4) }), roundIdOf: () => ROUND,
-    readEvidence: () => ({ kind: audit ? 'audit' : held.offence === TWO_RESULTS ? 'double' : 'result', proof: { nodePubkey: nodes[0], roundId: ROUND, entryId: held.proof?.entryId || b32(2), playerPubkey: held.playerPubkey } }),
+    readEvidence: () => ({ kind: audit ? 'audit' : held.offence === TWO_RESULTS ? 'double' : 'result', proof: { nodePubkey: nodes[accused], roundId: ROUND, entryId: held.proof?.entryId || b32(2), playerPubkey: held.playerPubkey } }),
     seats: ['http://configured'], network: 'regtest', env: {}, fetch: null, verifySig: () => false, peerEndpointRefusal: () => null, LOOKBACK: 1, cache: null, keep: () => {}, state: { handled, intents: {} },
     get: async (url) => (url.endsWith('/address-announcements') ? { announcements: [] } : new Uint8Array(1)),
     auditRunFetch: () => async (url) => { const said = answer(Number(/node(\d)/.exec(url)[1])); if (!said) throw new Error('no answer'); return { ok: true, json: async () => ({ entries: said }) }; },
-    censusAt: async () => ({ ok: true, root: b32(4), entries: census, tip: 10, view: { blocks: [], firstHeight: 0 } }), blocksOver: async () => ({ blocks: [], firstHeight: 0 }),
+    censusAt: async () => ({ ok: true, root: b32(4), entries: census, tip: 10, view: { blocks: [], firstHeight: 0 } }), blocksOver: async () => ({ blocks: [], firstHeight: 0 }), headersFrom: async () => ({ headers: [], firstHeight: 0 }), MAX_HEADERS: 1,
     rpc: async () => ({ value: Number(bondSats) / 1e8, scriptPubKey: { hex: '00' }, txid: 'x' }), beaconFromChain: () => ({ ok: true, hash: b32(5) }), committeeSeedFromBeacon: () => ({ ok: true, seed: b32(5) }),
     drawCommittee: () => census, slotsForRole: () => 7, coreForRound: () => null, hostedPlugins: () => [], loadApps: async () => [], windowsOf: () => ({ finalAfterMs: FINAL_AFTER }), auditEligible, auditVrf: null,
     judgeProof: async () => verdict, judgeAuditProof: async () => verdict, judgeDoubleProof: () => verdict, payoutRuleOfRound: () => ({ ok: true, payoutShares }), set: { members: [], k: 0 }, PATH_B_FEE_SATS: 2000n,
@@ -585,7 +635,7 @@ const twoFalseRuns = async (few, proofs, bondSats, rows, round) => {
   const spent = new Set(), paid = {};
   for (let pass = 0; pass < 4; pass++) for (const [k, p] of proofs.entries()) {
     if (handled[k] || spent.has(p.node)) continue;
-    const got = await tool((i) => (i >= 7 ? [] : i < 2 ? [...rows, ...few] : rows), p.held, { round, handled, bondSats, payoutShares: [5000, 3000, 2000] });
+    const got = await tool((i) => (i >= 7 ? [] : i < 2 ? [...rows, ...few] : rows), p.held, { round, handled, bondSats, payoutShares: [5000, 3000, 2000], accused: p.node });
     if (!got.kept) continue;
     handled[String(k)] = got.kept;
     spent.add(p.node);

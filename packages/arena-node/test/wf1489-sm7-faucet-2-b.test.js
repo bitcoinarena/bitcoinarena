@@ -7,14 +7,12 @@
 // The crash is simulated as it leaves the disk: the first part of the image under its hash, before the faucet starts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url));
 const CODE = 'sm7-faucet-2-admin-code';
 
 test('#1489 sm7-faucet-2: a screenshot file cut by a crash mid-write is never written again; its hash serves the cut bytes', async () => {
@@ -25,13 +23,10 @@ test('#1489 sm7-faucet-2: a screenshot file cut by a crash mid-write is never wr
   const h = createHash('sha256').update(png).digest('hex');
   // what a kill inside writeFileSync(<shots>/<h>.png) leaves: the first 64 kB under the image's name
   writeFileSync(join(shots, `${h}.png`), png.subarray(0, 65536));
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const faucet = spawn(process.execPath, [FAUCET], { stdio: 'ignore',
-    env: { ...process.env, FAUCET_PORT: String(port), FAUCET_FEEDBACK_DB: join(dir, 'fb.db'), FAUCET_FEEDBACK_SHOTS: shots, FAUCET_SHOT_FREE_FLOOR_BYTES: '0',
-      FAUCET_BOOK: join(dir, 'book.json'), FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_ADMIN_SHA256: createHash('sha256').update(CODE).digest('hex') } });
-  const base = `http://127.0.0.1:${port}`;
+  const faucet = await faucetFixture(dir, { FAUCET_FEEDBACK_DB: join(dir, 'fb.db'), FAUCET_FEEDBACK_SHOTS: shots, FAUCET_SHOT_FREE_FLOOR_BYTES: '0',
+      FAUCET_BOOK: join(dir, 'book.json'), FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_ADMIN_SHA256: createHash('sha256').update(CODE).digest('hex') });
+  const base = faucet.url;
   try {
-    for (let i = 0; i < 50; i++) { try { await fetch(`${base}/feedback/rewards`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
     // the player (after the restart) uploads the image again: the faucet answers it as kept
     const r = await fetch(`${base}/feedback/screenshot`, { method: 'POST', headers: { 'content-type': 'image/png', 'x-forwarded-for': '10.0.0.8' }, body: png });
     const up = { status: r.status, ...(await r.json()) };
@@ -43,5 +38,5 @@ test('#1489 sm7-faucet-2: a screenshot file cut by a crash mid-write is never wr
     console.log('  FACTS sm7-faucet-2:', JSON.stringify(facts));
     assert.deepEqual(facts.upload, [200, true], 'the upload was not answered as kept');
     assert.equal(facts.servedHashIsTheImage, true, `the upload was answered 200 with hash ${h.slice(0, 16)}, but the file under that hash holds ${onDisk.length} of the image's ${png.length} bytes`);
-  } finally { faucet.kill(); }
+  } finally { faucet.close(); }
 });

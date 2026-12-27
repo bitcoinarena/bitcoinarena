@@ -4,12 +4,16 @@
 // it census_confirmations deep. A reader, the page included, checks one signature over the bond, its advertisement and its census key: no panels, no draw, no census.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { deriveCensus } from '../../arena-protocol/src/census.js';
 import { censusFromEvidence, entryFromEvidence } from '../../arena-protocol/src/client-committee.js';
 import { advertId, decodeAdvert, encodeAdvert, SLASH_PRESIG_BYTES } from '../../arena-protocol/src/advert.js';
-import { bond3OutputKey, bondInternalKey } from '../../arena-protocol/src/bond-script.js';
-import { bondPresigDigest, bondPresigStands, signSlashPresig } from '../../arena-protocol/src/slash-presig.js';
+import { bond3OutputKey, bondInternalKey, bondOutputKey, holdOutputKey, slashStartLeaf } from '../../arena-protocol/src/bond-script.js';
+import { arbitrationCommitment } from '../../arena-protocol/src/arbitration-tx.js';
+import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
+import { fraudProofHash } from '../../arena-protocol/src/slash.js';
+import { bondPresigDigest, bondPresigStands, holdClocksOf, roundPresigPlan, signSlashPresig } from '../../arena-protocol/src/slash-presig.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
@@ -20,6 +24,8 @@ import { chainOf } from '../../arena-protocol/tools/chainview.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { censusEvidenceOf } from '../src/roster.js';
 import { tweakPoint, combine, bondSetFor } from '../src/curve.js';
+import { createSlashRelease } from '../src/slash-release-run.js';
+import { startedIn } from '../src/slash-starts.js';
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const secretOf = (n) => taggedHash('ARENA/test/BondPresig', Uint8Array.from([n]));
@@ -137,4 +143,73 @@ test('a page checks what a seat counts: the evidence carries the update, and a s
   const swapped = entryFromEvidence({ ...ev.entries[0], presig: ev.entries[1].presig }, reader);
   assert.equal(swapped.ok, false);
   assert.match(swapped.why, /not in an update of this bond/);
+});
+
+// ---- EACH BOND KEEPS ITS OWN OWNER KEY, WHATEVER ITS NODE'S NEWEST ADVERTISEMENT NAMES (kanban #6134, #7429) ----
+const STARTED = BONDED + 10, NEWER = 1788700000005n, otherOwner = schnorr.getPublicKey(secretOf(78)), PROOF = Uint8Array.of(7, 7, 1), clocks = holdClocksOf(NETWORK_ID_REGTEST);
+const ownHold = (b) => holdOutputKey({ ownerKey: b.advert.ownerPubkey, censusKey, bondMaturity: b.advert.bondMaturityHeight, panelA: [], panelB: [], ...clocks }, { tweakPoint });
+/** The slash start of a bond: input 0 the bond by its start leaf, output 0 the whole bond in its hold with no panels, then the commitment to the proof; a fee coin of 700 on input 1. */
+const startOf = (b) => serializeSpend({ version: 2, locktime: 0, inputs: [{ txid: b.txid, vout: 0, sequence: 0xfffffffd }, { txid: new Uint8Array(32).fill(0x5f), vout: 0, sequence: 0xfffffffd }],
+  outputs: [{ value: b.bond.value, script: ownHold(b).script }, arbitrationCommitment(fraudProofHash(PROOF), STARTED - 1, new TextEncoder().encode('arena'))],
+  witnesses: [[new Uint8Array(64), new Uint8Array(65), slashStartLeaf(b.advert.nodePubkey, censusKey), new Uint8Array(65)], [new Uint8Array(64)]] });
+/** A second bond of that node, of template 2, signed by it and newer than all it said before: its body decides for every bond of the node, and names no owner key. */
+function secondBondOf(b, more = {}) {
+  const advert = { ...b.advert, bondScriptTemplateVersion: 2, bondMaturityHeight: STARTED + 201, timestamp: NEWER, ...more };
+  delete advert.censusKey; delete advert.ownerPubkey;
+  const node = advert.nodePubkey, internalKey = bondInternalKey({ nodeKey: node, arbitrationKeys: g.arbitrationKeys }, { combine }).internalKey;
+  const { outputKey } = bondOutputKey({ nodeKey: node, arbitrationKeys: g.arbitrationKeys, arbitrationK: g.arbitrationK, bondMaturity: advert.bondMaturityHeight, internalKey }, { tweakPoint, combine });
+  return bondTransaction(advert, { outputKey, value: 60000, signature: schnorr.sign(advertId(advert), secretOf(b.n)), previousTxid: new Uint8Array(32).fill(0x61) });
+}
+/** The census of a chain with that bond, its presig, and `later`: height -> raw transactions. */
+const censusWith = (b, later) => censusOf(chain({ [BONDED]: [b.raw], [BONDED + 1]: [presigUpdate(b)], ...later }));
+/** What a holder of the census key answers when asked to sign that start's fallback, over that census: it reads the start, rebuilds its hold (holdOf), then judges the proof, which this test refuses. */
+async function fallbackAsked(census, b) {
+  const seat = secretOf(120), raw = startOf(b), start = toHex([...parseTransaction(raw).txid].reverse());
+  const run = createSlashRelease({ key: schnorr.getPublicKey(seat), secret: seat, networkId: NETWORK_ID_REGTEST, clocks, db: new DatabaseSync(':memory:'), tweakPoint, tipHeight: async () => CENSUS,
+    entriesAtTip: async () => census.entries, startedAtTip: async () => startedIn(census), rawTx: async (txid) => (txid === start ? raw : null),
+    prevoutsOf: async () => [null, { value: 700n, script: Uint8Array.from([0x51, 0x20, ...new Uint8Array(32).fill(0x73)]) }], txOut: async () => null, unspent: async () => true, spenderOf: async () => null,
+    fetchProof: async () => PROOF, judge: Object.assign(async () => ({ verdict: false, why: 'not judged in this test' }), { read: () => ({ ok: true, kind: 'theft' }) }), panelsOf: () => ({ ok: false }),
+    lossesFor: async () => ({ ok: false }), send: async () => { throw new Error('nothing is sent here'); }, urlOf: (k) => `http://seat-${k}`, fetchFn: async () => ({ ok: false, status: 404, json: async () => ({}), text: async () => '' }) });
+  return run.checkFallback({ start, proof: toHex(PROOF), tableId: '00'.repeat(32) });
+}
+const REBUILT = /^the proof does not hold here: not judged in this test$/;   // what a seat says after it rebuilt the hold; before, "that start pays no hold this seat can rebuild"
+
+test('(a) a node that posts a second bond of template 2 with serving = false after its start: the started bond keeps its own owner key, and its hold is rebuilt', async () => {
+  const b = bondOf(1), census = censusWith(b, { [STARTED]: [startOf(b)], [STARTED + 1]: [secondBondOf(b, { serving: false })] });
+  const started = startedIn(census);
+  assert.deepEqual([census.entries.length, started.length, started[0] && started[0].hold.height], [0, 1, STARTED], 'the node is out of the census, and its started bond is among what the census left out');
+  assert.deepEqual([started[0].advert.serving, started[0].advert.bondScriptTemplateVersion, toHex(started[0].advert.ownerPubkey)], [false, 3, toHex(b.advert.ownerPubkey)], 'the newest body decides what the node says; the lock is the bond\'s own');
+  assert.match((await fallbackAsked(census, b)).why, REBUILT);
+});
+
+test('(b) a node that names another owner key in an update after its start, serving = true: the started bond keeps its own owner key, and its hold is rebuilt', async () => {
+  const b = bondOf(1), census = censusWith(b, { [STARTED]: [startOf(b)], [STARTED + 1]: [update(b, { ...b.advert, ownerPubkey: otherOwner, endpoint: 'ws://elsewhere', timestamp: NEWER }, 0x72)] });
+  assert.deepEqual([census.entries.length, census.entries[0].advert.endpoint, census.entries[0].hold.height], [1, 'ws://elsewhere', STARTED], 'the update is read, and the node stays in the census with its started bond');
+  assert.equal(toHex(census.entries[0].advert.ownerPubkey), toHex(b.advert.ownerPubkey), 'not the key the update names');
+  assert.match((await fallbackAsked(census, b)).why, REBUILT);
+  const named = censusWith(b, { [STARTED]: [startOf(b)] });
+  assert.deepEqual([toHex(census.root), census.entries.map((e) => toHex(e.txid))], [toHex(named.root), named.entries.map((e) => toHex(e.txid))], 'and the census is the one without that update: root, entries and order');
+});
+
+test('(c) a template-3 node whose newest advertisement is a template-2 body: its template-3 bond keeps its owner key, and the round\'s presig plan stands', () => {
+  const b = bondOf(1), census = censusWith(b, { [STARTED + 1]: [secondBondOf(b)] }), mine = census.entries.find((e) => toHex(e.txid) === toHex(b.txid));
+  assert.deepEqual([census.entries.length, mine.advert.bondScriptTemplateVersion, mine.advert.timestamp, toHex(mine.advert.ownerPubkey)], [2, 3, NEWER, toHex(b.advert.ownerPubkey)]);
+  const panel = (from) => Array.from({ length: 5 }, (_, i) => ({ pubkey: schnorr.getPublicKey(secretOf(from + i)) })), panels = { ok: true, panelA: panel(130), panelB: panel(140) };
+  const planned = roundPresigPlan({ entries: census.entries, contract, panels, tweakPoint });
+  assert.equal(planned.ok, true, planned.why);
+  const [asked] = planned.plan.get(toHex(b.advert.nodePubkey));
+  const own = holdOutputKey({ ownerKey: b.advert.ownerPubkey, censusKey, bondMaturity: b.advert.bondMaturityHeight, panelA: panels.panelA.map((p) => p.pubkey), panelB: panels.panelB.map((p) => p.pubkey), ...clocks }, { tweakPoint });
+  assert.deepEqual([planned.plan.size, asked.txid, toHex(asked.hold.script)], [1, toHex(b.txid), toHex(own.script)], 'one bond to presign, into the hold of its own owner key');
+});
+
+test('a page reads the same: an update that names another owner key, and a newer template-2 body, leave a template-3 bond its own owner key in the census a client checks', () => {
+  const b = bondOf(1);
+  for (const [name, later] of [['update', { [STARTED + 1]: [update(b, { ...b.advert, ownerPubkey: otherOwner, timestamp: NEWER }, 0x72)] }], ['template 2', { [STARTED + 1]: [secondBondOf(b)] }]]) {
+    const view = chain({ [BONDED]: [b.raw], [BONDED + 1]: [presigUpdate(b)], ...later }), census = censusOf(view), ev = censusEvidenceOf(census, view);
+    assert.equal(ev.ok, true, `${name}: ${ev.why}`);
+    const read = censusFromEvidence(ev.entries, { contract: { ...contract, censusRoot: census.root }, headers: view.blocks.map((x) => x.header), firstHeight: FIRST, bond: bondSet(), verify });
+    assert.equal(read.ok, true, `${name}: ${read.why}`);
+    const mine = read.entries.find((e) => toHex(e.txid) === toHex(b.txid));
+    assert.deepEqual([toHex(read.root), toHex(mine.advert.ownerPubkey)], [toHex(census.root), toHex(b.advert.ownerPubkey)], name);
+  }
 });

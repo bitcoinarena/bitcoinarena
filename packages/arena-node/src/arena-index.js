@@ -12,7 +12,8 @@
 //            or spends an output the index watches: its raw bytes, its position in the block and its merkle branch
 //   watch    the outputs whose spend matters to a census: each bond candidate's outpoint (census.js bondCandidateOf), and output 0
 //            of a transaction that spends one - a template-3 slash start's hold output, which is still the bond (census.js
-//            holdOfStart) until it is spent in turn
+//            holdOfStart) until it is spent in turn; then the outputs of that spend, one of which may be the slash's escrow, and
+//            where an escrow is spent, what goes back to the same script (census-key-held.js, kanban #6134)
 //
 // WHAT READS IT: viewOf(from, to) is the proven partial view (census.js partialViewOf, step 2), and main.js reads a census from it
 // from the height indexServesCensus names, with ARENA_ARENA_INDEX=1 (step 3); below that height, and with the switch off, a census
@@ -32,12 +33,12 @@
 import { DatabaseSync } from 'node:sqlite';
 import { parseTransaction, blockMerkleRoot } from '../../arena-protocol/src/tx.js';
 import { blockHashOf, previousHashOf, merkleRootOf, merkleBranchOf, provesTransaction, meetsTarget } from '../../arena-protocol/src/chain.js';
-import { CENSUS_WHOLE, partialViewOf } from '../../arena-protocol/src/census.js';
+import { CENSUS_WHOLE, isTaprootOutput, partialViewOf } from '../../arena-protocol/src/census.js';
 import { arenaKindsOf } from '../../arena-protocol/src/arena-kinds.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { blocksOver } from './chain-rpc.js';
 
-export const ARENA_INDEX_SCHEMA = 1;
+export const ARENA_INDEX_SCHEMA = 2;   // 2: the escrow outputs are watched (kanban #6134); an index of schema 1 starts again at its first block
 
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const keyOf = (txid, vout) => `${toHex(txid)}:${vout}`;
@@ -90,7 +91,8 @@ export function openArenaIndex({ db = null, path = ':memory:', network, firstHei
       height INTEGER NOT NULL, position INTEGER NOT NULL, txid BLOB NOT NULL, raw BLOB NOT NULL, kinds TEXT NOT NULL,
       branch BLOB NOT NULL, PRIMARY KEY (height, position));
     CREATE INDEX IF NOT EXISTS arena_index_txs_txid ON arena_index_txs (txid);
-    -- an output whose spend the index keeps: a bond candidate's outpoint ('bond'), or output 0 of a spend of one ('hold');
+    -- an output whose spend the index keeps: a bond candidate's outpoint ('bond'), output 0 of a spend of one ('hold'), or a
+    -- taproot output of a hold's spend, or of an escrow's back to its own script ('escrow');
     -- height is the block that created the row, so a reorg takes it back with the block
     CREATE TABLE IF NOT EXISTS arena_index_watch (
       txid BLOB NOT NULL, vout INTEGER NOT NULL, kind TEXT NOT NULL, height INTEGER NOT NULL, PRIMARY KEY (txid, vout));
@@ -161,21 +163,24 @@ export function openArenaIndex({ db = null, path = ':memory:', network, firstHei
     const watchAdd = [];
     const pending = new Map();         // outputs this block starts watching: a later transaction of the same block may spend one
     const watching = (k) => watched.get(k) || pending.get(k);
+    const watch = (txid, vout, kind) => { const k = keyOf(txid, vout); if (!watching(k)) { pending.set(k, kind); watchAdd.push({ txid, vout, kind }); } };
+    const outputOf = ({ previousTxid, previousVout }) => (txs.find((t) => same(t.tx.txid, previousTxid)) || { tx: parseTransaction(transaction(previousTxid).raw) }).tx.outputs[previousVout];
     txs.forEach(({ raw, tx }, position) => {
       const { kinds, bond } = arenaKindsOf(tx, network);
       let spendsBond = false;
+      const escrows = [];              // the outputs of this transaction that an escrow may be
       for (const input of tx.inputs) {
         const w = watching(keyOf(input.previousTxid, input.previousVout));
         if (!w) continue;
         if (!kinds.includes('spend')) kinds.push('spend');
         if (w === 'bond') spendsBond = true;
+        if (w === 'hold') escrows.push(...tx.outputs.keys());
+        if (w === 'escrow') { const { script } = outputOf(input); escrows.push(...[...tx.outputs.keys()].filter((i) => same(tx.outputs[i].script, script))); }
       }
       if (!kinds.length) return;
-      if (bond) { const k = keyOf(tx.txid, bond.vout); if (!watching(k)) { pending.set(k, 'bond'); watchAdd.push({ txid: tx.txid, vout: bond.vout, kind: 'bond' }); } }
-      if (spendsBond && tx.outputs.length) {
-        const k = keyOf(tx.txid, 0);
-        if (!watching(k)) { pending.set(k, 'hold'); watchAdd.push({ txid: tx.txid, vout: 0, kind: 'hold' }); }
-      }
+      if (bond) watch(tx.txid, bond.vout, 'bond');
+      if (spendsBond && tx.outputs.length) watch(tx.txid, 0, 'hold');
+      for (const i of escrows) if (isTaprootOutput(tx.outputs[i].script)) watch(tx.txid, i, 'escrow');
       kept.push({ position, txid: tx.txid, raw, kinds });
     });
     atomically(() => {

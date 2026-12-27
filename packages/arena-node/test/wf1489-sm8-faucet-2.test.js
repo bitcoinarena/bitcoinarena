@@ -6,13 +6,11 @@
 // the real one - every address, welcome, top-up, refill and unsure row ever booked is gone, and every limit starts from zero.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 
 test('#1489 sm8-faucet-2: a book that cannot be read for a moment is not taken as empty (no second welcome, the book is not overwritten)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-sm8-faucet-2-'));
@@ -32,12 +30,10 @@ console.log('{}');
     players: [{ account: ACCOUNT, kind: 'welcome', ip: '198.51.100.9', sats: 3000, atMs: Date.now() - 600000, hash: 'aa'.repeat(32) },
       ...Array.from({ length: 5 }, (_, i) => ({ account: String(i).repeat(64).slice(0, 64).replace(/[^0-9]/g, '1'), kind: 'welcome', ip: '198.51.100.20', sats: 3000, atMs: Date.now() - 500000, hash: String(i + 1).repeat(64) }))] };
   writeFileSync(BOOK, JSON.stringify(held));
-  const port = 20000 + Math.floor(Math.random() * 10000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: BOOK, FAUCET_PENDING: join(dir, 'pending.txt'),
-    FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_SWEEP_MS: '600000' }, stdio: 'ignore' });
+  const child = await faucetFixture(dir, { FAUCET_BOOK: BOOK, FAUCET_PENDING: join(dir, 'pending.txt'),
+    FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake, FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_SWEEP_MS: '600000' });
   try {
-    for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
-    const ask = async (inv) => (await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.9' },
+    const ask = async (inv) => (await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.9' },
       body: JSON.stringify({ kind: 'welcome', account: ACCOUNT, invoice: inv }) })).json();
     const before = await ask(`lntb30u1p${'a'.repeat(40)}`);   // the book reads: refused, as it must be
     chmodSync(BOOK, 0o000);                                    // one read fails (here: no permission for a moment)
@@ -51,5 +47,5 @@ console.log('{}');
     assert.equal(during.ok, false, `a second welcome was paid to an account that has one, on a book that could not be read: ${JSON.stringify(during)}`);
     assert.equal((after.players || []).length, held.players.length, 'the booked players\' rows were overwritten by an empty book');
     assert.equal((after.paid || []).length, held.paid.length, 'the installer\'s paid addresses were overwritten by an empty book');
-  } finally { try { chmodSync(BOOK, 0o644); } catch { /* */ } child.kill(); }
+  } finally { try { chmodSync(BOOK, 0o644); } catch { /* */ } child.close(); }
 });

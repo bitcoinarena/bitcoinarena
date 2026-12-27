@@ -19,6 +19,9 @@ import { START_DEADLINE_TICKS } from '../../arena-protocol/src/constants.js';
 import { createDayDuty } from '../src/duty-day.js';
 import { dayPlayableAmong } from '../src/duty-poster.js';
 import * as guard from '../src/duty-guard.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const H = 3600000, MIN = 60000, DAY = 20801, T0 = dayStartMs(DAY);   // DAY: 2026-12-14
 const KEYS = [1, 2, 3, 4, 5].map((n) => new Uint8Array(32).fill(n));

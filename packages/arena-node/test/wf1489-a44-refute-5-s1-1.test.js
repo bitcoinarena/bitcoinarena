@@ -6,14 +6,12 @@
 // pushes the held welcome out. The account then asks again with a new invoice and is paid at once; when the held one settles nobody books it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 
@@ -38,14 +36,12 @@ console.log('{}');
   const unsure = [{ account: target, kind: 'welcome', ip: '198.51.100.9', sats: 3000, atMs: now - 7200000, hash: sha(inv1), payers: [0], removedMs: now - 7200000 }];
   for (let i = 0; i < 499; i++) unsure.push({ account: i.toString(16).padStart(64, '0'), kind: 'welcome', ip: `203.0.113.${1 + (i % 3)}`, sats: 3000, atMs: now - 7200000, hash: sha(`flood${i}`), payers: [0], removedMs: now - 7200000 });
   writeFileSync(join(dir, 'book.json'), JSON.stringify({ paid: [], players: [], unsure }));
-  const port = 20000 + Math.floor(Math.random() * 10000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake,
-    FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_PAY_WAIT_MS: '600', FAUCET_PAY_SETTLE_MS: '600', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' }, stdio: 'ignore' });
-  const ask = (account, invoice, ip) => fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': ip },
+    FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_PAY_WAIT_MS: '600', FAUCET_PAY_SETTLE_MS: '600', FAUCET_PAY_POLL_MS: '200', FAUCET_SWEEP_MS: '300' });
+  const ask = (account, invoice, ip) => fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': ip },
     body: JSON.stringify({ kind: 'welcome', account, invoice }) }).then((r) => r.json());
   try {
-    for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await sleep(100); } }
     const before = await ask(target, inv2, '198.51.100.10');   // the fix: refused while the first is unsure
     const flood = await ask('ee'.repeat(32), invFlood, '203.0.113.50');   // the 501st unsure row
     const book = JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8'));
@@ -57,5 +53,5 @@ console.log('{}');
     assert.equal(before.ok, false, 'the fix refuses a welcome while the first is unsure');
     assert.ok(targetStillUnsure, 'the held welcome was pushed out of `unsure` by other accounts\' rows');
     assert.equal(second.ok, false, 'a second welcome was paid while the first is still in flight');
-  } finally { child.kill('SIGKILL'); }
+  } finally { child.close(); }
 });

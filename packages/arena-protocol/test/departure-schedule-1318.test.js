@@ -39,6 +39,8 @@ test('#1318 gone or spent at or after the maturity: DEPARTED, no slash; a block 
 // ---- the owner page warns a season ahead, and names where the seat ends; founding takes no bond that leaves inside its first season ----
 import { bondLapseOf } from '../src/federation-slash.js';
 import { drawGuardians } from '../src/guardian-founding.js';
+import { setTagNetwork } from '../src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 test('#1318 the lapse is warned a season ahead (never less than drain_blocks), and the seat ends at the latest maturity', () => {
   const outputs = [{ bondSats: 60000n, maturity: 200000 }, { bondSats: 60000n, maturity: 190000 }];

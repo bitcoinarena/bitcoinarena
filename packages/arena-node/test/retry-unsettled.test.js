@@ -3,6 +3,7 @@
 // A CLOSED LOCK ROUND NOBODY SETTLED IS ASKED AGAIN (kanban #803). Measured on testnet4 2026-11-01: three paid rounds, all FINAL, every
 // committee seat building the same bytes, stood at NONE because the asker's one settle at the close had met two seats still reading the
 // book, and no path reached them again.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -49,7 +50,7 @@ function seat({ rounds, committee = true, seats = 1, place = 0, mine = true, ans
   const me = new Uint8Array(33).fill(2);
   const asked = [];
   let clock = NOW;
-  const s = new LockSettlement({ pubkey: me, signerNodes: () => [committee ? me : new Uint8Array(33).fill(3), ...Array.from({ length: seats - 1 }, (_, i) => new Uint8Array(33).fill(10 + i))], closedLockRoundsUnsettled: () => rounds }, { now: () => clock, port: {} });
+  const s = new LockSettlement({ ...moneyWriters(), pubkey: me, signerNodes: () => [committee ? me : new Uint8Array(33).fill(3), ...Array.from({ length: seats - 1 }, (_, i) => new Uint8Array(33).fill(10 + i))], closedLockRoundsUnsettled: () => rounds }, { now: () => clock, port: {} });
   s.turn = async () => ({ mine, place });
   s.settle = async (r) => { asked.push(toHex(r)); return answer(r); };
   return { s, asked, tick: (ms) => { clock += ms; } };

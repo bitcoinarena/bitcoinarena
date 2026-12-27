@@ -85,10 +85,10 @@ export function createSlashStarter({ asker = null, key, network, db, store, thre
     return { ok: true, digest: c.digest, publicKey: entry.advert.censusKey };
   }
   // ONE SIGNER FOR EVERY ASK OF THIS NODE'S SHARES: a start here, a fallback (slash-release-run.js checkFallback) by its `kind`
-  // THE ROSTER A SIGNING SET IS READ AGAINST (kanban #1155): the record this node's keygen kept, or for key 0, kept without one, the chain's word on that key
-  const rosterOf = (publicKey, held) => rosterOfRecord(publicKey, held) || (held.record && held.record.length ? null : { total: totalOf(toHex(publicKey)), threshold: thresholdOf(toHex(publicKey)) });
+  // THE ROSTER A SIGNING SET IS READ AGAINST (kanban #1155): the record this node's keygen kept, or for key 0's first shares, kept without one, genesis' word, which the chain says at height 0
+  const rosterOf = (publicKey, held) => rosterOfRecord(publicKey, held) || (held.record && held.record.length ? null : { total: totalOf(toHex(publicKey), 0), threshold: thresholdOf(toHex(publicKey), 0) });
   // A SIGNED ASK COUNTS FOR ITS CENSUS NODE (kanban #1386, audit 2 #1204 RES-7): an unsigned one shares a small pool and gives way first
-  const signer = createCensusSigner({ key, held: (publicKey) => store.held(publicKey), rosterOf,
+  const signer = createCensusSigner({ key, held: (publicKey, epoch) => store.held(publicKey, epoch), rosterOf,
     isAsker: async (nodeHex) => ((await entriesAtTip()) || []).some((e) => toHex(e.pubkey) === String(nodeHex).toLowerCase()),
     check: (request) => (request && request.kind && request.kind !== 'start' ? (checkOther ? checkOther(request) : { ok: false, why: `this seat signs no ${request.kind} yet` }) : check(request)) });
 

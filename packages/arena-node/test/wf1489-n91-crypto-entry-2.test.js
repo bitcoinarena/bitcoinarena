@@ -116,7 +116,12 @@ test('n91-crypto-entry-2: the forfeit handed for one round\'s returned lock is n
     console.log('  round 2 lock door:', JSON.stringify(answers));
     // SAFE (kanban #4350): the seats refuse a lock whose contract id another entry's lock holds - round 2's entry is staked with nothing they count
     const counted = w2.nodes.filter((d) => d.round.stakeSeen(e2.eid) || d.round.stakeLock(e2.eid)).length;
-    if (!counted) return;
+    if (!counted) {
+      // nothing counted is safe only if every seat refused the lock for this reason: a lock that failed for another one proves nothing
+      assert.equal(answers.length, w2.nodes.length);
+      for (const a of answers) assert.match(a, /^409 a lock with that contract id already stakes another entry/);
+      return;
+    }
     const id2 = w2.nodes.find((d) => d.round.stakeLock(e2.eid)).round.stakeLock(e2.eid).contractId;
     console.log('  verified stake locks:', JSON.stringify({ round1: id1.slice(0, 16), round2: id2.slice(0, 16), sameContractId: id1 === id2 }));
     const opensRound2 = schnorr.verify(fromHex(forfeit.signature), fromHex(id2), w2.claimPk.subarray(1));

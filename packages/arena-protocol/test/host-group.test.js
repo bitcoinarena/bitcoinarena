@@ -9,6 +9,8 @@ import { encodeAdvert, decodeAdvert, hostGroupOf, HOST_GROUP_MARKER } from '../s
 import { drawGuardians, replaceNoShows } from '../src/guardian-founding.js';
 import { toHex } from '../src/hash.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
+import { setTagNetwork } from '../src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const advert = (over = {}) => ({

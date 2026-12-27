@@ -85,17 +85,15 @@ export function setAsideOldPocketTickets(db) {
  */
 export function durably(db, fn) {
   if (!db || typeof db.exec !== 'function' || db.isTransaction === true) return fn();
-  let was = null;
-  try { const r = db.prepare('PRAGMA synchronous').get(); was = r ? Number(Object.values(r)[0]) : null; } catch { was = null; }
+  const level = () => { try { const r = db.prepare('PRAGMA synchronous').get(); return r ? Number(Object.values(r)[0]) : null; } catch { return null; } };
+  const was = level();
   if (was !== null && was >= 2) return fn();
-  // FAIL CLOSED (review of kanban #4948): a write-ahead record that cannot be made FULL is not written at NORMAL in its place
+  // FAIL CLOSED (review of kanban #4948, #5137): a write-ahead record that cannot be made FULL is not written at NORMAL in its place,
+  // and a level that cannot be read counts as not FULL
   db.exec('PRAGMA synchronous = FULL');
-  if (was !== null) {
-    let now = null;
-    try { const r = db.prepare('PRAGMA synchronous').get(); now = r ? Number(Object.values(r)[0]) : null; } catch { now = null; }
-    if (now === null || now < 2) throw new Error('durably: synchronous = FULL did not take effect, so the write-ahead record is not written');
-  }
-  try { return fn(); } finally { try { db.exec(`PRAGMA synchronous = ${was === null ? 1 : was}`); } catch { /* left at FULL: safe, and the next open sets it again */ } }
+  const now = level();
+  if (now === null || now < 2) throw new Error('durably: synchronous = FULL did not take effect, so the write-ahead record is not written');
+  try { return fn(); } finally { if (was !== null) { try { db.exec(`PRAGMA synchronous = ${was}`); } catch { /* left at FULL: safe, and the next open sets it again */ } } }
 }
 
 /**
@@ -2069,18 +2067,32 @@ export function openStore(path = ':memory:') {
   // AND A REVEAL'S SESSION-KEY SIGNATURE (kanban #4381, ruling #4439 (a), version 40): a row from before (or of an earlier round) holds none
   if (!db.prepare('PRAGMA table_info(head_to_head_reveals)').all().some((c) => c.name === 'proof'))
     db.exec('ALTER TABLE head_to_head_reveals ADD COLUMN proof BLOB');
-  // A ROUND'S CENSUS ROOT, READ ONCE (kanban #5836): the stall book's first census posting decoded every stored contract on the event loop to
-  // find the rounds naming one root (7.3-8.7 s at a seat's 926k rounds). Each round's root, census height (u32 BE) and version (u16 BE), as
-  // its contract's bytes hold them, are kept here by the rounds table's rowid `n`: written when the round is (round.js), and for the rounds
-  // from before by round-census.js in steps after start. Separate tables, not a column on rounds: CREATE INDEX on a new rounds column reads
-  // the whole rounds table at start (#5530: start must stay fast); these start empty. A row stays when its round is deleted, and a later round
-  // given the same rowid is not indexed - as the book's in-memory index before (#5537). round_census_fill.done_to: every rounds rowid up to it
-  // has its row.
+  // A ROUND'S CENSUS ROOT, READ ONCE (kanban #5836, #5831): the stall book's first census posting decoded every stored contract on the event
+  // loop to find the rounds naming one root (7.3-8.7 s at a seat's 926k rounds). Each round's root, census height (u32 BE) and version
+  // (u16 BE), as its contract's bytes hold them, are kept here by the rounds table's rowid `n`: written when the round is (round.js), and for
+  // the rounds from before by round-census.js in steps after start. Separate tables, not a column on rounds: CREATE INDEX on a new rounds
+  // column reads the whole rounds table at start (#5530: start must stay fast); these start empty. Pruned rows may stay in round_census (no
+  // AFTER DELETE trigger, so prune stays fast); readers join rounds by rowid and round_id (round-census.js), and triggers keep round_census in
+  // step when a round is updated or inserted at a rowid <= done_to (reused after a prune). round_census_fill.done_to: every rounds rowid up to
+  // it has its row.
   db.exec(`
     CREATE TABLE IF NOT EXISTS round_census (root BLOB NOT NULL, n INTEGER NOT NULL, round_id BLOB NOT NULL, height BLOB, version BLOB,
       PRIMARY KEY (root, n)) WITHOUT ROWID;
     CREATE UNIQUE INDEX IF NOT EXISTS round_census_by_n ON round_census (n);
     CREATE TABLE IF NOT EXISTS round_census_fill (k INTEGER PRIMARY KEY CHECK (k = 0), done_to INTEGER NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS round_census_update AFTER UPDATE OF contract ON rounds
+      WHEN substr(OLD.contract, 238, 32) IS NOT substr(NEW.contract, 238, 32) OR substr(OLD.contract, 230, 4) IS NOT substr(NEW.contract, 230, 4)
+        OR substr(OLD.contract, 2, 2) IS NOT substr(NEW.contract, 2, 2) BEGIN
+      DELETE FROM round_census WHERE n = OLD.rowid;
+      INSERT INTO round_census (root, n, round_id, height, version)
+        VALUES (substr(NEW.contract, 238, 32), NEW.rowid, NEW.round_id, substr(NEW.contract, 230, 4), substr(NEW.contract, 2, 2));
+    END;
+    CREATE TRIGGER IF NOT EXISTS round_census_insert AFTER INSERT ON rounds
+      WHEN NEW.rowid <= (SELECT done_to FROM round_census_fill WHERE k = 0) BEGIN
+      DELETE FROM round_census WHERE n = NEW.rowid;
+      INSERT INTO round_census (root, n, round_id, height, version)
+        VALUES (substr(NEW.contract, 238, 32), NEW.rowid, NEW.round_id, substr(NEW.contract, 230, 4), substr(NEW.contract, 2, 2));
+    END;
   `);
   return db;
 }

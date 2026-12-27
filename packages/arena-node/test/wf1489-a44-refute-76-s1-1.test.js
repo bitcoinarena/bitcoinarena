@@ -6,16 +6,15 @@
 // reads NONE as failed, the link opens again and the holder is paid a second time from the new wallet. A reward is paid at most once.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync, mkdirSync } from 'node:fs';
 const fs_mk = (d) => { mkdirSync(join(d, 'old'), { recursive: true }); mkdirSync(join(d, 'new'), { recursive: true }); };
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { eventId } from '../src/nostr-relay.js';
 import { FEEDBACK_KIND } from '../src/feedback-store.js';
+import { faucetFixture } from './faucet-fixture.js';
 
 const hex = (b) => Buffer.from(b).toString('hex');
 const key = (n) => { const secret = new Uint8Array(32).fill(n); return { secret, pubkey: hex(schnorr.getPublicKey(secret)) }; };
@@ -50,30 +49,22 @@ process.exit(1);
   fs_mk(dir);
   chmodSync(lncli, 0o755);
   // the restart comes 200 s later (the faucet's own clock), and settle's minute timer is shortened so the test needs no real minutes
-  const clock = join(dir, 'clock.mjs');
-  writeFileSync(clock, `const off = Number(process.env.T_CLOCK_OFFSET_MS || 0); const real = Date.now; Date.now = () => real() + off;
-const si = globalThis.setInterval; globalThis.setInterval = (fn, ms, ...a) => si(fn, ms === 60000 ? 300 : ms, ...a);
-`);
   writeFileSync(join(dir, 'token'), 'x');
   const chat = createServer((req, res) => { req.resume(); req.on('end', () => { res.writeHead(200); res.end('{}'); }); });
   await new Promise((r) => chat.listen(0, '127.0.0.1', r));
   const db = join(dir, 'feedback.db');
-  const start = (network, offsetMs, wallet) => {
-    const port = 20000 + Math.floor(Math.random() * 9000);
-    const p = spawn(process.execPath, ['--import', clock, fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, T_CLOCK_OFFSET_MS: String(offsetMs), FAUCET_PORT: String(port), FAUCET_CHAT_URL: `http://127.0.0.1:${chat.address().port}`, FAUCET_CHAT_CHANNEL: '6',
+  const start = async (network, offsetMs, wallet) => {
+    const p = await faucetFixture(dir, { FAUCET_CHAT_URL: `http://127.0.0.1:${chat.address().port}`, FAUCET_CHAT_CHANNEL: '6',
         FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'), FAUCET_FEEDBACK_DB: db, FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOOK: join(dir, 'book.json'),
         FAUCET_LNCLI: lncli, FAUCET_BOUNTY_PAYER: `${join(dir, wallet)}|127.0.0.1:1`, FAUCET_PUBLIC_BASE: 'https://testnet.example/api/faucet', FAUCET_BOUNTY_ORIGINS: PRIVATE,
-        FAUCET_BOUNTY_NETWORK: network } });
-    let log = ''; p.stdout.on('data', (c) => { log += c; }); p.stderr.on('data', (c) => { log += c; });
-    return { p, base: `http://127.0.0.1:${port}`, log: () => log };
+        FAUCET_BOUNTY_NETWORK: network }, { now: () => Date.now() + offsetMs, timers: { setInterval: (fn, ms) => setInterval(fn, ms === 60000 ? 300 : ms), setTimeout, clearInterval } });
+    return { p, base: p.url };
   };
-  const up = async (f) => { for (let i = 0; i < 80; i++) { try { await fetch(`${f.base}/feedback/rewards`); return; } catch { await sleep(100); } } throw new Error(`faucet did not start: ${f.log()}`); };
-  const stop = async (f) => { f.p.kill('SIGKILL'); await new Promise((r) => (f.p.exitCode !== null ? r() : f.p.once('exit', r))); };
+  const stop = async (f) => { f.p.close(); };
   let f = null;
   try {
     // RUN 1, mainnet, old wallet: a report, approved, its link made, the holder's wallet calls back - in flight
-    f = start('mainnet', 0, 'old'); await up(f);
+    f = await start('mainnet', 0, 'old');
     const alice = key(3);
     const ev = signed(alice, FEEDBACK_KIND, [['t', 'bug']], JSON.stringify({ happened: 'The deposit button stays grey after the wallet shows a full balance of sats' }));
     await (await fetch(`${f.base}/feedback`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ event: ev }) })).json();
@@ -86,7 +77,7 @@ const si = globalThis.setInterval; globalThis.setInterval = (fn, ms, ...a) => si
     admin = openFeedbackStore(db); const afterRun1 = admin.reward(k1).state; admin.close();
     await stop(f);
     // RUN 2, mainnet, 200 s later, the bounty wallet replaced: settle reads the paying reward from the new wallet
-    f = start('mainnet', 200000, 'new'); await up(f);
+    f = await start('mainnet', 200000, 'new');
     await sleep(2500);
     admin = openFeedbackStore(db); const afterSettle = admin.reward(k1).state; admin.close();
     const second = await (await fetch(`${f.base}/lnurlw/${k1}/callback?k1=${k1}&pr=lnbc2000x1${'b'.repeat(40)}`)).json();

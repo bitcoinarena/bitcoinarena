@@ -258,11 +258,7 @@ test('a census that is not a chain is read once more with the kept hashes droppe
   reads = 0;
   const other = await censusWithFreshHashes({ read: async () => { reads++; return {}; }, derive: () => ({ ok: false, why: 'no bond' }), cache });
   assert.deepEqual([other.ok, reads], [false, 1]);
-  // and the seat's chain census uses it
-  const main = (await import('node:fs')).readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  // the census keys it reads ride along since e2c28a68c (kanban #972): the same derivation, read once more the same way
-  // since #3982 (1bf69c9b0, protocol 41) the census also carries the hosting standing holder
-  assert.match(main, /censusWithFreshHashes\(\{ read, derive: \(view\) => censusOfView\(view, contract, \{ standingKeys(?:, hosting: [^}]+)? \}\), cache: blocksKept \}\)/);
+  // that the seat's own chain census is read this way: wf1489-sm3-census-1.test.js
 });
 
 // A ROUND'S VIEW FROM A KEPT HASH OF A BRANCH THE CHAIN LEFT (kanban #576, measured 2026-10-21 ~22:00Z on node-15: every round's view

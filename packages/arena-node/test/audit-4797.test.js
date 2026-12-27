@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { serve } from '../src/server.js';
 import { openStore } from '../src/store.js';
+import { META_ANSWER_MAX } from '../src/core-sandbox.js';
 import { coreTreeHashHex } from '../src/core-hash.js';
 import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, ORIENTATION, LIVE_COUNT, DUTY_KIND } from '../../arena-protocol/src/manifest.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
@@ -77,16 +78,20 @@ function dayContract() {
   return c;
 }
 
-test('kanban #4797: a day game\'s levelSeed answer is bounded before the seat parses it: one GET /day-board does not hold the seat\'s thread', { timeout: 400000 }, async () => {
+test('kanban #4797: a day game\'s levelSeed answer is bounded before the seat parses it: one GET /day-board does not hold the seat\'s thread', { timeout: 400000 }, async (t) => {
+  // WHAT COSTS IS COUNTED, NOT TIMED (kanban #7568): a core's answer is parsed on this thread with a reviver, a call per value (core-sandbox.js revive)
+  const parse = JSON.parse;
+  let longest = 0, levelsRead = 0;
+  JSON.parse = (s, ...more) => { if (typeof more[0] === 'function') longest = Math.max(longest, String(s).length); return parse(s, ...more); };
+  t.after(() => { JSON.parse = parse; });
   const seat = await serve(openStore(':memory:'), { port: 0, plugins: [registration] });
-  let timer = null;
   try {
     const r = seat.round;
     assert.ok(r.plugins.get(toHex(gameIdOf(manifest))), 'the author\'s day game is hosted (it loads and answers meta in its sandbox)');
     let now = Number(DAY0 + 700000n);
     r.now = () => now;
     // THE DAY'S LEVEL IS HELD (what a stood committee certificate gives; dayLevels.levelHeld's answer shape)
-    seat.dayLevels.levelHeld = () => ({ levelHash: 'ab'.repeat(32), dayStartS: Number(DAY0 / 1000n) - 86400, candles: [[Number(DAY0 / 1000n) - 86400, 9100000, 9200000, 9000000, 9150000]] });
+    seat.dayLevels.levelHeld = () => (levelsRead++, { levelHash: 'ab'.repeat(32), dayStartS: Number(DAY0 / 1000n) - 86400, candles: [[Number(DAY0 / 1000n) - 86400, 9100000, 9200000, 9000000, 9150000]] });
     const c = dayContract(), rid = r.open(c);
     r.dayGate = () => ({ ok: true });
     // the author (or anybody) plays one entry and sends one batch: the seat now holds ticks of a run
@@ -104,25 +109,22 @@ test('kanban #4797: a day game\'s levelSeed answer is bounded before the seat pa
     const { body: bb, signature } = splitSignedBatch(signedBatchOf(ref, (m) => ed25519.sign(m, session)));
     r.batch(bb, signature);
 
-    // A STRANGER'S GET /day-board, while the seat's event loop is watched
-    let last = Date.now(), held = 0;
-    timer = setInterval(() => { const t = Date.now(); held = Math.max(held, t - last); last = t; }, 20);
-    const t0 = Date.now();
-    const res = await fetch(`http://127.0.0.1:${seat.port}/day-board?round=${toHex(rid)}`, { signal: AbortSignal.timeout(300000) });
-    const took = Date.now() - t0;
-    const board = await res.json().catch(() => null);
-    clearInterval(timer); timer = null;
-    console.log('  FACTS:', JSON.stringify({ status: res.status, tookMs: took, eventLoopHeldMs: held, level: board && board.level, run: board && board.runs && board.runs[0] }));
-    // and again once the 5 s 'no level' keep has passed: every stranger GET 5 s apart costs the seat the same
-    await new Promise((ok) => setTimeout(ok, 5200));
-    let last2 = Date.now(), held2 = 0;
-    timer = setInterval(() => { const t = Date.now(); held2 = Math.max(held2, t - last2); last2 = t; }, 20);
-    await (await fetch(`http://127.0.0.1:${seat.port}/day-board?round=${toHex(rid)}`)).text();
-    clearInterval(timer); timer = null;
-    console.log('  FACTS (second GET 5.2 s later):', JSON.stringify({ eventLoopHeldMs: held2 }));
-    assert.ok(held < 200 && held2 < 200, `GET /day-board held the seat's own thread ${held} ms and ${held2} ms: the core's levelSeed answer (4 MB, ~2 M values) was revived there with no cap`);
+    // A STRANGER'S GET /day-board, and again once the seat may ask the core anew (a refused level seed is kept a minute)
+    const board = async () => {
+      const before = levelsRead;
+      const res = await fetch(`http://127.0.0.1:${seat.port}/day-board?round=${toHex(rid)}`, { signal: AbortSignal.timeout(300000) });
+      return { status: res.status, why: (await res.text()).slice(0, 80), levelsRead: levelsRead - before };
+    };
+    const first = await board();
+    const realNow = Date.now;
+    t.after(() => { Date.now = realNow; });
+    Date.now = () => realNow() + 61000;
+    const second = await board();
+    console.log('  FACTS:', JSON.stringify({ first, second, levelsRead, longest }));
+    assert.ok(second.levelsRead > 0, 'the second GET had the core asked for its level seed again');
+    assert.ok(longest > 0, 'the core answers the seat\'s thread parses are counted');
+    assert.ok(longest <= META_ANSWER_MAX, `the seat's own thread parsed a core answer of ${longest} characters: the levelSeed answer (4 MB, ~2 M values) was revived there with no cap`);
   } finally {
-    if (timer) clearInterval(timer);
     await seat.close();
   }
 });

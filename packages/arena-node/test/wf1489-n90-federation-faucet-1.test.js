@@ -10,13 +10,11 @@
 // Safe behaviour: once payments to one destination hang in flight, the faucet stops sending it more (or caps payments in flight).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { faucetFixture } from './faucet-fixture.js';
 
-const FAUCET = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet.mjs');
 
 test('n90-1: a stranger\'s node that holds every HTLC is paid again and again - no bound on the faucet\'s payments in flight', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-n90-1-'));
@@ -34,21 +32,19 @@ if (a.includes('listpayments')) { console.log(JSON.stringify({ payments: [] }));
 console.log('{}');
 `);
   chmodSync(fake, 0o755);
-  const port = 20000 + Math.floor(Math.random() * 10000);
-  const child = spawn(process.execPath, [FAUCET], { env: { ...process.env, FAUCET_PORT: String(port), FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
+  const child = await faucetFixture(dir, { FAUCET_BOOK: join(dir, 'book.json'), FAUCET_PENDING: join(dir, 'pending.txt'),
     FAUCET_RPC_URL: 'http://127.0.0.1:1/wallet/x', FAUCET_COOKIE: join(dir, 'none'), FAUCET_LNCLI: fake,
-    FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_PAY_WAIT_MS: '400', FAUCET_PAY_SETTLE_MS: '400', FAUCET_PAY_POLL_MS: '100', FAUCET_SWEEP_MS: '3600000' }, stdio: 'ignore' });
+    FAUCET_PAYERS: `${dir}|127.0.0.1:1`, FAUCET_PAY_WAIT_MS: '400', FAUCET_PAY_SETTLE_MS: '400', FAUCET_PAY_POLL_MS: '100', FAUCET_SWEEP_MS: '3600000' });
   const answers = [];
   try {
-    for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/player`); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
     // 40 welcomes of fresh accounts, from 40 /64s of one /48 (well inside the hour's per-network share of 666,666 sat), one at a time
     for (let i = 0; i < 40; i++) {
       const account = (i + 1).toString(16).padStart(64, '0');
-      const r = await fetch(`http://127.0.0.1:${port}/player`, { method: 'POST', headers: { 'x-forwarded-for': `2001:db8:77:${(i + 1).toString(16)}::1` },
+      const r = await fetch(`${child.url}/player`, { method: 'POST', headers: { 'x-forwarded-for': `2001:db8:77:${(i + 1).toString(16)}::1` },
         body: JSON.stringify({ kind: 'welcome', account, invoice: `lntb30u1p${String(i).padStart(4, 'q').replace(/\d/g, (d) => 'acdefghjkl'[d])}${'q'.repeat(40)}` }) });
       answers.push(await r.json());
     }
-  } finally { child.kill(); }
+  } finally { child.close(); }
   const held = answers.filter((x) => x && x.ok === true && x.pending === true).length;
   let pays = []; try { pays = readFileSync(join(dir, 'pays.log'), 'utf8').trim().split('\n').filter(Boolean); } catch { pays = []; }
   let book = {}; try { book = JSON.parse(readFileSync(join(dir, 'book.json'), 'utf8')); } catch { book = {}; }

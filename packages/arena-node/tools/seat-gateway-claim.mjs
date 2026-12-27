@@ -10,7 +10,8 @@
 //       --out <claim file> [--lightning-addr host:port] [--members <seat url>,...]
 //       [--peg-in <sat> | --gateway-cli <path> --gateway-addr <url> --gateway-password <file>]
 //       [--peg-in-pending <txid>:<vout>,... --bitcoin-rpc <url> --bitcoin-cookie <file>]
-//       [--network <testnet4|regtest|mainnet> --bitcoin-rpc <url> --bitcoin-cookie <file>]   each outpoint's height, once the network has a
+//       [--network <testnet4|regtest|mainnet>]   the network the claim is signed on (its tag point, its LND's chain dir; default testnet4)
+//       [--bitcoin-rpc <url> --bitcoin-cookie <file>]   each outpoint's height, once the network has a
 //                                                 seating rules epoch (§23A.3a): read from the gateway's own chain. Without them an
 //                                                 outpoint names none and counts nothing from that epoch on
 //       [--peg-in-outpoints <txid>:<vout>,...]   the gateway's peg-ins into this federation, signed in the claim: the guardians count
@@ -34,13 +35,17 @@ import https from 'node:https';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { signGatewayClaim, checkGatewayClaim, pegInItemsWithHeights, gatewayLnProofMessage, checkGatewayLnProof } from '../../arena-protocol/src/gateway-claim.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
 
 const arg = (k, d = null) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
+// THE TAG SWITCH'S NETWORK: the point of the network this tool runs on, its --network (spec ruling, kanban #5012 comment 15918)
+const net = arg('network', 'testnet4');
+setTagNetwork(net);
 const need = (k) => { const v = arg(k); if (!v) { console.error(`--${k} is required`); process.exit(2); } return v; };
 const lnd = need('lnd'), rest = need('rest'), out = need('out'), federationId = need('federation').toLowerCase(), gatewayUrl = need('gateway-url');
 if (!/^https?:\/\/\S+\/$/.test(gatewayUrl)) { console.error('--gateway-url is the gateway\'s public address, ending in /'); process.exit(2); }
 const [host, port] = rest.split(':');
-const mac = readFileSync(`${lnd}/data/chain/bitcoin/testnet4/admin.macaroon`).toString('hex');
+const mac = readFileSync(`${lnd}/data/chain/bitcoin/${net}/admin.macaroon`).toString('hex');
 const ca = readFileSync(`${lnd}/tls.cert`);
 const get = (path) => new Promise((ok, no) => https.get({ host, port: Number(port), path, ca, headers: { 'Grpc-Metadata-macaroon': mac } }, (r) => {
   let b = ''; r.on('data', (d) => (b += d)); r.on('end', () => { try { ok(JSON.parse(b)); } catch (e) { no(e); } });
@@ -86,7 +91,6 @@ if (!pegInOutpoints.length && arg('gateway-cli')) {
 }
 // ITS HEIGHTS, once the network has a rules epoch (kanban #999/#1026): each coin is unspent, so gettxout needs no index
 if (pegInOutpoints.length) {
-  const net = arg('network', 'testnet4');
   const rpcOf = arg('bitcoin-rpc') && arg('bitcoin-cookie') ? async (method, params) => {
     const cookie = readFileSync(arg('bitcoin-cookie'), 'utf8').trim();
     return (await (await fetch(arg('bitcoin-rpc'), { method: 'POST', headers: { authorization: 'Basic ' + Buffer.from(cookie).toString('base64') },

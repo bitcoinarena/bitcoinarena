@@ -155,11 +155,13 @@ test('kanban #1150: no batch below one a seat holds is signed, a signed sell is 
     const t0 = testNow();
     const zLocks = [...new Set(await Z.lock())];
     const lockedInMs = testNow() - t0;
+    // a batch cut off at or before the close, posted still inside its limit D: refused for the order's lock time, not for k's age
+    const inTime = await push(crafted(kLast - 1, { orders: [toHex(Z.eid)] }).record);
     while (testNow() < (kLast + 1) * B + 20) await wait(5);
     const last = await leaderOf(kLast).orderBook.lead(w.rid, kLast);
     const zPos = pos(Z);
     // (J2, left unbatched by B, rides in this batch: it was locked before the close)
-    facts.C1 = { close, kLast, cutoffAfterCloseMs: (kLast + 1) * B - close, lockedInMs, zLocks, led: last.empty ? 'empty' : { orders: (last.orderIds || []).length, certified: last.certified, why: last.why },
+    facts.C1 = { close, kLast, cutoffAfterCloseMs: (kLast + 1) * B - close, lockedInMs, zLocks, inTime, led: last.empty ? 'empty' : { orders: (last.orderIds || []).length, certified: last.certified, why: last.why },
       zInBatch: (last.orderIds || []).includes(toHex(Z.eid)), zFilled: !!zPos && zPos.cost > 0n, r1Cost: String(pos(R1).cost), r2Cost: String(pos(R2).cost) };
     // C2. TEN SECONDS AFTER THE CLOSE, the outcome known: Z2's locks, and a back-dated batch carrying it
     skipTo(close + 10000);
@@ -167,12 +169,12 @@ test('kanban #1150: no batch below one a seat holds is signed, a signed sell is 
     const kBack = kLast - 1;
     const attackC = crafted(kBack, { orders: [toHex(Z2.eid)] });
     const pushedC = await push(attackC.record);
-    // and with the bound on k lifted: the order itself, locked after the close and after k's cutoff, is refused
+    // and no setting of a seat lifts that bound: D is at most one turn of every seat (ruling 16873, kanban #5844)
     for (const d of w.nodes) d.orderBook.lagMs = 60000;
     const pushedC2 = (await push(crafted(kBack, { orders: [toHex(Z2.eid)] }).record));
     for (const d of w.nodes) d.orderBook.lagMs = null;
     const z2Pos = pos(Z2);
-    facts.C2 = { kBack, backDated: pushedC, boundLifted: pushedC2, z2Filled: !!z2Pos && z2Pos.cost > 0n };
+    facts.C2 = { kBack, backDated: pushedC, lagRaised: pushedC2, z2Filled: !!z2Pos && z2Pos.cost > 0n };
 
     // EVERY SEAT HOLDS THE SAME BOOK
     const books = await Promise.all(w.nodes.map((d) => fetch(`${base(d)}/book?round=${rid}`).then((r) => r.json())));
@@ -193,16 +195,18 @@ test('kanban #1150: no batch below one a seat holds is signed, a signed sell is 
     assert.equal(facts.B.soldByS1, '5000');
     assert.equal(facts.B.soldByS1Now, '5000', 'one signed sell of 5 sat sold more');
     assert.equal(facts.B.soldByS1AtHolder, '5000', 'the seat that was shown the certificate sold the sell twice');
-    // C: the late lock is kept (it can come back) but trades in no batch; the back-dated batch is refused for its age, and with the bound
-    // lifted for the order's lock time
+    // C: the late lock is kept (it can come back) but trades in no batch: inside D it is refused for the order's lock time, the back-dated
+    // batch for its age
     assert.deepEqual(facts.C1.zLocks, ['201/201']);
     assert.ok(facts.C1.lockedInMs < facts.C1.cutoffAfterCloseMs, `the late locks took ${facts.C1.lockedInMs} ms: the scenario needs them before batch ${kLast}'s cutoff`);
+    assert.equal(facts.C1.inTime.signed, 0, 'a seat signed a batch carrying an order locked after its cutoff');
+    assert.match(facts.C1.inTime.refused.join(' | '), /was tradable here only N ms after batch K's cutoff/);
     assert.equal(facts.C1.zInBatch, false, 'the honest leader batched an order locked after the close');
     assert.equal(facts.C1.zFilled, false, 'an order locked after the close filled');
     assert.equal(facts.C2.backDated.signed, 0, 'a seat signed a back-dated batch ten seconds after the close');
     assert.match(facts.C2.backDated.refused.join(' | '), /a batch is signed no later than N ms after its cutoff/);
-    assert.equal(facts.C2.boundLifted.signed, 0);
-    assert.match(facts.C2.boundLifted.refused.join(' | '), /was tradable here only N ms after batch K's cutoff/);
+    assert.equal(facts.C2.lagRaised.signed, 0);
+    assert.match(facts.C2.lagRaised.refused.join(' | '), /a batch is signed no later than N ms after its cutoff/);
     assert.equal(facts.C2.z2Filled, false);
     assert.equal(facts.booksAgree, true, 'two seats hold the book differently');
     assert.deepEqual(facts.batchStates, { k2: 'ABSENT', k3: 'CERTIFIED', k5: 'ABSENT' });

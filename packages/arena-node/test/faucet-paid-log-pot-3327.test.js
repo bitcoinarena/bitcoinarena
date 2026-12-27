@@ -6,14 +6,13 @@
 // (a paid one 'paid'), and /feedback/season splits usedSats into paidSats and owedSats - the log's sums per state match them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { openFeedbackStore } from '../src/feedback-store.js';
 import { openBountySeason } from '../src/bounty-season.js';
+import { faucetFixture } from './faucet-fixture.js';
 
 test('#3327 every approval the Season 2 pot counts is in the payout log, and the sums agree', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'paid-log-3327-'));
@@ -32,16 +31,13 @@ test('#3327 every approval the Season 2 pot counts is in the payout log, and the
   }
   k.close(); s.close();
   writeFileSync(join(dir, 'token'), 'x');
-  const port = 20000 + Math.floor(Math.random() * 9000);
-  const faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, FAUCET_PORT: String(port), FAUCET_FEEDBACK_DB: db, FAUCET_BOUNTY_S2_DB: s2db, FAUCET_BOUNTY_S2_START: new Date(now - 3600000).toISOString(),
+  const faucet = await faucetFixture(dir, { FAUCET_FEEDBACK_DB: db, FAUCET_BOUNTY_S2_DB: s2db, FAUCET_BOUNTY_S2_START: new Date(now - 3600000).toISOString(),
       FAUCET_BOUNTY_POTS: '2:120000', FAUCET_BOOK: join(dir, 'book.json'), FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'),
-      FAUCET_CHAT_URL: 'http://127.0.0.1:9', FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token') } });
-  let err = ''; faucet.stderr.on('data', (d) => { err += d; });
+      FAUCET_CHAT_URL: 'http://127.0.0.1:9', FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token') });
   try {
     let log = null;
-    for (let i = 0; i < 80 && !log; i++) { try { log = await fetch(`http://127.0.0.1:${port}/feedback/paid-log`).then((r) => r.json()); } catch { await new Promise((r) => setTimeout(r, 100)); } }
-    const pot = await fetch(`http://127.0.0.1:${port}/feedback/season`).then((r) => r.json());
+    for (let i = 0; i < 80 && !log; i++) { try { log = await fetch(`${faucet.url}/feedback/paid-log`).then((r) => r.json()); } catch { await new Promise((r) => setTimeout(r, 100)); } }
+    const pot = await fetch(`${faucet.url}/feedback/season`).then((r) => r.json());
     assert.equal(pot.season, 2);
     assert.equal(pot.usedSats, 1200 + 2400 + 1200 + 150, 'the pot counts every approved Season 2 report');
     const s2 = log.filter((x) => x.season === 'Season 2');
@@ -53,5 +49,5 @@ test('#3327 every approval the Season 2 pot counts is in the payout log, and the
     assert.equal(pot.paidSats + pot.owedSats, pot.usedSats);
     assert.equal(log.find((x) => x.state === 'approved').date, '', 'an unclaimed one has no paid time');
     assert.equal(JSON.stringify(log).includes('c'.repeat(64)), false, 'no report id in the public log');
-  } finally { faucet.kill(); if (err.trim()) console.log('  stderr:', err.slice(0, 400)); }
+  } finally { faucet.close(); }
 });
