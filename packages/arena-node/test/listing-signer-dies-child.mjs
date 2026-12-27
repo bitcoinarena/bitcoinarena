@@ -36,7 +36,12 @@ const base = (nodes) => ({
 const how = process.argv.slice(2), lists = how.includes('lists'), form = how.includes('form2') ? '&form=2' : '';
 let always = how.includes('always'), armed = !lists, listsRead = 0; const ended = [], signers = new Set();
 const post = Worker.prototype.postMessage;
-Worker.prototype.postMessage = function (m, ...more) { post.call(this, m, ...more); if (!m || !Array.isArray(m.messages)) return; signers.add(this); if (armed && (always || m.messages.length > 1)) { armed = always; ended.push(m.messages.length); this.terminate(); } };
+// The signer ends before it reads the ask: handed over first, a quick one had signed it by then, and the asker rightly got the list (kanban #7750)
+Worker.prototype.postMessage = function (m, ...more) {
+  const ask = Array.isArray(m?.messages); if (ask) signers.add(this);
+  if (!ask || !armed || !(always || m.messages.length > 1)) return post.call(this, m, ...more);
+  armed = always; ended.push(m.messages.length); this.terminate();
+};
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const first = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, now: () => NOW }), nodes = [first.round.pubkey];
 await first.close();
