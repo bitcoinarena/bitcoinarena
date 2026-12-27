@@ -20,6 +20,9 @@ import { REMAINDER_FEE_MARGIN_MSAT } from '../src/liquidation-claims.js';
 
 // ARBITER_TOOL: the same cases against another copy of the service (the base of the change)
 const TOOL = process.env.ARBITER_TOOL || fileURLToPath(new URL('../tools/arbiter.mjs', import.meta.url));
+// a run is judged by its own processor time, not by the machine's clock: a case needs no limit beside it (kanban #7750)
+const ENDS_ITSELF = new URL('./run-ends-itself.mjs', import.meta.url).href;
+export const RUNS_END_THEMSELVES = { timeout: 2 ** 31 - 1 };   // the longest there is: Infinity would be the default of --test-timeout
 const RESERVES = toHex(refundKeyOf(schnorr.getPublicKey(b32(0x55))));
 const BOND_SATS = 1_000_000n, SLASH_FEE = 2000n, PEG_IN_FEE = 1000n;
 /** What A lost by the round, and what the bond pays when a paying proof alone takes it: every case with one bond is held against it. */
@@ -128,7 +131,7 @@ export async function heldEscrow(options) {
       if (stopTool) writeFileSync(join(client, 'stop.json'), JSON.stringify(stopTool));
       let child;
       const ended = new Promise((done) => {
-        child = execFile(process.execPath, [TOOL, '--once'], { timeout: 60000, env }, (err, out, errOut) => done({ err, out: `${out}\n${errOut}` }));
+        child = execFile(process.execPath, ['--import', ENDS_ITSELF, TOOL, '--once'], { env }, (err, out, errOut) => done({ err, out: `${out}\n${errOut}` }));
       });
       let stopped = false;
       chain.watch = (...call) => { if (unanswered?.(...call)) return 'cut'; if (stopped || !stop?.(...call)) return stopped; stopped = true; child.kill('SIGKILL'); return true; };
