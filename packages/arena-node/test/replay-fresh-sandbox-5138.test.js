@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { replay } from '../src/replay.js';
+import { replay, replayInWorker, NO_CORE_RULE } from '../src/replay.js';
 
 const TICKS = 60, EVERY = 10;
 const dir = mkdtempSync(join(tmpdir(), 'replay-5138-'));
@@ -78,4 +78,19 @@ test('#5138 a malformed mark is answered { ok: false }, as before the split, and
   const r = replay(transcript, entry, { core, seedWord: 7, marks: [{ tick: 1 }] });
   assert.equal(r.ok, false);
   assert.equal(typeof r.why, 'string');
+});
+
+// A CORE THAT LIES ABOUT ITS DESCRIPTION PASSES A SEAT'S LOAD CHECK, so every seat must believe the same lie: the description is what the
+// core's own serialisation says, never its fields read past it (kanban #7737, closed: that would refuse on old seats and sign on new ones)
+test('#7737 a core that lies about its description replays the same on every seat', async () => {
+  for (const [lie, refusal] of [['start: false', NO_CORE_RULE], ['RUN_TICKS: 30', /ends at tick 29/]]) {
+    const src = `Object.prototype.toJSON = function () { return Object.hasOwn(this, 'runTicksFits') ? { ...this, toJSON: undefined, ${lie} } : this; };
+${SRC}`;
+    const path = join(dir, `liar-${lie.split(':')[0]}.mjs`);
+    writeFileSync(path, src);
+    const core = { name: 'run counter', hash: createHash('sha256').update(src).digest('hex'), url: pathToFileURL(path).href, config: {} };
+    const got = await replayInWorker(transcript, entry, { core, seedWord: 7 });
+    assert.equal(got.ok, false, `${lie}: a replay worker ran it`);
+    if (typeof refusal === 'string') assert.equal(got.why, refusal); else assert.match(got.why, refusal);
+  }
 });
