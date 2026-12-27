@@ -58,16 +58,20 @@ test('a head taken over versions in between keeps no relay-chosen junk below its
   const C = `http://127.0.0.1:${c.port}`;
   const head = toHex(fam[6].gameId), hex = (m) => toHex(encodeManifest(m));
   // ONE network seat: lists what C lists and hands the genuine head on - its ancestors [junk marker, v6, 63 x v1 (a version every taker holds)]
-  const liar = http.createServer(async (req, res) => {
+  let handed = 0, listings = 0;   // the poisoned packages B was handed, and its asks for a listing since
+  const answer = async (req, res) => {
     const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/games' && handed) listings++;
     const r = await fetch(`${C}${u.pathname}${u.search}`);
     if (u.pathname === '/plugin' && u.searchParams.get('game') === head) {
       const pkg = await r.json();
       pkg.ancestors = [JUNK, hex(fam[5].manifest), ...Array(63).fill(hex(fam[0].manifest))];
-      res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(pkg));
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(pkg)); handed++; return;
     }
     res.writeHead(r.status, { 'content-type': 'application/json' }); res.end(Buffer.from(await r.arrayBuffer()));
-  });
+  };
+  // B's sweep may still ask while the seats close (kanban #7717): an answer that cannot be had ends that connection, not this file
+  const liar = http.createServer((req, res) => { answer(req, res).catch(() => res.destroy()); });
   await new Promise((ok) => liar.listen(0, '127.0.0.1', ok));
   const L = `http://127.0.0.1:${liar.address().port}`;
   const dir = mkdtempSync(join(tmpdir(), 'r50-hosting-2-b-'));
@@ -81,8 +85,10 @@ test('a head taken over versions in between keeps no relay-chosen junk below its
     const node = (await (await fetch(`${B}/owner`)).json()).node;
     const req = (action, args) => signOwnerRequest({ node, action, args, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
     assert.equal((await fetch(`${B}/owner/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req('settings', { autoUpdate: true, sources: [L] })) })).status, 200);
-    let has = false;
-    for (let i = 0; i < 100 && !has; i++) { await new Promise((ok) => setTimeout(ok, 200)); has = (await (await fetch(`${B}/games`)).json()).games.some((g) => g.id === head); }
+    // B's next sweep begins only once the one that was handed the package has ended: by then it is taken or refused
+    for (const stop = Date.now() + 60000; !listings && Date.now() < stop;) await new Promise((ok) => setTimeout(ok, 50));
+    assert.ok(listings, 'B was never handed the relayed head: nothing was judged');
+    const has = (await (await fetch(`${B}/games`)).json()).games.some((g) => g.id === head);
     // kanban #4144: a package whose ancestors repeat a version is refused since (each version once: [junk, v6, v1] has no cut, and junk
     // does not decode) - then nothing of it is on disk; taken (as under #4257), the junk is not kept
     if (!has) { assert.ok(!existsSync(join(dir, head, 'package.json')), 'a refused head leaves nothing on disk'); console.log('  B refused the relayed head (#4144)'); return; }
