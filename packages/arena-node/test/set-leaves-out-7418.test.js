@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { market, certifiedWith, B } from './order-batch-market-fixture.js';
 import { wait } from './window-fixture.js';
-import { testNow } from './test-clock.js';
+import { skipTo, testNow } from './test-clock.js';
 import { bookBatchId, YES, NO } from '../../arena-protocol/src/order-book.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
@@ -54,7 +54,7 @@ test('version 40: what each seat signs, and what it does not', { timeout: 170000
   const ask = async (setup) => {
     const k = nextK(), L = m.leaderOf(k), D = w.nodes.filter((d) => d !== L);
     const { orders = [], cancels = [], sells = [] } = await setup(D, k);
-    while (testNow() < (k + 1) * B + 5) await wait(5);
+    skipTo((k + 1) * B + 5);
     const id = bookBatchId({ roundId: rid, k: BigInt(k), orderIds: [...orders.map((o) => toHex(o.eid)), ...cancels.map((c) => c.id), ...sells.map((s) => s.id)] });
     const record = { k: String(k), orders: orders.map((o) => toHex(o.eid)), cancels: cancels.map((c) => c.body), sells: sells.map((s) => s.body), leader: toHex(L.orderBook.round.pubkey),
       leaderSig: toHex(schnorr.sign(id, L.orderBook.round.identity.secret)),
@@ -63,6 +63,12 @@ test('version 40: what each seat signs, and what it does not', { timeout: 170000
   };
   const refuses = (a) => { assert.equal(a.ok, false, 'the seat signed'); assert.match(a.why, /leaves out cancel or sell/); };
   const signs = (a) => assert.equal(a.ok, true, a.why);
+  // each of `D` signs, and what they send each other certifies the batch at every seat: undecided it would hold the next one
+  const allSign = async ({ D, record, sign }) => {
+    for (const d of D) signs(sign(d));
+    const open = () => w.nodes.filter((d) => d.orderBook.batchState(rid, Number(record.k)) !== 'CERTIFIED').length;
+    for (let turn = 0; open(); turn++) { assert.ok(turn < 1500, `${open()} seats do not hold batch ${record.k} certified`); await wait(20); }
+  };
   try {
     await t.test('a cancel of an order in the book is never missing', async () => {
       const C = cancel(Q[0]), S = sell(P, 1);
@@ -81,8 +87,7 @@ test('version 40: what each seat signs, and what it does not', { timeout: 170000
     });
     await t.test('a sell is judged after the sells the set carries, not in the order of ids', async () => {
       const most = String(unsold(P) * 2n / 3n), [low, high] = [sell(P, 2, most), sell(P, 3, most)].sort(byId);
-      const { D, sign } = await ask(() => { hold(low, w.nodes); hold(high, w.nodes); return { sells: [high] }; });
-      for (const d of D) signs(sign(d));
+      await allSign(await ask(() => { hold(low, w.nodes); hold(high, w.nodes); return { sells: [high] }; }));
     });
     await t.test('one that still fits after them is never missing, and a book that cannot be read excuses nothing', async () => {
       const N = await order(8, YES, 60), M = await order(9, NO, 55);
@@ -97,7 +102,7 @@ test('version 40: what each seat signs, and what it does not', { timeout: 170000
       two.D[0].orderBook.ledger = function (r, extra = null, o) { return extra ? ledger.call(this, r, extra, o) : { ok: false, why: 'not read' }; };
       refuses(two.sign(two.D[0]));
       delete two.D[0].orderBook.ledger;
-      for (const d of two.D) signs(two.sign(d));
+      await allSign(two);
     });
     await t.test('a seat that never took the event judges it by what the leader hands over, read by its own fields', async () => {
       const big = sell(P, 7, '9000000000000'), C = cancel(Q[1]), S = sell(P, 8);
@@ -216,7 +221,8 @@ test('version 40: a proposal names each id once, as a string, and an older one h
     });
     await t.test('an id in an array', async () => {
       const O = await order(6, YES, 50), all = sell(P, 41), id = toHex(O.eid);
-      const r = await m.batch((L, o) => { take(all, [L, ...o]); return { rewrite: new Map([[o[0], []], [o[1], []], [o[2], [[id]]]].map(([d, orders]) => [d, (p) => resigned(d, p, { orders })])) }; });
+      // not the leader of the batch before: what it says is not read then, and this batch is skipped once
+      const r = await m.batch((L, o, k) => { take(all, [L, ...o]); const [a, b, c] = o.filter((d) => d !== m.leaderOf(k - 1)); return { rewrite: new Map([[a, []], [b, []], [c, [[id]]]].map(([d, orders]) => [d, (p) => resigned(d, p, { orders })])) }; });
       certifiedWith(r, [all]);
       assert.deepEqual(r.a.orderIds, []);
     });
@@ -276,7 +282,7 @@ test('version 40: a seat that missed a set and never took what it leaves out sig
     const asked = await d.voidAsk(w.rid, j.k, { ...held.voidAskFor(w.rid, j.k, record), record: bare, sigs: [] });
     assert.deepEqual([asked.ok, asked.notYet, d.batchState(w.rid, j.k)], [false, true, 'ABSENT'], asked.why);
     silent.orderBook.voidAsk = async () => ({ ok: false, why: 'silent' });
-    while (testNow() < (j.k + 2) * B + 20) await wait(5);
+    skipTo((j.k + 2) * B + 20);
     const next = await held.lead(w.rid, j.k + 1);
     assert.deepEqual(next.decided.map((x) => [Number(x.k), x.state]), [[j.k, 'CERTIFIED']], next.why);
   } finally { await w.close(); }

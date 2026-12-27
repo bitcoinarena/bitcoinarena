@@ -20,6 +20,7 @@ import { networkPackageOf } from '../src/network-check.js';
 import { inviteForGuardians } from '../src/invite.js';
 import { lockRound, lockAndPlay, curve } from './lock-round-fixture.js';
 import { b32, opts, contractFor, presentDay } from './window-fixture.js';
+import { askedAgain } from './asked-again.js';
 import { skipTo, testNow } from './test-clock.js';
 import { testGame, testHeadToHeadGame } from './plugins/sign.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
@@ -199,20 +200,34 @@ test('#7586: the auditors ask again for the rounds this seat held while their ga
   const first = await start([TALLY, RPS, other]);
   let ids;
   try { ids = [late, replayed, control].map((c) => toHex(first.round.open(c))); } finally { await first.close(); }
-  const g = gate();
-  const walks = [], said = console.log;
-  console.log = (l, ...more) => { const walk = /the walk for (\d+) late game/.exec(l); if (walk) walks.push(Number(walk[1])); said(l, ...more); };
-  const node = await start([other], { pluginsDir: dir, lateInstalled: refused, lateWait: g.lateWait });
-  try {
-    await until('a pass of the head-to-head auditor without the games', () => asked.has(ids[2]));
-    assert.deepEqual([asked.has(ids[0]), asked.has(ids[1])], [false, false]);
-    g.open();
-    await until('both late games listed', async () => await listed(node, RPS_HEX) && await listed(node, toHex(TALLY.gameId)));
-    await until('the head-to-head round asked for', () => asked.has(ids[0]), 100);
-    await until('the replayed round asked for', () => asked.has(ids[1]), 100);
-    await until('the closed rounds walked', () => walks.length > 0);
-    assert.deepEqual(walks, [2], 'two games hosted in one round of asks share a walk');
-  } finally { console.log = said; await node.close(); }
+  // Two games hosted in one round of asks share a walk. A machine that cuts a trial off by time hosts them in two rounds,
+  // which shows nothing about that: the seat is then started without them once more.
+  let shared = false;
+  for (let attempt = 0; attempt < 3 && !shared; attempt++) {
+    asked.clear();
+    const g = gate();
+    const walks = [], rounds = [0], said = console.log;
+    console.log = (l, ...more) => {
+      const walk = /the walk for (\d+) late game/.exec(l);
+      if (walk) walks.push(Number(walk[1]));
+      if (/\[games\] off for time only/.test(l)) rounds.push(0);
+      if (/\[games\] .*: hosted now/.test(l)) rounds[rounds.length - 1]++;
+      said(l, ...more);
+    };
+    const node = await start([other], { pluginsDir: dir, lateInstalled: refused, lateWait: g.lateWait });
+    try {
+      await until('a pass of the head-to-head auditor without the games', () => asked.has(ids[2]));
+      assert.deepEqual([asked.has(ids[0]), asked.has(ids[1])], [false, false]);
+      g.open();
+      await until('both late games listed', async () => await listed(node, RPS_HEX) && await listed(node, toHex(TALLY.gameId)));
+      await until('the head-to-head round asked for', () => asked.has(ids[0]), 100);
+      await until('the replayed round asked for', () => asked.has(ids[1]), 100);
+      await until('the closed rounds walked', () => walks.reduce((sum, n) => sum + n, 0) === 2);
+      assert.deepEqual(walks, rounds.filter(Boolean), 'two games hosted in one round of asks share a walk');
+      shared = rounds.includes(2);
+    } finally { console.log = said; await node.close(); }
+  }
+  assert.ok(shared, 'the two games were never hosted in one round of asks');
 });
 
 test('#7586: a seat takes the prices of a round it held while its game was off', { timeout: 60000 }, async () => {
@@ -264,20 +279,21 @@ test('#7586: the owner installs a game by hand while it is off for time: out of 
     const install = async () => {
       const body = signOwnerRequest({ node: self, action: 'install', args: { game: RPS_HEX, from: url(from, '') }, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
       const r = await fetch(url(node, '/owner/plugins/install'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-      return [r.status, (await r.json()).why];
+      return { ...await r.json(), ok: r.status === 200, status: r.status };
     };
     // the clock leaps once the package is written, so the load after the trial is out of time
     utimesSync(kept, 1, 1);
     let ahead = 0;
     Date.now = () => { if (statSync(kept, { throwIfNoEntry: false })?.mtimeMs > 1000) ahead += 5000; return real() + ahead; };
-    const [status, why] = await install();
+    // a trial the machine itself cut off (422) wrote nothing and is asked again; the load after it out of time is the answer
+    const { status, why } = await askedAgain(async () => { const r = await install(); return r.status === 500 ? { ...r, ok: true } : r; });
     Date.now = real;
     assert.equal(status, 500, why);
     assert.match(why, /it does not load: .*within \d+ ms/);
     assert.ok(existsSync(kept), 'an installed game off for time only was moved aside');
     assert.deepEqual((await get(node, '/series')).series, []);
-    const [ok, no] = await install();
-    assert.equal(ok, 200, no);
+    const again = await askedAgain(install);   // the thread of the load out of time may still be ending
+    assert.equal(again.status, 200, again.why);
     await until('its configured series held, with no late ask made', async () => (await get(node, '/series')).series.length === 1);
   } finally { Date.now = real; await node.close(); await from.close(); }
 });

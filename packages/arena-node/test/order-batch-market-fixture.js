@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
-import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { b32, LOSER } from './window-fixture.js';
+import { holdClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { testAttestedGame } from './plugins/sign.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
@@ -19,7 +19,10 @@ import { proposalDigest } from '../src/order-batch.js';
 process.env.ARENA_DONATION_NETWORK = 'regtest';
 process.env.ARENA_TEST_NAMED_CLAIM_HEIGHT = '999999999';
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
-export const B = 500;
+// A lead has 2 * B and one ask's limit of real time, at most 7 * B: with these 14 s, where the 2 s of a B of 500 ran out on a slow machine (kanban #7750). The clock is
+// held, so no test waits for them. The batch before last must stay younger than BATCH_LAPSE_MS (10 s): no larger B
+export const B = 2000;
+const ASK_MS = 10000;
 const cents = (c) => ({ price: BigInt(c) * 1000n });
 
 export async function market(keyBase, extra) {
@@ -28,7 +31,8 @@ export async function market(keyBase, extra) {
   const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
     serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
-  for (const d of w.nodes) d.orderBook.intervalMs = B;
+  holdClock();   // no cutoff comes while a test still hands out what it wants there before it
+  for (const d of w.nodes) Object.assign(d.orderBook, { intervalMs: B, fetchTimeoutMs: ASK_MS });
   const base = (d) => `http://127.0.0.1:${d.port}`;
   const player = (n) => ({ ...LOSER, name: `ec5255-${keyBase}-${n}`, key: b32(keyBase + n), worldSecret: b32(0) });
   const order = (n, outcome, c) => lockAndPlay(w, player(n), { noMarks: true, pick: outcome, order: cents(c) });
@@ -61,7 +65,7 @@ export async function market(keyBase, extra) {
     };
     L.orderBook.peersFor = (rid) => [...peersFor(rid), ...repeat.map(base)];
     try {
-      while (testNow() < (k + 1) * B + 20) await wait(5);
+      skipTo((k + 1) * B + 20);
       const a = await L.orderBook.lead(w.rid, k);
       console.log(`  BATCH ${k}:`, JSON.stringify({ ok: a.ok, certified: a.certified, heldBy: a.heldBy, cancels: a.cancels, sells: a.sells, why: a.why, refused: (a.refused || []).slice(0, 1) }));
       return { a, k, L, carried: carried(L, k) };
@@ -82,7 +86,7 @@ export async function market(keyBase, extra) {
   const P = await order(1, YES, 60); await order(2, NO, 55);
   const Q = [await order(3, YES, 10), await order(4, YES, 11), await order(5, YES, 12)];
   const k0 = Math.floor(testNow() / B);
-  while (testNow() < (k0 + 1) * B + 20) await wait(5);
+  skipTo((k0 + 1) * B + 20);
   const b0 = await leaderOf(k0).orderBook.lead(w.rid, k0);
   assert.equal(b0.certified, true, b0.why);
   assert.equal(b0.orderIds.length, 5);

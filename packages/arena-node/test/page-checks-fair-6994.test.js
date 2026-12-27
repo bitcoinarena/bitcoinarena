@@ -44,7 +44,15 @@ test('#6994 a seat with too many asks waiting answers the next with 503, the oth
     const put = node.round.db.prepare('INSERT INTO page_checks (subject, checker, at_ms, result, body, path, served) VALUES (?, ?, ?, ?, ?, ?, ?)');
     for (let i = 0; i < 600; i++) put.run(me, Buffer.from(checker).toString('hex'), from + i, RESULT.MATCH, Buffer.from(encodePageCheck({ subject: node.round.pubkey, checker,
       bundle: new Uint8Array(32).fill(0xaa), result: RESULT.MATCH, pathHash: pathHashOf('verify.html'), bodyHash: new Uint8Array(32).fill(0xbb), atMs: from + i }, secret)).toString('hex'), null, null);
-    const got = await Promise.all(Array.from({ length: 40 }, () => fetch(`http://127.0.0.1:${node.port}/page-checks?node=${me}`).then(async (r) => [r.status, await r.text()])));
+    // the seat verifies its first slice and goes on only once it refused an ask, so all of them wait at the same moment, however slowly they come (kanban #7750)
+    const { setImmediate: soon } = globalThis, held = [];
+    globalThis.setImmediate = (...a) => { held.push(a); };
+    const goOn = () => { if (globalThis.setImmediate === soon) return; globalThis.setImmediate = soon; for (const a of held.splice(0)) soon(...a); };
+    const late = setTimeout(goOn, 30000);
+    let got;
+    try {
+      got = await Promise.all(Array.from({ length: 40 }, () => fetch(`http://127.0.0.1:${node.port}/page-checks?node=${me}`).then(async (r) => { if (r.status === 503) goOn(); return [r.status, await r.text()]; })));
+    } finally { clearTimeout(late); goOn(); }
     const refused = got.filter(([s]) => s === 503), answered = got.filter(([s]) => s === 200);
     assert.equal(refused.length + answered.length, 40); assert.ok(refused.length >= 1 && answered.length >= 32, `${answered.length} answered, ${refused.length} refused`);
     assert.match(refused[0][1], /wait already/); assert.ok(answered.every(([, t]) => JSON.parse(t).checks.length === 500));

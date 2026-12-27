@@ -36,18 +36,26 @@ const base = (nodes) => ({
 const how = process.argv.slice(2), lists = how.includes('lists'), form = how.includes('form2') ? '&form=2' : '';
 let always = how.includes('always'), armed = !lists, listsRead = 0; const ended = [], signers = new Set();
 const post = Worker.prototype.postMessage;
-Worker.prototype.postMessage = function (m, ...more) { post.call(this, m, ...more); if (!m || !Array.isArray(m.messages)) return; signers.add(this); if (armed && (always || m.messages.length > 1)) { armed = always; ended.push(m.messages.length); this.terminate(); } };
+// The signer ends before it reads the ask: handed over first, a quick one had signed it by then, and the asker rightly got the list (kanban #7750)
+Worker.prototype.postMessage = function (m, ...more) {
+  const ask = Array.isArray(m?.messages); if (ask) signers.add(this);
+  if (!ask || !armed || !(always || m.messages.length > 1)) return post.call(this, m, ...more);
+  armed = always; ended.push(m.messages.length); this.terminate();
+};
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const first = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, now: () => NOW }), nodes = [first.round.pubkey];
 await first.close();
 const k0 = seriesIndexAt(NETWORK_ID_REGTEST, NOW) - 1;
 const s = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, roundClock: () => NOW, series: [0, 1, 2, 3].map((j) => seriesTemplate(base(nodes), k0 + j)) });
 // an answer in either form: today's JSON, or the list's head line and one line a row
-const ask = async (q, more = form) => { const t = performance.now(), r = await fetch(`http://127.0.0.1:${s.port}/rounds${q}${more}`), text = await r.text();
+// `ms` is what an asker waited while the seat stood idle: a wait for a signer that is gone is idle time, a slow machine's work is not.
+// `busyMs` is the processor time the process used meanwhile: a wait that spins is not idle, and a slow machine adds none (kanban #7750)
+const ask = async (q, more = form) => { const from = performance.eventLoopUtilization(), cpu = process.cpuUsage(), r = await fetch(`http://127.0.0.1:${s.port}/rounds${q}${more}`), text = await r.text();
   let body;
   if (/ndjson/.test(r.headers.get('content-type'))) { const [first, ...lines] = text.split('\n'), head = JSON.parse(first); listsRead++; body = { node: head.node, nowMs: head.nowMs, head, lines, rounds: lines.map((l) => JSON.parse(l)) }; }
   else body = JSON.parse(text);
-  return { status: r.status, body, ms: performance.now() - t }; };
+  const used = process.cpuUsage(cpu);
+  return { status: r.status, body, ms: performance.eventLoopUtilization(from).idle, busyMs: (used.user + used.system) / 1000 }; };
 const listStands = ({ head, lines, rounds }) => head.rows === lines.length && toHex(lobbyListHash(rounds.map(({ id }, i) => ({ id, line: lines[i] })))) === head.listHash
   && schnorr.verify(fromHex(head.sig), lobbyListId({ nodePubkey: fromHex(head.node), nowMs: head.nowMs, builtMs: head.builtMs, question: head.question, rows: head.rows, listHash: fromHex(head.listHash) }), fromHex(head.node));
 const stands = (body) => (body.head ? listStands(body) : body.rounds.every((x) => schnorr.verify(fromHex(x.sig), lobbyListingId({ roundId: fromHex(x.id), nodePubkey: fromHex(body.node), nowMs: BigInt(body.nowMs), phase: x.phase,
@@ -62,7 +70,7 @@ if (lists) {                                             // a window stands; the
   for (let k = 0; performance.now() - u < 30000; k++) { back = await ask(`?next=${(k % 64) + 1}&compact=1`, '&form=2'); if (back.body.head) break; await wait(500); }
   await s.close();
   console.log(`OUT ${JSON.stringify({ first: first.body.rounds.length, asks: got.length, ok: got.filter((r) => r.status === 200 && !r.body.head && r.body.rounds.length && stands(r.body)).length,
-    slowest: Math.round(Math.max(...got.map((r) => r.ms))), workers, ends, signed, back: [!!back.body.head, stands(back.body), Math.round(performance.now() - u)] })}`);
+    slowest: Math.round(Math.max(...got.map((r) => r.ms))), busiest: Math.round(Math.max(...got.map((r) => r.busyMs))), workers, ends, signed, back: [!!back.body.head, stands(back.body), Math.round(performance.now() - u)] })}`);
   process.exit(0);
 }
 if (always) {                                            // every signer dies for 13 s, with twenty askers a second and a half
@@ -70,7 +78,7 @@ if (always) {                                            // every signer dies fo
   while (performance.now() - t < 13000) { got.push(...await Promise.all(Array.from({ length: 20 }, (_, i) => ask(`?next=${i + 1}`)))); await wait(1500); }
   const workers = signers.size, signed = s.listsSigned(); armed = false; const back = await listed(30000);
   await s.close();
-  console.log(`OUT ${JSON.stringify({ asks: got.length, ok: got.filter((r) => r.status === 200 && !r.body.head && !r.body.rounds.length).length, slowest: Math.round(Math.max(...got.map((r) => r.ms))), workers, signed, back: [back.body.rounds.length, stands(back.body), back.after] })}`);
+  console.log(`OUT ${JSON.stringify({ asks: got.length, ok: got.filter((r) => r.status === 200 && !r.body.head && !r.body.rounds.length).length, slowest: Math.round(Math.max(...got.map((r) => r.ms))), busiest: Math.round(Math.max(...got.map((r) => r.busyMs))), workers, signed, back: [back.body.rounds.length, stands(back.body), back.after] })}`);
   process.exit(0);
 }
 const at = await ask('?next=8'), next = await listed(10000);
