@@ -47,10 +47,11 @@ const post = Worker.prototype.postMessage;
 Worker.prototype.postMessage = function (m, ...rest) { if (m && m.type === 'spawn') loaded.add(m.group); return post.call(this, m, ...rest); };
 
 /** The starts of a seat until none refuses a version for time only: a trial that a stalled machine cut off keeps no result, so the next start
- *  runs it and loads that version, as it should (kanban #7739). Answers every start's result; `loaded` holds what the last one loaded. */
+ *  runs it and loads that version, as it should (kanban #7739). Answers every start's result; `loaded` holds what all of them loaded. */
 async function starts(dir, keepUnloaded) {
   const all = [];
-  do { loaded.clear(); all.push(await loadInstalled(dir, { verify: verifyEd25519, keepUnloaded })); } while (all.at(-1).refused.some((r) => r.late) && all.length < 10);
+  loaded.clear();
+  do { all.push(await loadInstalled(dir, { verify: verifyEd25519, keepUnloaded })); } while (all.at(-1).refused.some((r) => r.late) && all.length < 10);
   assert.deepEqual(all.at(-1).refused, [], `after ${all.length} starts`);
   return all;
 }
