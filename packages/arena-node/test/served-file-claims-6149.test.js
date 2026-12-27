@@ -24,6 +24,7 @@ import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { encodeRoundContract, encodeEntryContract, decodeEntryContract, decodeRoundContract, roundId, entryId } from '../../arena-protocol/src/contracts.js';
 import { contractFor } from './window-fixture.js';
+import { ownCpu } from './own-cpu.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { slashClaimDigest, slashClaimTimeDigest, slashClaimWordDigest, slashPayoutDigest } from '../../arena-protocol/src/served-file.js';
 import { pocketTicketId, pocketTicketToJson, pocketTicketFromJson, pocketTicketStands, pocketLockedDigest, pocketLockedAskDigest, pocketLockShownDigest } from '../../arena-protocol/src/pocket.js';
@@ -768,21 +769,25 @@ describe('what one request may make a holder do', { concurrency: true }, () => {
       const c = await seats(1);
       try {
         for (let n = 0; n < 1500; n++) c.tickets.open(`many-${n}`, 500_000n);
-        let worst = 0, last = performance.now();
-        const beat = setInterval(() => { const now = performance.now(); worst = Math.max(worst, now - last - 5); last = now; }, 5);
+        // the processor time the check itself uses in one turn of the loop: the other cases of this file work on the same thread (kanban #7739)
+        const cpu = ownCpu();
+        let checking = true, before = 0;
+        const hold = { cpuMs: 0 };
+        const turn = () => { hold.cpuMs = Math.max(hold.cpuMs, cpu.ms - before); before = cpu.ms; if (checking) setImmediate(turn); };
+        setImmediate(turn);
         const hooks = c.all[0].d.servedFileHooks;
         const request = list.claims.map((x) => ({ ...x }));
         const t0 = performance.now();
-        const took = await hooks.claims.take(PROOF, request);
+        const took = await cpu.run(() => hooks.claims.take(PROOF, request)).finally(cpu.stop);
         const first = performance.now() - t0;
-        await wait(20);   // the beat a hold delayed fires before it is stopped
-        clearInterval(beat);
-        console.log(`6149 measured: ${request.length} claims in a request, ${bytes} bytes; a holder that had none took ${took.asked.size} in ${Math.round(first)} ms, longest hold ${Math.round(worst)} ms (${took.why})`);
+        checking = false; turn();
+        assert.equal(took.asked.size, request.length, 'the holder took them all');
+        console.log(`6149 measured: ${request.length} claims in a request, ${bytes} bytes; a holder that had none took ${took.asked.size} in ${Math.round(first)} ms, ${Math.round(cpu.ms)} of processor time, longest hold ${Math.round(hold.cpuMs)} (${took.why})`);
         const times = [];
-        for (let i = 0; i < 3; i++) { const t = performance.now(); b.payoutOf(PROOF, ESCROW_MSAT, [], {}); times.push(Math.round(performance.now() - t)); }
-        console.log(`6149 measured: the list of 1,500 claims built in ${times.join(', ')} ms`);
-        assert.ok(worst < 100, `the loop was held ${Math.round(worst)} ms`);
-        assert.ok(Math.min(...times) < 100, `a list takes ${times} ms`);
+        for (let i = 0; i < 3; i++) { const from = process.threadCpuUsage(); b.payoutOf(PROOF, ESCROW_MSAT, [], {}); const used = process.threadCpuUsage(from); times.push(Math.round((used.user + used.system) / 1000)); }
+        console.log(`6149 measured: the list of 1,500 claims built in ${times.join(', ')} ms of processor time`);
+        assert.ok(hold.cpuMs < 100, `the check held the loop for ${Math.round(hold.cpuMs)} ms of processor time`);
+        assert.ok(Math.min(...times) < 100, `a list takes ${times} ms of processor time`);
       } finally { await c.close(); }
     } finally { await s.close(); }
   });
@@ -1219,21 +1224,24 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
     } finally { await w.close(); }
   });
 
-  // a world of its own: a seat that looks after the close asks for that claim no more, also when a test then sets the slash's time forward again (kanban #7739)
-  test('four of seven seats silent until the close: the claim is left out of the closing list and named', async () => {
+  // the window has just ended: a seat goes on asking for SLASH_CLOSE_WAIT_MS after it, and for good stops only then (kanban #7739)
+  test('four of seven seats silent until the close: the claim is left out of the closing list and named; a seat back before the closing payout gets it paid', async () => {
     const slash = { confirmed: T0 };
     const w = await lockedWorld({ says: [0n, null, null, null, null], slash });
     try {
       await w.post(2, w.claim());
       assert.equal((await w.agree((v) => v.waiting.length)).waiting.length, 1);
       const day = 86400e3;
-      slash.confirmed = T0 - 30 * day - 600e3;
+      slash.confirmed = Date.now() - 30 * day - 30e3;
       for (const i of [0, 1, 2, 3]) {
         const list = await w.json(i, `/slash-payout?proof=${PROOF}&ticket=${w.ticketId}`);
         assert.match(list.waiting[0].why, /^left out of the closing payout/);
         assert.deepEqual([list.due, list.reservesMsat, list.claims], [[], String(ESCROW_MSAT), [{ ticket: w.ticketId, state: 'left out' }]], 'the closing list pays nobody and all of it to the reserves');
         assert.ok(schnorr.verify(fromHex(list.sig), slashPayoutDigest({ slashId: PROOF, due: [], reservesMsat: ESCROW_MSAT }), fromHex(list.signer)), 'signed so');
       }
+      slash.confirmed = T0;
+      w.amounts[1] = 0n; w.amounts[2] = 0n;
+      assert.deepEqual((await w.agree((v) => v.due.length)).due, dueOf(w, 20_000_000), 'the seats stopped asking once the claim was left out');
     } finally { await w.close(); }
   });
 
