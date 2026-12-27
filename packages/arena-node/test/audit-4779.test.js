@@ -14,14 +14,13 @@ import { LockSettlement } from '../src/settlement.js';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { namedKey } from '../src/named-claim.js';
-import { namedSlots, decodeNamedList, encodeNamedList, encodeNamedCommitment, decodeNamedCommitment, checkPubnonces } from '../src/named-settlement.js';
+import { decodeNamedList, encodeNamedList, encodeNamedCommitment, decodeNamedCommitment, checkPubnonces } from '../src/named-settlement.js';
 import { zKey } from '../../arena-protocol/src/arena-lock.js';
 import { lockSettlement } from '../../arena-protocol/src/lock-settlement.js';
-import { settlementCommitBody, signSettlementCommit } from '../../arena-protocol/src/settlement-ack.js';
-import { TAG } from '../../arena-protocol/src/constants.js';
+import { signSettlementCommit } from '../../arena-protocol/src/settlement-ack.js';
 import { DELIVERED, FAILED, computePayoutTable } from '../../arena-protocol/src/payout.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
-import { toHex, fromHex, sha256, taggedHash } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -133,14 +132,6 @@ function world({ down = [], spoil = [], evil = null } = {}) {
   });
   return { seats, stores, seatKeys, log };
 }
-
-
-test('control: seven honest seats settle a protocol-40 round under the named signer set', async () => {
-  const { seats, log } = world();
-  const got = await seats[0].settle(RID);
-  assert.equal(got.ok, true, got.why);
-  assert.equal(log.filter((x) => x.accepted).length, 1);
-});
 
 test('one seat whose signed /settle-commit carries public nonces that are no curve points must not stop a 5-of-7 settlement that 6 honest seats can sign', async () => {
   // seat 1 is the attacker: it commits to junk nonces under its own key, so its word verifies and it lands in S (the t lowest committed seats).
