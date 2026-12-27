@@ -13,6 +13,9 @@ export const testNow = () => held ?? Date.now() + offset;
 /** From here on the clock stands still and only skipTo and skipBy move it: what a test sets up before an instant is there before it, however slow the machine (kanban #7750). */
 export function holdClock() { held = testNow(); }
 
+/** The clock runs on from the instant it stood at. */
+export function releaseClock() { if (held !== null) { offset = held - Date.now(); held = null; } }
+
 /** Move the clock forward to `ms` (never back). Returns the offset now in force. */
 export function skipTo(ms) {
   const d = Number(ms) - testNow();
