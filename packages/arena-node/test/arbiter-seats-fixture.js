@@ -83,13 +83,13 @@ export async function falseRound({ auditor = null } = {}) {
   const census = deriveCensus(view, { contract, bond: bondSetFor('regtest'), resolve: (e) => { const raw = byTxid.get(toHex(e.txid)); return raw ? { transaction: raw } : null; } });
   for (const e of census.entries) w.adverts.set(toHex(e.pubkey), { nodePubkey: e.pubkey, bondTxid: e.txid, bondVout: e.vout });
   // the seat's own re-run is there before the clock jumps and the others sign FINAL: signed too early, nobody signs the agreed run and no proof is ever filed. The seat asks for it
-  // itself; one under way is waited for, however long the machine takes over it (kanban #7750)
+  // itself; one under way is waited for longer, but not for ever: a seat may re-run and record nothing (kanban #7750)
   const { verifier } = w.holder, rerun = verifier.rerun.bind(verifier);
   let underWay = 0, said = 'never asked for';
   verifier.rerun = async (...a) => { underWay++; try { const r = await rerun(...a); said = JSON.stringify(r); return r; } finally { underWay--; } };
   assert.equal((await object(w, eid)).status, 201);
   const own = () => w.holder.round.reruns(rid, eid).some((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey));
-  for (let turn = 0; !own(); turn++) { assert.ok(underWay || turn < 600, `the seat did not re-run the false run: ${said}`); await wait(100); }
+  for (let turn = 0; !own(); turn++) { assert.ok(turn < (underWay ? 1000 : 600), `the seat did not re-run the false run: ${said}`); await wait(100); }
   w.rerunBy('dissents', 4);
   const { state } = await w.finalNow('dissents'), filed = () => w.holder.round.slashProofs(rid, eid).length;
   for (let turn = 0; filed() < 5; turn++) { assert.ok(turn < 600, `only ${filed()} of 5 slash proofs, the run is ${state}`); await wait(100); }

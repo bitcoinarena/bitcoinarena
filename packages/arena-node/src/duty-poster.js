@@ -1004,12 +1004,12 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     if (held.length !== infosAt) {
       infos = new Map();
       for (const t of held) { if (!(t && t.creatorPubkey instanceof Uint8Array)) continue;
-        try { infos.set(toHex(seriesId(t)), { creator: toHex(t.creatorPubkey), gameId: t.gameId ? toHex(t.gameId) : null, firstCloseMs: Number(t.entryCloseMs) }); } catch { /* not a series */ } }
+        try { infos.set(toHex(seriesId(t)), { creator: toHex(t.creatorPubkey), gameId: t.gameId ? toHex(t.gameId) : null, firstCloseMs: Number(t.entryCloseMs), committeeTimeMs: Number(t.committeeTimeMs) }); } catch { /* not a series */ } }
       infosAt = held.length;
     }
     const h = infos.get(String(idHex)); if (h) return h;
     const a = typeof seat.announcedOf === 'function' ? seat.announcedOf(String(idHex)) : null;
-    if (a && a.creator) return { creator: String(a.creator), gameId: a.gameId || null, firstCloseMs: Number(a.firstCloseMs) };
+    if (a && a.creator) return { creator: String(a.creator), gameId: a.gameId || null, firstCloseMs: Number(a.firstCloseMs), committeeTimeMs: Number(a.committeeTimeMs) };
     // NEITHER HELD NOR ANNOUNCED HERE (kanban #4035: a restart lost the announcement, the seat takes the line only past its beacon): the seats' line
     return peerInfo(idHex);
   };

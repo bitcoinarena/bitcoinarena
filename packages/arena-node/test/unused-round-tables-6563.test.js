@@ -84,6 +84,8 @@ const PUT = {
   stall_noted: (db, rid) => db.prepare('INSERT INTO stall_noted (round_id, stage) VALUES (?, 4)').run(rid),
   presence_proofs: (db, rid) => db.prepare('INSERT INTO presence_proofs (node, round_id, role, close_ms, bytes) VALUES (?, ?, ?, 1, ?)').run('aa', rid, 'settlement', Buffer.from([1])),
   round_creators: (db, rid) => db.prepare('INSERT INTO round_creators (round_id, signature) VALUES (?, ?)').run(rid, Buffer.alloc(64)),
+  // the beacon a reorg replaced (kanban #6143): it stays as long as its round stays, and marks nothing by itself
+  round_beacons_left: (db, rid) => db.prepare('INSERT INTO round_beacons_left (round_id, hash, height, time_ms) VALUES (?, ?, 1, 1)').run(rid, Buffer.alloc(32, 1)),
   // as the close wrote it before #3915: the results of no entry and no reveal
   head_to_head_decisions: (db, rid) => decide(db, rid, { results: headToHeadResults([], () => ({}), {}), reveals: [] }),
 };
@@ -110,6 +112,43 @@ test('a round nobody entered stays while its fraud proof is kept; the start of a
   db.prepare('INSERT INTO relayed (hash, bytes, seen_ms, round_id) VALUES (?, ?, 0, ?)').run(id(1), Buffer.from([1]), rounds[0]);
   pruneUnusedRounds({ db, nowMs: goesAt(c) + 1000 });
   assert.deepEqual(rounds.map((rid) => countOf(db, 'rounds', rid)), [1, 0]);
+});
+
+/** One row of a table for a round, every column that needs a value filled; the store's own rules on that table (triggers) are not asked. */
+const fill = (db, t, rid) => {
+  const cols = db.prepare(`PRAGMA table_info(${t})`).all().filter((c) => c.name === 'round_id' || (c.notnull && c.dflt_value === null) || c.pk);
+  const value = (c) => (c.name === 'round_id' ? rid : /^until|_until/.test(c.name) ? 9e15 : /INT/i.test(c.type) ? 1 : /TEXT/i.test(c.type) ? '{"results":{"aa":1},"reveals":[]}' : Buffer.alloc(32, 7));
+  db.prepare(`INSERT INTO ${t} (${cols.map((c) => c.name).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map(value));
+};
+test('one row of any table that is a sign of use - an entry, a ticket, a stake lock, a fee lock, a result, a certified set, a settlement, a slash\'s evidence - and the round loses no row of any table', () => {
+  const marks = [...Object.values(MARKS_USE).flat(), ...WHEN], tried = [];
+  const first = seatStore(), has = new Set(namesRound(first));
+  for (const t of marks.filter((x) => has.has(x))) {
+    const db = seatStore(), c = contractOn(null, 1), rid = addRound(db, c);
+    db.exec('PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON');
+    for (const [name, put] of Object.entries(PUT)) if (name !== t && !WHEN.includes(name)) put(db, rid);
+    db.prepare('INSERT INTO pocket_locks_shown (round_id, player, amount_msat) VALUES (?, ?, ?)').run(rid, KEYS[1], '20000');
+    db.prepare("INSERT INTO seat_certs (round_id, role, cert) VALUES (?, 'settlement', ?)").run(rid, Buffer.from([1]));
+    db.prepare('INSERT INTO seat_entry_asks (cert_of, role, seating, round_index, until_ms, contract, cert) VALUES (?, ?, ?, 0, 1, ?, ?)').run(rid, 'settlement', 'aa', Buffer.from([1]), Buffer.from([1]));
+    fill(db, t, rid);
+    const all = () => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => `${r.name} ${db.prepare(`SELECT COUNT(*) AS n FROM ${r.name}`).get().n}`), before = all();
+    const p = pruneUnusedRounds({ db, nowMs: goesAt(c) + 400 * 86400000 });
+    assert.deepEqual([t, p.deleted, all()], [t, 0, before]);
+    tried.push(t);
+  }
+  assert.ok(tried.length > 90, `${tried.length} tables tried`);
+});
+
+test('the pocket\'s payouts and claims, a slash\'s evidence kept by its start, and the asks for an entry name no round by a round_id: the prune takes no row of them', () => {
+  const db = seatStore(), c = contractOn(null, 1), rid = addRound(db, c), hex = rid.toString('hex');
+  db.exec(`CREATE TABLE IF NOT EXISTS sf_payouts (start TEXT NOT NULL, seq INTEGER NOT NULL, paid TEXT NOT NULL, PRIMARY KEY (start, seq));
+    CREATE TABLE IF NOT EXISTS slash_entry_proofs (round TEXT NOT NULL, x TEXT); CREATE TABLE IF NOT EXISTS slash_entry_bytes (round TEXT NOT NULL, x TEXT)`);
+  db.prepare("INSERT INTO sf_payouts VALUES ('s', 0, '[]')").run();
+  for (const t of ['slash_entry_proofs', 'slash_entry_bytes']) db.prepare(`INSERT INTO ${t} (round, x) VALUES (?, 'x')`).run(hex);
+  db.prepare('INSERT INTO seat_entry_asks (cert_of, role, seating, round_index, until_ms, contract, cert) VALUES (?, ?, ?, 0, 1, ?, ?)').run(rid, 'settlement', 'aa', Buffer.from([1]), Buffer.from([1]));
+  for (const t of ['served_file_claims', 'served_file_claims_more']) fill(db, t, rid);
+  assert.equal(pruneUnusedRounds({ db, nowMs: goesAt(c) }).deleted, 1);
+  for (const t of ['sf_payouts', 'slash_entry_proofs', 'slash_entry_bytes', 'seat_entry_asks', 'served_file_claims', 'served_file_claims_more']) assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n, 1, t);
 });
 
 test('a table nobody decided on marks its rounds used', () => {

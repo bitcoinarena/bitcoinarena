@@ -315,6 +315,11 @@ export function slashClaimLockedDigest({ slashId, ticketId, statement, lockedMsa
  * one with the lower payTo. Below 0: `a` beats `b`.
  */
 export const slashClaimOrder = (a, b) => (Number(a.atMs) - Number(b.atMs)) || (a.payTo < b.payTo ? -1 : a.payTo > b.payTo ? 1 : 0);
+/** Was a ticket live at a slash's offence, so that the slash owes it? By what the ticket and the chain say alone. */
+export function ticketLiveAt(ticket, slash) {
+  const at = slashOffenceT(slash);
+  return at !== null && Number(ticket.issuedMs) > 0 && Number(ticket.issuedMs) <= at && Number(ticket.expiryMs) > at;
+}
 /** One claim judged: { ok, stakeMsat, why }. */
 export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }) {
   const t = claim && claim.ticket;
@@ -328,7 +333,7 @@ export function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }
   const at = slashOffenceT(slash), issued = t.issuedMs;
   if (at === null) return { ok: false, why: 'the slash names no offence time' };
   if (issued == null || !(Number(issued) > 0)) return { ok: false, why: 'that ticket names no issue time (a protocol 42 ticket signs one)' };
-  if (!(Number(issued) <= at && Number(t.expiryMs) > at)) return { ok: false, why: 'that ticket was not live at the offence time (issued after it, or expired by then)' };
+  if (!ticketLiveAt(t, slash)) return { ok: false, why: 'that ticket was not live at the offence time (issued after it, or expired by then)' };
   const from = slashWindowFromMs(slash);
   if (from === null) return { ok: false, why: 'the slash names no confirmation time' };
   // kanban #5392: the payTo becomes an output of the escrow spend; one bitcoind does not relay would stop every holder's spend
@@ -430,8 +435,12 @@ export function slashPaidKeys(paid, claims) {
  * still holds. `nowMs` the evaluation cut-off: the caller passes chain time (the median time of the block the payout is judged at,
  * served-file-payout-run.js), so seats at the same block judge alike. `deferred` names why nothing is paid yet when an earlier payment's keys
  * cannot be read.
+ * THE ESCROW BEARS THE FEE (kanban #7706), as a hold and a liquidation's escrow do (slash-release.js, liquidation-escrow.js): `feeSats({ payees,
+ * scriptBytes })` what a spend that pays so many costs, `perSpend` the most it pays. A claim is covered only where the fee of its spend is too. Past the
+ * window the fee comes off what is left for the reserves; where nothing is, off every claim alike: they share the escrow less the fees of all the
+ * spends it takes to pay them, so a claim of the last spend gets the share of one of the first.
  */
-export function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, nowMs, paid = [], lockedMsat = () => 0n, verify }) {
+export function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, nowMs, paid = [], lockedMsat = () => 0n, verify, feeSats = () => 0n, perSpend = Infinity }) {
   const from = slashWindowFromMs(slash);
   if (from === null) return { due: [], reservesMsat: null, refused: [], proRata: false, restsOn: [], waitUntilMs: null, rule, deferred: 'the slash names no confirmation time' };
   const end = from + SLASH_CLAIM_WINDOW_MS, over = nowMs >= end;
@@ -449,11 +458,19 @@ export function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrow
   // every claim not paid yet judged in claim order (one per ticket, claim key and round key across all batches, the paid ones' keys taken)
   const r = validClaims({ slash, claims: byTime, lockedMsat, verify, taken });
   const open = r.ok.map((c) => ({ ticket: c.ticket, payTo: c.payTo, player: c.player, claimKey: c.claimKey, msat: c.owed }));
-  let left = escrowMsat; const due = [];
+  let left = escrowMsat; const due = [], size = (list) => ({ payees: list.length, scriptBytes: list.reduce((n, p) => n + p.payTo.length / 2, 0) });
   if (!over) {
-    for (const p of open) { if (p.msat > left) break; due.push(p); left -= p.msat; }
+    let scriptBytes = 0;
+    for (const p of open.slice(0, perSpend)) {
+      scriptBytes += p.payTo.length / 2;
+      if (p.msat + feeSats({ payees: due.length + 1, scriptBytes }) * 1000n > left) break;
+      due.push(p); left -= p.msat;
+    }
     return { due, reservesMsat: null, refused: r.refused, proRata: false, restsOn: open.slice(0, due.length + 1).map((p) => p.ticket), waitUntilMs: end, rule };
   }
+  let fees = 0n;
+  for (let i = 0; i === 0 || i < open.length; i += perSpend) fees += feeSats(size(open.slice(i, i + perSpend))) * 1000n;
+  left = left > fees ? left - fees : 0n;
   const owed = open.reduce((a, p) => a + p.msat, 0n);
   const proRata = owed > left;
   for (const p of open) { const msat = proRata ? (p.msat * left) / owed : p.msat; if (msat > 0n) due.push({ ...p, msat }); }

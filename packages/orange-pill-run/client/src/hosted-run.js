@@ -28,6 +28,7 @@ import { receiptsNeeded } from "../../../arena-protocol/src/threshold.js";
 import { SIGNED_RECEIPT_BYTES, splitSignedReceipt, decodeCheckpointReceipt, receiptId } from "../../../arena-protocol/src/receipt.js";
 import { splitSigned, decodeCheckpoint, checkpointId } from "../../../arena-protocol/src/checkpoint.js";
 import { bytesUpTo } from "../../../arena-client/src/reread.js";
+import { peerAnswer } from "../../../arena-protocol/src/peer-answer.js";
 // THE ENTRY AS THE TREE DECODES IT (measured on dn3991: the games' frozen client library, built before #3990, refuses a day round's entry -
 // its attempt marker is "something after the entry" there): this script carries the protocol's own decoder and id
 import { decodeEntryContract, entryId, runTicksForEntry } from "../../../arena-protocol/src/contracts.js";
@@ -94,7 +95,7 @@ function sayAt(seat, bytes) {
 // a seat over it is a seat that did not answer. A day board (the day's candles and a row per entry) stays far under DAY_BOARD_ANSWER_MAX.
 const DAY_BOARD_ANSWER_MAX = 4 * 1024 * 1024, ENTRY_ANSWER_MAX = 64 * 1024, PLAY_ANSWER_MAX = 64 * 1024;
 const getJson = (u, ms = 6000, max = DAY_BOARD_ANSWER_MAX) => fetch(u, { signal: AbortSignal.timeout(ms), cache: "no-store" })
-  .then((r) => (r.ok ? bytesUpTo(r, max).then((b) => new Response(b).json()) : null)).catch(() => null);
+  .then((r) => (r.ok ? bytesUpTo(r, max).then((b) => new Response(b).json()).then(peerAnswer) : null)).catch(() => null);
 const boards = (seats, rid) => Promise.all(seats.map((s) => getJson(s + "/day-board?round=" + rid)));
 // ONLY THE HANDED-OVER ENTRY COUNTS AS AN ANSWER (kanban #4670): any decodable body was taken, so one seat of rank 0 answering GET /entry
 // with another entry of the round (another player's, or one of its own making) stopped every player's run at entryRefusal - though the other

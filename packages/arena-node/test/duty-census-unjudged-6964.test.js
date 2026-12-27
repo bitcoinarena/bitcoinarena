@@ -56,6 +56,29 @@ test('#6964 the grid base: a census not judged is no base - the built-in version
   assert.match(base.why, /not judged here yet/);
 });
 
+// kanban #7703, seen live 2026-12-24 and 12-27: a backup grid of Rock Paper Scissors went out at protocol 27 with 42 in force, its record naming no version.
+// No seat had answered GET /games (or the deeper census drew no version), and an empty built-in version stood in: no game id, so no node hosts it at
+// any protocol, and gridProtocolOf ends at its lowest.
+test('#7703 the grid base: no version known is no base on a node, which has no pin and no built-in version', async () => {
+  const hdr = header(1793000000, 7);
+  const censusHash = toHex(Uint8Array.from(blockHashOf(hdr)).reverse());
+  const seats = ['http://s1', 'http://s2', 'http://s3'];
+  const baseWith = (games, more = {}) => createGridBase({ chainCall: async (m) => (m === 'getblockcount' ? 2000 : censusHash),
+    censusEntriesAt: async () => ENTRIES, contractAt: () => ({ networkId: NETWORK_ID_TESTNET4 }),
+    catalogSeats: async () => seats, chainSeats: async () => seats, localCount: 1, devOf: { rps: DEV }, donationSetAt: () => new Uint8Array(32),
+    decode: () => null, idOf: () => null, blockHashOf, ...more,
+    fetchFn: async (url) => (url.endsWith('/games') ? (games ? { ok: true, json: async () => ({ games }) } : { ok: false, status: 503 }) : { ok: true, arrayBuffer: async () => hdr.buffer.slice(0) }) }).gridBase('rps', SLOT);
+  for (const [what, games] of [['no seat answers', null], ['no version is drawn', []]]) {
+    const base = await baseWith(games);
+    assert.equal(base.ok, false, `${what}: ${JSON.stringify({ version: base.version, id: base.id, fallback: base.fallback })}`);
+    assert.match(base.why, /no newest version known/);
+  }
+  // the runner names its own, as before
+  const own = await baseWith(null, { builtinFor: () => ({ gameId: fromHex(GID), fields: { gameId: fromHex(GID) } }) });
+  assert.equal(own.ok, true, own.why);
+  assert.equal(own.id, GID);
+});
+
 /**
  * A duty of one app on testnet4, no posting of any day yet (a primary of rank 0 unless said): `t.judged` whether the census can be judged, `t.grid` what
  * openGrid answers instead of a posting (null: it posts), `t.base` a refusal of the grid base that is no matter of judging, `t.nowMs` the clock.

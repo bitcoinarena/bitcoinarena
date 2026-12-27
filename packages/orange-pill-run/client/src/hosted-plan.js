@@ -13,6 +13,7 @@
 // to the one before (its previousHash the batch id before it, GENESIS first), each mark names the batch chain's head and the mark before it.
 import { msForTicks } from "../../../arena-protocol/src/tick.js";
 import { signBatch, batchId } from "../../../arena-protocol/src/batch.js";
+import { peerAnswer } from "../../../arena-protocol/src/peer-answer.js";
 import { encodeCheckpoint, checkpointId, joinSigned, NO_PREVIOUS } from "../../../arena-protocol/src/checkpoint.js";
 
 /** The first mark comes at run tick 60 (play-day's), the batches after it carry 600 ticks each. */
@@ -109,7 +110,7 @@ export async function readAgreedLevel({ seats, ask, needed, passes = 24, pauseMs
     const leader = (() => { const c = new Map(); for (const b of union()) { const k = levelKey(b); if (k) c.set(k, (c.get(k) || 0) + 1); } return [...c].sort((a, b) => b[1] - a[1])[0]; })();
     const left = seats.filter((s) => !leader || levelKey(kept.get(s)) !== leader[0]);
     const got = left.length ? await ask(left) : [];
-    left.forEach((s, i) => { const b = got[i]; if (b && (levelKey(b) || !kept.has(s))) kept.set(s, b); });
+    left.forEach((s, i) => { const b = peerAnswer(got[i]); if (b && (levelKey(b) || !kept.has(s))) kept.set(s, b); });
     bs = union();
     lv = agreedLevel(bs, needed);
     if (lv.ok) break;

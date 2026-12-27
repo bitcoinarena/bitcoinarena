@@ -684,6 +684,50 @@ export class Verifier {
     return { entryId, stored: false, waiting: true, heldBack: true, why: `${what} changed here while the run was replayed: the close is read again` };
   }
 
+  /**
+   * THE WORLD THIS RUN WAS PLAYED IN (kanban #6143). Every player's world is drawn from the round's beacon. A reorg past the round's depth names
+   * another block, and a run played before it was replayed in the world of the new one: an honest DELIVERED run was signed FAILED 0. A page reads the
+   * beacon from the headers as they stand when it starts, so of one round some runs belong to the old world and some to the new: each run's own
+   * receipted marks say which. Asked only where this seat named another beacon for the round before: the present one where its replay
+   * reproduces every carried mark, else the former one that does, else the present one as ever (a mark over a false state decides nothing here).
+   * Answers { hash, answer }: `answer` that world's replay, null where the present world stands.
+   */
+  async #worldOf(roundIdBytes, entryId, entry, hash, canonical) {
+    const stays = { hash, answer: null };
+    const left = typeof this.round.beaconsLeft === 'function' ? this.round.beaconsLeft(roundIdBytes, hash) : [];
+    if (!left.length || !canonical || !(canonical.bytes instanceof Uint8Array)) return stays;
+    const marks = decodeTranscript(canonical.bytes).marks.map((m) => { const c = decodeCheckpoint(splitSignedMark(m).body); return { tick: c.tick, stateHash: c.stateHash }; });
+    const under = (h) => this.pool.submit({ core: this.#coreOf(roundIdBytes), key: `${hex(roundIdBytes)}:${hex(entryId)}:world:${++retryJobs}`, objected: false,
+      ...this.#runFor(roundIdBytes, entryId), entry, options: { roundRandomness: h, marks } });
+    const reproduces = (a) => !!(a && a.ok && (a.divergedAt === null || a.divergedAt === undefined) && !(a.unchecked > 0));
+    if (reproduces(await under(hash))) return stays;
+    for (const h of left) {
+      const answer = await under(h);
+      if (!reproduces(answer)) continue;
+      console.log(`[close] ${hex(entryId).slice(0, 16)}: played in the world of beacon ${hex(h).slice(0, 16)}, which a reorg replaced - its receipted marks say so (kanban #6143)`);
+      return { hash: h, answer };
+    }
+    return stays;
+  }
+
+  /**
+   * A RUN WHOSE CARRIED MARKS COMMIT TO NO INPUT, WHERE THE REPLAY HAS NO ANSWER (kanban #7199, the way around #3762): a player who sent one first
+   * mark over GENESIS and no batch at all left nothing to replay, so the close ended at "no ticks" before it came to #3762's rule - no seat signed,
+   * the entry went VOID and a walk-away had its stake back. That rule decides it as it does once a batch is stored: FORFEIT, score 0, over the same
+   * canonical transcript. NOT WHERE THIS SEAT MAY BE THE ONE THAT MISSED THE RUN (down after the first mark, or cut off from the player): while any
+   * peer shows a receipt for a mark this seat has not got, or a threshold of them cannot be reached, nothing is decided here, as before.
+   */
+  #genesisRun(roundIdBytes, entryId, contract, canonical) {
+    if (!canonical || !decidesGenesisRun(contract.protocolVersion) || decodeTranscript(canonical.bytes).batches.length) return false;
+    const carried = this.carried.get(`${hex(roundIdBytes)}:${hex(entryId)}`);
+    const line = this.round.startLine(roundIdBytes, entryId);
+    if (!carried || !line) return false;
+    return !(carried.foreign && carried.foreign.length) && this.#unreached(roundIdBytes, carried) < line.needed;
+  }
+
+  /** The canonical transcript held here, or null. */
+  #canonicalOf(roundIdBytes, entryId) { try { return this.round.canonicalTranscript(roundIdBytes, entryId); } catch { return null; } }
+
   async #kept({ roundIdBytes, entryId, entry, contract, answer, inputs = null, options, retried = false }) {
     // A HEAD-TO-HEAD ENTRY IS NEVER KEPT AS A RUN (kanban #1586): it has no marks, so every rule below - above all #neverStarted's
     // FORFEIT over the empty transcript - would sign a player who revealed in time as one who never played. Only
@@ -757,6 +801,11 @@ export class Verifier {
         answer: { ok: true, outcome: ruled.outcome, score: 0, coreHash: this.#coreOf(roundIdBytes)?.hash },
         transcript: this.#unstarted(roundIdBytes, entryId) });
     }
+    if (canonical) {
+      const world = await this.#worldOf(roundIdBytes, entryId, entry, options.roundRandomness, canonical);
+      if (world.answer) { answer = world.answer; options = { ...options, roundRandomness: world.hash }; }
+    }
+    if (!answer.ok && this.#genesisRun(roundIdBytes, entryId, contract, canonical)) answer = { ok: true, outcome: 'FORFEIT', score: 0, coreHash: this.#coreOf(roundIdBytes)?.hash };
     if (!answer.ok) return { entryId, stored: false, why: answer.why };
     if (!canonical) return { entryId, stored: false, why: noCanonical };
     // §13B AT ANY TICK (RULED 2026-10-04): "a player who publishes two different checkpoints for the
@@ -2223,8 +2272,9 @@ export class Verifier {
     if (!held || !Array.isArray(held.ticks) || !held.ticks.length) return null;
     const beacon = beaconFor(this.randomnessFor, contract, roundIdBytes, found.entry, entryIdBytes, this.chainFor);
     if (!beacon.ok) throw new Error(beacon.why);
+    const world = await this.#worldOf(roundIdBytes, entryIdBytes, found.entry, beacon.hash, this.#canonicalOf(roundIdBytes, entryIdBytes));   // kanban #6143
     const answer = await this.pool.submit({ core: this.#coreOf(roundIdBytes), key: `${hex(roundIdBytes)}:${hex(entryIdBytes)}:tick:${t}:${++retryJobs}`,
-      objected: false, ...this.#runFor(roundIdBytes, entryIdBytes), entry: found.entry, options: { roundRandomness: beacon.hash, hashTicks: [t] } });
+      objected: false, ...this.#runFor(roundIdBytes, entryIdBytes), entry: found.entry, options: { roundRandomness: world.hash, hashTicks: [t] } });
     if (!answer || !answer.ok) throw new Error(`entry ${hex(entryIdBytes).slice(0, 16)} does not replay here: ${answer ? answer.why : 'no answer'}`);
     const h = (answer.hashes || [])[0];
     if (!h || !h.stateHash) throw new Error(`entry ${hex(entryIdBytes).slice(0, 16)}: the replay gave no state at tick ${t}`);
@@ -2565,6 +2615,7 @@ export class Verifier {
     if (!beacon.ok) return { holds: false, step: 'replay', why: `no beacon to replay under: ${beacon.why}` };
     const core = this.#coreOf(roundIdBytes);
     if (!core) return { holds: false, step: 'replay', why: 'this signer node holds no core for that round' };
+    const world = await this.#worldOf(roundIdBytes, entryIdBytes, found.entry, beacon.hash, this.#canonicalOf(roundIdBytes, entryIdBytes));   // kanban #6143
     // THE DOOR IS OPEN TO ANYONE, SO ITS REPLAYS ARE BOUNDED (audit: every bundle that passed the cheap checks cost a
     // full replay, ~1.4 s measured live, first in the pool - a flood of copies would have starved the closes):
     //   - ONE CHECK IN FLIGHT PER ENTRY: the next bundle for that entry waits its turn (its arrival is already stamped at
@@ -2621,7 +2672,7 @@ export class Verifier {
     try {
       return await checkObjectionBundle({
         bundle, roundId: roundIdBytes, entryId: entryIdBytes, entry: found.entry, contract,
-        committee: given.committee || this.round.signerNodes(roundIdBytes), signedResultId, core, roundRandomness: beacon.hash,
+        committee: given.committee || this.round.signerNodes(roundIdBytes), signedResultId, core, roundRandomness: world.hash,
         verify: (sig, msg, key) => verifyKept(sig, msg, key), hashTicks: given.hashTicks || [],
         // THIS SEAT'S OWN RUN OF THE ENTRY (kanban #1706): a live run's inputs that differ from it are checked against its
         // replay, one key per entry, instead of each costing a replay of its own (objection-check.js 7a)
@@ -2736,7 +2787,7 @@ export class Verifier {
       if (!beacon.ok) report.refused.push(beacon.why);
       else {
         const inputs = this.#inputsNow(roundIdBytes, entryIdBytes);
-        const answer = await this.pool.submit({ core: this.#coreOf(roundIdBytes),
+        let answer = await this.pool.submit({ core: this.#coreOf(roundIdBytes),
           key: `${hex(roundIdBytes)}:${hex(entryIdBytes)}:rerun`,
           objected: true,
           ...this.#runFor(roundIdBytes, entryIdBytes),
@@ -2745,6 +2796,10 @@ export class Verifier {
         });
         let canonical = null;
         const carriedAt = typeof this.round.carriedStamp === 'function' ? this.round.carriedStamp(roundIdBytes, entryIdBytes) : null;
+        const world = await this.#worldOf(roundIdBytes, entryIdBytes, found.entry, beacon.hash, this.#canonicalOf(roundIdBytes, entryIdBytes));   // kanban #6143
+        if (world.answer) answer = world.answer;
+        if (!answer.ok && this.#genesisRun(roundIdBytes, entryIdBytes, contract, this.#canonicalOf(roundIdBytes, entryIdBytes)))   // kanban #7199
+          answer = { ok: true, outcome: 'FORFEIT', score: 0, coreHash: this.#coreOf(roundIdBytes)?.hash };
         if (!answer.ok) report.refused.push(answer.why);
         else {
           try { canonical = this.round.canonicalTranscript(roundIdBytes, entryIdBytes); }
@@ -2753,7 +2808,7 @@ export class Verifier {
         // A RE-RUN IS AFTER THE CLOSE TOO: a run LIVE at its last receipted
         // mark is the same FAILED the close signed (§15, ruled 2026-09-12).
         let scored = canonical   // every run at its last carried mark and its committed inputs, as the close (kanban #3372, #3567)
-          ? await this.#atLastMark(roundIdBytes, entryIdBytes, found.entry, answer, canonical, { roundRandomness: beacon.hash })
+          ? await this.#atLastMark(roundIdBytes, entryIdBytes, found.entry, answer, canonical, { roundRandomness: world.hash })
           : answer;
         // §13B AT ANY TICK HOLDS IN A RE-RUN TOO (audit): an entry this seat holds a proven fork of is re-run as
         // FORFEIT, score 0 - never the replayed run, or an objection against its FORFEIT would hand the equivocator its run back
@@ -3419,14 +3474,20 @@ export class Verifier {
     if (!beacon.ok) return null;
     this.seeds.set(hex(roundIdBytes), beacon.committeeSeed);
 
+    // THE PEERS' RECEIPTS FIRST, AS EVERY OTHER CLOSE (kanban #6677): this is set off by one receipt, from anybody, and may run while the round's own
+    // close still pulls. Signed before that pull, the canonical transcript is only as long as the receipts held here so far - an honest DELIVERED run
+    // was signed FORFEIT 0 at its first mark, for good. A peer that does not answer is now seen by #kept, which waits for it (#unreached).
     const options = { roundRandomness: beacon.hash };
-    const inputs = this.#inputsNow(roundIdBytes, entryIdBytes);
-    const work = this.pool.submit({ core: this.#coreOf(roundIdBytes),
-      key: `${hex(roundIdBytes)}:${hex(entryIdBytes)}:retry`,
-      objected: this.round.objected(roundIdBytes, entryIdBytes),
-      ...this.#runFor(roundIdBytes, entryIdBytes),
-      entry: found.entry,
-      options,
+    let inputs = null;
+    const work = this.carryReceipts(roundIdBytes, entryIdBytes).then(() => {
+      inputs = this.#inputsNow(roundIdBytes, entryIdBytes);
+      return this.pool.submit({ core: this.#coreOf(roundIdBytes),
+        key: `${hex(roundIdBytes)}:${hex(entryIdBytes)}:retry`,
+        objected: this.round.objected(roundIdBytes, entryIdBytes),
+        ...this.#runFor(roundIdBytes, entryIdBytes),
+        entry: found.entry,
+        options,
+      });
     }).then((answer) => this.#keep({
       roundIdBytes, entryId: entryIdBytes, entry: found.entry, contract, answer, inputs, options,
     })).finally(() => { this.retrying.delete(runKey); });

@@ -1406,6 +1406,15 @@ export function openStore(path = ':memory:') {
       body      TEXT NOT NULL,
       at_ms     INTEGER NOT NULL
     );
+    -- THE SAME TICKET CLAIMED UNDER A FURTHER SLASH OF ITS HOSTER (kanban #7706): the table above holds a ticket once. A tree from before reads that one alone
+    -- and finds there what it wrote itself, so a seat can go back
+    CREATE TABLE IF NOT EXISTS served_file_claims_more (
+      proof_id  TEXT NOT NULL,
+      ticket_id TEXT NOT NULL,
+      body      TEXT NOT NULL,
+      at_ms     INTEGER NOT NULL,
+      PRIMARY KEY (proof_id, ticket_id)
+    );
     -- ONE PROOF PER SIGNED TUPLE (kanban #4894): the one kept (paid is always 0 and read by nothing: a report earns nothing, kanban #5080)
     CREATE TABLE IF NOT EXISTS served_file_tuples (
       tuple_sig TEXT PRIMARY KEY,
@@ -1783,6 +1792,15 @@ export function openStore(path = ':memory:') {
       height     INTEGER NOT NULL,
       time_ms    INTEGER NOT NULL
     );
+    -- THE BEACONS IT NAMED BEFORE (kanban #6143): a reorg past the round's depth names another block, and a run played
+    -- before it was played, marked and receipted in the world of the one that went. A row only when a beacon was replaced.
+    CREATE TABLE IF NOT EXISTS round_beacons_left (
+      round_id   BLOB NOT NULL,
+      hash       BLOB NOT NULL,
+      height     INTEGER NOT NULL,
+      time_ms    INTEGER NOT NULL,
+      PRIMARY KEY (round_id, hash)
+    );
 
     -- WHAT THIS NODE KEEPS AS A RELAY: transcripts by their own hash, so any
     -- node can be one of a contract's publication_relays[] and serve nothing
@@ -2138,6 +2156,15 @@ export function openStore(path = ':memory:') {
       INSERT INTO round_census (root, n, round_id, height, version)
         VALUES (substr(NEW.contract, 238, 32), NEW.rowid, NEW.round_id, substr(NEW.contract, 230, 4), substr(NEW.contract, 2, 2));
     END;
+  `);
+  // THE KEYS THAT SAT ON A COMMITTEE THIS SEAT RECORDED (kanban #7631, committee-keys.js): one row a key, read by its key. The trigger writes them from here on;
+  // rows from before lie below `left_below` and are read in steps after a start. Nothing here reads signer_nodes but its newest rowid. No round_id
+  // column: the prune passes it by. An older tree on this store ignores both tables, and the trigger goes on keeping them
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS committee_keys (pubkey BLOB PRIMARY KEY) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS committee_keys_fill (k INTEGER PRIMARY KEY CHECK (k = 0), left_below INTEGER NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS committee_keys_add AFTER INSERT ON signer_nodes BEGIN INSERT OR IGNORE INTO committee_keys (pubkey) VALUES (NEW.pubkey); END;
+    INSERT OR IGNORE INTO committee_keys_fill (k, left_below) SELECT 0, COALESCE(MAX(rowid), 0) + 1 FROM signer_nodes;
   `);
   // THE PROVIDERS' SIGNED CLAIMS A GUARDIAN HOLDS FOR A LIQUIDITY LIST NOT SIGNED YET (kanban #6981, liquidity-claims-kept.js): two epochs of them, one a
   // provider. It names no round (no round_id column), so the prune's search for tables that mark a round used passes it by; and it is no kind of

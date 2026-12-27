@@ -22,12 +22,13 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { playerSecretFor, identitySecretFor } from '../../arena-protocol/src/player-key.js';
 import { pocketClaimSecret, pocketPayoutSecret, pocketPayoutScript, pocketTicketFromJson, pocketTicketId, pocketTicketStands, POCKET_ORDERS } from '../../arena-protocol/src/pocket.js';
 import { slashClaimDigest } from '../../arena-protocol/src/served-file.js';
+import { peerAnswer } from '../../arena-protocol/src/peer-answer.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const getJson = async (fetcher, url, ms) => {
   const ctl = typeof AbortController === 'function' ? new AbortController() : null;
   const t = setTimeout(() => ctl && ctl.abort(), ms);
-  try { const r = await fetcher(url, ctl ? { signal: ctl.signal } : {}); return r && r.status === 200 ? await r.json() : null; } catch { return null; } finally { clearTimeout(t); }
+  try { const r = await fetcher(url, ctl ? { signal: ctl.signal } : {}); return r && r.status === 200 ? peerAnswer(await r.json()) : null; } catch { return null; } finally { clearTimeout(t); }
 };
 
 /** A POST's { status, body }, or { status: null, why } where nothing answered. */
@@ -110,7 +111,7 @@ export function claimWords(r) {
   const n = (state) => r.claims.filter((c) => c.state === state).length, open = r.claims.filter((c) => !c.state);
   const of = (count, one, many) => (count === 1 ? `1 claim ${one}` : `${count} claims ${many}`);
   const lines = [
-    n('listed') && `${of(n('listed'), 'is', 'are')} in the payout: paid on chain to your wallet's payout key at its turn.`,
+    n('listed') && `${of(n('listed'), 'is', 'are')} accepted and waiting: sent on chain together with others to your wallet's payout key.`,
     n('behind') && `${of(n('behind'), 'is', 'are')} held by the seats and not in the payout now: another claim of yours or an earlier one comes first.`,
     n('waiting') && `${of(n('waiting'), 'waits and is', 'wait and are')} not paid yet: too few seats have confirmed your ticket or what you locked with it. The seats keep asking; look here again later.`,
     n('left out') && `${of(n('left out'), 'was', 'were')} left out of the payout and not paid: too few seats had confirmed your ticket or what you locked with it when the claims closed.`,

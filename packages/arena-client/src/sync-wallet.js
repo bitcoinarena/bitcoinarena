@@ -34,6 +34,7 @@
 import * as S from './sync-crypto.js';
 import { endpointRoot, nodeEndpointRefusal, localHostName } from './node-discovery.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { peerAnswer } from '../../arena-protocol/src/peer-answer.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
 export const PORTABLE_SECRET_MIN = 6;
@@ -95,7 +96,7 @@ async function door(fetcher, root, path, { method = 'GET', body = null, ms = SYN
     const init = { method, headers: body ? { 'content-type': 'application/json' } : {}, ...(body ? { body: JSON.stringify(body) } : {}) };
     if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') init.signal = AbortSignal.timeout(ms);
     const r = await fetcher(`${root}${path}`, init);
-    let b = null; try { b = await r.json(); } catch { b = null; }
+    let b = null; try { b = peerAnswer(await r.json()); } catch { b = null; }   // kanban #6739
     const ra = r.headers && typeof r.headers.get === 'function' ? Number(r.headers.get('retry-after')) : NaN;
     return { status: r.status, body: b, retryAfter: Number.isFinite(ra) ? ra : null };
   } catch (e) { return { status: 0, body: null, why: String((e && e.message) || e) }; }
@@ -254,7 +255,8 @@ async function evaluateAt(fetcher, s, id, pin) {
   try { out = S.finalizePin(pin, id, b, { evaluated: fromHex(e.body.evaluated), proof: fromHex(e.body.proof) }); }
   catch { return { status: -1, why: 'the server\'s evaluation does not prove its announced key' }; }
   const record = typeof e.body.record === 'string' && /^[0-9a-f]+$/i.test(e.body.record) && e.body.record.length <= S.SYNC_RECORD_MAX * 2 ? fromHex(e.body.record.toLowerCase()) : null;
-  return { out, nonce: fromHex(e.body.nonce), triesLeft: e.body.tries_left, record };
+  if (typeof e.body.nonce !== 'string' || !/^[0-9a-f]{32}$/i.test(e.body.nonce)) return { status: -1, why: 'the server answered no nonce of 16 bytes' };
+  return { out, nonce: fromHex(e.body.nonce.toLowerCase()), triesLeft: e.body.tries_left, record };
 }
 
 /** kanban #4588: the version 2 record a server answered with its evaluation, checked against what was asked - or null. */
