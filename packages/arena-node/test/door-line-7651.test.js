@@ -129,10 +129,12 @@ scene('#7651: a first mark a second before its last moment is taken by every sea
   assert.deepEqual((await closed(w)).signed, seven('DELIVERED'));
 });
 scene('#7651: a first mark past the last moment is taken by no seat, and the door signs FORFEIT at all seven, before any close', async (w) => {
+  holdClock();                                          // the door is not due while the clock stands (kanban #7750)
   at(w, 14500); const first = await run(w);
   assert.ok(first.every((x) => /ticks behind the round's clock/.test(x)), first[0]);
   assert.deepEqual(outcomes(w), seven(null));
   at(w, 18100); assert.ok(await until(() => count(outcomes(w), 'FORFEIT') === 7, 20000), JSON.stringify(outcomes(w)));
+  releaseClock();
   assert.deepEqual((await closed(w)).signed, seven('FORFEIT'));
 });
 for (const [n, want] of [[2, 'DELIVERED'], [3, null], [4, null], [5, 'FORFEIT']]) scene(`#7651, a roll half done, ${n} old doors: a player who starts between the two lines is ${want || 'agreed on by nobody'} (today FORFEIT)`, async (w) => {
