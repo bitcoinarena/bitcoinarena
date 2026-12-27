@@ -80,7 +80,8 @@ test('the processor time in the line is what this thread really used', async () 
     const from = process.cpuUsage();
     const burnt = () => { const c = process.cpuUsage(from); return (c.user + c.system) / 1000; };
     while (burnt() < 200);                             // by the processor, not by the wall: a busy machine only makes it longer
-    while (!said.length) await new Promise((go) => setTimeout(go, 5));
+    for (const stop = Date.now() + 30000; !said.length && Date.now() < stop;) await new Promise((go) => setTimeout(go, 5));
+    assert.ok(said.length, 'the watcher said nothing of a loop held for 200 ms');
     const used = Number(said[0].match(/this thread used (\d+) ms of processor in it/)[1]);
     assert.ok(used >= 100, `200 ms were burnt and the line says: ${said[0]}`);
   } finally { watch.stop(); }
