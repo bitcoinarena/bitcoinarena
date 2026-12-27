@@ -225,9 +225,11 @@ jobs:
   # A PR'S REDS NEXT TO THE MERGE BASE'S (kanban #5404): the base line keeps red tests of its own, so this lists every failure of the PR's
   # run as CI printed it, and each failing test's file run alone here and, when it failed here, in a tree of the merge base; the merge
   # base's CI run is shown as its jobs' own failures, matched to no test. The list is in the job summary. The job is red, and with it the run,
-  # when the pull request brings a new red test or one it could not judge (the summary's last line says which; no other job needs this one).
-  # It runs only when some job it needs did not succeed (failed, cancelled or skipped), or the run stood on had failures, and never on a
-  # draft (tools/new-reds.mjs --run reads one by hand).
+  # when the pull request brings a new red test or one it could not judge, a test red in the run and green alone here and a test job that
+  # failed, was cancelled (its time limit) or died and named no failing test included (the summary's last line says which; no other job
+  # needs this one). A red by chance is cleared by running the failed test job again, then this one.
+  # It runs only when some job it needs did not succeed (failed, cancelled or skipped), or the run stood on had failures, never on a
+  # draft (tools/new-reds.mjs --run reads one by hand), and never in a run a newer push cancelled (!cancelled()).
   new-reds:
     if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && (needs.tree.outputs.stands_on && needs.tree.result == 'failure' || !needs.tree.outputs.stands_on && (needs.checks.result != 'success' || needs.suite.result != 'success' || needs.node.result != 'success' || needs.perf.result != 'success')) }}
     needs: [tree, checks, suite, node, perf]

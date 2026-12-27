@@ -7,7 +7,8 @@
 // alone at the head and, when it failed there, alone at the merge base. A run alone knows its file; a CI log does not say which file a
 // test of node's tree is in, so no test of a CI log is matched to a test of another log: the merge base's CI run is shown as it is, its
 // jobs' own failures. It compares no text and calls nothing old: the reader compares. It exits 1 when the pull request brings a red of its own
-// or one that could not be judged (newReds; a missing merge base included), 2 when it could not read the run, else 0.
+// or one that could not be judged, a test red in the run and green alone at the head and a test job that named no failing test included
+// (newReds; a missing merge base included), 2 when it could not read the run, else 0.
 //
 //     node tools/new-reds.mjs --base-dir <merge base tree>      (in the CI's new-reds job: GITHUB_RUN_ID, GITHUB_BASE_REF, GITHUB_REPOSITORY)
 //     GH_TOKEN=$(gh auth token) node tools/new-reds.mjs --run <run id> --base worktree-health-199 --repo <owner/name> --base-dir <dir>
@@ -120,21 +121,23 @@ export function jobOf({ name, conclusion, steps, html_url: url }, log) {
 
 /** The failures of a run's jobs (as jobOf gives them), each with its job's url: each failing test ('test', texts: one per occurrence; file null when the log does
  * not name it, with files: the files the job's failing-tests list names, and unlisted when it is a tree line no list entry took), each
- * failing step ('step'), a failed job with neither ('job'), and each job that timed out, was cancelled or skipped ('incomplete'). */
+ * failing step ('step'), a failed job with neither ('job'), and each job that timed out, was cancelled or skipped ('incomplete'). silent: on
+ * the step, job and incomplete entries of a job that failed, was cancelled or timed out and whose log names no failing test. */
 export function failuresOfRun(jobs) {
   const out = [];
   for (const j of jobs) {
-    if (INCOMPLETE.has(j.conclusion)) out.push({ key: `job ${j.name}`, kind: 'incomplete', job: j.name, url: j.url, conclusion: j.conclusion });
-    else if (j.conclusion !== 'failure') continue;
+    if (!INCOMPLETE.has(j.conclusion) && j.conclusion !== 'failure') continue;
+    const silent = j.conclusion !== 'skipped' && !j.tests?.failed.length && !j.tests?.unlisted.length ? { silent: true } : {};
+    if (INCOMPLETE.has(j.conclusion)) out.push({ key: `job ${j.name}`, kind: 'incomplete', job: j.name, url: j.url, conclusion: j.conclusion, ...silent });
     const failed = j.tests?.failed ?? [], files = [...new Set(failed.map((t) => t.file).filter(Boolean))];
     const tests = Map.groupBy(failed, (t) => t.key), unlisted = Map.groupBy(j.tests?.unlisted ?? [], (t) => t.key);
     for (const [key, list] of tests) out.push({ key, kind: 'test', job: j.name, url: j.url, file: list[0].file, texts: list.map((t) => t.text), ...(list[0].file ? {} : { files }) });
     for (const [key, list] of unlisted) out.push({ key, kind: 'test', job: j.name, url: j.url, file: null, unlisted: true, texts: list.map((t) => t.text), files });
     const failing = j.steps.filter((s) => s.conclusion === 'failure');
     for (const s of failing) {
-      out.push({ key: `${j.name} > step "${s.name}"`, kind: 'step', job: j.name, url: j.url, step: s.name, lines: s.lines, exit: s.exit, named: s.named });
+      out.push({ key: `${j.name} > step "${s.name}"`, kind: 'step', job: j.name, url: j.url, step: s.name, lines: s.lines, exit: s.exit, named: s.named, ...silent });
     }
-    if (j.conclusion === 'failure' && !tests.size && !unlisted.size && !failing.length) out.push({ key: `job ${j.name}`, kind: 'job', job: j.name, url: j.url });
+    if (j.conclusion === 'failure' && !tests.size && !unlisted.size && !failing.length) out.push({ key: `job ${j.name}`, kind: 'job', job: j.name, url: j.url, ...silent });
   }
   return out;
 }
@@ -358,10 +361,14 @@ const GROUPS = [
 /** The counts that make the run red (kanban #5404), a test counted once at most: fresh, failed alone at the head and passed alone at the
  * base (a name that occurs more than once: more of it failed at the head than at the base); onlyHead, failed alone at the head where the
  * base gave no pass or fail (no such test or file there, or its run gave no result); late, not run alone at one side for the time budget;
- * noHead, no pass or fail alone at the head. A test whose file the log does not name is compared with nothing at the base: it counts in
- * late or noHead only. Failed at both, passed alone at the head, failing steps and jobs and incomplete jobs do not count. */
+ * noHead, no pass or fail alone at the head; green, red in the run at the head and passed alone at the head; silent, the jobs, not the
+ * tests, that failed, were cancelled (their time limit) or timed out and whose log names no failing test. A test whose file the log does
+ * not name is compared with nothing at the base: it counts in late, noHead or green only (green: a file run alone passed a test of that
+ * name and none failed it). Failed at both does not count, nor does a failing step of a job that named a failing test, nor a skipped job.
+ * A run that a newer push replaced is not judged: ci.yml's new-reds job does not run in a cancelled run, and a run that another stood on
+ * has no cancelled job (same-tree.mjs). */
 export function newReds(results) {
-  const n = { fresh: 0, onlyHead: 0, late: 0, noHead: 0 };
+  const n = { fresh: 0, onlyHead: 0, late: 0, noHead: 0, green: 0, silent: new Set(results.filter((r) => r.silent).map((r) => r.job)).size };
   const late = (o) => o?.state === 'not run' && o.why.includes('over the time budget');
   // how often a run alone saw the test fail; null: it gave neither a pass nor a fail
   const fails = (o) => (o.state === 'passed' ? 0 : o.state === 'failed' ? o.texts.length
@@ -371,13 +378,18 @@ export function newReds(results) {
       const runs = r.alone.map((a) => a.run);
       if (runs.some(late)) n.late++;
       else if (!runs.length || runs.some((o) => o.state !== 'ran')) n.noHead++;
+      else {
+        const states = runs.flatMap((o) => o.tests?.tree ?? []).filter((t) => t.name === treeName(r.key)).map((t) => t.state);
+        if (states.includes('passed') && !states.includes('failed')) n.green++;
+      }
       continue;
     }
     const { head, base } = r.alone;
     if (late(head) || late(base)) { n.late++; continue; }
     const atHead = fails(head);
     if (atHead === null) n.noHead++;
-    else if (atHead) {
+    else if (!atHead) n.green++;
+    else {
       const atBase = fails(base);
       if (atBase === null) n.onlyHead++;
       else if (atHead > atBase) n.fresh++;
@@ -532,7 +544,7 @@ export async function main(argv) {
     deadline, budgetMin,
   });
 
-  const foot = ['', `This job is red when a number in its last line is above zero; failing steps, failing jobs and incomplete jobs do not count. It matches no test of one log to a test of another. Head ${sha(dirs.head, 10)}, merge base with ${base} ${mergeBase?.slice(0, 10) ?? `unknown (${missing ?? 'no commit'})`}: ${atBase ? `${atBase.length} completed push run(s) of this workflow there${stoodOn ? `, and the pull request run of its tree ${stoodOn.url}` : ''}` : 'its CI run not read'}.`];
+  const foot = ['', `This job is red when a number in its last line is above zero; a test red alone at both sides does not count, nor does a failing step of a job that named a failing test, nor a skipped job. It matches no test of one log to a test of another. Head ${sha(dirs.head, 10)}, merge base with ${base} ${mergeBase?.slice(0, 10) ?? `unknown (${missing ?? 'no commit'})`}: ${atBase ? `${atBase.length} completed push run(s) of this workflow there${stoodOn ? `, and the pull request run of its tree ${stoodOn.url}` : ''}` : 'its CI run not read'}.`];
   const started = runs.filter((r) => r.state !== 'not run'), count = (side) => started.filter((r) => r.side === side).length;
   const secs = started.map((r) => r.s);
   foot.push(started.length ? `Run alone: ${count('head')} test file(s) at the head, ${count('base')} at the merge base, ${secs.reduce((a, b) => a + b, 0).toFixed(0)} s in all, the longest ${secs.reduce((a, b) => Math.max(a, b)).toFixed(1)} s.`
@@ -548,7 +560,7 @@ export async function main(argv) {
   // the verdict is the last line: what a reader of the red job sees without the log
   const n = newReds(results), noBase = missing ?? (mergeBase ? null : `the merge base checkout ${dirs.base} has no commit`);
   const red = Boolean(noBase) || Object.values(n).some(Boolean);
-  foot.push(`Verdict: ${red ? 'RED' : 'green'}: ${n.fresh} new red(s), ${n.onlyHead} red only at the head, ${n.late} not run alone for lack of time, ${n.noHead} with no result alone at the head${noBase ? `; no merge base to compare with: ${noBase}` : ''}.`);
+  foot.push(`Verdict: ${red ? 'RED' : 'green'}: ${n.fresh} new red(s), ${n.onlyHead} red only at the head, ${n.late} not run alone for lack of time, ${n.noHead} with no result alone at the head, ${n.green} red here, green alone, ${n.silent} job(s) that named no test${noBase ? `; no merge base to compare with: ${noBase}` : ''}.`);
   const text = [...report(results, history, SUMMARY_BYTES - bytes(foot)), ...foot].join('\n');
   console.log(text);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
