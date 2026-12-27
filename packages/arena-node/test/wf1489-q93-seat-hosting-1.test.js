@@ -130,7 +130,10 @@ test('q93-1c (control): with the honest source alone the same seat takes the gen
   const v3 = ticGame({ version: 3, parent: v2.gameId, tag: 'c3' });
   const c = await serve(openStore(), { plugins: [{ ...v3, ancestors: [v1.manifest, v2.manifest] }], port: 0 });
   const C = `http://127.0.0.1:${c.port}`;
-  try { await takesFrom(C, v1, toHex(v3.gameId), [C]); } finally { await c.close(); }
+  try {
+    const got = await askedAgain(() => updatedFrom(v1, toHex(v3.gameId), [C]));
+    assert.equal(got.ok, true, `the seat did not take it: ${got.why}`);
+  } finally { await c.close(); }
 });
 
 test('q93-1d: nor does a relay that sends the signed manifest itself as a one-element array keep it from the direct child v2', async () => {
