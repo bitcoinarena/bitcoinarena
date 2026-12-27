@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #6136: the arbitration service waits for an entry few seats list only where that entry could change the result, as a seat's table does,
 // and for too few answers. Also which addresses it asks, whose answers count towards a majority, and how it reads a halt record.
-import { test } from 'node:test';
+import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -14,38 +14,42 @@ import { checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf } 
 import { peerEndpointRefusal } from '../src/address-book.js';
 import { parseRoutes, routed } from '../src/fetch-routes.js';
 import * as arbiter from '../src/arbiter.js';
-import { TOOL, w, rows, players, listing, doubled, puppet, contract, honestRows, json, service, pooled, dishonest, honest, madeUp } from './arbiter-seats-service.js';
+import { TOOL, w, rows, players, listing, doubled, puppet, contract, honestRows, json, service, pooled, dishonest, honest, madeUp, fileMoreProofs } from './arbiter-seats-service.js';
+
+before(fileMoreProofs);
 
 test('an entry few seats list that could change the result is waited for, and the log says why it could', { concurrency: true, timeout: 120000 }, async (t) => {
+  const side = [];   // side by side (kanban #7727): `pooled` holds them to six runs of the service at once
   const bare = { ...rows.C, results: [], finals: [] };
   const ask = (holds, lacks, handled) => pooled(() => service(Object.fromEntries(Array.from({ length: 7 }, (_, i) => [i, { rows: () => (i < 2 ? holds : lacks) }])), { handled }));
-  await t.test('it has a run five signed', async () => {
+  side.push(t.test('it has a run five signed', async () => {
     const run = { ...rows.A2, finals: [] };
     const got = await ask([...honestRows(), run], honestRows());
     assert.match(got.why || JSON.stringify(got), new RegExp(`entry ${run.id.slice(0, 16)}: 2 seats list it, 4 are needed.*; it could matter: it has a run`));
-  });
-  await t.test('the table is another one with it', async () => {
+  }));
+  side.push(t.test('the table is another one with it', async () => {
     const got = await ask([rows.A, rows.B, bare], [rows.A, rows.B]);
     assert.match(got.why || JSON.stringify(got), new RegExp(`entry ${bare.id.slice(0, 16)}: 2 seats list it.*; it could matter: the table is another one`));
-  });
-  await t.test('it has a run, after a slash of the round corrected the false run', async () => {
+  }));
+  side.push(t.test('it has a run, after a slash of the round corrected the false run', async () => {
     const earlier = { round: toHex(w.rid), posted: 'ab'.repeat(32), done: true, settled: true, players: [], truth: [{ key: toHex(decodeEntryContract(fromHex(rows.C.entry)).playerPubkey), outcome: 'FAILED', score: 0 }] };
     const run = { ...rows.A2, finals: [] };
     const got = await ask([...honestRows(), run], honestRows(), { ['00'.repeat(32)]: earlier });
     assert.match(got.why || JSON.stringify(got), new RegExp(`entry ${run.id.slice(0, 16)}: 2 seats list it.*; it could matter: it has a run \\(${run.id.slice(0, 16)}\\)`));
-  });
+  }));
   // the log names every entry the wait is for, not the one its first words are about
   const names = (why, reason, ids) => { const said = why.split('; it could matter: ')[1] || why; assert.ok(said.startsWith(reason), why); for (const id of ids) assert.ok(said.includes(id.slice(0, 16)), why); };
-  await t.test('two have a run', async () => {
+  side.push(t.test('two have a run', async () => {
     const two = [{ ...rows.A2, finals: [] }, { ...rows.D, finals: [] }];
     const got = await ask([...honestRows(), ...two], honestRows());
     names(got.why || JSON.stringify(got), 'it has a run', two.map((x) => x.id));
-  });
-  await t.test('the table is another one with two', async () => {
+  }));
+  side.push(t.test('the table is another one with two', async () => {
     const two = [bare, { ...madeUp(rows.C, 6), results: [] }];
     const got = await ask([rows.A, rows.B, ...two], [rows.A, rows.B]);
     names(got.why || JSON.stringify(got), 'the table is another one', two.map((x) => x.id));
-  });
+  }));
+  await Promise.all(side);
 });
 
 test('of a winner\'s two entries with a run, the payout names the one a seat\'s table names', { timeout: 120000 }, async () => {
@@ -80,28 +84,30 @@ test('a proof whose bond is spent already is closed with no node answering', { t
 });
 
 test('too few seats answer: the service waits and says how many are missing', { concurrency: true, timeout: 120000 }, async (t) => {
+  const side = [];   // side by side (kanban #7727): `pooled` holds them to six runs of the service at once
   const silent = (f) => dishonest(f, { audit: [503, ''] });
-  await t.test('three of seven answer', async () => {
+  side.push(t.test('three of seven answer', async () => {
     const got = await pooled(() => service(silent(4)));
     assert.match(got.why || JSON.stringify(got), /3 of the round's seats answer with its entries, 4 are needed/);
-  });
-  await t.test('nobody answers', async () => {
+  }));
+  side.push(t.test('nobody answers', async () => {
     const got = await pooled(() => service(silent(7)));
     assert.match(got.why || JSON.stringify(got), /0 of the round's seats answer with its entries, 4 are needed/);
-  });
-  await t.test('three answer, one of them listed at three more addresses', async () => {
+  }));
+  side.push(t.test('three answer, one of them listed at three more addresses', async () => {
     const aliases = ([first]) => ['localhost', '127.1', '[::ffff:127.0.0.1]'].map((host) => first.replace('127.0.0.1', host));
     const got = await pooled(() => service(silent(4), { aliases }));
     assert.match(got.why || JSON.stringify(got), /3 of the round's seats answer with its entries, 4 are needed/);
-  });
-  await t.test('nobody is announced: only the node whose census address answers is heard', async () => {
+  }));
+  side.push(t.test('nobody is announced: only the node whose census address answers is heard', async () => {
     const got = await pooled(() => service(dishonest(7, { announcements: json({ announcements: [] }) })));
     assert.match(got.why || JSON.stringify(got), /1 of the round's seats answer with its entries, 4 are needed/);
-  });
-  await t.test('one seat answers, with entries it made up', async () => {
+  }));
+  side.push(t.test('one seat answers, with entries it made up', async () => {
     const got = await pooled(() => service({ ...silent(7), 0: { rows: (r) => [...r, madeUp(rows.A, 2)] } }));
     assert.match(got.why || JSON.stringify(got), /1 of the round's seats answer with its entries, 4 are needed/);
-  });
+  }));
+  await Promise.all(side);
 });
 
 test('an offence that pays no player does not wait for an entry few seats list, until an earlier correction of the round makes it pay', { concurrency: true, timeout: 120000 }, async (t) => {
@@ -173,7 +179,7 @@ async function judged(kind, answers, { endpoint = (i) => `ws://node${i}`, accuse
     parseRoutes, routed, contractCheck: { check: async () => ({ ok: true }) }, env: {}, fetch: null, state: { handled: {} }, keep: () => {},
     censusAt: async () => ({ ok: true, root: b32(4), entries: census, tip: 10, view: { blocks: [], firstHeight: 0 } }), blocksOver: async () => ({ blocks: [], firstHeight: 0 }), headersFrom: async () => ({ headers: [], firstHeight: 0 }), MAX_HEADERS: 1, rpc: async () => ({ value: 0.001, scriptPubKey: { hex: '00' } }), LOOKBACK: 1, cache: null,
     beaconFromChain: () => ({ ok: true, hash: b32(5) }), committeeSeedFromBeacon: () => ({ ok: true, seed: b32(5) }), drawCommittee: () => census, slotsForRole: () => 7,
-    coreForRound: () => null, hostedPlugins: () => [], loadApps: async () => [], windowsOf: () => ({ finalAfterMs: 0 }), auditEligible, auditVrf: null,
+    coreForRound: () => null, hostedPlugins: () => [], hostedApps: async () => [], windowsOf: () => ({ finalAfterMs: 0 }), auditEligible, auditVrf: null,
     judgeProof: async () => ({ slashed: false, why: 'judged' }),
     judgeAuditProof: async (x) => { eligible = x.eligible; return { slashed: false, why: 'judged' }; }, ...over };
   const handle = new Function(...Object.keys(env), `${reading}\nreturn handle;`)(...Object.values(env));

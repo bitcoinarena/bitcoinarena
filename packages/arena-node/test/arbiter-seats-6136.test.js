@@ -17,7 +17,6 @@ const FORMS = {
   'entries of the wrong type': { rows: (r) => r.map((x) => ({ ...x, results: ['zz'] })) },
   'entry bytes that are no entry': { rows: (r) => r.map((x) => ({ ...x, entry: '00' })) },
   'no JSON': { audit: [200, '{'] },
-  'no answer': { audit: [503, ''] },
   'a slow answer': { audit: null },
 };
 
