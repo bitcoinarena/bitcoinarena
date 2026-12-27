@@ -23,7 +23,7 @@ import { encodePlayerResult, joinSignedResult, resultId } from '../../arena-prot
 import { runOf } from '../../arena-protocol/src/rerun.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
-import { encodeLockSetCertificate, lockSetId, lockSetOf, lockSetSignatureId } from '../../arena-protocol/src/lock-set.js';
+import { decodeLockSetCertificate, encodeLockSetCertificate, lockSetId, lockSetOf, lockSetSignatureId } from '../../arena-protocol/src/lock-set.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
@@ -341,6 +341,9 @@ test('a round\'s certificate is checked once for all the entries it names, and p
   const w = world({ seats: [A[0]] }), certificate = setCertificate([1, 2]);
   const hand = async (n, cert = certificate) => { checks = 0; const got = await w.hand(A[0], encodeSlashEntryProof({ kind: PROVEN_BY_LOCK_SET, entry: encodeEntryContract(entryOf(n)), certificate: cert })); return [got.ok ? got.kept : got.why, checks]; };
   assert.deepEqual(await hand(1), [true, 5]);
+  const { set, sigs } = decodeLockSetCertificate(certificate);     // the very signatures that were kept, each under its neighbour's key
+  const swapped = encodeLockSetCertificate({ set, sigs: sigs.map((s, i) => ({ ...s, sig: sigs[(i + 1) % sigs.length].sig })) });
+  assert.deepEqual(await hand(2, swapped), ['that certificate carries 0 good committee signatures, 5 needed', 5]);
   assert.deepEqual(await hand(2), [true, 0]);
   assert.deepEqual(await hand(3), ['the round\'s certificate does not name that entry', 0]);
   const forged = certificate.slice();
