@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import net from 'node:net';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, symlinkSync, mkdirSync, cpSync, readdirSync, readlinkSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, symlinkSync, linkSync, mkdirSync, cpSync, readdirSync, readlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +27,7 @@ const freePort = () => new Promise((ok) => { const s = net.createServer().listen
 
 /** A release tree from the repo at HEAD (what build-release.sh archives), its npm dependencies linked. With arena-sdk and its link (kanban
  *  #569): the apps' registrations import arena-sdk/<name> - without it the seat did not start ("Cannot find package 'arena-sdk'"). */
-function releaseFrom(dir) {
+function buildRelease(dir) {
   mkdirSync(dir, { recursive: true });
   execFileSync('sh', ['-c', `git -C "${REPO}" archive HEAD packages/arena-node/src packages/arena-node/pages packages/arena-node/package.json packages/arena-protocol packages/arena-client/src packages/arena-sdk packages/arena-attestor packages/node_modules/arena-sdk | tar -x -C "${dir}"`]);
   // and Next Block as a node has it once fetched (kanban #575: no app is tracked here; tools/fetch-apps.mjs placed it at its pin)
@@ -37,6 +37,44 @@ function releaseFrom(dir) {
   symlinkSync(join(REPO, 'packages/arena-node/node_modules'), join(dir, 'packages/arena-client/node_modules'));
   return dir;
 }
+
+// THE TREE IS BUILT ONCE (kanban #7723): it is 240 MB, and fourteen releases of it were unpacked and copied one by one. Each release is a folder
+// tree of its own whose files are hard links to the one built: a test that changes a file puts a new one in its place (breakRelease).
+let built = null;
+function releaseFrom(dir) {
+  if (!built) {
+    const at = mkdtempSync(join(tmpdir(), 'arena-update-tree-'));
+    process.on('exit', () => rmSync(at, { recursive: true, force: true }));
+    built = buildRelease(join(at, 'tree'));
+  }
+  const link = (from, to) => {
+    mkdirSync(to, { recursive: true });
+    for (const e of readdirSync(from, { withFileTypes: true })) {
+      const [a, b] = [join(from, e.name), join(to, e.name)];
+      if (e.isDirectory()) link(a, b); else if (e.isSymbolicLink()) symlinkSync(readlinkSync(a), b); else linkSync(a, b);
+    }
+  };
+  link(built, dir);
+  return dir;
+}
+/** The release at `dir` no longer starts. */
+function breakRelease(dir) {
+  const main = join(dir, 'packages/arena-node/src/main.js');
+  rmSync(main);
+  writeFileSync(main, "throw new Error('this release does not start');\n");
+}
+
+/** A fetch for a node that may be down, and the clock with it (kanban #7723): each ask while `down()` is true takes 30 s of Date.now, so the time
+ *  a node that will never answer is given is waited out in a few asks, while one that is only slow to start has all of it. */
+function leapWhile(t, down, ask = fetch) {
+  const now = Date.now; let skipped = 0;
+  t.mock.method(Date, 'now', () => now() + skipped);
+  return async (...a) => { try { return await ask(...a); } finally { if (down()) skipped += 30000; } };
+}
+// WHAT AN UPDATE DOES LAST, the games of the new release loaded one by one for the advertisement (refreshHostedGames, nearly 5 s), is done and looked
+// at in the first update here; the five after it, which look at something else, leave it out (kanban #7723)
+const NO_GAMES = { refreshGames: null };
+const ended = (running) => () => [...running.values()].some((c) => c.exitCode !== null || c.signalCode !== null);
 
 /** systemctl --user, played: start runs the unit's ExecStart in its WorkingDirectory (with its EnvironmentFile, an older unit's); stop kills it. */
 // the tests that play systemd say so (kanban #3919): on a Mac the default platform read the seat's release from that machine's own launchd
@@ -66,7 +104,7 @@ function fakeSystemd(env) {
     }
     return { ok: true, out: '', err: '' };
   };
-  return { sh, stopAll: () => { for (const c of running.values()) c.kill('SIGKILL'); } };
+  return { sh, down: ended(running), stopAll: () => { for (const c of running.values()) c.kill('SIGKILL'); } };
 }
 
 test('an update keeps the node, its settings and data; a broken release is rolled back by itself', async (t) => {
@@ -79,7 +117,7 @@ test('an update keeps the node, its settings and data; a broken release is rolle
   const v1 = releaseFrom(join(root, 'releases/0.1.0'));
   const v2 = releaseFrom(join(root, 'releases/0.1.1'));
   const broken = releaseFrom(join(root, 'releases/0.1.2-broken'));
-  writeFileSync(join(broken, 'packages/arena-node/src/main.js'), "throw new Error('this release does not start');\n");
+  breakRelease(broken);
 
   // the node as an installer before arena.conf left it: node.env, state, an owner, its unit on release 0.1.0, running
   const settings = `ARENA_BIND=127.0.0.1\nARENA_DONATION_NETWORK=testnet4\nARENA_APPS=${join(v1, 'packages/nextblock/plugin/nextblock.js')}\nARENA_ROLES=verify\n`;
@@ -117,10 +155,11 @@ test('an update keeps the node, its settings and data; a broken release is rolle
   assert.ok(existsSync(join(up.backup, 'node.db')) && existsSync(join(up.backup, 'node.env')), 'the backup holds the database and settings');
   assert.equal(releaseOfUnit(readFileSync(join(unitDir(env), UNIT), 'utf8')), v2);
   assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).release.path, v2);
+  assert.ok(up.games.hostedGames > 0 && JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).hostedGames.length > 0, `the games of the new release are loaded and written down: ${JSON.stringify(up.games)}`);
 
   // to a release that does not start: rolled back to 0.1.1 by itself, and said why
   const badTold = [];
-  const bad = await updateNode({ home, newRelease: broken, port, env, sh: sys.sh, platform: LINUX, nowMs: () => 0, waitMs: 8000, progress: (p) => badTold.push(p) });
+  const bad = await updateNode({ home, newRelease: broken, port, env, sh: sys.sh, platform: LINUX, nowMs: () => 0, waitMs: 60000, fetcher: leapWhile(t, sys.down), progress: (p) => badTold.push(p) });
   assert.deepEqual([bad.ok, bad.rolledBack, bad.restored], [false, true, true]);
   // the failure said at the step it failed at - not the going back after it - with why, and that the old release runs again
   assert.ok(badTold.some((p) => /^Going back to /.test(p.step)), 'the rollback is a step');
@@ -170,7 +209,7 @@ function fakeLaunchd() {
     }
     return { ok: true, out: '', err: '' };
   };
-  return { sh, calls, stopAll: () => { for (const c of running.values()) c.kill('SIGKILL'); } };
+  return { sh, calls, down: ended(running), stopAll: () => { for (const c of running.values()) c.kill('SIGKILL'); } };
 }
 
 test('macOS: the launchd agents that run the old release move to the new one, its tor is signed, a broken one is rolled back (rc.12 -> rc.13 on the test host said "no arena-node unit")', async (t) => {
@@ -185,7 +224,7 @@ test('macOS: the launchd agents that run the old release move to the new one, it
   t.after(() => { sys.stopAll(); rmSync(root, { recursive: true, force: true }); });
   const v1 = releaseFrom(join(root, 'releases/0.1.0-rc.12')), v2 = releaseFrom(join(root, 'releases/0.1.0-rc.13'));
   const broken = releaseFrom(join(root, 'releases/broken'));
-  writeFileSync(join(broken, 'packages/arena-node/src/main.js'), "throw new Error('this release does not start');\n");
+  breakRelease(broken);
   for (const r of [v1, v2, broken]) { mkdirSync(join(r, 'runtime/tor'), { recursive: true }); writeFileSync(join(r, 'runtime/tor/tor'), ''); writeFileSync(join(r, 'runtime/tor/libevent-2.1.7.dylib'), ''); }
   writeFileSync(join(home, 'node.env'), 'ARENA_BIND=127.0.0.1\nARENA_DONATION_NETWORK=testnet4\nARENA_ROLES=verify\n');
   writeFileSync(join(home, 'state.json'), JSON.stringify({ network: 'testnet4', roles: ['verify'], done: { service: 1 } }));
@@ -198,7 +237,7 @@ test('macOS: the launchd agents that run the old release move to the new one, it
   const first = await waitHealthy({ port, waitMs: 60000, everyMs: 300 });
   assert.equal(first.ok, true, first.why);
 
-  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin', pathDirs: [join(root, 'bin')] });
+  const up = await updateNode({ ...NO_GAMES, home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin', pathDirs: [join(root, 'bin')] });
   assert.equal(up.ok, true, up.why);
   assert.deepEqual([up.from, up.to, up.identity], [v1, v2, first.identity], 'the same node answers from rc.13');
   assert.match(readFileSync(seat, 'utf8'), /<string>src\/run\.js<\/string><string>[^<]+\/arena\.conf<\/string>/, 'the agent starts from arena.conf');
@@ -212,14 +251,14 @@ test('macOS: the launchd agents that run the old release move to the new one, it
   assert.deepEqual(sys.calls.filter((c) => c[0] === '/usr/bin/codesign' && c[1] === '--force').map((c) => c.at(-1)).sort(),
     [join(v2, 'runtime/tor/libevent-2.1.7.dylib'), join(v2, 'runtime/tor/tor')], 'the new release\'s tor signed before it runs');
 
-  const bad = await updateNode({ home, newRelease: broken, port, env, sh: sys.sh, nowMs: () => 0, waitMs: 8000, platform: 'darwin', pathDirs: [join(root, 'bin')] });
+  const bad = await updateNode({ home, newRelease: broken, port, env, sh: sys.sh, nowMs: () => 0, waitMs: 60000, fetcher: leapWhile(t, sys.down), platform: 'darwin', pathDirs: [join(root, 'bin')] });
   assert.deepEqual([bad.ok, bad.rolledBack, bad.restored], [false, true, true]);
   assert.equal(releaseOfPlist(readFileSync(seat, 'utf8')), v2, 'the agent names rc.13 again');
   assert.match(readFileSync(tor, 'utf8'), new RegExp(`${v2}/runtime/tor/tor`));
   assert.equal((await waitHealthy({ port, waitMs: 30000, everyMs: 300 })).identity, first.identity);
 });
 
-test('Windows: the launchers that run the old release move to the new one; stopping ends only that release\'s processes; a failed start is rolled back', async () => {
+test('Windows: the launchers that run the old release move to the new one; stopping ends only that release\'s processes; a failed start is rolled back', async (t) => {
   const { windowsLauncher } = await import('../src/service.js');
   const { releaseOfLauncher } = await import('../src/update.js');
   const root = mkdtempSync(join(tmpdir(), 'arena-update-win-'));
@@ -234,7 +273,8 @@ test('Windows: the launchers that run the old release move to the new one; stopp
   const calls = []; let up = true;
   const sh = async (cmd, args) => { calls.push([cmd, ...args]); return { ok: true, out: '', err: '' }; };
   // GET /identity answers the node's 32-byte key; down, a 502
-  const fetcher = async () => (up ? { status: 200, arrayBuffer: async () => new Uint8Array(32).fill(0xab).buffer } : { status: 502, arrayBuffer: async () => new ArrayBuffer(0) });
+  const fetcher = leapWhile(t, () => !up,
+    async () => (up ? { status: 200, arrayBuffer: async () => new Uint8Array(32).fill(0xab).buffer } : { status: 502, arrayBuffer: async () => new ArrayBuffer(0) }));
   const r = await updateNode({ home, newRelease: v2, port: 8470, node: `${v2}\\runtime\\node.exe`, sh, fetcher, nowMs: () => 0, platform: 'win32', waitMs: 2000 });
   assert.equal(r.ok, true, r.why);
   assert.equal(releaseOfLauncher(readFileSync(join(home, 'arena-node.cmd'), 'utf8')), v2);
@@ -299,7 +339,7 @@ test('a node on a quick tunnel: the tunnel starts first, its new name goes into 
   const order = [];
   const quickUrl = async (o) => { order.push(['read the name', o.sinceMs > 0]); return fresh; };
   const at = sys.calls.length;
-  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin', pathDirs: [join(root, 'bin')], quickUrl });
+  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin', pathDirs: [join(root, 'bin')], quickUrl, ...NO_GAMES });
   assert.equal(up.ok, true, up.why);
   assert.equal(up.reach, fresh);
   const boots = sys.calls.slice(at).filter((c) => c[0] === 'launchctl' && c[1] === 'bootstrap').map((c) => c[3].split('/').pop());
@@ -341,7 +381,7 @@ test('a gateway left on the old folder layout moves with the update, its data pa
   assert.equal((await waitHealthy({ port, waitMs: 60000, everyMs: 300 })).ok, true);
 
   // the command's links into the temp root, never the machine's /opt/homebrew/bin (kanban #4069: this test linked there on the test machine)
-  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin', pathDirs: [join(root, 'bin')] });
+  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin', pathDirs: [join(root, 'bin')], ...NO_GAMES });
   assert.equal(up.ok, true, up.why);
   const gw = readFileSync(gateway, 'utf8');
   assert.ok(gw.includes(join(v2, 'runtime/custody/gatewayd')), `the gateway starts the new release's program: ${gw}`);
@@ -372,7 +412,7 @@ test('an update with a temp HOME and no pathDirs links the command only inside i
   await sys.sh('launchctl', ['bootstrap', 'gui/501', seat]);
   assert.equal((await waitHealthy({ port, waitMs: 60000, everyMs: 300 })).ok, true);
   const before = ourLinks();
-  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin' });
+  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin', ...NO_GAMES });
   assert.equal(up.ok, true, up.why);
   assert.deepEqual(ourLinks(), before, 'no link of the command added or changed in the shared folders');
   assert.ok(up.command && up.command.file.startsWith(root), JSON.stringify(up.command));
@@ -450,7 +490,7 @@ test('Windows: the update counts only when /owner/version names the new release;
     if (cmd === 'powershell' && /Stop-Process -Id (\d+)/.test(script) && !stubborn) { const pid = Number(/Stop-Process -Id (\d+)/.exec(script)[1]); listed = listed.filter((x) => x.pid !== pid); }
     return { ok: true, out: '', err: '' };
   };
-  const run = () => updateNode({ home, newRelease: v2, port: 8470, node: `${v2}\\runtime\\node.exe`, sh, fetcher, nowMs: () => 0, platform: 'win32', waitMs: 2500 });
+  const run = () => updateNode({ home, newRelease: v2, port: 8470, node: `${v2}\\runtime\\node.exe`, sh, fetcher, nowMs: () => 0, platform: 'win32', waitMs: 2500, sleep: async () => {} });
   try {
     // 1. the new release answers with its version and commit, nothing old left: ok
     fresh();
@@ -594,7 +634,7 @@ test('a healthy update removes the releases older than the one it came from', as
   writeFileSync(join(unitDir(env), UNIT), legacySeatUnit({ node: process.execPath, release: v1, home, port }));
   await sys.sh('systemctl', ['--user', 'start', UNIT]);
   assert.equal((await waitHealthy({ port, waitMs: 60000, everyMs: 300 })).ok, true);
-  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, platform: LINUX, nowMs: () => 0 });
+  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, platform: LINUX, nowMs: () => 0, ...NO_GAMES });
   assert.equal(up.ok, true, up.why);
   assert.deepEqual(up.pruned, ['arena-node-0.1.0-linux-x64']);
   assert.ok(!existsSync(v0), 'the release before the one it came from is gone');

@@ -19,6 +19,8 @@ const WRAP = `
 const { parentPort, workerData } = require('node:worker_threads');
 const cp = require('node:child_process');
 const fs = require('node:fs');
+// only Linux has a bwrap: on any other system the supervisor would never ask for one (kanban #7723)
+Object.defineProperty(process, 'platform', { value: 'linux' });
 const { syncBuiltinESMExports } = require('node:module');
 const orig = cp.spawn, exists = fs.existsSync;
 fs.existsSync = (f) => f === '/usr/bin/bwrap' || exists(f);
@@ -45,7 +47,8 @@ cp.spawn = function (cmd, args, opts) {
 syncBuiltinESMExports();
 parentPort.on('message', (m) => { if (m && m.type === 'end') { const p = kids.at(-1); p.once('exit', () => setImmediate(() => parentPort.postMessage({ dead: true }))); p.kill('SIGKILL'); } });
 parentPort.on('message', (m) => { if (m && m.type === 'cleanup') { for (const p of kids) { try { p.kill('SIGKILL'); } catch {} } parentPort.postMessage({ cleaned: true }); } });
-import(${JSON.stringify(SUP)});
+// a message sent before the supervisor listens is lost: these listeners have opened the port (kanban #7723)
+import(${JSON.stringify(SUP)}).then(() => parentPort.postMessage({ up: true }));
 `;
 
 const CORE = `export const DECIDE = { name: 'late', decide() { return 'DRAW'; } };`;
@@ -57,11 +60,11 @@ async function supervised(faults, run) {
   w.on('error', (e) => { failed = e; wake(); });
   w.on('message', (m) => { if (m.started) starts.push(m.started); else heard.push(m); wake(); });
   const until = async (what, get) => {
-    const end = Date.now() + 15000;
+    const end = Date.now() + 60000;   // only the end of a wait for what never comes: a slow machine starts a node process in many seconds
     for (;;) {
       if (failed) assert.fail(`the supervisor thread ended: ${failed.message}`);
       const v = get(); if (v !== undefined) return v;
-      if (Date.now() > end) assert.fail(`${what}: not within 15 s, starts: ${starts.join(' ')}`);
+      if (Date.now() > end) assert.fail(`${what}: not within 60 s, starts: ${starts.join(' ')}`);
       await new Promise((r) => { const t = setTimeout(r, 200); wake = () => { clearTimeout(t); r(); }; });
     }
   };
@@ -75,7 +78,7 @@ async function supervised(faults, run) {
   };
   const said = (key) => until(`the word '${key}'`, () => heard.find((m) => key in m)?.[key]);
   const end = () => { w.postMessage({ type: 'end' }); return said('dead'); };
-  try { await run({ core, said, end, starts }); } finally {
+  try { await said('up'); await run({ core, said, end, starts }); } finally {
     if (!failed) { w.postMessage({ type: 'cleanup' }); await said('cleaned').catch(() => {}); }
     for (const p of open) p.close();
     await w.terminate();
