@@ -132,5 +132,6 @@ test('kanban #3757: a lead ends with its result, not with the asks on 128 old ba
     assert.equal(r.decided.filter((d) => d.state === 'LAPSED').length, 2 * WITHHELD);
     assert.deepEqual([still, asks - atEnd], [0, 0], 'an old batch is still asked about after the lead');
     assert.ok(landing > 0, 'the old asks were given up only after the certificates had landed: the lead waited on them');
+    assert.ok(tookMs < r.timings.certifiedMs + 2 * RTT, `the lead took ${tookMs} ms`);
   }, { intervalMs, lagMs: intervalMs });
 });
