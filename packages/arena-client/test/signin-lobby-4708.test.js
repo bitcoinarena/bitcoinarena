@@ -39,7 +39,7 @@ test('#4708 lobby: no "Not pinned" before the census is read; the chosen game is
   const tiles = [{ id: 'a', known: false, listing: { noCensus: true } }, { id: 'b', known: false, listing: {} }, { id: 'c', known: true, listing: {} }];
   assert.deepEqual(shownOf(tiles).map((t) => t.known), [null, false, true]);
   assert.equal(tiles[0].known, false, 'the fetched game keeps its own known');
-  assert.match(INDEX, /onChoose: \(g\) => chosen\(tiles\.find\(\(t\) => t\.id === \(g && g\.id\)\) \|\| g\)/);
+  assert.match(INDEX, /onChoose: \(g\) => \{ try \{ sessionStorage\.removeItem\('arena\.tile\.agreed'\); \} catch \{[^}]*\} byHand = true; chosen\(tiles\.find\(\(t\) => t\.id === \(g && g\.id\)\) \|\| g\); \}/);
 });
 
 test('#4708 balance: the games screen waits 60 s for the committee that names the wallet\'s federation', () => {

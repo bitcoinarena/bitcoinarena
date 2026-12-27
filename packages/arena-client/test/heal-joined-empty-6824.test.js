@@ -8,7 +8,8 @@ import { readFileSync } from 'node:fs';
 import { openPlayerWallet, walletStoreFor, walletSecretFor, setElsewhereSettleMs, healDue, healNote, healWallet, walletRestoring, restoringWords, HEAL_WORDS, HEAL_AGAIN_MS } from '../src/page-lock.js';
 
 setElsewhereSettleMs(5);
-const fed = new Uint8Array(32).fill(0x68), seed = new Uint8Array(32).fill(0x24), secret = walletSecretFor(seed, fed), INVITE = 'fed11qgqpw9thwvaz7te3xgmjuvpwxqhrzw' + 'q'.repeat(20), hex = (b) => Buffer.from(b).toString('hex');
+// a federation on the list: the wallet page takes no other one from a login page (kanban #7351)
+const fed = new Uint8Array(Buffer.from('337ae01ad1e9bb35b5628faad3457e62d69d036efe8a34bcfc20cb31b42bb75e', 'hex')), seed = new Uint8Array(32).fill(0x24), secret = walletSecretFor(seed, fed), INVITE = 'fed11qgqpw9thwvaz7te3xgmjuvpwxqhrzw' + 'q'.repeat(20), hex = (b) => Buffer.from(b).toString('hex');
 const FRESH = '01020000', FRESH_PENDING = '00020000', RECOVER_PENDING = '0003010100', RECOVERED = '01020100', wait = (ms) => new Promise((r) => setTimeout(r, ms)), realNow = Date.now.bind(Date); let shift = 0; Date.now = () => realNow() + shift;
 const tab = () => { const m = new Map(); return { m, get length() { return m.size; }, key: (i) => [...m.keys()][i] ?? null, getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => { m.set(k, String(v)); }, removeItem: (k) => { m.delete(k); } }; };
 /** The federation holds the notes `all` for this seed; this browser's wallet holds `here`, says `state`, and `old` is the copy kept beside it. */

@@ -36,8 +36,9 @@ for (const file of ['../../../src/arena-ui/arena-client.js', '../dist/arena-clie
 }
 
 // kanban #1687: THE CHECK THAT WOULD HAVE CAUGHT IT. The src was fixed and the bundle was not rebuilt; this fails whenever the
-// secureTranscript the page runs (both shipped copies) is not, text for text, the one in src/transcript-upload.js.
-const fnText = (src, at) => { const i = src.indexOf(at); return i < 0 ? null : src.slice(i, src.indexOf('\n}\n', i) + 2); };
+// secureTranscript the page runs (both shipped copies) is not, line for line of code, the one in src/transcript-upload.js.
+// Without the lines that are only a comment: the bundler leaves them out of what the page loads (kanban #5989).
+const fnText = (src, at) => { const i = src.indexOf(at); return i < 0 ? null : src.slice(i, src.indexOf('\n}\n', i) + 2).replace(/^[ \t]*\/\/.*\n/gm, ''); };
 test('the shipped bundles carry src/transcript-upload.js secureTranscript and NODE_WAIT_MS, unchanged', () => {
   const mod = readFileSync(new URL('../src/transcript-upload.js', import.meta.url), 'utf8');
   const want = fnText(mod, 'async function secureTranscript(');

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5990 (owner 2026-12-23: every game but Next Block is open within 2 s of the tap): THE SCRIPTS OF A GAME'S PAGE, LOADED BY THE LOBBY. Of 3.8 to
 // 5.0 s from the tap to the game 2.3 to 3 s were the download of the page's scripts, begun only when the page itself was there. They are named by their
 // sha256 (/asset/<hash>), the play page checks them (integrity), and the browser keeps them by address and top page: what the lobby reads from the round's

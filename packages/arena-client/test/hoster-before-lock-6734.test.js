@@ -39,7 +39,7 @@ async function play({ says, pocket = false, pays = true, version = 42, asked = f
   if (asked) window.ARENA_STAKE_ASKED = { round: RID };
   const settle = () => new Promise((r) => setTimeout(r, 40));
   if (pocket) window.ARENA_POCKET = { spent: async () => ({}), fund: async ({ receive }) => { free(); await settle(); try { await receive('notes'); w.taken++; } catch (e) { w.back++; return { ok: false, why: `the pocket's notes were not taken here: ${e.message}` }; } return { ok: true, amountMsat: 120000n }; } };
-  const C = { ...H, toHex, fromHex, roundPays: () => pays, roundLocks: () => true, savedLock: () => null, savedLockRaw: () => null, encodeRoundContract: () => new Uint8Array(1), checkedCensusFor: () => null, ledgerFederations: () => [], fetchRandomness: async () => {},
+  const C = { ...H, takeSeatedList: async () => {}, toHex, fromHex, roundPays: () => pays, roundLocks: () => true, savedLock: () => null, savedLockRaw: () => null, encodeRoundContract: () => new Uint8Array(1), checkedCensusFor: () => null, ledgerFederations: () => [], fetchRandomness: async () => {},
     joinFundingPlan: () => ({ coveredBy: 'here', mergeFirst: [] }), playerWallet: async () => ({ balanceMsat: async () => 0n, receiveEcash: async () => '{}' }), locksForRound: async () => ({}), oneRoundNeedMsat: () => 100000n, notSpendableYet: () => false,
     fundPlayerWallet: async () => { free(); await settle(); }, isLateJoinRound: () => false, sharesNeededFor: () => 2, lockLine: () => '', lockStake: async () => { w.locked++; return { outpoint: { txid: CLIENT, outIdx: 0 }, fields: {}, feeGate: { why: '' } }; } };
   const named = { round: { ...ROUND, protocolVersion: version }, roundIdHex: RID, nodes: [] };
@@ -47,7 +47,7 @@ async function play({ says, pocket = false, pays = true, version = 42, asked = f
     ${cut('    function warmTheSession(named) {', '    // ---------------------------------------------------------------- head-to-head moves')}
     return (async () => { const pays = true, thisJoin = null, earlyDeposit = null, depositEl = null, stageEl = null, donation = { donationMsat: 0n }, donationTarget = null, marketHere = null, signerNodes = null, stake = {}, claimKey = null, seed = null;
       let stakeLock = null; const player = { pubkey: new Uint8Array(32), order: 0 }, keptUseOf = () => ({ use: 'new' }), committedTo = null, namedIn = null, reuse = null;
-      const pickFor = () => null, hiddenFor = () => null, vault = () => null, txStep = () => {}, federationTrusted = async () => {};   // the federation question (kanban #6937): page-federation-confirm.test.js
+      const prepRound = () => ({ signer: Promise.resolve({ signerNodes: [] }) }), pickFor = () => null, hiddenFor = () => null, vault = () => null, txStep = () => {}, federationTrusted = async () => {};   // the federation question (kanban #6937): page-federation-confirm.test.js
       ${cut('      if (!pickFor(named.roundIdHex) && !hiddenFor(named.roundIdHex)) ', '\n')}
       ${cut('      let funding = null;', '      if (pays) {\n        let signerNodes = null;')}
       if (reuse) {

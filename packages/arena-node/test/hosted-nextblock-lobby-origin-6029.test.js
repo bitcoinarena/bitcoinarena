@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #6029: the Next Block shell asks the lobby's seat first for its start files (the lobby fetched them there on the tile tap): which origin.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

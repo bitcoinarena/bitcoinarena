@@ -17,6 +17,7 @@ function lobby({ listed = true } = {}) {
   const r = exchangeRig({ siteSeats: [S1], seats: { [S1]: payingSeat({ [B]: '500000' }) } });
   const contract = { federationId: Uint8Array.from(Buffer.from(B, 'hex')), gameId: new Uint8Array(32), stakeMsat: 100000n };
   Object.assign(r.window, { sessionStorage: globalThis.sessionStorage, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: null }), ARENA_ROW_NODES: () => [S1],
+    ARENA_COMMITTEE_SEATS: async () => [S1],   // kanban #3873, #3968: notes go only to the round's drawn committee
     ARENA_LOBBY_ROWS: [{ id: 'r1', joinable: true, free: false, entryCloseMs: 2000, contract }] });
   const html = readFileSync(PAGE, 'utf8'), a = html.indexOf('    window.ARENA_PREPARE_FUNDS = async');
   const C = { federationIsKnown: () => true, toHex: (u) => Buffer.from(u).toString('hex'), tabSeed: () => null, rememberedInvite: () => 'inv', versionTakesStake: () => listed, seatedCensusFor: () => null, roundTakesStake: () => listed };

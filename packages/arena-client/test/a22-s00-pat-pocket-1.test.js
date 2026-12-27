@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // a22 s00-pat-pocket 1 (P4/P2): ONE SEAT'S JUNK SIGNATURE STOPS EVERY POCKET. askPocketTicket counts a signature it never verified towards the
 // threshold and stops listening at `need`; pocketTicketStands then drops the junk one and is one short.
 import test from 'node:test';

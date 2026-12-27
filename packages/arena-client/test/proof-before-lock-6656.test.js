@@ -51,7 +51,7 @@ const late = () => { throw new DOMException('The operation was aborted due to ti
 const never = () => new Promise(() => {});
 
 /** One staked join: `bonds` what the first seats answer to GET /bond, `rest` the others, `named` the seat the link's own bond is asked at. -> what the player's money and the page did */
-async function play({ bonds, rest = no, named: at0 = 0, pocket = false, headersHeld = false, asked = false, afterFunding = null }) {
+async function play({ bonds, rest = no, named: at0 = 0, pocket = false, headersHeld = false, asked = false, afterFunding = null, noInPrep = false }) {
   const w = { funded: 0, taken: 0, back: 0, locked: 0, bondReads: 0 }, serve = { bonds };
   let free = () => {}; const held = headersHeld ? new Promise((go) => { free = go; }) : null;
   globalThis.fetch = async (url) => {
@@ -66,11 +66,13 @@ async function play({ bonds, rest = no, named: at0 = 0, pocket = false, headersH
   const window = { ARENA_JOIN: { round: RID, state: 'joining' }, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }) };
   if (asked) window.ARENA_STAKE_ASKED = { round: RID };
   const settle = () => new Promise((r) => setTimeout(r, 60));   // the wallet's own time: the read ahead's answer lands in it
+  // the round's signer list, which the pocket path waits for before it funds (#6990); `noInPrep`: the read ahead's answer lands in that wait
+  window.PREP_SIGNER = async () => { if (noInPrep) { free(); await settle(); w.noCameInPrep = !!named.noHome; } return { signerNodes: [] }; };
   if (pocket) window.ARENA_POCKET = { spent: async () => ({}), fund: async ({ receive }) => { w.funded++; free(); await settle();
     try { await receive('notes'); w.taken++; } catch (e) { w.back++; return { ok: false, why: `the pocket's notes were not taken here: ${e.message}`, returned: true }; }
     return { ok: true, amountMsat: 120000n }; } };
   const at = (d, o) => Client.at({ ...d, proved: window.ARENA_PROVED_CHAIN }, { ...o, verify, localOk: true }).then((c) => { window.ARENA_PROVED_CHAIN = c.provedChain; return c; });
-  const C = { toHex, fromHex, encodeRoundContract, Client: { at }, fetchRandomness: async () => {}, roundLocks: () => true, savedLock: () => null, savedLockRaw: () => null, checkedCensusFor: () => null, ledgerFederations: () => [],
+  const C = { toHex, fromHex, takeSeatedList: async () => {}, encodeRoundContract, Client: { at }, fetchRandomness: async () => {}, roundLocks: () => true, savedLock: () => null, savedLockRaw: () => null, checkedCensusFor: () => null, ledgerFederations: () => [],
     joinFundingPlan: () => ({ coveredBy: 'here', mergeFirst: [] }), playerWallet: async () => ({ balanceMsat: async () => 0n, receiveEcash: async () => '{"state":"Success"}' }), locksForRound: async () => ({}), oneRoundNeedMsat: () => 100000n,
     notSpendableYet: () => false, fundPlayerWallet: async () => { if (!pocket) { free(); await settle(); } if (afterFunding) afterFunding(serve); }, isLateJoinRound: () => false, sharesNeededFor: () => 2, lockLine: () => '',
     lockStake: async () => { w.locked++; return { outpoint: { txid: b32(1), outIdx: 0 }, fields: {}, feeGate: { why: '' } }; } };
@@ -78,7 +80,7 @@ async function play({ bonds, rest = no, named: at0 = 0, pocket = false, headersH
     ${cut('    function warmTheSession(named) {', '    // ---------------------------------------------------------------- head-to-head moves')}
     return (async () => { const pays = true, thisJoin = null, earlyDeposit = null, depositEl = null, stageEl = null, donation = { donationMsat: 0n }, donationTarget = null, marketHere = null, signerNodes = null, stake = {}, claimKey = null, seed = null;
       let stakeLock = null; const player = { pubkey: new Uint8Array(32), order: 0 }, keptUseOf = () => ({ use: 'new' }), committedTo = null, namedIn = null, reuse = null;
-      const pickFor = () => null, vault = () => null, txStep = () => {}, federationTrusted = async () => {};   // the federation question (kanban #6937): page-federation-confirm.test.js
+      const prepRound = () => ({ signer: window.PREP_SIGNER() }), pickFor = () => null, vault = () => null, txStep = () => {}, federationTrusted = async () => {};   // the federation question (kanban #6937): page-federation-confirm.test.js
       warmTheSession(named);
       ${cut('      let funding = null;', '      if (pays) {\n        let signerNodes = null;')}
       if (reuse) {
@@ -103,6 +105,10 @@ for (const pocket of [false, true]) {
   test(`#6656 the no comes while the money is on its way (${on}): nothing locked, a pocket's notes go back untaken`, async () => {
     const w = await play({ bonds: [unproven(0), unproven(1)], pocket, headersHeld: true });
     assert.deepEqual([w.taken, w.locked], [0, 0]); assert.equal(w.back, pocket ? 1 : 0); assert.match(w.refused, WORDS); assert.ok(w.refused.length < 90, 'the plain words, not wrapped in the lock\'s');
+  });
+  if (pocket) test('#6656 a no that lands while the pocket path waits for the round\'s signer list: the notes go back untaken, nothing staked', async () => {
+    const w = await play({ bonds: [unproven(0), unproven(1)], pocket, headersHeld: true, noInPrep: true });
+    assert.equal(w.noCameInPrep, true, 'it landed in that wait'); assert.deepEqual([w.taken, w.back, w.locked], [0, 1, 0]); assert.match(w.refused, WORDS);
   });
   test(`#6656 one of several seats proves (${on}): goes on`, async () => {
     for (const bonds of [[no, good(1)], [unproven(0), good(1)]]) { const w = await play({ bonds, pocket }); assert.equal(w.refused, null); assert.equal(w.locked, 1); }

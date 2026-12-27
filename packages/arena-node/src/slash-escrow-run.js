@@ -29,9 +29,11 @@ import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { gatherCensusSignature } from './census-sign.js';
 import { isStandardPegInScript } from './pegin-script.js';
 import { createSlashKeep } from './slash-keep.js';
+import { keptVerifierOf } from './verified.js';
 import { CLOSINGS_PER_MEMBER, DEEP_BLOCKS, PROOF_IDS_READ, closingHeight, closingIn, createSlashHeld, holdsRest, ofHeldVersion, proofIdsIn } from './slash-held-run.js';
 
-const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
+/** Every pass reads each signer's CarrierPegIns again, so an answer is kept. Not in the seat's shared cache: anyone can POST junk under a carrier's key, and here it pushes out slash answers only. */
+const verifySig = keptVerifierOf((s, m, k) => schnorr.verify(s, m, k), 16384);
 const display = (internalHex) => toHex(fromHex(internalHex).reverse());
 const same = (a, b) => toHex(a) === toHex(b);
 const ALREADY = /txn-same-nonwitness-data-in-mempool|already in (the )?(mempool|block ?chain)|txn-already-known|txn-already-in-mempool|already known/i;
