@@ -125,7 +125,7 @@ test('through the agent: each seated node hands its presig with its signature, t
   const entries = nodes.map((n, i) => entry(n, i, i < 2));
   const { plan } = plan4({ entries, contract, committeeSeed: seed, tweakPoint });
   const drawn = few.map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));
-  for (const tamper of [null, (j) => { for (const r of Object.values(j.rounds)) r.cert = {}; for (const r of Object.values(j.rounds)) for (const sig of Object.values(r.sig)) if (sig && sig.presigs) sig.presigs[0].signature = sig.presigs[0].signature.replace(/^../, '00'); return j; }]) {
+  for (const tamper of [null, (j) => { for (const r of Object.values(j.rounds)) r.cert = {}; for (const r of Object.values(j.rounds)) for (const sig of Object.values(r.sig)) if (sig && sig.presigs) sig.presigs[0].signature = sig.presigs[0].signature.replace(/^../, (b) => (b === '00' ? '01' : '00')); return j; }]) {
     const peers = new Map();
     const a = seat(few[0], plan, peers, drawn), b = seat(few[1], plan, peers, drawn);
     peers.set('seat-0', { ...a, deaf: !!tamper }); peers.set('seat-1', { ...b, tamper });

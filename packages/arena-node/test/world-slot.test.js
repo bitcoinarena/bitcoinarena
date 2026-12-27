@@ -122,7 +122,8 @@ test('the worker\'s replay and the warm ghost run take the same place as the col
   const cold = replay(transcript, a, { core: core(shared), roundRandomness: RAND, pictures: [300] });
   const warm = new RunInProgress(a, { core: core(shared), roundRandomness: RAND });
   assert.equal(warm.ok, true, warm.why);
-  warm.stepTo(transcript, 300);
+  // In two halves: one call of 300 ticks takes about 0.6 s on a laptop, and a slow runner passes the call's own time limit (kanban #7738)
+  for (const to of [150, 300]) { const stepped = warm.stepTo(transcript, to); assert.equal(stepped.ok, true, stepped.why); }
   assert.deepEqual(warm.pose(), cold.pictures[0]);
 });
 

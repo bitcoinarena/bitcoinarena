@@ -744,6 +744,8 @@ if (url) {
       if (r && !r.allowed) throw new Error(`the mempool refuses it: ${r['reject-reason']}`);
       return String(await call('sendrawtransaction', [hex]));
     },
+    // THE LEAST THIS NODE RELAYS NOW, sat/vB (kanban #7706): its own setting, or its full mempool's; null in Electrum mode
+    chainRelayFloor: async () => { try { const m = await call('getmempoolinfo'), v = Math.max(Number(m.mempoolminfee) || 0, Number(m.minrelaytxfee) || 0) ; return v > 0 ? Math.round(v * 1e8) / 1000 : null; } catch { return null; } },
     // A LIQUIDITY PROVIDER'S COIN, UNSPENT AND CONFIRMED (§23A.10: a guardian counts only coins its own chain shows)
     chainTxOut: async (txid, vout) => { const o = await call('gettxout', [txid, vout, false]); return o ? { sats: BigInt(Math.round(Number(o.value) * 1e8)), script: o.scriptPubKey.hex, confirmations: Number(o.confirmations) || 0 } : null; },
     // THE TRANSACTIONS OF A BLOCK, by id (GET /pending finds which recent block holds a publication - no txindex needed)

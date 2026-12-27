@@ -3,14 +3,14 @@
 // kanban #6936: an older copy of the state file put back, or the file lost with two signers' slashes on the chain: the loss is paid once.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { heldEscrow, of, PAID } from './arbiter-held-escrow-fixture.js';
+import { heldEscrow, of, RUNS_END_THEMSELVES, PAID } from './arbiter-held-escrow-fixture.js';
 
 let accused, stage, close;
 before(async () => { ({ accused, stage, close } = await heldEscrow()); });
 after(() => close());
 const mine = () => of(accused[4], 'pays', 'below'), second = () => of(accused[3], 'pays');
 
-test('an old copy, from while the escrow was held, put back after the player was paid', { timeout: 110000 }, async (t) => {
+test('an old copy, from while the escrow was held, put back after the player was paid', RUNS_END_THEMSELVES, async (t) => {
   const s = await stage(t, { listed: of(accused[4], 'below') });
   await s.run();
   s.keepCopy(); s.listed = mine();
@@ -21,7 +21,7 @@ test('an old copy, from while the escrow was held, put back after the player was
   assert.deepEqual([s.paid(), s.slashes().length], [PAID, 2], s.out);
 });
 
-test('lost after the player was paid and another signer\'s slash was mined, its escrow unspent: that escrow is held', { timeout: 110000 }, async (t) => {
+test('lost after the player was paid and another signer\'s slash was mined, its escrow unspent: that escrow is held', RUNS_END_THEMSELVES, async (t) => {
   const s = await stage(t, { listed: mine() });
   await s.run();
   assert.deepEqual(s.paid(), PAID, s.out);

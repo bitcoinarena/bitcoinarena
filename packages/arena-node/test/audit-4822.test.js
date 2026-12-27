@@ -15,6 +15,7 @@ import { encodeRoundContract, decodeRoundContract } from '../../arena-protocol/s
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { serve } from '../src/server.js';
 import { openStore, CLOSED } from '../src/store.js';
+import { createLeaveRounds } from '../src/leave-rounds.js';
 
 const CONTRACT_HEX = readFileSync(new URL('../../arena-client/test/page-collect-other-seeds.test.js', import.meta.url), 'utf8').match(/CONTRACT_HEX = '([0-9a-f]+)'/)[1];
 
@@ -48,7 +49,7 @@ test('GET /owner/leave (public) reads a bounded number of stored rounds, not eve
     assert.ok(first.uncounted > 0);
     // the rest is counted in passes after it; then free, and the done rounds are not read again
     let st = first;
-    for (let i = 0; i < 120 && st.uncounted; i++) { await new Promise((ok) => setTimeout(ok, 250)); st = await (await fetch(`${base}/owner/leave`)).json(); }
+    for (let i = 0; i < 25 && st.uncounted; i++) { await new Promise((ok) => setTimeout(ok, 1200)); st = await (await fetch(`${base}/owner/leave`)).json(); }
     assert.equal(st.uncounted, undefined, 'all rounds counted in the end');
     assert.equal(st.freeNow, true);
     assert.equal(st.owed, 0);
@@ -57,5 +58,68 @@ test('GET /owner/leave (public) reads a bounded number of stored rounds, not eve
     const again = await (await fetch(`${base}/owner/leave`)).json();
     assert.equal(again.freeNow, true);
     assert.equal(asked, 0, `rounds free for good were read again: ${asked}`);
+  } finally { await seat.close(); }
+});
+
+/** A seat's round book over `n` rounds with a committee of three each, this seat in every second one; `prepared` counts the statements over signer_nodes. */
+async function bookOf(n) {
+  const seat = await serve(openStore(':memory:'), { port: 0 }), db = seat.round.db, c = decodeRoundContract(fromHex(CONTRACT_HEX));
+  const bytes = Buffer.from(encodeRoundContract(c)), ids = [];
+  const ins = db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, ?, ?)');
+  const add = (mine = true) => { const id = new Uint8Array(randomBytes(32)); ins.run(id, bytes, CLOSED, 1); seat.round.recordSignerNodes(id, [...(mine ? [seat.round.pubkey] : []), new Uint8Array(randomBytes(32)), new Uint8Array(randomBytes(32))]); ids.push(id); return id; };
+  db.exec('BEGIN'); for (let i = 0; i < n; i++) add(i % 2 === 0); db.exec('COMMIT');
+  return { seat, db, c, add, ids };
+}
+const settled = async (book) => { for (let i = 0; i < 400; i++) { const got = book.rounds(); if (!got.uncounted) return got; await new Promise((ok) => setTimeout(ok, 5)); } throw new Error('never counted'); };
+
+test('kanban #7609: every committee row is read once in the life of a seat, only this seat\'s rounds are read, and one seated later is counted', async () => {
+  const { seat, db, c, add } = await bookOf(3000);
+  try {
+    let pages = 0, whole = 0;
+    const prepare = db.prepare.bind(db);
+    db.prepare = (sql) => { if (/FROM signer_nodes WHERE rowid </.test(sql)) pages++; if (/DISTINCT round_id FROM signer_nodes/.test(sql)) whole++; return prepare(sql); };
+    const read = []; const entriesOf = seat.round.entriesOf.bind(seat.round); seat.round.entriesOf = (r) => { read.push(toHex(r)); return entriesOf(r); };
+    let end = Number(seat.round.now()) + 3600e3;   // every round is open still
+    const book = createLeaveRounds({ round: seat.round, endOf: () => end, accepted: () => false, rows: 1000, decodeMost: 200, everyMs: 1, cacheMs: 0 });
+    assert.ok(book.rounds().uncounted > 0, 'never free on a partial count');
+    assert.equal((await settled(book)).rounds.length, 1500, 'the rounds it sits on, not the others');
+    const once = pages;
+    assert.ok(once <= Math.ceil(7500 / 1000) + 1, `${once} pages`);
+    for (let i = 0; i < 20; i++) book.rounds();
+    assert.deepEqual([pages, whole], [once, 0], 'the table is not read again');
+    const id = add(true), other = add(false);
+    const ids = new Set((await settled(book)).rounds.map((r) => r.id));
+    assert.ok(ids.has(toHex(id)) && !ids.has(toHex(other)));
+    assert.equal(pages, once);
+    // drawn again without this seat: it owes that round nothing
+    db.prepare('DELETE FROM signer_nodes WHERE round_id = ?').run(id); seat.round.recordSignerNodes(id, [new Uint8Array(randomBytes(32))]);
+    assert.ok(!(await settled(book)).rounds.some((r) => r.id === toHex(id)));
+    // over: all are free for good, and dropped
+    end = Number(c.entryCloseMs) - 1e9; read.length = 0;
+    const late = createLeaveRounds({ round: seat.round, endOf: () => 1, accepted: () => false, rows: 1000, decodeMost: 5000, everyMs: 1, cacheMs: 0 });
+    assert.equal((await settled(late)).rounds.length, 0);
+    late.stop(); book.stop();
+  } finally { await seat.close(); }
+});
+
+test('kanban #7609: more committees recorded than it keeps between two asks: it counts from the start again and misses none', async () => {
+  const { seat, add } = await bookOf(10);
+  try {
+    const book = createLeaveRounds({ round: seat.round, endOf: () => Number(seat.round.now()) + 3600e3, accepted: () => false, everyMs: 1, cacheMs: 0 });
+    assert.equal((await settled(book)).rounds.length, 5);
+    for (let i = 0; i < 50000; i++) seat.round.seatedSince.add(String(i));
+    add(true);
+    assert.equal(seat.round.seatedSince, null);
+    assert.equal((await settled(book)).rounds.length, 6);
+    book.stop();
+  } finally { await seat.close(); }
+});
+
+test('kanban #7609: the door answers one address 30 times a minute, then 429', async () => {
+  const seat = await serve(openStore(':memory:'), { port: 0, owner: { store: { read: () => ({ pubkey: '11'.repeat(32), claimedAtMs: 1 }), write: () => {}, writeCode: () => {} } } });
+  try {
+    const got = [];
+    for (let i = 0; i < 32; i++) { const r = await fetch(`http://127.0.0.1:${seat.port}/owner/leave`); got.push(r.status); await r.arrayBuffer(); }
+    assert.deepEqual([got.slice(0, 30).every((x) => x === 200), got.slice(30)], [true, [429, 429]]);
   } finally { await seat.close(); }
 });

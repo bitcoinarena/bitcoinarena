@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE CLAIMS A SEAT HOLDS AGAINST A SLASHED HOSTER, ALIKE AT EVERY SEAT (kanban #6149, #6156; models spec/tla/slash-claims, slash-locked). One claim
-// per ticket, the better of two by slashClaimOrder, with the largest statement of what its player locked (pocket-locked.js). Every claim a seat keeps
+// per ticket and slash (a hoster with two bonds is slashed twice; which one pays: served-file-payout-run.js), the better of two by slashClaimOrder, with the largest statement of what its player locked (pocket-locked.js). Every claim a seat keeps
 // it passes on, whoever sent it, so a claim or a better one reaches every seat and the passing on ends by itself. A holder asked to sign takes the
 // asker's claims and requires of its own only what it has held for SLASH_CLAIM_SETTLE_MS: requiring the newest would let a seat stop every payout, by
 // showing a holder one more claim just before each signing.
@@ -90,13 +90,16 @@ const certBytes = (w) => (w.seating?.cert.length || 0) + (w.locked?.seating?.cer
 const withoutCerts = ({ seating: _seating, words: _words, ...w }) => { if (!w.locked) return w; const { seating: _of, attests: _attests, ...locked } = w.locked; return { ...w, locked }; };
 
 export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_MS, gapMs = SLASH_CLAIM_PASS_GAP_MS, now = Date.now, fetchFn = fetch }) {
-  // ticket id -> the versions this run kept, oldest first. A ticket without an entry has been held since before the run.
+  // `at(slash, ticket)` -> the versions this run kept, oldest first. A claim without an entry has been held since before the run.
   const history = new Map();
-  const passing = new Map();   // ticket id -> { sentMs, timer }
+  const passing = new Map();   // `at(slash, ticket)` -> { sentMs, timer }
+  const at = (proofHex, id) => `${proofHex} ${id}`;
+  // the first slash a ticket was claimed under has its row in the first table, any other in the second (store.js)
+  const TABLES = ['served_file_claims', 'served_file_claims_more'], both = (columns, where) => TABLES.map((t) => `SELECT ${columns} FROM ${t} WHERE ${where}`).join(' UNION ALL ');
   let stopped = false;
   const held = (proofHex, id) => {
-    const row = db.prepare('SELECT proof_id, body FROM served_file_claims WHERE ticket_id = ?').get(id);
-    return row && row.proof_id === proofHex ? JSON.parse(row.body) : null;
+    const row = db.prepare(both('body', 'ticket_id = ? AND proof_id = ?')).get(id, proofHex, id, proofHex);
+    return row ? JSON.parse(row.body) : null;
   };
 
   function send(proofHex, id) {
@@ -106,28 +109,28 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
     for (const p of peers()) fetchFn(`${p.base}/slash-claim`, { method: 'POST', body, signal: AbortSignal.timeout(15000) }).catch(() => {});
   }
   function passOn(proofHex, id) {
-    const last = passing.get(id);
+    const key = at(proofHex, id), last = passing.get(key);
     if (last && last.timer) return;   // the send that waits reads what is held when it goes
     const wait = last ? last.sentMs + gapMs - now() : 0;
-    const go = () => { passing.set(id, { sentMs: now(), timer: null }); send(proofHex, id); };
+    const go = () => { passing.set(key, { sentMs: now(), timer: null }); send(proofHex, id); };
     if (wait <= 0) { go(); return; }
     const timer = setTimeout(go, wait);
     if (timer.unref) timer.unref();
-    passing.set(id, { sentMs: last.sentMs, timer });
+    passing.set(key, { sentMs: last.sentMs, timer });
   }
 
-  function note(id, claim) {
-    const h = history.get(id) || [];
+  function note(proofHex, id, claim) {
+    const h = history.get(at(proofHex, id)) || [];
     const last = h[h.length - 1], v = { ...versionOf(claim), seenMs: now() };
     // versions closer than a quarter of the window share one entry, so a stream of them stays a short list
     if (last && v.seenMs - last.seenMs < settleMs / 4) h[h.length - 1] = { ...v, seenMs: last.seenMs };
     else h.push(v);
     while (h.length > 1 && v.seenMs - h[1].seenMs >= settleMs) h.shift();
-    history.set(id, h);
+    history.set(at(proofHex, id), h);
   }
   /** The best version held a full window: null while the ticket is new here. */
-  const settled = (c) => {
-    const h = history.get(c.ticket.id);
+  const settled = (proofHex, c) => {
+    const h = history.get(at(proofHex, c.ticket.id));
     return h ? h.findLast((v) => now() - v.seenMs >= settleMs) || null : versionOf(c);
   };
 
@@ -138,29 +141,29 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
    * `claim.locked.attests`: it could not read the statement and took its amount from the holders. Its own judgement replaces either.
    */
   function take(proofHex, claim) {
-    const id = claim.ticket.id, body = JSON.stringify(claim);
-    if (Number(db.prepare('INSERT OR IGNORE INTO served_file_claims (ticket_id, proof_id, body, at_ms) VALUES (?, ?, ?, ?)').run(id, proofHex, body, claim.atMs).changes) > 0) {
-      history.set(id, [{ ...versionOf(claim), seenMs: now() }]);
+    const id = claim.ticket.id, was = held(proofHex, id), key = at(proofHex, id);
+    if (!was) {
+      const row = [id, proofHex, JSON.stringify(claim), claim.atMs];
+      TABLES.some((t) => Number(db.prepare(`INSERT OR IGNORE INTO ${t} (ticket_id, proof_id, body, at_ms) VALUES (?, ?, ?, ?)`).run(...row).changes) > 0);
+      history.set(key, [{ ...versionOf(claim), seenMs: now() }]);
       passOn(proofHex, id);
       return { fresh: true };
     }
-    const was = held(proofHex, id);
-    if (!was) return { fresh: false };
     const better = was.void || slashClaimOrder(claim, was) < 0, stated = more(lockedOf(claim), lockedOf(was));
     const shown = !!claim.raw?.seating && !was.raw?.seating, borne = !!claim.words && !was.words, judged = !!was.byWords && !claim.byWords;
     const read = !!was.locked?.attests && !!claim.locked && !claim.locked.attests && lockedOf(claim) === lockedOf(was);
     if (!better && !stated && !shown && !borne && !judged && !read) return { fresh: false };
-    if (was.void) history.delete(id);
-    else if (!history.has(id)) history.set(id, [{ ...versionOf(was), seenMs: 0 }]);
+    if (was.void) history.delete(key);
+    else if (!history.has(key)) history.set(key, [{ ...versionOf(was), seenMs: 0 }]);
     const kept = { ...(better ? claim : was), locked: (stated || read ? claim : was).locked, raw: (better && claim.raw?.seating) || shown || judged ? claim.raw : was.raw,
       words: was.words || claim.words, byWords: (was.void ? claim.byWords : was.byWords && claim.byWords) || undefined };
     const next = { ...kept, alone: lacks(kept) ? was.alone : undefined };
-    write(id, next);
-    note(id, next);
+    write(proofHex, id, next);
+    note(proofHex, id, next);
     if (better || stated || shown || borne) passOn(proofHex, id);
     return { fresh: false };
   }
-  const write = (id, claim) => db.prepare('UPDATE served_file_claims SET at_ms = ?, body = ? WHERE ticket_id = ?').run(claim.atMs, JSON.stringify(claim), id);
+  const write = (proofHex, id, claim) => { for (const t of TABLES) db.prepare(`UPDATE ${t} SET at_ms = ?, body = ? WHERE ticket_id = ? AND proof_id = ?`).run(claim.atMs, JSON.stringify(claim), id, proofHex); };
 
   /**
    * THE CLAIMS OF A SLASH JUDGED AGAIN when its marker moved to another block, so another census (kanban #6149). `stands(claim)`: its stamp is by a
@@ -169,7 +172,7 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
    * REJUDGE_SLICE_MS; `wanted()` false ends it: a newer census is judging.
    */
   async function rejudge(proofHex, id, { stands, restamp, wanted = () => true }) {
-    const tickets = db.prepare('SELECT ticket_id FROM served_file_claims WHERE proof_id = ? ORDER BY at_ms, ticket_id').all(proofHex).map((r) => r.ticket_id);
+    const tickets = db.prepare(`${both('ticket_id, at_ms', 'proof_id = ?')} ORDER BY at_ms, ticket_id`).all(proofHex, proofHex).map((r) => r.ticket_id);
     let since = now();
     for (const ticket of tickets) {
       if (now() - since > REJUDGE_SLICE_MS) { await new Promise((r) => setImmediate(r)); since = now(); }
@@ -177,13 +180,13 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
       const c = wanted() ? held(proofHex, ticket) : null;
       if (!c || c.census === id) continue;
       const ok = stands(c), again = ok ? null : restamp(c);
-      write(ticket, { ...c, ...again, census: id, void: !ok && !again });
+      write(proofHex, ticket, { ...c, ...again, census: id, void: !ok && !again });
       if (ok) continue;
-      history.delete(ticket);
-      if (again) { note(ticket, { ...c, ...again }); passOn(proofHex, ticket); }
+      history.delete(at(proofHex, ticket));
+      if (again) { note(proofHex, ticket, { ...c, ...again }); passOn(proofHex, ticket); }
     }
   }
-  const rowsOf = (proofHex) => db.prepare('SELECT body FROM served_file_claims WHERE proof_id = ? ORDER BY at_ms, ticket_id').all(proofHex).map((r) => JSON.parse(r.body));
+  const rowsOf = (proofHex) => db.prepare(`${both('body, at_ms, ticket_id', 'proof_id = ?')} ORDER BY at_ms, ticket_id`).all(proofHex, proofHex).map((r) => JSON.parse(r.body));
 
   /**
    * The holders were asked about a held claim: `words` that say it is real, or null. What it still waits for after that, the words or an amount they
@@ -193,7 +196,7 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
     const c = held(proofHex, id);
     if (!c || c.void) return null;
     const { alone, ...rest } = c, next = { ...rest, words: c.words || words || undefined };
-    write(id, lacks(next) ? { ...next, alone: { atMs: now(), tries: (alone?.tries ?? -1) + 1 } } : next);
+    write(proofHex, id, lacks(next) ? { ...next, alone: { atMs: now(), tries: (alone?.tries ?? -1) + 1 } } : next);
     if (next.words && !c.words) passOn(proofHex, id);
     return !lacks(next);
   }
@@ -203,11 +206,11 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
    */
   const aloneDue = (proofHex) => rowsOf(proofHex).filter((c) => !c.void && (c.alone ? now() - c.alone.atMs >= aloneAgainMs(c.alone) : !!c.byWords && !c.locked));
   /** A claim passed on again, unless it went out within the settle window: a door anyone may ask sends no more than that. */
-  const tellAgain = (proofHex, id) => { if (!(now() - passing.get(id)?.sentMs < settleMs)) passOn(proofHex, id); };
+  const tellAgain = (proofHex, id) => { if (!(now() - passing.get(at(proofHex, id))?.sentMs < settleMs)) passOn(proofHex, id); };
 
   /** The version of a ticket's claim this seat has verified and still remembers, at that time, payTo and statement: { atMs, payTo, sig, lockedMsat } or null. */
   function known(proofHex, id, { atMs, payTo, lockedMsat }) {
-    const c = held(proofHex, id), all = c && !c.void ? [versionOf(c), ...(history.get(id) || [])] : [];
+    const c = held(proofHex, id), all = c && !c.void ? [versionOf(c), ...(history.get(at(proofHex, id)) || [])] : [];
     const v = all.find((x) => x.atMs === atMs && x.payTo === payTo);
     return v && (lockedMsat === null || all.some((x) => x.lockedMsat === lockedMsat)) ? { ...v, lockedMsat } : null;
   }
@@ -222,12 +225,15 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
     const all = rowsOf(proofHex).filter((c) => !c.void);
     if (!asked) return all.map((c) => ({ ...c, lockedMsat: lockedOf(c), apart: apartOf(c) }));
     return all.flatMap((c) => {
-      const a = asked.get(c.ticket.id), s = settled(c);
+      const a = asked.get(c.ticket.id), s = settled(proofHex, c);
       const pick = a && (!s || slashClaimOrder(a, s) <= 0) ? a : s;
       const said = a?.lockedMsat ?? null, held = lockedOf(c);
       return pick ? [{ ...c, apart: !a && apartOf(c), atMs: pick.atMs, payTo: pick.payTo, sig: pick.sig, lockedMsat: more(said, held) ? said : held }] : [];
     });
   }
+
+  /** Every claim held of a slash in claim order, as far as a payout read off the chain needs it (served-file-payout-run.js). */
+  const all = (proofHex) => rowsOf(proofHex).map((c) => ({ ticket: c.ticket.id, player: c.ticket.player, amountMsat: BigInt(c.ticket.amountMsat), payTo: c.payTo, sig: c.sig, void: !!c.void }));
 
   /**
    * The held claim that `claim` ({ payTo, sig, stamp, locked, seating, words }) is, word for word, with no larger statement and no certificate or
@@ -279,6 +285,8 @@ export function createSlashClaimBook({ db, peers, settleMs = SLASH_CLAIM_SETTLE_
     return ids.length ? { why: `this seat holds a claim your list leaves out or has worse (ticket ${ids[0].slice(0, 16)})`, claims } : null;
   }
 
+  /** The slashes with a claim stamped after `sinceMs`. */
+  const slashes = (sinceMs) => [...new Set(db.prepare(both('proof_id', 'at_ms > ?')).all(sinceMs, sinceMs).map((r) => r.proof_id))];
   const stop = () => { stopped = true; for (const p of passing.values()) if (p.timer) clearTimeout(p.timer); };
-  return { take, known, same, claims, held, rejudge, wire, refusal, borne, unborne, aloneDue, tellAgain, wireOf, stop };
+  return { take, known, same, all, slashes, claims, held, rejudge, wire, refusal, borne, unborne, aloneDue, tellAgain, wireOf, stop };
 }

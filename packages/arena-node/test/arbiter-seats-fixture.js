@@ -73,7 +73,7 @@ export async function falseRound({ auditor = null } = {}) {
     endpoint: 'ws://auditor', region: 'eu-west', capacityClass: 1, softwareHash: b32(2), settlementCapabilities: 0, lightningCapabilities: 0, bondTxid: new Uint8Array(32), bondVout: 0,
     bondScriptTemplateVersion: 1, payoutPubkey: b32(3), guardianOf: [{ federationId: c.federationId, guardianKey: Uint8Array.from([0x02, ...b32(0x7a)]) }], timestamp: 1788700000000n },
   { previousTxid: b32(0xaf), previousVout: 0, outputKey: bondFor(auditorKey) })] }));
-  const w = await sevenSignerNodes(WINDOW_MS, undefined, { finality: { everyMs: 100, rerunMs: 30000 }, endMs: testNow() + 4000, coinbase: COINBASE, extraFor });
+  const w = await sevenSignerNodes(WINDOW_MS, undefined, { finality: { everyMs: 100 }, endMs: testNow() + 4000, coinbase: COINBASE, extraFor });
   w.sign('dissents', (r) => ({ outcome: 'DELIVERED', score: r.score + 1000 }));
   const eid = w.runs.dissents.eid, { rid } = w;
   const contract = decodeRoundContract(new Uint8Array(w.holder.round.get(rid).contract));
@@ -82,13 +82,17 @@ export async function falseRound({ auditor = null } = {}) {
   const byTxid = new Map(view.blocks.flatMap((b) => b.transactions.map((raw) => [toHex(parseTransaction(raw).txid), raw])));
   const census = deriveCensus(view, { contract, bond: bondSetFor('regtest'), resolve: (e) => { const raw = byTxid.get(toHex(e.txid)); return raw ? { transaction: raw } : null; } });
   for (const e of census.entries) w.adverts.set(toHex(e.pubkey), { nodePubkey: e.pubkey, bondTxid: e.txid, bondVout: e.vout });
+  // the seat's own re-run is there before the clock jumps and the others sign FINAL: signed too early, nobody signs the agreed run and no proof is ever filed. The seat asks for it
+  // itself; one under way is waited for longer, but not for ever: a seat may re-run and record nothing (kanban #7750)
+  const { verifier } = w.holder, rerun = verifier.rerun.bind(verifier);
+  let underWay = 0, said = 'never asked for';
+  verifier.rerun = async (...a) => { underWay++; try { const r = await rerun(...a); said = JSON.stringify(r); return r; } finally { underWay--; } };
   assert.equal((await object(w, eid)).status, 201);
-  let stop = Date.now() + 8000;
-  while (Date.now() < stop && !w.holder.round.reruns(rid, eid).some((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey))) await wait(50);
+  const own = () => w.holder.round.reruns(rid, eid).some((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey));
+  for (let turn = 0; !own(); turn++) { assert.ok(turn < (underWay ? 1000 : 600), `the seat did not re-run the false run: ${said}`); await wait(100); }
   w.rerunBy('dissents', 4);
-  await w.finalNow('dissents');
-  stop = Date.now() + 8000;
-  while (Date.now() < stop && w.holder.round.slashProofs(rid, eid).length < 5) await wait(100);
+  const { state } = await w.finalNow('dissents'), filed = () => w.holder.round.slashProofs(rid, eid).length;
+  for (let turn = 0; filed() < 5; turn++) { assert.ok(turn < 600, `only ${filed()} of 5 slash proofs, the run is ${state}`); await wait(100); }
   const base = `http://127.0.0.1:${w.holder.port}`;
   const list = await (await fetch(`${base}/slashes`)).json();
   const allListed = [...list.slashes].sort((a, b) => (a.proof < b.proof ? -1 : 1));

@@ -273,6 +273,19 @@ export class Forfeit {
   // cancelled before its round's entry close or the market is refunded (VOID, nobody right); otherwise it is claimed at
   // resolution or expires back to its player
   async message(roundIdBytes, entryIdBytes, kind = 'stake') {
+    const m = await this.#messageOf(roundIdBytes, entryIdBytes, kind);
+    if (!m.ok || m.stakes) return m;
+    // THE LOCK IS STILL THAT ENTRY'S, ASKED AGAIN AT THE MARK (kanban #7719): until a return of it is begun, a claimed entry of the same player takes over a
+    // lock held for another entry without a claim (stake-lock-signer-node.js claimTakesBack), stake or fee, counted or not. One that did so while this seat
+    // waited had its stake played and signed back. Read by #returning in the step that writes RETURNING; the taking over reads that mark in its own write
+    const stakes = () => {
+      const now = kind === 'fee' ? this.round.feeLock(entryIdBytes) : this.round.stakeLock(entryIdBytes);
+      return now && String(now.outpoint) === m.outpoint ? null : refuse('that entry holds that lock no longer at this signer node: another entry of its player took it over', 409);
+    };
+    return { ...m, stakes };
+  }
+
+  async #messageOf(roundIdBytes, entryIdBytes, kind) {
     const row = this.round.get(roundIdBytes);
     if (!row) return refuse('this node holds no such round', 404);
     const contract = decodeRoundContract(new Uint8Array(row.contract));
@@ -326,7 +339,7 @@ export class Forfeit {
     // §23.2 REFUSED (2026-10-06 08:57: "A round the seats refuse gets an immediate refund"): no entry,
     // but a lock this node kept for a round it refuses, under its handout's id (POST /refused-lock) - returned at once, on
     // this node's own record that it still refuses the round and that the lock stakes no entry here. No result, no window.
-    let refused = null;
+    let refused = null, stakes = null;
     if (!lock && this.round.refusedLock) {
       const kept = this.round.refusedLock(entryIdBytes, roundIdBytes);   // kanban #2029: the round's rows from before #1881 by their own id too
       if (kept && toHex(kept.roundId) === toHex(roundIdBytes)) {
@@ -334,15 +347,23 @@ export class Forfeit {
         if (!why) return refuse('this signer node offers that round: a lock kept for it as refused is not returned');
         const [txid, idx] = String(kept.outpoint).split(':');
         const at = { txid: fromHex(txid), outIdx: BigInt(idx) };
-        // a stranger's unclaimed copy in another round holds no return back (kanban #4136, round.js stakeLockHolding)
-        let kf = null; try { kf = lockFieldsFromJson(kept.fields); } catch { kf = null; }
-        const staked = this.round.stakeLockHolding ? (kf ? this.round.stakeLockHolding(at, roundIdBytes, kf) : this.round.stakeLockAt(at)) : (this.round.stakeLockAt && this.round.stakeLockAt(at));
-        if (staked || (this.round.feeLockAt && this.round.feeLockAt(at)))
-          return refuse('that lock stakes an entry at this signer node: it is settled with its round, never returned as refused');
-        // kanban #4772: nor a kept lock whose contract id a stake or fee lock of an entry holds here (a row kept before the door checked it) -
-        // its forfeit is a valid Cancel of that staked lock too (one contract id, one lock - #4350)
-        if (this.round.contractIdStakedElsewhere && this.round.contractIdStakedElsewhere(kept.contractId, kept.outpoint))
-          return refuse('a lock with that contract id stakes an entry at this signer node: its forfeit would cancel that lock too (one contract id, one lock - kanban #4350, #4772)', 409);
+        // ASKED AGAIN AT THE MARK (kanban #7453): a claimed entry takes a lock kept here back (stake-lock-signer-node.js claimedBack) until a forfeit of it
+        // is begun, so one that came while the federation was asked below had its stake played and signed back. #returning reads this and writes RETURNING
+        // with no wait between, as verifyStakeLock reads that mark and writes the stake: one of the two comes first, and the other sees it
+        stakes = () => {
+          // a stranger's unclaimed copy in another round holds no return back (kanban #4136, round.js stakeLockHolding)
+          let kf = null; try { kf = lockFieldsFromJson(kept.fields); } catch { kf = null; }
+          const staked = this.round.stakeLockHolding ? (kf ? this.round.stakeLockHolding(at, roundIdBytes, kf) : this.round.stakeLockAt(at)) : (this.round.stakeLockAt && this.round.stakeLockAt(at));
+          if (staked || (this.round.feeLockAt && this.round.feeLockAt(at)))
+            return refuse('that lock stakes an entry at this signer node: it is settled with its round, never returned as refused');
+          // kanban #4772: nor a kept lock whose contract id a stake or fee lock of an entry holds here (a row kept before the door checked it) -
+          // its forfeit is a valid Cancel of that staked lock too (one contract id, one lock - #4350)
+          if (this.round.contractIdStakedElsewhere && this.round.contractIdStakedElsewhere(kept.contractId, kept.outpoint))
+            return refuse('a lock with that contract id stakes an entry at this signer node: its forfeit would cancel that lock too (one contract id, one lock - kanban #4350, #4772)', 409);
+          return null;
+        };
+        const no = stakes();
+        if (no) return no;
         lock = kept; refused = why;
       }
     }
@@ -460,7 +481,7 @@ export class Forfeit {
             + `${contract.minScore}: not a qualifier, so its stake lock is not forfeited (${back.why})`);
       }
     }
-    return this.#signable(contract, lock, roundIdBytes, { marketRefund: refund.ok });
+    return this.#signable(contract, lock, roundIdBytes, { marketRefund: refund.ok, stakes });
   }
 
   /**
@@ -486,19 +507,20 @@ export class Forfeit {
   /** The lock's contract id, rebuilt from this signer node's own record, under the round's claim key - what it signs. */
   // A LOCK THIS SEAT COMMITTED TO CLAIMING IS NEVER FORFEITED HERE (kanban #1184): whichever path asks - ENTRY_VOID, a qualifier, nobody won, a
   // refused round, a market's return door - the lock's fate here is read first; the regtest fault (`fault`, offence (b)) alone skips it
-  async #signable(contract, lock, roundIdBytes, { fault = false, marketRefund = false } = {}) {
+  async #signable(contract, lock, roundIdBytes, { fault = false, marketRefund = false, stakes = null } = {}) {
     const outpoint = String(lock.outpoint);
     if (!fault) {
       const st = lockFateStep(lockFateOf(this.round, roundIdBytes, outpoint), LOCK_FATE.RETURNING);
       if (!st.ok) return refuse(st.why);
     }
     const m = await this.#signableMessage(contract, lock, roundIdBytes);
-    return m.ok ? { ...m, outpoint, fault, ...(marketRefund ? { refundOf: contract } : {}) } : m;
+    return m.ok ? { ...m, outpoint, fault, ...(marketRefund ? { refundOf: contract } : {}), ...(stakes ? { stakes } : {}) } : m;
   }
 
   /** RETURNING ON DISK BEFORE A SHARE, A TAKE OR A KEEP OF THE FORFEIT (kanban #1184): false-y `ok` when the lock is CLAIMING here. */
   #returning(roundIdBytes, m, step) {
     if (m.fault) return { ok: true };
+    { const no = m.stakes ? m.stakes() : null; if (no) return no; }   // kanban #7453, #7719
     // A REFUND STANDS ON THE STATE NOW, NOT ON THE ONE READ BEFORE THE WAITS (kanban #7117): an outcome taken late in between ends it. Read and written
     // with no wait between, as the taking reads lock_fates and writes the state: one of the two comes first, and the other sees it
     if (m.refundOf && !this.#marketRefund(roundIdBytes, m.refundOf).ok) return { ok: false, why: 'the market is not refunded at this signer node now: its outcome was taken meanwhile' };

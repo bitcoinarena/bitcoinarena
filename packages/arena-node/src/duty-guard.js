@@ -472,6 +472,10 @@ export function emergencyDue({ nowMs, day, verdict, emergencies = 0, inFlight = 
   if (inFlight) return { due: false, why: 'an emergency grid of it is on its way' };
   if (emergencies >= max) return { due: false, why: `${emergencies} emergency grids were posted for it already` };
   if (verdict.state === 'drawable') return { due: false };
+  // SEATS THAT READ THEIR CHAIN AGAIN SAY NOTHING (kanban #7703): after a replaced block all of them do, and a running day whose posting is older than the
+  // blocks the duty reads was "nothing posted" or "dead" - a second grid was paid for beside it. They list its rounds, so there is a grid
+  const reading = !!listing && listing.state === LISTING.READING && nowMs < listing.sinceMs + DUTY_READING_MS;
+  if (reading && !verdict.chainDrawable) return { due: false, why: listing.why };
   if (verdict.state === 'dead') return { due: true, why: `every posting is dead: ${verdict.why}` };
   if (!postedAny && dutyOverMs !== null && nowMs >= dutyOverMs) return { due: true, why: 'nothing was posted for it in the duty\'s hours' };
   // DRAWABLE BY THE CHAIN (kanban #4421, ruled 2026-12-05): no emergency at the 4 h mark, whatever the seats list yet - but a day whose first
@@ -479,7 +483,7 @@ export function emergencyDue({ nowMs, day, verdict, emergencies = 0, inFlight = 
   if (verdict.chainDrawable) {
     const firstStartMs = Number.isFinite(Number(verdict.firstStartMs)) ? Number(verdict.firstStartMs) : day.startMs;
     if (nowMs >= firstStartMs - DUTY_LISTED_BY_MS) {
-      if (listing && listing.state === LISTING.READING && nowMs < listing.sinceMs + DUTY_READING_MS) return { due: false, why: listing.why };
+      if (reading) return { due: false, why: listing.why };
       return { due: true, why: `drawable by the chain, but no seat lists its first rounds by ${new Date(firstStartMs - DUTY_LISTED_BY_MS).toISOString()}${listing ? ` (${listing.why})` : ''}` };
     }
     return { due: false, why: verdict.why };
@@ -604,10 +608,10 @@ export const UPGRADE_DAY_TRIES = 2;
  * seats (`newestDrawn`); at least one live (not dead) posting of the day is held and NONE of them is of the newest version (`postings`:
  * [{ gameId, dead }] - this duty's kept ones and the other nodes' counted markers; a posting whose game is not known counts as an older one);
  * no live upgrade of this duty's (`upgrades` the ones it kept, dead or not - posted once, again only when that one died, at most
- * UPGRADE_DAY_TRIES); no emergency grid on its way and fewer than `max` posted. -> { due, why }
+ * UPGRADE_DAY_TRIES); no emergency grid on its way. The day's emergency grids that are alive do not count (kanban #7581, 2026-12-24: three of them kept the
+ * day named by the operator from its newest version): its own tries bound it, and what the node pays for a day (DUTY_DAY_PAID_MAX). -> { due, why }
  */
-export function upgradeDayDue({ nowMs, day, newestIds, newestDrawn = false, postings = [], emergencies = 0, inFlight = false, upgrades = 0, liveUpgrade = false,
-  max = DUTY_EMERGENCY_MAX, tries = UPGRADE_DAY_TRIES }) {
+export function upgradeDayDue({ nowMs, day, newestIds, newestDrawn = false, postings = [], inFlight = false, upgrades = 0, liveUpgrade = false, tries = UPGRADE_DAY_TRIES }) {
   if (nowMs >= day.endMs) return { due: false, why: 'the day is over' };
   if (!newestIds || !newestIds.size) return { due: false, why: 'the newest version is not known' };
   if (liveUpgrade) return { due: false, why: 'its upgrade grid is posted' };
@@ -617,7 +621,6 @@ export function upgradeDayDue({ nowMs, day, newestIds, newestDrawn = false, post
   if (!live.length) return { due: false, why: 'no live posting of it: the day\'s own duty and its emergency grid post it' };
   if (live.some((p) => p.gameId && newestIds.has(String(p.gameId).toLowerCase()))) return { due: false, why: 'a posting of it at the newest version is held' };
   if (inFlight) return { due: false, why: 'an emergency grid of it is on its way' };
-  if (emergencies >= max) return { due: false, why: `${emergencies} emergency grids were posted for it already` };
   return { due: true, why: `every live posting of it (${live.length}) is of an older version than the newest` };
 }
 

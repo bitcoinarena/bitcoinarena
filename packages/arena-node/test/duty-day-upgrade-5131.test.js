@@ -29,18 +29,23 @@ const OLD = 'f7'.repeat(32), NEW = '94'.repeat(32), DEV = 'ab'.repeat(32), FED =
 const header = (timeS, n) => { const h = new Uint8Array(80); h[0] = n & 0xff; h[1] = (n >> 8) & 0xff; new DataView(h.buffer).setUint32(68, timeS, true); return h; };
 // one plain transaction (1 in, 1 out): the day's primary publication, in a block at 02:00Z
 const RAW = fromHex(`0200000001${'11'.repeat(32)}00000000` + `00ffffffff01e803000000000000015100000000`);
+// three more like it: the day's emergency grids of that version
+const MORE = [2, 3, 4].map((n) => { const raw = RAW.slice(); raw[5] = 0x11 * n; return { raw, txid: toHex(Uint8Array.from(parseTransaction(raw).txid).reverse()) }; });
 const PRIMARY_TXID = toHex(Uint8Array.from(parseTransaction(RAW).txid).reverse());
 
-function world({ nowMs, upgradeDay = null, newestDrawn = NEW, keptVersion = 17, keptGameId = OLD }) {
+function world({ nowMs, upgradeDay = null, newestDrawn = NEW, keptVersion = 17, keptGameId = OLD, emergencies = 0, emergencyIds = OLD }) {
   const dir = mkdtempSync(join(tmpdir(), 'duty-5131-'));
   const firstHeight = 1000, blocks = [];
-  for (let t = T0 - 40 * H, i = 0; t <= nowMs; t += 10 * MIN, i++) blocks.push({ header: header(Math.floor(t / 1000), i), transactions: t === T0 + 2 * H ? [RAW] : [], t });
+  for (let t = T0 - 40 * H, i = 0; t <= nowMs; t += 10 * MIN, i++) blocks.push({ header: header(Math.floor(t / 1000), i), transactions: t === T0 + 2 * H ? [RAW, ...MORE.slice(0, emergencies).map((m) => m.raw)] : [], t });
   const tip = firstHeight + blocks.length - 1;
   const mtpMs = medianTimePast(blocks.map((b) => b.header), firstHeight, tip) * 1000;
   // THE DAY'S PRIMARY, POSTED AT 00:06Z AT THE OLD VERSION: in a block below its beacon, deep - drawable by the chain
   writeFileSync(join(dir, `${ITEM}-${SLOT}.json`), JSON.stringify({ item: ITEM, slot: SLOT, target: new Date(T1).toISOString(), txid: PRIMARY_TXID, series: ['aa'.repeat(32)],
     lines: ['line'], posted: [{ took: 1, of: 1 }], postedAtMs: T0 + 3 * H, emergency: false, committeeMs: T0 + 12 * H, firstStartMs: T1, censusHeight: firstHeight + 100,
     censusHash: `hash-${firstHeight + 100}`, gameId: keptGameId, version: keptVersion, publishedAtMs: T0 + 6 * MIN, announcedTxid: PRIMARY_TXID }) + '\n');
+  for (const [i, m] of MORE.slice(0, emergencies).entries()) writeFileSync(join(dir, `${ITEM}-${SLOT}-e${i + 1}.json`), JSON.stringify({ item: `${ITEM}-emergency`, slot: SLOT, target: new Date(T1).toISOString(), txid: m.txid,
+    series: [`b${i}`.repeat(32)], lines: ['line'], posted: [{ took: 1, of: 1 }], postedAtMs: T0 + 3 * H, emergency: true, committeeMs: T0 + 12 * H, firstStartMs: T1, censusHeight: firstHeight + 100,
+    censusHash: `hash-${firstHeight + 100}`, gameId: emergencyIds, version: 17, publishedAtMs: T0 + 6 * MIN, announcedTxid: m.txid }) + '\n');
   const did = { published: [] };
   const opts = {
     game: 'rps', item: ITEM, networkId: NETWORK_ID_TESTNET4, local: new Set([toHex(ORDER[0])]), dir,
@@ -130,7 +135,19 @@ test('#5131 nothing posted when the newest version the census draws is the held 
   assert.equal(w3.did.published.length, 0, 'another day named');
 });
 
-test('#5131 upgradeDayDue: due only while every live posting of the day is older than the newest, none of its own upgrades live, under the cap', () => {
+test('#7581 a day named after three emergency grids of the old version are out, all alive, gets its grid at the newest version, once; not named, none', async () => {
+  const named = [guard.upgradeDaySetting('rps:2026-12-16', NETWORK_ID_TESTNET4)];
+  const w = world({ nowMs: NOW, upgradeDay: named, emergencies: 3 }), d = createDayDuty(w.opts);
+  await d.look();
+  assert.deepEqual(w.did.published.map((p) => p.gameId), [NEW], JSON.stringify(d.state().days));
+  await d.look(); await createDayDuty(w.opts).look();
+  assert.equal(w.did.published.length, 1);
+  const plain = world({ nowMs: NOW, emergencies: 3 });
+  await createDayDuty(plain.opts).look();
+  assert.equal(plain.did.published.length, 0);
+});
+
+test('#5131 upgradeDayDue: due only while every live posting of the day is older than the newest, none of its own upgrades live, within its own tries', () => {
   const day = { startMs: T1, endMs: T1 + 24 * H };
   const newest = new Set([NEW]);
   const base = { nowMs: NOW, day, newestIds: newest, postings: [{ gameId: OLD, dead: false }], emergencies: 0, inFlight: false, upgrades: 0 };
@@ -140,7 +157,6 @@ test('#5131 upgradeDayDue: due only while every live posting of the day is older
   assert.equal(guard.upgradeDayDue({ ...base, postings: [{ gameId: OLD, dead: false }, { gameId: NEW, dead: false }] }).due, false);
   assert.equal(guard.upgradeDayDue({ ...base, newestDrawn: true }).due, false);
   assert.equal(guard.upgradeDayDue({ ...base, inFlight: true }).due, false);
-  assert.equal(guard.upgradeDayDue({ ...base, emergencies: guard.DUTY_EMERGENCY_MAX }).due, false);
   assert.equal(guard.upgradeDayDue({ ...base, upgrades: 2 }).due, false, 'at most two tries a day');
   assert.equal(guard.upgradeDayDue({ ...base, nowMs: day.endMs }).due, false);
   assert.equal(guard.upgradeDayDue({ ...base, newestIds: new Set() }).due, false, 'the newest not known');

@@ -10499,6 +10499,9 @@ function checkAbsenceProof(claims, { census = null, window, certOf, drawOf, veri
 
 const PAYOUT_MARK = Object.freeze([0x41, 0x52, 0x4e, 0x02]);
 const PAYOUT_DUST_SATS = 330n;
+const PAYOUT_RATE_MOST = 100n;
+const payoutRate = (startRate) => (startRate > PAYOUT_RATE_MOST ? PAYOUT_RATE_MOST : startRate);
+const payoutTooDear = ({ feeSats, paidSats }) => feeSats * 10n > paidSats;
 const RESERVES_TAG = 'ARENA/v1/SlashReserves';
 const is32Payout = (b) => b instanceof Uint8Array && b.length === 32;   // kanban #5392: its own name - the client bundle joins modules and contracts.js has an is32 at the top level
 function payoutDustSats(script) {
@@ -10527,29 +10530,39 @@ function reservesOutput({ censusKey }, curve) {
   return leafOutput(Uint8Array.from([0x20, ...taggedHash(RESERVES_TAG, new Uint8Array(0)), 0x75, 0x20, ...censusKey, 0xac]), curve);
 }
 
-function servedFilePayoutSpend({ escrow, proofId, due, reservesMsat, change, reserves, feeSats }) {
-  if (typeof feeSats !== 'bigint' || feeSats < 0n) return { ok: false, why: 'the fee is BigInt satoshi' };
+const payoutOutBytes = (scriptBytes) => 8 + 1 + scriptBytes;
+function payoutVsize({ payees, scriptBytes, witness }) {
+  const base = 4 + 1 + 41 + compactSize(payees + 2).length + payoutOutBytes(38) + 9 * payees + scriptBytes + payoutOutBytes(34) + 4;
+  const signed = 2 + compactSize(witness.length).length + witness.reduce((n, item) => n + compactSize(item.length).length + item.length, 0);
+  return Math.ceil((4 * base + signed) / 4);
+}
+
+function servedFilePayoutSpend({ escrow, proofId, due, reservesMsat, change, reserves, feeSats: fee, leastRest = PAYOUT_DUST_SATS }) {
+  if (typeof fee !== 'function' && (typeof fee !== 'bigint' || fee < 0n)) return { ok: false, why: 'the fee is BigInt satoshi' };
   const outputs = [{ value: 0n, script: Uint8Array.from([0x6a, 36, ...PAYOUT_MARK, ...(typeof proofId === 'string' ? fromHex(proofId) : proofId)]) }];
-  const paid = [], skipped = [];
-  let out = 0n;
+  const paid = [], skipped = [], ownScripts = [toHex(change.script), toHex(reserves.script)];
+  let out = 0n, scriptBytes = 0;
   for (const d of due) {
     const sats = BigInt(d.msat) / 1000n;
     const floor = payoutDustSats(String(d.payTo));
     if (floor === null) { skipped.push({ ticket: String(d.ticket), why: 'its payTo is no standard output script' }); continue; }
+    if (ownScripts.includes(String(d.payTo).toLowerCase())) { skipped.push({ ticket: String(d.ticket), why: 'its payTo is the escrow\'s own script' }); continue; }
     if (sats < floor) continue;
-    outputs.push({ value: sats, script: fromHex(String(d.payTo)) }); paid.push(String(d.ticket)); out += sats;
+    outputs.push({ value: sats, script: fromHex(String(d.payTo)) }); paid.push(String(d.ticket)); out += sats; scriptBytes += outputs[outputs.length - 1].script.length;
   }
+  const feeSats = typeof fee === 'function' ? fee({ payees: paid.length, scriptBytes }) : fee;
   const rest = escrow.value - out - feeSats;
   if (rest < 0n) return { ok: false, why: `${out} sat and a ${feeSats} sat fee out of an escrow of ${escrow.value}` };
   const closing = reservesMsat !== null && reservesMsat !== undefined;
   if (!paid.length && !closing) return { ok: false, due: false, skipped, why: 'no claim is due' };
-  if (rest >= PAYOUT_DUST_SATS) outputs.push({ value: rest, script: closing ? reserves.script : change.script });
+  const kept = rest >= (closing ? PAYOUT_DUST_SATS : leastRest);
+  if (kept) outputs.push({ value: rest, script: closing ? reserves.script : change.script });
   const tx = { version: 2, locktime: 0, inputs: [{ txid: escrow.txid, vout: escrow.vout, sequence: escrow.sequence || 0xfffffffd }], outputs };
   const prevouts = [{ value: escrow.value, script: escrow.script }];
   const digest = tapSighash({ ...tx, prevouts, inputIndex: 0, leafHash: escrow.leafHash });
   const w = new Writer();
   for (const o of outputs) { w.u64(o.value); w.u16(o.script.length); w.bytes(o.script, o.script.length); }
-  return { ok: true, tx, prevouts, digest, paid, skipped, closing, outputsId: toHex(taggedHash('ARENA/v1/SlashPayoutOutputs', w.finish())) };
+  return { ok: true, tx, prevouts, digest, paid, skipped, closing, changeVout: kept && !closing ? outputs.length - 1 : null, outputsId: toHex(taggedHash('ARENA/v1/SlashPayoutOutputs', w.finish())) };
 }
 
 function reservesSpendStands({ outputs, proposals }) {
@@ -10784,6 +10797,10 @@ function slashClaimLockedDigest({ slashId, ticketId, statement, lockedMsat }) {
   return taggedHash(SLASH_CLAIM_LOCKED_TAG, m);
 }
 const slashClaimOrder = (a, b) => (Number(a.atMs) - Number(b.atMs)) || (a.payTo < b.payTo ? -1 : a.payTo > b.payTo ? 1 : 0);
+function ticketLiveAt(ticket, slash) {
+  const at = slashOffenceT(slash);
+  return at !== null && Number(ticket.issuedMs) > 0 && Number(ticket.issuedMs) <= at && Number(ticket.expiryMs) > at;
+}
 function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }) {
   const t = claim && claim.ticket;
   if (!t) return { ok: false, why: 'no pocket ticket' };
@@ -10791,7 +10808,7 @@ function slashClaimStands({ claim, slash, lockedMsat = () => 0n, verify }) {
   const at = slashOffenceT(slash), issued = t.issuedMs;
   if (at === null) return { ok: false, why: 'the slash names no offence time' };
   if (issued == null || !(Number(issued) > 0)) return { ok: false, why: 'that ticket names no issue time (a protocol 42 ticket signs one)' };
-  if (!(Number(issued) <= at && Number(t.expiryMs) > at)) return { ok: false, why: 'that ticket was not live at the offence time (issued after it, or expired by then)' };
+  if (!ticketLiveAt(t, slash)) return { ok: false, why: 'that ticket was not live at the offence time (issued after it, or expired by then)' };
   const from = slashWindowFromMs(slash);
   if (from === null) return { ok: false, why: 'the slash names no confirmation time' };
   if (payoutDustSats(String(claim.payTo)) === null) return { ok: false, why: 'payTo is no standard output script (P2PKH, P2SH, P2WPKH, P2WSH, P2TR)' };
@@ -10853,7 +10870,7 @@ function slashPaidKeys(paid, claims) {
   }
   return { tickets, claimKeys, players, unknown };
 }
-function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, nowMs, paid = [], lockedMsat = () => 0n, verify }) {
+function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, nowMs, paid = [], lockedMsat = () => 0n, verify, feeSats = () => 0n, perSpend = Infinity }) {
   const from = slashWindowFromMs(slash);
   if (from === null) return { due: [], reservesMsat: null, refused: [], proRata: false, restsOn: [], waitUntilMs: null, rule, deferred: 'the slash names no confirmation time' };
   const end = from + SLASH_CLAIM_WINDOW_MS, over = nowMs >= end;
@@ -10866,11 +10883,19 @@ function slashPayoutDue({ rule = SLASH_PAYOUT_RULE, slash, claims, escrowMsat, n
   const byTime = (claims || []).filter((c) => c && c.ticket && !done.has(String(c.ticket.id).toLowerCase())).sort(order);
   const r = validClaims({ slash, claims: byTime, lockedMsat, verify, taken });
   const open = r.ok.map((c) => ({ ticket: c.ticket, payTo: c.payTo, player: c.player, claimKey: c.claimKey, msat: c.owed }));
-  let left = escrowMsat; const due = [];
+  let left = escrowMsat; const due = [], size = (list) => ({ payees: list.length, scriptBytes: list.reduce((n, p) => n + p.payTo.length / 2, 0) });
   if (!over) {
-    for (const p of open) { if (p.msat > left) break; due.push(p); left -= p.msat; }
+    let scriptBytes = 0;
+    for (const p of open.slice(0, perSpend)) {
+      scriptBytes += p.payTo.length / 2;
+      if (p.msat + feeSats({ payees: due.length + 1, scriptBytes }) * 1000n > left) break;
+      due.push(p); left -= p.msat;
+    }
     return { due, reservesMsat: null, refused: r.refused, proRata: false, restsOn: open.slice(0, due.length + 1).map((p) => p.ticket), waitUntilMs: end, rule };
   }
+  let fees = 0n;
+  for (let i = 0; i === 0 || i < open.length; i += perSpend) fees += feeSats(size(open.slice(i, i + perSpend))) * 1000n;
+  left = left > fees ? left - fees : 0n;
   const owed = open.reduce((a, p) => a + p.msat, 0n);
   const proRata = owed > left;
   for (const p of open) { const msat = proRata ? (p.msat * left) / owed : p.msat; if (msat > 0n) due.push({ ...p, msat }); }
@@ -14966,12 +14991,37 @@ function seatVoice(answers, keyOf) {
   return first;
 }
 
+// ---- arena-protocol/src/peer-answer.js
+
+const PEER_DEPTH = 64;
+
+function readableAsText(answer) {
+  const open = [[answer, 0]];
+  while (open.length) {
+    const [v, depth] = open.pop();
+    if (!v || typeof v !== 'object') continue;
+    if (depth > PEER_DEPTH) throw new Error('an answer nested deeper than a node sends');
+    if (!Array.isArray(v)) for (const name of ['toString', 'valueOf']) if (Object.hasOwn(v, name)) Reflect.deleteProperty(v, name);
+    for (const inner of Object.values(v)) if (inner && typeof inner === 'object') open.push([inner, depth + 1]);
+  }
+  return answer;
+}
+
+const isPeerRow = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+
+function peerAnswer(answer) {
+  if (!isPeerRow(answer)) return null;
+  try { return readableAsText(answer); } catch { return null; }
+}
+
+const peerRows = (list) => (Array.isArray(list) ? list.filter(isPeerRow) : []);
+
 // ---- arena-client/src/committee.js
 
 
 const CENSUS_ANSWER_MAX = 4 * 1024 * 1024, COMMITTEE_ANSWER_MAX = 64 * 1024;
 const SEATING_ANSWER_MAX = 256 * 1024;
-const jsonUpTo = async (r, max, onPart = null) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.json === 'function' ? r.json() : JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max, onPart))));
+const jsonUpTo = async (r, max, onPart = null) => readableAsText(await (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.json === 'function' ? r.json() : JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max, onPart)))));
 const textUpTo = async (r, max) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.text === 'function' ? r.text() : new TextDecoder().decode(await bytesUpTo(r, max)));
 
 const BOND_TERMS = Object.freeze({
@@ -15211,7 +15261,7 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
       const tooOld = (Array.isArray(j.tooOld) ? j.tooOld : []).slice(0, 64).filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))
         && (x.speaks === undefined || (Array.isArray(x.speaks) && x.speaks.length <= 64 && x.speaks.every((v) => Number.isSafeInteger(v) && v >= 0 && v < 65536))))
         .map((x) => ({ node: String(x.node), speaks: Array.isArray(x.speaks) ? x.speaks.slice() : [] }));
-      roots.add(root); got.push({ from: u, entries: j.entries, tooOld });
+      roots.add(root); got.push({ from: u, entries: peerRows(j.entries), tooOld });
     } catch (e) { refused.push(`${u}: ${e.message}`); }
   };
   let queue = []; const seen = new Set(roots);
@@ -35284,8 +35334,7 @@ async function collectZaps({ storage, keep = storage, random, curve, clients, se
     try {
       const r = await fetcher(`${s}/donations?key=${pk}&since=${floorOf(s)}`, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
       if (!r.ok) return [];
-      const list = (await readJsonUpTo(r, DONATIONS_BYTES_MAX)).donations;
-      return (Array.isArray(list) ? list : []).filter((d) => d && /^[0-9a-f]{64}:\d+$/.test(String(d.outpoint))
+      return peerRows(peerAnswer(await readJsonUpTo(r, DONATIONS_BYTES_MAX))?.donations).filter((d) => /^[0-9a-f]{64}:\d+$/.test(String(d.outpoint))
         && /^[0-9a-f]{64}$/i.test(String(d.federationId)) && /^[1-9]\d{0,20}$/.test(String(d.amountMsat)));
     } catch { return []; /* another seat answers for it */ }
   }));
@@ -38496,7 +38545,7 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
   const answers = await Promise.all(unique.map((node) => {
     const abort = new AbortController();
     const one = fetcher(`${node}/games`, { signal: AbortSignal.any ? AbortSignal.any([abort.signal, AbortSignal.timeout(answerMs)]) : AbortSignal.timeout(answerMs) })
-      .then(async (r) => ({ r, body: r.ok ? await answerJsonUpTo(r, GAMES_ANSWER_MAX_BYTES) : null })).catch((e) => ({ e }));   // an over-long answer is that seat's refusal
+      .then(async (r) => ({ r, body: r.ok ? peerAnswer(await answerJsonUpTo(r, GAMES_ANSWER_MAX_BYTES)) : null })).catch((e) => ({ e }));   // an over-long answer is that seat's refusal
     one.then(() => { answeredCount += 1; if (unique.length >= 4 && answeredCount * 4 >= unique.length * 3) setTimeout(settle, GAMES_MOST_MS);
       else if (unique.length >= 4 && answeredCount * 2 >= unique.length) setTimeout(settle, GAMES_HALF_MS); });
     return Promise.race([one, settled.then(() => { abort.abort(); return { e: new Error(`did not answer within ${GAMES_MOST_MS} ms of three quarters of the seats`) }; })]);
@@ -38505,8 +38554,9 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
     const { r, body, e } = answers[k];
     if (e) { refused.push(`${node}: ${e.message}`); continue; }
     if (!r.ok) { refused.push(`${node}: answered ${r.status}`); continue; }
+    if (!body) { refused.push(`${node}: its answer is no listing`); continue; }
     answered.add(node);
-    const listed = (body && Array.isArray(body.games)) ? body.games : [];
+    const listed = peerRows(body.games);
     const isKnown = (g) => /^[0-9a-f]{64}$/i.test(String(g && g.id)) && listingOf(String(g.id).toLowerCase(), census).listed === true;
     const read = [...listed.filter(isKnown), ...listed.filter((g) => !isKnown(g))].slice(0, GAMES_PER_SEAT);
     if (listed.length > GAMES_PER_SEAT) refused.push(`${node}: listed ${listed.length} games, only ${GAMES_PER_SEAT} are read (kanban #2558)`);
@@ -39687,7 +39737,7 @@ const dayGameOf = (manifest) => !!manifest && Array.isArray(manifest.duty) && ma
 const DAY_JOIN_LEAD_MS = 20000;
 
 function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now(), leadMs = DAY_JOIN_LEAD_MS }) {
-  const raw = (Array.isArray(boards) ? boards : [board]).filter((b) => b && b.day && Array.isArray(b.runs));
+  const raw = (Array.isArray(boards) ? boards : [board]).map(peerAnswer).filter((b) => b && b.day && Array.isArray(b.runs));
   const all = raw.some((b) => b.level) ? raw.filter((b) => b.level) : raw;
   const asked = Math.max(Number.isInteger(seats) ? seats : 0, all.length);
   const need = Math.floor(asked / 2) + 1;
@@ -39753,7 +39803,7 @@ function readDayBoards({ nodes, roundIdHex, needBoards, fetchJson, waitMs = DAY_
     timer = setTimer(end, waitMs);
     for (const n of nodes) {
       const url = String(n).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + roundIdHex;
-      Promise.resolve().then(() => fetchJson(url, waitMs)).catch(() => null).then((b) => {
+      Promise.resolve().then(() => fetchJson(url, waitMs)).then(peerAnswer).catch(() => null).then((b) => {
         if (done) return;
         if (b) {
           const level = !!(b.level && /^[0-9a-f]{64}$/.test(String(b.node || '')));

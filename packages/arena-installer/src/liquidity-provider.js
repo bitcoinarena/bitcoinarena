@@ -10,6 +10,7 @@
 //   4. the assignment (liquidity.js), the same as every other provider computes; where this provider is named, it dials the node and
 //      opens one channel of L. A provider the assignment named that has not opened an hour later is skipped for that node.
 // It opens nothing below L, and nothing when its free balance is under L - its claim then says so, and the top-up address is LND's.
+import { peerAnswer } from '../../arena-protocol/src/peer-answer.js';
 import { signLiquidityClaim, checkLiquidityClaim, assignLiquidity, fundsMessage, LIQUIDITY_TERMS, MAX_FUNDS } from '../../arena-protocol/src/liquidity.js';
 import { checkGatewayClaim } from '../../arena-protocol/src/gateway-claim.js';
 import { tagAt, TAG_PAIRS } from '../../arena-protocol/src/tag-switch.js';
@@ -24,7 +25,7 @@ export const FUNDED_AGAIN_MS = 30 * 24 * 3600000;   // kanban #4615: one channel
  */
 export function createLiquidityProvider({ node, sign, verify, lnd, endpoints, writeClaim, network = 'testnet4', state = {}, fetcher = fetch, nowMs = () => Date.now(), log = () => {} }) {
   const L = LIQUIDITY_TERMS[network].channelSats;
-  const getJson = async (u) => { try { const r = await fetcher(u, { signal: AbortSignal.timeout(10000) }); return r.status === 200 ? await r.json() : null; } catch { return null; } };
+  const getJson = async (u) => { try { const r = await fetcher(u, { signal: AbortSignal.timeout(10000) }); return r.status === 200 ? peerAnswer(await r.json()) : null; } catch { return null; } };   // kanban #6685: an object readable as text, or no answer
   async function tick() {
     const [ch, f, info] = await Promise.all([lnd.channels(), lnd.funds(), lnd.info()]);
     if (!ch.ok || !f.ok || !info.ok) return { ok: false, why: `LND did not answer: ${(!ch.ok && ch.why) || (!f.ok && f.why) || info.why}` };

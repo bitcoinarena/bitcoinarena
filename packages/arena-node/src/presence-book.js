@@ -143,6 +143,9 @@ export function seriesFirstRounds(db, { decode = decodeRoundContract } = {}) {
   };
 }
 
+/** Checked certificates kept (about 3 KB each): three times the largest 24 h window read in a live seat's backup (about 19,500, 2026-12-27, and rising). */
+export const PROVEN_KEPT_MAX = 60000;
+
 export function presenceBook({ round, roster, verify, log = () => {}, closeOfRound = null, rootOfRound = null, slotsOfRound = null, creatorOf = null, manifestOf = null }) {
   // `closeOfRound(rid)`: a round's seating close (bigint) or null; `rootOfRound(rid)`: its census root (hex); `slotsOfRound(rid, role)`:
   // its seats - read off its stored contract unless handed in; `creatorOf(rid, contract)`: the creator's signature this seat holds of a
@@ -630,7 +633,9 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
       || db.prepare('SELECT cert FROM presence_certs WHERE round_id = ? AND role = ?').get(rid, role);
     return r ? new Uint8Array(r.cert) : null;
   };
-  // A CERTIFICATE IS CHECKED ONCE per its bytes: its signatures do not change
+  // A CERTIFICATE IS CHECKED ONCE per its bytes: its signatures do not change. ROOM FOR MORE THAN ONE 24 H WINDOW (kanban #7768): with a
+  // window over the bound the oldest went first, the read of the window took them in that order, and every read checked them all again
+  // (measured: 20,400 certificates, 285,600 signature checks at every read, the heap 49 MB higher a read; 19,600: none after the first)
   const proven = new Map();
   const provenOf = (rid, role) => {
     const bytes = heldCert(rid, role);
@@ -642,7 +647,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     const got = provenProof(bytes, { roundId: rid, role, d, verify });
     const s = got.ok ? got.seating : null;
     proven.set(key, { seating: s, view: viewKeyOf(contractOf(rid)) });   // kanban #6104: let go when that view's chain changes
-    if (proven.size > 20000) proven.delete(proven.keys().next().value);
+    if (proven.size > PROVEN_KEPT_MAX) proven.delete(proven.keys().next().value);
     return s;
   };
 
