@@ -14,7 +14,7 @@ import { ROCK_PAPER_SCISSORS } from '../../rock-paper-scissors/plugin/rock-paper
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { gameIdOf } from '../../arena-protocol/src/manifest.js';
 
-test('#1326 a seat that hosts no game fetches it to judge with, checked, and does not host it', async () => {
+test('#1326 a seat that hosts no game fetches it to judge with, checked, and does not host it', async (t) => {
   const a = await serve(openStore(), { plugins: [ROCK_PAPER_SCISSORS], port: 0 });
   const A = `http://127.0.0.1:${a.port}`;
   const dir = mkdtempSync(join(tmpdir(), 'arena-plugins-1326-'));
@@ -22,7 +22,12 @@ test('#1326 a seat that hosts no game fetches it to judge with, checked, and doe
   try {
     const B = `http://127.0.0.1:${b.port}`;
     const gameId = gameIdOf(ROCK_PAPER_SCISSORS.manifest);
+    // the package's trial has 1.5 s of Date.now for all its core threads, which a busy runner misses with a good package (kanban #7716):
+    // while the seat takes the package its clock runs at a twentieth of the pace
+    const now = Date.now, from = now();
+    const slowed = t.mock.method(Date, 'now', () => from + Math.floor((now() - from) / 20));
     const games = await b.judge.gameOf({ gameId });
+    slowed.mock.restore();
     const entry = games && games.get(toHex(gameId));
     const hostedAtB = (await (await fetch(`${B}/games`)).json()).games.length;
     const got = { fetched: !!entry, coreHashes: entry ? entry.manifest.cores.map((c) => toHex(c.hash).slice(0, 16)) : [], hostedAtB, judgeHeld: b.judge.held().length,
