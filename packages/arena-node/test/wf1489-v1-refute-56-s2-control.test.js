@@ -18,6 +18,7 @@ import { cancelId, bookBatchId } from '../../arena-protocol/src/order-book.js';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32, LOSER } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
+import { ownCpu } from './own-cpu.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { testAttestedGame } from './plugins/sign.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
@@ -50,10 +51,9 @@ async function run(name, patch) {
   const nextK = () => Math.floor(testNow() / B);
   const batch = async (k) => {
     skipTo((k + 1) * B + 20);
-    const from = process.threadCpuUsage();
-    const got = await w.nodes.find((d) => d.orderBook.leads(w.rid, k)).orderBook.lead(w.rid, k);
-    const spent = process.threadCpuUsage(from);
-    return { k, cpuMs: Math.round((spent.user + spent.system) / 1000), ...got };
+    const cpu = ownCpu();
+    const got = await cpu.run(() => w.nodes.find((d) => d.orderBook.leads(w.rid, k)).orderBook.lead(w.rid, k)).finally(cpu.stop);
+    return { k, cpuMs: Math.round(cpu.ms), ...got };
   };
   try {
     await order(1, YES, 60); await order(2, NO, 55);
