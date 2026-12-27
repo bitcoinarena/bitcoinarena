@@ -16,8 +16,8 @@ import { auditAlpha, isAuditor, auditResultsHash, encodeAudit, auditId, AUDIT_LE
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { auditsBlindOn } from './test-dissent.js';
 import { resultOfAnother } from './verdict.js';
-import { answersUpTo, textHead, PEER_WAIT_MS } from './peer-read.js';
-import { auditRunMaxBytes, canonicalMaxBytes, receiptsMaxBytes, replayTranscriptMaxBytes, BUNDLE_MIN_RATE } from '../../arena-protocol/src/audit-answers.js';
+import { answersUpTo, textHead, jsonShapeCheck, ownTurn, PEER_WAIT_MS } from './peer-read.js';
+import { auditRunMaxBytes, auditRunMaxStructural, AUDIT_RUN_MAX_ENTRIES, AUDIT_RUN_MAX_RECORD_HEX, entryReadBytes, canonicalMaxBytes, receiptsMaxBytes, replayTranscriptMaxBytes, BUNDLE_MIN_RATE } from '../../arena-protocol/src/audit-answers.js';
 
 export class RoundAuditor {
   /**
@@ -122,28 +122,44 @@ export class RoundAuditor {
 // a seat answer read up to `ceiling` bytes, its deadline PEER_WAIT_MS plus the ceiling at BUNDLE_MIN_RATE; a signal in `init` replaces it.
 // With `firstByteMs` the read is also left as soon as it falls behind that plus the bytes received at BUNDLE_MIN_RATE (peer-read.js), and a
 // signal in `init` can only end it sooner
-const fetchUpTo = (fetchFn, ceiling, firstByteMs) => (url, init) => {
+const fetchUpTo = (fetchFn, ceiling, firstByteMs, shape) => (url, init) => {
   const totalMs = PEER_WAIT_MS + Math.ceil((ceiling * 1000) / BUNDLE_MIN_RATE);
-  if (firstByteMs) return answersUpTo(fetchFn, ceiling, { firstByteMs, bytesPerSec: BUNDLE_MIN_RATE, totalMs })(url, init);
-  return answersUpTo(fetchFn, ceiling)(url, { signal: AbortSignal.timeout(totalMs), ...init });
+  if (firstByteMs) return answersUpTo(fetchFn, ceiling, { firstByteMs, bytesPerSec: BUNDLE_MIN_RATE, totalMs }, shape)(url, init);
+  return answersUpTo(fetchFn, ceiling, undefined, shape)(url, { signal: AbortSignal.timeout(totalMs), ...init });
 };
 
+// WHAT AN ANSWER TO /audit-run IS WHERE ITS READERS LOOK (kanban #7530): rows whose id and entry are strings and whose results, reruns and
+// finals are lists of strings, or left out. A further field is read by none of them, and is not looked at. No id or
+// entry is longer than one can be: each is decoded in one piece. How many rows there are is no reason to refuse one (kanban #5871): an honest seat
+// lists every entry it holds, and a stranger can give it thousands without a lock
+const isText = (s) => typeof s === 'string';
+const isTextList = (a) => a === undefined || (Array.isArray(a) && a.every(isText));
+const isAuditRow = (x) => isText(x?.id) && x.id.length <= 64 && isText(x.entry) && x.entry.length <= 2 * entryReadBytes() && isTextList(x.results) && isTextList(x.reruns) && isTextList(x.finals);
+const notAuditRun = (answer) => (Array.isArray(answer?.entries) && answer.entries.every(isAuditRow) ? null : 'its answer is not a list of rows of strings');
+/** What one seat's list gives a row: its first `most` records, none longer than a record is. */
+export const recordsIn = (list, most) => list.slice(0, most).filter((s) => s.length <= AUDIT_RUN_MAX_RECORD_HEX);
+
 /** THE READER OF A SEAT'S GET /audit-run (kanban #5525, #5870, #5872): `fetchFn` with its answers read up to the largest /audit-run an honest
- *  seat sends for a round of `committeeSize` signers (audit-answers.js auditRunMaxBytes), and no further. Past it the read throws
- *  ANSWER_TOO_LARGE and the seat counts as no answer. Both auditors and the arbiter's settledRunOf (server.js) read through it; the auditors
- *  also name `firstByteMs`, how long they wait on a seat that sends nothing. */
-export const auditRunFetch = (fetchFn, committeeSize, firstByteMs) => fetchUpTo(fetchFn, auditRunMaxBytes(committeeSize), firstByteMs);
+ *  seat sends for a round of `committeeSize` signers (audit-answers.js auditRunMaxBytes), and no further. Past it, at a shape
+ *  jsonShapeCheck refuses (kanban #7530, auditRunMaxStructural) and at rows notAuditRun names, the read throws ANSWER_TOO_LARGE and the
+ *  seat counts as no answer.
+ *  Both auditors and the arbiter's settledRunOf (server.js) read through it; the auditors also name `firstByteMs`, how long they wait on
+ *  a seat that sends nothing. `reading` (slash-turn.js smallRead) counts the bytes and the `[ { , :` of one reading's answers together, before any is parsed, and ends the
+ *  reading that passes its bound the same way. */
+export const auditRunFetch = (fetchFn, committeeSize, firstByteMs, reading) => fetchUpTo(fetchFn, auditRunMaxBytes(committeeSize), firstByteMs,
+  Object.assign(() => jsonShapeCheck(auditRunMaxStructural(committeeSize), reading?.took), { parsed: notAuditRun }));
 
 /** How many of `n` seats can be dishonest: 2 of 7, and one seat at any size (kanban #4645). A lone entry of no more seats is left out, and an
  *  auditor stops reading only when the seats still sending are too few to matter. */
 export const fewOf = (n) => Math.max(1, Math.floor((n - 1) / 3));
 
-/** A long synchronous pass in short pieces: awaited between its steps, it lets the loop turn every 50 ms. */
+/** A long synchronous pass in short pieces: awaited between its steps, it lets the loop turn every 50 ms. However many passes run at once, one
+ *  piece runs in a turn. */
 export function breather() {
   let pieceAt = 0;
   return async () => {
     if (performance.now() - pieceAt < 50) return;
-    await new Promise((r) => setImmediate(r));
+    await ownTurn();
     pieceAt = performance.now();
   };
 }
@@ -222,8 +238,8 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
   // entry is left out when no more seats list it than can be dishonest (2 of 7) AND more than half of the round's seats answer without it.
   // Anything else is not decided: the pass waits, and no missing answer ever counts for or against a run or an entry. A made-up entry that
   // no majority names costs no signature check.
-  // Bounded: at most MAX_ENTRIES entries a seat, and committee.length results per seat and entry.
-  const MAX_ENTRIES = 4096, AUDIT_RUN_FIRST_BYTE_MS = 8000;
+  // Bounded: at most AUDIT_RUN_MAX_ENTRIES entries a seat, and committee.length results per seat and entry.
+  const AUDIT_RUN_FIRST_BYTE_MS = 8000;
   // A PASS HOLDS THE LOOP IN SHORT PIECES (kanban #6091): 4,096 rows a seat are read in one answer
   const breathe = breather();
   const said = new Set();
@@ -246,12 +262,12 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
     }
     const rows = [];
     try {
-      for (const x of (j && Array.isArray(j.entries) ? j.entries : []).slice(0, MAX_ENTRIES)) {
+      for (const x of (j && Array.isArray(j.entries) ? j.entries : []).slice(0, AUDIT_RUN_MAX_ENTRIES)) {
         await breathe();
         if (signal.aborted) return null;
         const entry = decodeEntry(fromHexStr(x.entry));
         if (toHex(entry.roundId) !== toHex(roundId)) throw new Error('an entry of another round');
-        const results = (Array.isArray(x.results) ? x.results : []).slice(0, committee.length).map(String)
+        const results = recordsIn(x.results || [], committee.length)
           .filter((s) => !resultOfAnother(fromHexStr(s), roundId, entry.playerPubkey));
         rows.push({ entryId: entryIdOf(entry), entry, results });
       }

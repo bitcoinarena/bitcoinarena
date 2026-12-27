@@ -47,7 +47,7 @@ test('#1657 (1.9) wf1489-sm1-page-1: a seat that took the notes and answers a pa
     },
     ecashSent: async (key) => (sent.has(key) ? { found: true, ...sent.get(key), msat: String(sent.get(key).msat) } : { found: false }),
   });
-  const seat = createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: async (f) => (f === B && !bOpen ? null : port(f)) });
+  const seat = createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: async (f) => (f === B && !bOpen ? null : port(f)) });
   // server.js's door: 200 JSON, else text with the status
   const fetcher = async (url, o = {}) => {
     const u = new URL(url);

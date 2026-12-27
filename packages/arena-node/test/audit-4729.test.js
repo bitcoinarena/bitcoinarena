@@ -13,40 +13,51 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { spawn } from 'node:child_process';
+import workerThreads from 'node:worker_threads';
+import { syncBuiltinESMExports } from 'node:module';
 import { sandboxFor } from '../src/core-sandbox.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'wf20-d1-1-'));
 const coreOf = (name, src) => { const file = join(dir, `${name}.mjs`); writeFileSync(file, src); return { name, hash: createHash('sha256').update(src).digest('hex'), url: pathToFileURL(file).href }; };
-const ask = (core) => { const t0 = Date.now(); try { sandboxFor(core); return { ok: true, ms: Date.now() - t0 }; } catch (e) { return { ok: false, why: e.message, ms: Date.now() - t0 }; } };
+const ask = (core) => { const t0 = Date.now(); try { sandboxFor(core, { loadMs: 60000 }); return { ok: true, ms: Date.now() - t0 }; } catch (e) { return { ok: false, why: e.message, ms: Date.now() - t0 }; } };
 
 // Atomics.wait is how this thread waits for a core it loads (core-sandbox.js blocking()): a refusal kept is thrown with no wait at all
 const realWait = Atomics.wait;
 let waits = 0;
 Atomics.wait = (...args) => { waits++; return realWait(...args); };
 
+// THE KILL COMES AS THE LOAD IS HANDED TO THE CORE PROCESS (kanban #7723), not at a time: the supervisor thread is started with a
+// child_process.spawn whose process is ended the way the OOM killer does it, once the core to load has been sent to it. The core's load
+// never ends by itself, so every kill lands inside it, on any machine and any system.
+const KILLER = `
+const cp = require('node:child_process');
+const orig = cp.spawn;
+cp.spawn = function (...a) {
+  const p = orig.apply(this, a), send = p.send;
+  p.send = function (m, ...rest) {
+    return m && m.t === 'spawn' ? send.call(p, m, () => { p.kill('SIGKILL'); }) : send.call(p, m, ...rest);
+  };
+  return p;
+};
+require('node:module').syncBuiltinESMExports();
+`;
+const RealWorker = workerThreads.Worker;
+workerThreads.Worker = class extends RealWorker {
+  constructor(url, opts) {
+    if (String(url).endsWith('/core-supervisor.js')) super(`${KILLER}import(${JSON.stringify(String(url))});`, { ...opts, eval: true });
+    else super(url, opts);
+  }
+};
+syncBuiltinESMExports();
+
 test('a core process killed by the machine while the core loads is not kept as the core\'s refusal', () => {
-  // the core's load never ends by itself, so every kill lands inside a load: the machine (OOM killer) SIGKILLs each core process
-  // once its tree has run 0.4 s of CPU
-  const killer = spawn(process.execPath, ['-e', `
-const fs = require('fs');
-const procs = () => fs.readdirSync('/proc').filter((d) => /^[0-9]+$/.test(d)).flatMap((p) => {
-  try { const f = fs.readFileSync('/proc/' + p + '/stat', 'utf8').split(') ')[1].split(' '); return [{ pid: +p, ppid: +f[1], cpu: +f[11] + +f[12] }]; } catch { return []; } });
-const cpuOf = (all, pid) => all.filter((x) => x.pid === pid || x.ppid === pid).reduce((t, x) => t + (x.pid === pid ? x.cpu : cpuOf(all, x.pid)), 0);
-const runner = (pid) => { try { return pid !== process.pid && fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').includes('core-runner'); } catch { return false; } };
-setInterval(() => { const all = procs();
-  for (const c of all.filter((x) => x.ppid === ${process.pid} && runner(x.pid))) if (cpuOf(all, c.pid) >= 40) try { process.kill(c.pid, 'SIGKILL'); } catch {} }, 50);
-setTimeout(() => process.exit(0), 60000);`], { stdio: 'ignore' });
-  killer.unref();
   const core = coreOf('victim', 'let x = 0;\nfor (;;) x = (x + 1) | 0;\nexport const DECIDE = { name: "never-loaded", decide() { return {}; } };\n');
-  try {
-    const a = ask(core);
-    waits = 0;
-    const b = ask(core);
-    console.log('  FACTS wf20-d1-1:', JSON.stringify({ a, b, waits }));
-    assert.equal(a.ok, false);
-    assert.match(a.why, /core process ended/, 'the kill landed inside the load (else the test proves nothing)');
-    assert.ok(waits > 0, `the next ask loads the core again; got the kept refusal after ${b.ms} ms: ${b.why}`);
-    assert.match(b.why, /core process ended/);
-  } finally { killer.kill('SIGKILL'); }
+  const a = ask(core);
+  waits = 0;
+  const b = ask(core);
+  console.log('  FACTS wf20-d1-1:', JSON.stringify({ a, b, waits }));
+  assert.equal(a.ok, false);
+  assert.match(a.why, /core process ended \(SIGKILL\)/, 'the kill landed inside the load (else the test proves nothing)');
+  assert.ok(waits > 0, `the next ask loads the core again; got the kept refusal after ${b.ms} ms: ${b.why}`);
+  assert.match(b.why, /core process ended \(SIGKILL\)/);
 });

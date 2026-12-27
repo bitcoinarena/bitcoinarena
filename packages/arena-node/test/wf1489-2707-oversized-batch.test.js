@@ -14,6 +14,7 @@ import { Worker } from 'node:worker_threads';
 import { lockPort } from './lock-fixture.js';
 import { lockRound } from './lock-round-fixture.js';
 import { wait } from './window-fixture.js';
+import { ownCpu } from './own-cpu.js';
 import { encodeInputBatch, joinSignedBatch, TAPE_PRICES } from '../../arena-protocol/src/batch.js';
 import { TRANSCRIPT_BATCH_MAX_BYTES } from '../src/round.js';
 import { MAX_FRAME_BYTES } from '../src/server.js';
@@ -46,27 +47,28 @@ test('#1489-r4-play-4: an oversized unsigned batch frame does not hold the seat\
     const stranger = new Worker(new URL(`data:text/javascript,${encodeURIComponent(STRANGER)}`), { workerData: { url: `ws://127.0.0.1:${w.a.port}/play`, frame } });
     const said = () => once(stranger, 'message', { signal: AbortSignal.timeout(60000) });
     const FRAMES = 5;
-    const answers = [], costs = [];
+    const answers = [], costs = [], cpu = ownCpu();
     try {
       await said();
+      cpu.serverMessages();
       for (let i = 0; i < FRAMES; i++) {
-        // the processor time of the seat's thread, whatever else the machine does (kanban #7717)
-        const from = process.threadCpuUsage();
+        // the processor time the seat uses for this frame, whatever else its thread and the machine do (kanban #7717, #7736)
+        const from = cpu.ms;
         stranger.postMessage('send');
         answers.push(String((await said())[0]));
-        const spent = process.threadCpuUsage(from);
-        costs.push(Math.round((spent.user + spent.system) / 1000));
+        costs.push(Math.round((cpu.ms - from) * 10) / 10);
       }
-    } finally { await stranger.terminate(); }
-    // the middle one: 9 to 30 ms measured on two machines, and 113 to 219 ms with the frame decoded once before it is refused. The first one on its
-    // own as well: a seat that decodes only the first frame of a socket spends 142 to 248 ms on it, and the middle one does not show it
+    } finally { cpu.stop(); await stranger.terminate(); }
+    assert.equal(cpu.runs, FRAMES, 'the seat took each frame as one message');
+    // the middle one: 2 to 18 ms measured on two machines, and 103 ms and more with the frame decoded once before it is refused. The first one on its
+    // own as well: a seat that decodes only the first frame of a socket spends 118 ms and more on it, and the middle one does not show it
     const cpuMs = [...costs].sort((x, y) => x - y)[FRAMES >> 1];
     const facts = { frameBytes: frame.length, storeMax: TRANSCRIPT_BATCH_MAX_BYTES, frames: FRAMES, answers: answers.length,
       answer: (answers[0] || '').slice(0, 120), cpuMsPerFrame: costs };
     console.log('  FACTS:', JSON.stringify(facts));
     assert.ok(answers.every((a) => /^error /.test(a)), 'every frame is refused');
-    assert.ok(costs[0] < 100, `the first ${frame.length}-byte unsigned batch frame of a socket cost the seat's thread ${costs[0]} ms of processor time`);
-    assert.ok(cpuMs < 100, `one stranger's ${frame.length}-byte unsigned batch frame cost the seat's thread ${cpuMs} ms of processor time`);
+    assert.ok(costs[0] < 50, `the first ${frame.length}-byte unsigned batch frame of a socket cost the seat's thread ${costs[0]} ms of processor time`);
+    assert.ok(cpuMs < 50, `one stranger's ${frame.length}-byte unsigned batch frame cost the seat's thread ${cpuMs} ms of processor time`);
   } finally {
     await Promise.race([w.close(), wait(5000)]);
   }

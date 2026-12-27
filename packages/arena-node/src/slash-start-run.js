@@ -38,17 +38,24 @@ export const FEE_COIN = Object.freeze({ NONE: 'none', FUNDING: 'funding', FUNDED
 const FEE_COIN_MOVES = Object.freeze({ [FEE_COIN.NONE]: [FEE_COIN.FUNDING], [FEE_COIN.FUNDING]: [FEE_COIN.FUNDED, FEE_COIN.NONE], [FEE_COIN.FUNDED]: [FEE_COIN.FILING],
   [FEE_COIN.FILING]: [FEE_COIN.FILED, FEE_COIN.FUNDED], [FEE_COIN.FILED]: [] });
 
+/**
+ * THE BONDS A SLASH CAN STILL TAKE, WHATEVER THE CENSUS MAKES OF THEIR NODES (kanban #7187): its entries, and the template-3 bonds it left out - a node that steps out
+ * (serving = false), names no role, speaks another version, falls below the floor. A census is about who serves, a slash about the bond, and no word of its node takes a bond out of
+ * its reach. A left-out bond stands here where it carries its script: the census gives one only to an unspent output whose template, maturity and key it checked.
+ */
+export const bondsInReach = ({ entries = [], excluded = [] }) => [...entries, ...excluded.filter((e) => e.script && e.advert && e.advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3)];
+
 /** Which seat files first, of the seats a proof reached: a hash of the proof and the key, so nobody picks its place. */
 export const filerRank = (proofId, keys, me) => [...keys].sort((a, b) => (toHex(taggedHash('ARENA/v1/SlashFiler', Uint8Array.from([...proofId, ...fromHex(a)]))) < toHex(taggedHash('ARENA/v1/SlashFiler', Uint8Array.from([...proofId, ...fromHex(b)]))) ? -1 : 1)).indexOf(me);
 
 /**
- * `key`; `db`; `store` CensusKeyStore; `thresholdOf(keyHex)`; `totalOf(keyHex)` its shares; `tipHeight()`; `entriesAtTip()` the census at the tip; `heldProofs()` [{ proofId, bytes, seenMs }] of the proofs this seat filed and the abandoned outputs it lists; `bytesOf(id)` what its relay keeps under a hash; `judge(bytes)` this seat's own
+ * `key`; `db`; `store` CensusKeyStore; `thresholdOf(keyHex)`; `totalOf(keyHex)` its shares; `tipHeight()`; `entriesAtTip()` the census at the tip: who files, signs and is asked; `bondsAtTip()` the bonds in reach there (bondsInReach), without it the census' own; `heldProofs()` [{ proofId, bytes, seenMs }] of the proofs this seat filed and the abandoned outputs it lists; `bytesOf(id)` what its relay keeps under a hash; `judge(bytes)` this seat's own
  * word on a complete proof (proof-judge.js): { verdict: true | false | undefined, why }, with `judge.read`; `holdsFor(entry, roundId, contract)` -> { holds: [{ script }], presig?(bytes), holdScript? } by this seat's own reckoning, `presig`/`holdScript` naming the one a filer uses;
  * `feeCoin(spk, value)`, `send(hex)`, `urlsOf(entries)`.
  * THE REPAID FEE (sweep): `txOut(txid display, vout)` a confirmed unspent output { sats, script hex } or null (bitcoind's gettxout without the mempool); `returnScript()` this node's own wallet
  * script; `ownServed(start)` this seat's own GET /slash-release answer, if it built the release or the fallback itself.
  */
-export function createSlashStarter({ asker = null, key, network, db, store, thresholdOf, totalOf = () => null, tipHeight, entriesAtTip, heldProofs, bytesOf, judge, holdsFor, feeCoin, send, urlsOf, checkOther = null, feeSecret = () => schnorr.utils.randomSecretKey(), stepMs = 600000, judgeAgainMs = 600000, feeSats = 700n, fetchFn = fetch, now = Date.now, log = () => {},
+export function createSlashStarter({ asker = null, key, network, db, store, thresholdOf, totalOf = () => null, tipHeight, entriesAtTip, bondsAtTip = entriesAtTip, heldProofs, bytesOf, judge, holdsFor, feeCoin, send, urlsOf, checkOther = null, feeSecret = () => schnorr.utils.randomSecretKey(), stepMs = 600000, judgeAgainMs = 600000, feeSats = 700n, fetchFn = fetch, now = Date.now, log = () => {},
   txOut = null, returnScript = async () => null, ownServed = null, sweepEveryMs = 60000, feeFind = null }) {
   // kanban #4756: every answer a holder or peer gives this run (/census-sign, /slash-pegin, /slash-release, ...) is read up to a cap, whatever
   // fetch the caller handed in (server.js hands none: the default fetch caps no body)
@@ -67,7 +74,7 @@ export function createSlashStarter({ asker = null, key, network, db, store, thre
     catch (e) { return { ok: false, why: `that is no request: ${e.message}` }; }
     const said = judge.read(bytes);
     if (!said.ok) return said;
-    const entry = entryOf((await entriesAtTip()) || [], said.bond);
+    const entry = entryOf((await bondsAtTip()) || [], said.bond);
     if (!entry || entry.advert.bondScriptTemplateVersion !== BOND_TEMPLATE_V3) return { ok: false, why: 'no unspent template-3 bond of this census is that proof\'s' };
     if (entry.hold) return { ok: false, why: 'that bond was started already' };
     const { holds, why } = holdsFor(entry, said.roundId, said.contract);
@@ -233,11 +240,12 @@ export function createSlashStarter({ asker = null, key, network, db, store, thre
     if (!proofs.length) return done;
     const entries = await entriesAtTip();
     if (!entries) return done;
+    const bonds = (await bondsAtTip()) || entries;
     for (const p of proofs) {
       const said = judge.read(p.bytes);
       if (!said.ok) { skipped(p, `the proof does not read: ${said.why}`); continue; }
-      const entry = entryOf(entries, said.bond);
-      if (!entry) { skipped(p, 'its bond is not in the census at the tip'); continue; }
+      const entry = entryOf(bonds, said.bond);
+      if (!entry) { skipped(p, 'its bond is not among the unspent bonds at the tip'); continue; }
       if (entry.hold) { skipped(p, 'its bond is already held'); continue; }
       if (entry.advert.bondScriptTemplateVersion !== BOND_TEMPLATE_V3) { skipped(p, `its bond is template ${entry.advert.bondScriptTemplateVersion}, not 3`); continue; }
       const keys = [...new Set(entries.map((e) => toHex(e.pubkey)))];

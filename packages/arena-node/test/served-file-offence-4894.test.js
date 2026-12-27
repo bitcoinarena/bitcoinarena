@@ -13,8 +13,10 @@ import { tmpdir } from 'node:os';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import * as pubs from '../../arena-installer/src/release-publishers.js';
 import { pageHashesText } from '../src/app-bundle.js';
-import { servedFileHeader, servedFileStands, servedFileProofOf, SERVED_FOREIGN_FILE } from '../../arena-protocol/src/served-file.js';
+import { servedFileHeader, servedFileStands, servedFileProofOf, decodeServedFileProof, NO_RELEASE, SERVED_FOREIGN_FILE } from '../../arena-protocol/src/served-file.js';
 import { createProofJudge } from '../src/proof-judge.js';
+import { createSlashStarter } from '../src/slash-start-run.js';
+import { fraudProofHash } from '../../arena-protocol/src/slash.js';
 import http from 'node:http';
 import { servedFileWait, SERVED_FILE_WAIT_MS } from '../src/bond-withdraw.js';
 import { joinedWithLock } from './lock-fixture.js';
@@ -25,6 +27,7 @@ const hex = (b) => Buffer.from(b).toString('hex');
 const verify = (s, m, k) => schnorr.verify(s, m, k);
 const BAD_SECRET = Uint8Array.from(Buffer.alloc(32, 31));
 const BAD = hex(schnorr.getPublicKey(BAD_SECRET));
+const STRANGER = new Uint8Array(32).fill(0x5e);
 const DAY = 24 * 3600 * 1000;
 
 function publisher() {
@@ -103,6 +106,16 @@ test('#4894 the seat judges a kept tuple: SERVED_FOREIGN_FILE slashed at protoco
     const recent = tupleOf({ path: '/site/b.js', body: Buffer.from('steal()'), releaseId: NEW.id, timeMs: Date.now() - 2 * DAY });
     const e = await post({ tuple: recent, ...files(NEW) });
     assert.equal(e.status, 201, e.body.why); assert.equal(e.body.slashed, false);
+    // a key that was never a node's (kanban #6683): refused, nothing stored - and the release files no checker reads are not kept
+    const before = { relayed: s.d.round.relayedBytes(), proofs: s.d.round.servedFileProofs().length };
+    const nobody = tupleOf({ path: '/site/a.js', body: Buffer.from('x'), releaseId: new Uint8Array(32), timeMs: Date.now() - DAY, secret: STRANGER });
+    const f = await post({ tuple: nobody, sums: 'j'.repeat(100_000), sigs: 'j'.repeat(100_000), pageHashes: 'j'.repeat(100_000) });
+    assert.equal(f.status, 409, f.body.why); assert.match(f.body.why, /no node is known/);
+    assert.deepEqual({ relayed: s.d.round.relayedBytes(), proofs: s.d.round.servedFileProofs().length }, before);
+    held = true;
+    const g = await post({ tuple: tupleOf({ path: '/site/c.js', body: Buffer.from('steal()'), releaseId: new Uint8Array(32) }), sums: 'j'.repeat(100_000), sigs: 'j'.repeat(100_000), pageHashes: 'j'.repeat(100_000) });
+    assert.equal(g.status, 201, g.body.why);
+    assert.ok(s.d.round.servedFileProofById(Buffer.from(g.body.proof, 'hex')).bytes.length < 1000, 'the unread release files were dropped');
     // not a tuple
     assert.equal((await post({ tuple: { node: 'x' } })).status, 400);
   } finally {
@@ -207,4 +220,110 @@ test('#4894 the claim door: a pocket ticket of the slashed hoster, signed by its
     const digest = slashPayoutDigest({ slashId: PROOF, due: list.due.map((d) => ({ ...d, msat: BigInt(d.msat) })), reservesMsat: 0n });
     assert.equal(schnorr.verify(Buffer.from(list.sig, 'hex'), digest, Buffer.from(list.signer, 'hex')), true, 'the list is signed by the seat');
   } finally { await s.d.close(); }
+});
+
+// ---- WHAT THE ACCUSED DID NOT SIGN DECIDES NOTHING (kanban #7082, #6282): the bond a proof names and the release files with it ----
+const BOND3 = { pubkey: Uint8Array.from(Buffer.from(BAD, 'hex')), txid: Uint8Array.from(Buffer.alloc(32, 0xb7)), vout: 1, bondSats: 100_000_000n, hold: null, advert: { bondScriptTemplateVersion: 3, endpoint: 'https://bad.example' } };
+const seatWith = async (given = {}) => {
+  const s = await joinedWithLock({ servedFileGiven: { censusEntryOf: (n) => (n === BAD ? BOND3 : null), versionNow: () => 42, peers: () => [], ...given } });
+  const base = `http://127.0.0.1:${s.d.port}`;
+  return { base, round: s.d.round, close: () => s.d.close(), post: async (b) => { const r = await fetch(`${base}/served-file-proof`, { method: 'POST', body: JSON.stringify(b) }); return { status: r.status, body: await r.json() }; } };
+};
+/** The bonds the seat's own slash starter gets to with what the seat holds (stopped at the hold: nothing is signed or sent). */
+const bondsReached = async (seat) => {
+  const reached = [];
+  const judge = createProofJudge({ committeeOf: () => ({ ok: false }), censusOf: () => ({ ok: false }), servedFile: async () => ({ verdict: true, why: 'stands' }) });
+  const starter = createSlashStarter({ key: seat.round.pubkey, network: 'testnet4', db: seat.round.db, store: { held: () => null }, thresholdOf: () => 1, tipHeight: async () => 1000, entriesAtTip: async () => [BOND3],
+    bytesOf: (id) => seat.round.relayGet(Buffer.from(id)), judge, holdsFor: (e) => { reached.push(`${hex(e.txid)}:${e.vout}`); return { holds: [], why: 'stopped by the test' }; },
+    heldProofs: async () => seat.round.servedFileProofs({ slashableOnly: true }).map((p) => ({ proofId: p.proofId, bytes: seat.round.relayGet(Buffer.from(p.proofId)), seenMs: 0 })),
+    feeCoin: async () => ({ ok: false, why: 'no wallet' }), send: async () => { throw new Error('nothing is sent'); }, urlsOf: () => [], stepMs: 0 });
+  await starter.pass();
+  return reached;
+};
+const REAL = [`${hex(BOND3.txid)}:1`];
+
+test('#7082 a proof that names another bond than the accused holds is kept with the real one, at the seat that took it and the ones it is pushed to', async () => {
+  const B = await seatWith(), A = await seatWith({ peers: () => [{ base: B.base, node: 'cd'.repeat(32) }] });
+  try {
+    const tuple = tupleOf({ path: '/site/a.js', body: Buffer.from('steal()'), releaseId: NO_RELEASE });
+    const own = await A.post({ proof: hex(servedFileProofOf({ tuple, bondTxid: new Uint8Array(32).fill(0xee), bondVout: 9 })) });
+    assert.equal(own.status, 201, own.body.why); assert.equal(own.body.slashed, true);
+    for (const end = Date.now() + 8000; !B.round.servedFileProofs().length && Date.now() < end;) await new Promise((ok) => setTimeout(ok, 30));
+    for (const seat of [A, B]) {
+      const r = await seat.post({ tuple });
+      assert.equal(r.status, 200); assert.equal(r.body.slashed, true); assert.equal(r.body.proof, own.body.proof);
+      assert.deepEqual(await bondsReached(seat), REAL);
+    }
+  } finally { await A.close(); await B.close(); }
+});
+
+test('#7082 a tuple first kept while the accused\'s bond was not known here is slashed once a proof with the bond it holds arrives', async () => {
+  let read = false;
+  const pushed = [];
+  const peer = await new Promise((ok) => { const srv = http.createServer((req, res) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { pushed.push(JSON.parse(b).proof); res.writeHead(201); res.end('{"ok":true}'); }); }); srv.listen(0, '127.0.0.1', () => ok(srv)); });
+  const A = await seatWith({ censusEntryOf: (n) => (read && n === BAD ? BOND3 : null), peers: () => [{ base: `http://127.0.0.1:${peer.address().port}`, node: 'cd'.repeat(32) }] });
+  // a node this seat knows from a round, whose bond it cannot read now (kanban #6683: about a key it does not know nothing is kept)
+  A.round.db.prepare('INSERT INTO signer_nodes (round_id, pubkey) VALUES (?, ?)').run(new Uint8Array(32).fill(0x4d), Buffer.from(BAD, 'hex'));
+  try {
+    const tuple = tupleOf({ path: '/site/a.js', body: Buffer.from('steal()'), releaseId: NO_RELEASE });
+    const first = await A.post({ tuple });
+    assert.equal(first.status, 201); assert.equal(first.body.slashed, false, 'recorded: no bond to take is known');
+    assert.deepEqual(await bondsReached(A), []);
+    read = true;
+    const again = await A.post({ tuple });
+    assert.equal(again.status, 200); assert.equal(again.body.slashed, true); assert.notEqual(again.body.proof, first.body.proof);
+    assert.deepEqual(await bondsReached(A), REAL);
+    for (const end = Date.now() + 8000; pushed.length < 2 && Date.now() < end;) await new Promise((ok) => setTimeout(ok, 30));
+    assert.equal(pushed.length, 2); assert.equal(hex(fraudProofHash(Uint8Array.from(Buffer.from(pushed[1], 'hex')))), again.body.proof, 'the one that can start the slash is pushed to the other seats too');
+    // the same tuple with a bond nobody holds does not move it back
+    await A.post({ proof: hex(servedFileProofOf({ tuple, bondTxid: new Uint8Array(32).fill(0xee), bondVout: 9 })) });
+    read = false;
+    await A.post({ proof: hex(servedFileProofOf({ tuple, bondTxid: new Uint8Array(32).fill(0xef), bondVout: 9 })) });
+    assert.deepEqual(await bondsReached(A), REAL);
+  } finally { await A.close(); peer.close(); }
+});
+
+test('#6282 a slash stands at a seat that kept another copy of the proof than the start names; not for a copy whose signed fields differ', async () => {
+  const B = await seatWith();
+  try {
+    const tuple = tupleOf({ path: '/site/a.js', body: Buffer.from('steal()'), releaseId: NO_RELEASE });
+    const copy = (over = {}, t = tuple) => { const bytes = servedFileProofOf({ tuple: t, bondTxid: BOND3.txid, bondVout: 1, ...over }); return { bytes, id: fraudProofHash(bytes) }; };
+    // the copy this seat holds, as a seat before this change could keep it: other release files
+    const kept = copy({ sums: 'other' }), named = copy(), moved = copy({}, { ...tuple, path: '/site/b.js' }), otherBond = copy({ bondVout: 7 });
+    assert.equal(B.round.keepServedFileProof({ tupleSig: tuple.sig, nodePubkey: Buffer.from(BAD, 'hex'), proofId: kept.id, bytes: kept.bytes, signedMs: tuple.timeMs, slashable: true }).fresh, true);
+    B.round.db.exec('CREATE TABLE IF NOT EXISTS slash_holds (start TEXT PRIMARY KEY, height INTEGER NOT NULL, round_id TEXT, proof_id TEXT, node TEXT NOT NULL, bond TEXT NOT NULL, seen_ms INTEGER NOT NULL, census_key TEXT, rate INTEGER, hold_value INTEGER, hold_script BLOB, slash_height INTEGER)');
+    const stands = async (x, n) => {
+      // the start's proof as the release run leaves it: its bytes in the relay, its hold read
+      B.round.relayPut(Buffer.from(x.id), x.bytes);
+      B.round.db.prepare('INSERT INTO slash_holds (start, height, round_id, proof_id, node, bond, seen_ms, census_key, hold_value) VALUES (?, 100, NULL, ?, ?, ?, ?, ?, 50000)').run(n.repeat(32), hex(x.id), BAD, REAL[0], Date.now(), '22'.repeat(32));
+      return (await fetch(`${B.base}/slash-payout?proof=${hex(x.id)}`)).status;
+    };
+    assert.equal(await stands(kept, '11'), 200, 'control: the copy kept here');
+    assert.equal(await stands(named, '12'), 200, 'the copy the start names');
+    assert.equal(await stands(moved, '13'), 404); assert.equal(await stands(otherBond, '14'), 404);
+    // the relay lets a copy go after days: the slash still stands
+    B.round.db.prepare('UPDATE relayed SET hash = zeroblob(32) WHERE hash = ?').run(Buffer.from(named.id));
+    assert.equal((await fetch(`${B.base}/slash-payout?proof=${hex(named.id)}`)).status, 200);
+  } finally { await B.close(); }
+});
+
+test('#6282 release files sent with a tuple that do not stand are not kept: a seat that runs that release puts its own, and a seat that does not can judge the copy', async () => {
+  const P = publisher(), NEW = release(P, { 'a.js': 'x=2' }), dir = mkdtempSync(join(tmpdir(), 'sff-6282-'));
+  writeFileSync(join(dir, 'trust.json'), JSON.stringify(P.trust));
+  for (const [name, b] of [['a.js', 'x=2'], ['PAGE-SHA256SUMS', NEW.pageHashes], ['SHA256SUMS', NEW.sums], ['SHA256SUMS.sigs', NEW.sigs]]) writeFileSync(join(dir, name), b);
+  const names = ['ARENA_PAGE_CHECK_PUBLISHERS', 'ARENA_APP_DIR'], was = names.map((k) => process.env[k]);
+  process.env.ARENA_PAGE_CHECK_PUBLISHERS = join(dir, 'trust.json');
+  const other = await seatWith();
+  process.env.ARENA_APP_DIR = dir;
+  const runs = await seatWith();
+  try {
+    const tuple = tupleOf({ path: '/site/a.js', body: Buffer.from('steal()'), releaseId: NEW.id });
+    assert.equal((await other.post({ tuple, sums: 'x', sigs: 'y', pageHashes: 'z' })).status, 503, 'control: undecided where the release is not known');
+    const a = await runs.post({ tuple, sums: 'x', sigs: 'y', pageHashes: 'z' });
+    assert.equal(a.status, 201, a.body.why); assert.equal(a.body.slashed, true);
+    const bytes = runs.round.servedFileProofs()[0].bytes;
+    assert.equal(hex(decodeServedFileProof(bytes).sums), hex(NEW.sums));
+    const b = await other.post({ proof: hex(bytes) });
+    assert.equal(b.status, 201, b.body.why); assert.equal(b.body.slashed, true); assert.equal(b.body.proof, a.body.proof);
+  } finally { names.forEach((k, i) => { process.env[k] = was[i] ?? ''; }); await other.close(); await runs.close(); }
 });

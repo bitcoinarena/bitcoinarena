@@ -14,6 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { startRelay } from '../src/nostr-relay.js';
 import { key, ev, open, ask, publish } from './_r22-common.mjs';
+import { ownCpu } from './own-cpu.js';
 
 const TOTAL = 200;
 
@@ -48,14 +49,17 @@ async function cpuMsPerWrite(seeds) {
     const fill = Array.from({ length: TOTAL }, (_, i) => ev(key(), { kind: 0, at: t0 + i, content: '{}' }));
     const oks = await publish(r.port, fill, socks);
     assert.ok(oks.every((m) => m[2] === true));
-    // now each new profile makes room for itself: the processor time of this thread, which the relay and its database run in (the event
-    // loop every player shares) - not the wall clock, which a busy machine stretches (kanban #7717)
+    // now each new profile makes room for itself: the processor time the relay and its database use for it (on the event loop every
+    // player shares) - not the wall clock, which a busy machine stretches (kanban #7717)
     const next = Array.from({ length: 40 }, (_, i) => ev(key(), { kind: 0, at: t0 + TOTAL + i, content: '{}' }));
     const ws = await open(r.port); socks.push(ws);
-    const from = process.threadCpuUsage();
-    for (const e of next) { const [ok] = await ask(ws, ['EVENT', e], (m) => m[0] === 'OK'); assert.equal(ok[2], true, ok[3]); }
-    const spent = process.threadCpuUsage(from);
-    return (spent.user + spent.system) / 1000 / next.length;
+    const cpu = ownCpu();
+    cpu.serverMessages();
+    try {
+      for (const e of next) { const [ok] = await ask(ws, ['EVENT', e], (m) => m[0] === 'OK'); assert.equal(ok[2], true, ok[3]); }
+    } finally { cpu.stop(); }
+    assert.equal(cpu.runs, next.length, 'the relay took each write as one message');
+    return cpu.ms / next.length;
   } finally { for (const w of socks) w.terminate(); await r.close(); }
 }
 

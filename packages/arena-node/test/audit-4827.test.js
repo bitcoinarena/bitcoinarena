@@ -103,3 +103,52 @@ test('kanban #4827: a true halt proof is still kept; junk observations are refus
   assert.equal(t.ok, true, `a true halt's abandonment proof is refused: ${t.why}`);
   assert.equal(kept.size, 1);
 });
+
+// kanban #6571: every federation proof door - a kept proof stays 180 days, so what no record, census seat or guardian signed is not in it,
+// and it names a bond output of its node. A true one of each kind is still kept.
+import { encodeBoundProof, boundProofId } from '../../arena-protocol/src/bound-slash.js';
+import { encodeTheftProof, theftProofId } from '../../arena-protocol/src/theft-slash.js';
+import { signSpentSet } from '../../arena-protocol/src/spent-set.js';
+import { splitSignedRecord } from '../../arena-protocol/src/federation-record.js';
+
+test('kanban #6571: bound, theft, halt and abandonment proofs are kept only when signed and naming a bond output of the node', async () => {
+  const F = new Uint8Array(32).fill(0x3b), INV = `fed:${toHex(F)}`;
+  const ns = Array.from({ length: 7 }, (_, i) => { const secret = new Uint8Array(32).fill(0x40 + i); return { secret, pubkey: schnorr.getPublicKey(secret), guardianKey: Uint8Array.from([2, ...new Uint8Array(32).fill(0x70 + i)]) }; });
+  const gs = ns.slice(0, 4);
+  const cen = ns.map((n, i) => ({ pubkey: n.pubkey, txid: new Uint8Array(32).fill(0xa0 + i), vout: 0, bondSats: 100000n, height: 120, advert: { nodePubkey: n.pubkey, operatorId: `op${i}`, bondScriptTemplateVersion: 3,
+    bondMaturityHeight: 9000, endpoint: `wss://seat-${i}.example`, ...(i < 4 ? { guardianEndpoint: `wss://g${i}.example`, guardianOf: [{ federationId: F, guardianKey: n.guardianKey }] } : {}) } }));
+  const guardians = gs.map((n, i) => ({ nodePubkey: n.pubkey, peerKey: n.guardianKey, operatorId: `op${i}`, bondTxid: new Uint8Array(32).fill(0xa0 + i), bondVout: 0, bondSats: 100000n, endpoint: `wss://g${i}.example` }));
+  const body = buildFederationRecord({ federationId: F, networkId: NETWORK_ID_REGTEST, invite: INV, nominal: 4, guardians, gone: [], height: 306, reserveSats: 0n });
+  const rec = joinSignedRecord(encodeFederationRecord(body), gs.map((n) => ({ nodePubkey: n.pubkey, signature: schnorr.sign(federationRecordId(body), n.secret) })));
+  const split = splitSignedRecord(rec);
+  const padded = joinSignedRecord(split.body, [...split.signatures, { nodePubkey: new Uint8Array(32).fill(9), signature: new Uint8Array(64).fill(1) }]);
+  const kept = new Map();
+  let verified = null;   // what this seat's session verifier answers
+  const s = federationRecords({ round: { pubkey: ns[6].pubkey, identity: { secret: ns[6].secret }, db: { prepare: () => ({ all: () => [], get: () => ({ m: 0 }) }) } },
+    roster: { censusFor: () => ({ ok: true, entries: cen }) }, newest: () => ({ rid: new Uint8Array(32).fill(9), contract: { censusHeight: 120, networkId: NETWORK_ID_REGTEST } }),
+    inviteFor: () => null, networkId: NETWORK_ID_REGTEST, abandonBlocks: 10, keepProof: (id, b) => kept.set(id, b), proofOf: (id) => kept.get(id) || null, verifySessions: async () => verified,
+    censusAt: async () => cen, chainTip: async () => 900, bondsAt: async () => cen, store: { load: () => [{ federation: toHex(F), record: toHex(rec) }], save: () => {} } });
+  await s.restore(inviteFederationId);
+  const put = (take, idOf, b) => s[take](toHex(idOf(b)), b, inviteFederationId);
+  const obs = ns.map((n, i) => signHaltObservation({ federationId: F, session: 10, firstHeight: 200, height: 212 + i, answering: [], observer: n.pubkey }, (h) => schnorr.sign(h, n.secret)));
+  const nobodys = { ...obs[0], observer: new Uint8Array(32).fill(5), signature: new Uint8Array(64) };
+  const copy = signSpentSet({ federationId: F, session: 99, nonces: [], signer: gs[0].pubkey }, (h) => schnorr.sign(h, gs[0].secret));
+  const bound = (over = {}) => encodeBoundProof({ federationId: F, nodePubkey: gs[0].pubkey, txid: cen[0].txid, vout: 0, record: rec, copy, observations: obs, ...over });
+  for (const [what, over] of [['an unsigned copy', { copy: { ...copy, signature: new Uint8Array(64) } }], ['no halt', { observations: [nobodys] }], ['a junk observation beside the halt', { observations: [...obs, nobodys] }],
+    ['an observation twice', { observations: [...obs, obs[0]] }], ['another output', { vout: 1 }], ['a junk signature row', { record: padded }]]) {
+    assert.equal((await put('takeBoundProof', boundProofId, bound(over))).ok, false, what);
+  }
+  assert.equal(kept.size, 0);
+  assert.deepEqual(await put('takeBoundProof', boundProofId, bound()), { ok: true, status: 201 });
+  const theft = encodeTheftProof({ federationId: F, nodePubkey: gs[0].pubkey, txid: cen[0].txid, vout: 0, mark: { kind: 'inflation', height: 300, session: 0 }, record: rec, config: new Uint8Array(8).fill(1), firstSession: 0, sessions: [new Uint8Array(8).fill(2)] });
+  assert.equal((await put('takeTheftProof', theftProofId, theft)).status, 503, 'no verifier here: ask again');
+  verified = { federationMatches: true, sessions: 1, verified: 0, unverified: [0] };
+  assert.equal((await put('takeTheftProof', theftProofId, theft)).status, 409);
+  assert.equal(kept.size, 1);
+  verified = { federationMatches: true, sessions: 1, verified: 1, unverified: [] };
+  assert.deepEqual(await put('takeTheftProof', theftProofId, theft), { ok: true, status: 201 });
+  const halt = (over = {}) => encodeHaltAbandonedProof({ federationId: F, nodePubkey: gs[1].pubkey, txid: cen[1].txid, vout: 0, record: rec, observations: obs, ...over });
+  for (const over of [{ vout: 7 }, { record: padded }, { observations: [...obs, nobodys] }]) assert.equal((await put('takeHaltAbandonedProof', haltAbandonedProofId, halt(over))).ok, false);
+  assert.deepEqual(await put('takeHaltAbandonedProof', haltAbandonedProofId, halt()), { ok: true, status: 201 });
+  assert.equal(kept.size, 3);
+});

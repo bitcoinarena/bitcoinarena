@@ -36,6 +36,7 @@ import { encodeRoundResult, roundResultId, decodeRoundResult, frontOf, frontName
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { pluginForRound } from './plugins.js';
 import { endpointsOf } from './roster.js';
+import { transact } from './store.js';
 
 const refuse = (why, status = 409) => ({ ok: false, status, why });
 /** The outcome column of a held VALUE attestation (feature 8): no index - its value is in its bytes (heldOutcomes). */
@@ -137,6 +138,16 @@ const settledHere = (round, rid) => {
 // yet (restarting) - was terminal, the hand-on that then proved the timely taking was evidence only, and the seats split FINAL / VOID for
 // good. Until the grace ends the round reads OPEN (nothing persisted, no return door); once it ends, the VOID is persisted as before.
 export const DEADLINE_VOID_GRACE_MS = 30000;
+/** marketTransition over what this seat holds for the round, with the round's own times and rules. */
+function nextStateOf(round, roundIdBytes, prev, held, { contract, manifest, nowMs }) {
+  const voids = (round.gameOutcomes ? round.gameOutcomes(roundIdBytes) : []).filter((g) => g.outcome === GAME_MARKET_REFUND).map((g) => ({ receivedMs: g.receivedMs, why: g.why }));
+  // from protocol 33 an attestor that signed two values of a scalar round counts toward neither (kanban #3260, attested.js withoutEquivocators)
+  return marketTransition(prev, held, { deadlineMs: marketDeadlineOf(manifest, contract), windowMs: contract.objectionWindowMs, nowMs, voids,
+    protocolVersion: contract.protocolVersion,
+    // version 40 (RULED #4423, kanban #4182): an index market's fixed attestors too
+    attestThreshold: isScalar(manifest) || (Number(contract.protocolVersion) >= TWO_ZERO_VERSION && Number.isInteger(Number(manifest.attestThreshold))) ? manifest.attestThreshold : null,
+    cutMs: marketCutOf(contract, roundTermsOf(manifest, contract)) });   // kanban #4114: from 40 one window end for every seat
+}
 export function marketStateOf(round, roundIdBytes, { contract, manifest, nowMs }) {
   const persisting = typeof round.marketState === 'function' && typeof round.casMarketState === 'function';
   const answer = (s, persisted) => ({ ...s, final: s.state === MARKET_STATE.FINAL, voided: s.state === MARKET_STATE.VOID, persisted });
@@ -144,13 +155,7 @@ export function marketStateOf(round, roundIdBytes, { contract, manifest, nowMs }
     const prev = persisting ? round.marketState(roundIdBytes) : null;
     if (prev && marketTerminal(prev.state)) return answer(prev, true);
     const held = heldOutcomes(round, roundIdBytes);
-    const voids = (round.gameOutcomes ? round.gameOutcomes(roundIdBytes) : []).filter((g) => g.outcome === GAME_MARKET_REFUND).map((g) => ({ receivedMs: g.receivedMs, why: g.why }));
-    // from protocol 33 an attestor that signed two values of a scalar round counts toward neither (kanban #3260, attested.js withoutEquivocators)
-    let next = marketTransition(prev, held, { deadlineMs: marketDeadlineOf(manifest, contract), windowMs: contract.objectionWindowMs, nowMs, voids,
-      protocolVersion: contract.protocolVersion,
-      // version 40 (RULED #4423, kanban #4182): an index market's fixed attestors too
-      attestThreshold: isScalar(manifest) || (Number(contract.protocolVersion) >= TWO_ZERO_VERSION && Number.isInteger(Number(manifest.attestThreshold))) ? manifest.attestThreshold : null,
-      cutMs: marketCutOf(contract, roundTermsOf(manifest, contract)) });   // kanban #4114: from 40 one window end for every seat
+    let next = nextStateOf(round, roundIdBytes, prev, held, { contract, manifest, nowMs });
     // THE MIGRATION'S ONE CASE: no persisted state yet, a settlement that went in, and the evidence read now naming no FINAL
     // (a pre-#1151 store whose settlement took a late attestation): FINAL on the first outcome it held, as the old reading paid it
     if (!prev && next.state !== MARKET_STATE.FINAL && held.length && settledHere(round, roundIdBytes)) {
@@ -168,6 +173,41 @@ export function marketStateOf(round, roundIdBytes, { contract, manifest, nowMs }
   }
   const last = round.marketState(roundIdBytes);
   return answer(last || { state: MARKET_STATE.OPEN }, !!last);
+}
+
+/** What a standing outcome names: its outcome index, or a scalar market's signed value. */
+export const claimOf = (h) => (typeof h.value === 'bigint' ? `v:${h.value}` : `o:${h.outcome}`);
+
+/** Whether a persisted state is one a proven late outcome may still replace: none, or the VOID of a seat that saw nothing by the deadline. */
+export const lateOutcomeOpen = (state) => !state || (state.state === MARKET_STATE.VOID && state.reason === 'deadline');
+
+/**
+ * AN OUTCOME TAKEN LATE, ON PROOF (ruling 19718, kanban #7117; late-outcome.js checked the attestation and the seats' signed words): in one
+ * transaction the state is read again, this seat signed no refund of the market (`refundSigned()`), no other outcome is held here, the
+ * attestation is stored at `takenAtMs` - the time the other seats prove - and the deadline VOID becomes what those times make of it. The
+ * row keeps this seat's own later intake time (taken_ms), so it never gives its word that it held the outcome in time. Any refusal leaves the store
+ * as it was. Answers { ok: true, state } or { ok: false, why, never? } - `never`: nothing that comes later changes it.
+ */
+export function takeLateOutcome(round, roundIdBytes, { contract, manifest, bodyId, attestation, raw, takenAtMs, nowMs, refundSigned }) {
+  const no = Symbol('refused');
+  let why = null;
+  try {
+    const state = transact(round.db, () => {
+      const stop = (w, never = false) => { why = { ok: false, why: w, ...(never ? { never: true } : {}) }; throw no; };
+      const prev = round.marketState(roundIdBytes);
+      if (!lateOutcomeOpen(prev)) stop(`the market is ${prev.state}${prev.reason ? ` (${prev.reason})` : ''} here`, marketTerminal(prev.state));
+      const signed = refundSigned();
+      if (signed) stop(signed, true);
+      if (heldOutcomes(round, roundIdBytes).some((h) => claimOf(h) !== claimOf(attestation))) stop('this seat holds a standing attestation of another outcome', true);
+      round.putLateAttestation({ bodyId, roundId: roundIdBytes, outcome: typeof attestation.value === 'bigint' ? VALUE_HELD_OUTCOME : attestation.outcome,
+        observedAtMs: attestation.observedAtMs, bytes: raw, receivedMs: Number(takenAtMs), takenMs: Number(nowMs) });
+      const next = nextStateOf(round, roundIdBytes, null, heldOutcomes(round, roundIdBytes), { contract, manifest, nowMs });
+      if (next.state !== MARKET_STATE.ATTESTED && next.state !== MARKET_STATE.FINAL) stop(`the outcome does not stand on what this seat holds: ${next.state}`);
+      if (!round.takeLateMarketState(roundIdBytes, next)) stop('the market\'s state moved meanwhile');
+      return next;
+    }, { durable: true });
+    return { ok: true, state };
+  } catch (e) { if (e === no) return why; throw e; }
 }
 
 /**

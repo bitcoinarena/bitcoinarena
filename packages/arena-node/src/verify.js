@@ -28,6 +28,7 @@ import { checkObjectionBundle, replayKeyOf, liveRunKeyOf } from './objection-che
 import { decodeObjectionBundle } from '../../arena-protocol/src/objection.js';
 import { sha256 } from '../../arena-protocol/src/hash.js';
 import { stateOf } from './settlement-state.js';
+import { OPEN } from './store.js';
 import { verifyKept } from './verify-kept.js';
 import { timed } from './slow.js';
 import { SIGNED_RECEIPT_BYTES, splitSignedReceipt, decodeCheckpointReceipt } from '../../arena-protocol/src/receipt.js';
@@ -49,6 +50,7 @@ import { resultFinality as finalityOf, chainIndex, resultWindow } from './finali
 import { holdsRun } from './finality.js';
 
 let retryJobs = 0;                     // each re-tried close is its own pool job
+export const MOVED_TRIES = 5;           // how often one run's close is read again because the run changed under its replay (kanban #7400)
 let objectionJobs = 0;                 // each objection's replay is its own pool job (§13A)
 import { carriesName, publishedNameOf } from './published-transcript.js';
 import { encodeTranscript, decodeTranscript, transcriptHash as hashOfTranscript } from '../../arena-protocol/src/transcript.js';
@@ -486,6 +488,7 @@ export class Verifier {
       // pictured trucks, and a stored run's rows are not its work. A store with no file - a test's ':memory:' - is
       // read here as before.
       const run = this.#runFor(roundIdBytes, entryId);
+      const inputs = this.#inputsNow(roundIdBytes, entryId);
       const objected = this.round.objected(roundIdBytes, entryId);
       this.queued.push({ entryId, objected });
       // THE PEERS' RECEIPTS BEFORE THE CANONICAL CHAIN IS TAKEN (13C). Each
@@ -502,7 +505,7 @@ export class Verifier {
         // The WORLD seed's half of the same published value.
         options: { roundRandomness: beacon.hash },
       }))).then((answer) => timed(`close keep and sign ${hex(entryId).slice(0, 8)}`,
-        () => this.#keep({ roundIdBytes, entryId, entry, contract, answer,
+        () => this.#keep({ roundIdBytes, entryId, entry, contract, answer, inputs,
           options: { roundRandomness: beacon.hash } }), { over: 20 }));
     });
 
@@ -658,7 +661,30 @@ export class Verifier {
     return timed(`close keep ${hex(args.entryId).slice(0, 8)}`, () => this.#kept(args), { over: 20 });
   }
 
-  async #kept({ roundIdBytes, entryId, entry, contract, answer, options }) {
+  /** The inputs of a run as this seat holds them now, as one word: noted before a replay reads them (kanban #7400). */
+  #inputsNow(roundIdBytes, entryId) {
+    return typeof this.round.inputsStamp === 'function' ? this.round.inputsStamp(roundIdBytes, entryId) : null;
+  }
+
+  /**
+   * DID THE RUN MOVE SINCE IT WAS READ (kanban #7400)? A replay, and the peers asked after it, take seconds; the player's last batch, its
+   * final mark or the receipts that carry it may land meanwhile, and the answer would be signed for a run this seat no longer holds - a
+   * whole DELIVERED run as FAILED, for good. Read in the same turn as the signature. `carried`: the transcript the result is signed over;
+   * `inputs`: the inputs the answer was made from (null: not asked). At most MOVED_TRIES times a run, so nobody can put a close off for ever.
+   */
+  #moved(roundIdBytes, entryId, { carried, inputs = null }) {
+    const now = typeof this.round.carriedStamp === 'function' ? this.round.carriedStamp(roundIdBytes, entryId) : carried;
+    const what = now !== carried ? 'its carried marks' : inputs !== null && this.#inputsNow(roundIdBytes, entryId) !== inputs ? 'its inputs' : null;
+    if (!this.movedTries) this.movedTries = new Map();
+    const k = hex(entryId);
+    const tries = (this.movedTries.get(k) || 0) + 1;
+    if (!what || tries > MOVED_TRIES) { this.movedTries.delete(k); return null; }
+    this.movedTries.set(k, tries);
+    console.log(`[close] ${k.slice(0, 16)}: ${what} changed here while the run was replayed: nothing signed, the close is read again (kanban #7400)`);
+    return { entryId, stored: false, waiting: true, heldBack: true, why: `${what} changed here while the run was replayed: the close is read again` };
+  }
+
+  async #kept({ roundIdBytes, entryId, entry, contract, answer, inputs = null, options, retried = false }) {
     // A HEAD-TO-HEAD ENTRY IS NEVER KEPT AS A RUN (kanban #1586): it has no marks, so every rule below - above all #neverStarted's
     // FORFEIT over the empty transcript - would sign a player who revealed in time as one who never played. Only
     // #headToHeadClose signs it.
@@ -666,6 +692,7 @@ export class Verifier {
     await this.#lowestCopies(roundIdBytes, entryId);
     let canonical = null;
     let noCanonical = null;
+    const carriedAt = typeof this.round.carriedStamp === 'function' ? this.round.carriedStamp(roundIdBytes, entryId) : null;
     try { canonical = this.round.canonicalTranscript(roundIdBytes, entryId); }
     catch (err) { noCanonical = err.message; }
 
@@ -687,6 +714,11 @@ export class Verifier {
     // signer node that stays down): no transcript a down signer node holds can unmake it.
     if (down && !this.round.provenTwoFirstMarks(roundIdBytes, entryId) && (noMarkHere ? !this.round.entryVoid(entryId)
       : this.#mightGrow(roundIdBytes, entryId, down))) {
+      // SIGNED HERE ALREADY, AT THE DOOR (kanban #6076, devnet round 457eebfb): a player who never started is signed FORFEIT soon after the start. With one
+      // signer node down at the close he was answered `waiting`, so the close asked no seat for its result of him and the finality watch never did either: six
+      // living seats held one signature each, no quorum, and the winner's money stayed. This seat signs nothing more; what it signed goes the usual way
+      const own = this.#ownSigned(roundIdBytes, entryId);
+      if (own) return own;
       const why = `waiting on ${down} signer node(s): ${(carried && carried.down.length ? carried.down.join('; ') : 'none of them answered').slice(0, 160)}`
         + `${noCanonical ? ` - ${noCanonical}` : ''}`;
       // PAST THE RESULT WINDOW, still unable to retrieve the transcript: §13C decides (07:49).
@@ -719,7 +751,7 @@ export class Verifier {
     if (!canonical) await this.#placeForeign(roundIdBytes, entryId, entry);
     if (!canonical && this.#neverStarted(roundIdBytes, entryId)) {
       const ruled = stoppedOutcome({ receiptedMarks: 0, deadlinePassed: true });
-      return this.#sign({ roundIdBytes, entryId, entry, contract,
+      return this.#sign({ roundIdBytes, entryId, entry, contract, retried,
         // No core is stepped for a run that never started - §15 rules it over the empty transcript - so the
         // answer names the core this signer node holds for the round (M3 R1): a signer node that holds none signs nothing.
         answer: { ok: true, outcome: ruled.outcome, score: 0, coreHash: this.#coreOf(roundIdBytes)?.hash },
@@ -738,7 +770,7 @@ export class Verifier {
       const fork = this.round.provenFork(roundIdBytes, entryId);
       if (fork) {
         console.log(`[close] ${hex(entryId).slice(0, 16)} FORFEIT: two chains at tick ${fork.tick} (§13B)`);
-        return this.#sign({ roundIdBytes, entryId, entry, contract,
+        return this.#sign({ roundIdBytes, entryId, entry, contract, retried,
           answer: { ok: true, outcome: 'FORFEIT', score: 0, coreHash: this.#coreOf(roundIdBytes)?.hash },
           transcript: canonical, stopped: true });
       }
@@ -751,7 +783,7 @@ export class Verifier {
       const copy = this.copiedRunOf(roundIdBytes, entryId, canonical);
       if (copy) {
         console.log(`[close] ${hex(entryId).slice(0, 16)} FORFEIT: copied run of ${copy.of.slice(0, 16)} (§13D)`);
-        return this.#sign({ roundIdBytes, entryId, entry, contract,
+        return this.#sign({ roundIdBytes, entryId, entry, contract, retried,
           answer: { ok: true, outcome: 'FORFEIT', score: 0, coreHash: this.#coreOf(roundIdBytes)?.hash },
           transcript: canonical, stopped: true });
       }
@@ -766,8 +798,10 @@ export class Verifier {
     // THE COMBINE CAME FIRST while this node still lacked the final mark: the stopped transcript is signed - never a
     // DELIVERED over a transcript without the mark (ruled 2026-09-23/24).
     if (held && held.signStopped) {
-      const stoppedAt = await this.#atLastMark(roundIdBytes, entryId, entry, { ...answer, outcome: null }, canonical, options);
-      return this.#sign({ roundIdBytes, entryId, entry, contract, answer: stoppedAt, transcript: canonical, stopped: true });
+      // WHERE NOTHING IS CUT THE REPLAY'S OWN ANSWER STANDS (kanban #7074): the carried transcript is then the whole run this seat holds, and
+      // "stopped" is no outcome of it - signed so, a complete DELIVERED run went out FAILED over the very transcript that delivers.
+      const stoppedAt = await this.#atLastMark(roundIdBytes, entryId, entry, answer, canonical, options);
+      return this.#moved(roundIdBytes, entryId, { carried: carriedAt, inputs: stoppedAt === answer ? inputs : null }) || this.#sign({ roundIdBytes, entryId, entry, contract, retried, answer: stoppedAt, transcript: canonical, stopped: true });
     }
     // AND THE SIGNER NODE THAT HOLDS THE FINAL MARK'S ASK, while that mark is not yet carried because a peer is short
     // of its inputs: its close does not end the window either, so both sign over the same transcript (measured: A
@@ -792,8 +826,8 @@ export class Verifier {
           return { entryId, stored: false, waiting: true, heldBack: true,
             why: `holding back the close: the run's final mark at tick ${pendingFinal.tick} is carried by ${pendingFinal.receipts} of the ${pendingFinal.need} it needs` };
         this.pendingSeen.delete(k);
-        const stoppedAt = await this.#atLastMark(roundIdBytes, entryId, entry, { ...answer, outcome: null }, canonical, options);
-        return this.#sign({ roundIdBytes, entryId, entry, contract, answer: stoppedAt, transcript: canonical, stopped: true });
+        const stoppedAt = await this.#atLastMark(roundIdBytes, entryId, entry, answer, canonical, options);
+        return this.#moved(roundIdBytes, entryId, { carried: carriedAt, inputs: stoppedAt === answer ? inputs : null }) || this.#sign({ roundIdBytes, entryId, entry, contract, retried, answer: stoppedAt, transcript: canonical, stopped: true });
       }
       this.pendingSeen.delete(k);
     }
@@ -802,7 +836,7 @@ export class Verifier {
     // canonical transcript the others signed FAILED - two results, no threshold, the run VOID. Ticks no mark carried decide nothing; a run
     // whose last carried mark is at its last stored tick (a carried final mark) is signed as the replay said (#atLastMark: nothing to cut).
     const scored = await this.#atLastMark(roundIdBytes, entryId, entry, answer, canonical, options);
-    return this.#sign({ roundIdBytes, entryId, entry, contract, answer: scored, transcript: canonical, stopped: true });
+    return this.#moved(roundIdBytes, entryId, { carried: carriedAt, inputs }) || this.#sign({ roundIdBytes, entryId, entry, contract, retried, answer: scored, transcript: canonical, stopped: true });
   }
 
   /**
@@ -929,6 +963,12 @@ export class Verifier {
       if (!ask) return null;
       this.round.putHeldFinalAsk({ roundId: roundIdBytes, entryId, mark: ask.mark, tick: ask.tick });
     }
+    // A MARK THAT DOES NOT FOLLOW THIS SEAT'S CHAIN HOLDS NOTHING (kanban #7074): an ask kept before #peerFinalMark looked for that
+    if (!this.round.holdsMark(checkpointId(decodeCheckpoint(splitSignedMark(ask.mark).body))) && !this.#followsHead(roundIdBytes, entryId, ask.mark)) {
+      this.round.dropHeldFinalAsk(entryId);
+      if (this.holdSeen) this.holdSeen.delete(hex(entryId));
+      return null;
+    }
     // THE MARK IN, AND ITS INPUTS: the hold is done - the doors shut, and the run is signed over the transcript with it.
     const have = this.round.heldInputTicks(roundIdBytes, entryId);
     const markHere = this.round.holdsMark(checkpointId(decodeCheckpoint(splitSignedMark(ask.mark).body)));
@@ -1009,6 +1049,14 @@ export class Verifier {
     try { return !!(await this.combinedElsewhere(roundIdBytes)); } catch { return false; }
   }
 
+  /** Is this mark the next one of this seat's own chain: its parent the head, its tick past it? No other is ever taken (round.checkpoint). */
+  #followsHead(roundIdBytes, entryId, mark) {
+    if (typeof this.round.checkpointHead !== 'function') return true;
+    const c = mark instanceof Uint8Array ? decodeCheckpoint(splitSignedMark(mark).body) : mark;
+    const head = this.round.checkpointHead(roundIdBytes, entryId);
+    return hex(c.previousHash) === hex(head.id) && (head.tick === null || c.tick > head.tick);
+  }
+
   /** The mark a peer holds past this node's chain - checked, never believed. */
   async #peerFinalMark(roundIdBytes, entryId, entry) {
     const held = Math.floor(this.round.checkpoints(roundIdBytes, entryId).bytes.length / SIGNED_CHECKPOINT_BYTES);
@@ -1022,10 +1070,14 @@ export class Verifier {
         if (hex(c.entryId) !== hex(entryId) || hex(c.roundId) !== hex(roundIdBytes)) continue;
         const id = checkpointId(c);
         if (this.round.holdsMark(id) || !this.round.holdsMark(c.previousHash)) continue;
-        if (typeof this.round.lagRefused === 'function' && this.round.lagRefused(id, c)) continue;   // kanban #4275: refused here for lag, never taken
-        // kanban #4570: inputs held here that came far behind the round clock - the mark is not asked for (the checkpoint door refuses it too)
-        if (typeof this.round.inputsLagged === 'function' && this.round.heldInputTicks(roundIdBytes, entryId) >= c.tick
-          && this.round.inputsLagged(roundIdBytes, entryId, c.tick) !== false) continue;
+        // THE NEXT MARK OF THE CHAIN, NOT ANY CHILD OF A MARK HELD HERE (kanban #7074): a page that missed the answers to a mark signs one more
+        // on the head before it, and every seat refuses that. It is the player's own signature, so one seat could list it as "the final
+        // mark"; it can never be taken, the hold for it ran out, and the honest seats signed the whole run as a stopped one.
+        if (!this.#followsHead(roundIdBytes, entryId, c)) continue;
+        // kanban #4570: inputs held here that came far behind the round clock - the mark is not asked for (the checkpoint door refuses it too),
+        // unless enough seats vouch for it. What this seat answered to it live is not asked (kanban #7641, round.lateAtClose)
+        if (typeof this.round.lateAtClose === 'function' && this.round.heldInputTicks(roundIdBytes, entryId) >= c.tick
+          && this.round.lateAtClose(id, c) !== false) continue;
         let ok = false;
         ok = verifyEd25519Strict(sig, id, entry.sessionPubkey);
         if (!ok) continue;
@@ -2046,7 +2098,9 @@ export class Verifier {
       transcript: prefix, entry, options });
   }
 
-  #sign({ roundIdBytes, entryId, entry, contract, answer, transcript, stopped = false }) {
+  #sign({ roundIdBytes, entryId, entry, contract, answer, transcript, stopped = false, retried = false }) {
+    // asked in the step that signs, no await between the look and the signature (kanban #7646)
+    { const started = retried && this.#startedAtDoor(roundIdBytes, entryId); if (started) return started; }
     // A ROUND PLAYED AGAINST THE PRICE FEED (§11) signs the front its run ended on (§13 front_*)
     let priceRound = false;
     try { priceRound = !!(this.round.pricesRequired && this.round.pricesRequired(encodeRoundContract(contract))); } catch { priceRound = false; }
@@ -2082,6 +2136,18 @@ export class Verifier {
       playerPubkey: entry.playerPubkey, stakeMsat: entry.stakeMsat,
       // the fee and the donation too: 23.2's table is over NET stakes (22A)
       feeMsat: entry.feeMsat, donationMsat: entry.donationMsat };
+  }
+
+  /** The result this seat has signed for an entry, as a close answers one it signs - or null (kanban #6076). */
+  #ownSigned(roundIdBytes, entryIdBytes) {
+    try {
+      const held = this.round.heldResult(roundIdBytes, entryIdBytes, this.round.pubkey);
+      const mine = held && this.round.entriesOf(roundIdBytes).find((e) => hex(e.entryId) === hex(entryIdBytes));
+      if (!mine) return null;
+      const result = decodePlayerResult(splitSignedResult(held.bytes).body), { entry } = mine;
+      return { entryId: entryIdBytes, stored: true, resultId: held.resultId, outcome: result.outcome, score: result.score, playerPubkey: entry.playerPubkey,
+        stakeMsat: entry.stakeMsat, feeMsat: entry.feeMsat, donationMsat: entry.donationMsat };
+    } catch { return null; }
   }
 
   /**
@@ -2173,6 +2239,21 @@ export class Verifier {
     return timed(`close retry ${hex(entryIdBytes).slice(0, 8)}`, () => this.#retryClose(roundIdBytes, entryIdBytes), { over: 50 });
   }
 
+  /**
+   * THE DOOR SIGNS ONE THING, THE FORFEIT OF A PLAYER WHO NEVER STARTED (kanban #7646). The sweep looks for a first mark, then the close asks the
+   * peers and waits for the ones that do not answer; three seats that stood still answered 25 s later, the first mark had come meanwhile and was
+   * carried, and what was signed was the RUNNING run, stopped at that mark: FAILED 0 at every seat, over a run its player then delivered. So the
+   * question is asked again after the waits and in the very step that signs: a first mark held here and the round still open - nothing is signed,
+   * and the round's close decides the run, as it decides every other one (onRoundClosed).
+   * Every close asked again (retryClose) is held to it: the door is the one caller that asks while a round is open.
+   */
+  #startedAtDoor(roundIdBytes, entryId) {
+    if (!this.round.firstMarkHeld(roundIdBytes, entryId)) return null;
+    const row = this.round.get(roundIdBytes);
+    if (!row || row.state !== OPEN) return null;
+    return { entryId, stored: false, started: true, why: 'its first mark came while the door asked the other signer nodes: the run goes on, the close decides it' };
+  }
+
   async #retryClose(roundIdBytes, entryIdBytes) {
     { const row = this.round.get(roundIdBytes);
       if (row && this.#attested(decodeRoundContract(new Uint8Array(row.contract)))) return { entryId: entryIdBytes, stored: false, why: ATTESTED_NO_RUN }; }
@@ -2198,6 +2279,7 @@ export class Verifier {
     const beacon = beaconFor(this.randomnessFor, contract, roundIdBytes, found.entry, entryIdBytes, this.chainFor);
     if (!beacon.ok) return { entryId: entryIdBytes, stored: false, why: beacon.why };
     const carried = await this.carryReceipts(roundIdBytes, entryIdBytes);
+    { const started = this.#startedAtDoor(roundIdBytes, entryIdBytes); if (started) return started; }
     // THE CHEAP ANSWER FIRST: still waiting on a signer node that matters, no replay.
     const noMarkHere = !this.round.firstMarkHeld(roundIdBytes, entryIdBytes);
     const down = this.#unreached(roundIdBytes, carried);
@@ -2220,10 +2302,12 @@ export class Verifier {
       return (await this.#unretrievedPastWindow(roundIdBytes, entryIdBytes, contract, why)) || { entryId: entryIdBytes, stored: false, why };
     }
     const options = { roundRandomness: beacon.hash };
+    const inputs = this.#inputsNow(roundIdBytes, entryIdBytes);
     const answer = await this.pool.submit({ core: this.#coreOf(roundIdBytes), key: `${hex(roundIdBytes)}:${hex(entryIdBytes)}:retry:${++retryJobs}`,
       objected: this.round.objected(roundIdBytes, entryIdBytes),
       ...this.#runFor(roundIdBytes, entryIdBytes), entry: found.entry, options });
-    return this.#keep({ roundIdBytes, entryId: entryIdBytes, entry: found.entry, contract, answer, options });
+    { const started = this.#startedAtDoor(roundIdBytes, entryIdBytes); if (started) return started; }
+    return this.#keep({ roundIdBytes, entryId: entryIdBytes, entry: found.entry, contract, answer, inputs, options, retried: true });
   }
 
   /**
@@ -2651,6 +2735,7 @@ export class Verifier {
       const beacon = beaconFor(this.randomnessFor, contract, roundIdBytes, found.entry, entryIdBytes, this.chainFor);
       if (!beacon.ok) report.refused.push(beacon.why);
       else {
+        const inputs = this.#inputsNow(roundIdBytes, entryIdBytes);
         const answer = await this.pool.submit({ core: this.#coreOf(roundIdBytes),
           key: `${hex(roundIdBytes)}:${hex(entryIdBytes)}:rerun`,
           objected: true,
@@ -2659,6 +2744,7 @@ export class Verifier {
           options: { roundRandomness: beacon.hash },
         });
         let canonical = null;
+        const carriedAt = typeof this.round.carriedStamp === 'function' ? this.round.carriedStamp(roundIdBytes, entryIdBytes) : null;
         if (!answer.ok) report.refused.push(answer.why);
         else {
           try { canonical = this.round.canonicalTranscript(roundIdBytes, entryIdBytes); }
@@ -2690,9 +2776,12 @@ export class Verifier {
           nodePubkey: this.round.pubkey, stopped: true, priceRound,
         });
         if (built && !built.ok) report.refused.push(built.why);
+        // kanban #7400: not for a run that moved while it was replayed - this is asked again every few seconds
+        const moved = built && built.ok ? this.#moved(roundIdBytes, entryIdBytes, { carried: carriedAt, inputs }) : null;
+        if (moved) report.refused.push(moved.why);
         // THE RE-RUN CARRIES WHEN IT WAS SIGNED, ON THIS SEAT'S CLOCK (§13A, WINDOW-10-SPEC, RULED 2026-10-01): a holder
         // counts it only within 5 s of its own clock at arrival, before its re-run window's end + 5 s.
-        if (built && built.ok) {
+        if (built && built.ok && !moved) {
           // THE TEST FAULT (test-dissent.js, off by default): for its one named entry this seat signs a different run.
           const result = dissentsOn(entryIdBytes) ? { ...built.result, score: (built.result.score + 1) >>> 0 } : built.result;
           if (dissentsOn(entryIdBytes)) console.log(`[test-dissent] ${hex(entryIdBytes).slice(0, 16)}: re-run signed with score ${result.score}, not ${built.result.score}`);
@@ -3330,14 +3419,16 @@ export class Verifier {
     if (!beacon.ok) return null;
     this.seeds.set(hex(roundIdBytes), beacon.committeeSeed);
 
+    const options = { roundRandomness: beacon.hash };
+    const inputs = this.#inputsNow(roundIdBytes, entryIdBytes);
     const work = this.pool.submit({ core: this.#coreOf(roundIdBytes),
       key: `${hex(roundIdBytes)}:${hex(entryIdBytes)}:retry`,
       objected: this.round.objected(roundIdBytes, entryIdBytes),
       ...this.#runFor(roundIdBytes, entryIdBytes),
       entry: found.entry,
-      options: { roundRandomness: beacon.hash },
+      options,
     }).then((answer) => this.#keep({
-      roundIdBytes, entryId: entryIdBytes, entry: found.entry, contract, answer,
+      roundIdBytes, entryId: entryIdBytes, entry: found.entry, contract, answer, inputs, options,
     })).finally(() => { this.retrying.delete(runKey); });
     this.retrying.set(runKey, { work, next: null });
     this.done = [...this.done, work];

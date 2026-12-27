@@ -56,12 +56,21 @@ export async function censusKeyWork(job) {
   return { ok: false, why: `no such job: ${kind}` };
 }
 
-/** One job in one worker, which ends with it. */
-export function censusKeyInWorker(job) {
+/** The longest one job may take: 130-143 s are measured for the largest (above). Past it the worker is ended and the job fails. */
+export const CENSUS_KEY_JOB_MS = 30 * 60000;
+
+/**
+ * One job in one worker, which ends with it. A worker that throws, ends without an answer or gives none within `limitMs` fails the job (kanban #6961):
+ * a run's pass waits on it, and one left waiting kept every later pass out until the seat started again. `script`: a test's own worker.
+ */
+export function censusKeyInWorker(job, { script = new URL(import.meta.url), limitMs = CENSUS_KEY_JOB_MS } = {}) {
   return new Promise((resolve, reject) => {
-    const w = new Worker(new URL(import.meta.url), { workerData: { arenaCensusKeyWork: true, job } });
-    w.once('message', (m) => { resolve(m); w.terminate(); });
-    w.once('error', reject);
+    const w = new Worker(script, { workerData: { arenaCensusKeyWork: true, job } });
+    const timer = setTimeout(() => { reject(new Error(`the census key worker gave no answer in ${limitMs / 1000} s`)); w.terminate(); }, limitMs);
+    const failed = (e) => { clearTimeout(timer); reject(e); };   // after an answer this changes nothing: the promise is settled
+    w.once('message', (m) => { clearTimeout(timer); resolve(m); w.terminate(); });
+    w.once('error', failed);
+    w.once('exit', (code) => failed(new Error(`the census key worker ended with ${code} before answering`)));
   });
 }
 

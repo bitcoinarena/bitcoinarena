@@ -14,7 +14,7 @@ import { LockSettlement } from '../src/settlement.js';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { namedKey } from '../src/named-claim.js';
-import { namedSlots, decodeNamedList, encodeNamedList, encodeNamedCommitment } from '../src/named-settlement.js';
+import { namedSlots, decodeNamedList, encodeNamedList, encodeNamedCommitment, decodeNamedCommitment, checkPubnonces } from '../src/named-settlement.js';
 import { zKey } from '../../arena-protocol/src/arena-lock.js';
 import { lockSettlement } from '../../arena-protocol/src/lock-settlement.js';
 import { settlementCommitBody, signSettlementCommit } from '../../arena-protocol/src/settlement-ack.js';
@@ -157,4 +157,15 @@ test('one seat whose signed /settle-commit carries public nonces that are no cur
   assert.equal(got.ok, true, `six honest seats of a 5-of-7 round must settle despite one seat's junk nonces; passes refused: ${whys.join(' | ')}`);
   assert.equal(log.filter((x) => x.accepted).length, 1);
   assert.ok(!log.find((x) => x.accepted).signers.includes(1));
+});
+
+test('#7485: a list read `unread` and a commit of another number of nonces leave the points unread', () => {
+  const junk = new Uint8Array(66).fill(0xff);
+  assert.throws(() => decodeNamedCommitment(encodeNamedCommitment([junk, junk]), 3), /another number of nonces/);
+  assert.throws(() => decodeNamedCommitment(encodeNamedCommitment([junk]), 1), /not two points/);
+  const body = encodeNamedList([{ seat: 0, word: new Uint8Array(195), pubnonces: [junk] }]);
+  assert.throws(() => decodeNamedList(body), /not two points/);
+  const list = decodeNamedList(body, { unread: true });
+  assert.equal(list[0].pubnonces.length, 1);
+  assert.throws(() => checkPubnonces(list[0].pubnonces), /not two points/);
 });

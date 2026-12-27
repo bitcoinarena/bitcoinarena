@@ -51,3 +51,22 @@ test('q90-update-hosting-1: a relay\'s repeated window and junk cut do not make 
   console.log('  MEASURED the seat would host the fork head:', hosts);
   assert.ok(!(r.ok && u && u.ok), 'a head of another branch, never descending from the installed v2, passed checkPackage + checkHeadUpdate as its update');
 });
+
+// kanban #6213: the chain is the path down the head's own parent links, not the list of ancestors
+test('#6213 the chain of a package is its head\'s own parent path, whatever else its ancestors list', () => {
+  const other = (version, parent) => testAttestedGame({ name: NAME, dev: 'other-dev', outcomes: ['A', 'B', 'C', 'D', 'E'].slice(0, version + 1), version, parentManifestId: parent }).registration;
+  const o1 = other(1), o2 = other(2, o1.gameId);
+  const set = testDonationSet('other-dev').map((r) => ({ recipientPk: toHex(r.recipientPk), shareBps: r.shareBps, label: r.label }));
+  const head = (ancestors) => ({ format: 'arena-plugin/v1', name: NAME, manifest: hex(o2), ancestors, cores: [], clients: [], donationSet: set });
+  const first = { gameId: toHex(v1.gameId), name: NAME, devKey: toHex(v1.manifest.gameDevPubkey), version: 1, parent: '00'.repeat(32) };
+  for (const ancestors of [[hex(o1)], [hex(v1), hex(o1)], [hex(o1), hex(v1)]]) {
+    const r = checkPackage(head(ancestors), { verify: verifyEd25519, want: toHex(o2.gameId), parentOf: (id) => (toHex(id) === first.gameId ? v1.manifest : null) });
+    assert.equal(r.ok, true, r.why);
+    assert.deepEqual(r.chain, [toHex(o1.gameId)], 'the chain is what the head stands on');
+    assert.equal(checkHeadUpdate(first, r).ok, false);
+  }
+  // the honest head over a version this seat never held still passes, its chain oldest first
+  const honest = checkPackage(pkgOf([hex(v1), hex(v2b), hex(v3b)]), { verify: verifyEd25519, want: toHex(v4b.gameId), parentOf });
+  assert.deepEqual(honest.chain, [v1, v2b, v3b].map((g) => toHex(g.gameId)));
+  assert.equal(checkHeadUpdate(first, honest).ok, true);
+});

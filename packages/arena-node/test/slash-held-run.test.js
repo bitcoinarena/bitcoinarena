@@ -424,12 +424,17 @@ test('a stranger\'s asks at a holder\'s door that name made-up proofs cost each 
 });
 
 test('the census key\'s leaf closes an escrow with no panels: the request names the proofs, each holder builds the bytes itself', async () => {
-  const holders = HOLDERS.map(([p]) => p), w = world({ bonds: [bondOf(1, { bare: true })], holders });
+  const atDoor = [], reader = everyRunLoses(), holders = HOLDERS.map(([p]) => p), w = world({ bonds: [bondOf(1, { bare: true })], holders, lossesOn: (x) => { atDoor.push(x.atDoor); return reader(x); } });
   await w.hand(holders[2], proofOf(1));
   await w.passAll();
   w.c.skip(CLOSE + 5); await w.passAll();
   w.c.skip(BUILT + 7);
   assert.match((await askHolder(w, holders[1], [pid(proofOf(1))], undefined, undefined, BUILT + 6)).why, new RegExp(`names height ${BUILT}, not ${BUILT + 6}`));
+  // kanban #7530: the losses are read as asked at the door for a holder that is asked, and as its own for the pass that builds the closing
+  assert.match((await askHolder(w, holders[1], [pid(proofOf(1))])).why, /this seat's own outputs at/);
+  assert.deepEqual(atDoor, [true]);
+  await w.run(holders[0]).pass();
+  assert.deepEqual(atDoor.slice(0, 2), [true, false]);
   await w.passAll(2);
   assert.equal(w.c.mempool.length, 1);
   w.c.mine();
@@ -1342,6 +1347,17 @@ test('two closings with equal offence hashes are one offence at every seat, with
     const [x, y] = w.closings();
     assert.deepEqual([toHex(y.closing.offence), y.owes, y.closing.missing], [toHex(x.closing.offence), {}, []], 'the loss the first one named is paid: no entry is read again, and none is missing');
   }
+});
+
+test('kanban #7530: a late bond\'s signers read its losses beside the pass during its 30 days, and that reading is asked as at the door', async () => {
+  const how = [], reader = costsOf();
+  const w = world({ bonds: [bondOf(1, { held: cheated(3, { 1: LOSS }) })], lossesOn: (x) => { how.push(x.atDoor); return reader(x); } });
+  await firstClosed(w);
+  const from = how.length;
+  w.c.skip(w.c.tip + 1);
+  const late = bondOf(2, { start: w.c.tip + 1, held: cheated(4, { 2: LOSS }) });
+  w.c.skip(late.at); w.slash(late); w.c.skip(late.at + 6); await w.passAll();
+  assert.ok(how.length > from && how.slice(from).every((atDoor) => atDoor === true), `${how.length - from} readings, long before its close: ${how.slice(from)}`);
 });
 
 /** A bond slashed for an offence that cost player 2, long after the first closing fixed entries 1 and 2; `before` it is slashed nobody but who `has` them holds entry 2's bytes. */

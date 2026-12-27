@@ -163,7 +163,7 @@ test('#4483 state kept past 8 MiB fails at the next mark - in st or hidden in a 
   }
 });
 
-test('#4483 a marked replay answers what the close answers: 6 MiB kept in a module variable', { todo: 'kanban #5138: since #4692 a marked replay runs the inputs twice on one module instance, so module state counts twice - a fresh instance per run is needed' }, () => {
+test('#4483 a marked replay answers what the close answers: 6 MiB kept in a module variable', () => {
   const marked = replayMarks(keepCore('module'), 6, [[6, 'h6']]);
   assert.equal(marked.ok, true, marked.why);
 });

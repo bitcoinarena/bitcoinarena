@@ -32,7 +32,7 @@ function seat(holdsB, { db = new DatabaseSync(':memory:'), invalid = new Set() }
       },
       ecashSent: async (key) => (sent.has(key) ? { found: true, ...sent.get(key) } : { found: false }) },
   };
-  return ex.createEcashExchange({ db, portOf: async (f) => ports[f] || null });
+  return ex.createEcashExchange({ trusted: () => true, db, portOf: async (f) => ports[f] || null });
 }
 
 test('a44 refute 21 s2-1: garbage e-cash from a stranger pins the seat\'s balance as owed - an honest exchange is refused for good', async () => {

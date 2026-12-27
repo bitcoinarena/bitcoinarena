@@ -15,7 +15,7 @@ const tagged = (type, bytes) => { const w = words(bytes); return [type, Math.flo
 export const TEST_PAYEE_SECRET = new Uint8Array(32).fill(0x5e);
 export const payeeKeyOf = (secret) => secp256k1.getPublicKey(secret, true);
 
-export function testInvoice({ amountMsat, paymentHash, descriptionHash, network = 'bcrt', timestamp = 1790000000, secret = TEST_PAYEE_SECRET }) {
+export function testInvoice({ amountMsat, paymentHash, descriptionHash, network = 'bcrt', timestamp = Math.floor(performance.timeOrigin / 1000), secret = TEST_PAYEE_SECRET }) {
   const hrp = `ln${network}${BigInt(amountMsat) * 10n}p`;
   const ts = [];
   for (let i = 6, t = timestamp; i >= 0; i--) { ts[i] = t % 32; t = Math.floor(t / 32); }

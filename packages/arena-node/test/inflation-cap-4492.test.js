@@ -27,7 +27,7 @@ async function planWith({ markHeight, capMsat, capWhy = null }) {
   let tip = markHeight + 20;
   const claims = createLiquidationClaims({ validate: async () => ({ ok: true, notes: [{ nonce: 'ab'.repeat(32), amountMsat: '700000' }] }), liquidationOf: liqOf,
     height: async () => tip, escrowMsatOf: async () => 50_000_000n, clocks: REGTEST_CLOCKS, take: async () => ({ ok: true }) });
-  const got = await claims.offer({ federation: FID, payoutPk: '02' + '11'.repeat(32), ecash: 'notes' });
+  const got = await claims.offer({ federation: FID, payoutPk: '02' + '12'.repeat(32), ecash: 'notes' });
   assert.equal(got.ok, true, JSON.stringify(got));
   tip = markHeight + 1000;
   return claims.plan(FID);

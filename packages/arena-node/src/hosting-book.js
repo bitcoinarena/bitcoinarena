@@ -239,7 +239,9 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     // room for the verdicts of every root a census asks for at once (kanban #4557, roster.js HOSTING_ROOTS_ASKED_AT_ONCE): a forged root's refusal
     // let go while the next ones are judged would be asked for again, the census pending meanwhile
     if (verdicts.size > 512) verdicts.delete(verdicts.keys().next().value);
-    if (c.ok) keepBundle({ ...b, root });
+    // (only the fields checked: what else an answer carries is not kept - kanban #6473)
+    if (c.ok) keepBundle({ day: b.day, anchor: b.anchor, root, noStanding: b.noStanding, proofs: b.proofs,
+      ...(b.misses ? { misses: Object.fromEntries(Object.entries(b.misses).map(([k, m]) => [k, { round: String(m.round).slice(0, 64), notes: m.notes }])) } : {}) });
     say({ hosting: c.ok ? 'root stands' : 'root refused', root: root.slice(0, 16), day: b.day, ...(c.ok ? { standing: c.standing.size, without: c.noStanding.size } : { why: c.why }) });
     return v;
   }

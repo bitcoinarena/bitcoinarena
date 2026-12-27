@@ -28,7 +28,7 @@ import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
 import { absentFrom, weightsOf, checkAbsenceProof, provenProof, presentAt, missedAt, inWindow, ABSENCE_PROOF_SEATINGS } from '../../arena-protocol/src/presence.js';
 import { heartbeatSlotOf, decodeHeartbeatCertificate, HEARTBEAT_ROLES, HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS } from '../../arena-protocol/src/heartbeat.js';
 import { TYPE_HEARTBEAT_HEARD, networkOf } from '../../arena-protocol/src/constants.js';
-import { dutyMarkerOf, dutyMarkerAmong, dayMarkersOf, dutyRoundStands, dutyPostingKey, isPrimaryOf, familyDutyItemsOf, legacyAppOf, DUTY_PROOF_ITEMS, DUTY_EMERGENCY_CAP } from '../../arena-protocol/src/duty.js';
+import { dutyMarkerOf, dutyMarkerAmong, dayMarkersOf, dutyRoundStands, dutyPostingKey, isPrimaryOf, familyDutyItemsOf, legacyAppOf, DUTY_PROOF_ITEMS, DUTY_EMERGENCY_CAP, targetDay } from '../../arena-protocol/src/duty.js';
 import { decodeManifest, encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { TAG_SWITCH } from '../../arena-protocol/src/tag-switch.js';
@@ -37,6 +37,9 @@ import { seriesPublicationPayload } from '../../arena-protocol/src/series.js';
 import { publicationPayload } from '../../arena-protocol/src/publication.js';
 import { positionIn, branchIn } from '../../arena-protocol/src/partial-view.js';
 import { roundsAfter } from './rounds-paged.js';
+import { blockHashOf } from '../../arena-protocol/src/chain.js';
+import { warmCommitments } from './roster.js';
+import { timed } from './slow.js';
 
 // ONLY THE DUTY POSTINGS' ROUNDS PROVE (kanban #727, duty.js): a block's duty-marked transactions, read once per block object (the
 // blocks are shared objects, main.js blockCache) - their txids, markers and OP_RETURN payloads - and every block's txids for a merkle branch.
@@ -66,6 +69,10 @@ function primaryIn(view, marker) {
 }
 
 /** What a proof names: a seating's role, or a heartbeat slot's. */
+/** The longest certificate, in hex characters, a claim carries (keepClaim). */
+export const CLAIM_CERT_HEX_MAX = 200000;
+const certFitsClaim = (bytes) => bytes.length * 2 <= CLAIM_CERT_HEX_MAX;
+
 export const PROOF_ROLES = Object.freeze([...SEATING_ROLES, ...HEARTBEAT_ROLES]);
 /** A round's earliest heartbeat slot closes this long before its seating does. */
 const SLOTS_LEAD_MS = BigInt(HEARTBEAT_SLOTS_PER_ROUND - 1) * HEARTBEAT_SPACING_MS;
@@ -81,10 +88,31 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const MANIFESTS_MOST = 512;
 // kanban #4686: at most this many rounds' seating closes remembered (a stranger's invented round ids reach closeOf)
 const CLOSES_KEPT = 16384;
+// kanban #6104: a window is read ahead this many ms at a stretch, with the event loop given back this long in between
+const WINDOW_SLICE_MS = 15;
+const WINDOW_REST_MS = 5;
+/** kanban #6104: a read that met seatings it could not draw yet (a starting seat's chain views still coming) is made again after this long. */
+const WINDOW_SHORT_MS = 60000;
+/** kanban #6104: this many windows read are kept - one per census height asked about. */
+const WINDOWS_KEPT = 16;
+const WINDOW_PAGE = 512;
+/** kanban #6104: a single step of a sliced read longer than this is said by its name - it wants cutting. */
+export const STEP_SAID_MS = 250;
+/** kanban #6104: how long before a marker's day the rounds of its series are looked for, past the time they may be stored ahead (STORED_LEAD_MS). */
+const SERIES_BACK_MS = 2 * 86400000;
+/** kanban #6104: a caller that cannot wait reads at most this many rounds itself. */
+const SERIES_INLINE = 512;
 /** POST /presence: after this many PRESENTs of one body that do not verify, the rest is not read (kanban #4686, as #2699). */
 export const BAD_PROOFS_PER_BODY = 8;
 
+/** kanban #6104: the steps of a sliced read, by name - what ran before the step was given back. `rest`: the next one is long by itself, so the slice ends here. */
+const STEP = Object.freeze(Object.fromEntries(Object.entries({
+  roundIds: 'a page of round ids', roundClose: 'a round\'s close', block: 'a block of the chain view', census: 'a census', seed: 'a beacon checked against the view', cert: 'a certificate drawn and checked',
+  presents: 'the PRESENTs of a seating', beats: 'the heartbeats', newRow: 'a row that came meanwhile', duty: 'a duty posting judged', seriesPage: 'a page of rounds by series', row: 'a row of the answer', taken: 'a proof handed over',
+}).map(([k, name]) => [k, Object.freeze({ name, rest: k === 'census' || k === 'seed' })])));
+
 /**
+ * NOT USED HERE SINCE THE LINES WERE JOINED: the book reads only the rounds of a posting's days, in slices (seriesSteps below, kanban #6104).
  * A HELD ROUND OF A SERIES (kanban #1372): -> `roundOfSeries(sidHex)`, the first stored round of the series or null; the rounds' contracts
  * read once, by rowid, as they arrive. NOT DECODED where a kept series' id stands at a kept series' place, counted from the contract's end
  * (kanban #5530: a start decoded every stored contract here in one turn) - that row's series is known. Only a series' own creator can put
@@ -158,6 +186,8 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   // so its hot pass is answered from the index alone; proofsOf finds its rows by it. Made at start, also on a store from before it.
   db.exec('CREATE INDEX IF NOT EXISTS presence_proofs_by_close ON presence_proofs (close_ms, received_ms, node, role, round_id)');
   db.exec('CREATE INDEX IF NOT EXISTS hb_beats_by_close ON hb_beats (close_ms, node)');
+  // a round's PRESENTs, for the unused-round prune (kanban #6809): the key leads with the node, so each round's delete was a scan
+  db.exec('CREATE INDEX IF NOT EXISTS presence_proofs_by_round ON presence_proofs (round_id)');
   const nowMs = () => (typeof round.now === 'function' ? Number(round.now()) : Date.now());
 
   // EACH STORED ROUND'S SEATING CLOSE, read once: null for a round that seats nothing of its own (a table's later rounds)
@@ -200,11 +230,13 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     return c ? slotsForRole(c, role) : null;
   };
   // a round whose seating closes in the window - or up to 10 min after it, for its heartbeat slots that close inside
-  const roundsIn = (w) => {
+  const storedFor = (w) => {
     const rids = db.prepare('SELECT round_id FROM rounds WHERE opened_ms > ?').all(Number(w.fromMs) - STORED_LEAD_MS).map((r) => new Uint8Array(r.round_id));
     pinned = new Set(rids.map((rid) => toHex(rid)));
-    return rids.filter((rid) => { const c = closeOf(rid); return c !== null && c > w.fromMs && c <= w.toMs + SLOTS_LEAD_MS; });
+    return rids;
   };
+  const closesIn = (rid, w) => { const c = closeOf(rid); return c !== null && c > w.fromMs && c <= w.toMs + SLOTS_LEAD_MS; };
+  const roundsIn = (w) => storedFor(w).filter((rid) => closesIn(rid, w));
 
   /**
    * THIS SEAT'S OWN DRAW OF A SEATING, with its seats and its close - or null (no such round here, or no draw yet). Drawn on the
@@ -269,7 +301,6 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     let view; try { view = roster.chainFor ? roster.chainFor({ contract: c, roundIdBytes: rid }) : null; } catch { view = null; }
     return view && Array.isArray(view.blocks) && !view.pending ? view : null;
   };
-  const roundOfSeries = seriesFirstRounds(db);
   const publicationPayloadOf = (rid, c) => toHex(c.seriesId instanceof Uint8Array ? seriesPublicationPayload(c.seriesId) : publicationPayload(rid));
   /**
    * IS THIS ROUND A DUTY POSTING'S (§5A.3, kanban #727; presence.js `dutyOf`): its publication - its series' for a series round - is a
@@ -277,6 +308,53 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
    * round stands by duty.js dutyRoundStands over its census as its root commits. { ok, rank } / { ok: false, why }; null while this seat
    * cannot read it yet (no such round, no chain view, no census). A round the seat can draw (drawOf) has its publication in the view.
    */
+  // A HELD ROUND OF A SERIES (kanban #1372): the first stored, by rowid; the contracts read once.
+  // ONLY THE ROUNDS A DUTY POSTING CAN BE JUDGED BY (kanban #6104): the first question read and decoded every round this seat ever stored in one go -
+  // 967,114 on a copy of a seat's store, 20 s of the event loop. It is asked for one marker's day, and dutyRoundStands takes no round that starts on another day: so
+  // the rounds stored from SERIES_BACK_MS and the storing lead before that day are read, a page a step. A series held only from before is as
+  // one not held: neither stands.
+  const seriesRounds = new Map();       // series id hex -> { rid, n } the lowest rowid seen
+  let seriesRow = 0, seriesFrom = Infinity;   // read: every round stored (opened_ms) from seriesFrom on, up to rowid seriesRow
+  const noteSeries = (n, rid, bytes) => {
+    try {
+      const c = decodeRoundContract(new Uint8Array(bytes));
+      if (!(c.seriesId instanceof Uint8Array)) return;
+      const h = toHex(c.seriesId), had = seriesRounds.get(h);
+      if (!had || n < had.n) seriesRounds.set(h, { rid: new Uint8Array(rid), n });
+    } catch { /* not a round */ }
+  };
+  const seriesNeedOf = (slot) => targetDay(slot).startMs - SERIES_BACK_MS - STORED_LEAD_MS;
+  function* seriesSteps(fromMs) {
+    const page = 128;
+    if (fromMs < seriesFrom) {
+      const until = seriesFrom, top = seriesFrom === Infinity ? newestRow('rounds') : seriesRow;
+      for (let at = [fromMs, 0], rows; ;) {
+        rows = db.prepare(`SELECT rowid AS n, round_id, contract, opened_ms FROM rounds WHERE (opened_ms, rowid) >= (?, ?) AND opened_ms < ? ORDER BY opened_ms, rowid LIMIT ${page}`)
+          .all(...at, until === Infinity ? Number.MAX_SAFE_INTEGER : until);
+        for (const r of rows) { noteSeries(Number(r.n), r.round_id, r.contract); at = [Number(r.opened_ms), Number(r.n) + 1]; }
+        yield STEP.seriesPage;
+        if (rows.length < page) break;
+      }
+      seriesFrom = Math.min(seriesFrom, fromMs); seriesRow = Math.max(seriesRow, top);
+    }
+    for (let at = seriesRow, rows; ;) {
+      rows = db.prepare(`SELECT rowid AS n, round_id, contract FROM rounds WHERE rowid > ? ORDER BY rowid LIMIT ${page}`).all(at);
+      for (const r of rows) { at = Number(r.n); noteSeries(at, r.round_id, r.contract); }
+      seriesRow = Math.max(seriesRow, at);
+      if (rows.length < page) return;
+      yield STEP.seriesPage;
+    }
+  }
+  /** How many rounds seriesSteps(fromMs) would read, counted to SERIES_INLINE + 1 at most. */
+  const seriesLeft = (fromMs) => (fromMs < seriesFrom
+    ? Number(db.prepare(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM rounds WHERE opened_ms >= ? AND opened_ms < ? LIMIT ${SERIES_INLINE + 1})`).get(fromMs, seriesFrom === Infinity ? Number.MAX_SAFE_INTEGER : seriesFrom).n) : 0)
+    + (seriesFrom === Infinity ? 0 : Number(db.prepare(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM rounds WHERE rowid > ? LIMIT ${SERIES_INLINE + 1})`).get(seriesRow).n));
+  let seriesNeedNow = null;             // from when on the judging that runs now needs them
+  let seriesReading = null;             // the read a caller that could not wait set off
+  const readSeriesSoon = (fromMs) => {
+    if (seriesReading) return;
+    seriesReading = sliced('presence series', seriesSteps(fromMs)).catch((e) => log(`[presence] the rounds' series were not read: ${e.message}`)).finally(() => { seriesReading = null; });
+  };
   // A ROUND'S FAMILY ITEMS (kanban #3970, ruling 12041): from 40 its game's family's day items, read off its manifest - this seat's hosted
   // one (`manifestOf(gameIdHex)`), else one a claim handed over (presence_manifests); below 40 none. Undefined: a 40 round whose manifest is
   // held nowhere here (asked again later).
@@ -347,11 +425,12 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   // key (day, 4-byte tag, kind) is shared by any item a game author grinds onto the same tag, so the earlier marker must read as the SAME item
   // (each round against its own family), and a legacy item on a 40 round only on that app's own round - another family's posting never takes
   // the place of this family's day posting.
-  const standsAsPosting = (view, m, key, want) => {
+  function* standsAsPosting(view, m, key, want) {
     for (const hex of m.payloads) {
       if (hex.length !== 72 || !hex.startsWith('41524e')) continue;
       const kind = hex.slice(6, 8), id = hex.slice(8);
-      const rid = kind === '52' ? fromHex(id) : kind === '53' ? roundOfSeries(id) : null;
+      if (kind === '53') { seriesNeedNow = seriesNeedOf(want.slot); if (seriesLeft(seriesNeedNow)) { yield STEP.seriesPage; yield* seriesSteps(seriesNeedOf(want.slot)); } }
+      const rid = kind === '52' ? fromHex(id) : kind === '53' ? (seriesRounds.get(id) || {}).rid : null;
       if (!rid) continue;
       const c = contractOf(rid);
       if (!c || toHex(fromHex(publicationPayloadOf(rid, c))) !== hex) continue;
@@ -364,27 +443,29 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
         if (app === undefined) return null;
         if (app !== marker.app) continue;
       }
+      yield STEP.census;
       const census = roster.censusFor(rid, null, { asCommitted: true });
+      yield STEP.census;
       if (!census || !census.ok) return null;
       const st = dutyRoundStands({ contract: c, marker, orderEntries: census.entries, sw: TAG_SWITCH[networkOf(c.networkId)] || null,
         primaryConfirmed: marker.emergency ? !!primaryIn(view, marker) : null });
       if (st && st.ok) return true;
     }
     return false;
-  };
+  }
   // how many marked transactions of `pub`'s day, item and kind confirmed before it stand (null: one cannot be judged yet)
-  const earlierStanding = (view, pub, marker) => {
+  function* earlierStanding(view, pub, marker) {
     const key = dutyPostingKey(marker);
     let n = 0;
     for (const block of view.blocks) for (const m of blockIndexOf(block).marked) {
       if (m.txid === pub.txid) return n;
       if (!m.marks.some((k) => dutyPostingKey(k) === key)) continue;
-      const st = standsAsPosting(view, m, key, marker);
+      const st = yield* standsAsPosting(view, m, key, marker);
       if (st === null) return null;
       if (st) n++;
     }
     return n;
-  };
+  }
   // THE ANSWERS KEPT, BY THE ID'S BYTES (kanban #5836): keyed by the id's first 30 bits (a small integer; ids are hashes), each entry holding its id,
   // so `dutyOfId` looks a round up in a packed id list without making a hex string for each. `dutyOf` (hex) reads the same entries, and finds an
   // entry again by the hex string it asked with first, as before. An answer is kept once judged (null - not yet - is not kept), the oldest go first.
@@ -429,6 +510,14 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     if (e.hex === null) { e.hex = ridHex; dutyByHex.set(ridHex, e); }
     return e.answer;
   };
+  /** dutyOf as steps (kanban #6104), for a read in slices: it waits for what dutyOf answers "not yet" to. */
+  function* dutySteps(ridHex) {
+    const rid = fromHex(ridHex), had = keptAt(rid, 0, rid.length);
+    if (had) return had.answer;
+    const answer = yield* judgeSteps(rid);
+    if (answer !== null && !keptAt(rid, 0, rid.length)) keep(rid, answer);
+    return answer;
+  }
   /** The same answer as `dutyOf` for the 32-byte round id at `at` of `bytes` (a Buffer or Uint8Array), without a hex string (kanban #5836). */
   const dutyOfId = (bytes, at = 0) => {
     const e = keptAt(bytes, at, 32);
@@ -439,7 +528,8 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     if (answer !== null) keep(rid, answer);
     return answer;
   };
-  const judgeDuty = (rid) => {
+  /** Is this round a duty posting's, as steps (kanban #6104): what it reads of the store and of censuses is given back in between. Null: not yet. */
+  function* judgeSteps(rid) {
     const c = contractOf(rid);
     if (!c) return null;
     const view = viewOf(rid, c);
@@ -454,19 +544,35 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     // while an earlier one cannot be judged here.
     const marker = pub ? markerFor(pub, c) : null;
     if (marker === undefined) return null;
-    const earlier = marker ? earlierStanding(view, pub, marker) : 0;
+    // a round that starts on another day than its marker's stands for nothing, whatever was posted before it (kanban #6104: asked first)
+    if (marker) { const day = targetDay(marker.slot), start = Number(c.startTimeMs); if (!(start >= day.startMs && start < day.endMs)) return dutyRoundStands({ contract: c, marker, orderEntries: [] }); }
+    const earlier = marker ? yield* earlierStanding(view, pub, marker) : 0;
     if (earlier === null) return null;
     if (!marker) answer = { ok: false, why: 'its publication carries no duty marker: not a duty posting, so no proof' };
     else if (earlier >= (marker.emergency ? DUTY_EMERGENCY_CAP : 1)) {
       answer = { ok: false, why: `its publication is not the day's first confirmed ${marker.item} ${marker.kind === 'B' ? 'backup' : 'posting'}`
         + `${marker.emergency ? ` (the first ${DUTY_EMERGENCY_CAP} count)` : ''}: a later duplicate proves nothing` };
     } else {
+      yield STEP.census;
       const census = roster.censusFor(rid, null, { asCommitted: true });
+      yield STEP.census;
       if (!census || !census.ok) return null;
       answer = dutyRoundStands({ contract: c, marker, orderEntries: census.entries, sw: TAG_SWITCH[networkOf(c.networkId)] || null,
         primaryConfirmed: marker.emergency ? !!primaryIn(view, marker) : null });
     }
     return answer;
+  }
+  // FOR A CALLER THAT CANNOT WAIT (kanban #6104): judged at once, unless it takes more rounds read than SERIES_INLINE - then they are read in slices
+  // and the answer is not yet
+  const judgeDuty = (rid) => {
+    const steps = judgeSteps(rid);
+    for (let step = steps.next(); ; step = steps.next()) {
+      if (step.done) return step.value;
+      if (step.value === STEP.seriesPage) {
+        const from = seriesNeedNow;
+        if (from !== null && seriesLeft(from) > SERIES_INLINE) { readSeriesSoon(from); steps.return(); return null; }
+      }
+    }
   };
   /** A round's publication (its series' for a series round) with its merkle branch, for a client to prove: { transaction, branch, position } or null. */
   const publicationProofOf = (ridHex) => {
@@ -530,15 +636,198 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     const bytes = heldCert(rid, role);
     if (!bytes) return null;
     const key = `${toHex(rid)}:${role}:${bytes.length}:${toHex(bytes.subarray(bytes.length - 32))}`;
-    if (proven.has(key)) return proven.get(key);
+    if (proven.has(key)) return proven.get(key).seating;
     const d = drawOf(toHex(rid), role);
     if (!d) return null;          // not drawable yet: asked again next time
     const got = provenProof(bytes, { roundId: rid, role, d, verify });
     const s = got.ok ? got.seating : null;
-    proven.set(key, s);
+    proven.set(key, { seating: s, view: viewKeyOf(contractOf(rid)) });   // kanban #6104: let go when that view's chain changes
     if (proven.size > 20000) proven.delete(proven.keys().next().value);
     return s;
   };
+
+  /**
+   * THE 24 H READ IN SLICES (kanban #6104). A posting, GET /presence and the check of a claim read every seating of the 24 h: each round's
+   * contract, each certificate drawn again with its signatures checked, the draws of the PRESENTs, the duty postings of the view. What was checked
+   * is kept, but only in this process, so the first of them after a start read all of it in one hold of the event loop. Measured on the live
+   * seats 2026-12-20 to 12-22: 64 to 191 s, and the seat answered nobody. Now it is read here, WINDOW_SLICE_MS at a time, by one read at a
+   * time that every asker of the window shares; seatingsIn and presentsIn give the same answer in one go.
+   *
+   * THE ANSWER IS THAT OF THE MOMENT THE READ ENDS: rows written meanwhile (certificates, PRESENTs, heartbeats, rounds) are read last, by rowid, until
+   * a pass finds none; and a view whose chain changed under it (a reorganisation past the view's end) lets go what was drawn on it and the
+   * read starts again. { w, rids, seatings: Map `${roundId}:${role}` -> seating, presents: Set, duty: Map of dutyOf's answers, missing, at }.
+   */
+  const viewTips = new Map();           // view key -> { height, hash } of the last block it was drawn on
+  const viewKeyOf = (c) => (c ? `${c.censusHeight}:${c.committeeTimeMs}:${c.censusConfirmations}` : '-');
+  const hashAt = (view, height) => { const b = view.blocks[height - view.firstHeight]; return b && b.header instanceof Uint8Array ? toHex(blockHashOf(b.header)) : null; };
+  /** Does the view of this round still hold the chain it was last read on? One that only grew does. If not, what was drawn on it is let go. */
+  function viewStands(rid, c) {
+    const view = c ? viewOf(rid, c) : null;
+    if (!view || !view.blocks.length) return true;
+    const key = viewKeyOf(c), had = viewTips.get(key), height = view.firstHeight + view.blocks.length - 1;
+    const stands = !had || hashAt(view, had.height) === had.hash;
+    if (!had && viewTips.size >= 1024) viewTips.delete(viewTips.keys().next().value);
+    if (!had || !stands || had.height !== height) viewTips.set(key, { height, hash: hashAt(view, height) });
+    if (stands) return true;
+    for (const [k, x] of proven) if (x.view === key) proven.delete(k);
+    drawnKept.clear(); dutyKept.clear(); dutyByHex.clear(); dutyKeptN = 0;
+    log(`[presence] the chain of view ${key} changed: its seatings are drawn again`);
+    return false;
+  }
+  const NEW_ROWS = ['rounds', 'seat_certs', 'presence_certs', 'hb_certs', 'seat_presents', 'presence_proofs', 'hb_beats'];
+  const newestRow = (t) => Number(db.prepare(`SELECT MAX(rowid) AS m FROM ${t}`).get().m || 0);
+  function takeSeating(r, rid, role) {
+    const s = provenOf(rid, role), key = `${toHex(rid)}:${role}`;
+    if (s && inWindow(r.w, s.closeMs)) { r.seatings.set(key, s); return s; }
+    r.seatings.delete(key);
+    if (!s && heldCert(rid, role) && !drawOf(toHex(rid), role)) r.missing++;
+    return null;
+  }
+  function takePresents(r, ridHex, role, list) {
+    if (!list.length) return;
+    const d = drawnSetOf(ridHex, role);
+    if (d === null) r.missing++;
+    for (const node of list) if (d === null || !d.has(node)) r.presents.add(node);
+  }
+  function* readRound(r, rid) {
+    const h = toHex(rid), c = contractOf(rid), close = closeOf(rid);
+    const vk = viewKeyOf(c);
+    if (c && !r.views.has(vk)) {
+      const view = viewOf(rid, c);
+      if (view) {
+        r.views.set(vk, { rid, c });
+        viewStands(rid, c);               // changed since an earlier read: nothing of this one was drawn on it yet
+        for (const block of view.blocks) { warmCommitments(block); blockIndexOf(block); yield STEP.block; }
+      }
+    }
+    // the first draw of a series reads its census and checks its beacon against every header of the view: each a slice of its own
+    const drawKey = c ? `${c.seriesId instanceof Uint8Array ? toHex(c.seriesId) : h}:${vk}` : null;
+    if (drawKey && !r.draws.has(drawKey)) {
+      r.draws.add(drawKey);
+      if (typeof roster.censusFor === 'function') { yield STEP.census; try { roster.censusFor(rid, null, { asCommitted: true }); } catch { /* as below */ } yield STEP.census; }
+      if (typeof roster.seedFor === 'function') { yield STEP.seed; try { roster.seedFor(rid, c); } catch { /* as below */ } yield STEP.seed; }
+    }
+    for (const role of PROOF_ROLES) { takeSeating(r, rid, role); yield STEP.cert; }
+    const by = new Map();
+    for (const x of db.prepare('SELECT node, role, received_ms FROM seat_presents WHERE round_id = ?').all(rid))
+      if (x.received_ms === null || close === null || Number(x.received_ms) <= Number(close)) (by.get(x.role) || by.set(x.role, []).get(x.role)).push(x.node);
+    for (const [role, list] of by) { takePresents(r, h, role, list); yield STEP.presents; }
+  }
+  const inTime = 'close_ms > ? AND close_ms <= ?';
+  function* readAll(r) {
+    const { w } = r, from = Number(w.fromMs), to = Number(w.toMs);
+    for (const t of NEW_ROWS) r.marks[t] = newestRow(t);
+    const rids = [];
+    for (let at = [from - STORED_LEAD_MS, Number.MAX_SAFE_INTEGER], rows; ; ) {
+      rows = db.prepare(`SELECT rowid AS n, round_id, opened_ms FROM rounds WHERE (opened_ms, rowid) > (?, ?) ORDER BY opened_ms, rowid LIMIT ${WINDOW_PAGE}`).all(...at);
+      for (const x of rows) { rids.push(new Uint8Array(x.round_id)); at = [Number(x.opened_ms), Number(x.n)]; }
+      yield STEP.roundIds;
+      if (rows.length < WINDOW_PAGE) break;
+    }
+    pinned = new Set(rids.map((rid) => toHex(rid)));
+    yield STEP.roundIds;
+    for (const rid of rids) { if (closesIn(rid, w)) r.rids.push(rid); yield STEP.roundClose; }
+    // the rounds a duty posting of these days may be judged by, before the first is
+    yield* seriesSteps(from - 2 * SERIES_BACK_MS - STORED_LEAD_MS);
+    for (const rid of r.rids) { yield* readRound(r, rid); }
+    for (let at = [from, Number.MAX_SAFE_INTEGER], rows; ;) {
+      rows = db.prepare(`SELECT rowid AS n, round_id, role, node, close_ms, received_ms FROM presence_proofs WHERE (close_ms, rowid) > (?, ?) AND close_ms <= ? ORDER BY close_ms, rowid LIMIT ${WINDOW_PAGE}`).all(...at, to);
+      for (const x of rows) {
+        at = [Number(x.close_ms), Number(x.n)];
+        if (x.received_ms === null || x.received_ms <= x.close_ms) takePresents(r, toHex(new Uint8Array(x.round_id)), x.role, [x.node]);
+        yield STEP.presents;
+      }
+      if (rows.length < WINDOW_PAGE) break;
+    }
+    for (const x of db.prepare(`SELECT DISTINCT node FROM hb_beats WHERE ${inTime}`).all(from, to)) r.presents.add(x.node);
+    yield STEP.beats;
+  }
+  /** What was written since the read's last row of each table; the newest row again too (one replaced in place takes its number). Ends once a whole pass finds none. */
+  function* readNew(r, { duty = true } = {}) {
+    if (duty) for (const [h, a] of r.duty) if (a === null) r.duty.delete(h);   // not judged yet then: asked again
+    const { w } = r, from = Number(w.fromMs), to = Number(w.toMs);
+    for (let more = true; more;) {
+      more = false;
+      for (const t of NEW_ROWS) {
+        const cols = t === 'rounds' ? 'round_id, opened_ms' : t === 'hb_certs' ? 'round_id, slot' : t.endsWith('_certs') ? 'round_id, role' : t === 'hb_beats' ? 'node, close_ms' : t === 'seat_presents' ? 'round_id, role, node, received_ms' : 'round_id, role, node, close_ms, received_ms';
+        const rows = db.prepare(`SELECT rowid AS n, ${cols} FROM ${t} WHERE rowid >= ? ORDER BY rowid LIMIT ${WINDOW_PAGE}`).all(r.marks[t]);
+        for (const x of rows) {
+          const fresh = Number(x.n) > r.marks[t];
+          if (fresh) { more = true; r.marks[t] = Number(x.n); }
+          const rid = x.round_id ? new Uint8Array(x.round_id) : null;
+          if (t === 'hb_beats') { if (x.close_ms > from && x.close_ms <= to) r.presents.add(x.node); }
+          else if (t === 'rounds') { if (fresh && x.opened_ms > from - STORED_LEAD_MS && closesIn(rid, w)) { r.rids.push(rid); yield* readRound(r, rid); } }
+          else if (t === 'presence_proofs') { if (x.close_ms > from && x.close_ms <= to && (x.received_ms === null || x.received_ms <= x.close_ms)) takePresents(r, toHex(rid), x.role, [x.node]); }
+          else if (!closesIn(rid, w)) { /* of another day */ }
+          else if (t === 'seat_presents') { const close = closeOf(rid); if (x.received_ms === null || Number(x.received_ms) <= Number(close)) takePresents(r, toHex(rid), x.role, [x.node]); }
+          else takeSeating(r, rid, t === 'hb_certs' ? HEARTBEAT_ROLES[x.slot] : x.role);
+          if (fresh) yield STEP.newRow;
+        }
+      }
+      // whether each round proven is a duty posting's: judged ahead, so the claim finds it kept
+      if (duty) for (const s of r.seatings.values()) if (!r.duty.has(s.roundId)) { r.duty.set(s.roundId, yield* dutySteps(s.roundId)); more = true; yield STEP.duty; }
+      for (const v of r.views.values()) if (!viewStands(v.rid, v.c)) r.moved = true;   // every one, so the read made again finds them all noted
+      if (r.moved) return;
+    }
+  }
+  /**
+   * Run steps to their end, WINDOW_SLICE_MS at a stretch, the loop given back in between. EACH STEP IS TIMED: one over STEP_SAID_MS is said by its name
+   * (kanban #6104: a soak found one of 20 s that the phase alone could not name) and kept in `longSteps`.
+   */
+  async function sliced(label, steps) {
+    for (;;) {
+      let step;
+      timed(label, () => {
+        const until = performance.now() + WINDOW_SLICE_MS;
+        for (let from = performance.now(), now; ; from = now) {
+          step = steps.next(); now = performance.now();
+          if (now - from >= STEP_SAID_MS) {
+            const name = step.done ? 'the last' : step.value.name;
+            longSteps.push({ label, name, ms: now - from }); if (longSteps.length > 64) longSteps.shift();
+            log(`[slow] ${label}: one step - ${name} - held the loop ${(now - from).toFixed(0)} ms (kanban #6104)`);
+          }
+          if (step.done || step.value.rest || now >= until) return;
+        }
+      });
+      if (step.done) return step.value;
+      await new Promise((ok) => setTimeout(ok, WINDOW_REST_MS));
+    }
+  }
+  const longSteps = [];
+  const windows = new Map();            // window end -> its read, the newest last
+  const reading = new Map();            // window end -> the read running or waiting its turn, shared by all who ask
+  let lastRead = Promise.resolve();     // one at a time
+  const whole = (r) => !r.missing || Date.now() - r.at < WINDOW_SHORT_MS;
+  /** The window's read as of now: a kept one with what came since, or a new one. A chain changing again and again throws after the third time. */
+  function readWindow(w) {
+    const key = String(w.toMs);
+    if (reading.has(key)) return reading.get(key);
+    const p = lastRead.catch(() => {}).then(async () => {
+      let r = windows.get(key);
+      for (let tries = 0; tries < 3; tries++) {
+        const kept = r && !r.moved && !r.missing;
+        if (!kept) r = { w, rids: [], seatings: new Map(), presents: new Set(), missing: 0, marks: {}, views: new Map(), draws: new Set(), duty: new Map(), moved: false, at: 0 };
+        const mine = r;
+        await sliced('presence window', (function* () { if (!kept) yield* readAll(mine); if (!mine.moved) yield* readNew(mine); })());
+        if (!r.moved) { r.at = Date.now(); windows.delete(key); windows.set(key, r); if (windows.size > WINDOWS_KEPT) windows.delete(windows.keys().next().value); return r; }
+      }
+      windows.delete(key);
+      throw new Error('the chain changed three times under this read of the 24 h');
+    }).finally(() => reading.delete(key));
+    reading.set(key, p); lastRead = p; p.catch(() => {});
+    return p;
+  }
+  /** The kept read of a window brought up to now in at most one slice; null: not read yet, or more came than that - then it is being read. */
+  function windowNow(w) {
+    const r = windows.get(String(w.toMs));
+    if (r && !r.moved && whole(r) && !reading.has(String(w.toMs))) {
+      const until = performance.now() + WINDOW_SLICE_MS, steps = readNew(r, { duty: false });
+      let step; do step = steps.next(); while (!step.done && performance.now() < until);
+      if (step.done && !r.moved) return r;
+    }
+    readWindow(w);
+    return null;
+  }
 
   /** THE WINDOW'S PROVEN SEATINGS THIS SEAT HOLDS: [{ roundId, role, closeMs, drawn, seated, present, leftOut }] (presence.js). */
   function seatingsIn(w) {
@@ -587,26 +876,50 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
    * GET /presence: the PRESENTs this seat holds of these nodes for seatings in the window (up to PROOFS_PER_NODE each), and the window
    * certificates it holds that name any of them present or missed (up to CERTS_PER_ANSWER), hex.
    */
-  function proofsOf(nodes, w) {
+  function* proofSteps(nodes, w, rids) {
     const out = [];
     const want = new Set(nodes.map((n) => String(n).toLowerCase()));
     const per = new Map();
     const add = (node, bytes) => { if ((per.get(node) || 0) >= PROOFS_PER_NODE) return; per.set(node, (per.get(node) || 0) + 1); out.push(toHex(new Uint8Array(bytes))); };
-    for (const r of db.prepare('SELECT node, bytes FROM presence_proofs WHERE close_ms > ? AND close_ms <= ?').all(Number(w.fromMs), Number(w.toMs)))
-      if (want.has(r.node)) add(r.node, r.bytes);
-    for (const rid of roundsIn(w))
+    // the rows of the nodes asked about, a node at a time and no more than are answered (kanban #6104: each was the whole 24 h of rows at once)
+    const rows = function* (table) { for (const n of want) { if ((per.get(n) || 0) < PROOFS_PER_NODE) for (const r of db.prepare(`SELECT node, bytes FROM ${table} WHERE close_ms > ? AND close_ms <= ? AND node = ? LIMIT ${PROOFS_PER_NODE}`).all(Number(w.fromMs), Number(w.toMs), n)) add(r.node, r.bytes); yield STEP.row; } };
+    yield* rows('presence_proofs');
+    for (const rid of rids) {
       for (const r of db.prepare('SELECT node, bytes FROM seat_presents WHERE round_id = ?').all(rid)) if (want.has(r.node)) add(r.node, r.bytes);
-    for (const r of db.prepare('SELECT node, bytes FROM hb_beats WHERE close_ms > ? AND close_ms <= ?').all(Number(w.fromMs), Number(w.toMs))) if (want.has(r.node)) add(r.node, r.bytes);
+      yield STEP.row;
+    }
+    yield* rows('hb_beats');
     return out;
   }
-  function certsOf(nodes, w) {
+  function* certSteps(nodes, seatings) {
     const want = [...new Set(nodes.map((n) => String(n).toLowerCase()))];
     const out = [];
-    for (const s of seatingsIn(w)) {
+    for (const s of seatings) {
+      yield STEP.row;
       if (out.length >= CERTS_PER_ANSWER) break;
       if (want.some((n) => presentAt(n, s) || missedAt(n, s))) out.push(toHex(heldCert(fromHex(s.roundId), s.role)));
     }
     return out;
+  }
+
+  const inOneGo = (steps) => { let x; do x = steps.next(); while (!x.done); return x.value; };
+  const proofsOf = (nodes, w) => inOneGo(proofSteps(nodes, w, roundsIn(w)));
+  const certsOf = (nodes, w) => inOneGo(certSteps(nodes, seatingsIn(w)));
+  /** GET /presence, in slices over the shared read of the window (kanban #6104): { presents, certs }. */
+  async function answerFor(nodes, w) {
+    const r = await readWindow(w);
+    return { presents: await sliced('presence answer', proofSteps(nodes, w, [...r.rids])), certs: await sliced('presence answer', certSteps(nodes, [...r.seatings.values()])) };
+  }
+
+  /**
+   * THE DOOR'S ANSWER (GET /presence, kanban #6104): { presents, certs } within the asker's patience, or null - the window is still being read, or
+   * `most` windows are already asked for. The read goes on: the next ask finds it.
+   */
+  async function answerWithin(nodes, w, { waitMs = 8000, most = 8 } = {}) {
+    if (!reading.has(String(w.toMs)) && reading.size >= most) return null;
+    let t;
+    const late = new Promise((ok) => { t = setTimeout(() => ok(null), waitMs); });
+    try { return await Promise.race([answerFor(nodes, w), late]); } catch { return null; } finally { clearTimeout(t); }
   }
 
   /** A PRESENT handed over as a proof: signed by the node it names, for a round this seat holds whose seating closes in `w`. */
@@ -650,8 +963,10 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     // TWO CERTIFICATES OF ONE SLOT: the one more members signed is kept - both stand, and presence is any listing, so the bigger one is
     // the one that lists more (a node a smaller one missed is in no danger from it: the checker of a claim reads the claim's own)
     if (held) {
+      // ...and one a claim can carry is never given up for one no claim can (kanban #6592)
       const was = provenProof(held, { roundId: c.roundId, role, d, verify });
-      if (was.ok && was.seating.seated.length >= got.seating.seated.length) return { ok: true, held: true };
+      const fits = certFitsClaim(held);
+      if (was.ok && (fits !== certFitsClaim(bytes) ? fits : was.seating.seated.length >= got.seating.seated.length)) return { ok: true, held: true };
     }
     db.prepare('INSERT OR REPLACE INTO hb_certs (round_id, slot, close_ms, cert) VALUES (?, ?, ?, ?)').run(c.roundId, c.slot, Number(d.closeMs), bytes);
     return { ok: true };
@@ -666,24 +981,36 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     // THE CAP (kanban #1291): with the chain census's entries, the claim leaves out at most 20 % of its bonded weight, oldest-missed first
     const weights = entries ? weightsOf(entries) : null;
     // only the duty postings' rounds are named as proofs (dutyOf); every certificate still keeps the nodes it lists in
-    // ONE READ OF THE WINDOW FOR BOTH (kanban #5163): the claim and the candidates were each read off a fresh presentsIn and seatingsIn -
-    // the same answers, nothing runs between them; read again below only after the other seats' proofs were taken
-    const seatings0 = seatingsIn(w), presents0 = presentsIn(w);
-    let claims = absentFrom({ seatings: seatings0, census, window: w, seen: presents0, dutyOf, weights });
+    // ONE READ OF THE WINDOW FOR BOTH (kanban #5163), in slices (kanban #6104); read again below only after the other seats' proofs were taken
+    // A PROOF WHOSE CERTIFICATE IS LONGER THAN A CLAIM CARRIES IS NO PROOF FOR A POSTING (kanban #6592): it is left aside and the claim made
+    // again from the rest, so that the claim this node makes is one keepClaim takes
+    const tooLong = new Set();
+    const claimOf = (r) => timed('absent claim', () => absentFrom({ seatings: [...r.seatings.values()].filter((s) => !tooLong.has(`${s.roundId}:${s.role}`)), census, window: w, seen: r.presents, dutyOf: (h) => r.duty.get(h) || null, weights }));
+    const first = await readWindow(w);
+    let claims = claimOf(first);
     // THE CANDIDATES: every node of the census this seat saw nowhere - the certificates it holds are only of seatings it was drawn for
-    const seen = seenFrom(presents0, seatings0);
+    const seen = seenFrom(first.presents, first.seatings.values());
     const unseen = [...new Set([...census].map((k) => String(k).toLowerCase()))].filter((n) => !seen.has(n));
     if (unseen.length && ask) {
       let got = null;
       try { got = await ask(unseen, w); } catch { got = null; }
-      for (const b of (got && got.presents) || []) { try { takeProof(b instanceof Uint8Array ? b : fromHex(b), w); } catch { /* not one */ } }
-      for (const b of (got && got.certs) || []) { try { takeCert(b instanceof Uint8Array ? b : fromHex(b)); } catch { /* not one */ } }
-      claims = absentFrom({ seatings: seatingsIn(w), census, window: w, seen: presentsIn(w), dutyOf, weights });
+      const take = function* () {
+        for (const b of (got && got.presents) || []) { try { takeProof(b instanceof Uint8Array ? b : fromHex(b), w); } catch { /* not one */ } yield STEP.taken; }
+        for (const b of (got && got.certs) || []) { try { takeCert(b instanceof Uint8Array ? b : fromHex(b)); } catch { /* not one */ } yield STEP.taken; }
+      };
+      await sliced('presence proofs taken', take());
+      claims = claimOf(await readWindow(w));
     }
-    const certs = {};
-    for (const c of claims) for (const p of c.proofs) {
-      const key = `${p.roundId}:${p.role}`;
-      if (!certs[key]) certs[key] = toHex(heldCert(fromHex(p.roundId), p.role));
+    let certs;
+    for (let again = true; again;) {
+      certs = {}; again = false;
+      for (const c of claims) for (const p of c.proofs) {
+        const key = `${p.roundId}:${p.role}`;
+        if (certs[key] || tooLong.has(key)) continue;
+        const cert = heldCert(fromHex(p.roundId), p.role);
+        if (certFitsClaim(cert)) certs[key] = toHex(cert); else { tooLong.add(key); again = true; }
+      }
+      if (again) { log(`[presence] ${tooLong.size} certificate(s) longer than a claim carries: not named as proof`); claims = claimOf(await readWindow(w)); }
     }
     if (claims.length) log(`[presence] ${claims.length} node(s) proven drawn and not present at ${ABSENCE_PROOF_SEATINGS} seatings of the 24 h and present at none: left out of the census, ${Object.keys(certs).length} certificate(s) attached`);
     return { claims, certs };
@@ -787,7 +1114,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     const certs = {};
     for (const [k, v] of Object.entries((claim && claim.certs) || {}).slice(0, 4096)) {
       const [rid, role] = String(k).toLowerCase().split(':');
-      if (!HEX64.test(rid || '') || !PROOF_ROLES.includes(role) || !/^([0-9a-f]{2})+$/.test(String(v)) || String(v).length > 200000) return { ok: false, why: 'certificates are by round id and role, hex' };
+      if (!HEX64.test(rid || '') || !PROOF_ROLES.includes(role) || !/^([0-9a-f]{2})+$/.test(String(v)) || String(v).length > CLAIM_CERT_HEX_MAX) return { ok: false, why: 'certificates are by round id and role, hex' };
       certs[`${rid}:${role}`] = String(v).toLowerCase();
     }
     // THE STALLED BESIDE THE ABSENT (§5A.3 "Stalled in its rounds", protocol 26, kanban #1052): the same path, its own proofs. Below 26 no claim carries the field
@@ -840,7 +1167,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   }
 
   /** A SEAT'S CHECK of a claim ({ claims, certs }): every proof (presence.js checkAbsenceProof), and nothing it holds against it. */
-  const check = (claim, { census, w }) => checkAbsenceProof(claim.claims, { census, window: w, verify, drawOf, dutyOf, seen: seenIn(w),
+  const check = (claim, { census, w, read = null }) => checkAbsenceProof(claim.claims, { census, window: w, verify, drawOf, dutyOf, seen: read ? seenFrom(read.presents, read.seatings.values()) : seenIn(w),
     certOf: (ridHex, role) => { const h = claim.certs && claim.certs[`${ridHex}:${role}`]; return h ? fromHex(h) : heldCert(fromHex(ridHex), role); } });
 
   /**
@@ -866,6 +1193,6 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     return out;
   }
 
-  return { seatingsIn, seenIn, presentsIn, proofsOf, certsOf, takeProof, takeCert, absentForPosting, claimFor, stoodClaimFor, claimsFor, stoodFor, standClaim, keepClaim, dropOffer, check, drawOf, dutyOf, dutyOfId, heldCert,
+  return { readWindow, windowNow, answerFor, answerWithin, longSteps, seatingsIn, seenIn, presentsIn, proofsOf, certsOf, takeProof, takeCert, absentForPosting, claimFor, stoodClaimFor, claimsFor, stoodFor, standClaim, keepClaim, dropOffer, check, drawOf, dutyOf, dutyOfId, heldCert,
     publicationProofOf, primaryProofOf, creatorSignatureOf, roundsToReturn, claimsHeld, manifestHexOf, takeManifest };
 }

@@ -7,9 +7,12 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import {
   slashHoldsOnRelease, slashHoldsOnReleaseTable, slashHoldsOnEscrowSpend, escrowTableSpend, encodeSlashEscrowOutputs, decodeSlashEscrowOutputs, slashEscrowOutputsId, encodeSlashPayoutTable, decodeSlashPayoutTable, slashPayoutTableId, buildSlashPayoutTable, slashDistribution,
-  encodeSlashProof, decodeSlashProof, affectedEntries, RELEASE_WITHOUT_PROOF, RELEASE_OFF_TABLE, joinReleaseSlashEvidence, splitReleaseSlashEvidence, encodeFraudProof,
+  encodeSlashProof, decodeSlashProof, affectedEntries, RELEASE_WITHOUT_PROOF, RELEASE_OFF_TABLE, joinReleaseSlashEvidence, splitReleaseSlashEvidence, encodeFraudProof, fraudProofHash,
 } from '../../arena-protocol/src/slash.js';
 import { createProofJudge } from '../src/proof-judge.js';
+import { coreForRound } from '../src/arbiter.js';
+import { replay } from '../src/replay.js';
+import { playedRound, accuse, SEED, HOSTED, BOND } from './forfeit-round.js';
 import { encodeRoundContract, decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
@@ -449,4 +452,19 @@ test('a release on bytes that do not check, and a release off its table, are jud
   const paysItsTable = signedRelease({ outputs: [commits(proofId, t2), ...pays] });
   const fine = joinReleaseSlashEvidence(encodeSlashProof(proofOf(paysItsTable, slashPayoutTableId(t2), { roundId: rid })), { release: paysItsTable, prevouts, table: encodeSlashPayoutTable(t2) });
   assert.match((await seatOn()(encodeFraudProof({ evidence: fine, contract: encoded }))).why, /pays exactly its table/);
+});
+
+// A FORFEIT'S PROOF MAY BE CLEARED AFTER THE RELEASE WAS SIGNED (kanban #6262): the panel is not judged on what it need not have known
+test('a release on a FORFEIT\'s proof that is cleared later slashes no panel member', async () => {
+  const w = playedRound(), nested = accuse(w, w.seats[0], w.player), id = fraudProofHash(nested), contract = contractOf(), rid = roundIdOf(contract);
+  const release = signedRelease({ outputs: [commits(id), ...pays] });
+  const complete = encodeFraudProof({ contract: encodeRoundContract(contract), evidence: joinReleaseSlashEvidence(encodeSlashProof(proofOf(release, id, { roundId: rid })), { release, prevouts, fraudProof: nested }) });
+  const committee = w.seats.map((s) => s.pubkey), entries = [{ pubkey: accused.key, txid: advert.bondTxid, vout: advert.bondVout, advert }, ...committee.map((pubkey) => ({ pubkey, ...BOND, advert: {} }))];
+  const said = (verdict) => seatOn({ committeeOf: () => ({ ok: true, committee }), censusOf: () => ({ ok: true, entries }), coreOf: (c, r) => coreForRound(c, r, HOSTED), beaconOf: () => ({ ok: true, hash: b32(1) }),
+    replayRunOf: () => async (form, e, o) => replay(form, e, { ...o, seedWord: SEED }), forfeitOf: async () => ({ verdict, why: 'as asked now' }) })(complete);
+  const cleared = await said(false);
+  assert.equal(cleared.verdict, undefined, cleared.why);
+  assert.match(cleared.why, /need not have been known then/);
+  assert.equal((await said(undefined)).verdict, undefined);
+  assert.equal((await said(true)).verdict, false, 'and a release on a proof that holds is no offence');
 });

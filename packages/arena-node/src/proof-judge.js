@@ -24,12 +24,19 @@ import { schnorr } from './schnorr.js';
 
 const verifyBip340 = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 
+// A series round's id does not hash its contract (kanban #7216): a judge that is given nothing to hold one against says nothing about it
+const noSeriesHere = async (contract) => (contract.seriesId ? { ok: undefined, why: 'this seat has no series to hold that contract against' } : { ok: true });
+
 /**
  * `committeeOf(contract, rid)` -> { ok, committee[] of keys } or { ok: false, why }, its signer nodes; `censusOf(contract, rid)` -> { ok, entries } or { ok: false, why }; `coreOf(contract, rid)` the round's core, or
  * null where this seat does not host it; `beaconOf(contract, rid, entry, eid)` -> { ok, hash } or { ok: false, why }; `replayRunOf(rid, eid, core)` this seat's replay in its worker pool; `auditSetOf(contract, rid)` { eligible, total } who could audit the round, or null; `vrf` the secp256k1 ECVRF; `manifestOf(contract)` the round's game's manifest, or null; `clientOf(fid hex)` -> { fees(), txid(build) } this seat's own client of a federation, or null; `panelsOf(contract, rid)` -> { ok, panelA, panelB } of keys or { ok: false, why }; `holdBlocksOf(contract)`; `abandoned(bytes, beforeHeight)` -> { verdict, why } this seat's word on an abandonment's proof (federation-records.js abandonedVerdict); `theft(bytes, beforeHeight)` the same on a theft's proof (theftVerdict, kanban #1093 part 2); `claimRead(input)` the stake-lock tool's arena-claim-read over a named claim's sessions (offline), or null where none runs here (kanban #1044 B1); `lostForfeitOf(contract, rid, eid)` -> { allowed: true | false | null, why } whether a forfeit of that entry is one the protocol allows, by this seat's own record (forfeit.js lostForfeitAllowed, kanban #1044 row (b)); `bodyOf(input, build)` its arena-body, a level-1 proof (a)'s correct body rebuilt offline from the same sessions (stake-lock-port.js readBody), or null where none runs here; `payeesOf(contract, rid)` -> { nodeKeys, donationKeys, reserveKeys } who the round may pay (named-claim-payees.js), or null; `entriesOf(rid)` the round's Entry Contracts this seat holds, or null.
+ * `runResultOf(contract, rid, entry id, run id)` -> the result of the round with that run id (arbiter.js resultOfRun), or null: which transcript an audited run was signed over.
+ * `forfeitOf({ contract, roundId, entry, entryId, accused, committee, sharedWorld })` -> { verdict, why } on a signer of FORFEIT whom a replay contradicts (forfeit-reason.js
+ * forfeitVerdict, kanban #6262), asked anew each time: a justification may come at any time before the slash is released.
+ * `contractIs(contract, rid)` -> { ok, why } whether that contract is the round's (round-contract.js check), ok undefined where this seat cannot say.
  * Answers `judge(bytes)` -> { verdict, why }, and `judge.read(bytes)`, the cheap part, with no replay: { ok, kind, bond: { txid, vout }, roundId, contract, floorHeight, nodePubkey } or { ok: false, why }.
  */
-export function createProofJudge({ committeeOf, censusOf, coreOf, coreFetch = async () => null, manifestFetch = async () => null, recordClientOf = async () => null, beaconOf, replayRunOf, auditSetOf = () => null, vrf = null, manifestOf = () => null, clientOf = async () => null, panelsOf = () => ({ ok: false, why: 'no panels here' }), holdBlocksOf = () => null, abandoned = async () => ({ verdict: undefined, why: 'this seat reads no federation records' }), theft = async () => ({ verdict: undefined, why: 'this seat audits no federation' }), bound = async () => ({ verdict: undefined, why: 'this seat reads no federation records' }), haltAbandoned = async () => ({ verdict: undefined, why: 'this seat reads no federation records' }), servedFile = async () => ({ verdict: undefined, why: 'this seat judges no SERVED_FOREIGN_FILE proofs' }), claimRead = async () => null, bodyOf = async () => null, lostForfeitOf = () => ({ allowed: null, why: 'this seat reads no forfeit record' }), payeesOf = async () => null, entriesOf = () => null, waiting = 32, kept = 256 }) {
+export function createProofJudge({ contractIs = noSeriesHere, runResultOf = async () => null, forfeitOf = async () => ({ verdict: undefined, why: 'this seat asks nobody why a seat signed FORFEIT' }), committeeOf, censusOf, coreOf, coreFetch = async () => null, manifestFetch = async () => null, recordClientOf = async () => null, beaconOf, replayRunOf, auditSetOf = () => null, vrf = null, manifestOf = () => null, clientOf = async () => null, panelsOf = () => ({ ok: false, why: 'no panels here' }), holdBlocksOf = () => null, abandoned = async () => ({ verdict: undefined, why: 'this seat reads no federation records' }), theft = async () => ({ verdict: undefined, why: 'this seat audits no federation' }), bound = async () => ({ verdict: undefined, why: 'this seat reads no federation records' }), haltAbandoned = async () => ({ verdict: undefined, why: 'this seat reads no federation records' }), servedFile = async () => ({ verdict: undefined, why: 'this seat judges no SERVED_FOREIGN_FILE proofs' }), claimRead = async () => null, bodyOf = async () => null, lostForfeitOf = () => ({ allowed: null, why: 'this seat reads no forfeit record' }), payeesOf = async () => null, entriesOf = () => null, waiting = 32, kept = 256 }) {
   /** Everything that needs no chain: the bytes read as a proof, and the contract in them is the round the proof names. */
   function read(bytes) {
     if (isAbandonedProof(bytes)) {
@@ -81,9 +88,20 @@ export function createProofJudge({ committeeOf, censusOf, coreOf, coreFetch = as
 
   const manifestFor = async (contract) => { const m = manifestOf(contract); if (m) return m; try { return (await manifestFetch(contract)) || null; } catch { return null; } };
   const clientFor = async (fid) => { const c = await clientOf(fid); if (c) return c; try { return (await recordClientOf(fid)) || null; } catch { return null; } };
+  /** Null where the proof's contract is the round's, else what the judge says at once. A proof that names no round (inside a release) is none of these kinds. */
+  async function ofItsRound(r) {
+    if (!r.contract) return { verdict: undefined, why: 'a proof that names no round is not judged here' };
+    const its = await contractIs(r.contract, r.roundId);
+    if (its.ok === undefined) return { verdict: undefined, why: its.why };
+    return its.ok ? null : { verdict: false, why: `the contract in that proof is not the round's: ${its.why}` };
+  }
   async function fresh(bytes, depth = 0) {
     const r = read(bytes);
     if (!r.ok) return { verdict: false, why: r.why };
+    // THE CONTRACT IS THE ROUND'S, WHOLE, BEFORE ANY KIND IS JUDGED ON IT (kanban #7216): `read` held it to the round's id, and a series round's id
+    // is H(series_id || index). Every kind below reads it - the score floor, the clocks, the slots, the core's config - or draws its committee on it
+    const its = await ofItsRound(r);
+    if (its) return its;
     const seats = committeeOf(r.contract, r.roundId);
     if (!seats.ok) return { verdict: undefined, why: `that round's committee cannot be read yet: ${seats.why}` };
     const census = censusOf(r.contract, r.roundId);
@@ -92,20 +110,26 @@ export function createProofJudge({ committeeOf, censusOf, coreOf, coreFetch = as
     // the advert with its bond as the census holds it: a bond transaction's own advert names its txid as zeros ("this transaction"), kanban #972
     const on = { committee: seats.committee, advert: e ? { ...e.advert, nodePubkey: e.pubkey, bondTxid: e.txid, bondVout: e.vout } : null, bondOutpoint: e ? { txid: e.txid, vout: e.vout } : null };
     const { evidence, bundle } = r.complete;
-    let held;
+    let held, forfeit = null;
+    const onForfeit = (x, inputs) => { if (x.slashed && x.accusedOutcome === 'FORFEIT') forfeit = { contract: r.contract, roundId: r.roundId, entry: inputs.entry, entryId: inputs.eid, accused: r.nodePubkey, committee: seats.committee,
+      sharedWorld: (inputs.core.world && inputs.core.world.sharedWorld) || [] }; };
     if (r.kind === 'double') held = judgeDoubleProof({ evidence, roundIdBytes: r.roundId, ...on });
     else if (r.kind === 'result' || r.kind === 'rerun') {
       const inputs = await replayInputs(r);
       if (inputs.verdict !== undefined || !inputs.entry) return inputs;
       const given = { evidence, bundle, entry: inputs.entry, entryId: inputs.eid, contract: r.contract, core: inputs.core, roundRandomness: inputs.roundRandomness, replayRun: inputs.replayRun, ...on };
       held = await (r.kind === 'rerun' ? judgeRerunProof(given) : judgeProof(given));
+      onForfeit(held, inputs);
     } else if (r.kind === 'audit') {
       const inputs = await replayInputs(r);
       if (inputs.verdict !== undefined || !inputs.entry) return inputs;
       if (toHex(inputs.eid) !== toHex(r.got.proof.entryId)) return { verdict: false, why: 'the entry in that proof is not the one it names' };
       const set = auditSetOf(r.contract, r.roundId);
       if (!set) return { verdict: undefined, why: 'this seat cannot read who could audit that round yet' };
-      held = await judgeAuditProof({ evidence, bundle, entry: inputs.entry, contract: r.contract, core: inputs.core, roundRandomness: inputs.roundRandomness, replayRun: inputs.replayRun, eligible: set.eligible, total: set.total, vrf, ...on });
+      held = await judgeAuditProof({ evidence, bundle, entry: inputs.entry, contract: r.contract, core: inputs.core, roundRandomness: inputs.roundRandomness, replayRun: inputs.replayRun, eligible: set.eligible, total: set.total, vrf,
+        resultOf: (id) => runResultOf(r.contract, r.roundId, inputs.eid, id), ...on });
+      if (held.slashed === undefined) return { verdict: undefined, why: held.why };
+      onForfeit(held, inputs);
     } else if (r.kind === 'table') {
       // ITS OWN CLIENT, ITS OWN FEE RULE AND ITS OWN HASH: no seat's word enters, and a seat with no client of a federation the table names cannot say
       const manifest = await manifestFor(r.contract);
@@ -141,7 +165,8 @@ export function createProofJudge({ committeeOf, censusOf, coreOf, coreFetch = as
         }
       }
       // LEVEL 2 (rulings #1138 2, #1140): who the round may pay, from this seat's own bytes, and the entries it holds of the round
-      const level2 = r.got.row === NAMED_ROW_PAYEE ? { payees: await payeesOf(r.contract, r.roundId), ownEntries: entriesOf(r.roundId) } : {};
+      // (row (a) at level 1 too, kanban #6225: what the FINALs do not decide of that transaction is read against the same payees)
+      const level2 = r.got.row === NAMED_ROW_PAYEE || r.got.row === NAMED_ROW_OFF_TABLE ? { payees: await payeesOf(r.contract, r.roundId), ownEntries: entriesOf(r.roundId) } : {};
       // ROW (b): this seat's own reading of whether that forfeit is one the protocol allows (forfeit.js lostForfeitAllowed) - an allowed one is false, never a slash
       if (r.got.row === NAMED_ROW_FORFEIT) { try { level2.forfeitAllowed = lostForfeitOf(r.contract, r.roundId, entryIdOf(r.got.entry)); } catch (e) { return { verdict: false, why: `the entry does not encode: ${e.message}` }; } }
       const named = await judgeNamedClaimProof({ evidence, roundIdBytes: r.roundId, contract: r.contract, manifest, claimRead, feesOf: (fid) => fees.get(fid) || null, ...level2,
@@ -155,7 +180,9 @@ export function createProofJudge({ committeeOf, censusOf, coreOf, coreFetch = as
       let proofChecks;
       if (r.got.fraudProof.length && !r.got.table.length) {
         if (depth > 0) return { verdict: undefined, why: 'a release on a proof against a release is not read further' };
-        const nested = await fresh(r.got.fraudProof, depth + 1);
+        let nested = await fresh(r.got.fraudProof, depth + 1);
+        // A JUSTIFICATION MAY COME AFTER THE RELEASE WAS SIGNED (kanban #6262): that a FORFEIT is cleared now does not say its signers knew it, so they are not judged on it
+        if (nested.forfeit) { const now = await settled(nested); nested = now.verdict === true ? now : { verdict: undefined, why: `a FORFEIT's proof, and what is known of it now need not have been known then: ${now.why}` }; }
         if (nested.verdict === undefined) return { verdict: undefined, why: `the proof that release committed to cannot be judged yet: ${nested.why}` };
         proofChecks = nested.verdict;
       }
@@ -167,7 +194,17 @@ export function createProofJudge({ committeeOf, censusOf, coreOf, coreFetch = as
       held = slashHoldsOnClient({ proof: r.got.proof, contract: r.contract, clients: manifest.clients || [], advert: on.advert, verify: verifyBip340 });
     } else return { verdict: undefined, why: 'this seat cannot judge that kind of proof yet' };
     // AND WHAT IT HELD: the offence, the player and the runs, which a release's table reads its losses from (slash-release-run.js)
-    return { verdict: !!held.slashed, why: held.why, ...(held.slashed ? { held } : {}) };
+    return { verdict: !!held.slashed, why: held.why, ...(held.slashed ? { held } : {}), ...(forfeit ? { forfeit } : {}) };
+  }
+
+  /** A replay's word on a signer of FORFEIT, held to the rules' own reasons for one (kanban #6262); every other verdict as it is. Outside the queue: it asks seats. */
+  const forfeits = new Map();              // `${round}:${entry}` -> what such a verdict was asked on, the last 256: whose justification this seat takes in
+  async function settled(got) {
+    if (!got.forfeit) return got;
+    const f = got.forfeit, key = `${toHex(f.roundId)}:${toHex(f.entryId)}`;
+    forfeits.delete(key); forfeits.set(key, f); if (forfeits.size > 256) forfeits.delete(forfeits.keys().next().value);
+    let v; try { v = await forfeitOf(f); } catch (e) { v = { verdict: undefined, why: e.message }; }
+    return v.verdict === true ? { verdict: true, why: `${got.why}; ${v.why}`, held: got.held } : { verdict: v.verdict, why: v.why };
   }
 
   const verdicts = new Map();
@@ -187,23 +224,29 @@ export function createProofJudge({ committeeOf, censusOf, coreOf, coreFetch = as
     // SERVED_FOREIGN_FILE (kanban #4894): the tuple, the release lists and this seat's census and version in force, kept nowhere (the window moves)
     if (isServedFileProof(bytes)) return servedFile(bytes);
     const id = toHex(fraudProofHash(bytes)), had = verdicts.get(id);
-    if (had) return had;
+    // the replay is kept, the FORFEIT's reasons are asked again; a justification, once seen, is kept too
+    const settle = async (got) => { if (!got.forfeit) return got; const v = await settled(got); if (v.verdict === false) verdicts.set(id, v); return v; };
+    if (had) return settle(had);
     if (judging.has(id)) return judging.get(id);
-    if (queued >= waiting) return { verdict: undefined, why: 'this seat has too many proofs to judge just now' };
-    queued += 1;
-    const turn = tail.then(() => verdicts.get(id) || fresh(bytes));
-    tail = turn.catch(() => null);
-    const answer = (async () => {
-      try {
-        const got = await turn;
-        if (got.verdict !== undefined) { verdicts.set(id, got); if (verdicts.size > kept) verdicts.delete(verdicts.keys().next().value); }
-        return got;
-      } catch (e) { return { verdict: undefined, why: e.message }; } finally { queued -= 1; judging.delete(id); }
-    })();
-    judging.set(id, answer);
-    return answer;
+    const keep = (got) => { if (got.verdict !== undefined) { verdicts.set(id, got); if (verdicts.size > kept) verdicts.delete(verdicts.keys().next().value); } return got; };
+    const enter = () => {
+      if (queued >= waiting) return { verdict: undefined, why: 'this seat has too many proofs to judge just now' };
+      queued += 1;
+      const turn = tail.then(() => verdicts.get(id) || fresh(bytes));
+      tail = turn.catch(() => null);
+      return turn.then(keep, (e) => ({ verdict: undefined, why: e.message })).finally(() => { queued -= 1; });
+    };
+    // THE SEATS ARE ASKED ABOUT A SERIES BEFORE THE QUEUE (kanban #7216): one proof is judged at a time, and one that names a series nobody knows held the
+    // others for the whole ask. What the ask found is kept, so the check in `fresh` costs nothing
+    const r = read(bytes), asks = r.ok && r.contract && r.contract.seriesId;
+    const answer = asks ? ofItsRound(r).then((its) => (its ? keep(its) : enter())).catch((e) => ({ verdict: undefined, why: e.message })) : enter();
+    if (typeof answer.then !== 'function') return answer;
+    const done = answer.then(settle).finally(() => judging.delete(id));
+    judging.set(id, done);
+    return done;
   }
   judge.queued = () => queued;
+  judge.forfeitAsked = (roundHex, entryHex) => forfeits.get(`${roundHex}:${entryHex}`) || null;
   judge.read = read;
   return judge;
 }

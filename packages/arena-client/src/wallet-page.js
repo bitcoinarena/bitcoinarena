@@ -19,7 +19,7 @@ import { rememberLogin, recallLogin, idbKv } from './remember-login.js';
 import { clientCommittee } from './committee.js';
 import { openPlayerWallet, walletDepositOffer, markSeedRecover, lookOwed, collectIntoPlayerWallet, withdrawCollected } from './page-lock.js';
 import { claimPocketsAfterSlash, claimWords } from './pocket-claims.js';
-import { inviteFederationId } from './federations.js';
+import { inviteFederationId, federationIsKnown } from './federations.js';
 import { parseConnection, payInvoice } from './nwc.js';
 
 const SELF = location.origin;
@@ -40,6 +40,8 @@ export function useFrameHooks({ openWallet, committeeOf } = {}) {
   hooks = { openWallet: typeof openWallet === 'function' ? openWallet : null, committeeOf: typeof committeeOf === 'function' ? committeeOf : null };
 }
 
+// WHICH FEDERATION THE WALLET FRAME OPENS WITH (kanban #7351): one on the reviewed list; a frame on this device (a devnet's) takes the one handed over
+const mayHoldMain = (invite) => { if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) return true; try { return federationIsKnown(inviteFederationId(invite)); } catch { return false; } };
 // THE MAIN WALLET: opened lazily from the seed in the federation the login page read (the lock client from this same trusted directory). The
 // frame's storage is its own per node (partitioned), so its first open of a seed in each is a recovery from the federation, never a fresh
 // join that would read 0 sat (kanban #4903's rule, here per partition).
@@ -51,6 +53,7 @@ function mainWalletOf(seedHex) {
     if (!invite) throw new Error('no federation to open the wallet in yet');
     const federationId = inviteFederationId(invite);
     if (!federationId) throw new Error('the federation handed over does not read');
+    if (!mayHoldMain(invite)) throw new Error('the federation handed over is not on this wallet\'s list');
     return { invite, federationId };
   };
   const open = () => {
@@ -88,7 +91,7 @@ function nwcOf(uri) {
 let server = null, keepWhy = null, sealed = null, login = null;
 const framePockets = (() => { try { return loadPockets(localStorage); } catch { return new Map(); } })();   // kanban #5087: outlives a refresh() and a reload
 function start({ seedHex, nwc, nodes, federation }, how) {
-  if (typeof federation === 'string' && /^fed1[0-9a-z]{20,}$/.test(federation)) { try { localStorage.setItem(INVITE_KEY, federation); } catch { /* this visit only */ } }
+  if (typeof federation === 'string' && /^fed1[0-9a-z]{20,}$/.test(federation) && mayHoldMain(federation)) { try { localStorage.setItem(INVITE_KEY, federation); } catch { /* this visit only */ } }
   const seed = fromHex(seedHex), secret = identitySecretFor(seed);
   const identity = { pubkey: pageCurve.pointX(secret), sign: (d) => pageCurve.signSchnorr(d, secret) };
   const endpoints = (nodes || []).map((n) => n.endpoint).filter(Boolean);

@@ -170,6 +170,17 @@ test('#3994 C3: a replacement needs a higher rev and the STORED auth or owner ke
   assert.equal(s.svc.put({ record: 'abcd' }, '203.0.113.5').status, 400);
 });
 
+test('a record that has no PIN yet is replaced and dropped by its owner key alone', async () => {
+  const s = server(), m = await makeRecord(s), owner = { signer: S.SIGNER_OWNER, secret: m.owner.secret };
+  const first = S.encodeSyncRecord({ ...m.rec, authPub: fill(32, 0) }, owner); assert.equal(s.svc.put({ record: toHex(first) }, '203.0.113.5').status, 201);
+  // a signature nobody made: R the neutral element, S zero, in the place of the last 64 bytes, signer 0
+  const none = new Uint8Array(64); none[0] = 1;
+  const other = await makeRecord(s, { pin: '999999', rev: 5, walletSeed: fill(32, 66) }), forged = new Uint8Array(other.bytes); forged.set(none, forged.length - 64);
+  assert.equal(s.svc.put({ record: toHex(forged) }, '198.51.100.1').status, 400);
+  const drop = new Uint8Array(S.encodeSyncForget({ id: m.id, atMs: s.nowRef.t }, { signer: S.SIGNER_AUTH, secret: other.auth.secret })); drop.set(none, drop.length - 64);
+  assert.equal(s.svc.forget({ forget: toHex(drop) }, '198.51.100.1').status, 400); assert.equal(s.svc.record(toHex(m.id)).body.rev, '1');
+  assert.equal(s.svc.put({ record: toHex(S.encodeSyncRecord({ ...m.rec, rev: 2 }, owner)) }, '203.0.113.5').status, 200); assert.equal(signIn(s.svc, s.oprf.publicKey, m.id, PIN).open.status, 200);
+});
 test('#3994 SYNC_FORGET by the auth key drops the record; by a stranger it is refused', async () => {
   const s = server();
   const m = await makeRecord(s);

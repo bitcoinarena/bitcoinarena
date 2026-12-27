@@ -245,6 +245,6 @@ test('row (a) level 2: a claim paying a key on no list slashes each named signer
   // no payees here, or the round not held: cannot say
   assert.equal(judge({ p: null }).slashed, undefined);
   assert.equal(judge({ own: null }).slashed, undefined);
-  // the payee set unread: unread, never against the seat
-  assert.equal(judge({ p: { ...payees, donationKeys: null } }).slashed, false);
+  // the payee set unread: unread, never against the seat - and no word for it either, so the proof is asked about again (kanban #6609)
+  assert.equal(judge({ p: { ...payees, donationKeys: null } }).slashed, undefined);
 });

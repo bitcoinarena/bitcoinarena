@@ -528,6 +528,12 @@ test('a signer node that never replayed the run hands over nothing', async () =>
     };
     const wid = entryId(entry);
     quiet.round.enter(entry);
+    // NO STAKE SEEN, NO SHARE : an entry with none has nothing to claim, so its share stays here
+    quiet.round.provenEquivocation = () => true;
+    assert.match(quiet.stakeSecrets.mayRelease(orid, wid).why, /seen no stake of that entry/);
+    assumeStakeSeen(quiet.round, entry);
+    assert.deepEqual(quiet.stakeSecrets.mayRelease(orid, wid), { ok: true, outcome: 'FORFEIT', proven: true }, 'the same with its stake seen is forfeit, as ever');
+    delete quiet.round.provenEquivocation;
 
     // EVERY OTHER SIGNER NODE SIGNED, and this one did not.
     const shape = decodePlayerResult(splitSignedResult(

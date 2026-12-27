@@ -10,10 +10,10 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { randomBytes } from 'node:crypto';
 import { openStore } from '../src/store.js';
 import { createFundingBook } from '../src/funding-book.js';
-import { createReservePayouts, PAYOUT } from '../src/reserve-payout.js';
+import { createReservePayouts, PAYOUT, PLAN_EXPIRY_BLOCKS, leaderboardAmounts, planIdOf, nonceOf, askDigestOf, commitmentListOf, recordDigestOf } from '../src/reserve-payout.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { trustedDealerSplit } from '../../arena-protocol/src/frost.js';
-import { evenGroupSecret } from '../../arena-protocol/src/frost-bip340.js';
+import { evenGroupSecret, aggregate340 } from '../../arena-protocol/src/frost-bip340.js';
 import { encodeLeaderboardPayout, leaderboardPayoutId, leaderboardPasses, leaderboardVotePeriod, LB_SCOPE } from '../../arena-protocol/src/leaderboard-payout.js';
 import { leaderboardWinners, leaderboardCap } from '../../arena-protocol/src/leaderboard-winners.js';
 import { fundingTally, FUNDING_SCHEDULES } from '../../arena-protocol/src/funding.js';
@@ -23,7 +23,7 @@ import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { DELIVERED, FAILED } from '../../arena-protocol/src/payout.js';
 import { collectZaps } from '../../arena-client/src/identity.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
-import { createWinnersBook, FREEZE_GRACE_MS } from '../src/leaderboard-freeze.js';
+import { createWinnersBook, winnersIdOf, FREEZE_GRACE_MS } from '../src/leaderboard-freeze.js';
 import { contractRound, answersOf, drawOf } from './signed-season-fixture.js';
 
 const verify = (s, m, k) => schnorr.verify(s, m, k);
@@ -156,7 +156,7 @@ function world({ reserves = [20000000n, 20000000n] } = {}) {
   const seats = [];
   const chain = { tip: null };
   for (let i = 0; i < 7; i++) {
-    const s = { inbox: [] };
+    const s = { inbox: [], down: false };
     // THE WINNERS (kanban #1153): each seat's winners book over the season's rounds as five seats of each round's draw signed them
     const db = openStore(':memory:');
     s.book = createWinnersBook({ db, paramsOf: async () => ({ ok: true, ...WIN, rounds: undefined }), collect: async () => answersOf(SIGNED),
@@ -169,13 +169,13 @@ function world({ reserves = [20000000n, 20000000n] } = {}) {
         state.kept.push({ seat: i, row: { outpoint: o, amountMsat: String(row.amountMsat), recipientPk: toHex(row.recipientPk), federationId: toHex(row.federationId), senderOnContract: !!row.senderOnContract, item: row.item } }); },
       broadcast: (rec) => { for (const o of seats) if (o !== s) o.inbox.push(rec); },
       guardians: () => new Map([[FED, { members: NODE_KEYS, key: KEY, needed: 5, signer: { id: i + 1, share: DEAL.shares[i].share },
-        peers: seats.filter((o) => o !== s).map((o) => ({ commit: (b) => o.api.commit(b), share: (b) => o.api.share(b), winners: async (id) => o.book.recordOf(id) })) }]]) });
+        peers: seats.filter((o) => o !== s).map((o) => ({ commit: async (b) => (o.down ? { ok: false, why: 'down' } : o.api.commit(b)), share: async (b) => (o.down ? { ok: false, why: 'down' } : o.api.share(b)), winners: async (id) => o.book.recordOf(id) })) }]]) });
     // ONE CHAIN (kanban #1159): every seat reads the height the last pass ran at, as a seat reads its tip
     { const pass = s.api.round; s.api.round = (o = {}) => { chain.tip = o.height; return pass(o); }; }
     seats.push(s);
   }
   const deliver = async () => { for (const s of seats) { while (s.inbox.length) await s.api.learn(s.inbox.shift()); } };
-  return { fed, seats, state, deliver, due };
+  return { fed, seats, state, deliver, due, port, reserveRows, chain };
 }
 
 test('the payout: from the payment height, once, the four winners paid in the federation from the reserves; every seat records it; the winner collects it as a zap', async () => {
@@ -220,4 +220,116 @@ test('over the 10 % cap the payout is SHORT for good: nothing is signed or paid'
   assert.equal(r.state, PAYOUT.SHORT);
   assert.match(r.why, /more than 10 % of the 20000 sat reserves/);
   assert.equal(w.fed.submits.length, 0);
+});
+
+// kanban #6328 (audit #6135): the rule of #4334 for a leaderboard payout too. Attempt 0 is signed and handed to nobody; whatever its holder does later, at most
+// one transaction of the payout lands. `share`: how many of the co-signers gave a share of attempt 0
+async function attemptZeroKept({ over, share = 5 }) {
+  const w = world({ reserves: [20000000n, 20000000n, 20000000n] }), from = NODE_KEYS[0], signAs = (d) => toHex(schnorr.sign(d, SECRET_OF.get(from)));
+  const ask = (a) => { const x = { ...a, from }; return { ...x, sig: signAs(askDigestOf(x)) }; };
+  w.chain.tip = 600;
+  const u = await w.seats[0].book.union(LB, []);
+  const winners = u.winners.map((x) => ({ player: x.player, payoutPk: x.payoutPk, msat: String(x.msat) })), refunds = [{ outpoint: w.reserveRows[over].outpoint, amountMsat: w.reserveRows[over].amountMsat }];
+  const plan = { kind: 'leaderboard', proposal: LB, federation: FED, reserveKey: toHex(KEY), amountSats: '3000', winners, rounds: u.pairs, winnersId: u.winnersId, refunds,
+    changeMsat: String(leaderboardAmounts({ inputs: refunds, winners, fees: FEES }).changeMsat), nonce: toHex(nonceOf(LB, 0)) };
+  const planId = planIdOf(plan), signers = w.seats.slice(0, 5), commitments = [], shares = [];
+  w.seats[5].down = w.seats[6].down = true;
+  for (const s of signers) { const r = await s.api.commit({ plan, kind: 'tx', ...ask({ ask: 'commit', kind: 'tx', planId, txid: null }) }); assert.equal(r.ok, true, r.why); commitments.push(r.commitment); }
+  const shareOf = (s) => s.api.share({ planId, kind: 'tx', commitments, ...ask({ ask: 'share', kind: 'tx', planId, list: commitmentListOf(commitments) }) });
+  for (const s of signers.slice(0, share)) { const r = await shareOf(s); assert.equal(r.ok, true, r.why); shares.push(r.share); }
+  const tx = { claimPk: KEY, claims: [], refunds: refunds.map((x) => ({ outpoint: { txid: fromHex(x.outpoint.split(':')[0]), outIdx: 0n }, amountMsat: BigInt(x.amountMsat) })), payouts: w.seats[0].api.payoutsOfRecord({ plan }), nonce: fromHex(plan.nonce) };
+  const signature = share === 5 ? aggregate340({ commitments, message: fromHex((await w.port.settle(tx)).message), groupPublicKey: KEY, shares, curve }).signature : null;
+  const rec = { ...w.seats[0].api.stateOf(LB), from };
+  for (const s of signers.slice(1)) await s.api.learn({ ...rec, sig: signAs(recordDigestOf(rec)) });
+  w.seats[0].down = true;
+  // the others go on: attempt 0 expires, the guardian on turn plans the next one
+  let expired = null;
+  for (let h = 601; h <= 640 && !w.fed.submits.length; h++) {
+    if (h === 600 + PLAN_EXPIRY_BLOCKS) w.seats[5].down = w.seats[6].down = false;
+    for (const s of w.seats.slice(1).filter((x) => !x.down)) {
+      await s.api.round({ height: h });
+      if (!expired && w.seats[1].api.stateOf(LB).state === PAYOUT.EXPIRED) expired = await shareOf(w.seats[1]);
+      for (const o of w.seats) while (o.inbox.length) { const r = o.inbox.shift(); if (!o.down) await o.api.learn(r); }
+    }
+  }
+  return { w, tx, signature, expired };
+}
+const paidTo = (w, who) => w.fed.submits.flatMap((x) => x.payouts).filter(([k]) => k === toHex(refundKeyOf(fromHex(who)))).reduce((t, [, m]) => t + m, 0n);
+
+test('#6328 a signed attempt handed to nobody: the later attempt spends its inputs, so the winners are paid once', async () => {
+  const { w, tx, signature } = await attemptZeroKept({ over: 2 });
+  assert.equal(w.fed.submits.length, 1, 'the later attempt was paid');
+  const late = await w.port.settle({ ...tx, signature });
+  assert.equal(late.accepted, false, 'the two transactions spend the same reserve output');
+  assert.deepEqual([w.fed.submits.length, paidTo(w, A)], [1, 1000000n]);
+  assert.equal(w.seats[1].api.stateOf(LB).plan.attempt, '1');
+});
+
+test('#6328 an attempt nobody gave a share of binds nothing: the later one pays from the oldest reserve output', async () => {
+  const { w } = await attemptZeroKept({ over: 2, share: 0 });
+  assert.deepEqual([w.fed.submits.length, paidTo(w, A)], [1, 1000000n]);
+  assert.deepEqual(w.seats[1].api.stateOf(LB).plan.refunds.map((x) => x.outpoint), [w.reserveRows[0].outpoint]);
+});
+
+// ---- 4. A HELD PLAN ASKED AGAIN (kanban #6588, #7008): what is signed is the kept plan's own list, whatever list the ask carries ----
+const asSeat0 = (a) => { const x = { ...a, from: NODE_KEYS[0] }; return { ...x, sig: toHex(schnorr.sign(askDigestOf(x), SECRET_OF.get(x.from))) }; };
+const askTx = (s, plan) => s.api.commit({ plan, kind: 'tx', ...asSeat0({ ask: 'commit', kind: 'tx', planId: planIdOf(plan), txid: null }) });
+// seat 0 opens the genuine plan at its co-signers on its turn and gets no shares: they hold it PLANNED
+async function heldPlan() {
+  const w = world();
+  const real = w.seats.slice(1).map((s) => ({ commit: s.api.commit, share: s.api.share }));
+  let plan = null;
+  w.seats.slice(1).forEach((s, i) => { s.api.commit = async (b) => { plan = b.plan; return real[i].commit(b); }; s.api.share = async () => ({ ok: false, why: 'no share' }); });
+  await w.seats[0].api.round({ height: 600 });
+  w.seats.slice(1).forEach((s, i) => Object.assign(s.api, real[i]));
+  const holders = w.seats.slice(1).filter((s) => (s.api.stateOf(LB) || {}).state === PAYOUT.PLANNED);
+  assert.ok(plan && holders.length >= 4, 'four co-signers hold the plan');
+  assert.equal(w.fed.submits.length, 0);
+  return { w, plan, holders };
+}
+const OTHER = toHex(schnorr.getPublicKey(new Uint8Array(32).fill(0x66)));
+
+test('#6588 a held leaderboard plan asked again with other winners is signed by no co-signer; the genuine plan then pays its winners', async () => {
+  const { w, plan, holders } = await heldPlan();
+  const winners = plan.winners.map((x) => ({ ...x, payoutPk: OTHER }));
+  const swapped = { ...plan, winners };
+  assert.equal(planIdOf(swapped), planIdOf(plan), 'the id names the list by winnersId only: the check is the co-signer\'s');
+  // asked of seat 0 and four holders, to a threshold signature if they give one
+  const got = [];
+  for (const s of [w.seats[0], ...holders.slice(0, 4)]) got.push({ s, r: await askTx(s, swapped) });
+  if (got.every((x) => x.r.ok)) {
+    const commitments = got.map((x) => x.r.commitment).sort((a, b) => a.id - b.id), shares = [];
+    for (const { s } of [...got].sort((a, b) => a.r.commitment.id - b.r.commitment.id)) {
+      const r = await s.api.share({ planId: planIdOf(plan), kind: 'tx', commitments, ...asSeat0({ ask: 'share', kind: 'tx', planId: planIdOf(plan), list: commitmentListOf(commitments) }) });
+      if (r.ok) shares.push(r.share);
+    }
+    const ask = { claimPk: KEY, claims: [], nonce: fromHex(plan.nonce),
+      refunds: plan.refunds.map((x) => { const [t, i] = x.outpoint.split(':'); return { outpoint: { txid: fromHex(t), outIdx: BigInt(i) }, amountMsat: BigInt(x.amountMsat) }; }),
+      payouts: [...winners.map((x) => ({ payoutPk: fromHex(x.payoutPk), msat: BigInt(x.msat) })), { payoutPk: fromHex(plan.reserveKey), msat: BigInt(plan.changeMsat) }] };
+    const { message } = await w.port.settle(ask);
+    await w.port.settle({ ...ask, signature: aggregate340({ commitments, message: fromHex(message), groupPublicKey: KEY, shares, curve }).signature });
+  }
+  assert.deepEqual(w.fed.submits, [], 'nothing was paid');
+  for (const { r } of got) { assert.equal(r.ok, false); assert.match(r.why, /not the one kept here under its id/); }
+  // with the id of its own list it is another plan of the same payout
+  const renamed = { ...swapped, winnersId: winnersIdOf(LB, winners, plan.rounds) };
+  assert.notEqual(planIdOf(renamed), planIdOf(plan));
+  for (const s of holders) assert.match((await askTx(s, renamed)).why, /no second plan/);
+  // THE HONEST WAY ON: the same plan asked again is signed, and pays the four winners once
+  assert.equal((await askTx(holders[0], plan)).ok, true);
+  const r = (await w.seats[0].api.round({ height: 601 })).find((x) => x.id === LB);
+  assert.deepEqual([r.ok, r.state], [true, PAYOUT.PAID], r.why);
+  assert.equal(w.fed.submits.length, 1);
+  assert.deepEqual(w.fed.submits[0].payouts.slice(0, 4), plan.winners.map((x) => [x.payoutPk, BigInt(x.msat)]));
+  assert.ok(!w.fed.submits[0].payouts.some(([k]) => k === OTHER));
+});
+
+test('#6588 a first ask whose winners are not its winners id\'s opens no plan', async () => {
+  const { plan } = await heldPlan();
+  const s = world().seats[1];
+  await s.api.round({ height: 600 });   // it reads the height; not its turn
+  const r = await askTx(s, { ...plan, winners: plan.winners.map((x) => ({ ...x, payoutPk: OTHER })) });
+  assert.equal(r.ok, false); assert.match(r.why, /winners id is not its winners/);
+  assert.equal(s.api.stateOf(LB), null, 'nothing kept');
+  assert.equal((await askTx(s, plan)).ok, true, 'the genuine plan opens');
 });

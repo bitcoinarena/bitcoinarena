@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import * as arbiter from '../src/arbiter.js';
+import { inItsTurn, onePlace } from '../src/slash-turn.js';
 import { auditRunFetch } from '../src/round-auditor.js';
 import { runId } from '../src/verdict.js';
 import { encodeEntryContract, decodeEntryContract, entryId, entryFederation } from '../../arena-protocol/src/contracts.js';
@@ -64,16 +65,22 @@ const HELD = {
 
 const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
 const cut = src.slice(src.indexOf('  const roundSeatKeys = ('), src.indexOf('  // A FEDERATION WHOSE GUARDIAN SEATS STAND HAS A RESERVE KEY'));
+/** inItsTurn with places of its own, for an asker at the door that asks again once its round's turn has ended; the pass (no `asked`) waits for it anyway. */
+const toTheAnswer = () => {
+  const at = onePlace(), ended = new Map();
+  const take = (round, job, work) => { const end = Promise.withResolvers(); ended.set(round, end.promise); at.take(round, job, (reading) => Promise.resolve(reading).then(work).finally(() => setImmediate(end.resolve))); };
+  return async (round, asked, work) => { for (;;) { const got = await inItsTurn(round, asked, work, { ...at, take }); if (!/has its place/.test(got?.why)) return got; await ended.get(round); } };
+};
 /** One signer's slashLossesFor. `answer(i)` what drawn node i sends (null: no answer); nodes 7 and 8 are the reserves; `stored(outpoint)` a stake lock its federation still holds. */
-const signer = (answer, { drawn = { game: range(9), settlement: range(9) }, round = contract, stored = () => false, tip = null, capAt = null, spy = {} } = {}) => {
+const signer = (answer, { drawn = { game: range(9), settlement: range(9) }, round = contract, stored = () => false, tip = null, capAt = null, spy = {}, turn = toTheAnswer(), pad = 0 } = {}) => {
   const urls = new Map(nodeHex.map((k, i) => [k, `http://node${i}`]));
   let also = null;
-  const env = { ...arbiter, entriesAsRead, settledEntries: (x) => (spy.read = arbiter.settledEntries(x)), slashLosses: (x) => { spy.asked = x; return arbiter.slashLosses(x); }, toHex, fromHex, auditRunFetch, slotsForRole, decodeEntryContract, decodePlayerResult, splitSignedResult, entryFederation, withGoneStakes, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY, AUDIT_CONTRADICTED, refundKeyOf,
+  const env = { ...arbiter, inItsTurn: turn, entriesAsRead, settledEntries: (x) => (spy.read = arbiter.settledEntries(x)), slashLosses: (x) => { spy.asked = x; return arbiter.slashLosses(x); }, toHex, fromHex, auditRunFetch, slotsForRole, decodeEntryContract, decodePlayerResult, splitSignedResult, entryFederation, withGoneStakes, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY, AUDIT_CONTRADICTED, refundKeyOf,
     runIdOf: runId, CLAIM_ACTION: CLAIM, urlOfKey: urls, urlOfSeat: (k) => urls.get(k), hosted: new Map(), console: { log: () => {} },
     roster: { committeeFor: (rid, role) => ({ ok: true, drawn: drawn[role].map((i) => ({ pubkey: nodes[i] })), committee: drawn[role].slice(0, 7).map((i) => ({ pubkey: nodes[i] })) }) },
     round: { pubkey: b32(77), get: () => null }, auditEntries: () => [], windowsOf: () => ({ finalAfterMs: FINAL_AFTER }), payoutRuleOfRound: () => ({ ok: true, payoutShares: null }),
     lockActionsOf: lockActions, settlements: { portForFederation: async () => ({ arenaStatus: async (o) => (stored(o) ? { stored: { blocksLeft: 100 } } : {}) }) },
-    fetch: async (u) => { const said = answer(Number(/node(\d+)/.exec(u)[1])); return said ? new Response(JSON.stringify({ entries: said.length && also ? [...said, also] : said })) : new Response('', { status: 503 }); } };
+    fetch: async (u) => { const said = answer(Number(/node(\d+)/.exec(u)[1])); return said ? new Response(JSON.stringify({ entries: said.length && also ? [...said, also] : said, ...(pad && u.startsWith('http://node6/') ? { pad: 'x'.repeat(pad) } : {}) })) : new Response('', { status: 503 }); } };
   const { slashLossesFor: lossesFor, slashLossesOver: over } = new Function(...Object.keys(env), `${cut}\nreturn { slashLossesFor, slashLossesOver };`)(...Object.values(env));
   spy.over = over;
   return async (held) => {
@@ -278,6 +285,27 @@ test('made-up entries that cancel an honest entry few seats hold do not hide it:
     const claimed = await signer((i) => (i < 2 ? [...rows, mine] : i === 6 ? [row(entry(6, 750n, 99)), ...rows] : i > 6 ? [] : rows))(held);
     assert.match(claimed.why || '', /few of the round's seats list/);
   }
+});
+
+test('kanban #7530: the losses of a long round are read at every ask of the pass, before the cap too: once the third player\'s run is in, the next ask owes the winner and no longer the other two', async () => {
+  const lost = settledRow(LOST, 0), early = [...ROWS.slice(0, 2), { ...ROWS[2], results: [], finals: [] }, lost];
+  let shown = early;
+  const at = onePlace();
+  const one = signer((i) => (i >= 7 ? [] : shown), { tip: 401, capAt: 418, pad: 7 * 1048576, turn: (rid, asked, work) => inItsTurn(rid, asked, work, at) });
+  const ask = async () => (await one({ ...HELD[FORFEIT_OF_LOST_ENTRY], also: null })).losses.map(([k, v]) => [k.slice(0, 2), v]);
+  assert.deepEqual(await ask(), [['01', '500000'], ['02', '500000']], 'the third player\'s run is not in: the forfeited stake is owed to the other two');
+  shown = [...ROWS, lost];
+  assert.deepEqual([await ask(), at.has(toHex(ROUND))], [[['03', '1000000']], false], 'the same ask a moment later: it is the winner who is owed');
+});
+
+test('kanban #7530: from the cap on too: a seat that was silent held the fifth FINAL, and the next ask of the pass owes the player', async () => {
+  let back = false;
+  const at = onePlace(), four = ROWS.map((r) => ({ ...r, finals: r.finals.slice(0, 4) }));
+  const one = signer((i) => (i >= 7 ? [] : i === 5 ? (back ? ROWS : null) : four), { tip: 418, capAt: 418, pad: 7 * 1048576, turn: (rid, asked, work) => inItsTurn(rid, asked, work, at) });
+  const ask = async () => (await one(HELD[REPLAY_CONTRADICTS])).losses.map(([k, v]) => [k.slice(0, 2), v]);
+  assert.deepEqual(await ask(), [], 'four seats signed FINAL: the false run has cost nobody yet');
+  back = true;
+  assert.deepEqual(await ask(), [['01', '1000000']]);
 });
 
 test('two signers, one shown the made-up entries and one the honest one: no two tables', async () => {
@@ -532,7 +560,7 @@ const tool = async (answer, held, { round, handled = {}, bondSats, payoutShares 
   const env = { ...arbiter, toHex, fromHex, decodeEntryContract, entryIdOf: entryId, runId, decodePlayerResult, splitSignedResult, checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf, parseRoutes, routed,
     decodeFraudProof: () => ({ evidence: null, contract: null, entry: new Uint8Array(0), bundle: null }), fraudProofHash: () => b32(1), decodeRoundContract: () => ({ ...round, censusRoot: b32(4) }), roundIdOf: () => ROUND,
     readEvidence: () => ({ kind: audit ? 'audit' : held.offence === TWO_RESULTS ? 'double' : 'result', proof: { nodePubkey: nodes[accused], roundId: ROUND, entryId: held.proof?.entryId || b32(2), playerPubkey: held.playerPubkey } }),
-    seats: ['http://configured'], network: 'regtest', env: {}, fetch: null, verifySig: () => false, peerEndpointRefusal: () => null, LOOKBACK: 1, cache: null, keep: () => {}, state: { handled, intents: {} },
+    seats: ['http://configured'], network: 'regtest', env: {}, fetch: null, verifySig: () => false, peerEndpointRefusal: () => null, contractCheck: { check: async () => ({ ok: true }) }, LOOKBACK: 1, cache: null, keep: () => {}, state: { handled, intents: {} },
     get: async (url) => (url.endsWith('/address-announcements') ? { announcements: [] } : new Uint8Array(1)),
     auditRunFetch: () => async (url) => { const said = answer(Number(/node(\d)/.exec(url)[1])); if (!said) throw new Error('no answer'); return { ok: true, json: async () => ({ entries: said }) }; },
     censusAt: async () => ({ ok: true, root: b32(4), entries: census, tip: 10, view: { blocks: [], firstHeight: 0 } }), blocksOver: async () => ({ blocks: [], firstHeight: 0 }), headersFrom: async () => ({ headers: [], firstHeight: 0 }), MAX_HEADERS: 1,

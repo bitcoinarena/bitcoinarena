@@ -57,7 +57,10 @@ export async function lookAtMembers({ roundId, roundHex, peers, slots, needed, p
     if (held.has(e)) { members++; continue; }
     const from = peers.filter((_, i) => views[i] && views[i].has(e));
     const got = await take(roundId, e, from, { certified: !!(certified && certified.has(e)) });
-    if (got.ok) { took.push(e); members++; } else waits.push(`${e.slice(0, 16)}: ${got.why}`);
+    // AND WITH THE CERTIFICATE STANDING, ONLY WHAT IT NAMES IS WAITED FOR (kanban #6703): the round's sides are cut from the certified set alone
+    // (lock-set.js certifiedSeats), so an entry outside it changes nothing this seat signs. It is still taken where it can be; where it cannot (its
+    // handout does not open for this seat), the seat signs without it.
+    if (got.ok) { took.push(e); members++; } else if (!certified || certified.has(e)) waits.push(`${e.slice(0, 16)}: ${got.why}`);
   }
   // NOTHING IN SIGHT, AND SEATS ENOUGH SAID SO: an entry no seat that answered holds is lacked by all of them
   if (!waits.length && held.size && members < players && answered.length + 1 <= room) waits.push(`only ${answered.length + 1} of ${slots} seats answered`);

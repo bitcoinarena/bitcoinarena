@@ -28,7 +28,7 @@ test('wf1489-sm1-federation-1: a reissue asked before the halt is finished after
       ecashSent: async () => ({ found: false }) },
   };
   const listed = new Set();
-  const x = ex.createEcashExchange({ db, portOf: async (f) => ports[f] || null, halted: (f) => (listed.has(f) ? { height: 1000 } : null) });
+  const x = ex.createEcashExchange({ trusted: () => true, db, portOf: async (f) => ports[f] || null, halted: (f) => (listed.has(f) ? { height: 1000 } : null) });
   const first = await x.exchange({ from: A, to: B, ecash: NOTES, amountMsat: '100000' });
   assert.equal(first.ok, false); assert.equal(first.status, 503, 'the receive answer was lost');
   const row = db.prepare('SELECT state, receive_asked FROM ecash_exchanges').get();
@@ -52,7 +52,7 @@ test('wf1489-sm1-federation-1 (kanban #1579): an asked reissue that never reache
     [B]: { ecashBalance: async () => holdsB, ecashSend: async (m) => { holdsB -= m; return { ecash: 'fedimintb-1', msat: m }; }, ecashSent: async () => ({ found: false }) },
   };
   const listed = new Set();
-  const x = ex.createEcashExchange({ db, portOf: async (f) => ports[f] || null, halted: (f) => (listed.has(f) ? { height: 1000 } : null) });
+  const x = ex.createEcashExchange({ trusted: () => true, db, portOf: async (f) => ports[f] || null, halted: (f) => (listed.has(f) ? { height: 1000 } : null) });
   assert.equal((await x.exchange({ from: A, to: B, ecash: NOTES, amountMsat: '100000' })).status, 503);
   listed.add(A);
   const again = await x.exchange({ from: A, to: B, ecash: NOTES, amountMsat: '100000' });

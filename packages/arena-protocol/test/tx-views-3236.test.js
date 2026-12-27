@@ -68,7 +68,7 @@ test('#3236 a parse equals the copying parse, field by field', () => {
     got.outputs.forEach((o, i) => { assert.equal(o.value, was.outputs[i].value); assert.equal(toHex(o.script), toHex(was.outputs[i].script)); });
     assert.deepEqual(got.witnesses.map((s) => s.map(toHex)), was.witnesses.map((s) => s.map(toHex)));
     assert.deepEqual(commitmentsOf(got).map(toHex), commitmentsOf(was).map(toHex));
-    assert.deepEqual(witnessRunsOf(got).map(toHex), witnessRunsOf(was).map(toHex));
+    assert.deepEqual([...witnessRunsOf(got)].map(toHex), [...witnessRunsOf(was)].map(toHex));
   }
 });
 

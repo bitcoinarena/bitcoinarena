@@ -46,8 +46,8 @@ test('the prune deletes only the rounds whose window ended, from ticks, batches 
 // any row in a table outside that set, an entry or an equivocation proof alike - and a future one stay; passes go in batches.
 test('unused rounds past their time go with every committee and seating row; used and future rounds stay; batches resume', async () => {
   const { pruneUnusedRounds, unusedRoundGoesAt, usedMarkerTables, COMMITTEE_TABLES } = await import('../src/transcript-prune.js');
-  assert.equal(unusedRoundGoesAt({ objectionWindowMs: 600000n, rules: { claimWindowDays: 1 } }, 1000), 1000 + 600000 + DAY_MS);
-  assert.equal(unusedRoundGoesAt({ objectionWindowMs: 600000n }, 1000), 1000 + 600000 + DAY_MS, 'no claim window named: a day');
+  assert.equal(unusedRoundGoesAt({ objectionWindowMs: 600000n, rules: { claimWindowDays: 5 } }, 1000), 1000 + 600000 + 5 * DAY_MS);
+  assert.equal(unusedRoundGoesAt({ objectionWindowMs: 600000n }, 1000), 1000 + 600000 + 3 * DAY_MS, 'no claim window named: as long as a census claim can name it (kanban #6563)');
   const db = openStore(':memory:');
   db.exec(`CREATE TABLE IF NOT EXISTS seat_presents (round_id BLOB, role TEXT, node TEXT, bytes BLOB);
     CREATE TABLE IF NOT EXISTS seat_sigs (round_id BLOB, role TEXT, seating TEXT, node TEXT, signature BLOB);
@@ -60,8 +60,8 @@ test('unused rounds past their time go with every committee and seating row; use
     CREATE TABLE IF NOT EXISTS seat_signed_at (round_id BLOB, role TEXT, at INTEGER);
     CREATE TABLE IF NOT EXISTS seat_reseats (round_id BLOB, role TEXT, anchor TEXT, idx INTEGER);`);   // kanban #4192
   // kanban #4931, #5099: the seating, heartbeat and presence bookkeeping tables and the seating attempts are committee tables too (made by
-  // their own modules, not openStore)
-  for (const t of ['seat_seen', 'seat_switched', 'seat_moved', 'seat_lower_stands', 'seat_copies', 'hb_beats', 'hb_heard', 'hb_certs', 'presence_certs', 'seat_attempts'])
+  // their own modules, not openStore); so are the seat's probes, its stall stages and the PRESENTs handed over (kanban #6563, #6809)
+  for (const t of ['seat_seen', 'seat_switched', 'seat_moved', 'seat_lower_stands', 'seat_copies', 'hb_beats', 'hb_heard', 'hb_certs', 'presence_certs', 'seat_attempts', 'hosting_probes', 'stall_noted', 'presence_proofs'])
     db.exec(`CREATE TABLE IF NOT EXISTS ${t} (round_id BLOB)`);
   assert.ok(!usedMarkerTables(db).some((t) => COMMITTEE_TABLES.includes(t)), 'the committee set never marks a round used');
   assert.ok(usedMarkerTables(db).includes('entries') && usedMarkerTables(db).includes('seat_equivocations'));

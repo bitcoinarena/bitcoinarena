@@ -27,7 +27,7 @@ import {
   bondInternalKey, bondOutputKeyMatches, bondMaturityOf, bond3OutputKeyMatches, BOND_TEMPLATE_V3,
 } from './bond-script.js';
 import {
-  hash256, parseTransaction, commitmentsOf, witnessRunsOf,
+  hash256, parseTransaction, parseTransactionKept, commitmentsOf, committedIds, witnessRunsOf,
 } from './tx.js';
 import { fromHex } from './hash.js';
 import { bytesEqual } from './bytes.js';
@@ -267,11 +267,15 @@ export function mostWork(sources) {
  * side each step of the branch goes on - the low bit first. That is Bitcoin's
  * encoding, not a choice made here.
  */
+// a block's merkle tree has fewer levels than this: each doubles its transactions, and a block of 4,000,000 bytes holds fewer than 2^17
+export const MERKLE_STEPS_MOST = 32;
 export function merkleRootFromProof(txid, branch, position) {
   if (!(txid instanceof Uint8Array) || txid.length !== 32)
     throw new Error('a txid is 32 bytes in hashing order');
   if (!Number.isInteger(position) || position < 0)
     throw new Error('a position is a non-negative whole number');
+  if (branch.length > MERKLE_STEPS_MOST)
+    throw new Error(`a merkle branch has at most ${MERKLE_STEPS_MOST} steps`);
 
   let node = txid.slice();
   let index = position;
@@ -293,15 +297,13 @@ export function merkleRootFromProof(txid, branch, position) {
  * `merkleRootFromProof` and check it against a header it agreed on. Bitcoin's
  * tree: an odd level pairs its last hash with itself.
  */
-export function merkleBranchOf(txids, position) {
-  if (!Number.isInteger(position) || position < 0 || position >= txids.length)
-    throw new Error(`no transaction at position ${position} of ${txids.length}`);
-  const branch = [];
+export const merkleBranchOf = (txids, position) => merkleBranchesOf(txids)(position);
+/** The same for several positions of one block: its tree is built once. Answers a function of the position. */
+export function merkleBranchesOf(txids) {
+  const levels = [];
   let level = txids.map((t) => t.slice());
-  let index = position;
   while (level.length > 1) {
-    const sibling = index ^ 1;
-    branch.push((level[sibling] || level[index]).slice());
+    levels.push(level);
     const next = [];
     for (let i = 0; i < level.length; i += 2) {
       const pair = new Uint8Array(64);
@@ -309,9 +311,12 @@ export function merkleBranchOf(txids, position) {
       next.push(hash256(pair));
     }
     level = next;
-    index >>= 1;
   }
-  return branch;
+  return (position) => {
+    if (!Number.isInteger(position) || position < 0 || position >= txids.length)
+      throw new Error(`no transaction at position ${position} of ${txids.length}`);
+    return levels.map((l, k) => { const index = position >> k; return (l[index ^ 1] || l[index]).slice(); });
+  };
 }
 
 /**
@@ -532,7 +537,7 @@ export function acceptAdvert({
   transaction, signedAdvert, header, branch, position, bond, network,
 }) {
   let tx;
-  try { tx = parseTransaction(transaction); }
+  try { tx = parseTransactionKept(transaction); }   // asked for each header of a chain with the same bytes (directory.js reach)
   catch (e) { return { ok: false, why: `that is not a transaction: ${e.message}` }; }
 
   if (!provesTransaction(header, tx.txid, branch, position))
@@ -546,18 +551,17 @@ export function acceptAdvert({
   // order decides nothing, since a body is taken only if an output commits to
   // it, and a transaction that committed to two of them would be one operator
   // advertising twice rather than an ambiguity to resolve here.
-  const offered = [];
+  const offered = [], committed = committedIds(commitments);
   const read = (bytes) => {
     try {
-      const { body, signature } = splitSignedAdvert(bytes);
-      offered.push({ advert: decodeAdvert(body), signature });
+      const { body, signature } = splitSignedAdvert(bytes), advert = decodeAdvert(body);
+      if (committed(advertId(advert))) offered.push({ advert, signature });
     } catch { /* not a signed body; most witness items are not */ }
   };
-  for (const item of witnessRunsOf(tx)) read(item);
+  for (const item of witnessRunsOf(tx)) { read(item); if (offered.length) break; }   // the first is the one taken
   if (signedAdvert) read(signedAdvert);
 
-  const taken = offered.find((o) =>
-    commitments.some((c) => sameBytes(c, advertId(o.advert))));
+  const taken = offered[0];
   if (!taken)
     return { ok: false, why: 'the bond output commits to a different advertisement' };
 

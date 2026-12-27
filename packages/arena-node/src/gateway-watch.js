@@ -9,7 +9,7 @@
 // ROUTED VOLUME (gateway-volume.js): `incoming(from)` streams the federation's LNv2 incoming contracts after a stream index; each one is
 // credited to the gateway whose module key (its routing_info's module_public_key) funded it, in the epoch of the probe that first
 // saw it. The first probe only takes the index (history before the watch is not credited to any epoch). Outgoing is not counted.
-import { checkGatewayClaim, pegInOutpointsOf, pegInItem, pegInAgeStands, checkGatewayLnProof } from '../../arena-protocol/src/gateway-claim.js';
+import { checkGatewayClaim, bareGatewayClaim, pegInOutpointsOf, pegInItem, pegInAgeStands, checkGatewayLnProof } from '../../arena-protocol/src/gateway-claim.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { seatingRulesActive } from '../../arena-protocol/src/gateway-seating.js';
 import { seatingRulesEpochOf, pegInMaxAgeOf } from '../../arena-protocol/src/constants.js';
@@ -139,7 +139,7 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
       if (current !== fid) return;          // the federation changed while this was read (kanban #2290)
       for (const [e, rows] of Object.entries(got)) {
         const m = new Map();
-        for (const [node, r] of Object.entries(rows || {})) if (r && r.claim && checkGatewayClaim(r.claim, verify).ok && r.claim.node === node && r.claim.federationId === fid) m.set(node, { probes: Number(r.probes) || 0, up: Number(r.up) || 0, claim: r.claim, ...(r.modulePk ? { modulePk: r.modulePk } : {}), ...(r.fees ? { fees: r.fees } : {}) });
+        for (const [node, x] of Object.entries(rows || {})) { const r = x && x.claim ? { ...x, claim: bareGatewayClaim(x.claim, { beside: true }) } : null; if (r && r.claim && checkGatewayClaim(r.claim, verify).ok && r.claim.node === node && r.claim.federationId === fid) m.set(node, { probes: Number(r.probes) || 0, up: Number(r.up) || 0, claim: r.claim, ...(r.modulePk ? { modulePk: r.modulePk } : {}), ...(r.fees ? { fees: r.fees } : {}) }); }
         if (m.size && !epochs.has(Number(e))) epochs.set(Number(e), m);
       }
     } catch { /* none kept */ }
@@ -188,7 +188,7 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
       try {
         // its claim FOR THIS FEDERATION (kanban #552: a seat may stand for a gateway in each federation it guards; an older seat answers its one)
         const r = await fetcher(`${baseOf(ep)}/gateway-claim?federation=${fid}`, { signal: AbortSignal.timeout(timeoutMs) });
-        if (r.status === 200) { const c = await r.json(); if (checkGatewayClaim(c, verify).ok && c.node === node && c.federationId === fid) claim = c; }
+        if (r.status === 200) { const c = bareGatewayClaim(await r.json(), { beside: true }); if (checkGatewayClaim(c, verify).ok && c.node === node && c.federationId === fid) claim = c; }
       } catch { claim = null; }
       if (!claim) continue;                 // no claim: this node does not stand
       // UNDER 42, A CLAIM THAT DOES NOT PROVE ITS GATEWAY COUNTS FOR NOTHING (kanban #3739, #5109)
