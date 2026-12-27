@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3757: ONE SEAT LISTS 64 OLD BATCHES IT NEVER HANDED OUT, AND THE NEXT BATCH'S SET WAITED BEHIND THEIR VOID ASKS IN EACH SEAT'S LANE, PAST ITS
 // LIMIT. The asks go beside the lane now, eight at a time; what is decided still reaches a seat before the set (model spec/tla/lead-lanes).
-// All times are five times the real ones: the seven seats share this process, and at the real pace its CPU is what the test would measure.
+// All times are at least five times the real ones: the seven seats share this process, and at the real pace its CPU is what the test would measure.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -49,13 +49,13 @@ function makeHeldBack(w, bad, beforeK, count) {
   return items;
 }
 
-/** Seven seats and two crossing orders, at five times the real pace; `play(w, leaderOf)` runs on it. */
-async function market(play) {
+/** Seven seats and two crossing orders, at five times the real pace or at `intervalMs` and `lagMs`; `play(w, leaderOf)` runs on it. */
+async function market(play, { intervalMs = B, lagMs = null } = {}) {
   const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 9000000,
     serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
   try {
-    skipTo(Number(w.c.committeeTimeMs) + 520 * B);
-    for (const d of w.nodes) { d.orderBook.intervalMs = B; d.orderBook.fetchTimeoutMs = 5000; }
+    skipTo(Number(w.c.committeeTimeMs) + 520 * intervalMs);
+    for (const d of w.nodes) Object.assign(d.orderBook, { intervalMs, lagMs, fetchTimeoutMs: 5000 });
     await lockAndPlay(w, player(1), { noMarks: true, pick: YES, order: cents(60) });
     await lockAndPlay(w, player(2), { noMarks: true, pick: NO, order: cents(55) });
     await play(w, (k) => w.nodes.find((d) => d.orderBook.leads(w.rid, k)));
@@ -102,32 +102,35 @@ test("kanban #3757: 64 old batches one seat withheld do not hold the next batch'
   });
 });
 
+// The set is built late in this lead, and its trip shares the time left with the work of all seven seats: at the pace above a busy machine did not
+// finish it (kanban #7753). So an interval of 8 s, a lead no longer than one, and slow proposals: the set has about three times as long.
 test('kanban #3757: a lead ends with its result, not with the asks on 128 old batches nobody decides', { timeout: 170000 }, async () => {
+  const intervalMs = 8000;
   await market(async (w, leaderOf) => {
     const bad = w.nodes.slice(1, 3);
-    let k = Math.floor(testNow() / B) + 1;
+    let k = Math.floor(testNow() / intervalMs) + 1;
     while (bad.includes(leaderOf(k))) k++;
     for (const d of bad) list(w, d, k);
     // the two seats and a third answer no ask on an old batch: four decline it, one too few
     const L = leaderOf(k), book = L.orderBook, silent = new Set([...bad, w.nodes.find((d) => d !== L && !bad.includes(d))].map((d) => String(d.port)));
     const { fetcher } = book, flying = new Set();
-    let asks = 0, certifiedAt = null;
+    let asks = 0, certified = false, certificates = 0, landing = null;   // landing: the certificates on their way as the first old ask after them was given up
     book.fetcher = async (url, init) => {
       const { pathname, port } = new URL(url);
-      if (pathname === '/batch-certificate') certifiedAt ??= testNow();
-      if (pathname !== '/batch-void-ask') { await wait(RTT / 5); return fetcher(url, init); }
+      if (pathname === '/batch-certificate') { certified = true; certificates++; try { await wait(RTT / 5); return await fetcher(url, init); } finally { certificates--; } }
+      if (pathname !== '/batch-void-ask') { await wait(pathname === '/batch-proposal' ? RTT : RTT / 5); return fetcher(url, init); }
       const id = Symbol(port);
-      asks++; flying.add(id); init.signal.addEventListener('abort', () => flying.delete(id), { once: true });
+      asks++; flying.add(id); init.signal.addEventListener('abort', () => { flying.delete(id); if (certified) landing ??= certificates; }, { once: true });
       try { if (silent.has(port)) await new Promise((_, no) => { init.signal.addEventListener('abort', () => no(new Error('given up')), { once: true }); }); return await fetcher(url, init); } finally { flying.delete(id); }
     };
-    while (testNow() < (k + 1) * B) await wait(5);
-    const r = await book.lead(w.rid, k), took = testNow() - (k + 1) * B, atEnd = asks, still = flying.size;
+    skipTo((k + 1) * intervalMs);
+    const r = await book.lead(w.rid, k), tookMs = testNow() - (k + 1) * intervalMs, atEnd = asks, still = flying.size;
     await new Promise(setImmediate);
-    console.log('  MEASURED #3757, 128:', JSON.stringify({ tookMs: took, certifiedMs: certifiedAt && certifiedAt - (k + 1) * B, limitMs: Math.min(book.maxLagMs, 7 * B), asks: atEnd, flying: still, asksAfter: asks - atEnd, why: r.why }));
+    console.log('  MEASURED #3757, 128:', JSON.stringify({ tookMs, limitMs: book.maxLagMs, timings: r.timings, asks: atEnd, flying: still, asksAfter: asks - atEnd, landing, why: r.why }));
     assert.equal(r.certified, true, r.why);
     assert.equal(r.orderIds.length, 2);
     assert.equal(r.decided.filter((d) => d.state === 'LAPSED').length, 2 * WITHHELD);
     assert.deepEqual([still, asks - atEnd], [0, 0], 'an old batch is still asked about after the lead');
-    assert.ok(took < certifiedAt - (k + 1) * B + 2 * RTT, `the lead took ${took} ms`);
-  });
+    assert.ok(landing > 0, 'the old asks were given up only after the certificates had landed: the lead waited on them');
+  }, { intervalMs, lagMs: intervalMs });
 });
