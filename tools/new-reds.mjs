@@ -6,7 +6,8 @@
 // one CI run by what failed (a test: file > suites > name; a step: job > step; a job), with what CI printed, and for a test its file run
 // alone at the head and, when it failed there, alone at the merge base. A run alone knows its file; a CI log does not say which file a
 // test of node's tree is in, so no test of a CI log is matched to a test of another log: the merge base's CI run is shown as it is, its
-// jobs' own failures. It compares no text and calls nothing old: the reader compares. Advisory: it exits 0 whatever it finds.
+// jobs' own failures. It compares no text and calls nothing old: the reader compares. It exits 1 when the pull request brings a red of its own
+// or one that could not be judged (newReds; a missing merge base included), 2 when it could not read the run, else 0.
 //
 //     node tools/new-reds.mjs --base-dir <merge base tree>      (in the CI's new-reds job: GITHUB_RUN_ID, GITHUB_BASE_REF, GITHUB_REPOSITORY)
 //     GH_TOKEN=$(gh auth token) node tools/new-reds.mjs --run <run id> --base worktree-health-199 --repo <owner/name> --base-dir <dir>
@@ -354,6 +355,37 @@ const GROUPS = [
   ['ci', 'failing steps and jobs', 'failing steps and jobs, next to the merge base\'s CI run'],
 ];
 
+/** The counts that make the run red (kanban #5404), a test counted once at most: fresh, failed alone at the head and passed alone at the
+ * base (a name that occurs more than once: more of it failed at the head than at the base); onlyHead, failed alone at the head where the
+ * base gave no pass or fail (no such test or file there, or its run gave no result); late, not run alone at one side for the time budget;
+ * noHead, no pass or fail alone at the head. A test whose file the log does not name is compared with nothing at the base: it counts in
+ * late or noHead only. Failed at both, passed alone at the head, failing steps and jobs and incomplete jobs do not count. */
+export function newReds(results) {
+  const n = { fresh: 0, onlyHead: 0, late: 0, noHead: 0 };
+  const late = (o) => o?.state === 'not run' && o.why.includes('over the time budget');
+  // how often a run alone saw the test fail; null: it gave neither a pass nor a fail
+  const fails = (o) => (o.state === 'passed' ? 0 : o.state === 'failed' ? o.texts.length
+    : o.state === 'ambiguous' ? Math.max(o.texts.length, o.seen.filter((t) => t.state === 'failed').length) : null);
+  for (const r of results.filter((x) => x.kind === 'test')) {
+    if (!r.file) {
+      const runs = r.alone.map((a) => a.run);
+      if (runs.some(late)) n.late++;
+      else if (!runs.length || runs.some((o) => o.state !== 'ran')) n.noHead++;
+      continue;
+    }
+    const { head, base } = r.alone;
+    if (late(head) || late(base)) { n.late++; continue; }
+    const atHead = fails(head);
+    if (atHead === null) n.noHead++;
+    else if (atHead) {
+      const atBase = fails(base);
+      if (atBase === null) n.onlyHead++;
+      else if (atHead > atBase) n.fresh++;
+    }
+  }
+  return n;
+}
+
 export const SUMMARY_BYTES = 1_000_000;   // GitHub keeps 1 MiB of a step's summary
 const bytes = (lines) => lines.reduce((n, l) => n + Buffer.byteLength(l) + 1, 0);
 const labelOf = (r) => (r.kind === 'test' ? `test ${r.key} (${r.job})` : r.kind === 'step' ? `step "${r.step}" of ${r.job}` : `job ${r.job}`);
@@ -500,7 +532,7 @@ export async function main(argv) {
     deadline, budgetMin,
   });
 
-  const foot = ['', `Advisory: this job never fails the run and matches no test of one log to a test of another. Head ${sha(dirs.head, 10)}, merge base with ${base} ${mergeBase?.slice(0, 10) ?? `unknown (${missing ?? 'no commit'})`}: ${atBase ? `${atBase.length} completed push run(s) of this workflow there${stoodOn ? `, and the pull request run of its tree ${stoodOn.url}` : ''}` : 'its CI run not read'}.`];
+  const foot = ['', `This job is red when a number in its last line is above zero; failing steps, failing jobs and incomplete jobs do not count. It matches no test of one log to a test of another. Head ${sha(dirs.head, 10)}, merge base with ${base} ${mergeBase?.slice(0, 10) ?? `unknown (${missing ?? 'no commit'})`}: ${atBase ? `${atBase.length} completed push run(s) of this workflow there${stoodOn ? `, and the pull request run of its tree ${stoodOn.url}` : ''}` : 'its CI run not read'}.`];
   const started = runs.filter((r) => r.state !== 'not run'), count = (side) => started.filter((r) => r.side === side).length;
   const secs = started.map((r) => r.s);
   foot.push(started.length ? `Run alone: ${count('head')} test file(s) at the head, ${count('base')} at the merge base, ${secs.reduce((a, b) => a + b, 0).toFixed(0)} s in all, the longest ${secs.reduce((a, b) => Math.max(a, b)).toFixed(1)} s.`
@@ -512,10 +544,20 @@ export async function main(argv) {
   if (unstarted) foot.push(`${unstarted} run(s) alone could not start, not counted above.`);
   const over = results.filter((r) => (Array.isArray(r.alone) ? r.alone.map((a) => a.run) : [r.alone?.head, r.alone?.base]).some((o) => o?.why === `over the time budget of ${budgetMin} min`)).length;
   if (over) foot.push(`${over} test(s) not run alone at one side or both: over the time budget of ${budgetMin} min.`);
+  if (!results.some((r) => r.kind === 'test')) foot.push('No failed test in the logs of this run: nothing was run alone.');
+  // the verdict is the last line: what a reader of the red job sees without the log
+  const n = newReds(results), noBase = missing ?? (mergeBase ? null : `the merge base checkout ${dirs.base} has no commit`);
+  const red = Boolean(noBase) || Object.values(n).some(Boolean);
+  foot.push(`Verdict: ${red ? 'RED' : 'green'}: ${n.fresh} new red(s), ${n.onlyHead} red only at the head, ${n.late} not run alone for lack of time, ${n.noHead} with no result alone at the head${noBase ? `; no merge base to compare with: ${noBase}` : ''}.`);
   const text = [...report(results, history, SUMMARY_BYTES - bytes(foot)), ...foot].join('\n');
   console.log(text);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
-  return 0;
+  return red ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { console.error(e.message); process.exitCode = 2; });
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => {
+  console.error(e.message);
+  process.exitCode = 2;
+  // the reason on the run's page too; a summary that cannot be written changes neither the exit code nor the line above
+  try { if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Verdict: RED: new-reds could not judge this run: ${cut(String(e.message).split('\n')[0], LINE_CHARS)}\n`); } catch { /* said on stderr */ }
+});
