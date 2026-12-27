@@ -176,7 +176,7 @@ const ARENA_SW = (() => {
     + `<h1 style="margin:0 0 18px;color:#f7931a;font-size:22px">Bitcoin Arena</h1><p>Checking this node again through your login page…</p>`
     + `<p id="arena-sw-again" hidden>This browser has no verified release for this node${path ? ` (<code>${esc(path)}</code>)` : ''}. Open it through the login page.</p></main>`
     + `<script>(function(){var el=document.getElementById('arena-sw-again');try{var b=String(localStorage.getItem('arena.login.back')||''),k='arena.relogin.guard.at',l=Number(sessionStorage.getItem(k)||0);`
-    + `var u=null;try{u=new URL(b);}catch(e){u=null;}if(!u||u.protocol!=='https:'||!/[^ ]/.test(b)||Date.now()-l<60000){el.hidden=false;return;}sessionStorage.setItem(k,String(Date.now()));location.replace(b);}catch(e){el.hidden=false;}})();</script></body>`,
+    + `var u=null;try{u=new URL(b);}catch(e){u=null;}if(!u||u.origin!=='https://arena-verify.github.io'||!/[^ ]/.test(b)||Date.now()-l<60000){el.hidden=false;return;}sessionStorage.setItem(k,String(Date.now()));location.replace(b);}catch(e){el.hidden=false;}})();</script></body>`,
     { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-arena-sw': 'relogin' } });
   const tell = async (msg) => { try { for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage(msg); } catch { /* none open */ } };
   // A NEWER SIGNED RELEASE OF THIS NODE (kanban #5121b, the owner's phone 2026-12-15: the page was swapped five times that day and a guard kept the

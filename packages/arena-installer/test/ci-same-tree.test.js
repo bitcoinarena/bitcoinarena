@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TEST_JOBS, findRun, main, treeRecord, verdictOf } from '../../../tools/same-tree.mjs';
+import { RECORD_STEP, TEST_JOBS, findRun, main, treeRecord, verdictOf } from '../../../tools/same-tree.mjs';
 
 const step = (name, conclusion = 'success') => ({ name, conclusion });
 const job = (name, conclusion = 'success', steps = [step('dependencies'), step('npm test', conclusion), step('Post Run actions/setup-node', conclusion === 'success' ? 'success' : 'skipped')]) => ({ name, conclusion, steps });
@@ -24,6 +24,31 @@ test('a run whose test jobs did not all finish tested nothing: cancelled, timed 
   for (const conclusion of ['cancelled', 'timed_out', 'skipped', null]) assert.equal(verdictOf(withJob('node (1)', conclusion, [])), null, `${conclusion}`);
   assert.equal(verdictOf(withJob('suite (arena-web)', 'failure', [step('dependencies', 'failure'), step('npm test', 'skipped')])), null, 'fell before its tests');
   for (const name of ['checks', 'suite (arena-web)', 'perf']) assert.equal(verdictOf(full().filter((j) => j.name !== name)), null, `no ${name}`);
+});
+
+/** The jobs of run 52126938994, a green draft round of only the files its change can reach (kanban #7569), as the API listed them. */
+const SET_UP = ['Set up job', 'Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262', 'Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020', 'dependencies'];
+const CLEAN_UP = ['Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020', 'Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262', 'Complete job'];
+const listed = (name, ...steps) => job(name, 'success', [...SET_UP, ...steps, ...CLEAN_UP].map((s) => (typeof s === 'string' ? step(s) : s)));
+const shortRound = () => [listed('perf', 'apps at their pins', 'speed guards (one file at a time)'),
+  ...[6, 0, 5, 4, 2, 7, 1, 3].map((n) => listed(`node (${n})`, 'apps at their pins', `npm test (shard ${n} of 8)`)),
+  ...['arena-client', 'orange-pill-run', 'arena-web', 'arena-installer', 'arena-protocol'].map((p) => listed(`suite (${p})`, 'apps at their pins', 'npm test')),
+  listed('checks', 'the tree this run tests', step('record it', 'skipped'), 'apps at their pins', 'money guard', 'licence headers', 'page scripts fresh', 'client bundle fresh'),
+  job('tree', 'skipped', []), job('new-reds', 'skipped', [])];
+
+test('a run of only what its change can reach is a test, though it recorded no tree; with any other step skipped it is none', () => {
+  assert.deepEqual(verdictOf(shortRound()), { red: false });
+  for (const [at, j] of shortRound().entries()) for (const [i, s] of j.steps.entries()) {
+    if (s.name.startsWith('Post ') || s.name === RECORD_STEP) continue;
+    const run = shortRound();
+    run[at].steps[i].conclusion = 'skipped';
+    assert.equal(verdictOf(run), null, `${j.name}: ${s.name} skipped`);
+  }
+  const fell = shortRound().map((j) => (j.name === 'checks' ? { ...j, conclusion: 'failure', steps: j.steps.map((s, i) => (i < 3 ? s : { ...s, conclusion: i === 3 ? 'failure' : 'skipped' })) } : j));
+  assert.equal(verdictOf(fell), null, 'checks fell before its tests');
+  const elsewhere = shortRound();
+  elsewhere[0].steps.push(step(RECORD_STEP, 'skipped'));
+  assert.equal(verdictOf(elsewhere), null, 'only checks records a tree');
 });
 
 /** The API with these runs of the head H, newest first: { id: { record: the tree it recorded, jobs } }. */
@@ -84,6 +109,14 @@ test('a pull request marked ready stands on the finished run of its head, whatev
   assert.deepEqual([ready.code, ready.output], [0, 'stands_on=7\n']);
   assert.match(ready.summary, /^No test job runs: this head was tested by /);
   assert.equal((await cli(apiOfRuns(runs), undefined, { ANY_TREE: 'false' })).output, '', 'a push asks for its own tree');
+
+  // a draft round of only what the change can reach carries the round of the pull request marked ready, red as it was, and never a push
+  const short = { 9: { record: null, jobs: shortRound() } };
+  const node = short[9].jobs.find((j) => j.name === 'node (0)');
+  assert.deepEqual(await cli(apiOfRuns(short), undefined, { ANY_TREE: 'true' }).then((r) => [r.code, r.output]), [0, 'stands_on=9\n']);
+  assert.equal((await cli(apiOfRuns(short), undefined, { ANY_TREE: 'false' })).output, '', 'the push after it tests every file');
+  node.conclusion = node.steps.find((s) => s.name.startsWith('npm test')).conclusion = 'failure';
+  assert.deepEqual(await cli(apiOfRuns(short), undefined, { ANY_TREE: 'true' }).then((r) => [r.code, r.output]), [1, 'stands_on=9\n']);
 });
 
 const ci = readFileSync(fileURLToPath(new URL('../../../.github/workflows/ci.yml', import.meta.url)), 'utf8').split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n');
@@ -110,6 +143,7 @@ test('ci.yml: a push and a pull request marked ready look, a pull request run re
   assert.match(jobs.checks, /\n {8}id: tested\n {8}if: github\.event_name == 'pull_request' *\n {8}run: \|\n {10}tree=\$\(git rev-parse 'HEAD\^\{tree\}'\)/);
   // a run of only what the change can reach (kanban #7569) records nothing, so the push after it tests every file
   assert.match(jobs.checks, /\n {10}echo "whole=\$\(node tools\/pr-tests\.mjs whole\)" >> "\$GITHUB_OUTPUT"\n/);
+  assert.equal(RECORD_STEP, 'record it');
   assert.match(jobs.checks, /- name: record it\n {8}if: steps\.tested\.outputs\.whole == 'true' *\n/);
   assert.match(jobs.checks, /upload-artifact@/);
   assert.ok(jobs.checks.includes(`name: ${treeRecord('${{ steps.tested.outputs.tree }}')}`));

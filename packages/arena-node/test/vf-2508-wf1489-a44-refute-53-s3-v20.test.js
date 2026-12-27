@@ -20,6 +20,7 @@ import { sandboxFor } from '../src/core-sandbox.js';
 import { trialRun } from '../src/plugin-trial.js';
 import { RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
 import { scanSource } from '../src/plugin-check.js';
+import { askedAgain } from './asked-again.js';
 
 const DIR = mkdtempSync(join(tmpdir(), 'wf1489-a44-53-s2-'));
 let n = 0;
@@ -74,13 +75,14 @@ test('#2238 (1.9): the slice trick keeps nothing across calls - each replay runs
   assert.deepEqual(scores, Array(8).fill(1), 'a core kept arrays from one call into the next');
 });
 
-test('a44-53-s2: a plugin adapter (a stranger, not a seat) keeping 8 MB per call through slice does not pass the trial', () => {
+test('a44-53-s2: a plugin adapter (a stranger, not a seat) keeping 8 MB per call through slice does not pass the trial', async () => {
   const adapter = `const src = new Uint8Array(8 * 1048576);
 Object.defineProperty(src, 'constructor', { value: undefined });
 const kept = [];
 export const DECIDE = { name: 'hog', decide(moves) { kept.push(src.slice()); const out = {}; for (const m of moves) out[m.key] = 'DRAW'; return out; } };`;
   assert.deepEqual(scanSource(adapter), [], 'the adapter passes the plugin scan');
-  const t = trialRun(adapter, { resultType: RESULT_TYPE.HEAD_TO_HEAD, moveCount: 3, players: 2 });
+  const t = await askedAgain(() => trialRun(adapter, { resultType: RESULT_TYPE.HEAD_TO_HEAD, moveCount: 3, players: 2 }));
   console.log(`trial: ok=${t.ok} cases=${t.cases} why=${t.why || ''}`);
   assert.equal(t.ok, false, `an adapter that kept ~${(t.cases || 0) * 8} MB of arrays passed the trial`);
+  assert.match(t.why, /it kept more than 64 MB of arrays alive/);
 });

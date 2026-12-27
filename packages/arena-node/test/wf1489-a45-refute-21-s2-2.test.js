@@ -22,12 +22,13 @@ import { testGame } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { MAX_PACKAGE_ANCESTORS } from '../src/plugin-check.js';
+import { askedAgain } from './asked-again.js';
 
 const RPS_ID = toHex(ROCK_PAPER_SCISSORS.gameId);
 const CH = createHash('sha256').update('x').digest('hex');
 const padGame = (v, parent) => testGame({ name: 'p', cores: new Map([[CH, { configs: new Map([['cc'.repeat(32), {}]]) }]]), runTicksMax: 1, version: v, parentManifestId: parent, dev: 'attacker' }).manifest;
 
-test('a seat keeps and serves no more unchecked earlier versions of a game than the bound it checks', async () => {
+test('a package with unchecked earlier versions below the bound a seat checks is not installed', async () => {
   const h = await serve(openStore(), { plugins: [ROCK_PAPER_SCISSORS], port: 0 });
   const genuine = await (await fetch(`http://127.0.0.1:${h.port}/plugin?game=${RPS_ID}`)).json();
   const real = genuine.ancestors || [];
@@ -49,16 +50,13 @@ test('a seat keeps and serves no more unchecked earlier versions of a game than 
   const B = `http://127.0.0.1:${b.port}`;
   try {
     const node = (await (await fetch(`${B}/owner`)).json()).node;
-    const req = signOwnerRequest({ node, action: 'install', args: { game: RPS_ID, from: `http://127.0.0.1:${x.address().port}` }, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
-    const r = await fetch(`${B}/owner/plugins/install`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req) });
-    const j = await r.json();
-    console.log(`junk below the cut: ${junk.length}; install ${r.status} ${j.why || ''}`);
-    if (r.status !== 200) return;   // refused: nothing kept, nothing served - the bound holds
-    const t0 = performance.now();
-    const served = await (await fetch(`${B}/plugin?game=${RPS_ID}`)).text();
-    const ms = performance.now() - t0;
-    const n = JSON.parse(served).ancestors.length;
-    console.log(`a stranger's GET /plugin: ${ms.toFixed(0)} ms, ${served.length} bytes, ${n} earlier versions`);
-    assert.ok(n <= MAX_PACKAGE_ANCESTORS + real.length + 1, `the seat serves ${n} earlier versions (${served.length} bytes, ${ms.toFixed(0)} ms) - ${junk.length} of them never decoded or verified when it took them`);
+    const req = () => signOwnerRequest({ node, action: 'install', args: { game: RPS_ID, from: `http://127.0.0.1:${x.address().port}` }, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
+    const j = await askedAgain(async () => {
+      const r = await fetch(`${B}/owner/plugins/install`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req()) });
+      return { ...await r.json(), status: r.status };
+    });
+    console.log(`junk below the cut: ${junk.length}; install ${j.status} ${j.why || ''}`);
+    assert.equal(j.status, 422, 'the seat took the package, junk and all: it keeps and serves it to every stranger who asks');
+    assert.match(j.why, /the earlier version kept below its checked ones is not the one the oldest checked version stands on/);
   } finally { await h.close(); await b.close(); x.close(); }
 });

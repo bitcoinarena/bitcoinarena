@@ -414,7 +414,7 @@ export async function discover({
     keepAgreedChain(netKey, chain);
     bond = await askForBond(bonds, { chain: chain.headers, ask, timeoutMs: PROVIDER_WAIT_MS });
   }
-  if (!bond.ok) return { ok: false, why: `no bond: ${bond.why}`, refused: bond.refused };
+  if (!bond.ok) return { ok: false, why: `no bond: ${bond.why}`, refused: bond.refused, clear: bond.clear };   // kanban #6656
 
   // THE ROUND'S NETWORK'S MARKER (2026-10-16 06:24Z on his phone: "Not joined ... no proven endpoint: that
   // transaction has no dust output to BOND_MARKER"): acceptAdvert looks for the regtest marker unless it is told the network, and
@@ -432,7 +432,8 @@ export async function discover({
     reaffirm: bond.reaffirm || undefined,
     localOk,   // kanban #3125
   });
-  if (!seen.ok) return seen;
+  // kanban #6656: `bonds.none` (join.js): every seat of the committee said that it holds no bond, and the one named bond is no seat's of this round
+  if (!seen.ok) return bonds && bonds.none === true ? { ...seen, clear: true } : seen;
   return {
     ...seen,
     work: chain.work,

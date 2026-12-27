@@ -10,6 +10,7 @@ import { Client } from '../src/client.js';
 import { keyOnFreeSlot } from '../src/join.js';
 import * as elsewhere from '../src/entry-elsewhere.js';
 import { identityProofDigest, forgetProofs } from '../src/seat-identity.js';
+import { handoffStartByMs } from '../src/handoff.js';
 import { bindLockEntry, keptLockUse, lockRecordOf } from '../src/page-lock.js';
 import { identityBoundDigest } from '../../arena-protocol/src/identity-proof.js';
 import { encodeRoundContract, encodeEntryContract, decodeEntryContract, entryId, roundId } from '../../arena-protocol/src/contracts.js';
@@ -18,7 +19,7 @@ import { pageCurve } from '../src/page-curve.js';
 
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const between = (from, to) => { const a = PAGE.indexOf(from), b = PAGE.indexOf(to, a); assert.ok(a >= 0 && b > a, `${from} .. ${to}`); return PAGE.slice(a, b); };
-const HOSTED_GO = between('window.ARENA_HOSTED_GO = async', '// LOOKING (kanban #3978');
+const HOSTED_GO = between('const LOCK_OPEN_LAST_MS = ', '// LOOKING (kanban #3978');   // with the lock's own waits (kanban #6734)
 const KEPT_USE = between('const keptSentEntry = (roundIdHex)', '// handout run while the player pays');
 
 const b32 = (n) => new Uint8Array(32).fill(n);
@@ -165,7 +166,7 @@ const keyOf = async (t, draw) => {
 const clients = [];
 const libOf = (t, window) => ({
   toHex, fromHex, entryId, keptLockUse,
-  dayGameOf: () => null, roundEndMs: (c) => Number(c.entryCloseMs),
+  dayGameOf: () => null, roundEndMs: (c) => Number(c.entryCloseMs), handoffStartByMs, encodeEntryContract,
   // a shared world: the key is drawn again while the seats list its place as taken
   keyOnFreeSlot: async ({ makeKey }) => { let k = await makeKey(); while (t.taken.has(toHex(k.raw))) k = await makeKey(); return k; },
   Client: { at: async (discovery, opts) => {

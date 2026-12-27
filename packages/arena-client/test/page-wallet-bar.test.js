@@ -109,7 +109,7 @@ test('the bar shows the balance this wallet read, only while a game\'s client ru
 
 test('a game\'s client is handed the page\'s wallet - balance, deposit, withdraw - and the bar sits above its frame, never over it', () => {
   const api = slice('        wallet: {', '\n        },\n');
-  assert.match(api, /balance: \(\) => \(window\.ARENA_WALLET_BALANCE \?/);
+  assert.match(api, /balance: \(\) => \(window\.ARENA_WALLET_BALANCE && !\(window\.ARENA_OPENING_SHORT && window\.ARENA_OPENING_SHORT\(\)\) \?/);
   assert.match(api, /deposit: \(\) => openMoney\('deposit', window\.ARENA_WALLET_BAR_SAY\)/);
   assert.match(api, /withdraw: \(\) => openMoney\('withdraw', window\.ARENA_WALLET_BAR_SAY, \{ overlay: true \}\)/);
   // the bar over a game's own client and over the games screen share one rule since (UI 88)
@@ -141,4 +141,10 @@ test('the way back is in the bar, the balance on the right, the client\'s own ba
   //: over a sheet ← closes it and goes back to the arena too
   sheet = true; btn.onclick(); sheet = null; btn.onclick();
   assert.deepEqual([closed, backs], [1, 2]);
+});
+
+test('#7642 a clock that is off is said before the invoice, and none is asked for; a right one changes nothing', async () => {
+  const p = page(), why = 'Your device\u2019s clock is 10 min slow. Set it to automatic, then deposit: nothing was paid'; p.window.ARENA_CLOCK_DEPOSIT = async () => why; const said = [];
+  assert.deepEqual(await p.openMoney('deposit', (t) => said.push(t)), { ok: false, why }); assert.equal(said.at(-1), why + '.'); assert.deepEqual(p.did, []);
+  const q = page(); q.window.ARENA_CLOCK_DEPOSIT = async () => null; assert.equal((await q.openMoney('deposit', () => {})).ok, true); assert.equal(q.did[0][0], 'offer');
 });

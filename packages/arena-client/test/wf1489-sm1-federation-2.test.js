@@ -14,7 +14,7 @@ import { safeFederation, depositFederation } from '../src/federations.js';
 import { takesDeposits, takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 
 const A = '337ae01ad1e9bb35b5628faad3457e62d69d036efe8a34bcfc20cb31b42bb75e';    // Arena testnet4
-const B = 'b18947f085d40df3ce4bc8ac64df9c45256223e88fe7fdbdebf3eae13fb10b73';    // Arena testnet4 B
+const B = 'c0ffee02' + '0'.repeat(56);    // an open federation that takes deposits (kanban #6048: testnet4 B takes none since 12-21)
 const B2 = '4dc88be70830d3619fd8742eaf639ab297774850cc68a203aad5b10a21e1fe98';   // B2: noNewDeposits, noNewRounds (kanban #807)
 const st = (federation, status, load, more = {}) => ({ federation, status, load, height: 160000, invite: `fed1-invite-${federation.slice(0, 6)}`, ...more });
 

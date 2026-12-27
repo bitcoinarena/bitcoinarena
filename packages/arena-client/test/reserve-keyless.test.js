@@ -230,11 +230,12 @@ test('the order strip speaks to the player: no msat or inner steps, a refusal in
 test('no order in the last 3 s; a head-to-head round is first offered with 5 s left, the round right after its own one skipped', () => {
   const src = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   assert.match(src, /const ORDER_CUTOFF_MS = 3000;/);
-  assert.match(src, /if \(closeAt && closeAt - Date\.now\(\) < ORDER_CUTOFF_MS\) \{/);
+  // kanban #6083: a join gone on with after the wait for a hidden choice needs the tile's longer lead; every other one the 3 s, and none less
+  assert.match(src, /const least = leave && Number\(r\.stakeSats\) > 0 && ARENACLIENT\.hostedEntryLead \? Math\.max\(ORDER_CUTOFF_MS, [^\n]*\) : ORDER_CUTOFF_MS;\n\s+if \(closeAt && closeAt - Date\.now\(\) < least\) \{/);
   assert.match(src, /const skipUntil = now - lastClose < 20000 \? lastClose \+ 12000 : 0;/);
   assert.ok(src.includes('if (close > lastClose && close < skipUntil) return false;') && src.includes('if (close - now < 5000) return false;'));
   assert.match(src, /allRows: \(\) => \(holdForReveal\(\) \? \[\] : fullRounds\(sameVersionPerSlot\(/);
-  const cut = src.indexOf('if (closeAt && closeAt - Date.now() < ORDER_CUTOFF_MS)'), pay = src.indexOf('// ANOTHER TAB OF THIS BROWSER IS IN A PAID RUN');
+  const cut = src.indexOf('if (closeAt && closeAt - Date.now() < least)'), pay = src.indexOf('// ANOTHER TAB OF THIS BROWSER IS IN A PAID RUN');
   assert.ok(cut > 0 && cut < pay, 'the cutoff comes before any money is touched');
 });
 

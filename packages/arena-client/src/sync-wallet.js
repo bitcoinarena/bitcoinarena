@@ -16,7 +16,8 @@
 // HOW A RECORD IS WRITTEN (the create flow of kanban #3994 Q4, its default until spec rules): POST /sync/eval answers 404 for an unknown id,
 // so the wallet first writes a PLACEHOLDER at rev 1 signed by the owner key (the seed's child; random auth key, share and blob), evaluates
 // the PIN (one try), writes the real record at a higher rev signed by the owner key, and opens with the eval's nonce (the try forgiven, and
-// the record proven to carry the auth key of this PIN). Rev 1 is therefore never a real record: a create writes rev 2, a re-share max + 1.
+// the record proven to carry the auth key of this PIN). Rev 1 is therefore never a real record: a create writes rev 2 (3 or 4 when it is made
+// again, #6115), a re-share max + 1.
 //
 // WHAT A RE-SHARE MUST NEVER DO: leave neither the old nor the new rev with a threshold of holders. It writes the servers new to the set
 // first and replaces the old holders only after; with a full set of n >= 2t - 1 (2 of 3, 3 of 5: the shapes this wallet makes) the new rev
@@ -282,6 +283,48 @@ async function openAt(fetcher, s, id, auth, nonce) {
 
 const putRecord = (fetcher, s, bytes) => door(fetcher, s.root, '/sync/record', { method: 'PUT', body: { record: toHex(bytes) } });
 
+export const CREATE_TRIES_MOST = 3;    // kanban #6115: how often a create makes the wallet in all
+const FORGET_MS = 4000;                // kanban #6115: how long the drop of a failed try's share, and the server's time for it, are waited for
+
+/** The server's own time in ms, from the answer it signs over the asker's nonce (GET /release), or null. A browser shows a page no Date header of another origin. */
+async function serverTimeMs(fetcher, s) {
+  const nonce = toHex(randomBytes(16));
+  const r = await door(fetcher, s.root, `/release?nonce=${nonce}`, { ms: FORGET_MS });
+  return r.status === 200 && r.body && r.body.nonce === nonce && Number.isSafeInteger(r.body.atMs) && r.body.atMs > 0 ? r.body.atMs : null;
+}
+
+/**
+ * SYNC_FORGET by the owner key of this seed at each server of `set` for this name (kanban #6115: what a failed try of a create left there).
+ * A server drops only a record that names this key, so nobody else's. A server takes it only with a time within 10 minutes of its own clock:
+ * refused (400) with this device's time, it is sent again with the time that server says. No answer or a 5xx is asked once more, as a write
+ * is. -> Set of the node hexes that did not confirm (200 dropped, 404 none).
+ *
+ * `late`: a node whose drop got no clear answer is added, also when the repeat was answered - that drop may still arrive, and it names no rev:
+ * it would delete what a later try of this press (the same owner key) wrote there.
+ */
+async function dropShares({ name, seed, servers, fetcher = fetch, nowMs = () => Date.now() }, set, late) {
+  const owner = S.ownerKeyOf(seed), left = new Set();
+  await Promise.all(set.map(async (node) => {
+    const s = servers.find((x) => x.node === node);
+    const id = S.lookupId(s.nodeKey, name);
+    const forget = async (atMs) => {
+      const r = await door(fetcher, s.root, '/sync/forget', { method: 'POST', ms: FORGET_MS,
+        body: { forget: toHex(S.encodeSyncForget({ id, atMs }, { signer: S.SIGNER_OWNER, secret: owner.secret })) } });
+      if (r.status === 0 || r.status >= 500) late.add(node);
+      return r;
+    };
+    const drop = async () => {
+      const r = await forget(nowMs());
+      const at = r.status === 400 ? await serverTimeMs(fetcher, s) : null;
+      return at === null ? r : forget(at);
+    };
+    let r = await drop();
+    if (r.status === 0 || r.status >= 500) { await new Promise((done) => setTimeout(done, COMMIT_AGAIN_MS)); r = await drop(); }
+    if (r.status !== 200 && r.status !== 404) left.add(node);
+  }));
+  return left;
+}
+
 /** The placeholder at rev 1 (owner-signed; random auth key, share, blob) that lets POST /sync/eval evaluate under a new id. */
 function placeholderBytes(id, owner, { threshold, count }, random) {
   const blob = random(28 + 16);
@@ -304,18 +347,31 @@ async function prepareAt(fetcher, s, id, pin, owner, shape, held, random) {
   return e.out ? e : { why: e.why, retryAfter: e.retryAfter };
 }
 
+export const COMMIT_AGAIN_MS = 1000;   // kanban #6115: the wait before a write without an answer is asked once more
 /** PHASE 2 at one server: the real record at `rev`, owner-signed, then (when a nonce is open) the open that proves it and forgives the try. */
-async function commitAt(fetcher, s, prep, { id, rev, threshold, count, index, share, blob, owner, K }) {
+async function commitAt(fetcher, s, prep, { id, rev, threshold, count, index, share, blob, owner, K, notes = null }) {
   // kanban #4588: version 2 - the share masked by this server's output, the auth key from K (no PIN test for this server alone)
   const auth = S.recordAuthKeyOf(K, id);
   const encShare = S.maskShare(prep.out, id, share);
   const bytes = S.encodeSyncRecord({ version: S.SYNC_RECORD_VERSION, id, rev, threshold, count, index, authPub: auth.pub, ownerPub: owner.pub, encShare, blob }, { signer: S.SIGNER_OWNER, secret: owner.secret });
-  const w = await putRecord(fetcher, s, bytes);
-  if (w.status !== 200 && w.status !== 201) return { ok: false, why: (w.body && w.body.why) || w.why || `the write answered ${w.status}` };
+  const whyOf = (a) => (a.body && a.body.why) || a.why || `the write answered ${a.status}`;
+  let w = await putRecord(fetcher, s, bytes), repeated = false;
+  // kanban #6115 (a create, which hands in `notes`): no answer, a cut connection or a 5xx is asked once more. A clear refusal is not, and
+  // neither is 507 "full" (ruling 12028 Q3: that server is not retried)
+  if (notes && (w.status === 0 || (w.status >= 500 && w.status !== 507))) {
+    notes.push(`the write at ${s.node.slice(0, 16)} was repeated (${whyOf(w)})`);
+    await new Promise((r) => setTimeout(r, COMMIT_AGAIN_MS));
+    w = await putRecord(fetcher, s, bytes); repeated = true;
+  }
+  // the first write may have arrived with only its answer lost: the server then refuses the rev as not higher (409) - the open tells whether
+  // the record it holds is this one (auth key from this K, this rev)
+  const maybeThere = repeated && w.status === 409 && !!prep.nonce;
+  // kanban #6115: `refused` - the one write sent was answered with a clear no, so no share is there; else one may be
+  if (!maybeThere && w.status !== 200 && w.status !== 201) return { ok: false, why: whyOf(w), refused: !repeated && ((w.status >= 400 && w.status < 500) || w.status === 507) };
   if (prep.nonce) {
     const o = await openAt(fetcher, s, id, auth, prep.nonce);
     // the write stands (owner-signed, its rev answered); only the proof and the forgiven try are missing - said, not fatal
-    if (!o.record) return { ok: true, rev, unproven: o.why };
+    if (!o.record) return maybeThere ? { ok: false, why: `${whyOf(w)}, and it did not open: ${o.why}` } : { ok: true, rev, unproven: o.why };
     if (o.record.rev !== BigInt(rev)) return { ok: false, why: `the server opened rev ${o.record.rev}, not the rev ${rev} just written` };
   }
   return { ok: true, rev };
@@ -327,9 +383,9 @@ async function commitAt(fetcher, s, prep, { id, rev, threshold, count, index, sh
  * WRITE A SET (create and re-share): `targets` [{ server, id, held, prep? }] in write order (servers new to the set first), K split t of n,
  * the blob sealed at `rev` under K. Phase 1 (placeholders + evaluations) for every target without a prep; a target refused there is replaced
  * by a fresh draw (when `draw` is given) - before any real record is written, so the set named in the blob is the set written. Phase 2 in
- * order; a failure stops the writes there and says so. -> { set, rev, written, failed }.
+ * order; a failure stops the writes there and says so. -> { set, rev, written, failed: { server, why, refused } }.
  */
-async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold, count, rev, nowMs, random, draw, onStep, nwc = null }) {
+async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold, count, rev, nowMs, random, draw, onStep, nwc = null, notes = null }) {
   const owner = S.ownerKeyOf(seed), shape = { threshold, count };
   const avoid = new Set(targets.map((t) => t.server.node));
   const ready = [];
@@ -377,8 +433,8 @@ async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold,
   for (let i = 0; i < ready.length; i++) {
     const t = ready[i];
     onStep(`Saving your encrypted backup (${i + 1} of ${count})…`, `writing share ${i + 1} of ${count} to ${t.server.host}`);
-    const c = await commitAt(fetcher, t.server, t.prep, { id: t.id, rev, threshold, count, index: shares[i].x, share: shares[i].y, blob, owner, K });
-    if (!c.ok) return { set, rev, written, failed: { server: t.server.node, why: c.why } };
+    const c = await commitAt(fetcher, t.server, t.prep, { id: t.id, rev, threshold, count, index: shares[i].x, share: shares[i].y, blob, owner, K, notes });
+    if (!c.ok) return { set, rev, written, failed: { server: t.server.node, why: c.why, refused: c.refused === true } };
     written.push(t.server.node);
   }
   return { set, rev, written, failed: null };
@@ -387,9 +443,86 @@ async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold,
 /**
  * A NEW PORTABLE WALLET for `seed` (32 bytes) under `name` + `pin`: refused when any sync server holds a real record under the name (it is
  * somebody's - choose another), else `count` servers drawn and a share written to each. -> { set, rev, threshold, count }.
+ *
+ * ONE SERVER'S HICCUP DOES NOT COST THE WALLET (kanban #6115): a write without an answer is asked once more (commitAt). A share that still is
+ * not written makes the wallet again without that server - new draw, new K, one rev higher, so its shares are opened before any leftover -
+ * at most CREATE_TRIES_MOST times in all. A failed try's shares are dropped first (dropShares), and THE NEXT TRY STARTS ONLY WHEN NONE CAN BE
+ * LEFT: every server written to confirmed the drop, and so did the failed one unless it refused the write outright. Else the create ends there,
+ * so a press never leaves more behind than one try: piled-up shares would read as somebody's wallet under this name, or use up the tries of a
+ * sign-in. What such a press left may still open with the name and password; the next press goes on with that wallet (resumeOwn) and then
+ * answers its `seed` (and `nwc`), not the ones handed in.
  */
-export async function createPortableWallet({ name, pin, seed, servers, threshold = S.SYNC_DEFAULT.threshold, count = S.SYNC_DEFAULT.count, fetcher = fetch,
-  random = randomBytes, nowMs = () => Date.now(), onStep = () => {}, fewOk = false, nwc = null } = {}) {
+export async function createPortableWallet(o = {}) {
+  // out: not used again in this press (a write failed there, or a drop may still arrive there); notes: what went wrong, for the console
+  const run = { rev: 2n, out: new Set(), notes: [] };
+  try {
+    for (let go = 1; ; go++, run.rev++) {
+      let made;
+      try { made = await createOnce(o, run); }
+      catch (e) {   // the first try's refusals are said as they are; a later try that cannot be prepared ends as the write that failed
+        const own = e.code === SAVE_CODE.TAKEN ? await resumeOwn(o) : null;
+        if (own) return own;
+        if (e.detail) e.detail = cutHex(e.detail);
+        if (go === 1 || e.code === SAVE_CODE.TAKEN || e.code === SAVE_CODE.LIMITED) throw e;
+        run.notes.push(`try ${go}: ${e.detail || e.message}`);
+        break;
+      }
+      if (!made.failed) return made;
+      const { server, why, refused } = made.failed;
+      run.notes.push(`try ${go}: the share at ${server.slice(0, 16)} was not written (${why})`);
+      run.out.add(server);
+      const left = await dropShares(o, made.set, run.out);
+      const still = [...made.written, ...(refused ? [] : [server])].filter((n) => left.has(n));
+      if (still.length) {
+        run.notes.push(`try ${go}: the drop was not confirmed by ${still.map((n) => n.slice(0, 16)).join(', ')} - no further try`);
+        if (still.length >= HOLDERS_TAKEN_LEAST) rememberUnfinished(o, still);   // fewer shares than that open no wallet
+        break;
+      }
+      if (go >= CREATE_TRIES_MOST) break;
+    }
+    throw plainError('Your wallet could not be saved on enough nodes. Please try again.',
+      { code: SAVE_CODE.NOT_WRITTEN, detail: cutHex(`${run.notes.join('; ')} - create the wallet again`) });
+  } finally {
+    if (run.notes.length) console.warn(`[arena] #6115 create: ${cutHex(run.notes.join('; '))}`);
+  }
+}
+// no name, password, seed or share: long hex a server may have put in its answer is cut from what is printed
+const cutHex = (text) => String(text).replace(/[0-9a-f]{32,}/gi, '...');
+
+// A CREATION OF THIS PAGE THAT MAY HAVE LEFT ITS WALLET (kanban #6115): kept in memory only, never stored - gone with the page
+export const CREATE_RESUME_MS = 10 * 60e3;
+let unfinished = [];   // [{ name, pin, seed (hex), at, held: the nodes that may hold a share of it }]
+function rememberUnfinished({ name, pin, seed, nowMs = () => Date.now() }, held) {
+  const at = nowMs();
+  unfinished = [...unfinished.filter((u) => at - u.at < CREATE_RESUME_MS), { name: S.syncName(name), pin, seed: toHex(seed), at, held }];
+}
+const unfinishedOf = (name, now) => unfinished.filter((u) => u.name === S.syncName(name) && now - u.at < CREATE_RESUME_MS);
+
+/**
+ * The name is held: is it by a creation of this page that failed less than 10 minutes ago? Only when this page itself wrote under exactly this
+ * name and password is a sign-in made - so Create never tests a password of somebody else - and only the wallet with the seed of that
+ * creation is taken. A set found short is re-shared, as after a sign-in. -> { set, rev, threshold, count, seed, nwc } or null.
+ */
+async function resumeOwn({ name, pin, servers, fetcher = fetch, random, nowMs = () => Date.now(), onStep = () => {}, nwc = null }) {
+  const own = unfinishedOf(name, nowMs()).filter((u) => u.pin === pin);
+  if (!own.length) return null;
+  let r;
+  try { r = await signInPortableWallet({ name, pin, servers, fetcher, onStep }); } catch { return null; }   // the refusal stays "taken"
+  if (!own.some((u) => u.seed === toHex(r.seed))) return null;
+  let { set, rev } = r;
+  const newNwc = nwc && nwc !== r.nwc ? nwc : null;
+  if (r.needsReshare || newNwc) {
+    try {
+      const rs = await resharePortableWallet({ name, pin, signedIn: r, servers, fetcher, random, nowMs, onStep, ...(newNwc ? { nwc: newNwc } : {}) });
+      if (!rs.failed) ({ set, rev } = rs);
+    } catch (e) { console.warn(`[arena] #6115 create: the wallet found again was not re-shared (${cutHex((e && (e.detail || e.message)) || e)})`); }
+  }
+  return { set, rev, threshold: r.threshold, count: r.count, seed: r.seed, nwc: newNwc || r.nwc };
+}
+
+/** One try of createPortableWallet -> the wallet made, or { failed, set, written } when a share was not written. */
+async function createOnce({ name, pin, seed, servers, threshold = S.SYNC_DEFAULT.threshold, count = S.SYNC_DEFAULT.count, fetcher = fetch,
+  random = randomBytes, nowMs = () => Date.now(), onStep = () => {}, fewOk = false, nwc = null }, run) {
   const why = signInNameRefusal(name) || portableSecretRefusal(pin) || shapeRefusal(threshold, count);
   if (why) throw new Error(why);
   if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new Error('a wallet seed is 32 bytes');
@@ -398,7 +531,14 @@ export async function createPortableWallet({ name, pin, seed, servers, threshold
   // kanban #4614: a name is taken when at least two servers hold a real record under it (every record is at least 2 of n, so a wallet has
   // two holders) - one server's word alone does not make every fresh name taken; that server is only left out of the draw (not 'free')
   if (probes.filter((p) => p.exists && p.rev >= 2n).length >= HOLDERS_TAKEN_LEAST) throw plainError('This username is already taken. Please choose another one.', { code: SAVE_CODE.TAKEN });
-  const free = probes.filter((p) => p.exists === false).map((p) => p.server);
+  // kanban #6115: an unfinished creation of this page under this name may have left a wallet that does not show as taken while one of its
+  // servers is silent - no second wallet beside it (no sign-in could tell them apart) before every one of them has answered
+  const heard = new Set(probes.filter((p) => p.exists !== null).map((p) => p.server.node));
+  if (unfinishedOf(name, nowMs()).some((u) => u.held.some((n) => !heard.has(n)))) {
+    throw plainError('A backup node from your last try is not answering yet. Please try again in a few minutes.',
+      { code: SAVE_CODE.NOT_WRITTEN, detail: 'a node that may hold a share of the unfinished creation did not answer - no new wallet yet' });
+  }
+  const free = probes.filter((p) => p.exists === false && !run.out.has(p.server.node)).map((p) => p.server);
   // kanban #5121: a refused share's replacement is drawn by the set's own rule (any operator on testnet) - with the operator rule it threw
   // "the census has 2 sync servers of different operators and hosts ..., 3 are needed" whenever one testnet seat refused (live 2026-12-15)
   let sameOperator = false;
@@ -420,11 +560,8 @@ export async function createPortableWallet({ name, pin, seed, servers, threshold
   }
   if (!drawn) throw plainError('Not enough backup nodes are online right now to save your wallet. Please try again in a few minutes.', { code: SAVE_CODE.FEW_SERVERS, detail: String((last && last.message) || last) });
   const targets = drawn.map((s) => ({ server: s, id: probes.find((p) => p.server === s).id, held: false, fresh: true }));
-  const w = await writeSet({ fetcher, name, pin, seed, servers, targets, threshold, count, rev: 2n, nowMs, random, draw, onStep, nwc });
-  if (w.failed) {
-    throw plainError('Your wallet could not be saved on enough nodes. Please try again.',
-      { code: SAVE_CODE.NOT_WRITTEN, detail: `the share at ${w.failed.server.slice(0, 16)} was not written (${w.failed.why}) - create the wallet again` });
-  }
+  const w = await writeSet({ fetcher, name, pin, seed, servers, targets, threshold, count, rev: run.rev, nowMs, random, draw, onStep, nwc, notes: run.notes });
+  if (w.failed) return { failed: w.failed, set: w.set, written: w.written };
   return { set: w.set, rev: w.rev, threshold, count, ...(sameOperator ? { sameOperator: true } : {}) };
 }
 

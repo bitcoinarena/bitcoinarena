@@ -64,10 +64,10 @@ test('#5121 a seat at 14.7 s still counts (the old read ended at 10 s)', async (
 test('#5121 the page reads again once before "too few", and says who answered', () => {
   const i = PAGE.indexOf('const needBoards = ');
   const body = PAGE.slice(i, PAGE.indexOf('entry0 = Object.assign({}, entry0, { attempt: plan.attempt', i));
-  assert.match(body, /for \(let read = 1; read <= 2; read\+\+\) \{/);
-  assert.match(body, /const got = await ARENACLIENT\.readDayBoards\(\{ nodes, roundIdHex, needBoards, fetchJson \}\);/);
+  assert.match(body, /DAY_BOARD_KEPT_MS \? 1 : 0; read <= 2; read\+\+\) \{/);   // kanban #5990: 0 is the board read before the tap
+  assert.match(body, /return ARENACLIENT\.readDayBoards\(\{ nodes, roundIdHex, needBoards, fetchJson \}\);/);
   assert.match(body, /console\.log\('\[arena\] #5121 day board: ' \+ got\.boards\.length \+ ' of ' \+ nodes\.length \+ ' seats in ' \+ got\.ms \+ ' ms'/);
-  assert.match(body, /if \(plan\.ok \|\| read === 2 \|\| !\/too few\/\.test\(String\(plan\.why\)\)\) break;/);
+  assert.match(body, /if \(plan\.ok \|\| read === 2 \|\| \(read > 0 && !\/too few\/\.test\(String\(plan\.why\)\)\)\) break;/);
   assert.match(body, /if \(!plan\.ok\) throw new Error\(plan\.why\);/);
   assert.doesNotMatch(body, /setTimeout\(end, 10000\)/, 'no 10 s end');
   assert.match(BUNDLE, /readDayBoards: readDayBoards, DAY_BOARD_WAIT_MS: DAY_BOARD_WAIT_MS,/);

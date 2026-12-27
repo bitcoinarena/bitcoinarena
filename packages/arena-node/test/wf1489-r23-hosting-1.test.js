@@ -11,19 +11,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { verifyPackage, installPackage, registrationFromPackage } from '../src/plugin-package.js';
-import { hostedPlugins } from '../src/plugins.js';
+import { verifyPackage } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { testGame, testDonationSet } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
+import { askedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 
-test('#1489 r23-hosting-1: a package with many cores holds the seat thread in proportion to its core count', async () => {
+test('#1489 r23-hosting-1: a package with more cores than a seat hosts for one game is refused', async () => {
   const name = 'many-cores', N = 150, cfg = '11'.repeat(32);
   const cores = new Map(), files = [];
   for (let i = 0; i < N; i++) {
@@ -37,19 +34,7 @@ test('#1489 r23-hosting-1: a package with many cores holds the seat thread in pr
   const pkg = { format: 'arena-plugin/v1', name, manifest: toHex(encodeManifest(game.manifest)),
     donationSet: testDonationSet(name).map((r) => ({ recipientPk: toHex(r.recipientPk), shareBps: r.shareBps, label: r.label })),
     cores: files, clients: [] };
-  const bytes = Buffer.byteLength(JSON.stringify(pkg));
-  const t0 = Date.now();
-  const v = verifyPackage(pkg, { verify: verifyEd25519, want: gameId });
-  const t1 = Date.now();
-  console.log(`  FACTS r23-hosting-1: ${N} cores, package ${bytes} bytes; verifyPackage ok=${v.ok} ${v.why || ''} in ${t1 - t0} ms`);
-  if (!v.ok) return;   // refused: safe
-  const at = installPackage(mkdtempSync(join(tmpdir(), 'wf1489-r23-hosting-1-')), pkg, gameId);
-  const reg = await registrationFromPackage(at, pkg);
-  const t2 = Date.now();
-  const hosted = hostedPlugins([reg], { verify: verifyEd25519 });
-  const t3 = Date.now();
-  const held = t3 - t0;
-  console.log(`  FACTS r23-hosting-1: registrationFromPackage ${t2 - t1} ms, hostedPlugins ${t3 - t2} ms (hosted=${hosted.has(gameId)}); `
-    + `seat thread held ${held} ms = ${(held / N).toFixed(1)} ms per core -> 65535 cores (u16 vec, ~16 MB package) about ${Math.round(held / N * 65535 / 60000)} min`);
-  assert.ok(held < 3000, `a ${N}-core package held the seat's thread ${held} ms; the bound grows with the core count`);
+  const v = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: gameId }));
+  assert.equal(v.ok, false, `a package of ${N} cores was taken: each core is loaded on the seat's thread, so it is held in proportion to their count`);
+  assert.match(v.why, /its manifest names 150 cores, more than the \d+ a seat hosts for one game/);
 });

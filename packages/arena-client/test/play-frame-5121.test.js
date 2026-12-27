@@ -16,7 +16,7 @@ const HERE = { origin: 'https://seat2.testnet.bitcoinarena.io', pathname: '/site
 
 test('#5121 the message of the way back (kanban #5126 PR #285) and the clients framed', () => {
   assert.equal(FRAME_BACK, 'arena-hosted-back');
-  assert.deepEqual({ ...FRAME_FROM }, { 'rock-paper-scissors': 18, 'btc-updown-15m': 30 });
+  assert.deepEqual({ ...FRAME_FROM }, { 'rock-paper-scissors': 18, 'btc-updown-15m': 30, 'orange-pill-run': 4 });
 });
 
 test('#5121 only a client that asks its parent is framed: RPS from v18, Up or Down from v30; switched off or in the login page\'s frame never', () => {
@@ -24,7 +24,8 @@ test('#5121 only a client that asks its parent is framed: RPS from v18, Up or Do
   assert.equal(frameSpeaks({ game: { name: 'rock-paper-scissors', version: 17 } }), false, 'v17 opens a window: the navigation as before');
   assert.equal(frameSpeaks({ game: { name: 'btc-updown-15m', version: 30 } }), true);
   assert.equal(frameSpeaks({ game: { name: 'btc-updown-15m', version: 29 } }), false);
-  assert.equal(frameSpeaks({ game: { name: 'orange-pill-run', version: 99 } }), false);
+  assert.equal(frameSpeaks({ game: { name: 'orange-pill-run', version: 4 } }), true);
+  assert.equal(frameSpeaks({ game: { name: 'orange-pill-run', version: 3 } }), false, 'v3 has no way back by message: the whole tab');
   assert.equal(frameSpeaks({ game: null }), false, 'a game the page does not hold');
   assert.equal(frameSpeaks({ off: true, game: { name: 'rock-paper-scissors', version: 18 } }), false);
   assert.equal(frameSpeaks({ loginFrame: true, game: { name: 'rock-paper-scissors', version: 18 } }), false);
