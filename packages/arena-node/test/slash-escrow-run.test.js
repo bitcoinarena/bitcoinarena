@@ -6,12 +6,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { holdOutputKey, slashStartLeaf } from '../../arena-protocol/src/bond-script.js';
 import { arbitrationCommitment } from '../../arena-protocol/src/arbitration-tx.js';
 import { serializeSpend, tapSighash } from '../../arena-protocol/src/bond-spend.js';
 import { decodeSlashEscrowOutputs, decodeSlashPayoutTable, slashEscrowOutputsId, slashPayoutTableId } from '../../arena-protocol/src/slash.js';
 import { carrierSlices, escrowSlices, slashEscrowOutput, slashEscrowSpend, vsizeOfSpend } from '../../arena-protocol/src/slash-release.js';
+import { carrierEscrowPegInId } from '../../arena-protocol/src/census-key.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
@@ -23,6 +25,11 @@ import { tweakPoint } from '../src/curve.js';
 import { createCensusSigner } from '../src/census-sign.js';
 import { censusKeyWork } from '../src/census-key-work.js';
 import { createSlashRelease } from '../src/slash-release-run.js';
+
+// every signature check that reaches libsecp256k1 (schnorr.js asks this module each time)
+const secp = createRequire(new URL('../src/schnorr.js', import.meta.url))('tiny-secp256k1'), checkOnce = secp.verifySchnorr;
+let checks = 0;
+secp.verifySchnorr = (...a) => { checks += 1; return checkOnce(...a); };
 
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const tag = (n) => taggedHash('ARENA/test/EscrowRun', Uint8Array.of(n));
@@ -115,7 +122,7 @@ function chain(tip) {
  * A WORLD OF SEATS: `who` [{ p, shares? }] each with its own store and run on one chain. `ports()` says whether a seat has a federation client (it carries only then);
  * `federationsAt(h)` the reserves' view on the records at h; `losses` what the round's players lost.
  */
-function world({ who, holders = [], hold, tip, ports = () => true, federationsNow = () => FULL, federationsAt = () => FULL, deviant = [], losses = [[player, LOSS]], stepMs = 0, floats = new Map() }) {
+function world({ who, holders = [], hold, tip, ports = () => true, federationsNow = () => FULL, federationsAt = () => FULL, deviant = [], losses = [[player, LOSS]], stepMs = 0, floats = new Map(), seatsNow = () => [seat.hex] }) {
   const start = startOf(hold);
   const c = chain(tip);
   c.add(start.hex, 0, BOND, hold.script, START_HEIGHT);
@@ -163,7 +170,7 @@ function world({ who, holders = [], hold, tip, ports = () => true, federationsNo
     s.run = createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db: new DatabaseSync(':memory:'), tweakPoint,
       tipHeight: async () => c.tip, entriesAtTip: async () => live.entries, rawTx, unspent: async (t, v) => !!(await c.txOut(t, v)), txOut: c.txOut,
       fetchProof: async () => proofBytes, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'X' } }), { read: () => ({ ok: true, roundId, contract }) }),
-      panelsOf: () => ({ ok: true, ...panels }), seatsOf: async () => [seat.hex],
+      panelsOf: () => ({ ok: true, ...panels }), seatsOf: async () => seatsNow(),
       lossesFor: async () => ({ ok: true, losses: new Map(losses.map(([q, l]) => [q.hex, l])), entryIds: new Map(losses.map(([q], i) => [q.hex, b32(0x31 + i)])) }),
       federations: async () => (deviant.includes(p.hex) ? federationsNow().map((f) => ({ ...f, reserveSats: '0' })) : federationsNow()), federationsAt: async (h) => federationsAt(h),
       portFor: async (fid) => (ports(p) ? portOf(fid) : null), scriptOf: scriptOfAddress, reserveKeyOf: async (fid) => reserveKey(fid), keepReserveRow: (row) => kept.push({ carrier: p.hex, row }), urlOf,
@@ -337,6 +344,49 @@ test('the panels sign one escrow spend byte for byte at the height it names, onc
   const listed = w.run(A[0]).served(w.start.hex).carried.filter((c) => c.path === 'escrow');
   assert.ok(listed.some((c) => c.paidTxid && (c.players || []).some((y) => y.key === toHex(refundKeyOf(player.key)) && BigInt(y.msat) === 300_000_000n)),
     `the carrier's door lists the escrow carry under its start: ${JSON.stringify(listed).slice(0, 300)}`);
+});
+
+test('a CarrierPegIn that comes again costs no second signature check, and one that differs, or whose node may not carry any more, is refused as before (kanban #7698)', async () => {
+  const roundSeats = [seat.hex];
+  const { w, table, escrowAt } = await releasedToEscrow({ holders: LAYOUT, seatsNow: () => roundSeats });
+  await w.run(A[0]).pass();
+  for (const k of [...w.seats.keys()]) if (k !== A[0].hex) w.seats.delete(k);   // nobody to hand a record on to: every check counted is this seat's own
+  const tableId = toHex(slashPayoutTableId(table)), escrow = `${escrowAt.txid}:${escrowAt.vout}`, otherTable = 'ab'.repeat(32);
+  const signed = (p, over = {}) => {
+    const rec = { node: p.hex, tableId, escrow, federation: fedA, script: toHex(scriptOfAddress('mine')), ...over }, [txid, vout] = rec.escrow.split(':');
+    const id = carrierEscrowPegInId({ tableId: fromHex(rec.tableId), outpoint: { txid: fromHex(txid).reverse(), vout: Number(vout) }, federationId: fromHex(rec.federation), script: fromHex(rec.script) });
+    return { ...rec, signature: toHex(schnorr.sign(id, p.secret)) };
+  };
+  const take = async (rec) => { checks = 0; const said = await w.run(A[0]).takeCarrierPegIn(tableId, rec); return [said.ok ? said.kept : `${said.status} ${said.why}`, checks]; };
+  const good = signed(A[1]);
+  assert.deepEqual(await take(good), [true, 1]);
+  assert.deepEqual(await take(good), [false, 0], 'held, and its signature not checked again');
+
+  const forged = '409 that CarrierPegIn is not signed by its node', flipped = fromHex(good.signature);
+  flipped[40] ^= 1;
+  const lies = {
+    'another script': { ...good, script: toHex(scriptOfAddress('another')) },
+    'one byte of the signature': { ...good, signature: toHex(flipped) },
+    'another federation': { ...good, federation: fedB },
+    'another carrier': { ...good, node: A[2].hex },
+    'its signature for another table': { ...good, signature: signed(A[1], { tableId: otherTable }).signature },
+    'its signature for another escrow': { ...good, signature: signed(A[1], { escrow: `${escrowAt.txid}:0` }).signature },
+    'its signature for another federation': { ...good, signature: signed(A[1], { federation: fedB }).signature },
+  };
+  for (const [what, rec] of Object.entries(lies)) {
+    assert.deepEqual(await take(rec), [forged, 1], what);
+    assert.deepEqual(await take(rec), [forged, 0], `${what}, again`);
+  }
+  for (const signature of ['', 'ab', `${good.signature}00`]) assert.equal((await take({ ...good, signature }))[0], forged, `a signature of ${signature.length / 2} bytes`);
+  assert.deepEqual(await take({ ...good, signature: 'zz' }), ['400 a CarrierPegIn is { node, tableId, escrow, federation, script, signature }', 0]);
+  assert.deepEqual(await take(signed(A[1], { escrow: `${escrowAt.txid}:0` })), ['409 that is no escrow outpoint of this table here', 0]);
+  assert.deepEqual(await take(signed(A[1], { tableId: otherTable })), ['400 a CarrierPegIn names its table', 0]);
+
+  const holder = signed(others[0]);
+  assert.deepEqual([await take(holder), await take(holder)], [[true, 1], [false, 0]]);
+  roundSeats.push(others[0].hex);
+  assert.deepEqual(await take(holder), ['409 that node carries no part of this escrow by the carrier rule', 0], 'a kept signature lets nobody carry');
+  assert.deepEqual(w.run(A[0]).servedCarriers(tableId).carriers.map((r) => r.signature).sort(), [good.signature, holder.signature].sort(), 'nothing refused was kept');
 });
 
 test('#1129: a signer that has not read a standing federation\'s reserve key builds and signs no escrow spend without its reserves\' part, and the full one once it has', async () => {
