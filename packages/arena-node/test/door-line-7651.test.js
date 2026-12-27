@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { testNow, skipTo, skipBy } from './test-clock.js';
+import { testNow, skipTo, skipBy, holdClock, releaseClock } from './test-clock.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
@@ -121,9 +121,11 @@ const scene = (name, f, oldDoors = []) => test(name, { timeout: 110000 }, async 
 scene('#7651: a first mark a second before its last moment is taken by every seat, and no door has signed: DELIVERED by all seven', async (w) => {
   // 2 x 90 + 600 ticks; the mark here is at tick 60, whose own last moment is 0.5 s earlier
   const last = lastFirstMarkMs(w.c, 0) - Number(w.c.startTimeMs); assert.ok(last > 12950 && last <= 13000, String(last));
+  holdClock();                                          // a slow machine does not carry the player past the last moment (kanban #7750)
   at(w, 10000); await wait(1500);                       // fifteen sweeps, past the old door
   assert.deepEqual(outcomes(w), seven(null));
   assert.deepEqual(await run(w), seven('receipt'));
+  releaseClock();
   assert.deepEqual((await closed(w)).signed, seven('DELIVERED'));
 });
 scene('#7651: a first mark past the last moment is taken by no seat, and the door signs FORFEIT at all seven, before any close', async (w) => {
@@ -134,8 +136,9 @@ scene('#7651: a first mark past the last moment is taken by no seat, and the doo
   assert.deepEqual((await closed(w)).signed, seven('FORFEIT'));
 });
 for (const [n, want] of [[2, 'DELIVERED'], [3, null], [4, null], [5, 'FORFEIT']]) scene(`#7651, a roll half done, ${n} old doors: a player who starts between the two lines is ${want || 'agreed on by nobody'} (today FORFEIT)`, async (w) => {
+  holdClock();                                          // the doors of the new line are not due while the clock stands, however slow the machine (kanban #7750)
   at(w, 9000); assert.ok(await until(() => count(outcomes(w), 'FORFEIT') === n, 20000), JSON.stringify(outcomes(w)));
-  await run(w); const got = await closed(w, 15000);
+  await run(w); releaseClock(); const got = await closed(w, 15000);
   assert.equal(count(got.signed, 'FORFEIT'), n);
   if (want === 'DELIVERED') assert.equal(count(got.signed, 'DELIVERED'), 5);
   if (want === null) assert.ok(count(got.signed, 'DELIVERED') < 5 && got.finality.every((x) => x !== 'PROVISIONALLY_FINAL' && x !== 'FINAL'));
