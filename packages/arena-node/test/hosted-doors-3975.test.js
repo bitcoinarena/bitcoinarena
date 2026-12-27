@@ -27,7 +27,7 @@ import { ROCK_PAPER_SCISSORS } from '../../rock-paper-scissors/plugin/rock-paper
 import { testHeadToHeadGame } from './plugins/sign.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { joinedWithLock } from './lock-fixture.js';
-import { askedAgain } from './asked-again.js';
+import { askedAgain, startedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const verifySchnorr = (sig, d, k) => schnorr.verify(sig, d, k);
@@ -185,7 +185,7 @@ test('#3975 seats: /plugin v1 and ?v=2, /asset signed and held to its hash, an i
     assert.equal(rb.status, 200, 'the installing seat serves the assets at once');
     assert.deepEqual(Buffer.from(await rb.arrayBuffer()), h.B);
     // the next start: loaded with its assets; an asset changed on disk is refused, never hosted without it
-    const got = await askedAgain(async () => { const l = await loadInstalled(dir, { verify: verifyEd25519 }); return { ...l, ok: !l.refused.length, why: l.refused[0]?.why }; });
+    const got = await startedAgain(() => loadInstalled(dir, { verify: verifyEd25519 }));
     assert.deepEqual(got.refused, []);
     assert.equal(hostedPlugins(got.registrations).get(h.gameId).assets.size, 2);
     writeFileSync(join(dir, 'assets', h.hB), 'changed');
