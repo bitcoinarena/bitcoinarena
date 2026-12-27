@@ -20,7 +20,7 @@ import { pathToFileURL } from 'node:url';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
-import { verifyPackage, installPackage, registrationFromPackage } from '../src/plugin-package.js';
+import { verifyPackage, registrationFromPackage } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { ownerSecretFromSeed, signOwnerRequest } from '../src/owner.js';
 import { signManifest } from '../../arena-donor/src/manifest-sign.js';
@@ -28,6 +28,7 @@ import { testDevKey, testDonationSet } from './plugins/sign.js';
 import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { askedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const srcDir = mkdtempSync(join(tmpdir(), 'wf1489-q93-sh1-'));
@@ -48,22 +49,16 @@ function ticGame({ version, parent = NO_PARENT, tag = 'v' + version }) {
 // the relay's only change: every ancestor entry wrapped in a one-element array (JSON; nobody signs the ancestors list's shape)
 const wrapAncestors = (pkg) => ({ ...pkg, ancestors: (pkg.ancestors || []).map((h) => [h]) });
 
-test('q93-1a: a package whose ancestors are one-element arrays passes every check and the trial, then does not load', async () => {
+test('q93-1a: a package whose ancestors are one-element arrays is refused by the check', async () => {
   const v1 = ticGame({ version: 1, tag: 'a1' });
   const v2 = ticGame({ version: 2, parent: v1.gameId, tag: 'a2' });
   const v3 = ticGame({ version: 3, parent: v2.gameId, tag: 'a3' });
   const c = await serve(openStore(), { plugins: [{ ...v3, ancestors: [v1.manifest, v2.manifest] }], port: 0 });
   try {
     const pkg = wrapAncestors(await (await fetch(`http://127.0.0.1:${c.port}/plugin?game=${toHex(v3.gameId)}`)).json());
-    const v = verifyPackage(pkg, { verify: verifyEd25519, want: toHex(v3.gameId) });
-    let loads = true, why = '';
-    if (v.ok) {
-      const dir = mkdtempSync(join(tmpdir(), 'wf1489-q93-sh1a-'));
-      const at = installPackage(dir, pkg, toHex(v3.gameId));
-      try { await registrationFromPackage(at, pkg); } catch (e) { loads = false; why = e.message; }
-    }
-    console.log('  FACTS:', JSON.stringify({ checkOk: v.ok, trialRan: v.ok, loads, why }));
-    assert.ok(!v.ok || loads, `checkPackage and the trial passed the relayed package, and registrationFromPackage refuses the same bytes: ${why}`);
+    const v = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: toHex(v3.gameId) }));
+    assert.equal(v.ok, false, 'the check took what registrationFromPackage cannot decode');
+    assert.match(v.why, /its manifest or an earlier version is not hex text/);
   } finally { await c.close(); }
 });
 
