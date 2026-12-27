@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
-import { pocketTicketAsk, pocketTicketHeard, pocketTicketRateLimit } from '../src/pocket-door.js';
+import { pocketTicketAsk, pocketTicketHeard, pocketTicketRateLimit, POCKET_RATE_CALLERS_MAX } from '../src/pocket-door.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { pocketCapMsat, pocketTicketId, pocketTicketToJson } from '../../arena-protocol/src/pocket.js';
@@ -103,9 +103,17 @@ test('F5 one caller with a /64 is held to the per-address limit', () => {
   assert.equal(rl.allow('2001:db8:1:2::2'), false, 'the next address of the same /64 is the same caller');
 });
 test('F5 30,000 fresh addresses in one minute cost linear work (the 10,000 bound holds)', () => {
-  const rl = pocketTicketRateLimit('60', { now: () => NOW });
-  const t0 = process.hrtime.bigint();
-  for (let i = 0; i < 30000; i++) rl.allow(`2001:db8::${i.toString(16)}`);
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  assert.ok(ms < 500, `30,000 asks took ${ms.toFixed(0)} ms: every ask past 10,000 walks the whole map, which never shrinks while its entries are fresh`);
+  // judged by the processor time of the loop, which nothing else on this thread runs in, and by the least of three (kanban #7739)
+  let least = Infinity;
+  for (let k = 0; k < 3; k++) {
+    const rl = pocketTicketRateLimit('60', { now: () => NOW });
+    const from = process.threadCpuUsage();
+    // each in a /64 of its own: the addresses of one /64 are one caller
+    for (let i = 0; i < 30000; i++) rl.allow(`2001:db8:${i.toString(16)}:1::1`);
+    const used = process.threadCpuUsage(from);
+    least = Math.min(least, Math.round((used.user + used.system) / 1000));
+    assert.equal(rl.size, POCKET_RATE_CALLERS_MAX, 'the map keeps the newest callers and no more');
+  }
+  console.log(`F5 measured: 30,000 asks used ${least} ms of processor time`);
+  assert.ok(least < 500, `30,000 asks used ${least} ms of processor time: every ask past 10,000 walks the whole map, which never shrinks while its entries are fresh`);
 });

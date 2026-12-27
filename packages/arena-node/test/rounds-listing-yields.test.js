@@ -4,10 +4,11 @@
 // Measured live before the cut: seat 7, one uncached GET /rounds of 1709 rounds held the loop 6368 ms and /identity waited
 // 6383 ms. Here a node holding four series (every round of the next 72 h) is asked for its whole listing while /identity
 // is asked every 10 ms: no large share of the work may be in one turn of the loop, and two listings asked together are one build, one answer.
-// Counted is the processor time of the seat's thread in one turn, not how long /identity waited: on a runner busy with other test files that
-// was up to 481 ms with no turn at fault (kanban #7692). A turn that waits without working, as on a slow disk, is therefore not seen here.
+// Counted is the processor time the two asks for the listing use in one turn (own-cpu.js), not how long /identity waited: on a runner busy with other
+// test files that was up to 481 ms with no turn at fault (kanban #7692), and the thread's other work in that turn is not the listing's (kanban #7739). A turn that waits without working, as on a slow disk, is therefore not seen here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Server } from 'node:http';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH } from '../../nextblock/plugin/nextblock.js';
@@ -17,6 +18,7 @@ import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donatio
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { seriesTemplate, seriesIndexAt } from '../../arena-protocol/src/series.js';
 import { HOSTED } from './plugins/hosted.js';
+import { ownCpu } from './own-cpu.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
@@ -33,7 +35,7 @@ const base = (nodes) => ({
   minScore: 1, rankNumerator: 3, rankDenominator: 4, nodes,
 });
 
-test('a whole /rounds listing does not hold the loop: /identity is answered while it is built, and two asks share one build', async () => {
+test('a whole /rounds listing does not hold the loop: /identity is answered while it is built, and two asks share one build', async (t) => {
   const first = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, now: () => NOW });
   const nodes = [first.round.pubkey];
   await first.close();
@@ -47,10 +49,11 @@ test('a whole /rounds listing does not hold the loop: /identity is answered whil
     const stored = () => s.round.db.prepare('SELECT count(*) AS n FROM rounds').get().n;
     for (let i = 0; i < 600 && stored() <= 2000; i++) await new Promise((r) => setTimeout(r, 100));
     let listing = true, asks = 0;
-    const usedMs = () => { const c = process.threadCpuUsage(); return (c.user + c.system) / 1000; };
-    let longest = 0, worked = 0, squares = 0, before = usedMs();
-    // under 1 ms a turn is this counter going round while the thread has nothing to do: more of it the longer the listing waits for the processor
-    const turn = () => { const now = usedMs(), spent = now - before; before = now; if (spent >= 1) { worked += spent; squares += spent * spent; } longest = Math.max(longest, spent); if (listing) setImmediate(turn); };
+    const cpu = ownCpu(), emit = Server.prototype.emit;
+    t.mock.method(Server.prototype, 'emit', function (...a) { return a[0] === 'request' && a[1].url.startsWith('/rounds') ? cpu.run(() => emit.apply(this, a)) : emit.apply(this, a); });
+    t.after(cpu.stop);
+    let longest = 0, worked = 0, squares = 0, before = cpu.ms;
+    const turn = () => { const now = cpu.ms, spent = now - before; before = now; worked += spent; squares += spent * spent; longest = Math.max(longest, spent); if (listing) setImmediate(turn); };
     setImmediate(turn);
     const pinger = (async () => {
       while (listing) {

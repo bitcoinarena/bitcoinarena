@@ -61,13 +61,16 @@ test('wf1489 v1 refute 41-2: a seat\'s proposal carries a lockless order\'s sell
     const real = bad.orderBook.proposal.bind(bad.orderBook);
     bad.orderBook.proposal = (rid, kk) => { const p = real(rid, kk); return { ...p, sells: [...p.sells, ...flood] }; };
     const cpu = ownCpu();
+    const from = process.threadCpuUsage();
     const got = await cpu.run(() => leader.orderBook.lead(w.rid, k)).finally(cpu.stop);
-    const cpuMs = Math.round(cpu.ms);
-    console.log('MEASURED', JSON.stringify({ doorOk: door.ok, doorWhy: door.why, flood: N, leadOk: got.ok, read, verified, cpuMs }));
+    const cpuMs = Math.round(cpu.ms), used = process.threadCpuUsage(from), thread = { cpuMs: Math.round((used.user + used.system) / 1000) };
+    console.log('MEASURED', JSON.stringify({ doorOk: door.ok, doorWhy: door.why, flood: N, leadOk: got.ok, read, verified, cpuMs, thread }));
     assert.equal(door.ok, false, 'the door took a lockless sell (setup)');
     assert.ok(read > 0, 'the leader never read the flood: nothing was judged');
     assert.ok(verified <= MAX_UNBATCHED_SELLS, `the leader checked ${verified} signatures of one seat's proposal of ${N} sells of an order no seat verified the locks of`);
     // and by any other verifier: 15 to 50 ms of the leader's own measured, on a stalled machine too, and 6,200 ms with every sell checked in JavaScript
     assert.ok(cpuMs < 300, `the leader's lead() used ${cpuMs} ms of processor time on one seat's proposal of ${N} sells`);
+    // and loosely the whole thread, for what lead() hands to a loop or a worker that was there before (own-cpu.js)
+    assert.ok(thread.cpuMs < 3000, `the thread used ${thread.cpuMs} ms of processor time during lead() on one seat's proposal of ${N} sells`);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await w.close?.(); }
 });
