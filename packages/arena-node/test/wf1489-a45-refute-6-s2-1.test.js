@@ -59,10 +59,11 @@ test('#1489 a45 refute #1814 s2-1: a genuine package with a null client entry is
   }
 });
 
-test('#1489 a45 refute #1814 s2-1: one peer seat answering /plugin with a malformed genuine package does not end the autoUpdate sweep', async () => {
+test('#1489 a45 refute #1814 s2-1: one peer seat answering /plugin with a malformed genuine package does not end the autoUpdate sweep', async (t) => {
   const v1 = await ticGame({ version: 1, tag: 's1' });
   const v2 = await ticGame({ version: 2, parent: v1.gameId, tag: 's2' });
   const c = await serve(openStore(), { plugins: [{ ...v2, ancestors: [v1.manifest] }], port: 0 });
+  t.after(() => c.close());   // also when a check before the `try` fails: an open server holds the file until its time limit
   const C = `http://127.0.0.1:${c.port}`, id2 = toHex(v2.gameId);
   const genuine = await (await fetch(`${C}/plugin?game=${id2}`)).json();
   const served = await askedAgain(() => verifyPackage(genuine, { verify: verifyEd25519, want: id2 }));
@@ -94,6 +95,6 @@ test('#1489 a45 refute #1814 s2-1: one peer seat answering /plugin with a malfor
     assert.ok(taken, `the honest seat's genuine v2 is not taken within 6 s: the bad seat's package (asked ${pluginAsks} times) ends every sweep before the honest seat`);
   } finally {
     bad.closeAllConnections?.(); bad.close();
-    await b.close(); await c.close();
+    await b.close();
   }
 });
