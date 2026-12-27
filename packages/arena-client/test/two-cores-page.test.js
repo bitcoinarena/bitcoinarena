@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { webcrypto } from 'node:crypto';
 import { coreHashHex } from '../../nextblock/tools/hash-core.js';
 import { TRUCK_68E2_HASH } from '../../nextblock/plugin/truck-cores.js';   // the truck versions 1-4 name (kanban #523: the tree now builds a5c5766a)
 
@@ -20,17 +21,17 @@ const S7E = '7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20';
 const NEW = TRUCK_68E2_HASH;
 const FROZEN = new URL('../../nextblock/frozen/2069b4c2', import.meta.url).pathname;
 
-function page() {
-  const window = { console: { log() {} } };
+async function page() {
+  // the page's own core block, run as the page runs it; the cores are legacy clients under legacy/ on the site (kanban #3996 ruling 12080 Q1),
+  // src/arena-ui holds them at its root. No core is a script of the page (kanban #5990): each is fetched by its hash and checked
+  const window = { console: { log() {} }, TextDecoder, crypto: webcrypto,
+    fetch: async (f) => ({ ok: true, arrayBuffer: async () => { const b = readFileSync(new URL(f.replace(/^legacy\//, ''), T)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); } }) };
   window.window = window;
   const ctx = vm.createContext(window);
-  // the cores are legacy clients, under legacy/ on the site (kanban #3996 ruling 12080 Q1); src/arena-ui holds them at its root
-  const scripts = [...html.matchAll(/<script( src="legacy\/(blwp-core[^"]*)")?>([\s\S]*?)<\/script>/g)];
-  const cut = scripts.findIndex((m) => m[2] === 'blwp-core-2069b4c2.js');
-  for (const m of scripts.slice(cut, cut + 8)) {
-    const code = m[2] ? readFileSync(new URL(m[2], T), 'utf8') : m[3];
-    vm.runInContext(code + (m[2] ? '\nwindow.BLWP = BLWP;' : ''), ctx);
-  }
+  const block = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).find((c) => c.includes('window.ARENA_CORE_DEFAULT = '));
+  vm.runInContext(block, ctx);
+  for (const hex of [OLD, DE2F, S7E]) assert.equal((await window.ARENA_LOAD_CORE(hex)).ok, true, hex.slice(0, 8));
+  assert.equal((await window.ARENA_DEFAULT_CORE()).ok, true);
   return window;
 }
 
@@ -43,8 +44,8 @@ test('the page names the current core as its default, and both bundles are the c
     'the page carries another 2069b4c2 bundle than the one built from its frozen source');
 });
 
-test('the round\'s hash picks its core: under Unity\'s state and as the global the jslib reads; an unknown one is refused', () => {
-  const w = page();
+test('the round\'s hash picks its core: under Unity\'s state and as the global the jslib reads; an unknown one is refused', async () => {
+  const w = await page();
   const cores = w.ARENA_CORES;
   assert.deepEqual(Object.keys(cores).sort(), [OLD, DE2F, S7E, NEW].sort());
   assert.equal(readFileSync(new URL('blwp-core-7e2123d1.js', T), 'utf8'), readFileSync(new URL('../../nextblock/dist/blwp-core-7e2123d1.js', import.meta.url), 'utf8'),
@@ -71,10 +72,34 @@ test('the round\'s hash picks its core: under Unity\'s state and as the global t
   assert.equal(w.unityInstance.Module.blwp.core, cores[NEW], 'a refused hash moved the core');
 });
 
-test('the join takes the round\'s core before anything of the round is made, and refuses a core it does not carry', () => {
-  const a = html.indexOf('      window.ARENA_ROUND = named.round;\n');
-  const b = html.indexOf('window.ARENA_USE_CORE(ARENACLIENT.roundCoreHex(named.round))', a);
-  assert.ok(a > 0 && b > a && b - a < 1500, 'the join does not hand the round\'s core hash to ARENA_USE_CORE right after naming the round');
-  assert.doesNotMatch(html.slice(a, b), /\b(entryFor|openRound|Client\.at)\b/, 'nothing of the round is made before ARENA_USE_CORE');
-  assert.ok(html.slice(b, b + 500).includes("window.ARENA_JOIN_REFUSED = core.why"), 'an unknown core is not refused by name');
+/** The page's own lines from naming the round to the refusal, run for one round. `not`: with the refusal's `return` taken out, to show that the test sees it. */
+async function nameRound(w, round, { chosen = null, not = false } = {}) {
+  const a = html.indexOf('      window.ARENA_ROUND = named.round;\n'), b = html.indexOf('      window.ARENA_GIVEN_ROUND = named.roundIdHex;', a);
+  assert.ok(a > 0 && b > a, 'the join names the round, takes its core and goes on');
+  let block = html.slice(a, b);
+  assert.doesNotMatch(block, /\b(entryFor|openRound|Client\.at|lockStake|stakeFor)\b/, 'something of the round is made before its core is taken');
+  if (not) { const was = block; block = block.replace(/(console\.error\('\[arena\] join refused: '[^\n]*\n\s*)return;/, '$1'); assert.notEqual(block, was); }
+  Object.assign(w, { ARENA_GAME_CHOSEN: chosen, ARENA_JOIN: { state: 'joining' }, ARENA_JOIN_REFUSED: null });
+  const join = new Function('window', 'ARENACLIENT', 'named', 'pickFor', 'hiddenFor', 'console', `return (async () => { ${block}\nreturn 'went on'; })();`);
+  return { went: await join(w, { roundCoreHex: (r) => r.core }, { round, roundIdHex: '11'.repeat(32) }, () => null, () => null, { log() {}, error() {} }), refused: w.ARENA_JOIN_REFUSED, join: w.ARENA_JOIN };
+}
+
+test('the join takes the round\'s core before anything of the round is made, and refuses a core it does not carry, by name', async () => {
+  const w = await page(), UNKNOWN = 'ab'.repeat(32), old = { protocolVersion: 39 };
+  const no = await nameRound(w, { ...old, core: UNKNOWN });
+  assert.equal(no.went, undefined, 'the join went on with a core this page does not carry');
+  assert.match(no.refused, /^that round runs core abababababababab\.\.\., and this page carries no such core/); assert.deepEqual({ ...no.join }, { state: 'refused', why: no.refused });
+  assert.equal((await nameRound(w, { ...old, core: UNKNOWN }, { not: true })).went, 'went on', 'this test would not see a join that goes on');
+  const yes = await nameRound(w, { ...old, core: OLD }); assert.equal(yes.went, 'went on'); assert.equal(yes.refused, null); assert.equal(w.BLWP, w.ARENA_CORES[OLD]);
+});
+
+// A HOSTED ROUND (protocol 40 and later) runs no core in this page. A core its game's manifest does not list is refused where the stake is dealt: stakeFor asks gameIsKnownGood first
+// (core-gate.test.js), and no lock is made before it
+test('a hosted round takes no core here; its stake is dealt by stakeFor, which refuses an unlisted core, before any lock is made', async () => {
+  const w = await page(), r = await nameRound(w, { protocolVersion: 42, core: 'ab'.repeat(32) }); assert.equal(r.went, 'went on'); assert.equal(r.refused, null);
+  const join = html.slice(html.indexOf('async function joinTheRoundIfOneWasNamed()')), dealt = join.search(/dealtAhead \|\| await ARENACLIENT\.stakeFor\(/), lock = join.search(/ARENACLIENT\.lockStake\(/);
+  assert.ok(dealt > 0 && lock > dealt, 'the stake is locked before it is dealt'); assert.equal(html.split('ARENACLIENT.lockStake(').length, 2, 'another place locks a stake');
+  assert.equal((html.match(/ARENACLIENT\.stakeFor\(/g) || []).length, 2, 'the join and the stake dealt ahead');
+  const lib = readFileSync(new URL('../src/join.js', import.meta.url), 'utf8'), at = lib.indexOf('export async function stakeFor(');
+  assert.ok(at > 0 && lib.slice(at, lib.indexOf('dealHandout(', at)).includes('if (!core.ok) throw new Error(core.why);'), 'stakeFor deals without asking for the core');
 });

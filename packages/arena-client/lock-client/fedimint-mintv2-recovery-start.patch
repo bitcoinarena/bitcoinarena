@@ -1,0 +1,98 @@
+--- a/modules/fedimint-mintv2-client/src/client_db.rs
++++ b/modules/fedimint-mintv2-client/src/client_db.rs
+@@ -16,6 +16,7 @@
+     Note = 0x20,
+     RecoveryState = 0x21,
+     RefundAttempt = 0x22,
++    RecoveryPoint = 0x23,
+ }
+ 
+ /// A refund submission and its idempotency record commit together. Keep the
+@@ -80,3 +81,22 @@
+     value = RecoveryState,
+     db_prefix = DbKeyPrefix::RecoveryState,
+ );
++
++/// BLWP kanban #6019: where a recovery may start instead of at the first item,
++/// written by the lock client before the recovery begins
++#[derive(Debug, Clone, Encodable, Decodable)]
++pub struct RecoveryPointKey;
++
++/// The state of an earlier recovery of the same seed: the item it had come to
++/// and the notes it held open there. A note's keys come from the seed again.
++#[derive(Debug, Clone, Encodable, Decodable)]
++pub struct RecoveryPoint {
++    pub next_index: u64,
++    pub open: Vec<(Denomination, [u8; 16])>,
++}
++
++impl_db_record!(
++    key = RecoveryPointKey,
++    value = RecoveryPoint,
++    db_prefix = DbKeyPrefix::RecoveryPoint,
++);
+--- a/modules/fedimint-mintv2-client/src/lib.rs
++++ b/modules/fedimint-mintv2-client/src/lib.rs
+@@ -27,7 +27,10 @@
+ 
+ use anyhow::{Context as _, anyhow};
+ use bitcoin_hashes::sha256;
+-use client_db::{RecoveryState, RecoveryStateKey, SpendableNoteAmountPrefix, SpendableNotePrefix};
++use client_db::{
++    RecoveryPointKey, RecoveryState, RecoveryStateKey, SpendableNoteAmountPrefix,
++    SpendableNotePrefix,
++};
+ pub use events::*;
+ use fedimint_api_client::api::DynModuleApi;
+ use fedimint_client::module::ClientModule;
+@@ -217,7 +220,50 @@
+             .get_value(&RecoveryStateKey)
+             .await
+             .expect("Prepare recovery commits the state before the recovery is started");
++
++        // BLWP kanban #6019: the state of an earlier recovery of this seed, handed in by the lock client. What is open at an item is a function of
++        // the seed and the items before it alone, so the scan goes on from there as one broken off does. Only before the first
++        // slice, and only a point inside this history whose tweaks are all this seed's: else everything is read. Taken once.
++        let point = args
++            .db()
++            .begin_transaction_nc()
++            .await
++            .get_value(&RecoveryPointKey)
++            .await;
++
++        if let Some(point) = point {
++            let filter = issuance::tweak_filter(args.module_root_secret());
++
++            if state.next_index == 0
++                && point.next_index < state.total_items
++                && point
++                    .open
++                    .iter()
++                    .all(|(_, tweak)| issuance::check_tweak(*tweak, filter))
++            {
++                state.next_index = point.next_index;
+ 
++                for (denomination, tweak) in point.open {
++                    let request =
++                        NoteIssuanceRequest::new(denomination, tweak, args.module_root_secret());
++                    let secret =
++                        issuance::output_secret(denomination, tweak, args.module_root_secret());
++                    // the scan's own key for a note: the hash its output and its input carry
++                    let nonce_hash = issuance::nonce(&secret).consensus_hash();
++
++                    state.nonces.insert(nonce_hash);
++                    state.requests.insert(nonce_hash, request);
++                }
++            }
++
++            let mut dbtx = args.db().begin_transaction().await;
++
++            dbtx.insert_entry(&RecoveryStateKey, &state).await;
++            dbtx.remove_entry(&RecoveryPointKey).await;
++
++            dbtx.commit_tx().await;
++        }
++
+         if state.next_index == state.total_items {
+             return Ok(None);
+         }

@@ -2060,7 +2060,7 @@ test('an imported seed with no wallet here is recovered from the federation; a m
     const { LockClient: L } = lockClient();
     const calls = [];
     const LC = { join: (...a) => { calls.push('join'); return L.join(...a); } };
-    if (withRecover) LC.recover = (...a) => { calls.push('recover'); return L.join(...a); };
+    if (withRecover) LC.recover = (...a) => { calls.push('recover'); a[3].put('2f', 'c0'); a[3].put('31', '00'); return L.join(...a); };
     const steps = [];
     return playerWallet({ round, invite: INVITE, seed: s, LockClient: LC, storage: tab, onStep: (x) => steps.push(x) }).then(() => ({ calls, steps }));
   };

@@ -13,15 +13,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
-import { verifyPackage, installPackage, registrationFromPackage } from '../src/plugin-package.js';
-import { sandboxFor } from '../src/core-sandbox.js';
+import { verifyPackage } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
-import { headToHeadResults } from '../../arena-protocol/src/head-to-head.js';
 import { testHeadToHeadGame, testDonationSet } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
+import { askedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 function pkgOf(src, { name, players, moveCount = 3 }) {
@@ -32,7 +29,7 @@ function pkgOf(src, { name, players, moveCount = 3 }) {
     cores: [{ hash: core.hash, name, configs: ['11'.repeat(32)], source: Buffer.from(src).toString('base64') }], clients: [] } };
 }
 
-test('audit-hosting-r3-1: a 5-player adapter that passed the trial answers the seat\'s fresh-thread decide on a mixed move set', async () => {
+test('audit-hosting-r3-1: a 5-player adapter that gives no verdict on a fresh thread\'s mixed move set is refused by the trial', async () => {
   const src = `let calls = 0;
 export const DECIDE = {
   name: 'five-first-call',
@@ -48,20 +45,8 @@ export const DECIDE = {
   },
 };`;
   const { pkg, gameId } = pkgOf(src, { name: 'five-first-call', players: 5 });
-  // several tries: the fresh-thread cases are random, so a pass that is luck would show here
-  for (let i = 0; i < 3; i++) {
-    const v = verifyPackage(pkg, { verify: verifyEd25519, want: gameId });
-    console.log(`trial ${i}: ok=${v.ok} ${v.why || ''}`);
-    if (!v.ok) return;   // the safe behaviour: refused by the trial
-  }
-  const base = join(process.env.TMPDIR || process.cwd(), `audit-hosting-r3-1-${process.pid}`);
-  mkdirSync(base, { recursive: true });
-  const at = installPackage(mkdtempSync(join(base, 'p-')), pkg, gameId);
-  const reg = await registrationFromPackage(at, pkg);
-  const box = sandboxFor([...reg.cores.values()][0]);
-  const moves = [0, 1, 2, 1, 0].map((move, i) => ({ key: String(i + 1).repeat(64).slice(0, 64).replace(/[^0-9a-f]/g, 'a'), move }));
-  let results = null, why = 'decided';
-  try { results = headToHeadResults(moves, (m, config) => box.call('decide', { moves: m, config }), {}, { players: 5 }); } catch (e) { why = e.message; }
-  console.log(`seat close of a 5-player round: ${why}`);
-  assert.ok(results, `the trial passed the adapter three times, and the seat's close of a 5-player round throws: ${why}`);
+  const v = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: gameId }));
+  console.log(`trial: ok=${v.ok} ${v.why || ''}`);
+  assert.equal(v.ok, false, 'the trial passed it: the seat\'s close of every mixed 5-player round finds no verdict');
+  assert.match(v.why, /on a fresh thread it does not answer each player with WIN, DRAW or LOSS on \[\d(,\d){4}\]/);
 });

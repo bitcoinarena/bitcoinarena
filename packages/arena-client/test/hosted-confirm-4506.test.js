@@ -93,7 +93,8 @@ test('#4506 (2) the stake a hosted round asked for goes out with its entry proof
   const asked = PAGE.slice(PAGE.indexOf('const askedStake = window.ARENA_STAKE_ASKED'), PAGE.indexOf('const askedStake = window.ARENA_STAKE_ASKED') + 6000);
   assert.match(asked, /const proof = await window\.ARENA_ASKED_STAKE_PROOF\(entry, askedStake\)/);
   // kanban #5374: the stake lock goes out as lockFor (the same lock, with onCommitted/onHeld counting the seats that hold it)
-  assert.match(asked, /ARENACLIENT\.submitPick\(\{ entry, stakeLock: lockFor, nodes: named\.nodes, proof: await pocketProof\(named\.roundIdHex, player\.order \|\| 0, entry, proof, \{ choice: askedChoice \}\) \}\)/);
+  // behind it the wallet frame's signature, asked before the stake is marked as one that may stand (kanban #6083)
+  assert.match(asked, /const signed = await pocketProof\(named\.roundIdHex, player\.order \|\| 0, entry, proof, \{ choice: askedChoice \}\);[\s\S]*?maybe: true[\s\S]*?ARENACLIENT\.submitPick\(\{ entry, stakeLock: lockFor, nodes: named\.nodes, proof: signed \}\)/);
   assert.match(PAGE, /window\.ARENA_STAKE_ASKED = \{ round: req\.round, session: req\.session, index: \(rec && rec\.index\) \|\| 0,/);
 });
 

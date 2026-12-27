@@ -61,7 +61,7 @@ test('#5126 the page: the Confirm overlay shows the working words each second; t
   const started = PAGE.slice(PAGE.indexOf('if (C.confirmStakeStarted('), PAGE.indexOf('// WITHIN THE ALLOWANCE'));
   assert.match(started, /const working = workingCard\(req, req\.stake > 0 \?/);
   assert.match(started, /finally \{ working\.stop\(\); \}/);
-  const pf = PAGE.slice(PAGE.indexOf('const playFrame = (url, hoster, h) => {'), PAGE.indexOf('const gameOfHandoff = (h) =>'));
+  const pf = PAGE.slice(PAGE.indexOf('const playFrame = (url, hoster, h'), PAGE.indexOf('const gameOfHandoff = (h) =>'));
   assert.match(pf, /if \(m\.next && window\.ARENA_HOSTED_NEXT && window\.ARENA_HOSTED_NEXT\(\{ game: h\.game, after: h\.round \}\)\) return;/);
   const lob = PAGE.slice(PAGE.indexOf('function hostedGameLobby(game) {'), PAGE.indexOf('window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
   assert.match(lob, /window\.ARENA_HOSTED_NEXT = \(\{ game: g, after \}\) => \{/);
