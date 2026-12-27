@@ -48,6 +48,7 @@ import { selectCommittee } from '../../arena-protocol/src/sortition.js';
 // (M3.3 item 20) - so a fixture carries the RULE rather than a number.
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
+import { HOSTED } from './plugins/hosted.js';
 import { ONE_CORE } from './plugins/one-core.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 const b32 = (n) => new Uint8Array(32).fill(n);
@@ -260,7 +261,8 @@ const settle = async (node) => {
  * behind, and this test never called `submit`.
  */
 test('a round closed on a running daemon leaves a signed result nobody asked it for', async () => {
-  const node = await serve(openStore(':memory:'), { plugins: ONE_CORE, port: 0, ...FUNDED, randomnessFor: () => BEACON });
+  // EVERY INSTALLED CORE HERE, so the daemon has a wrong one to pick (kanban #7728): the other tests install one
+  const node = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
   try {
     const { rid, eid, contract } = await roundThrough(node);
     await settle(node);
