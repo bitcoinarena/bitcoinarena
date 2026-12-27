@@ -17,6 +17,7 @@ import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { packageOf, verifyPackage, loadInstalled } from '../src/plugin-package.js';
 import { withAssetsFrom } from '../src/plugin-assets.js';
+import { trialThreadsLingering } from '../src/plugin-trial.js';
 import { checkPackage, assetRefsOf, PACKAGE_FORMAT_V1, PACKAGE_FORMAT_V2 } from '../src/plugin-check.js';
 import { hostedPlugins } from '../src/plugins.js';
 import { playAnswer, playCsp, connectOriginsOf } from '../src/hosted-client.js';
@@ -47,7 +48,18 @@ function hostedGame(tag = 'a') {
   return { dir, reg, A, B, hA, hB, client, hClient: sha(client), gameId: toHex(g.gameId) };
 }
 
-test('#3975 package v2: the assets are the closure of the clients\' references, each held to its hash; v1 stays v1', () => {
+// verifyPackage's verdict: a trial run that a stalled machine cut off is none yet, so it is asked again, as a seat's start does (kanban #7739)
+async function verdict(pkg, opts) {
+  let r;
+  for (let tries = 0; tries < 10; tries++) {
+    r = verifyPackage(pkg, { verify: verifyEd25519, ...opts });
+    if (!r.outOfTime) break;
+    for (let i = 0; i < 300 && trialThreadsLingering(); i++) await new Promise((ok) => setTimeout(ok, 50));
+  }
+  return r;
+}
+
+test('#3975 package v2: the assets are the closure of the clients\' references, each held to its hash; v1 stays v1', async () => {
   const h = hostedGame('v');
   const hosted = hostedPlugins([h.reg]);
   const g = hosted.get(h.gameId);
@@ -57,16 +69,18 @@ test('#3975 package v2: the assets are the closure of the clients\' references, 
   const v1 = packageOf(g);
   assert.equal(v1.format, PACKAGE_FORMAT_V1); assert.equal(v1.assets, undefined);
   assert.match(verifyPackage(v1, { verify: verifyEd25519, want: h.gameId }).why, /name asset .* which the package does not carry/);
-  assert.equal(verifyPackage(v1, { verify: verifyEd25519, want: h.gameId, assets: 'none' }).ok, true, 'a judge needs no asset');
+  const judged = await verdict(v1, { want: h.gameId, assets: 'none' });
+  assert.equal(judged.ok, true, `a judge needs no asset: ${judged.why}`);
   // v2 listed (as GET /plugin?v=2 serves it): stands as a listing, refused for hosting until every body is here
   const listed = packageOf(g, { v2: true });
   assert.equal(listed.format, PACKAGE_FORMAT_V2);
   assert.deepEqual(listed.assets.map((a) => a.hash), [h.hA, h.hB].sort());
   assert.ok(listed.assets.every((a) => a.body === undefined));
-  assert.equal(verifyPackage(listed, { verify: verifyEd25519 }).ok, true);
+  const stands = await verdict(listed);
+  assert.equal(stands.ok, true, stands.why);
   assert.match(verifyPackage(listed, { verify: verifyEd25519, assets: 'all' }).why, /listed but not carried/);
   const full = packageOf(g, { v2: true, bodies: true });
-  const ok = verifyPackage(full, { verify: verifyEd25519, want: h.gameId, assets: 'all' });
+  const ok = await verdict(full, { want: h.gameId, assets: 'all' });
   assert.equal(ok.ok, true, ok.why);
   // the refusals, by name
   const chk = (pkg, assets = 'all') => checkPackage(pkg, { verify: verifyEd25519, assets });
