@@ -4,13 +4,13 @@
 // loss, also before one that was given up and that a peer had mined.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { heldEscrow, of, PAID, NOTHING } from './arbiter-held-escrow-fixture.js';
+import { heldEscrow, of, RUNS_END_THEMSELVES, PAID, NOTHING } from './arbiter-held-escrow-fixture.js';
 
 let accused, stage, close;
 before(async () => { ({ accused, stage, close } = await heldEscrow()); });
 after(() => close());
 
-test('a paying slash the mempool refuses: another signer\'s slash of the round pays the loss in the same pass, and the refused one follows', { timeout: 110000 }, async (t) => {
+test('a paying slash the mempool refuses: another signer\'s slash of the round pays the loss in the same pass, and the refused one follows', RUNS_END_THEMSELVES, async (t) => {
   const [first, other] = accused, s = await stage(t, { listed: [...of(first, 'pays'), ...of(other, 'pays')], refused: first.pays });
   await s.run();
   assert.deepEqual([s.slashes(), s.paid()], [[other.pays], PAID], s.out);
@@ -19,7 +19,7 @@ test('a paying slash the mempool refuses: another signer\'s slash of the round p
   assert.deepEqual([s.slashes(), s.paid(), s.held().map((h) => h.slash)], [[other.pays, first.pays], PAID, [first.pays]], s.out);
 });
 
-test('a paying slash sent, no answer: the proof of another signer read ahead of it does not pay the loss again', { timeout: 110000 }, async (t) => {
+test('a paying slash sent, no answer: the proof of another signer read ahead of it does not pay the loss again', RUNS_END_THEMSELVES, async (t) => {
   const s = await stage(t, { listed: of(accused[4], 'pays') });
   await s.run({ stop: (method, _params, when) => method === 'sendrawtransaction' && when === 'after' });
   s.listed = [...of(accused[3], 'pays'), ...s.listed];
@@ -27,7 +27,7 @@ test('a paying slash sent, no answer: the proof of another signer read ahead of 
   assert.deepEqual([s.paid(), s.slashes().length], [PAID, 2], s.out);
 });
 
-test('two answers lost, and the slash that was given up is mined by a peer while the other is not answered: the loss is paid once', { timeout: 110000 }, async (t) => {
+test('two answers lost, and the slash that was given up is mined by a peer while the other is not answered: the loss is paid once', RUNS_END_THEMSELVES, async (t) => {
   const [other, first] = accused, sent = (method, _params, when) => method === 'sendrawtransaction' && when === 'after';
   const s = await stage(t, { listed: of(first, 'pays'), mineOnSend: false });
   await s.run({ stop: sent });
