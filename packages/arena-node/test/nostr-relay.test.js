@@ -71,3 +71,15 @@ test('the relay keeps the game\'s events, signed, newest of each replaceable one
     assert.deepEqual(info.supported_nips, [1, 11, 42, 46, 47, 57, 58, 65, 78]);
   } finally { c.ws.close(); await r.close(); }
 });
+
+test('a frame over the size limit is refused at its header: the relay keeps none of it (kanban #7739)', async () => {
+  const r = await startRelay({ port: 0 });
+  const c = await client(r.port);
+  try {
+    const closed = new Promise((ok) => c.ws.once('close', ok));
+    // the header of a masked text frame of 128 KiB and one byte, and nothing after it
+    const head = Buffer.alloc(14); head[0] = 0x81; head[1] = 0xff; head.writeBigUInt64BE(BigInt(128 * 1024 + 1), 2);
+    c.ws._socket.write(head);
+    assert.equal(await Promise.race([closed, new Promise((ok) => { setTimeout(ok, 20000, 'still open, waiting for the rest').unref(); })]), 1009);
+  } finally { c.ws.terminate(); await r.close(); }
+});

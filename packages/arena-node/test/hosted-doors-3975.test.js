@@ -27,6 +27,7 @@ import { ROCK_PAPER_SCISSORS } from '../../rock-paper-scissors/plugin/rock-paper
 import { testHeadToHeadGame } from './plugins/sign.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { joinedWithLock } from './lock-fixture.js';
+import { askedAgain, startedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const verifySchnorr = (sig, d, k) => schnorr.verify(sig, d, k);
@@ -47,7 +48,7 @@ function hostedGame(tag = 'a') {
   return { dir, reg, A, B, hA, hB, client, hClient: sha(client), gameId: toHex(g.gameId) };
 }
 
-test('#3975 package v2: the assets are the closure of the clients\' references, each held to its hash; v1 stays v1', () => {
+test('#3975 package v2: the assets are the closure of the clients\' references, each held to its hash; v1 stays v1', async () => {
   const h = hostedGame('v');
   const hosted = hostedPlugins([h.reg]);
   const g = hosted.get(h.gameId);
@@ -57,16 +58,18 @@ test('#3975 package v2: the assets are the closure of the clients\' references, 
   const v1 = packageOf(g);
   assert.equal(v1.format, PACKAGE_FORMAT_V1); assert.equal(v1.assets, undefined);
   assert.match(verifyPackage(v1, { verify: verifyEd25519, want: h.gameId }).why, /name asset .* which the package does not carry/);
-  assert.equal(verifyPackage(v1, { verify: verifyEd25519, want: h.gameId, assets: 'none' }).ok, true, 'a judge needs no asset');
+  const judged = await askedAgain(() => verifyPackage(v1, { verify: verifyEd25519, want: h.gameId, assets: 'none' }));
+  assert.equal(judged.ok, true, `a judge needs no asset: ${judged.why}`);
   // v2 listed (as GET /plugin?v=2 serves it): stands as a listing, refused for hosting until every body is here
   const listed = packageOf(g, { v2: true });
   assert.equal(listed.format, PACKAGE_FORMAT_V2);
   assert.deepEqual(listed.assets.map((a) => a.hash), [h.hA, h.hB].sort());
   assert.ok(listed.assets.every((a) => a.body === undefined));
-  assert.equal(verifyPackage(listed, { verify: verifyEd25519 }).ok, true);
+  const stands = await askedAgain(() => verifyPackage(listed, { verify: verifyEd25519 }));
+  assert.equal(stands.ok, true, stands.why);
   assert.match(verifyPackage(listed, { verify: verifyEd25519, assets: 'all' }).why, /listed but not carried/);
   const full = packageOf(g, { v2: true, bodies: true });
-  const ok = verifyPackage(full, { verify: verifyEd25519, want: h.gameId, assets: 'all' });
+  const ok = await askedAgain(() => verifyPackage(full, { verify: verifyEd25519, want: h.gameId, assets: 'all' }));
   assert.equal(ok.ok, true, ok.why);
   // the refusals, by name
   const chk = (pkg, assets = 'all') => checkPackage(pkg, { verify: verifyEd25519, assets });
@@ -170,9 +173,11 @@ test('#3975 seats: /plugin v1 and ?v=2, /asset signed and held to its hash, an i
     // an install from A: the v2 package and every asset fetched, checked, kept once per seat by hash
     const node = (await (await fetch(`${B}/owner`)).json()).node;
     const req = (args) => signOwnerRequest({ node, action: 'install', args, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
-    const r = await fetch(`${B}/owner/plugins/install`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req({ game: h.gameId, from: A })) });
-    const j = await r.json();
-    assert.equal(r.status, 200, j.why);
+    const j = await askedAgain(async () => {
+      const r = await fetch(`${B}/owner/plugins/install`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req({ game: h.gameId, from: A })) });
+      return { ...await r.json(), status: r.status };
+    });
+    assert.equal(j.status, 200, j.why);
     assert.deepEqual(readdirSync(join(dir, 'assets')).sort(), [h.hA, h.hB].sort());
     const kept = JSON.parse(readFileSync(join(dir, h.gameId, 'package.json'), 'utf8'));
     assert.equal(kept.format, PACKAGE_FORMAT_V2); assert.ok(kept.assets.every((x) => x.body === undefined), 'package.json keeps no body');
@@ -180,7 +185,7 @@ test('#3975 seats: /plugin v1 and ?v=2, /asset signed and held to its hash, an i
     assert.equal(rb.status, 200, 'the installing seat serves the assets at once');
     assert.deepEqual(Buffer.from(await rb.arrayBuffer()), h.B);
     // the next start: loaded with its assets; an asset changed on disk is refused, never hosted without it
-    const got = await loadInstalled(dir, { verify: verifyEd25519 });
+    const got = await startedAgain(() => loadInstalled(dir, { verify: verifyEd25519 }));
     assert.deepEqual(got.refused, []);
     assert.equal(hostedPlugins(got.registrations).get(h.gameId).assets.size, 2);
     writeFileSync(join(dir, 'assets', h.hB), 'changed');

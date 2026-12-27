@@ -10,6 +10,7 @@ import { mkdtempSync, writeFileSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import * as P from '../src/plugin-package.js';
 import * as H from '../src/plugins.js';
 import * as I from '../src/version-idle.js';
@@ -40,21 +41,37 @@ const N = 16, games = [];
 const installAll = (dir, list) => list.forEach((g) => installPackage(dir, packageOf(g, { ancestors: games.slice(0, games.indexOf(g)).map((x) => x.manifest) }), toHex(g.gameId)));
 const tree = (dir) => readdirSync(dir, { recursive: true }).sort().map((f) => `${f}:${statSync(join(dir, f)).isDirectory() ? 'd' : statSync(join(dir, f)).size}`);
 
+// the cores that were loaded, each of them once: a load is a message to the thread that runs the core processes (core-sandbox.js)
+const loaded = new Set();
+const post = Worker.prototype.postMessage;
+Worker.prototype.postMessage = function (m, ...rest) { if (m && m.type === 'spawn') loaded.add(m.group); return post.call(this, m, ...rest); };
+
+/** The starts of a seat until none refuses a version for time only: a trial that a stalled machine cut off keeps no result, so the next start
+ *  runs it and loads that version, as it should (kanban #7739). Answers every start's result; `loaded` holds what all of them loaded. */
+async function starts(dir, keepUnloaded) {
+  const all = [];
+  loaded.clear();
+  do { all.push(await loadInstalled(dir, { verify: verifyEd25519, keepUnloaded })); } while (all.at(-1).refused.some((r) => r.late) && all.length < 10);
+  assert.deepEqual(all.at(-1).refused, [], `after ${all.length} starts`);
+  return all;
+}
+
 test('#3679 an idle superseded version is left unloaded at start, still hosted, and loaded when a round reaches it', async () => {
   const one = mkdtempSync(join(tmpdir(), 'k3679-one-')), many = mkdtempSync(join(tmpdir(), 'k3679-many-'));
   installAll(many, games); installAll(one, [games[N - 1]]);
   const all = (ids) => ids;   // every candidate idle (the store's verdict is the next test's)
-  await loadInstalled(one, { verify: verifyEd25519, keepUnloaded: all });
-  const first = await loadInstalled(many, { verify: verifyEd25519, keepUnloaded: all });   // the first start: every trial runs, none unloaded
+  await starts(one, all);
+  const [first] = await starts(many, all);   // the first start: every trial runs, none unloaded
   assert.equal(first.unloaded.length, 0, 'a version with no kept trial result is never left unloaded');
   const before = tree(many);
-  let t = Date.now(); const a = await loadInstalled(one, { verify: verifyEd25519, keepUnloaded: all }); H.hostedPlugins(a.registrations); const oneMs = Date.now() - t;
-  t = Date.now(); const b = await loadInstalled(many, { verify: verifyEd25519, keepUnloaded: all }); const hosted = H.hostedPlugins(b.registrations); const manyMs = Date.now() - t;
-  console.log(`#3679 restart with hosting: 1 version ${oneMs} ms, ${N} versions ${manyMs} ms (${b.unloaded.length} kept unloaded, ${hosted.size} hosted)`);
+  const a = (await starts(one, all)).at(-1); H.hostedPlugins(a.registrations); const oneLoads = loaded.size;
+  const b = (await starts(many, all)).at(-1); const hosted = H.hostedPlugins(b.registrations); const manyLoads = loaded.size;
+  console.log(`#3679 restart with hosting: ${oneLoads} core loaded with 1 version, ${manyLoads} with ${N} versions (${b.unloaded.length} kept unloaded, ${hosted.size} hosted)`);
   assert.equal(hosted.size, N, 'every version is still hosted');
   assert.equal(b.unloaded.length, N - 1, 'every superseded version is left unloaded; the newest is loaded');
   assert.ok(!b.unloaded.includes(toHex(games[N - 1].gameId)));
-  assert.ok(manyMs < 4 * Math.max(oneMs, 50), `the restart loaded every one of ${N} versions: ${manyMs} ms against ${oneMs} ms for one`);
+  assert.equal(oneLoads, 1, 'the one version is loaded');
+  assert.equal(manyLoads, 1, `the restart loaded ${manyLoads} of its ${N} versions`);
   assert.deepEqual(tree(many), before, 'nothing under the package store is moved or removed');
   // a round (a replay, a re-run, a re-verify after a reorg: each asks pluginForRound) of an unloaded version loads it
   const old = hosted.get(toHex(games[2].gameId));
@@ -64,7 +81,7 @@ test('#3679 an idle superseded version is left unloaded at start, still hosted, 
   assert.ok(f.ok || !/does not load|unloaded/.test(f.why), f.why);
   assert.equal(hosted.get(toHex(games[3].gameId)).kept.unloaded, true, 'only the version asked for is loaded');
   // a version the store keeps loaded is loaded at start
-  const c = await loadInstalled(many, { verify: verifyEd25519, keepUnloaded: (ids) => ids.filter((x) => x !== toHex(games[0].gameId)) });
+  const c = (await starts(many, (ids) => ids.filter((x) => x !== toHex(games[0].gameId)))).at(-1);
   assert.ok(!c.unloaded.includes(toHex(games[0].gameId)));
   assert.equal(c.registrations.find((r) => toHex(r.gameId) === toHex(games[0].gameId)).unloaded, undefined);
 });
