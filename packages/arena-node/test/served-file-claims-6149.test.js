@@ -1202,30 +1202,38 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
     } finally { await w.close(); }
   });
 
-  test('four of seven seats silent: the claim waits, is named, holds nobody up; at the close it is left out and named; a seat back in time gets it paid', async () => {
-    const slash = { confirmed: T0 };
-    const w = await lockedWorld({ says: [0n, null, null, null, null], slash });
+  test('four of seven seats silent: the claim waits, is named, holds nobody up; a seat back in time gets it paid', async () => {
+    const w = await lockedWorld({ says: [0n, null, null, null, null] });
     try {
       await w.post(2, w.claim());
       const waits = await w.agree();
       assert.deepEqual([waits.due, waits.waiting.length], [[], 1]);
       assert.match(waits.waiting[0].why, /^this claim waits until a threshold/);
       const asked = w.asks.words;
+      const stateAt = async (i) => (await w.json(i, `/slash-payout?proof=${PROOF}&ticket=${w.ticketId}`)).claims;
+      assert.deepEqual(await stateAt(0), [{ ticket: w.ticketId, state: 'waiting' }]);
+      w.amounts[1] = 0n; w.amounts[2] = 0n;
+      assert.deepEqual((await w.agree((v) => v.due.length)).due, dueOf(w, 20_000_000), 'nobody filed it again');
+      assert.deepEqual(await stateAt(3), [{ ticket: w.ticketId, state: 'listed' }]);
+      console.log(`6149 measured: ${asked} asks answered while it waited, retries every 0.3 s here`);
+    } finally { await w.close(); }
+  });
+
+  // a world of its own: a seat that looks after the close asks for that claim no more, also when a test then sets the slash's time forward again (kanban #7739)
+  test('four of seven seats silent until the close: the claim is left out of the closing list and named', async () => {
+    const slash = { confirmed: T0 };
+    const w = await lockedWorld({ says: [0n, null, null, null, null], slash });
+    try {
+      await w.post(2, w.claim());
+      assert.equal((await w.agree((v) => v.waiting.length)).waiting.length, 1);
       const day = 86400e3;
       slash.confirmed = T0 - 30 * day - 600e3;
-      const stateAt = async (i) => (await w.json(i, `/slash-payout?proof=${PROOF}&ticket=${w.ticketId}`)).claims;
       for (const i of [0, 1, 2, 3]) {
         const list = await w.json(i, `/slash-payout?proof=${PROOF}&ticket=${w.ticketId}`);
         assert.match(list.waiting[0].why, /^left out of the closing payout/);
         assert.deepEqual([list.due, list.reservesMsat, list.claims], [[], String(ESCROW_MSAT), [{ ticket: w.ticketId, state: 'left out' }]], 'the closing list pays nobody and all of it to the reserves');
         assert.ok(schnorr.verify(fromHex(list.sig), slashPayoutDigest({ slashId: PROOF, due: [], reservesMsat: ESCROW_MSAT }), fromHex(list.signer)), 'signed so');
       }
-      slash.confirmed = T0;
-      assert.deepEqual(await stateAt(0), [{ ticket: w.ticketId, state: 'waiting' }]);
-      w.amounts[1] = 0n; w.amounts[2] = 0n;
-      assert.deepEqual((await w.agree((v) => v.due.length)).due, dueOf(w, 20_000_000), 'nobody filed it again');
-      assert.deepEqual(await stateAt(3), [{ ticket: w.ticketId, state: 'listed' }]);
-      console.log(`6149 measured: ${asked} asks answered while it waited, retries every 0.3 s here`);
     } finally { await w.close(); }
   });
 
