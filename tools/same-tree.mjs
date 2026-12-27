@@ -15,14 +15,17 @@ import { pathToFileURL } from 'node:url';
 export const TEST_JOBS = ['checks', 'suite', 'node', 'perf'];   // ci.yml's jobs that test
 export const treeRecord = (tree) => `tested-tree-${tree}`;
 const DONE = new Set(['success', 'failure']);
+/** The step of `checks` that records the tree: a run of only what the change can reach skips it, and tested all the same (kanban #7569). */
+export const RECORD_STEP = 'record it';
 const familyOf = (job) => job.name.split(' (')[0];
 
 /** A run's jobs (as the API lists them) as a test of its tree: { red }, or null when they are none. Every test job must have reached each of
  * its steps: one cancelled, timed out or skipped, or one that fell before its tests (the steps after it are skipped), tested nothing. A
- * "Post " step is the runner's own clean-up, skipped by a job that failed. */
+ * "Post " step is the runner's own clean-up, skipped by a job that failed; RECORD_STEP tests nothing. */
 export function verdictOf(jobs) {
   const tests = jobs.filter((j) => TEST_JOBS.includes(familyOf(j)));
-  const finished = (j) => DONE.has(j.conclusion) && j.steps.every((s) => s.name.startsWith('Post ') || DONE.has(s.conclusion));
+  const finished = (j) => DONE.has(j.conclusion) && j.steps.every((s) => s.name.startsWith('Post ') || DONE.has(s.conclusion)
+    || familyOf(j) === 'checks' && s.name === RECORD_STEP && s.conclusion === 'skipped');
   if (!TEST_JOBS.every((name) => tests.some((j) => familyOf(j) === name)) || !tests.every(finished)) return null;
   return { red: tests.some((j) => j.conclusion === 'failure') };
 }

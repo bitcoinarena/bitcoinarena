@@ -15,7 +15,7 @@ import * as TRANSFER from '../src/ecash-transfer.js';
 
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const SRC = (() => {
-  const at = PAGE.indexOf('      const combiningBy = new Map();\n      function combineWallets(main, named, round) {');
+  const at = PAGE.indexOf('      const combiningBy = new Map();\n      function combineWallets(main, named, round, tapped = false) {');
   assert.ok(at > 0, 'index.html has no combineWallets');
   const end = PAGE.indexOf('        combiningBy.set(fedHex, run);\n        return run;\n      }\n', at);
   return PAGE.slice(at, end + '        combiningBy.set(fedHex, run);\n        return run;\n      }\n'.length);
@@ -69,7 +69,7 @@ function browser({ balances, receive = () => 'Success', heldLocks = [], pending 
     issuingMsat: async (c) => BigInt((c && c.issuing) || 0n),
     openPlayerWallet: async ({ seed, ancestor }) => { const w = (ancestor ? ancestors : wallets).get(seed); opened.push(w.name); return w; },
   };
-  const window = { ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }) };
+  const window = { ARENA_MOVE_ASKED: true, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }) };   // kanban #6937: the player tapped the move
   // THE OTHER TAB THAT PLAYS WITH A HELD PHRASE (#615), as the page's channel answers for it: `handover` 'answers' sends all and keeps it for the asker
   const asked = [];
   window.ARENA_ASK_HANDOVER = async (phrase16, fed, to16) => {
@@ -85,8 +85,8 @@ function browser({ balances, receive = () => 'Success', heldLocks = [], pending 
   const sessionStorage = { getItem: (k) => (k === 'arena.player.seed' ? SEEDS.cur : null) };
   const combineWallets = pageFunction(new URL('../../../src/arena-ui/index.html', import.meta.url), ['vault', 'sessionStorage', 'ARENACLIENT', 'window', 'navigator', 'paintMoney', 'console'],
     SRC, 'return combineWallets;')(() => proxy, sessionStorage, ARENACLIENT, window, navigator, () => {}, { log: (s) => log.push(s) });
-  const run = () => combineWallets(main, { federation: 'fed1invite' }, { federationId: FED });
-  const runIn = (fed) => window.ARENA_COMBINE_IN(main, fed, 'fed1invite');
+  const run = () => combineWallets(main, { federation: 'fed1invite' }, { federationId: FED }, window.ARENA_MOVE_ASKED);
+  const runIn = (fed) => window.ARENA_COMBINE_IN(main, fed, 'fed1invite', window.ARENA_MOVE_ASKED);
   const pendingKeys = () => [...store.keys()].filter((k) => k.startsWith('arena.ecash.pending.'));
   return { run, runIn, main, wallets, ancestors, log, opened, locked, store, pendingKeys, asked, state: () => window.ARENA_MERGE_STATE,
     total: () => main.msat + [...wallets.values(), ...ancestors.values()].reduce((t, w) => t + w.msat, 0n) };

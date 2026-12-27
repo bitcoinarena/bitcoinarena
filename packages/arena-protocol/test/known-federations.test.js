@@ -4,7 +4,7 @@
 // testnet4 and the regtest test federation are on it, any other id is not. Adding one is a reviewed code change.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { federationIsKnown, knownFederation, KNOWN_GOOD_FEDERATIONS } from '../src/known-federations.js';
+import { federationIsKnown, knownFederation, KNOWN_GOOD_FEDERATIONS, takesDeposits } from '../src/known-federations.js';
 import { TEST_FEDERATION_ID } from '../src/test-federation.js';
 import { toHex } from '../src/hash.js';
 
@@ -21,9 +21,10 @@ test('337ae01a on testnet4 and the regtest test federation are known, by hex or 
   assert.equal(Object.keys(KNOWN_GOOD_FEDERATIONS).length, 4);
 });
 
-test('federation B on testnet4 is known too: a deposit may go to the one with less funds', () => {
+test('federation B on testnet4 is known too, and takes no new deposits (kanban #6048)', () => {
   assert.equal(federationIsKnown(TN4_B), true);
-  assert.deepEqual(knownFederation(TN4_B), { name: 'Arena testnet4 B', network: 'testnet4', nominal: 7, threshold: 5 });
+  assert.deepEqual(knownFederation(TN4_B), { name: 'Arena testnet4 B', network: 'testnet4', nominal: 7, threshold: 5, noNewDeposits: true });
+  assert.equal(takesDeposits(TN4_B), false);
 });
 
 test('B\'s successor 4dc88be7 is known (kanban #326 step 5): a CRITICAL B\'s funds move there by themselves', () => {

@@ -29,6 +29,6 @@ test('ARENA_HOSTED_COMMITTEE and ARENA_COMMITTEE_SEATS find the drawn nodes in t
     ARENACLIENT: { checkedCensusFor: () => entries, seatEndpointsOf, toHex, localHostName: () => false } });
   vm.runInContext(grab('ARENA_HOSTED_COMMITTEE') + '\n' + grab('ARENA_COMMITTEE_SEATS'), ctx);
   const hosted = await w.ARENA_HOSTED_COMMITTEE('ab', {}, []);
-  assert.deepEqual(hosted.map((x) => ({ ...x })), [{ node: toHex(k1), endpoint: 'https://n1.example' }, { node: toHex(k2), endpoint: 'https://n2.example' }]);
+  assert.deepEqual(hosted.map((x) => ({ ...x })), [{ node: toHex(k1), endpoint: 'https://n1.example', advert: 'https://n1.example' }, { node: toHex(k2), endpoint: 'https://n2.example', advert: 'https://n2.example' }]);
   assert.deepEqual([...await w.ARENA_COMMITTEE_SEATS('ab', {}, [])], ['https://n2.example']);
 });

@@ -12,14 +12,15 @@ const nodes = ['https://h/guardian-1', 'https://h/guardian-2', 'https://h/guardi
 const entries = [{ txid: 'aa'.repeat(32), vout: 0 }];
 const fetcherWith = (slow, never = new Set()) => async (url, opts) => {
   const node = nodes.find((n) => url.startsWith(n));
-  if (never.has(node)) return new Promise((_, rej) => opts.signal.addEventListener('abort', () => rej(new Error('signal timed out'))));
+  if (never.has(node)) return new Promise((_, rej) => { const no = () => rej(new Error('signal timed out'));
+    if (opts.signal.aborted) no(); else opts.signal.addEventListener('abort', no); });   // as fetch does with a signal already aborted
   if (slow.has(node)) await new Promise((r) => setTimeout(r, 3000));
   return new Response(JSON.stringify({ entries }), { status: 200 });
 };
 
 test('#3010: a slow first seat does not hold the census - two other seats answer and it is taken at once', async () => {
   const t0 = Date.now();
-  const e = await evidenceFor('b1'.repeat(32), { censusRoot: new Uint8Array(32).fill(0x41) }, nodes, { fetcher: fetcherWith(new Set(['https://h/guardian-1', 'https://h/guardian-2'])) });
+  const e = await evidenceFor('b1'.repeat(32), { censusRoot: new Uint8Array(32).fill(0x41) }, nodes, { fetcher: fetcherWith(new Set(['https://h/guardian-1', 'https://h/guardian-2'])), random: () => 0.999999 });   // asked in the list's order: the slow ones first
   const ms = Date.now() - t0;
   assert.equal(e.ok, true);
   assert.deepEqual(e.fromNodes.sort(), ['https://h/fed2-7', 'https://h/guardian-3']);

@@ -21,7 +21,8 @@ const EID = entryId(ENTRY);
 const FIELDS = { paymentImage: { kind: 'point', bytes: new Uint8Array(33).fill(2) }, amountMsat: 100000n, claimPk: new Uint8Array(33).fill(3), refundPk: new Uint8Array(33).fill(2), expiration: 900144 };
 
 // `takes(door, node, attempt)` -> true to answer 201; every ask is recorded
-async function nodesServer(takes) {
+/** `slow(door, node, attempt, res)`: true when the test answers that ask itself, or never. */
+async function nodesServer(takes, slow = () => false) {
   const asks = [];
   const srv = createServer((req, res) => {
     const m = /^\/n(\d+)\/(entry|lock|fee-lock)/.exec(req.url);
@@ -33,13 +34,14 @@ async function nodesServer(takes) {
       if (door === 'entry') { res.writeHead(201); return res.end(Buffer.from(EID)); }
       const attempt = asks.filter((a) => a.node === node && a.door === door).length + 1;
       asks.push({ node, door, attempt, at: Date.now(), body: Buffer.concat(chunks).toString() });
+      if (slow(door, node, attempt, res)) return;
       if (takes(door, node, attempt)) { res.writeHead(201); return res.end('taken'); }
       res.writeHead(409); return res.end(`node ${node} cannot verify that lock yet`);
     });
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const base = (i) => `http://127.0.0.1:${srv.address().port}/n${i}`;
-  return { asks, base, close: () => new Promise((r) => srv.close(r)) };
+  return { asks, base, close: () => { srv.closeAllConnections(); return new Promise((r) => srv.close(r)); } };
 }
 function clientOn(srv, stakeLock) {
   const c = new Client({ base: srv.base(0), core: {}, sign: async () => new Uint8Array(64), verify: () => true });
@@ -123,4 +125,43 @@ test('a page hook that throws does not stop the hand-off; an accepted promise is
     assert.equal(got.lock.committed, 7, 'the hand-off stopped at the throwing hook');
     assert.equal(calls, 1);
   } finally { await srv.close(); }
+});
+
+// ---- kanban #7627: enough of the round's seats, not the slowest of all
+
+/** Two committees over the seven seats: addresses by number, `at` a seat's addresses. */
+const seatsOf = (srv, rows = [0, 1, 2, 3, 4, 5, 6].map((i) => [i])) => { const c = rows.map((of, i) => ({ node: 'k' + i, at: of.map((n) => srv.base(n)) })); return [c, c]; };
+/** Resolves once `f()` holds; the test's own time-out ends one that never does. */
+const until = async (f) => { while (!f()) await new Promise((r) => setTimeout(r, 5)); };
+const FEE = { fields: { ...FIELDS, amountMsat: 2000n } };
+
+for (const [name, slow] of [['hangs', () => true], ['trickles', (door, node, attempt, res) => { res.writeHead(201); const t = setInterval(() => res.write('.'), 20); res.on('close', () => clearInterval(t)); return true; }]]) {
+  test(`#7627 one seat ${name}: enough hold the locks while it is still being asked, and two that refuse are asked on meanwhile`, async () => {
+    const srv = await nodesServer((door, node, attempt) => ![2, 3].includes(node) || attempt >= 3, (door, node, ...x) => node === 6 && slow(door, node, ...x)), seen = [];
+    const c = clientOn(srv, { fields: FIELDS, feeLock: FEE, needed: 5, onCommitted: () => seen.push(1) });
+    try {
+      await c.join(ENTRY); c.setLockSeats(seatsOf(srv)); let over = false; c.lockHanding.then(() => { over = true; });
+      await until(() => c.locksHeld()); assert.equal(over, false, 'the last seat is asked on');
+      assert.equal(srv.asks.filter((a) => a.node === 6 && a.door === 'lock').length, 1, 'it still hangs in its first ask'); assert.ok(srv.asks.some((a) => a.node === 2 && a.attempt === 3));
+      assert.ok(c.lockHanded.committed >= 5 && c.feeLockHanded.committed >= 5); assert.deepEqual(seen, [1]);
+      assert.equal(new Set(srv.asks.filter((a) => a.door === 'lock').map((a) => a.body)).size, 1, 'the same lock to every seat');
+    } finally { c.sleep = () => new Promise(() => {}); await srv.close(); }
+  });
+}
+test('#7627 fewer than needed never count: two refuse and one hangs, a seat without its fee lock, a seat\'s second address, an address that is none of the round\'s', async () => {
+  for (const [name, takes, rows, from] of [
+    ['four seats', (d, n) => n < 4, undefined, 4], ['the fee lock at four', (d, n) => d === 'lock' ? n < 6 : n < 4, undefined, 6],
+    ['five addresses of four seats', (d, n) => n < 5, [[0, 1], [2], [3], [4], [5], [6]], 5], ['one of the five is no seat of the round', (d, n) => n < 5, [[1], [2], [3], [4], [5], [6]], 5]]) {
+    const srv = await nodesServer(takes, (d, n) => n === 6), seen = [], c = clientOn(srv, { fields: FIELDS, feeLock: FEE, needed: 5, onCommitted: () => seen.push(1) });
+    try {
+      await c.join(ENTRY); c.setLockSeats(seatsOf(srv, rows)); await until(() => c.lockHanded && c.lockHanded.committed === from && srv.asks.filter((a) => a.node === 5 && a.door === 'fee-lock').length >= 3);
+      assert.equal(c.locksHeld(), false, name); assert.deepEqual(seen, [], name);
+    } finally { c.sleep = () => new Promise(() => {}); await srv.close(); }
+  }
+});
+test('#7627 the round\'s seats not known: every address is heard first, as before; known later, they count at once', async () => {
+  const srv = await nodesServer(() => true, (d, n) => n === 6), seen = [], c = clientOn(srv, { fields: FIELDS, needed: 5, onCommitted: () => seen.push(1) });
+  try { await c.join(ENTRY); await until(() => c.lockHanded && c.lockHanded.committed === 6); assert.equal(c.locksHeld(), false); c.setLockSeats(seatsOf(srv)); assert.equal(c.locksHeld(), true); assert.deepEqual(seen, [1]); } finally { c.sleep = () => new Promise(() => {}); await srv.close(); }
+  const all = await nodesServer((d, n) => n < 5), d = clientOn(all, { fields: FIELDS, needed: 5 });
+  try { await d.join(ENTRY); await until(() => d.locksHeld()); assert.equal(d.lockHanded.committed, 5); } finally { d.sleep = () => new Promise(() => {}); await all.close(); }
 });

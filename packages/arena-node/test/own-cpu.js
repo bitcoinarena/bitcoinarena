@@ -2,6 +2,9 @@
 // THE PROCESSOR TIME OF ONE PIECE OF WORK (kanban #7736), whatever else runs on the thread while it waits. The thread's time between two points
 // holds the work of every seat of the test, all of it at once after a machine stood still. Here only the stretches are counted that the
 // work itself runs in: the call, and every callback and continuation begun by it, followed from one to the next by async_hooks.
+// NOT COUNTED is what the work hands to something that was there before it: a job put in a queue that a loop started earlier runs, and the answer of a
+// worker, a child or a socket whose listener was added earlier. Such work belongs to whoever began the loop or added the listener. Where the
+// judged code does that, limit the whole thread's time too, loosely.
 import { createHook, executionAsyncId, AsyncResource } from 'node:async_hooks';
 import { WebSocket } from 'ws';
 

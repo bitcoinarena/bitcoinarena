@@ -2517,7 +2517,7 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
 - Pocket, slash bar and certified prices are round rules (contract.protocolVersion >= 42).
 - The rules that belong to no round follow versionInForce at the census height: the gateway's Lightning-key proof per epoch and the
   signed-guardian body.
-- The login page hands over a pocket by default on testnet4 (?pocket=0 opts out, kept per browser); never on mainnet.
+- The login page hands over a pocket by default on testnet4 (?pocket=0 opts out for that visit); never on mainnet.
 
 #### The version in force at a height: one read (in-force-read.js; spec ruling on #5939, #3921, #4393)
 - There is one version in force at a height, and every rule reads it from the same census: the ROUND census of that height - the census a

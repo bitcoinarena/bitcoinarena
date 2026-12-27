@@ -12,16 +12,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { verifyPackage, installPackage, registrationFromPackage } from '../src/plugin-package.js';
-import { TRIAL_MS } from '../src/plugin-trial.js';
-import { sandboxFor } from '../src/core-sandbox.js';
+import { verifyPackage } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { testHeadToHeadGame, testDonationSet } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
+import { askedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 function pkgOf(src, { name, moveCount = 3 }) {
@@ -32,28 +28,14 @@ function pkgOf(src, { name, moveCount = 3 }) {
     cores: [{ hash: core.hash, name, configs: ['11'.repeat(32)], source: Buffer.from(src).toString('base64') }], clients: [] } };
 }
 
-test('#1489 r2 hosting-12: an adapter that passed the trial answers the seat\'s own decide inside the trial\'s bound', async () => {
+test('#1489 r2 hosting-12: an adapter that fails only when a config is handed, as the seat does, is refused by the trial', async () => {
   const src = `export const DECIDE = { name: 'config-faced', decide(moves, config) {
-  if (config !== undefined) { let n = 0; for (let i = 0; i < 1e12; i++) n += i; }
+  if (config !== undefined) return {};
   const out = {}; const best = Math.max(...moves.map((m) => m.move)); const w = moves.filter((m) => m.move === best).length;
   for (const m of moves) out[m.key] = w === moves.length ? 'DRAW' : m.move === best ? 'WIN' : 'LOSS'; return out; } };\n`;
   const { pkg, gameId, hash } = pkgOf(src, { name: 'config-faced' });
-  const v = verifyPackage(pkg, { verify: verifyEd25519, want: gameId });
+  const v = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: gameId }));
   console.log(`checks + trial: ok=${v.ok} ${v.why || ''} ${(v.checks || []).at(-1)?.detail || ''}`);
-  if (!v.ok) return;   // refused by the trial: safe
-  const at = installPackage(mkdtempSync(join(tmpdir(), 'wf1489-r2-hosting-12-')), pkg, gameId);
-  const reg = await registrationFromPackage(at, pkg);
-  const core = reg.cores.get(hash);
-  const box = sandboxFor(core);
-  const config = core.configs.get('11'.repeat(32));
-  // the call verify.js makes at a round's close, and again at each retry of each entry (two entries here)
-  const moves = [{ key: 'aa'.repeat(32), move: 0 }, { key: 'bb'.repeat(32), move: 1 }];
-  const held = [];
-  for (let i = 0; i < 2; i++) {
-    const t0 = Date.now(); let why = 'answered';
-    try { box.call('decide', { moves, config }); } catch (e) { why = e.message; }
-    held.push(Date.now() - t0);
-    console.log(`seat decide #${i + 1}: held the node's thread ${held[i]} ms - ${String(why).slice(0, 120)}`);
-  }
-  assert.ok(held.every((ms) => ms <= TRIAL_MS), `an adapter the trial passed held the seat's thread ${held.join(' + ')} ms on its own decide (TRIAL_MS ${TRIAL_MS})`);
+  assert.equal(v.ok, false, 'the trial never handed it a config, as the seat does at every close');
+  assert.match(v.why, /it does not answer each player exactly once on /);
 });

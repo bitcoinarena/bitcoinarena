@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// kanban #6937: what waits for the player's tap is said and pays nothing by itself; a closing federation empties each kept wallet into its own; the lobby uses only the login
+// page's own addresses; a kept pocket is its own player's. The merge itself: page-combine-wallets.test.js.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { joinFundingPlan } from '../src/page-lock.js';
+import { startPocketLobby, pocketMode } from '../src/pocket-lobby.js';
+import { LOGIN_ORIGINS, ourLogin, mountWalletFrame } from '../src/wallet-frame.js';
+
+const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+const F = 'aa'.repeat(32), G = 'bb'.repeat(32), OURS = LOGIN_ORIGINS[0], OTHER = 'https://login.example';
+const storageOf = (o = {}) => { const m = new Map(Object.entries(o)); return { m, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), key: (i) => [...m.keys()][i] ?? null, get length() { return m.size; } }; };
+const lifted = (from, to) => { const a = PAGE.indexOf(from), b = PAGE.indexOf(to, a); assert.ok(a > 0 && b > a, from); return PAGE.slice(a, b + to.length); };
+
+test('sats that wait for the tap cover no round: the deposit is asked at the press, no merge is waited for', () => {
+  const plan = (waiting) => joinFundingPlan({ parts: [{ federation: F, sats: 1300, merging: 1240, waiting }], roundFederation: F, needMsat: 100000n });
+  assert.deepEqual([plan(1240).coveredBy, plan(1240).askEarly, plan(1240).mergeFirst], [null, true, []]);
+  assert.equal(plan(0).coveredBy, 'merge', 'sats on their way into this wallet, as before');
+});
+
+test('the button names how much, from where and into which wallet; one tap moves, and a move that did not happen says so', async () => {
+  const el = (tag) => ({ tag, children: [], textContent: '', className: '', append(...x) { this.children.push(...x); }, remove() { gone += 1; box = null; } });
+  let gone = 0, box = null; const calls = [], line = { parentElement: { querySelector: () => box }, after: (b) => { box = b; } };
+  const window = { ARENA_WALLET_BALANCE: { movable: 1240, waitingFrom: ['c3c3c3c3'], parts: [{ federation: F, waiting: 1240 }] }, ARENA_MOVE_IN: async (...a) => { calls.push(a); }, ARENA_MERGE_STATE: { [F.slice(0, 16)]: { state: 'stuck', why: 'the wallet did not open' } }, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: 'L' }) };
+  const paint = new Function('window', 'document', 'sessionStorage', 'walletSeed', 'console', lifted('    let movingIn = false, moveInWhy', '\n    }\n') + 'return paintMoveIn;')(window, { getElementById: () => line, createElement: el }, { getItem: () => 'd4'.repeat(32) }, () => 'seed', { log() {} });
+  paint(null); assert.equal(box.children[0].textContent, 'Move 1,240 sat from wallet c3c3c3c3 kept in this browser into this one (d4d4d4d4)'); assert.equal(calls.length, 0);
+  await box.children[0].onclick(); assert.deepEqual(calls[0][0], [F]); assert.match(box.children[1].textContent, /^Nothing was moved: the wallet did not open/);
+  window.ARENA_WALLET_BALANCE = { movable: 0, waitingFrom: [], parts: [] }; paint(null); assert.equal(gone, 1);
+});
+
+test('a closing federation: each kept wallet goes with its own key into its own, under its lock; one another tab holds is left', async () => {
+  const P = ['11', '22', '33'].map((x) => x.repeat(32)), L = storageOf({ 'arena.seeds': JSON.stringify(P.map((hex) => ({ hex }))), [`arena.wallet.known.${F.slice(0, 16)}.${P[1].slice(0, 16)}`]: '9000' }), moved = [], window = { ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: 'L' }) };
+  const navigator = { locks: { request: async (n, _o, fn) => fn(n.endsWith(P[2].slice(0, 16)) ? null : {}) } }, ARENACLIENT = { toHex: (b) => b, fromHex: (h) => h, phraseWalletEntries: () => 3, evacuatePlayerWallet: async (o) => { moved.push([o.seed, o.from.federation, o.target.federation]); return { state: 'moved', moved: 9000n }; } };
+  new Function('window', 'vault', 'navigator', 'ARENACLIENT', 'console', lifted('      const keptMoved = new Map();', '\n      };\n'))(window, () => L, navigator, ARENACLIENT, { log() {}, warn() {} });
+  window.ARENA_POCKET = {}; await window.ARENA_EVACUATE_KEPT(F, { status: 'DRAINING', invite: 'i' }, { federation: G }, P[0]); assert.deepEqual(moved, [], 'in pocket mode a main phrase is the wallet frame\'s'); window.ARENA_POCKET = null;
+  await window.ARENA_EVACUATE_KEPT(F, { status: 'DRAINING', invite: 'i' }, { federation: G }, P[0]);
+  assert.deepEqual(moved, [[P[1], F, G]]); assert.equal(L.getItem(`arena.wallet.known.${G.slice(0, 16)}.${P[1].slice(0, 16)}`), '9000'); assert.equal(L.getItem(`arena.wallet.known.${F.slice(0, 16)}.${P[1].slice(0, 16)}`), null);
+});
+
+test('the wallet frame and the login addresses are the login page\'s own; any other kept from before is dropped at the load', () => {
+  const src = lifted('    window.ARENA_OUR_LOGIN = function (u) {', '    })();\n');
+  const load = (kept, hostname = 'seat1.example') => { const S = storageOf(kept); vm.runInNewContext(src, { window: { ARENA_BROWSER_STORE: () => S }, URL, location: { hostname }, String }); return [...S.m.keys()]; };
+  const kept = (o) => ({ 'arena.wallet.frame': `${o}/wallet.html`, 'arena.wallet.login': `${o}/login.html`, 'arena.wallet.sealed': 'v1.x', 'arena.login.back': `${o}/login.html?net=testnet` });
+  assert.equal(load(kept(OURS)).length, 4); assert.deepEqual(load(kept(OTHER)), []); assert.deepEqual(load({ ...kept(OURS), 'arena.wallet.frame': `${OTHER}/wallet.html` }), ['arena.login.back']);
+  assert.deepEqual(load(kept('http://localhost:9000')), []); assert.equal(load(kept('http://localhost:9000'), 'localhost').length, 4, 'a devnet on this device');
+  assert.ok(PAGE.includes(`return ['${LOGIN_ORIGINS.join("', '")}'].indexOf(x.origin)`), 'the page and wallet-frame.js name the same origins');
+  assert.equal(ourLogin(`${OURS}.login.example/`), false); assert.equal(ourLogin(`${OURS}@login.example/`), false);
+  const S = storageOf(kept(OTHER)), session = storageOf({ 'arena.player.seed.from': 'pocket' });
+  assert.equal(mountWalletFrame({ doc: null, win: null, store: S }), null); assert.equal(pocketMode({ session, local: S }), false); assert.equal(pocketMode({ session, local: storageOf(kept(OURS)) }), true);
+});
+
+test('a kept pocket comes over by itself only to the player whose it was; one that names nobody does not', async () => {
+  const A = '0a'.repeat(32), B = '0b'.repeat(32), me = '11'.repeat(32), mine = '22'.repeat(32), his = '33'.repeat(32), none = '44'.repeat(32), main = '55'.repeat(32);
+  const local = storageOf({ 'arena.wallet.frame': `${OURS}/wallet.html`, 'arena.wallet.login': `${OURS}/login.html`, 'arena.seeds': JSON.stringify([{ hex: me, from: 'pocket' }, { hex: mine, from: 'pocket', player: A }, { hex: his, from: 'pocket', player: B }, { hex: none, from: 'pocket' }, { hex: main, from: 'imported', player: A }]) });
+  const session = storageOf({ 'arena.player.seed': me, 'arena.player.seed.from': 'pocket' });
+  const p = startPocketLobby({ win: {}, doc: {}, session, local, mount: () => ({ client: { hello: async () => ({ ok: true, player: A }), balance: async () => ({ ok: false }) }, state: { paired: true }, ready: Promise.resolve() }) });
+  assert.equal(p.owns(mine), false, 'not before the wallet said who it is');
+  await new Promise((r) => setTimeout(r, 30)); p.stop();
+  assert.deepEqual([me, mine, mine.slice(0, 16), his, none, main, ''].map((x) => p.owns(x)), [true, true, true, false, false, false, false]);
+  assert.equal(JSON.parse(local.getItem('arena.seeds'))[0].player, A, 'noted beside this tab\'s phrase');
+});
+
+test('#6938 another player signs in on the same tab: the pocket before is neither funded nor emptied for him, the tab takes a new one, and the old one stays its player\'s', async () => {
+  const A = '0a'.repeat(32), B = '0b'.repeat(32), old = '11'.repeat(32); let reloads = 0; const asked = [];
+  const local = storageOf({ 'arena.wallet.frame': `${OURS}/wallet.html`, 'arena.wallet.login': `${OURS}/login.html`, 'arena.seeds': JSON.stringify([{ hex: old, from: 'pocket', player: A }]) });
+  const open = (player, session) => startPocketLobby({ win: { location: { reload: () => { reloads += 1; } } }, doc: {}, session, local, curveOf: () => { asked.push('pocket used'); return null; },
+    mount: () => ({ client: { hello: async () => ({ ok: true, player }), balance: async () => ({ ok: false }) }, state: { paired: true }, ready: Promise.resolve() }) });
+  const tab = () => storageOf({ 'arena.player.seed': old, 'arena.player.seed.from': 'pocket' }), session = tab(), p = open(B, session);
+  const said = [await p.sweep({ haveMsat: 1n }), await p.fund({}), await p.key('00')]; p.stop();
+  assert.deepEqual(said.map((r) => r.ok), [false, false, false]); assert.match(said[0].why, /another player signed in/); assert.deepEqual(asked, [], 'the wallet frame was asked for nothing'); assert.equal(reloads, 1);
+  assert.match(session.getItem('arena.player.seed'), /^[0-9a-f]{64}$/); assert.notEqual(session.getItem('arena.player.seed'), old); assert.equal(session.getItem('arena.player.seed.from'), 'pocket');
+  assert.deepEqual(JSON.parse(local.getItem('arena.seeds')), [{ hex: old, from: 'pocket', player: A }]);
+  const his = open(A, tab()); await assert.rejects(his.sweep({ haveMsat: 1n }), /curve is not loaded/, 'its own player: on as before'); his.stop(); assert.equal(reloads, 1);
+});
