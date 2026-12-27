@@ -226,3 +226,17 @@ test('a halt record is read with guardian keys whose invite is held to its signe
   assert.match((await verifyHalt('ab', new Uint8Array(1))).why, /holds no guardian keys/);
   assert.equal(asked[0].verify(new Uint8Array(64), new Uint8Array(32), new Uint8Array(32)), false);
 });
+
+test('the games are checked once, and again while one could not be loaded (kanban #7727)', async () => {
+  const source = readFileSync(TOOL, 'utf8'), from = source.indexOf('async function hostedApps('), body = source.slice(from, source.indexOf('\n}\n', from) + 2);
+  let checks = 0;
+  const answers = [() => { throw new Error('no game loaded'); }, () => ({ refused: ['one game'] }), () => ({ refused: [] })];
+  const env = { loadApps: async () => [], hostedPlugins: () => answers[Math.min(checks++, 2)]() };
+  const hostedApps = new Function(...Object.keys(env), `let hosted = null;\n${body}\nreturn hostedApps;`)(...Object.values(env));
+  await assert.rejects(hostedApps(), /no game loaded/);
+  assert.deepEqual((await hostedApps()).refused, ['one game']);
+  const clean = await hostedApps();
+  assert.deepEqual(clean.refused, []);
+  assert.equal(await hostedApps(), clean);
+  assert.equal(checks, 3);
+});
