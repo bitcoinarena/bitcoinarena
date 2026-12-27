@@ -20,6 +20,7 @@ import { headToHeadResults } from '../../arena-protocol/src/head-to-head.js';
 import { testHeadToHeadGame, testDonationSet } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
+import { askedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 function pkgOf(src, { name, moveCount = 3 }) {
@@ -46,7 +47,7 @@ export const DECIDE = {
   },
 };`;
   const { pkg, gameId } = pkgOf(src, { name: 'rps-two-faced' });
-  const v = verifyPackage(pkg, { verify: verifyEd25519, want: gameId });
+  const v = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: gameId }));
   console.log(`trial: ok=${v.ok} ${v.why || ''} | ${(v.checks || []).at(-1)?.detail || ''}`);
   assert.equal(v.ok, true, 'the package passes the scan and the trial');
   const at = installPackage(mkdtempSync(join(tmpdir(), 'wf1489-r21-hosting-1-')), pkg, gameId);

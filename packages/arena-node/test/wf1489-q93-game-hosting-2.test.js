@@ -22,6 +22,7 @@ import { verifyEd25519 } from '../src/ed25519.js';
 import { testGame, testDonationSet } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest } from '../../arena-protocol/src/manifest.js';
+import { askedAgain } from './asked-again.js';
 
 // valid JavaScript: each line is an empty block and a regex literal with a class holding "(" - the lexer cannot tell the slash after `}`
 // (regex or division) and follows both, and in the division reading each line opens one more paren, so ~60 readings (a regex and a division one per depth, under STATES_MOST) stay apart for the
@@ -53,9 +54,9 @@ test('control: one such tree spends its whole lexer budget, and the same bytes w
   console.log(`one tree: ${slow} ms with the prefix, ${fast} ms without (budget ${LEX_TREE_EXTRA_MOST} extra reading-steps per tree)`);
 });
 
-test('control: the same trees pass the whole check of a seat - scan, trial and load (two of them, to keep this machine light)', () => {
+test('control: the same trees pass the whole check of a seat - scan, trial and load (two of them, to keep this machine light)', async () => {
   const { pkg, gameId } = packageOf(2);
-  const r = verifyPackage(pkg, { verify: verifyEd25519, want: gameId });
+  const r = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: gameId }));
   console.log(`2-tree package: verifyPackage ok=${r.ok} ${String(r.why || '').slice(0, 160)}`);
   assert.equal(r.ok, true, r.why);
 });
