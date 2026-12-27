@@ -28,7 +28,7 @@ const MARKS_USE = {
   'the certified lock set, signed by the seats': ['lock_set_certs', 'lock_set_conflicts', 'lock_set_double_signs', 'lock_set_double_views', 'lock_set_signed', 'lock_set_views'],
   'a play, a result or its finality': ['head_to_head_reveals', 'results', 'final_sigs', 'entry_finals', 'held_final_ask', 'no_quorum', 'reruns', 'close_holds', 'postings', 'match_records',
     'audits', 'h2h_audits', 'offered_marks', 'refused_first_marks', 'refused_mark_ids', 'first_mark_pairs', 'input_arrivals', 'lag_refused_marks'],
-  'an objection or a forfeit': ['objections', 'pending_objections', 'rerun_objections', 'audit_objections', 'forfeits', 'start_forfeits'],
+  'an objection or a forfeit': ['objections', 'pending_objections', 'rerun_objections', 'audit_objections', 'forfeits', 'start_forfeits', 'forfeit_reasons'],
   'evidence against a node or a player': ['slash_proofs', 'client_slash_proofs', 'audit_slash_proofs', 'rerun_slash_proofs', 'table_slash_proofs', 'double_results', 'equivocations', 'fork_pairs',
     'final_sig_evidence', 'seat_equivocations', 'relayed', 'stall_notes'],
   'a settlement, a payout or money sent': ['lock_settlements', 'fed_lock_settlements', 'late_lock_settlements', 'lock_settlement_moves', 'lock_settlement_payout_keys', 'lock_settlement_shares',
