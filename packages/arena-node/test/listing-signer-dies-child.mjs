@@ -68,9 +68,10 @@ if (lists) {                                             // a window stands; the
   const workers = signers.size - before, signed = s.listsSigned(), ends = ended.length; armed = false;
   let back = null; const u = performance.now();
   for (let k = 0; performance.now() - u < 30000; k++) { back = await ask(`?next=${(k % 64) + 1}&compact=1`, '&form=2'); if (back.body.head) break; await wait(500); }
+  const after = Math.round(performance.now() - u);       // read here: checking the 1,500 to 3,100 signatures below is the test's own time, 4 s and more (kanban #7750)
   await s.close();
   console.log(`OUT ${JSON.stringify({ first: first.body.rounds.length, asks: got.length, ok: got.filter((r) => r.status === 200 && !r.body.head && r.body.rounds.length && stands(r.body)).length,
-    slowest: Math.round(Math.max(...got.map((r) => r.ms))), busiest: Math.round(Math.max(...got.map((r) => r.busyMs))), workers, ends, signed, back: [!!back.body.head, stands(back.body), Math.round(performance.now() - u)] })}`);
+    slowest: Math.round(Math.max(...got.map((r) => r.ms))), busiest: Math.round(Math.max(...got.map((r) => r.busyMs))), workers, ends, signed, back: [!!back.body.head, stands(back.body), after] })}`);
   process.exit(0);
 }
 if (always) {                                            // every signer dies for 13 s, with twenty askers a second and a half
