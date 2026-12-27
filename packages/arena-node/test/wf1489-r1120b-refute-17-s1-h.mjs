@@ -8,6 +8,8 @@ import { seatingRulesEpochOf } from '../../arena-protocol/src/constants.js';
 import { seatedOf as seatedOfRecord } from '../src/federation-records.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { dialEntryOf } from '../../arena-protocol/src/address-announcement.js';
+import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 export { standingSeating };
 const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
 const from = src.indexOf('const gatherSeatings = async () => {');

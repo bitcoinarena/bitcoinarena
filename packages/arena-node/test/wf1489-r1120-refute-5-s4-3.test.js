@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { verifyPackage } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { treePackage } from './wf1489-r1120-refute-5-s3-common.js';
+import { askedAgain } from './asked-again.js';
 
 const HELPER = "export const DRAW = 'DRAW'\n";
 const NO_SEMI = "import { DRAW } from './lib/draw.js'\n\n"
@@ -16,10 +17,10 @@ const NO_SEMI = "import { DRAW } from './lib/draw.js'\n\n"
 const SEMI = "import { DRAW } from './lib/draw.js';\n\n"
   + "export const DECIDE = {\n  name: 'nosemi',\n  decide (moves) {\n    const out = {};\n    for (const x of moves) out[x.key] = DRAW;\n    return out;\n  }\n};\n";
 
-test('#1489 r1120-refute-5-s4-3: an honest tree written without semicolons passes the tree checks as the same tree with them does', () => {
-  const run = (word, adapter) => { const { pkg, gameId } = treePackage(word, [['adapter.js', adapter], ['lib/draw.js', HELPER]]);
-    const r = verifyPackage(pkg, { verify: verifyEd25519, want: gameId }); return { ok: r.ok, why: r.why && String(r.why).slice(0, 200) }; };
-  const semi = run('tree-semi', SEMI), noSemi = run('tree-nosemi', NO_SEMI);
+test('#1489 r1120-refute-5-s4-3: an honest tree written without semicolons passes the tree checks as the same tree with them does', async () => {
+  const run = async (word, adapter) => { const { pkg, gameId } = treePackage(word, [['adapter.js', adapter], ['lib/draw.js', HELPER]]);
+    const r = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: gameId })); return { ok: r.ok, why: r.why && String(r.why).slice(0, 200) }; };
+  const semi = await run('tree-semi', SEMI), noSemi = await run('tree-nosemi', NO_SEMI);
   console.log('  MEASURED honest trees:', JSON.stringify({ semi, noSemi }));
   assert.equal(semi.ok, true, `control: the tree with semicolons passes (${semi.why})`);
   assert.equal(noSemi.ok, true, `the same honest tree without semicolons is refused: ${noSemi.why}`);

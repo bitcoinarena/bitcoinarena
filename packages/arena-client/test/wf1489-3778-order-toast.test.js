@@ -13,6 +13,7 @@ const START = HTML.indexOf('        let early = null;');
 const TAIL = "window.ARENA_JOIN_REFUSED = 'the seats refused the pick: ' + sent.why; return;\n        }";
 const END = HTML.indexOf(TAIL, START);
 const SRC = HTML.slice(START, END + TAIL.length);
+const POCKET_PROOF = /    const pocketProof = [\s\S]*?: proof\);\n/.exec(HTML)[0];
 
 async function run(submitPick, handout) {
   const el = { id: 'arena-order-took', style: {}, textContent: '', setAttribute() {} };
@@ -25,9 +26,10 @@ async function run(submitPick, handout) {
     setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.length; }, clearTimeout() {},
     ARENACLIENT: { submitPick, toHex: (x) => x, entryId: () => 'e' },
     named: { roundIdHex: 'ab'.repeat(32), nodes: [] }, chosen: { pick: 1 }, entry: {}, stakeLock: {}, t0: 0,
+    player: { order: 0 }, sessionKeyPkcs8: 'aa', sessionPriv: null, pickChoice: 'pick:1:',
     placedIds: new Set(), rememberPick() {}, recordOf: () => ({}), readPicks: () => [],
   });
-  vm.runInContext('globalThis.go = async () => {\n' + SRC + '\n};', ctx);
+  vm.runInContext(POCKET_PROOF + 'globalThis.go = async () => {\n' + SRC + '\n};', ctx);
   let threw = null;
   try { await ctx.go(); } catch (e) { threw = e; }
   for (const t of timers.filter((t) => t.ms === 6000)) t.f();   // the note's hide timers run

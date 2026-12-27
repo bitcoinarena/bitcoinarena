@@ -131,5 +131,3 @@ test('edge of the rollback bound: 288 back is rolled back, 289 back is a second 
   same(chainFactsAt(base, first + 599), chainFactsAt(plain(base), first + 599), w.keys, 'the first view again');
   assert.ok(before <= 3);
 });
-
-test('totals', () => { console.log(`compared ${compared} answers over ${queries} reads, ${rollbacks} reorgs within the bound, ${deeper} deeper`); });

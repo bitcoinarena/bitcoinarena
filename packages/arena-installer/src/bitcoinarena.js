@@ -248,6 +248,8 @@ export async function main(args, { home, name = 'bitcoinarena', io = { out: (l) 
         io.out(`Takes effect at the next start: ${name} restart node`); return 0;
       }
       if (a === 'unset') {
+        // a seat with no network named refuses to start (main.js, kanban #5012)
+        if (String(b || '').toLowerCase() === 'donation_network') { io.err(`donation_network names the network this node runs on and cannot be unset: ${name} config set donation_network testnet4`); return 2; }
         writeFileSync(file, unsetInConf(text, String(b || '').toLowerCase()), { mode: 0o600 });
         io.out(`${b} unset. Takes effect at the next start: ${name} restart node`); return 0;
       }

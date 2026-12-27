@@ -8,6 +8,9 @@
 // duplicate all day. Now: the day starting soonest is looked at first; a view still being read is asked again in 15 s; a series of a day
 // that starts within DUP_SOON_MS is asked again every minute; only the rest waits DUP_ASK_MS.
 
+import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+
 export const DUP_SOON_MS = 6 * 3600000;
 export const DUP_SOON_ASK_MS = 60000;
 export const DUP_PENDING_ASK_MS = 15000;
@@ -61,4 +64,60 @@ export function dayPostingsKept(rows, seatedTxids = new Set()) {
  */
 export function dayDropWaits(rows) {
   return (rows || []).some((r) => !r.refused && r.late === undefined && (r.role === 'emergency' || r.role === 'primary'));
+}
+
+/**
+ * THE SERIES OF THE ROUNDS THIS SEAT HOLDS A SEATING CERTIFICATE FOR: `read()` brings `series` (a Map keyed by series id hex) up to the store.
+ * The pass read every certificate of the store each minute; now the first read does, and a later one looks only at the rounds whose
+ * certificates were written or deleted since, listed by temp triggers (they see this connection's writes; no writer moves a row to another
+ * round). A rowid would not find them: the prune frees rowids and a new certificate takes one again. A round's series is read once, at its first
+ * certificate: none where the round is not stored by then, until a restart. Throws where there is no seating table yet.
+ * A series missing here can cost a seated posting for good, so every WHOLE_READ_MS all certificates are read again, whatever wrote them.
+ */
+export const WHOLE_READ_MS = 3600000;
+export function seatedSeries(db, { clock = () => performance.now() } = {}) {
+  const series = new Map();   // series id hex -> the certified rounds of it
+  const held = new Map(), gone = new Map();   // round id hex -> its series id hex (null: none): certified now / no certificate any more
+  let watching = false, wholeAt = -Infinity;
+  const seriesOf = (rid) => {
+    try {
+      const row = db.prepare('SELECT contract FROM rounds WHERE round_id = ?').get(rid);
+      const c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null;
+      return c && c.seriesId instanceof Uint8Array ? toHex(c.seriesId) : null;
+    } catch { return null; }
+  };
+  const set = (rid, certified) => {
+    const k = toHex(rid);
+    if (held.has(k) === certified) return k;
+    const from = certified ? gone : held, to = certified ? held : gone;
+    const sid = from.has(k) ? from.get(k) : seriesOf(rid);
+    from.delete(k); to.set(k, sid);
+    if (!sid) return k;
+    const n = (series.get(sid) || 0) + (certified ? 1 : -1);
+    if (n) series.set(sid, n); else series.delete(sid);
+    return k;
+  };
+  function read() {
+    const inside = db.isTransaction;    // what is read here may be rolled back, and so would the triggers: all is read now and at the next read
+    if (!watching && !inside) {
+      db.exec('CREATE TEMP TABLE IF NOT EXISTS dup_certs_written (round_id BLOB)');
+      for (const [ev, row] of [['INSERT', 'NEW'], ['DELETE', 'OLD']]) {
+        db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS dup_certs_written_${ev.toLowerCase()} AFTER ${ev} ON main.seat_certs BEGIN INSERT INTO dup_certs_written (round_id) VALUES (${row}.round_id); END`);
+      }
+      watching = true;
+    }
+    if (inside || clock() - wholeAt >= WHOLE_READ_MS) {
+      const missing = new Set(held.keys());
+      for (const r of db.prepare('SELECT DISTINCT round_id FROM seat_certs').iterate()) missing.delete(set(r.round_id, true));   // row by row: all of them at once took longer
+      for (const k of missing) set(fromHex(k), false);
+      wholeAt = inside ? -Infinity : clock();
+    }
+    if (!watching) return;
+    const written = db.prepare('SELECT DISTINCT round_id FROM dup_certs_written').all();
+    if (!written.length) return;
+    const certified = db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? LIMIT 1');
+    for (const r of written) set(r.round_id, !!certified.get(r.round_id));
+    db.prepare('DELETE FROM dup_certs_written').run();
+  }
+  return { series, read };
 }

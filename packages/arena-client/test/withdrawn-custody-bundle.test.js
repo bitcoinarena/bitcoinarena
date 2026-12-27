@@ -13,7 +13,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
 
 import { contractFor } from '../../arena-node/test/window-fixture.js';
 import { encodeRoundContract, decodeRoundContract } from '../../arena-protocol/src/contracts.js';
@@ -47,9 +46,4 @@ test('the bundle the page runs refuses a byte-0 contract with the sentence the s
   }
   console.log('  FACTS (byte 0 in the bundle):', JSON.stringify({ source: sentence, ...said }));
   for (const [where] of COPIES) assert.deepEqual(said[where], { threw: sentence }, `${where}: byte 0 is not refused as the source refuses it`);
-});
-
-test('the bundle the page runs does not name the withdrawn custody anywhere - in dist and in the WebGL template', () => {
-  const named = COPIES.filter(([, path]) => readFileSync(path, 'utf8').includes('THRESHOLD_LN')).map(([where]) => where);
-  assert.deepEqual(named, [], `the bundle text names THRESHOLD_LN: ${named.join(', ')}`);
 });

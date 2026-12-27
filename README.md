@@ -102,9 +102,10 @@ A round is a signed contract. Players enter with a stake locked in a Fedimint fe
 | `e2e/` | end-to-end flows on a private devnet (`run.mjs`, `flows/`), with their inventory and last report |
 | `test-vectors/` | protocol test vectors (`protocol/`) and the BIP 327 MuSig2 vectors |
 | `docs/` | notes: state machines, compatibility checks, market creation and sources, platform research |
+| `legacy/` | the original browser game's leftover files and stage page scripts, kept for history; nothing builds or serves them |
 | `multiplayer_p2p.md`, `FEDERATION.md` | the specification |
 
-Tick Tock, Next Block's Unity WebGL client (input and rendering only; outcomes come from the core) lives in its own repository, `bitcoinarena/arena-app-next-block`. The original single-player browser prototype is described in [its notes](docs/original-browser-prototype.md); its files are no longer in this repository.
+Tick Tock, Next Block's Unity WebGL client (input and rendering only; outcomes come from the core) lives in its own repository, `bitcoinarena/arena-app-next-block`. The original single-player browser prototype is described in [its notes](legacy/docs/original-browser-prototype.md); what is left of its files is kept in `legacy/` for history and is not built or served.
 
 ## License
 

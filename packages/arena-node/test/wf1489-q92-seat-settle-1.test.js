@@ -5,6 +5,7 @@
 // adoptPeerPlan throws, planSends throws, #settleOnce throws - every pass, at every asker in the takeover ring (each one reads
 // the same seat). One seat of seven so keeps the round from ever being settled: the winners are never paid.
 // Safe behaviour: a malformed peer plan is skipped like a refused one, and the honest plan is still adopted.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LockSettlement } from '../src/settlement.js';
@@ -14,7 +15,7 @@ import * as curve from '../src/curve.js';
 const RID = new Uint8Array(32).fill(0x92);
 
 function planner(answer) {
-  const round = { get: () => null, lockSettlement: () => null, identity: { secret: new Uint8Array(32).fill(1) }, pubkey: new Uint8Array(32).fill(2),
+  const round = { ...moneyWriters(), get: () => null, lockSettlement: () => null, identity: { secret: new Uint8Array(32).fill(1) }, pubkey: new Uint8Array(32).fill(2),
     sendAttemptsOf: () => [] };
   const s = new LockSettlement(round, { curve, random: (n) => new Uint8Array(n).fill(7), peersFor: () => ['http://p1', 'http://p2', 'http://p3'],
     peerAskMs: 400, peerReadMs: 400, peerGraceMs: 100, fetcher: async (u) => answer(new URL(u).origin) });

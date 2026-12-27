@@ -132,7 +132,9 @@ export const COMMITTEE_TABLES = Object.freeze(['rounds', 'signer_nodes', 'round_
   'handouts',
   // the seat's own look at the round's hosters and the stages its stall book is done with (kanban #6563), a PRESENT handed over as a proof
   // (#6809), the creator's signature over the round's id (#6874): written for rounds nobody entered
-  'hosting_probes', 'stall_noted', 'presence_proofs', 'round_creators']);
+  'hosting_probes', 'stall_noted', 'presence_proofs', 'round_creators',
+  // what another seat showed of a player's lock (kanban #6149, pocket-locked.js): the ticket or the claim marks the round, this row goes with it
+  'pocket_locks_shown']);
 // kanban #4744 (audit #4535 c1-longrun-play-1): a run's per-tick events (Round.batch writes them; Round.transcript serves them) are
 // transcript rows too - before, nothing deleted them, so every run (and any stranger's free entries) grew the seat's disk for good and
 // a pruned run still served its orphan events. Never a mark of use: an entry row marks its round.
@@ -373,6 +375,7 @@ export function pruneUnusedRounds({ db, nowMs = Date.now(), afterRowid = 0, batc
   // THE USED IDS READ AT MOST ONCE PER PASS (kanban #705, profiled on test host seat 4 2026-10-26 12:55Z: 90 % of its loop, the seat silent
   // for minutes): a lookup per round and marker table was a full scan of each of the 17 tables without a round_id index - 17,000 scans
   // a pass. And not even that where the caller keeps them (`used` from readUsedRounds, kanban #2859): the marks made since are folded in.
+  if (present.has('pocket_rounds')) db.prepare('DELETE FROM pocket_rounds WHERE until_ms <= ?').run(nowMs);   // kanban #6149: a mark whose claims are over
   let kept = used;
   if (!kept || kept.tables !== usedMarkerTables(db).join(',')) kept = readUsedRounds(db);
   else for (const m of db.prepare(`SELECT round_id FROM temp.${MARKS}`).iterate()) kept.ids.add(idKey(m.round_id));

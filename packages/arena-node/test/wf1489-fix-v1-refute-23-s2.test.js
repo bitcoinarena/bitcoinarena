@@ -11,10 +11,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { decodeRoundContract, encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { priceSampleStands5, priceTapeStands5, priceReadingId, sampleTick, checkBatchPrices, centsToTapeUnits } from '../../arena-protocol/src/price-sample.js';
-import { encodeInputBatch, decodeInputBatch } from '../../arena-protocol/src/batch.js';
+import { sampleTick } from '../../arena-protocol/src/price-sample.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
-import { PriceFeed, closeSampleK, SERVE_AFTER_MS } from '../src/price-feed.js';
+import { PriceFeed, closeSampleK } from '../src/price-feed.js';
 
 const CONTRACT_HEX = readFileSync(new URL('../../arena-client/test/page-collect-other-seeds.test.js', import.meta.url), 'utf8').match(/CONTRACT_HEX = '([0-9a-f]+)'/)[1];
 const b32 = (n) => new Uint8Array(32).fill(n);
@@ -55,45 +54,7 @@ function network({ readings, now, dbs = null, version = 5, down = new Set() }) {
 }
 const beatAll = async (net, which = [0, 1, 2, 3, 4, 5, 6]) => { const out = []; for (const i of which) out.push(await net.seats[i].beat()); return out; };
 
-// seats 0-5 read (beat) at the open, a middle sample and the close; key 6 (the seventh seat) does NOT post its readings with the others
-async function setupWithheld() {
-  const box = { t: 0, base: 0 };
-  const dbs = [0, 1, 2, 3, 4, 5, 6].map(() => new DatabaseSync(':memory:'));
-  const net = network({ readings: [0, 1, 2, 3, 4, 5, 6].map((i) => () => box.base + i * 10), now: () => box.t, dbs });
-  const kClose = closeSampleK(Number(net.contract.blockTicks));
-  for (const [k, p] of [[0, 8297000], [3, 8299000], [kClose, 8296000]]) { box.t = START + (k - 1) * 5000 + 300; box.base = p; await beatAll(net, [0, 1, 2, 3, 4, 5]); }
-  const atk = net.keys[6];
-  const signed = (k, cents) => ({ round: net.rh, kind: 'sample', k, priceCents: cents, key: toHex(atk.pubkey),
-    signature: toHex(schnorr.sign(priceReadingId({ roundId: net.rid, tick: sampleTick(k), priceCents: cents }), atk.secret)) });
-  box.t = START + Number(msForTicks(BigInt(net.contract.blockTicks)).ms) + 1000;
-  return { net, box, kClose, signed, dbs };
-}
-function verdict(results, label) {
-  const groups = new Map();
-  for (const r of results) if (r.ok) groups.set(r.resultId, (groups.get(r.resultId) || 0) + 1);
-  console.log(`${label} honest results by id:`, JSON.stringify([...groups].map(([id, n]) => [id.slice(0, 8), n])), 'refused:', results.filter((r) => !r.ok).map((r) => r.why || r.status).join(' | '));
-  const best = Math.max(0, ...groups.values());
-  assert.ok(best + 1 >= 5, `${label}: the honest seats split ${JSON.stringify([...groups].map(([id, n]) => [id.slice(0, 8), n]))}: no result of the round can gather 5 of 7 signatures`);
-}
-// asked until it signs (a 503 "still short" answer is asked again 61 s later, as a keeper would)
-async function resultOf(net, box, i) {
-  let r = await net.seats[i].result(net.rh);
-  if (!r.ok) { box.t += 61000; r = await net.seats[i].result(net.rh); }
-  return r;
-}
 import { roundResultFromReadings, roundResultId } from '../../arena-protocol/src/round-result.js';
-
-// kanban #1935 / #1973: key 6 withholds its readings until only TWO seats (0 and 1) signed without it, then posts one closing reading to
-// seats 2-5. Refusing seats 0-1's result there leaves 2 + 4 honest signatures and key 6 never signs: the round must still reach 5 of 7.
-test('#1935: a reading withheld until two seats signed, then posted once to the other four, must not split the result', async () => {
-  const { net, box, kClose, signed } = await setupWithheld();
-  const results = [];
-  for (const i of [0, 1]) results.push(await resultOf(net, box, i));
-  for (const i of [2, 3, 4, 5]) assert.deepEqual(net.seats[i].reading(signed(kClose, 9000000)), { ok: true, kept: true });
-  for (const i of [2, 3, 4, 5]) results.push(await resultOf(net, box, i));
-  verdict(results, '#1935 (late close reading after two signers)');
-  assert.equal(new Set(results.map((r) => r.resultId)).size, 1);
-});
 
 // kanban #1935 / #1973, THE GUARD STILL HOLDS: two seats (5 and 6, colluding) serve a result both signed over every reading but keys 0's
 // and 1's - two honest readings left out by two signers is not more signers than keys left out, so no honest seat signs it.

@@ -5,6 +5,7 @@
 // arrayBuffer(), bounded only in time (peerAskMs, 60 s on a seat). An honest answer is one encoded commitment. One peer
 // answering /settle-commit with 256 MiB is read whole right before the settlement is signed.
 // Seven real LockSettlement instances (the harness of settlement-hung-peer.test.js), seat 6 floods.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -31,7 +32,7 @@ const hang = (o) => new Promise((_, reject) => {
 
 function stubRound() {
   const rows = { settlement: null };
-  return {
+  return { ...moneyWriters(),
     get: () => null, lockSettlement: () => rows.settlement, putLockSettlement: (r) => { rows.settlement = r; }, putLockSettlementMoves: () => {},
     rows,
   };

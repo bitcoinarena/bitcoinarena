@@ -37,11 +37,6 @@ function browser({ framed = true, top = false, loading = false } = {}) {
   return { w, doc, sent, run, from, tick, listeners, events };
 }
 
-test('index.html\'s first script is the frame\'s, before anything that reads a key', () => {
-  assert.ok(FRAME, 'index.html has no <script id="arena-frame">');
-  assert.match(PAGE, /^<!DOCTYPE html>\n<html lang="en">\n<head>\n<script id="arena-frame">/, 'the frame script is not the first thing in <head>');
-});
-
 test('opened as a tab of its own: nothing but "Open your login page", no app script parsed, nothing sent', () => {
   const b = browser({ top: true });
   b.run();

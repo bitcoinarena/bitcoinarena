@@ -12,8 +12,32 @@ const HEX_NIBBLE = new Int8Array(128).fill(-1);
 for (let i = 0; i < 10; i++) HEX_NIBBLE[48 + i] = i;
 for (let i = 0; i < 6; i++) { HEX_NIBBLE[65 + i] = 10 + i; HEX_NIBBLE[97 + i] = 10 + i; }
 
+// THE ENGINE WRITES THE HEX WHERE IT CAN (kanban #5003; compute wins): toHex was 34 % of one profiled test file's CPU. Node
+// has Buffer's hexSlice (32 bytes on Node 24: about 110 ns, the pairs about 570), a newer browser Uint8Array.prototype.toHex.
+// hexSlice's string is what the join made: one sequential one-byte string of the same size that keeps nothing of the source
+// (measured on Node 24). Chosen once, as this module loads. A game core's sandbox has no Buffer and its lockdown takes
+// Uint8Array.prototype.toHex out (core-host.js), so a core that carries this file runs the pairs.
+const engineHex = (() => {
+  const slice = globalThis.Buffer?.prototype?.hexSlice;
+  if (slice) return (bytes, n) => slice.call(bytes, 0, n);
+  const own = Uint8Array.prototype.toHex;
+  return own ? (bytes) => own.call(bytes) : null;
+})();
+
+// The pairs read `bytes.length` and `bytes[i]` of whatever they are given. So the engine takes only a real Uint8Array (the
+// kind getter answers undefined, and does not throw, for null, a plain array or a Proxy) whose `length` is its true one;
+// everything else answers, and throws, as it did.
+const TYPED_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype);
+const typedKind = Object.getOwnPropertyDescriptor(TYPED_PROTOTYPE, Symbol.toStringTag).get;
+const typedLength = Object.getOwnPropertyDescriptor(TYPED_PROTOTYPE, 'length').get;
+
 /** Lowercase hex string for `bytes` (Uint8Array). */
 export function toHex(bytes) {
+  if (engineHex !== null && typedKind.call(bytes) === 'Uint8Array') {
+    const n = bytes.length;
+    // nothing to write for a detached or out-of-bounds array, which the browser's toHex would refuse
+    if (n === typedLength.call(bytes)) return n === 0 ? '' : engineHex(bytes, n);
+  }
   const out = new Array(bytes.length);
   for (let i = 0; i < bytes.length; i++) out[i] = HEX_PAIRS[bytes[i]];
   return out.join('');

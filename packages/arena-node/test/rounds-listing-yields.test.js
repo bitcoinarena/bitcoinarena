@@ -3,7 +3,9 @@
 // A SEAT KEEPS ANSWERING WHILE IT LISTS ROUNDS (2026-10-04 07:15: "One listing held seat 1's loop 7.1 s. Cut that.").
 // Measured live before the cut: seat 7, one uncached GET /rounds of 1709 rounds held the loop 6368 ms and /identity waited
 // 6383 ms. Here a node holding four series (every round of the next 72 h) is asked for its whole listing while /identity
-// is asked every 10 ms: no /identity may wait behind the listing, and two listings asked together are one build, one answer.
+// is asked every 10 ms: no large share of the work may be in one turn of the loop, and two listings asked together are one build, one answer.
+// Counted is the processor time of the seat's thread in one turn, not how long /identity waited: on a runner busy with other test files that
+// was up to 481 ms with no turn at fault (kanban #7692). A turn that waits without working, as on a slow disk, is therefore not seen here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore } from '../src/store.js';
@@ -31,7 +33,7 @@ const base = (nodes) => ({
   minScore: 1, rankNumerator: 3, rankDenominator: 4, nodes,
 });
 
-test('a whole /rounds listing does not hold the loop: /identity answers every 10 ms while it is built, and two asks share one build', async () => {
+test('a whole /rounds listing does not hold the loop: /identity is answered while it is built, and two asks share one build', async () => {
   const first = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, now: () => NOW });
   const nodes = [first.round.pubkey];
   await first.close();
@@ -44,13 +46,16 @@ test('a whole /rounds listing does not hold the loop: /identity answers every 10
     // start the store held 266 - the large listing this test is about exists only once they are in (up to 60 s)
     const stored = () => s.round.db.prepare('SELECT count(*) AS n FROM rounds').get().n;
     for (let i = 0; i < 600 && stored() <= 2000; i++) await new Promise((r) => setTimeout(r, 100));
-    const waits = [];
-    let listing = true;
+    let listing = true, asks = 0;
+    const usedMs = () => { const c = process.threadCpuUsage(); return (c.user + c.system) / 1000; };
+    let longest = 0, worked = 0, squares = 0, before = usedMs();
+    // under 1 ms a turn is this counter going round while the thread has nothing to do: more of it the longer the listing waits for the processor
+    const turn = () => { const now = usedMs(), spent = now - before; before = now; if (spent >= 1) { worked += spent; squares += spent * spent; } longest = Math.max(longest, spent); if (listing) setImmediate(turn); };
+    setImmediate(turn);
     const pinger = (async () => {
       while (listing) {
-        const t = performance.now();
         await (await fetch(`${at}/identity`)).arrayBuffer();
-        waits.push(performance.now() - t);
+        asks++;
         await new Promise((r) => setTimeout(r, 10));
       }
     })();
@@ -60,13 +65,15 @@ test('a whole /rounds listing does not hold the loop: /identity answers every 10
     const listMs = performance.now() - t0;
     listing = false; await pinger;
     const rows = JSON.parse(a).rounds.length;
-    const worst = Math.max(...waits);
-    console.log('  FACTS:', JSON.stringify({ rows, listMs: Math.round(listMs), identityAsks: waits.length, identityWorstMs: Math.round(worst) }));
+    const held = squares / worked / worked;
+    console.log('  FACTS:', JSON.stringify({ rows, listMs: Math.round(listMs), identityAsks: asks, workedMs: Math.round(worked), longestTurnMs: Math.round(longest), held: +held.toFixed(3) }));
     // since kanban #2790 a listing is cut from the window's bounded background build (72 a series and the next 20 min), which this first ask waits for
     // the first ask after a start waits for a bare window's build (kanban #2790: the next 8 a series and the next 15 min)
     assert.ok(rows >= 20, `the node lists ${rows} rounds`);
     assert.equal(a, b, 'two listings asked together answered differently');
-    assert.ok(waits.length >= 3, `/identity was answered ${waits.length} times while ${rows} rounds were listed in ${Math.round(listMs)} ms`);
-    assert.ok(worst < 250, `/identity waited ${Math.round(worst)} ms behind a listing of ${rows} rounds (${Math.round(listMs)} ms)`);
+    assert.ok(asks >= 3, `/identity was answered ${asks} times while ${rows} rounds were listed in ${Math.round(listMs)} ms`);
+    // the share of the work that is in the same turn as a millisecond of it taken at random: what an ask waits behind, and about the same on a fast and a slow
+    // runner. Measured, free and on one processor shared with a busy program: 0.05 to 0.08 in slices of LISTING_SLICE_MS, 0.27 to 0.39 without them
+    assert.ok(held < 0.15, `a listing of ${rows} rounds held the loop: ${held.toFixed(2)} of its ${Math.round(worked)} ms are in one turn, the longest ${Math.round(longest)} ms`);
   } finally { await s.close(); }
 });

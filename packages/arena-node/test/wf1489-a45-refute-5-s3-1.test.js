@@ -28,7 +28,7 @@ const role = 'settlement';
 const idx = (k) => nodes.findIndex((n) => toHex(n.pubkey) === k);
 
 async function setup({ beforeTick = null, down = [] } = {}) {
-  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START };
+  const c = { ...contractFor(nodes.slice(0, 7).map((n) => n.pubkey)), startTimeMs: START, entryCloseMs: START + 840000n };
   const bytes = encodeRoundContract(c);
   const rid = roundIdOf(c);
   const drawn = nodes.slice(0, 9).map((n) => ({ pubkey: n.pubkey, advert: { endpoint: n.endpoint } }));

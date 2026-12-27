@@ -125,10 +125,15 @@ function socket(port) {
 }
 
 /** The player's own run, off the same core the client would be drawing from. */
+const played = new Map();   // by world and length: the tests share one entry, so one run
 function play(ticks, entry) {
-  const st = init(seedWordForEntry(entry, RANDOMNESS));
-  for (let t = 0; t < ticks; t++) step(st, ...wordsAt(t));
-  return hash(st);
+  const seed = seedWordForEntry(entry, RANDOMNESS), key = `${seed}:${ticks}`;
+  if (!played.has(key)) {
+    const st = init(seed);
+    for (let t = 0; t < ticks; t++) step(st, ...wordsAt(t));
+    played.set(key, hash(st));
+  }
+  return played.get(key);
 }
 
 /**
@@ -399,9 +404,10 @@ test('two daemons each fetch the other\'s result and a 2-of-2 counts to two', as
     const signerNodeB = { secret: b.round.identity.secret, pubkey: b.round.pubkey };
     const signerNodeA = { secret: a.round.identity.secret, pubkey: a.round.pubkey };
     const first = await roundThrough(a, { contract: c, signerNode: signerNodeB });
+    await settle(a);   // `a` has signed before `b` closes: both replays at once, `b`'s may end first and find nothing to fetch (kanban #7717)
     const second = await roundThrough(b, { contract: c, signerNode: signerNodeA });
     assert.equal(toHex(first.rid), toHex(second.rid), 'the two nodes are not in the same round');
-    await settle(a); await settle(b);
+    await settle(b);
 
     // THE DAEMON ALREADY ASKED. Closing a round replays it and then fetches
     // the other signer nodes, so the node that closed SECOND holds both signatures

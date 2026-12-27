@@ -178,6 +178,9 @@ export function bindingFactors({ groupPublicKey, commitments, message, context =
   }));
 }
 
+/** Whether a compressed point is the identity: the 33 zero bytes a curve writes it as. No key, public share or nonce point is one. */
+export const isZeroPoint = (point) => point.every((b) => b === 0);
+
 /** Section 4.5: R = sum over participants of D_i + rho_i * E_i. */
 export function groupCommitment({ commitments, factors, curve }) {
   const byId = new Map(factors.map((f) => [String(f.id), f.factor]));
@@ -188,7 +191,9 @@ export function groupCommitment({ commitments, factors, curve }) {
     terms.push({ point: c.hiding, coefficient: 1n });
     terms.push({ point: c.binding, coefficient: rho });
   }
-  return curve.combinePoints(terms);
+  const R = curve.combinePoints(terms);
+  if (isZeroPoint(R)) throw new Error('the nonce commitments of those participants cancel, and the identity is no nonce point');
+  return R;
 }
 
 /** Section 4.6: c = H2(R || PK || msg). */
@@ -257,6 +262,7 @@ export function verify({ signature, groupPublicKey, message, curve }) {
   const commitment = signature.subarray(0, ELEMENT_BYTES);
   const z = scalarFrom32(signature.subarray(ELEMENT_BYTES));
   if (z >= FIELD) return { ok: false, why: 'that signature carries something that is not a scalar' };
+  if (isZeroPoint(commitment) || isZeroPoint(groupPublicKey)) return { ok: false, why: 'the identity is no nonce point and no key' };
 
   const c = challenge({ commitment, groupPublicKey, message });
   const left = curve.pointFromScalar(z);

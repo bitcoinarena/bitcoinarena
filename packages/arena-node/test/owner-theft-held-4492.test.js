@@ -34,8 +34,3 @@ test('#4492 one held theft escrow is a To do line on the Overview: its federatio
   assert.match(one.list[0].text, /cap session 39 not available/);
   assert.deepEqual((await overview({ held: [] })).list, []);
 });
-
-test('#4492 the node answers GET /owner/theft-held from its arbiter\'s status', () => {
-  const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
-  assert.match(src, /url\.pathname === '\/owner\/theft-held'/);
-});

@@ -20,7 +20,7 @@
 // 2026-09-29: the seven blwp-tn4-node units own the guardians; tools/run-testnet4-paid.mjs ARENA_ATTACH=1):
 //     ARENA_CLOSE_AT_END=1         this node closes every round that is over, itself
 //     ARENA_PRICE_FEED=1           this node reads BTC/USD every 5 s and signs the price samples of its nextblock rounds (§11)
-//     ARENA_DONATION_NETWORK       regtest | testnet4: the network's signed test donation set, which the rounds name - and
+//     ARENA_DONATION_NETWORK       REQUIRED: regtest | testnet4 (mainnet from its switch-on): the network's signed test donation set, which the rounds name - and
 //                                 the chain this seat reads, for the network store
 //     ARENA_FEDERATION_INVITE      the federation invite this seat hands out with its network (GET /network)
 //     ARENA_ATTACH_PROOF_DIR       the launcher's headers.bin and bond.json, served on GET /headers and GET /bond,
@@ -43,7 +43,7 @@ import { TESTNET4_DONATION_SET_KEYS } from '../../arena-protocol/src/testnet4-do
 import { openStore } from './store.js';
 import { tipHeaderView } from './tip-view.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
-import { bitcoindRpc, chainSources, blocksOver, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
+import { bitcoindRpc, chainSources, blocksOver, sharedBlocksOver, blocksReadOn, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
 import { openArenaIndex, syncArenaIndex, indexServesCensus, displayHash } from './arena-index.js';
 import { spentHoldsOf, startedIn, startsAmong } from './slash-starts.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
@@ -106,6 +106,9 @@ const seatLog = serviceLog({ env: process.env, tag: 'log' });
 seatLog.tag('log').env(['ARENA_BITCOIND_URL', 'ARENA_BITCOIND_COOKIE', 'ARENA_LNCLI', 'ARENA_LND_DIR', 'ARENA_LND_RPC', 'ARENA_LND_NETWORK', 'ARENA_STAKE_LOCK_BIN',
   'ARENA_FEDERATION_CLIENT_DIR', 'ARENA_FEDIMINTD', 'ARENA_FOUNDING', 'ARENA_APPS', 'ARENA_DONATION_NETWORK', 'ARENA_BIND', 'ARENA_TLS_CERT', 'ARENA_CLOSE_AT_END', 'ARENA_CENSUS_EXPLORERS', 'ARENA_PRICE_FEED'],
   'the settings that decide how this seat starts (chain, Lightning, custody, apps, network, address)');
+
+// EVERY SEAT NAMES ITS NETWORK (kanban #5012), before anything is opened: with none it started, and refused at its first tag, hours in
+if (!process.env.ARENA_DONATION_NETWORK) { console.error('ARENA_DONATION_NETWORK names the network this seat runs on: set it to testnet4 or regtest'); process.exit(2); }
 
 const port = Number(process.argv[2] || 8080);
 // kanban #4854 (prepub H-07): no database named -> one outside the repository, unless an existing ./round.db is kept where it is (db-path.js)
@@ -180,6 +183,7 @@ for (const at of (process.env.ARENA_APPS || '').split(',').map((x) => x.trim()).
 // AND THE GAMES ITS OWNER INSTALLED FROM OTHER SEATS (plugin-package.js): each package checked again -
 // manifest, donation set, every file's hash, the scan - before it is loaded; a refused one is said and left out
 const pluginsDir = process.env.ARENA_PLUGINS_DIR || `${path}.plugins`;
+let lateInstalled = [];
 {
   const { loadInstalled } = await import('./plugin-package.js');
   const { verifyEd25519 } = await import('./ed25519.js');
@@ -191,6 +195,7 @@ const pluginsDir = process.env.ARENA_PLUGINS_DIR || `${path}.plugins`;
     for (const [id, why] of r.why) console.log(`[games] ${id.slice(0, 16)} stays loaded: ${why}`); return r.idle; };
   const got = await loadInstalled(pluginsDir, { verify: verifyEd25519, keepUnloaded });
   for (const r of got.refused) console.error(`[games] installed game refused: ${r.dir}: ${r.why}`);
+  lateInstalled = got.refused.filter((r) => r.late);   // kanban #7586
   if (got.unloaded.length) console.log(`[games] ${got.unloaded.length} superseded version(s) kept, unloaded until needed: ${got.unloaded.map((x) => x.slice(0, 16)).join(', ')}`);
   for (const g of got.registrations) if (!apps.some((x) => Buffer.from(x.gameId).equals(Buffer.from(g.gameId)))) apps.push(g);
 }
@@ -233,7 +238,7 @@ const syncOption = (() => {
     return { oprf: oprfKeyPair({ seed: new Uint8Array(Buffer.from(seed, 'hex')) }), limits: { createsPerAddressDay: syncCreatesPerDay(process.env.ARENA_SYNC_CREATES_PER_DAY, process.env.ARENA_DONATION_NETWORK) } };
   } catch (e) { console.error(`[sync] no sync service: ${e.message}`); return null; }
 })();
-const options = { port, host, publicEndpoint: process.env[`ARENA_WSS_${port}`] || null, sync: syncOption, funded: fundingFromEnv(process.env), plugins: apps, owner: ownerFiles, operator: operatorFiles, pluginsDir, ...(fed.given ? { stakeLocks: fed.stakeLocks } : {}) };
+const options = { port, host, publicEndpoint: process.env[`ARENA_WSS_${port}`] || null, sync: syncOption, funded: fundingFromEnv(process.env), plugins: apps, owner: ownerFiles, operator: operatorFiles, pluginsDir, lateInstalled, ...(fed.given ? { stakeLocks: fed.stakeLocks } : {}) };
 if (ln.given) options.lightning = ln.lightning;
 // HOSTING STANDING (§25B.6, protocol 41, kanban #3982): the seat's hosting book (server.js opens it on this node's store) answers whether a hosting
 // root stands; every census of a round of 41 this process derives - the roster's and the duty poster's - asks it through this holder. Until the
@@ -248,6 +253,9 @@ if (process.env.ARENA_PRICE_FEED === '1') options.priceFeed = true;
 if (process.env.ARENA_PRICE_FEED === '1' || process.env.ARENA_DAY_LEVEL === '1') options.dayLevel = true;
 {
   const net = process.env.ARENA_DONATION_NETWORK;
+  // NO MAINNET SEAT BEFORE THE MAINNET SWITCH-ON (kanban #5364 review): a seat on a test network's database could spend on mainnet for
+  // a saved test vote. The chain and tag plumbing below already takes mainnet; the switch-on takes out this line.
+  if (net === 'mainnet') { console.error('mainnet seats start only after the mainnet switch-on (kanban #5364)'); process.exit(2); }
   if (net && net !== 'regtest' && net !== 'testnet4') { console.error(`ARENA_DONATION_NETWORK is regtest or testnet4, not ${net}`); process.exit(2); }
   // testnet4 also holds the set series 3cfbe516 names, under the old id (PICK B, arena-protocol/src/old-series.js)
   // AND TESTNET4'S SET WITH REAL RECIPIENTS (LNURL-0822, serial 2): for the contracts that name it; a contract names its set
@@ -257,10 +265,12 @@ if (process.env.ARENA_PRICE_FEED === '1' || process.env.ARENA_DAY_LEVEL === '1')
 // ON REGTEST THE KEY SET WHEN ASKED: ARENA_REGTEST_DONATION_SET=keys - a market whose own game set pays keys
 // (the Up/Down test market) settles only beside a protocol set that pays keys too ("never one of each"); every other
 // regtest tool keeps the LNURL set
-// THE CHAIN THIS SEAT READS, as its network's genesis names it (the network store takes no package for another chain)
-if (net) options.chain = net === 'regtest' ? 'bitcoin-regtest' : 'bitcoin-testnet4';
+// THE CHAIN THIS SEAT READS, as its network's genesis names it (the network store takes no package for another chain; serve names
+// the tag switch's network from it, kanban #5364)
+if (net) options.chain = `bitcoin-${net}`;
 if (process.env.ARENA_FEDERATION_INVITE) options.federationInvite = process.env.ARENA_FEDERATION_INVITE.trim();
-if (net) options.donationSets = net === 'regtest' ? (process.env.ARENA_REGTEST_DONATION_SET === 'keys' ? [TEST_DONATION_SET_KEYS_REGTEST] : [TEST_DONATION_SET_REGTEST]) : [TESTNET4_DONATION_SET_KEYS, TESTNET4_DONATION_SET, TEST_DONATION_SET_TESTNET4, TEST_DONATION_SET_TESTNET4_BEFORE_SERIES_GENESIS];
+// mainnet has no test donation set (kanban #5364)
+if (net === 'regtest' || net === 'testnet4') options.donationSets = net === 'regtest' ? (process.env.ARENA_REGTEST_DONATION_SET === 'keys' ? [TEST_DONATION_SET_KEYS_REGTEST] : [TEST_DONATION_SET_REGTEST]) : [TESTNET4_DONATION_SET_KEYS, TESTNET4_DONATION_SET, TEST_DONATION_SET_TESTNET4, TEST_DONATION_SET_TESTNET4_BEFORE_SERIES_GENESIS];
 // ON REGTEST A SET THE TEST SIGNED ITSELF (kanban #1346): ARENA_REGTEST_EXTRA_DONATION_SET=<file of hex body || 64-byte signature> - a set the regtest
 // donation authority signed (a contribution agreement's set), beside the one above; the in-force rule (serial, valid_from) picks between them
 if (net === 'regtest' && process.env.ARENA_REGTEST_EXTRA_DONATION_SET) {
@@ -462,7 +472,7 @@ if (url) {
         } catch (e) { console.error(`[index] census ${censusHeight} reads whole blocks: ${e.message}`); }
       }
     }
-    return blocksOver(call, from, to, { cache: blocksKept });
+    return sharedBlocksOver(call, from, to, { cache: blocksKept });
   };
   // THE TRANSACTIONS OF A SLASH START'S SHAPE IN THE BLOCKS `from`..`to` (kanban #6134, slash-starts.js): a seat lists the starts it missed off its own chain, so no peer names one to it.
   // Out of the index where it serves a census of those heights and holds them under bitcoind's own block at `to`: it keeps every spend of a bond, so this is one query. Else out of whole
@@ -826,12 +836,10 @@ if (url) {
             // past the census lookback; ten rounds re-reading theirs on the 10 s clock finished minutes after their entry
             // closed, measured). A first new block that does not link to the held tip - a reorganised chain - reads the
             // whole view again.
-            const end = had.firstHeight + had.blocks.length - 1;
             const to = Math.min(tip, Math.max(contract.censusHeight, seen.height + contract.censusConfirmations - 1));
-            const more = to > end ? await blocksOver(call, end + 1, to, { cache: blocksKept }) : { blocks: [] };
-            const links = !more.blocks.length || toHexMain(more.blocks[0].header.subarray(4, 36)) === toHexMain(blockHashOf(had.blocks[had.blocks.length - 1].header));
-            if (!links) { views.set(key, await viewOf(contract)); return; }
-            const view = { ...had, blocks: [...had.blocks, ...more.blocks] };
+            const blocks = await blocksReadOn(call, had, to, { cache: blocksKept });
+            if (!blocks) { views.set(key, await viewOf(contract)); return; }
+            const view = { ...had, blocks };
             Object.defineProperty(view, 'shortOfBeacon', { value: tip < contract.censusHeight, enumerable: false });
             Object.defineProperty(view, 'readAtMs', { value: Date.now(), enumerable: false, writable: true });
             Object.defineProperty(view, 'tipAtRead', { value: tip, enumerable: false });

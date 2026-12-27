@@ -74,7 +74,7 @@ async function cappedJson(r, cap) {
 
 export class DayLevel {
   /**
-   * `round`: the seat's Round (db, identity, get, openRounds). `dayRound(contract)`: whether that round's level is its previous UTC day.
+   * `round`: the seat's Round (db, identity, get, openHeld and contractOf, or openRounds). `dayRound(contract)`: whether that round's level is its previous UTC day.
    * `readDay(dayStartS)`: this seat's own read, { candles } in cents. `peersFor(roundIdBytes)`: the other seats' base URLs.
    */
   constructor(round, { dayRound = () => false, readDay = (d) => readDayCandles(d), peersFor = () => [], fetcher = (u, o) => fetch(u, o),
@@ -113,7 +113,8 @@ export class DayLevel {
   #contract(rid) {
     const row = this.round.get(rid);
     if (!row) return refuse('this seat holds no such round', 404);
-    const contract = decodeRoundContract(new Uint8Array(row.contract));
+    // the store's kept copy where it has one (kanban #742): shared, never changed here
+    const contract = typeof this.round.contractOf === 'function' ? this.round.contractOf(rid, row) : decodeRoundContract(new Uint8Array(row.contract));
     // the cheap check first: a round that does not start at 00:00 UTC is no day round, whatever its game
     // the level's day (kanban #3990: `levelDay(contract)` where the seat reads it from the round's day shape - a regtest devnet's short day too)
     let dayStartS; try { dayStartS = this.levelDay ? this.levelDay(contract) : levelDayOf(contract.startTimeMs); } catch { return refuse('that round is not a day round: it does not start at 00:00:00 UTC'); }
@@ -358,11 +359,28 @@ export class DayLevel {
     return { ok: true, held: !!this.#slot(rh, 'held', this.held) };
   }
 
+  /**
+   * The open rounds a beat looks at, in the order they opened; a list of its own, so a round closed or opened during the beat does not
+   * move it. From the store's kept ids and contracts only those whose start a beat can act on (kanban #5233: openRounds read every
+   * open round, and past the 8,192 kept parses decoded each again every beat). A round's start is part of its id, so it never moves.
+   */
+  #beatRounds(now) {
+    const round = this.round;
+    if (typeof round.openHeld === 'function' && typeof round.contractOf === 'function') {
+      return round.openHeld().filter((rid) => {
+        const contract = round.contractOf(rid);
+        if (!contract) return false;
+        const startMs = Number(contract.startTimeMs);
+        return now >= startMs && now < startMs + VOID_AFTER_MS;
+      });
+    }
+    return (round.openRounds ? round.openRounds() : []).map((r) => (r.roundId instanceof Uint8Array ? r.roundId : fromHex(String(r.roundId))));
+  }
+
   /** One beat: for each open day round whose day has ended, this seat's reading (once), its lead when it is its turn, catch-up. */
   async beat() {
     const now = this.now(), me = this.#me(), out = [];
-    for (const r of this.round.openRounds ? this.round.openRounds() : []) {
-      const rid = r.roundId instanceof Uint8Array ? r.roundId : fromHex(String(r.roundId));
+    for (const rid of this.#beatRounds(now)) {
       const c = this.#contract(rid);
       if (!c.ok || !c.keys.includes(me) || now < c.startMs || now >= c.startMs + VOID_AFTER_MS) continue;
       const rh = toHex(rid);

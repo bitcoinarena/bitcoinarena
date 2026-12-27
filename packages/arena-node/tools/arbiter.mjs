@@ -1063,7 +1063,7 @@ const inviteFederationId = (invite) => { const f = readInvite(invite).federation
 async function verifyHalt(fid, bytes) {
   let r; try { r = splitSignedRecord(bytes).record; } catch (e) { return { ok: false, why: e.message }; }
   // the presented record's invite is its author's: a record source, charged to its verified signers (kanban #2618)
-  const keys = await guardianKeysFor(fid, [recordInviteSource(bytes, verifyInviteSig)]);
+  const keys = await guardianKeysFor(fid, [recordInviteSource(bytes, verifySig)]);
   if (!keys) return { ok: false, why: 'this arbiter holds no guardian keys of that federation (no threshold of its guardians answered one config)' };
   // the census from this set's own chain (censusRead: the chain census contract, no seat's round as a template)
   const census = await censusRead(r.height);
@@ -1089,7 +1089,7 @@ async function verifyHaltProof(fid, rows) {
   for (const h of best.copies) {
     const bytes = fromHex(h);
     const r = splitRecordHere(bytes).record;
-    const keys = await guardianKeysFor(fid, [recordInviteSource(bytes, verifyInviteSig)]);
+    const keys = await guardianKeysFor(fid, [recordInviteSource(bytes, verifySig)]);
     if (!keys) { why = 'this arbiter holds no guardian keys of that federation'; continue; }
     const at = await censusRead(r.height);
     if (!at.ok) { why = `no census at ${r.height}: ${at.why}`; continue; }

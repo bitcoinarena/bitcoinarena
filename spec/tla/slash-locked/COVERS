@@ -1,0 +1,20 @@
+sync 2113bf958c
+packages/arena-protocol/src/pocket.js export function pocketLockedStands
+packages/arena-protocol/src/entry-proof.js export function pocketEntryHolds
+packages/arena-node/src/round.js entrySignedByPlayer(entryIdBytes, playerPubkey, proof =
+packages/arena-node/src/round.js pocketLockRefusal(entryIdBytes, contract, asks)
+packages/arena-node/src/round.js lockedUnsigned(roundIdBytes, playerPubkey)
+packages/arena-node/src/pocket-locked.js function verified(
+packages/arena-node/src/pocket-locked.js async function holds(
+packages/arena-node/src/pocket-locked.js async function takeShown(
+packages/arena-node/src/pocket-locked.js async function word(
+packages/arena-node/src/pocket-locked.js async function gather(
+packages/arena-node/src/served-file-claims.js const settled = (c)
+packages/arena-node/src/served-file-claims.js function take(proofHex, claim) {
+packages/arena-node/src/served-file-claims.js function claims(proofH
+packages/arena-node/src/served-file-claims.js function refusal(
+packages/arena-node/src/server.js const seekStatement = async
+packages/arena-node/src/server.js const takeSlashClaim = async
+packages/arena-node/src/server.js const judgeSlashClaim = async
+packages/arena-node/src/server.js const takeAskedClaims = async
+packages/arena-node/src/server.js const slashList = (

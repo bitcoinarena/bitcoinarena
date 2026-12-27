@@ -13,6 +13,7 @@ import { treeHashHex } from '../src/plugin-check.js';
 import { verifyPackage } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { testHeadToHeadGame, testDonationSet } from './plugins/sign.js';
+import { askedAgain } from './asked-again.js';
 
 const rule = "export const beats = (a, b) => (a - b + 3) % 3 === 1;\n";
 const adapter = "import { beats } from './rules/rps.js';\nexport const DECIDE = { name: 'tree rps', decide(moves) { const out = {};\n"
@@ -28,8 +29,8 @@ const pkgWith = (entry) => ({ format: 'arena-plugin/v1', name: 'tree-rps', manif
   cores: [{ hash: HASH, name: 'tree rps', configs: ['cc'.repeat(32)], entry, files: FILES.map(([path, t]) => ({ path, body: Buffer.from(t).toString('base64') })) }], clients: [] });
 const check = (entry) => verifyPackage(pkgWith(entry), { verify: verifyEd25519, want: toHex(g.gameId) });
 
-test('#1489 r1120-refute-5-s1: the honest tree package (entry adapter.js) is verified', () => {
-  const r = check('adapter.js');
+test('#1489 r1120-refute-5-s1: the honest tree package (entry adapter.js) is verified', async () => {
+  const r = await askedAgain(() => check('adapter.js'));
   assert.equal(r.ok, true, r.why);
 });
 

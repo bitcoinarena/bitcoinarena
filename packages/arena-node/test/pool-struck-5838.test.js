@@ -67,7 +67,7 @@ test('#5838: struck at CALL_MS; later honest jobs replay under the short limit a
   // what a seat signs: the replay's own outcome under the core's hash, as for any core
   assert.equal(honest.a.outcome, 'DELIVERED');
   assert.equal(honest.a.coreHash, bad.hash);
-  assert.ok(honest.ms < STRUCK_CALL_MS, `the honest job took ${honest.ms} ms`);
+  // no wall-clock bound here: its time also holds the worker's start. That the short limit was in force is what the second spin's reason says
   assert.equal(pool.order.includes('bad:honest'), true);
   // a second spinning job is ended at the short limit, not CALL_MS, and is no answer either
   const second = await timed(pool.submit(job(bad, 'bad:spin2', 4242)));

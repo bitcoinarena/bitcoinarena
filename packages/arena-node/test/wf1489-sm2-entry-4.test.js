@@ -12,9 +12,9 @@
 // the second test cuts the hand-on (seat a restarted before it ran: its peers unreachable then) and the close still fetches them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lockRound, lockAndPlay, closeRound, standing } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, standing } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -44,7 +44,7 @@ test('#1489 sm2-entry-4 a pool pick whose locks reached one seat only does not s
     const late = await lockAndPlay(w, player(2), { noMarks: true, pick: 0, only: [0] });
     // what the seats do on their own before the entries close: their background passes
     await wait(3000);
-    await closeRound(w);
+    await closePickRound(w);
     const at = w.c.entryCloseMs + 1n;
     await Promise.all(w.nodes.map((d) => post(d, w.rid, signedBy({ roundId: w.rid, outcome: 0, observedAtMs: at }, [A0, A2]))));
     skipTo(Number((await outcome(w.a, w.rid)).finalAtMs) + 100);
@@ -77,7 +77,7 @@ test('#1790 sm2-entry-4 a pool pick whose locks were never handed on is fetched 
     await wait(3000);
     assert.equal(!!w.b.round.stakeSeen(late.eid), false, 'the hand-on was not cut');
     w.a.verifier.peers = peers;
-    await closeRound(w);
+    await closePickRound(w);
     const at = w.c.entryCloseMs + 1n;
     await Promise.all(w.nodes.map((d) => post(d, w.rid, signedBy({ roundId: w.rid, outcome: 0, observedAtMs: at }, [A0, A2]))));
     skipTo(Number((await outcome(w.a, w.rid)).finalAtMs) + 100);

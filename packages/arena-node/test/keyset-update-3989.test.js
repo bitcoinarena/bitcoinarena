@@ -20,6 +20,7 @@ import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf, manifestBodyId, devKeySe
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { signOwnerRequest } from '../src/owner.js';
+import { closeEach } from './close-each.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const srcDir = mkdtempSync(join(tmpdir(), 'keyset-update-3989-'));
@@ -52,15 +53,17 @@ function v2(withHandover) {
 
 async function sweep(withHandover) {
   const next = v2(withHandover), id2 = toHex(next.gameId);
-  const c = await serve(openStore(), { plugins: [next], port: 0 });
-  const C = `http://127.0.0.1:${c.port}`;
-  const dir = mkdtempSync(join(tmpdir(), 'keyset-update-3989-b-'));
-  const secret = ownerSecretFromSeed(new Uint8Array(32).fill(withHandover ? 11 : 12));
-  const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
-  process.env.ARENA_AUTO_UPDATE_MS = '300';
-  const b = await serve(openStore(), { plugins: [v1], port: 0, pluginsDir: dir, owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
-  delete process.env.ARENA_AUTO_UPDATE_MS;
+  let c = null, b = null, failed = false;
+  // kanban #5210: a seat start that throws closes the seat already up, or its server holds the test file open forever
   try {
+    c = await serve(openStore(), { plugins: [next], port: 0 });
+    const C = `http://127.0.0.1:${c.port}`;
+    const dir = mkdtempSync(join(tmpdir(), 'keyset-update-3989-b-'));
+    const secret = ownerSecretFromSeed(new Uint8Array(32).fill(withHandover ? 11 : 12));
+    const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
+    process.env.ARENA_AUTO_UPDATE_MS = '300';
+    b = await serve(openStore(), { plugins: [v1], port: 0, pluginsDir: dir, owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
+    delete process.env.ARENA_AUTO_UPDATE_MS;
     const B = `http://127.0.0.1:${b.port}`;
     // C lists the new version (it stands there on its chain, by the set - with or without the handover a hosting seat may serve it)
     const onC = (await (await fetch(`${C}/games`)).json()).games.map((g) => g.id);
@@ -71,7 +74,7 @@ async function sweep(withHandover) {
     let games = [];
     for (let i = 0; i < (withHandover ? 60 : 25) && !games.some((g) => g.id === id2); i++) { await new Promise((ok) => setTimeout(ok, 100)); games = (await (await fetch(`${B}/games`)).json()).games; }
     return { onC, id2, onB: games.map((g) => g.id), row: games.find((g) => g.id === id2) || null };
-  } finally { await b.close(); await c.close(); }
+  } catch (e) { failed = true; throw e; } finally { await closeEach([b && (() => b.close()), c && (() => c.close())], failed); }
 }
 
 test('#3989 v2 by the key set WITH v1\'s handover: the automatic update takes it (the same family)', async () => {

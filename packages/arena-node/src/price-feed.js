@@ -857,6 +857,9 @@ export class PriceFeed {
     return out;
   }
 
+  /** A game hosted after the start (kanban #7586): which open rounds play against the price is asked again. */
+  forgetGames() { this.kept = null; this.keptOut = null; }
+
   /** One beat of the timer (every 5 s): read the feed; lead the samples (and the tape) this seat leads in its open price rounds. */
   async beat() {
     await this.read();
@@ -1370,7 +1373,8 @@ export class PriceFeed {
     // KEPT BEFORE IT IS SIGNED (compare-and-set): a row already there names the one this seat signed
     if (this.signedDb) {
       let ch = 0; try { ch = this.signedDb.put.run(rh, 'result5', keep).changes; } catch { ch = 0; }
-      if (ch !== 1) { this.signed.delete(`${rh}:result5`); const again = this.#signedOf(rh, 'result5'); if (again) return this.#result5(rid, rh, c, endTick, kClose); }
+      if (ch !== 1) { this.signed.delete(`${rh}:result5`); const again = this.#signedOf(rh, 'result5'); if (again) return this.#result5(rid, rh, c, endTick, kClose);
+        return refuse('this seat could not keep the round\'s one result before signing it: ask again', 503); }   // kanban #5137
     }
     this.signed.set(`${rh}:result5`, keep);
     return { ...answer, ...this.#sign(id) };

@@ -3,9 +3,9 @@
 // kanban #1489 a44-refute-82: tries to refute #1790 (a pool pick whose locks reached one seat still settles at every seat)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lockRound, lockAndPlay, closeRound, standing } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, standing } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, closePickRound } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -49,11 +49,8 @@ test("#1489 a44-refute-82-s1-2 the seat holding the locks unreachable for 15 s a
       if (url.startsWith(aLocks) && new URL(url).searchParams.get('entry') === lateHex) askedClose += 1;
       return url.includes('/order-locks') && Date.now() < downUntil ? Promise.reject(new Error('ECONNREFUSED (seat restarting)')) : realFetch(u, ...r);
     };
-    const pulls0 = w.nodes.map((d) => d.pickPulls(w.rid).runs);
-    await closeRound(w);
-    // kanban #5839: seat a stays unreachable until every seat's close pull has run (all four passes), not a fixed 16 s
-    for (const stop = Date.now() + 20000; Date.now() < stop && w.nodes.some((d, i) => d.pickPulls(w.rid).runs <= pulls0[i]); await wait(250));
-    assert.ok(w.nodes.every((d, i) => d.pickPulls(w.rid).runs > pulls0[i]), 'a seat\'s close pull did not run');
+    await closePickRound(w);
+    // seat a stayed unreachable until every seat's close pull had run, all four passes (closePickRound)
     assert.ok(askedClose > 0, `seat b's close pull never asked seat a for ${lateHex}`);
     w.a.http.on('request', (req) => {
       if (req.method !== 'GET' || !req.url) return;

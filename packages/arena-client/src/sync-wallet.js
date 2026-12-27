@@ -55,7 +55,12 @@ export const SAVE_CODE = Object.freeze({ FEW_SERVERS: 'too-few-backup-nodes', RE
   LIMITED: 'too-many-new-wallets' });
 // kanban #5186 (measured on the live seats: every seat answered 429 "too many new records from this address" and the page said "a backup node
 // did not answer"): when every refusal was the seats' limit of new wallets per address, that is what the player is told
-const LIMITED_SAY = 'Too many new wallets were created from your internet connection recently. Please try again later.';
+// kanban #5193: with the wait the seats named (retry-after, the soonest of them) - "again in about 40 minutes", not only "later"
+export const limitedSay = (waitS = null) => {
+  const s = Number(waitS);
+  const when = !Number.isFinite(s) || s <= 0 ? 'later' : s <= 90 ? 'in about a minute' : s < 5400 ? `in about ${Math.ceil(s / 60)} minutes` : `in about ${Math.round(s / 3600)} hours`;
+  return `Too many new wallets were created from your internet connection recently. Please try again ${when}.`;
+};
 export const SYNC_DOOR_MS = 10000;
 const SEATS_ASKED_MOST = 5;
 const SEATS_ASKED_EVER = 16;     // kanban #4531: the most seats one read of the list asks
@@ -293,7 +298,7 @@ async function prepareAt(fetcher, s, id, pin, owner, shape, held, random) {
   if (held === false) {
     const p = await putRecord(fetcher, s, placeholderBytes(id, owner, shape, random));
     if (p.status === 409) return { why: 'the name is taken at this server', taken: true };
-    if (p.status !== 201) return { why: `${(p.body && p.body.why) || p.why || `the placeholder answered ${p.status}`}${p.retryAfter ? `, again in ${p.retryAfter} s` : ''}`, limited: p.status === 429 };
+    if (p.status !== 201) return { why: `${(p.body && p.body.why) || p.why || `the placeholder answered ${p.status}`}${p.retryAfter ? `, again in ${p.retryAfter} s` : ''}`, limited: p.status === 429, retryAfter: p.retryAfter };
   }
   const e = await evaluateAt(fetcher, s, id, pin);
   return e.out ? e : { why: e.why, retryAfter: e.retryAfter };
@@ -328,25 +333,32 @@ async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold,
   const owner = S.ownerKeyOf(seed), shape = { threshold, count };
   const avoid = new Set(targets.map((t) => t.server.node));
   const ready = [];
+  // kanban #5193 (measured: 7 of 9 seats at their limit of new records for this address, 2 silent - the player read "a backup node did not
+  // answer"): the refusals of the whole write are counted; when most were that limit, the player is told it, with the seats' soonest wait
+  let refusals = 0, limits = 0, waitS = null;
+  const limitedMost = () => limits > 0 && 2 * limits >= refusals;
   for (let i = 0; i < targets.length; i++) {
-    let t = targets[i], refused = '', refusals = 0, limits = 0;
+    let t = targets[i], refused = '';
     for (let tries = 0; ; tries++) {
       if (!t.prep) {
         onStep(`${refused ? 'Trying another node for' : 'Preparing'} your encrypted backup (${i + 1} of ${count})…`, `${refused}preparing the share at ${t.server.host}`);
         const p = await prepareAt(fetcher, t.server, t.id, pin, owner, shape, t.held, random);
         if (p.out) t = { ...t, prep: p };
-        else { refused = `${t.server.host} did not take the share (${p.why || 'no answer'}) - `; refusals++; if (p.limited) limits++; }
+        else {
+          refused = `${t.server.host} did not take the share (${p.why || 'no answer'}) - `; refusals++;
+          if (p.limited) { limits++; if (Number.isFinite(p.retryAfter) && p.retryAfter > 0) waitS = waitS === null ? p.retryAfter : Math.min(waitS, p.retryAfter); }
+        }
       }
       if (t.prep) break;
       if (!draw || tries >= 4) {
-        if (refusals && limits === refusals) throw plainError(LIMITED_SAY, { code: SAVE_CODE.LIMITED, detail: `${refused}every refusal was the limit of new records per address` });
+        if (limitedMost()) throw plainError(limitedSay(waitS), { code: SAVE_CODE.LIMITED, detail: `${refused}${limits} of ${refusals} refusals were the limit of new records per address` });
         throw plainError('A backup node did not answer while your wallet was being saved. Nothing was saved. Please try again.',
           { code: SAVE_CODE.REFUSED, detail: `the sync server ${t.server.host} did not take the share - nothing was written to the others` });
       }
       let repl;
       try { [repl] = draw({ keep: [...ready, ...targets.slice(i + 1)].map((x) => x.server), avoid: [...avoid] }); }
       catch (e) {   // kanban #5186: no server left to replace the one that refused - said in plain words, the reason in the detail
-        if (refusals && limits === refusals) throw plainError(LIMITED_SAY, { code: SAVE_CODE.LIMITED, detail: `${refused}every refusal was the limit of new records per address` });
+        if (limitedMost()) throw plainError(limitedSay(waitS), { code: SAVE_CODE.LIMITED, detail: `${refused}${limits} of ${refusals} refusals were the limit of new records per address` });
         throw plainError('Your wallet could not be saved on enough nodes right now. Nothing was saved. Please try again in a few minutes.',
           { code: SAVE_CODE.FEW_SERVERS, detail: `${refused}no replacement: ${String((e && e.message) || e)}` });
       }

@@ -30,6 +30,7 @@
 import { taggedHash } from './hash.js';
 import { toHex, joinBytes } from './bytes.js';
 import { FIELD } from './shares.js';
+import { isZeroPoint } from './frost.js';
 
 /** OP_1 <32-byte key>: the whole of a P2TR script pubkey. */
 export const P2TR_SCRIPT_BYTES = 34;
@@ -123,5 +124,6 @@ export function poolPublicShare({ publicShare, tweak, negated, curve }) {
     ? mod(BigInt('0x' + toHex(tweak)))
     : mod(tweak);
   const moved = curve.combinePoints([{ point: publicShare, coefficient: 1n }, { point: curve.pointFromScalar(t), coefficient: 1n }]);
+  if (isZeroPoint(moved)) throw new Error('that public share moves onto the identity, which is no public share');
   return negated ? curve.combinePoints([{ point: moved, coefficient: FIELD - 1n }]) : moved;
 }

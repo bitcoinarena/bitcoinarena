@@ -100,7 +100,7 @@ export const CONTRACT_FATE = Object.freeze({ LIVE: 'LIVE', EXPIRED: 'EXPIRED', G
 // A send's nonce pairs: kept per asker, at most this many per asker and message (kanban #1806, #2237, #2308 - ported to 2.0, kanban #1489)
 const PAIRS_PER_SEND = 256;
 const commitmentKey = (c) => `${toHex(c.hiding)}:${toHex(c.binding)}`;
-const listKey = (commitments) => commitments.map((c) => `${c.id}:${toHex(c.hiding)}:${toHex(c.binding)}`).join('|');
+const listKey = (commitments) => commitments.map((c) => `${c.id}:${toHex(c.hiding)}:${toHex(c.binding)}`).sort().join('|');
 const plain = (row) => ({ entry: toHex(row.entryId), attempt: row.attempt || 0, address: row.address, invoice: row.invoice,
   paymentHash: row.paymentHash, invoiceMsat: String(row.invoiceMsat), payoutMsat: String(row.payoutMsat), owedMsat: String(row.owedMsat),
   gatewayUrl: row.gatewayUrl, gatewayPk: row.gatewayPk, expiration: String(row.expiration), ...(row.verify ? { verify: String(row.verify) } : {}),   // kanban #3828: only when there is one, so older plans keep their ids

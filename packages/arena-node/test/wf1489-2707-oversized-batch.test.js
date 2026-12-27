@@ -9,13 +9,22 @@
 // larger than any batch the store takes is refused before it is decoded, so one such frame costs the seat almost nothing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WebSocket } from 'ws';
+import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
 import { lockPort } from './lock-fixture.js';
 import { lockRound } from './lock-round-fixture.js';
 import { wait } from './window-fixture.js';
 import { encodeInputBatch, joinSignedBatch, TAPE_PRICES } from '../../arena-protocol/src/batch.js';
 import { TRANSCRIPT_BATCH_MAX_BYTES } from '../src/round.js';
 import { MAX_FRAME_BYTES } from '../src/server.js';
+
+// the stranger, on a thread of its own: writing a frame costs it processor time that is not the seat's
+const STRANGER = `import { workerData, parentPort } from 'node:worker_threads';
+import { WebSocket } from ${JSON.stringify(import.meta.resolve('ws'))};
+const ws = new WebSocket(workerData.url);
+ws.on('open', () => parentPort.postMessage('open'));
+ws.on('message', (d) => parentPort.postMessage(d.toString()));
+parentPort.on('message', () => ws.send(workerData.frame));`;
 
 test('#1489-r4-play-4: an oversized unsigned batch frame does not hold the seat\'s thread', async () => {
   const port = lockPort();
@@ -34,25 +43,30 @@ test('#1489-r4-play-4: an oversized unsigned batch frame does not hold the seat\
     const frame = joinSignedBatch(body, new Uint8Array(64));
     assert.ok(frame.length <= MAX_FRAME_BYTES, 'the frame must fit the socket cap');
     assert.ok(frame.length > TRANSCRIPT_BATCH_MAX_BYTES * 10, 'the frame is far over any batch the store takes');
-    const port0 = w.a.port;
-    const ws = new WebSocket(`ws://127.0.0.1:${port0}/play`);
-    await new Promise((r, j) => { ws.on('open', r); ws.on('error', j); });
-    const answers = [];
-    ws.on('message', (d) => answers.push(d.toString()));
-    let last = Date.now(); let worst = 0;
-    const tick = setInterval(() => { const now = Date.now(); worst = Math.max(worst, now - last); last = now; }, 5);
+    const stranger = new Worker(new URL(`data:text/javascript,${encodeURIComponent(STRANGER)}`), { workerData: { url: `ws://127.0.0.1:${w.a.port}/play`, frame } });
+    const said = () => once(stranger, 'message', { signal: AbortSignal.timeout(60000) });
     const FRAMES = 5;
-    const t0 = Date.now();
-    for (let i = 0; i < FRAMES; i++) ws.send(frame);
-    for (const stop = Date.now() + 60000; Date.now() < stop && answers.length < FRAMES; await wait(20));
-    const took = Date.now() - t0;
-    clearInterval(tick);
-    ws.close();
+    const answers = [], costs = [];
+    try {
+      await said();
+      for (let i = 0; i < FRAMES; i++) {
+        // the processor time of the seat's thread, whatever else the machine does (kanban #7717)
+        const from = process.threadCpuUsage();
+        stranger.postMessage('send');
+        answers.push(String((await said())[0]));
+        const spent = process.threadCpuUsage(from);
+        costs.push(Math.round((spent.user + spent.system) / 1000));
+      }
+    } finally { await stranger.terminate(); }
+    // the middle one: 9 to 30 ms measured on two machines, and 113 to 219 ms with the frame decoded once before it is refused. The first one on its
+    // own as well: a seat that decodes only the first frame of a socket spends 142 to 248 ms on it, and the middle one does not show it
+    const cpuMs = [...costs].sort((x, y) => x - y)[FRAMES >> 1];
     const facts = { frameBytes: frame.length, storeMax: TRANSCRIPT_BATCH_MAX_BYTES, frames: FRAMES, answers: answers.length,
-      answer: (answers[0] || '').slice(0, 120), tookMs: took, worstLoopGapMs: worst };
+      answer: (answers[0] || '').slice(0, 120), cpuMsPerFrame: costs };
     console.log('  FACTS:', JSON.stringify(facts));
-    assert.equal(answers.length, FRAMES, 'every frame is answered');
-    assert.ok(worst < 150, `one stranger's ${frame.length}-byte unsigned batch frame held the seat's thread ${worst} ms (${FRAMES} frames ${took} ms in all)`);
+    assert.ok(answers.every((a) => /^error /.test(a)), 'every frame is refused');
+    assert.ok(costs[0] < 100, `the first ${frame.length}-byte unsigned batch frame of a socket cost the seat's thread ${costs[0]} ms of processor time`);
+    assert.ok(cpuMs < 100, `one stranger's ${frame.length}-byte unsigned batch frame cost the seat's thread ${cpuMs} ms of processor time`);
   } finally {
     await Promise.race([w.close(), wait(5000)]);
   }

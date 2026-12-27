@@ -16,7 +16,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { randomBytes } from 'node:crypto';
 import { cancelId, bookBatchId } from '../../arena-protocol/src/order-book.js';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
-import { b32, LOSER, wait } from './window-fixture.js';
+import { b32, LOSER } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { testAttestedGame } from './plugins/sign.js';
@@ -29,7 +29,8 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 const UPDOWN = testAttestedGame({ name: 'btc-updown-15m-wf1489-3', outcomes: [...UP_DOWN_OUTCOMES] });
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
 const ROUND = { gameId: UPDOWN.registration.gameId, simCoreHash: b32(0), configHash: b32(0), donationSetId: donationSetId(NETWORK), entryCloseMs: 900000n };
-const B = 500;
+const B = 20000;   // a long batch and a patient leader: the fixtures' clock skips to each batch's end, so a slow machine misses none
+const CPU_MS = 500;
 const SELLS = 3000;
 const player = (n) => ({ ...LOSER, name: `s${n}`, key: b32(0xc0 + n), worldSecret: b32(0) });
 const STRANGER = b32(0x5e); // a key that is no entry's session key: the seat needs no player's help
@@ -44,14 +45,15 @@ async function run(name, patch) {
   const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
     serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
-  for (const d of w.nodes) d.orderBook.intervalMs = B;
+  for (const d of w.nodes) Object.assign(d.orderBook, { intervalMs: B, fetchTimeoutMs: B });
   const order = (n, outcome, c) => lockAndPlay(w, player(n), { noMarks: true, pick: outcome, order: cents(c) });
   const nextK = () => Math.floor(testNow() / B);
   const batch = async (k) => {
-    while (testNow() < (k + 1) * B + 20) await wait(5);
-    const t0 = Date.now();
+    skipTo((k + 1) * B + 20);
+    const from = process.threadCpuUsage();
     const got = await w.nodes.find((d) => d.orderBook.leads(w.rid, k)).orderBook.lead(w.rid, k);
-    return { k, ms: Date.now() - t0, ...got };
+    const spent = process.threadCpuUsage(from);
+    return { k, cpuMs: Math.round((spent.user + spent.system) / 1000), ...got };
   };
   try {
     await order(1, YES, 60); await order(2, NO, 55);
@@ -62,21 +64,19 @@ async function run(name, patch) {
     const results = [];
     for (let r = 0; r < 2; r++) {
       await order(10 + 2 * r, YES, 61); await order(11 + 2 * r, NO, 56);
-      // k far enough ahead that building the flood (signing it, done before) is over before k's cutoff
-      const k = nextK() + 16;
+      const k = nextK();
       const leader = w.nodes.find((d) => d.orderBook.leads(w.rid, k));
       const bad = w.nodes.find((d) => !d.orderBook.leads(w.rid, k));
       const extra = patch({ w, k, A, leaderHex: toHex(leader.orderBook.round.pubkey) });
       const orig = bad.orderBook.proposal.bind(bad.orderBook);
       // a modified seat: its GET /batch-proposal answers its honest proposal plus the extra items (built beforehand: answering is instant)
       bad.orderBook.proposal = (rid, kk) => { const p = orig(rid, kk); return { ...p, cancels: [...(p.cancels || []), ...(extra.cancels || [])], pending: [...(p.pending || []), ...(extra.pending || [])] }; };
-      assert.ok(testNow() < k * B, 'the flood was built before batch k opened');
       try { results.push(await batch(k)); } finally { bad.orderBook.proposal = orig; }
     }
-    console.log(`  MEASURED ${name}:`, JSON.stringify({ baselineLeadMs: base.ms, rounds: results.map((x) => ({ ms: x.ms, certified: x.certified, why: x.why })), intervalMs: B }));
+    console.log(`  MEASURED ${name}:`, JSON.stringify({ baselineCpuMs: base.cpuMs, rounds: results.map((x) => ({ cpuMs: x.cpuMs, certified: x.certified, why: x.why })), intervalMs: B }));
     for (const x of results) {
       assert.equal(x.certified, true, x.why);
-      assert.ok(x.ms < B, `${name}: one seat's proposal held the batch ${x.ms} ms (interval ${B} ms; baseline ${base.ms} ms)`);
+      assert.ok(x.cpuMs < CPU_MS, `${name}: one seat's proposal cost the batch ${x.cpuMs} ms of processor time (at most ${CPU_MS}; baseline ${base.cpuMs} ms)`);
     }
   } finally { await w.close(); }
 }

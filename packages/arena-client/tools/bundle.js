@@ -356,7 +356,7 @@ out += '         replayLinkFor: replayLinkFor, httpsOfEndpoint: httpsOfEndpoint,
 out += '         askForWinnings: askForWinnings, resendWinnings: resendWinnings, winningsAddressOf: winningsAddressOf,\n';
 out += '         winningsQualify: winningsQualify,\n';
 // A MARKET (§0A.7a): the pick sheet's model, the pick handed to the seats, the outcome checked, the lines
-out += '         marketForRound: marketForRound, pickSheet: pickSheet, submitPick: submitPick, checkAttestation: checkAttestation,\n';
+out += '         marketForRound: marketForRound, pickSheet: pickSheet, submitPick: submitPick, orderPlacedSeats: orderPlacedSeats, checkAttestation: checkAttestation,\n';
 out += '         marketLines: marketLines, bookClaimOf: bookClaimOf, quietOrders: quietOrders, webCryptoEd25519: webCryptoEd25519, pickRecord: pickRecord,\n';
 // A SCALAR MARKET'S VALUE AND A MARKET ON A GAME'S SOURCE RESULT, CHECKED BY THE PAGE (protocols 7 and 6)
 out += '         checkMarketOutcome: checkMarketOutcome, scalarValueLine: scalarValueLine, fetchSeriesTemplate: fetchSeriesTemplate, seriesRoundCheck: seriesRoundCheck, roundOfPick: roundOfPick,\n';
@@ -377,7 +377,7 @@ out += '         entryUnlocks: entryUnlocks, itemUnlocksOf: itemUnlocksOf,\n';
 // WHAT AN ENTRY'S STAKE IS MADE OF: the deposit request says it
 out += '         entryBreakdown: entryBreakdown, pendingWindowLine: pendingWindowLine, savedLockExpiration: savedLockExpiration,\n';
 out += '         localHostName: localHostName, keptNodes: keptNodes, putRoomy: putRoomy,\n';
-out += '         pocketMode: pocketMode, pocketLobby: pocketLobby, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer,\n';   // kanban #4895
+out += '         pocketMode: pocketMode, pocketLobby: pocketLobby, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer, pocketEntries: pocketEntries, noteFramedRound: noteFramedRound,\n';   // kanban #4895
 out += '         framedRoundOf: framedRoundOf, framedSawFinal: framedSawFinal, collectFramedRound: collectFramedRound, framedHold: framedHold,\n';   // kanban #5845
 out += '         locksForRound: locksForRound, oneRoundNeedMsat: oneRoundNeedMsat, inviteFederationId: inviteFederationId,\n';   // kanban #4895: the pocket's need, the main wallet's federation   // kanban #3216: the page uses them (#3124, #3123, #3107)
 out += '         toHex: toHex, fromHex: fromHex };\n})();\n';

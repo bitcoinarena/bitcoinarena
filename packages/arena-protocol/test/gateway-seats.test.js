@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { seatGateways, ineligibleWhy, GATEWAY_MINIMUMS } from '../src/gateway-seats.js';
 import { toHex } from '../src/hash.js';
+import { setTagNetwork } from '../src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 const k = (n) => new Uint8Array(32).fill(n);
 const beacon = new Uint8Array(32).fill(0xbe);

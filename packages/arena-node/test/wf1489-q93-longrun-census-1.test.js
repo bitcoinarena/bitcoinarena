@@ -30,7 +30,7 @@ test('q93-1: a table whose rounds ended 30 days ago is not asked for a newer sea
   const rows = new Map(), anchors = [];
   for (let i = 0; i < TABLES; i++) {
     const base = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: new Uint8Array(32).fill(i + 1), nodes: [], gameVerifySlots: 7, settlementSlots: 7 };
-    for (const c of [{ ...base, roundIndex: 0, startTimeMs: t0 }, { ...base, roundIndex: 1, startTimeMs: t0 + 8000n }]) {
+    for (const c of [{ ...base, roundIndex: 0, startTimeMs: t0, entryCloseMs: t0 + 600000n }, { ...base, roundIndex: 1, startTimeMs: t0 + 8000n, entryCloseMs: t0 + 8000n + 600000n }]) {
       const b = encodeRoundContract(c); const id = roundIdOf(c);
       rows.set(toHex(id), b); db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(id, b);
       if (c.roundIndex === 0) anchors.push(id);

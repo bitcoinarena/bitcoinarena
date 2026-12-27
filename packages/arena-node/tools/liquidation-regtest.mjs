@@ -38,6 +38,7 @@ import { buildFederationRecord, encodeFederationRecord, joinSignedRecord } from 
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { liquidationCarried, carriedIndexes, carriedVerdict } from './liquidation-carried.mjs';
 import { tweakPoint, combine } from '../src/curve.js';
 import { createCensusSigner, gatherCensusSignature } from '../src/census-sign.js';
 import { censusKeyWork } from '../src/census-key-work.js';
@@ -284,9 +285,12 @@ say(aPaid.filter((x) => x.key !== toHex(reserveKey(fedSafe))).map((x) => String(
   `A: the carrier claimed its peg-in (${a0 && a0.slices.map((s) => s.value).join(', ')} sat on the chain) and paid each claim at face in the safest federation ${fedSafe.slice(0, 8)}: ${aPaid.map((x) => `${x.key.slice(0, 10)} ${x.msat}`).join(', ')}`);
 if (E2E) {
   // WHAT THE CARRIERS' CLIENTS CLAIMED, AND THE PLAYER COLLECTING IN S: each payout contract to its key, refunded by that key into its own client of S
-  const carried = [...seats.values()].flatMap((x) => (x.run.served(ga.start) || { carried: [] }).carried || []).filter((c, i, all) => all.findIndex((d) => d.escrow === c.escrow && d.index === c.index) === i);
-  for (const c of carried) say(!!c.paidTxid && BigInt(c.claimedMsat || 0) >= (c.claims || []).reduce((a, x) => a + BigInt(x.msat), 0n),
-    `A: carrier output ${c.index} of ${String(c.escrow).slice(0, 16)}: the peg-in into S credited ${c.claimedMsat} msat, ${(c.claims || []).length} claim(s) paid in S transaction ${String(c.paidTxid).slice(0, 16)}${c.reserves ? `, ${c.reserves.msat} msat to S's reserve key` : ''}`);
+  // THE LIQUIDATION'S CARRIED OUTPUTS (kanban #5203): read from served().liquidation.carried - the top-level `carried` are the slash carries, so this check never
+  // met a liquidation output - every output the spend hands a carrier is there, and one with nothing to pay (paidNothing, #4957) counts as carried
+  const carried = liquidationCarried([...seats.values()].map((x) => x.run.served(ga.start)));
+  const want = carriedIndexes(a0 && a0.d);
+  say(want.length > 0 && want.every((i) => carried.some((c) => c.index === i)), `A: the carriers' outputs ${want.join(', ')} of the liquidation spend are read back carried: ${carried.map((c) => c.index).join(', ') || 'none'}`);
+  for (const c of carried) { const v = carriedVerdict(c, 'A'); say(v.ok, v.line); }
   // the client's notes as `fedimint-cli info` counts them (the stake-lock tool's balance lagged the redeemed notes by 16 384 msat when read 3 s after: measured)
   const balance = () => BigInt(JSON.parse(execFileSync(E2E.fedimintCli, ['--data-dir', E2E.safe.player, 'info'], { encoding: 'utf8', env: lockEnv, timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'] })).total_amount_msat);
   const before = balance();

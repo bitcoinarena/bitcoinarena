@@ -138,7 +138,8 @@ async function refusals() {
   const cases = [
     ['a line that is not a series', `${'ab'.repeat(40)}\n`, {}, /^ARENA_SERIES_FILE: a line is not a series: /],
     ['count=x', line(a, 'count=x'), {}, /^ARENA_SERIES_FILE: a line is not a series: a series line names count=x, not count=N, cut=N, period=N, grid or creator=<signature>$/],
-    ['a donation network of mainnet', line(a), { ARENA_DONATION_NETWORK: 'mainnet' }, /^ARENA_DONATION_NETWORK is regtest or testnet4, not mainnet$/],
+    ['a donation network of mainnet', line(a), { ARENA_DONATION_NETWORK: 'mainnet' }, /^mainnet seats start only after the mainnet switch-on \(kanban #5364\)$/],
+    ['a donation network of signet', line(a), { ARENA_DONATION_NETWORK: 'signet' }, /^ARENA_DONATION_NETWORK is regtest or testnet4, not signet$/],
   ];
   for (const [name, text, env, why] of cases) {
     const file = join(dir, `${name.replace(/\W+/g, '-')}.txt`);
@@ -680,9 +681,17 @@ async function tipReadFails() {
     // a first round, and its beacon asked once: the eight share it, so their posts ask no tip of their own
     await postRound(port, f.contract);
     await until('the beacon held', 25000, async () => (await randomness(port, f.rid)).status === 200);
-    await new Promise((r) => setTimeout(r, 5100));   // the shared tip is read again after 5 s
-    // POST /round asks a tip of its own for the version floor, kept 5 s: a refused post reads it now, so that no post below waits
-    assert.match((await postRound(port, { ...f.contract, gameId: b32(7) })).text, /does not host game/);
+    // the shared tip is read again after 5 s without an ask. The node's own timers ask it too: had one renewed it just now, the views
+    // would go past it, and the ask that fails below would be one view's own, whose failure is that view's (kanban #7717)
+    const tips = () => btc.calls.filter((c) => c.method === 'getblockcount');
+    for (let quiet = false, tries = 1; !quiet; tries++) {
+      assert.ok(tries <= 5, 'the node asked the tip beside every refused post');
+      await until('the shared tip old', 30000, async () => Date.now() - tips().at(-1).atMs > 5100);
+      const before = tips().length;
+      // POST /round asks a tip of its own for the version floor, kept 5 s: a refused post reads it now, so that no post below waits
+      assert.match((await postRound(port, { ...f.contract, gameId: b32(7) })).text, /does not host game/);
+      quiet = tips().length === before + 1;
+    }
     const release = btc.holdBlocks('getblockcount');
     const rounds = Array.from({ length: 8 }, (_, i) => ({ ...f.contract, censusHeight: f.CENSUS - 1 - i }));
     const posting = Promise.all(rounds.map((c) => postRound(port, c)));
@@ -707,7 +716,7 @@ async function tipReadFails() {
     btc.serve(f.build({ length: 62, branchFrom: 30 }));
     btc.failTips = 1;
     await ask(rounds[0]);
-    await until('the first view\'s check asked the tip', 2000, async () => btc.failTips === 0);
+    await until('the first view\'s check asked the tip', 30000, async () => btc.failTips === 0);
     await new Promise((r) => setTimeout(r, 500));   // the node has the failure before the others ask
     await Promise.all(rounds.slice(1).map(ask));
     await until('a view asked after the failed read sees the reorganisation', 4000, async () => /is another on the chain now/.test(child.out));

@@ -25,6 +25,8 @@ import { encodeRoundContract, roundId, encodeEntryContract, entryId } from '../s
 import { encodeCheckpoint, checkpointId, NO_PREVIOUS } from '../src/checkpoint.js';
 import { encodeCheckpointReceipt, receiptId } from '../src/receipt.js';
 import { chainOf as minedChain } from '../tools/chainview.js';
+import { setTagNetwork } from '../src/tag-switch.js';
+setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
 /**
  * A view spanning the census height: from it to `tip`. A view that begins

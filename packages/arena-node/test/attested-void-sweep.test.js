@@ -54,7 +54,12 @@ const start = async (dir, opts = {}) => {
   const settle = seat.settlements.settle.bind(seat.settlements);
   seat.settlements.settle = (rid) => { asked.set(toHex(rid), (asked.get(toHex(rid)) || 0) + 1); return settle(rid); };
   const prepare = seat.round.db.prepare.bind(seat.round.db);
-  seat.round.db.prepare = (sql) => { if (sql.startsWith('SELECT DISTINCT round_id FROM outcome_attestations UNION')) passes++; return prepare(sql); };
+  // a pass reads either every round holding an attestation, or the rounds marked since the last one (attested-rounds.js)
+  seat.round.db.prepare = (sql) => {
+    const st = prepare(sql), counted = (read) => (...a) => { passes++; return st[read](...a); };
+    if (sql.startsWith('SELECT round_id FROM outcome_attestations UNION')) return { iterate: counted('iterate') };
+    return sql.includes('FROM temp.arena_attested_marks WHERE rowid >') ? { all: counted('all') } : st;
+  };
 };
 const times = (r) => asked.get(r.hex) || 0;
 const voidLines = (r) => logged.filter((l) => l.startsWith(`[outcome] ${r.hex.slice(0, 16)} settlement: VOID`)).length;

@@ -10,6 +10,11 @@ import assert from 'node:assert/strict';
 import { depositOffer, pendingDeposits, resumeDeposits, scanLostDeposits, ledgerRows, ledgerFederations, recordReceived, tidyStorage, walletSecretFor } from '../src/page-lock.js';
 import { sha256, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
+// page-lock's withinMs leaves its 60 s timer running after the claim it bounds has ended: unref'd here, it does not hold the file
+// open for that minute (kanban #7585)
+const plainTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (f, ms, ...rest) => { const t = plainTimeout(f, ms, ...rest); if (ms === 60000) t.unref(); return t; };
+
 const store = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k),
   key: (i) => [...m.keys()][i] ?? null, get length() { return m.size; }, map: m }; };
 /** A second tab's view of the same storage that read it before the first tab's write landed, and writes after it: what two processes sharing localStorage can do. */

@@ -6,6 +6,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateRawSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
 import { WebSocketServer } from 'ws';
 import { generateSecretKey, getPublicKey, finalizeEvent } from 'nostr-tools/pure';
 import * as nip44 from 'nostr-tools/nip44';
@@ -242,6 +243,15 @@ test('Amber requires an explicitly selected local adapter and records installed 
     checkers: { amber: async () => ({ version: '6.6.9', checks: { connect: 'ok' } }) } });
   assert.equal(out.report.works[0].version, '6.6.9');
   assert.equal(out.results[0].how, 'automatic');
+});
+
+test('the published catalog sends Amber to the emulator check (#4897: a merge had set it back to manual)', async () => {
+  const products = JSON.parse(readFileSync(new URL('../../../src/website/www/compatibility/planned.json', import.meta.url), 'utf8'));
+  let asked = 0;
+  const out = await run({ products, results: [], only: 'Amber', versionOf: async () => '99',
+    checkers: { amber: async () => { asked++; return { version: '6.6.9', checks: { connect: 'ok' } }; } } });
+  assert.equal(asked, 1, JSON.stringify(out.report));
+  assert.equal(out.report.works[0].name, 'Amber');
 });
 
 test('a signer answering for a different disposable key fails the identity check', async () => {

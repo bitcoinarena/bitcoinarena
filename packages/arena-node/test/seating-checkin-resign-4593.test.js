@@ -28,9 +28,9 @@ test('#4593 at a check-in a seat whose seating others left re-signs the seating 
   const series = new Uint8Array(32).fill(0x7e);
   const base = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: series, nodes: [], gameVerifySlots: 7, settlementSlots: 7 };
   const Q = 900000n, period = 8000n, t0 = 100n * Q;
-  const c0 = { ...base, roundIndex: 0, startTimeMs: t0 };
+  const c0 = { ...base, roundIndex: 0, startTimeMs: t0, entryCloseMs: t0 + 600000n };
   const index = Number(Q / period) + 1;
-  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period };
+  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period, entryCloseMs: t0 + BigInt(index) * period + 600000n };
   const rows = new Map();
   for (const c of [c0, cIn]) { const b = encodeRoundContract(c); rows.set(toHex(roundIdOf(c)), b); db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(roundIdOf(c), b); }
   const rid0 = roundIdOf(c0), ridIn = roundIdOf(cIn);
@@ -58,7 +58,7 @@ test('#4593 at a check-in a seat whose seating others left re-signs the seating 
   const logs = [];
   const round = { db, pubkey: me.pubkey, get: (id) => (rows.has(toHex(id)) ? { contract: rows.get(toHex(id)) } : null) };
   const agent = seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(me), verify, fetcher, nowMs: () => now, log: (l) => logs.push(l),
-    contractOf: () => null });
+    contractOf: () => null, tableEndOf: () => ({ index: 959, closeMs: t0 + 86400000n }) });
   // the table seated by nodes 0-6
   const seat7 = nodes.slice(0, 7), keys = seat7.map((n) => n.pubkey);
   assert.equal(agent.keepCert(rid0, ROLE, encodeSeatingCertificate({ roundId: rid0, role: ROLE, seated: keys,
@@ -90,9 +90,9 @@ test('#4593 a check-in of a table its first round never seated seats it from the
   const series = new Uint8Array(32).fill(0x7d);
   const base = { ...contractFor([]), gameId: RPS_V2, protocolVersion: 2, seriesId: series, nodes: [], gameVerifySlots: 7, settlementSlots: 7 };
   const Q = 900000n, period = 8000n, t0 = 100n * Q;
-  const c0 = { ...base, roundIndex: 0, startTimeMs: t0 };
+  const c0 = { ...base, roundIndex: 0, startTimeMs: t0, entryCloseMs: t0 + 600000n };
   const index = Number(Q / period) + 1;
-  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period };
+  const cIn = { ...base, roundIndex: index, startTimeMs: t0 + BigInt(index) * period, entryCloseMs: t0 + BigInt(index) * period + 600000n };
   const rows = new Map();
   for (const c of [c0, cIn]) { const b = encodeRoundContract(c); rows.set(toHex(roundIdOf(c)), b); db.prepare('INSERT INTO rounds (round_id, contract) VALUES (?, ?)').run(roundIdOf(c), b); }
   const ridIn = roundIdOf(cIn), close = Number(cIn.startTimeMs) - 120000;
@@ -107,7 +107,7 @@ test('#4593 a check-in of a table its first round never seated seats it from the
   };
   let now = close - 50000;
   const round = { db, pubkey: nodes[0].pubkey, get: (id) => (rows.has(toHex(id)) ? { contract: rows.get(toHex(id)) } : null) };
-  const agent = seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(nodes[0]), fetcher, nowMs: () => now, contractOf: () => null,
+  const agent = seatingAgent({ round, roster: { committeeFor: () => ({ ok: true, drawn }) }, sign: signer(nodes[0]), fetcher, nowMs: () => now, contractOf: () => null, tableEndOf: () => ({ index: 959, closeMs: t0 + 86400000n }),
     verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } } });
   for (const at of [close - 50000, close - 15000, close + 1000, close + 5000]) { now = at; await agent.tick(); if (agent.settled) await agent.settled(); }
   const m = agent.mySignature(ridIn, ROLE);

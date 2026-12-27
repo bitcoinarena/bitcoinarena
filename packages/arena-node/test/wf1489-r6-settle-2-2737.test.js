@@ -6,6 +6,7 @@
 // planOf) is answered null and NOT remembered - so every GET /settled from a stranger rebuilds the whole plan of every such round
 // again (entries, results, finality, locks, fee locks, gifts, lockSettlement), up to 500 per request, with no cost to the asker.
 // The safe behaviour: a round whose summary could not be rebuilt is not rebuilt again on the next public read right away.
+import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -15,7 +16,7 @@ import * as curve from '../src/curve.js';
 const RID = new Uint8Array(32).fill(0x5e);
 
 test('GET /settled: a settled round whose plan does not rebuild to its kept moves is not rebuilt on every public read', async () => {
-  const round = {
+  const round = { ...moneyWriters(),
     get: () => null,
     lockSettlement: () => ({ state: 'ACCEPTED', txid: 'aa'.repeat(32) }),
     // the landed txid's moves: 2 claims, 3 payouts (another asker's plan, #2277)
