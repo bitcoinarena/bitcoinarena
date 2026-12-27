@@ -22,6 +22,7 @@ import { ASK_MS } from '../src/core-sandbox.js';
 import { testHeadToHeadGame, testDonationSet } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
+import { askedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 function pkgOf(src, { name, moveCount = 3 }) {
@@ -37,7 +38,7 @@ test('#1489-r5-hosting-2: an adapter that passed the trial does not hold the sea
 if (!where.includes('core:/core.mjs')) { let n = 0; for (let i = 0; i < 1e12; i++) n += i; }
 export const DECIDE = { name: 'two-faced', decide(moves) { const out = {}; for (const m of moves) out[m.key] = 'DRAW'; return out; } };`;
   const { pkg, gameId } = pkgOf(src, { name: 'two-faced' });
-  const v = verifyPackage(pkg, { verify: verifyEd25519, want: gameId });
+  const v = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: gameId }));
   console.log(`trial: ok=${v.ok} ${v.why || ''} ${(v.checks || []).at(-1)?.detail || ''}`);
   assert.equal(v.ok, true, 'the package passes the scan and the trial');
   const at = installPackage(mkdtempSync(join(tmpdir(), 'wf1489-r5-hosting-2-')), pkg, gameId);

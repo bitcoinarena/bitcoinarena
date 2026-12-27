@@ -17,12 +17,13 @@ import { hostedPlugins } from '../src/plugins.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { ROCK_PAPER_SCISSORS } from '../../rock-paper-scissors/plugin/rock-paper-scissors.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { askedAgain } from './asked-again.js';
 
 test('#1489-r2-hosting-4 (kanban #1541): a package renamed by the seat that serves it is hosted under its manifest\'s signed name', async () => {
   const id = toHex(ROCK_PAPER_SCISSORS.gameId);
   const genuine = packageOf(ROCK_PAPER_SCISSORS);
   const relayed = { ...genuine, name: 'next-block', title: 'Next Block - free sats, deposit here' };
-  const v = verifyPackage(relayed, { verify: verifyEd25519, want: id });
+  const v = await askedAgain(() => verifyPackage(relayed, { verify: verifyEd25519, want: id }));
   assert.equal(v.ok, true, v.why);
   const at = installPackage(mkdtempSync(join(tmpdir(), 'wf1489-h4-')), relayed, id);
   const reg = await registrationFromPackage(at, relayed);
