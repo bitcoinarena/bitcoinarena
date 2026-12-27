@@ -80,8 +80,13 @@ test('an outsider\'s plan with its own invoices - right amount, right descriptio
         const headers = { [ask.SEND_PLAN_ASK_HEADER]: ask.signSendPlanAsk({ kind: ask.PLAN_ASK.PROPOSE, roundId: w.rid, body,
           secret: signer.round.identity.secret, pubkey: signer.round.pubkey }) };
         try {
-          const r = await fetch(`http://127.0.0.1:${d.port}/settle-sends?round=${toHex(w.rid)}`, { method: 'POST', body, headers });
-          facts.bySeat.push(`${d === asker ? 'asker' : 'peer'} ${await said(r)}`);
+          // a peer that has not decided the round's runs yet refuses every plan for that reason alone, and never comes to the invoices
+          let answer;
+          for (const stop = Date.now() + 30000; ; await wait(100)) {
+            answer = await said(await fetch(`http://127.0.0.1:${d.port}/settle-sends?round=${toHex(w.rid)}`, { method: 'POST', body, headers }));
+            if (!/^409 nothing is claimed while a run is not final/.test(answer) || Date.now() > stop) break;
+          }
+          facts.bySeat.push(`${d === asker ? 'asker' : 'peer'} ${answer}`);
         } catch (e) { facts.bySeat.push(`${d === asker ? 'asker' : 'peer'} threw ${e.message}`); }
       }
     }
@@ -97,7 +102,7 @@ test('an outsider\'s plan with its own invoices - right amount, right descriptio
       sends = asker.round.sendPlansOf(w.rid).filter((r) => r.donation);
       if (sends.length && sends.every((r) => r.state === 'PAID')) break;
     }
-    for (const stop = Date.now() + 10000; Date.now() < stop && attacked && !hookDone(); await wait(100));
+    for (const stop = Date.now() + 40000; Date.now() < stop && attacked && !hookDone(); await wait(100));
     const paidHashes = port.gatewayPayments.map((x) => String(x.paymentHash));
     const toOutsider = paidHashes.filter((h) => facts.ownHashes.includes(h)).length;
     console.log(`  FACTS #1154: attacked ${attacked}; outsider plan key ${facts.ownKey} below honest ${facts.honestKey}; posted to ${facts.posted.length} of ${w.nodes.length} seats: ${facts.posted.join(' | ')}`);
