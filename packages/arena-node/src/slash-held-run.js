@@ -203,9 +203,10 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
    */
   async function proofsOf(rid, id = null) {
     const door = await doorOf(rid).catch(() => null);
-    const shown = !door ? [] : rowsOf(rid).map((r) => ({ id: r.id, inTime: heldAtClose(r, door.close) })).filter((p) => p.inTime || built(door));
-    if (id === null) return { round: rid, closed: !!door && door.close.height !== null, proofs: shown.slice(0, PROOF_IDS_READ) };
-    const one = shown.find((p) => p.id === id);
+    const shown = (rows) => !door ? [] : rows.map((r) => ({ id: r.id, inTime: heldAtClose(r, door.close) })).filter((p) => p.inTime || built(door));
+    if (id === null) return { round: rid, closed: !!door && door.close.height !== null, proofs: shown(rowsOf(rid)).slice(0, PROOF_IDS_READ) };
+    // ONE ID READS ITS ONE ROW (kanban #7729): a signer asks for a round's proofs one by one
+    const [one] = shown(db.prepare('SELECT id, seen_height, handed FROM slash_entry_proofs WHERE round = ? AND id = ?').all(rid, id));
     return one ? { round: rid, ...one, bytes: toHex(bytesOf(rid, id)) } : null;
   }
 
