@@ -150,6 +150,43 @@ export function signGatewayClaim(fields, sign) {
   return { ...c, signature: toHex(sign(gatewayClaimHash(c))) };
 }
 
+/**
+ * A CLAIM AS A SEAT KEEPS IT (kanban #6987, as liquidity.js bareLiquidityClaim): its signed fields, and null for one of another shape or over
+ * GATEWAY_CLAIM_BYTES - a real one is about 1 KB, and one naming the most peg-ins the claim tool reads (200) about 16 KB. `beside`: with the two
+ * things a node serves beside its signed fields - the held lock (§23A.3a, held-read.js withHeldLock), which the guardians' reads in it prove, and the
+ * peg-ins still confirming (`pending`, kanban #552), at most PENDING_PEG_INS of them. One that is malformed or takes the claim over the size is left out;
+ * the claim stands.
+ */
+export const GATEWAY_CLAIM_BYTES = 65536;
+const CLAIM_TEXTS = ['node', 'federationId', 'gatewayUrl', 'lightningPubkey', 'capacitySats', 'pegInSats', 'atMs', 'inboundSats', 'outboundSats', 'lightningAddr', 'outsideInboundSats', 'lightningProof', 'signature'];
+export const PENDING_PEG_INS = 200;
+// THE HELD LOCK'S NAMED FIELDS ARE EACH A TEXT OR A NUMBER (kanban #6726): the claim's signature does not cover it, and the ranking reads its fields as text.
+// One of another type: no held lock. A read with one is no read, and keeps its place in the list (heldLockCounted reads the first ones only)
+const HELD_TEXTS = ['federationId', 'epoch', 'outpoint', 'contractId', 'amountMsat'], READ_TEXTS = [...HELD_TEXTS, 'gateway', 'blocksLeft', 'tipHeight', 'guardian', 'signature'];
+const plainIn = (x, names) => !!x && typeof x === 'object' && names.every((k) => x[k] === undefined || typeof x[k] === 'string' || typeof x[k] === 'number');
+const bareHeldLock = (h) => (plainIn(h, HELD_TEXTS) && Array.isArray(h.reads) ? { ...h, reads: h.reads.map((r) => (plainIn(r, READ_TEXTS) ? r : null)) } : null);
+export function bareGatewayClaim(c, { beside = false } = {}) {
+  if (!c || typeof c !== 'object') return null;
+  try {
+    const out = {}, text = (v, k) => { if (typeof v !== 'string' && typeof v !== 'number') throw new Error(`${k} is no text`); return v; };
+    for (const k of CLAIM_TEXTS) if (c[k] !== undefined) out[k] = text(c[k], k);
+    if (c.pegInOutpoints !== undefined) { if (!Array.isArray(c.pegInOutpoints)) return null; out.pegInOutpoints = c.pegInOutpoints.map((x) => text(x, 'an outpoint')); }
+    if (JSON.stringify(out).length > GATEWAY_CLAIM_BYTES) return null;
+    if (!beside) return out;
+    const also = (k, make) => { try { const v = make(); if (v && JSON.stringify({ ...out, [k]: v }).length <= GATEWAY_CLAIM_BYTES) out[k] = v; } catch { /* left out */ } };
+    also('heldLock', () => bareHeldLock(c.heldLock));
+    also('pending', () => {
+      if (!c.pending || !Array.isArray(c.pending.pegIns)) return null;
+      return { pegIns: c.pending.pegIns.slice(0, PENDING_PEG_INS).map((p) => {
+        // a txid typed in capitals is the same transaction (kanban #6988): one refused here left the whole list out
+        if (!/^[0-9a-f]{64}$/i.test(text(p.txid, 'txid')) || !Number.isInteger(p.vout) || p.vout < 0) throw new Error('no outpoint');
+        return { txid: String(p.txid).toLowerCase(), vout: p.vout, ...Object.fromEntries(['sats', 'confirmations', 'finality'].filter((k) => p[k] !== undefined).map((k) => [k, p[k] === null ? null : text(p[k], k)])) };
+      }) };
+    });
+    return out;
+  } catch { return null; }
+}
+
 /** Whether `c` is a well-formed claim signed by its node. `verify(sig, hash, key)`. Answers { ok, why }. */
 export function checkGatewayClaim(c, verify) {
   if (!c || !/^[0-9a-f]{64}$/.test(c.node || '') || !/^[0-9a-f]{64}$/.test(c.federationId || '')) return { ok: false, why: 'a claim names a node key and a federation id' };

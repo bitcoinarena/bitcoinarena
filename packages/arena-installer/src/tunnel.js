@@ -8,8 +8,11 @@ import { spawn } from 'node:child_process';
 
 // A QUICK TUNNEL'S NAME, and nothing else that looks like one (deploy/daily/keeper.sh, measured 2026-09-27: cloudflared logs
 // https://api.trycloudflare.com - the address it asks - before it has a name, and never logs a name when that fails).
+// AND ONLY FROM cloudflared'S OWN BANNER LINE (kanban #6230): the log's other lines carry text of other origin, so a name inside one is not
+// this tunnel's. The banner is a line holding nothing but the name in its frame (after the time and INF).
+const BANNER = /^[ \t]*(?:\d{4}-\d\d-\d\dT[\d:.]+Z[ \t]+)?(?:INF[ \t]+)?(?:\|[ \t]*)?(https:\/\/[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com)[ \t]*\|?[ \t\r]*$/gm;
 export const quickTunnelName = (text) => {
-  const all = String(text).match(/https:\/\/[a-z0-9]+(-[a-z0-9]+)+\.trycloudflare\.com/g) || [];
+  const all = [...String(text).matchAll(BANNER)].map((m) => m[1]);
   return all.filter((u) => !u.startsWith('https://api.')).pop() || null;
 };
 

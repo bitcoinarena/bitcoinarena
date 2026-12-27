@@ -519,7 +519,6 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
     if (!add('the version below its checked ones is the one they stand on', cutOk)) return out('the earlier version kept below its checked ones is not the one the oldest checked version stands on');
   }
   let cut = null;
-  const heldBelow = [];   // kanban #4019: held versions the checked chain stands on (a window's oldest entry's parent this node holds)
   const parentFrom = (id) => known.get(toHex(id)) || parentOf(id) || (cut && toHex(id) === cut.id ? cut.stub : null);
   for (const [i, h] of ancestors.entries()) {
     let a;
@@ -531,7 +530,6 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
       cut = { id: toHex(a.parentManifestId), stub: { gameDevPubkey: a.gameDevPubkey, version: a.version - 1 } };
     const s = manifestStands(a, { verify: verifyRest, parentOf: parentFrom });
     if (!add(`its version ${a.version} stands`, s.ok, s.ok ? '' : s.why)) return out(`its version ${a.version} does not stand: ${s.why}`);
-    if (a.version > 1 && !known.has(toHex(a.parentManifestId)) && parentOf(a.parentManifestId)) heldBelow.push(toHex(a.parentManifestId));
     known.set(aid, a);
   }
   const stands = manifestStands(manifest, { verify: verifyRest, parentOf: parentFrom });
@@ -628,7 +626,13 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
   // `handover` (kanban #3989): another developer than its parent's, handed over by the parent's - checkUpdate takes it as an update only then
   // kanban #4019 (2): the versions its chain was checked through (oldest first, the main manifest's parent last) and the cut below them, if
   // any - so a seat's automatic update can take a family's head over the versions in between it never held
-  return out(null, { ...who, chain: [...new Set([...heldBelow, ...known.keys()])], cut: cut ? { id: cut.id, devKey: toHex(cut.stub.gameDevPubkey), version: cut.stub.version } : null, handover: stands.handover === true, info: info && info.ok ? { description: info.description, website: info.website, signed: true } : null });
+  // THE CHAIN IS THE PATH DOWN THE MAIN MANIFEST'S OWN PARENT LINKS (kanban #6213): the list of ancestors is not signed and is no chain by
+  // itself. Each step of the path was checked above (or the version is held here); the cut counts only when the path ends on it
+  const path = new Set();
+  let below = toHex(manifest.parentManifestId);
+  for (let m; !path.has(below) && (m = known.get(below) || parentOf(fromHex(below))); below = toHex(m.parentManifestId)) path.add(below);
+  if (cut && below !== cut.id) cut = null;
+  return out(null, { ...who, chain: [...path].reverse(), cut: cut ? { id: cut.id, devKey: toHex(cut.stub.gameDevPubkey), version: cut.stub.version } : null, handover: stands.handover === true, info: info && info.ok ? { description: info.description, website: info.website, signed: true } : null });
 }
 
 /**

@@ -8,11 +8,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PAYOUT } from '../src/reserve-payout.js';
+import { winnersIdOf } from '../src/leaderboard-freeze.js';
 import { world, FED, PROPOSAL } from './reserve-payout-fixture.js';
 
 const LB = 'cc'.repeat(32);
+const LIST = [{ player: 'p', payoutPk: '02' + '77'.repeat(32), msat: '80000000' }];
 // the winners book is never reached before the cap (leaderboardRound reads the cap first); a book that answers one winner if it is
-const winners = { freeze: async () => ({ ok: true }), union: async () => ({ ok: true, winners: [{ player: 'p', payoutPk: '02' + '77'.repeat(32), msat: '80000000' }], pairs: [], winnersId: 'w', evidence: [] }),
+const winners = { freeze: async () => ({ ok: true }), union: async () => ({ ok: true, winners: LIST, pairs: [], winnersId: winnersIdOf(LB, LIST, []), evidence: [] }),
   check: async () => ({ ok: true, bind: {} }), plan: () => ({ ok: true }) };
 
 test('wf1489-sm10-settle-2: a leaderboard payout is not SHORT for good because a funding payout in flight holds the inputs it will mostly give back', async () => {

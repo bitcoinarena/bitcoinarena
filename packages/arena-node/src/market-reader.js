@@ -55,23 +55,29 @@ export async function socketStart(code, message, step, { parse = null, run = run
 export function readSocket(r, { most = SOCKET_MESSAGES, waitMs = SOCKET_MS, WS = globalThis.WebSocket, lookup = publicLookup } = {}) {
   return new Promise((done, fail) => {
     const bad = marketUrlProblem(r.url, true); if (bad) { fail(new Error(bad)); return; }
+    // kanban #7231: a socket's address carries no fragment; and whatever is thrown below is this read's own refusal
+    if (String(r.url).includes('#')) { fail(new Error('A socket address takes no fragment')); return; }
     lookup(new URL(r.url).hostname, {}, (e) => {
       if (e) { fail(e); return; }
-      const got = []; const ws = new WS(r.url);
-      const end = () => { clearTimeout(t); try { ws.close(); } catch { /* closed */ } done(got); };
-      const t = setTimeout(end, waitMs);
-      let steps = 0;
-      const start = async (message) => {
-        if (!r.init || steps > INIT_STEPS) return;
-        const said = await socketStart(r.init, message, steps++);
-        if (!said.ok) { clearTimeout(t); try { ws.close(); } catch { /* closed */ } fail(new Error(`its init code: ${said.why}`)); return; }
-        for (const x of said.send) ws.send(x);
-      };
-      ws.onopen = () => { if (r.subscribe) ws.send(String(r.subscribe)); start(null); };
-      ws.onmessage = (m) => { const one = parsed(String(m.data)); got.push(one); if (got.length >= most) end(); else start(one); };
-      ws.onerror = () => { clearTimeout(t); fail(new Error('the socket refused')); };
-      // kanban #4734: a socket the far end closed ends its read with what it got - never held open for the whole SOCKET_MS
-      ws.onclose = () => end();
+      let ws = null, t = null;
+      const refuse = (err) => { clearTimeout(t); try { ws?.close(); } catch { /* closed */ } fail(err); };
+      try {
+        const got = []; ws = new WS(r.url);
+        const end = () => { clearTimeout(t); try { ws.close(); } catch { /* closed */ } done(got); };
+        t = setTimeout(end, waitMs);
+        let steps = 0;
+        const start = async (message) => {
+          if (!r.init || steps > INIT_STEPS) return;
+          const said = await socketStart(r.init, message, steps++);
+          if (!said.ok) { refuse(new Error(`its init code: ${said.why}`)); return; }
+          for (const x of said.send) ws.send(x);
+        };
+        ws.onopen = () => { try { if (r.subscribe) ws.send(String(r.subscribe)); } catch (err) { refuse(err); return; } start(null).catch(refuse); };
+        ws.onmessage = (m) => { try { const one = parsed(String(m.data)); got.push(one); if (got.length >= most) end(); else start(one).catch(refuse); } catch (err) { refuse(err); } };
+        ws.onerror = () => { clearTimeout(t); fail(new Error('the socket refused')); };
+        // kanban #4734: a socket the far end closed ends its read with what it got - never held open for the whole SOCKET_MS
+        ws.onclose = () => end();
+      } catch (err) { refuse(err); }
     });
   });
 }

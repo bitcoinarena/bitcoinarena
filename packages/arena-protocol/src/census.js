@@ -12,7 +12,7 @@ import { Writer } from './encode.js';
 import { taggedHash, fromHex, toHex } from './hash.js';
 import { TAG, ROLES, PROTOCOL_VERSION, TYPE_CENSUS_LEAF, BOND_SUM_VERSION, networkOf, chainCensusSumPoint, namesNoDraw } from './constants.js';
 import { roleFloorSats } from './rules.js';
-import { parseTransaction, parseTransactionKept, keptForBlock, commitmentsOf, witnessRunsOf, blockMerkleRoot } from './tx.js';
+import { parseTransaction, parseTransactionKept, keptForBlock, commitmentsOf, committedIds, witnessRunsOf, blockMerkleRoot } from './tx.js';
 
 // ONE PARSE PER TRANSACTION (kanban #586/#587, measured 2026-10-23 17:11Z on a test host seat after a restart: 10 min at 100 % CPU,
 // decodeAdvert 23 %, sha256 13 %, parseTransaction 7 %, readSlice 6 % - every census height parsed every transaction of its 2,017
@@ -1078,11 +1078,12 @@ export function advertInTransaction(raw) {
 function committedAncestorAdvertIn(tx) {
   const commitments = commitmentsOf(tx);
   if (!commitments.length) return null;
+  const committed = committedIds(commitments);
   for (const item of witnessRunsOf(tx)) {
     try {
       const { body } = splitSignedAdvert(item);
       const id = ancestorAdvertId(body);
-      if (commitments.some((c) => c.length === 32 && id.every((b, i) => b === c[i]))) return decodeAncestorAdvert(body);
+      if (committed(id)) return decodeAncestorAdvert(body);
     } catch { /* not a signed body */ }
   }
   return null;
@@ -1097,12 +1098,13 @@ function committedAdvertIn(tx) {
 function committedAdvertInFresh(tx) {
   const commitments = commitmentsOf(tx);
   if (!commitments.length) return null;
+  const committed = committedIds(commitments);
   for (const item of witnessRunsOf(tx)) {
     try {
       const { body } = splitSignedAdvert(item);
       const advert = decodeAdvert(body);
       const id = advertId(advert);
-      if (commitments.some((c) => c.length === 32 && id.every((b, i) => b === c[i]))) return advert;
+      if (committed(id)) return advert;
     } catch { /* not a signed body; most witness items are not */ }
   }
   return null;
@@ -1363,23 +1365,24 @@ function resolveBody(seen, entry, verifyAdvert) {
   // its author's, and the gap was named in `unchecked` instead. Naming a gap
   // is right when nothing can close it; it is not right once a caller can.
   const offered = [];
+  const committed = committedIds(commitments);
   const read = (bytes, into = offered) => {
     try {
       const { body, signature } = splitSignedAdvert(bytes);
       const advert = ancestor ? decodeAncestorAdvert(body) : decodeAdvert(body);
-      into.push({ advert, signature, id: ancestor ? ancestorAdvertId(body) : advertId(advert) });
+      const id = ancestor ? ancestorAdvertId(body) : advertId(advert);
+      if (committed(id)) into.push({ advert, signature, id });   // a body this transaction commits to, or none of its
     } catch { /* not a signed body; most witness items are not */ }
   };
   // THE WITNESS'S BODIES DECODED ONCE PER TRANSACTION (kanban #4063: every census decoded every bond's body again), per layout
   let kept = witnessBodiesKept.get(tx);
   if (!kept) { kept = {}; witnessBodiesKept.set(tx, kept); }
   const layout = ancestor ? 'ancestor' : 'own';
-  if (!kept[layout]) { const list = []; for (const item of witnessRunsOf(tx)) read(item, list); kept[layout] = list; }
-  offered.push(...kept[layout]);
+  if (!kept[layout]) { const list = []; for (const item of witnessRunsOf(tx)) { read(item, list); if (list.length) break; } kept[layout] = list; }   // the first is the one taken
+  for (const o of kept[layout]) offered.push(o);
   if (seen.signedAdvert) read(seen.signedAdvert);
 
-  const taken = offered.find((o) =>
-    commitments.some((c) => c.length === 32 && o.id.every((b, i) => b === c[i])));
+  const taken = offered[0];
   if (!taken)
     return { ok: false, why: 'the bond output commits to a different advertisement' };
 

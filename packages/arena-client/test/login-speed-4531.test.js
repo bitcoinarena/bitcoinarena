@@ -42,7 +42,7 @@ test('#4531 the handover carries the federation the verified records name, read 
   assert.equal(FED_PICK_MS, 5000);
   const f = VP.slice(VP.indexOf('const federationForHandover = async'), VP.indexOf('const goNodeSite = async'));
   assert.match(f, /federationStatuses\(\{ nodes, census: ch\.entries, verify: pageCurve\.verify, censusHeight: ch\.height \}\)/);
-  assert.match(f, /pickFederation\(\[\.\.\.all\.values\(\)\]\.filter\(\(f\) => f && f\.invite\), \{ need: 'deposit' \}\)/);
+  assert.match(f, /depositFederation\(\{ lobbyInvite: null, statuses, known: federationIsKnown \}\)/);
   assert.match(VP, /if \(ch && ch\.ok && ch\.entries\) checkedCensus = ch;/);
   assert.match(VP, /keys: new Set\(entries\.map\(\(e\) => hex\(e\.pubkey\)\)\), entries, round: r\.id/);
 });

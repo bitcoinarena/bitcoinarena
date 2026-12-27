@@ -23,7 +23,7 @@ const FED = new Uint8Array(32).fill(0x37), FID = toHex(FED);
 const NET = new Uint8Array(32).fill(0x10);
 const INVITE = inviteForGuardians(FED, Array.from({ length: 7 }, (_, i) => ({ peer: i, url: `wss://g${i}.example` })));
 const inviteFederationId = (inv) => fromHex(readInvite(inv).federationId);
-const P1 = '02' + '11'.repeat(32), P2 = '02' + '22'.repeat(32);
+const P1 = '02' + '12'.repeat(32), P2 = '02' + '22'.repeat(32);
 const NOTES = { e1: [{ nonce: '02' + 'a1'.repeat(32), amountMsat: 4_000_000n }], e2: [{ nonce: '02' + 'b1'.repeat(32), amountMsat: 3_000_000n }] };
 
 // 12 census nodes; the first 7 are the federation's guardians (config keys 0x60+i); node 11 runs the lying seat

@@ -27,7 +27,7 @@ import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { bondOutputKey, bondInternalKey } from '../../arena-protocol/src/bond-script.js';
 import { resultFinality } from '../src/finality.js';
 import { agreedRunsOf } from '../src/audit-seat.js';
-import { arbitrationMembers, judgeAuditProof, buildSlash, memberSign, assemble, coreForRound } from '../src/arbiter.js';
+import { arbitrationMembers, judgeAuditProof, resultOfRun, buildSlash, memberSign, assemble, coreForRound } from '../src/arbiter.js';
 import { createProofJudge } from '../src/proof-judge.js';
 import { entriesForSlash } from '../src/slash-owing.js';
 import { tweakPoint, combine } from '../src/curve.js';
@@ -132,9 +132,11 @@ test('a contradicted AUDIT is filed by the seat as AUDIT_CONTRADICTED, listed, s
     const beacon = beaconFromChain(contract, { headers: view.blocks.map((b) => b.header), firstHeight: view.firstHeight });
     assert.equal(beacon.ok, true, beacon.why);
     const entry = w.holder.round.entriesOf(w.rid).find((e) => toHex(e.entryId) === toHex(eid)).entry;
+    // the audited run's result, as the round's seats hand it (kanban #6611)
+    const resultOf = (id) => resultOfRun({ results: w.holder.round.results(w.rid, eid).map((r) => r.bytes) }, id);
     const judged = (over = {}) => judgeAuditProof({ evidence: filed[0].bytes, bundle, entry, contract, committee, advert,
       bondOutpoint: { txid: advert.bondTxid, vout: advert.bondVout }, core: coreForRound(contract, w.rid, HOSTED), roundRandomness: beacon.hash,
-      eligible: new Map([[box.key, 1n]]), total: 1n, vrf, ...over });
+      eligible: new Map([[box.key, 1n]]), total: 1n, vrf, resultOf, ...over });
     const verdict = await judged();
     assert.equal(verdict.slashed, true, verdict.why);
     assert.equal(verdict.offence, AUDIT_CONTRADICTED);
@@ -145,7 +147,7 @@ test('a contradicted AUDIT is filed by the seat as AUDIT_CONTRADICTED, listed, s
     const complete = new Uint8Array(await (await fetch(`${base}/slash/${id}`)).arrayBuffer());
     const census = [{ pubkey: advert.nodePubkey, txid: advert.bondTxid, vout: advert.bondVout, advert }];
     const seat = (over = {}) => createProofJudge({ committeeOf: () => ({ ok: true, committee }), censusOf: () => ({ ok: true, entries: census }), coreOf: (c, r) => coreForRound(c, r, HOSTED), beaconOf: () => ({ ok: true, hash: beacon.hash }), replayRunOf: () => undefined,
-      auditSetOf: () => ({ eligible: new Map([[box.key, 1n]]), total: 1n }), vrf, ...over });
+      auditSetOf: () => ({ eligible: new Map([[box.key, 1n]]), total: 1n }), vrf, runResultOf: async (_c, _r, _e, id) => resultOf(id), ...over });
     const said = await seat()(complete);
     assert.equal(said.verdict, true, said.why);
     assert.equal(seat().read(complete).kind, 'audit');

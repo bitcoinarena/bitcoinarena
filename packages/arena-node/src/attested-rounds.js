@@ -42,7 +42,10 @@ export class AttestedRounds {
     return { open: this.#open, keys: this.#held, left };
   }
 
-  /** The round is settled for good: it is never listed again. */
+  /** A round taken as settled is not: it is listed again if the store still names it. */
+  again(k) { this.#done.delete(k); this.reread(); }
+
+  /** The round is settled for good: it is not listed again. */
   done(k) { this.#done.add(k); this.#drop(k); }
 
   /** The next call reads everything again. */

@@ -11,6 +11,12 @@
 // paid now under the same key; refused by the guardians (nothing paid), it is paid under the next key (`key#n`). A tool that cannot answer
 // `pay-sent` (one built before this) leaves the payout ASKED and HELD - said, never paid twice. PAID goes nowhere.
 // The template is held-proof-run.js's journal: persist (or refuse) before the irreversible step.
+import { isCompressedPoint } from '../../arena-protocol/src/point.js';
+import { fromHex } from '../../arena-protocol/src/hash.js';
+// A PAYOUT KEY IS A CURVE POINT, AND ONE TRANSACTION PAYS AT MOST THIS MANY (kanban #6491, #6529): the tool parses every key before it submits, and a
+// Fedimint transaction holds about 50 KB - one key that is no point, or too many of them, and the whole list is never paid
+export const PAYOUT_MAX_KEYS = 200;
+export const isPayKey = (pk) => typeof pk === 'string' && /^0[23][0-9a-f]{64}$/.test(pk) && isCompressedPoint(fromHex(pk));
 export const PAYOUT = Object.freeze({ NONE: 'NONE', ASKED: 'ASKED', PAID: 'PAID' });
 const MOVES = Object.freeze({ [PAYOUT.NONE]: [PAYOUT.ASKED], [PAYOUT.ASKED]: [PAYOUT.ASKED, PAYOUT.PAID], [PAYOUT.PAID]: [] });
 export const payoutOf = (rec) => (rec && rec.step) || PAYOUT.NONE;

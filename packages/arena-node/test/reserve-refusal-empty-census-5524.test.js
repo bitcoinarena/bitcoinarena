@@ -60,7 +60,7 @@ test('#5524 a federation the census names with no key found is still refused (#8
 
 test('#5524 server.js: the pause goes through the gate, and an empty census read lets go of no kept key', () => {
   const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
-  assert.match(src, /reserveRefusalGate\(\{ keyFor: \(fed\) => reserveKeyFor\(fed\), censusNamesAny: \(\) => Object\.keys\(reserveGuardians\(\)\)\.length > 0/);
+  assert.match(src, /reserveRefusalGate\(\{ keyFor: \(fed\) => \(reserveKeyGiven \? reserveKeyGiven\(fed\) : reserveKeyFor\(fed\)\), censusNamesAny: \(\) => !!reserveKeyGiven \|\| Object\.keys\(reserveGuardians\(\)\)\.length > 0/);
   assert.match(src, /return reserveGate\.refusal\(fed\) \? `paused: this market pays the protocol reserve/);
   assert.doesNotMatch(src, /reserveMissing/);
   assert.match(src, /dropMoved\(\(f\) => \(guards\[f\] \? reserveEpochOf\(f, guards\[f\]\) : \(namesAny \? 'none' : null\)\)\)/);

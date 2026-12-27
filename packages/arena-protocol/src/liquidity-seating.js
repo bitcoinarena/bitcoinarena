@@ -10,8 +10,41 @@ import { Writer } from './encode.js';
 import { taggedHash, fromHex, toHex } from './hash.js';
 import { liquidityWeight, LIQUIDITY_TERMS } from './liquidity.js';
 import { tagAt, tagsAccepted, TAG_PAIRS } from './tag-switch.js';
+import { GATEWAY_EPOCH_BLOCKS } from './gateway-seats.js';
+import { networkOf } from './constants.js';
 
 export const LIQUIDITY_SEATING_TAG = TAG_PAIRS.liquiditySeating[0];   // the tag before the switch (tag-switch.js, kanban #525)
+
+/**
+ * HOW LONG A GUARDIAN HOLDS ITS SIGNATURE BACK (ruling #6983 1): while a provider of the previous epoch's list has not answered, until this
+ * height - the last block of `epoch`, (epoch + 1) x 144 - 1, and 36 blocks. From it on the guardian signs with what it holds.
+ */
+export const LIQUIDITY_HOLD_BLOCKS = 36;
+export const liquidityHoldUntil = (epoch) => (epoch + 1) * GATEWAY_EPOCH_BLOCKS - 1 + LIQUIDITY_HOLD_BLOCKS;
+/**
+ * THE LAST HEIGHT A GUARDIAN TAKES A PROVIDER'S OWN ANSWER AT (ruling 19305 3): the 6 blocks after it are for the guardians to pull from each other what each
+ * held by then, so an honest guardian brings nothing new in just before they sign. A provider that first answers later is absent this epoch.
+ */
+export const LIQUIDITY_PULL_BLOCKS = 6;
+export const liquidityAnswersUntil = (epoch) => liquidityHoldUntil(epoch) - LIQUIDITY_PULL_BLOCKS;
+
+/**
+ * THE FIRST EPOCH A LIST NAMES A NODE ONCE (§23A.10: one share by its weight; kanban #6982). The census has one row per bond output and a guardian takes one claim a row, so a node of four
+ * bonds stood four times on the list and was paid four shares of the liquidity quarter. A list belongs to an epoch: every guardian applies the rule by the epoch it signs, never by its
+ * build or the clock (as SEATING_RULES_EPOCH), on the federation's own network. Below the point a list is one row a census row, the bytes an older guardian signs, so guardians of both builds
+ * agree there; from it on they agree only when every seated guardian runs this. A list's epoch is the last whole one when it is signed (seatingEpochAt: height / 144 - 1), so the list of
+ * epoch E is signed from height (E + 1) x 144 and pays the rounds whose census is in that day. testnet4: 1176, signed from height 169488 - every seated guardian runs this before height
+ * 169056, else the number is raised before the tree is rolled, never after. mainnet: from its first epoch. null: never.
+ */
+export const LIQUIDITY_ONCE_EPOCH = Object.freeze({ regtest: 0, devnet: 0, testnet4: 1176, mainnet: 0 });
+let oncePoints = LIQUIDITY_ONCE_EPOCH;
+/** A test's own points; none goes back to the ones above. */
+export function setLiquidityOnceForTests(points) { oncePoints = points || LIQUIDITY_ONCE_EPOCH; }
+/** Does a list of `epoch` on `network` (networkOf's name; null: a network not known here) name a node once? */
+export function liquidityOnceAt(network, epoch) {
+  const at = Object.prototype.hasOwnProperty.call(oncePoints, String(network)) ? oncePoints[network] : null;
+  return at !== null && Number.isInteger(epoch) && epoch >= at;
+}
 
 const norm = (providers) => [...providers].map((p) => ({ node: String(p.node).toLowerCase(), weight: String(p.weight) })).sort((a, b) => (a.node < b.node ? -1 : 1));
 
@@ -33,11 +66,13 @@ export function signLiquiditySeating(seating, guardianNode, sign) {
  * A guardian's list from the providers' claims (checked) and its federation's custody nodes' LND keys: every provider with a channel of
  * at least L to one of them and a weight above 0 (its free balance at or above the deposit minimum), its weight floored to L.
  */
-export function liquiditySeatingFrom({ claims, federationLnKeys, network = 'testnet4', proven = null }) {
+export function liquiditySeatingFrom({ claims, federationLnKeys, network = 'testnet4', proven = null, epoch = null, networkId = null }) {
   const L = LIQUIDITY_TERMS[network].channelSats, keys = new Set(federationLnKeys);
   // `proven` (Map node -> sats, provenFreeSats): the free balance this guardian's chain confirms; without it, the claimed one
   const free = (c) => (proven ? (proven.get(c.node) || 0n) : BigInt(c.freeSats));
-  return claims.filter((c) => c.channels.some((x) => keys.has(x.peer) && BigInt(x.capacitySats) >= L))
+  // ONE ROW A NODE from LIQUIDITY_ONCE_EPOCH (above), for the list of `epoch` of the federation on `networkId`
+  const each = liquidityOnceAt(networkOf(networkId), epoch) ? [...new Map(claims.map((c) => [c.node, c])).values()] : claims;
+  return each.filter((c) => c.channels.some((x) => keys.has(x.peer) && BigInt(x.capacitySats) >= L))
     .map((c) => ({ node: c.node, weight: (liquidityWeight(c, federationLnKeys, network, free(c)) / L) * L }))
     .filter((p) => p.weight > 0n);
 }

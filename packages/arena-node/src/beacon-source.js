@@ -38,9 +38,30 @@ export const BEACON_RECHECK_MS = 30000;
 /** Two rounds share an answer only if they ask the same question of the chain. */
 const keyOf = (contract) => `${contract.committeeTimeMs}:${contract.censusConfirmations}`;
 
-export function chainBeacon({ call, window = BEACON_WINDOW, recheckMs = BEACON_RECHECK_MS } = {}) {
+// A HELD BEACON KEPT ACROSS A RESTART (kanban #6008, measured 2026-12-20: a restarted seat stayed blind 6-12 min, and the chain proxy of a seat
+// store copy counted ~364k getblockheader and ~381k getblockhash of its ~836k calls in the first 2.7 min - every round whose beacon is behind
+// the tip window read up to 2016 headers again, once per committee time, beside the view reads of the rounds being drawn). `keep` (optional):
+// { get(key) -> { height, hash, timeMs } | null, put(key, seen), drop(key) } - main.js keeps them in the store. A kept answer is used only
+// once the chain still names its block at its height (one getblockhash, or the held tip window) and the tip is still the round's depth
+// past it: every block below a hash is fixed by it, so the rule names the same block again (see the top of this file). Any other answer,
+// or a read that fails, drops the kept one and reads the chain as before.
+export function chainBeacon({ call, window = BEACON_WINDOW, recheckMs = BEACON_RECHECK_MS, keep = null } = {}) {
   if (typeof call !== 'function') throw new Error('a chain beacon needs a way to ask a node');
   const held = new Map();
+  const keptOf = (key) => { try { return keep ? keep.get(key) : null; } catch { return null; } };
+  const keepIt = (key, seen) => { try { if (keep) keep.put(key, seen); } catch { /* held in memory only */ } };
+  const dropIt = (key) => { try { if (keep) keep.drop(key); } catch { /* read again next time anyway */ } };
+  const display = (b) => Buffer.from(b).reverse().toString('hex');
+  /** The kept answer, as the rule would give it on the chain as it stands (`view`: the tip window), or null. */
+  const stillNamed = async (kept, view, contract) => {
+    if (!kept || !Number.isInteger(kept.height) || !(kept.hash instanceof Uint8Array) || kept.hash.length !== 32 || typeof kept.timeMs !== 'bigint') return null;
+    const depth = view.tipHeight - kept.height + 1;
+    if (!(depth >= contract.censusConfirmations)) return null;
+    const inWindow = kept.height >= view.firstHeight && kept.height <= view.tipHeight;
+    const onChain = inWindow ? hex(blockHashOf(view.headers[kept.height - view.firstHeight])) === hex(kept.hash)
+      : String(await call('getblockhash', [kept.height])) === display(kept.hash);
+    return onChain ? { ok: true, height: kept.height, hash: kept.hash, timeMs: kept.timeMs, depth } : null;
+  };
   // ONE READ IN FLIGHT PER QUESTION (2026-09-30, the testnet4 bitcoind flood): rounds that share a committee_time
   // share the read, instead of each reading 400 headers until the first answer lands.
   const reading = new Map();
@@ -93,6 +114,14 @@ export function chainBeacon({ call, window = BEACON_WINDOW, recheckMs = BEACON_R
       if (reading.has(key)) return reading.get(key);
       const read = (async () => {
         const view = await extend();
+        const kept = keptOf(key);
+        if (kept) {
+          // a read that fails is no reorg (kanban #3084): the kept answer stays, and the chain is read as before
+          let again, failed = false;
+          try { again = await stillNamed(kept, view, contract); } catch { failed = true; }
+          if (again) { held.set(key, again); return again; }
+          if (!failed) dropIt(key);
+        }
         let seen = beaconFromChain(contract, view);
         // A BEACON BEHIND THE WINDOW (measured on testnet4 2026-10-07): a seat started after its round's beacon
         // had sunk more than the window below the tip read "this view begins at height ... already after this round's
@@ -106,7 +135,7 @@ export function chainBeacon({ call, window = BEACON_WINDOW, recheckMs = BEACON_R
           const again = beaconFromChain(contract, back);
           if (again.ok) seen = again;
         }
-        if (seen.ok) held.set(key, seen);
+        if (seen.ok) { held.set(key, seen); keepIt(key, seen); }
         return seen;
       })().finally(() => reading.delete(key));
       reading.set(key, read);
@@ -127,7 +156,7 @@ export function chainBeacon({ call, window = BEACON_WINDOW, recheckMs = BEACON_R
       if (win && seen.height >= win.firstHeight && seen.height <= win.tipHeight) {
         const at = win.headers[seen.height - win.firstHeight];
         if (at && hex(blockHashOf(at)) !== hex(seen.hash)) {
-          held.delete(key);
+          held.delete(key); dropIt(key);
           api.refresh(contract).catch(() => {});
           return undefined;
         }
@@ -139,4 +168,32 @@ export function chainBeacon({ call, window = BEACON_WINDOW, recheckMs = BEACON_R
     get size() { return held.size; },
   };
   return api;
+}
+
+/** How long a kept beacon row stays once it was last written (kanban #6008): past the oldest round a seat still closes or settles. */
+export const BEACON_KEPT_DAYS = 8;
+/**
+ * THE BEACONS KEPT IN A SEAT'S STORE (kanban #6008): rows of census_kept under 'beacon:<committee time>:<depth>' - no table of its own, so
+ * no generic reader meets a new one; main.js's 'chain:%' prune and the roster's reads ask by their own keys and never see these. One row per
+ * committee time a round asked about, each a height, a hash and a time; rows not written for `days` go, at most once an hour.
+ */
+export function storeBeaconKeep(db, { days = BEACON_KEPT_DAYS, now = Date.now } = {}) {
+  let prunedMs = 0;
+  return {
+    get: (key) => {
+      const row = db.prepare('SELECT body FROM census_kept WHERE key = ?').get(`beacon:${key}`);
+      if (!row) return null;
+      const b = JSON.parse(row.body);
+      return { height: Number(b.height), hash: fromHex(String(b.hash)), timeMs: BigInt(b.timeMs) };
+    },
+    put: (key, seen) => {
+      db.prepare('INSERT OR REPLACE INTO census_kept (key, body, kept_ms) VALUES (?, ?, ?)')
+        .run(`beacon:${key}`, JSON.stringify({ height: seen.height, hash: hex(seen.hash), timeMs: String(seen.timeMs) }), now());
+      if (now() - prunedMs > 3600000) {
+        prunedMs = now();
+        db.prepare("DELETE FROM census_kept WHERE key LIKE 'beacon:%' AND kept_ms < ?").run(now() - days * 86400000);
+      }
+    },
+    drop: (key) => { db.prepare('DELETE FROM census_kept WHERE key = ?').run(`beacon:${key}`); },
+  };
 }

@@ -42,6 +42,24 @@ export function reserveFigures(rows, { federationId, last = RESERVES_LAST, gameO
 }
 
 /**
+ * A round's game id by the round's id, read once (kanban #6654): `read(roundHex)` answers it, or null for a round not held - which is asked again.
+ * The id strings are shared, one a game; past `most` rounds the one kept longest goes.
+ */
+export function keptGameIds(read, { most = 20000 } = {}) {
+  const kept = new Map(), ids = new Map();
+  return (roundHex) => {
+    const had = kept.get(roundHex);
+    if (had !== undefined) return had;
+    const got = read(roundHex);
+    if (got === null || got === undefined) return null;
+    if (!ids.has(got)) ids.set(got, got);
+    kept.set(roundHex, ids.get(got));
+    if (kept.size > most) kept.delete(kept.keys().next().value);
+    return ids.get(got);
+  };
+}
+
+/**
  * THE ROWS A SLASH'S EVENT NAMES FOR ONE FEDERATION (arbitration-events.js slashEvent): each its reserve payout, as a row of GET /reserves. They go through
  * `verifyPeerReserveRow` like every other seat's: signed by the arbitration set or not, a row is kept only once this seat's own port holds that contract.
  */

@@ -157,14 +157,22 @@ export const NAMES_ONE_ENTRY = [TWO_RESULTS, REPLAY_CONTRADICTS, AUDIT_CONTRADIC
 // A RELEASE WITH NO VALID PROOF HARMED A NODE, NOT A PLAYER: it names no entry, and all of the signer's bond goes to the reserves (§5A.3).
 // A FALSE CLIENT (§25B.7) gained at most one entry's play and names none: its signer's bond goes to the reserves, as above (kanban #3983).
 export const NAMES_NO_ENTRY = [RELEASE_WITHOUT_PROOF, FALSE_CLIENT];
-export function affectedEntries({ offence, playerPubkey, entries = [], signed, replayed, claimedKeys = null } = {}) {
+// THE LOSSES OF A LONG LIST CAN BE READ IN PIECES (kanban #7530): each `...Steps` stops at every entry, and its caller says what happens there. The
+// plain function beside it does not stop
+const atOnce = (steps) => { for (;;) { const s = steps.next(); if (s.done) return s.value; } };
+function* where(list, keep) { const out = []; for (const e of list) { yield; if (keep(e)) out.push(e); } return out; }
+function* firstWhere(list, is) { for (const e of list) { yield; if (is(e)) return e; } return undefined; }
+export const affectedEntries = (args) => atOnce(affectedSteps(args));
+export function* affectedSteps({ offence, playerPubkey, entries = [], signed, replayed, claimedKeys = null } = {}) {
   if (!OFFENCES.includes(offence)) return { ok: false, why: `${offence} is not one of the offences` };
   if (NAMES_NO_ENTRY.includes(offence)) return { ok: true, affected: [] };
   if (NAMES_ONE_ENTRY.includes(offence)) {
-    const one = entries.find((e) => e && hex(e.playerPubkey) === hex(playerPubkey));
-    if (!one) return { ok: false, why: 'that proof names a player the round has no entry for' };
+    const one = yield* firstWhere(entries, (e) => e && hex(e.playerPubkey) === hex(playerPubkey));
+    // TWO RESULTS ABOUT A PLAYER WITH NO ENTRY (kanban #7322) are the offence all the same and moved nobody's money: a true proof has to be payable, or the start
+    // holds the bond until its own return and shuts every other proof out. No entry is spared then. The other kinds are paid by the entry they name: refused without it
+    if (!one && offence !== TWO_RESULTS) return { ok: false, why: 'that proof names a player the round has no entry for' };
     // no entry of the named player, who may have two: one made up for them would otherwise name them as harmed (kanban #6136)
-    const others = entries.filter((e) => e && e.activated && hex(e.playerPubkey) !== hex(playerPubkey));
+    const others = yield* where(entries, (e) => e && e.activated && hex(e.playerPubkey) !== hex(playerPubkey));
     if (offence === TWO_RESULTS) return { ok: true, affected: others };
     const moved = resultMoved({ signed, replayed });
     if (!moved) return { ok: false, why: 'who a false result harmed needs both the signed result and the replay' };
@@ -172,9 +180,9 @@ export function affectedEntries({ offence, playerPubkey, entries = [], signed, r
   }
   const paying = entries.filter((e) => e && e.activated);
   // (b) A FORFEIT OF A LOST ENTRY HELPED THAT ENTRY (kanban #1146 B, as RAISED in #975): every other activated entry is harmed, the forfeited one gets nothing
-  if (offence === FORFEIT_OF_LOST_ENTRY) return { ok: true, affected: paying.filter((e) => hex(e.playerPubkey) !== hex(playerPubkey)) };
+  if (offence === FORFEIT_OF_LOST_ENTRY) return { ok: true, affected: yield* where(paying, (e) => hex(e.playerPubkey) !== hex(playerPubkey)) };
   // (a) AN OFF-TABLE CLAIM HARMED THE ENTRIES WHOSE LOCKS IT CLAIMED: `claimedKeys` (player key hex) - none named, nobody is affected
-  if (offence === OFF_TABLE_CLAIM) return { ok: true, affected: paying.filter((e) => claimedKeys && claimedKeys.has(hex(e.playerPubkey))) };
+  if (offence === OFF_TABLE_CLAIM) return { ok: true, affected: yield* where(paying, (e) => claimedKeys && claimedKeys.has(hex(e.playerPubkey))) };
   const affected = offence === OPERATOR_PLAYED ? paying.filter((e) => !e.operatorOwn) : paying;
   return { ok: true, affected };
 }
@@ -683,7 +691,7 @@ export function slashHoldsOnAudit({
 /**
  * A TABLE READ AGAINST WHAT IS SHOWN (the table row's reading, kanban #1040, #1043; and offence row (a)'s correct table, ruling #1131 4): the entries bound to their
  * rows, tableFalse, the claims of proved qualifiers, and F where F makes the table. Answers { ok: true, differs, complete } - `complete` when F was read and every
- * row has a threshold of FINALs - or { ok: false, why } when it cannot be read.
+ * row has a threshold of FINALs; `proved` the entries that have one, by entry id hex - or { ok: false, why } when it cannot be read.
  */
 export function tableAgainstFinals({ claimed, roundId, contract, attested = false, payoutShares = null, entries = [], finals = [], committee, verify, feesOf = () => null, ownTable = null }) {
   const no = (why) => ({ ok: false, why });
@@ -721,7 +729,7 @@ export function tableAgainstFinals({ claimed, roundId, contract, attested = fals
     }
     const signed = finalSigned({ roundId: proof.roundId, entryId: id, runId: runOf(body), records, committee, slots: contract.settlementSlots, finalAfterMs, verify });
     if (signed.ok) proved.set(hex(id), { entryId: id, pubkey: f.entry.playerPubkey, outcome: body.outcome, score: body.score,
-      stakeMsat: f.entry.stakeMsat, feeMsat: f.entry.feeMsat, donationMsat: f.entry.donationMsat });
+      stakeMsat: f.entry.stakeMsat, feeMsat: f.entry.feeMsat, donationMsat: f.entry.donationMsat, entry: f.entry });
   }
   differs.push(...claimsProvedQualifier({ table: claimed, proved, minScore: contract.minScore }));
 
@@ -749,7 +757,7 @@ export function tableAgainstFinals({ claimed, roundId, contract, attested = fals
       } else if (row.amountMsat < netStakeMsat(e)) differs.push(`entry ${id.slice(0, 16)} qualified and is paid ${row.amountMsat}, under its own net stake`);
     }
   }
-  return { ok: true, differs, complete };
+  return { ok: true, differs, complete, proved };
 }
 
 /**
@@ -1689,8 +1697,8 @@ export function slashHeightIsValid({ slashHeight, censusHeight, tipHeight } = {}
 function receivedBy({ roundId, rows, minScore, payoutShares, protocolVersion = null }) {
   const computed = computePayoutTable({ roundId, entries: rows, minScore, payoutShares, protocolVersion });
   const out = new Map(computed.table.map((r) => [hex(r.pubkey), r.amountMsat]));
-  const settling = new Set(computed.settling);
-  for (const e of rows) if (isRefund(e.outcome) || (computed.activated.includes(e) && !settling.has(e))) out.set(hex(e.pubkey), netStakeMsat(e));
+  const settling = new Set(computed.settling), activated = new Set(computed.activated);
+  for (const e of rows) if (isRefund(e.outcome) || (activated.has(e) && !settling.has(e))) out.set(hex(e.pubkey), netStakeMsat(e));
   return out;
 }
 
@@ -1703,16 +1711,19 @@ function receivedBy({ roundId, rows, minScore, payoutShares, protocolVersion = n
  * An empty `truth` is the case with no loss: an objection in time (the result was corrected before any money moved) and a doubled result
  * with no replay. Answers a Map of player key hex -> msat, holding only losses above zero.
  */
-export function realLosses({ roundId, entries = [], truth = [], affected = [], minScore = 0, payoutShares = null, protocolVersion = null } = {}) {
+export const realLosses = (args) => atOnce(realLossesSteps(args));
+export function* realLossesSteps({ roundId, entries = [], truth = [], affected = [], minScore = 0, payoutShares = null, protocolVersion = null } = {}) {
   const losses = new Map();
   if (!truth.length || !affected.length) return losses;
   const correct = new Map(truth.map((t) => [hex(t.pubkey), t]));
   // AN ENTRY WITH NO RESULT YET IS NOT IN F, as a table leaves it out until it is decided
   const settled = entries.filter((e) => e.outcome);
   const did = receivedBy({ roundId, rows: settled, minScore, payoutShares, protocolVersion });
+  yield;
   const should = receivedBy({ roundId, minScore, payoutShares, protocolVersion,
     rows: settled.map((e) => { const t = correct.get(hex(e.pubkey)); return t ? { ...e, outcome: t.outcome, score: t.score } : e; }) });
   for (const e of affected) {
+    yield;
     const k = hex(e.playerPubkey);
     const loss = (should.get(k) || 0n) - (did.get(k) || 0n);
     if (loss > 0n) losses.set(k, loss);
@@ -1760,27 +1771,29 @@ export function slashDistribution({ escrowSats, roundId, contract, losses = new 
  *         leftTheRound): owed to the entries whose locks it claimed, pro rata by the amounts it claimed of each.
  * Shares are floored; the msat a split leaves goes one at a time in ascending H(round_id || pubkey), as §22A's remainder.
  */
-export function namedClaimLosses({ held, entries = [], roundId, minScore = 0, payoutShares = null, settled = true, protocolVersion = null } = {}) {
+export const namedClaimLosses = (args) => atOnce(namedClaimSteps(args));
+export function* namedClaimSteps({ held, entries = [], roundId, minScore = 0, payoutShares = null, settled = true, protocolVersion = null } = {}) {
   if (!held || !OFFENCES.includes(held.offence)) return { ok: false, why: 'not a named claim\'s offence' };
   const losses = new Map();
   if (held.offence === FORFEIT_OF_LOST_ENTRY) {
     const forfeited = held.playerPubkey;
-    const harmed = affectedEntries({ offence: held.offence, playerPubkey: forfeited, entries });
+    const harmed = yield* affectedSteps({ offence: held.offence, playerPubkey: forfeited, entries });
     if (!harmed.ok) return harmed;
-    const out = entries.find((e) => hex(e.playerPubkey) === hex(forfeited));
+    const out = yield* firstWhere(entries, (e) => hex(e.playerPubkey) === hex(forfeited));
     if (!out) return { ok: false, why: 'the round as it settled has no entry for the forfeited player' };
     const gone = new Set([hex(forfeited)]);
     const exact = entries.every((e) => !e.activated || e.outcome);
     if (exact) {
       const should = receivedBy({ roundId, rows: entries, minScore, payoutShares, protocolVersion });
+      yield;
       const did = settled ? receivedBy({ roundId, rows: withGoneStakes(entries, gone), minScore, payoutShares, protocolVersion }) : new Map(entries.map((e) => [hex(e.playerPubkey), netStakeMsat(e)]));
-      for (const e of harmed.affected) { const k = hex(e.playerPubkey); const loss = (should.get(k) || 0n) - (did.get(k) || 0n); if (loss > 0n) losses.set(k, loss); }
+      for (const e of harmed.affected) { yield; const k = hex(e.playerPubkey); const loss = (should.get(k) || 0n) - (did.get(k) || 0n); if (loss > 0n) losses.set(k, loss); }
       return { ok: true, losses, level: 1 };
     }
     const proved = entries.filter((e) => e.outcome);
     const fPrime = receivedBy({ roundId, rows: withGoneStakes(proved, gone), minScore, payoutShares, protocolVersion });
     const weights = new Map();
-    for (const e of harmed.affected) if (e.outcome && isQualifier(e, minScore)) { const w = fPrime.get(hex(e.playerPubkey)) || 0n; if (w > 0n) weights.set(hex(e.playerPubkey), w); }
+    for (const e of harmed.affected) { yield; if (!e.outcome || !isQualifier(e, minScore)) continue; const w = fPrime.get(hex(e.playerPubkey)) || 0n; if (w > 0n) weights.set(hex(e.playerPubkey), w); }
     for (const [k, v] of proRata(netStakeMsat(out), weights, roundId)) if (v > 0n) losses.set(k, v);
     return { ok: true, losses, level: 2 };
   }
@@ -1796,16 +1809,19 @@ export function namedClaimLosses({ held, entries = [], roundId, minScore = 0, pa
     claimed.set(k, c);
   }
   const refundOf = (e) => hex(refundKeyOf(e.playerPubkey));
-  const claimedKeys = new Set(entries.filter((e) => claimed.has(refundOf(e))).map((e) => hex(e.playerPubkey)));
-  const harmed = affectedEntries({ offence: held.offence, entries, claimedKeys });
+  const claimedKeys = new Set();
+  for (const e of entries) { yield; if (claimed.has(refundOf(e))) claimedKeys.add(hex(e.playerPubkey)); }
+  const harmed = yield* affectedSteps({ offence: held.offence, entries, claimedKeys });
   if (!harmed.ok) return harmed;
   if (Array.isArray(held.truth) && held.truth.length) {
     const paid = new Map();
     for (const o of (spends[0] && spends[0].outputs) || []) if (o && o.amount_msat !== undefined) paid.set(low(o.refund_pk), (paid.get(low(o.refund_pk)) || 0n) + BigInt(o.amount_msat));
     const truthByKey = new Map(held.truth.map((t) => [hex(t.pubkey), t]));
-    const rows = entries.map((e) => { const t = truthByKey.get(hex(e.playerPubkey)); return t ? { ...e, outcome: t.outcome, score: t.score } : e; }).filter((e) => e.outcome);
+    const rows = [];
+    for (const e of entries) { yield; const t = truthByKey.get(hex(e.playerPubkey)), row = t ? { ...e, outcome: t.outcome, score: t.score } : e; if (row.outcome) rows.push(row); }
     const should = receivedBy({ roundId, rows, minScore, payoutShares, protocolVersion });
     for (const e of harmed.affected) {
+      yield;
       const k = hex(e.playerPubkey), c = claimed.get(refundOf(e));
       const did = (paid.get(refundOf(e)) || 0n) + (c && c.stake ? 0n : netStakeMsat(e));
       const loss = (should.get(k) || 0n) - did;
@@ -1815,7 +1831,7 @@ export function namedClaimLosses({ held, entries = [], roundId, minScore = 0, pa
   }
   const left = typeof held.leftMsat === 'bigint' ? held.leftMsat : 0n;
   const weights = new Map();
-  for (const e of harmed.affected) { const c = claimed.get(refundOf(e)); if (c && c.msat > 0n) weights.set(hex(e.playerPubkey), c.msat); }
+  for (const e of harmed.affected) { yield; const c = claimed.get(refundOf(e)); if (c && c.msat > 0n) weights.set(hex(e.playerPubkey), c.msat); }
   for (const [k, v] of proRata(left, weights, roundId)) if (v > 0n) losses.set(k, v);
   return { ok: true, losses, level: 2 };
 }
@@ -1843,12 +1859,10 @@ function proRata(totalMsat, weights, roundId) {
 
 /** Ascending `H(roundId || pubkey)`, the order 22A names and payout.js uses. */
 function remainderKeys(roundId, keys) {
-  return [...keys].sort((a, b) => {
-    const x = taggedHash(TAG.remainder, concat(roundId, a));
-    const y = taggedHash(TAG.remainder, concat(roundId, b));
+  return keys.map((k) => ({ k, at: taggedHash(TAG.remainder, concat(roundId, k)) })).sort(({ at: x }, { at: y }) => {
     for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i];
     return 0;
-  });
+  }).map(({ k }) => k);
 }
 
 function concat(a, b) {

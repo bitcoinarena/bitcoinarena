@@ -26,6 +26,10 @@ test('on a running seat: /gateway-claim, /liquidity-claim, /liquidity-seating, /
     // its own owner page asks quietly (the 2026.1.9.11 install test: a 404 in the console at every load): none is a 200 null; a claim as before
     assert.deepEqual(await get('/gateway-claim?quiet=1'), [200, 'application/json', null]);
     assert.deepEqual(await get('/liquidity-claim?quiet=1'), [200, 'application/json', liq]);
+    // a file caught half written: not "I am no provider"
+    writeFileSync(join(dir, 'liq.json'), '{"node":'); const half = await get('/liquidity-claim'); assert.deepEqual([half[0], half[2].ok], [503, false]); writeFileSync(join(dir, 'liq.json'), JSON.stringify(liq));
+    // the claims a guardian holds for an epoch's list (#6983): none on this seat, whatever is asked
+    for (const e of ['1165', '', 'x', '-1']) assert.deepEqual(await get(`/liquidity-claim?held=${e}`), [200, 'application/json', { claims: [] }]);
     // the pages' icon (the 2026.1.9.11 install test: a missing favicon.ico at every load)
     const ico = await fetch(base + '/favicon.ico');
     assert.deepEqual([ico.status, ico.headers.get('content-type')], [200, 'image/x-icon']);

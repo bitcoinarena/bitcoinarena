@@ -31,7 +31,7 @@ const base = (nodes) => ({
 
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { lobbyListingId } from '../../arena-protocol/src/lobby-listing.js';
-import { fromHex } from '../../arena-protocol/src/hash.js';
+import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { HOSTED } from './plugins/hosted.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 
@@ -50,6 +50,9 @@ test('#2790 a request signs nothing: the window is built in the background, all=
   const s = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, roundClock: () => clock, series });
   try {
     const at = `http://127.0.0.1:${s.port}`;
+    // the same rows as a question of its own, so it is built and not answered from the kept listing: with a game nobody has beside ours (a word the seat
+    // does not know makes no new question since kanban #6940)
+    let others = 0; const another = (q) => `${q}&games=${toHex(NEXTBLOCK_GAME_ID)},${String(++others).padStart(64, '0')}`;
     const ask = async (q) => { const t = performance.now(); const body = await (await fetch(`${at}/rounds${q}`)).json(); return { ms: performance.now() - t, body }; };
     const signs = () => s.listingSignatures();
     const built = () => (typeof s.listingWindowsBuilt === 'function' ? s.listingWindowsBuilt() : 0);
@@ -58,7 +61,7 @@ test('#2790 a request signs nothing: the window is built in the background, all=
     const held = signs();
     assert.ok(held >= lobby.body.rounds.length && held < 2000, `the first window signed ${held} rows - not a bounded set`);
     // all=1: what the window holds, nothing signed for it
-    const all = await ask('?all=1&probe=a');
+    const all = await ask(another('?all=1'));
     assert.equal(signs(), held, `all=1 signed ${signs() - held} rows while its asker waited`);
     assert.ok(all.body.rounds.length <= held, `all=1 listed ${all.body.rounds.length} rows, more than the window holds (${held})`);
     assert.ok(pageChecks(all.body));
@@ -71,7 +74,7 @@ test('#2790 a request signs nothing: the window is built in the background, all=
     clock = NOW + 45000;
     await delay(5100);   // past the 5 s a small listing is kept in real time (server.js /rounds)
     const before = signs();
-    const asks = [await ask('?next=8'), await ask('?ahead=900000'), await ask('?all=1&probe=b'), await ask('?next=1&ahead=50h')];
+    const asks = [await ask('?next=8'), await ask('?ahead=900000'), await ask(another('?all=1')), await ask('?next=1&ahead=50h')];
     assert.equal(signs(), before, `the first asks of the new window signed ${signs() - before} rows while their askers waited`);
     for (const a of asks) {
       assert.equal(BigInt(a.body.nowMs), BigInt(NOW) + 45000n, 'the new window does not carry its own time');
@@ -83,7 +86,7 @@ test('#2790 a request signs nothing: the window is built in the background, all=
     const own = s.round.playersOf.bind(s.round);
     s.round.playersOf = (rid) => (Buffer.from(rid).toString('hex') === pick.id ? { joined: 1, playing: 0 } : own(rid));
     const b1 = signs();
-    const now1 = await ask('?all=1&probe=c');
+    const now1 = await ask(another('?all=1'));
     assert.equal(signs(), b1, 'the changed row was signed while its asker waited');
     const row1 = now1.body.rounds.find((x) => x.id === pick.id);
     assert.equal(row1.sig, pick.sig, 'the changed row is listed with the signature it had');
@@ -91,7 +94,7 @@ test('#2790 a request signs nothing: the window is built in the background, all=
     for (let i = 0; i < 40 && signs() === b1; i++) await delay(100);
     assert.equal(signs(), b1 + 1, 'the background signed more than the changed row');
     await delay(5100);
-    const now2 = await ask('?all=1&probe=d');
+    const now2 = await ask(another('?all=1'));
     const row2 = now2.body.rounds.find((x) => x.id === pick.id);
     assert.equal(row2.joined, 1, 'the changed row still shows its old count');
     assert.notEqual(row2.sig, pick.sig);
@@ -109,8 +112,43 @@ test('#2790 a request signs nothing: the window is built in the background, all=
     await delay(3000);
     assert.equal(signs(), quiet, 'a quiet seat signs on');
     // and the next ask builds one and is answered from it
-    const back = await ask('?next=8&probe=e');
+    const back = await ask(another('?next=8'));
     assert.ok(back.body.rounds.length > 0 && pageChecks(back.body), 'the first ask after a quiet spell got no rows that check');
     console.log('  FACTS:', JSON.stringify({ held, all: all.body.rounds.length, grew, firstMs: Math.round(lobby.ms), newWindowMs: asks.map((a) => Math.round(a.ms)) }));
+  } finally { await s.close(); }
+});
+
+test('#7539 a round asked for that the window does not hold is listed by the next read, not one window later', async () => {
+  const first = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, now: () => NOW });
+  const nodes = [first.round.pubkey];
+  await first.close();
+  const k0 = seriesIndexAt(NETWORK_ID_REGTEST, NOW) - 1, series = [0, 1, 2, 3].map((j) => seriesTemplate(base(nodes), k0 + j));
+  let clock = NOW;
+  const s = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, roundClock: () => clock, series });
+  try {
+    let others = 0;
+    const ask = async (q) => (await fetch(`http://127.0.0.1:${s.port}/rounds${q}&games=${toHex(NEXTBLOCK_GAME_ID)},${String(++others).padStart(64, '0')}`)).json();
+    await ask('?next=1');   // the only ask of the first window: the second one holds these rows and no others
+    const b0 = s.listingWindowsBuilt();
+    clock = NOW + 31000;
+    for (let i = 0; i < 160 && s.listingWindowsBuilt() <= b0; i++) await delay(250);
+    clock = NOW + 45000; await delay(1500);
+    const b1 = s.listingWindowsBuilt(), n1 = s.listingSignatures();
+    const short = await ask('?ahead=900000');
+    assert.equal(s.listingSignatures(), n1, 'signed while the asker waited');
+    await delay(2500);
+    const full = await ask('?ahead=900000');
+    assert.equal(s.listingWindowsBuilt(), b1, 'this is still the same window');
+    assert.ok(short.rounds.length < full.rounds.length, `the next read lists no more: ${short.rounds.length}, then ${full.rounds.length}`);
+    assert.ok(pageChecks(full), 'a row signed since does not check the page\'s way');
+    // all rounds that start soon are there: a read of the next window, which was asked for all of them, brings no other of these minutes
+    const ids = new Set(full.rounds.map((x) => x.id));
+    clock = NOW + 76000; for (let i = 0; i < 160 && s.listingWindowsBuilt() <= b1; i++) await delay(250);
+    clock = NOW + 90000; await delay(1500);
+    const later = await ask('?ahead=840000');
+    assert.deepEqual(later.rounds.filter((x) => !ids.has(x.id)).map((x) => x.startTime), []);
+    // a deep ask does not grow the window
+    const n2 = s.listingSignatures(); await ask('?all=1'); await delay(2500);
+    const more = s.listingSignatures() - n2; assert.equal(more, 0, `all=1 made the window sign ${more} rows`);
   } finally { await s.close(); }
 });

@@ -142,6 +142,7 @@ test('#5530 a start reads no row of an unsigned round long past its committee ti
   const d = await serve(db, { plugins: HOSTED, port: 0, stakeLocks: slot.port, funded: () => true, chainFor: () => undefined,
     randomnessFor: () => undefined, claimKeyFor: () => new Uint8Array(33).fill(2) });
   try {
+    for (const stop = Date.now() + 20000; !handed.length && Date.now() < stop;) await new Promise((r) => setTimeout(r, 10));   // read once the seat listens (kanban #6008)
     assert.deepEqual(handed, [2]);
     const code = prepare(`EXPLAIN ${asked.sql}`).all(...asked.a).map((r) => r.opcode);
     assert.ok(code.indexOf('Function') >= 0 && code.indexOf('Function') < code.indexOf('SeekGE'), `the time is not read first: ${code.join(' ')}`);

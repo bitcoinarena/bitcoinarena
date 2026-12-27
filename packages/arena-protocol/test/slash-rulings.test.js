@@ -104,6 +104,12 @@ test('a proof naming a player the round has no entry for is refused, not silentl
   assert.match(said.why, /no entry for/);
 });
 
+test('#7322 two results about a player the round has no entry for stay payable: every paying entry is named, and a doubled result shows no loss', () => {
+  const said = affectedEntries({ offence: TWO_RESULTS, playerPubkey: b32(0xff), entries });
+  assert.deepEqual([said.ok, said.affected.map((e) => toHex(e.playerPubkey).slice(0, 2))], [true, ['a1', 'a2', 'a4']]);
+  assert.deepEqual(affectedEntries({ offence: TWO_RESULTS, playerPubkey: b32(0xff), entries: [] }), { ok: true, affected: [] });
+});
+
 test('one round with several slashed nodes: each bond pays the players its own proof names', () => {
   // Two proofs against two nodes in one round: a replay contradiction about Alice, and a bad table.
   // Nothing is pooled - each proof's affected[] is a function of its OWN offence.

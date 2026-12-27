@@ -27,6 +27,17 @@ const FINAL_RUNS_PER_SIGNER = 2;
 const SIGNED_RESULT_MAX = Math.max(SIGNED_RESULT_BYTES, RESULT_FRONT_BYTES + RESULT_SIGNATURE_BYTES);
 const SIGNED_RERUN_MAX = RERUN_HEAD_BYTES + RESULT_FRONT_BYTES + RERUN_SIGNATURE_BYTES;
 
+/** The longest signed record of a /audit-run row that is joined, in hex: four times the widest one written, so a later version's fields pass. */
+export const AUDIT_RUN_MAX_RECORD_HEX = 4 * 2 * Math.max(SIGNED_RESULT_MAX, SIGNED_RERUN_MAX, SIGNED_FINAL_SIG_BYTES);
+
+/** The most entries an auditor takes of one seat's /audit-run (round-auditor.js). */
+export const AUDIT_RUN_MAX_ENTRIES = 4096;
+// one row of /audit-run as server.js writes it, its strings left empty
+const auditRunRow = (committee) => {
+  const hexes = (n) => Array(n).fill('');
+  return JSON.stringify({ id: '', entry: '', results: hexes(committee), reruns: hexes(committee), finals: hexes(FINAL_RUNS_PER_SIGNER * committee) });
+};
+
 /** The slowest an honest seat is taken to send a bundle part, in bytes a second (8 Mbit/s): a read of a part may take its ceiling at this
  *  rate beyond the fixed wait every peer read has, so the widest honest part is read whole and a dripping seat is still left. */
 export const BUNDLE_MIN_RATE = 1048576;
@@ -57,11 +68,16 @@ export const entryReadBytes = () => 2 ** Math.ceil(Math.log2(entryMaxBytes()));
  * the auditor's to know before it reads, so both are at their maximum.
  */
 export function auditRunMaxBytes(committee) {
-  const hexes = (n) => Array(n).fill('');
-  const frame = JSON.stringify({ id: '', entry: '', results: hexes(committee), reruns: hexes(committee), finals: hexes(FINAL_RUNS_PER_SIGNER * committee) }).length;
-  const entry = frame + 2 * (32 + entryMaxBytes() + committee * (SIGNED_RESULT_MAX + SIGNED_RERUN_MAX + FINAL_RUNS_PER_SIGNER * SIGNED_FINAL_SIG_BYTES));
+  const entry = auditRunRow(committee).length + 2 * (32 + entryMaxBytes() + committee * (SIGNED_RESULT_MAX + SIGNED_RERUN_MAX + FINAL_RUNS_PER_SIGNER * SIGNED_FINAL_SIG_BYTES));
   return JSON.stringify({ round: '', entries: [] }).length + 2 * 32 + LOCK_SET_MAX_ENTRIES * entry + (LOCK_SET_MAX_ENTRIES - 1) + '\n'.length;
 }
+
+/**
+ * The most `[ { , :` outside its strings that a /audit-run answer is parsed with (kanban #7530): four times what AUDIT_RUN_MAX_ENTRIES widest
+ * rows and their commas hold, so a later version's fields pass. auditRunMaxBytes does not bound what JSON.parse costs, and on narrow rows this
+ * count binds before it: at 7 signers, past 16,383 full rows or 45,640 with empty lists.
+ */
+export const auditRunMaxStructural = (committee) => 4 * AUDIT_RUN_MAX_ENTRIES * (auditRunRow(committee).match(/[[{,:]/g).length + 1);
 
 /** GET /canonical: a signed mark at every mark tick, up to its vec's u16 count, and the stored batches at RUN_MAX_BATCH_BYTES, each framed by its u16 length. */
 export function canonicalMaxBytes(blockTicks) {

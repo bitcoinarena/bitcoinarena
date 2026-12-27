@@ -238,11 +238,19 @@ export function createAddressBook({ db, verify, nowMs = () => Date.now(), isCens
     store(clean);
     return { ok: true, kept: true };
   }
-  /** This node's own, for the address it names itself: the one kept when it names it, else a new one, signed now. */
-  function own({ node, endpoint, sign }) {
+  /**
+   * This node's own, for the address it names itself: the one kept when it names it, else a new one, signed now.
+   * OLDER THAN THIS NODE'S ADVERTISEMENT, SIGNED AGAIN (kanban #5970): endpointOf takes an announcement only when it is at least as new as
+   * the advertisement in force, so an advertisement update (a new protocol, a guardian endpoint on a private tunnel name) dated after the
+   * kept announcement put every reader back on the census endpoint, and the kept one, its endpoint unchanged, was never signed again.
+   * `advertMs` (ownAdvertMs of the census read for addresses; null when none is known - kept as before): a kept announcement dated before it
+   * is signed anew at now, once - not when the advertisement is dated ahead of this clock (a new one would lose as well).
+   */
+  function own({ node, endpoint, sign, advertMs = null }) {
     me = String(node).toLowerCase();
     const have = map.get(me);
-    if (have && have.endpoint === endpoint) return have;
+    const stale = have && Number.isFinite(advertMs) && have.atMs < advertMs && nowMs() >= advertMs;
+    if (have && have.endpoint === endpoint && !stale) return have;
     const a = signAddressAnnouncement({ node, endpoint, atMs: nowMs() }, sign);
     take(a, { self: true });   // this node's own, kept before its bond is in the census (kanban #1533)
     return a;
@@ -259,6 +267,23 @@ export function createAddressBook({ db, verify, nowMs = () => Date.now(), isCens
   // kanban #2856: the census advert's endpoint is held to the same rule - a node's bond may commit a loopback endpoint as well
   const okOrNull = (u) => (u && !peerEndpointRefusal(u, { localOk: localNow() }) ? u : null);
   return { take, own, prune, map: () => { prune(); return map; }, list, endpointOf: (entry) => okOrNull(endpointOf(entry, held)) };
+}
+
+/**
+ * THE DATE OF THIS NODE'S ADVERTISEMENT IN FORCE (kanban #5970): of census `entries`, the newest advert timestamp (ms) among those under
+ * `ownKey` whose body the node signed (census.js `nodeSigned`; an entry without the mark counts as signed - a stranger's own bond to the
+ * key is read by endpointOf as shadowing nothing, so it is not chased). null when the census names no such entry.
+ */
+export function ownAdvertMs(entries, ownKey) {
+  const own = String(ownKey || '').toLowerCase();
+  let most = null;
+  for (const e of entries || []) {
+    if (!e || !e.pubkey || !e.advert || e.advert.timestamp === undefined || e.nodeSigned === false) continue;
+    if ((typeof e.pubkey === 'string' ? e.pubkey : Buffer.from(e.pubkey).toString('hex')).toLowerCase() !== own) continue;
+    const t = Number(e.advert.timestamp);
+    if (Number.isFinite(t) && (most === null || t > most)) most = t;
+  }
+  return most;
 }
 
 /** Push this node's announcement to every census node's seat at the address it is found at; answers how many took it. */

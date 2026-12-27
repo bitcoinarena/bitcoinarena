@@ -11,7 +11,7 @@ import { stallBook } from '../src/stall-book.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { STALL_STAGE, signStallNote, verifyStallNote } from '../../arena-protocol/src/stall.js';
-import { hostingMissStands } from '../../arena-protocol/src/hosting-standing.js';
+import { hostingMissStands, checkHostingBundle, buildHostingBundle, hostingRoot, HOSTING_MISS_NOTES_MOST } from '../../arena-protocol/src/hosting-standing.js';
 import { contractFor } from './window-fixture.js';
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -62,4 +62,28 @@ test('#4407 five seats\' HOSTING notes of a round make the day\'s miss; four do 
   assert.equal(st.ok, true, st.why); assert.equal(st.day, day);
   // a note by a node not drawn for the round is not taken
   assert.match(book.take(signStallNote({ roundId: rid, stage: STALL_STAGE.HOSTING, silent: [keyOf(0x22)] }, keyOf(0x30), (d) => schnorr.sign(d, secretOf(0x30)))).why, /not drawn/);
+});
+
+test('#6473 a miss carries at most one note a seat, checked before any signature; a bundle with more than that is its sender\'s fault', () => {
+  const rid = new Uint8Array(32).fill(0x99), round = toHex(rid);
+  const note = toHex(signStallNote({ roundId: rid, stage: STALL_STAGE.HOSTING, silent: [keyOf(0x22)] }, keyOf(0x23), (d) => schnorr.sign(d, secretOf(0x23))));
+  let checks = 0;
+  const counting = (s, m, k) => { checks++; return verify(s, m, k); };
+  const roundOf = () => ({ seats: SEATS.map(hexOf), day: 7 });
+  const st = hostingMissStands(hexOf(0x22), { round, notes: Array(SEATS.length + 1).fill(note) }, { roundOf, verify: counting });
+  assert.equal(st.ok, false); assert.match(st.why, /8 notes, the round has 7 seats/); assert.equal(checks, 0);
+  // the bundle's own bound, at a checker that holds no such round: a padded miss, a miss of a node with standing, and padded proofs of a node without
+  const NID = new Uint8Array(32).fill(1), entries = SEATS.slice(0, 3).map((i) => ({ pubkey: keyOf(i), txid: new Uint8Array(32).fill(i), vout: 0, bondSats: 100000n }));
+  const bundle = buildHostingBundle({ networkId: NID, day: 7, anchor: 812, entries, held: [] });
+  const without = bundle.noStanding[0], miss = (n) => ({ round, notes: Array(n).fill(note) });
+  const check = (b) => checkHostingBundle(b, { networkId: NID, root: bundle.root, entries, verify: counting });
+  assert.equal(check(bundle).ok, true, check(bundle).why);
+  assert.equal(check({ ...bundle, misses: { [without]: miss(5) } }).ok, true, 'a miss of the honest size');
+  for (const bad of [{ misses: { [without]: miss(HOSTING_MISS_NOTES_MOST + 1) } }, { misses: { ['ab'.repeat(32)]: miss(1) } }, { misses: { [without]: { round, notes: ['00'.repeat(3000)] } } },
+    { proofs: { [without]: ['00'.repeat(3000)] } }]) {
+    const c = check({ ...bundle, ...bad });
+    assert.equal(c.ok, false); assert.equal(c.peer, true, c.why);
+  }
+  assert.equal(checks, 0, 'no signature was checked for any of them');
+  assert.equal(bundle.root, toHex(hostingRoot({ day: 7, anchor: 812, noStanding: bundle.noStanding })));
 });

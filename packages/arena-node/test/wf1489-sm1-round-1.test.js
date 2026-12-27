@@ -83,6 +83,9 @@ test('#1489-sm1-round-1 a seat that closes after the mark holder gave its hold u
     for (const d of [w.a, w.b]) await say(d.port, w.B2);
     await say(w.a.port, w.M2);                         // the last mark reaches A only; B holds every input
     await wait(300);
+    // at the round's end, as a seat closes by its own clock: before it no peer's stopped result counts (kanban #4880), so a close said earlier
+    // had A give its hold up before that instant and B, a moment after, not take A's result for an honest one
+    skipTo(Number(windowsOf(w.c).openMs) + 100);
     assert.equal(await say(w.a.port, `close ${toHex(w.rid)}`), 'closed');   // A closes first
     for (let t = Date.now(); Date.now() - t < 5000 && !(w.a.verifier.pendingSeen && w.a.verifier.pendingSeen.size); await wait(100));
     assert.ok(w.a.verifier.pendingSeen && w.a.verifier.pendingSeen.size, 'seat A never held its close for the final mark');

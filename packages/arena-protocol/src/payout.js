@@ -112,8 +112,8 @@ export function netStakeMsat(e) {
  */
 export function rankWeights(k) {
   if (k <= 0) return [];
-  const w = [];
-  for (let i = 1; i <= k; i++) w.push(3n ** BigInt(i - 1) * 4n ** BigInt(k - i));
+  const w = [4n ** BigInt(k - 1)];
+  while (w.length < k) w.push((w[w.length - 1] / 4n) * 3n);   // exact: w_i still holds 4^(k-i)
   return w;
 }
 

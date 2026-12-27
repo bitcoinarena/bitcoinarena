@@ -38,7 +38,7 @@ export const CFG = {
 
 /** The steps, in order: [name, script, env, timeout s]. */
 export const STEPS = [
-  ['rps-free', 'play-rps2.mjs', {}, 1500],
+  // kanban #5955 (owner 2026-12-19): no free Rock Paper Scissors - the day grid posts no free table, so there is no rps-free step
   ['rps-paid', 'play-rps2.mjs', { PAID: '1' }, 1500],
   // kanban #4901: no updown-free - Up/Down's day template posts only paid order-book rounds (none free listed), so it could never pass
   ['updown-paid', 'play-one.mjs', { GAMENAME: 'btc-updown-15m', TILE: 'Bitcoin Up or Down', CLICKS: '^\\s*(▲\\s*)?Up\\b', MAXMIN: '40', PAID: '1' }, 3000],

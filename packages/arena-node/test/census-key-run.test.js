@@ -913,3 +913,34 @@ test('#1188 a reorg that takes a reshare\'s record off leaves every old holder i
   console.log(`  FACTS #1188: old holders keeping their epoch-${EPOCH} shares once the record stood: ${keptBefore.filter(Boolean).length} of 4; after the reorg took it off: ${kept.filter(Boolean).length} of 4`);
   assert.deepEqual(kept, [true, true, true, true], 'every old holder can still sign for the key that stands');
 });
+
+/** Node 0 of five with its own worker: `fails(kind, call)` says whether that call of that job dies. Its passes every 10 s of its own clock, as a seat's. */
+async function failing(fails) {
+  const w = network(bonds(5)), n = w.nodes[0], said = [], calls = {}, at = [];
+  let t = 0;
+  n.build({ clock: () => t, log: (l) => said.push(l), work: async (job) => {
+    const call = (calls[job.kind] = (calls[job.kind] || 0) + 1);
+    if (job.kind === 'deal') at.push(t / 1000);
+    if (fails(job.kind, call)) throw new Error('the worker died');
+    return censusKeyWork(job);
+  } });
+  await n.scan.pass();
+  const passes = async (seconds) => { for (const end = t + seconds * 1000; t <= end; t += 10000) await n.run.pass(); };
+  return { n, w, said, calls, at, passes, rests: () => said.filter((l) => /tried again in|works again/.test(l)).map((l) => l.replace(/^.*the (\w+) job (failed \(the worker died\): )?/, '$1 ')) };
+}
+
+test('#6971 a job that always fails is not started each pass: its rest grows to 10 minutes, one line each time it grows, and the pass goes on', async () => {
+  const f = await failing((kind) => kind === 'deal');
+  await f.passes(3600);                                              // an hour of passes, none of them throws
+  assert.deepEqual(f.at, [0, 20, 60, 140, 300, 620, 1220, 1820, 2420, 3020]);
+  assert.deepEqual(f.rests(), [20, 40, 80, 160, 320, 600].map((s) => `deal tried again in ${s} s at the earliest`));
+  assert.equal(f.n.store.dealers(fromHex(f.n.run.status().run.runId)).length, 0);
+});
+
+test('#6971 a job that works again ends its rest, and it is said once', async () => {
+  const f = await failing((kind, call) => kind === 'deal' && call <= 2);
+  await f.passes(120);
+  assert.deepEqual(f.at, [0, 20, 60], 'the third try dealt, and a node deals once');
+  assert.deepEqual(f.rests(), ['deal tried again in 20 s at the earliest', 'deal tried again in 40 s at the earliest', 'deal works again']);
+  assert.equal(f.n.store.dealers(fromHex(f.n.run.status().run.runId)).length, 1);
+});

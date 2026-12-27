@@ -6,6 +6,8 @@
 // kept (at most SITE_COMPRESSED_KEPT_BYTES of compressed bytes). The bytes the browser hands the page are the file's own - the guard and the
 // login page hash those, so nothing about the check changes. Binary files that are compressed already (png, webp, brotli .unityweb) go as they are.
 // THE COMPRESSING NEVER ON THE SEAT'S THREAD (kanban #4784): made in zlib's thread pool behind the first ask, which is answered plain.
+// AND BEFORE ANYBODY ASKS (kanban #5986, measured on testnet4 seats 2026-12-23 after a restart: 18 game scripts of the day's grid, 16.7 MB plain where 4.4 MB
+// are packed - the first player at each seat got them plain): packAhead makes what players load now, one file at a time, soon after the start and for every new version.
 import { brotliCompress, gzip, constants } from 'node:zlib';
 import { readFile } from 'node:fs';
 
@@ -43,4 +45,31 @@ export function siteCompressed(abs, sha, enc, { read = readFile, done = () => {}
     else gzip(raw, { level: 9 }, fin);
   });
   return null;
+}
+
+/**
+ * Makes the packed copies of the files players load now, before they ask: `wanted()` yields { abs, sha, type, size } (null: none), read again every `everyMs` - a new grid's
+ * game or a new page is made too, and what is wanted stays kept. One file at a time, in zlib's thread pool; between two files the seat's loop has `gapMs`.
+ * @returns {{ stop: () => void, first: Promise<number> }} `first`: the files made in the first pass
+ */
+export function packAhead({ wanted, afterMs = 5000, everyMs = 60000, gapMs = 100, enc = 'br', read = readFile, log = () => {} }) {
+  let stopped = false, timer = null, said = '', tell; const first = new Promise((ok) => { tell = ok; });
+  const wait = (ms) => new Promise((ok) => { const t = setTimeout(ok, ms); if (t.unref) t.unref(); });
+  const pass = async () => {
+    let made = 0;
+    try {
+      for (const f of wanted()) {
+        if (stopped) return;
+        const e = f && siteEncodingOf(enc, f.type, f.size);
+        if (!e || siteCompressed(f.abs, f.sha, e, { read })) continue;
+        const k = `${f.sha}|${e}`; while (making.has(k) && !stopped) await wait(50);
+        if (kept.has(k)) made += 1;
+        await wait(gapMs);
+      }
+      if (made) log(`[site] ${made} file(s) players load now are packed ahead of the first ask`);
+    } catch (e) { const why = String((e && e.message) || e); if (why !== said) log(`[site] packing ahead stopped: ${why} - tried again`); said = why; }
+    tell(made); if (!stopped) { timer = setTimeout(pass, everyMs); if (timer.unref) timer.unref(); }
+  };
+  timer = setTimeout(pass, afterMs); if (timer.unref) timer.unref();
+  return { stop: () => { stopped = true; clearTimeout(timer); }, first };
 }

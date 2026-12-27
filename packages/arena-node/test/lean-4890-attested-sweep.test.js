@@ -31,7 +31,7 @@ test('the sweep reads each open round once, whatever their number; a round no lo
 
 // THE SWEEP'S LIST (attested-rounds.js): the store and the sweep are the seat's own; what a settlement answers is the test's.
 const id = (n, kind = 0) => { const b = new Uint8Array(32); b[0] = kind; new DataView(b.buffer).setUint32(28, n); return b; };
-const attest = (round, n, body = n) => round.putOutcomeAttestation({ bodyId: id(body, 1), roundId: id(n), outcome: 0, observedAtMs: 1, bytes: new Uint8Array(9), receivedMs: 1 });
+const attest = (round, n, body = n) => round.putOutcomeAttestation({ bodyId: id(body, 1), roundId: id(n), outcome: 0, observedAtMs: 1, bytes: new Uint8Array(9), receivedMs: 1, takenMs: 1 });
 const gameOutcome = (round, n, outcome) => round.putGameOutcome({ roundId: id(n), resultId: id(n, 2), sourceRoundId: id(n, 3), outcome, result: new Uint8Array(9), sigs: [], source: new Uint8Array(9), observedMs: 1, receivedMs: 1 });
 /** Counts the rows read through `db` while `on` is set. */
 function countingRows(db) {

@@ -57,6 +57,14 @@ export function dutyFeeRates(env = {}) {
 export const DUTY_APPS = Object.freeze(['updown', 'rps', 'nextblock']);
 /** How many seats must have answered their rounds before an emergency grid is posted on what they say (fewer known: all of them). */
 export const DUTY_MIN_SEATS = 3;
+/** The seats' rounds are read again this often. */
+const SEAT_ROUNDS_KEPT_MS = 10 * 60000;
+/** kanban #6654: an answer older than this is asked for again before an emergency grid is posted on it. */
+const READ_AGAIN_AFTER_MS = 60000;
+/** kanban #6654: a posting is judged not drawn only by an answer asked this long after its beacon was first seen deep enough: the seats draw it then. */
+const DRAW_SEEN_MS = 10 * 60000;
+/** kanban #6654: after a posting that failed, each rank tries in its own turn of this length, so many turns in a row - not every node in the minute it works again. */
+const TURN_MS = 3 * 60000, TURNS_MOST = 12;
 /** A publication sent again (our bitcoind, the public chain) or re-announced at most this often per tx (kanban #1126). */
 export const DUTY_RESEND_EVERY_MS = 10 * 60000;
 /** A fee raise re-announced to the seats at most this many times while a seat does not take it; parents walked this deep. */
@@ -187,28 +195,35 @@ export function createGridBase({ chainCall, prepare = null, censusEntriesAt, con
     if (!got.ok) got = agreementOf(hash, await seatChains(true));   // asked again once: the seats move
     return got;
   };
+  // `without` (kanban #6066): game ids the grid's own census does not list - the next older version is taken instead
+  // A CENSUS THIS NODE CANNOT JUDGE IS NO GRID (kanban #6964, measured 2026-12-23 04:01Z: the hosting root that governed census 167816 was not judged yet,
+  // the built-in version stood in and the day went out at protocol 27 with 42 in force - no seat takes it): nothing is posted, the next pass asks again.
+  // `unjudged` marks it from the census reader (duty-poster.js censusFor) up to the duty, which says it (state().unjudged)
+  const notJudged = (why) => ({ ok: false, unjudged: true, why: `the census is not judged here yet, nothing posted, asked again: ${why}` });
   // `gameId` (kanban #7678): the version of the day's own grid, which its emergency grid is built at. Only when that version cannot be posted on this
   // census (no longer listed), or it failed the day already (`gameFailed`: why), is it the newest, `versionWhy` saying so - a census or a catalog not
   // read raises nothing. That newest one (owner 2026-12-26) is a version the seats list - no pin, no built-in stands in - and none above the version the operator names for the day (pinnedFor)
-  async function newestFields(game, { censusHeight, slot, gameId = null, gameFailed = null }) {
+  async function newestFields(game, { censusHeight, slot, gameId = null, gameFailed = null, without = [] }) {
     let cat = null, entries = null, why = '';
     try { cat = await seatCatalog(); } catch { cat = null; }
-    try { entries = await censusEntriesAt(censusHeight, game); } catch (e) { why = e.message; }
+    if (cat && without.length) cat = new Map([...cat].filter(([id]) => !without.includes(String(id).toLowerCase())));
+    try { entries = await censusEntriesAt(censusHeight, game); } catch (e) { if (e && e.unjudged) return notJudged(e.message); why = e.message; }
     if (!entries && !why) why = `no census at ${censusHeight}`;
     const contract = await contractAt(game, censusHeight);
     let cap = null;
-    const capital = async () => { if (!cap) { cap = { ok: true }; if (typeof capitalAt === 'function') { try { cap = await capitalAt(game, censusHeight); } catch (e) { cap = { ok: false, why: e.message }; } } } return cap; };
+    const capital = async () => { if (!cap) { cap = { ok: true }; if (typeof capitalAt === 'function') { try { cap = await capitalAt(game, censusHeight); } catch (e) { cap = e && e.unjudged ? notJudged(e.message) : { ok: false, why: e.message }; } } } return cap; };
     const read = { slot, entries, why, contract, capital };
     if (!gameId) return fieldsFrom(game, { ...read, cat });
     if (!cat || !cat.size || !entries) return { ok: false, why: !cat || !cat.size ? 'no seat answered GET /games' : why };
     const g = cat.get(gameId);
     const own = gameFailed ? { ok: false, why: gameFailed } : g ? await fieldsFrom(game, { ...read, cat: new Map([[gameId, g]]), listedOnly: true }) : { ok: false, why: 'no seat lists it' };
-    if (own.ok) return own;
+    if (own.ok || own.unjudged) return own;
     const ownWhy = `the day's own ${g ? g.version : '(no number known)'} (${gameId.slice(0, 16)}) cannot be posted (${own.why})`;
     const pin = pinnedFor(game, slot), pinId = pin && pin.gameId ? toHex(pin.gameId) : null, bar = pinId ? cat.get(pinId) : null;
     if (pinId && !bar) return { ok: false, why: `${ownWhy}, and no seat lists the version the operator names (${pinId.slice(0, 16)}): which versions are above it is not known` };
     const newest = await fieldsFrom(game, { ...read, cat: bar ? new Map([...cat].filter(([, x]) => x.version <= bar.version)) : cat, listedOnly: true });
     const upTo = bar ? ` up to ${bar.version}, which the operator names` : '';
+    if (newest.unjudged) return newest;
     return newest.ok ? { ...newest, versionWhy: `version ${newest.version}, the newest${upTo}: ${ownWhy}` } : { ok: false, why: `${ownWhy}, nor any listed version${upTo}: ${newest.why}` };
   }
   // the fields of the newest version of `cat` that can be posted on this census; `listedOnly`: no pin and no built-in stands in for them
@@ -222,15 +237,18 @@ export function createGridBase({ chainCall, prepare = null, censusEntriesAt, con
     if (cat && cat.size && entries) {
       const tp = guard.pickTemplateVersion({ name, dev, catalog: cat, entries, contract, shapeIndex: fam ? fam.shapeIndex : 0 });
       const cap = tp.ok ? await capital() : null;
+      if (cap && cap.unjudged) return cap;
       if (tp.ok && cap && cap.ok) {
         const f = guard.templateFieldsOf(tp.pick, tp.shape, { preferCore: cores[game] || '', h2h: rpsBase, fromHex });
         const st = guard.templateStakes(tp.shape, { entries, networkId: contract && contract.networkId });
         if (st.skipped.length) say({ dutyVersion: 'STAKES SKIPPED', game, version: tp.pick.version, skipped: st.skipped });
         if (!f.ok) return { ok: false, why: f.why };
-        if (!st.stakesSat.length) return { ok: false, why: `${name} ${tp.pick.version}: every stake of its duty shape is over this census's bracket (${st.skipped.map((x) => x.why).join('; ')})` };
+        const stakesSat = guard.offeredStakes(name, st.stakesSat);   // kanban #5955
+        if (!stakesSat.length && st.stakesSat.length) return { ok: false, why: `${name} ${tp.pick.version}: its duty shape leaves no stake but the free one, which is not posted${st.skipped.length ? ` (${st.skipped.map((x) => x.why).join('; ')})` : ''}` };
+        if (!stakesSat.length) return { ok: false, why: `${name} ${tp.pick.version}: every stake of its duty shape is over this census's bracket (${st.skipped.map((x) => x.why).join('; ')})` };
         return { ok: true, fields: f.fields, configs: f.configs || null, periodMs: f.periodMs, marketTerms: f.marketTerms, version: tp.pick.version, id: tp.pick.id,
           hosts: `${tp.have}/${tp.need}`, requiredProtocol: f.requiredProtocol, protocolMost: f.protocolMost ?? null, minScoreAtLeast: f.minScoreAtLeast, runTicksMax: f.runTicksMax,
-          template: { ...guard.templateShapeOf(tp.shape, fam && fam.dayMs ? { dayMs: fam.dayMs } : {}), stakesSat: st.stakesSat, skipped: st.skipped } };
+          template: { ...guard.templateShapeOf(tp.shape, fam && fam.dayMs ? { dayMs: fam.dayMs } : {}), stakesSat, skipped: st.skipped } };
       }
       notTemplate = tp.ok ? `protocol 40 not written: ${cap ? cap.why : 'not read'}` : tp.why;
       if (tp.ok || !tp.none) say({ dutyVersion: 'TEMPLATE NOT POSTED', game, why: notTemplate });
@@ -258,14 +276,14 @@ export function createGridBase({ chainCall, prepare = null, censusEntriesAt, con
     const id = use.gameId ? toHex(use.gameId) : null;
     return { ok: true, fields: use.fields, periodMs: use.periodMs, marketTerms: use.marketTerms, version: id && cat && cat.get(id) ? cat.get(id).version : null, id, fallback: true };
   }
-  async function gridBase(game, slot = daySlotOf(now()), { depth = censusDepth, gameId = null, gameFailed = null } = {}) {
+  async function gridBase(game, slot = daySlotOf(now()), { depth = censusDepth, gameId = null, gameFailed = null, without = [] } = {}) {
     const tip = Number(await chainCall('getblockcount', []));
     const censusHeight = tip - depth;
     if (prepare) await prepare(censusHeight);
     const censusHash = String(await chainCall('getblockhash', [censusHeight]));
     const agreed = await censusAgreed(censusHash);
     if (!agreed.ok) return { ok: false, why: `census ${censusHeight} (${censusHash.slice(0, 16)}): ${agreed.why}` };
-    const v = await newestFields(game, { censusHeight, slot, gameId, gameFailed });
+    const v = await newestFields(game, { censusHeight, slot, gameId, gameFailed, without });
     if (!v.ok) return v;
     say({ dutyVersion: v.fallback ? 'fallback' : v.template ? 'template' : 'newest', game, version: v.version, ...(gameId ? { dayGame: gameId.slice(0, 16) } : {}), ...(v.versionWhy ? { versionWhy: v.versionWhy } : {}), ...(v.template ? { stakesSat: v.template.stakesSat.map(String), perDay: v.template.perDay } : {}), gameId: v.id ? v.id.slice(0, 16) : null, hosts: v.hosts, censusHeight, seatsOnChain: `${agreed.agree}/${agreed.of}` });
     return { ...v, censusHeight, censusHash, seatsOnChain: `${agreed.agree}/${agreed.of}`, donationSetId: await donationSetAt(censusHeight) };
@@ -347,7 +365,7 @@ export function createDayDuty(o) {
   const fileOf = (slot) => join(dir, `${item}-${slot}.json`);
   const censusAt = new Map();
   let busy = false, lastSaid = '';
-  const seen = { slot: null, anchor: null, order: [], rank: -1, posted: false, due: false, markers: [], days: {}, error: null, mine: [], wouldPost: [], lookedAtMs: null };
+  const seen = { slot: null, anchor: null, order: [], rank: -1, posted: false, due: false, markers: [], days: {}, error: null, mine: [], wouldPost: [], unjudged: [], lookedAtMs: null };
   const fail = (why) => { seen.error = { atMs: now(), why: String(why).slice(0, 400) }; };
   // THE POSTINGS KEPT FOR A DAY SLOT, from one read of the folder (kanban #5105): `kept` the day's own (<item>-<slot>.json) and its emergency grids
   // (<item>-<slot>-e<n>.json); `dead` a day round's dead primaries, set aside when it is posted again (kanban #4900 Q2): <item>-<slot>-dead<n>.json -
@@ -454,12 +472,31 @@ export function createDayDuty(o) {
   /** ONE GRID FOR THE DAY SLOT `slot` POSTS: the whole next day at the day's timeline - or, `emergency` given, a grid of the rest of it. */
   // `late` (kanban #4911): a testnet4 late day's plan (duty-guard.js lateDayPlan) - one day round from its start to the day's end, under the
   // day's LATE marker (<item>-late: it is not the day's primary - the day's own posting and its dead-primary repost are left as they are)
-  const publish = async (slot, emergency = null, late = null) => {
+  // `unlisted` (kanban #6066): the versions this day's own census was found not to list, newest first
+  // THE DAYS THIS DUTY COULD NOT POST FOR WANT OF A JUDGED CENSUS OR VERSION IN FORCE (kanban #6964): per target slot, since when and why. It stands until
+  // the day has a grid, whoever posted it (duty-poster.js unjudgedSaid says which of them GET /duty names, the watcher's alert). Only for a day without
+  // one: not a backup's posting, not an upgrade grid beside rounds that run
+  const unjudged = new Map();
+  const noteUnjudged = (slot, why) => {
+    const nowMs = now(), was = unjudged.get(slot), day = targetDay(slot);
+    unjudged.set(slot, { slot, targetMs: day.startMs, endMs: day.endMs, sinceMs: was ? was.sinceMs : nowMs, atMs: nowMs, why: String(why).slice(0, 300) });
+    seen.unjudged = [...unjudged.values()];
+  };
+  const judged = (slot) => { if (unjudged.delete(slot)) seen.unjudged = [...unjudged.values()]; };
+  const publish = async (slot, emergency = null, late = null, unlisted = []) => {
+    try { const k = await publishOnce(slot, emergency, late, unlisted); judged(slot); return k; }
+    catch (e) { if (e && e.unjudged && !backup && !(emergency && emergency.upgradeIds)) noteUnjudged(slot, e.message); throw e; }
+  };
+  const publishOnce = async (slot, emergency, late, unlisted) => {
     const postFeds = await fedsNow();
     if (!postFeds.length) throw new Error('no federation to post the day in');
     const { startMs, endMs } = targetDay(slot);
-    const base = await gridBase(game, slot, { ...(backup ? { depth: DUTY_BACKUP_CENSUS_DEPTH } : {}), ...(emergency && emergency.gameId ? { gameId: emergency.gameId, gameFailed: (emergency.failed.get(emergency.gameId) || {}).why || null } : {}) });
-    if (!base.ok) throw new Error(`nothing published: ${base.why}`);
+    const ask = { ...(backup ? { depth: DUTY_BACKUP_CENSUS_DEPTH } : {}), ...(emergency && emergency.gameId ? { gameId: emergency.gameId, gameFailed: (emergency.failed.get(emergency.gameId) || {}).why || null } : {}) };
+    let base = await gridBase(game, slot, unlisted.length ? { ...ask, without: unlisted } : ask);
+    // NO OLDER VERSION TO POST INSTEAD: the newest goes out although no page takes a stake on it - a day keeps its rounds (owner 2026-12-16)
+    const older = unlisted.length > 0 && base.ok && !!base.id && !unlisted.includes(String(base.id).toLowerCase());
+    if (unlisted.length && !older) base = await gridBase(game, slot, ask);
+    if (!base.ok) throw Object.assign(new Error(`nothing published: ${base.why}`), base.unjudged ? { unjudged: true } : {});
     // A SPENT VERSION IS NOT PAID FOR AGAIN (kanban #7678, `failed` in watch); an upgrade day's grids are counted by upgradeTries
     const spent = emergency && emergency.failed ? emergency.failed.get(String(base.id || '').toLowerCase()) : null;
     if (spent && (spent.refused || spent.times >= guard.DUTY_VERSION_TRIES)) throw new Error(`no further emergency grid of the day: version ${base.version ?? '?'} (${String(base.id).slice(0, 16)}), the newest that can be posted, failed it already (${spent.refused ? 'refused' : `${spent.times} times`}): ${spent.why}`);
@@ -467,6 +504,12 @@ export function createDayDuty(o) {
     const upgrade = !!(emergency && emergency.upgradeIds);
     if (upgrade && !emergency.upgradeIds.has(String(base.id || '').toLowerCase()))
       throw new Error(`no upgrade grid: the newest version this census draws is ${base.version ?? '?'} (${String(base.id || '-').slice(0, 16)}), not the newest listed`);
+    // NO SECOND GRID OF A VERSION THAT RUNS (kanban #6654): the day's own version dead, and the one that would stand in for it is drawn already - the grid
+    // would be one more of it, up to three a day. A named upgrade is of the newest version and is not asked this
+    if (emergency && !upgrade && base.id) {
+      const l = await seatRounds(), d = await drawOf([base.id], leftOf({ startMs, endMs }, l), l);
+      if (runsBy(d)) throw Object.assign(new Error(`the version the census draws (${base.version ?? '?'}) runs: rounds of it drawn on ${d.drawn} of ${d.of} seats`), { runs: true });
+    }
     // A TEMPLATE'S SHAPE (kanban #3970): its round, its entry, how many a day; else the legacy app's
     const tpl = base.template || null;
     if (late && !(tpl && tpl.kind === DUTY_KIND.DAY)) throw new Error(`no late day: ${appName}'s newest listed version names no day shape`);
@@ -499,7 +542,7 @@ export function createDayDuty(o) {
     const dayRound = !!tpl && tpl.kind === DUTY_KIND.DAY;
     const tableFields = dayRound ? tpl.stakesSat.map((k) => ({ donationSetId: base.donationSetId, federationId: fromHex(postFeds[0]), stakeMsat: BigInt(k) * 1000n }))
       : tpl ? tpl.stakesSat.flatMap((k) => per({ stakeMsat: BigInt(k) * 1000n })) : game === 'rps' ? [...per({}), ...per({})] : per({});
-    const kind = { ...creator, ...(upgrade ? { upgrade: true } : {}), fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
+    const kind = { ...creator, ...(upgrade ? { upgrade: true } : {}), ...(unlisted.length && !older ? { postUnlisted: true } : {}), fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
       base, ...(game === 'updown' || (tpl && base.marketTerms) ? { stakeExpiryFor: (t) => { const n = marketExpiryBlocks(t, base.marketTerms); if (!n.ok) throw new Error(n.why); return n.blocks; } } : {}) };
     const gridAsk = (withHosting) => openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker, ...(withHosting && hostingOut ? [hostingOut] : [])], waitBeacon: false,
       slots: times.slots, windowMs: BigInt(shape.periodMs), entryAfterStartMs: BigInt(shape.entryAfterStartMs), firstCloseMs: BigInt(times.firstStartMs + shape.entryAfterStartMs) });
@@ -512,7 +555,13 @@ export function createDayDuty(o) {
     }
     if (got.dry) { say({ dutyDay: 'grid dry', item, slot, emergency: !!plan, version: base.version, accepted: got.accepted, reject: got.reject, rounds: got.rounds, bytes: got.bytes, feeSat: got.feeSat,
       series: (got.series || []).length, firstStart: got.firstStart, lastClose: got.lastClose, committeeTime: got.committeeTime }); return null; }
-    if (!got.ok) throw new Error(got.why || 'the grid was not published');
+    // ITS OWN CENSUS DOES NOT LIST THAT VERSION (kanban #6066, the state of 2026-12-21: 6 of 7 nodes at 42 named v14, no page took a stake, and v12 was
+    // listed): nothing was sent; the day is built again with the next older version. Each version is asked once, so this ends
+    if (!got.ok && got.unlisted && !upgrade && !unlisted.includes(got.unlisted)) {
+      say({ dutyDay: 'NOT LISTED, OLDER VERSION ASKED', item, slot, version: base.version, why: got.why });
+      return publish(slot, emergency, late, [...unlisted, got.unlisted]);
+    }
+    if (!got.ok) throw Object.assign(new Error(got.why || 'the grid was not published'), got.unjudged ? { unjudged: true } : {});
     const n = plan || late ? keptOf(slot).filter((k) => k.emergency).length + 1 : 0;
     // the dead primary this one posts again (kanban #4900 Q2): moved aside, kept as this node's own - after the new record is written (kanban #5105)
     const replacing = !plan && !late && existsSync(fileOf(slot));
@@ -597,8 +646,9 @@ export function createDayDuty(o) {
       say({ dutyDay: 'posted', item, slot: k.slot, emergency: !!k.emergency, seats: posted.map((p) => `${p.took}/${p.of}`), refused: posted.flatMap((p) => p.refused || []).slice(0, 3) });
     }
   };
-  // THE SEATS' ROUNDS (GET /rounds?next=1&ahead=50h), read again every 10 min
-  const seatRounds = keptFor(10 * 60000, async () => Promise.all((await chain.seatUrls()).slice(0, drawSeats)
+  // THE SEATS' ROUNDS (GET /rounds?next=1&ahead=50h), read again every 10 min. `askedMs` / `readMs`: when it was asked and when the last seat had
+  // answered (kanban #6654: what a kept answer says is true of the time it was asked)
+  const readRounds = async () => Promise.all((await chain.seatUrls()).slice(0, drawSeats)
     .map(async (u) => {
       // BOUNDED (kanban #2018, #2052, the #1540/#1723 read of /games left open here): r.json() held a census seat's whole answer - 110 MB
       // measured, 3,000,001 rounds parsed, the poster's heap +228 MB on every look() - so it is read up to PEER_ROUNDS_BYTES and at most
@@ -609,25 +659,42 @@ export function createDayDuty(o) {
         const got = await jsonUpTo(r, PEER_ROUNDS_BYTES);
         return got && Array.isArray(got.rounds) && got.rounds.length > PEER_ROUNDS_ROWS ? { ...got, rounds: got.rounds.slice(0, PEER_ROUNDS_ROWS) } : got;
       } catch { return null; }
-    })), now,
-    (l) => !l.some(Boolean));
+    }));
+  // A SECOND LOOK (`fresh`) THAT FEW SEATS ANSWER - under DUTY_MIN_SEATS, or under half of those that answered before - is given back marked `thin` and does not
+  // take the place of the answer kept
+  const answeredIn = (l) => l.filter(Boolean).length, leastOf = (l) => Math.min(DUTY_MIN_SEATS, Math.max(1, l.length));
+  let roundsKept = null;
+  const seatRounds = async (fresh = false) => {
+    const had = roundsKept && answeredIn(roundsKept) && now() - roundsKept.readMs <= SEAT_ROUNDS_KEPT_MS ? roundsKept : null;
+    if (had && !fresh) return had;
+    const askedMs = now(), l = await readRounds();
+    Object.assign(l, { askedMs, readMs: now(), thin: !!had && (answeredIn(l) < leastOf(l) || answeredIn(l) * 2 < answeredIn(had)) });
+    if (!l.thin) roundsKept = l;
+    return l;
+  };
   // HOW MANY SEATS ANSWERED THEIR ROUNDS: an emergency grid is posted only on the word of DUTY_MIN_SEATS of them (#702, seat 4's first pass)
-  const seatsAnswered = async () => { const l = await seatRounds(); return { answered: l.filter(Boolean).length, asked: l.length }; };
+  const seatsAnswered = async () => { const l = await seatRounds(); return { answered: answeredIn(l), asked: l.length }; };
   // A DAY'S OWN GRID NAMES ITS VERSION (2026-12-26, kanban #7678; before: ONLY THE NEWEST VERSION COUNTS, 2026-10-26): a day whose grid the seats draw is
   // covered, whatever newer version is listed, and an emergency grid of it is built at that grid's version (guard.dayGrid). On 12-25 a version listed
   // during the day made every seat's duty read the running grid as "drawn on 0 of 0 seats" and post a second grid of the newer one beside it. The
   // newest version is posted for a day nothing was posted for, by the next day's grid, and on an upgrade day the operator names (#5131)
+  const versionsListed = async () => [...((await seatCatalog().catch(() => null)) || new Map()).values()].filter((g) => g.name === appName && (!devOf[game] || g.dev === devOf[game]));
   const familyIds = async () => {
-    const all = [...((await seatCatalog().catch(() => null)) || new Map()).values()].filter((g) => g.name === appName && (!devOf[game] || g.dev === devOf[game]));
+    const all = await versionsListed();
     const top = Math.max(0, ...all.map((g) => g.version || 0));
     return new Set(all.filter((g) => (g.version || 0) === top).map((g) => g.id));
   };
-  // the draw of the most drawn game of `ids`
-  const drawOf = async (ids, fromMs, toMs) => {
+  // WHAT IS LEFT OF THE DAY, AS OF WHEN THE SEATS WERE ASKED (kanban #6654). A seat lists the next round or two of a series, and its answer is kept 10 min:
+  // measured against the clock of the pass, a grid of a round a minute read "drawn on 0 of 0 seats" a minute after every read (testnet4 2026-12-22: 161 changes in
+  // 14 h), and seats posted emergency grids beside days that ran. A round counts if it was still to start, or open for entry, when the answer was asked
+  const leftOf = (day, l) => ({ fromMs: day.startMs, toMs: day.endMs, openAtMs: l.askedMs });
+  // the draw of the most drawn game of `ids` in the seats' answer `l`
+  const drawOf = async (ids, window, l) => {
     let best = { drawn: 0, undrawn: 0, of: 0, why: '' };
-    for (const id of ids) { const d = guard.drawCount(await seatRounds(), { gameId: id, fromMs, toMs, nowMs: now() }); if (d.drawn > best.drawn || (!best.of && d.of)) best = d; }
+    for (const id of ids) { const d = guard.drawCount(l, { gameId: id, ...window, nowMs: now() }); if (d.drawn > best.drawn || (!best.of && d.of)) best = d; }
     return best;
   };
+  const runsBy = (d) => d.of > 0 && d.drawn * 2 > d.of;
   /**
    * A FEE RAISE ASKED AND NOT WRITTEN BACK (a crash between bumpfee and the file, kanban #1168): what the wallet says replaced the old txid is
    * the posting's now - ASKED -> DONE; nothing replaced it: the raise never went out - ASKED -> NONE. Run before anything reads the posting.
@@ -693,12 +760,18 @@ export function createDayDuty(o) {
     const cut = { firstHeight: Math.max(view.firstHeight, idx.tip - 299), blocks: view.blocks.slice(-300) };
     const beaconAt = beaconBlockIn({ committeeTimeMs: BigInt(committeeMs) }, cut);
     const deep = beaconAt !== null && pubHeight !== null && pubHeight < beaconAt && idx.tip - beaconAt + 1 >= guard.DUTY_BEACON_DEPTH;
-    const draw = !deep ? null : k.gameId ? guard.drawCount(await seatRounds(), { gameId: k.gameId, fromMs: Number(k.firstStartMs ?? day.startMs), toMs: day.endMs, nowMs: now() })
-      : await drawOf(await allFamilyIds(), day.startMs, day.endMs);
+    // kept with the posting: a duty started again does not wait for the seats' next answer anew (kanban #7678)
+    if (!deep) delete k.deepSinceMs; else if (!Number.isFinite(k.deepSinceMs)) { k.deepSinceMs = nowMs; keep(k); }
+    const seatsSay = !deep ? null : await seatRounds();
+    const draw = !deep ? null : k.gameId ? guard.drawCount(seatsSay, { gameId: k.gameId, fromMs: Number(k.firstStartMs ?? day.startMs), toMs: day.endMs, nowMs: now() })
+      : await drawOf(await allFamilyIds(), { fromMs: day.startMs, toMs: day.endMs }, seatsSay);
     // CONFLICTED (a fee raise elsewhere replaced the coin under it, 10-26 d2a9c0c7 / 094e6875): the wallet's confirmations < 0
     let conflicted = false;
     if (pubHeight === null) { try { conflicted = Number((await walletRpc('gettransaction', [k.txid])).confirmations) < 0; } catch { conflicted = false; } }
-    const v = guard.postingVerdict({ conflicted, censusOnChain, seatsAgree, pubHeight, beaconAt, tip: idx.tip, draw, postedAtMs: k.firstPostedAtMs ?? k.postedAtMs ?? null, nowMs });
+    let v = guard.postingVerdict({ conflicted, censusOnChain, seatsAgree, pubHeight, beaconAt, tip: idx.tip, draw, postedAtMs: k.firstPostedAtMs ?? k.postedAtMs ?? null, nowMs });
+    // NOT DEAD ON AN ANSWER FROM BEFORE ITS DRAW (kanban #6654): the seats list a grid's rounds before its beacon is deep, undrawn, and that answer is kept 10 min
+    if (v.state === 'dead' && v.stage === 'draw' && seatsSay.askedMs < k.deepSinceMs + DRAW_SEEN_MS)
+      v = { state: 'pending', stage: 'seats', why: `its beacon is deep since ${new Date(k.deepSinceMs).toISOString()}: the seats are asked again (${v.why})` };
     // STILL UNCONFIRMED DUTY_BUMP_WITHIN_MS (3 h) BEFORE ITS COMMITTEE TIME: its fee raised to maxFeeRate, once (it is replaceable)
     let changed = !k.verdict || k.verdict.state !== v.state || k.verdict.stage !== v.stage;
     if (v.stage === 'unconfirmed' && bumpOf(k) === BUMP.NONE && mtpMs >= committeeMs - guard.DUTY_BUMP_WITHIN_MS && !dry) {
@@ -854,8 +927,10 @@ export function createDayDuty(o) {
   // THE DAY'S STATE AND ITS EMERGENCY GRID (kanban #689 c, e): today's day and tomorrow's, every look - a status line when it changes (and
   // every 30 min), the status file tools/duty-status.mjs reads, and an emergency grid of what is left of a day that is dead or not drawable
   // in time. Machines stagger: this one waits its capped duty rank x 20 min after the grid fell due.
-  const saidStatus = new Map(), dueSince = new Map(), readingSince = new Map(), notPosted = new Map();
-  const watch = async (view, idx, markers, rank, ready) => {
+  const saidStatus = new Map(), dueSince = new Map(), readAgain = new Map(), runsTill = new Map(), failedOnce = new Set(), readingSince = new Map(), notPosted = new Map();
+  const turnOf = (rank, t) => { const n = Math.min(TURNS_MOST, Math.max(1, ((seen.orders[seen.slot] || {}).order || []).length)); return Math.floor(t / TURN_MS) % n === rank % n && t % TURN_MS < TURN_MS - 60000; };
+  // `markersNow`: the markers of the chain and the mempool, read again
+  const watch = async (view, idx, markers, rank, ready, markersNow) => {
     const nowMs = now();
     const headers = view.blocks.map((b) => b.header);
     const mtpMs = (medianTimePast(headers, view.firstHeight, idx.tip) || 0) * 1000;
@@ -878,7 +953,7 @@ export function createDayDuty(o) {
       // grid is of the newest one; a version is spent - not paid for again that day - when the seats refuse its grid, or did not draw or list two emergency
       // grids of it (the first may have failed for a passing reason). Before, a dead grid was simply replaced, by the same version at every pass (30 paid
       // grids in 30 min). Kept with the posting, so a restart knows it. Another node's refused grid says something of its series, not of the version
-      const failed = new Map(), failedOnce = (gameId, { refused, why }) => { const id = String(gameId).toLowerCase(), was = failed.get(id);
+      const failed = new Map(), noteFailed = (gameId, { refused, why }) => { const id = String(gameId).toLowerCase(), was = failed.get(id);
         failed.set(id, { refused: refused || !!(was && was.refused), times: (was ? was.times : 0) + 1, why }); };
       const rounds = await seatRounds(), minSeats = Math.min(DUTY_MIN_SEATS, Math.max(1, rounds.length));
       for (let i = 0; i < ks.length; i++) {
@@ -894,7 +969,7 @@ export function createDayDuty(o) {
         k.verdict = verdicts[i];
         // when it died: now, or - first judged after its committee time, by a duty that was not running - then
         if (k.emergency && k.verdict.state === 'dead' && !k.diedAtMs) { k.diedAtMs = unjudged.has(k) ? Math.min(nowMs, Number(k.committeeMs) || nowMs) : nowMs; keep(k); }
-        if (k.failed && k.gameId) failedOnce(k.gameId, k.failed);
+        if (k.failed && k.gameId) noteFailed(k.gameId, k.failed);
       }
       const stop = guard.paidStop(ks.filter((k) => k.emergency && !k.late), nowMs);
       // AND ANOTHER MACHINE'S POSTING OF IT (its marker, no kept file here): pending until the seats draw it
@@ -908,7 +983,7 @@ export function createDayDuty(o) {
         const refused = await refusedOf(m.series);
         if (refused) {
           // one by this node's own key is its own (its folder was lost)
-          if (m.gameId && [...local].some((x) => String(x).toLowerCase() === m.creator)) failedOnce(m.gameId, { refused: true, why: refused });
+          if (m.gameId && [...local].some((x) => String(x).toLowerCase() === m.creator)) noteFailed(m.gameId, { refused: true, why: refused });
           continue;
         }
         foreign.push(m);
@@ -926,13 +1001,12 @@ export function createDayDuty(o) {
       const ids = new Set([...grids.map((g) => g.gameId), ...(primary ? [] : await allFamilyIds())]);
       // WHAT THE SEATS DRAW OF THEM IN WHAT IS LEFT OF THE DAY, whoever posted it: drawn on a majority, the day is drawable - and so it is when they
       // draw the newest version's rounds of it
-      const leftMs = Math.max(day.startMs, nowMs);
-      const drawnNow = await drawOf(ids, leftMs, day.endMs), newestNow = await drawOf(await familyIds(), leftMs, day.endMs);
-      const covers = (d) => d.of > 0 && d.drawn * 2 > d.of;
-      const covering = [drawnNow, newestNow].find(covers);
+      const left = leftOf(day, rounds), newestIds = new Set([...(await familyIds())].map((x) => String(x).toLowerCase()));
+      const drawnNow = await drawOf(ids, left, rounds), newestNow = await drawOf(newestIds, left, rounds);
+      const covering = [drawnNow, newestNow].find(runsBy);
       if (covering) verdicts.push({ state: 'drawable', stage: 'drawn', why: `rounds of it drawn on ${covering.drawn} of ${covering.of} seats` });
       // no seat lists them: why not (null: one does)
-      const listing = drawnNow.of ? null : guard.seatsListing(rounds, { gameIds: ids, fromMs: leftMs, toMs: day.endMs, minSeats });
+      const listing = drawnNow.of ? null : guard.seatsListing(rounds, { gameIds: ids, ...left, minSeats });
       // reading since: until a seat lists them, not until a pass finds enough seats that read (their number may go up and down around the mark)
       if (!listing) readingSince.delete(slot);
       else if (listing.state === guard.LISTING.READING) { if (!readingSince.has(slot)) readingSince.set(slot, nowMs); listing.sinceMs = readingSince.get(slot); }
@@ -940,7 +1014,7 @@ export function createDayDuty(o) {
       for (const k of ks) if (k.verdict && k.verdict.chainDrawable) k.verdict.why += listingSaid;
       // the version an emergency grid of it is built at: its own primary's; that not seen, the one most seats list; else
       // its backup's or emergency grid's; else the newest. An upgrade day the operator names (#5131) gets the newest, whatever its own grid is
-      const dayGame = upgradeNamed(day.startMs) ? null : (primary ? null : guard.listedGame(rounds, { gameIds: ids, fromMs: leftMs, toMs: day.endMs })) || (own ? own.gameId : null);
+      const dayGame = upgradeNamed(day.startMs) ? null : (primary ? null : guard.listedGame(rounds, { gameIds: ids, ...left })) || (own ? own.gameId : null);
       if (foreign.some((m) => m.tag === tag)) {
         // ANOTHER NODE'S PRIMARY, DRAWABLE BY THE CHAIN (kanban #4421): its marker in a block below the beacon of the day's committee time, that
         // beacon DUTY_BEACON_DEPTH deep - the same read at every node, whatever the seats list yet
@@ -956,13 +1030,27 @@ export function createDayDuty(o) {
       // published past its beacon, one whose census block the chain left - and with a third node's marker the day reached the cap,
       // so no grid that could be drawn was ever posted): only this node's postings that are not dead count against the cap
       const emergencies = ks.filter((k) => k.emergency && !(k.verdict && k.verdict.state === 'dead')).length + foreign.filter((m) => m.tag === emergencyTag).length;
-      const inFlight = ks.some((k) => k.emergency && k.verdict && k.verdict.state === 'pending')
-        || foreign.some((m) => m.tag === emergencyTag && (m.height === null || idx.tip - m.height < 15));
+      // whether another node's emergency grid is on its way
+      const onItsWay = (m, tip) => m.tag === emergencyTag && (m.height === null || tip - m.height < 15);
+      const going = foreign.filter((m) => onItsWay(m, idx.tip));
+      const inFlight = ks.some((k) => k.emergency && k.verdict && k.verdict.state === 'pending') || going.length > 0;
+      // AND WHAT WENT OUT SINCE THIS PASS BEGAN: the chain and the mempool read again just before a posting (kanban #6654). `newest`: a grid of an older version is no reason
+      const other = async (newest = false) => {
+        const got = await markersNow();
+        for (const m of got.markers) {
+          if (!(m.counts && m.slot === slot && onItsWay(m, got.tip))) continue;
+          if (gone.has(m.txid) || ks.some((k) => k.txid === m.txid || (k.replaced || []).includes(m.txid))) continue;   // this node's own: judged above
+          if (newest && m.gameId && !newestIds.has(m.gameId)) continue;
+          if (!(await refusedOf(m.series))) return m;
+        }
+        return null;
+      };
       const postedAny = ks.length > 0 || foreign.length > 0;
       // CONFIRMED ROUNDS OF THE DAY (kanban #775): one of this node's postings in a block and not dead, or rounds of it the seats list
       // and another node's posting of it in a block (2026-10-29 ~21:10Z: accepted at its block, nothing new posted)
       const confirmedAny = verdict.state === 'drawable' || ks.some((k) => guard.confirmedPosting(k.verdict)) || drawnNow.of > 0
         || guard.foreignConfirmed({ markers: foreign, slot, tag, tipHeight: idx.tip });
+      if (confirmedAny || inFlight) judged(slot);   // kanban #6964: the day has a grid, or one is on its way
       const pending = ks.filter((k) => k.verdict && k.verdict.state === 'pending').map((k) => Number(k.committeeMs ?? (day.startMs - DUTY_COMMITTEE_LEAD_MS)));
       let due = backup ? { due: false } : guard.emergencyDue({ nowMs, day, verdict, listing, emergencies, inFlight, postedAny, dutyOverMs: guard.dayTimeline(slot, { committeeLeadMs, cap: rankCap }).postByMs + 3600000, drawableByMs, confirmedAny,
         pendingCommitteeMs: pending.length ? Math.max(...pending) : foreign.some((m) => m.tag === tag) ? day.startMs - DUTY_COMMITTEE_LEAD_MS : null });
@@ -988,28 +1076,55 @@ export function createDayDuty(o) {
           if (stop.limit && notPosted.get(slot) !== stop.why) { say({ dutyDay: 'EMERGENCY NOT POSTED', item, slot, why: stop.why }); notPosted.set(slot, stop.why); }
         } else if (!ready.ok) emergency.waits = ready.why;
         else if (nowMs - dueSince.get(slot) < waitMs) emergency.waits = `${Math.round((waitMs - (nowMs - dueSince.get(slot))) / 60000)} min (rank ${rank + 1})`;
+        else if (failedOnce.has(slot) && !turnOf(rank, nowMs)) emergency.waits = `its turn after a posting that failed (rank ${rank + 1})`;
         else if (plan.ok) {
+          // THE SEATS ARE ASKED ONCE MORE BEFORE IT IS POSTED (kanban #6654): a kept answer is up to 10 min old. Not when it was read a moment ago, and once
+          // per SEAT_ROUNDS_KEPT_MS - a peer that hangs holds this read for a minute; a thin answer is asked for again on the next pass, three in all.
+          // An answer read since the count above is counted. No round listed by the seats that answer: posted, as before
+          const kept = await seatRounds(), asked = now(), was = readAgain.get(slot), lately = !!was && asked - was.atMs < SEAT_ROUNDS_KEPT_MS;
+          let answer = kept, thin = kept === rounds && lately && was.thin;   // no better answer than a thin one since: not posted on the older answer
+          if (kept === rounds && asked - kept.readMs > READ_AGAIN_AFTER_MS && (!lately || (was.thin && was.reads < 3))) {
+            answer = await seatRounds(true);
+            thin = answer.thin;
+            readAgain.set(slot, { atMs: lately ? was.atMs : asked, reads: lately ? was.reads + 1 : 1, thin });
+          }
+          const leftThen = leftOf(day, answer), last = [await drawOf(ids, leftThen, answer), await drawOf(newestIds, leftThen, answer)].find(runsBy);
+          const answered = answeredIn(answer), least = leastOf(answer);
           const pay = await canPay();
-          if (!pay.ok) { emergency.off = `this node cannot pay: ${pay.why}`; seen.wouldPost.push({ app: game, slot, why: `emergency grid due; ${pay.why}` }); }
+          let ahead = null;
+          if (answered < least || thin) emergency.waits = answer.thin || answered < least ? `${answered} of ${answer.length} seats answered their rounds when asked again` : 'too few seats answered when asked again';
+          else if (last) { emergency.off = `rounds of it drawn on ${last.drawn} of ${last.of} seats, asked again`; dueSince.delete(slot); }
+          else if (now() < (runsTill.get(slot) ?? 0)) emergency.off = 'the version the census draws runs';
+          else if (pay.ok && (ahead = await other())) emergency.off = `another emergency grid of it is on its way (${String(ahead.txid).slice(0, 16)})`;
+          else if (pay.ok && !poolRead) emergency.waits = 'the mempool could not be read';
+          else if (!pay.ok) { emergency.off = `this node cannot pay: ${pay.why}`; seen.wouldPost.push({ app: game, slot, why: `emergency grid due; ${pay.why}` }); }
           else {
             if (!notPosted.has(slot)) say({ dutyDay: 'EMERGENCY DUE', item, slot, target: new Date(day.startMs).toISOString(), why: due.why, ...emergency });
-            try { const k = await publish(slot, how); if (k) { emergency.posted = k.txid; if (k.versionWhy) emergency.versionWhy = k.versionWhy; } dueSince.delete(slot); notPosted.delete(slot); }
-            catch (e) { emergency.failed = e.message; fail(`emergency grid of ${new Date(day.startMs).toISOString().slice(0, 10)}: ${e.message}`);
-              if (notPosted.get(slot) !== e.message) say({ dutyDay: 'EMERGENCY NOT POSTED', item, slot, why: e.message }); notPosted.set(slot, e.message); }   // once per reason, not once a pass
+            try { const k = await publish(slot, how); if (k) { emergency.posted = k.txid; if (k.versionWhy) emergency.versionWhy = k.versionWhy; } dueSince.delete(slot); failedOnce.delete(slot); notPosted.delete(slot); }
+            catch (e) {
+              // (asked again in SEAT_ROUNDS_KEPT_MS: its version may stop, or the census draw the newer one)
+              if (e.runs) { runsTill.set(slot, now() + SEAT_ROUNDS_KEPT_MS); dueSince.delete(slot); emergency.off = e.message; say({ dutyDay: 'EMERGENCY NOT NEEDED', item, slot, why: e.message }); }
+              // kanban #6964: not judged is no failed posting - no turn to wait for, asked again on the next pass
+              else if (e.unjudged) { emergency.waits = e.message; say({ dutyDay: 'EMERGENCY WAITS FOR THE CENSUS', item, slot, why: e.message }); }
+              else { failedOnce.add(slot); emergency.failed = e.message; fail(`emergency grid of ${new Date(day.startMs).toISOString().slice(0, 10)}: ${e.message}`);
+                if (notPosted.get(slot) !== e.message) say({ dutyDay: 'EMERGENCY NOT POSTED', item, slot, why: e.message }); notPosted.set(slot, e.message); }   // once per reason, not once a pass
+            }
           }
         }
-      } else dueSince.delete(slot);
+      } else { dueSince.delete(slot); failedOnce.delete(slot); }
       // kanban #5131: a testnet4 upgrade day the operator named - one emergency grid at the newest version, no rank wait (one node is named)
       if (!due.due && upgradeNamed(day.startMs)) {
         const dayName = new Date(day.startMs).toISOString().slice(0, 10);
-        const newestIds = new Set([...(await familyIds())].map((x) => String(x).toLowerCase()));
         const postings = [...ks.map((k) => ({ gameId: k.gameId || null, dead: !!(k.verdict && k.verdict.state === 'dead') })),
           ...foreign.map((m) => ({ gameId: m.gameId, dead: false })),
           // a grid that more than half of the seats that answered draw is live, also when its marker is out of the 300 blocks read (25 h at a block
           // every 5 min) or not readable (#7678)
           ...(drawnNow.drawn * 2 > rounds.filter((l) => l && Array.isArray(l.rounds)).length ? [{ gameId: null, dead: false }] : [])];
         const ups = ks.filter((k) => k.upgrade);
-        const u = guard.upgradeDayDue({ nowMs, day, newestIds, newestDrawn: covers(newestNow), postings, emergencies, inFlight,
+        const u = guard.upgradeDayDue({ nowMs, day, newestIds, newestDrawn: runsBy(newestNow), postings, emergencies,
+          // an emergency grid of an older version on its way does not hold the newest back (kanban #6654)
+          inFlight: ks.some((k) => k.emergency && k.verdict && k.verdict.state === 'pending' && (!k.gameId || newestIds.has(String(k.gameId).toLowerCase())))
+            || going.some((m) => !m.gameId || newestIds.has(m.gameId)),
           upgrades: ups.length, tries: upgradeTries, liveUpgrade: ups.some((k) => !(k.verdict && k.verdict.state === 'dead')
             // kanban #5132: an upgrade grid of an older version than the newest is superseded (12-16: v18/v30 posted, v19/v31 replaced them)
             && (!k.gameId || newestIds.has(String(k.gameId).toLowerCase()))) });
@@ -1018,8 +1133,10 @@ export function createDayDuty(o) {
         else if (stop) sayUpgrade(slot, { dutyDay: stop.limit ? 'upgrade day not posted' : 'upgrade day waits', item, day: dayName, why: stop.why });
         else if (!ready.ok) sayUpgrade(slot, { dutyDay: 'upgrade day waits', item, day: dayName, why: ready.why });
         else {
-          const pay = await canPay();
-          if (!pay.ok) { seen.wouldPost.push({ app: game, slot, why: `upgrade day; ${pay.why}` }); sayUpgrade(slot, { dutyDay: 'UPGRADE DAY, CANNOT PAY', item, day: dayName, why: pay.why }); }
+          const pay = await canPay(), ahead = pay.ok ? await other(true) : null;
+          if (ahead) sayUpgrade(slot, { dutyDay: 'upgrade day not posted', item, day: dayName, why: `another grid of the newest version is on its way (${String(ahead.txid).slice(0, 16)})` });
+          else if (pay.ok && !poolRead) sayUpgrade(slot, { dutyDay: 'upgrade day waits', item, day: dayName, why: 'the mempool could not be read' });
+          else if (!pay.ok) { seen.wouldPost.push({ app: game, slot, why: `upgrade day; ${pay.why}` }); sayUpgrade(slot, { dutyDay: 'UPGRADE DAY, CANNOT PAY', item, day: dayName, why: pay.why }); }
           else {
             const how = { mtpMs, committeeLeadMs: upgradeCommitteeLeadMs > 0 ? upgradeCommitteeLeadMs : emergencyCommitteeLeadMs, seedWaitMs, upgradeIds: newestIds };
             say({ dutyDay: 'UPGRADE DAY DUE', item, slot, day: dayName, why: u.why, newest: [...newestIds].map((x) => x.slice(0, 16)) });
@@ -1112,6 +1229,7 @@ export function createDayDuty(o) {
         const due = backup ? backupPostDue({ nowMs, slot, rank, posted, postedPrimary: await postedPrimary(slot), cap: DUTY_BACKUP_RANK_CAP })
           : guard.dayDueCapped({ nowMs, slot, rank, posted, cap: rankCap, clock });
         Object.assign(seen, { anchor, order, rank, posted, due });
+        if (posted && !backup) judged(slot);   // kanban #6964: another node's grid of the day
         const said = `${slot} ${rank} ${posted} ${due}`;
         // ONCE PER CHANGE, NOT ONCE A MINUTE (kanban #3070, measured 2026-11-20 on an installer node: "DUE, CANNOT PAY" every minute): a pass
         // that could not pay wrote `${said} nopay` as the last word, so the next pass found `said` new and said both lines again
@@ -1130,7 +1248,8 @@ export function createDayDuty(o) {
       }
       // kanban #4911: a testnet4 late day the operator named, once
       if (lateDay) await lateStep(view, idx, marks, ready);
-      await watch(view, idx, await standingOf([...idx.markers, ...(await mempoolMarkers())].filter((m) => mine(m) || m.tag === backupTag), seen.orders), rank, ready);
+      const markersNow = async () => { const at = chainIndex(await chain.view()); return { tip: at.tip, markers: await standingOf([...at.markers, ...(await mempoolMarkers())].filter((m) => mine(m) || m.tag === backupTag), seen.orders) }; };
+      await watch(view, idx, await standingOf([...idx.markers, ...(await mempoolMarkers())].filter((m) => mine(m) || m.tag === backupTag), seen.orders), rank, ready, markersNow);
       seen.lookedAtMs = now();
     } catch (e) { fail(e.message); say({ dutyDay: 'look failed', item, why: e.message }); } finally { busy = false; }
     return seen;

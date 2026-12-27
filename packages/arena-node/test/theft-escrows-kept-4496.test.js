@@ -20,10 +20,11 @@ assert.ok(from > 0 && to > from, 'escrowsAvailableOf found in tools/arbiter.mjs'
 const escrowsAvailableOf = new Function('CARRIER_PAYOUT_FEE_MSAT', 'CARRIER_PEGIN_FEE_MSAT', 'network', `${src.slice(from, to)}\nreturn escrowsAvailableOf;`)(CARRIER_PAYOUT_FEE_MSAT, CARRIER_PEGIN_FEE_MSAT, 'regtest');
 
 const FID = '39'.repeat(32), PK = (n) => `02${String(n).padStart(2, '0').repeat(32)}`;
-// seat 1 and seat 2 each list one guardian bond's census-key escrow chain (1 000 000 sat each); seat 3 lists none
-const seat1 = { federation: FID, escrows: [{ start: 'aa'.repeat(32), seq: 0, sats: '1000000' }] };
-const seat2 = { federation: FID, escrows: [{ start: 'bb'.repeat(32), seq: 0, sats: '1000000' }] };
-const seat3 = { federation: FID, escrows: [] };
+// two honest seats list both guardian bonds' census-key escrow chains (1 000 000 sat each); seat 3 lists none
+const CHAINS = [{ start: 'aa'.repeat(32), seq: 0, sats: '1000000' }, { start: 'bb'.repeat(32), seq: 0, sats: '1000000' }];
+const seat1 = { federation: FID, seat: 'seat1', escrows: CHAINS };
+const seat2 = { federation: FID, seat: 'seat2', escrows: CHAINS };
+const seat3 = { federation: FID, seat: 'seat3', escrows: [] };
 // a theft liquidation whose window closed at 452 (mark 352, regtest clocks), cap read: 2 000 000 000 msat; the verified spent set is empty
 const LIQ = { ok: true, federation: FID, haltHeight: 352, haltBy: 'theft', liquidatesAt: 362, claimWindowCloses: 452, lateClaimsUntil: 452, remainderSplitsAt: 453,
   closeFrom: 352, windowOpen: false, spentNonces: [], theftCapMsat: '2000000000' };
@@ -32,10 +33,10 @@ test('wf1489 sm1-federation-41: a theft payout made in a pass one escrow-holding
   // the arbiter's kept chains (state.theftEscrows[fid].chains, kanban #4496): its passes during the window saw every seat
   const kept = {};
   escrowsAvailableOf([seat1, seat2, seat3], kept);
-  let answered = [seat1, seat3];                                      // the pass right after the close: seat 2 did not answer in 15 s
+  let answered = [seat3];                                             // the pass right after the close: the two seats that list the chains did not answer in 15 s
   const claims = createLiquidationClaims({ validate: async () => ({ ok: false }), height: async () => 460, escrowMsatOf: async () => 0n, clocks: REGTEST_CLOCKS,
     // as tools/arbiter.mjs liquidationOf: got.escrowsAvailableMsat = escrowsAvailableOf(listings) of the seats that answered
-    liquidationOf: async () => ({ ...LIQ, escrowsAvailableMsat: escrowsAvailableOf(answered, kept) }),
+    liquidationOf: async () => ({ ...LIQ, escrowsAvailableMsat: escrowsAvailableOf(answered, kept, 3) }),
     load: () => [
       { federation: FID, nonce: '01'.repeat(33), amountMsat: '1500000000', height: 370, payoutPk: PK(1), haltHeight: 352 },
       { federation: FID, nonce: '02'.repeat(33), amountMsat: '500000000', height: 371, payoutPk: PK(2), haltHeight: 352 },
@@ -62,7 +63,24 @@ test('wf1489 sm1-federation-41: a theft payout made in a pass one escrow-holding
   const plan = await claims.plan(FID, { escrowMsat: 3_000_000_000n });
   const owed = plan.accepted.reduce((a, c) => a + BigInt(c.amountMsat), 0n);
   const toClaims = paid.filter((x) => x.key === PK(1) || x.key === PK(2)).reduce((a, x) => a + BigInt(x.msat), 0n);
-  console.log('  MEASURED sm1-federation-41:', JSON.stringify({ firstPass: first, payableShort: escrowsAvailableOf([seat1, seat3]), payableFull: plan.theftPay && plan.theftPay.payableMsat,
+  console.log('  MEASURED sm1-federation-41:', JSON.stringify({ firstPass: first, payableShort: escrowsAvailableOf([seat3], {}, 3), payableFull: plan.theftPay && plan.theftPay.payableMsat,
     ledgerNow: plan.accepted.map((c) => c.amountMsat), paidToClaims: String(toClaims), paidNonces: (v.paidNonces || []).length }));
   assert.equal(toClaims, owed, `the claims were paid ${toClaims} msat; the arbiter's own ledger now names ${owed} msat for them (min of cap and the escrows), and the notes are done`);
+});
+
+test('kanban #7368: a chain only a minority of the seats name is left out with a line, never summed; one the unheard seats could still carry holds the sum', () => {
+  const real = [{ start: 'aa'.repeat(32), seq: 0, sats: '1000000' }], made = [{ start: 'cc'.repeat(32), seq: 0, sats: '50000000' }, { start: 'dd'.repeat(32), seq: 0, sats: '0' }];
+  const of = (lists, n, heard, said = []) => escrowsAvailableOf(lists.map((escrows, i) => ({ federation: FID, seat: `s${i}`, escrows })), {}, n, heard, (o) => said.push(o.escrowChain.slice(0, 2)));
+  const honest = of(Array(7).fill(real), 7, 7);
+  const said = [];
+  assert.equal(of([...Array(6).fill(real), [...real, ...made]], 7, 7, said), honest, 'one seat\'s chains change nothing');
+  assert.deepEqual(said.sort(), ['cc', 'dd']);
+  assert.equal(of([[made[1]], [], [], []], 7, 7), null, 'a made-up chain alone reads as none, not as 0');
+  assert.equal(of([...Array(3).fill(real), []], 7, 4), null, 'three of seven name it, three not yet heard: not read');
+  assert.equal(of([...Array(4).fill(real), []], 7, 5), honest, 'four of seven: counted');
+  assert.equal(of(Array(7).fill([made[1]]), 7, 7), null, 'chains that hold nothing past the margin: no payable of 0');
+  // a seat cannot fill the kept book: at most 64 chains of it, and junk of odd types is skipped without a throw
+  const kept = {}, many = Array.from({ length: 200 }, (_, i) => ({ start: i.toString(16).padStart(64, '0'), seq: 0, sats: '1' }));
+  escrowsAvailableOf([{ seat: 'x', escrows: [...many, { start: { toString: 1 }, seq: 0, sats: '1' }, { start: 'ee'.repeat(32), seq: { valueOf: 1 }, sats: '1' }, { start: '__proto__', seq: 0, sats: '1' }] }, { seat: 'y', escrows: 7 }], kept, 7, 7);
+  assert.equal(Object.keys(kept).length, 64);
 });
