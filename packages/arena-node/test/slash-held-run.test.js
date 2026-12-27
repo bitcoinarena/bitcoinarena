@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,7 +23,7 @@ import { encodePlayerResult, joinSignedResult, resultId } from '../../arena-prot
 import { runOf } from '../../arena-protocol/src/rerun.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
-import { encodeLockSetCertificate, lockSetId, lockSetOf, lockSetSignatureId } from '../../arena-protocol/src/lock-set.js';
+import { decodeLockSetCertificate, encodeLockSetCertificate, lockSetId, lockSetOf, lockSetSignatureId } from '../../arena-protocol/src/lock-set.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
@@ -39,6 +40,11 @@ import { slashNeeds } from '../src/slash-keep.js';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { CLOSING_STEP_BLOCKS, PROOF_IDS_READ, SLASH_CLOSE_SEC, entriesAsRead, entryProofsOf } from '../src/slash-held-run.js';
+
+// every signature check that reaches libsecp256k1 (schnorr.js asks this module each time)
+const secp = createRequire(new URL('../src/schnorr.js', import.meta.url))('tiny-secp256k1'), checkOnce = secp.verifySchnorr;
+let checks = 0;
+secp.verifySchnorr = (...a) => { checks += 1; return checkOnce(...a); };
 
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const tag = (n) => taggedHash('ARENA/test/HeldRun', Uint8Array.of(n));
@@ -331,6 +337,20 @@ test('a reorg that moves the start two blocks on moves the close two blocks, at 
   assert.deepEqual(w.closings().map((x) => x.locktime), [CLOSE_SEC + 2 * 600 - 1]);
 });
 
+test('a round\'s certificate is checked once for all the entries it names, and proves none that it does not name (kanban #7698)', async () => {
+  const w = world({ seats: [A[0]] }), certificate = setCertificate([1, 2]);
+  const hand = async (n, cert = certificate) => { checks = 0; const got = await w.hand(A[0], encodeSlashEntryProof({ kind: PROVEN_BY_LOCK_SET, entry: encodeEntryContract(entryOf(n)), certificate: cert })); return [got.ok ? got.kept : got.why, checks]; };
+  assert.deepEqual(await hand(1), [true, 5]);
+  const { set, sigs } = decodeLockSetCertificate(certificate);     // the very signatures that were kept, each under its neighbour's key
+  const swapped = encodeLockSetCertificate({ set, sigs: sigs.map((s, i) => ({ ...s, sig: sigs[(i + 1) % sigs.length].sig })) });
+  assert.deepEqual(await hand(2, swapped), ['that certificate carries 0 good committee signatures, 5 needed', 5]);
+  assert.deepEqual(await hand(2), [true, 0]);
+  assert.deepEqual(await hand(3), ['the round\'s certificate does not name that entry', 0]);
+  const forged = certificate.slice();
+  forged[forged.length - 1] ^= 1;                 // the last byte of the last signature
+  assert.deepEqual(await hand(3, forged), ['that certificate carries 4 good committee signatures, 5 needed', 1]);
+});
+
 test('E3: one valid proof more at one signer: all converge on it and the closing confirms', async () => {
   const w = world();
   await w.hand(A[0], proofOf(1));
@@ -424,12 +444,17 @@ test('a stranger\'s asks at a holder\'s door that name made-up proofs cost each 
 });
 
 test('the census key\'s leaf closes an escrow with no panels: the request names the proofs, each holder builds the bytes itself', async () => {
-  const holders = HOLDERS.map(([p]) => p), w = world({ bonds: [bondOf(1, { bare: true })], holders });
+  const atDoor = [], reader = everyRunLoses(), holders = HOLDERS.map(([p]) => p), w = world({ bonds: [bondOf(1, { bare: true })], holders, lossesOn: (x) => { atDoor.push(x.atDoor); return reader(x); } });
   await w.hand(holders[2], proofOf(1));
   await w.passAll();
   w.c.skip(CLOSE + 5); await w.passAll();
   w.c.skip(BUILT + 7);
   assert.match((await askHolder(w, holders[1], [pid(proofOf(1))], undefined, undefined, BUILT + 6)).why, new RegExp(`names height ${BUILT}, not ${BUILT + 6}`));
+  // kanban #7530: the losses are read as asked at the door for a holder that is asked, and as its own for the pass that builds the closing
+  assert.match((await askHolder(w, holders[1], [pid(proofOf(1))])).why, /this seat's own outputs at/);
+  assert.deepEqual(atDoor, [true]);
+  await w.run(holders[0]).pass();
+  assert.deepEqual(atDoor.slice(0, 2), [true, false]);
   await w.passAll(2);
   assert.equal(w.c.mempool.length, 1);
   w.c.mine();
@@ -1342,6 +1367,17 @@ test('two closings with equal offence hashes are one offence at every seat, with
     const [x, y] = w.closings();
     assert.deepEqual([toHex(y.closing.offence), y.owes, y.closing.missing], [toHex(x.closing.offence), {}, []], 'the loss the first one named is paid: no entry is read again, and none is missing');
   }
+});
+
+test('kanban #7530: a late bond\'s signers read its losses beside the pass during its 30 days, and that reading is asked as at the door', async () => {
+  const how = [], reader = costsOf();
+  const w = world({ bonds: [bondOf(1, { held: cheated(3, { 1: LOSS }) })], lossesOn: (x) => { how.push(x.atDoor); return reader(x); } });
+  await firstClosed(w);
+  const from = how.length;
+  w.c.skip(w.c.tip + 1);
+  const late = bondOf(2, { start: w.c.tip + 1, held: cheated(4, { 2: LOSS }) });
+  w.c.skip(late.at); w.slash(late); w.c.skip(late.at + 6); await w.passAll();
+  assert.ok(how.length > from && how.slice(from).every((atDoor) => atDoor === true), `${how.length - from} readings, long before its close: ${how.slice(from)}`);
 });
 
 /** A bond slashed for an offence that cost player 2, long after the first closing fixed entries 1 and 2; `before` it is slashed nobody but who `has` them holds entry 2's bytes. */

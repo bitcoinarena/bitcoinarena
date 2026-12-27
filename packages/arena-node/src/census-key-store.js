@@ -33,6 +33,11 @@ export class CensusKeyStore {
     return durable ? durably(this.db, write) : write();
   }
 
+  /** `wire` in place of the malformed deal `old` that an older version kept (kanban #6274). */
+  replaceDeal(runId, dealer, old, wire) {
+    return this.db.prepare('UPDATE census_key_deals SET wire = ?, accepted_ms = ? WHERE run_id = ? AND dealer = ? AND wire = ?').run(buf(wire), this.now(), buf(runId), buf(dealer), buf(old)).changes > 0;
+  }
+
   dealOf(runId, dealer) {
     const row = this.db.prepare('SELECT wire FROM census_key_deals WHERE run_id = ? AND dealer = ?').get(buf(runId), buf(dealer));
     return row ? u8(row.wire) : null;

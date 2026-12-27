@@ -72,7 +72,7 @@ test('#3979b (1) his own hoster gone: the next rank, his hoster and the ones tha
 
 test('#3979b (1) the page: his own hoster first, through the short notice with "Stay here" either way', () => {
   const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  assert.match(html, /const pick = o\.moved \? await C\.handoffWayBack\(\{ \.\.\.probes, from: o\.moved\.from \}\) : await C\.handoffPickHoster\(probes\);/);
+  assert.match(html, /let pick = o\.moved \? await C\.handoffWayBack\(\{ \.\.\.probes, from: o\.moved\.from \}\) : await C\.handoffUntilHosted\(\{ untilMs: searchMs, gone, /);
   const moved = html.slice(html.indexOf('        if (o.moved) {'), html.indexOf('        const text = C.handoffNotice('));
   assert.match(moved, /const times = C\.handoffNoticeTimes\(\{ running: true \}\);/);
   assert.match(moved, /const said = await notice\(/);
@@ -112,7 +112,8 @@ test('#3979b (2) a tab that kept nothing: the newest record sent somewhere, not 
   assert.match(html, /const k = await window\.ARENA_HOSTED_SESSION_KEY\(roundIdHex, entryIndex, draw\+\+\);/, 'GO: from the wallet');
   assert.match(html, /const k = await window\.ARENA_HOSTED_SESSION_KEY\(roundIdHex, 0, 0\);   \/\/ from the wallet/, 'LOOK: from the wallet');
   assert.match(html, /const p = C\.handoffPendingOf\(tab\(\)\) \|\| await rebuilt\(\);/);
-  assert.match(html, /if \(rec && !rec\.returned\) \{ try \{ C\.handoffRemember\(store\(\), \{ \.\.\.rec, returned: Date\.now\(\) \}\);/);
+  assert.match(html, /if \(rec && !rec\.returned && !left\) \{ try \{ C\.handoffRemember\(store\(\), \{ \.\.\.rec, returned: Date\.now\(\) \}\);/);
+  assert.match(html, /if \(now && !now\.returned && \(!now\.session \|\| now\.session === session\)\) \{ try \{ C\.handoffRemember\(store\(\), \{ \.\.\.now, returned: Date\.now\(\) \}\);/, 'kanban #6083: with a move to open, once that is done');
 });
 
 test('#3979b (3) the way back names the hosters the game used; the page takes only committee keys and marks them as the game\'s word', () => {

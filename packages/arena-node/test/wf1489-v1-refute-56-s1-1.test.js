@@ -37,8 +37,8 @@ const cents = (c) => ({ price: BigInt(c) * 1000n });
 
 // VARIANT (one seat, kanban #1547 bypass): the door (ask) now refuses unbacked sells, but the LEADER still takes every sell a seat's
 // GET /batch-proposal hands it and verifies each one's Ed25519 signature (a sell is cached only once verified - and a fresh nonce is a
-// fresh sell). One seat that serves SELLS sells of an entry holding nothing, with fresh nonces each batch, never passes ask(): it puts
-// them in its own book (as a modified seat answers its proposal). The leader still verifies every one and runs the ledger over them.
+// fresh sell). One seat that serves SELLS sells of an entry holding nothing, with fresh nonces each batch, never passes ask(): it answers
+// its proposal with them, as a modified seat. The leader still verifies every one and runs the ledger over them.
 test('wf1489-v1-refute-56-s1-1: one seat\'s proposal of fresh unbacked sells does not hold a batch past its interval', { timeout: 170000 }, async () => {
   const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
     serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
@@ -59,10 +59,10 @@ test('wf1489-v1-refute-56-s1-1: one seat\'s proposal of fresh unbacked sells doe
     return { id: toHex(id), s: { entry: toHex(A.eid), outcome: YES, price: '90000', sharesMsat: '1000', nonce: String(nonce), signature: toHex(ed25519.sign(id, A.session)) } };
   });
   const flood = (k, list) => {
-    // a seat that does not lead k puts SELLS fresh sells of A into its own book, past the door (signed beforehand: the insert is instant)
-    const bad = w.nodes.find((d) => !d.orderBook.leads(w.rid, k));
-    const ins = bad.orderBook.db.prepare('INSERT INTO market_book_events (event_id, round_id, kind, entry_id, body, received_ms, batch) VALUES (?, ?, ?, ?, ?, ?, NULL)');
-    bad.orderBook.db.exec('BEGIN'); for (const x of list) ins.run(x.id, Buffer.from(w.rid), 'sell', x.s.entry, JSON.stringify(x.s), k * B); bad.orderBook.db.exec('COMMIT');
+    // a seat that does not lead k answers its proposal with SELLS fresh sells of A, past the door and past what a seat's own proposal names (#7418)
+    const { orderBook } = w.nodes.find((d) => !d.orderBook.leads(w.rid, k));
+    orderBook.proposal = (...x) => { const p = Object.getPrototypeOf(orderBook).proposal.apply(orderBook, x); return { ...p, sells: [...p.sells, ...list.map((y) => y.s)] }; };
+    return () => { delete orderBook.proposal; };
   };
   let A;
   try {
@@ -80,14 +80,14 @@ test('wf1489-v1-refute-56-s1-1: one seat\'s proposal of fresh unbacked sells doe
       await order(10 + 2 * r, YES, 61); await order(11 + 2 * r, NO, 56);
       const list = signed();
       const k = nextK();
-      flood(k, list);
+      const honest = flood(k, list);
       watchChecks(list.map((x) => x.id));
       // the proof that the flood reached the leader: the most sells one seat's proposal handed it
       const leader = w.nodes.find((d) => d.orderBook.leads(w.rid, k)).orderBook, ask = leader.fetcher;
       let handed = 0;
       leader.fetcher = async (url, o) => { const got = await ask(url, o); if (url.includes('/batch-proposal')) handed = Math.max(handed, (await got.clone().json()).sells.length); return got; };
       const led = await batch(k);
-      leader.fetcher = ask;
+      leader.fetcher = ask; honest();
       results.push({ ...led, checks: checksMade(), handed });
     }
     console.log('  MEASURED:', JSON.stringify({ baselineLeadMs: base.ms, rounds: results.map((x) => ({ ms: x.ms, checks: x.checks, handed: x.handed, certified: x.certified, sells: x.sells, why: x.why })), intervalMs: B }));

@@ -14,6 +14,7 @@
 import { PerformanceObserver, constants } from 'node:perf_hooks';
 import { readFileSync } from 'node:fs';
 import { createHook } from 'node:async_hooks';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
 
 /**
  * THE PROCESSOR THIS THREAD ITSELF USED, in ms - not the process's, which counts every replay worker and would say a
@@ -55,8 +56,41 @@ const notice = (label, from, to) => {
   if (ran.length > KEPT) ran.shift();
 };
 
+// AND WHAT CAME TO ITS END (kanban #6104): `timed` sees an awaited phase's stretch before its first await and no other, so the work after one - GET /dashboard.json built after its pools were read, 4 s at a time -
+// was held by "nobody". Such a stretch mostly ends its phase, and the phase's end is noted before the watcher's timer can run. A hint and no proof: a phase whose answer came in right then ends there as well
+const ended = [];
+const finish = (label, took) => { ended.push({ label, at: performance.now(), took }); if (ended.length > 64) ended.shift(); };
+
 /** Only for a test: what the ring holds. */
 export const heldRecently = () => ran.slice();
+
+/**
+ * WHICH STATEMENT OF THE STORE HELD IT (kanban #6104). A seat stood still for 8 to 25 s at each new block, waiting for its disk, and the watcher
+ * could only say "something nobody timed": a statement answers in one synchronous call, whoever asked it. So every statement that takes 20 ms or
+ * more is written into the ring by its text - the text as prepared, its values are never in it - and the watcher's line names it.
+ * Installed once per thread, by watchLoop. An iterator's rows are read between other work: each step is one stretch.
+ */
+const STATEMENT_MS = 20;
+let naming = false;
+export function nameStatements() {
+  if (naming) return;
+  naming = true;
+  const text = (sql) => `statement "${String(sql).replace(/\s+/g, ' ').trim().slice(0, 160)}"`;
+  const note = (sql, from) => { const to = performance.now(); if (to - from >= STATEMENT_MS) notice(text(sql), from, to); };
+  const S = StatementSync.prototype;
+  for (const name of ['run', 'get', 'all']) {
+    const asked = S[name];
+    S[name] = function (...values) { const from = performance.now(); try { return asked.apply(this, values); } finally { note(this.sourceSQL, from); } };
+  }
+  const iterate = S.iterate;
+  S.iterate = function (...values) {
+    const rows = iterate.apply(this, values), step = rows.next, sql = this.sourceSQL;
+    rows.next = function (...a) { const from = performance.now(); try { return step.apply(this, a); } finally { note(sql, from); } };
+    return rows;
+  };
+  const exec = DatabaseSync.prototype.exec;
+  DatabaseSync.prototype.exec = function (sql) { const from = performance.now(); try { return exec.call(this, sql); } finally { note(sql, from); } };
+}
 
 /** Every long garbage collection, so a stall that is one is not blamed on the phase it interrupted. */
 const collections = [];
@@ -115,6 +149,7 @@ const typeOf = new Map();
  */
 export function watchLoop({ every = 50, over = 250, say = console.log, names = process.env.ARENA_NAME_ASYNC === '1' } = {}) {
   watchCollections();
+  nameStatements();
   if (names) { nameAsyncWork(); say('[lag] every asynchronous callback is named while ARENA_NAME_ASYNC=1'); }
   let last = performance.now();
   let lastCpu = threadCpu();
@@ -140,10 +175,13 @@ export function watchLoop({ every = 50, over = 250, say = console.log, names = p
     // held by anything it did: it was not given the machine. That is a different fault from a slow phase and must not
     // be read as one - this host also carries a bitcoind at about five cores.
     const running = used > late * 0.5;
+    // the part of it no phase and no collection accounts for, with a number: a phase of 16 ms in a hold of 5 s named the hold (measured on the live seats 2026-12-23: 72 % of all held time)
+    const open = late - total - gc, ends = open < 500 ? [] : ended.filter((e) => e.at > now - late - every).sort((a, b) => b.took - a.took).slice(0, 3);
     say(`[lag] the loop was held ${late.toFixed(0)} ms`
       + (held ? ` and in it ran ${held}` : '')
       + (gc >= 20 ? `${held ? ',' : ''} with ${gc.toFixed(0)} ms of garbage collection in it` : '')
-      + (!held && gc < 20 ? ' by something nobody timed' : '')
+      + (!held && gc < 20 ? ' by something nobody timed' : open >= 500 ? `, ${open.toFixed(0)} ms of it by something nobody timed` : '')
+      + (ends.length ? `, at its end ended ${ends.map((e) => e.label).join(', ')}` : '')
       + `; this thread used ${used.toFixed(0)} ms of processor in it`
       + (running ? '' : ' - it was waiting for the machine, not for itself'));
   }, every);
@@ -180,11 +218,11 @@ export function timed(label, fn, { say = console.log, over = null } = {}) {
   }
   if (held >= limit) say(`[slow] ${label} held the loop ${held.toFixed(0)} ms before it waited`);
   return out.then((v) => {
-    const took = performance.now() - began;
+    const took = performance.now() - began; finish(label, took);
     if (took >= limit) say(`[slow] ${label} took ${took.toFixed(0)} ms, ${held.toFixed(0)} ms of it on the loop`);
     return v;
   }, (e) => {
-    const took = performance.now() - began;
+    const took = performance.now() - began; finish(label, took);
     if (took >= limit) say(`[slow] ${label} failed after ${took.toFixed(0)} ms, ${held.toFixed(0)} ms of it on the loop`);
     throw e;
   });

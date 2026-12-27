@@ -101,6 +101,19 @@ export function lostForfeitAllowed(round, roundIdBytes, entryIdBytes, { finality
   return { allowed: true, why: 'nobody won: no entry of the round qualifies, so a lost entry\'s stake is nobody else\'s and comes back (nobodyWonReturn)' };
 }
 
+/** The id of an entry of the round this seat holds FINAL as a qualifier, or null: lostForfeitAllowed's own test of "somebody won", asked before a seat signs. */
+function qualifierHeld(round, roundIdBytes, contract) {
+  let minScore = contract ? contract.minScore : null;
+  for (const e of round.entriesOf(roundIdBytes)) {
+    const st = resultFinality(round, roundIdBytes, e.entryId);
+    const r = st.state === FINAL ? settledResult(round, roundIdBytes, e.entryId, st) : null;
+    if (!r) continue;
+    if (minScore === null) minScore = decodeRoundContract(new Uint8Array(round.get(roundIdBytes).contract)).minScore;
+    if (isQualifier(r, minScore)) return e.entryId;
+  }
+  return null;
+}
+
 // The kept shares count only as the landed transaction's: a row made ACCEPTED on another txid than this seat's history holds keeps this seat's own moves (round.js putLockSettlement).
 // A round that takes any federation keeps no row of its own (settlement-state.js), so nothing says whose shares those are: cannot say
 function settlementPaidNobody(round, roundIdBytes) {
@@ -213,7 +226,7 @@ export class Forfeit {
    * federation (it hashes a contract the way the guardians do); `peersFor(rid)`
    * names the other settlement signer nodes' bases.
    */
-  constructor(round, { dkg, port, curve, random, peersFor = () => [], fetcher = (u, o) => fetch(u, o), onVoid = null, pullProof = null, refusedNow = null, bookStanding = null, isBook = null, lockSetOut = null, kindPending = null,
+  constructor(round, { dkg, port, curve, random, peersFor = () => [], fetcher = (u, o) => fetch(u, o), onVoid = null, pullProof = null, refusedNow = null, bookStanding = null, isBook = null, lockSetOut = null, kindPending = null, beforeMarketRefund = null, marketRefundHeld = null,
     peerAskMs = PEER_ASK_MS, peerGraceMs = PEER_GRACE_MS } = {}) {
     requireWriters(round, 'Forfeit', ['putLockFate', 'putForfeit']);
     this.round = round;
@@ -226,6 +239,10 @@ export class Forfeit {
     this.isBook = isBook;
     // rid -> the batches holding an order still undecided here (order-batch.js kindPending, kanban #1666): the round's kind is not decided yet
     this.kindPending = kindPending;
+    // rid -> resolved once the round's other seats were asked for an outcome this seat missed (late-outcome.js, kanban #7117): asked before a refund is read
+    this.beforeMarketRefund = beforeMarketRefund;
+    // rid -> why a market VOID by its deadline is not refunded yet - too few of those seats have answered that they did not hold an outcome - or null
+    this.marketRefundHeld = marketRefundHeld;
     // §23.2 REFUSED: rid -> why this node refuses the round, or null while it offers it
     this.refusedNow = refusedNow;
     // THE CERTIFIED LOCK SET (protocol 28, kanban #2561, §17A): rid, eid -> why this entry's lock is not in its round (a lock outside the
@@ -268,6 +285,9 @@ export class Forfeit {
       const other = [of.entry, of.stake, of.fee].find((r) => r && r !== asked);
       if (other) return refuse(`that entry and its locks belong to round ${other.slice(0, 16)}, not to the round asked: a lock goes back only through its own round`, 409);
     }
+    // A MARKET WITH NO OUTCOME HERE MAY HAVE ONE AT THE OTHER SEATS (ruling 19718, kanban #7117): asked before any lock of it is refunded, since a seat that
+    // signed a refund takes no outcome any more
+    if (this.beforeMarketRefund) { try { await this.beforeMarketRefund(roundIdBytes); } catch { /* read as it stands here */ } }
     // AN ORDER OF AN ORDER BOOK: its own rules (comment 1127)
     { const book = this.bookStanding ? this.bookStanding(roundIdBytes, entryIdBytes) : null;
       if (book && book.book) return this.#bookReturn(roundIdBytes, entryIdBytes, contract, kind, book); }
@@ -294,12 +314,13 @@ export class Forfeit {
         }
         // kanban #2872: a final-VOID head-to-head round's fee lock back with its stake - no round was played, no fee earned (§23.2, §0A.7)
         if (!back.ok) { const v = this.h2hVoidReturn(roundIdBytes, entryIdBytes, contract); if (v.ok) back = v; }
+        { const r = back.ok ? {} : this.#marketRefund(roundIdBytes, contract); if (r.held) return refuse(r.held, 503); }
         if (!back.ok && waiting) return refuse(`that entry ${waiting}`);
         if (!back.ok)
           return refuse('a fee lock comes back at once only for a cancelled order or a refunded market (or with a protocol-27 entry\'s voided stake): '
             + `this one is claimed at resolution, or expires back to its player${back.why ? ` (${back.why})` : ''}`);
       }
-      return this.#signable(contract, fl, roundIdBytes);
+      return this.#signable(contract, fl, roundIdBytes, { marketRefund: !cancelled && this.#marketRefund(roundIdBytes, contract).ok });
     }
     let lock = this.round.stakeLock(entryIdBytes);
     // §23.2 REFUSED (2026-10-06 08:57: "A round the seats refuse gets an immediate refund"): no entry,
@@ -402,6 +423,7 @@ export class Forfeit {
     // deadline or on a contradiction, or final with nobody holding the right pick - nothing is claimed in it, so every stake
     // comes back now, on this signer node's own record, with no settlement to wait for
     const refund = attested ? this.#marketRefund(roundIdBytes, contract) : { ok: false };
+    if (attested && refund.held) return refuse(refund.held, 503);
     if (attested && !refund.ok) {
       if (this.#settled(roundIdBytes) !== 'ACCEPTED')
         return refuse('an attested round\'s stake comes back only after its settlement is ACCEPTED at this signer node: no outcome final and settled yet, so the lock waits (or expires back)');
@@ -428,7 +450,7 @@ export class Forfeit {
       if (!outside && !isQualifier(result, contract.minScore)) {
         // kanban #2872: a final-VOID head-to-head round's stake back at once (§23.2 VOID: "forfeit at once"), not after its settlement
         const v = this.h2hVoidReturn(roundIdBytes, entryIdBytes, contract);
-        const back = v.ok ? v : this.nobodyWonReturn(roundIdBytes, entryIdBytes, lock, result);
+        const back = v.ok ? v : this.nobodyWonReturn(roundIdBytes, entryIdBytes, lock, result, contract);
         // kanban #3662: AN ENTRY OUTSIDE THE SEATS WHOSE SETTLEMENT IS NOT YET ACCEPTED HERE is refused as not yet - the other seat of the
         // forfeit finds the settlement in the federation a moment after the one that submitted it, and asked in between it answered that the
         // lock is not forfeited at all. Only the refusal's words: every path that returns the lock is read above, as before
@@ -438,7 +460,7 @@ export class Forfeit {
             + `${contract.minScore}: not a qualifier, so its stake lock is not forfeited (${back.why})`);
       }
     }
-    return this.#signable(contract, lock, roundIdBytes);
+    return this.#signable(contract, lock, roundIdBytes, { marketRefund: refund.ok });
   }
 
   /**
@@ -464,19 +486,22 @@ export class Forfeit {
   /** The lock's contract id, rebuilt from this signer node's own record, under the round's claim key - what it signs. */
   // A LOCK THIS SEAT COMMITTED TO CLAIMING IS NEVER FORFEITED HERE (kanban #1184): whichever path asks - ENTRY_VOID, a qualifier, nobody won, a
   // refused round, a market's return door - the lock's fate here is read first; the regtest fault (`fault`, offence (b)) alone skips it
-  async #signable(contract, lock, roundIdBytes, { fault = false } = {}) {
+  async #signable(contract, lock, roundIdBytes, { fault = false, marketRefund = false } = {}) {
     const outpoint = String(lock.outpoint);
     if (!fault) {
       const st = lockFateStep(lockFateOf(this.round, roundIdBytes, outpoint), LOCK_FATE.RETURNING);
       if (!st.ok) return refuse(st.why);
     }
     const m = await this.#signableMessage(contract, lock, roundIdBytes);
-    return m.ok ? { ...m, outpoint, fault } : m;
+    return m.ok ? { ...m, outpoint, fault, ...(marketRefund ? { refundOf: contract } : {}) } : m;
   }
 
   /** RETURNING ON DISK BEFORE A SHARE, A TAKE OR A KEEP OF THE FORFEIT (kanban #1184): false-y `ok` when the lock is CLAIMING here. */
   #returning(roundIdBytes, m, step) {
     if (m.fault) return { ok: true };
+    // A REFUND STANDS ON THE STATE NOW, NOT ON THE ONE READ BEFORE THE WAITS (kanban #7117): an outcome taken late in between ends it. Read and written
+    // with no wait between, as the taking reads lock_fates and writes the state: one of the two comes first, and the other sees it
+    if (m.refundOf && !this.#marketRefund(roundIdBytes, m.refundOf).ok) return { ok: false, why: 'the market is not refunded at this signer node now: its outcome was taken meanwhile' };
     return markLockFate(this.round, { roundId: roundIdBytes, outpoint: m.outpoint, state: LOCK_FATE.RETURNING, why: step });
   }
 
@@ -547,7 +572,9 @@ export class Forfeit {
     return { ok: true };
   }
 
-  nobodyWonReturn(roundIdBytes, entryIdBytes, lock, result) {
+  // PAID NO WINNER IS NOT NOBODY WON (kanban #6699): a settlement that left the only loser's lock out (#4408, #1183), or was made while the winner was in its
+  // re-run window, pays nobody too. lostForfeitAllowed calls that forfeit an offence, so none is signed: such a lock goes back at its expiry (#4360 C)
+  nobodyWonReturn(roundIdBytes, entryIdBytes, lock, result, contract = null) {
     if (result.outcome === FORFEIT_OUTCOME) return { ok: false, why: 'a walk-away is never a refund' };
     if (this.#settled(roundIdBytes) !== 'ACCEPTED') return { ok: false, why: 'the round\'s settlement is not ACCEPTED at this signer node' };
     const moves = this.round.lockSettlementMoves ? this.round.lockSettlementMoves(roundIdBytes) : null;
@@ -559,6 +586,8 @@ export class Forfeit {
       const st = resultFinality(this.round, roundIdBytes, e.entryId).state;
       if (st === SUSPENDED || st === PROVISIONALLY_FINAL) return { ok: false, why: 'an entry of the round is still inside its window' };
     }
+    const won = qualifierHeld(this.round, roundIdBytes, contract);
+    if (won) return { ok: false, why: `entry ${toHex(won).slice(0, 16)} of the round qualified, so the stake is not nobody's: it comes back at its lock's expiry` };
     return { ok: true };
   }
 
@@ -573,7 +602,9 @@ export class Forfeit {
   #bookReturn(roundIdBytes, entryIdBytes, contract, kind, book) {
     const lock = kind === 'fee' ? (this.round.feeLock ? this.round.feeLock(entryIdBytes) : null) : this.round.stakeLock(entryIdBytes);
     if (!lock) return refuse(`this signer node verified no ${kind} lock for that order, so it returns none`);
-    if (this.#marketRefund(roundIdBytes, contract).ok) return this.#signable(contract, lock, roundIdBytes);
+    const refund = this.#marketRefund(roundIdBytes, contract);
+    if (refund.ok) return this.#signable(contract, lock, roundIdBytes, { marketRefund: true });
+    if (refund.held && !(book.cancelled && !book.filled && !book.inPending)) return refuse(refund.held, 503);   // a cancelled order comes back without the market's VOID
     // FROM G A LAPSED BATCH HOLDS NO RETURN (kanban #5190, measured 2026-12-17 on testnet4: 48 unfilled Up/Down orders of 15 rounds, every seat
     // holding a lapsed batch that named or would fill them refused here for good, the others could not reach the threshold, and each stake
     // waited for its lock's expiry). The share door (#5162) and the settlement's #bookPlan already read the book without a lapsed batch from
@@ -600,7 +631,11 @@ export class Forfeit {
     // on a game's held VOID at once (feature 6) - is stored before a stake is handed back, and never changes after: an attestation
     // handed in late cannot turn the round into one that claims the locks returned here. FINAL never turns VOID either.
     const fin = marketStateOf(this.round, roundIdBytes, { contract, manifest: f.plugin.manifest, nowMs });
-    if (fin.voided) return { ok: true, why: fin.why };
+    if (fin.voided) {
+      // THE SEAT'S OWN VIEW ONLY, WHILE THE OTHERS HAVE NOT ANSWERED (kanban #7117): "not yet", never a refusal for good
+      const held = fin.reason === 'deadline' && this.marketRefundHeld ? this.marketRefundHeld(roundIdBytes) : null;
+      return held ? { ok: false, held } : { ok: true, why: fin.why };
+    }
     // NO "NOBODY PICKED IT" REFUND WHILE THE ROUND'S KIND IS UNDECIDED (kanban #1666): which entries count (plain picks or orders) waits for the
     // pending batch holding orders - an order handed back as a pool's now could be filled by that batch once it is certified
     if (typeof this.kindPending === 'function' && this.kindPending(roundIdBytes).length) return { ok: false };

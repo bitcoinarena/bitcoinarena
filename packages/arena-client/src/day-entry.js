@@ -83,6 +83,25 @@ export function freshJoinTick({ joinTick, startMs, nowMs = Date.now(), leadMs = 
 /** A seat's refusal of a day entry for its join tick behind the round's clock (arena-protocol day-round.js dayEntryFits): asked again with a fresh one. */
 export const dayClockRefusal = (why) => /the round's clock is at \d+/.test(String(why || ''));
 
+/** A seat's refusal of a day entry because the player's runs moved on since the board was read (day-round.js dayEntryFits): another tab or device of his played. */
+export const dayBoardStale = (why) => /already holds attempt \d|holds all \d+ attempts|one run at a time/.test(String(why || ''));
+/** How long a board read before the tap may be used (kanban #5990): the day does not change, only this player's own runs do, and a seat refuses what does not fit. */
+export const DAY_BOARD_KEPT_MS = 1800000;
+/**
+ * The board for a tap to come, in the idle lobby (kanban #5990, the critic of 2026-12-23: every listed node each five minutes was up to 14 MB an hour): the round's own `seats` alone,
+ * one after the other, until as many as dayEntryOf needs named the day's level. `read(url)` answers the JSON or null. -> as readDayBoards, or null when too few did: the tap asks all.
+ */
+export async function dayBoardsAhead({ seats, roundIdHex, need, read, nowMs = () => Date.now() }) {
+  const t0 = nowMs(), boards = [], answered = [], keys = new Set();
+  for (const seat of seats) {
+    if (keys.size >= need) break;
+    const url = String(seat).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + roundIdHex, b = await read(url);
+    if (!b || !b.level || !/^[0-9a-f]{64}$/.test(String(b.node || '')) || keys.has(b.node)) continue;
+    keys.add(b.node); boards.push(b); answered.push({ url, ms: nowMs() - t0, level: true });
+  }
+  return keys.size >= need ? { boards, answered, ms: nowMs() - t0 } : null;
+}
+
 /** How long the page waits for the round's seats' GET /day-board (kanban #5121: 10 s missed seats answering in 14.7 s under load). */
 export const DAY_BOARD_WAIT_MS = 30000;
 /**

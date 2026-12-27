@@ -28,7 +28,7 @@ test('wf1489-sm1-federation-2: a federation the seat holds HALTED is not exchang
     [A]: { ecashBalance: async () => 0n, ecashReceive: async () => { received++; return { state: 'Success', msat: 100_000n }; } },
     [B]: { ecashBalance: async () => holdsB, ecashSend: async (m) => { holdsB -= m; return { ecash: 'fedimintb-1', msat: m }; }, ecashSent: async () => ({ found: false }) },
   };
-  const x = ex.createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null, halted });
+  const x = ex.createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null, halted });
   const r = await x.exchange({ from: A, to: B, ecash: NOTES, amountMsat: '100000' });
   console.log('  MEASURED:', JSON.stringify({ liquidationsHasHaltOf: typeof liquidations.haltOf, haltedA: halted(A), exchange: { ok: r.ok, status: r.status || 200 }, reissuedAtA: received, paidOutAtB: String(500_000n - holdsB) }));
   assert.equal(r.ok, false, 'an exchange out of a federation this seat holds HALTED was paid');
@@ -43,10 +43,10 @@ test('wf1489-sm1-federation-2 (kanban #1577): the exchange INTO a halted federat
   let received = 0;
   const port = { ecashBalance: async () => 500_000n, ecashReceive: async () => { received++; return { state: 'Success', msat: 100_000n }; },
     ecashSend: async (m) => ({ ecash: 'fedimintx-1', msat: m }), ecashSent: async () => ({ found: false }) };
-  const into = ex.createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: async () => port, halted: (f) => liquidations.haltOf(f) });
+  const into = ex.createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: async () => port, halted: (f) => liquidations.haltOf(f) });
   const r1 = await into.exchange({ from: B, to: A, ecash: 'fedimintB'.padEnd(40, 'b'), amountMsat: '100000' });
   assert.equal(r1.ok, false); assert.equal(r1.status, 409);
-  const broken = ex.createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: async () => port, halted: () => { throw new Error('records unreadable'); } });
+  const broken = ex.createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: async () => port, halted: () => { throw new Error('records unreadable'); } });
   const r2 = await broken.exchange({ from: B, to: 'cc'.repeat(32), ecash: 'fedimintB'.padEnd(40, 'c'), amountMsat: '100000' });
   assert.equal(r2.ok, false); assert.equal(r2.status, 503);
   assert.equal(received, 0, 'notes were taken although the halt was not ruled out');

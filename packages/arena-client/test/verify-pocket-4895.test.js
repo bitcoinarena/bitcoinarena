@@ -6,7 +6,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { pocketFlag, installPocket, loginAddress, walletKeyCookie, POCKET_FLAG_KEY } from '../src/verify-pocket.js';
+import { createHash } from 'node:crypto';
+import vm from 'node:vm';
+import { pocketFlag, withoutPocket, handoverWallet, installPocket, loginAddress, walletKeyCookie, POCKET_FLAG_KEY } from '../src/verify-pocket.js';
 import { mountWalletFrame, balanceLabel, sealWallet, openSealedWallet, walletKeyOf, WALLET_FRAME_PROTO, WALLET_FRAME_KEY, WALLET_LOGIN_KEY, WALLET_SEALED_KEY } from '../src/wallet-frame.js';
 
 const kv = () => { const m = new Map(); return { get: (k) => m.get(k) ?? null, set: (k, v) => { m.set(k, v); return true; }, m }; };
@@ -23,21 +25,24 @@ function fakeWin(href, { opener = null } = {}) {
   return { win, fire: (ev) => listeners.message.forEach((f) => f(ev)), click: (id) => clicks.forEach((f) => f({ target: { closest: (sel) => (sel.includes(`#${id}`) ? { id } : null) } })), opened };
 }
 
-test('#4895 #5152 the flag: on by default on testnet, never on mainnet; ?pocket=0 opts out and is kept, ?pocket=1 opts in again', () => {
+test('#4895 #5152 the flag: off unless asked for (?pocket=1, that visit alone), never on mainnet (#6937, #7592)', () => {
   const s = kv();
-  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), true, 'testnet: on with nothing asked or kept (owner 2026-12-17)');
+  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), false, 'testnet: off with nothing asked (owner 2026-12-23: after the bars and the fast games)');
   assert.equal(pocketFlag({ search: '', store: s, testnet: false }), false, 'mainnet: off by default');
   assert.equal(pocketFlag({ search: '?pocket=1', store: s, testnet: false }), false, 'never on mainnet, even when asked');
-  assert.equal(pocketFlag({ search: '?pocket=0', store: s, testnet: true }), false, 'the opt-out');
-  assert.equal(s.m.get(POCKET_FLAG_KEY), '0');
-  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), false, 'the opt-out is kept');
-  assert.equal(pocketFlag({ search: '?pocket=1', store: s, testnet: true }), true, 'opted in again');
-  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), true, 'kept on');
-  const old = kv(); old.set(POCKET_FLAG_KEY, '');
-  assert.equal(pocketFlag({ search: '', store: old, testnet: true }), true, 'an older browser that once forgot ?pocket=1 is on by default now');
+  assert.equal(pocketFlag({ search: '?pocket=0', store: s, testnet: true }), false, 'not with ?pocket=0');
+  assert.ok(!s.m.get(POCKET_FLAG_KEY), 'nothing kept');
+  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), false, 'nor on the next visit');
+  s.set(POCKET_FLAG_KEY, '0'); assert.equal(pocketFlag({ search: '', store: s, testnet: true }), false, 'one kept from before counts no more'); assert.equal(s.m.get(POCKET_FLAG_KEY), '');
+  assert.deepEqual(['?net=testnet&pocket=0', '?pocket=0', '', '?net=testnet'].map(withoutPocket), ['?net=testnet', '', '', '?net=testnet']);
+  assert.equal(pocketFlag({ search: '?pocket=1', store: s, testnet: true }), true, 'asked for');
+  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), false, 'the visit after it: off again');
+  const old = kv(); old.set(POCKET_FLAG_KEY, '1');
+  assert.equal(pocketFlag({ search: '', store: old, testnet: true }), false, 'an older browser that kept ?pocket=1 is off too');
   const broken = { get: () => { throw new Error('no storage'); }, set: () => { throw new Error('no storage'); } };
-  assert.equal(pocketFlag({ search: '', store: broken, testnet: true }), true, 'no storage: the default');
-  assert.equal(pocketFlag({ search: '?pocket=0', store: broken, testnet: true }), false, 'no storage: the opt-out for this visit');
+  assert.equal(pocketFlag({ search: '', store: broken, testnet: true }), false, 'no storage: off');
+  assert.equal(pocketFlag({ search: '?pocket=0', store: broken, testnet: true }), false, 'no storage: off with ?pocket=0');
+  assert.equal(pocketFlag({ search: '?pocket=1', store: broken, testnet: true }), true, 'no storage: on when asked for');
 });
 
 test('#4895 off: nothing changes - no listener, no tab, the hand-over as before', () => {
@@ -129,7 +134,7 @@ test('#4895 the lobby frames the wallet page only from the handed-over origin, h
 
 test('#4895 the node\'s hand-over page keeps the frame\'s two addresses only when they share one origin', () => {
   const html = readFileSync(new URL('../../../src/arena-ui/verify-sw.html', import.meta.url), 'utf8');
-  assert.match(html, /wf\.origin === lg\.origin\) \{ localStorage\.setItem\('arena\.wallet\.frame', wf\.href\); localStorage\.setItem\('arena\.wallet\.login', lg\.href\);/);
+  assert.match(html, /wf\.origin === from && wf\.origin === lg\.origin\) \{ localStorage\.setItem\('arena\.wallet\.frame', wf\.href\); localStorage\.setItem\('arena\.wallet\.login', lg\.href\);/);
   assert.match(html, /localStorage\.setItem\('arena\.wallet\.sealed', handover\.walletSealed\)/, 'the sealed wallet kept, ciphertext only');
 });
 
@@ -159,7 +164,42 @@ test('#5086 with the wallet frame on the hand-over carries no seed and no NWC; o
   assert.deepEqual(handoverSecrets({ pocketOn: true, seedHex: 'ab'.repeat(32), nwc: 'nostr+walletconnect://x' }), {});
   assert.deepEqual(handoverSecrets({ pocketOn: false, seedHex: 'ab'.repeat(32), nwc: 'nostr+walletconnect://x' }), { seed: 'ab'.repeat(32), nwc: 'nostr+walletconnect://x' });
   assert.deepEqual(handoverSecrets({ pocketOn: false, seedHex: 'ab'.repeat(32), nwc: null }), { seed: 'ab'.repeat(32) });
-  const page = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
-  const h = page.slice(page.indexOf('const handover = {'), page.indexOf('location.assign(', page.indexOf('const handover = {')));
-  assert.doesNotMatch(h, /seed: hex\(seed\)|\{ nwc \}/, 'the hand-over names the seed and NWC only through handoverSecrets');
+});
+
+// THE LOGIN PAGE'S OWN goNodeSite, run as it is, with the real pocket: what leaves for the node is the address it moves to, and nothing else is looked at
+const PAGE = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
+const cut = (from, to) => { const at = PAGE.indexOf(from), end = PAGE.indexOf(to, at); assert.ok(at > 0 && end > at, `${from} is in verify-page.js`); return PAGE.slice(at, end); };
+const SEED = 'ab'.repeat(32), SECRET = 'cd'.repeat(32), NWC = `nostr+walletconnect://${'12'.repeat(32)}?relay=wss%3A%2F%2Frelay.example&secret=${SECRET}`;
+async function leaves({ flag, node }) {
+  const base = 'https://seat1.example', sha = (b) => createHash('sha256').update(b).digest('hex'), bytes = new TextEncoder().encode('signed'), moved = [], bad = [];
+  const w = fakeWin('https://arena-verify.github.io/login.html?net=testnet');
+  const pocket = installPocket({ win: w.win, on: flag, pairing: () => ({ seedHex: SEED, nwc: NWC, nodes: [{ node: '11'.repeat(32), endpoint: base }] }) });
+  const file = { sha256: sha(bytes), size: bytes.length };
+  const ctx = vm.createContext({ checked: { base, bundle: 'b1', files: new Map([['verify-sw.js', file], ['verify-sw.html', file]]), listText: 'list', release: { version: 'v' } }, picked: { endpoint: base, node: '11'.repeat(32) },
+    signedFile: async () => ({ bytes, got: file.sha256, signed: { ok: true, tuple: {} } }), sha256: async (b) => sha(b), EVIDENCE_SLACK: 0, SIGNED_FILES_REQUIRED: true, SERVED_FILE_NOTICE: '', reportServed() {},
+    pocket, pocketForNode: async () => (node ? { on: true, round: 'ee'.repeat(32), protocol: 42 } : { on: false, why: 'older rounds only' }), handoverWallet, federationForHandover: async () => 'fed1invite', takeNewWallet: () => ({ made: 5 }),
+    get: async () => null, getJson: async () => null, fetch: async () => ({ ok: false }), seed: Uint8Array.from(Buffer.from(SEED, 'hex')), nwc: NWC, justCreated: true, verifiedAt: new Map([['11'.repeat(32), base]]),
+    hex: (u) => Buffer.from(u).toString('hex'), crumb() {}, progress() {}, say() {}, $: () => ({}), stateOk() {}, stateBad: (t) => bad.push(t), T() {}, hostName: String, nodeName: String, URL, TextEncoder,
+    document: { createElement: () => ({ click() { moved.push(this.href); }, remove() {} }), body: { appendChild() {} } }, location: { origin: 'https://arena-verify.github.io', pathname: '/login.html', search: '?net=testnet', assign: (u) => moved.push(u) } });
+  await vm.runInContext(`${cut('const toNode = ', '\n')}\n${cut('const goNodeSite = async () => {', '\n  const signed = ')}\ngoNodeSite();`, ctx);
+  assert.deepEqual(bad, []); assert.equal(moved.length, 1, 'moved once');
+  const url = decodeURIComponent(moved[0]), handover = JSON.parse(decodeURIComponent(moved[0].split('#arena-handover=')[1]));
+  return { url, handover, key: walletKeyOf(w.win.document.cookie) };
+}
+// a secret in any of the forms it could be written in: hex in either case, base64 (its middle, whatever stands before it), and as numbers
+const forms = (hexed) => { const b = Buffer.from(hexed, 'hex'); return [hexed, hexed.toUpperCase(), b.toString('base64').slice(0, 40), b.toString('base64url').slice(0, 40), [...b].join(',')]; };
+
+test('#5086 the login page really run with the pocket on: neither the seed nor the NWC string is anywhere in what goes to the node, only the sealed wallet', async () => {
+  const { url, handover, key } = await leaves({ flag: true, node: true });
+  for (const f of [...forms(SEED), ...forms(SECRET), 'nostr+walletconnect', key]) assert.ok(!url.includes(f), `the address to the node holds ${f.slice(0, 24)}`);
+  assert.equal(handover.pocket, 1); assert.ok(!('seed' in handover) && !('nwc' in handover), Object.keys(handover).join(' '));
+  const inside = await openSealedWallet(key, handover.walletSealed);
+  assert.deepEqual([inside.seed, inside.nwc, inside.federation], [SEED, NWC, 'fed1invite'], 'sealed under the key that stays in the login page\'s cookie');
+});
+
+test('#5086 the login page really run without a pocket - the flag off, or a node of older rounds only: the seed and the NWC string go as before', async () => {
+  for (const o of [{ flag: false, node: true }, { flag: true, node: false }]) {
+    const { handover } = await leaves(o);
+    assert.equal(handover.seed, SEED, JSON.stringify(o)); assert.equal(handover.nwc, NWC); assert.ok(!('pocket' in handover) && !('walletSealed' in handover));
+  }
 });

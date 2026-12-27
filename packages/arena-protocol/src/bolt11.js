@@ -21,6 +21,7 @@ const TAG_PAYMENT_HASH = 1;        // 'p'
 const TAG_DESCRIPTION = 13;        // 'd'
 const TAG_DESCRIPTION_HASH = 23;   // 'h'
 const TAG_PAYEE = 19;              // 'n'
+const TAG_EXPIRY = 6;   // 'x': seconds after the timestamp; without one 3600
 const SIGNATURE_WORDS = 104;       // 65 bytes
 
 /** The amount a BOLT11 prefix names, in msat, or null for "any amount". */
@@ -56,6 +57,7 @@ export function decodeBolt11(invoice) {
   let descriptionHash = null;
   let description = null;
   let payee = null;
+  let expirySecs = null;
   for (let at = 7; at < data.length;) {
     if (at + 3 > data.length) throw new Error('a tagged field is cut short');
     const type = data[at];
@@ -70,9 +72,10 @@ export function decodeBolt11(invoice) {
     else if (type === TAG_DESCRIPTION && description === null) description = new TextDecoder('utf-8', { fatal: true }).decode(bytesOf(field));
     // BOLT11: a reader MUST skip an n field whose length is not 53 words
     else if (type === TAG_PAYEE && len === 53 && !payee) payee = bytesOf(field);
+    else if (type === TAG_EXPIRY && expirySecs === null) expirySecs = field.reduce((n, w) => n * 32 + w, 0);
   }
   if (!paymentHash) throw new Error('that invoice names no payment hash');
-  return { network, amountMsat, timestamp, paymentHash, descriptionHash, description, payee };
+  return { network, amountMsat, timestamp, paymentHash, descriptionHash, description, payee, expirySecs: expirySecs ?? 3600 };
 }
 
 /**

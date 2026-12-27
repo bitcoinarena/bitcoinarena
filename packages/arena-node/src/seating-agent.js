@@ -1309,7 +1309,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     if (!asked) return null;
     const list = Array.isArray(given) ? given : [];
     const bytes = asked.map((b) => {
-      const p = list.find((x) => x && x.txid === b.txid && Number(x.vout) === b.vout);
+      const p = list.find((x) => x && x.txid === b.txid && (typeof x.vout === 'number' || typeof x.vout === 'string') && Number(x.vout) === b.vout);   // (kanban #6484)
       return p && typeof p.signature === 'string' && /^[0-9a-f]{130}$/i.test(p.signature) ? fromHex(p.signature) : null;   // 65 bytes: refused ones are remembered
     });
     if (bytes.includes(null)) { log(`[seating] ${toHex(rid).slice(0, 16)}: ${node.slice(0, 8)}'s signature came without a slash_presig for each of its ${asked.length} template-3 bond(s): not counted`); return null; }
@@ -1430,6 +1430,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // hex - or `presents: [null]` threw out of the tick before certify(), at every honest seat, every tick: no round it was drawn for was
   // ever seated). Hex is taken only as even-length hex, PRESENTs only from an array of objects, and each peer's answer spoils only itself.
   const hexOf = (s) => (typeof s === 'string' && s.length % 2 === 0 && /^[0-9a-fA-F]*$/.test(s) ? fromHex(s) : null);
+  // AND A SIGNATURE IN ITS FORM ONLY (kanban #6484): a node key, a signature and a seating of at most `slots` keys as hex strings, a justification
+  // as a string - so nothing a peer's answer holds can throw where it is read later
+  const isHex = (x, n) => typeof x === 'string' && x.length === n && /^[0-9a-fA-F]*$/.test(x);
+  const wellSigned = (x, slots) => !!x && typeof x === 'object' && isHex(x.node, 64) && isHex(x.signature, 128) && Array.isArray(x.seated) && x.seated.length <= slots
+    && x.seated.every((k) => isHex(k, 64)) && (!x.justification || typeof x.justification === 'string');
   const presentsIn = (a, role) => (a && Array.isArray(a.presents) ? a.presents : []).filter((x) => x && typeof x === 'object' && x.role === role).map((x) => hexOf(x.present)).filter(Boolean);
   // A CERTIFICATE KEPT WHOSE WRITE-IN NEVER RAN (kanban #1940): keepCert keeps the certificate, then onSeated writes its seated into the
   // round - two writes, and a seat killed between them (or whose onSeated threw) held a certificate the round's signer nodes did not
@@ -1714,7 +1719,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         const n = (badOf.get(b) || 0) + 1; badOf.set(b, n);
         if (n === BAD_VERIFIES_PER_BATCH) log(`[seating] ${BAD_VERIFIES_PER_BATCH} signatures from ${b} do not verify: the rest of its answers is not read this tick`);
       };
-      for (const w of work) {
+      // (one round's fault ends that round's step of this tick, never the others' - kanban #6484)
+      for (const w of work) try {
         if (w.phase === PHASE.CONFIRMING) { confirmRead(w, answers, spent); continue; }
         const said = []; const sigs = []; const relayedSeen = new Set();
         for (const b of w.others) {
@@ -1730,7 +1736,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           try {
             const cert = hexOf(a.cert && a.cert[w.role]);
             if (cert) keepCert(w.t.rid, w.role, cert);
-            const sig = a.sig && a.sig[w.role];
+            const sig = a.sig && wellSigned(a.sig[w.role], w.slots) ? a.sig[w.role] : null;
             // the members' signatures it hands on (kanban #5204), at most `slots` of them, each checked as from its signer
             // (kanban #5860: and the peer's own signatures over the other seatings it signed, at most JUSTIFICATION_DEPTH + 1 more; kanban #6985: and the
             // others' over RELAYED_SEATINGS of those)
@@ -1743,7 +1749,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
               const unsigned = !mySignature(w.t.rid, w.role);
               for (const x of relayed) {
                 if ((badOf.get(b) || 0) >= BAD_VERIFIES_PER_BATCH) break;
-                if (!x || typeof x !== 'object') continue;
+                if (!wellSigned(x, w.slots)) continue;
                 // AN UNSIGNED NODE (the reserve, a late first signer) COUNTS EVERY VALID SIGNATURE OVER A SEATING IT IS HANDED (kanban #5860, RULED 2026-12-19
                 // c16974 (b)): the member's first one as much as its latest - node 5's signature over B, held and relayed by the movers, counts for the
                 // reserve's "every other member signed" (joinLate). Checked here, under the same budget, and read with the tick's own signatures
@@ -1758,7 +1764,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
                 if (keepSig(w, x, b) === 'bad') noteBadSignature(b);
               }
             }
-            if (sig && typeof sig === 'object') {
+            if (sig) {
               // ITS OWN COUNTS TOO (kanban #7440), but what it relays never costs a seat its own signature: that is read until one of its own failed
               if (w.phase === PHASE.CLOSED && !(ownBad.has(b) && badOf.get(b) >= BAD_VERIFIES_PER_BATCH) && keepSig(w, sig, b) === 'bad') { ownBad.add(b); noteBadSignature(b); }
               if (w.phase === PHASE.JOINING || (w.phase === PHASE.CLOSED && !mySignature(w.t.rid, w.role))) sigs.push(sig);
@@ -1796,7 +1802,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           confirmRead(w, answers, spent);
           if (!confirmed.has(key) || beforeStart) confirmAsked.set(key, nowMs());
         }
-      }
+      } catch (e) { log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: ${e.message}`); }
       lap('take+certify');
     } catch (e) { reseatsDone(false); log(`[seating] ${e.message}`); }
     finally {

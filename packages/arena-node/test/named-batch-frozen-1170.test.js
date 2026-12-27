@@ -238,3 +238,41 @@ test('#1370 a batch taken while this seat\'s own pass signed: the pass keeps its
   assert.equal(row.txid, TA, 'seat 1\'s row stays on T_A');
   assert.equal(stores[1].lockSettlementMoves ? stores[1].lockSettlementMoves(RID).txid : TA, TA, 'and its moves name T_A');
 });
+
+// kanban #7321: a SUBMITTING row on a txid the federation holds nothing of moves to a later batch that spends one of its locks too.
+const without = (e) => lockSettlement({ roundId: RID, entries: [W1, L1, L2], minScore: 1, locks, fees: FEES, unopened: new Map([[toHex(e.pubkey), 'no seat holds its P']]) });
+async function rowOnUnsentBatch() {
+  const w = world(), now = { plan: without(L2) };
+  for (const ls of w.seats) { const planOf = ls.planOf; ls.planOf = async () => ({ ...(await planOf()), plan: now.plan, base: { plan: now.plan } }); ls.turn = async () => ({ mine: true, why: 'every seat is on turn' }); }
+  const submit = w.port.arenaSettle;
+  w.port.arenaSettle = async (a) => (a.signature ? { accepted: false, error: 'never sent' } : submit(a));
+  await w.seats[6].settle(RID);
+  w.port.arenaSettle = submit;
+  const T1 = w.stores[0].lockSettlement(RID).txid;
+  assert.deepEqual([w.stores[0].lockSettlement(RID).state, w.log.length], ['SUBMITTING', 0], 'seat 0 stands on the batch it was handed; nothing reached the federation');
+  // the body changes: what each seat built from the old one is dropped, as a preimage shown late or a lock gone drops it
+  const rebuild = (plan) => { now.plan = plan; for (const ls of w.seats) { ls.built.clear(); ls.byPlan.clear(); } };
+  return { ...w, now, rebuild, T1 };
+}
+
+test('#7321 a row on a txid the federation holds nothing of moves to a later batch that shares a lock with it', async () => {
+  const { seats, stores, log, now, rebuild, T1 } = await rowOnUnsentBatch();
+  assert.equal(now.plan.claims.length, 1);
+  rebuild(without(W1));   // both losers' locks: one of them is the handed batch's
+  assert.equal(now.plan.claims.length, 2);
+  const got = await seats[0].settle(RID);
+  assert.equal(got.ok, true, got.why);
+  assert.deepEqual(log.map((x) => x.accepted), [true]);
+  assert.notEqual(stores[0].lockSettlement(RID).txid, T1);
+  assert.equal(stores[0].lockSettlement(RID).state, 'ACCEPTED');
+});
+
+test('#7321 the row stays on the handed batch when the two share no lock: both could land', async () => {
+  const { seats, stores, log, rebuild, T1 } = await rowOnUnsentBatch();
+  rebuild(without(L1));   // the other loser's lock alone
+  const got = await seats[0].settle(RID);
+  assert.equal(got.ok, false);
+  assert.match(got.why, /kept beside it, not submitted/);
+  assert.equal(log.length, 0);
+  assert.equal(stores[0].lockSettlement(RID).txid, T1);
+});

@@ -6,18 +6,14 @@
 // developer-signed version again from every source on every sweep, leaving a half-written plugins/<id>/ behind (refused at each start).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { verifyPackage, installPackage } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { treePackage, DRAW } from './wf1489-r1120-refute-5-s3-common.js';
+import { askedAgain } from './asked-again.js';
 
-test('#1489 r1120-refute-5-s3-2: a verified tree package is refused by the check, never thrown out of installPackage', () => {
+test('#1489 r1120-refute-5-s3-2: a tree naming a file and a directory alike is refused by the check, never thrown out of installPackage', async () => {
   const { pkg, gameId } = treePackage('tree-file-dir', [['adapter.js', DRAW], ['x.js', 'export const a = 1;\n'], ['x.js/y.js', 'export const b = 2;\n']]);
-  const r = verifyPackage(pkg, { verify: verifyEd25519, want: gameId });
-  let thrown = null;
-  if (r.ok) { try { installPackage(mkdtempSync(join(tmpdir(), 'wf1489-s3-2-')), pkg, gameId); } catch (e) { thrown = `${e.code} ${e.message}`.slice(0, 200); } }
-  console.log('  MEASURED file+dir tree:', JSON.stringify({ verified: r.ok, why: r.why, thrown }));
-  assert.equal(thrown, null, 'verifyPackage passed a tree installPackage cannot write: adoptPackage throws instead of refusing');
+  const r = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: gameId }));
+  assert.equal(r.ok, false, 'verifyPackage passed a tree installPackage cannot write: adoptPackage throws instead of refusing');
+  assert.match(r.why, /x\.js is a file and a directory of x\.js\/y\.js/);
 });

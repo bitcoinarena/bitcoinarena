@@ -52,6 +52,20 @@ export function signLiquidityClaim(f, sign) {
   return { ...c, signature: toHex(sign(liquidityClaimHash(c))) };
 }
 
+/**
+ * A CLAIM AS A GUARDIAN KEEPS IT AND HANDS IT ON (ruling #6983 2): its signed fields, and null for one of another shape or over
+ * LIQUIDITY_CLAIM_BYTES, the same at every guardian.
+ */
+export const LIQUIDITY_CLAIM_BYTES = 65536;
+export function bareLiquidityClaim(c) {
+  const pick = (o, names) => { const out = {}; for (const k of names) { const v = o[k]; if (v === undefined) continue; if (typeof v !== 'string' && typeof v !== 'number') throw new Error(`${k} is no text`); out[k] = v; } return out; };
+  try {
+    const bare = { ...pick(c, ['node', 'lightningPubkey', 'lightningAddr', 'freeSats', 'atMs', 'depositAddress']), channels: Array.from(c.channels, (x) => pick(x, ['peer', 'capacitySats'])),
+      ...(c.funds === undefined ? {} : { funds: Array.from(c.funds, (x) => pick(x, ['txid', 'vout', 'address', 'sats', 'signature'])) }), ...pick(c, ['signature']) };
+    return JSON.stringify(bare).length <= LIQUIDITY_CLAIM_BYTES ? bare : null;
+  } catch { return null; }
+}
+
 /** Whether `c` is a well-formed claim signed by its node. Answers { ok, why }. */
 export function checkLiquidityClaim(c, verify) {
   if (!c || !/^[0-9a-f]{64}$/.test(c.node || '')) return { ok: false, why: 'a liquidity claim names its node key' };

@@ -721,11 +721,23 @@ test('no file in the client reads an address off the page', () => {
       if (file === 'seat-identity.js' && r === 'globalThis.ARENA_VIA_ALT') continue;
       // verify/wallet-page helpers (#4887, #4895; never bundled into arena-client.js): default browser API globals, none an address
       if (file === 'remember-login.js' && r === 'globalThis.indexedDB') continue;
+      // the agreed header chain kept between page loads (#5985, #6017): the origin's storage, no address
+      if (file === 'headers.js' && r === 'globalThis.indexedDB') continue;
+      // a series' template kept between page loads (#6024): the origin's storage by the series' hash, checked by that hash again when taken; no address goes in
+      if (file === 'join.js' && r === 'globalThis.caches') continue;
       if (file === 'verify-pocket.js' && r === 'globalThis.window') continue;
       if (file === 'wallet-frame.js' && (r === 'globalThis.addEventListener' || r === 'globalThis.document' || r === 'globalThis.window')) continue;
+      // ourLogin's injectable default (#6937): asks only whether this page itself is on this device (a devnet), so this device's login page counts; no address is taken from it
+      if (file === 'wallet-frame.js' && r === 'globalThis.location') continue;
       // pocket-lobby's injectable defaults (#4895 part 4, protocol 42): the page's window, document and sessionStorage, none an address;
       // the seats still come from the caller's list (kanban #5247)
       if (file === 'pocket-lobby.js' && (r === 'globalThis.window' || r === 'globalThis.document' || r === 'globalThis.sessionStorage')) continue;
+      // the marks and batches this tab signed, kept for its own reload (kanban #6126): this run's bytes, no address
+      if (file === 'client.js' && r === 'globalThis.sessionStorage') continue;
+      // the round's file loader and its loading screen (#6029, #6128): injectable defaults, the seats' addresses come from the caller
+      if (file === 'game-prefetch.js' && (r === 'globalThis.fetch' || r === 'globalThis.document')) continue;
+      if (file === 'game-scripts.js' && r === 'globalThis.fetch') continue;   // the scripts asked for at the tap (#5990): as above
+      if (file === 'wallet-point.js' && r === 'globalThis.WebSocket') continue;   // the restore points' relay (#6019): an injectable default, the relay's address is the module's own constant or the caller's
       guilty.push(`${file}: ${r}`);
     }
     for (const m of text.matchAll(/(?<![\w$.])location\s*\.\s*([\w$]+)/g)) guilty.push(`${file}: location.${m[1]}`);

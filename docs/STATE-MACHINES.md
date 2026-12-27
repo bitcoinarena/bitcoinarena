@@ -248,6 +248,7 @@ Invariant assumed: members are the federation's real guardians. Not enforced (RE
 ecash-exchange.js:25-32 enum, 56-67 CAS transition, 86-142 `step`, 145-170 `send`.
 none -> receiving (row before reissue) -> taken | refused -> sending (pay amount named) -> paid. Key: sha256 of the trimmed e-cash STRING (:78).
 Persisted: SQLite. Serialized by an in-process promise queue (:51, :79-80).
+Only between federations on the seat's list (kanban #6747, exchange-federations.js: the reviewed list for its network, and ARENA_EXCHANGE_FEDERATIONS). A new exchange with another is refused 409 before a row or a join; a row whose notes of another are in is held (503) and kept.
 
 #### SM-6 Funding payment row (`funding_payments`)
 funding-book.js:47-73 (`fundingPaymentStep`: null -> FIXED -> CANCELLED; FIXED -> FIXED refix while nothing payable), 186-202 (CAS write), 203-238 (`payments`).
@@ -854,7 +855,7 @@ Replays run in a fresh Worker each (replay.js 260-287), so their cache dies with
 Invariant assumed: one census node per port. Not true: `p2pTunnelPort` = 20000 + sha256(key) mod 10000 and `sync` keeps the last entry per port (160). Finding INSTALLER-DOORS-7.
 
 #### SM-L4. Transcript and unused-round pruning (transcript-prune.js, server.js 4236-4280)
-round row -> (claim window over) transcripts deleted -> (unused and past end+W+claim) round + committee/seating rows deleted. `used` set read before the batch, all in one SQLite transaction, no await inside. No finding. Note: `seat_signed`/`seat_sigs` go with an unused round; a re-POSTed old round starts with no record of what this seat signed for it (past every window).
+round row -> (claim window over) transcripts deleted -> (unused and past end+W+claim) round + committee/seating rows deleted. `used` set read before the batch, all in one SQLite transaction, no await inside. No finding. Note: `seat_signed`/`seat_sigs` go with an unused round; a re-POSTed old round starts with no record of what this seat signed for it (past every window). An unused round goes at the earliest 3 days after end+W, 7 where the stall rule runs: a census's claim can name it until then. A table's first round, and a check-in that holds a seating, stay while a later round of the table is used, and else a day longer (kanban #6563).
 
 #### SM-L5. Replay pool (pool.js)
 queues[3] -> running (<= workers) -> resolved. `order` (every started key) is never trimmed: grows for the process lifetime (memory, cosmetic).
@@ -939,7 +940,7 @@ Line numbers: 2.0 (worktree-health-199 6e84fed99), packages/arena-node/src/serve
 | POST /first-mark | 8692 | another signer node forwarding a player's first mark | mark signed by the entry's session key (`round.checkpoint`, `onTimeFirstMark`), late evidence = player's own signed mark or a verified receipt (`lateEvidenceHere` 2207), Void receipts checked (`receiptSigners`) | DB refused_first_marks (`putRefusedFirstMark` round.js 2755, INSERT OR IGNORE), entry_voids (`voidHere` 2229), checkpoints + receipts, batches, evidence blocks; memory `gathering` + outgoing /proof-pull spread (`gatherOnProof` 1624) | yes - every stored item carries the player's signature; spread single-flighted per entry |
 | POST /name | 8765 | a joined player's page | BIP-340 sig of the record by `rec.playerPubkey`; that key must be an entry of the round here | DB lobby_names upsert, newest at_ms wins (round.js 2822); memory listingKept small entries dropped | yes - only the player's own key can write its row (a far-future at_ms only freezes the player's own name) |
 | GET /network-games?fresh=1 | 8869 | the plugin store page | none | memory `networkApps`; outgoing GET /games to every seat (`readNetworkApps` 1257) | partly - single-flighted, but `fresh=1` restarts the fan-out as soon as the last one ends (doorsB-6) |
-| GET /rounds | 8892 | every lobby, every few seconds | none | memory `listingKept` (16 slots, key = raw `url.search` 8897), `listingBuilding`, gzip kept | partly - any extra query param is a new key: a fresh full build per request and the lobby's kept listing evicted (doorsB-4) |
+| GET /rounds | 8892 | every lobby, every few seconds | none | memory `listingKept` (16 slots, key = `listQuestion`: the values the door reads, so an unknown query param is no new key, #6940), `listingBuilding`, gzip kept; with `form=2` the same rows under one signature, kept with the listing, today's form when it is not signed in 200 ms | partly - `games` and `ahead` are part of the key (doorsB-4) |
 | GET /season, GET /season-rounds | 9062, 9091 | season board, other seats' network season | none | memory `seasonKept` / `seasonNetKept` (32 slots, key = ids + days); scope=network fans out to every seat's /season-rounds; /season-rounds signs every round's account (`signSeason`) | partly - any 64-hex id (hosted or not) x days 1..90 is a new key (doorsB-4) |
 | POST /series | 9145 | the operator's grid keeper / a page posting a grid | grid validity, lead, creator sig (`seriesCreatorStands`), bond_min, hosted game + donation set, funded() named OR its publication confirmed on this seat's chain (`publishedHere` 5436) | memory series/writers/postedSeries, file `gridSeriesFile` append (5425), rounds written by the series writer | yes - an unnamed series needs a confirmed on-chain publication; re-check of `writers` inside takeGridSeries after the await |
 | POST /item-purchase | 9166 | buyer's page, then every seat that kept it | buyer sig, manifest/donation set/served list (`purchaseStands`), federation output by output with the item-bound image | DB item_purchases PENDING->KEPT in IMMEDIATE txns (item-purchase-seat.js 82-118), donation_outputs + reserve row (INSERT OR REPLACE), fan-out POST to all seats when kept 'new' | yes - #1180 fix holds (claim before the await, CAS to KEPT) |
@@ -2516,7 +2517,7 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
 - Pocket, slash bar and certified prices are round rules (contract.protocolVersion >= 42).
 - The rules that belong to no round follow versionInForce at the census height: the gateway's Lightning-key proof per epoch and the
   signed-guardian body.
-- The login page hands over a pocket by default on testnet4 (?pocket=0 opts out, kept per browser); never on mainnet.
+- The login page hands over a pocket by default on testnet4 (?pocket=0 opts out for that visit); never on mainnet.
 
 #### The version in force at a height: one read (in-force-read.js; spec ruling on #5939, #3921, #4393)
 - There is one version in force at a height, and every rule reads it from the same census: the ROUND census of that height - the census a

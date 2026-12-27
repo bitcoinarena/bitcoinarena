@@ -98,6 +98,14 @@ export function decodeHandout(bytes) {
  */
 export const handoutId = (h) => taggedHash(TAG.vssHandout, encodeHandout(h));
 
+/** A handout envelope's context: round, player, one-time key, polynomial (kanban #7315). */
+export function handoutContext(h) {
+  const w = new Writer();
+  w.bytes32(h.roundId); w.bytes32(h.playerPubkey); w.bytes32(h.ephemeralPubkey); w.u16(h.needed);
+  w.vec(h.commitments, (c, ww) => ww.bytes(c, COMMITMENT_BYTES));
+  return taggedHash(TAG.vssHandoutContext, w.finish());
+}
+
 /** An entry that publishes no shares carries this, and it is not a handout. */
 export const NO_SHARES = new Uint8Array(32);
 
@@ -158,7 +166,7 @@ export function acceptHandout(handout) {
  * open would be storing an envelope addressed to somebody else and calling it
  * custody.
  */
-export async function openMyShare(handout, { pubkey, secret, curve } = {}) {
+export async function openMyShare(handout, { pubkey, secret, curve, bound = false } = {}) {
   // A HANDOUT WITH NO SHARES LIST IS REFUSED BY NAME: measured before, openMyShare threw "Cannot read properties of
   // undefined (reading 'find')" on one, and the opener stopped instead of refusing it.
   if (!handout || !Array.isArray(handout.shares))
@@ -171,7 +179,7 @@ export async function openMyShare(handout, { pubkey, secret, curve } = {}) {
 
   const opened = await openShare({
     sealed: mine.sealed, signerNode: mine.signerNode, secret,
-    ephemeralPubkey: handout.ephemeralPubkey, curve,
+    ephemeralPubkey: handout.ephemeralPubkey, curve, ...(bound ? { context: handoutContext(handout) } : {}),
   });
   if (!opened.ok) return opened;
 
@@ -195,7 +203,7 @@ export async function openMyShare(handout, { pubkey, secret, curve } = {}) {
  * uses, which is why they are derived from the list rather than chosen.
  */
 export async function dealHandout({ preimage, signerNodes, roundId, playerPubkey,
-  ephemeralSecret, ephemeralPubkey, coefficients, needed, curve }) {
+  ephemeralSecret, ephemeralPubkey, coefficients, needed, curve, bound = false }) {
   if (!Array.isArray(signerNodes) || !signerNodes.length)
     return { ok: false, why: 'a handout is dealt to a committee, and that is an empty one' };
   // THE DEALER'S KEY ON THE WIRE IS THE POINT OF THE SECRET IT SEALS WITH. Measured before: a mismatched pair dealt ok and
@@ -207,6 +215,7 @@ export async function dealHandout({ preimage, signerNodes, roundId, playerPubkey
   const split = splitSecret(preimage, {
     signerNodes: signerNodes.length, needed: needed || undefined, coefficients, curve,
   });
+  const context = bound ? handoutContext({ roundId, playerPubkey, ephemeralPubkey, needed: split.commitments.length, commitments: split.commitments }) : null;
   const shares = [];
   for (const share of split.shares) {
     const signerNodePubkey = signerNodes[share.signerNode - 1];
@@ -214,7 +223,7 @@ export async function dealHandout({ preimage, signerNodes, roundId, playerPubkey
       signerNode: share.signerNode,
       signerNodePubkey,
       sealed: await sealShare({
-        value: share.value, signerNode: share.signerNode, signerNodePubkey, ephemeralSecret, curve,
+        value: share.value, signerNode: share.signerNode, signerNodePubkey, ephemeralSecret, curve, context,
       }),
     });
   }

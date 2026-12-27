@@ -62,3 +62,15 @@ test('wf20-c1-pat-custody-1: a copy of the honest held lock beside another seate
   assert.equal(g[keys[0].hex].heldLockSats, '1000000', `the honest gateway's own held lock still stands for it; got heldLockSats ${g[keys[0].hex].heldLockSats}`);
   assert.equal(g[keys[0].hex].provedPegInSats, '60000', `the honest gateway's proved peg-in is knocked to ${g[keys[0].hex].provedPegInSats} by a lock copy that proves nothing for the copier`);
 });
+
+// kanban #6726 (audit #6135): the held lock is not covered by the claim's signature, and the ranking reads its fields as text
+test('#6726 a held lock with a field of another type counts for nothing, and the view stands: the honest gateway keeps its own', async () => {
+  const odd = { toString: 1 }, own = heldLockOf(1);
+  for (const held1 of [{ outpoint: odd }, { ...own, amountMsat: odd }, { ...own, contractId: [odd] }, { ...own, reads: [{ ...own.reads[0], contractId: odd }, null, 7] }, { ...own, reads: odd }, odd, [odd], 'x']) {
+    const g = await viewOf(watchOf({ held0: heldLockOf(0), held1 }));
+    assert.deepEqual([g[keys[0].hex].provedPegInSats, g[keys[0].hex].heldLockSats, g[keys[1].hex].heldLockSats], ['60000', '1000000', '0'], JSON.stringify(held1).slice(0, 80));
+  }
+  // one bad read costs only itself: the three good ones beside it still count
+  const g = await viewOf(watchOf({ held0: heldLockOf(0), held1: { ...own, reads: [{ guardian: odd }, ...own.reads] } }));
+  assert.equal(g[keys[1].hex].heldLockSats, '1000000');
+});

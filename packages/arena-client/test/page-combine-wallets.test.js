@@ -14,7 +14,7 @@ import * as TRANSFER from '../src/ecash-transfer.js';
 
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const SRC = (() => {
-  const at = PAGE.indexOf('      const combiningBy = new Map();\n      function combineWallets(main, named, round) {');
+  const at = PAGE.indexOf('      const combiningBy = new Map();\n      function combineWallets(main, named, round, tapped = false) {');
   assert.ok(at > 0, 'index.html has no combineWallets');
   const end = PAGE.indexOf('        combiningBy.set(fedHex, run);\n        return run;\n      }\n', at);
   return PAGE.slice(at, end + '        combiningBy.set(fedHex, run);\n        return run;\n      }\n'.length);
@@ -24,7 +24,7 @@ const SEEDS = { cur: hex(1), rich: hex(2), poor: hex(3), none: hex(4), held: hex
 const FED = 'fe'.repeat(32);
 
 // a browser: storage, kept phrases, one fake wallet per phrase (e-cash notes it can send once), and the current tab's main
-function browser({ balances, receive = () => 'Success', heldLocks = [], pending = [], blwp = {}, handover = null, failWrite = null } = {}) {
+function browser({ balances, receive = () => 'Success', heldLocks = [], pending = [], blwp = {}, handover = null, failWrite = null, tapped = true } = {}) {
   const store = new Map();
   // a tab that holds a phrase writes its heartbeat; a lock without one is taken over (kanban #803)
   for (const h of heldLocks) store.set('arena.seed.held.' + h.slice(0, 16), JSON.stringify({ at: Date.now() }));
@@ -67,7 +67,7 @@ function browser({ balances, receive = () => 'Success', heldLocks = [], pending 
     phraseWalletEntries: (_L, h, _f, { ancestor = false } = {}) => { const w = (ancestor ? ancestors : wallets).get(h); return w ? w.entries : 0; },
     openPlayerWallet: async ({ seed, ancestor }) => { const w = (ancestor ? ancestors : wallets).get(seed); opened.push(w.name); return w; },
   };
-  const window = { ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }) };
+  const window = { ARENA_MOVE_ASKED: tapped, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }) };   // kanban #6937: the player tapped the move
   // THE OTHER TAB THAT PLAYS WITH A HELD PHRASE (#615), as the page's channel answers for it: `handover` 'answers' sends all and keeps it for the asker
   const asked = [];
   window.ARENA_ASK_HANDOVER = async (phrase16, fed, to16) => {
@@ -83,10 +83,10 @@ function browser({ balances, receive = () => 'Success', heldLocks = [], pending 
   const sessionStorage = { getItem: (k) => (k === 'arena.player.seed' ? SEEDS.cur : null) };
   const combineWallets = pageFunction(new URL('../../../src/arena-ui/index.html', import.meta.url), ['vault', 'sessionStorage', 'ARENACLIENT', 'window', 'navigator', 'paintMoney', 'console'],
     SRC, 'return combineWallets;')(() => proxy, sessionStorage, ARENACLIENT, window, navigator, () => {}, { log: (s) => log.push(s) });
-  const run = () => combineWallets(main, { federation: 'fed1invite' }, { federationId: FED });
-  const runIn = (fed) => window.ARENA_COMBINE_IN(main, fed, 'fed1invite');
+  const run = () => combineWallets(main, { federation: 'fed1invite' }, { federationId: FED }, window.ARENA_MOVE_ASKED);
+  const runIn = (fed) => window.ARENA_COMBINE_IN(main, fed, 'fed1invite', window.ARENA_MOVE_ASKED);
   const pendingKeys = () => [...store.keys()].filter((k) => k.startsWith('arena.ecash.pending.'));
-  return { run, runIn, main, wallets, ancestors, log, opened, locked, store, pendingKeys, asked, state: () => window.ARENA_MERGE_STATE,
+  return { window, run, runIn, main, wallets, ancestors, log, opened, locked, store, pendingKeys, asked, state: () => window.ARENA_MERGE_STATE,
     total: () => main.msat + [...wallets.values(), ...ancestors.values()].reduce((t, w) => t + w.msat, 0n) };
 }
 
@@ -264,4 +264,37 @@ test('#1388 an intent left by a closed tab on a wallet that now reads 0: resolve
   c.opened.length = 0;
   await c.run();
   assert.ok(c.opened.includes('rich'), 'the wallet with an open intent was not opened again');
+});
+
+// KANBAN #6937: nothing moves between two wallets of this browser without the player's tap
+const F16 = FED.slice(0, 16), RICH = SEEDS.rich.slice(0, 16), CUR = SEEDS.cur.slice(0, 16);
+test('#6937 no tap: another kept wallet and another tab keep their sats, no tab is asked, and what waits is noted for the page to say', async () => {
+  const b = browser({ balances: { rich: 300000, held: 80000 }, heldLocks: [SEEDS.held], handover: 'answers', tapped: false }), before = b.total();
+  await b.runIn(FED); await b.runIn(FED);
+  assert.equal(b.main.msat, 0n); assert.equal(b.wallets.get(SEEDS.rich).msat, 300000n); assert.equal(b.wallets.get(SEEDS.held).msat, 80000n); assert.equal(b.total(), before);
+  assert.deepEqual(b.asked, []); assert.ok(!b.log.some((l) => /^send /.test(l))); assert.deepEqual(b.pendingKeys(), []);
+  assert.equal(b.store.get(`arena.wallet.known.${F16}.${RICH}`), '300000'); assert.equal(b.opened.filter((x) => x === 'rich').length, 1, 'read once');
+  assert.equal(b.state()[F16].state, 'waits for your tap');
+});
+test('#6937 the tap moves them, also when a run that only reads is still on', async () => {
+  const b = browser({ balances: { rich: 300000 }, tapped: false }), before = b.total(), first = b.runIn(FED);
+  b.window.ARENA_MOVE_ASKED = true; const second = b.runIn(FED); b.window.ARENA_MOVE_ASKED = false;
+  await first; await second; assert.equal(b.main.msat, 300000n); assert.equal(b.total(), before); assert.equal(b.state()[F16].state, 'merged');
+});
+test('#6937 a kept string goes to the wallet it was made for, or back to its sender; any other waits', async () => {
+  const kept = (n, o) => ({ key: `arena.ecash.pending.${F16}.${n}.x`, rec: { ecash: `ecash:s${n}:1000`, msat: '1000', from: 'x', fed: FED, ...o } }), old = Date.now() - 130000;
+  const run = async (o) => { const b = browser({ balances: {}, tapped: false, pending: [kept(1, o)] }); await b.runIn(FED); return [Number(b.main.msat), b.pendingKeys().length]; };
+  assert.deepEqual(await run({ to: CUR, fromKey: RICH, at: Date.now() }), [1000, 0], 'made for this wallet');
+  assert.deepEqual(await run({ fromKey: CUR }), [1000, 0], 'sent by this wallet, on its way at a page swap');
+  assert.deepEqual(await run({ fromKey: CUR, to: RICH, at: old }), [1000, 0], 'not taken in time: back to its sender');
+  assert.deepEqual(await run({ fromKey: CUR, to: RICH, at: Date.now() }), [0, 1]);
+  assert.deepEqual(await run({ fromKey: RICH }), [0, 1], 'another wallet sent it');
+  assert.deepEqual(await run({ fromKey: RICH, to: SEEDS.poor.slice(0, 16), at: old }), [0, 1]);
+  assert.deepEqual(await run({}), [0, 1], 'it names nobody');
+});
+test('#6937 by themselves come this phrase\'s own older wallet and a kept pocket of the same player', async () => {
+  const b = browser({ balances: { rich: 5000, poor: 7000 }, blwp: { cur: 3000 }, tapped: false });
+  b.store.set('arena.seeds', JSON.stringify([{ hex: SEEDS.cur, from: 'pocket' }, { hex: SEEDS.rich, from: 'pocket' }, { hex: SEEDS.poor, from: 'pocket' }]));
+  b.window.ARENA_POCKET = { owns: (h) => String(h).slice(0, 16) === RICH };
+  await b.runIn(FED); assert.equal(b.main.msat, 8000n); assert.equal(b.wallets.get(SEEDS.poor).msat, 7000n, 'another player\'s pocket');
 });

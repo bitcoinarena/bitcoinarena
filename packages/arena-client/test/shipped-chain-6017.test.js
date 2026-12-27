@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// kanban #6017: a new player's browser read the whole header chain (1,094,640 bytes an answer) 27 times in one paid run. The page ships the chain
+// up to a deep height as one file named by its hash; a client that holds no chain takes it as the base and asks the seats only past it. The file
+// is a base and no authority: missing, changed, or left behind by the chain, the seats are read whole, and two of them still decide the tip.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+
+import { blockHashOf, HEADER_BYTES } from '../../arena-protocol/src/chain.js';
+import { hash256 } from '../../arena-protocol/src/tx.js';
+import { sha256, toHex } from '../../arena-protocol/src/hash.js';
+import { blockOf } from '../../arena-protocol/tools/bond.js';
+import * as H from '../src/headers.js';
+
+const KEY = 'net-shipped-6017';
+function run(n, { previous = new Uint8Array(32), seed = 1 } = {}) {
+  const out = []; let prev = previous;
+  for (let i = 0; i < n; i++) { const { header } = blockOf(hash256, [new Uint8Array(32).fill((seed + i) & 0xff)], { previous: prev }); out.push(header); prev = blockHashOf(header); }
+  return out;
+}
+const hashes = (hs) => hs.map((h) => toHex(blockHashOf(h)));
+async function seat(chain) {
+  const body = Buffer.concat(chain.map((h) => Buffer.from(h))), seen = { bytes: 0, asks: [] };
+  const s = createServer((req, res) => {
+    const from = new URL(req.url, 'http://x').searchParams.get('from');
+    const part = from === null ? body : body.subarray(Math.min(body.length, Number(from) * HEADER_BYTES));
+    seen.asks.push(from); seen.bytes += part.length;
+    res.writeHead(200, from === null ? {} : { 'x-arena-headers-from': from }); res.end(part);
+  });
+  await new Promise((ok) => s.listen(0, '127.0.0.1', ok));
+  return { get: H.httpProvider(`http://127.0.0.1:${s.address().port}/headers`), seen, close: () => { s.closeAllConnections(); return new Promise((ok) => s.close(ok)); } };
+}
+/** One page load with nothing kept: `chains` the seats' own, `file` what is served for the shipped file, `pinned` the chain the page's code names. */
+async function load(chains, { pinned, file, anchor, reads = 1, pin } = {}) {
+  assert.equal(typeof H.setChainBases, 'function', 'headers.js ships no chain: every fresh read is a whole one');
+  H.forgetAgreedChains(); H.setChainStore(null);
+  const bytes = H.packChain(pinned), asked = [];
+  H.setChainBases({ [KEY]: pin || { sha256: toHex(sha256(bytes)), headers: pinned.length } }, async (url, init) => {
+    asked.push(url); if (init.signal.aborted) throw new Error('aborted');
+    return file === undefined ? new Response(bytes) : file();
+  });
+  const seats = await Promise.all(chains.map(seat));
+  try {
+    let got;
+    for (let i = 0; i < reads; i++) got = await H.agreedChain(seats.map((s) => s.get), { anchor, keep: KEY, timeoutMs: 2000 });
+    return { got, asked, asks: seats.map((s) => s.seen.asks), bytes: seats.reduce((n, s) => n + s.seen.bytes, 0) };
+  } finally { await Promise.all(seats.map((s) => s.close())); H.setChainBases(null); H.forgetAgreedChains(); }
+}
+const chain = run(200), anchor = blockHashOf(chain[0]);
+const four = (c) => [c, c, c, c];
+const wholes = (r) => r.asks.flat().filter((x) => x === null).length;
+
+test('#6017 the file\'s form: a header without its previous hash comes back byte for byte', () => {
+  const p = H.packChain(chain);
+  assert.equal(p.length, 32 + 200 * 48);
+  assert.deepEqual(H.unpackChain(p).map((h) => Buffer.from(h).toString('hex')), chain.map((h) => Buffer.from(h).toString('hex')));
+});
+
+test('#6017 a fresh client with the shipped chain reads no seat whole: only the headers past it, from all four', async () => {
+  const r = await load(four(chain), { pinned: chain.slice(0, 150), anchor });
+  assert.equal(r.got.ok, true, r.got.why);
+  assert.deepEqual(hashes(r.got.headers), hashes(chain));
+  assert.equal(r.got.shippedBase, true); assert.equal(r.got.agreed, 4);
+  assert.deepEqual(r.asks, four([String(150 - H.DELTA_BACK_BLOCKS)]));
+  assert.equal(r.bytes, 4 * (50 + H.DELTA_BACK_BLOCKS) * HEADER_BYTES);
+});
+
+test('#6017 the file is asked for once a page load, by its hash', async () => {
+  const r = await load(four(chain), { pinned: chain.slice(0, 150), anchor, reads: 3 });
+  assert.equal(r.asked.length, 1); assert.match(r.asked[0], /chain-[0-9a-f]{64}\.bin$/); assert.equal(wholes(r), 0);
+});
+
+test('#6017 no usable file - missing, one wrong byte, cut short, no answer, no anchor in it: one seat read whole, as without one', async () => {
+  const pinned = chain.slice(0, 150), good = H.packChain(pinned);
+  const flipped = good.slice(); flipped[5000] ^= 1;
+  const cases = {
+    missing: { file: () => new Response('not here', { status: 404 }) },
+    'one wrong byte': { file: () => new Response(flipped) },
+    'cut short': { file: () => new Response(good.slice(0, good.length - 48)) },
+    'no answer': { file: () => { throw new TypeError('Failed to fetch'); } },
+    'no anchor': { pinned: run(150, { seed: 77 }) },
+  };
+  for (const [what, c] of Object.entries(cases)) {
+    const r = await load(four(chain), { pinned, anchor, ...c });
+    assert.equal(r.got.ok, true, `${what}: ${r.got.why}`);
+    assert.deepEqual(hashes(r.got.headers), hashes(chain), what);
+    assert.equal(r.got.shippedBase, undefined, what); assert.equal(wholes(r), 1, `${what}: ${JSON.stringify(r.asks)}`);
+  }
+});
+
+test('#6017 a file that never answers is given up after the read\'s own wait', async () => {
+  const r = await load(four(chain), { pinned: chain.slice(0, 150), anchor, file: () => new Promise(() => {}) });
+  assert.equal(r.got.ok, true, r.got.why); assert.equal(wholes(r), 1);
+});
+
+test('#6017 the chain left the shipped one below its end: the seats are read whole and their chain is taken', async () => {
+  const now = chain.slice(0, 100).concat(run(120, { previous: blockHashOf(chain[99]), seed: 180 }));
+  const r = await load(four(now), { pinned: chain.slice(0, 150), anchor });
+  assert.equal(r.got.ok, true, r.got.why);
+  assert.deepEqual(hashes(r.got.headers), hashes(now)); assert.equal(r.got.deltaReads, 0); assert.equal(wholes(r), 4);
+});
+
+test('#6017 the shipped chain is newer than a seat\'s tip: that seat counts for what it holds, the others carry the tip', async () => {
+  const r = await load([chain.slice(0, 120), chain, chain, chain], { pinned: chain.slice(0, 150), anchor });
+  assert.equal(r.got.ok, true, r.got.why);
+  assert.deepEqual(hashes(r.got.headers), hashes(chain));
+  assert.deepEqual(r.asks[0], [String(150 - H.DELTA_BACK_BLOCKS), null], 'the seat behind is read whole'); assert.equal(wholes(r), 1);
+});
+test('#6017 the shipped chain is newer than every seat\'s tip: the seats\' chain is the answer, not the file\'s end', async () => {
+  const r = await load(four(chain.slice(0, 120)), { pinned: chain.slice(0, 150), anchor });
+  assert.equal(r.got.ok, true, r.got.why); assert.equal(r.got.headers.length, 120);
+});
+
+test('#6017 the file never counts as a source: one seat past it is refused, and one seat\'s own blocks never become the tip', async () => {
+  const lone = await load([chain], { pinned: chain.slice(0, 150), anchor });
+  assert.equal(lone.got.ok, false); assert.match(lone.got.why, /fewer than the 2/);
+  const liar = chain.concat(run(20, { previous: blockHashOf(chain[199]), seed: 90 }));
+  const r = await load([liar, chain, chain, chain], { pinned: chain.slice(0, 150), anchor });
+  assert.equal(r.got.ok, true, r.got.why);
+  assert.ok(r.got.headers.length <= 200 + H.TIP_LAG_BLOCKS, `${r.got.headers.length} headers: one seat alone carried the tip`);
+});
+
+test('#6017 a chain this browser stored comes before the shipped one and before a whole read, with four seats too', async () => {
+  const m = new Map(), store = { get: async (k) => m.get(k) || null, set: async (k, v) => { m.set(k, v); } };
+  H.forgetAgreedChains(); H.setChainStore(store);
+  const seats = await Promise.all(four(chain).map(seat));
+  try {
+    m.set(`arena.agreed-chain.${KEY}`, { at: Date.now(), bytes: new Uint8Array(Buffer.concat(chain.slice(0, 190).map((h) => Buffer.from(h)))) });
+    const got = await H.agreedChain(seats.map((s) => s.get), { anchor, keep: KEY });
+    assert.equal(got.ok, true, got.why); assert.equal(got.storedBase, true);
+    assert.deepEqual(seats.map((s) => s.seen.asks), four([String(190 - H.DELTA_BACK_BLOCKS)]), 'a seat was read whole although the chain was stored');
+  } finally { await Promise.all(seats.map((s) => s.close())); H.setChainStore(null); H.forgetAgreedChains(); }
+});
+
+test('#6017 where the file is: beside the script, beside the document of a page that carries the library inline, the hosted client\'s own asset', () => {
+  const s = 'ab'.repeat(32), a = 'cd'.repeat(32);
+  assert.equal(H.chainBaseUrl(s, 'https://n.example/site/arena-client.js', 'https://n.example/site/guardians/'), `https://n.example/site/chain-${s}.bin`);
+  assert.equal(H.chainBaseUrl(s, '', 'https://login.example/verify.html#x'), `https://login.example/chain-${s}.bin`);
+  assert.equal(H.chainBaseUrl(s, `https://n.example/asset/${a}`, 'https://n.example/play/1'), `https://n.example/asset/${s}`);
+  assert.equal(H.chainBaseUrl(s, '', ''), null);
+});

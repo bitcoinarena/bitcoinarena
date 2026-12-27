@@ -56,7 +56,7 @@ function tab(L, phrase, wallets) {
     [between('      const handover = (() => {', '      window.ARENA_ASK_HANDOVER = '), between('      let summing = null;\n', '      })().finally(() => { summing = null; }));', true)],
     'return window;');
   make(window, ARENACLIENT, sessionStorage, () => fromHex(phrase), () => L, () => {}, { log() {}, warn() {}, error() {} }, setTimeout, BroadcastChannel);
-  return { window, ask: (fed, to) => channel.on({ data: { kind: 'ask', id: fed.slice(0, 6), phrase: phrase.slice(0, 16), fed, to: to.slice(0, 16) } }), channel };
+  return { window, ask: (fed, to, tapped = true) => channel.on({ data: { kind: 'ask', id: fed.slice(0, 6), phrase: phrase.slice(0, 16), fed, to: to.slice(0, 16), tapped } }), channel };
 }
 
 test('#3807: a sum that read a wallet before its handover does not write that reading back - the asking tab counts 337ae01a once', async () => {
@@ -99,4 +99,10 @@ test('#3807: a sum with no handover meanwhile still remembers this phrase\'s bal
   await A.window.ARENA_SUM_BALANCES();
   assert.equal(L.getItem('arena.wallet.known.' + F2.slice(0, 16) + '.' + P.slice(0, 16)), '2811000');
   assert.equal(A.window.ARENA_WALLET_BALANCE.sats, 2811);
+});
+
+test('#6937 a tab hands nothing over when the other tab names no tap', async () => {
+  const L = store(), w = wallet(2811000), A = tab(L, P, [[F2, w]]); await A.ask(F2, Q, false); await tick();
+  assert.equal(await w.balanceMsat(), '2811000'); assert.equal(A.channel.sent.length, 1); assert.equal(A.channel.sent[0].ok, false);
+  assert.deepEqual(Object.keys(L).filter((k) => k.startsWith(ET.ECASH_PENDING_PREFIX)), []);
 });

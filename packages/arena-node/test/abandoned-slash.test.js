@@ -210,7 +210,7 @@ test('decideReturn takes an abandonment\'s proof as any slash proof: a true one 
 test('the real doors: a proof is taken at PUT /slash/<hash> and anyone fetches it at GET /slashes?proof=<hash>', async () => {
   const invite = inviteForGuardians(FED, [{ url: 'ws://guardian.invalid', peer: 0 }]);
   const record = signed({ invite }), bytes = proofOf({ record }), id = toHex(abandonedProofId(bytes));
-  const node = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, chain: 'bitcoin-regtest', chainTip: async () => 340, ballot: { censusEntriesAt: async () => census } });
+  const node = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, chain: 'bitcoin-regtest', chainTip: async () => 340, ballot: { censusEntriesAt: async () => census, censusBondsAt: async () => [...seated, SPENT, LEFT] } });
   const at = `http://127.0.0.1:${node.port}`;
   try {
     assert.equal((await fetch(`${at}/slashes?proof=${id}`)).status, 404, 'nothing kept yet');

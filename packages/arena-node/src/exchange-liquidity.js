@@ -203,13 +203,13 @@ export async function keepPass({ targets, io, gateways, lowSat = 8000, fillSat =
 
 /**
  * THE KEEPER IN THE SEAT (kanban #4025): every `everyMs`, the seat's own clients of every federation it serves are kept filled with keepPass.
- * `federations()` the served rows (fedRecords.list()); `homeFederation()` the home client's id; `portOf(fid)` the seat's port there (null: none);
+ * `federations()` the served rows (fedRecords.list()); `trusted(fid)` the ones the exchange deals in (exchange-federations.js; without it, none); `homeFederation()` the home client's id; `portOf(fid)` the seat's port there (null: none);
  * `wallet` the keeper wallet io (fund, mint, leftovers, markUsed, walletMsat - the tool's `walletIo`); `signal(text)` the operator's alert.
  * The seat's own port answers its balance and takes the reissue, so no HTTP and no shared directory is named here. State lives in `state`
  * (the caller keeps it on disk). A pass never overlaps the last one.
  */
 export function createSeatExchangeKeeper({ federations, portOf, wallet, signal, gateways, lowSat, fillSat, daySat, levelsOf = null, everyMs = 300000, state = {}, saveState = () => {},
-  log = () => {}, now = () => Date.now() }) {
+  log = () => {}, now = () => Date.now(), trusted = () => false }) {
   let running = null, timer = null;
   const io = {
     offer: async (_seat, fed) => { const p = await portOf(fed); if (!p || typeof p.ecashBalance !== 'function') throw new Error('no client'); return BigInt(await p.ecashBalance()); },
@@ -219,7 +219,7 @@ export function createSeatExchangeKeeper({ federations, portOf, wallet, signal, 
   async function pass() {
     if (running) return running;
     running = (async () => {
-      const feds = servedFederations(await federations());
+      const feds = servedFederations(await federations()).filter((f) => trusted(f) === true);   // only what the exchange takes at par (kanban #6747)
       const targets = [], missing = [];
       for (const f of feds) { (await portOf(f).catch(() => null)) ? targets.push({ federation: f, dataDir: f, seats: ['self'] }) : missing.push(f); }
       const rows = await keepPass({ targets, io, gateways, lowSat, fillSat, daySat, levelsOf, state, nowMs: now(), log, missing, tag: 'exchange keeper' });
@@ -323,7 +323,7 @@ export async function signalSend({ url = 'http://127.0.0.1:8080/api/v1/rpc', to,
  * ARENA_EXCHANGE_KEEPER_LOW_SAT (8000), _FILL_SAT (25000), _DAY_SAT (200000), _EVERY_S (300), _LEVELS ("<id prefix>:<low>:<fill>,..."), and for the alert ARENA_EXCHANGE_KEEPER_SIGNAL_TO
  * (+ _SIGNAL_URL, signal-cli's JSON-RPC). Seats that share one home client should leave it off and run tools/exchange-liquidity-keeper.mjs.
  */
-export function seatExchangeKeeperFromEnv({ env = process.env, defaultDir, federations, portOf, inviteOf, log = (m) => console.log(m) }) {
+export function seatExchangeKeeperFromEnv({ env = process.env, defaultDir, federations, portOf, inviteOf, trusted, log = (m) => console.log(m) }) {
   if (env.ARENA_EXCHANGE_KEEPER !== '1') return null;
   const dir = env.ARENA_EXCHANGE_KEEPER_DIR || defaultDir;
   const miss = ['ARENA_EXCHANGE_KEEPER_WASM', 'ARENA_EXCHANGE_KEEPER_LNCLI', 'ARENA_EXCHANGE_KEEPER_PAYER'].filter((k) => !env[k]);
@@ -339,7 +339,7 @@ export function seatExchangeKeeperFromEnv({ env = process.env, defaultDir, feder
     log(`[exchange keeper] ALERT ${text}`);
     if (env.ARENA_EXCHANGE_KEEPER_SIGNAL_TO) await signalSend({ url: env.ARENA_EXCHANGE_KEEPER_SIGNAL_URL || undefined, to: env.ARENA_EXCHANGE_KEEPER_SIGNAL_TO, text });
   };
-  return createSeatExchangeKeeper({ federations, portOf, wallet, signal, gateways, lowSat: Number(env.ARENA_EXCHANGE_KEEPER_LOW_SAT || 8000),
+  return createSeatExchangeKeeper({ federations, trusted, portOf, wallet, signal, gateways, lowSat: Number(env.ARENA_EXCHANGE_KEEPER_LOW_SAT || 8000),
     fillSat: Number(env.ARENA_EXCHANGE_KEEPER_FILL_SAT || 25000), daySat: Number(env.ARENA_EXCHANGE_KEEPER_DAY_SAT || 200000), levelsOf: parseLevels(env.ARENA_EXCHANGE_KEEPER_LEVELS),
     everyMs: Number(env.ARENA_EXCHANGE_KEEPER_EVERY_S || 300) * 1000, state,
     saveState: (s) => { mkdirSync(dir, { recursive: true }); const t = `${stateFile}.tmp`; writeFileSync(t, JSON.stringify(s)); renameSync(t, stateFile); },

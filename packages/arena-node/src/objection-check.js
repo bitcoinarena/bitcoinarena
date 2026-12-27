@@ -18,14 +18,14 @@
 // signed by a committee member; the replay under the round's own core gives the claimed result, and it differs from the
 // signed one.
 import { decodeObjectionBundle, objectionId } from '../../arena-protocol/src/objection.js';
-import { decodeTranscript, transcriptHash, transcriptHashFor, checkTranscript, transcriptBelongsToEntry, flatten } from '../../arena-protocol/src/transcript.js';
+import { decodeTranscript, transcriptHash, transcriptHashFor, checkTranscript, transcriptBelongsToEntry, flatten, GENESIS } from '../../arena-protocol/src/transcript.js';
 import { decodeCheckpoint, checkpointId, splitSigned } from '../../arena-protocol/src/checkpoint.js';
 import { verifyEd25519Compat } from './ed25519.js';   // kanban #4170, #4907
 import { splitSignedReceipt, decodeCheckpointReceipt, receiptId, SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
 import { entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
 import { resultFrom, runId, runIdAs, runIdAsWritten } from './verdict.js';
 import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #3903, ruling #4066
-import { TWO_ZERO_VERSION, decidesGenesisRun } from '../../arena-protocol/src/constants.js';   // decidesGenesisRun: kanban #4676
+import { TWO_ZERO_VERSION, decidesGenesisRun, objectsAtThreshold } from '../../arena-protocol/src/constants.js';   // decidesGenesisRun: kanban #4676
 import { checkBatchPrices } from '../../arena-protocol/src/price-sample.js';
 import { mediansPrices, certifiesPrices } from '../../arena-protocol/src/constants.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
@@ -274,7 +274,7 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
   if (b.receipts.length % SIGNED_RECEIPT_BYTES !== 0)
     return no('receipts', `${b.receipts.length} bytes is not a whole number of ${SIGNED_RECEIPT_BYTES}-byte signed receipts`);
   const members = new Set((committee || []).map(hex));
-  const receipted = new Set();
+  const receipted = new Map();   // mark id -> the committee keys that receipted it
   for (let at = 0; at < b.receipts.length; at += SIGNED_RECEIPT_BYTES) {
     let r, sig;
     try { const s = splitSignedReceipt(b.receipts.subarray(at, at + SIGNED_RECEIPT_BYTES)); r = decodeCheckpointReceipt(s.body); sig = s.signature; }
@@ -284,11 +284,18 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
     let ok = false;
     try { ok = verify(sig, receiptId(r), r.nodePubkey); } catch { ok = false; }
     if (!ok) return no('receipts', `the receipt from ${hex(r.nodePubkey).slice(0, 16)} does not verify`);
-    receipted.add(hex(r.checkpointId));
+    const markId = hex(r.checkpointId);
+    if (!receipted.has(markId)) receipted.set(markId, new Set());
+    receipted.get(markId).add(hex(r.nodePubkey));
   }
+  // FROM 43 EVERY MARK CARRIES THE COMMITTEE'S THRESHOLD, AS §13C's CANONICAL TRANSCRIPT DOES (kanban #7050)
+  let markNeed = 1;
+  if (objectsAtThreshold(contract && contract.protocolVersion)) { try { markNeed = receiptsNeeded(contract.gameVerifySlots); } catch { markNeed = Math.max(1, members.size); } }
   for (let i = 0; i < t.marks.length; i++) {
     const id = checkpointId(decodeCheckpoint(splitSigned(t.marks[i]).body));
     if (!receipted.has(hex(id))) return no('receipts', `checkpoint ${i} (${hex(id).slice(0, 16)}) carries no receipt from a committee member`);
+    if (receipted.get(hex(id)).size < markNeed)
+      return no('receipts', `checkpoint ${i} (${hex(id).slice(0, 16)}) carries receipts from ${receipted.get(hex(id)).size} committee member(s) and the canonical transcript's marks carry ${markNeed} (§13C, kanban #7050)`);
     // EVERY MARK IS THE PLAYER'S (kanban #4170, audit #4138): the batch path checked no mark's signature, so one committee seat wrote idle
     // batches over an honest winner's run, a mark over the state they reach under a made-up session key, receipted it itself - and its
     // objection held the winner SUSPENDED (a second one VOID). A mark commits the inputs it follows (its input chain hash), so a mark the
@@ -321,7 +328,12 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
   //     Each is one replay key, replayed at most once (the seat's cache). The first that reproduces every mark decides:
   //     it gives the signed result - the inputs carried are refused by name, unreplayed - or it does not (the committee
   //     may have signed wrong), and the inputs carried are replayed as before.
-  const live = !t.batches.length && Number.isInteger(chain.throughTick) && !dissentsOn(entryId);
+  // MARKS THAT COMMIT TO NO INPUT DECIDE A RUN THAT NEVER STARTED (kanban #6607), as the close says (verify.js #atLastMark, #3762): from protocol 34 a
+  // transcript without batches whose last mark names GENESIS is FORFEIT 0 at every seat, whatever ran beside it. The inputs carried here are ones no
+  // mark commits to, so they are neither replayed nor scored
+  const genesisRun = !t.batches.length && decidesGenesisRun(contract && contract.protocolVersion)
+    && hex(decodeCheckpoint(splitSigned(t.marks[t.marks.length - 1]).body).inputChainHash) === hex(GENESIS);
+  const live = !genesisRun && !t.batches.length && Number.isInteger(chain.throughTick) && !dissentsOn(entryId);
   const formKey = live ? replayKeyOf(form, marks) : null;
   const reproduces = (a) => !!(a && a.ok && (a.divergedAt === null || a.divergedAt === undefined) && !(a.unchecked > 0));
   if (live) {
@@ -377,7 +389,13 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
   }
 
   let answer;
-  try { answer = await replayRun(form, entry, { core, roundRandomness, marks, ...ht }); } catch (e) { answer = { ok: false, why: e.message }; }
+  if (genesisRun) {
+    answer = { ok: true, outcome: 'FORFEIT', score: 0, coreHash: core && core.hash };
+    // AN AUDIT'S TICK STATE IS THE STORED RUN'S, WHATEVER THE RUN COMMITS TO (verify.js stateHashAt, the seats' side of it): read off the inputs carried,
+    // for the state alone. Without it the auditor gave the whole round up (round-auditor.js finish)
+    if (ht.hashTicks) { try { const ran = await replayRun(form, entry, { core, roundRandomness, ...ht }); if (ran && ran.ok && ran.hashes) answer.hashes = ran.hashes; } catch { /* no state */ } }
+  }
+  else try { answer = await replayRun(form, entry, { core, roundRandomness, marks, ...ht }); } catch (e) { answer = { ok: false, why: e.message }; }
   // THE FIRST CARRIED RUN THAT REPRODUCES EVERY MARK is this seat's reference for the entry from now on (kanban #1878)
   if (live && reproduces(answer) && typeof keepRun === 'function') { try { keepRun(form, formKey); } catch { /* a saving only */ } }
   // THE INPUTS ARE THE RUN THE MARKS RECEIPTED: every mark's state hash reproduced, none left unreached

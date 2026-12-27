@@ -15,6 +15,7 @@ import { handoverSecrets, handoverWallet } from '../src/verify-pocket.js';
 const SRC = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 
+const toNodeSource = () => { const at = SRC.indexOf('const toNode = '); assert.ok(at > 0, 'toNode is in verify-page.js'); return SRC.slice(at, SRC.indexOf('\n', at)); };   // kanban #6937
 function goNodeSiteSource() {
   const at = SRC.indexOf('const goNodeSite = async () => {');
   assert.ok(at > 0, 'goNodeSite is in verify-page.js');
@@ -40,12 +41,13 @@ async function run(siteRegistrar) {
     stateOk: () => {}, stateBad: (t) => bad.push(t), get, sha256: async (b) => sha(Buffer.from(b)),
     EVIDENCE_SLACK: 65536, SERVED_FILE_NOTICE: '', reportServed: () => {},
     signedFile: async (url) => { const bytes = await get(url); const got = bytes ? sha(bytes) : null; return { bytes, got, signed: { ok: !!bytes, tuple: {} } }; },
-    fetch: async () => ({ ok: false }), federationForHandover: async () => null, handoverSecrets, handoverWallet, pocket: null, verifiedAt: new Map([[base, base]]), nwc: null, justCreated: false,
+    fetch: async () => ({ ok: false }), federationForHandover: async () => null, handoverSecrets, handoverWallet, pocket: null, verifiedAt: new Map([[base, base]]), nwc: null, justCreated: false, takeNewWallet: () => ({}),
     seed: new Uint8Array(32), hex: (u) => Buffer.from(u).toString('hex'), hostName: (e) => new URL(e).hostname, nodeName: (e) => new URL(e).hostname.split('.')[0], T: () => {},   // nodeName: kanban #5186 (2f806a498a) names the node in goNodeSite's words
+    TextEncoder, document: { createElement: () => ({ click() { assigned.push(this.href); }, remove() {} }), body: { appendChild() {} } },   // kanban #6937: the move is a link's
     window: { addEventListener: (t, f) => listeners.add(f), removeEventListener: (t, f) => listeners.delete(f) },
     location: { assign: (u) => assigned.push(u), origin: 'https://login.example', pathname: '/login.html', search: '?redirect=1' }, URL, setTimeout, clearTimeout,
   });
-  vm.runInContext(`${goNodeSiteSource()}\nthis.goNodeSite = goNodeSite;`, ctx);
+  vm.runInContext(`${toNodeSource()}\n${goNodeSiteSource()}\nthis.goNodeSite = goNodeSite;`, ctx);
   // a hostile /site/ page says "ready" with the public guard hash; nothing may take it as proof
   for (const f of [...listeners]) f({ origin: base, data: { t: 'arena-sw-ready', files: 3, release: '2026.2.0', selfHash: files.get('verify-sw.js').sha256 } });
   await ctx.goNodeSite();
@@ -62,5 +64,5 @@ test('#4644: a node whose /site/verify-sw.html is not the signed registrar does 
 test('#4644: with the signed registrar on /site/ the page moves exactly to the URL whose bytes it checked', async () => {
   const { base, assigned } = await run((s) => s);
   assert.equal(assigned.length, 1);
-  assert.ok(assigned[0].startsWith(`${base}/site/verify-sw.html#arena-handover=`), assigned[0]);
+  assert.match(assigned[0].slice(base.length), /^\/site\/verify-sw\.html\?h=[0-9a-f]{64}#arena-handover=/, assigned[0]);
 });

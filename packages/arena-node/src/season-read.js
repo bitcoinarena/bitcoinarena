@@ -34,6 +34,7 @@ import { verifiedFinal, runId } from './verdict.js';
 import { stateOf } from './settlement-state.js';
 import { seasonRoundsToJson, signSeasonAccount } from '../../arena-protocol/src/season.js';
 import { performance } from 'node:perf_hooks';
+import { timed } from './slow.js';
 
 const ACCEPTED = 'ACCEPTED';
 const hex = (b) => toHex(new Uint8Array(b));
@@ -72,15 +73,18 @@ function* signedSeasonRoundsSteps(round, rounds, sign) {
  */
 export const SEASON_SLICE_MS = 20;
 const drained = (steps) => { for (;;) { const s = steps.next(); if (s.done) return s.value; } };
-async function sliced(steps, sliceMs = SEASON_SLICE_MS) {
+async function sliced(steps, sliceMs = SEASON_SLICE_MS, label = null) {
+  // one slice: the steps' end, or null when its time is over
+  const slice = () => { const until = performance.now() + sliceMs; for (;;) { const s = steps.next(); if (s.done) return s; if (performance.now() >= until) return null; } };
   for (;;) {
-    const until = performance.now() + sliceMs;
-    for (;;) { const s = steps.next(); if (s.done) return s.value; if (performance.now() >= until) break; }
+    // EACH SLICE UNDER THE NAME (kanban #6104): `timed` round the whole job sees its first stretch only, and a later slice that holds the loop would be "nobody timed"
+    const done = label ? timed(label, slice) : slice();
+    if (done) return done.value;
     await new Promise((ok) => setImmediate(ok));
   }
 }
-/** Any steps (a generator that yields between pieces of its work) run in slices, as above: its return value. */
-export function runSliced(steps, { sliceMs } = {}) { return sliced(steps, sliceMs); }
+/** Any steps (a generator that yields between pieces of its work) run in slices, as above: its return value. `label`: each slice is written down under it (slow.js). */
+export function runSliced(steps, { sliceMs, label } = {}) { return sliced(steps, sliceMs, label); }
 /** seasonRounds, in slices (above). */
 export function seasonRoundsSliced(round, opts, { sliceMs } = {}) { return sliced(seasonRoundsSteps(round, opts), sliceMs); }
 /** signedSeasonRoundsJson, in slices (above). */

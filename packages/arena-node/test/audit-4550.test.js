@@ -27,7 +27,7 @@ function seat({ toolMs = 0 } = {}) {
     [B]: { ecashReceive: async () => ({ state: 'Rejected' }), ecashBalance: async () => 10_000_000n,
       ecashSend: async (m) => ({ ecash: `fedimintb${m}`, msat: m }), ecashSent: async () => ({ found: false }) },
   };
-  const ex = createEcashExchange({ db, portOf: async (f) => ports[f] || null });
+  const ex = createEcashExchange({ trusted: () => true, db, portOf: async (f) => ports[f] || null });
   return { ex, db, runs: () => toolRuns };
 }
 

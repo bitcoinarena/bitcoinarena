@@ -75,7 +75,7 @@ numbers A4, B1 and B2 stood for other scenarios.
 | `MayPayClose` | `slash-held-run.js` `mayClose`, `holdLeft` | the same for a closing |
 | `lost`, `TableRead` | `slash-release-run.js` `confirmedOf`, `signedTables`, `checkFallback`, `tablesServed` | which confirmed tables honest seats can read |
 | `paid`, `Unread` | `slash-release-run.js` `paidBefore`, `confirmedOf`; `slash-held-run.js` `mayClose` | what the round paid already |
-| `Counted`, `Heard`, `Unsure` | `arbiter.js` `settledEntries` | counted and unsure entries |
+| `Counted`, `Heard`, `Unsure` | `arbiter.js` `settledEntries` (`settledSteps`) | counted and unsure entries |
 | `Tables`, `Owed`, `HoldAlls` | `slash-release-run.js` `release` | the table at the cap, the hold-all from D: new |
 | `Fixed`, `first` | `slash-held-run.js` `mayClose` | the round's first closing, which later ones follow; the first table: step 4 |
 | `Closes`, `AgainOk` | `slash-held-run.js` `closingOf`, `laterClosing`; `slash-escrow-run.js` `buildAt`, `checkEscrow`; `arena-protocol/src/slash-release.js` `slashEscrowSpend` | the closing |

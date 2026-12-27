@@ -18,7 +18,7 @@ import * as TRANSFER from '../src/ecash-transfer.js';
 
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const SRC = (() => {
-  const at = PAGE.indexOf('      const combiningBy = new Map();\n      function combineWallets(main, named, round) {');
+  const at = PAGE.indexOf('      const combiningBy = new Map();\n      function combineWallets(main, named, round, tapped = false) {');
   assert.ok(at > 0, 'index.html has no combineWallets');
   const end = PAGE.indexOf('        combiningBy.set(fedHex, run);\n        return run;\n      }\n', at);
   return PAGE.slice(at, end + '        combiningBy.set(fedHex, run);\n        return run;\n      }\n'.length);
@@ -63,7 +63,7 @@ function browser({ balances }) {
   const sessionStorage = { getItem: (k) => (k === 'arena.player.seed' ? SEEDS.cur : null) };
   const combineWallets = pageFunction(new URL('../../../src/arena-ui/index.html', import.meta.url), ['vault', 'sessionStorage', 'ARENACLIENT', 'window', 'navigator', 'paintMoney', 'console'],
     SRC, 'return combineWallets;')(() => proxy, sessionStorage, ARENACLIENT, window, navigator, () => {}, { log: (s) => log.push(s), error: (s) => log.push(s) });
-  const run = () => combineWallets(main, { federation: 'fed1invite' }, { federationId: FED });
+  const run = () => combineWallets(main, { federation: 'fed1invite' }, { federationId: FED }, true);
   return { run, main, wallets, log, opened, store };
 }
 

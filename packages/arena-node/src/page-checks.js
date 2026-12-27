@@ -17,9 +17,10 @@
 // address announcement); everything else is pulled on the address clock. The evidence of a mismatch - the bundle path and the subject's
 // own signed serving header (x-arena-served, kind 3) - rides with it: a header that verifies over the wrong body makes it PROVEN.
 import { createHash } from 'node:crypto';
-import { decodePageCheck, encodePageCheck, pathHashOf, placeSubjectOf, pageStateOf, RESULT, ZERO32, HISTORY_MS, DAY_MS } from '../../arena-client/src/page-check.js';
+import { decodePageCheck, encodePageCheck, pathHashOf, placeSubjectOf, pageStateOf, RESULT, ZERO32, HISTORY_MS, DAY_MS, PAGE_CHECK_BYTES } from '../../arena-client/src/page-check.js';
 import { parsePageHashes, policyHeaderOf, sumsLine, parsePagePointer, PAGE_HASHES_FILE, PAGE_POINTER_FILE } from './app-bundle.js';
 import { servedStands, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';
+import { timed } from './slow.js';
 
 export const LIGHT_WINDOW_MS = 6 * 3600e3;
 export const FULL_WINDOW_MS = DAY_MS;
@@ -30,6 +31,9 @@ const FUTURE_SKEW_MS = 10 * 60e3;
 const PER_PAIR_MOST = 200;
 const DECODED_MOST = 20000;   // kept check reads (#5168): ~10 x the 2000 rows one about()/since() reads
 const LIST_MOST = 1048576;
+/** kanban #6994: the most asks of one turn that wait to be verified (the seat's own pull is not counted), and the slices the login page's turn takes before the own pull gets one. */
+export const PAGE_WAITING_MOST = 32, PAGE_AHEAD_IN_ROW = 4;
+const CHECK_HEX = new RegExp(`^[0-9a-f]{${PAGE_CHECK_BYTES * 2}}$`);
 // what a browser sends - nothing that marks the fetch as a check (§24C.2 "fetched as a browser would")
 export const BROWSER_HEADERS = Object.freeze({
   'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -173,7 +177,7 @@ export function provenBy(check, { path, served, listOf, verify }) {
 }
 
 /** The book of checks a seat holds (db: node:sqlite-like prepare/exec). */
-export function createPageCheckBook({ db, nowMs = () => Date.now(), isCensusNode = () => null, operatorOf = () => null, verifyServed = null, decode = decodePageCheck }) {
+export function createPageCheckBook({ db, nowMs = () => Date.now(), isCensusNode = () => null, operatorOf = () => null, verifyServed = null, decode = decodePageCheck, decodeTaken = decodePageCheck, sliceMs = 20 }) {
   db.exec('CREATE TABLE IF NOT EXISTS page_checks (subject TEXT NOT NULL, checker TEXT NOT NULL, at_ms INTEGER NOT NULL, result INTEGER NOT NULL, body TEXT NOT NULL, path TEXT, served TEXT, PRIMARY KEY (subject, checker, at_ms))');
   db.exec('CREATE INDEX IF NOT EXISTS page_checks_at ON page_checks (at_ms)');
   const lists = new Map();   // bundle id -> parsed list (own, and every list a check verified)
@@ -194,10 +198,24 @@ export function createPageCheckBook({ db, nowMs = () => Date.now(), isCensusNode
   };
   const rowOf = (r) => { const c = decodedRow(r.body); return c && c.valid ? { ...c, path: r.path || null, served: r.served || null } : null; };
   const isProven = (c) => !!verifyServed && provenBy(c, { path: c.path, served: c.served, listOf: (b) => lists.get(b) || null, verify: verifyServed });
+  // A CHECK HELD BYTE FOR BYTE IS NOT VERIFIED AGAIN (kanban #6104: every pull of four seats verified up to 2,000 checks each, most of them held already, on the seat's one
+  // thread). A check is its signed bytes and its signature, and take() below, the one writer of the table, verified the very bytes it wrote. Anything else - one bit of a field
+  // or of the signature, a check not held - is decoded and verified
+  const heldRow = db.prepare('SELECT body FROM page_checks WHERE subject = ? AND checker = ? AND at_ms = ?');
+  const heldAsGiven = (text) => {
+    if (!CHECK_HEX.test(text)) return null;
+    // the fields where decodePageCheck reads them, in its order
+    const c = { version: parseInt(text.slice(2, 6), 16), subject: text.slice(6, 70), checker: text.slice(70, 134), bundle: text.slice(134, 198), result: parseInt(text.slice(198, 200), 16),
+      pathHash: text.slice(200, 264), bodyHash: text.slice(264, 328), atMs: Number(BigInt(`0x${text.slice(328, 344)}`)), hex: text, valid: true };
+    const row = heldRow.get(c.subject, c.checker, c.atMs);
+    return row && row.body === text ? c : null;
+  };
   /** One check in: { ok, kept, status, why }. `self`: this node's own (its checker key needs no census). */
   function take(hex, { path = null, served = null, self = false } = {}) {
-    let c;
-    try { c = decodePageCheck(String(hex || '').toLowerCase()); } catch (e) { return { ok: false, status: 400, why: `not a PAGE_CHECK: ${e.message}` }; }
+    const text = String(hex || '').toLowerCase();
+    const held = heldAsGiven(text);
+    let c = held;
+    if (!c) try { c = decodeTaken(text); } catch (e) { return { ok: false, status: 400, why: `not a PAGE_CHECK: ${e.message}` }; }
     if (!c.valid) return { ok: false, status: 400, why: 'the checker\'s signature does not stand' };
     if (c.version !== 1) return { ok: false, status: 400, why: 'unknown PAGE_CHECK version' };
     const now = nowMs();
@@ -205,6 +223,7 @@ export function createPageCheckBook({ db, nowMs = () => Date.now(), isCensusNode
     if (now - c.atMs > HISTORY_MS) return { ok: false, status: 400, why: 'older than 30 days' };
     if (!self && isCensusNode(c.checker) !== true) return { ok: false, status: 409, why: 'the checker is not a node of this seat\'s census' };
     if (c.subject === c.checker) return { ok: false, status: 400, why: 'a node does not check itself in a PAGE_CHECK' };
+    if (held) return { ok: true, kept: false, check: c };   // there already: a check once kept takes no other path or header
     const p = typeof path === 'string' && path.length <= 256 && hexOf(pathHashOf(path)) === c.pathHash ? path : null;
     const s = p && typeof served === 'string' && served.length <= 300 ? served : null;
     const r = db.prepare('INSERT OR IGNORE INTO page_checks (subject, checker, at_ms, result, body, path, served) VALUES (?, ?, ?, ?, ?, ?, ?)').run(c.subject, c.checker, c.atMs, c.result, c.hex, p, s);
@@ -222,11 +241,58 @@ export function createPageCheckBook({ db, nowMs = () => Date.now(), isCensusNode
     const now = nowMs();
     db.prepare('DELETE FROM page_checks WHERE (at_ms < ? AND NOT (result = 1 AND served IS NOT NULL)) OR (result != 1 AND at_ms < ?)').run(now - HISTORY_MS, now - 2 * DAY_MS);
   };
-  const about = (subject) => db.prepare('SELECT * FROM page_checks WHERE subject = ? ORDER BY at_ms DESC LIMIT 2000').all(String(subject).toLowerCase()).map(rowOf).filter(Boolean);
-  const since = (ms, limit = 2000) => db.prepare('SELECT * FROM page_checks WHERE at_ms > ? ORDER BY at_ms ASC LIMIT ?').all(Number(ms) || 0, Math.min(Math.max(1, Number(limit) || 2000), 2000)).map(rowOf).filter(Boolean);
-  const stateOf = (subject, { newestBundle = null, newestSinceMs = null } = {}) => pageStateOf(about(subject), { nowMs: nowMs(), operatorOf, proven: isProven, newestBundle, newestSinceMs, selfOf: String(subject).toLowerCase() });
+  const aboutRows = (subject) => db.prepare('SELECT * FROM page_checks WHERE subject = ? ORDER BY at_ms DESC LIMIT 2000').all(String(subject).toLowerCase());
+  const aboutOf = (rows) => rows.map(rowOf).filter(Boolean);
+  const about = (subject) => aboutOf(aboutRows(subject));
+  const sinceRows = (ms, limit) => db.prepare('SELECT * FROM page_checks WHERE at_ms > ? ORDER BY at_ms ASC LIMIT ?').all(Number(ms) || 0, Math.min(Math.max(1, Number(limit) || 2000), 2000));
+  const since = (ms, limit = 2000) => sinceRows(ms, limit).map(rowOf).filter(Boolean);
+  // THE CHECKS VERIFIED WITH THE THREAD GIVEN BACK (kanban #6104): after a start no row's read is kept yet, and a first ask verified up to 2,000 of them in one piece. One
+  // slice of one job at a time, however many ask or pull: what one job verified the next finds kept (decodedRow). Three turns: the login page's ask first, then this seat's
+  // own pull (its address clock waits for it: other callers' reads must not hold it), then the reads for other seats and the node list. From the next slice on.
+  // FAIR TO THE OWN PULL (kanban #6994): a stranger who always finds unread rows would keep the first turn busy for good, so after PAGE_AHEAD_IN_ROW of its slices
+  // the pull gets one. AND NO LINE WITHOUT END: with PAGE_WAITING_MOST asks of a turn waiting, the next is refused (`busy`)
+  const turns = [[], [], []];
+  let pumping = false, ahead = 0;   // ahead: slices of the first turn since the own pull had one
+  async function pump() {
+    pumping = true;
+    for (let at; (at = turns.findIndex((q) => q.length)) >= 0;) {
+      if (at === 0 && turns[1].length && ahead >= PAGE_AHEAD_IN_ROW) at = 1;
+      ahead = at === 0 ? ahead + 1 : 0;
+      const queue = turns[at], job = queue[0];
+      try {
+        const done = timed(job.label, () => { const until = performance.now() + sliceMs; for (;;) { const s = job.steps.next(); if (s.done) return s; if (performance.now() >= until) return null; } });
+        if (done) { queue.shift(); job.resolve(done.value); }
+      } catch (e) { queue.shift(); job.reject(e); }
+      await new Promise((ok) => setImmediate(ok));
+    }
+    pumping = false;
+  }
+  /** `steps` (a generator that yields between pieces of its work) run in its turn, in slices written down under `label`: its return value. */
+  const inTurn = (label, steps, { turn = 2 } = {}) => new Promise((resolve, reject) => {
+    if (turn !== 1 && turns[turn].length >= PAGE_WAITING_MOST) { reject(Object.assign(new Error(`${PAGE_WAITING_MOST} asks for page checks wait already: ask again later`), { busy: true })); return; }
+    turns[turn].push({ label, steps, resolve, reject });
+    if (!pumping) pump();
+  });
+  function* sinceSteps(ms, limit) {
+    const out = [];
+    for (const r of sinceRows(ms, limit)) { const c = rowOf(r); if (c) out.push(c); yield; }
+    return out;
+  }
+  /** since(), in its turn: the rows are those held when the turn comes. */
+  const sinceSliced = (ms, limit = 2000) => inTurn('page checks read since', sinceSteps(ms, limit));
+  function* verifySteps(rows) { for (const r of rows) { decodedRow(r.body); yield; } }
+  /**
+   * The rows held about each of `subjects`, every one verified, as a Map for aboutOf() and stateOf(): the Map itself, with no turn of the loop, when all are
+   * verified already; else a promise of it, after the others were verified in their turn. `turn` 0: the login page's ask. Refused (`busy`) when too many wait.
+   */
+  const readAbout = (subjects, { turn = 2 } = {}) => {
+    const by = new Map(subjects.map((s) => [s, aboutRows(s)]));
+    const unread = [...by.values()].flat().filter((r) => !decoded.has(String(r.body)));
+    return unread.length ? inTurn('page checks read about', verifySteps(unread), { turn }).then(() => by) : by;
+  };
+  const stateOf = (subject, { newestBundle = null, newestSinceMs = null, rows = null } = {}) => pageStateOf(rows ? aboutOf(rows) : about(subject), { nowMs: nowMs(), operatorOf, proven: isProven, newestBundle, newestSinceMs, selfOf: String(subject).toLowerCase() });
   const wire = (c) => ({ check: c.hex, ...(c.path ? { path: c.path } : {}), ...(c.served ? { served: c.served } : {}) });
-  return { take, prune, about, since, stateOf, wire, keepList, listOf: (b) => lists.get(b) || null, isProven };
+  return { take, prune, about, aboutOf, readAbout, since, sinceSliced, inTurn, stateOf, wire, keepList, listOf: (b) => lists.get(b) || null, isProven };
 }
 
 /**

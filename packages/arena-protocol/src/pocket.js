@@ -112,6 +112,9 @@ export function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = 
   if (BigInt(contract.stakeMsat || 0n) <= 0n) return { ok: false, why: 'a free round needs no pocket ticket' };
   if (BigInt(t.expiryMs) !== BigInt(contract.entryCloseMs)) return { ok: false, why: 'a pocket ticket expires at its round\'s entry close' };
   if (!(BigInt(nowMs) < BigInt(contract.entryCloseMs))) return { ok: false, why: 'that round\'s entry is closed' };
+  // THE RANGE OF A TICKET'S NUMBERS (kanban #7399): the round's creator chooses them as u64; a seat signs what it keeps exactly
+  if (BigInt(contract.entryCloseMs) > POCKET_NUMBER_MOST || pocketCapMsat(contract) > POCKET_NUMBER_MOST)
+    return { ok: false, why: `a pocket ticket's expiry and amount are at most ${POCKET_NUMBER_MOST}` };
   // THE ISSUE TIME IS THE SIGNING SEATS' TIME (#5226 comment 15743): within 2 minutes of this seat's clock - except the very ticket this seat
   // signed already (a retry, a reload: the same id is the same signature, no new claim)
   const issued = BigInt(t.issuedMs ?? 0n), skew = issued > BigInt(nowMs) ? issued - BigInt(nowMs) : BigInt(nowMs) - issued;
@@ -154,6 +157,8 @@ export function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = 
  * and the slash pays it pro rata at the window's end (served-file.js 'in-order').
  */
 export const POCKET_HEARD_SEATS = 2;
+/** The largest expiry or amount of a ticket a seat keeps: 2^53 - 1, the last whole number read back exactly (kanban #7399). */
+export const POCKET_NUMBER_MOST = BigInt(Number.MAX_SAFE_INTEGER);
 /** A ticket runs to its round's entry close; a heard ticket that runs longer than this is refused, so the heard rows stay bounded. */
 export const POCKET_HEARD_MOST_MS = 7 * 24 * 3600 * 1000;
 /** The running heard rows one census seat may open at another (review of #5227 finding 4, kanban #5247): the table stays bounded per seat. */
@@ -182,14 +187,27 @@ export function pocketHeardStands(msg, { nowMs, isCensusKey, verify, contract = 
   if (!(BigInt(t.expiryMs) > BigInt(nowMs))) return { ok: false, status: 409, why: 'that ticket has expired' };
   if (BigInt(t.expiryMs) > BigInt(nowMs) + BigInt(POCKET_HEARD_MOST_MS)) return { ok: false, status: 409, why: 'a pocket ticket runs to its round\'s entry close, not this long' };
   if (!(BigInt(t.amountMsat) > 0n)) return { ok: false, status: 409, why: 'a pocket ticket holds more than nothing' };
+  if (BigInt(t.amountMsat) > POCKET_NUMBER_MOST) return { ok: false, status: 409, why: `a pocket ticket's amount is at most ${POCKET_NUMBER_MOST} msat` };   // kanban #7399
   return { ok: true, status: 200, why: null, ticket: t, id, seat };
 }
 
-/** The seats a round's ticket needs: the round's own threshold (2 of 2, 5 of 7), else a majority of its seats. */
+/** The seats a round's ticket needs, of a seat list the caller wrote or checked ITSELF (a seat's stored round, where fewer may sit than its slots): its
+ *  threshold (2 of 2, 5 of 7), else a majority. Never of a contract a page hands in (pocketNeedOf, kanban #6157). */
 export function pocketThreshold(contract) {
   const n = Array.isArray(contract && contract.nodes) ? new Set(contract.nodes.map((k) => toHex(k))).size : 0;
   if (!n) return 0;
   try { return receiptsNeeded(n); } catch { return Math.floor(n / 2) + 1; }
+}
+
+/** The order numbers an entry with a pocket may have in one round, 0 to 255: those a claim after a slash looks for (kanban #6205). */
+export const POCKET_ORDERS = 256;
+/** The slots a paid round has (the genesis' 7, §5A.7; the test networks' paid rounds too): a pocket is funded for no smaller committee. */
+export const POCKET_SLOTS = 7;
+/** The seats that must sign before a wallet frame funds a pocket: of the round's slots, never of the `nodes` a page wrote in (kanban #6157). Throws. */
+export function pocketNeedOf(contract) {
+  const g = Number(contract && contract.gameVerifySlots), s = Number(contract && contract.settlementSlots);
+  if (g !== POCKET_SLOTS || s !== POCKET_SLOTS) throw new Error(`that round has ${g}/${s} seats, a paid round has ${POCKET_SLOTS}: no pocket is funded for it`);
+  return receiptsNeeded(s);
 }
 
 /**
@@ -315,6 +333,18 @@ export function pocketClaimSecret(seed, hoster) {
     if (v > 0n && v < FIELD) return secret;
   }
   throw new Error('no scalar of the group in 256 tries, which should not happen');
+}
+/**
+ * THE SESSION KEY OF A HOSTED ROUND IN POCKET MODE (kanban #6120): the lobby's own seed ends with its tab, and with it the key that opens a hidden
+ * move - so the wallet frame makes the key from the player's seed, the same after the tab is closed. Bound to the node whose page asks (`hoster`)
+ * and under a tag of its own: one node's page cannot get the key of a round entered through another node, nor an ordinary lobby's (handoff.js
+ * handoffSessionSecret). It signs one entry's play frames, no money; the seed cannot be read back from it. 32 secret bytes (an Ed25519 seed).
+ */
+export const POCKET_SESSION_KEY_TAG = 'ARENA/v1/PocketHostedSession';
+export function pocketSessionSecret(seed, hoster, roundId, index = 0, draw = 0) {
+  const msg = new Uint8Array(104), at = new DataView(msg.buffer);
+  msg.set(b32(seed, 'seed'), 0); msg.set(b32(hoster, 'hoster'), 32); msg.set(b32(roundId, 'round id'), 64); at.setUint32(96, index, false); at.setUint32(100, draw, false);
+  return taggedHash(POCKET_SESSION_KEY_TAG, msg);
 }
 /**
  * WHERE A CLAIM IS PAID (the slash's fallback or escrow pays an on-chain output): a P2TR output of a key the seed alone makes, one per seed -

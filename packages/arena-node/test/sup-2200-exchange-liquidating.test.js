@@ -49,7 +49,7 @@ test('a federation this seat lists as liquidating is not exchanged out of (kanba
     [B]: { ecashBalance: async () => 500_000n, ecashSend: async (m) => { calls.push('send'); return { ecash: `fedimintB-${m}`, msat: m }; },
       ecashSent: async () => ({ found: false }) },
   };
-  const x = ex.createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null, halted: serverHalted(liquidations) });
+  const x = ex.createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null, halted: serverHalted(liquidations) });
   const got = await x.exchange({ from: A, to: B, ecash: notes(11), amountMsat: '100000' });
   console.log('  MEASURED exchange out of a liquidating federation:', JSON.stringify(got), 'calls', JSON.stringify(calls));
   assert.equal(got.ok, false, 'the exchange is refused: A is being liquidated here');
@@ -66,7 +66,7 @@ test('nor into one (the same wiring, `to` liquidating)', async () => {
     [A]: { ecashBalance: async () => 500_000n, ecashSend: async (m) => { calls.push('send'); return { ecash: `fedimintA-${m}`, msat: m }; },
       ecashSent: async () => ({ found: false }) },
   };
-  const x = ex.createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null, halted: serverHalted(liquidations) });
+  const x = ex.createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null, halted: serverHalted(liquidations) });
   const got = await x.exchange({ from: B, to: A, ecash: notes(13), amountMsat: '100000' });
   console.log('  MEASURED exchange into a liquidating federation:', JSON.stringify(got), 'calls', JSON.stringify(calls));
   assert.equal(got.ok, false, 'the player is not handed notes of a federation being liquidated');

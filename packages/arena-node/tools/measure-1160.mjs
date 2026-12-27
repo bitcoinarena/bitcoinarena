@@ -23,7 +23,7 @@ function seat({ lostReceive = 0, lostSend = 0 }) {
       ecashSend: async (m, { key = null } = {}) => { if (key && log.has(key)) return log.get(key);
         holds -= m; const out = { ecash: `fedimintB-${++n}`, msat: m }; if (key) log.set(key, out); if (lostSend-- > 0) throw new Error('timed out'); return out; } },
   };
-  const x = mod.createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null });
+  const x = mod.createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null });
   const ask = () => x.exchange({ from: A, to: B, ecash: NOTES, amountMsat: '100000' }).catch((e) => ({ ok: false, why: `threw: ${e.message}` }));
   return { ask, out: () => 500_000n - holds, received };
 }

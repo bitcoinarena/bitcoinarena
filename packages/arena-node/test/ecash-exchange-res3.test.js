@@ -36,7 +36,7 @@ function seat({ lostReceive = 0 } = {}) {
       ecashSent: async () => ({ found: false }) },
   };
   const db = new DatabaseSync(':memory:');
-  const x = ex.createEcashExchange({ db, portOf: async (f) => ports[f] || null, perHourMsat: 1_000_000_000n });
+  const x = ex.createEcashExchange({ trusted: () => true, db, portOf: async (f) => ports[f] || null, perHourMsat: 1_000_000_000n });
   return { x, db, sends: () => sends };
 }
 const ask = (x, ecash) => x.exchange({ from: A, to: B, ecash, amountMsat: '100000' });
@@ -108,7 +108,7 @@ test('#1244 an exchange out of or into a federation this seat lists as liquidati
   };
   const db = new DatabaseSync(':memory:');
   const liquidating = new Set([A]);
-  const x = ex.createEcashExchange({ db, portOf: async (f) => ports[f] || null, perHourMsat: 1_000_000_000n, halted: (f) => (liquidating.has(f) ? { height: 1000 } : null) });
+  const x = ex.createEcashExchange({ trusted: () => true, db, portOf: async (f) => ports[f] || null, perHourMsat: 1_000_000_000n, halted: (f) => (liquidating.has(f) ? { height: 1000 } : null) });
   const out = await x.exchange({ from: A, to: B, ecash: NOTES, amountMsat: '100000' });
   const into = await x.exchange({ from: B, to: A, ecash: NOTES, amountMsat: '100000' });
   const rows = db.prepare('SELECT COUNT(*) AS n FROM ecash_exchanges').get().n;
@@ -134,7 +134,7 @@ test('#1272 an exchange taken before its federation was listed is finished after
         ecashSent: async () => ({ found: false }) },
     };
     const listed = new Set();
-    const x = ex.createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null, perHourMsat: 1_000_000_000n, halted: (f) => (listed.has(f) ? { height: 1000 } : null) });
+    const x = ex.createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null, perHourMsat: 1_000_000_000n, halted: (f) => (listed.has(f) ? { height: 1000 } : null) });
     const first = await x.exchange({ from: A, to: B, ecash: NOTES, amountMsat: '100000' });
     listed.add(A);
     const again = await x.exchange({ from: A, to: B, ecash: NOTES, amountMsat: '100000' });

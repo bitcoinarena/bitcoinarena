@@ -17,7 +17,7 @@ packages/arena-node/src/slash-held-run.js function handOn(
 packages/arena-node/src/slash-held-run.js const heldAtClose =
 packages/arena-node/src/slash-held-run.js const inTime =
 packages/arena-protocol/src/slash-release.js export function slashEscrowSpend(
-packages/arena-node/src/arbiter.js export function settledEntries({
+packages/arena-node/src/arbiter.js function* settledSteps({
 packages/arena-node/src/slash-escrow-run.js async function proposedAgain(
 packages/arena-node/src/slash-held-run.js export const offenceOf =
 packages/arena-node/src/slash-held-run.js function readingOf(

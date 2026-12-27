@@ -43,7 +43,8 @@ test('and the census of one root asked by two callers at once: each seat asked o
   const one = evidenceFor('ab'.repeat(32), contract, nodes, { fetcher });
   const two = evidenceFor('ab'.repeat(32), contract, nodes, { fetcher });
   await new Promise((r) => setTimeout(r, 60));
-  assert.equal(asked.length, 3, asked.join(' '));
+  assert.equal(asked.length, 2, asked.join(' '));   // two seats at first (kanban #5990), for both callers together
   const [x, y] = await Promise.all([one, two]);
   assert.equal(x.ok, false); assert.equal(y.ok, false);
+  assert.equal(new Set(asked.slice(0, 3)).size, 3, 'the read under way asked each seat once: ' + asked.join(' '));
 });

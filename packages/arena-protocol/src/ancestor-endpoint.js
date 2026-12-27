@@ -14,7 +14,7 @@
 // signature (this package carries no crypto): the answer names the update's signature over its id, as `acceptAdvert`
 // names an advertisement's, and lists the two more a client must verify - the ancestor body's and the re-affirmation's -
 // all three by the bond's node key. `arena-client` refuses the session unless every one verifies.
-import { parseTransaction, commitmentsOf, witnessRunsOf } from './tx.js';
+import { parseTransaction, commitmentsOf, committedIds, witnessRunsOf } from './tx.js';
 import { splitSignedAdvert } from './advert.js';
 import { ancestorMarker, ancestorAdvertId, decodeAncestorAdvert } from './ancestor.js';
 import { provesTransaction, recognizeBond, paysMarkerProgram, paysBondMarker } from './chain.js';
@@ -47,12 +47,12 @@ export function acceptAncestorEndpoint({ chain, transaction, branch, position, u
   if (!network) return { ok: false, why: 'the bond output commits to a different advertisement, and it is no carried ancestor bond either' };
 
   // 1. THE ANCESTOR BODY THE BOND COMMITS TO: who the node is, and which output is its bond
-  const commitments = commitmentsOf(b.tx).filter((c) => c.length === 32);
+  const committed = committedIds(commitmentsOf(b.tx));
   let body = null;
   for (const item of witnessRunsOf(b.tx)) {
     try {
       const s = splitSignedAdvert(item);
-      if (commitments.some((c) => sameBytesAE(c, ancestorAdvertId(s.body)))) { body = { ...s, advert: decodeAncestorAdvert(s.body) }; break; }
+      if (committed(ancestorAdvertId(s.body))) { body = { ...s, advert: decodeAncestorAdvert(s.body) }; break; }
     } catch { /* not a signed body */ }
   }
   if (!body) return { ok: false, why: 'the ancestor bond carries no advertisement its output commits to' };

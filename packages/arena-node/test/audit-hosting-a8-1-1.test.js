@@ -26,6 +26,7 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { signManifest } from '../../arena-donor/src/manifest-sign.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
+import { askedAgain } from './asked-again.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKGS = join(HERE, '..', '..');
@@ -66,7 +67,6 @@ test('audit hosting a8-1-1: a version the running build\'s trial refuses is not 
   const dir = mkdtempSync(join(tmpdir(), 'a8-1-1-plugins-')), g = game(mkdtempSync(join(tmpdir(), 'a8-1-1-src-')));
   const id = toHex(g.gameId);
   const at = P.installPackage(dir, P.packageOf(g), id);
-  const pkg = JSON.parse(readFileSync(join(at, 'package.json'), 'utf8'));
 
   // 1. the seat on the older release: the trial passes, the version is hosted, the mark is written
   const Old = await import(pathToFileURL(join(olderBuild(), 'plugin-package.js')).href);
@@ -76,9 +76,10 @@ test('audit hosting a8-1-1: a version the running build\'s trial refuses is not 
   assert.ok(existsSync(join(at, P.TRIAL_MARK_FILE)), 'the older build kept its trial mark');
 
   // 2. control: the running build's own trial refuses these bytes
-  const fresh = P.verifyPackage(pkg, { verify: verifyEd25519, want: id });
+  const fresh = await askedAgain(() => P.verifyPackage(P.packageOf(g), { verify: verifyEd25519, want: id }));
   console.log(`a8-1-1 running build, trial run: ok=${fresh.ok} ${fresh.why}`);
   assert.equal(fresh.ok, false, 'the running build\'s trial refuses it');
+  assert.match(fresh.why, /a Float64Array is not made on a buffer here/);
 
   // and every decide at a close of its rounds fails on the running build
   let decideWhy = null;

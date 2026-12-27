@@ -29,7 +29,9 @@ fi
 # 2. THE TREE: a worktree of the fork at its testnet4 commit, the one stock patch, the denominations change, the crate
 # THE FORK REVISION (kanban #1044 B1): f1481d4bcfa as before; the Arena lock (ARENA_LOCK_CLIENT_FEATURES=arena-lock) needs the
 # fork branch that carries fedimint-lnv2-common arena_lock (ARENA_FORK_REV), in a build directory of its own (ARENA_LOCK_BUILD)
-# THE 2.0 LINE SHIPS the arena-lock build: ARENA_FORK_REV=1ca203a9f96 ARENA_LOCK_CLIENT_FEATURES=arena-lock (0.12.2 + the variant, the custody the line ships);
+# THE 2.0 LINE SHIPS the arena-lock build: ARENA_FORK_REV=d7d91d1e0 ARENA_LOCK_CLIENT_FEATURES=arena-lock (0.12.2 + the variant, the custody the line ships);
+# d7d91d1e0 is 1ca203a9f96 plus the lock's fallback claim (kanban #1281). This line named 1ca203a9f96 until kanban #6019, though the shipped wasm (d69a5ed0,
+# a5cad6ef93) was built from d7d91d1e0: a build of the older one computes other contract ids. Compare the ids of a new build with the shipped one's first.
 # dist/ and the WebGL template hold its out/, then tools/known-clients.js. A CARGO_TARGET_DIR set outside is where wasm-bindgen reads.
 REV=${ARENA_FORK_REV:-f1481d4bcfa}
 if [ ! -d $B/tree ]; then git -C $FORK worktree add --detach $B/tree $REV; fi
@@ -83,6 +85,12 @@ patch -p1 < $HERE/fedimint-mintv2-note-batch2.patch; grep -q "static COMBINED" m
 # from the wallet (gw-c lost the use of 49M sat that way, 11-08..11-14). The fix checks each input at the federation, refunds only the
 # unspent ones, and keeps the refund settled. Applies to the fork's base unchanged (input.rs is byte-identical to v0.12.2's).
 patch -p1 < $HERE/fedimint-mintv2-refund-9497.patch; grep -q "await_primary_module_outputs_for_unit" modules/fedimint-mintv2-client/src/input.rs
+# A RECOVERY SHARES THE PLAYER'S LINK (kanban #6019, owner 2026-12-20 "the browser must never take all of a player's bandwidth"): opening kept
+# words recovers from the federation's issuance history (~183 MB on testnet), 10 slices at a time at full speed, each timing out after 10-30 s and
+# fetched again on a slow link. Now 2 slices at a time, a slice given 30 s growing to 120 s. The bytes are the same; the link is not all taken.
+patch -p1 < $HERE/fedimint-mintv2-recovery-slow-link.patch; grep -q "kanban #6019" modules/fedimint-mintv2-client/src/lib.rs
+# A RECOVERY FROM A POINT (kanban #6019): recoverFromPoint (src/lib.rs) names the item an earlier read had come to and the notes it held open there; recover reads all, as before
+patch -p1 < $HERE/fedimint-mintv2-recovery-start.patch; grep -q "get_value(&RecoveryPointKey)" modules/fedimint-mintv2-client/src/lib.rs
 # A NEW WALLET'S FIRST RECEIVE IS AS QUICK AS A TOP-UP (kanban #1381, the owner 2026-11-09 "it is very slow on new accounts"; measured: the welcome's 500 sat
 # credited 15-20 s after the faucet paid, a 300 sat top-up into the same wallet 1.6-1.9 s). Every transaction's rebalance stocks the wallet up to
 # TARGET_PER_DENOMINATION (3) notes of every denomination from 1 msat up; an empty wallet's first receive asked ~50 notes (its claim 8432 bytes, the
@@ -121,8 +129,15 @@ ln -sfn $HERE blwp-lock-client
 grep -q '"blwp-lock-client"' Cargo.toml || perl -0pi -e 's/^members = \[/members = [\n  "blwp-lock-client",/m' Cargo.toml
 export CC_wasm32_unknown_unknown=$B/wasi-sdk/bin/clang AR_wasm32_unknown_unknown=$B/wasi-sdk/bin/llvm-ar
 export CFLAGS_wasm32_unknown_unknown="--target=wasm32-unknown-unknown"
-export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='--cfg getrandom_backend="wasm_js"'
+# no path of the machine that builds goes into the file (its panics name the source they stand in), and the same bytes come out wherever it is built
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--cfg getrandom_backend=\"wasm_js\" --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$HERE=/lock-client --remap-path-prefix=$PWD=/fedimint"
 cargo build --release --target wasm32-unknown-unknown -p blwp-lock-client ${ARENA_LOCK_CLIENT_FEATURES:+--features $ARENA_LOCK_CLIENT_FEATURES}
-mkdir -p $B/out && $B/wasm-bindgen/wasm-bindgen --target web --out-dir $B/out ${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/blwp_lock_client.wasm
+# out-names: as built, to read a crash's addresses; out: the page's, the same bytes without the name and producers sections (kanban #6019)
+# the same input gives the same bytes: fixed hash seeds, no random addresses, one thread (same-order.c)
+cc -shared -fPIC -o $B/same-order.so $HERE/same-order.c && cc -DLAUNCH -o $B/same-order $HERE/same-order.c
+sha256sum ${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/blwp_lock_client.wasm
+mkdir -p $B/out $B/out-names && RAYON_NUM_THREADS=1 DYLD_INSERT_LIBRARIES=$B/same-order.so LD_PRELOAD=$B/same-order.so $B/same-order $B/wasm-bindgen/wasm-bindgen --target web --out-dir $B/out-names ${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/blwp_lock_client.wasm
+cp $B/out-names/* $B/out/ && node $HERE/strip-names.mjs $B/out-names/blwp_lock_client_bg.wasm $B/out/blwp_lock_client_bg.wasm
+sha256sum $B/out-names/blwp_lock_client_bg.wasm $B/out/blwp_lock_client_bg.wasm
 ls -la $B/out
 echo BUILD-OK

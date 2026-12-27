@@ -50,13 +50,14 @@ test('#1489 sm1-round-2: a head-to-head close whose decide failed once is not re
       return real.apply(this, args);
     };
     await Promise.all(w.nodes.map((d) => say(d.port, `close ${toHex(w.rid)}`)));
-    for (const stop = Date.now() + 20000; Date.now() < stop && !(signed(seat, w, a.eid).length && signed(seat, w, b.eid).length);) await wait(200);
+    // both seats: the other one's decide can be slow too, and is then tried again on the same cadence (kanban #7723)
+    const allSigned = () => w.nodes.every((d) => signed(d, w, a.eid).length && signed(d, w, b.eid).length);
+    for (const stop = Date.now() + 60000; Date.now() < stop && !allSigned();) await wait(200);
     const said = { revealed, failedOnce: failed, other: { a: signed(w.nodes[1], w, a.eid), b: signed(w.nodes[1], w, b.eid) },
       seat: { a: signed(seat, w, a.eid), b: signed(seat, w, b.eid) } };
     console.log('  FACTS #1489 sm1-round-2:', JSON.stringify(said));
     assert.equal(failed, 1, 'the decide never failed: not the case this test is about');
     assert.deepEqual(said.other, { a: ['FAILED 0'], b: ['DELIVERED 2'] }, 'the other seat decides from the reveals');
-    assert.notDeepEqual(said.seat.b, ['FORFEIT 0'], 'the seat whose decide failed once signed the revealed winner FORFEIT - as a run that never started');
-    assert.notDeepEqual(said.seat.a, ['FORFEIT 0'], 'the seat whose decide failed once signed a revealed move FORFEIT');
+    assert.deepEqual(said.seat, { a: ['FAILED 0'], b: ['DELIVERED 2'] }, 'the seat whose decide failed once decides from the reveals too, and signs no revealed move FORFEIT');
   } finally { await w.close(); }
 });

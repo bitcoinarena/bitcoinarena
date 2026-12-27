@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { due, verdictOf, summaryOf, STEPS, CFG } from '../tools/playtest/daily.mjs';
-import { playableProblems, playableLines } from '../tools/health-watcher-playable.mjs';
+import { playableProblems, playableLines, PLAYTEST_LINES } from '../tools/health-watcher-playable.mjs';
 
 const T = (hhmm, day = '2026-12-15') => Date.parse(`${day}T${hhmm}:00Z`);
 const cfg = { ...CFG, dailyAt: '00:20', loadMax: 19, rollSettleMs: 15 * 60000 };
@@ -46,19 +46,22 @@ test('#5112 a step\'s verdict: its STEP line and exit code; a kill or a crash is
   assert.match(verdictOf('Error: boom\n', 1).why, /exited 1 without a verdict: Error: boom/);
   // kanban #4901: no updown-free - Up/Down's day template posts only paid order-book rounds (2026-12-14 19:47Z: 31 Up/Down rounds listed, none
   // free), so that step could never pass ("no seated open free round of btc-updown-15m listed")
-  assert.deepEqual(STEPS.map((s) => s[0]), ['rps-free', 'rps-paid', 'updown-paid', 'nextblock-free', 'nextblock-paid', 'opr-free']);
+  assert.deepEqual(STEPS.map((s) => s[0]), ['rps-paid', 'updown-paid', 'nextblock-free', 'nextblock-paid', 'opr-free']);
 });
 
-test('#5112 the watcher alerts a failed run once per run, and no run for 26 h; a pass is one quiet line', () => {
+test('#5112 the watcher alerts each failed line once, and no run for 26 h; a pass is one quiet line', () => {
   const at = T('00:20');
   const failed = summaryOf({ atMs: at, trigger: 'daily', steps: [{ name: 'rps-free', ok: true }, { name: 'opr-free', ok: false, step: 'play', why: 'the hosted client says: protocol version 41, this build speaks 1, 2', shot: '/x/05-client-error.png' }] });
-  const ps = playableProblems({ nowMs: at + 3600000, duty: [], lists: [], playtest: failed }, { problems: [], streak: () => 1, confirm: 2 });
-  assert.equal(ps.length, 1); assert.equal(ps[0].key, `playtest:${at}`); assert.equal(ps[0].alert, true);
-  assert.match(ps[0].title, /daily play test FAILED \(daily, 00:20Z\): opr-free/);
+  // one alert a line (kanban #6044), by the line's name; a line the run did not test is seen without an alert, so an alert of it stays open
+  const of = (playtest, nowMs, streak) => playableProblems({ nowMs, duty: [], lists: [], playtest }, { problems: [], streak: () => streak, confirm: 2 });
+  const all = of(failed, at + 3600000, 1), ps = all.filter((p) => p.alert);
+  assert.equal(ps.length, 1); assert.equal(ps[0].key, 'playtest:opr-free');
+  assert.deepEqual(all.filter((p) => !p.alert).map((p) => p.key), PLAYTEST_LINES.filter((n) => n !== 'opr-free').map((n) => `playtest:${n}`));
+  assert.match(ps[0].title, /daily play test FAILED: opr-free \(daily, 00:20Z\)/);
   assert.match(ps[0].lines[0], /opr-free at play: the hosted client says: protocol version 41.*shot \/x\/05-client-error\.png/);
   const passed = { ...summaryOf({ atMs: at, trigger: 'daily', steps: [{ name: 'rps-free', ok: true }] }), endMs: String(at + 600000) };
-  assert.deepEqual(playableProblems({ nowMs: at + 3600000, duty: [], lists: [], playtest: passed }, { problems: [], streak: () => 1 }), []);
+  assert.deepEqual(of(passed, at + 3600000, 1).filter((p) => p.alert), []);
   assert.deepEqual(playableLines({ nowMs: at, duty: [], lists: [], playtest: passed }), ['play test 12-15T00:20Z (daily): PASS 1 steps']);
-  const stale = playableProblems({ nowMs: at + 27 * 3600000, duty: [], lists: [], playtest: passed }, { problems: [], streak: () => 2, confirm: 2 });
+  const stale = of(passed, at + 27 * 3600000, 2).filter((p) => p.alert);
   assert.deepEqual(stale.map((p) => [p.key, p.alert]), [['playtest-stale', true]]);
 });
