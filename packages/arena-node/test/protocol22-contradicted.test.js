@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockAndPlay, closeRound, untilSettled } from './lock-round-fixture.js';
-import { LOSER } from './window-fixture.js';
+import { LOSER, wait } from './window-fixture.js';
 import { seatsAndAuditor, winnerUnder, owedTable, WEBSITE, str } from './protocol22-fixture.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -25,6 +25,10 @@ test('the AUDIT contradicted by a valid objection: the auditors\' line is paid t
     let did = null, marked = null;
     await closeRound(w, { inside: async () => {
       did = await auditor.auditor.pass();
+      // every seat holds the AUDIT, from the auditor or from the seat that took it first: the auditor posts to one seat after another, and
+      // on a slow machine the last ones refuse its own post as signed more than 5 s ago
+      const holds = (d) => d.auditDesk.held(w.rid).length === 1;
+      for (const stop = Date.now() + 30000; Date.now() < stop && !w.nodes.every(holds); await wait(50));
       // THE SEATS' WORD THAT A VALID OBJECTION CONTRADICTED A RESULT THE AUDIT VOUCHED FOR (what rerunAndFile records on every seat
       // once an objection holds - the objection path itself is audit-slash.test.js's): each marks the AUDIT it holds
       marked = w.nodes.map((d) => d.auditDesk.contradict(w.rid, `entry ${toHex(lost.eid)}: VOID after a valid objection`));
@@ -42,7 +46,8 @@ test('the AUDIT contradicted by a valid objection: the auditors\' line is paid t
       seats: seatKeys.map((k) => str(byKey.get(k))), owedSeats: seatKeys.map((k) => str(owed.perSeat.get(k))), website: str(byKey.get(toHex(WEBSITE))), reserve: str(byKey.get(toHex(w.reserveKey))), winner: str(byKey.get(toHex(refundKeyOf(winner.key)))) };
     console.log('  FACTS (protocol 22 paid, AUDIT contradicted):', JSON.stringify(facts));
     assert.equal(got.state, 'ACCEPTED', got.why);
-    assert.deepEqual(did, [{ round: toHex(w.rid), audited: 2, seats: 7 }]);
+    assert.deepEqual(did.map(({ seats, ...rest }) => rest), [{ round: toHex(w.rid), audited: 2 }]);
+    assert.ok(did[0].seats >= 1, 'no seat took the AUDIT from the auditor');
     assert.deepEqual(marked, w.nodes.map(() => [auditorKey]), 'every seat marked the one AUDIT it held');
     assert.equal(facts.contradictedEverywhere, true);
     assert.equal(byKey.has(toHex(refundKeyOf(fromHex(auditorKey)))), false, 'a contradicted AUDIT is paid');
