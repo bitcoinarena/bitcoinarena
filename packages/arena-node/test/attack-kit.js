@@ -6,12 +6,15 @@
 //   world()       a fresh instance of the code under test, sync or async: { hand(msg, from, how), read(), work?(), took?(), each?() }
 //                 hand  gives it one message `from` sent. It does not throw: catch the refusals your code throws. It encodes the message where the
 //                       code reads bytes, and drops what the door in front of the code drops (a size limit of the route).
-//                 read  the state that counts, after running whatever has to run. Small plain values, compared exactly.
+//                 read  the state that counts, after running whatever has to run. Small plain values (null, numbers, texts, lists, plain
+//                       objects), copied and compared exactly. Never undefined.
 //                 work  counts so far. First the dearest post or tick, { dearest: 9 }: most limits are one for each. A total, { checks: 40 }, only where the code
 //                       limits the sum: 32 cheap wrong messages, each refused as it should be, go over a total made for one.
+//                       It counts what the code does (a check, a row, a read), never that hand() ran: a hand that fails would then look like work.
 //                 took  true once the code has worked on an honest message, by what the code shows (its answer, a row), not by hand() having run.
 //                 each  the state at each honest seat, where the world has several.
 //                 how   { address: 1 } the sender's second address; { to: 0 | 1 } which half of the honest seats gets it. Ignore what you do not model.
+//                 Worlds share nothing, not even a cache the code keeps in its module: empty it in world(), or give each world names of its own.
 //   say(from, n)  what `from` honestly says. n = 0 is the example, n > 0 another honest one (a new variant, a second version).
 // Each family returns [{ name, run }]:  for (const c of voiceCases({ ... })) test(c.name, c.run);
 // Each case builds its worlds anew, a voice case some 4 for each liar and field. Where one takes seconds, name few `liars` or filter the cases by name.
@@ -34,6 +37,12 @@
 // message was worked on, by took(), or by a work() above that of a world which was handed nothing. A case without that proof is red.
 import assert from 'node:assert/strict';
 
+/** A world whose read() gives a copy: a list that one world hands out and another fills again would compare equal to itself. */
+const copying = (world) => async () => {
+  const w = await world(), read = w.read.bind(w);
+  w.read = async () => { const state = await read(); assert.ok(state !== undefined, 'read() answers nothing'); return structuredClone(state); };
+  return w;
+};
 /** Every field of a message; the first row of a list stands for all of them. */
 function* fields(v, path = []) {
   if (Array.isArray(v)) { yield { path, list: v }; if (v.length) yield* fields(v[0], [...path, 0]); } else if (v !== null && typeof v === 'object' && !ArrayBuffer.isView(v)) {
@@ -106,6 +115,7 @@ async function meant(world, w, quiet) {
   if (!quiet) assert.notDeepStrictEqual(state, nothing, 'the honest messages change nothing here, so no case would mean anything');
   else {
     assert.ok(w.took || w.work, 'quiet: the world needs took() or work(), to show that the honest messages were worked on');
+    assert.ok(!(await idle.took?.()), 'took() says yes in a world that was handed nothing');
     const now = w.took ? null : w.work(), before = w.took ? null : idle.work();
     assert.ok(w.took ? await w.took() : Object.keys(now).some((k) => now[k] > (before[k] || 0)), 'quiet: nothing shows that the honest messages were worked on, so no case would mean anything');
   }
@@ -131,6 +141,7 @@ const wrongLists = (msg) => [...fields(msg)].filter((f) => f.list?.length).flatM
  * function that makes it), where filling each list with the rows of say(from, 1..rows) does not make it.
  */
 export function sizeCases({ world, say, budget, from = 0, stranger = from, rows = 64, text = 1 << 18, depth = 2000, times = 32, largest = null, quiet = false }) {
+  world = copying(world);
   const honest = say(from, 0), all = [...fields(honest)], lists = all.filter((f) => f.list?.length), leaves = all.filter((f) => 'leaf' in f);
   const honestState = async () => meant(world, await fresh(world, [[honest, from]]), quiet);
   const cost = async (messages, sender) => {
@@ -173,6 +184,7 @@ export function sizeCases({ world, say, budget, from = 0, stranger = from, rows 
  * that seat may sign.
  */
 export function voiceCases({ world, say, seats, may = Math.floor((seats.length - 1) / 3), liars = seats, lie = null, twice = false, versions = false, quiet = false }) {
+  world = copying(world);
   const lies = (seat) => [...(lie ? [['the named lie', lie(seat)]] : []), ...wrongOnes(say(seat, 0)), ...wrongLists(say(seat, 0))];
   const honest = (who) => who.map((seat) => [say(seat, 0), seat]);
   const honestState = async () => {
@@ -217,6 +229,7 @@ export function voiceCases({ world, say, seats, may = Math.floor((seats.length -
  * `restart(w)` drops what is in memory, `wipe(w)` the store too.
  */
 export function lateCases({ world, say, seats, events = null, restart, wipe, quiet = false }) {
+  world = copying(world);
   const all = events || seats.map((seat) => [say(seat, 0), seat]);
   /** A seat that is up reads after each event, as it comes. */
   const live = async (w, some) => { for (const [msg, from] of some) { await w.hand(msg, from); await w.read(); } return w; };

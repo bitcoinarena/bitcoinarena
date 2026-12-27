@@ -127,11 +127,17 @@ test('voices: two honest seats shown a version each must end equal', async () =>
 test('a world whose hand swallows its own throw, or hands nothing in, fails every case, quiet or not', async () => {
   const idle = { read: () => [], work: () => ({ checks: 0 }) };
   const worlds = { swallows: () => ({ ...idle, hand() { try { null.x(); } catch { /* as a refusal is */ } } }), nothing: () => ({ ...idle, hand() {} }), 'no proof': () => ({ hand() {}, read: () => [] }), 'took says no': () => ({ ...idle, hand() {}, took: () => false }),
+    'took always says yes': () => ({ ...idle, hand() {}, took: () => true }), 'read answers nothing': () => { let checks = 0; return { hand() { checks++; }, read() {}, work: () => ({ checks }) }; },
     'another state each time': () => { let n = 0; return { hand() {}, read: () => ({ n: n++ }), work: () => ({ checks: 0 }) }; } };
   for (const [name, world] of Object.entries(worlds)) for (const quiet of [false, true]) {
     const cases = [...sizeCases({ world, say: said, budget: {}, rows: 8, quiet }), ...voiceCases({ world, ...voices, quiet }), ...lateCases({ world, say: said, seats: SEATS, restart() {}, wipe() {}, quiet })];
     for (const c of cases) await assert.rejects(c.run(), { code: 'ERR_ASSERTION' }, `${name}, quiet ${quiet}: ${c.name} is green`);
   }
+});
+test('two worlds that hand out one list are still told apart', async () => {
+  const rows = [];
+  const world = () => { let checks = 0; rows.length = 0; return { hand(msg) { checks++; rows.push(msg.names[0]); }, read: () => rows, work: () => ({ checks }) }; };
+  await assert.rejects(voiceCases({ world, ...voices, quiet: true })[0].run(), /moved the state/);
 });
 test('quiet: a state no word changes is enough once took() or work() shows the message was worked on', async () => {
   const worlds = [() => { let n = 0; return { hand() { n++; }, read: () => [], took: () => n > 0 }; }, () => { let checks = 0; return { hand() { checks++; }, read: () => [], work: () => ({ checks }) }; }];
