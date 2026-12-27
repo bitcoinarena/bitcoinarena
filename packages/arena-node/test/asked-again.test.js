@@ -36,6 +36,13 @@ test('a refusal of the package\'s own is the answer at once, also after one for 
   assert.equal(await askedAgain(after.next), LINT); assert.equal(after.asks(), 2);
 });
 
+test('a start asks again for the game cut off by time, also where another game was refused for good before it', async () => {
+  const own = { why: LINT.why }, game = {};
+  const start = inTurn({ registrations: [], refused: [own, { why: CUT.why, late: true }] }, { registrations: [game], refused: [own] });
+  const got = await startedAgain(async () => start.next());
+  assert.equal(start.asks(), 2); assert.deepEqual(got.registrations, [game]); assert.deepEqual(got.refused, [own]); assert.equal(got.ok, false);
+});
+
 test('a trial that never ends in time is refused after the 20th try', async () => {
   const never = inTurn(CUT);
   assert.equal(await askedAgain(never.next), CUT); assert.equal(never.asks(), 20);
