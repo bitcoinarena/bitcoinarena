@@ -148,6 +148,7 @@ export function baseHistory(baseRuns, mergeBase) {
   return byJob;
 }
 
+const isShard = (job) => job.startsWith('node (');
 const noEvidence = (why) => ({ state: 'none', why });
 
 /** What the merge base's CI run did there. history: baseHistory's map, or why it was not read. A test gets only { why }: that job's
@@ -158,6 +159,11 @@ export function baseOf(f, history) {
   if (!h) return noEvidence(`no completed CI run of ${f.job} at the merge base`);
   if (f.kind === 'incomplete') return { why: `that job there: ${h.conclusion}` };
   if (f.kind === 'test') {
+    // the shards are cut anew for each run's files: which one had this file there is not known
+    if (isShard(f.job)) {
+      const red = [...history.values()].filter((j) => isShard(j.name) && j.conclusion === 'failure').map((j) => j.name);
+      return { why: red.length ? `failed at the merge base: ${red.join(', ')}; their own failures, not matched to this test, are under "merge base CI" below` : 'no node shard failed at the merge base' };
+    }
     const own = h.tests?.failed.length ? '; the base job\'s own failures, not matched to this test, are under "merge base CI" below' : '';
     return { why: `${f.job} at the merge base: ${h.conclusion}${own}` };
   }
@@ -467,11 +473,13 @@ export async function main(argv) {
   if (mergeBase) {
     ({ workflow_runs: atBase } = await api(`actions/workflows/${self.workflow_id}/runs?head_sha=${mergeBase}&event=push&status=completed&per_page=10`));
     const ran = (j) => failed.includes(j.name) && ['success', 'failure'].includes(j.conclusion);
-    const read = await Promise.all(atBase.map(async (b) => ({ sha: b.head_sha, jobs: await jobsOf(b.id, ran) })));
+    // a run of only what its change can reach has other files in node (3) than the merge base's: every shard that failed there is read
+    const wanted = (j) => ran(j) || isShard(j.name) && j.conclusion === 'failure' && failed.some(isShard);
+    const read = await Promise.all(atBase.map(async (b) => ({ sha: b.head_sha, jobs: await jobsOf(b.id, wanted) })));
     // a push run that stood on a pull request's run of the same tree ran no test job: that run's jobs are the merge base's
     if (!read.some((r) => r.jobs.some(ran))) {
       stoodOn = await api(`git/commits/${mergeBase}`).then((c) => findRun(api, c.parents[1].sha, c.tree.sha)).catch(() => null);
-      if (stoodOn) read.push({ sha: mergeBase, jobs: await jobsOf(stoodOn.id, ran) });
+      if (stoodOn) read.push({ sha: mergeBase, jobs: await jobsOf(stoodOn.id, wanted) });
     }
     history = baseHistory(read, mergeBase);
   }

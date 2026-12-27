@@ -46,7 +46,8 @@ test('ci.yml runs npm test in every package that has one, arena-node in shards t
   const shards = /shard:\s*\[([0-9, ]+)\]/.exec(t)[1].split(',').map((s) => Number(s.trim()));
   const total = Number(/SHARDS:\s*(\d+)/.exec(t)[1]);
   assert.deepEqual(shards, Array.from({ length: total }, (_, i) => i), 'every shard of arena-node runs');
-  assert.match(t, /npm test/);
+  // tools/pr-tests.mjs answers `npm test` for a run of every file
+  assert.match(t, /command=\$\(node \.\.\/\.\.\/tools\/pr-tests\.mjs suite "\$PKG"\)\n(.*\n)? *sh -c "\$command"\n/);
 });
 
 test('ci.yml and the release\'s test-checks job run the money guard, the licence check and the client bundle freshness test', () => {
@@ -66,7 +67,7 @@ test('ci.yml runs every arena-node test file exactly once: the shards skip the s
     const end = rest.slice(1).search(/\n  [a-z][\w-]*:\n/); return end < 0 ? rest : rest.slice(0, end + 1); };
   const select = (name) => { const m = /^\s*(files=\$\(.*\))\s*$/m.exec(job(name)); assert.ok(m, `the ${name} job picks its files with one files=$(...) line`); return m[1]; };
   const dir = join(repo, 'packages/arena-node');
-  const run = (line, env = {}) => execFileSync('bash', ['-ec', `${line}\nprintf '%s\\n' $files`], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } })
+  const run = (line, env = {}) => execFileSync('bash', ['-ec', `${line}\nprintf '%s\\n' $files`], { cwd: dir, encoding: 'utf8', env: { ...process.env, PR_TESTS: 'all', ...env } })
     .split('\n').filter(Boolean);
   const total = Number(/SHARDS:\s*(\d+)/.exec(t)[1]);
   const shards = Array.from({ length: total }, (_, k) => run(select('node'), { SHARD: String(k), SHARDS: String(total) }));

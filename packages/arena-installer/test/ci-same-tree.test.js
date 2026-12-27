@@ -107,7 +107,10 @@ test('ci.yml: a push and a pull request marked ready look, a pull request run re
   assert.match(ci, /types: \[opened, synchronize, reopened, ready_for_review\]/);
   assert.match(jobs.tree, /run: node tools\/same-tree\.mjs/);
   assert.doesNotMatch(jobs.tree, /:\s*write\b/);
-  assert.match(jobs.checks, /\n {8}if: github\.event_name == 'pull_request' *\n {8}run: \|\n {10}tree=\$\(git rev-parse 'HEAD\^\{tree\}'\)/);
+  assert.match(jobs.checks, /\n {8}id: tested\n {8}if: github\.event_name == 'pull_request' *\n {8}run: \|\n {10}tree=\$\(git rev-parse 'HEAD\^\{tree\}'\)/);
+  // a run of only what the change can reach (kanban #7569) records nothing, so the push after it tests every file
+  assert.match(jobs.checks, /\n {10}echo "whole=\$\(node tools\/pr-tests\.mjs whole\)" >> "\$GITHUB_OUTPUT"\n/);
+  assert.match(jobs.checks, /- name: record it\n {8}if: steps\.tested\.outputs\.whole == 'true' *\n/);
   assert.match(jobs.checks, /upload-artifact@/);
   assert.ok(jobs.checks.includes(`name: ${treeRecord('${{ steps.tested.outputs.tree }}')}`));
 });

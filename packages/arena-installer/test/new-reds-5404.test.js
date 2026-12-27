@@ -91,7 +91,7 @@ test('round 6 high 1: a test added in another file under a name the base has is 
   assert.deepEqual([r.alone.head.state, r.alone.base], ['failed', { state: 'no result', why: 'the file is not in the base' }]);
   assert.deepEqual(ran, ['head test/new.test.mjs', 'base test/new.test.mjs']);
   assert.match(text, /^2 failures at head: 0 failed alone at the head and passed alone at the base, 0 failed alone at both \(texts shown, compare them\), 1 failed alone at the head with no result at the base, /);
-  assert.match(text, /- base CI: node \(3\) at the merge base: failure; the base job's own failures, not matched to this test, are under "merge base CI" below/);
+  assert.match(text, /- base CI: failed at the merge base: node \(3\); their own failures, not matched to this test, are under "merge base CI" below/);
   assert.match(text, /### merge base CI: each job's own failures, not matched to any test above\n- node \(6\): success; its log names no failing test\n- node \(3\): failure; its failing-tests list, each entry up to its first stack frame:\n {4}```\n {4}test at test\/x\.test\.mjs(.|\n)*500 !== 200/);
   assert.doesNotMatch(text, FORBIDDEN);
 });
@@ -190,7 +190,9 @@ test('the base CI run: only a completed run at the merge base itself; a test get
   assert.equal(at([]), 'no completed CI run of node (3) at the merge base');
   assert.equal(at([{ sha: 'older', jobs: [shard('node (3)', '', 'success')] }]), 'no completed CI run of node (3) at the merge base');
   assert.equal(at([{ sha: MB, jobs: [{ ...shard('node (3)', ''), conclusion: 'cancelled' }] }]), 'no completed CI run of node (3) at the merge base');
-  assert.equal(at([{ sha: MB, jobs: [shard('node (3)', '', 'success')] }]), 'node (3) at the merge base: success');
+  assert.equal(at([{ sha: MB, jobs: [shard('node (3)', '', 'success')] }]), 'no node shard failed at the merge base');
+  // the shards of a run that tests less hold other files (kanban #7569): the failure may stand in another one there
+  assert.match(at([{ sha: MB, jobs: [shard('node (3)', '', 'success'), shard('node (5)', '')] }]), /^failed at the merge base: node \(5\); their own failures/);
   assert.equal(judge([head], 'not read: the merge base checkout /x is missing').by('test/a.test.mjs > red').base.why, 'not read: the merge base checkout /x is missing');
 });
 
@@ -439,6 +441,15 @@ test('the CLI exits 0, reads the base logs of the jobs that did not pass at the 
     assert.match(summary, /\nRun alone: 1 test file\(s\) at the head, 1 at the merge base, \d+ s in all, the longest [\d.]+ s\.\n/);
     assert.doesNotMatch(summary, FORBIDDEN);
   } finally { f.done(); }
+});
+
+test('of a failed node shard every shard that failed at the merge base is read: a run of fewer test files has other files in it (kanban #7569)', { skip: NO_SETSID }, async () => {
+  const { fetched } = await cli(headRun('', {
+    'actions/runs/1/jobs?per_page=100': { jobs: [apiJob(13, 'node (1)', 'failure')] }, 'actions/jobs/13/logs': runLog(['npm test', nodeOut({ 'test/x.test.mjs': red(404) }).split('\n')]),
+    'actions/runs/2/jobs?per_page=100': { jobs: [apiJob(22, 'suite (arena-installer)', 'failure'), apiJob(23, 'node (1)', 'success'), apiJob(24, 'node (5)', 'failure'), apiJob(25, 'node (6)', 'success')] },
+    'actions/jobs/23/logs': '', 'actions/jobs/24/logs': runLog(['npm test', nodeOut({ 'test/old.test.mjs': red(500) }).split('\n')]),
+  }), ['--budget-min', '0']);
+  assert.deepEqual(fetched.filter((p) => p.endsWith('/logs')).sort(), ['actions/jobs/13/logs', 'actions/jobs/23/logs', 'actions/jobs/24/logs']);
 });
 
 test('a merge base whose push run stood on a pull request run of its tree shows that run\'s jobs', { skip: NO_SETSID }, async () => {

@@ -44,7 +44,7 @@ const PROSE = /(^|\/)(spec|docs|legacy|attic|notes)\/|\.(md|txt)$|(^|\/)(LICENSE
 const EVERYTHING = [
   [/^\.github\//, 'CI'],
   [/(^|\/)(package|package-lock|apps\.lock)\.json$/, 'a lock file'],
-  [/^tools\/(test-tmp|test-keep-alive|fetch-apps|affected-files|same-tree|new-reds)\.mjs$|\/test\/(perf-guards\.mjs|timings\.json)$/, 'the test tools'],
+  [/^tools\/(test-tmp|test-keep-alive|fetch-apps|affected-files|pr-tests|same-tree|new-reds)\.mjs$|\/test\/(perf-guards\.mjs|timings\.json)$/, 'the test tools'],
   [/^packages\/arena-protocol\//, 'the protocol package'],
 ];
 /** The one door the games of other repositories load this one through. */

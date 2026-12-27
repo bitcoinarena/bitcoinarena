@@ -22,6 +22,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'ready_for_review' }}   # a started push run ends and only the newest waiting one follows: each merge used to cancel the run before, 53 of 237 ended. A newer push to a pull request still cancels its older run; marking it ready waits for that run, to stand on it
 
 env:
+  # THE WAY BACK IS THIS LINE (kanban #7569): `affected` lets a pull request run only the test files its change can reach (tools/pr-tests.mjs),
+  # `all` lets it run every file again. A push to a branch above runs every file either way.
+  PR_TESTS: affected
   SHARDS: 8   # arena-node's test files are split into this many jobs (the matrix below names each one)
 
 jobs:
@@ -61,23 +64,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
           persist-credentials: false
-      # the tree this run tests, a pull request merged into its base: its name is what a push asks for (tools/same-tree.mjs)
-      - name: the tree this run tests
-        id: tested
-        if: github.event_name == 'pull_request'
-        run: |
-          tree=$(git rev-parse 'HEAD^{tree}')
-          echo "tree=$tree" >> "$GITHUB_OUTPUT"
-          echo "$tree" > "$RUNNER_TEMP/tested-tree"
-      - name: record it
-        if: github.event_name == 'pull_request'
-        continue-on-error: true   # without the record a push tests again
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
-        with:
-          name: tested-tree-${{ steps.tested.outputs.tree }}
-          path: ${{ runner.temp }}/tested-tree
-          overwrite: true   # a re-run of this job
-          retention-days: 14
+          fetch-depth: 2   # the merge commit and its parents: tools/pr-tests.mjs compares the first one
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
         with:
           node-version: 24.24.0
@@ -89,6 +76,25 @@ jobs:
           (cd packages/arena-protocol && npm ci --no-audit --no-fund --ignore-scripts)
           (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
           (cd packages/arena-web && npm ci --no-audit --no-fund --ignore-scripts)
+      # the tree this run tests, a pull request merged into its base: its name is what a push asks for (tools/same-tree.mjs).
+      # Only a run of every test file records it: a push never stands on a part of them
+      - name: the tree this run tests
+        id: tested
+        if: github.event_name == 'pull_request'
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          echo "$tree" > "$RUNNER_TEMP/tested-tree"
+          echo "whole=$(node tools/pr-tests.mjs whole)" >> "$GITHUB_OUTPUT"
+      - name: record it
+        if: steps.tested.outputs.whole == 'true'
+        continue-on-error: true   # without the record a push tests again
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
+        with:
+          name: tested-tree-${{ steps.tested.outputs.tree }}
+          path: ${{ runner.temp }}/tested-tree
+          overwrite: true   # a re-run of this job
+          retention-days: 14
       - name: apps at their pins
         run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
       - name: money guard
@@ -118,6 +124,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 2   # the merge commit and its parents: tools/pr-tests.mjs compares the first one
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
         with:
           node-version: 24.24.0
@@ -140,7 +147,12 @@ jobs:
         run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
       - name: npm test
         working-directory: packages/${{ matrix.package }}
-        run: npm test
+        env:
+          PKG: ${{ matrix.package }}
+        run: |
+          command=$(node ../../tools/pr-tests.mjs suite "$PKG")
+          echo "$command"
+          sh -c "$command"
 
   node:
     needs: [tree]
@@ -155,6 +167,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 2   # the merge commit and its parents: tools/pr-tests.mjs compares the first one
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
         with:
           node-version: 24.24.0
@@ -167,15 +180,16 @@ jobs:
           (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
       - name: apps at their pins
         run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
-      # npm test of arena-node, its test files cut by their measured time (test/perf-guards.mjs, test/timings.json), the speed guards left
-      # out (the perf job runs them); the file list is printed for tools/shard-timings.mjs
+      # npm test of arena-node, the run's test files (tools/pr-tests.mjs) cut by their measured time (test/perf-guards.mjs, test/timings.json),
+      # the speed guards left out (the perf job runs them); the file list is printed for tools/shard-timings.mjs
       - name: npm test (shard ${{ matrix.shard }} of 8)
         working-directory: packages/arena-node
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          files=$(node test/perf-guards.mjs shard "$SHARD" "$SHARDS")
+          files=$(node ../../tools/pr-tests.mjs node "$SHARD" "$SHARDS")
           echo "shard files:" $files
+          if [ -z "$files" ]; then exit 0; fi   # node --test with no file named runs them all
           node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-timeout=120000 $files
 
   # THE SPEED GUARDS (kanban #5149, operator decision B): the arena-node files that bound the wall-clock time of some work fail on a shard
@@ -189,6 +203,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 2   # the merge commit and its parents: tools/pr-tests.mjs compares the first one
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
         with:
           node-version: 24.24.0
@@ -203,7 +218,8 @@ jobs:
       - name: speed guards (one file at a time)
         working-directory: packages/arena-node
         run: |
-          files=$(node test/perf-guards.mjs perf)
+          files=$(node ../../tools/pr-tests.mjs perf)
+          if [ -z "$files" ]; then echo "no speed guard: the change reaches none"; exit 0; fi   # node --test with no file named runs them all
           node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-concurrency=1 --test-timeout=120000 $files
 
   # A PR'S REDS NEXT TO THE MERGE BASE'S (kanban #5404): the base line keeps red tests of its own, so this lists every failure of the PR's
