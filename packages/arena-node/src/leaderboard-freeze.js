@@ -25,6 +25,7 @@ import { mergeSignedSeasonAccounts, evidenceAnswers } from '../../arena-protocol
 import { leaderboardWinners } from '../../arena-protocol/src/leaderboard-winners.js';
 import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { utf8Encode } from '../../arena-protocol/src/utf8.js';
+import { peerAnswer, peerRows } from '../../arena-protocol/src/peer-answer.js';
 
 export const WINNERS = Object.freeze({ OPEN: 'OPEN', FROZEN: 'FROZEN', PLANNED: 'PLANNED' });
 export const WINNERS_EVENT = Object.freeze({ FREEZE: 'freeze', PLAN: 'plan' });
@@ -72,8 +73,9 @@ const pairKey = ([r, a]) => `${r}:${a}`;
 export const EVIDENCE_ACCOUNTS_PER_ROUND = 2;
 export function peerEvidence(evidence) {
   const out = [], pairs = new Set(), perRound = new Map();
-  for (const e of Array.isArray(evidence) ? evidence : []) {
-    if (!e || typeof e !== 'object') continue;
+  // kanban #7319: each item is read for its types here - one with no text form is left out, never a throw past the other guardians
+  for (const e of peerRows(evidence).map(peerAnswer)) {
+    if (!e) continue;
     const rid = String(e.roundId || '').toLowerCase(), aid = String(e.accountId || '').toLowerCase();
     const k = `${rid}:${aid}`;
     if (pairs.has(k)) continue;
@@ -81,8 +83,8 @@ export function peerEvidence(evidence) {
     if (n >= EVIDENCE_ACCOUNTS_PER_ROUND) continue;
     pairs.add(k); perRound.set(rid, n + 1);
     const nodes = new Set();
-    const sigs = (Array.isArray(e.sigs) ? e.sigs : []).filter((x) => {
-      const node = String((x && x.node) || '').toLowerCase();
+    const sigs = peerRows(e.sigs).filter((x) => {
+      const node = String(x.node || '').toLowerCase();
       if (nodes.has(node)) return false;
       nodes.add(node); return true;
     });

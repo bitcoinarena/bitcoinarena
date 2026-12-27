@@ -9,6 +9,7 @@ import { createHash, generateKeyPairSync, createPrivateKey, sign as ecdsaSign } 
 import { openSync, writeSync, fsyncSync, closeSync, readFileSync, existsSync, writeFileSync, renameSync, appendFileSync } from 'node:fs';
 import { donationsReadMessage } from '../../arena-protocol/src/donations-read.js';
 import { thresholdOf } from '../../arena-protocol/src/federation-record.js';
+import { peerAnswer, peerRows } from '../../arena-protocol/src/peer-answer.js';
 
 const hex = (b) => Buffer.from(b).toString('hex');
 
@@ -243,8 +244,8 @@ export async function gatherDonations({ recipientPkHex, seats, fetcher = fetch, 
         return r.ok ? { j: await readJsonUpTo(r, DONOR_SEAT_ANSWER_BYTES_MAX) } : { status: r.status };
       });
       if (!('j' in got)) { unanswered.push(`${seat}: ${got.status}`); return; }
-      const j = got.j;
-      const list = j && Array.isArray(j.donations) ? j.donations : [];
+      // kanban #6731: a row's fields are read for their types where the answer comes in - one seat's row never ends the pass
+      const list = peerRows(peerAnswer(got.j)?.donations);
       const mine = new Set(); // kanban #2133: a seat that lists an outpoint twice is one seat (its first version counts)
       const perFed = new Map(); // kanban #4702: rows taken per federation id - the cap is per federation, never across them
       for (const d of list) {
@@ -594,7 +595,7 @@ export const donationRecord = (d, rate, { recordedAt = Date.now() } = {}) => ({
   playerKey: d.playerKey || null, senderOnContract: !!d.senderOnContract, roundId: d.roundId, entryId: d.entryId, verifiedMs: Number(d.verifiedMs),
   usdPerBtc: rate.usd, eurPerBtc: rate.eur, ...(rate.chf ? { chfPerBtc: rate.chf } : {}), ...(rate.gbp ? { gbpPerBtc: rate.gbp } : {}), ratesAtMs: rate.priceAtMs, rateProvider: rate.provider, recordedAt,
   // AN ITEM'S DONATION names what was bought (kanban #578): the seat's "<game> · <item id>", and both parts on their own to group by
-  ...(d.item ? itemFields(d.item) : {}),
+  ...(typeof d.item === 'string' && d.item ? itemFields(d.item) : {}),
   // A MARKET'S DONATION, ORDER BY ORDER (kanban #580): each filled order's entry, player key and its share of this output in msat (the
   // output times its fee over all the parts' fees, the rest of a msat to the first); one order alone is the row's player
   ...(wellFormedParts(d.parts) ? marketParts(d) : {}),   // kanban #4566: malformed parts are left out, never thrown on

@@ -263,13 +263,15 @@ async function gatherOnce({ request, digest, publicKey, threshold, urls, own, fe
     // holder stream a huge body that every filer buffered whole, on every pass. Past CENSUS_SIGN_ANSWER_BYTES the read stops and throws.
     return capAnswer(r, CENSUS_SIGN_ANSWER_BYTES).json();
   };
+  /** A payout a holder says it missed (served-file-payout-run.js), as far as it has that shape. */
+  const missedOf = (m) => (m && /^[0-9a-f]{64}$/.test(String(m.txid)) && Array.isArray(m.lacks) && m.lacks.length <= 1000 && m.lacks.every((i) => Number.isInteger(i) && i >= 0) ? { txid: String(m.txid), lacks: m.lacks } : null);
   const said = [], refused = [], taken = new Set();
   let have = 0;
   // A COMMIT COUNTS ONCE PER NODE AND PER x, and only from a holder that binds its xs (kanban #1155): an older one would sign another list
   const take = (who, c) => {
     if (c && c.ok && c.bind !== CENSUS_SIGN_BIND) { refused.push({ who: who || 'this node', why: 'that holder does not bind its shares into the signature (kanban #1155): it needs the update' }); return; }
     const fresh = c && c.ok && Array.isArray(c.xs) && c.xs.length && new Set(c.xs).size === c.xs.length && c.xs.every((x) => Number.isInteger(x) && x > 0 && !taken.has(x));
-    if (fresh && !said.some((x) => x.node === c.node)) { said.push({ ...c, ask: who }); have += c.xs.length; for (const x of c.xs) taken.add(x); } else if (c && !c.ok) refused.push({ who: who || 'this node', why: c.why, ...(Array.isArray(c.claims) && { claims: c.claims }), ...(Array.isArray(c.unjudged) && { unjudged: c.unjudged }) });
+    if (fresh && !said.some((x) => x.node === c.node)) { said.push({ ...c, ask: who }); have += c.xs.length; for (const x of c.xs) taken.add(x); } else if (c && !c.ok) refused.push({ who: who || 'this node', why: c.why, ...(Array.isArray(c.claims) && { claims: c.claims }), ...(Array.isArray(c.unjudged) && { unjudged: c.unjudged }), ...(missedOf(c.missed) && { missed: missedOf(c.missed) }) });
   };
   // A SESSION THIS FILER WILL NOT USE IS HANDED BACK (kanban #1187): a share asked with no signers ends it at the holder, so a try that comes to nothing leaves nothing open there
   const unused = [];

@@ -19,6 +19,7 @@ import { holdManifest, listingOf } from '../../arena-protocol/src/game-registry.
 import { KNOWN_GAME_ICONS } from './known-icons.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { answerJsonUpTo } from './reread.js';
+import { peerAnswer, peerRows } from '../../arena-protocol/src/peer-answer.js';
 // ONE SEAT'S GAME LIST IS READ UP TO A BOUND (kanban #4125, audit #1489 r70-client-2): a gzip answer of ~100 KB on the wire inflated to ~100 MB
 // was held and parsed whole at every page load; GAMES_PER_SEAT counted rows only after it. Honest lists are far under it; over = that seat refused.
 export const GAMES_ANSWER_MAX_BYTES = 2 * 1024 * 1024;
@@ -73,7 +74,7 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
   const answers = await Promise.all(unique.map((node) => {
     const abort = new AbortController();
     const one = fetcher(`${node}/games`, { signal: AbortSignal.any ? AbortSignal.any([abort.signal, AbortSignal.timeout(answerMs)]) : AbortSignal.timeout(answerMs) })
-      .then(async (r) => ({ r, body: r.ok ? await answerJsonUpTo(r, GAMES_ANSWER_MAX_BYTES) : null })).catch((e) => ({ e }));   // an over-long answer is that seat's refusal
+      .then(async (r) => ({ r, body: r.ok ? peerAnswer(await answerJsonUpTo(r, GAMES_ANSWER_MAX_BYTES)) : null })).catch((e) => ({ e }));   // an over-long answer is that seat's refusal
     // AND HALF IN, THE REST GET 1 s MORE (kanban #5121, the owner 2026-12-15 15:08Z on his phone: "Finding the nodes …" stayed at 8 % while the
     // seat host's seven seats answered in 3-8 s under load and the other seven at once - three quarters were never in before the read's own limit)
     one.then(() => { answeredCount += 1; if (unique.length >= 4 && answeredCount * 4 >= unique.length * 3) setTimeout(settle, GAMES_MOST_MS);
@@ -84,8 +85,9 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
     const { r, body, e } = answers[k];
     if (e) { refused.push(`${node}: ${e.message}`); continue; }
     if (!r.ok) { refused.push(`${node}: answered ${r.status}`); continue; }
+    if (!body) { refused.push(`${node}: its answer is no listing`); continue; }
     answered.add(node);
-    const listed = (body && Array.isArray(body.games)) ? body.games : [];
+    const listed = peerRows(body.games);
     const isKnown = (g) => /^[0-9a-f]{64}$/i.test(String(g && g.id)) && listingOf(String(g.id).toLowerCase(), census).listed === true;
     const read = [...listed.filter(isKnown), ...listed.filter((g) => !isKnown(g))].slice(0, GAMES_PER_SEAT);
     if (listed.length > GAMES_PER_SEAT) refused.push(`${node}: listed ${listed.length} games, only ${GAMES_PER_SEAT} are read (kanban #2558)`);

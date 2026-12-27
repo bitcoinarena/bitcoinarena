@@ -261,7 +261,7 @@ test('#6149 the page says how each claim stands, read from the seats, also when 
   assert.equal(waits.posted, 0, 'opening the page files nothing');
   assert.equal(waits.words, '1 claim waits and is not paid yet: too few seats have confirmed your ticket or what you locked with it. The seats keep asking; look here again later.');
   assert.match((await open(() => 'left out')).words, /^1 claim was left out of the payout and not paid: too few seats had confirmed your ticket/);
-  assert.match((await open(() => 'listed')).words, /^1 claim is in the payout: paid on chain to your wallet's payout key at its turn\.$/);
+  assert.match((await open(() => 'listed')).words, /^1 claim is accepted and waiting: sent on chain together with others to your wallet's payout key\.$/);
   assert.match((await open(() => null)).words, /^1 ticket\(s\) of yours at a slashed node are not claimed yet\.$/);
   assert.equal((await open((i) => (i < 3 ? 'listed' : 'waiting'))).state, 'waiting', 'what most seats say, never the slashed node\'s word');
   assert.equal((await open((i) => (i === 1 ? 'listed' : i === 2 ? 'left out' : undefined))).state, 'left out', 'the worse of two that are even');

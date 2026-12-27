@@ -12,10 +12,11 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract, decodeEntryContract, entryFederation, entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
 import { pocketEntryHolds, playerSigOf } from '../../arena-protocol/src/entry-proof.js';
 import { runsPocketRule, networkOf } from '../../arena-protocol/src/constants.js';
-import { lockFieldsFromJson } from '../../arena-protocol/src/stake-lock.js';
-import { namedClaimKeys, arenaLockContractId, arenaLockMatchesEntry, lockStallBlocks } from '../../arena-protocol/src/arena-lock.js';
+import { lockFieldsFromJson, lockFieldsMatchEntry } from '../../arena-protocol/src/stake-lock.js';
+import { namedClaims, namedClaimKeys, arenaLockContractId, arenaLockMatchesEntry, lockStallBlocks } from '../../arena-protocol/src/arena-lock.js';
 import { pocketLockedDigest, pocketLockedAskDigest, pocketLockShownDigest, pocketLockedStands } from '../../arena-protocol/src/pocket.js';
 import { rateCallerOf } from './pocket-door.js';
+import { POCKET_ROUND_KEPT_MS } from './round.js';
 
 /**
  * The locks one seat shows that are checked with a federation at once, how many of its may fail in a minute, and how long it is not taken at its word
@@ -76,9 +77,10 @@ export function createAskDoor({ me, isSeat, stranger, verify, now = Date.now }) 
 }
 
 /**
- * `round` the seat's Round, `sign(digest)` its key, `portOf(federation id)` the federation's port or null, `verify(sig, digest, key)`.
+ * `round` the seat's Round, `sign(digest)` its key, `portOf(federation id)` the federation's port or null, `verify(sig, digest, key)`, `claimKeyOf(contract,
+ * key)` the round's claim key at this seat if `key` is one of its committee's, else null (a round on stock locks).
  */
-export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetch, now = Date.now, askMs = 5000 }) {
+export function createPocketLocked({ round, sign, portOf, verify, claimKeyOf = () => null, fetchFn = fetch, now = Date.now, askMs = 5000 }) {
   const me = toHex(round.pubkey);
   // "round:player" being checked -> the seat that showed it; "round:player:seat" -> when what that seat showed last failed; each seat's failures of a minute
   const checking = new Map(), failed = new Map(), failures = minuteBudget(SHOWN_FAIL_MOST, { now });
@@ -100,11 +102,21 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
     const entry = decodeEntryContract(fromHex(lock.entry));
     if (toHex(entry.roundId) !== toHex(rid) || toHex(entry.playerPubkey) !== toHex(player)) return false;
     if (!isHex(lock.playerSig, 64) || !pocketEntryHolds({ entryId: entryIdOf(entry), playerPubkey: player, sig: fromHex(lock.playerSig), verify })) return false;
-    const { seatKeys, threshold } = namedClaimKeys(contract), fed = entryFederation(contract, entry);
+    const fed = entryFederation(contract, entry);
     const locks = [['stake', lock.stake, entry.stakeLockOutpoint], ['fee', lock.fee, entry.feeLockOutpoint]].filter(([, fields]) => fields)
       .map(([kind, fields, outpoint]) => ({ kind, outpoint, fields: lockFieldsFromJson(fields) }));
     if (!fed.ok || String(locks.reduce((sum, l) => sum + l.fields.amountMsat, 0n)) !== amountMsat) return false;
-    const stallBlocks = lockStallBlocks(networkOf(contract.networkId));
+    // A ROUND ON STOCK LOCKS (kanban #6677; testnet4 has no others): the claim key is the committee's own, and the federation tells what it holds by its id
+    if (!namedClaims(contract)) {
+      if (!locks.every(({ kind, fields }) => !fields.arena && lockFieldsMatchEntry({ lock: fields, entry, kind, claimPk: claimKeyOf(contract, fields.claimPk), expiryBlocks: contract.stakeExpiryBlocks }).ok)) return false;
+      const port = await portOf(fed.federationId);
+      for (const { fields, outpoint } of locks) {
+        const [st, id] = await Promise.all([port.status(outpoint), port.contractId(fields)]);
+        if (!st?.stored || String(st.stored.contractId) !== String(id)) return false;
+      }
+      return true;
+    }
+    const { seatKeys, threshold } = namedClaimKeys(contract), stallBlocks = lockStallBlocks(networkOf(contract.networkId));
     for (const { kind, fields } of locks)
       if (!fields.arena || !arenaLockMatchesEntry({ lock: fields, entry, kind, roundId: rid, seatKeys, threshold, height: 0, expiryBlocks: contract.stakeExpiryBlocks, stallBlocks }).ok) return false;
     const port = await portOf(fed.federationId);
@@ -127,6 +139,8 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
     let good = false;
     try { good = await holds(contract, rid, player, shown); } catch { good = false; } finally { checking.delete(key); }
     if (good) {
+      // this row may be all this seat knows of that player in a round nobody entered here: the round stays as long as a claim of a ticket of now can come (kanban #6563)
+      round.keepPocketRound(rid, now() + POCKET_ROUND_KEPT_MS, seat);
       round.db.prepare('INSERT INTO pocket_locks_shown (round_id, player, amount_msat) VALUES (?, ?, ?) ON CONFLICT (round_id, player) DO UPDATE SET amount_msat = excluded.amount_msat').run(rid, player, String(shown.amountMsat));
       return;
     }
@@ -209,32 +223,32 @@ export function createPocketLocked({ round, sign, portOf, verify, fetchFn = fetc
  * One starts every STATEMENTS_GAP_MS at most, so a seat's asks stay under what every other seat gives it (SEAT_ASKS_PER_MINUTE).
  */
 export function createStatementSeeker({ seek, firstMs = 60000, mostMs = 3600000, gapMs = STATEMENTS_GAP_MS, now = Date.now }) {
-  const due = new Map();   // ticket id -> { proofHex, atMs, tries, putOff, busy }
+  const due = new Map();   // proof and ticket id -> { proofHex, id, atMs, tries, putOff, busy }
   let busy = 0, stopped = false, startedMs = -Infinity, soon = null;
-  async function run(id, d) {
+  async function run(key, d) {
     d.busy = true; busy++;
-    const next = await Promise.resolve(seek(d.proofHex, id)).catch(() => 0);
+    const next = await Promise.resolve(seek(d.proofHex, d.id)).catch(() => 0);
     busy--; d.busy = false;
-    if (next === null) due.delete(id);
+    if (next === null) due.delete(key);
     else if (next.againMs) d.atMs = now() + Math.min(mostMs, next.againMs * 2 ** d.putOff++);
     else { d.atMs = Math.max(next, now() + Math.min(mostMs, firstMs * 2 ** d.tries)); d.tries = next > now() ? 0 : d.tries + 1; d.putOff = 0; }
     kick();
   }
   function kick() {
     if (stopped || soon || busy >= STATEMENTS_AT_ONCE) return;
-    for (const [id, d] of due) {
+    for (const [key, d] of due) {
       if (d.busy || d.atMs > now()) continue;
       const waitMs = startedMs + gapMs - now();
       if (waitMs > 0) { soon = setTimeout(() => { soon = null; kick(); }, waitMs); if (soon.unref) soon.unref(); return; }
       startedMs = now();
-      run(id, d);
+      run(key, d);
       if (busy >= STATEMENTS_AT_ONCE) return;
     }
   }
   const timer = setInterval(kick, Math.min(5000, firstMs));
   if (timer.unref) timer.unref();
   return {
-    want(proofHex, id) { if (!due.has(id)) due.set(id, { proofHex, atMs: now(), tries: 0, putOff: 0, busy: false }); kick(); },
+    want(proofHex, id) { const key = `${proofHex} ${id}`; if (!due.has(key)) due.set(key, { proofHex, id, atMs: now(), tries: 0, putOff: 0, busy: false }); kick(); },
     stop() { stopped = true; clearInterval(timer); clearTimeout(soon); },
   };
 }

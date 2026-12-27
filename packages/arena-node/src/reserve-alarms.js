@@ -16,6 +16,7 @@
 //              never withdrawn: its signed sessions do not reorg. A withdrawn federation may be raised again by a new mark.
 // It was one-way: the first mark stood for good, and a reorged-away spend refused deposits at that seat forever.
 import { createHash } from 'node:crypto';
+import { peerAnswer } from '../../arena-protocol/src/peer-answer.js';
 const isHex = (s, n) => typeof s === 'string' && new RegExp(`^[0-9a-f]{${n}}$`).test(s);
 export const ALARM_KINDS = Object.freeze(['inflation', 'unbacked-spend']);
 export const ALARM_STATE = Object.freeze({ RAISED: 'RAISED', CONFIRMED: 'CONFIRMED', WITHDRAWN: 'WITHDRAWN' });
@@ -96,7 +97,8 @@ export function createReserveAlarms({ load = () => [], save = () => {}, nowMs = 
     if (!a || stateOf(a) !== ALARM_STATE.RAISED) return { ok: false, why: a ? `the alarm is ${stateOf(a)}` : 'no alarm to confirm' };
     if (typeof verify !== 'function' || typeof isSeat !== 'function') return { ok: false, why: 'this seat checks no other seat\'s statement' };
     const digest = alarmDigest(a), by = new Set(me ? [String(me).toLowerCase()] : []);
-    for (const st of statements || []) {
+    // kanban #6627: each is another seat's word, read for its types here - one with no text form is left out, never a throw past the others
+    for (const st of (statements || []).map(peerAnswer)) {
       const node = String(st && st.node || '').toLowerCase(), x = st && st.alarm;
       if (!isHex(node, 64) || !x || !isHex(String(x.sig || ''), 128)) continue;
       if (String(x.federation).toLowerCase() !== federation || x.kind !== a.kind || markOf(x) !== markOf(a)) continue;

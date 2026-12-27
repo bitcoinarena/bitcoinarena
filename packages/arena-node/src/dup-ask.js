@@ -48,22 +48,35 @@ export function dayPostingsKept(rows, seatedTxids = new Set()) {
   // drawable emergency grid ffa76b01 (166732, beacon 166741) beside it; the day had no v31 round that could be seated). `late: true` - published
   // at or after its own beacon block - does not take the lead and is not kept, so it is dropped like any other posting beside the lead.
   const live = (rows || []).filter((r) => !r.refused && !r.late);
-  const firstOf = (role) => live.filter((r) => r.role === role).sort((a, b) => (a.height - b.height) || (a.txid < b.txid ? -1 : a.txid > b.txid ? 1 : 0))[0];
+  const firstOf = (role, ok = () => true) => live.filter((r) => r.role === role && ok(r)).sort((a, b) => (a.height - b.height) || (a.txid < b.txid ? -1 : a.txid > b.txid ? 1 : 0))[0];
   // THE EARLIEST PRIMARY IS KEPT BESIDE AN EMERGENCY (kanban #4419, 2026-12-04 ~23:00Z: an RPS emergency grid posted at 20:47Z - the day not yet
   // listed by any seat - made every seat drop the healthy primary 74419c9d before its day began, and 12-05 had no RPS round 00:00-01:54Z). An
   // emergency grid covers only what is left of the day; it never replaces a primary that may still play. At most three postings a day.
-  const emergency = firstOf('emergency'), primary = firstOf('primary'), back = firstOf('backup');
+  // AN EMERGENCY GRID WHOSE COMMITTEES THE CENSUS CANNOT FILL (kanban #7703, `undrawn: true`, undrawnOn) does not lead: the duty pays for a second one of the
+  // same version then, and every seat dropped it for the earlier. The undrawn one is kept too - none of its rounds is ever seated, and a drop is not taken back.
+  const undrawn = live.filter((r) => r.role === 'emergency' && r.undrawn === true).map((r) => r.txid);
+  const emergency = firstOf('emergency', (r) => r.undrawn !== true) || firstOf('emergency'), primary = firstOf('primary'), back = firstOf('backup');
   const lead = emergency || primary;
-  return { lead, back, keep: new Set([emergency && emergency.txid, primary && primary.txid, back && back.txid, ...(rows || []).filter((r) => !r.refused && seatedTxids.has(r.txid)).map((r) => r.txid)].filter(Boolean)) };
+  return { lead, back, keep: new Set([emergency && emergency.txid, ...undrawn, primary && primary.txid, back && back.txid, ...(rows || []).filter((r) => !r.refused && seatedTxids.has(r.txid)).map((r) => r.txid)].filter(Boolean)) };
 }
 
 /**
  * WHETHER A DAY'S DROPS WAIT (kanban #5222): a posting not yet known to be on time or late (its beacon block not named yet in this seat's view,
- * `late` undefined) may still turn out late; while one of the day's lead candidates is undecided, nothing of that day is dropped - a drop is
+ * `late` undefined, or of two emergency grids `undrawn` null) may still turn out late; while one of the day's lead candidates is undecided, nothing of that day is dropped - a drop is
  * not taken back, and a late lead would drop the drawable grid beside it. Backups never lead, so only emergency and primary rows count.
  */
 export function dayDropWaits(rows) {
-  return (rows || []).some((r) => !r.refused && r.late === undefined && (r.role === 'emergency' || r.role === 'primary'));
+  const live = (rows || []).filter((r) => !r.refused && !r.late), emergencies = live.filter((r) => r.role === 'emergency');
+  return live.some((r) => r.late === undefined && (r.role === 'emergency' || r.role === 'primary')) || (emergencies.length > 1 && emergencies.some((r) => r.undrawn === null));
+}
+
+/** Can a series' committees not be drawn on its census and beacon (kanban #7703), by its first round: true when a role draws fewer than `need`, false, or null: not known here yet. */
+export function undrawnOn(roster, rid, contract, need) {
+  const census = roster.censusFor(rid, null, { posted: contract }), seed = census && census.ok ? roster.seedFor(rid, contract) : null;
+  if (!seed || !seed.ok) return null;
+  const drawn = ['game', 'settlement'].map((role) => roster.committeeFor(rid, role, { posted: contract }));
+  if (drawn.some((p) => !p || p.pending)) return null;
+  return drawn.some((p) => !p.ok || p.drawn.length < need);
 }
 
 /**

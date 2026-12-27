@@ -151,14 +151,18 @@ function certBatch(rid, eid, js, signers) {
   return { batch: decodeInputBatch(encodeInputBatch(b)), cents };
 }
 
-test('lead 2: at 42 a batch carrying the smaller of two nested certified sets for a tick is refused once the seat knows the larger', () => {
+// RULED ANEW (#7006 comment 19426, in place of point 3 at this door; kanban #7715): any set whose certificate stands is taken
+test('lead 2: at 42 a player\'s batch with a larger certified set for a tick does not make the seat refuse another player\'s smaller one', () => {
   const g = roundRig(HELD_FIXES_VERSION);
-  const p1 = g.player(5), p2 = g.player(6);
+  const p1 = g.player(5), p2 = g.player(6), p3 = g.player(8);
   // B = all 7 readings, A = B without seat 6's: nested, both certified by 5 of 7 (seats 0..4 signed A, then the superset B, which 15535 point 2 allows)
   const big = certBatch(g.rid, p1.eid, [0, 1, 2, 3, 4, 5, 6], [0, 1, 2, 3, 4]);
   const small = certBatch(g.rid, p2.eid, [0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4]);
-  assert.notEqual(big.cents, small.cents, 'the two certified medians differ, so the choice is the player\'s');
+  assert.notEqual(big.cents, small.cents, 'the two certified medians differ');
+  g.r.heldCertifiedSize = () => 7;   // as a seat's price feed that holds the larger set was wired until #7715
   assert.equal(g.r.signedBatch(signedBatchOf(big.batch, p1.sign)), 1, 'the larger certified set is taken');
-  assert.throws(() => g.r.signedBatch(signedBatchOf(small.batch, p2.sign)), /certified|larger|held/i,
-    `15535 point 3: a batch carrying the smaller certified set (${small.cents} cents, not ${big.cents}) is refused once the larger is known`);
+  assert.equal(g.r.signedBatch(signedBatchOf(small.batch, p2.sign)), 1, 'an honest run with the set it was served goes on, whoever played a larger one first');
+  // a set the threshold did not sign is refused as ever
+  const bare = certBatch(g.rid, p3.eid, [0, 1, 2, 3, 4, 5], [0, 1, 2, 3]);
+  assert.throws(() => g.r.signedBatch(signedBatchOf(bare.batch, p3.sign)), /does not stand/);
 });

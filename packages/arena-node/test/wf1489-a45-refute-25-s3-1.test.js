@@ -7,6 +7,7 @@
 // #2357 rate-limits the forward only for a replay of the DECIDED LATE START. A seat that HOLDS the player's on-time first
 // mark (public at GET /checkpoints) runs forwardFirstMark on every signed first mark frame: every peer whose offer is not
 // 'receipted' (one that was down, or refused it) is POSTed /first-mark again - per stranger frame, forever.
+// The peer here refuses with a 409: one that did not judge (busy, 503) is asked again on the seat's own clock (kanban #7169), which is no frame's doing.
 import { test } from 'node:test';
 import { createServer } from 'node:http';
 import { assert, joinAndBuild, say, signerNodes, toHex, wait } from './first-mark-fixture.js';
@@ -20,7 +21,7 @@ const spyServer = () => new Promise((resolve) => {
     if (path === '/first-mark') hits.firstMark++;
     if (path === '/entry-void') hits.entryVoid++;
     req.resume();
-    req.on('end', () => { res.writeHead(503, { 'content-type': 'application/json' }); res.end(JSON.stringify({ why: 'busy' })); });
+    req.on('end', () => { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify({ why: 'refused by this test' })); });
   });
   srv.listen(0, '127.0.0.1', () => resolve({ hits, url: `http://127.0.0.1:${srv.address().port}`, close: () => new Promise((r) => srv.close(r)) }));
 });

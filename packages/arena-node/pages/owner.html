@@ -1105,7 +1105,7 @@ async function bondAnswer() {
 // end - drawn by React (kanban #564, LeavePanel) from what the seat says of leaving and of the bond's lock; Leave and Stay are signed here
 async function leavePanel() {
   let leave = null, bond = null, why = null;
-  try { leave = await (await fetch(at('/owner/leave'), { cache: 'no-store' })).json(); } catch (e) { why = e.message; }
+  try { leave = await (await fetch(at('/owner/leave'), { cache: 'no-store' })).json(); if (leave.refused) { leave = null; why = 'asked too often, try again in a minute'; } } catch (e) { why = e.message; }
   try { bond = await (await fetch(at('/owner/bond'), { cache: 'no-store' })).json(); } catch { bond = null; }
   mount('leave', 'mountLeave', { leave, bond, why, act: async (action) => { await post('/owner/' + action, signed(action)); leavePanel(); } });
 }

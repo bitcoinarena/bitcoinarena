@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32, wait } from './window-fixture.js';
-import { skipTo } from './test-clock.js';
+import { skipTo, testNow } from './test-clock.js';
 import { testAttestedGame } from './plugins/sign.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
@@ -74,5 +74,17 @@ test('#6149 a paid entry of a player with a ticket: refused at the door without 
       const served = await fetch(`http://127.0.0.1:${port}/entry?id=${toHex(eid)}`);
       assert.equal(served.headers.get(ENTRY_PROOF_HEADER), toHex(round.entryProof(eid)), `seat ${i} serves the entry with both`);
     }
+    // WHAT HE LOCKED, SAID BY A SEAT THAT NEVER HELD THE LOCKS (kanban #6677): shown by one that does, it asks the federation itself, for stock locks too
+    third.stakeLock = third.feeLock = () => null;
+    skipTo(Number(w.c.entryCloseMs) + Number(third.entryCloseGraceMs || 0) + 1000);
+    const word = async (i, shown) => (await fetch(`http://127.0.0.1:${w.nodes[i].port}/pocket-locked`, { method: 'POST', body: JSON.stringify({ round: toHex(w.rid), player: toHex(player.key), ...(shown && { shown }) }) })).json();
+    const has = await word(0), status = w.port.status;
+    assert.ok(has.ok && BigInt(has.amountMsat) > 0n && has.lock && !has.lock.stake.arena, `setup: ${JSON.stringify(has).slice(0, 200)}`);
+    assert.equal((await word(2)).amountMsat, '0');
+    w.port.status = async (o) => ({ ...(await status(o)), stored: null });
+    assert.equal((await word(2, has)).amountMsat, '0', 'a lock the federation does not hold counts for nothing');
+    w.port.status = status;
+    skipTo(testNow() + 61000);   // the seat that showed it is taken at its word again
+    assert.equal((await word(2, has)).amountMsat, has.amountMsat, 'the same amount, so a threshold can stand over it');
   } finally { await w.close(); }
 });

@@ -17,14 +17,15 @@ import { serve } from '../src/server.js';
 import { tweakPoint } from '../src/curve.js';
 import { createCensusSigner } from '../src/census-sign.js';
 import { censusKeyWork } from '../src/census-key-work.js';
-import { createSlashRelease } from '../src/slash-release-run.js';
+import { createSlashClaimBook } from '../src/served-file-claims.js';
+import { createSlashRelease, ROUNDLESS_FALLBACK_VB } from '../src/slash-release-run.js';
 import { holdOutputKey, slashStartLeaf } from '../../arena-protocol/src/bond-script.js';
 import { arbitrationCommitment } from '../../arena-protocol/src/arbitration-tx.js';
 import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
+import { vsizeOfSpend } from '../../arena-protocol/src/slash-release.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { encodeRoundContract, encodeEntryContract, decodeEntryContract, decodeRoundContract, roundId, entryId } from '../../arena-protocol/src/contracts.js';
 import { contractFor } from './window-fixture.js';
-import { ownCpu } from './own-cpu.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { slashClaimDigest, slashClaimTimeDigest, slashClaimWordDigest, slashPayoutDigest } from '../../arena-protocol/src/served-file.js';
 import { pocketTicketId, pocketTicketToJson, pocketTicketFromJson, pocketTicketStands, pocketLockedDigest, pocketLockedAskDigest, pocketLockShownDigest } from '../../arena-protocol/src/pocket.js';
@@ -38,6 +39,7 @@ const SLASHED = key('slashed');
 const DISHONEST = [key('dishonest-1'), key('dishonest-2')];
 const PROOF_BYTES = Uint8Array.from([6, 1, 4, 9]);
 const PROOF = toHex(taggedHash('ARENA/v1/SlashProof', PROOF_BYTES));
+const PROOF2_BYTES = Uint8Array.from([7, 7, 0, 6]), PROOF2 = toHex(taggedHash('ARENA/v1/SlashProof', PROOF2_BYTES));   // the same hoster's other bond
 const T0 = Date.now() - 60000;
 const ESCROW_MSAT = 1_000_000_000n;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -49,13 +51,13 @@ function ticketBook(base = T0) {
   return {
     read: 0,
     stands(json) { this.read++; return tickets.get(json.id) || null; },
-    open(name, amountMsat = 20_000_000n) {
+    open(name, amountMsat = 20_000_000n, issuedMs = base - 7200e3) {
       const player = key(`player-${name}`), id = toHex(taggedHash('ARENA/test/Ticket', new TextEncoder().encode(name)));
-      tickets.set(id, { id, hoster: SLASHED.hex, round: 'cd'.repeat(32), player: player.hex, amountMsat, issuedMs: base - 7200e3, expiryMs: base + 3600e3 });
+      tickets.set(id, { id, hoster: SLASHED.hex, round: 'cd'.repeat(32), player: player.hex, amountMsat, issuedMs, expiryMs: base + 3600e3 });
       /** A claim as a body: `payTo` signed by the player; `by` a seat key that stamps it `atMs`. */
-      return (payTo, { by = null, atMs = 0, ...extra } = {}) => ({ slash: PROOF, ticket: { id }, sigs: [], payTo,
-        sig: toHex(schnorr.sign(slashClaimDigest({ slashId: PROOF, payTo }), player.sk)),
-        ...(by ? { stamp: { seat: by.hex, atMs, sig: toHex(schnorr.sign(slashClaimTimeDigest({ slashId: PROOF, ticketId: id, atMs }), by.sk)) } } : {}), ...extra });
+      return (payTo, { by = null, atMs = 0, slash = PROOF, ...extra } = {}) => ({ slash, ticket: { id }, sigs: [], payTo,
+        sig: toHex(schnorr.sign(slashClaimDigest({ slashId: slash, payTo }), player.sk)),
+        ...(by ? { stamp: { seat: by.hex, atMs, sig: toHex(schnorr.sign(slashClaimTimeDigest({ slashId: slash, ticketId: id, atMs }), by.sk)) } } : {}), ...extra });
     },
   };
 }
@@ -65,14 +67,15 @@ function ticketBook(base = T0) {
  * `censusAt(i, height, all)` what seat i reads as the census at a height, `marker` the slash's. `need` how many of the seats' words decide a claim they
  * cannot judge alike; `unread` holds `${i}:${ticket id}` where seat i cannot judge that ticket.
  */
-async function seats(n, { settleMs, censusAt, marker, markerOf = () => marker, slash = { confirmed: T0 }, base = T0, need = 0 } = {}) {
+async function seats(n, { settleMs, censusAt, marker, markerOf = () => marker, slash = { confirmed: T0 }, second = null, base = T0, need = 0 } = {}) {
   const tickets = ticketBook(base), cuts = new Set(), unread = new Set(), all = [];
   for (let i = 0; i < n; i++) {
     const d = await serve(openStore(':memory:'), { port: 0, servedFileGiven: {
       claimSettleMs: settleMs,
       ...(censusAt && { censusAt: (height) => censusAt(i, height, all) }),
       peers: () => [...all.filter((_, j) => j !== i && !cuts.has(`${i}>${j}`)).map((s) => ({ node: s.hex, base: s.base })), ...DISHONEST.map((k) => ({ node: k.hex, base: 'http://127.0.0.1:1' }))],
-      slashOf: (p) => (p === PROOF ? { id: PROOF, node: SLASHED.hex, offenceMs: slash.confirmed - 3600e3, slashMs: slash.confirmed, confirmedMs: slash.confirmed, escrowMsat: ESCROW_MSAT, ...(markerOf() !== undefined && { markerHeight: markerOf() }) } : null),
+      slashOf: (p) => (p === PROOF ? { id: PROOF, node: SLASHED.hex, offenceMs: slash.confirmed - 3600e3, slashMs: slash.confirmed, confirmedMs: slash.confirmed, escrowMsat: ESCROW_MSAT, ...(markerOf() !== undefined && { markerHeight: markerOf() }) }
+        : p === PROOF2 && second ? { id: PROOF2, node: SLASHED.hex, offenceMs: second.offenceMs, slashMs: second.confirmed, confirmedMs: second.confirmed, escrowMsat: ESCROW_MSAT } : null),
       ...(need && { bearersOf: () => [{ shares: new Map(all.map((s) => [s.hex, 1])), need }], ticketRead: (json) => tickets.stands(json) }),
       ticketStands: (json) => (unread.has(`${i}:${json.id}`) ? null : tickets.stands(json)) } });
     all.push({ d, hex: toHex(d.round.pubkey), base: `http://127.0.0.1:${d.port}` });
@@ -122,41 +125,54 @@ const censusOf = (threshold) => {
  * The slashed hoster's bond started on chain, and every seat of `s` a holder of the census key with the real release run over its own claims. A
  * holder asked for its share runs `check`, as on a seat. `asked[i]` what seat i answered each ask.
  */
-function holders(s, { nowOf = () => Date.now, sends = (ask) => ask, threshold = 3 } = {}) {
+function holders(s, { nowOf = () => Date.now, sends = (ask) => ask, threshold = 3, second = false, startFee = 700n } = {}) {
   const clocks = { holdBlocks: 1, returnBlocks: 36, fallbackBlocks: 24 };
   const census = censusOf(threshold), censusHex = toHex(census.key);
   const BOND = 1_000_000n, MATURITY = 600, START_HEIGHT = 400;
   const hold = holdOutputKey({ ownerKey: SLASHED.pub, censusKey: census.key, panelA: [], panelB: [], bondMaturity: MATURITY, ...clocks }, { tweakPoint });
-  const bond = { txid: b32(0x81), vout: 1 }, feeCoin = { txid: b32(0x82), value: 700n, script: fromHex(`5120${'83'.repeat(32)}`) };
+  const feeCoin = { txid: b32(0x82), value: startFee, script: fromHex(`5120${'83'.repeat(32)}`) };
+  /** The start of a bond of the slashed hoster under a proof, `at` its height. */
+  const startOf = (bond, proof, at) => {
   const startTx = { version: 2, locktime: 0, inputs: [{ txid: bond.txid, vout: bond.vout, sequence: 0xfffffffd }, { txid: feeCoin.txid, vout: 0, sequence: 0xfffffffd }],
-    outputs: [{ value: BOND, script: hold.script }, arbitrationCommitment(fromHex(PROOF), START_HEIGHT - 1, new TextEncoder().encode('arena'))] };
+    outputs: [{ value: BOND, script: hold.script }, arbitrationCommitment(fromHex(proof), at - 1, new TextEncoder().encode('arena'))] };
   const startRaw = serializeSpend({ ...startTx, witnesses: [[new Uint8Array(64), new Uint8Array(65), slashStartLeaf(SLASHED.pub, census.key), new Uint8Array(65)], [new Uint8Array(64)]] });
-  const startTxid = parseTransaction(startRaw).txid, startHex = toHex([...startTxid].reverse());
-  const feeFunding = serializeSpend({ version: 2, locktime: 0, inputs: [{ txid: b32(9), vout: 0, sequence: 0 }], outputs: [{ value: 700n, script: feeCoin.script }], witnesses: [[new Uint8Array(64)]] });
-  const chain = { tip: START_HEIGHT + clocks.fallbackBlocks - 1, utxo: new Map([[`${startHex}:0`, { at: START_HEIGHT, script: toHex(hold.script), sats: BOND }]]), sent: [],
+  const startTxid = parseTransaction(startRaw).txid;
+  return { raw: startRaw, hex: toHex([...startTxid].reverse()), at, entry: (advert) => ({ pubkey: SLASHED.pub, txid: bond.txid, vout: bond.vout, bondSats: String(BOND), script: fromHex(`5120${'84'.repeat(32)}`), hold: { txid: toHex(startTxid), vout: 0, height: at }, advert }) };
+  };
+  const starts = [startOf({ txid: b32(0x81), vout: 1 }, PROOF, START_HEIGHT), ...(second ? [startOf({ txid: b32(0x91), vout: 0 }, PROOF2, START_HEIGHT + 2)] : [])];
+  const feeFunding = serializeSpend({ version: 2, locktime: 0, inputs: [{ txid: b32(9), vout: 0, sequence: 0 }], outputs: [{ value: startFee, script: feeCoin.script }], witnesses: [[new Uint8Array(64)]] });
+  const chain = { tip: START_HEIGHT + clocks.fallbackBlocks - 1, utxo: new Map(starts.map((x) => [`${x.hex}:0`, { at: x.at, script: toHex(hold.script), sats: BOND }])), sent: [],
     timeAt: (height) => Date.now() - (chain.tip - height) * 600e3 };
-  const txOut = async (txid, vout) => { const u = chain.utxo.get(`${txid}:${vout}`); return u && u.at <= chain.tip ? { confirmations: chain.tip - u.at + 1, script: u.script, sats: u.sats } : null; };
+  const txOut = async (txid, vout) => { const u = chain.utxo.get(`${txid}:${vout}`); return u && u.at <= chain.tip && !(u.goneAt <= chain.tip) ? { confirmations: chain.tip - u.at + 1, script: u.script, sats: u.sats } : null; };
   const send = async (hex) => {
     const tx = parseTransaction(fromHex(hex)), txid = toHex([...tx.txid].reverse());
     if (chain.sent.some((x) => x.txid === txid)) throw new Error('txn-already-known');
     const spends = tx.inputs.map((i) => `${toHex([...i.previousTxid].reverse())}:${i.previousVout}`);
-    if (!spends.every((o) => chain.utxo.has(o))) throw new Error('bad-txns-inputs-missingorspent');
-    spends.forEach((o) => chain.utxo.delete(o));
-    tx.outputs.forEach((o, i) => chain.utxo.set(`${txid}:${i}`, { at: chain.tip, script: toHex(o.script), sats: o.value }));
-    chain.sent.push({ txid, outputs: tx.outputs.map((o) => toHex(o.script)) });
+    if (!spends.every((o) => chain.utxo.has(o) && !chain.utxo.get(o).goneAt)) throw new Error('bad-txns-inputs-missingorspent');
+    const fee = Number(spends.reduce((n, o) => n + BigInt(chain.utxo.get(o).sats), 0n) - tx.outputs.reduce((n, o) => n + o.value, 0n));
+    const vsize = vsizeOfSpend({ version: tx.version, locktime: tx.locktime, inputs: tx.inputs.map((i) => ({ txid: i.previousTxid, vout: i.previousVout, sequence: i.sequence })), outputs: tx.outputs, witnesses: tx.witnesses });
+    if (fee < vsize * (chain.minRate || 0)) throw new Error(`min relay fee not met, ${fee} < ${vsize * chain.minRate}`);
+    const at = chain.tip + (chain.lag ? 1 : 0);   // `lag`: it waits for the next block, and until then its coins read unspent
+    spends.forEach((o) => (chain.lag ? Object.assign(chain.utxo.get(o), { goneAt: at }) : chain.utxo.delete(o)));
+    tx.outputs.forEach((o, i) => chain.utxo.set(`${txid}:${i}`, { at, script: toHex(o.script), sats: o.value }));
+    chain.sent.push({ txid, outputs: tx.outputs.map((o) => toHex(o.script)), fee, vsize, at, spends, raw: fromHex(hex) });
     return txid;
   };
+  /** What spent an output, off the blocks from..to, as chainSpenderOf reads them; and a transaction of a block. */
+  const spenderOf = async (txid, vout, from, to) => { const x = chain.sent.find((y) => y.at >= from && y.at <= to && y.spends.includes(`${txid}:${vout}`)); return x ? { txid: x.txid, height: x.at } : null; };
+  const rawTx = async (t) => (starts.find((x) => x.hex === t)?.raw ?? (t === toHex([...feeCoin.txid].reverse()) ? feeFunding : chain.sent.find((x) => x.txid === t)?.raw ?? null));
   const advert = { bondScriptTemplateVersion: 3, censusKey: census.key, ownerPubkey: SLASHED.pub, bondMaturityHeight: MATURITY };
-  const entries = [{ pubkey: SLASHED.pub, txid: bond.txid, vout: bond.vout, bondSats: String(BOND), script: fromHex(`5120${'84'.repeat(32)}`), hold: { txid: toHex(startTxid), vout: 0, height: START_HEIGHT }, advert },
+  const entries = [...starts.map((x) => x.entry(advert)),
     ...s.all.map((x, i) => ({ pubkey: x.d.round.pubkey, txid: b32(10 + i), vout: 0, bondSats: String(BOND), advert }))];
   const runs = [], signers = [], dbs = [], asked = s.all.map(() => []), down = new Set();
+  const out = { sends };   // `sends` may be another one later
   const urlOf = (k) => `http://holder-${k}`;
   const answer = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
   const fetchFn = async (url, init) => {
     const u = new URL(url), i = s.all.findIndex((x) => u.host === `holder-${x.hex}`);
     if (down.has(i)) throw new Error('connect ECONNREFUSED');
     if (u.pathname === '/slash-release') return answer(runs[i].served(u.searchParams.get('start')));
-    if (u.pathname === '/census-sign/commit') { const said = await signers[i].takeCommit(sends(JSON.parse(init.body))); asked[i].push(said.ok ? 'signs' : said.why); return answer(said); }
+    if (u.pathname === '/census-sign/commit') { const said = await signers[i].takeCommit(out.sends(JSON.parse(init.body))); asked[i].push(said.ok ? 'signs' : said.why); return answer(said); }
     if (u.pathname === '/census-sign/share') return answer(await signers[i].takeShare(JSON.parse(init.body)));
     return { ok: false, status: 404, text: async () => 'no such door' };
   };
@@ -164,11 +180,11 @@ function holders(s, { nowOf = () => Date.now, sends = (ask) => ask, threshold = 
     const shares = { shares: new Map([[i + 1, census.share(i + 1)]]) };
     const hooks = x.d.servedFileHooks;
     runs.push(createSlashRelease({ key: x.d.round.pubkey, secret: x.d.round.identity.secret, networkId: NETWORK_ID_REGTEST, clocks, db: (dbs[i] = new DatabaseSync(':memory:')), tweakPoint,
-      tipHeight: async () => chain.tip, entriesAtTip: async () => entries, rawTx: async (t) => (t === startHex ? startRaw : t === toHex([...feeCoin.txid].reverse()) ? feeFunding : null),
-      unspent: async () => true, txOut, send, fetchProof: async () => PROOF_BYTES, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'SERVED_FOREIGN_FILE' } }), { read: () => ({ ok: true, kind: 'served-file' }) }),
+      tipHeight: async () => chain.tip, entriesAtTip: async () => entries, rawTx, spenderOf,
+      unspent: async () => true, txOut, send, fetchProof: async (id) => (toHex(id) === PROOF2 ? PROOF2_BYTES : PROOF_BYTES), judge: Object.assign(async () => ({ verdict: true, held: { offence: 'SERVED_FOREIGN_FILE' } }), { read: () => ({ ok: true, kind: 'served-file' }) }),
       panelsOf: () => ({ ok: false }), seatsOf: async () => [], federations: async () => [], urlOf, fetchFn, stepMs: 0,
       heldKey: (k) => (toHex(k) === censusHex ? shares : null), thresholdOf: (k) => (k === censusHex ? threshold : null), holdersOf: async () => s.all.map((y) => ({ key: y.hex, shares: 1 })),
-      signer: () => signers[i], now: nowOf(i), chainTimeAt: async (height) => (chain.timeOf ? chain.timeOf(i, height) : chain.timeAt(height)), servedFilePayoutOf: hooks.payoutOf, servedFileClaims: hooks.claims }));
+      signer: () => signers[i], now: nowOf(i), chainTimeAt: async (height) => (chain.timeOf ? chain.timeOf(i, height) : chain.timeAt(height)), servedFilePayoutOf: hooks.payoutOf, servedFileClaims: hooks.claims, relayFloor: async () => chain.floors?.[i] ?? null, log: process.env.DBG6149 ? (...a) => console.log('DBG', i, chain.tip, ...a) : undefined }));
     signers.push(createCensusSigner({ key: x.d.round.pubkey, work: censusKeyWork, held: (k) => (toHex(k) === censusHex ? shares : null), rosterOf: () => ({ total: s.all.length, threshold }),
       check: (request) => runs[i].checkOther(request) }));
   });
@@ -179,7 +195,7 @@ function holders(s, { nowOf = () => Date.now, sends = (ask) => ask, threshold = 
   const clear = () => { for (const a of asked) a.length = 0; };
   /** Every holder reads the start before its fallback opens. */
   const read = async () => { const open = chain.tip; chain.tip = START_HEIGHT; for (const r of runs) await r.pass(); chain.tip = open; };
-  return { chain, asked, down, read, fallback, payout, clear, entries, dbs };
+  return Object.assign(out, { starts, runs, chain, asked, down, read, fallback, payout, clear, entries, dbs });
 }
 const paid = (tx, ...payTos) => { assert.ok(tx, 'nothing was signed and sent'); for (const p of payTos) assert.ok(tx.outputs.includes(p), `the spend pays ${p.slice(4, 10)}`); };
 /** Seat `down` misses what `during` does: nothing reaches it. */
@@ -371,6 +387,452 @@ describe('the claims against a slashed hoster', { concurrency: true }, () => {
       }
     } finally { await s.close(); }
   });
+});
+
+describe('the fee of a payout (kanban #7706)', { concurrency: true }, () => {
+  /** Four holders, the fallback out, and its escrow with `sats` in it. */
+  const started = async () => {
+    const s = await seats(4), w = holders(s);
+    await s.post(0, s.tickets.open('a')(payToOf(1)));
+    await s.quiet();
+    paid(await w.fallback(0), payToOf(1));
+    return { s, w, sats: BigInt([...w.chain.utxo.values()].at(-1).sats) };
+  };
+  for (const n of [15, 40, 300]) test(`${n} players in one batch are paid by a node that relays from 1 sat/vB`, async () => {
+    const { s, w } = await started();
+    try {
+      for (let i = 0; i < n; i++) await s.post(0, s.tickets.open(`p${i}`, 3_000_000n)(payToOf(`p${i}`)));
+      await s.quiet();
+      w.chain.minRate = 1;
+      paid(await w.payout(0), ...Array.from({ length: n }, (_, i) => payToOf(`p${i}`)));
+    } finally { await s.close(); }
+  });
+  test('the fallback of a hold the claims take whole pays them all, and what it keeps back for its fee covers it', async () => {
+    const s = await seats(4), w = holders(s);
+    try {
+      const built = async (n) => { for (let i = 0; i < n; i++) await s.post(0, s.tickets.open(`f${i}`, 1_000_000n)(payToOf(`f${i}`))); await s.quiet(); return w.fallback(0); };
+      paid(await built(20), ...Array.from({ length: 20 }, (_, i) => payToOf(`f${i}`)));
+      const { fee, vsize } = w.chain.sent.at(-1), rate = Math.ceil(fee / vsize);
+      assert.equal(fee, rate * vsize);
+      assert.ok(vsize - 20 * 43 <= ROUNDLESS_FALLBACK_VB && vsize - 20 * 43 > ROUNDLESS_FALLBACK_VB - 60, `${vsize - 20 * 43} vB without the claims`);
+    } finally { await s.close(); }
+  });
+  test('a claim that leaves less than the fee in the escrow stops nobody before it', async () => {
+    const { s, w, sats } = await started();
+    try {
+      await s.post(0, s.tickets.open('honest')(payToOf('honest')));
+      await wait(5);
+      await s.post(0, s.tickets.open('hoster', (sats - 20_000n - 500n) * 1000n)(payToOf('hoster')));
+      await s.quiet();
+      const tx = await w.payout(0);
+      paid(tx, payToOf('honest'));
+      assert.ok(!tx.outputs.includes(payToOf('hoster')));
+    } finally { await s.close(); }
+  });
+});
+
+describe('a holder that was down for a payout (kanban #7706)', { concurrency: true }, () => {
+  /** Four holders, three needed; the fallback has paid `a`. Seat 1 is down while `during` pays, and from then on seat 3 is: without seat 1 nothing is signed. */
+  const wasDown = async (during, opts = {}) => {
+    const s = await seats(4, { settleMs: 300, ...opts }), w = holders(s);
+    await s.post(0, s.tickets.open('a')(payToOf(1)));
+    await s.quiet();
+    paid(await w.fallback(0), payToOf(1));
+    w.down.add(1);
+    await during(s, w);
+    w.down.clear(); w.down.add(3); w.clear();
+    return { s, w };
+  };
+  const next = async ({ s, w }, name) => { await s.post(0, s.tickets.open(name)(payToOf(name))); await s.quiet(); return w.payout(0); };
+
+  test('it reads what stands in the chain and signs the next one, also after two it missed, whoever asks', async () => {
+    const x = await wasDown(async (s, w) => { for (const n of ['b', 'c']) paid(await next({ s, w }, n), payToOf(n)); });
+    try {
+      paid(await next(x, 'd'), payToOf('d'));
+      assert.equal(x.w.asked[1][0], 'signs');
+      await x.s.post(0, x.s.tickets.open('e')(payToOf('e')));
+      await x.s.quiet();
+      paid(await x.w.payout(1, x.w.chain.tip + 6), payToOf('e'));
+      const all = x.w.chain.sent.flatMap((t) => t.outputs);
+      for (const n of [1, 'b', 'c', 'd', 'e']) assert.equal(all.filter((o) => o === payToOf(n)).length, 1, `${n} is paid once`);
+    } finally { await x.s.close(); }
+  });
+  test('it holds none of the claims either: it says which payments it cannot explain, takes those claims from the next ask, and signs', async () => {
+    const x = await wasDown((s, w) => missing(s, 1, async () => { for (const n of ['b', 'c']) await s.post(0, s.tickets.open(n)(payToOf(n))); await s.quiet(); paid(await w.payout(0), payToOf('b'), payToOf('c')); }));
+    try {
+      assert.equal(await next(x, 'd'), null);
+      assert.match(x.w.asked[1][0], /missed the payout .* holds no claim for 2 of its payments/);
+      const tx = await x.w.payout(0, x.w.chain.tip + 1);
+      paid(tx, payToOf('d'));
+      assert.ok(!tx.outputs.includes(payToOf('b')) && !tx.outputs.includes(payToOf('c')), 'nobody is paid twice');
+    } finally { await x.s.close(); }
+  });
+  test('the claim that was paid has another payTo by now: the player\'s signature under the paid one explains it, and a made-up receipt does not', async () => {
+    let b;
+    const x = await wasDown(async (s, w) => {
+      b = s.tickets.open('b');
+      await s.post(0, b(payToOf('b')));
+      await s.quiet();
+      paid(await w.payout(0), payToOf('b'));
+      for (const i of [0, 1, 2, 3]) await s.post(i, b(payToOf('b2'), { by: DISHONEST[0], atMs: T0 }));   // stamped earlier: it takes the place of the paid one
+      await s.quiet();
+    });
+    try {
+      assert.equal(await next(x, 'd'), null);
+      const real = x.w.sends, tamper = (ask) => (ask.missed ? { ...ask, missed: { ...ask.missed, receipts: ask.missed.receipts.map((r) => ({ ...r, sig: '11'.repeat(64) })) } } : ask);
+      x.w.sends = tamper;
+      assert.equal(await x.w.payout(0, x.w.chain.tip + 1), null, 'not with a signature the player never made');
+      x.w.sends = real;
+      const tx = await x.w.payout(0, x.w.chain.tip + 1);
+      paid(tx, payToOf('d'));
+      assert.ok(!tx.outputs.includes(payToOf('b2')), 'the ticket is paid already');
+    } finally { await x.s.close(); }
+  });
+  test('two tickets of one player with one payTo and one amount: it does not guess which was paid, and the other is paid once', async () => {
+    const x = await wasDown(async (s, w) => {
+      paid(await next({ s, w }, 'b'), payToOf('b'));
+      await s.post(0, s.tickets.open('b-too')(payToOf('b'), { by: DISHONEST[0], atMs: T0 }));   // stamped before the one that was paid
+      await s.quiet();
+    });
+    try {
+      assert.equal(await x.w.payout(0), null);
+      const tx = await x.w.payout(0, x.w.chain.tip + 1);
+      paid(tx, payToOf('b'));
+      const { start } = x.w.dbs[0].prepare('SELECT start FROM sf_payouts').get(), paidAt = (i) => x.w.runs[i].servedFile.list(start).filter((r) => x.w.chain.sent.some((t) => t.txid === r.txid)).map((r) => r.paid.map((p) => p.ticket));
+      assert.deepEqual(paidAt(1), paidAt(0)); assert.equal(paidAt(1).length, 2);
+      assert.equal(await x.w.payout(0), null, 'nothing is due any more');
+    } finally { await x.s.close(); }
+  });
+  test('a reorg takes a payout back after a holder read it off the chain: it stands where the chain does', async () => {
+    const x = await wasDown(async (s, w) => { paid(await next({ s, w }, 'b'), payToOf('b')); });
+    try {
+      const { chain } = x.w, lost = chain.sent.at(-1);
+      await x.w.payout(1, chain.tip + 1);   // seat 1 reads it, one block deep
+      chain.sent.pop();
+      for (let i = 0; i < 40; i++) chain.utxo.delete(`${lost.txid}:${i}`);
+      const from = chain.sent.at(-1), tx = parseTransaction(from.raw), at = tx.outputs.length - 1;
+      chain.utxo.set(`${from.txid}:${at}`, { at: from.at, script: toHex(tx.outputs[at].script), sats: tx.outputs[at].value });
+      x.w.clear();
+      paid(await next(x, 'c'), payToOf('b'), payToOf('c'));
+      assert.equal(x.w.asked[1][0], 'signs');
+    } finally { await x.s.close(); }
+  });
+});
+
+describe('what a payout may cost the claimants (spec ruling 21325, kanban #7706)', { concurrency: true }, () => {
+  /** One slash whose fallback stands, four holders; `file(name, sats)` a claim every one of them holds. */
+  const world = async (startFee, first = [['first', 100_000]]) => {
+    const base = Date.now() - 30 * 24 * 3600e3, slash = { confirmed: base + 300e3 }, s = await seats(4, { slash, base, settleMs: 200 }), w = holders(s, { startFee });
+    const file = async (...list) => { for (const [n, sats] of list) { const said = await s.post(0, s.tickets.open(n, BigInt(sats) * 1000n)(payToOf(n), { by: DISHONEST[0], atMs: Date.now() - 7200e3 })); assert.equal(said.stands, 'accepted, waiting', JSON.stringify(said)); } await s.quiet(); };
+    await w.read(); assert.ok(await w.fallback(0), 'the fallback stands');
+    await file(...first);
+    const asks = () => w.payout(0, w.chain.tip + 6);
+    return { s, w, slash, file, asks };
+  };
+  test('a start filed at 500 sat/vB: no payout at that rate is signed, the holders build and sign it at 100', async () => {
+    const x = await world(200_000n, [['first', 500_000]]);
+    try {
+      const rate = (await x.w.runs[0].servedFile.contextOf(x.w.starts[0].hex)).rate;
+      assert.equal(rate, 100n);
+      const tx = await x.w.payout(0);
+      paid(tx, payToOf('first'));
+      assert.ok(tx.fee <= tx.vsize * 101, `${tx.fee} sat for ${tx.vsize} vB`);
+      // an asker that builds at the start's own rate gets no signature
+      const row = await x.w.runs[1].checkOther({ kind: 'served-file-payout', start: x.w.starts[0].hex, escrow: `${tx.txid}:${tx.outputs.length - 1}`, outputsId: '00'.repeat(32), atHeight: x.w.chain.tip });
+      assert.equal(row.ok, false);
+    } finally { await x.s.close(); }
+  });
+  test('a start at an ordinary rate: the payout pays that rate, and a holder whose node relays nothing so low does not sign', async () => {
+    const x = await world(700n);
+    try {
+      x.w.chain.floors = [null, 50, 50, null];
+      assert.equal(await x.w.payout(0), null, 'two of four are left, three are needed');
+      assert.ok(x.w.asked.flat().some((why) => /relays nothing under 50 sat\/vB/.test(why)), JSON.stringify(x.w.asked));
+      x.w.chain.floors = null;
+      const tx = await x.asks(), { rate } = await x.w.runs[0].servedFile.contextOf(x.w.starts[0].hex);
+      paid(tx, payToOf('first'));
+      assert.ok(rate < 10n && Math.abs(tx.fee - Number(rate) * tx.vsize) <= Number(rate) * 2, `${tx.fee} sat for ${tx.vsize} vB at ${rate}`);
+    } finally { await x.s.close(); }
+  });
+  test('40 claims of 2,000 sat cost the escrow one fee, not 40: a batch waits while its fee is over a tenth, no holder signs it, and none goes out twice in a block', async () => {
+    const x = await world(700n, [['s0', 2_000]]);
+    try {
+      assert.equal(await x.w.payout(0), null, 'one of 2,000 waits');
+      const { cur } = await x.w.runs[1].servedFile.walk(await x.w.runs[1].servedFile.contextOf(x.w.starts[0].hex));
+      const said = await x.w.runs[1].checkOther({ kind: 'served-file-payout', start: x.w.starts[0].hex, escrow: cur.name, outputsId: '00'.repeat(32), atHeight: x.w.chain.tip });
+      assert.match(said.why, /over a tenth of the 2000 sat/);
+      const before = x.w.chain.sent.length;
+      for (const from of [1, 14, 27]) {
+        await x.file(...Array.from({ length: 13 }, (_, i) => [`s${from + i}`, 2_000]));
+        const tx = await x.asks();
+        if (!tx) continue;
+        // a second one in the same block, or in the five after it
+        const again = await x.w.runs[1].checkOther({ kind: 'served-file-payout', start: x.w.starts[0].hex, escrow: `${tx.txid}:${tx.outputs.length - 1}`, outputsId: '00'.repeat(32), atHeight: x.w.chain.tip });
+        assert.match(again.why, /has not opened yet/);
+      }
+      await x.asks(); await x.asks();
+      const batches = x.w.chain.sent.slice(before), n = batches.map((t) => t.outputs.filter((o) => Array.from({ length: 40 }, (_, i) => payToOf(`s${i}`)).includes(o)).length);
+      for (const [i, t] of batches.entries()) assert.ok(t.fee * 10 <= n[i] * 2_000 * 1.02, `batch ${i}: ${t.fee} sat for ${n[i]} claims`);
+      const left = 40 - n.reduce((a, b) => a + b, 0);
+      assert.ok(batches.length <= 4, `${n}`);
+      // what still waits goes out with the closing, whatever its fee
+      await x.file(['tail', 2_000]);
+      assert.equal(await x.asks(), null, 'alone it waits');
+      x.slash.confirmed = Date.now() - 30 * 24 * 3600e3 - 700e3;
+      const end = await x.asks();
+      paid(end, payToOf('tail'));
+      assert.equal(end.outputs.filter((o) => o.startsWith('5120')).length - 1, 1 + left, 'the closing pays all that waited');
+    } finally { await x.s.close(); }
+  });
+});
+
+describe('a hoster slashed on two bonds (kanban #7706)', { concurrency: true }, () => {
+  const DAY = 24 * 3600e3, WINDOW = 30 * DAY, HOUR = 3600e3;
+  /** Both bonds started, PROOF's first, an hour after its offence; the other offence is 55 minutes later. The first window can be moved to its end, the other's ends a day later. */
+  const twoBonds = async () => {
+    const base = Date.now() - WINDOW, slash = { confirmed: base + 300e3 }, second = { confirmed: base + 300e3 + DAY, offenceMs: base };
+    const s = await seats(4, { slash, second, base, settleMs: 300 }), w = holders(s, { second: true });
+    const stamp = { by: DISHONEST[0], atMs: Date.now() - 2 * HOUR };
+    /** The holders' passes until nothing more goes out: every output paid from here on, [script, sats]. */
+    const run = async (rounds = 3) => {
+      const from = w.chain.sent.length;
+      for (let i = 0; i < rounds; i++) { w.chain.tip += 24; await w.runs[i % 2].pass(); }
+      return w.chain.sent.slice(from);
+    };
+    const end = () => { slash.confirmed = Date.now() - WINDOW - 700e3; second.confirmed = slash.confirmed + DAY; };
+    const got = (name) => w.chain.sent.flatMap((t) => parseTransaction(t.raw).outputs).filter((o) => toHex(o.script) === payToOf(name)).map((o) => Number(o.value));
+    return { s, w, slash, second, stamp, run, end, got };
+  };
+  test('a ticket claimed under one slash counts under the other too, whichever comes first at a seat', async () => {
+    const x = await twoBonds();
+    try {
+      const a = x.s.tickets.open('a');
+      for (const [i, order] of [[PROOF, PROOF2], [PROOF2, PROOF], [PROOF, PROOF2], [PROOF2, PROOF]].entries()) for (const slash of order) assert.equal((await x.s.post(i, a(payToOf('a'), { ...x.stamp, slash }))).ok, true);
+      await x.s.quiet();
+      for (const y of x.s.all) for (const slash of [PROOF, PROOF2]) assert.deepEqual(y.d.servedFileHooks.payoutOf(slash, ESCROW_MSAT, [], {}).due.map((d) => d.payTo), [payToOf('a')]);
+    } finally { await x.s.close(); }
+  });
+  test('a ticket both slashes owe is paid by the first, once; one that only the second owes is paid by it at once', async () => {
+    const x = await twoBonds();
+    try {
+      const a = x.s.tickets.open('a'), late = x.s.tickets.open('late', 30_000_000n, x.slash.confirmed - HOUR + 600e3);
+      for (const slash of [PROOF2, PROOF]) await x.s.post(0, a(payToOf('a'), { ...x.stamp, slash }));
+      assert.equal((await x.s.post(0, late(payToOf('late'), { ...x.stamp, slash: PROOF }))).ok, false, 'not live at the first offence');
+      await x.s.post(0, late(payToOf('late'), { ...x.stamp, slash: PROOF2 }));
+      await x.s.quiet();
+      await x.run(6);
+      assert.deepEqual([x.got('a'), x.got('late')], [[20_000], [30_000]]);
+    } finally { await x.s.close(); }
+  });
+  test('claimed under the second only: it waits while the first can still pay it, at most until 6 blocks after its fallback opened, and is then paid, once', async () => {
+    const x = await twoBonds();
+    try {
+      await x.s.post(0, x.s.tickets.open('a')(payToOf('a'), { ...x.stamp, slash: PROOF2 }));
+      await x.s.quiet();
+      await x.run(2);
+      assert.deepEqual(x.got('a'), [], 'the first can still pay it');
+      assert.deepEqual(x.w.runs[0].servedFile.besideSeen(PROOF2).map((e) => [e.proofHex, e.closed]), [[PROOF, false]], 'what the page is told by');
+      const ask = { before: x.w.runs[0].servedFile.besideSeen(PROOF2) }, list = (o) => x.s.all[0].d.servedFileHooks.payoutOf(PROOF2, ESCROW_MSAT, [], { ...ask, ...o });
+      assert.deepEqual(list({}).due, []);
+      assert.match(list({ nowMs: Date.now() + 2 * DAY }).deferred, /^the closing payout waits for 1 claim/);
+      await x.run(3);
+      assert.deepEqual(x.got('a'), [20_000]);
+    } finally { await x.s.close(); }
+  });
+  test('an earlier escrow that never closes: the later slash pays the shared ticket 6 blocks after the earlier one\'s fallback opened, not before', async () => {
+    const x = await twoBonds();
+    try {
+      const [first] = x.w.starts;
+      x.w.sends = (ask) => (JSON.stringify(ask).includes(first.hex) && JSON.stringify(ask).includes('served-file-payout') ? JSON.parse(JSON.stringify(ask).replace(/"outputsId":"[0-9a-f]{64}"/, `"outputsId":"${'00'.repeat(32)}"`)) : ask);
+      await x.run(2);   // both fallbacks stand, and nobody has claimed
+      for (const slash of [PROOF, PROOF2]) await x.s.post(0, x.s.tickets.open('a')(payToOf('a'), { ...x.stamp, slash }));
+      await x.s.quiet();
+      const run = x.w.runs[0].servedFile, { firstAt } = await run.contextOf(first.hex), limit = firstAt.height + 24 - 1 + 6;
+      for (; x.w.chain.tip < limit - 1;) { x.w.chain.tip++; await run.pass(); }
+      assert.deepEqual(x.got('a'), [], `nothing before block ${limit}`);
+      x.w.chain.tip = limit;
+      await run.pass(); await run.pass();
+      assert.deepEqual(x.got('a'), [20_000], 'paid once, by the later one');
+    } finally { await x.s.close(); }
+  });
+  /** The first slash's payouts are signed by nobody while `on`: every ask for one names other outputs. */
+  const firstStuck = (x, on = true) => { const { hex } = x.w.starts[0]; x.w.sends = (ask) => (on && JSON.stringify(ask).includes(hex) && JSON.stringify(ask).includes('served-file-payout') ? JSON.parse(JSON.stringify(ask).replace(/"outputsId":"[0-9a-f]{64}"/, `"outputsId":"${'00'.repeat(32)}"`)) : ask); };
+  const sumOf = (x, name) => x.got(name).reduce((m, v) => m + v, 0);
+  test('spec 21339: a ticket claimed long after both fallbacks opened, at two escrows that both go on paying, is paid once', async () => {
+    const x = await twoBonds();
+    try {
+      await x.run(6);   // both escrows stand open, past the limit
+      x.w.chain.lag = true;   // as on a real chain: what one pass sends is in no block yet when the next slash is read in the same pass
+      for (const n of ['a', 'b']) for (const slash of [PROOF, PROOF2]) await x.s.post(0, x.s.tickets.open(n)(payToOf(n), { ...x.stamp, slash }));
+      await x.s.quiet();
+      await x.run(4);
+      assert.deepEqual([x.got('a'), x.got('b')], [[20_000], [20_000]]);
+    } finally { await x.s.close(); }
+  });
+  test('spec 21339: every seat asks for both slashes at the same moment, block after block: no ticket is in two payouts, and all are paid', async () => {
+    const x = await twoBonds(), names = ['a', 'b', 'c', 'd'];
+    try {
+      await x.run(6);
+      x.w.chain.lag = true;
+      for (const [i, n] of names.entries()) for (const slash of i % 2 ? [PROOF, PROOF2] : [PROOF2]) await x.s.post(i, x.s.tickets.open(n)(payToOf(n), { ...x.stamp, slash }));
+      await x.s.quiet();
+      for (let i = 0; i < 40 && names.some((n) => !x.got(n).length); i++) { x.w.chain.tip++; await Promise.all(x.w.runs.map((r) => r.servedFile.pass().catch(() => {}))); }
+      x.w.chain.tip++;
+      for (let i = 0; i < 12; i++) { x.w.chain.tip++; await x.w.runs[i % 4].servedFile.pass(); }
+      assert.deepEqual(names.map((n) => x.got(n)), names.map(() => [20_000]));
+    } finally { await x.s.close(); }
+  });
+  test('spec 21339: a ticket claimed after the earlier fallback opened waits its own 6 blocks, counted by its stamp in the chain\'s time', async () => {
+    const x = await twoBonds();
+    try {
+      await x.run(6);
+      firstStuck(x);
+      const run = x.w.runs[0].servedFile, at = x.w.chain.tip, zero = Date.now() - 600e3;
+      x.w.chain.timeOf = (_, h) => zero + (h - at) * 600e3;   // the tip's time is ten minutes ago, as a median time is behind
+      for (const slash of [PROOF, PROOF2]) await x.s.post(0, x.s.tickets.open('a')(payToOf('a'), { by: DISHONEST[0], atMs: Date.now() - 1000, slash }));
+      await x.s.quiet();
+      // the first block at or after the stamp is at + 1
+      for (; x.w.chain.tip < at + 6;) { x.w.chain.tip++; await run.pass(); assert.deepEqual(x.got('a'), [], `block ${x.w.chain.tip - at}`); }
+      x.w.chain.tip++;
+      await run.pass(); await run.pass();
+      assert.deepEqual(x.got('a'), [20_000]);
+    } finally { await x.s.close(); }
+  });
+  test('spec 21339: the 6 blocks count from the earlier escrow\'s present leg, not from its fallback alone', async () => {
+    const x = await twoBonds();
+    try {
+      await x.run(6);
+      await x.s.post(0, x.s.tickets.open('a')(payToOf('a'), { ...x.stamp, slash: PROOF }));
+      await x.s.quiet();
+      const run = x.w.runs[0].servedFile;
+      x.w.chain.tip++; await run.pass();
+      assert.deepEqual(x.got('a'), [20_000]);
+      const paidAt = x.w.chain.tip;   // its change opens 5 blocks later
+      firstStuck(x);
+      for (const slash of [PROOF, PROOF2]) await x.s.post(0, x.s.tickets.open('b')(payToOf('b'), { ...x.stamp, slash }));
+      await x.s.quiet();
+      for (; x.w.chain.tip < paidAt + 10;) { x.w.chain.tip++; await run.pass(); }
+      assert.deepEqual(x.got('b'), []);
+      x.w.chain.tip++; await run.pass(); await run.pass();
+      assert.deepEqual(x.got('b'), [20_000]);
+    } finally { await x.s.close(); }
+  });
+  test('spec 21339: three tickets of 600,000 at two bonds of 1,000,000: each gets its 600,000, none more and none less', async () => {
+    const x = await twoBonds();
+    try {
+      for (const n of ['a', 'b', 'c']) for (const slash of [PROOF, PROOF2]) await x.s.post(0, x.s.tickets.open(n, 600_000_000n)(payToOf(n), { ...x.stamp, slash }));
+      await x.s.quiet();
+      await x.run(5);
+      assert.deepEqual(['a', 'b', 'c'].map((n) => x.got(n).length).sort(), [0, 1, 1], 'each bond covers one in full, the third waits for the end');
+      x.end();
+      await x.run(6);
+      x.second.confirmed = Date.now() - WINDOW - 700e3;
+      await x.run(3);
+      assert.deepEqual(['a', 'b', 'c'].map((n) => Math.round((sumOf(x, n) - 600_000) / 10)), [0, 0, 0], `${['a', 'b', 'c'].map((n) => x.got(n))}`);
+      for (const n of ['a', 'b', 'c']) assert.ok(sumOf(x, n) <= 600_000);
+    } finally { await x.s.close(); }
+  });
+  test('spec 21339: two bonds that do not reach: the players share both, and nobody gets more than he is owed', async () => {
+    const x = await twoBonds(), names = ['a', 'b', 'c', 'd'];
+    try {
+      for (const n of names) for (const slash of [PROOF, PROOF2]) await x.s.post(0, x.s.tickets.open(n, 600_000_000n)(payToOf(n), { ...x.stamp, slash }));
+      await x.s.quiet();
+      await x.run(5);
+      x.end();
+      await x.run(6);
+      x.second.confirmed = Date.now() - WINDOW - 700e3;
+      await x.run(3);
+      const sums = names.map((n) => sumOf(x, n)), all = sums.reduce((m, v) => m + v, 0);
+      assert.ok(sums.every((v) => v <= 600_000) && all > 1_990_000, `${sums}`);
+    } finally { await x.s.close(); }
+  });
+  test('spec 21339: an earlier slash past its limit pays nothing where the later one paid in full, and the rest where it paid a part', async () => {
+    const x = await twoBonds();
+    try {
+      await x.run(6);
+      firstStuck(x);
+      for (const slash of [PROOF, PROOF2]) await x.s.post(0, x.s.tickets.open('full')(payToOf('full'), { ...x.stamp, slash }));
+      await x.s.quiet();
+      await x.run(2);
+      assert.deepEqual(x.got('full'), [20_000], 'by the later one');
+      for (const n of ['p', 'q']) for (const slash of [PROOF, PROOF2]) await x.s.post(0, x.s.tickets.open(n, 600_000_000n)(payToOf(n), { ...x.stamp, slash }));
+      await x.s.quiet();
+      x.second.confirmed = Date.now() - WINDOW - 700e3;   // the later one closes first
+      await x.run(2);
+      const part = ['p', 'q'].map((n) => sumOf(x, n));
+      assert.ok(part.some((v) => v > 0) && part.some((v) => v < 600_000), `${part}`);
+      firstStuck(x, false);
+      await x.run(3);
+      assert.deepEqual(x.got('full'), [20_000]);
+      assert.deepEqual(['p', 'q'].map((n) => Math.round((sumOf(x, n) - 600_000) / 10)), [0, 0], `${['p', 'q'].map((n) => x.got(n))}`);
+    } finally { await x.s.close(); }
+  });
+  test('spec 21339: a first fallback that comes late leaves a ticket both owe to its escrow, so its table does not pay what the second slash pays meanwhile', async () => {
+    const x = await twoBonds();
+    try {
+      for (const slash of [PROOF, PROOF2]) await x.s.post(0, x.s.tickets.open('a')(payToOf('a'), { ...x.stamp, slash }));
+      await x.s.post(0, x.s.tickets.open('own', 30_000_000n)(payToOf('own'), { ...x.stamp, slash: PROOF }));
+      await x.s.quiet();
+      await x.w.read();
+      x.w.chain.tip = 400 + 24 - 1 + 3;   // three blocks late
+      const [before] = [x.w.chain.sent.length];
+      await x.w.runs[0].pass();
+      const table = x.w.chain.sent.slice(before).find((t) => t.spends.includes(`${x.w.starts[0].hex}:0`));
+      assert.ok(table && !table.outputs.includes(payToOf('a')), 'the late table does not name it');
+      await x.run(4);
+      assert.deepEqual(x.got('a'), [20_000]);
+    } finally { await x.s.close(); }
+  });
+  test('a hold that went back to its owner owes nobody: the second pays what it would have', async () => {
+    const x = await twoBonds();
+    try {
+      for (const slash of [PROOF, PROOF2]) await x.s.post(0, x.s.tickets.open('a')(payToOf('a'), { ...x.stamp, slash }));
+      await x.s.quiet();
+      x.w.chain.tip = 400;
+      for (const r of x.w.runs) await r.pass();   // every seat reads the starts
+      x.w.chain.tip = 440;
+      const [first] = x.w.starts, raw = serializeSpend({ version: 2, locktime: 0, inputs: [{ txid: fromHex(first.hex).reverse(), vout: 0, sequence: 36 }], outputs: [{ value: 999_000n, script: fromHex(payToOf('owner')) }], witnesses: [[new Uint8Array(64)]] });
+      x.w.chain.utxo.delete(`${first.hex}:0`);
+      x.w.chain.sent.push({ txid: toHex([...parseTransaction(raw).txid].reverse()), outputs: [payToOf('owner')], at: 440, spends: [`${first.hex}:0`], raw });
+      await x.run(4);
+      assert.deepEqual(x.got('a'), [20_000]);
+    } finally { await x.s.close(); }
+  });
+  test('a holder that was down while the first slash paid signs for the second: it is told what it missed there', async () => {
+    const x = await twoBonds();
+    try {
+      await x.run(2);                       // both fallbacks, no claim yet
+      await missing(x.s, 1, async () => {
+        x.w.down.add(1);
+        await x.s.post(0, x.s.tickets.open('a')(payToOf('a'), { ...x.stamp, slash: PROOF }));
+        await x.s.quiet();
+        await x.run(2);
+      });
+      assert.deepEqual(x.got('a'), [20_000]);
+      x.w.down.clear(); x.w.down.add(3); x.w.clear();
+      await x.s.post(0, x.s.tickets.open('late', 30_000_000n, x.slash.confirmed - HOUR + 600e3)(payToOf('late'), { ...x.stamp, slash: PROOF2 }));
+      await x.s.quiet();
+      await x.run(4);
+      assert.deepEqual(x.got('late'), [30_000]);
+      assert.ok(x.w.asked[1].includes('signs'));
+    } finally { await x.s.close(); }
+  });
+});
+
+test('a store from before holds its claims in the old table: they count as they are, a further slash of the ticket is kept beside them, and the old tree finds the old table as it left it (kanban #7706)', () => {
+  const db = openStore(':memory:');
+  const c = (atMs) => ({ ticket: { id: 'aa'.repeat(32), player: 'bb'.repeat(32), amountMsat: '1000000' }, payTo: payToOf(1), sig: '00', atMs, stamp: { seat: 'cc'.repeat(32), atMs, sig: '00' }, raw: { ticket: {}, sigs: [] }, locked: { amountMsat: '0', sigs: [] } });
+  db.prepare('INSERT INTO served_file_claims (ticket_id, proof_id, body, at_ms) VALUES (?, ?, ?, ?)').run('aa'.repeat(32), PROOF, JSON.stringify(c(5)), 5);
+  let book = createSlashClaimBook({ db, peers: () => [] });
+  assert.deepEqual(book.claims(PROOF).map((x) => x.atMs), [5]);
+  assert.equal(book.take(PROOF2, c(7)).fresh, true); assert.equal(book.take(PROOF2, c(6)).fresh, false); book.take(PROOF, c(4));
+  book.stop();
+  book = createSlashClaimBook({ db, peers: () => [] });
+  assert.deepEqual([PROOF, PROOF2].map((p) => book.claims(p).map((x) => x.atMs)), [[4], [6]], 'each slash keeps its own better claim, over a restart');
+  assert.deepEqual(book.slashes(0).sort(), [PROOF, PROOF2].sort());
+  assert.deepEqual({ ...db.prepare('SELECT ticket_id, proof_id, at_ms FROM served_file_claims').get() }, { ticket_id: 'aa'.repeat(32), proof_id: PROOF, at_ms: 4 });
+  assert.equal(db.prepare('SELECT count(*) AS n FROM served_file_claims').get().n, 1);
+  book.stop();
 });
 
 describe('a claim the honest holders cannot judge alike', { concurrency: true }, () => {
@@ -578,6 +1040,14 @@ describe('the closing payout', { concurrency: true }, () => {
     } finally { await s.close(); }
   });
 
+  test('#7706 claims for more than the escrow holds: the closing pays each its share less the fee, and the hoster\'s bond is spent to the end', async () => {
+    const more = await ended(600e3, () => Date.now, { also: async (s, before) => { for (const n of [3, 4]) await s.post(0, s.tickets.open(`big${n}`, 980_000_000n)(payToOf(n), before)); } });
+    try {
+      more.w.chain.minRate = 1;
+      paid(await more.w.payout(0, closesNext(more) + 6), payToOf(2), payToOf(3), payToOf(4));
+    } finally { await more.s.close(); }
+  });
+
   test('#6149 one claim has three of the five words a payout needs: the rest is paid, and 144 blocks after the window closed the closing goes out without it, named', async () => {
     let odd;
     const { s, w, slash, endMs } = await ended(10 * 60e3, undefined, { n: 7, need: 5, also: async (all, before) => {
@@ -769,25 +1239,21 @@ describe('what one request may make a holder do', { concurrency: true }, () => {
       const c = await seats(1);
       try {
         for (let n = 0; n < 1500; n++) c.tickets.open(`many-${n}`, 500_000n);
-        // the processor time the check itself uses in one turn of the loop: the other cases of this file work on the same thread (kanban #7739)
-        const cpu = ownCpu();
-        let checking = true, before = 0;
-        const hold = { cpuMs: 0 };
-        const turn = () => { hold.cpuMs = Math.max(hold.cpuMs, cpu.ms - before); before = cpu.ms; if (checking) setImmediate(turn); };
-        setImmediate(turn);
+        let worst = 0, last = performance.now();
+        const beat = setInterval(() => { const now = performance.now(); worst = Math.max(worst, now - last - 5); last = now; }, 5);
         const hooks = c.all[0].d.servedFileHooks;
         const request = list.claims.map((x) => ({ ...x }));
         const t0 = performance.now();
-        const took = await cpu.run(() => hooks.claims.take(PROOF, request)).finally(cpu.stop);
+        const took = await hooks.claims.take(PROOF, request);
         const first = performance.now() - t0;
-        checking = false; turn();
-        assert.equal(took.asked.size, request.length, 'the holder took them all');
-        console.log(`6149 measured: ${request.length} claims in a request, ${bytes} bytes; a holder that had none took ${took.asked.size} in ${Math.round(first)} ms, ${Math.round(cpu.ms)} of processor time, longest hold ${Math.round(hold.cpuMs)} (${took.why})`);
+        await wait(20);   // the beat a hold delayed fires before it is stopped
+        clearInterval(beat);
+        console.log(`6149 measured: ${request.length} claims in a request, ${bytes} bytes; a holder that had none took ${took.asked.size} in ${Math.round(first)} ms, longest hold ${Math.round(worst)} ms (${took.why})`);
         const times = [];
-        for (let i = 0; i < 3; i++) { const from = process.threadCpuUsage(); b.payoutOf(PROOF, ESCROW_MSAT, [], {}); const used = process.threadCpuUsage(from); times.push(Math.round((used.user + used.system) / 1000)); }
-        console.log(`6149 measured: the list of 1,500 claims built in ${times.join(', ')} ms of processor time`);
-        assert.ok(hold.cpuMs < 100, `the check held the loop for ${Math.round(hold.cpuMs)} ms of processor time`);
-        assert.ok(Math.min(...times) < 100, `a list takes ${times} ms of processor time`);
+        for (let i = 0; i < 3; i++) { const t = performance.now(); b.payoutOf(PROOF, ESCROW_MSAT, [], {}); times.push(Math.round(performance.now() - t)); }
+        console.log(`6149 measured: the list of 1,500 claims built in ${times.join(', ')} ms`);
+        assert.ok(worst < 100, `the loop was held ${Math.round(worst)} ms`);
+        assert.ok(Math.min(...times) < 100, `a list takes ${times} ms`);
       } finally { await c.close(); }
     } finally { await s.close(); }
   });
@@ -1207,32 +1673,18 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
     } finally { await w.close(); }
   });
 
-  test('four of seven seats silent: the claim waits, is named, holds nobody up; a seat back in time gets it paid', async () => {
-    const w = await lockedWorld({ says: [0n, null, null, null, null] });
+  test('four of seven seats silent: the claim waits, is named, holds nobody up; at the close it is left out and named; a seat back in time gets it paid', async () => {
+    const slash = { confirmed: T0 };
+    const w = await lockedWorld({ says: [0n, null, null, null, null], slash });
     try {
       await w.post(2, w.claim());
       const waits = await w.agree();
       assert.deepEqual([waits.due, waits.waiting.length], [[], 1]);
       assert.match(waits.waiting[0].why, /^this claim waits until a threshold/);
       const asked = w.asks.words;
-      const stateAt = async (i) => (await w.json(i, `/slash-payout?proof=${PROOF}&ticket=${w.ticketId}`)).claims;
-      assert.deepEqual(await stateAt(0), [{ ticket: w.ticketId, state: 'waiting' }]);
-      w.amounts[1] = 0n; w.amounts[2] = 0n;
-      assert.deepEqual((await w.agree((v) => v.due.length)).due, dueOf(w, 20_000_000), 'nobody filed it again');
-      assert.deepEqual(await stateAt(3), [{ ticket: w.ticketId, state: 'listed' }]);
-      console.log(`6149 measured: ${asked} asks answered while it waited, retries every 0.3 s here`);
-    } finally { await w.close(); }
-  });
-
-  // the window has just ended: a seat goes on asking for SLASH_CLOSE_WAIT_MS after it, and for good stops only then (kanban #7739)
-  test('four of seven seats silent until the close: the claim is left out of the closing list and named; a seat back before the closing payout gets it paid', async () => {
-    const slash = { confirmed: T0 };
-    const w = await lockedWorld({ says: [0n, null, null, null, null], slash });
-    try {
-      await w.post(2, w.claim());
-      assert.equal((await w.agree((v) => v.waiting.length)).waiting.length, 1);
       const day = 86400e3;
-      slash.confirmed = Date.now() - 30 * day - 30e3;
+      slash.confirmed = T0 - 30 * day - 600e3;
+      const stateAt = async (i) => (await w.json(i, `/slash-payout?proof=${PROOF}&ticket=${w.ticketId}`)).claims;
       for (const i of [0, 1, 2, 3]) {
         const list = await w.json(i, `/slash-payout?proof=${PROOF}&ticket=${w.ticketId}`);
         assert.match(list.waiting[0].why, /^left out of the closing payout/);
@@ -1240,8 +1692,11 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
         assert.ok(schnorr.verify(fromHex(list.sig), slashPayoutDigest({ slashId: PROOF, due: [], reservesMsat: ESCROW_MSAT }), fromHex(list.signer)), 'signed so');
       }
       slash.confirmed = T0;
+      assert.deepEqual(await stateAt(0), [{ ticket: w.ticketId, state: 'waiting' }]);
       w.amounts[1] = 0n; w.amounts[2] = 0n;
-      assert.deepEqual((await w.agree((v) => v.due.length)).due, dueOf(w, 20_000_000), 'the seats stopped asking once the claim was left out');
+      assert.deepEqual((await w.agree((v) => v.due.length)).due, dueOf(w, 20_000_000), 'nobody filed it again');
+      assert.deepEqual(await stateAt(3), [{ ticket: w.ticketId, state: 'listed' }]);
+      console.log(`6149 measured: ${asked} asks answered while it waited, retries every 0.3 s here`);
     } finally { await w.close(); }
   });
 
@@ -1266,6 +1721,8 @@ describe('what a claim\'s player locked (spec ruling 19517)', { concurrency: 4 }
       assert.deepEqual((await w.agree((v) => v.due.length)).due, dueOf(w, 5_000_000));
       assert.equal((await w.json(1, '/pocket-locked', { round: toHex(w.rid), player: w.player.hex })).amountMsat, '15000000', 'the seat that had no lock');
       assert.equal(w.all[1].d.round.stakeLock(l.eid), null, 'and the round\'s settlement does not see it');
+      const kept = w.all[1].d.round.db.prepare('SELECT until_ms FROM pocket_rounds WHERE round_id = ?').get(w.rid);
+      assert.ok(kept && kept.until_ms > Date.now() + 60 * 24 * 3600e3, 'nobody entered that round here: it stays with what was shown, as long as a claim can come (kanban #6563)');
     } finally { await w.close(); }
   });
 

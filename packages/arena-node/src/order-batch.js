@@ -42,6 +42,7 @@ import { marketOfRound } from '../../arena-protocol/src/manifest.js';
 import { verifySchnorrKept, verifyEd25519Kept } from './verified.js';
 import { jsonUpTo, BODY_MOST } from './body-read.js';
 import { textUpTo } from './peer-read.js';
+import { readableAsText } from '../../arena-protocol/src/peer-answer.js';   // kanban #6739
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { GATHER_DEADLINE_MS } from './settlement.js';
 import { pastG } from './round-g.js';
@@ -53,20 +54,6 @@ const verifyEd = verifyEd25519Kept;   // kept per (sig, msg, key) - verified.js 
 const verifySchnorr = verifySchnorrKept;
 const isHex = (s, n) => typeof s === 'string' && s.length === 2 * n && /^[0-9a-f]+$/.test(s);
 
-// A PEER'S ANSWER, ITS TYPES CHECKED WHERE IT ARRIVES (kanban #6739): another seat's JSON is held to what a seat sends before any of it is
-// read. No answer of a seat names "toString" or "valueOf" - both are dropped from every object - and one nested deeper than PEER_DEPTH is none.
-const PEER_DEPTH = 64;
-function readableAsText(answer) {
-  const open = [[answer, 0]];
-  while (open.length) {
-    const [v, depth] = open.pop();
-    if (!v || typeof v !== 'object') continue;
-    if (depth > PEER_DEPTH) throw new Error('an answer nested deeper than a seat sends');
-    if (!Array.isArray(v)) for (const name of ['toString', 'valueOf']) if (Object.hasOwn(v, name)) Reflect.deleteProperty(v, name);
-    for (const inner of Object.values(v)) if (inner && typeof inner === 'object') open.push([inner, depth + 1]);
-  }
-  return answer;
-}
 /** What reading an answer threw, said: each of a lead's promises ends in a catch. */
 const unread = (rid, k) => (e) => console.warn(`[orders] ${rid.slice(0, 16)} batch ${k}: an answer was not read: ${e && e.message}`);
 /** GET /batch-proposal's answer: an object whose seat is text and whose lists are lists (orders, events and leading of text). */
@@ -1163,14 +1150,16 @@ export class OrderBook {
    * the items' ids alone, so a stranger's copy of a certified record with an extra field kept its id and signatures, and a seat that missed the
    * batch kept it whole - 8 MiB of junk in market_batches.record, its GET /book-certificates page past the BODY_MOST every peer reads, that
    * seat unheard for the rest of the market. Stored and served: { k, orders, cancels: { entry, signature }, sells: their six fields, leader,
-   * leaderSig }, nothing else.
+   * leaderSig }, nothing else. `k`, `leader` and `leaderSig` are checked as text, so they are written as text (kanban #7621): a leader's signature nested in
+   * lists passed that check, was served so, and a peer's reader threw this seat's whole answer away.
    */
   static canonicalRecord(r) {
-    const out = { k: r.k, orders: r.orders,
+    const text = (v) => (v === undefined || typeof v === 'string' ? v : String(v));
+    const out = { k: typeof r.k === 'number' ? r.k : text(r.k), orders: r.orders,
       cancels: (r.cancels || []).map((c) => ({ entry: c && c.entry, signature: c && c.signature })),
       sells: (r.sells || []).map((x) => ({ entry: x && x.entry, outcome: x && x.outcome, price: x && x.price, sharesMsat: x && x.sharesMsat, nonce: x && x.nonce, signature: x && x.signature })),
-      leader: r.leader };
-    if (r.leaderSig !== undefined) out.leaderSig = r.leaderSig;
+      leader: text(r.leader) };
+    if (r.leaderSig !== undefined) out.leaderSig = text(r.leaderSig);
     return out;
   }
 

@@ -184,7 +184,7 @@ const PLACES = {
     const run = await joinAndBuild(w), door = `http://127.0.0.1:${w.b.port}/first-mark`, { fetch } = globalThis;
     let offers = 0;
     globalThis.fetch = (url, o) => (String(url) !== door ? fetch(url, o)
-      : Promise.resolve(++offers === 1 ? Response.json({ why: `${STAKE_NOT_SEEN}a test` }, { status: 409 }) : Response.json({})));
+      : Promise.resolve(++offers === 1 ? Response.json({ why: `${STAKE_NOT_SEEN}a test` }, { status: 409 }) : Response.json({ receipt: '00' })));   // kanban #7169: only a receipt or a 409 ends the asking
     const fault = breaks(w.a.round, 'get', { when: () => inReoffer });
     for (const m of run.messages.slice(0, 2)) await say(w.a.port, m);
     return { d: w.a, fault, least: 6, done: () => Math.max(0, offers - 1), marked: () => reofferWaits.slice(0, times === 1 ? 2 : 7) };

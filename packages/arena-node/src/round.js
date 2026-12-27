@@ -46,10 +46,11 @@ import { verifyEd25519Strict } from './ed25519.js';
 import { schnorr } from './schnorr.js';
 import { namedClaimKeys } from '../../arena-protocol/src/arena-lock.js';
 import { signerSetKeys } from './named-settlement.js';
+import { onCommitteeHere } from './committee-keys.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { requiresEntryProof, entryProofHolds, dayEntryPlayerHolds, pocketEntryHolds, playerSigOf } from '../../arena-protocol/src/entry-proof.js';
 import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: an entry's identity consent
-import { namesNoDraw, mediansPrices, certifiesPrices, runsHeldFixes, bindsHandout, runsPocketRule, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { namesNoDraw, mediansPrices, certifiesPrices, bindsHandout, runsPocketRule, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { entryFeeBpsForRound, entryPaysReserves, roundSplit, RESERVES_NODE_FEE_BPS, entryGiftsInFee, giftsEntryExpected, giftsFeeBps, ROUND_SPLIT_BPS } from '../../arena-protocol/src/reserves.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
@@ -90,6 +91,8 @@ import { invoiceOfAnother, keepInvoice, sendPayout } from './one-payout.js';
 export const POCKET_ROUND_KEPT_MS = SERVED_FILE_WINDOW_MS + SLASH_CLAIM_WINDOW_MS + 24 * 3600 * 1000;
 /** The most rounds one seat's gossip keeps here: about 1600 new rounds a day over the 68 days a mark runs. */
 export const POCKET_ROUNDS_PER_SEAT = 100000;
+/** The rounds whose committee was recorded since a count of them began (`seatedSince`, leave-rounds.js), up to so many: past it the count begins again. */
+export const SEATED_SINCE_MOST = 50000;
 
 /**
  * 5-of-7 unless the round's contract is the 2-slot test genesis.
@@ -284,7 +287,6 @@ export const FINAL_SIG_EVIDENCE_PER_SIGNER = 4;
  */
 // kanban #3868: bounds of the seat-local price-check memos (Round.refusedPriceBatches, Round.priceSigsStood)
 const PRICE_MEMO_REFUSED = 1024;
-const CERTIFIED_SIZES_MAX = 100000;   // round:tick entries of the largest certified sample sizes seen in batches (kanban #5246)
 const PRICE_MEMO_SIGS = 32768;
 export const PLAYER_CAUSED_REFUSAL = /send the batches first|names inputs this node has not seen|does not follow the chain head|expected a tick after|behind this seat's clock for the run|behind the round's clock/;   // kanban #2826: a run played behind the clock
 // kanban #4160 (audit #4138 q90-longrun-play-1): from 2026.0.39 the lag bound reads the ROUND's clock (#3704) - "... behind the round's clock
@@ -350,6 +352,7 @@ export class Round {
     // THE ROUND'S ONE CLAIM KEY (kanban #4490, #4461 ruling #4472 3): (roundIdBytes) -> the key its locks settle by (settlement.js roundLockKeyOf),
     // null for none / a round whose locks name their claims; the server sets it once its Dkg exists. A lock to another key takes no seat.
     this.lockKeyOf = null;
+    this.seatedSince = null;   // round ids hex, while somebody counts them (leave-rounds.js)
     // A COUNT THAT MOVES WHENEVER A ROUND OPENS, CLOSES OR HAS ITS CONTRACT CHANGED (kanban #576): a caller that keeps what it read
     // of the open rounds reads them again only once this has moved
     this.openSeq = 0;
@@ -382,9 +385,6 @@ export class Round {
     this.delaysTold = new Set();   // runs whose arrival of inputs was logged (kanban #7002), at most 1,000 names
     this.refusedPriceBatches = new Map();   // batch id hex + feed flag -> why, at most PRICE_MEMO_REFUSED
     this.priceSigsStood = new Set();        // key|msg|sig hex of a schnorr check that held, at most PRICE_MEMO_SIGS
-    // round hex:tick -> readings of the largest certified sample that stood in a batch here (kanban #5246, #5228 point 3), at most CERTIFIED_SIZES_MAX
-    this.certifiedSampleSizes = new Map();
-    this.heldCertifiedSize = null;          // (round hex, tick) => readings of the price feed's held certified sample; server.js wires it
     // the moves of rows made ACCEPTED on a history txid before #1249, put right once at open (kanban #1275)
     try { const fixed = this.repairAcceptedMoves(); if (fixed) console.log(`#1275 [settlement] ${fixed} ACCEPTED row(s) had another txid's moves: rewritten from the history`); } catch { /* a store without those tables */ }
   }
@@ -405,8 +405,8 @@ export class Round {
       if (!(k instanceof Uint8Array) || k.length !== 32)
         throw new Error('a signer node is a 32-byte key');
       put.run(roundIdBytes, k);
-      if (this._committeeKeys) this._committeeKeys.add(toHex(k));   // kanban #4375
     }
+    if (this.seatedSince) { if (this.seatedSince.size >= SEATED_SINCE_MOST) this.seatedSince = null; else this.seatedSince.add(toHex(roundIdBytes)); }
     return keys.length;
   }
 
@@ -544,11 +544,9 @@ export class Round {
       // A COMMITTEE MEMBER'S, NOT ANY KEY'S (kanban #3862, #1489 r30-play-2): #2151 gave carryReceipts this rule, the /play door had none -
       // a stranger signing 4096 receipts with fresh keys flushed every real one out (FOREIGN_RECEIPTS_KEPT). The mark's round is unknown
       // here, so the signer must be on the assigned committee of SOME round this seat holds; anyone else is refused before the verify.
-      // kanban #4375 (audit #4138 play a10-2-1): signer_nodes has no index on pubkey, so that lookup scanned the whole table for every stranger frame
-      // (31.6 ms at 600,000 rows). The keys of every committee this seat recorded are kept in memory: read once, then added as rounds record theirs
-      // (a key whose rounds were dropped stays known - its receipt then only costs the verify, as before #3862 for a member)
-      if (!this._committeeKeys) this._committeeKeys = new Set(this.db.prepare('SELECT DISTINCT pubkey FROM signer_nodes').all().map((x) => toHex(new Uint8Array(x.pubkey))));
-      if (!this._committeeKeys.has(toHex(r.nodePubkey)))
+      // kanban #4375, #7631: read from the small table of those keys (committee-keys.js), which outlives its rounds. While that is still being filled from
+      // an older store a key it does not hold is no stranger yet: its receipt costs the verify, as before #3862
+      if (onCommitteeHere(this.db, r.nodePubkey) === false)
         throw new Error(`the receipt from ${toHex(r.nodePubkey)} is signed by no committee member this node knows`);
       if (!verifyNode(signature, receiptId(r), r.nodePubkey))
         throw new Error(`the receipt from ${toHex(r.nodePubkey)} does not verify`);
@@ -1643,30 +1641,16 @@ export class Round {
         return ok;
       };
       // the ROUND's version picks the scheme: protocol 39+ requires committee-certified samples, protocol 5..38 plays medians of readings
-      // THE LARGEST CERTIFIED SET STANDS AT THE BATCH DOOR TOO (spec ruling #5228 point 3, kanban #5246 - review of F6 finding 3; 42 and on): the
-      // largest set this seat knows for the tick - from a batch that stood here, or the price feed's held certified sample (heldCertifiedSize,
-      // wired by server.js) - and a kind 4 sample with fewer readings is refused. A round of 39 keeps its one set per tick.
-      const grows = runsHeldFixes(c.protocolVersion);
-      const rhOfBatch = toHex(b.roundId);
-      const heldSize = (tick) => {
-        let fed = 0; try { fed = typeof this.heldCertifiedSize === 'function' ? Number(this.heldCertifiedSize(rhOfBatch, tick)) || 0 : 0; } catch { fed = 0; }
-        return Math.max(fed, this.certifiedSampleSizes.get(`${rhOfBatch}:${tick}`) || 0);
-      };
+      // ANY SET WHOSE CERTIFICATE STANDS IS TAKEN, WHATEVER LARGER ONE THIS SEAT KNOWS (RULED #7006 comment 19426, in place of #5228 point 3 at this
+      // door; kanban #7715): "the largest known here" is each seat's own view, and one player's batch with a larger set held back until then made every
+      // seat refuse the honest players' batches with the set they had been served - their runs ended there. A run still plays one set a tick: ticks
+      // are only appended. (No `heldSize` is handed to checkBatchPrices, so its answer is the batch's and the contract's alone, as the memo above needs.)
       const prices = checkBatchPrices({ batch: b, roundId: b.roundId, committee: c.nodes, threshold: (() => { try { return receiptsNeeded(c.gameVerifySlots); } catch { return c.nodes.length; } })(),
-        verify, require: requirePrices, median: mediansPrices(c), certified: certifiesPrices(c), heldSize: grows ? heldSize : null });
+        verify, require: requirePrices, median: mediansPrices(c), certified: certifiesPrices(c) });
       if (!prices.ok) {
         this.refusedPriceBatches.set(memoKey, prices.why);
         if (this.refusedPriceBatches.size > PRICE_MEMO_REFUSED) this.refusedPriceBatches.delete(this.refusedPriceBatches.keys().next().value);
         throw new Error(prices.why);
-      }
-      // the certified sets that stood are known from now on: a later batch with a smaller set for the tick is refused (#5228 point 3)
-      if (grows) for (const [tick, kind, , readings] of b.attests || []) {
-        if (kind !== 4) continue;
-        const key = `${rhOfBatch}:${tick}`, size = (readings || []).length;
-        if (!(size > (this.certifiedSampleSizes.get(key) || 0))) continue;
-        this.certifiedSampleSizes.delete(key);
-        this.certifiedSampleSizes.set(key, size);
-        if (this.certifiedSampleSizes.size > CERTIFIED_SIZES_MAX) this.certifiedSampleSizes.delete(this.certifiedSampleSizes.keys().next().value);
       }
     }
 
@@ -4140,10 +4124,10 @@ export class Round {
     });
   }
 
-  /** Whether this seat knows that node key without a census: on a committee of a round it recorded, or named by a proof it keeps (kanban #6683). */
+  /** Whether this seat knows that node key without a census: on a committee of a round it recorded, or named by a proof it keeps (kanban #6683). null: not known yet (committee-keys.js). */
   knowsNodeKey(pubkey) {
-    if (!this._committeeKeys) this._committeeKeys = new Set(this.db.prepare('SELECT DISTINCT pubkey FROM signer_nodes').all().map((x) => toHex(new Uint8Array(x.pubkey))));
-    return this._committeeKeys.has(toHex(pubkey)) || !!this.db.prepare('SELECT 1 FROM served_file_proofs WHERE node_pubkey = ? LIMIT 1').get(Buffer.from(pubkey));
+    const sat = onCommitteeHere(this.db, pubkey);
+    return sat || (this.db.prepare('SELECT 1 FROM served_file_proofs WHERE node_pubkey = ? LIMIT 1').get(Buffer.from(pubkey)) ? true : sat);
   }
 
   /** Every SERVED_FOREIGN_FILE proof this node holds (newest first); `slashableOnly` the ones the slash starter files. */
@@ -4351,6 +4335,29 @@ export class Round {
   refusedLockAt(outpointStr) {
     const r = this.db.prepare('SELECT handout_id, round_id FROM refused_locks WHERE outpoint = ?').get(String(outpointStr));
     return r ? { handoutId: new Uint8Array(r.handout_id), roundId: new Uint8Array(r.round_id) } : null;
+  }
+
+  /** Is a lock at that outpoint kept as refused for this very round (any of its rows)? (kanban #7453) */
+  refusedLockIn(outpointStr, roundIdBytes) {
+    return !!this.db.prepare('SELECT 1 FROM refused_locks WHERE outpoint = ? AND round_id = ? LIMIT 1').get(String(outpointStr), Buffer.from(roundIdBytes));
+  }
+
+  /**
+   * THE OPEN ROUNDS A PLAYER KEY WAS DEALT A HANDOUT IN HERE BY `byMs`, but one round (kanban #7453): `a0Hex` given, only those of that very stake point.
+   * Read in SQL by their places in the encoding (handout.js: a type byte, a u16, the round id, the key; the dealer's key, two u16, the first commitment), so none is decoded.
+   */
+  openRoundsDealtTo(playerPubkey, { notRound, byMs, a0Hex = null }) {
+    // every one, each round once (kanban #7453): a limit read before the stake point let 64 free handouts under the player's key hide his own
+    return this.db.prepare('SELECT DISTINCT h.round_id FROM rounds r JOIN handouts h ON h.round_id = r.round_id WHERE r.state = ? AND h.accepted_ms <= ? AND substr(h.bytes, 36, 32) = ? AND r.round_id IS NOT ? '
+      + 'AND (? IS NULL OR substr(h.bytes, 104, 33) = ?)')
+      .all(OPEN, Number(byMs), Buffer.from(playerPubkey), Buffer.from(notRound), a0Hex, a0Hex === null ? null : Buffer.from(a0Hex, 'hex'))
+      .map((r) => new Uint8Array(r.round_id));
+  }
+
+  /** When this seat took a handout, or null. */
+  handoutAcceptedMs(handoutIdBytes) {
+    const r = this.db.prepare('SELECT accepted_ms FROM handouts WHERE handout_id = ?').get(Buffer.from(handoutIdBytes));
+    return r ? Number(r.accepted_ms) : null;
   }
 
   /** The refused-round locks of one round that refund to `refundHex`, shaped as stakeLocksFor's (entryId = the lock's own id).
@@ -5087,14 +5094,12 @@ export class Round {
    * FORFEIT that is not the on-time first mark this signer node voided or holds. Then
    * the entry is FORFEIT and never the outage refund - even when a real outage
    * made this signer node record ENTRY_VOID first; that record stays as history (§14).
+   * ONLY WHAT PROVES (kanban #6618): any row of equivocation() counted, also the mark of a page stuck on an old head, which every seat refused and
+   * which costs its player nothing (RULED 2026-10-05 (b), provenFork) - the refund after a real outage was refused, the entry listed FORFEIT, and
+   * the round waited for a preimage nobody can open. The Void's first mark and a late one are such a pair too, by their ids (provenTwoFirstMarks).
    */
   twoFirstMarks(roundIdBytes, entryIdBytes) {
-    if (this.equivocation(roundIdBytes, entryIdBytes).length) return true;
-    const late = this.startForfeit(entryIdBytes);
-    if (!late) return false;
-    const voided = this.entryVoid(entryIdBytes);
-    const onTime = voided ? voided.firstMark : this.firstMarkHeld(roundIdBytes, entryIdBytes);
-    return !!onTime && !same(onTime, late.mark);
+    return this.provenEquivocation(roundIdBytes, entryIdBytes);
   }
 
   /**
@@ -5394,10 +5399,20 @@ export class Round {
   // keeps which beacons it wrote only in memory, so after each restart every held round's beacon was replaced by the same row): a row
   // that already says this block, height and time is left as it is. Answers whether anything was written.
   putBeacon(roundIdBytes, { hash, height, timeMs }) {
+    // THE ONE IT REPLACES IS KEPT BESIDE IT (kanban #6143), read by a close whose run does not reproduce its receipted marks (verify.js #worldOf)
+    const had = this.beaconOf(roundIdBytes);
+    if (had && toHex(had.hash) !== toHex(hash)) this.db.prepare('INSERT OR IGNORE INTO round_beacons_left (round_id, hash, height, time_ms) VALUES (?, ?, ?, ?)')
+      .run(roundIdBytes, had.hash, had.height, Number(had.timeMs));
     return this.db.prepare('INSERT INTO round_beacons (round_id, hash, height, time_ms) VALUES (?, ?, ?, ?) '
       + 'ON CONFLICT (round_id) DO UPDATE SET hash = excluded.hash, height = excluded.height, time_ms = excluded.time_ms '
       + 'WHERE round_beacons.hash IS NOT excluded.hash OR round_beacons.height IS NOT excluded.height OR round_beacons.time_ms IS NOT excluded.time_ms')
       .run(roundIdBytes, hash, height, Number(timeMs)).changes > 0;
+  }
+
+  /** The hashes of the beacons this seat named for a round before the one it names now, the newest block first (kanban #6143): none but after a reorg. */
+  beaconsLeft(roundIdBytes, nowHash) {
+    return this.db.prepare('SELECT hash FROM round_beacons_left WHERE round_id = ? AND hash IS NOT ? ORDER BY height DESC, hash LIMIT 4')
+      .all(roundIdBytes, nowHash).map((r) => new Uint8Array(r.hash));
   }
 
   /** The beacon kept for a round, or nothing. */

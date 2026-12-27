@@ -71,9 +71,9 @@ export function checkLiquidityClaim(c, verify) {
   if (!c || !/^[0-9a-f]{64}$/.test(c.node || '')) return { ok: false, why: 'a liquidity claim names its node key' };
   if (!LN_KEY.test(c.lightningPubkey || '')) return { ok: false, why: 'a liquidity claim names its Lightning key' };
   for (const k of ['freeSats', 'atMs']) if (!/^\d+$/.test(String(c[k] || ''))) return { ok: false, why: `a liquidity claim's ${k} is a whole number` };
-  if (!Array.isArray(c.channels) || c.channels.some((x) => !LN_KEY.test(x.peer || '') || !/^\d+$/.test(String(x.capacitySats || ''))))
+  if (!Array.isArray(c.channels) || c.channels.some((x) => !x || !LN_KEY.test(x.peer || '') || !/^\d+$/.test(String(x.capacitySats || ''))))
     return { ok: false, why: 'a liquidity claim lists its channels: peer key and capacity' };
-  if (c.funds !== undefined && (!Array.isArray(c.funds) || c.funds.length > MAX_FUNDS || c.funds.some((x) => !/^[0-9a-f]{64}$/.test(x.txid || '')
+  if (c.funds !== undefined && (!Array.isArray(c.funds) || c.funds.length > MAX_FUNDS || c.funds.some((x) => !x || !/^[0-9a-f]{64}$/.test(x.txid || '')
     || !Number.isInteger(x.vout) || x.vout < 0 || !/^\d+$/.test(String(x.sats || '')) || typeof x.address !== 'string' || typeof x.signature !== 'string')))
     return { ok: false, why: `a liquidity claim lists at most ${MAX_FUNDS} coins: txid, vout, address, amount, signature` };
   const tags = tagsAccepted('liquidityClaim', { ms: c.atMs });   // outside the try: with no network named this throws, not "not signed" (kanban #5012)

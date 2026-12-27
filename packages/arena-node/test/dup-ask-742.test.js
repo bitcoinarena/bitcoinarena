@@ -87,6 +87,28 @@ test('#5222 while a lead candidate\'s beacon is not named yet, nothing of its da
   assert.equal(dayDropWaits([{ txid: 'a', role: 'primary', height: 1, refused: true }, { txid: 'b', role: 'primary', height: 2, late: false }]), false, 'a refused row is no posting of the day');
 });
 
+test('#7703 a second emergency grid of a day is held when the first cannot be drawn, dropped when it can, and nothing is dropped before that is known', async () => {
+  const { dayPostingsKept, dayDropWaits } = await import('../src/dup-ask.js');
+  const rows = (undrawn) => [{ txid: 'p', role: 'primary', height: 1, late: false }, { txid: 'e1', role: 'emergency', height: 5, late: false, undrawn }, { txid: 'e2', role: 'emergency', height: 9, late: false, undrawn: false }];
+  const kept = (undrawn) => { const k = dayPostingsKept(rows(undrawn)); return [k.lead.txid, [...k.keep].sort().join()]; };
+  assert.deepEqual(kept(true), ['e2', 'e1,e2,p']);
+  assert.deepEqual(kept(false), ['e1', 'e1,p']);
+  assert.deepEqual([null, true, false].map((u) => dayDropWaits(rows(u))), [true, false, false]);
+  assert.equal(dayDropWaits(rows(null).slice(0, 2)), false, 'one emergency grid alone waits for nothing');
+});
+
+test('#7703 whether a grid can be drawn is read from its census and beacon, and not known while either is', async () => {
+  const { undrawnOn } = await import('../src/dup-ask.js');
+  const ask = ({ census = { ok: true }, seed = { ok: true }, game = 9, settlement = 9, thrown = null }) => undrawnOn({ censusFor: () => census, seedFor: () => seed,
+    committeeFor: (rid, role) => thrown || { ok: true, drawn: new Array(role === 'game' ? game : settlement).fill({}) } }, new Uint8Array(32), {}, 5);
+  assert.equal(ask({}), false);
+  assert.equal(ask({ settlement: 3 }), true, 'drawn short');
+  assert.equal(ask({ thrown: { ok: false, why: 'the census has no eligible node' } }), true);
+  assert.equal(ask({ thrown: { ok: false, pending: true } }), null);
+  assert.equal(ask({ census: { ok: false, why: 'no view' } }), null);
+  assert.equal(ask({ seed: { ok: false, why: 'no beacon' } }), null);
+});
+
 test('#5222 a late posting with a seated round is still kept', async () => {
   const { dayPostingsKept } = await import('../src/dup-ask.js');
   const k = dayPostingsKept([{ txid: 'a', role: 'emergency', height: 10, late: true }, { txid: 'b', role: 'emergency', height: 12, late: false }], new Set(['a']));
