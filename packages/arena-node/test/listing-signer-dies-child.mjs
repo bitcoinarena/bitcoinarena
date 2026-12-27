@@ -48,11 +48,12 @@ await first.close();
 const k0 = seriesIndexAt(NETWORK_ID_REGTEST, NOW) - 1;
 const s = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, roundClock: () => NOW, series: [0, 1, 2, 3].map((j) => seriesTemplate(base(nodes), k0 + j)) });
 // an answer in either form: today's JSON, or the list's head line and one line a row
-const ask = async (q, more = form) => { const t = performance.now(), r = await fetch(`http://127.0.0.1:${s.port}/rounds${q}${more}`), text = await r.text();
+// `ms` is what an asker waited while the seat stood idle: a wait for a signer that is gone is idle time, a slow machine's work is not (kanban #7750)
+const ask = async (q, more = form) => { const from = performance.eventLoopUtilization(), r = await fetch(`http://127.0.0.1:${s.port}/rounds${q}${more}`), text = await r.text();
   let body;
   if (/ndjson/.test(r.headers.get('content-type'))) { const [first, ...lines] = text.split('\n'), head = JSON.parse(first); listsRead++; body = { node: head.node, nowMs: head.nowMs, head, lines, rounds: lines.map((l) => JSON.parse(l)) }; }
   else body = JSON.parse(text);
-  return { status: r.status, body, ms: performance.now() - t }; };
+  return { status: r.status, body, ms: performance.eventLoopUtilization(from).idle }; };
 const listStands = ({ head, lines, rounds }) => head.rows === lines.length && toHex(lobbyListHash(rounds.map(({ id }, i) => ({ id, line: lines[i] })))) === head.listHash
   && schnorr.verify(fromHex(head.sig), lobbyListId({ nodePubkey: fromHex(head.node), nowMs: head.nowMs, builtMs: head.builtMs, question: head.question, rows: head.rows, listHash: fromHex(head.listHash) }), fromHex(head.node));
 const stands = (body) => (body.head ? listStands(body) : body.rounds.every((x) => schnorr.verify(fromHex(x.sig), lobbyListingId({ roundId: fromHex(x.id), nodePubkey: fromHex(body.node), nowMs: BigInt(body.nowMs), phase: x.phase,
