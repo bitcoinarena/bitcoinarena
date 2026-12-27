@@ -1596,6 +1596,8 @@ test('one proof read by its id: the same bytes just before the close and just af
   assert.equal(await byId(2), null);
   w.c.skip(BUILT);
   assert.deepEqual(await byId(2), shown(2, false), 'from the close + 6, and not as held at the close');
+  w.db(A[0]).prepare('INSERT INTO slash_entry_proofs (round, id, bytes, seen_height, handed) VALUES (?, ?, ?, ?, 0)').run('ee'.repeat(32), pid(proofOf(3)), proofOf(3), CLOSE - 1);
+  assert.equal(await byId(3), null, 'held under another round only');
 });
 
 test('the door: a proof that does not stand is refused, one of another round finds no escrow, and an honest seat hands in its own unasked', async () => {
