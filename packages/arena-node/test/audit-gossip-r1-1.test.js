@@ -21,6 +21,7 @@ const HOUR = 3600000;
 // the suite runs without --expose-gc: what is merely not collected yet, up to 67 MB of the answers read here, counted as kept (kanban #7716)
 v8.setFlagsFromString('--expose-gc');
 const gc = vm.runInNewContext('gc');
+const collected = async () => { gc(); await new Promise((go) => setTimeout(go, 200)); gc(); return process.memoryUsage(); };
 
 function writeFreeRound(round, n, startMs) {
   const db = round.db;
@@ -46,18 +47,14 @@ test('audit gossip r1-1: junk query parameters on GET /season-rounds do not make
     const first = await fetch(`${base}/season-rounds?game=${game}&days=7`);
     assert.equal(first.status, 200);
     const size = (await first.arrayBuffer()).byteLength;
-    gc();
-    const before = process.memoryUsage();
+    const before = await collected();
     const K = 300;
     for (let i = 0; i < K; i++) {
       const r = await fetch(`${base}/season-rounds?game=${game}&days=7&x=${i}`);
       assert.equal(r.status, 200);
       await r.arrayBuffer();
     }
-    gc();
-    await new Promise((go) => setTimeout(go, 200));
-    gc();
-    const after = process.memoryUsage();
+    const after = await collected();
     const grewMB = ((after.arrayBuffers + after.heapUsed) - (before.arrayBuffers + before.heapUsed)) / 1048576;
     console.log(`  FACTS: one answer ${(size / 1048576).toFixed(2)} MB; ${K} stranger queries with a junk parameter; heap+buffers grew ${grewMB.toFixed(1)} MB (${(K * size / 1048576).toFixed(0)} MB if every copy is kept)`);
     // three answers at most: the cache's own cap of 64 MiB would hide a copy per query text (16 of them fit in it)
