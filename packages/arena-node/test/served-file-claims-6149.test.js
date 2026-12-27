@@ -1534,7 +1534,7 @@ describe('a claim whose statement grows (spec ruling 20636)', { concurrency: 4 }
       await w.post(0, other.body);
       await w.agree((v) => v.due.length);
       blind(w, 3);
-      for (const cut of ['0>1', '0>2', '1>0', '2>0']) w.cuts.add(cut);
+      for (const cut of ['0>1', '0>2', '1>0', '2>0', '3>0']) w.cuts.add(cut);
       // two seats hold the whole ticket as locked, under a later stamp, and have never seen a smaller statement
       assert.equal((await w.post(1, claimAt(w, 20_000_000n, T0 + 20000))).status, 409);
       await until(() => rowAt(w, 2), 'the claim at the second of them');
@@ -1607,9 +1607,12 @@ describe('a round a reserve seat sat on (kanban #6149)', { concurrency: true }, 
       // the ticket is signed by seats of both seatings, the statement needs the seat that came with the check-in
       const ticketBy = w.seated.slice(0, 5), said = { locked: w.statement(5_000_000n, w.seated.slice(-5)) };
       w.setCerts((i) => (i === 0 ? first : null));
+      // no other holder hears of the claim yet: it would ask for the certificate now, get none, and ask nobody again for a minute (kanban #7739)
+      for (const i of [0, 1, 3]) w.cuts.add(`2>${i}`);
       assert.ok((await w.post(2, w.claim({}, ticketBy))).ok, 'a holder without the round takes the claim');
       assert.match((await w.post(2, w.claim(said, ticketBy))).waits || '', /^this claim waits/, 'all it was handed is the first certificate');
       w.setCerts((i) => (i === 0 ? first : later));
+      w.cuts.clear();
       for (const i of [3, 0, 1]) { const r = await w.post(i, w.claim(said, ticketBy)); assert.ok(r.ok && !r.waits, `seat ${i}: ${r.why || r.waits}`); }
       assert.deepEqual((await w.agree((v) => v.due.length)), { due: dueOf(w, 15_000_000), waiting: [] });
       const run = holders(w);

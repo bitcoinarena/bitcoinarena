@@ -20,12 +20,14 @@ const { packageOf, installPackage, loadInstalled, verifyPackage } = P, TRIAL_MAR
 import { readFileSync } from 'node:fs';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { hostedPlugins } from '../src/plugins.js';
+import { trialRun } from '../src/plugin-trial.js';
 import { testDonationSet, testDevKey } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { timeError } from '../src/core-sandbox.js';
 import { signManifest } from '../../arena-donor/src/manifest-sign.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
+import { startedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const srcDir = mkdtempSync(join(tmpdir(), 'r1h1-'));
@@ -45,39 +47,39 @@ test('#3679 #1489 r1 hosting-1: a seat\'s restart does not run the trial again f
   const N = 16, games = [];
   let parent = NO_PARENT;
   for (let v = 1; v <= N; v++) { const g = version(v, parent); games.push(g); parent = g.gameId; }
-  const one = mkdtempSync(join(tmpdir(), 'r1h1-one-')), many = mkdtempSync(join(tmpdir(), 'r1h1-many-'));
+  const many = mkdtempSync(join(tmpdir(), 'r1h1-many-'));
   // as adoptPackage keeps each taken version: the package with its ancestors, oldest first
   games.forEach((g, i) => installPackage(many, packageOf(g, { ancestors: games.slice(0, i).map((x) => x.manifest) }), toHex(g.gameId)));
-  installPackage(one, packageOf(games[N - 1], { ancestors: games.slice(0, N - 1).map((x) => x.manifest) }), toHex(games[N - 1].gameId));
-  await loadInstalled(one, { verify: verifyEd25519 });   // warm-up (module compile caches), and the first start after the install
-  let t = Date.now(); const first = await loadInstalled(many, { verify: verifyEd25519 }); const firstMs = Date.now() - t;
-  t = Date.now(); const a = await loadInstalled(one, { verify: verifyEd25519 }); const oneMs = Date.now() - t;
-  t = Date.now(); const b = await loadInstalled(many, { verify: verifyEd25519 }); const manyMs = Date.now() - t;
-  console.log(`#3679 first start after the installs: ${N} versions ${firstMs} ms (${first.registrations.length} hosted)`);
-  console.log(`#3679 restart: 1 version ${oneMs} ms (${a.registrations.length} hosted), ${N} versions ${manyMs} ms (${b.registrations.length} hosted, ${b.refused.length} refused)`);
-  assert.equal(first.registrations.length, N);
+  let trials = 0;
+  const start = () => startedAgain(() => loadInstalled(many, { verify: verifyEd25519, trial: (...core) => { trials++; return trialRun(...core); } }));
+  const first = await start();
+  assert.equal(first.registrations.length, N, first.why);
+  assert.ok(trials >= N, `the first start ran ${trials} trials for ${N} versions`);
+  trials = 0;
+  const b = await start();
   assert.equal(b.registrations.length, N, 'every installed version is still hosted');
   // kanban #3679: the trial is not run again for a version whose trial passed at an earlier start. What is left per version at a restart
   // (its manifest chain's signatures, every file's hash, the scan, its cores' load) still grows with the versions kept - bounding the
   // versions kept is a question on the card, not this test's claim.
-  assert.ok(manyMs < firstMs / 4, `the restart ran the trial for every one of ${N} versions again: ${manyMs} ms against ${firstMs} ms at the first start`);
+  assert.equal(trials, 0, `the restart ran the trial again, for ${trials} of ${N} versions`);
 });
 
 test('#3679 a kept mark stands only for the same bytes: another key, or a core changed on disk, is not taken', async () => {
   const g = version(1, NO_PARENT), dir = mkdtempSync(join(tmpdir(), 'r1h1-mark-')), id = toHex(g.gameId);
   const at = installPackage(dir, packageOf(g), id);
   const pkg = JSON.parse(readFileSync(join(at, 'package.json'), 'utf8'));
-  const firstLoad = await loadInstalled(dir, { verify: verifyEd25519 });
+  const firstLoad = await startedAgain(() => loadInstalled(dir, { verify: verifyEd25519 }));
   assert.equal(firstLoad.registrations.length, 1, JSON.stringify(firstLoad.refused));
   assert.equal(verifyPackage(pkg, { verify: verifyEd25519, want: id, trialedAt: at }).trialKept, true);
   assert.notEqual(verifyPackage(pkg, { verify: verifyEd25519, want: id }).trialKept, true, 'a caller naming no directory always runs the trial');
   writeFileSync(join(at, TRIAL_MARK_FILE), JSON.stringify({ key: '00'.repeat(32) }));
   assert.notEqual(verifyPackage(pkg, { verify: verifyEd25519, want: id, trialedAt: at }).trialKept, true, 'a mark for other bytes is not taken');
-  await loadInstalled(dir, { verify: verifyEd25519 });   // marked again
+  assert.equal((await startedAgain(() => loadInstalled(dir, { verify: verifyEd25519 }))).registrations.length, 1);   // marked again
   const core = [...g.cores.keys()][0];
   writeFileSync(join(at, `core-${core}.mjs`), 'export const DECIDE = { name: "x", decide() { return {}; } };\n');
-  const after = await loadInstalled(dir, { verify: verifyEd25519 });
+  const after = await startedAgain(() => loadInstalled(dir, { verify: verifyEd25519 }));
   assert.equal(after.registrations.length, 0, 'a core changed on disk under a kept mark is still refused');
+  assert.match(after.why, /its source is not the file its manifest names/);
 });
 
 const LATE_LOAD = 'the core did not stop within 10000 ms (loading): its thread was ended';

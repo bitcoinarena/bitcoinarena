@@ -974,7 +974,10 @@ test('while a closing waits for the proofs it names, one signer\'s answers share
 });
 
 /** 256 entries, each proven by the round's certificate and by its FINALs, and what their losses are. */
-function largestRound() {
+// Built once: its 1,285 signatures serve both tests of this round (kanban #7728).
+let largest = null;
+const largestRound = () => largest ??= buildLargestRound();
+function buildLargestRound() {
   const entries = range(256).map((n) => ({ ...entryOf(1), playerPubkey: taggedHash('ARENA/test/Wide', Uint8Array.of(n)), worldSecret: taggedHash('ARENA/test/WideSecret', Uint8Array.of(n)) }));
   const ids = entries.map((e) => entryId(e)), set = lockSetOf({ roundId: ROUND, entries: ids }), atMs = contract.entryCloseMs + 10n;
   const certificate = encodeLockSetCertificate({ set, sigs: committee.slice(0, 5).sort((a, b) => compareBytes(a.key, b.key)).map((s) => ({ key: s.key, atMs, sig: schnorr.sign(lockSetSignatureId({ setId: lockSetId(set), atMs }), s.secret) })) });
@@ -1578,6 +1581,25 @@ test('a dishonest signer that serves bytes of version 2, or no bytes at all, for
   }
 });
 
+test('one proof read by its id: the same bytes just before the close and just after it, and one that came at the close is shown by no id until the close + 6 (kanban #7728)', async () => {
+  const w = world({ seats: [A[0]] }), byId = (n) => w.run(A[0]).entryProofsOf(RID, pid(proofOf(n)));
+  const shown = (n, inTime) => ({ round: RID, id: pid(proofOf(n)), inTime, bytes: toHex(proofOf(n)) });
+  w.c.skip(CLOSE - 1);
+  w.late(A[0], 1, CLOSE - 1);
+  assert.deepEqual(await byId(1), shown(1, true), 'before the close');
+  assert.equal(await byId(2), null, 'none held');
+  w.c.skip(CLOSE);
+  w.late(A[0], 2, CLOSE);
+  assert.deepEqual(await byId(1), shown(1, true), 'just after the close');
+  assert.equal(await byId(2), null);
+  w.c.skip(BUILT - 1);
+  assert.equal(await byId(2), null);
+  w.c.skip(BUILT);
+  assert.deepEqual(await byId(2), shown(2, false), 'from the close + 6, and not as held at the close');
+  w.db(A[0]).prepare('INSERT INTO slash_entry_proofs (round, id, bytes, seen_height, handed) VALUES (?, ?, ?, ?, 0)').run('ee'.repeat(32), pid(proofOf(3)), proofOf(3), CLOSE - 1);
+  assert.equal(await byId(3), null, 'held under another round only');
+});
+
 test('the door: a proof that does not stand is refused, one of another round finds no escrow, and an honest seat hands in its own unasked', async () => {
   const w = world({ own: (p) => (p === A[2] ? [proofOf(4)] : []) });
   const short = encodeSlashEntryProof({ kind: PROVEN_BY_FINALS, entry: encodeEntryContract(entryOf(1)), result: encodePlayerResult(resultOf(1)), finals: finalsOf(1, 900, committee.slice(0, 4)) });
@@ -1595,7 +1617,7 @@ test('the door: a proof that does not stand is refused, one of another round fin
 
 test('no answer of the door grows with the round\'s proofs: 256 entries by both kinds are a list of ids, and one id its bytes', async () => {
   const one = encodeSlashEntryProof({ kind: PROVEN_BY_FINALS, entry: encodeEntryContract(entryOf(1)), result: encodePlayerResult(resultOf(1)), finals: finalsOf(1, 900, committee) });
-  const all = encodeSlashEntryProof({ kind: PROVEN_BY_LOCK_SET, entry: encodeEntryContract(entryOf(1)), certificate: setCertificate(range(256)) }), w = world(), id = (i) => `${i}`.padStart(64, '0');
+  const all = encodeSlashEntryProof({ kind: PROVEN_BY_LOCK_SET, entry: encodeEntryContract(entryOf(1)), certificate: setCertificate(range(256)) }), w = world({ seats: [A[0]] }), id = (i) => `${i}`.padStart(64, '0');
   const put = (from, to) => { for (let i = from; i < to; i++) w.db(A[0]).prepare('INSERT INTO slash_entry_proofs (round, id, bytes, seen_height, handed) VALUES (?, ?, ?, 400, 0)').run(RID, id(i), i % 2 ? one : all); };
   const size = async (...x) => JSON.stringify(await w.run(A[0]).entryProofsOf(RID, ...x)).length;
   put(0, 512);

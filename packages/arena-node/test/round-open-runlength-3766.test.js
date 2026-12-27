@@ -34,6 +34,7 @@ import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donatio
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { fromHex } from '../../arena-protocol/src/hash.js';
 import { testNow } from './test-clock.js';
+import { askedAgain } from './asked-again.js';
 
 // WHAT COSTS IS COUNTED, NOT TIMED: Atomics.wait is how this thread waits for a core it asks itself (core-sandbox.js blocking()); an
 // ask made off the thread waits with Atomics.waitAsync and is not counted.
@@ -130,7 +131,7 @@ function freeContract(game, coreHash, blockTicks, nowMs = testNow()) {
 }
 
 test('#3766: POST /round reuses runLengthFitsAsync passing result and never re-asks the core synchronously in round.open', async () => {
-  const t = trialRun(CORE_SRC, { resultType: 1, runTicksMax: 10800 }, {});
+  const t = await askedAgain(() => trialRun(CORE_SRC, { resultType: 1, runTicksMax: 10800 }, {}));
   assert.equal(t.ok, true, `trial should pass: ${t.why}`);
 
   const { game, core, hash } = makeHostedGame(CORE_SRC);

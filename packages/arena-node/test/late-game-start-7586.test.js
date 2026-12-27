@@ -20,6 +20,7 @@ import { RPS } from './plugins/rps/index.js';
 import { TALLY_CORE, TALLY_CONFIG_HASH } from './plugins/tally/index.js';
 import { TALLY_RUN_TICKS } from './plugins/tally/core.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { askedAgain } from './asked-again.js';
 
 // this process's own children, by their state ('Z': ended, and nobody took its exit)
 const children = () => readdirSync('/proc').filter((p) => /^\d+$/.test(p)).map((p) => {
@@ -33,7 +34,7 @@ test('#7586: a late check leaves no dead process behind', { skip: process.platfo
   assert.deepEqual(children(), []);
   let most = 0;
   const watch = setInterval(() => { most = Math.max(most, children().length); }, 5);
-  for (let i = 0; i < 3; i++) assert.deepEqual(await checkApart({ dir: join(dir, toHex(RPS.gameId)), id: toHex(RPS.gameId), parents: [] }), { ok: true });
+  for (let i = 0; i < 3; i++) assert.deepEqual(await askedAgain(() => checkApart({ dir: join(dir, toHex(RPS.gameId)), id: toHex(RPS.gameId), parents: [] })), { ok: true });
   clearInterval(watch);
   assert.ok(most > 0, 'the check ran its core in a process of its own');
   while (children().some((state) => state !== 'Z')) await new Promise((ok) => setTimeout(ok, 20));
@@ -77,9 +78,12 @@ test('#7586: a game the owner installs has the config of a launcher\'s registrat
   try {
     const at = (d, p) => `http://127.0.0.1:${d.port}${p}`;
     const self = (await (await fetch(at(node, '/owner'))).json()).node;
-    const body = signOwnerRequest({ node: self, action: 'install', args: { game: ID, from: at(from, '') }, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
-    const r = await fetch(at(node, '/owner/plugins/install'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    assert.equal(r.status, 200, await r.text());
+    const r = await askedAgain(async () => {
+      const body = signOwnerRequest({ node: self, action: 'install', args: { game: ID, from: at(from, '') }, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
+      const answer = await fetch(at(node, '/owner/plugins/install'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return { ...await answer.json(), status: answer.status };
+    });
+    assert.equal(r.status, 200, r.why);
     assert.deepEqual(configOf(node.round.plugins), CONFIG);
   } finally { await node.close(); await from.close(); }
 });

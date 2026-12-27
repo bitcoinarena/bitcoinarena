@@ -27,7 +27,7 @@ import { BLOCK_TICKS as RUN_TICKS } from '../../nextblock/src/rules/gate.js';
 import { PLANTED_FIRST_MARK_DEADLINE } from './planted-marks.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donation.js';
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -66,7 +66,7 @@ import { toHex, sha256 } from '../../arena-protocol/src/hash.js';
 // The node fee is 27A.7's 2% of the stake, and the door checks it now
 // (M3.3 item 20) - so a fixture carries the RULE rather than a number.
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
-import { HOSTED } from './plugins/hosted.js';
+import { ONE_CORE } from './plugins/one-core.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 const b32 = (n) => new Uint8Array(32).fill(n);
 const rand = (n) => new Uint8Array(randomBytes(n));
@@ -152,7 +152,7 @@ async function committee(n = 7) {
   committeeSlot = bondedChainSlot(lockPort());
   committeePort = committeeSlot.port;
   for (let i = 0; i < n; i++)
-    nodes.push(await serve(openStore(':memory:'), { plugins: HOSTED, 
+    nodes.push(await serve(openStore(':memory:'), { plugins: ONE_CORE,
       port: 0, funded: () => true, stakeLocks: committeePort, chainFor: committeeSlot.chainFor,
       randomnessFor: committeeSlot.randomnessFor,
     }));
@@ -301,176 +301,175 @@ async function dealTo(nodes, rid) {
   return { preimage, stakeCommitment: sha256(preimage), ref: dealt.id, stakePoint: dealt.handout.commitments[0], body: encodeHandout(dealt.handout) };
 }
 
+/**
+ * ONE ROUND, PLAYED ONCE BY SEVEN SEATS, for every test below that needs one (kanban #7728): the first of them to run plays it. A test
+ * that writes does so in a round or an entry of its own, or keeps shares of this entry at a seat no other test asks from.
+ */
+let seats = [], played = null;
+const playedRoundOfSeven = () => played ??= (async () => {
+  seats = await committee(7);
+  const stake = await dealTo(seats, roundId(contractFor(seats.map((n) => n.round.pubkey))));
+  return { nodes: seats, stake, ...await everyoneReplays(seats, stake) };
+})();
+after(async () => { await played?.catch(() => {}); for (const n of seats) await n.close(); });
+
 test('one node alone opens nothing, four refuse by name, five reconstruct', async () => {
-  const nodes = await committee(7);
-  try {
-    const c = contractFor(nodes.map((n) => n.round.pubkey));
-    const rid = roundId(c);
-    const stake = await dealTo(nodes, rid);
-    const { eid, outcome } = await everyoneReplays(nodes, stake);
-    assert.equal(outcome, 'FAILED', 'the drive did not lose, so no preimage would be released');
+  const { nodes, stake, rid, eid, outcome } = await playedRoundOfSeven();
+  assert.equal(outcome, 'FAILED', 'the drive did not lose, so no preimage would be released');
 
-    const asker = nodes[0];
-    const peersOf = (n) => nodes.slice(1, 1 + n).map((x) => `http://127.0.0.1:${x.port}`);
-    const openWith = (n) => new StakeSecrets(asker.round, {
-      curve: feldmanGroup, peers: peersOf(n), fetcher: (u) => fetch(u), random: rand,
-    }).open({ roundId: rid, entryId: eid });
+  const asker = nodes[0];
+  const peersOf = (n) => nodes.slice(1, 1 + n).map((x) => `http://127.0.0.1:${x.port}`);
+  const openWith = (n) => new StakeSecrets(asker.round, {
+    curve: feldmanGroup, peers: peersOf(n), fetcher: (u) => fetch(u), random: rand,
+  }).open({ roundId: rid, entryId: eid });
 
-    // (a) ONE NODE ALONE. It holds its own share and no other, which is the
-    // whole of what this letter is for.
-    const alone = await openWith(0);
-    assert.equal(alone.ok, false);
-    assert.equal(alone.held, 1);
-    assert.match(alone.why, /1 of 5 shares: a stake nobody can open stays in flight/);
+  // (a) ONE NODE ALONE. It holds its own share and no other, which is the
+  // whole of what this letter is for.
+  const alone = await openWith(0);
+  assert.equal(alone.ok, false);
+  assert.equal(alone.held, 1);
+  assert.match(alone.why, /1 of 5 shares: a stake nobody can open stays in flight/);
 
-    // (c) FOUR ANSWERS.
-    const four = await openWith(3);
-    assert.equal(four.ok, false, four.ok ? 'four shares opened a stake' : '');
-    assert.equal(four.held, 4, four.why);
-    assert.match(four.why, /4 of 5 shares/);
+  // (c) FOUR ANSWERS.
+  const four = await openWith(3);
+  assert.equal(four.ok, false, four.ok ? 'four shares opened a stake' : '');
+  assert.equal(four.held, 4, four.why);
+  assert.match(four.why, /4 of 5 shares/);
 
-    // (b) FIVE ANSWERS.
-    const five = await openWith(4);
-    assert.equal(five.ok, true, five.why);
-    assert.equal(five.held, 5);
-    assert.deepEqual(five.preimage, stake.preimage);
-    assert.deepEqual(sha256(five.preimage), stake.stakeCommitment,
-      'the reconstruction does not hash to the entry\'s own commitment');
+  // (b) FIVE ANSWERS.
+  const five = await openWith(4);
+  assert.equal(five.ok, true, five.why);
+  assert.equal(five.held, 5);
+  assert.deepEqual(five.preimage, stake.preimage);
+  assert.deepEqual(sha256(five.preimage), stake.stakeCommitment,
+    'the reconstruction does not hash to the entry\'s own commitment');
 
-    // AND IT STOPS AT FIVE. Asking a sixth signer node for a secret five already
-    // opened is spreading it for nothing.
-    const all = await new StakeSecrets(asker.round, {
-      curve: feldmanGroup, peers: peersOf(6), fetcher: (u) => fetch(u), random: rand,
-    }).open({ roundId: rid, entryId: eid });
-    assert.equal(all.held, 5, 'the asker kept asking after it had enough');
-  } finally { for (const n of nodes) await n.close(); }
+  // AND IT STOPS AT FIVE. Asking a sixth signer node for a secret five already
+  // opened is spreading it for nothing. Counted at a seat that keeps no envelope yet: its own share and four answers.
+  let asked = 0;
+  const all = await new StakeSecrets(nodes[5].round, {
+    curve: feldmanGroup, peers: nodes.filter((x) => x !== nodes[5]).map((x) => `http://127.0.0.1:${x.port}`),
+    fetcher: (u) => { asked++; return fetch(u); }, random: rand,
+  }).open({ roundId: rid, entryId: eid });
+  assert.equal(all.held, 5, all.why);
+  assert.equal(asked, 4, 'the asker kept asking after it had enough');
 });
 
 test('a stranger asking for a share is refused, and a signer node gets an envelope only it can open', async () => {
-  const nodes = await committee(7);
-  try {
-    const c = contractFor(nodes.map((n) => n.round.pubkey));
-    const rid = roundId(c);
-    const stake = await dealTo(nodes, rid);
-    const { eid } = await everyoneReplays(nodes, stake);
-    const answerer = nodes[1];
+  const { nodes, rid, eid } = await playedRoundOfSeven();
+  const answerer = nodes[1];
 
-    const ask = (signerNode) => fetch(`http://127.0.0.1:${answerer.port}/share`
-      + `?round=${toHex(rid)}&entry=${toHex(eid)}&signer node=${toHex(signerNode)}`);
+  const ask = (signerNode) => fetch(`http://127.0.0.1:${answerer.port}/share`
+    + `?round=${toHex(rid)}&entry=${toHex(eid)}&signer node=${toHex(signerNode)}`);
 
-    // A KEY THAT IS NOT A SIGNER NODE.
-    const stranger = schnorr.getPublicKey(rand(32));
-    const refused = await ask(stranger);
-    assert.equal(refused.status, 409);
-    assert.match(await refused.text(), /not a signer node of this round, and a share is not a public thing/);
+  // A KEY THAT IS NOT A SIGNER NODE.
+  const stranger = schnorr.getPublicKey(rand(32));
+  const refused = await ask(stranger);
+  assert.equal(refused.status, 409);
+  assert.match(await refused.text(), /not a signer node of this round, and a share is not a public thing/);
 
-    // A SIGNER NODE'S KEY, CLAIMED BY SOMEBODY WHO HAS NOT GOT IT. The answer comes -
-    // and it is sealed to that signer node, so the claimant holds an envelope it
-    // cannot open. That, with the signer node check, is why no signature is needed.
-    const got = await ask(answerer.round.pubkey);
-    const bytes = new Uint8Array(await got.arrayBuffer());
-    assert.equal(got.status, 200, new TextDecoder().decode(bytes));
-    assert.equal(bytes.length, SEALED_ANSWER_BYTES);
-    const back = decodeShareAnswer(bytes);
+  // A SIGNER NODE'S KEY, CLAIMED BY SOMEBODY WHO HAS NOT GOT IT. The answer comes -
+  // and it is sealed to that signer node, so the claimant holds an envelope it
+  // cannot open. That, with the signer node check, is why no signature is needed.
+  const got = await ask(answerer.round.pubkey);
+  const bytes = new Uint8Array(await got.arrayBuffer());
+  assert.equal(got.status, 200, new TextDecoder().decode(bytes));
+  assert.equal(bytes.length, SEALED_ANSWER_BYTES);
+  const back = decodeShareAnswer(bytes);
 
-    const impostor = await openShare({
-      sealed: back.sealed, signerNode: back.signerNode, secret: rand(32),
-      ephemeralPubkey: back.ephemeralPubkey, curve: feldmanGroup,
-    });
-    assert.equal(impostor.ok, false);
-    assert.match(impostor.why, /sealed to somebody else/);
+  const impostor = await openShare({
+    sealed: back.sealed, signerNode: back.signerNode, secret: rand(32),
+    ephemeralPubkey: back.ephemeralPubkey, curve: feldmanGroup,
+  });
+  assert.equal(impostor.ok, false);
+  assert.match(impostor.why, /sealed to somebody else/);
 
-    const rightful = await openShare({
-      sealed: back.sealed, signerNode: back.signerNode, secret: answerer.round.identity.secret,
-      ephemeralPubkey: back.ephemeralPubkey, curve: feldmanGroup,
-    });
-    assert.equal(rightful.ok, true, rightful.why);
-    assert.equal(rightful.share.signerNode, back.signerNode);
-  } finally { for (const n of nodes) await n.close(); }
+  const rightful = await openShare({
+    sealed: back.sealed, signerNode: back.signerNode, secret: answerer.round.identity.secret,
+    ephemeralPubkey: back.ephemeralPubkey, curve: feldmanGroup,
+  });
+  assert.equal(rightful.ok, true, rightful.why);
+  assert.equal(rightful.share.signerNode, back.signerNode);
 });
 
 test('a delivered run never gives up its preimage, and neither does one that is not final', async () => {
-  const nodes = await committee(7);
-  try {
-    const stake = await dealTo(nodes, roundId(contractFor(nodes.map((n) => n.round.pubkey))));
-    const { rid, eid } = await everyoneReplays(nodes, stake);
-    const ask = (node, signerNode) => fetch(`http://127.0.0.1:${node.port}/share`
-      + `?round=${toHex(rid)}&entry=${toHex(eid)}&signer node=${toHex(signerNode)}`);
+  const { nodes, rid, eid } = await playedRoundOfSeven();
+  const ask = (node, signerNode) => fetch(`http://127.0.0.1:${node.port}/share`
+    + `?round=${toHex(rid)}&entry=${toHex(eid)}&signer node=${toHex(signerNode)}`);
 
-    // It answers while the run is the FAILED one every signer node agreed on.
-    assert.equal((await ask(nodes[1], nodes[0].round.pubkey)).status, 200);
+  // It answers while the run is the FAILED one every signer node agreed on.
+  assert.equal((await ask(nodes[1], nodes[0].round.pubkey)).status, 200);
 
-    // NOW A RUN WHOSE RESULTS SAY DELIVERED. A second entry in the same round,
-    // and every signer node's result for it says the player got through. The outcome
-    // is not computed here - what is under test is what a signer node DOES with the
-    // word - and 23.2 cancels a delivered stake, so its preimage must never
-    // leave: releasing it would let anyone claim a lock that has to go
-    // back to its player.
-    // A ROUND OF ITS OWN, because every signer node's round above is closed and a
-    // closed round takes no new entries.
-    const holder = nodes[6];
-    const other = { ...contractFor(nodes.map((n) => n.round.pubkey)), configHash: TRUCK_V3_CONFIG_HASH, slashMinimumServed: 21 };
-    const orid = holder.round.open(other);
-    assumeAssigned(holder.round, orid, other.nodes);
+  // NOW A RUN WHOSE RESULTS SAY DELIVERED. A second entry in the same round,
+  // and every signer node's result for it says the player got through. The outcome
+  // is not computed here - what is under test is what a signer node DOES with the
+  // word - and 23.2 cancels a delivered stake, so its preimage must never
+  // leave: releasing it would let anyone claim a lock that has to go
+  // back to its player.
+  // A ROUND OF ITS OWN, because every signer node's round above is closed and a
+  // closed round takes no new entries.
+  const holder = nodes[6];
+  const other = { ...contractFor(nodes.map((n) => n.round.pubkey)), configHash: TRUCK_V3_CONFIG_HASH, slashMinimumServed: 21 };
+  const orid = holder.round.open(other);
+  assumeAssigned(holder.round, orid, other.nodes);
 
-    const winner = {
-      roundId: orid, playerPubkey: b32(6), sessionPubkey: ed25519.getPublicKey(session),
-      stakeCommitment: sha256(b32(0x77)), stakeMsat: 100000n, feeMsat: entryFeeMsat(100000n),
-      donationMsat: 0n, joinTick: 0, worldSecret: b32(0x16),
-      vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32), stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32),
+  const winner = {
+    roundId: orid, playerPubkey: b32(6), sessionPubkey: ed25519.getPublicKey(session),
+    stakeCommitment: sha256(b32(0x77)), stakeMsat: 100000n, feeMsat: entryFeeMsat(100000n),
+    donationMsat: 0n, joinTick: 0, worldSecret: b32(0x16),
+    vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32), stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32),
+  };
+  const wid = entryId(winner);
+  holder.round.enter(winner);
+
+  const shape = decodePlayerResult(splitSignedResult(
+    nodes[0].round.results(rid, eid)[0].bytes).body);
+  for (const who of nodes) {
+    const delivered = {
+      ...shape, roundId: orid, outcome: 'DELIVERED', playerPubkey: winner.playerPubkey,
+      nodePubkey: who.round.pubkey,
     };
-    const wid = entryId(winner);
-    holder.round.enter(winner);
+    const id = resultId(delivered);
+    holder.round.putResult(orid, wid, who.round.pubkey, id,
+      joinSignedResult(encodePlayerResult(delivered), schnorr.sign(id, who.round.identity.secret)));
+    holder.round.putPosting(orid, wid, who.round.pubkey, postedBy(who, orid, delivered));
+  }
+  heldInWindow([holder], orid, other);
+  await untilNextBlock();
+  // AND EVERY SEAT SIGNS IT FINAL (WINDOW-10-SPEC): the round ended in 1970, so its window closed long ago.
+  const agreedRun = fromHex(resultFinality(holder.round, orid, wid).runId);
+  for (const who of nodes) {
+    const x = { roundId: orid, entryId: wid, runId: agreedRun, signerPubkey: who.round.pubkey, signedAtMs: BigInt(holder.round.now()) };
+    const r = await fetch(`http://127.0.0.1:${holder.port}/final-sig?round=${toHex(orid)}&entry=${toHex(wid)}`,
+      { method: 'POST', body: signFinalSig(x, (d) => schnorr.sign(d, who.round.identity.secret)) });
+    assert.equal(r.status, 201, await r.text());
+  }
+  assert.equal(resultFinality(holder.round, orid, wid).state, 'FINAL');
 
-    const shape = decodePlayerResult(splitSignedResult(
-      nodes[0].round.results(rid, eid)[0].bytes).body);
-    for (const who of nodes) {
-      const delivered = {
-        ...shape, roundId: orid, outcome: 'DELIVERED', playerPubkey: winner.playerPubkey,
-        nodePubkey: who.round.pubkey,
-      };
-      const id = resultId(delivered);
-      holder.round.putResult(orid, wid, who.round.pubkey, id,
-        joinSignedResult(encodePlayerResult(delivered), schnorr.sign(id, who.round.identity.secret)));
-      holder.round.putPosting(orid, wid, who.round.pubkey, postedBy(who, orid, delivered));
-    }
-    heldInWindow([holder], orid, other);
-    await untilNextBlock();
-    // AND EVERY SEAT SIGNS IT FINAL (WINDOW-10-SPEC): the round ended in 1970, so its window closed long ago.
-    const agreedRun = fromHex(resultFinality(holder.round, orid, wid).runId);
-    for (const who of nodes) {
-      const x = { roundId: orid, entryId: wid, runId: agreedRun, signerPubkey: who.round.pubkey, signedAtMs: BigInt(holder.round.now()) };
-      const r = await fetch(`http://127.0.0.1:${holder.port}/final-sig?round=${toHex(orid)}&entry=${toHex(wid)}`,
-        { method: 'POST', body: signFinalSig(x, (d) => schnorr.sign(d, who.round.identity.secret)) });
-      assert.equal(r.status, 201, await r.text());
-    }
-    assert.equal(resultFinality(holder.round, orid, wid).state, 'FINAL');
+  const may = holder.stakeSecrets.mayRelease(orid, wid);
+  assert.equal(may.ok, false);
+  assert.match(may.why, /that run is DELIVERED/);
+  assert.match(may.why, /would let anyone claim a lock that has to go back to its player/);
 
-    const may = holder.stakeSecrets.mayRelease(orid, wid);
-    assert.equal(may.ok, false);
-    assert.match(may.why, /that run is DELIVERED/);
-    assert.match(may.why, /would let anyone claim a lock that has to go back to its player/);
-
-    // AND A RUN NOBODY AGREED ON. Four of seven signer nodes signed the same FAILED
-    // run, which is one short - and one short is not a threshold, so no share
-    // moves and the stake goes home on its own timelock.
-    const undecided = { ...winner, playerPubkey: b32(7), stakeCommitment: sha256(b32(0x78)) };
-    const uid = entryId(undecided);
-    holder.round.enter(undecided);
-    for (const who of nodes.slice(0, 4)) {
-      const failed = {
-        ...shape, roundId: orid, outcome: 'FAILED', playerPubkey: undecided.playerPubkey,
-        nodePubkey: who.round.pubkey,
-      };
-      const id = resultId(failed);
-      holder.round.putResult(orid, uid, who.round.pubkey, id,
-        joinSignedResult(encodePlayerResult(failed), schnorr.sign(id, who.round.identity.secret)));
-    }
-    const short = holder.stakeSecrets.mayRelease(orid, uid);
-    assert.equal(short.ok, false);
-    assert.match(short.why, /no share is handed out before the result is final/);
-    assert.match(short.why, /4 of 5 agree/);
-  } finally { for (const n of nodes) await n.close(); }
+  // AND A RUN NOBODY AGREED ON. Four of seven signer nodes signed the same FAILED
+  // run, which is one short - and one short is not a threshold, so no share
+  // moves and the stake goes home on its own timelock.
+  const undecided = { ...winner, playerPubkey: b32(7), stakeCommitment: sha256(b32(0x78)) };
+  const uid = entryId(undecided);
+  holder.round.enter(undecided);
+  for (const who of nodes.slice(0, 4)) {
+    const failed = {
+      ...shape, roundId: orid, outcome: 'FAILED', playerPubkey: undecided.playerPubkey,
+      nodePubkey: who.round.pubkey,
+    };
+    const id = resultId(failed);
+    holder.round.putResult(orid, uid, who.round.pubkey, id,
+      joinSignedResult(encodePlayerResult(failed), schnorr.sign(id, who.round.identity.secret)));
+  }
+  const short = holder.stakeSecrets.mayRelease(orid, uid);
+  assert.equal(short.ok, false);
+  assert.match(short.why, /no share is handed out before the result is final/);
+  assert.match(short.why, /4 of 5 agree/);
 });
 
 test('Decision B, for hash locks: shares that open to another secret than the committed H(P) open nothing', () => {
@@ -489,56 +488,52 @@ test('a signer node that never replayed the run hands over nothing', async () =>
   // A node releases its share for a run IT signed a result for. A peer's
   // record is a peer's claim, and acting on somebody else's word about what a
   // run came to is how a committee becomes one node with six echoes.
-  const nodes = await committee(7);
-  try {
-    const stake = await dealTo(nodes, roundId(contractFor(nodes.map((n) => n.round.pubkey))));
-    const { rid, eid } = await everyoneReplays(nodes, stake);
+  const { nodes, rid, eid } = await playedRoundOfSeven();
 
-    const quiet = nodes[6];
-    const c = { ...contractFor(nodes.map((n) => n.round.pubkey)), configHash: TRUCK_V3_CONFIG_HASH, slashMinimumServed: 22 };
-    const orid = quiet.round.open(c);
-    assumeAssigned(quiet.round, orid, c.nodes);
-    const entry = {
-      roundId: orid, playerPubkey: b32(8), sessionPubkey: ed25519.getPublicKey(session),
-      stakeCommitment: sha256(b32(0x7a)), stakeMsat: 100000n, feeMsat: entryFeeMsat(100000n),
-      donationMsat: 0n, joinTick: 0, worldSecret: b32(0x16), vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32), stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32),
+  const quiet = nodes[6];
+  const c = { ...contractFor(nodes.map((n) => n.round.pubkey)), configHash: TRUCK_V3_CONFIG_HASH, slashMinimumServed: 22 };
+  const orid = quiet.round.open(c);
+  assumeAssigned(quiet.round, orid, c.nodes);
+  const entry = {
+    roundId: orid, playerPubkey: b32(8), sessionPubkey: ed25519.getPublicKey(session),
+    stakeCommitment: sha256(b32(0x7a)), stakeMsat: 100000n, feeMsat: entryFeeMsat(100000n),
+    donationMsat: 0n, joinTick: 0, worldSecret: b32(0x16), vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32), stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32),
+  };
+  const wid = entryId(entry);
+  quiet.round.enter(entry);
+  // NO STAKE SEEN, NO SHARE : an entry with none has nothing to claim, so its share stays here
+  quiet.round.provenEquivocation = () => true;
+  assert.match(quiet.stakeSecrets.mayRelease(orid, wid).why, /seen no stake of that entry/);
+  assumeStakeSeen(quiet.round, entry);
+  assert.deepEqual(quiet.stakeSecrets.mayRelease(orid, wid), { ok: true, outcome: 'FORFEIT', proven: true }, 'the same with its stake seen is forfeit, as ever');
+  delete quiet.round.provenEquivocation;
+
+  // EVERY OTHER SIGNER NODE SIGNED, and this one did not.
+  const shape = decodePlayerResult(splitSignedResult(
+    nodes[0].round.results(rid, eid)[0].bytes).body);
+  for (const who of nodes.slice(0, 6)) {
+    const failed = {
+      ...shape, roundId: orid, outcome: 'FAILED', playerPubkey: entry.playerPubkey,
+      nodePubkey: who.round.pubkey,
     };
-    const wid = entryId(entry);
-    quiet.round.enter(entry);
-    // NO STAKE SEEN, NO SHARE : an entry with none has nothing to claim, so its share stays here
-    quiet.round.provenEquivocation = () => true;
-    assert.match(quiet.stakeSecrets.mayRelease(orid, wid).why, /seen no stake of that entry/);
-    assumeStakeSeen(quiet.round, entry);
-    assert.deepEqual(quiet.stakeSecrets.mayRelease(orid, wid), { ok: true, outcome: 'FORFEIT', proven: true }, 'the same with its stake seen is forfeit, as ever');
-    delete quiet.round.provenEquivocation;
+    const id = resultId(failed);
+    quiet.round.putResult(orid, wid, who.round.pubkey, id,
+      joinSignedResult(encodePlayerResult(failed), schnorr.sign(id, who.round.identity.secret)));
+    quiet.round.putPosting(orid, wid, who.round.pubkey, postedBy(who, orid, failed));
+  }
+  heldInWindow([quiet], orid, c);
+  await untilNextBlock();
+  // AND THE SIX SIGN IT FINAL (WINDOW-10-SPEC): the round ended in 1970, so its window closed long ago.
+  const agreedRun = fromHex(resultFinality(quiet.round, orid, wid).runId);
+  for (const who of nodes.slice(0, 6)) {
+    const x = { roundId: orid, entryId: wid, runId: agreedRun, signerPubkey: who.round.pubkey, signedAtMs: BigInt(quiet.round.now()) };
+    const r = await fetch(`http://127.0.0.1:${quiet.port}/final-sig?round=${toHex(orid)}&entry=${toHex(wid)}`,
+      { method: 'POST', body: signFinalSig(x, (d) => schnorr.sign(d, who.round.identity.secret)) });
+    assert.equal(r.status, 201, await r.text());
+  }
+  assert.equal(resultFinality(quiet.round, orid, wid).state, 'FINAL');
 
-    // EVERY OTHER SIGNER NODE SIGNED, and this one did not.
-    const shape = decodePlayerResult(splitSignedResult(
-      nodes[0].round.results(rid, eid)[0].bytes).body);
-    for (const who of nodes.slice(0, 6)) {
-      const failed = {
-        ...shape, roundId: orid, outcome: 'FAILED', playerPubkey: entry.playerPubkey,
-        nodePubkey: who.round.pubkey,
-      };
-      const id = resultId(failed);
-      quiet.round.putResult(orid, wid, who.round.pubkey, id,
-        joinSignedResult(encodePlayerResult(failed), schnorr.sign(id, who.round.identity.secret)));
-      quiet.round.putPosting(orid, wid, who.round.pubkey, postedBy(who, orid, failed));
-    }
-    heldInWindow([quiet], orid, c);
-    await untilNextBlock();
-    // AND THE SIX SIGN IT FINAL (WINDOW-10-SPEC): the round ended in 1970, so its window closed long ago.
-    const agreedRun = fromHex(resultFinality(quiet.round, orid, wid).runId);
-    for (const who of nodes.slice(0, 6)) {
-      const x = { roundId: orid, entryId: wid, runId: agreedRun, signerPubkey: who.round.pubkey, signedAtMs: BigInt(quiet.round.now()) };
-      const r = await fetch(`http://127.0.0.1:${quiet.port}/final-sig?round=${toHex(orid)}&entry=${toHex(wid)}`,
-        { method: 'POST', body: signFinalSig(x, (d) => schnorr.sign(d, who.round.identity.secret)) });
-      assert.equal(r.status, 201, await r.text());
-    }
-    assert.equal(resultFinality(quiet.round, orid, wid).state, 'FINAL');
-
-    const may = quiet.stakeSecrets.mayRelease(orid, wid);
-    assert.equal(may.ok, false);
-    assert.match(may.why, /this node signed no result for that run, so it releases nothing/);
-  } finally { for (const n of nodes) await n.close(); }
+  const may = quiet.stakeSecrets.mayRelease(orid, wid);
+  assert.equal(may.ok, false);
+  assert.match(may.why, /this node signed no result for that run, so it releases nothing/);
 });
