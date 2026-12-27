@@ -76,7 +76,7 @@ test('only a phrase this browser keeps counts as merging: a remembered balance o
   const src = html.slice(a, b);
   // Object.keys(L2) is what the page walks: a plain object stands in for localStorage
   const make = (o) => Object.assign(Object.create({ getItem(k) { return Object.prototype.hasOwnProperty.call(this, k) ? this[k] : null; } }), o);
-  const exec = (o, cur) => new Function('L2', 'curHex', src + 'if (f && m > 0n) by.set(f, (by.get(f) || 0n) + m); }\n; return [...by.entries()].map(([f, m]) => [f, String(m)]);')(make(o), cur);
+  const exec = (o, cur) => new Function('window', 'L2', 'curHex', src + 'if (f && m > 0n) by.set(f, (by.get(f) || 0n) + m); }\n; return [...by.entries()].map(([f, m]) => [f, String(m)]);')({}, make(o), cur);   // window: no pocket, nothing asked to move (kanban #6937)
   const F = '337ae01ad1e9bb35';
   assert.deepEqual(exec({ 'arena.seeds': JSON.stringify([{ hex: 'cd'.repeat(32) }]), [`arena.wallet.known.${F}.${'cd'.repeat(8)}`]: '700000' }, 'aa'.repeat(8)), [[F, '700000']], 'a kept phrase: merging');
   assert.deepEqual(exec({ 'arena.seeds': JSON.stringify(['cd'.repeat(32)]), [`arena.wallet.known.${F}.${'cd'.repeat(8)}`]: '700000' }, 'aa'.repeat(8)), [[F, '700000']], 'kept as a plain string');

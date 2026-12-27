@@ -8,7 +8,7 @@
 // with the federation's unspent notes of the secret (as mintv2 recovery does) and opens it; a kept store opens as join.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openPlayerWallet, walletStoreFor, walletSecretFor, setElsewhereSettleMs, ELSEWHERE_TRIES } from '../src/page-lock.js';
+import { openPlayerWallet, walletStoreFor, walletSecretFor, setElsewhereSettleMs, setElsewherePaysMs, ELSEWHERE_TRIES } from '../src/page-lock.js';
 
 setElsewhereSettleMs(5);
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
@@ -45,7 +45,7 @@ function federation(issued) {
     join: async (_i, _f, _s, store) => open(store, 'join'),
     recover: async (_i, _f, _s, store) => {
       if (JSON.parse(store.entries()).length) return open(store, 'join');   // a kept store opens as join (lock-client recover)
-      recovers += 1;
+      recovers += 1; store.put('2f', 'c0'); store.put('31', '00');   // the client's config and state
       for (const [k, v] of issued) if (!spent.has(k)) store.put(k, v);
       return open(store, 'recover');
     },
@@ -119,4 +119,26 @@ test('#3995 the recovered notes land in the store after the recovering client an
   assert.equal(r.note, 'aa77c');
   assert.equal(F.recovers(), 1);
   assert.equal(await wb.balanceMsat(), '400');
+});
+
+// kanban #6019: spent elsewhere while a Lightning payment out of this copy is still running. The rows as the shipped client wrote them on the test network, 2026-12-23
+const OP = '15d780'.padEnd(64, 'a'), OUT = (state) => `a1${OP}0000fd0213${OP}c93725f3d125${state}`, stale = async (rows, o = {}) => {
+  const issued = [['aa01', '3e8']], F = federation(issued), B = origin([...issued, ...rows.map((k) => [k, '00'])]), base = F.LockClient(), LockClient = { ...base, join: async (...a) => Object.assign(await base.join(...a), o.client ? o.client(a[3]) : {}), recover: async (...a) => Object.assign(await base.recover(...a), o.client ? o.client(a[3]) : {}) };
+  const again = async (n) => (await import(`../src/page-lock.js?again-${n}`)).openPlayerWallet({ federationId: TEST_FEDERATION_ID, invite: INVITE, seed, LockClient, storage: B }), w = await openPlayerWallet({ federationId: TEST_FEDERATION_ID, invite: INVITE, seed, LockClient, storage: B }), st = () => { const x = walletStoreFor(B, TEST_FEDERATION_ID, walletSecretFor(seed, TEST_FEDERATION_ID)); x.entries(); return x; };
+  F.spent.add('aa01'); issued.push(['aa01c', '2bc']); return { F, B, w, st, again, has: (k) => JSON.parse(st().entries()).some(([x]) => x === k) };   // the other origin spent the note and got 700 msat back
+};
+test('#6019 spent elsewhere while a Lightning payment out is running: its step stays, the player is told why, the balance is still read, and once it is through the spend is made', async () => {
+  setElsewherePaysMs(30);
+  for (const state of ['0000', '0100']) { const { F, B, w, st, has, again } = await stale([OUT(state)]); await assert.rejects(w.sendEcash('300'), (e) => /a Lightning payment out of it is still running\. Nothing was paid now/.test(e.message) && !/already spent/i.test(e.message)); assert.ok(has(OUT(state))); assert.equal(F.recovers(), 0); assert.match(await w.balanceMsat(), /^\d+$/);
+    const t = Date.now(); await w.balanceMsat(); assert.ok(Date.now() - t < 25, 'a balance waits for nothing'); const page = state === '0000' ? w : await again(state); st().remove(OUT(state)); assert.equal(JSON.parse(await page.sendEcash('300')).note, 'aa01c', 'in this page, and after a reload'); assert.equal(F.recovers(), 1); assert.ok(![...B.m.keys()].some((k) => k.startsWith('arena.wallet.elsewhere.'))); }
+  { const { F, w } = await stale([OUT('0100')], { client: () => ({ redeem: async () => 'redeemed', refund: async () => 'refunded' }) }); await assert.rejects(w.sendEcash('300'), /still running/); assert.deepEqual([await w.redeem('x'), await w.refund('x')], ['redeemed', 'refunded'], 'sats that come in wait for no payment'); assert.equal(F.recovers(), 0); }
+  const { F, w } = await stale([], { client: () => ({ withdraw: () => new Promise(() => {}) }) }); w.withdraw('lnbc1'); await new Promise((ok) => setTimeout(ok, 5)); await assert.rejects(w.sendEcash('300'), /still running/, 'a withdrawal that asks its gateway: nothing of it is written yet'); assert.equal(F.recovers(), 0);
+});
+test('#6019 spent elsewhere, and other steps running: e-cash, an invoice in, a transaction, and a kind not known here hold nothing up: recovered as before', async () => {
+  setElsewherePaysMs(30);
+  for (const row of [`a1${OP}0200fd0136${OP}c937ec0000`, `a1${OP}0201fd0505${OP}01c937190000`, `a1${OP}020094${OP}7850540400`, `a1${OP}0001fd01af${OP}0020302a0000`, `a1${OP}fdffff${OP}00fd066b030254009486d1`, `a1${OP}0700fd0213${OP}c937060100`]) { const { F, w } = await stale([row]); assert.equal(JSON.parse(await w.sendEcash('300')).note, 'aa01c', row.slice(66, 76)); assert.equal(F.recovers(), 1); }
+});
+test('#6019 the payment that was itself refused as spent leaves its step for a moment: waited for, then recovered and paid', async () => {
+  setElsewherePaysMs(2000); let first = true; const { F, w } = await stale([], { client: (own) => ({ withdraw: async () => { if (!first) return 'paid'; first = false; own.put(OUT('0000'), '00'); setTimeout(() => own.remove(OUT('0000')), 250); throw new Error('invalid input: 0-The note is already spent'); } }) });
+  assert.equal(await w.withdraw('lnbc1', '1'), 'paid'); assert.equal(F.recovers(), 1);
 });

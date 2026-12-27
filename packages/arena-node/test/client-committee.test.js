@@ -202,7 +202,11 @@ test('headers that end before the beacon is deep enough name no committee', () =
 });
 
 // ---- the page's own function, over what the seats serve (GET /headers, /census, /committee) ----
-import { clientCommittee, clientSettlementSignerNodes, BOND_TERMS } from '../../arena-client/src/committee.js';
+import { clientCommittee, clientSettlementSignerNodes, BOND_TERMS, checkedCensusFor } from '../../arena-client/src/committee.js';
+import * as pageCommittee from '../../arena-client/src/committee.js';
+import { federationStatuses } from '../../arena-client/src/federations.js';
+import { buildFederationRecord, encodeFederationRecord, federationRecordId, joinSignedRecord } from '../../arena-protocol/src/federation-record.js';
+import { inviteForGuardians } from '../src/invite.js';
 import { pageCurve } from '../../arena-client/src/page-curve.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
@@ -314,4 +318,22 @@ test('a census holding a template-3 bond reads the standing keys, and one withou
   const got = await clientCommittee(toHex(rid), named, nodes, { ...asks, fetcher: answers([...ev.entries, { transaction: toHex(third), position: 0, branch: [] }]) });
   assert.ok(asked.includes('/census-key/records'), 'a template-3 bond sends the client to the seats\' records');
   assert.equal(got.ok, false, 'and a bond it cannot prove into its chain does not count');
+});
+
+// THE SEATS' NEWEST FEDERATION RECORD UNDER AN OLD CENSUS (the test network, 2026-12-25, measured: every sign-in that had checked a census at height 2756 at a tip near 4070 handed its new
+// wallet over without a federation, three of three; those before the slack was used up, and all with a newer census, had one)
+test('a record up to the tip this page checked stands, however old the census is; one above it does not', async () => {
+  const FED = b32(0x37), guard = (n) => Uint8Array.from([2, ...b32(0x60 + n)]), N = [1, 2, 3, 4, 5, 6, 7];
+  const bonds = N.map((n) => bondOf(n, ['game', 'verify', 'settlement'], [{ federationId: FED, guardianKey: guard(n) }])), d = daemon(bonds, OVER), view = chainWith(bonds, d.contract);
+  const contract = decodeRoundContract(new Uint8Array(d.round.get(d.rid).contract)), ev = d.roster.censusEvidenceFor(d.rid), headers = Buffer.concat(headersOf(view).map((h) => Buffer.from(h)));
+  const got = await clientCommittee(toHex(d.rid), contract, ['https://seat-a.example', 'https://seat-b.example'], { curve: pageCurve, roles: [], compare: false, nowMs: Date.now() + 600000, anchorAt: { hash: blockHashOf(headersOf(view)[0]), height: view.firstHeight },
+    fetcher: async (u) => (u.endsWith('/headers') ? new Response(headers) : u.includes('/census?') ? new Response(JSON.stringify(ev)) : new Response('no', { status: 404 })) });
+  assert.equal(got.ok, true, got.why); const census = checkedCensusFor(contract); assert.equal(census.length, 7);
+  const recordAt = (height) => { const r = buildFederationRecord({ federationId: FED, networkId: NETWORK_ID_REGTEST, invite: inviteForGuardians(FED, [{ url: 'wss://g.example/', peer: 0 }]), nominal: 7, height, reserveSats: 1000n,
+      guardians: census.map((e) => ({ peerKey: e.advert.guardianOf[0].guardianKey, nodePubkey: e.pubkey, operatorId: '', bondTxid: e.txid, bondVout: e.vout, endpoint: '', bondSats: 50000n })) }), id = federationRecordId(r);
+    return toHex(joinSignedRecord(encodeFederationRecord(r), N.map((n) => ({ nodePubkey: keyFor(n), signature: schnorr.sign(id, b32(n)) })))); };
+  const read = async (height, censusHeight, entries = census) => (await federationStatuses({ nodes: ['https://x', 'https://y', 'https://z'], census: entries, verify, censusHeight, fetcher: async () => new Response(JSON.stringify({ federations: [{ federation: toHex(FED), record: recordAt(height) }] })) })).get(toHex(FED));
+  const old = HEIGHT - 1200, st = await read(TIP - 2, old); assert.equal(st.status, 'OPEN', st.why); assert.equal(st.seats, 3, 'the seats that served it'); assert.equal(pageCommittee.checkedTipFor(census), TIP);
+  const above = await read(TIP + 1, old); assert.equal(above.status, 'unverified'); assert.match(above.why, /above the chain tip/);
+  assert.equal((await read(TIP - 2, old, census.slice())).status, 'unverified', 'a census this page did not check has no tip: the slack, as before'); assert.equal((await read(TIP + 1, HEIGHT)).status, 'OPEN', 'within the slack, as before');
 });

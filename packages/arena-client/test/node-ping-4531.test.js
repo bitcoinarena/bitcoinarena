@@ -45,8 +45,9 @@ test('#4531 Sign in and Create show their steps in a centered modal: progress ba
 });
 
 test('#4888 a first visit asks the verified nodes for the sync servers too, not only the picked one (two must name a server)', () => {
-  // kanban #4531 (sign-in speed): the nodes this visit verified first, then the kept ones; how many are asked is syncServersFrom's `most`
-  assert.match(js, /const others = \[\.\.\.new Set\(\[picked\.endpoint, \.\.\.verifiedAt\.values\(\), \.\.\.\(JSON\.parse\(store\.get\(NODES_KEY\) \|\| '\[\]'\) \|\| \[\]\)\.map\(\(x\) => x\.endpoint\)\]\)\]\.filter\(Boolean\);/);
+  // kanban #4531 (sign-in speed): the nodes this visit verified first, then the kept ones; how many are asked is syncServersFrom's `most` (#7431: one address per node)
+  assert.match(js, /add\(picked\.node, picked\.endpoint\);\s*for \(const \[node, e\] of verifiedAt\) add\(node, e\);\s*for \(const x of kept\) add\(x && x\.node, x && x\.endpoint\);/);
+  assert.match(js, /const others = seatsNow\(\);/);
   assert.match(js, /W\.syncServersFrom\(\{ seats: others, localOk, census: censusKeys,/);
 });
 

@@ -14,13 +14,14 @@ import vm from 'node:vm';
 import { dayEntryOf, dayGameOf, DAY_JOIN_LEAD_MS, readDayBoards, freshJoinTick, dayClockRefusal } from '../src/day-entry.js';
 import { dayEntryFits, ticksGone } from '../../arena-protocol/src/day-round.js';
 import { ticksForMs } from '../../arena-protocol/src/tick.js';
+import { handoffStartByMs } from '../src/handoff.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const R = 'cd'.repeat(32), G = 'ef'.repeat(32), ME = 'aa'.repeat(32);
 
 test('#4678 (audit c1-page-entry-1): one seat\'s /day-board row pushes the honest player\'s day entry to the end of the day', async () => {
-  const a = PAGE.indexOf('    window.ARENA_HOSTED_GO = async (roundIdHex) => {');
+  const a = PAGE.indexOf('    const dayBoardsKept = new Map();');   // kanban #5990: the board's read stands before ARENA_HOSTED_GO
   const b = PAGE.indexOf('    // LOOKING (kanban #3978', a);
   assert.ok(a > 0 && b > a, 'index.html has ARENA_HOSTED_GO');
   const now = Date.now();
@@ -49,7 +50,7 @@ test('#4678 (audit c1-page-entry-1): one seat\'s /day-board row pushes the hones
     ARENA_HOSTED_SESSION_KEY: async () => ({ priv: {}, pub: new Uint8Array(32).fill(3), pkcs8Hex: '00' }),
     ARENA_HOSTED_COMMITTEE: async () => nodes,
     ARENA_HANDOFF: async (x) => ({ ok: true, x }),
-    ARENACLIENT: { toHex, fromHex, dayGameOf, dayEntryOf, readDayBoards, freshJoinTick, dayClockRefusal, entryId: () => new Uint8Array(32).fill(5),
+    ARENACLIENT: { toHex, fromHex, dayGameOf, dayEntryOf, readDayBoards, freshJoinTick, dayClockRefusal, handoffStartByMs, entryId: () => new Uint8Array(32).fill(5),
       Client: { at: async () => ({ openRound: async () => {}, join: async (e) => { joined = e; } }) } },
   });
   vm.createContext(w);

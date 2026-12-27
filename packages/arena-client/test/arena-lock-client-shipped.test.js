@@ -10,6 +10,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { secp256k1 } from '@noble/curves/secp256k1.js';
 
 const DIST = new URL('../dist/', import.meta.url);
 const wasmModule = async () => {
@@ -62,4 +64,21 @@ test('the shipped lock client finds a send by its record (sentEcash), and its de
     assert.equal(String(rust.msat), String(msat));
   }
   assert.throws(() => LockClient.ecashInfo('fedimint0123'));
+});
+
+// A NEW BUILD COMPUTES THE CONTRACTS OF THE ONE BEFORE (kanban #6019): build-wasm.sh named a fork revision without the lock's fallback claim, and a
+// build of it would have locked stakes to other contract ids. 600 locks from fixed inputs (1 to 7 claim keys, every field moving); the digest is that
+// of the wasm d69a5ed0 (2026-12-05). It changes only when the contract itself is meant to change.
+test('the shipped lock client computes the contract ids the builds before it did, for 600 fixed locks', async () => {
+  const { LockClient } = await wasmModule();
+  const H = (s) => createHash('sha256').update(String(s)).digest('hex'), pk = (s) => Buffer.from(secp256k1.getPublicKey(Buffer.from(H(s), 'hex'), true)).toString('hex');
+  const ids = [];
+  for (let i = 0; i < 300; i++) {
+    const k = 1 + (i % 7), paymentImage = i % 2 ? { kind: 'hash', bytes: H('h' + i) } : { kind: 'point', bytes: pk('p' + i) }, refundPk = pk('f' + i);
+    ids.push(LockClient.arenaLockContractId(JSON.stringify({ paymentImage, amountMsat: String(1 + (i * 7919) % 100000000), expiration: 1000 + i * 37, fallbackAfter: 900 + i * 31, roundId: H('r' + i),
+      claimKeys: Array.from({ length: k }, (_, j) => pk('c' + i + '.' + j).slice(2)), threshold: 1 + (i % k), refundPk })));
+    ids.push(LockClient.outgoingContractId(JSON.stringify({ paymentImage, amountMsat: String(1 + (i * 104729) % 100000000), expiration: i * 41, claimPk: pk('k' + i), refundPk })));
+  }
+  assert.equal(new Set(ids).size, 600);
+  assert.equal(createHash('sha256').update(ids.join()).digest('hex').slice(0, 16), 'af36187e87b34cb0');
 });

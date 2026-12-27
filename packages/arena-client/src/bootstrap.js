@@ -9,7 +9,7 @@
 //   3. the hints compiled into the bundle at build time (bootstrap-hints-compiled.js, tools/bootstrap-hints.mjs);
 //   4. a bond-marker scan through the chain sources (`scan`, given by the page; none until the source lists of §25A.6, kanban #3971).
 // Nothing else rides the bootstrap: federations, gateways and seats come from their own signed records (§25A.3).
-import { nodeEndpointRefusal, endpointRoot } from './node-discovery.js';
+import { nodeEndpointRefusal, endpointRoot, censusEndpoints } from './node-discovery.js';
 import { lobbyQuery } from './lobby.js';
 import { readJsonUpTo } from './item-buy.js';
 import { checkAddressAnnouncement, newerAnnouncement, endpointOf } from '../../arena-protocol/src/address-announcement.js';
@@ -159,6 +159,41 @@ export function hintLobbySearch(nodes) {
   const q = new URLSearchParams({ node: list.join(','), bond: list[0] + '/bond' });
   const search = '?' + q.toString();
   try { return lobbyQuery(search) ? search : null; } catch { return null; }
+}
+
+/** How long the seats are asked for more addresses before a stake is refused for too few of them (kanban #7591). */
+export const SEATS_ASK_MS = 10000;
+/** At most this many addresses of the seats' lists are taken for one seat of the round's committee. */
+export const SEATS_LISTED_PER_KEY = 2;
+
+/**
+ * TOO FEW ADDRESSES FOR A STAKE (kanban #7591, 2026-12-25: a returning device's lobby named 4 addresses and the stake needs 5 of the round's 7 seats - refused
+ * twice, no seat had refused). Only where `nodes` are fewer than `needed`, so that no stake could pass, or once a stake was `refused` for too few seats (the
+ * addresses may be enough in number and name too few of the round's seats): the census the page checked names the addresses of
+ * the round's `committee` (keys, bytes or hex), and each of `nodes` is asked for its list (GET /bootstrap, /roles), of which the committee's rows alone are
+ * taken. Answers { nodes, added, asked }: the given nodes with the committee's other addresses after them, within `waitMs`. It stakes and refuses nothing.
+ */
+export async function moreSeatsForStake({ nodes, needed, committee = [], census = null, announced = null, via = (u) => u, fetcher = fetch, localOk = false,
+  waitMs = SEATS_ASK_MS, refused = false, onAsking = null, setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (t) => clearTimeout(t) }) {
+  const given = [...new Set((nodes || []).map(rootOf))];
+  if (!refused && given.length >= needed) return { nodes, added: [], asked: false };
+  if (onAsking) onAsking();
+  const keys = new Set((committee || []).map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k))));
+  const have = new Set(given), added = [], listed = new Map();
+  const add = (u) => { const r = rootOf(via(u)); if (have.has(r)) return false; have.add(r); added.push(r); return true; };
+  const seats = (census || []).filter((e) => e && e.pubkey && keys.has(toHex(e.pubkey)));
+  for (const u of censusEndpoints(seats, { localOk, announced })) add(u);
+  const asks = given.map(async (endpoint) => {
+    const body = await askOne({ endpoint }, { fetcher, askMs: waitMs });
+    for (const h of hintsOfAnswer(body, { localOk })) {
+      const k = h.node, had = listed.get(k) || 0;
+      if (k && keys.has(k) && had < SEATS_LISTED_PER_KEY && add(h.endpoint)) listed.set(k, had + 1);
+    }
+  });
+  let timer = null;
+  await Promise.race([Promise.allSettled(asks), new Promise((ok) => { timer = setTimer(ok, waitMs); })]);
+  clearTimer(timer);
+  return { nodes: [...nodes, ...added.slice()], added: added.slice(), asked: true };
 }
 
 /**

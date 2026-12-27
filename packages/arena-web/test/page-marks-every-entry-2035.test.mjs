@@ -89,10 +89,18 @@ test('#2035 an entry made before the admin answer is told by the first report; w
 test('#2035 index.html names every entry before it goes out: each submitPick call and the run join', () => {
   const at = (re) => [...PAGE.matchAll(re)].map((m) => m.index);
   const picks = at(/ARENACLIENT\.submitPick\(/g);
-  assert.equal(picks.length, 3, 'a pick, a hidden move and a stake a hosted round\'s client asked for (#3978)');
+  assert.equal(picks.length, 4, 'a resend of a kept entry (#6779), a pick, a hidden move and a stake a hosted round\'s client asked for (#3978)');
+  // the resend makes no entry: it posts the bytes kept before client.join first sent them, and that join named them
+  const [resend, ...made] = picks;
+  assert.match(PAGE.slice(PAGE.lastIndexOf('const entry = ', resend), resend), /^const entry = ARENACLIENT\.decodeEntryContract\(ARENACLIENT\.fromHex\(kept\.posting\)\)/);
+  const kept = at(/posting: ARENACLIENT\.toHex\(ARENACLIENT\.encodeEntryContract\(entry\)\)/g);
+  assert.equal(kept.length, 1, 'kept in one place only');
+  assert.equal(at(/\bposting: /g).length, 1);
+  const sends = PAGE.indexOf('await client.join(entry)', kept[0]);
+  assert.ok(sends > kept[0] && sends - kept[0] < 3000, 'kept right before the join that names it');
   // between the line that makes the entry and the one that sends it, whatever else stands there (a window of characters was too small three times:
   // kanban #5412, #6086, #6149)
-  for (const i of picks) assert.match(PAGE.slice(PAGE.lastIndexOf('const entry = ', i), i), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);
+  for (const i of made) assert.match(PAGE.slice(PAGE.lastIndexOf('const entry = ', i), i), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);
   const join = PAGE.indexOf('client.join = async function (entry) {');
   const sent = PAGE.indexOf('const out = await join(entry);', join);
   assert.match(PAGE.slice(join, sent), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);

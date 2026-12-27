@@ -33,7 +33,7 @@ test('#5126 a size message is taken only from the play frame, for its round, as 
 test('#5126 the market frame is the measured fixed height, not 1200 px, and follows a size message', () => {
   assert.doesNotMatch(PAGE, /height: max\(100%, 1200px\)/, 'no fixed 1200 px');
   assert.match(PAGE, /#arena-play-wrap > #arena-play-frame \{ position: static; display: block; width: 100%; height: max\(100%, var\(--arena-market-frame, \d+px\)\); \}/);
-  const pf = PAGE.slice(PAGE.indexOf('const playFrame = (url, hoster, h) => {'), PAGE.indexOf('const gameOfHandoff = (h) =>'));
+  const pf = PAGE.slice(PAGE.indexOf('const playFrame = (url, hoster, h'), PAGE.indexOf('const gameOfHandoff = (h) =>'));
   // the size message sets the frame's own height (at least the screen), only for a framed market (the wrapper), before the way back is read
   assert.match(pf, /const sized = wrap && C\.frameSizeOf\(event, \{ win: f\.contentWindow, origin: hoster, round: h\.round \}\);\s*if \(sized\) \{ f\.style\.height = 'max\(100%, ' \+ sized \+ 'px\)'; return; \}/);
   assert.ok(pf.indexOf('C.frameSizeOf(') < pf.indexOf('C.frameBackOf('), 'size first, then the way back');

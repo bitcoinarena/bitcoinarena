@@ -39,12 +39,16 @@
 // it shows in its own words. Its answer goes back to that one origin.
 //
 // One scope with the rest of the page bundle (tools/bundle.js): every top-level name here starts with handoff/HANDOFF or confirm/CONFIRM.
+import { listingOf } from '../../arena-protocol/src/game-registry.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
 import { hostingOriginOf } from '../../arena-protocol/src/hosting-origin.js';
 import { checkHostingReady } from '../../arena-protocol/src/hosting.js';
+import { startDeadlineOf } from '../../arena-protocol/src/first-mark.js';
+import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { provenKeyAt } from './seat-identity.js';
+import { dayGameOf } from './day-entry.js';
 import { cutSignedResults, splitSignedResult, decodePlayerResult, resultId, RESULTS_FOR_FINAL } from '../../arena-protocol/src/result.js';
 
 export const HANDOFF_VERSION = 1;
@@ -139,7 +143,7 @@ const handoffWithin = (p, ms, why) => { let t; return Promise.race([p, new Promi
  * or { ok: false, why }. Rate-limited per origin and round (HANDOFF_ASKS_PER_MIN); per node key asked for, one at a time and a failure kept
  * HANDOFF_FAIL_KEEP_MS (kanban #4602).
  */
-export async function handoffReadyAt(origin, { round, node, clients = [], verify, fetcher = fetch, ms = HANDOFF_PROBE_MS, nowMs = Date.now() } = {}) {
+export async function handoffReadyAt(origin, { round, node, clients = [], verify, fetcher = fetch, ms = HANDOFF_PROBE_MS, nowMs = Date.now(), again = false } = {}) {
   const o = hostingOriginOf(origin);
   if (!o.origin) return { ok: false, why: `that address cannot host: ${o.why}` };
   const rid = handoffHex(round, 32), key = handoffHex(node, 32);
@@ -153,10 +157,10 @@ export async function handoffReadyAt(origin, { round, node, clients = [], verify
   let s = r.perNode.get(key);
   if (!s) { if (r.perNode.size >= HANDOFF_ASKED_MAX) r.perNode.delete(r.perNode.keys().next().value); s = { failed: null, busy: null }; r.perNode.set(key, s); }
   if (s.busy) return s.busy;
-  if (s.failed && nowMs - s.failed.atMs < HANDOFF_FAIL_KEEP_MS) return { ok: false, why: `${s.failed.why} (asked ${Math.round((nowMs - s.failed.atMs) / 1000)} s ago, not asked again yet)` };
+  if (!again && s.failed && nowMs - s.failed.atMs < HANDOFF_FAIL_KEEP_MS) return { ok: false, why: `${s.failed.why} (asked ${Math.round((nowMs - s.failed.atMs) / 1000)} s ago, not asked again yet)` };
   r.times = r.times.filter((t) => nowMs - t < 60000);
-  if (r.times.length >= HANDOFF_ASKS_PER_MIN) return { ok: false, why: `asked ${r.times.length} times this minute: not asked again yet` };
-  r.times.push(nowMs);
+  if (!again && r.times.length >= HANDOFF_ASKS_PER_MIN) return { ok: false, why: `asked ${r.times.length} times this minute: not asked again yet` };
+  if (!again) r.times.push(nowMs);
   const want = (clients || []).map((c) => handoffHex(c, 32)).filter(Boolean);
   s.busy = (async () => {
     const nonce = handoffNonce();
@@ -175,9 +179,88 @@ export async function handoffReadyAt(origin, { round, node, clients = [], verify
   })();
   try {
     const out = await s.busy;
-    s.failed = out.ok ? null : { atMs: Date.now(), why: out.why };
+    s.failed = out.ok || again ? null : { atMs: Date.now(), why: out.why };
     return out;
   } finally { s.busy = null; }
+}
+
+/** The last moment the first mark of an entry with `joinTick` counts at the seats (ms): the round's start + join tick + start deadline (kanban #6734). */
+export const handoffStartByMs = (contract, joinTick = 0) => Number(contract.startTimeMs) + Number(msForTicks(Number(joinTick || 0) + startDeadlineOf(contract)).ms);
+/** Between two passes over the ranks while an entry waits for a hoster: at most 30 asks a minute of one seat, half of what its door takes.
+ * What these asks heard is not kept: after the wait a seat that is back is asked like one never asked. */
+export const HANDOFF_AGAIN_MS = 2000;
+/**
+ * A HOSTER FOR AN ENTRY THAT IS OUT (kanban #6734): the ranks asked pass after pass (`pick()` as handoffPickHoster answers) until one stands or `untilMs`
+ * is past, where a pass still under way is cut, or `gone()` says that nobody waits for it any more. Its asks are `again`: the kept failure of a seat that is back does not count. The last pick, or none.
+ */
+export async function handoffUntilHosted({ pick, untilMs, gone = () => false, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  let got = { ok: false, why: 'no game node answered in time', passed: [] };
+  while (now() < untilMs && !gone()) {
+    const t0 = now(), late = sleep(untilMs - t0).then(() => null), x = await Promise.race([pick(), late]);
+    if (!x) break;
+    got = x; if (got.ok) return got;
+    await sleep(Math.max(0, Math.min(HANDOFF_AGAIN_MS - (now() - t0), untilMs - now())));
+  }
+  return got;
+}
+
+/** How long a lower rank that stands waits for a higher one still being asked (kanban #5988): the scripts loaded at the tap come from rank 1. */
+export const HANDOFF_RANK_GRACE_MS = 200;
+/**
+ * A HOSTER, THE RANKS ASKED SIDE BY SIDE (kanban #6734, #5988): one after another, seven late ones cost 2 s each. Rank 1 is asked alone for `aloneMs`, then the
+ * others beside it. The best rank that stands wins: a lower one is taken at once when all above it have failed, else after HANDOFF_RANK_GRACE_MS. `pick(skip)` is
+ * handoffPickHoster over all `hosters` with those node keys passed over. Answers as it does.
+ */
+export async function handoffPickAny({ hosters, pick, aloneMs = 0, graceMs = HANDOFF_RANK_GRACE_MS }) {
+  const all = hosters || [], said = new Array(all.length).fill(null);
+  if (!all.length) return { ok: false, why: 'no game node of this round is known', passed: [] };
+  const best = await new Promise((done) => {
+    let grace = null, rest = null, asked = false;
+    const look = () => {
+      const k = said.findIndex((x) => x && x.ok);
+      if (k >= 0 && said.slice(0, k).every(Boolean)) { clearTimeout(grace); clearTimeout(rest); done(said[k]); } else if (k >= 0) grace = grace || setTimeout(() => { clearTimeout(rest); done(said.find((x) => x && x.ok)); }, graceMs);
+      else if (said.every(Boolean)) done(null);
+    };
+    const ask = (i) => Promise.resolve().then(() => pick(all.filter((x) => x !== all[i]).map((x) => x.node))).catch((e) => ({ ok: false, why: String((e && e.message) || e), passed: [] })).then((x) => { said[i] = x; if (i === 0 && !x.ok) others(); look(); });
+    const others = () => { if (asked) return; asked = true; clearTimeout(rest); for (let i = 1; i < all.length; i++) ask(i); };
+    ask(0); if (aloneMs > 0) rest = setTimeout(others, aloneMs); else others();
+  });
+  return best || { ok: false, why: said[0].why, passed: said.map((x, i) => (x.passed || []).find((p) => p.node === all[i].node)).filter(Boolean) };
+}
+/** kanban #6734: rank 1 is asked alone this long, then the others beside it; and how long every hoster has the second time, when none gave a word the first. */
+export const HANDOFF_ALONE_MS = 400, HANDOFF_LAST_MS = 5000;
+/**
+ * CAN NO HOSTER TAKE THIS ROUND (kanban #6734)? Asked before the stake: a seat's /hosting/ready is about the round, its draw and its client, never about an
+ * entry. false as soon as one hoster is alive - ready, busy, or any other answer. 'no': each has no address of its own or answers 404 or 409 in the seat's
+ * own words ({ ok: false, why }). 'dead': no word of any kind from any - the same line would have to reach one after the stake. A hoster not reached or late
+ * is never a no on one try: all are asked once more, side by side, with HANDOFF_LAST_MS. An ordinary round costs one request.
+ * Nothing goes into handoffReadyAt's kept answers: a failure kept there would pass over a hoster after the stake.
+ */
+export async function handoffNoneReady({ hosters, round, fetcher = fetch, ms = HANDOFF_PROBE_MS, lastMs = HANDOFF_LAST_MS, aloneMs = HANDOFF_ALONE_MS }) {
+  if (!hosters || !hosters.length) return false;
+  const at = hosters.filter((h) => h.origin);
+  const ask = (h, wait) => handoffWithin((async () => {
+    const r = await fetcher(`${h.origin}/hosting/ready?round=${round}&nonce=${handoffNonce()}`, { signal: AbortSignal.timeout(wait), cache: 'no-store' });
+    if (r.status !== 404 && r.status !== 409) return 'alive';
+    const said = await r.text(); let j = null; try { j = JSON.parse(said); } catch { /* not the seat's own no */ }
+    return j && j.ok === false && typeof j.why === 'string' ? 'no' : 'alive';
+  })(), wait, 'late').catch(() => 'dead');
+  const pause = (t) => new Promise((go) => setTimeout(go, t));
+  let over = false, alive; const living = new Promise((done) => { alive = () => { over = true; done(false); }; });
+  const one = (h, wait) => ask(h, wait).then((x) => { if (x === 'alive') alive(); return x; });
+  const none = (async () => {
+    if (!at.length) return 'no';
+    // the first asks are not cut when the second go out: on a full line their late answer is the living word
+    const a = one(at[0], ms + lastMs);
+    await Promise.race([a, pause(aloneMs)]);
+    if (over) return false;
+    const firsts = [a, ...at.slice(1).map((h) => one(h, ms + lastMs))], said = await Promise.race([living, Promise.all(firsts), pause(ms)]);
+    if (over) return false;
+    if (Array.isArray(said) && !said.includes('dead')) return 'no';
+    const all = await Promise.all([...firsts, ...at.map((h) => one(h, lastMs))]);
+    return over ? false : all.includes('no') ? 'no' : 'dead';
+  })();
+  return Promise.race([living, none]);
 }
 
 /**
@@ -452,7 +535,16 @@ export const handoffLeaving = (frontend) => `You are leaving ${frontend} for the
 
 // ------------------------------------------------------------ the page's record of a handoff
 
-const handoffReadAll = (store) => { try { const v = JSON.parse(store.getItem(HANDOFF_STORE_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+// WHAT A BROWSER REFUSES TO KEEP IS KEPT BY THIS PAGE (kanban #6083: storage full or blocked): the round and its session key used to be gone at once, nobody watched the hidden
+// move and a stake that may count was called not entered. Per storage object, only after a refused write, until one is taken again
+const HANDOFF_UNKEPT = new WeakMap(), HANDOFF_NO_STORE = {};
+const handoffListOf = (store, key) => { const m = HANDOFF_UNKEPT.get(store || HANDOFF_NO_STORE); if (m && m.has(key)) return m.get(key); try { const v = JSON.parse(store.getItem(key) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+const handoffListKeep = (store, key, all) => {
+  const at = store || HANDOFF_NO_STORE, m = HANDOFF_UNKEPT.get(at) || new Map();
+  try { if (all.length) store.setItem(key, JSON.stringify(all)); else store.removeItem(key); m.delete(key); } catch { m.set(key, all); }
+  HANDOFF_UNKEPT.set(at, m);
+};
+const handoffReadAll = (store) => handoffListOf(store, HANDOFF_STORE_KEY);
 
 /**
  * Keep the record of a handoff: { round, game, entry (null while looking), session (the entry's session PUBLIC key, 64 hex - a stake request
@@ -470,7 +562,7 @@ export function handoffRemember(store, rec) {
   if (extra.length) throw new Error(`a handoff record keeps no ${extra.join(', ')}`);
   const all = handoffReadAll(store).filter((r) => r && r.round !== round);
   all.push({ ...rec, round });
-  try { store.setItem(HANDOFF_STORE_KEY, JSON.stringify(all.slice(-HANDOFF_KEEP))); } catch { /* the page's storage is full or gone */ }
+  handoffListKeep(store, HANDOFF_STORE_KEY, all.slice(-HANDOFF_KEEP));
   return rec;
 }
 
@@ -478,10 +570,12 @@ export function handoffRemember(store, rec) {
  * A ROUND TO GO ON WITH IN A TAB THAT KEPT NOTHING (ruling 12096 (2): a crashed tab, a second tab, another device of the same browser's
  * records): the newest record this page sent the player somewhere for, whose round is not over and which he did not come back from. Or null.
  */
-export function handoffRecordToResume(store, { nowMs = Date.now() } = {}) {
+export function handoffRecordToResume(store, opts = {}) { return handoffRecordsToResume(store, opts)[0] || null; }
+/** All of them, the newest first (kanban #6550: two rounds under way at once). */
+export function handoffRecordsToResume(store, { nowMs = Date.now() } = {}) {
   const live = handoffReadAll(store).filter((r) => r && handoffHex(r.round, 32) && !r.returned && Array.isArray(r.sent) && r.sent.length
     && Array.isArray(r.hosters) && r.hosters.length && Number(nowMs) <= Number(r.expires));
-  return live.sort((a, b) => Math.max(...b.sent.map((x) => Number(x.atMs) || 0)) - Math.max(...a.sent.map((x) => Number(x.atMs) || 0)))[0] || null;
+  return live.sort((a, b) => Math.max(...b.sent.map((x) => Number(x.atMs) || 0)) - Math.max(...a.sent.map((x) => Number(x.atMs) || 0)));
 }
 
 /** The record of a round's handoff, or null. */
@@ -491,8 +585,8 @@ export const handoffRecordOf = (store, round) => handoffReadAll(store).find((r) 
 
 /** Where the tab keeps the handoff it navigated with (sessionStorage: this tab's only; gone with the tab). */
 export const HANDOFF_PENDING_KEY = 'arena.handoff.pending.v1';
-const handoffPendingRead = (tab) => { try { const v = JSON.parse((tab && tab.getItem(HANDOFF_PENDING_KEY)) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
-const handoffPendingWrite = (tab, all) => { try { if (all.length) tab.setItem(HANDOFF_PENDING_KEY, JSON.stringify(all)); else tab.removeItem(HANDOFF_PENDING_KEY); } catch { /* the tab's storage is gone */ } };
+const handoffPendingRead = (tab) => handoffListOf(tab, HANDOFF_PENDING_KEY);
+const handoffPendingWrite = (tab, all) => handoffListKeep(tab, HANDOFF_PENDING_KEY, all);
 
 /**
  * KEPT BEFORE THE NAVIGATION (§25B.5: "the frontend kept, before navigating, that the player is in this round and at which rank"): the handoff
@@ -514,6 +608,8 @@ export function handoffPendingOf(tab, { nowMs = Date.now() } = {}) {
   return live.sort((a, b) => b.atMs - a.atMs)[0] || null;
 }
 
+/** All of them, newest first (kanban #6083: a move may be hidden in each). */
+export const handoffPendingAll = (tab, { nowMs = Date.now() } = {}) => handoffPendingRead(tab).filter((x) => x && handoffCheck(x.handoff).ok && Number(nowMs) <= x.handoff.expires).sort((a, b) => b.atMs - a.atMs);
 /** The player came back from that round (?returned), or it is over: nothing is pending for it. */
 export function handoffPendingDone(tab, round) {
   const r = handoffHex(round, 32);
@@ -828,19 +924,139 @@ export const hostedPlayLabel = (stakeSats) => (Number(stakeSats) > 0 ? `Play for
 // FREE ROUNDS KEEP THEIR ORDER (kanban #5381, n6 preview 2026-12-18 05:52Z, Orange Pill Run free: two day rounds of 12-18 close together, the id
 // tie-break above picked 67066f0d, whose seats hold no level, where the live page took the other): the tie-break by id and the waiting round are
 // for paid kinds only; a free kind's ties keep the listing order and its fallback stays the last listed round of the latest close, as before.
+// `alone` / `full` (kanban #6905): tables where by the seats' signed count exactly one player sits, and those that are full. The soonest of the first goes before any other while it has
+// `aloneLeftMs(row)` left; the second are never picked.
 // `skip`: round ids this page saw fail for their day (a Set, or null) - never picked while another round of the kind is open.
-export function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0, waiting = null, skip = null } = {}) {
+export function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0, waiting = null, skip = null, alone = null, full = null, aloneLeftMs = null } = {}) {
   const paid = Number(stakeSats) > 0;
-  const skipped = (r) => !!(skip && typeof skip.has === 'function' && skip.has(String(r.id)));
+  const skipped = (r) => !!(skip && typeof skip.has === 'function' && skip.has(String(r.id))) || !!(full && full.has(String(r.id)));
   const open = (rows || []).filter((r) => r && !skipped(r) && hostedSats(r) === Number(stakeSats) && Number(r.entryCloseMs) > Number(nowMs) + HOSTED_OPEN_MS)
     .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs) || (paid ? (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0) : 0));
   if (!open.length) return null;
   const fits = (r) => Number(r.entryCloseMs) - Number(nowMs) >= Number(minLeftMs);
   if (!paid) return open.find(fits) || open[open.length - 1];
+  const sat = alone && open.find((r) => alone.has(String(r.id)) && Number(r.entryCloseMs) - Number(nowMs) >= Number(aloneLeftMs ? aloneLeftMs(r) : minLeftMs));
+  if (sat) return sat;
   const met = waiting && typeof waiting.has === 'function' ? open.find((r) => fits(r) && waiting.has(String(r.id))) : null;
   if (met) return met;
   const late = Number(open[open.length - 1].entryCloseMs);
   return open.find(fits) || open.find((r) => Number(r.entryCloseMs) === late);
+}
+
+/**
+ * HOW MUCH OF A PAID ROUND'S ENTRY TIME MUST BE LEFT BEFORE ITS STAKE IS MADE (kanban #6029, live 2026-12-22 00:13:17Z: Play 50 s before the close while
+ * the welcome sats were still merging; the lock took 54 s and every seat refused the entry, 5 s late). hostedPick falls back to the round that closes
+ * last when none has its lead, and the join then took it. Such a tap waits for the next round instead: these rounds come every 90 s and are listed
+ * about 122 s ahead, so the wait is under a minute. 80 s while sats are arriving, 45 s otherwise. 0 for a free round, for a head-to-head round (its
+ * own meeting rule) and for a game whose stake is made inside it.
+ * `loadsAfter`: a version that loads its game after the stake (Next Block before v15) needs that time too: live 2026-12-22 02:05Z a v12 round was joined 22 s
+ * before its start, the game was up 23 s after it, the seats' start door closes at 20 s, and a run played to its end was signed FORFEIT. 75 s, or 95 s while
+ * sats are arriving: a round is that long open for a third of the time at the least, so the wait stays about a minute.
+ * `againMs` (kanban #7557): how long the game's page may read the files once more after the stake (loadRound). The page's close is 17 s after the
+ * last first mark that counts; 10 s for the lock and the way to the node, 8 s for the game to come up and half as long again as the load took stand before that. Never less than above.
+ */
+export function hostedEntryLead({ stakeSats, coming = false, headToHead = false, entersInGame = false, loadsAfter = false, againMs = 0 } = {}) {
+  if (!(Number(stakeSats) > 0) || headToHead || entersInGame) return 0;
+  return Math.max((coming ? 80000 : 45000) + (loadsAfter ? (coming ? 15000 : 30000) : 0), againMs > 0 ? (coming ? 70000 : 35000) + 1.5 * againMs : 0);
+}
+/**
+ * THE MOST TIME ANY ROUND CAN GIVE A STAKE (kanban #7557): its seats take entries from 120 s before its start and the page until 32 s after it, 152 s; 12 s of that go until its certificates
+ * stand and the lobby saw them. A lead over this fits no round, so nobody waits for one: it is said.
+ */
+export const HOSTED_MOST_LEAD_MS = 140000;
+export const HOSTED_SLOW_WORDS = 'Your line is too slow to play this game with a stake: the game would not be loaded in time for any round. Nothing was paid.';
+export const HOSTED_ARRIVING_WORDS = 'Your sats are still arriving - you join as soon as they are in.';
+/**
+ * WHEN THE LOBBY GOES TO THE GAME OF AN ENTRY THAT IS IN (kanban #7557, the owner 2026-12-24: one wait, on one screen), on the seats' clock: 30 s before the start, and never with less than
+ * 50 s to the last moment the first mark counts (handoffStartByMs, 15 s after the start for Next Block; the seats sign FORFEIT 5 s later). The 50 s: 25 s for the game's page on a slow
+ * tablet, the longest load seen; 10 s for two passes over the round's nodes when the first ones are gone (HANDOFF_LAST_MS each); 15 s to spare. Too late costs the stake, too early shows
+ * the game's own waiting panel for some seconds.
+ * `againMs` (loadRound): the game's page reads the files once more, and nobody can tell whether from the browser's store or over the line. So half as long again as the newest read took, and
+ * 25 s for the rest, stand between him and the start as well. Not known how long: at once.
+ */
+export const HOSTED_LEAVE_MS = 30000, HOSTED_LEAVE_NEEDS_MS = 50000;
+export const HOSTED_LEAVE_REST_MS = 25000;
+export const hostedLeaveAtMs = ({ startMs, startByMs, againMs = null }) => (againMs === null || !(Number(againMs) >= 0) ? -Infinity
+  : Math.min(Number(startMs) - HOSTED_LEAVE_MS, Number(startByMs) - HOSTED_LEAVE_NEEDS_MS, againMs > 0 ? Number(startMs) - 1.5 * againMs - HOSTED_LEAVE_REST_MS : Infinity));
+export const HOSTED_STAY_WORDS = 'The game opens by itself shortly before the start.';
+/**
+ * STAYS UNTIL `leaveInMs` HAS PASSED, or leaves sooner: answers why. `here()` false: the screen he waits on is gone. `hidden()`: a tab nobody looks at has its timers slowed or stopped, so it
+ * goes at once (`onChange(f)` calls f when that changes, and answers how to stop it). Two clocks are read and the one further on counts: the device's may be set while he waits, the other
+ * one stands still while some phones sleep.
+ */
+export function hostedStay({ leaveInMs, here = () => true, hidden = () => false, onChange = () => () => {}, now = Date.now, steady = () => performance.now(), every = (f, ms) => setInterval(f, ms), stop = (t) => clearInterval(t) }) {
+  return new Promise((done) => {
+    const d0 = now(), p0 = steady(); let timer = null, off = () => {}, over = false;
+    const look = () => {
+      if (over) return;
+      const why = !(Math.max(Math.abs(now() - d0), steady() - p0) < leaveInMs) ? 'time' : hidden() ? 'hidden' : !here() ? 'gone' : null;
+      if (why) { over = true; stop(timer); off(); done(why); }
+    };
+    timer = every(look, 250); off = onChange(look) || off; look(); if (over) { stop(timer); off(); }
+  });
+}
+/**
+ * A market's tile while the tap waits for the next window (kanban #5990: 36 s before a window's end the tile said nothing of how long): the windows follow each other, so the next one opens
+ * when the first of `closes` (ms, the listed windows' ends) comes. In steps of 5 s, as a screen reader says each change. null when no window is listed.
+ */
+export function nextWindowWords(closes, nowMs = Date.now()) {
+  const ends = (closes || []).map(Number).filter((t) => t > nowMs); if (!ends.length) return null;
+  const s = Math.ceil((Math.min(...ends) - nowMs) / 5000) * 5; if (s > 60) return 'The next window is opening. It starts by itself.';   // the listed one has time: its seats are not all heard yet
+  return `This window closes in ${s} s, too soon for an order. The next one starts by itself after that.`;
+}
+/**
+ * HOW MUCH OF A HEAD-TO-HEAD TABLE'S TIME MUST BE LEFT TO SIT DOWN AT ONE ALREADY CHOSEN, OR WHERE SOMEBODY WAITS (kanban #6905): MEET_LEFT_MS with the stake ready in a federation the table
+ * takes, else the 120 s of any tap. Measured in the play tests to 2026-12-23, from the tap to the open game: 28 to 44 s at 500 KB/s, up to 68 s at 300 KB/s; from the move to the lock 2 s
+ * (5 at most). With some 10 s to choose and the lock's own lead that is 85 s.
+ */
+export const MEET_LEFT_MS = 90000, TABLE_LEFT_MS = 120000;
+export const HOSTED_MOVED_WORDS = 'The table you tapped closes too soon now, so you join the next one.', HOSTED_GONE_WORDS = 'The table you tapped is not open any more, so you join another one.';
+export function stakeReadyAt(contract, bal) {
+  try {
+    const fed = Array.from(contract.federationId, (b) => b.toString(16).padStart(2, '0')).join(''), stake = BigInt(contract.stakeMsat);
+    const free = ((bal && bal.parts) || []).filter((p) => p && String(p.federation).toLowerCase() === fed)
+      .reduce((s, p) => s + BigInt(Math.max(0, Math.floor(Number(p.sats || 0) - Number(p.merging || 0) - Number(p.arriving || 0) - Number(p.moving || 0)))) * 1000n, 0n);
+    return free >= stake + stake / 20n;
+  } catch { return false; }
+}
+export const meetLeftMs = (row, bal) => (stakeReadyAt((row && (row.contract || (row.raw && row.raw.contract))) || null, bal) ? MEET_LEFT_MS : TABLE_LEFT_MS);
+export const HOSTED_LATE_WORDS = 'The round that is open now closes too soon for your stake - you join the next one by yourself.';
+
+/**
+ * WHETHER A VERSION'S ROUNDS ARE OFFERED FOR A STAKE (kanban #6051, live 2026-12-21: Next Block v14's grid was drawn from a census where 6 nodes named
+ * v14, one short of listed (game-listing.js). The tile offered v14 over the listed v12, moved the stake's e-cash and only then refused the entry "not
+ * listed by the census" - for every player). A version the newest checked census does not list is not offered, so the family's newest listed one is.
+ * No census checked yet: offered as before, the entry's own check (gameIsKnownGood) still stands.
+ */
+export function versionTakesStake(gameId, listing = listingOf(gameId)) { return !!(listing && (listing.listed === true || listing.noCensus === true)); }
+/**
+ * THE SAME FOR ONE ROUND, BY ITS OWN CENSUS (kanban #6029, live 2026-12-22 07:36Z: Next Block v12 and v15 ran side by side; v15's rounds stand on a census where 13 nodes
+ * name it, the v12 rounds beside them on an older one where nobody does. The page had verified an older one, so v15 was offered to nobody who had - and as it
+ * verifies the census of a round it plays, it never would have been). `entries` the round's own verified census the seats seated it on (committee.js seatedCensusFor), which decides; none: the newest one this page checked, as above.
+ */
+export function roundTakesStake(contract, entries = null) {
+  const id = contract && contract.gameId instanceof Uint8Array ? toHex(contract.gameId) : String((contract && contract.gameId) || '');
+  return Array.isArray(entries) ? listingOf(id, { entries }).listed === true : versionTakesStake(id);
+}
+/**
+ * AN OLDER VERSION THAN THE TILE'S IS PLAYED FOR A STAKE only when a checked census lists it (kanban #6050, devnet 2026-12-22 11:25Z: 13 s after the page opened, no census
+ * checked yet, the Next Block v16 tile staked 100 sat in a v12 round that no node named any more, and the seats refused the session). No census checked: not yet.
+ */
+export function olderTakesStake(contract, entries = null, listing = null) {
+  if (Array.isArray(entries)) return roundTakesStake(contract, entries);
+  const l = listing || listingOf(contract && contract.gameId instanceof Uint8Array ? toHex(contract.gameId) : String((contract && contract.gameId) || ''));
+  return !!l && l.listed === true;
+}
+/**
+ * THE ROUND WHOSE OWN CENSUS IS TO BE VERIFIED NOW, or null: the soonest paid row of the tile's own version, when this page's newest census does not list that version and
+ * the round's own is not verified yet. `asked` a Map census root -> ms of the last try (once a minute); `entriesOf` seatedCensusFor.
+ */
+export function censusToVerify(rows, tileId, { entriesOf, asked, nowMs = Date.now(), everyMs = 60000, takes = versionTakesStake } = {}) {
+  if (takes(tileId)) return null;
+  const mine = (rows || []).filter((r) => r && !r.free && r.contract && r.contract.censusRoot instanceof Uint8Array && toHex(r.contract.gameId) === tileId && Number(r.entryCloseMs) > nowMs && !entriesOf(r.contract))
+    .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs));
+  for (const r of mine) { const root = toHex(r.contract.censusRoot); if (nowMs - (asked.get(root) ?? -Infinity) >= everyMs) { asked.set(root, nowMs); return r; } }
+  return null;
 }
 
 /**
@@ -849,6 +1065,63 @@ export function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0,
  */
 export const hostedNoDay = (why) => /too few of the round's nodes said its day|do not hold the day's level/.test(String(why || ''));
 
+/**
+ * WHAT A TAPPED TILE SHOWS WHILE ITS ROUND IS JOINED (kanban #5989, owner 2026-12-20: progress bars): the steps that are really done, never a guess -
+ * `tapped` a round was picked from the read list, `committee` the round whose committee this page has drawn, `join` the page's join
+ * (ARENA_JOIN). -> { done, of, words }: `done` of `of` steps finished, `words` the step under way.
+ */
+export const TILE_STEPS = Object.freeze(['Finding the open round', 'Checking the round\u2019s nodes', 'Entering the round', 'Opening the game']);
+export function tileSteps({ tapped = null, committee = null, join = null } = {}) {
+  const here = !!(tapped && join && join.round === tapped);
+  const done = !tapped ? 0 : here && join.state === 'hosted' && /^hosted by node/.test(String(join.stage || '')) ? 3 : committee === tapped ? 2 : 1;
+  return { done, of: TILE_STEPS.length, words: TILE_STEPS[done] };
+}
+/** Whether a tap on the game's tile spends nothing by itself: a stake chosen in the game, or a free one. Next Block's stake is paid at the tap. */
+export const tileTapFree = (manifest) => !!(manifest && (Number(manifest.resultType) === 2 || handoffEntersInGame(manifest) || dayGameOf(manifest)));
+/**
+ * A STAKE LOCKED AND THEN NOT ENTERED, IN A PLAYER'S WORDS (kanban #6902, 2026-12-23: the tile read out seven addresses, and a refused move said "Nothing was paid"
+ * with its stake locked): why, and when it comes back - the seats hand a lock that entered nothing back two minutes after the round's entry close (server.js
+ * unenteredGraceMs), and the wallet asks them while a page is open. `locked`: whether this page made a lock for it - that alone decides, however the refusal is worded;
+ * the wording says why, and it answers when the page does not know. null: nothing was locked, and `why` is no seat's refusal. A lock that some of the seats have already
+ * taken for the entry is not theirs to hand back so soon: no time is named then.
+ * `entry` is what is known of the entry under that lock, the one rule for all words about it (ARENA_LOCK_ENTRY): 'no' no seat has it, and only then "not taken" is said and a
+ * time named; 'maybe' not known yet, and that is said; 'in' it stands, and then the refusal is about something else (its game is open in another tab, no node answers): null. (The developers' and the reserves' parts come back too: in the fee lock since
+ * protocol 27, reserves.js giftsInFeeLock.)
+ */
+export function notTakenWords(why, { closeMs = 0, free = false, locked = null, entry = null } = {}) {
+  const s = String(why || ''), some = /did not take this entry's stake lock/.test(s);
+  const refused = some || /^(the seats refused the (pick|entry)|the node refused the entry): |^this round is already full \(its seats hold its players\)/.test(s);
+  if (free) locked = false;
+  if (!refused && locked !== true) return null;
+  if (locked === true && entry === 'in' && !some) return null;
+  if (locked === true && entry !== 'no' && !some) return 'The round’s nodes have not confirmed your entry yet. If they do not take it, your stake comes back to your wallet by itself. Keep Arena open';
+  const said = some ? 'Too few of the round’s nodes have your stake, so your game did not open'
+    : /already full|already seats/i.test(s) ? 'This round is already full: other players were first' : /opens at .*before its window/i.test(s) ? 'This market was not open yet'
+    : /not confirmed before the table closed/i.test(s) ? 'The nodes did not confirm your stake before the table closed'
+    : /expiry has passed/i.test(s) ? 'Your order ran out before the round’s nodes had it' : /entr(y|ies) closed|round is closed|after (it|its entry close)/i.test(s) ? 'The round closed before its nodes had your entry'
+    : 'The round’s nodes did not take your entry';
+  if (locked === false) return said + '. Nothing was staked';
+  if (some) return said + '. If they do not take it, your stake comes back to your wallet by itself. Keep Arena open';
+  const at = Number(closeMs) > 0 ? new Date(Number(closeMs) + 180000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  return said + `. Your stake comes back to your wallet by itself${at ? ` from about ${at} on` : ' a few minutes after the round closes'}. Keep Arena open until then`;
+}
+/**
+ * WHAT THE TILE SAYS (kanban #5988): the game starts from its tile and nothing else is drawn, so every state has its words here. -> { words, done, of, busy, bad };
+ * `busy` the tile waits for nothing but the page, not busy: a tap tries again.
+ */
+export function tileWords({ tapped = null, committee = null, join = null, wait = '', note = '', asked = false, open = true, sinceMs = 0, moved = '' } = {}) {
+  const here = !!(tapped && join && join.round === tapped), step = tileSteps({ tapped, committee, join });
+  if (wait) return { words: wait, done: null, of: 0, busy: true, bad: false };
+  if (here && join.state === 'refused') {
+    if (/played all \d+ attempts/.test(String(join.why || ''))) return { words: 'You played all of today\u2019s attempts. Come back tomorrow for a new round.', done: null, of: 0, busy: false, bad: false };
+    const back = notTakenWords(join.why, { closeMs: join.entryCloseMs, free: join.free === true, locked: typeof join.locked === 'boolean' ? join.locked : null, entry: join.entry || null }); if (back) return { words: `${back}. Tap to play the next round.`, done: null, of: 0, busy: false, bad: true };
+    return { words: `Could not start: ${join.why || 'the round did not take you'}. Tap to try again.`, done: null, of: 0, busy: false, bad: true };
+  }
+  if (here && join.lockWait) return { words: String(join.lockWait), done: step.done, of: step.of, busy: true, bad: false };
+  if (asked && !tapped && note) return { words: /reload this page\.$/.test(note) ? note : `${note}${/[.!?]$/.test(note) ? '' : '.'} Tap to try again.`, done: null, of: 0, busy: false, bad: true };
+  if (!tapped && !open && sinceMs > 5000) return { words: 'No round is open right now. It starts by itself when the next one opens.', done: null, of: 0, busy: true, bad: false };
+  return { words: here && moved ? moved : `${step.words} \u2026`, done: step.done, of: step.of, busy: true, bad: false };
+}
 /**
  * STRAIGHT INTO THE GAME (kanban #5121, the owner: "Beim zweiten sollte er direkt ins Spiel gehen"): a game opened afresh (its tile, not a way back,
  * not a confirmation) whose only kind is free is joined by itself. A stake is joined only by the player's own tap.
@@ -914,13 +1187,14 @@ export function hostedResult({ day = false, run = null, attempt = 0, got = null,
 
 // THE GAME IN THE LOBBY'S TAB (kanban #5121, owner ruling #5128 2026-12-15: "Spiel wird in die Lobby eingebettet"; "Keine neuen Tabs fuer
 // Einsaetze"; the client side kanban #5126, PR #285): the lobby opens the hoster's /play/<round> in a full-size frame of its own tab - only for
-// a client that asks its parent (FRAME_FROM: Rock Paper Scissors from v18, Up or Down from v30); an older one keeps the navigation. The framed
+// a client that speaks to its parent (FRAME_FROM: Rock Paper Scissors from v18, Up or Down from v30, Orange Pill Run from v4, which is entered in
+// the lobby and only goes back by a message); an older one keeps the navigation. The framed
 // client sends its stake or order request (§25B.4, the confirmation window's messages, unchanged) to window.parent at once on the tap - the lobby
 // listens before it frames - and takes the answer only from its parent; it goes back with FRAME_BACK { type, v: 1, round, url }, the url the
 // lobby's own ?returned= address.
 export const FRAME_BACK = 'arena-hosted-back';
 export const FRAME_NEXT = 'window-end';   // kanban #5126: FRAME_BACK's `next` when a framed market's window ended
-export const FRAME_FROM = Object.freeze({ 'rock-paper-scissors': 18, 'btc-updown-15m': 30 });
+export const FRAME_FROM = Object.freeze({ 'rock-paper-scissors': 18, 'btc-updown-15m': 30, 'orange-pill-run': 4 });
 /**
  * Whether this page opens a round of `game` ({ name, version }: the signed manifest's) in its own frame: a client from FRAME_FROM's version on;
  * not when switched off, nor inside the login page's frame (the login page opens the round).
@@ -954,6 +1228,52 @@ export function frameSizeOf(event, { win, origin, round }) {
   if (!d || typeof d !== 'object' || d.type !== FRAME_SIZE || d.v !== 1 || d.round !== round) return null;
   const h = d.h;
   return typeof h === 'number' && Number.isInteger(h) && h >= 1 && h <= FRAME_SIZE_MAX ? h : null;
+}
+// kanban #6074: THE HOSTING SEAT DIES WHILE THE GAME LOADS IN THE LOBBY'S FRAME. Everything of the page comes from that one seat: the frame stayed empty, or
+// showed its proxy's error, for good. A framed client says how far it is - FRAME_UP { type, v: 1, round, state }: `here` its scripts are all in, `broken` one of
+// them is missing, `up` it has read the round - Up or Down from v35 (FRAME_UP_FROM). An older client says nothing; then only the frame's own load is known.
+export const FRAME_UP = 'arena-hosted-up';
+export const FRAME_UP_FROM = Object.freeze({ 'btc-updown-15m': 35 });
+/** Whether a client of `game` ({ name, version }) says how far it is. */
+export const frameSaysUp = (game) => !!game && Object.prototype.hasOwnProperty.call(FRAME_UP_FROM, game.name) && Number(game.version) >= FRAME_UP_FROM[game.name];
+/** What the play frame says of itself: only from `win`, from `origin`, for `round`. -> 'here' | 'broken' | 'up' | null */
+export function frameUpOf(event, { win, origin, round }) {
+  if (!event || event.source !== win || event.origin !== origin) return null;
+  const d = event.data;
+  return d && typeof d === 'object' && d.type === FRAME_UP && d.v === 1 && d.round === round && ['here', 'broken', 'up'].includes(d.state) ? d.state : null;
+}
+/** How long a loading frame's seat may be silent: the game's own files fill a slow line, and a slow seat left is everything loaded again (kanban #6055). */
+export const FRAME_SILENT_MS = 10000;
+/** Whether a seat's own address answers: any answer below 500 within `ms`. A proxy's 502 and a refused connection are said at once, silence after `ms`. */
+export async function seatAnswers(origin, { fetcher = fetch, ms = FRAME_SILENT_MS } = {}) {
+  try { const r = await handoffWithin(Promise.resolve(fetcher(`${origin}/identity?nonce=${handoffNonce()}`, { signal: AbortSignal.timeout(ms), cache: 'no-store' })), ms, 'no answer'); return !!r && r.status < 500; } catch { return false; }
+}
+/**
+ * THE LOBBY'S WATCH OVER A FRAME THAT LOADS (kanban #6074). `alive()` asks its seat every `everyMs`; `again(why)` is called once, and the watch is over: when the
+ * seat missed two asks in a row before the game was up, when the frame's scripts did not all come (`broken`), or when the frame has loaded and its client,
+ * one that says how far it is (`says`), has said nothing for `graceMs` (its page was the proxy's error). `said(state)`, `loaded()` the frame's words; `end()`
+ * when the player did something in it or left: a game that is up is never moved. A client that says nothing is watched until its frame has loaded
+ * and its seat answered once after that; when the seat had missed an ask while the frame loaded, `again('reload')`: what loaded may be its proxy's error page. `isLoaded`: a watch begun again over a frame that has loaded.
+ */
+export function frameWatch({ alive, again, says = false, isLoaded = false, everyMs = 2500, graceMs = 2500, later = (f, ms) => setTimeout(f, ms) }) {
+  let over = false, missed = 0, word = null, away = false;
+  const isLoadedBefore = isLoaded, end = () => { over = true; };
+  const go = (why) => { if (over) return; over = true; again(why); };
+  const look = async () => {
+    if (over) return;
+    const after = isLoaded;
+    let yes = false; try { yes = (await alive()) === true; } catch { yes = false; }
+    if (over) return;
+    missed = yes ? 0 : missed + 1;
+    if (missed >= 2) { go('its game node does not answer'); return; }
+    if (!yes) away = true;
+    if (yes && after && !says) { if (away && !isLoadedBefore) go('reload'); else end(); return; }
+    later(look, everyMs);
+  };
+  later(look, everyMs);
+  return { end,
+    said(state) { if (over) return; word = state; if (state === 'up') end(); else if (state === 'broken') go('a part of the game did not come'); },
+    loaded() { if (over || isLoaded) return; isLoaded = true; if (says) later(() => { if (!word) go('its game node sent no game'); }, graceMs); } };
 }
 /**
  * kanban #5126 (Up or Down v31 framed, live 2026-12-16 10:42Z: "Working …" alone for 59-128 s while the stake moved between federations): what the

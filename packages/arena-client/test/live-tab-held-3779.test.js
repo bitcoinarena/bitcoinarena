@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as PL from '../src/page-lock.js';
-import { readEcashTransfer, ecashTransferMsatInFlight } from '../src/ecash-transfer.js';
+import { readEcashTransfer, ecashTransferMsatInFlight, ecashIsFor } from '../src/ecash-transfer.js';
 import { fromHex } from '../../arena-protocol/src/hash.js';
 import { pageFunction } from './page-script.js';
 import { ArenaText, ArenaBits } from './arena-text.js';
@@ -50,7 +50,7 @@ function tab(L, { phrase, fed, msat, navigator }) {
     ARENA_LOCK_WASM: async () => ({ default: async () => {} }) };
   const sessionStorage = { getItem: (k) => (k === 'arena.player.seed' ? phrase : k === 'arena.tab.id' ? 'tab-' + phrase.slice(0, 4) : null) };
   window.sessionStorage = sessionStorage;
-  const ARENACLIENT = { ...PL, readEcashTransfer, ecashTransferMsatInFlight, fromHex, ledgerFederations: () => [fed], seedRecovers: () => false, issuingMsat: async () => 0n };
+  const ARENACLIENT = { ...PL, readEcashTransfer, ecashTransferMsatInFlight, ecashIsFor, fromHex, ledgerFederations: () => [fed], seedRecovers: () => false, issuingMsat: async () => 0n };
   const make = new Function('window', 'ARENACLIENT', 'sessionStorage', 'walletSeed', 'vault', 'lastBalance', 'console', 'setTimeout', 'navigator',
     `let summing = null;\n${SUM}\nreturn window;`);
   return make(window, ARENACLIENT, sessionStorage, () => new Uint8Array(32), () => L, () => {}, { log() {}, warn() {} }, () => 0, navigator);
@@ -120,11 +120,13 @@ test('#3779: money this tab is actually taking in still reads "merging in" - a c
   assert.equal(bal.merging, 350);
   assert.equal(bal.held || 0, 0, 'nothing is held by a live tab');
   const s = surfaces(bal, { L, phrase: PA });
-  assert.equal(s.header.title, '350 sat of it merging in from your other wallets in this browser');
-  assert.equal(s.barTip, '350 sat of it merging in from your other wallets in this browser');
-  assert.match(s.line, /\(350 sat of it still merging in from your other wallets in this browser\)/);
+  // kanban #6937: the copy made for this tab comes in; the closed tab's wallet waits for the tap
+  assert.equal(bal.waiting, 100); assert.equal(bal.movable, 100); assert.deepEqual(bal.waitingFrom, [PB.slice(0, 8)]);
+  assert.equal(s.header.title, '250 sat of it merging in from your other wallets in this browser; 100 sat of it in another wallet kept in this browser');
+  assert.equal(s.barTip, '250 sat of it merging in from your other wallets in this browser\n100 sat of it in another wallet kept in this browser');
+  assert.match(s.line, /\(250 sat of it still merging in from your other wallets in this browser; 100 sat of it in another wallet kept in this browser\)/);
   assert.doesNotMatch(s.header.title + s.barTip + s.line, /held in this browser's other tab/);
-  assert.equal(s.others.mergingSats, 350);
+  assert.equal(s.others.mergingSats, 250);
 });
 
 test('#3779: one live tab and one closed tab - the live tab\'s money is held there, the closed tab\'s merging in, the total all of it', async () => {
@@ -139,9 +141,9 @@ test('#3779: one live tab and one closed tab - the live tab\'s money is held the
   assert.equal(bal.sats, 3140);
   assert.equal(bal.merging, 140);
   const s = surfaces(bal, { L, phrase: PA });
-  assert.equal(s.header.title, '40 sat of it merging in from your other wallets in this browser; 100 sat of it held in this browser\'s other tab');
-  assert.equal(s.barTip, '40 sat of it merging in from your other wallets in this browser\n100 sat of it held in this browser\'s other tab');
-  assert.equal(s.others.mergingSats, 40);
+  assert.equal(s.header.title, '40 sat of it in another wallet kept in this browser; 100 sat of it held in this browser\'s other tab');
+  assert.equal(s.barTip, '40 sat of it in another wallet kept in this browser\n100 sat of it held in this browser\'s other tab');
+  assert.equal(s.others.mergingSats, 0);   // kanban #6937: nothing comes in by itself
   assert.equal(bal.held, 100);
   assert.equal(bal.parts.find((p) => p.federation.startsWith('b18947f0')).held, 100);
 });

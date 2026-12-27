@@ -9,7 +9,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { pocketForNode, handoverWallet, POCKET_ROUNDS_READ } from '../src/verify-pocket.js';
+import * as verifyPocket from '../src/verify-pocket.js';
+const { pocketForNode, handoverWallet, POCKET_ROUNDS_READ, POCKET_ROUNDS_MOST = 64, POCKET_SOON_MS } = verifyPocket;   // POCKET_ROUNDS_MOST: kanban #6065
 import { pocketLobby, pocketPaysRound } from '../src/pocket-lobby.js';
 import { encodeRoundContract, decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -17,8 +18,10 @@ import { POCKET_VERSION } from '../../arena-protocol/src/constants.js';
 import { contractFor } from '../../arena-node/test/window-fixture.js';
 
 const SEATS = ['11', '22', '33', '44', '55'].map((b) => new Uint8Array(32).fill(parseInt(b, 16)));
-const contractAt = (protocolVersion, n = 0) => ({ ...contractFor(SEATS, 600000n + BigInt(n), ['http://x']), protocolVersion, stakeMsat: 100_000n });
-const rowOf = (c) => ({ id: toHex(roundId(c)), bytes: encodeRoundContract(c) });
+// a round that starts in ten minutes, as a seat lists it
+const contractAt = (protocolVersion, n = 0, inMs = 600000) => { const c = { ...contractFor(SEATS, 600000n + BigInt(n), ['http://x']), protocolVersion, stakeMsat: 100_000n }, by = BigInt(Date.now() + inMs + n) - BigInt(c.startTimeMs);
+  for (const k of ['committeeTimeMs', 'startTimeMs']) c[k] = BigInt(c[k]) + by; c.entryCloseMs = c.startTimeMs + 45000n; return c; };
+const rowOf = (c, name) => ({ id: toHex(roundId(c)), bytes: encodeRoundContract(c), ...(name ? { name } : {}) });
 
 /** A node as the login page reads it: GET /rounds lists ids, GET /round?id= answers the contract bytes. */
 function node(rows, { list = null } = {}) {
@@ -26,7 +29,7 @@ function node(rows, { list = null } = {}) {
   const byId = new Map(rows.map((r) => [r.id, r.bytes]));
   return {
     asked,
-    readJson: async (u) => { asked.push(u); return list || { rounds: rows.map((r) => ({ id: r.id })) }; },
+    readJson: async (u) => { asked.push(u); return list || { rounds: rows.map((r) => ({ id: r.id, ...(r.name ? { game: { name: r.name } } : {}) })) }; },
     readBytes: async (u) => { asked.push(u); const id = new URL(u).searchParams.get('id'); return byId.get(id) || null; },
   };
 }
@@ -41,9 +44,9 @@ test('#5412 a node of protocol-41 rounds only: no pocket, the seed is handed ove
   assert.deepEqual(handoverWallet({ on: pf.on, seedHex: 'ab'.repeat(32) }), { seed: 'ab'.repeat(32) });
 });
 
-test('#5412 a node that offers a round of 42: the pocket', async () => {
+test('#5412 a node whose rounds all run 42: the pocket', async () => {
   const r42 = rowOf(contractAt(POCKET_VERSION, 3));
-  const pf = await pocketForNode({ base: 'https://seat.example', ...node([rowOf(contractAt(41, 1)), r42]) });
+  const pf = await pocketForNode({ base: 'https://seat.example', ...node([r42, rowOf(contractAt(POCKET_VERSION, 4))]) });
   assert.equal(pf.on, true);
   assert.equal(pf.round, r42.id);
   assert.equal(pf.protocol, POCKET_VERSION);
@@ -63,11 +66,26 @@ test('#5412 a round counts only by contract bytes that hash to its listed id; no
   assert.equal(notHex.on, false);
 });
 
-test('#5412 at most POCKET_ROUNDS_READ rounds are read', async () => {
-  const rows = Array.from({ length: POCKET_ROUNDS_READ + 4 }, (_, i) => rowOf(contractAt(41, i)));
-  const n = node(rows);
-  await pocketForNode({ base: 'https://seat.example', ...n });
-  assert.equal(n.asked.filter((u) => u.includes('/round?id=')).length, POCKET_ROUNDS_READ);
+test('#5412 #5414 every listed round is read, at most POCKET_ROUNDS_READ at a time', async () => {
+  const rows = Array.from({ length: POCKET_ROUNDS_READ + 4 }, (_, i) => rowOf(contractAt(41, i))), n = node(rows); let now = 0, most = 0;
+  await pocketForNode({ base: 'https://seat.example', ...n, readBytes: async (u) => { now++; most = Math.max(most, now); await new Promise((r) => setTimeout(r, 2)); now--; return n.readBytes(u); } });
+  assert.equal(n.asked.filter((u) => u.includes('/round?id=')).length, rows.length); assert.equal(most, POCKET_ROUNDS_READ);
+});
+
+test('#6065 one 41 round behind the first eight 42 rounds of another game keeps the seed: every listed round is read', async () => {
+  // the lists of 2026-12-23: Next Block and Rock Paper Scissors at 42 come first, Up or Down (41) and Orange Pill Run stand behind them
+  const front = Array.from({ length: POCKET_ROUNDS_READ }, (_, i) => rowOf(contractAt(POCKET_VERSION, i)));
+  const pf = await pocketForNode({ base: 'https://seat.example', ...node([...front, rowOf(contractAt(41, 90), 'btc-updown-15m')]) });
+  assert.equal(pf.on, false);
+  assert.match(pf.why, /protocol 42, 41/);
+  // and three full reads of 42 rounds alone are the pocket
+  const all42 = await pocketForNode({ base: 'https://seat.example', ...node(Array.from({ length: 3 * POCKET_ROUNDS_READ }, (_, i) => rowOf(contractAt(POCKET_VERSION, i)))) });
+  assert.equal(all42.on, true);
+});
+
+test('#6065 a node that lists more rounds than are read keeps the seed', async () => {
+  const n = node(Array.from({ length: POCKET_ROUNDS_MOST + 1 }, (_, i) => rowOf(contractAt(POCKET_VERSION, i))));
+  assert.equal((await pocketForNode({ base: 'https://seat.example', ...n })).on, false);
 });
 
 test('#5412 the lobby\'s pocket does not ask the frame for a round below 42, and says why', async () => {
@@ -103,4 +121,51 @@ test('#5412 the login page gates the hand-over on the node\'s rounds (both the r
   assert.ok(go.indexOf('pocketForNode(') > 0 && go.indexOf('pocketForNode(') < go.indexOf('handoverWallet({ on: pocketOn'), 'decided before the hand-over is made');
   assert.ok(go.includes('...(pocket && pocketOn ? pocket.handover() : {})'), 'no frame fields without the pocket');
   assert.match(src, /wallet: \(pocket\.on && \(await pocketForNode\(/, 'the framed boot too');
+});
+
+test('#5414 every paid game needs a round of the pocket rule soon; an older line beside it, or a free round, does not keep the pocket off', async () => {
+  const at = Date.now(), c = (v, n, o = {}) => ({ ...contractAt(v, n), ...o }), ask = (rows, x = {}) => pocketForNode({ base: 'https://seat.example', nowMs: at, ...node(rows), ...x });
+  const nb = rowOf(c(POCKET_VERSION, 1), 'nextblock'), old = rowOf(c(41, 2), 'btc-updown-15m'), fresh = rowOf(c(POCKET_VERSION, 3), 'btc-updown-15m'), free = rowOf(c(40, 4, { stakeMsat: 0n }), 'orange-pill-run');
+  assert.equal((await ask([nb, old])).on, false, 'Up or Down could not be paid');
+  assert.equal((await ask([nb, old, fresh])).on, true, 'its new line stands beside the day grid of the old one');
+  assert.equal((await ask([nb, old, fresh, free])).on, true, 'a free round needs no pocket'); assert.equal((await ask([free])).on, false);
+  // tomorrow's grid is not today's: a player would find no round of the game for hours
+  assert.equal((await ask([nb, old, rowOf(contractAt(POCKET_VERSION, 5, POCKET_SOON_MS + 60000), 'btc-updown-15m')])).on, false);
+  // nor is a round that is over (its entry closed more than two minutes ago)
+  assert.equal((await ask([nb, old, rowOf(contractAt(POCKET_VERSION, 6, -240000), 'btc-updown-15m')])).on, false);
+  // a read that fails once is asked again and does not hand the seed over
+  const n1 = node([nb, fresh]), tried = new Map(); assert.equal((await pocketForNode({ base: 'https://seat.example', nowMs: at, ...n1, readBytes: async (u) => { const k = (tried.get(u) || 0) + 1; tried.set(u, k); if (k === 1) throw new Error('8 s over'); return n1.readBytes(u); } })).on, true);
+  // one round that does not read keeps the seed
+  assert.equal((await ask([nb], { readJson: async () => ({ rounds: [{ id: nb.id, game: { name: 'nextblock' } }, { id: 'ab'.repeat(32), game: { name: 'btc-updown-15m' } }] }) })).on, false);
+});
+
+test('#5414 a listed round counts until its entry closes, not until it starts, and two minutes more for a clock that is fast; over, it does not', async () => {
+  const day = Date.parse('2026-12-22T00:00:00Z'), hms = (t) => { const [h, m, s] = t.split(':').map(Number); return day + ((h * 60 + m) * 60 + s) * 1000; };
+  const at = (start, openS, name, o = {}) => rowOf({ ...contractAt(POCKET_VERSION, 1), stakeMsat: 100_000n, committeeTimeMs: BigInt(hms(start) - 3600000), startTimeMs: BigInt(hms(start)), entryCloseMs: BigInt(hms(start) + openS * 1000), ...o }, name);
+  const on = async (now, ...rows) => (await pocketForNode({ base: 'https://seat.example', nowMs: hms(now), ...node(rows) })).on;
+  const nb = at('22:21:00', 45, 'nextblock');
+  assert.equal(await on('22:21:40', nb), true, 'as one seat listed it'); assert.equal(await on('22:21:40', at('22:22:30', 45, 'nextblock')), true, 'as another did at that moment');
+  assert.equal(await on('22:23:10', nb), true, 'the same moment on a device whose clock is 90 s fast'); assert.equal(await on('22:23:44', nb), true); assert.equal(await on('22:23:45', nb), false);
+  assert.equal(await on('22:24:45', nb), false, 'closed three minutes ago, and still listed');
+  // each game by itself: an open round of one says nothing of another
+  assert.equal(await on('22:21:40', nb, at('22:18:00', 80, 'rock-paper-scissors')), false); assert.equal(await on('22:21:40', nb, at('22:21:00', 80, 'rock-paper-scissors')), true);
+  // a game entered up to its start, and one of an older protocol whose entry is open
+  assert.equal(await on('22:29:59', at('22:30:00', 0, 'btc-updown-15m')), true); assert.equal(await on('22:32:00', at('22:30:00', 0, 'btc-updown-15m')), false); assert.equal(await on('22:21:40', at('22:21:00', 45, 'nextblock', { protocolVersion: 41 })), false);
+});
+test('#5414 the lobby with a pocket does not offer a paid round of an older protocol; a free one, and any round without a pocket, as before', () => {
+  const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'), i = page.indexOf('      window.ARENA_ROW_ALLOWED = (r) => {');
+  const w = { ARENA_POCKET: {}, ARENA_DENIED_GAMES: new Set() }; new Function('window', 'ARENACLIENT', page.slice(i, page.indexOf('has(id); };', i) + 11))(w, { toHex, roundPays: (c) => BigInt(c.stakeMsat) > 0n });
+  const row = (v, stakeMsat) => ({ contract: { gameId: new Uint8Array(32), protocolVersion: v, stakeMsat } });
+  assert.equal(w.ARENA_ROW_ALLOWED(row(41, 100000n)), false); assert.equal(w.ARENA_ROW_ALLOWED(row(42, 100000n)), true); assert.equal(w.ARENA_ROW_ALLOWED(row(40, 0n)), true);
+  w.ARENA_POCKET = null; assert.equal(w.ARENA_ROW_ALLOWED(row(41, 100000n)), true);
+});
+
+test('#6026 a node that lists today\'s 41 rounds beside the next day\'s 42 grid keeps the seed: no pocket', async () => {
+  const pf = await pocketForNode({ base: 'https://seat.example', ...node([rowOf(contractAt(41, 1), 'btc-updown-15m'), rowOf(contractAt(POCKET_VERSION, 3), 'nextblock')]) });
+  assert.equal(pf.on, false, 'a pocket tab could pay none of the 41 rounds');
+  assert.match(pf.why, /protocol 41, 42/);
+  // one round that does not read also keeps the seed
+  const r42 = rowOf(contractAt(POCKET_VERSION, 5));
+  const half = await pocketForNode({ base: 'https://seat.example', ...node([r42], { list: { rounds: [{ id: r42.id }, { id: 'ab'.repeat(32) }] } }) });
+  assert.equal(half.on, false);
 });

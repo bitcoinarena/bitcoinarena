@@ -105,8 +105,8 @@ test('#5121b no result card for a day run nor on a later lobby load; a day game 
   const back = TEXT.slice(TEXT.indexOf('      const returned = async (rid) => {'), TEXT.indexOf('      // THE CONFIRMATION PAGE (§25B.4)'));
   assert.match(back, /const firstBack = !!\(rec && !rec\.returned\);/);
   assert.doesNotMatch(back, /show\(\{ title:/, 'kanban #5121b: no card at all');
-  assert.match(TEXT, /const quietDay = \(!!\(ARENACLIENT\.dayGameOf && game\.manifest && ARENACLIENT\.dayGameOf\(game\.manifest\)\)/);
-  assert.match(TEXT, /t\.classList\.add\('arena-tile-busy'\)/);
+  assert.match(TEXT, /const quietDay = !!\(game\.manifest && Number\(game\.manifest\.requiredProtocolVersion \|\| 0\) >= 40\)/);   // kanban #5988: every game now, a day game with them
+  assert.match(TEXT, /t\.classList\.toggle\('arena-tile-busy', busy\)/);
   const lobby = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
   assert.match(lobby, /if \(!quiet\) drawPage\(\);/);
   const handoff = TEXT.slice(TEXT.indexOf('window.ARENA_HANDOFF = async (o) => {'), TEXT.indexOf('const text = C.handoffNotice('));
@@ -117,13 +117,13 @@ test('#5121b no result card for a day run nor on a later lobby load; a day game 
 test('#5121b no free rounds offered but a day game\'s', () => {
   const lobby = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
   assert.match(lobby, /const freeOffered = !!\(ARENACLIENT\.dayGameOf && game\.manifest && ARENACLIENT\.dayGameOf\(game\.manifest\)\);/);
-  assert.match(lobby, /&& \(freeOffered \|\| !r\.free\)\);/);
+  assert.match(lobby, /&& \(freeOffered \|\| !r\.free\)/);
 });
 
 test('#5121b a market (Up or Down) goes straight into its window from the tile, with no fixed-stake card', () => {
-  assert.match(TEXT, /\|\| !!\(game\.manifest && Number\(game\.manifest\.resultType\) === 2\)\) && !window\.ARENA_HOSTED_NO_AUTO/);
+  assert.match(TEXT, />= 40\) && !window\.ARENA_HOSTED_NO_AUTO/);   // kanban #5988: a market as every other game
   const lobby = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
-  assert.match(lobby, /if \(market \|\| ARENACLIENT\.hostedAutoJoin\(kinds, \{ fresh: true \}\)\)/);
+  assert.match(lobby, /if \(!autoDone && kinds\.length\) \{ autoDone = true; console\.log\([^\n]*started from its tile, no page/);
   assert.match(lobby, /name\.textContent = market \? 'This window\\u2019s market'/);
 });
 

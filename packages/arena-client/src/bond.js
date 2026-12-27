@@ -78,6 +78,7 @@ export function provenBond({ chain, transaction, branch, position }) {
  */
 export async function askForBond(providers, { chain, ask, timeoutMs = 10000 } = {}) {
   const refused = [];
+  let clear = true;   // kanban #6656: every provider said no - none was late, broken or not reached
   for (let at = 0; at < (providers || []).length; at++) {
     let timer;
     try {
@@ -98,6 +99,7 @@ export async function askForBond(providers, { chain, ask, timeoutMs = 10000 } = 
       if (seen.ok) return { ...seen, update: offer.update || null, reaffirm: offer.reaffirm || null, from: at, refused };
       refused.push(`provider ${at}: ${seen.why}`);
     } catch (e) {
+      if (!e || e.clear !== true) clear = false;
       refused.push(`provider ${at}: ${e.message}`);
     } finally { clearTimeout(timer); }
   }
@@ -107,5 +109,6 @@ export async function askForBond(providers, { chain, ask, timeoutMs = 10000 } = 
       ? 'no provider proved that bond into the chain'
       : 'no providers to ask for the bond',
     refused,
+    clear: clear && refused.length > 0,
   };
 }
