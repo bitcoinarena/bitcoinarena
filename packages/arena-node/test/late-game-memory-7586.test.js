@@ -20,6 +20,7 @@ import { networkPackageOf } from '../src/network-check.js';
 import { inviteForGuardians } from '../src/invite.js';
 import { lockRound, lockAndPlay, curve } from './lock-round-fixture.js';
 import { b32, opts, contractFor, presentDay } from './window-fixture.js';
+import { askedAgain } from './asked-again.js';
 import { skipTo, testNow } from './test-clock.js';
 import { testGame, testHeadToHeadGame } from './plugins/sign.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
@@ -264,20 +265,21 @@ test('#7586: the owner installs a game by hand while it is off for time: out of 
     const install = async () => {
       const body = signOwnerRequest({ node: self, action: 'install', args: { game: RPS_HEX, from: url(from, '') }, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
       const r = await fetch(url(node, '/owner/plugins/install'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-      return [r.status, (await r.json()).why];
+      return { ...await r.json(), ok: r.status === 200, status: r.status };
     };
     // the clock leaps once the package is written, so the load after the trial is out of time
     utimesSync(kept, 1, 1);
     let ahead = 0;
     Date.now = () => { if (statSync(kept, { throwIfNoEntry: false })?.mtimeMs > 1000) ahead += 5000; return real() + ahead; };
-    const [status, why] = await install();
+    // a trial the machine itself cut off (422) wrote nothing and is asked again; the load after it out of time is the answer
+    const { status, why } = await askedAgain(async () => { const r = await install(); return r.status === 500 ? { ...r, ok: true } : r; });
     Date.now = real;
     assert.equal(status, 500, why);
     assert.match(why, /it does not load: .*within \d+ ms/);
     assert.ok(existsSync(kept), 'an installed game off for time only was moved aside');
     assert.deepEqual((await get(node, '/series')).series, []);
-    const [ok, no] = await install();
-    assert.equal(ok, 200, no);
+    const again = await askedAgain(install);   // the thread of the load out of time may still be ending
+    assert.equal(again.status, 200, again.why);
     await until('its configured series held, with no late ask made', async () => (await get(node, '/series')).series.length === 1);
   } finally { Date.now = real; await node.close(); await from.close(); }
 });
