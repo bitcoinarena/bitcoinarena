@@ -18,6 +18,19 @@ export const SERIES_HORIZON_MS = SERIES_WRITE_AHEAD_MS;       // 72 h on every n
 // A GRID'S ROUNDS ARE WRITTEN 3 h AHEAD, not 72 h (2026-10-12: a grid now runs 24 h - 21,600 rounds of 8 s
 // across its two tables; a seat opens and assigns them as the clock reaches them, not all at once)
 export const GRID_HORIZON_MS = 3n * 3600n * 1000n;
+/** What two seats' clocks may differ by at gridAheadRefusal's door. */
+export const GRID_CLOCK_TOLERANCE_MS = 10n * 60n * 1000n;
+
+/**
+ * WHY A GRID'S ROUND IS NOT TAKEN YET (kanban #7411, spec ruling 21316), or null. A seat opens a grid's rounds GRID_HORIZON_MS before they start, and
+ * takes them from another node no earlier. Taken like any other once it is inside the horizon. `template` the held series' (a series that is no grid is written 72 h ahead, and is not asked).
+ */
+export function gridAheadRefusal(contract, template, nowMs) {
+  if (!contract || !template || !isGridSeries(template)) return null;
+  const most = GRID_HORIZON_MS + GRID_CLOCK_TOLERANCE_MS;
+  if (contract.startTimeMs <= BigInt(Math.floor(Number(nowMs))) + most) return null;
+  return `that round starts at ${new Date(Number(contract.startTimeMs)).toISOString()}, further ahead than the ${Number(GRID_HORIZON_MS) / 3600000} h this seat opens a grid's rounds: ask again then`;
+}
 
 /**
  * One series' writer over a Round store. `write(nowMs)` opens every round of the series starting in

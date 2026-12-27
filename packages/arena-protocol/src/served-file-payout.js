@@ -9,11 +9,19 @@
 // Every spend opens with OP_RETURN 'ARN' 0x02 (PAYOUT) || the slash's proof id, so anyone reads which slash it pays.
 import { taggedHash, toHex, fromHex } from './hash.js';
 import { tapLeafHash, tapTweak, HOLD_INTERNAL_KEY, TAPLEAF_VERSION } from './bond-script.js';
-import { tapSighash } from './bond-spend.js';
+import { compactSize, tapSighash } from './bond-spend.js';
 import { Writer } from './encode.js';
 
 export const PAYOUT_MARK = Object.freeze([0x41, 0x52, 0x4e, 0x02]);
 export const PAYOUT_DUST_SATS = 330n;
+/**
+ * WHAT A PAYOUT MAY COST THE CLAIMANTS (spec ruling 21325, kanban #7706). Its rate is the slash start's own, read off the chain, so every holder has it alike,
+ * and never above PAYOUT_RATE_MOST sat/vB: whoever files the start cannot hand the escrow to the miners. A batch whose fee is over a tenth of what it pays
+ * is not sent; its claims wait for others, at the latest until the closing.
+ */
+export const PAYOUT_RATE_MOST = 100n;
+export const payoutRate = (startRate) => (startRate > PAYOUT_RATE_MOST ? PAYOUT_RATE_MOST : startRate);
+export const payoutTooDear = ({ feeSats, paidSats }) => feeSats * 10n > paidSats;
 export const RESERVES_TAG = 'ARENA/v1/SlashReserves';
 const is32Payout = (b) => b instanceof Uint8Array && b.length === 32;   // kanban #5392: its own name - the client bundle joins modules and contracts.js has an is32 at the top level
 /**
@@ -50,36 +58,54 @@ export function reservesOutput({ censusKey }, curve) {
   return leafOutput(Uint8Array.from([0x20, ...taggedHash(RESERVES_TAG, new Uint8Array(0)), 0x75, 0x20, ...censusKey, 0xac]), curve);
 }
 
+/** The bytes of an output: its value, its script's length and the script (every script here is under 253 bytes). */
+const payoutOutBytes = (scriptBytes) => 8 + 1 + scriptBytes;
+/**
+ * THE SIZE OF A PAYOUT SPEND in vB, before it is built (kanban #7706): its input, its mark, `payees` outputs whose scripts take `scriptBytes` together, and
+ * the output of the rest, counted also where nothing is left for it. `witness` its stack as it will be signed. So every holder knows the fee of a list while
+ * it cuts it: this size at the slash start's own fee rate, which is read off the chain (slash-release.js startFeeRate).
+ */
+export function payoutVsize({ payees, scriptBytes, witness }) {
+  const base = 4 + 1 + 41 + compactSize(payees + 2).length + payoutOutBytes(38) + 9 * payees + scriptBytes + payoutOutBytes(34) + 4;
+  const signed = 2 + compactSize(witness.length).length + witness.reduce((n, item) => n + compactSize(item.length).length + item.length, 0);
+  return Math.ceil((4 * base + signed) / 4);
+}
+
 /**
  * THE SPEND, as every holder builds it. `escrow` { txid (internal order), vout, value (sats), leafHash, sequence (the CSV its leaf waits, 0 for
- * none), script }; `due` [{ ticket, payTo (hex), msat }]; `reservesMsat` null while the window is open; `change`/`reserves` outputs; `feeSats`.
+ * none), script }; `due` [{ ticket, payTo (hex), msat }]; `reservesMsat` null while the window is open; `change`/`reserves` outputs; `feeSats` the fee, or what it is
+ * for the outputs paid: ({ payees, scriptBytes }) -> sats. `leastRest` what a payout escrow must hold to be worth one: less could never be spent again.
  * A due claim under its script's dust floor stays in the escrow (paid with the next); one whose payTo is no standard output is never written
  * (kanban #5392: a claim kept before the door's check cannot freeze the escrow) and is named in `skipped`.
  * -> { ok, tx, prevouts, digest, paid: [ticket ids], skipped: [{ ticket, why }], outputsId } | { ok: false, why }
  */
-export function servedFilePayoutSpend({ escrow, proofId, due, reservesMsat, change, reserves, feeSats }) {
-  if (typeof feeSats !== 'bigint' || feeSats < 0n) return { ok: false, why: 'the fee is BigInt satoshi' };
+export function servedFilePayoutSpend({ escrow, proofId, due, reservesMsat, change, reserves, feeSats: fee, leastRest = PAYOUT_DUST_SATS }) {
+  if (typeof fee !== 'function' && (typeof fee !== 'bigint' || fee < 0n)) return { ok: false, why: 'the fee is BigInt satoshi' };
   const outputs = [{ value: 0n, script: Uint8Array.from([0x6a, 36, ...PAYOUT_MARK, ...(typeof proofId === 'string' ? fromHex(proofId) : proofId)]) }];
-  const paid = [], skipped = [];
-  let out = 0n;
+  const paid = [], skipped = [], ownScripts = [toHex(change.script), toHex(reserves.script)];
+  let out = 0n, scriptBytes = 0;
   for (const d of due) {
     const sats = BigInt(d.msat) / 1000n;
     const floor = payoutDustSats(String(d.payTo));
     if (floor === null) { skipped.push({ ticket: String(d.ticket), why: 'its payTo is no standard output script' }); continue; }
+    // an output of the escrow's own script would be taken for what is left of it, and the money there would stand still
+    if (ownScripts.includes(String(d.payTo).toLowerCase())) { skipped.push({ ticket: String(d.ticket), why: 'its payTo is the escrow\'s own script' }); continue; }
     if (sats < floor) continue;
-    outputs.push({ value: sats, script: fromHex(String(d.payTo)) }); paid.push(String(d.ticket)); out += sats;
+    outputs.push({ value: sats, script: fromHex(String(d.payTo)) }); paid.push(String(d.ticket)); out += sats; scriptBytes += outputs[outputs.length - 1].script.length;
   }
+  const feeSats = typeof fee === 'function' ? fee({ payees: paid.length, scriptBytes }) : fee;
   const rest = escrow.value - out - feeSats;
   if (rest < 0n) return { ok: false, why: `${out} sat and a ${feeSats} sat fee out of an escrow of ${escrow.value}` };
   const closing = reservesMsat !== null && reservesMsat !== undefined;
   if (!paid.length && !closing) return { ok: false, due: false, skipped, why: 'no claim is due' };
-  if (rest >= PAYOUT_DUST_SATS) outputs.push({ value: rest, script: closing ? reserves.script : change.script });
+  const kept = rest >= (closing ? PAYOUT_DUST_SATS : leastRest);
+  if (kept) outputs.push({ value: rest, script: closing ? reserves.script : change.script });
   const tx = { version: 2, locktime: 0, inputs: [{ txid: escrow.txid, vout: escrow.vout, sequence: escrow.sequence || 0xfffffffd }], outputs };
   const prevouts = [{ value: escrow.value, script: escrow.script }];
   const digest = tapSighash({ ...tx, prevouts, inputIndex: 0, leafHash: escrow.leafHash });
   const w = new Writer();
   for (const o of outputs) { w.u64(o.value); w.u16(o.script.length); w.bytes(o.script, o.script.length); }
-  return { ok: true, tx, prevouts, digest, paid, skipped, closing, outputsId: toHex(taggedHash('ARENA/v1/SlashPayoutOutputs', w.finish())) };
+  return { ok: true, tx, prevouts, digest, paid, skipped, closing, changeVout: kept && !closing ? outputs.length - 1 : null, outputsId: toHex(taggedHash('ARENA/v1/SlashPayoutOutputs', w.finish())) };
 }
 
 /**

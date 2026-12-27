@@ -625,7 +625,7 @@ test('kanban #3970: a template day posts every stake as its own table, the shape
 // The grid base is the real one (createGridBase) over a census that lists `listed`.
 const V15 = '15'.repeat(32), V16 = '16'.repeat(32), V17 = '17'.repeat(32), S16 = 0x61, S17 = 0x62;
 const NEXT = dayStartMs(DAY + 1), FIVE = [1, 2, 3, 4, 5].map((n) => `http://s${n}`);
-const markerTx = (item, seriesByte) => txOf([dutyMarkerOutput(DAY, item), seriesPublicationOutput(new Uint8Array(32).fill(seriesByte))]);
+const markerTx = (item, seriesByte, output = dutyMarkerOutput) => txOf([output(DAY, item), seriesPublicationOutput(new Uint8Array(32).fill(seriesByte))]);
 const drawnRow = (id, ms) => ({ game: { id }, startTime: new Date(ms).toISOString(), committee: { drawn: { game: ['k'], settlement: ['k'] } } });
 const unreadRow = (id, ms) => ({ game: { id }, startTime: new Date(ms).toISOString(), committee: { drawn: false, why: 'this node has no chain view for that round, so it cannot say who is bonded' } });
 const comingRows = (id, nowMs, rowOf = drawnRow) => [1, 2, 3].map((i) => Math.max(NEXT, nowMs) + i * 90000).filter((ms) => ms < NEXT + 24 * H && ms - nowMs <= 3 * H).map((ms) => rowOf(id, ms));
@@ -789,7 +789,11 @@ test('#7678 a grid whose series no seat gives the line of is unknown: it waits u
   const nowMs = NEXT - H, undrawn = (id, ms) => ({ ...drawnRow(id, ms), committee: { drawn: false, why: 'no committee' } });
   const drawn = await versionWorld({ nowMs, held, rounds: () => comingRows(V16, nowMs) }).run();
   assert.deepEqual([drawn.built, drawn.day.state], [[], 'drawable']);
-  for (const row of [undrawn, unreadRow]) assert.deepEqual((await versionWorld({ nowMs, held, rounds: () => comingRows(V16, nowMs, row) }).run()).built, [V16]);
+  assert.deepEqual((await versionWorld({ nowMs, held, rounds: () => comingRows(V16, nowMs, undrawn) }).run()).built, [V16]);
+  // seats that list them and still read their chain are asked again for 30 min (#7703), then it is posted
+  assert.deepEqual((await versionWorld({ nowMs, held, rounds: () => comingRows(V16, nowMs, unreadRow) }).run()).built, []);
+  const late = await firstEmergency((t) => ({ held, rounds: () => comingRows(V16, t, unreadRow) }), nowMs);
+  assert.deepEqual([late.at, late.game], ['23:30', '16']);
   // beside a primary that is read there is no wait: this node's own, dead
   const dir = mkdtempSync(join(tmpdir(), 'duty-'));
   keptPosting(dir, { slot: DAY, txid: 'c1'.repeat(32), gameId: V16, version: 16, committeeMs: NEXT - 12 * H, firstStartMs: NEXT });
@@ -973,4 +977,63 @@ test('#7678 a named upgrade day gets one grid of the newest version, also when i
       const more = (await done.run()).built; if (more.length) wrong.push(`a block every ${blockMs / MIN} min, ${hhmm(nowMs)}, ${name}, the newest drawn too: ${more.length} posted`); }
   }
   assert.deepEqual(wrong, []);
+});
+
+// ---- kanban #7703 (third critic of #7621): one version a day, nothing paid twice after a replaced block, a stuck posting stops nobody
+const OWN17 = markerTx('nextblock-day', S17), dayPosts = (w) => w.did.published.filter((p) => p.marker.slot === DAY).map((p) => p.marker.kind + toHex(p.kind.fields.gameId).slice(0, 2));
+const backupOf = async (o, more = {}) => { const w = versionWorld({ nowMs: T0 + 4.5 * H, local: [ORDER[1]], ...o }); Object.assign(w.opts, { role: 'backup' }, more); const st = await createDayDuty(w.opts).look(); return { posts: dayPosts(w), why: st.error && st.error.why }; };
+
+test('#7703 the day\'s backup grid is of the day\'s version when a newer one was listed after its primary, above it only when that one is no longer listed', async () => {
+  const grids = [[OWN16, T0 + 20 * MIN]];
+  assert.deepEqual((await backupOf({ grids })).posts, ['B16']);
+  assert.deepEqual((await backupOf({ grids: [[OWN17, T0 + 20 * MIN]] })).posts, ['B17']);
+  assert.deepEqual((await backupOf({ grids, listed: [V17] })).posts, ['B17'], 'the census lists the day\'s own version no longer');
+  assert.deepEqual((await backupOf({ grids: [] })).posts, ['B17'], 'nothing is out: the newest');
+  assert.deepEqual((await backupOf({ grids }, { upgradeDay: [{ ok: true, name: 'nextblock', dayStartMs: NEXT }] })).posts, ['B17'], 'an upgrade day the operator names');
+  // a primary whose version cannot be read: no backup of a guessed version
+  const unread = await backupOf({ grids, held: {} });
+  assert.deepEqual(unread.posts, []);
+  assert.match(unread.why, /whose version is not known here/);
+});
+
+test('#7703 the day\'s primary, posted after its backup, takes the backup\'s version', async () => {
+  const w = versionWorld({ nowMs: T0 + 5.5 * H, grids: [[markerTx('nextblock-day', S16, backupMarkerOutput), T0 + 4 * H]] }), info = w.opts.seriesInfoOf, call = w.opts.chainCall;
+  w.opts.chainCall = async (m, p) => (m === 'getblockhash' ? w.hash : call(m, p));   // the census block of what it posts stays in the chain
+  w.opts.seriesInfoOf = async (id) => ({ ...await info(id), creator: toHex(ORDER[1]) });   // the backup is another node's than the primary's
+  await createDayDuty(w.opts).look();
+  assert.deepEqual(dayPosts(w), ['D16']);
+});
+
+test('#7703 a running day, every seat reading its chain again after a replaced block: no second grid, whatever the block rate', async () => {
+  const got = {};
+  for (const blockMs of [10 * MIN, 5 * MIN, 2 * MIN]) for (const [n, row] of [['view pending', unreadRow], ['drawn', drawnRow]]) for (const kept of [false, true]) {
+    const nowMs = NEXT + 6 * H, dir = mkdtempSync(join(tmpdir(), 'duty-'));
+    if (kept) keptPosting(dir, { slot: DAY, txid: OWN16.txid, series: [toHex(new Uint8Array(32).fill(S16))], gameId: V16, version: 16, committeeMs: NEXT - 12 * H, firstStartMs: NEXT, postedAtMs: T0 + H });
+    const w = versionWorld({ nowMs, blockMs, dir, grids: [[OWN16, T0 + 20 * MIN]], rounds: () => comingRows(V16, nowMs, row) });
+    w.opts.walletRpc = async () => ({ confirmations: 100 });
+    const r = await w.run();
+    if (r.built.length) got[`${blockMs / MIN} min, ${n}, ${kept ? 'own' : 'marker'}`] = `${r.built.map((x) => x.slice(0, 2))} ${r.day.emergency.why}`;
+  }
+  assert.deepEqual(got, {});
+});
+
+test('#7703 another node\'s emergency grid in the mempool holds the others back until its beacon came without it, and no longer', async () => {
+  const tx = markerTx('nextblock-day-emergency', S16);
+  const posts = async (committeeTimeMs) => {
+    const nowMs = NEXT + 8 * H, w = versionWorld({ nowMs, grids: [], rounds: () => [] }), call = w.opts.chainCall, info = w.opts.seriesInfoOf;
+    if (committeeTimeMs) w.opts.chainCall = async (m, p) => (m === 'getrawmempool' ? [tx.txid] : m === 'getrawtransaction' ? toHex(tx.raw) : call(m, p));
+    await createDayDuty({ ...w.opts, seriesInfoOf: async (id) => { const i = await info(id); return i && { ...i, committeeTimeMs }; } }).look();
+    return dayPosts(w).length;
+  };
+  assert.deepEqual([await posts(null), await posts(NEXT + 9 * H), await posts(NEXT + 7 * H)], [1, 0, 1], 'none in the mempool, one still in time, one past its committee time');
+  // one whose committee time is far off is waited for 8 h from when it was first seen
+  let nowMs = NEXT, w = null;
+  const at = () => { w = versionWorld({ nowMs, grids: [], rounds: () => [] }); const call = w.opts.chainCall, info = w.opts.seriesInfoOf;
+    w.opts.chainCall = async (m, p) => (m === 'getrawmempool' ? [tx.txid] : m === 'getrawtransaction' ? toHex(tx.raw) : call(m, p));
+    w.opts.seriesInfoOf = async (id) => { const i = await info(id); return i && { ...i, committeeTimeMs: NEXT + 23 * H }; }; };
+  at();
+  const duty = createDayDuty({ ...w.opts, now: () => nowMs, chain: { ...w.opts.chain, view: () => w.opts.chain.view() }, ...Object.fromEntries(['chainCall', 'gridBase', 'openGrid', 'fetchFn', 'seatCatalog', 'seriesInfoOf'].map((k) => [k, (...a) => w.opts[k](...a)])) });
+  let first = null;
+  for (; nowMs < NEXT + 12 * H && first === null; nowMs += 30 * MIN) { at(); await duty.look(); if (dayPosts(w).length) first = (nowMs - NEXT) / H; }
+  assert.equal(first, 8);
 });

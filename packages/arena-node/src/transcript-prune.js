@@ -117,7 +117,7 @@ export function pruneRelayed({ db, nowMs = Date.now(), keptUntil = (row) => rela
 // later counts by itself. An unused round goes, with every committee and seating row, once its end + W + its claim window has
 // passed (a day where it names none). A used round is never touched here.
 // `round_peers`: the seated nodes' addresses kept with the round (kanban #735) - a seating record, gone with the round
-export const COMMITTEE_TABLES = Object.freeze(['rounds', 'signer_nodes', 'round_beacons', 'seat_presents', 'seat_sigs', 'seat_certs', 'seat_signed', 'seat_presigs', 'round_peers',
+export const COMMITTEE_TABLES = Object.freeze(['rounds', 'signer_nodes', 'round_beacons', 'round_beacons_left', 'seat_presents', 'seat_sigs', 'seat_certs', 'seat_signed', 'seat_presigs', 'round_peers',
   // a seating's seated list and the members left for withholding (kanban #1509, #2140): seating rows, never a mark of use
   'seat_seatings', 'seat_withheld',
   // the seating agent's own bookkeeping (kanban #4192): when this seat signed (#2501) and a re-seat's anchor (#1020) - never a mark of use
@@ -130,11 +130,11 @@ export const COMMITTEE_TABLES = Object.freeze(['rounds', 'signer_nodes', 'round_
   // a loose handout (kanban #4199, audit #4138 q91-longrun-entry-1): POST /handout is free and open, so one stranger's handout kept any round
   // from the prune forever; a handout an entry used or a lock shows marks the round by that entry or lock table, never by itself
   'handouts',
+  // what another seat showed of a player's lock (kanban #6149, pocket-locked.js): pocket_rounds marks the round while a claim can come, this row goes with it
+  'pocket_locks_shown',
   // the seat's own look at the round's hosters and the stages its stall book is done with (kanban #6563), a PRESENT handed over as a proof
   // (#6809), the creator's signature over the round's id (#6874): written for rounds nobody entered
-  'hosting_probes', 'stall_noted', 'presence_proofs', 'round_creators',
-  // what another seat showed of a player's lock (kanban #6149, pocket-locked.js): the ticket or the claim marks the round, this row goes with it
-  'pocket_locks_shown']);
+  'hosting_probes', 'stall_noted', 'presence_proofs', 'round_creators']);
 // kanban #4744 (audit #4535 c1-longrun-play-1): a run's per-tick events (Round.batch writes them; Round.transcript serves them) are
 // transcript rows too - before, nothing deleted them, so every run (and any stranger's free entries) grew the seat's disk for good and
 // a pruned run still served its orphan events. Never a mark of use: an entry row marks its round.

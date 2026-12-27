@@ -31,6 +31,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { gatherCensusSignature } from './census-sign.js';
 import { answersUpTo } from './peer-read.js';
+import { peerAnswer, peerRows } from '../../arena-protocol/src/peer-answer.js';
 import { createSlashEscrow } from './slash-escrow-run.js';
 import { createSlashStarts } from './slash-starts.js';
 import { roundBonds } from './slash-keep.js';
@@ -45,6 +46,8 @@ import { keyedPay, payoutOf, PAYOUT, carriedState } from './keyed-payout.js';
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const display = (internalHex) => toHex(fromHex(internalHex).reverse());
 const same = (a, b) => toHex(a) === toHex(b);
+/** At most what a fallback with no round measures without the claims it pays: its input and witness, its mark, the filer's output and the escrow's. */
+export const ROUNDLESS_FALLBACK_VB = 300;
 /** A send refused because the very transaction is already there: another signer sent it first. */
 const ALREADY = /txn-same-nonwitness-data-in-mempool|already in (the )?(mempool|block ?chain)|txn-already-known|txn-already-in-mempool|already known/i;
 
@@ -92,7 +95,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
   federations = async () => [], retired = [], portFor = async () => null, scriptOf, reserveKeyOf = () => null, keepReserveRow = () => {}, urlOf = () => null, heldKey = () => null,
   thresholdOf = () => null, holdersOf = async () => [], signer = () => null, send, claimsOf = async () => null, stepMs = 600000, fetchFn = fetch, now = Date.now, log = () => {},
   txOut = async (txid, vout) => ((await unspent(txid, vout)) ? { confirmations: 1 } : null), federationsAt = async () => federations(), carrierMarginMsat = carrierMarginOf(networkId),
-  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null, lossesOn, roundRules, ownProofs, spenderOf = null, startsIn = null, startedAt = null, startedAtTip = null, spentAtTip = null, prevoutsOf = null, generationAt }) {
+  carrierPayoutFeeMsat = carrierPayoutFeeOf(networkId), chainTimeAt = null, lossesOn, roundRules, ownProofs, spenderOf = null, startsIn = null, startedAt = null, startedAtTip = null, spentAtTip = null, prevoutsOf = null, generationAt, relayFloor = null }) {
   // kanban #4756: every answer a holder or peer gives this run (/census-sign, /slash-pegin, /slash-release, ...) is read up to a cap, whatever
   // fetch the caller handed in (server.js hands none: the default fetch caps no body)
   fetchFn = answersUpTo(fetchFn);
@@ -397,7 +400,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
   const proposalsServed = (s) => {
     const r = s && s.release;
     if (!r) return [];
-    const own = r.table && Array.isArray(r.pegins) ? [{ tableId: r.tableId, table: r.table, pegins: r.pegins, signatures: [r.own, ...(r.signatures || [])].filter(Boolean) }] : [];
+    const own = r.table && Array.isArray(r.pegins) ? [{ tableId: r.tableId, table: r.table, pegins: r.pegins, signatures: [r.own, ...peerRows(r.signatures)].filter(Boolean) }] : [];
     return [...own, ...(Array.isArray(r.proposals) ? r.proposals : [])].filter((p) => p && typeof p.tableId === 'string' && typeof p.table === 'string' && Array.isArray(p.pegins));
   };
   const keepProposal = (start, b, pegins, signature, via = me) => {
@@ -462,9 +465,10 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     const playersFed = toHex(info.read.contract.federationId).toLowerCase();
     // 1. WHAT THE OTHERS SERVE, AND THE PEG-INS THEY HAND ON
     const served = new Map();
-    await Promise.all(members.filter((k) => k !== me).map(async (k) => { try { served.set(k, await getJson(`${urlOf(k)}/slash-release?start=${info.start}`)); } catch { /* says nothing yet */ } }));
+    // kanban #6322: a member's answer is read for its shape here - one that is no object says nothing, a list that is no list is empty; the others count
+    await Promise.all(members.filter((k) => k !== me).map(async (k) => { try { const got = peerAnswer(await getJson(`${urlOf(k)}/slash-release?start=${info.start}`)); if (got) served.set(k, got); } catch { /* says nothing yet */ } }));
     for (const s of served.values()) {
-      for (const rec of [...((s.release && s.release.pegins) || []), ...((s && s.pegins) || []), ...proposalsServed(s).flatMap((p) => p.pegins)]) holdPegIn(info.start, rec, panelA);
+      for (const rec of [...peerRows(s.release && s.release.pegins), ...peerRows(s.pegins), ...proposalsServed(s).flatMap((p) => p.pegins)]) holdPegIn(info.start, rec, panelA);
     }
     // 2. WHAT IT ASKS ITSELF: each member's players' peg-in, and a reserves' peg-in of each open federation
     const fids = [...new Set([playersFed, ...(await federations()).filter((f) => f && f.status === 'OPEN').map((f) => String(f.federation).toLowerCase())])];
@@ -525,8 +529,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
       for (const p of proposalsServed(s)) {
         const got = builds.get(String(p.tableId).toLowerCase());
         if (!got) continue;
-        for (const x of p.signatures || []) {
-          if (!x || !members.includes(x.node) || x.node === me) continue;
+        for (const x of peerRows(p.signatures)) {
+          if (!members.includes(x.node) || x.node === me) continue;
           let sig; try { sig = fromHex(x.signature); } catch { continue; }
           if (verifySig(sig, got.digest, fromHex(x.node))) db.prepare('INSERT OR IGNORE INTO slash_spend_sigs (start, table_id, node, signature) VALUES (?, ?, ?, ?)').run(info.start, toHex(got.tableId), x.node, sig);
         }
@@ -560,7 +564,12 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
   // margin; the rest to the escrow, where later claims are paid (served-file-payout-run.js)
   async function servedFileClaimsIn(info, holdSats, asked) {
     if (!info.read || info.read.kind !== 'served-file') return { table: {} };
-    const got = servedFilePayoutOf(toHex(info.proofId), holdSats * 1000n, [], { asked });
+    // the fee and the filer come off the hold (slashHoldSpend), so shares of a hold that does not reach are shares of what is left after them (kanban #7706)
+    const feeSats = ({ payees, scriptBytes }) => (info.filer?.sats ?? 0n) + info.rate * BigInt(ROUNDLESS_FALLBACK_VB + 9 * payees + scriptBytes);
+    // a ticket an earlier slash of the same node owes waits for the escrow (one a later slash owes too, where this table is late); so does every one while this seat cannot tell those slashes
+    const before = await servedFile.besideStarts(info.start);
+    if (!before) return { table: {} };
+    const got = servedFilePayoutOf(toHex(info.proofId), holdSats * 1000n, [], { asked, feeSats, before });
     // after the window's end the table divides the hold among all claims, so it waits as a closing payout does (served-file-payout-run.js build)
     const wait = got?.closing ? await closingWait(got.closing, { height: await tipHeight(), timeAt: chainTimeAt, now }) : null;
     if (wait) return { wait };
@@ -889,8 +898,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers: () => peers, fallbackRank, getJson, askPeers, payOn,
     generationAt, startedAtTip: () => heldNow(), lacksStart: startRows.lacksStart, chainTimeAt, lossesOn, roundRules, ownProofs, rawTx, spenderOf });
   // A SERVED_FOREIGN_FILE ESCROW PAYS THE STAKES BACK (kanban #4894, served-file-payout-run.js), on this run's reads
-  const servedFile = createServedFilePayout({ asker, me, clocks, db, tweakPoint, tipHeight, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
-    payoutOf: servedFilePayoutOf, claims: servedFileClaims, now, log, chainTimeAt });
+  const servedFile = createServedFilePayout({ asker, me, clocks, db, tweakPoint, tipHeight, txOut, rawTx, spenderOf, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
+    payoutOf: servedFilePayoutOf, claims: servedFileClaims, now, log, chainTimeAt, relayFloor });
   const unhandled = new Set();                    // starts whose offence no loss rule reads: dropped once (pass)
   const unbuilt = new Set();                      // starts whose hold this seat could not rebuild, as said in its log
   async function pass() {

@@ -2349,7 +2349,7 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
     and pays nothing until it has read that time;
   - the claim comes within 30 d of the slash's confirmation.
   It pays the amount minus the locked stake.
-- One row per ticket id. Its claim time is never the claimer's number: the first seat stamps its own time and signs (slash id, ticket
+- One row per slash and ticket id (served_file_claims; the same ticket under a further slash of its hoster in served_file_claims_more). Its claim time is never the claimer's number: the first seat stamps its own time and signs (slash id, ticket
   id, time); a claim keeps the stamp of a census seat other than the slashed node (not before the offence, not ahead of the clock).
 - Whose stamp counts (spec ruling on #6149, served-file-census.js): the census at the block holding the first SLASH marker, read by every seat
   alike. A seat of it stamps also after it left; the slashed key never does; a seat that joined later refuses a claim without a stamp ("ask
@@ -2480,6 +2480,17 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
     cover waits, and so does every later claim (no claim jumps the queue). Nothing is ever paid in part before the end.
   - Batches: the fallback's escrow is spent at its leaf's CSV; each payout's change escrow once it is SLASH_PAYOUT_BATCH_BLOCKS (6) deep
     (served-file-payout-run.js payoutLegOpens).
+  - The fee (#7706): the slash start's own rate, at most 100 sat/vB, times the spend's size, the same at every holder. A holder whose
+    node relays nothing so low does not sign. Before the window's end a batch whose fee is over a tenth of what it pays waits for more claims. The escrow bears it: a claim is covered only with
+    the fee of its spend. At the end it comes off the reserves' part, and where there is none off every claim alike. A spend pays at most 1,000.
+  - A holder that was down for a payout reads it off its own blocks (sf_payouts, `height` once 6 deep) and matches it to the claims it holds. What it
+    cannot tell for sure it names in its refusal (`missed`), and the next ask brings those claims and the players' signatures.
+  - A hoster slashed on several bonds (#7706): a ticket is paid by the slash whose start is first in the chain. A later slash that owes it too pays
+    what is still open, once the earlier one is closed (escrow spent to its end 6 deep, or less in it than a spend costs, or hold back at the owner);
+    its closing waits for such a ticket, its fallback never pays one. It waits at most until 6 blocks after the latest of: the
+    earlier one's fallback opened, its present leg opened, the ticket was claimed (the stamp against the chain's median time; ruling 21339). What any slash paid a ticket in a block
+    comes off what every other owes it. A holder that signed a ticket into a payout that is in no block signs it for no other slash for 6 blocks (sf_payouts.signed_at), and a
+    fallback table 3 blocks late leaves out a ticket a later slash owes too.
   - At the window's end: the claims still waiting are paid in full if what is left covers them, else pro rata (rounded down to the msat).
     The rest goes to the reserves.
   - This replaces 'window-end' (#5226, the owner "Anteilig"), which answered the cross-committee dilution that the global cap now closes.

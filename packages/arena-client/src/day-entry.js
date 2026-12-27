@@ -12,6 +12,7 @@
 // Nothing here is trusted by a seat: each checks the entry by the day round's rules itself. This only keeps the page from making entries the seats
 // refuse, and says why in words.
 import { ticksForMs } from '../../arena-protocol/src/tick.js';
+import { peerAnswer } from '../../arena-protocol/src/peer-answer.js';
 
 /** A game whose signed manifest names a DAY duty shape plays day rounds (arena-protocol day-round.js dayShapeOf; manifest-info.js DUTY_KIND.DAY = 4). */
 export const dayGameOf = (manifest) => !!manifest && Array.isArray(manifest.duty) && manifest.duty.some((x) => x && Number(x.kind) === 4);
@@ -31,7 +32,8 @@ export const DAY_JOIN_LEAD_MS = 20000;
 export function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now(), leadMs = DAY_JOIN_LEAD_MS }) {
   // A BOARD WITHOUT THE LEVEL IS NOT THE ROUND'S (kanban #4898, measured 2026-12-14): seats not drawn for the round answered its day without a level,
   // and counted among the asked they outvoted the seats that hold it - every entry refused. Once any board names the level, only those count.
-  const raw = (Array.isArray(boards) ? boards : [board]).filter((b) => b && b.day && Array.isArray(b.runs));
+  // kanban #6739: types checked
+  const raw = (Array.isArray(boards) ? boards : [board]).map(peerAnswer).filter((b) => b && b.day && Array.isArray(b.runs));
   const all = raw.some((b) => b.level) ? raw.filter((b) => b.level) : raw;
   const asked = Math.max(Number.isInteger(seats) ? seats : 0, all.length);
   const need = Math.floor(asked / 2) + 1;
@@ -118,7 +120,7 @@ export function readDayBoards({ nodes, roundIdHex, needBoards, fetchJson, waitMs
     timer = setTimer(end, waitMs);
     for (const n of nodes) {
       const url = String(n).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + roundIdHex;
-      Promise.resolve().then(() => fetchJson(url, waitMs)).catch(() => null).then((b) => {
+      Promise.resolve().then(() => fetchJson(url, waitMs)).then(peerAnswer).catch(() => null).then((b) => {
         if (done) return;
         if (b) {
           const level = !!(b.level && /^[0-9a-f]{64}$/.test(String(b.node || '')));

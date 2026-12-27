@@ -56,7 +56,7 @@ import {
   priceSampleId, priceTapeId, priceAttestationStands, sampleTick, sampleLeaderIndex,
   PRICE_SAMPLE_EVERY_MS, PRICE_TAPE_LENGTH, priceReadingId, priceTapeReadingId, medianOf,
   priceSampleStands5, priceTapeStands5, certifiedPriceSampleId, certifiedPriceTapeId,
-  certifiedPriceSampleStands, certifiedPriceTapeStands, sampleIndexForTick,
+  certifiedPriceSampleStands, certifiedPriceTapeStands,
 } from '../../arena-protocol/src/price-sample.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { roundResultFrom, roundResultFromReadings, roundResultId, frontName } from '../../arena-protocol/src/round-result.js';
@@ -1516,18 +1516,6 @@ export class PriceFeed {
     if (!this.certified.has(roundHex)) this.certified.set(roundHex, new Map());
     this.certified.get(roundHex).set(k, x);
     return x;
-  }
-  /**
-   * HOW MANY READINGS THE CERTIFIED SAMPLE THIS SEAT HOLDS FOR (round, tick) CARRIES, or 0 (kanban #5246, review of #5228 F6 finding 3): the Round
-   * refuses a batch whose certified set for that tick is smaller - the largest set stands (spec ruling #5228 point 3).
-   */
-  heldCertifiedSize(roundHex, tick) {
-    const rh = String(roundHex || '').toLowerCase();
-    const m = this.certified.get(rh);
-    if (m) for (const x of m.values()) if (x && x.tick === tick) return (x.readings || []).length;
-    let k = null; try { k = sampleIndexForTick(tick); } catch { return 0; }
-    const x = this.#heldCertified(rh, k);
-    return x && x.tick === tick ? (x.readings || []).length : 0;
   }
 
   #normalizeSampleReadings(list) {

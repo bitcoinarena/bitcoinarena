@@ -31,6 +31,7 @@ import { signEvent } from './nwc.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { encodeReferralName, referralNameId } from '../../arena-protocol/src/referral-name.js';
 import { readJsonUpTo } from './item-buy.js';
+import { peerAnswer, peerRows } from '../../arena-protocol/src/peer-answer.js';
 // kanban #2802 (audit r21 client-2): one seat's GET /donations and /names answers are read up to a bound, not whole
 export const DONATIONS_BYTES_MAX = 4 * 1024 * 1024, NAMES_BYTES_MAX = 1024 * 1024;
 
@@ -356,8 +357,8 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
     try {
       const r = await fetcher(`${s}/donations?key=${pk}&since=${floorOf(s)}`, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
       if (!r.ok) return [];
-      const list = (await readJsonUpTo(r, DONATIONS_BYTES_MAX)).donations;
-      return (Array.isArray(list) ? list : []).filter((d) => d && /^[0-9a-f]{64}:\d+$/.test(String(d.outpoint))
+      // kanban #6739: types checked
+      return peerRows(peerAnswer(await readJsonUpTo(r, DONATIONS_BYTES_MAX))?.donations).filter((d) => /^[0-9a-f]{64}:\d+$/.test(String(d.outpoint))
         && /^[0-9a-f]{64}$/i.test(String(d.federationId)) && /^[1-9]\d{0,20}$/.test(String(d.amountMsat)));
     } catch { return []; /* another seat answers for it */ }
   }));
