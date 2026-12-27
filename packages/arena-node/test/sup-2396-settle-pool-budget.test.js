@@ -102,10 +102,12 @@ async function prefill(w, k) {
   for (let r = 0; r < OTHERS; r++) for (let i = 0; i < SMALL.perKey; i++) await door(s, OTHER[r]);
 }
 
-/** IN THE WINDOW between the asker's commit and its share ask: WINDOW commits, each one past the budget. */
+/** IN THE WINDOW between the asker's commit and its share ask: WINDOW commits, each one past the budget - to signings not used before, so no
+ * signing's own limit makes the room for it (kanban #7727). */
 const WINDOW = 8;
+const LATE = Array.from({ length: WINDOW }, (_, i) => { const b = new Uint8Array(32).fill(0x72); b[0] = i; return b; });
 async function inWindow(s) {
-  for (let i = 0; i < WINDOW; i++) await door(s, OTHER[i % OTHERS]);
+  for (const rid of LATE) await door(s, rid);
 }
 
 const ATTACKED = [1, 2, 3];
