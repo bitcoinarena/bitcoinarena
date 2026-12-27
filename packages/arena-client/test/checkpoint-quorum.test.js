@@ -649,7 +649,7 @@ test('a peer that is down is counted as down, not as refusing, and the re-sent c
 // `unreached` (not refused, not skipped), the mark stays the pending link, and after the reconnect that same mark is offered to the
 // home seat again before the next one - one chain on both daemons, no fork.
 test('a checkpoint that wakes after the player\'s own link went goes to the peer, unreached at home (not refused), and the run carries on after the reconnect on one chain', async () => {
-  const round = await standUpRound({ host: '127.0.0.1', portA: 18270, portB: 18271 });
+  const round = await standUpRound({ host: '127.0.0.1', portA: 18274, portB: 18275 });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let t;
   try {
