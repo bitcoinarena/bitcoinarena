@@ -5,22 +5,24 @@
 // its round store's (`roundClock`): the wall clock plus an offset that only grows. `skipTo(ms)` moves every daemon in the
 // process to that instant at once - one network, one time - and nothing in between happens: the windows close as they
 // would ten minutes later. One clock per process; node --test runs each file in its own.
-let offset = 0;
+let offset = 0, held = null;
 
 /** Now, on the fixtures' clock (ms). */
-export const testNow = () => Date.now() + offset;
+export const testNow = () => held ?? Date.now() + offset;
+
+/** From here on the clock stands still and only skipTo and skipBy move it: what a test sets up before an instant is there before it, however slow the machine (kanban #7750). */
+export function holdClock() { held = testNow(); }
 
 /** Move the clock forward to `ms` (never back). Returns the offset now in force. */
 export function skipTo(ms) {
   const d = Number(ms) - testNow();
-  if (d > 0) offset += d;
+  if (d > 0) { if (held === null) offset += d; else held += d; }
   return offset;
 }
 
 /** Move the clock forward by `ms`. */
 export function skipBy(ms) {
-  if (ms > 0) offset += Number(ms);
-  return offset;
+  return skipTo(testNow() + Number(ms));
 }
 
 /** The instant a seat decides a round's §13C result window and may sign FINAL: its end + 600 s + 5 s (WINDOW-10-SPEC). */
