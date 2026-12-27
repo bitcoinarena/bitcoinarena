@@ -200,20 +200,34 @@ test('#7586: the auditors ask again for the rounds this seat held while their ga
   const first = await start([TALLY, RPS, other]);
   let ids;
   try { ids = [late, replayed, control].map((c) => toHex(first.round.open(c))); } finally { await first.close(); }
-  const g = gate();
-  const walks = [], said = console.log;
-  console.log = (l, ...more) => { const walk = /the walk for (\d+) late game/.exec(l); if (walk) walks.push(Number(walk[1])); said(l, ...more); };
-  const node = await start([other], { pluginsDir: dir, lateInstalled: refused, lateWait: g.lateWait });
-  try {
-    await until('a pass of the head-to-head auditor without the games', () => asked.has(ids[2]));
-    assert.deepEqual([asked.has(ids[0]), asked.has(ids[1])], [false, false]);
-    g.open();
-    await until('both late games listed', async () => await listed(node, RPS_HEX) && await listed(node, toHex(TALLY.gameId)));
-    await until('the head-to-head round asked for', () => asked.has(ids[0]), 100);
-    await until('the replayed round asked for', () => asked.has(ids[1]), 100);
-    await until('the closed rounds walked', () => walks.length > 0);
-    assert.deepEqual(walks, [2], 'two games hosted in one round of asks share a walk');
-  } finally { console.log = said; await node.close(); }
+  // Two games hosted in one round of asks share a walk. A machine that cuts a trial off by time hosts them in two rounds,
+  // which shows nothing about that: the seat is then started without them once more.
+  let shared = false;
+  for (let attempt = 0; attempt < 3 && !shared; attempt++) {
+    asked.clear();
+    const g = gate();
+    const walks = [], rounds = [0], said = console.log;
+    console.log = (l, ...more) => {
+      const walk = /the walk for (\d+) late game/.exec(l);
+      if (walk) walks.push(Number(walk[1]));
+      if (/\[games\] off for time only/.test(l)) rounds.push(0);
+      if (/\[games\] .*: hosted now/.test(l)) rounds[rounds.length - 1]++;
+      said(l, ...more);
+    };
+    const node = await start([other], { pluginsDir: dir, lateInstalled: refused, lateWait: g.lateWait });
+    try {
+      await until('a pass of the head-to-head auditor without the games', () => asked.has(ids[2]));
+      assert.deepEqual([asked.has(ids[0]), asked.has(ids[1])], [false, false]);
+      g.open();
+      await until('both late games listed', async () => await listed(node, RPS_HEX) && await listed(node, toHex(TALLY.gameId)));
+      await until('the head-to-head round asked for', () => asked.has(ids[0]), 100);
+      await until('the replayed round asked for', () => asked.has(ids[1]), 100);
+      await until('the closed rounds walked', () => walks.reduce((sum, n) => sum + n, 0) === 2);
+      assert.deepEqual(walks, rounds.filter(Boolean), 'two games hosted in one round of asks share a walk');
+      shared = rounds.includes(2);
+    } finally { console.log = said; await node.close(); }
+  }
+  assert.ok(shared, 'the two games were never hosted in one round of asks');
 });
 
 test('#7586: a seat takes the prices of a round it held while its game was off', { timeout: 60000 }, async () => {
