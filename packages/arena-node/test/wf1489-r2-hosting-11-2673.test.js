@@ -62,6 +62,7 @@ test('#1489 r2 hosting-1: what verifyPackage passes, hostedPlugins hosts', async
     try { hostedPlugins([reg], { log: () => {} }); } catch (e) { hostedErr = e.message; }
   }
   console.log(`verifyPackage ok=${v.ok}; hostedPlugins: ${hostedErr || 'hosted'}`);
+  assert.ok(!v.outOfTime, v.why);
   assert.ok(!v.ok || hostedErr === null, `the checks pass a package the seat then cannot host: ${hostedErr}`);
 });
 

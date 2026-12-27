@@ -43,11 +43,15 @@ export const DECIDE = { name: 'two-faced', decide(moves) { const out = {}; for (
   assert.equal(v.ok, true, 'the package passes the scan and the trial');
   const at = installPackage(mkdtempSync(join(tmpdir(), 'wf1489-r5-hosting-2-')), pkg, gameId);
   let ticks = 0; const iv = setInterval(() => { ticks++; }, 10);
-  const t0 = Date.now();
-  let why = 'loaded';
-  try { await registrationFromPackage(at, pkg); } catch (e) { why = e.message; }
-  const held = Date.now() - t0;
+  let held = 0;
+  const load = await askedAgain(async () => {
+    const t0 = Date.now();
+    try { await registrationFromPackage(at, pkg); return { ok: true }; } catch (e) { return { ok: false, why: e.message, outOfTime: e.outOfTime }; }
+    finally { held = Math.max(held, Date.now() - t0); }
+  });
+  const why = load.ok ? 'loaded' : load.why;
   clearInterval(iv);
   console.log(`install load: held the node's thread ${held} ms (event-loop ticks meanwhile: ${ticks}); ${why}`);
   assert.ok(held <= ASK_MS, `the seat's thread was held ${held} ms loading a core that passed the trial (ASK_MS ${ASK_MS}): ${why}`);
+  assert.equal(why, 'loaded');
 });
