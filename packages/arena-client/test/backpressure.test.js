@@ -260,6 +260,23 @@ test('a batch that would name ticks it does not carry is refused, not sent', asy
   } finally { client.close(); await node.close(); }
 });
 
+// kanban #7602: a seat answers 0 for a frame it holds already (one that was sent twice). Read as a refusal, its words went back into the hold although the chain had moved on.
+test('#7602 a seat that answers 0 to a batch holds it already: the words are not sent a second time', async () => {
+  const { node, client } = await rig(0);
+  try {
+    const real = client.send.bind(client);
+    let zeros = 0;
+    client.send = async (m) => { const a = await real(m); if (typeof m !== 'string' && /^[1-9][0-9]*$/.test(a) && !zeros) { zeros += 1; return '0'; } return a; };
+    for (let i = 0; i < 6; i++) client.record([45875, 0, 0, 0, 0]);
+    client.drain();
+    await client.awaitPublishes();
+    assert.equal(zeros, 1, 'the batch was answered 0');
+    assert.equal(client.nextTick, 6, 'the chain has moved on');
+    assert.equal(client.held, 0, 'the words are held again, to go out on top of themselves');
+    assert.equal(client.batchesSent, 1);
+  } finally { client.close(); await node.close(); }
+});
+
 /**
  * AND A RUN THAT NEVER DROPPED A TICK IS UNTOUCHED - the reconnect and resume
  * path still carries on at the tick the node is owed. The ending is for a

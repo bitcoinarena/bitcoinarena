@@ -123,6 +123,9 @@ test('#3978b the page: the notice\'s times, the running flag, a looking handoff,
   assert.match(html, /entryIdHex: null, gameId: ARENACLIENT\.toHex\(round\.gameId\)/);
   assert.match(html, /session: o\.sessionPubHex \|\| null/);
   assert.match(html, /if \(C\.confirmAllowanceCovers\(C\.confirmAllowanceOf\(store\(\), rid\), req, \{ feeBps \}\)\) \{/);
+  assert.match(html, /stake: \(req, rec\) => confirmJoin\(/);
+  // kanban #6086: the order takes its number and its round's close first, then the same confirmed join
+  assert.match(html, /\n      order: \(req, rec\) => \{ let mine = null, [^\n]*\n[^\n]*\n        return confirmJoin\(req\.round, \(retry\) => \{/);
   // the stake and order acts, run: each joins the round with what the player confirmed, and answers with the entry made
   const from = html.indexOf('    // A TOP-UP ASKED FROM A HOSTED ROUND'), to = html.indexOf('    function openMoney(', from);
   assert.ok(from > 0 && to > from, 'the page has its confirmation acts');

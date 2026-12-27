@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 
 import { standUpRound } from '../../arena-node/tools/round-2of2.mjs';
 import { TRUCK_SHARED_CONFIG_HASH, TRUCK_V3_CONFIG_HASH } from '../../nextblock/plugin/nextblock.js';
-import { joinFromQuery, tabSeed, playerFor, entryFor, keyOnFreeSlot, slotsTaken, worldSeedFor } from '../src/join.js';
+import { joinFromQuery, tabSeed, playerFor, entryFor, keyOnFreeSlot, slotsAhead, slotsTaken, placesNeeded, worldSeedFor } from '../src/join.js';
 import { pageCurve } from '../src/page-curve.js';
 import { feldmanGroup } from '../../arena-node/src/curve.js';
 import { worldSlot, slotOfEntryId, worldSeedWord, WORLD_SLOTS } from '../../arena-protocol/src/seed.js';
@@ -171,6 +171,10 @@ test('keyOnFreeSlot draws again while the id lands on a listed place, stops at t
     assert.ok(await keyOnFreeSlot({ makeKey: async () => fresh(), entry: signerNode, contract: named.round, nodes: ['http://a'], fetcher: async () => { throw new Error('down'); } }));
     assert.ok(await keyOnFreeSlot({ makeKey: async () => fresh(), entry: signerNode, contract: named.round, nodes: ['http://a'], fetcher: async () => ({ ok: false, status: 500 }) }));
     // what answers late still counts when the others are in, and one of two seats is enough to list a place
+    // kanban #5986: the same read begun ahead is the one used, and no second one is made
+    let reads = 0; const ahead = slotsAhead({ contract: named.round, nodes: ['http://a'], fetcher: async () => { reads++; return { ok: false }; } }); assert.ok(ahead instanceof Promise);
+    assert.ok(await keyOnFreeSlot({ makeKey: async () => fresh(), entry: signerNode, contract: named.round, nodes: ['http://a'], fetcher: async () => { reads++; return { ok: false }; }, asked: ahead })); assert.equal(reads, 1);
+    assert.equal(slotsAhead({ contract: null, nodes: ['http://a'] }), null); assert.equal(slotsAhead({ contract: named.round, nodes: [] }), null);
     const one = await slotsTaken({ round: rid, nodes: ['http://a', 'http://b'], waitMs: 200,
       fetcher: async (u) => (u.startsWith('http://a') ? listing([3])() : { ok: false, status: 404 }) });
     assert.deepEqual([...one], [3]);
@@ -201,4 +205,22 @@ test('the page bundle offers what the bridge calls, and worldSeedFor names the p
     assert.equal(world.slot, slotOfEntryId(entryId(entry)));
     assert.equal(world.seedWord, worldSeedWord({ entry, roundRandomness: world.randomness, contract: named.round, roundId: rid, sharedWorld }));
   } finally { await round.close(); }
+});
+
+// ---- kanban #5990: one late seat held an Orange Pill Run join for 0.7 s
+const SEVEN = [1, 2, 3, 4, 5, 6, 7].map((i) => ({ node: String(i).repeat(64), bases: [`http://s${i}`] })), ENTRY = 'ab'.repeat(32), urlOf = (i) => `http://s${i}/`;
+const placesNet = (says) => async (u) => { const i = Number(/s(\d+)/.exec(u)[1]), x = says(i); if (x.ms) await new Promise((r) => setTimeout(r, x.ms)); if (x.down) throw new Error('down'); return new Response(JSON.stringify({ players: (x.holds || []).map((entry) => ({ entry })) })); };
+const askPlaces = async (says, o = {}) => { const t0 = Date.now(), taken = await slotsTaken({ round: 'cd'.repeat(32), nodes: SEVEN.map((x, i) => urlOf(i + 1)), seats: { of: SEVEN }, fetcher: placesNet(says), ...o }); return { taken: taken.size, ms: Date.now() - t0 }; };
+test('#5990 the places: five of the round\'s seven are enough, one late seat holds nobody up', async () => {
+  const r = await askPlaces((i) => (i === 6 ? { ms: 650 } : { holds: [ENTRY] })); assert.equal(r.taken, 1); assert.ok(r.ms < 300, `${r.ms} ms`); assert.deepEqual([1, 2, 3, 4, 7].map(placesNeeded), [1, 1, 1, 3, 5]);
+});
+test('#5990 the places: an entry that stands is never missed - the worst five answer first: two that do not have it, two that hide it, one honest', async () => {
+  // held by five (3 to 7); 1 and 2 never got it, 3 and 4 lie, 5 answers a little later, 6 and 7 are late
+  const r = await askPlaces((i) => (i <= 4 ? {} : { holds: [ENTRY], ms: i === 5 ? 60 : 650 })); assert.equal(r.taken, 1, 'the place would be offered as free'); assert.ok(r.ms >= 55 && r.ms < 400, `${r.ms} ms`);
+  const one = await askPlaces((i) => (i === 1 ? {} : i === 7 ? { holds: [ENTRY], ms: 650 } : { holds: [ENTRY] })); assert.equal(one.taken, 1, 'one lying, one late');
+});
+test('#5990 the places: a seat\'s second address, a node outside the round and a refusal are no answer; seats not known: all are waited for, 0.7 s at the most', async () => {
+  const twice = [{ ...SEVEN[0], bases: ['http://s1', 'http://s8', 'http://s9'] }, ...SEVEN.slice(1)], nodes = [1, 2, 3, 4, 8, 9, 10, 5].map(urlOf), late = (i) => (i === 5 ? { ms: 120, holds: [ENTRY] } : {});
+  const r = await askPlaces(late, { nodes, seats: Promise.resolve({ of: twice }) }); assert.equal(r.taken, 1); assert.ok(r.ms >= 110, `${r.ms} ms`); const d = await askPlaces((i) => (i <= 4 ? {} : i === 5 ? { down: true } : { ms: 120, holds: [ENTRY] })); assert.equal(d.taken, 1);
+  const none = await askPlaces((i) => (i === 7 ? { ms: 3000 } : {}), { seats: null }); assert.ok(none.ms >= 650 && none.ms < 1500, `${none.ms} ms`); const no = await askPlaces((i) => (i === 7 ? { ms: 100, holds: [ENTRY] } : {}), { seats: Promise.reject(new Error('no draw')) }); assert.equal(no.taken, 1);
 });

@@ -10,7 +10,7 @@
 //   HALTED    everything frozen, said so
 //   CLOSED    its successor holds everything
 //   unverified  no record that stands: shown, and nothing about it is taken on trust
-import { majorityThenGrace, COMPARE_GRACE_MS } from './committee.js';
+import { majorityThenGrace, COMPARE_GRACE_MS, checkedTipFor } from './committee.js';
 import { verifyFederationRecords, newestRecord, loadReserveOf, splitSignedRecord, FEDERATION_STATUS } from '../../arena-protocol/src/federation-record.js';
 import { networkOf } from '../../arena-protocol/src/constants.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
@@ -114,7 +114,9 @@ function alarmMarkOf(fid, a) {
 export async function federationStatuses({ nodes, census, verify, fetcher = fetch, only = null, guardianKeysOf = null, tip = null, censusHeight = null }) {
   const verified = new Map(), refused = new Map(), failed = [], alarms = new Map(), firsts = new Map(), restrictive = new Map();
   const seen = new Map();                    // fid -> Map(record hex -> [seat])
-  const bound = Number.isInteger(tip) ? tip : Number.isInteger(censusHeight) ? censusHeight + CENSUS_TIP_SLACK : null;
+  // AND UP TO THE TIP THIS PAGE CHECKED (the test network, 2026-12-25: the login page's round had a census 1,310 blocks old, so every seat's newest record stood above census height plus
+  // slack, none was taken, and a new wallet was handed over without a federation): the slack stands in for a tip nobody knows; a chain two sources agreed on is one
+  const bound = Number.isInteger(tip) ? tip : Number.isInteger(censusHeight) ? Math.max(censusHeight + CENSUS_TIP_SLACK, checkedTipFor(census) ?? 0) : null;
   const keysOf = (fid) => { if (typeof guardianKeysOf !== 'function') return null; try { const k = guardianKeysOf(fid); return Array.isArray(k) && k.length ? k : null; } catch { return null; } };
   const add = (m, k, v) => { if (!m.has(k)) m.set(k, []); m.get(k).push(v); };
   // NOT HELD FOR THE SLOWEST SEAT, NOR FOR A HUNG ONE (kanban #625: asked with no limit, a restarting seat held an order 26 s a read): each
@@ -243,6 +245,7 @@ export async function federationStatuses({ nodes, census, verify, fetcher = fetc
     // split read holds first deposits back rather than letting them in
     const stood = new Set((verified.get(fid) || []).map((v) => String(v.from)));
     const fh = [...(firsts.get(fid) || new Map())].filter(([u]) => stood.has(u)).map(([, h]) => h).sort((a, b) => a - b);
+    if (stood.size) st.seats = stood.size;   // how many of the seats asked served a record of it that stands
     const aged = fh.length ? { ...st, firstHeight: fh[Math.floor(fh.length / 2)] } : st;
     out.set(fid, alarms.has(fid) ? { ...aged, alarm: alarms.get(fid), allows: { ...aged.allows, deposit: false } } : aged);
   }

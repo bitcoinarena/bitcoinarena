@@ -40,7 +40,7 @@ function lobbySandbox({ entersInGame = false, ready = () => ({ go: true, why: ''
   box.openRows = () => box.rows;
   box.pickOf = (rs) => rs[0] || null;
   vm.createContext(box);
-  vm.runInContext('var tapped = ' + (join ? "'51051dee'" : 'null') + ';\n' + b.slice(a0, a1)
+  vm.runInContext('var tapped = ' + (join ? "'51051dee'" : 'null') + ';\nvar quiet = false, tapStakes = false, market = false, freeOffered = false, autoDone = false, gaveUp = "", left = new Set(), tapOld = () => false, clockStops = () => false;\n' + b.slice(a0, a1)
     + '\nthis.join = join; this.tick = () => {\n' + head + '};\nthis.state = () => ({ wait: typeof wait === "undefined" ? undefined : wait, autoLeft });\nthis.setLeft = (n) => { autoLeft = n; };', box);
   return box;
 }

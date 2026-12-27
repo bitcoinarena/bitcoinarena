@@ -83,7 +83,7 @@ test('#5119 (2)(3) the hosted lobby: no lead to the hoster for a game entered he
   assert.match(hosted, /const entersInGame = !!\(ARENACLIENT\.handoffEntersInGame && ARENACLIENT\.handoffEntersInGame\(game\.manifest\)\)/);
   assert.match(hosted, /ARENA_PAID_PICK\(r\.id, \{ leadMs: entersInGame \? 30000 : 0 \}\)/, 'Next Block is entered in the lobby: no 30 s to the hoster before the stake');
   // kanban #5122: one card per kind (free or a stake) since the page picks the round - the line is kept per kind
-  assert.match(hosted, /notes\.set\(stakeSats, fit\.why \|\| ''\)/, 'the tap keeps its line per card');
+  assert.match(hosted, /notes\.set\(stakeSats, fit\.why \|\| \(table && table\.moved\) \|\| ''\)/, 'the tap keeps its line per card');
   // kanban #5369: a kind whose join waits shows its wait line first
   assert.match(hosted, /s\.textContent = (?:waiting \? wait\.why : )?here \? \(words \|\| note\) : note;/, 'paint shows the kept line instead of wiping it');
 });
@@ -103,7 +103,7 @@ test('#5119 (4) the move made ahead hands the exchange the round\'s drawn commit
     ARENA_INVITE_OF: (f) => 'inv:' + f, ARENA_ROW_NODES: () => ['https://seat1.example', 'https://seat2.example'],
     ARENA_COMMITTEE_SEATS: async (id, round, nodes) => { drawn.push([id, round, nodes]); return ['https://seat5.example', 'https://seat6.example']; },
     ARENA_EXCHANGE_INTO: async (o) => { calls.push(o); return { ok: true, msat: 105000, from: A, ms: 1 }; },
-    ARENACLIENT: { toHex: (u) => Array.from(u, (x) => x.toString(16).padStart(2, '0')).join(''), tabSeed: () => new Uint8Array(32) } };
+    ARENACLIENT: { toHex: (u) => Array.from(u, (x) => x.toString(16).padStart(2, '0')).join(''), tabSeed: () => new Uint8Array(32), federationIsKnown: () => true } };
   w.window = w;
   vm.createContext(w);
   vm.runInContext(PAGE.slice(a, b), w);

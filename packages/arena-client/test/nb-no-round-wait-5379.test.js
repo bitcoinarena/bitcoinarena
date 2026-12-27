@@ -23,7 +23,7 @@ function lobbySandbox({ ready = () => ({ go: true, why: '' }), rows = [] } = {})
   const p0 = b.indexOf('      const paint = () => {\n'), p1 = b.indexOf('        const open = openRows();', p0);
   assert.ok(p0 > 0 && p1 > p0, 'paint looks at the join first');
   const head = b.slice(p0 + '      const paint = () => {\n'.length, p1);
-  const box = { clock: 1797534720000, joined: [], rows, notes: new Map(), entersInGame: false, Number, String, Math, console: { log() {}, warn() {} } };
+  const box = { clock: 1797534720000, joined: [], rows, notes: new Map(), entersInGame: false, ARENACLIENT: { loadsFirst: null }, stakeLead: () => 0, Number, String, Math, console: { log() {}, warn() {} } };
   box.Date = { now: () => box.clock };
   box.window = {
     ARENA_JOIN: null, ARENA_HOSTED_TAPPED: null,
@@ -33,7 +33,7 @@ function lobbySandbox({ ready = () => ({ go: true, why: '' }), rows = [] } = {})
   box.openRows = () => box.rows;
   box.pickOf = (rs, stakeSats) => rs.find((r) => r.stakeSats === stakeSats) || null;
   vm.createContext(box);
-  vm.runInContext('var tapped = null;\n' + b.slice(a0, a1)
+  vm.runInContext('var tapped = null;\nvar quiet = false, tapStakes = false, market = false, freeOffered = false, autoDone = false, gaveUp = "", left = new Set(), tapOld = () => false, clockStops = () => false;\n' + b.slice(a0, a1)
     + '\nthis.join = join; this.tick = () => {\n' + head + '};\nthis.state = () => ({ wait });'
     + '\nthis.keepWaited = typeof keepWaited === "function" ? keepWaited : null;', box);
   return box;

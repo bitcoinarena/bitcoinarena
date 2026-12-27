@@ -19,6 +19,7 @@ import { hostedPlugins, coreOfGame } from '../src/plugins.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { ROCK_PAPER_SCISSORS } from '../../rock-paper-scissors/plugin/rock-paper-scissors.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { askedAgain } from './asked-again.js';
 
 const RPS_ID = toHex(ROCK_PAPER_SCISSORS.gameId);
 
@@ -27,7 +28,7 @@ test('#1489 r6 hosting-1: a package whose relaying seat emptied a core\'s config
   const listed = ROCK_PAPER_SCISSORS.manifest.cores[0].configs.map(toHex);
   assert.ok(listed.length >= 1, 'the signed manifest lists a config');
   const relayed = { ...honest, cores: honest.cores.map((c) => ({ ...c, configs: [] })) };
-  const v = verifyPackage(relayed, { verify: verifyEd25519, want: RPS_ID });
+  const v = await askedAgain(() => verifyPackage(relayed, { verify: verifyEd25519, want: RPS_ID }));
   assert.equal(v.ok, true, 'every check passes: configs are signed by nobody');
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-r6-h1-'));
   const at = installPackage(dir, relayed, RPS_ID);
@@ -44,7 +45,8 @@ test('#1489 r6 hosting-1: a package whose relaying seat emptied a core\'s config
 test('#1489 r6 hosting-1: a config the relaying seat added is not a reason to fail the install after the package was written', async () => {
   const honest = packageOf(ROCK_PAPER_SCISSORS);
   const relayed = { ...honest, cores: honest.cores.map((c) => ({ ...c, configs: [...c.configs, 'ee'.repeat(32)] })) };
-  assert.equal(verifyPackage(relayed, { verify: verifyEd25519, want: RPS_ID }).ok, true);
+  const v = await askedAgain(() => verifyPackage(relayed, { verify: verifyEd25519, want: RPS_ID }));
+  assert.equal(v.ok, true, v.why);
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-r6-h1b-'));
   const at = installPackage(dir, relayed, RPS_ID);
   const reg = await registrationFromPackage(at, relayed);

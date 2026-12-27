@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import * as P from '../src/plugin-package.js';
+import { startedAgain } from './asked-again.js';
 import { loadCore } from '../src/core-sandbox.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { testDonationSet, testDevKey } from './plugins/sign.js';
@@ -25,6 +26,7 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { signManifest } from '../../arena-donor/src/manifest-sign.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
+import { askedAgain } from './asked-again.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKGS = join(HERE, '..', '..');
@@ -65,19 +67,19 @@ test('audit hosting a8-1-1: a version the running build\'s trial refuses is not 
   const dir = mkdtempSync(join(tmpdir(), 'a8-1-1-plugins-')), g = game(mkdtempSync(join(tmpdir(), 'a8-1-1-src-')));
   const id = toHex(g.gameId);
   const at = P.installPackage(dir, P.packageOf(g), id);
-  const pkg = JSON.parse(readFileSync(join(at, 'package.json'), 'utf8'));
 
   // 1. the seat on the older release: the trial passes, the version is hosted, the mark is written
   const Old = await import(pathToFileURL(join(olderBuild(), 'plugin-package.js')).href);
-  const before = await Old.loadInstalled(dir, { verify: verifyEd25519 });
+  const before = await startedAgain(() => Old.loadInstalled(dir, { verify: verifyEd25519 }));
   console.log(`a8-1-1 older build: ${before.registrations.length} hosted, refused ${JSON.stringify(before.refused)}`);
   assert.equal(before.registrations.length, 1, 'the older build hosts it (its trial passes)');
   assert.ok(existsSync(join(at, P.TRIAL_MARK_FILE)), 'the older build kept its trial mark');
 
   // 2. control: the running build's own trial refuses these bytes
-  const fresh = P.verifyPackage(pkg, { verify: verifyEd25519, want: id });
+  const fresh = await askedAgain(() => P.verifyPackage(P.packageOf(g), { verify: verifyEd25519, want: id }));
   console.log(`a8-1-1 running build, trial run: ok=${fresh.ok} ${fresh.why}`);
   assert.equal(fresh.ok, false, 'the running build\'s trial refuses it');
+  assert.match(fresh.why, /a Float64Array is not made on a buffer here/);
 
   // and every decide at a close of its rounds fails on the running build
   let decideWhy = null;
@@ -87,8 +89,9 @@ test('audit hosting a8-1-1: a version the running build\'s trial refuses is not 
   assert.ok(decideWhy, 'its decide fails on the running build');
 
   // 3. the same seat restarted on the running build (main.js -> loadInstalled)
-  const after = await P.loadInstalled(dir, { verify: verifyEd25519 });
+  const after = await startedAgain(() => P.loadInstalled(dir, { verify: verifyEd25519 }));
   console.log(`a8-1-1 running build start: ${after.registrations.length} hosted, refused ${JSON.stringify(after.refused)}`);
   assert.equal(after.registrations.length, 0,
     'the running build hosts a version its own trial refuses: the older build\'s mark stood for it, because the mark key leaves out core-host.js (and core-driver/depth/intrinsics)');
+  assert.match(after.why, /a Float64Array is not made on a buffer here/, 'refused by its trial, not for time');
 });

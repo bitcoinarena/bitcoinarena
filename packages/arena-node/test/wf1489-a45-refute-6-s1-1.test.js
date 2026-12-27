@@ -12,11 +12,11 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { packageOf, verifyPackage, installPackage, registrationFromPackage } from '../src/plugin-package.js';
-import { hostedPlugins, coreOfGame } from '../src/plugins.js';
+import { packageOf, verifyPackage } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { testDonationSet, testGame } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { askedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const srcDir = mkdtempSync(join(tmpdir(), 'a45r6-1-'));
@@ -32,17 +32,11 @@ function duoGame() {
   return { ...g, clientUrls: [] };
 }
 
-test('#1489 a45 refute #1814-1: a package that lists one signed core twice and drops the other is not hosted without it', async () => {
+test('#1489 a45 refute #1814-1: a package that lists one signed core twice and drops the other is refused', async () => {
   const g = duoGame(), id = toHex(g.gameId), honest = packageOf(g);
   assert.equal(honest.cores.length, 2);
   const relayed = { ...honest, cores: [honest.cores[0], honest.cores[0]] };
-  const v = verifyPackage(relayed, { verify: verifyEd25519, want: id });
-  if (!v.ok) return; // refused: the fix holds
-  const at = installPackage(mkdtempSync(join(tmpdir(), 'a45r6-1d-')), relayed, id);
-  let h = null;
-  try { h = hostedPlugins([await registrationFromPackage(at, relayed)], { log: () => {} }).get(id); } catch { return; /* refused: holds */ }
-  for (const c of g.manifest.cores) {
-    const r = coreOfGame({ simCoreHash: c.hash, configHash: c.configs[0] }, h);
-    assert.equal(r.ok, true, `the package passed every check and is hosted, but a round on signed core ${toHex(c.hash).slice(0, 16)} is refused: ${r.why}`);
-  }
+  const v = await askedAgain(() => verifyPackage(relayed, { verify: verifyEd25519, want: id }));
+  assert.equal(v.ok, false, 'the package passed every check: a round on the core it drops is refused');
+  assert.match(v.why, /is in the package twice, so a core its manifest names is missing/);
 });

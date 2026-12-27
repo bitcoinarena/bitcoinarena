@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { LOGIN, searchOf, FROM_LOGIN, BROWSER } from './from-login-page.js';
 
 const HTML = readFileSync(new URL('../../../src/arena-ui/verify-sw.html', import.meta.url), 'utf8');
 const SCRIPT = /<script>([\s\S]*?)<\/script>/.exec(HTML)[1];
@@ -19,9 +20,9 @@ function registrar(hash) {
   class MC { constructor() { this.port1 = {}; this.port2 = { postMessage: (d) => this.port1.onmessage && this.port1.onmessage({ data: d }) }; } }
   const win = {}; win.parent = win;
   const ctx = {
-    window: win, document: { getElementById: () => el, createElement: () => ({ style: {} }) }, MessageChannel: MC, JSON, setTimeout,
+    ...BROWSER, window: win, document: { ...FROM_LOGIN, getElementById: () => el, createElement: () => ({ style: {} }) }, MessageChannel: MC, JSON, setTimeout,
     navigator: { serviceWorker: { register: async () => reg, ready: Promise.resolve(reg) } }, caches: { delete: async () => true },
-    location: { hash, pathname: '/site/verify-sw.html', replace: (u) => replaced.push(u), assign: (u) => moves.push(u) },
+    location: { hash, search: searchOf(hash), pathname: '/site/verify-sw.html', replace: (u) => replaced.push(u), assign: (u) => moves.push(u) },
     history: { replaceState: (a, b, u) => moves.push(['replaceState', u]) },
     sessionStorage: { setItem: (k, v) => session.set(k, v), getItem: (k) => session.get(k) ?? null, removeItem: (k) => session.delete(k) },
     localStorage: { setItem: (k, v) => local.set(k, v), getItem: (k) => local.get(k) ?? null, removeItem: (k) => local.delete(k) },
@@ -32,8 +33,8 @@ function registrar(hash) {
 }
 const SELF = 'ab'.repeat(32);
 const pocketHandover = '#arena-handover=' + encodeURIComponent(JSON.stringify({ list: 'arena-page-hashes/1\n', release: 'r', bundle: 'b', selfHash: SELF,
-  pocket: 1, walletSealed: 'sealed-ciphertext', wallet: 'https://login.example/wallet.html', login: 'https://login.example/login.html',
-  nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }], back: 'https://login.example/login.html?net=testnet' }));
+  pocket: 1, walletSealed: 'sealed-ciphertext', wallet: `${LOGIN}/wallet.html`, login: `${LOGIN}/login.html`,
+  nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }], back: `${LOGIN}/login.html?net=testnet` }));
 
 test('#5411 a pocket hand-over (no seed) reaches the lobby with a session seed of its own, not the stop page', async () => {
   const r = registrar(pocketHandover);

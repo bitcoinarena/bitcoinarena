@@ -20,7 +20,7 @@
 // Below protocol 42 no seat signs a ticket, so there is nothing to claim and nothing is sent.
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { playerSecretFor, identitySecretFor } from '../../arena-protocol/src/player-key.js';
-import { pocketClaimSecret, pocketPayoutSecret, pocketPayoutScript, pocketTicketFromJson, pocketTicketId, pocketTicketStands } from '../../arena-protocol/src/pocket.js';
+import { pocketClaimSecret, pocketPayoutSecret, pocketPayoutScript, pocketTicketFromJson, pocketTicketId, pocketTicketStands, POCKET_ORDERS } from '../../arena-protocol/src/pocket.js';
 import { slashClaimDigest } from '../../arena-protocol/src/served-file.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -173,7 +173,7 @@ export async function claimPocketsAfterSlash({ seed, curve, seats, fetcher = fet
       // THE CLAIM KEY IS THE TICKET'S PLAYER KEY (ruling 16257/16263 on kanban #5092): the entry's round key the wallet frame made from this seed
       // (playerSecretFor, the order found by its public key); the ticket's claimKey field only finds the tickets here, it signs nothing
       let player = null;
-      for (let o = 0; o < 256 && !player; o++) { const sk = playerSecretFor(seed, t.ticket.round, o); if (toHex(curve.pointX(sk)) === toHex(t.ticket.player)) player = sk; }
+      for (let o = 0; o < POCKET_ORDERS && !player; o++) { const sk = playerSecretFor(seed, t.ticket.round, o); if (toHex(curve.pointX(sk)) === toHex(t.ticket.player)) player = sk; }
       if (!player && toHex(curve.pointX(identitySecretFor(seed))) === toHex(t.ticket.player)) player = identitySecretFor(seed);
       if (!player) { claims.push({ node, ticket: id, status: null, why: 'that ticket\'s player key is not one this seed makes' }); continue; }
       const locked = await lockedOf(fetcher, bases, t, need(toHex(t.ticket.round)), ms);

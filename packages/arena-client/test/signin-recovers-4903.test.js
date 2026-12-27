@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { LOGIN, searchOf, FROM_LOGIN, BROWSER } from './from-login-page.js';
 import { markSeedRecover, seedRecovers } from '../src/page-lock.js';
 
 const fromHex = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
@@ -21,11 +22,11 @@ async function registrar(extra) {
   const reg = { update: async () => {}, active: { postMessage: (m, [port]) => setTimeout(() => port.postMessage({ t: 'arena-sw-ready', files: 52, release: 'r', selfHash: m.selfHash }), 0) } };
   class MC { constructor() { this.port1 = {}; this.port2 = { postMessage: (d) => this.port1.onmessage && this.port1.onmessage({ data: d }) }; } }
   const hash = '#arena-handover=' + encodeURIComponent(JSON.stringify({ list: 'arena-page-hashes/1\n', release: 'r', bundle: 'b', selfHash: SELF, seed: SEED,
-    nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat3.testnet.example.org' }], back: 'https://login.example/login.html?net=testnet', ...extra }));
+    nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat3.testnet.example.org' }], back: `${LOGIN}/login.html?net=testnet`, ...extra }));
   const win = {}; win.parent = win;
-  vm.runInNewContext(RS, { window: win, document: { getElementById: () => el, createElement: () => ({ style: {} }) }, MessageChannel: MC, JSON, setTimeout,
+  vm.runInNewContext(RS, { ...BROWSER, window: win, document: { ...FROM_LOGIN, getElementById: () => el, createElement: () => ({ style: {} }) }, MessageChannel: MC, JSON, setTimeout,
     navigator: { serviceWorker: { register: async () => reg, ready: Promise.resolve(reg) } }, caches: { delete: async () => true },
-    location: { hash, pathname: '/site/verify-sw.html', replace: () => {}, assign: () => {} }, history: { replaceState: () => {} },
+    location: { hash, search: searchOf(hash), pathname: '/site/verify-sw.html', replace: () => {}, assign: () => {} }, history: { replaceState: () => {} },
     sessionStorage: { setItem: (k, v) => session.set(k, String(v)), getItem: (k) => session.get(k) ?? null, removeItem: (k) => session.delete(k) },
     localStorage: { setItem: (k, v) => local.set(k, String(v)), getItem: (k) => local.get(k) ?? null, removeItem: (k) => local.delete(k) }, decodeURIComponent, Array, String, URL });
   await new Promise((r) => setTimeout(r, 30));

@@ -316,6 +316,7 @@ export async function postEntry(url, body, { fetcher = (...a) => fetch(...a), tr
   }
 }
 
+
 /** A peer that refused the entry is asked again after ENTRY_BACKOFF_MS, then twice as long each time, at most ENTRY_BACKOFF_MAX_MS. */
 export const ENTRY_BACKOFF_MS = 2000;
 export const ENTRY_BACKOFF_MAX_MS = 60000;
@@ -501,6 +502,46 @@ export function catchUpCore(core, st, transcript) {
   return f.firstTick + f.ticks.length;
 }
 
+/**
+ * joinsOf's `seats` from a round's draw (kanban #5990): `rows` its committee at the addresses the lobby reaches ([{ node, origin, endpoint }], ARENA_HOSTERS_OF), `committees` the drawn
+ * keys (hex) of each committee whose word the round needs. null when one of them is not known: then the entry is waited for as before.
+ */
+export function roundSeatsOf(rows, committees) {
+  if (!Array.isArray(committees) || !committees.length || committees.some((c) => !Array.isArray(c) || !c.length)) return null;
+  const at = new Map((rows || []).map((r) => [String(r.node).toLowerCase(), [...new Set([r.origin, r.endpoint].filter(Boolean).map((u) => String(u).replace(/^ws/, 'http').replace(/\/+$/, '')))]]));
+  return committees.map((c) => { const keys = [...new Set(c.map((k) => String(k).toLowerCase()))], n = keys.length;
+    return { need: n === 7 ? JOINED_ENOUGH : n === 2 ? 2 : Math.floor((2 * n) / 3) + 1, of: keys.map((node) => ({ node, bases: at.get(node) || [] })) }; });
+}
+
+/** A round's result needs this many of its seven seats; a free entry held by as many is not kept waiting for a silent one longer than JOIN_GRACE_MS. */
+export const JOINED_ENOUGH = 5, JOIN_GRACE_MS = 1500;
+/**
+ * THE ENTRY AT THE OTHER SEATS: every one is asked at once. Done when all answered, or `needed` took it. A free entry has no such number (Infinity) and waited for the last seat
+ * of all: measured on the live seats 2026-12-22 13:24Z, one silent seat held an Orange Pill Run start for 15 s (kanban #5986). It is done JOIN_GRACE_MS after JOINED_ENOUGH took
+ * it; the asks still open go on (fetch keepalive), and their answers land in the same list.
+ * AND AT ONCE WHEN THE ROUND'S OWN SEATS HOLD IT (kanban #5990, measured 2026-12-22 15:30Z: 13 of 14 nodes had taken an Orange Pill Run entry after 0.1 s, the start waited 0.7 s
+ * more for the last): `seats`, the round's drawn committees as [{ need, of: [{ node, bases }] }]. Once `need` different seats of every one of them took it - the number their
+ * signatures need, counted by key, so neither a node outside the round nor one seat's second address counts - nobody else is waited for. The count above stays for the rest.
+ */
+export function joinsOf({ peers, joinOn, needed = Infinity, homeTook = 1, keep = () => {}, graceMs = JOIN_GRACE_MS, enough = JOINED_ENOUGH, seats = null, homeSeat = null, takers = null, ceilingMs = 0 }) {
+  const joins = peers.map((base) => ({ base, ok: false, why: 'no answer yet', pending: true }));
+  keep(joins);
+  if (!peers.length) return Promise.resolve(joins);
+  return new Promise((done) => {
+    let answered = 0, took = homeTook, timer = null;   // the home seat took it (0: an unseated home seat refused it, kanban #5956)
+    let ceiling = null;
+    const end = () => { clearTimeout(timer); clearTimeout(ceiling); joins.roundHolds = roundHolds(); done(joins); };
+    const held = new Set(homeTook && homeSeat ? [homeSeat] : []), keyAt = new Map((seats || []).flatMap((c) => c.of.flatMap((x) => x.bases.map((b) => [b, x.node]))));
+    const roundHolds = () => needed === Infinity && !!seats && seats.length > 0 && seats.every((c) => c.need > 0 && c.of.filter((x) => held.has(x.node)).length >= c.need);
+    peers.forEach((base, i) => joinOn(base).then((j) => {
+      joins[i] = j; answered++; if (j.ok) { took++; if (keyAt.has(base)) held.add(keyAt.get(base)); }
+      if (answered === peers.length || (takers?.() ?? took) >= needed || roundHolds()) end();
+      else if (needed === Infinity && took >= enough && timer === null) timer = setTimeout(end, graceMs);
+    }));
+    if (ceilingMs) ceiling = setTimeout(end, ceilingMs);
+  });
+}
+
 export class Client {
   /**
    * A client that reaches a node because Bitcoin says where it is, AND because
@@ -588,7 +629,7 @@ export class Client {
     // "only 1 of 2 providers gave a chain" and nothing more.
     if (!seen.ok)
       throw Object.assign(new Error(`no proven endpoint: ${seen.why}`
-        + (seen.refused ? ` (${seen.refused})` : '')), { refused: seen.refused });
+        + (seen.refused ? ` (${seen.refused})` : '')), { refused: seen.refused, clear: seen.clear === true });   // kanban #6656: a clear no, not a time-out
 
     // 5A.1 ends the body with "signature - by node_pubkey over all of the
     // above". The tagged id is what is signed, as everywhere else in this
@@ -611,7 +652,7 @@ export class Client {
       base: seen.endpoint.replace(/^ws/, 'http'), core, sign, verify, ...(verifySession ? { verifySession } : {}),
     });
     // kanban #5956: whether the home seat is one of the seated keys handed (null: none handed, nothing known)
-    client.homeNode = toHex(seen.nodePubkey);   // the node this session's seat is (kanban #6074: its address may differ from the one the round's list names)
+    client.homeKey = toHex(seen.nodePubkey);
     client.homeSeated = seatedHex ? seatedHex.has(toHex(seen.nodePubkey)) : null;
     if (typeof signPlayer === 'function') client.signPlayer = signPlayer;   // kanban #4601: a day round's entry carries its round key's consent
     // THE CHAIN THIS CALL PROVED, carried on the client so the page can open its NEXT round from it rather than
@@ -732,6 +773,9 @@ export class Client {
     this.peers = [];              // the other committee nodes' bases
     this.peerLinks = new Map();   // base -> { sock, said, opening }
     this.peerJoins = [];
+    this.homeKey = null;           // the home seat's key, once Client.at proved it
+    this.lockSeats = null;         // kanban #7627: the round's drawn committees at every address known, [[{ node, at }]] (setLockSeats)
+    this.roundSeats = null;        // kanban #5990: a free round's drawn committees (roundSeatsOf), so its entry waits for them alone
     this.homeSeated = null;        // kanban #5956: whether the home seat is one of the seated keys Client.at was handed (null: not known)
     // THE RUN'S INPUTS, FOR THE OTHER COMMITTEE NODES. Measured 2026-09-10 on
     // the Daily: with checkpoints reaching both daemons, B held 0 ticks of
@@ -883,6 +927,7 @@ export class Client {
       if (seat !== this.base) {
         const was = this.base;
         this.base = seat;
+        this.homeKey = null;   // the new home seat's key is not the one Client.at proved: joinsOf counts no key for it
         this.deliverTo([was, ...this.peers]);
         socket = this.#socketFollowsHome();
       }
@@ -916,7 +961,7 @@ export class Client {
     // the peers that took the entry are the `needed` seats of the round's stake lock, join goes on - a peer still answering lands in
     // `peerJoins` when it does, and the lock hand-off below asks every seat again until each took the lock. Without a stake lock (no
     // count to go by) every peer's bounded answer is waited for, as before.
-    await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity, votes);
+    await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity, votes, votes.said.get(this.base)?.voice === TOOK ? 1 : 0);
     // A JOIN THREE SEATS REFUSE AND FEWER THAN THREE BEAR OUT IS NONE (kanban #7028): their reason is thrown
     const against = votes.against();
     if (against && !(await entryHeldAnywhere(mine, votes.seats.flatMap((s) => s.urls), { until: Date.now() + ENTRY_RELAYED_WAIT_MS, enough: votes.heldBy(true) }))) throw against;
@@ -952,22 +997,11 @@ export class Client {
     await Promise.race([again, this.sleep(HOME_SOCKET_WAIT_MS)]);
   }
 
-  #joinPeers(needed, votes) {
-    const peers = this.peers;
-    const joins = peers.map((base) => ({ base, ok: false, why: 'no answer yet', pending: true }));
-    this.peerJoins = joins;
-    if (!peers.length) return Promise.resolve(joins);
-    return new Promise((done) => {
-      let answered = 0, took = 1, timer = null;   // the home seat took it
-      peers.forEach((base, i) => this.joinOn(base, votes.ask(base, 1)).then((j) => {
-        joins[i] = j;
-        answered++;
-        if (j.ok) took++;
-        if (answered === peers.length || (votes.full ? votes.of(TOOK).length : took) >= needed) { clearTimeout(timer); done(joins); }
-      }));
-      // a seat that keeps saying it is not ready is asked again for longer than this (postEntry's tries)
-      timer = setTimeout(done, ENTRY_ANSWER_MS, joins);
-    });
+  // every other seat at once (joinsOf), its post the one EntryVotes has made or makes now; with a full table the takers are counted by seat (kanban #7028),
+  // and a seat that keeps saying it is not ready is asked again for longer than ENTRY_ANSWER_MS: the join does not wait for that
+  #joinPeers(needed, votes, homeTook = 1) {
+    return joinsOf({ peers: this.peers, joinOn: (base) => this.joinOn(base, votes.ask(base, 1)), needed, homeTook, keep: (joins) => { this.peerJoins = joins; }, seats: this.roundSeats, homeSeat: this.homeKey,
+      takers: () => (votes.full ? votes.of(TOOK).length : null), ceilingMs: ENTRY_ANSWER_MS });
   }
 
   async #handLocksUntilTaken(mine) {
@@ -986,28 +1020,49 @@ export class Client {
     const needed = this.stakeLock.needed;
     const kinds = [{ door: 'lock', fields: this.stakeLock.fields, key: 'lockHanded' }];
     if (this.stakeLock.feeLock) kinds.push({ door: 'fee-lock', fields: this.stakeLock.feeLock.fields, key: 'feeLockHanded' });
-    const took = new Map(kinds.map((k) => [k.door, new Set()]));
+    const took = this.lockTook = new Map(kinds.map((k) => [k.door, new Set()]));
+    const unheard = this.lockUnheard = new Set(kinds.flatMap((k) => nodes.map((n) => `${k.door} ${n}`)));
     // A MARKET ORDER'S LOCKS ARE HANDED UNTIL ITS ROUND'S ENTRY CLOSES (measured on the regtest stack: three
     // seats refused a stake lock while the federation was still accepting it, the 120 s ran out, and the order sat at 4 of 7
     // seats - a batch needs 5 signers, each holding the order's locks - so it never traded): `handUntilMs` from the page
     const until = Math.max(Date.now() + LOCK_HAND_MS, Number(this.stakeLock.handUntilMs || 0));
-    for (let pause = 300; ; pause = Math.min(pause * 2, 3000)) {
-      await Promise.all(kinds.map(async (k) => {
-        const left = nodes.filter((n) => !took.get(k.door).has(n));
-        if (!left.length) return;
-        const r = await handLock({ entryId: mine, fields: k.fields, nodes: left, needed: 0, door: k.door });
-        for (const s of r.said) if (s.status === 201) took.get(k.door).add(s.node);
-        this[k.key] = { ok: took.get(k.door).size >= needed, committed: took.get(k.door).size, needed, said: r.said };
-      }));
-      if (this.lockHanded && this.lockHanded.ok && !this.lockCommittedSaid && typeof this.stakeLock.onCommitted === 'function') {
-        this.lockCommittedSaid = true;
-        try { this.stakeLock.onCommitted(mine); } catch { /* the page's bookkeeping, not the signer node's */ }
+    this.lockSettled = () => {
+      if (this.lockCommittedSaid || !this.locksHeld() || typeof this.stakeLock.onCommitted !== 'function') return;
+      this.lockCommittedSaid = true;
+      try { this.stakeLock.onCommitted(mine); } catch { /* the page's bookkeeping, not the signer node's */ }
+    };
+    // EACH SEAT AT ITS OWN PACE (kanban #7627, live round cbe03ac4: one seat answered after 30.1 s, every other one had the stake at once, the game came late and a delivered run
+    // was signed FORFEIT): a seat's answer counts when it comes, and one that hangs holds back neither the count nor the next ask of the others
+    await Promise.all(kinds.flatMap((k) => { let pass = 0, said = []; return nodes.map(async (node) => {
+      for (let pause = 300, n = 1; ; pause = Math.min(pause * 2, 3000), n++) {
+        const r = await handLock({ entryId: mine, fields: k.fields, nodes: [node], needed: 0, door: k.door });
+        if (r.committed) took.get(k.door).add(node);
+        unheard.delete(`${k.door} ${node}`);
+        if (n > pass) { pass = n; said = []; }
+        if (n === pass) said.push(...r.said);
+        this[k.key] = { ok: took.get(k.door).size >= needed, committed: took.get(k.door).size, needed, said };
+        this.lockSettled();
+        if (r.committed || refused || Date.now() >= until) return;
+        await this.sleep(pause);
       }
-      if (refused || kinds.every((k) => took.get(k.door).size >= nodes.length) || Date.now() >= until) break;
-      await this.sleep(pause);
-    }
+    }); }));
     return { lock: this.lockHanded, feeLock: this.feeLockHanded };
   }
+
+  /**
+   * DO ENOUGH SEATS HOLD THIS ENTRY'S LOCKS TO GO TO THE GAME (kanban #7627)? The needed ones of every committee of the round (`lockSeats`, [[{ node, at: [address] }]]), counted by key, each
+   * with the stake lock and the fee lock: a seat counts no stake before its fee lock is there (server.js waitsForFeeLock). An address that is no seat of the round, or a seat's second one,
+   * never counts. The round's seats not known here: once every address has answered, as many as needed with the stake lock, as before.
+   */
+  locksHeld() {
+    const doors = this.lockTook ? [...this.lockTook.values()] : [], needed = Number(this.stakeLock && this.stakeLock.needed) || 1;
+    if (!doors.length) return false;
+    if (Array.isArray(this.lockSeats) && this.lockSeats.length && this.lockSeats.every((c) => c.filter((x) => doors.every((d) => x.at.some((u) => d.has(u)))).length >= needed)) return true;
+    return !this.lockUnheard.size && this.lockTook.get('lock').size >= needed;
+  }
+
+  /** The round's drawn committees, once the page knows them (ARENA_ENTRY_SEATS). */
+  setLockSeats(seats) { this.lockSeats = seats; if (this.lockSettled) this.lockSettled(); }
 
   /**
    * A /play SOCKET SHOWN TO BE THE PLAYER'S (kanban #3764, #3799, follow-up of #3742): a seat keeps a Void learned on a socket as the player's
@@ -1133,7 +1188,9 @@ export class Client {
 
   /** The entry to one seat: its answer, or a throw; a 201 that is not this entry's id is no answer (kanban #7028). */
   async #postTo(seat, entry, tries) {
-    const a = await postEntry(`${seat}/entry`, encodeEntryContract(entry), { headers: this.entryProofHeaders || null, tries });   // with its proof (#3824)
+    // another seat's post goes on when the lobby's page is left (keepalive, kanban #5986): joinsOf does not wait for every answer
+    const fetcher = seat === this.base ? undefined : (u, o) => fetch(u, { ...o, keepalive: true });
+    const a = await postEntry(`${seat}/entry`, encodeEntryContract(entry), { headers: this.entryProofHeaders || null, tries, fetcher });   // with its proof (#3824)
     return agrees(entryId(entry), a.bytes, 'entry');
   }
 
@@ -2275,8 +2332,8 @@ export class Client {
     this.homeHolds = this.published.length;
     if (this.peers.length) this.pumpPeers();
     this.#wakeMarks();
-    // "0" IS A REPEAT, NOT A REFUSAL (kanban #7602): the seat holds the batch from before. Read as nothing accepted, its words went back into the hold while
-    // `nextTick` stood behind them, and every seat got them a second time at the next ticks
+    // 0 IS NO REFUSAL (kanban #7602): a seat says so for a frame it holds already, one that was sent twice; every refusal is a named string. The chain has moved on and the batch is published above, so
+    // its words are taken - read as refused they went out a second time, and the run replayed as another one
     return { batch: b, bytes, answer, accepted: Number(answer) || ticks.length };
   }
 

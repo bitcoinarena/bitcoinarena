@@ -21,15 +21,17 @@ import { ROCK_PAPER_SCISSORS } from '../../rock-paper-scissors/plugin/rock-paper
 import { testHeadToHeadGame, testDonationSet } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest } from '../../arena-protocol/src/manifest.js';
+import { askedAgain, startedAgain } from './asked-again.js';
+import { updateTaken } from './update-taken.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const RPS_ID = toHex(ROCK_PAPER_SCISSORS.gameId);
 
-test('a hosted game as a package: Rock Paper Scissors stands, its files are its manifest\'s, its code passes the scan', () => {
+test('a hosted game as a package: Rock Paper Scissors stands, its files are its manifest\'s, its code passes the scan', async () => {
   const pkg = packageOf(ROCK_PAPER_SCISSORS);
   assert.equal(pkg.cores.length, 1);
   assert.equal(pkg.clients.length, 1);
-  const v = verifyPackage(pkg, { verify: verifyEd25519, want: RPS_ID });
+  const v = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: RPS_ID }));
   assert.equal(v.ok, true, v.why);
   assert.equal(v.name, 'rock-paper-scissors');
 });
@@ -79,15 +81,17 @@ test('install from another seat: signed by the owner, checked, kept; loaded at t
     const post = (body) => fetch(`${B}/owner/plugins/install`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     assert.equal((await post(req({ game: RPS_ID, from: A }, ownerSecretFromSeed(new Uint8Array(32).fill(9))))).status, 403, 'not the owner');
     assert.equal((await fetch(`${A}/plugin?game=${'ab'.repeat(32)}`)).status, 404);
-    const r = await post(req({ game: RPS_ID, from: A }));
-    const j = await r.json();
-    assert.equal(r.status, 200, j.why);
+    const j = await askedAgain(async () => {
+      const r = await post(req({ game: RPS_ID, from: A }));
+      return { ...await r.json(), status: r.status };
+    });
+    assert.equal(j.status, 200, j.why);
     assert.equal(j.name, 'rock-paper-scissors');
     assert.ok(existsSync(join(dir, RPS_ID, 'package.json')));
     const list = await (await fetch(`${B}/owner/plugins`)).json();
     assert.deepEqual(list.installed.map((x) => [x.id, x.running]), [[RPS_ID, true]], 'installed and running at once - no restart');
     // the next start: loaded, checked again, and its decide adapter plays rock against scissors
-    const got = await loadInstalled(dir, { verify: verifyEd25519 });
+    const got = await startedAgain(() => loadInstalled(dir, { verify: verifyEd25519 }));
     assert.deepEqual(got.refused, []);
     assert.equal(toHex(got.registrations[0].gameId), RPS_ID);
     const [core] = [...got.registrations[0].cores.values()];
@@ -133,22 +137,24 @@ async function ticGame({ version, parent = NO_PARENT, dev = 'tic dev', tag = 'v'
     cores: new Map([[hash, { name: `tic ${tag}`, hash, url: pathToFileURL(file).href, adapter, configs: new Map([[cfg, {}]]) }]]) };
 }
 
-test('the page\'s report lists every check, passed or not; the seat adds the trial run', async () => {
+test('the page\'s report lists every check, passed or not; the seat adds the trial run, which cuts an endless loop off', async () => {
   const pkg = packageOf(ROCK_PAPER_SCISSORS);
   const r = checkPackage(pkg, { verify: verifyEd25519 });
   assert.equal(r.ok, true);
   assert.deepEqual(r.checks.map((c) => c.ok), r.checks.map(() => true));
   assert.ok(r.checks.some((c) => /signed by its developer/.test(c.check)));
-  const seat = verifyPackage(pkg, { verify: verifyEd25519 });
+  const seat = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519 }));
   assert.match(seat.checks.at(-1).check, /runs in the sandbox/);
   assert.match(seat.checks.at(-1).detail, /9 move combinations/);
   // the trial run catches what the scan cannot see
   const m = ROCK_PAPER_SCISSORS.manifest;
-  assert.equal(trialRun('export const DECIDE = { decide(m) { for (let i = 0; ; i++) {} } };', m).ok, false, 'an endless loop');
+  const refusalOf = async (source) => (await askedAgain(() => trialRun(source, m))).why;
+  const endless = trialRun('export const DECIDE = { decide(m) { for (let i = 0; ; i++) {} } };', m);
+  assert.deepEqual([endless.ok, endless.outOfTime], [false, true], 'an endless loop');
   // the trial runs in the core sandbox (kanban #1538), which has no Math.random: a counter kept between calls instead
-  assert.match(trialRun('let n = 0; export const DECIDE = { decide(m) { n++; return Object.fromEntries(m.map((x) => [x.key, n % 2 ? "WIN" : "LOSS"])); } };', m).why, /differently twice/);
-  assert.match(trialRun('export const DECIDE = { decide(m) { return { cheat: "WIN" }; } };', m).why, /each player exactly once/);
-  assert.match(trialRun('export const DECIDE = { decide(m) { throw new Error("boom"); } };', m).why, /boom/);
+  assert.match(await refusalOf('let n = 0; export const DECIDE = { decide(m) { n++; return Object.fromEntries(m.map((x) => [x.key, n % 2 ? "WIN" : "LOSS"])); } };'), /differently twice/);
+  assert.match(await refusalOf('export const DECIDE = { decide(m) { return { cheat: "WIN" }; } };'), /each player exactly once/);
+  assert.match(await refusalOf('export const DECIDE = { decide(m) { throw new Error("boom"); } };'), /boom/);
 });
 
 test('an update is the same developer\'s next version of the installed game', async () => {
@@ -181,11 +187,15 @@ test('install, update and remove from the owner, each running at once (no restar
     const post = async (path, body) => { const r = await fetch(B + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return [r.status, await r.json()]; };
     const games = async () => (await (await fetch(`${B}/games`)).json()).games.map((g) => g.id).sort();
     const id1 = toHex(v1.gameId), id2 = toHex(v2.gameId), id3 = toHex(v3.gameId);
-    let [st, j] = await post('/owner/plugins/install', req('install', { game: id1, from: A }));
+    const take = async (action, args) => {
+      const r = await askedAgain(async () => { const [status, j] = await post(`/owner/plugins/${action}`, req(action, args)); return { ...j, status }; });
+      return [r.status, r];
+    };
+    let [st, j] = await take('install', { game: id1, from: A });
     assert.equal(st, 200, j.why);
     assert.equal(j.running, true);
     assert.deepEqual(await games(), [id1], 'running at once: the seat lists it without a restart');
-    [st, j] = await post('/owner/plugins/update', req('update', { game: id2, from: A, replaces: id1 }));
+    [st, j] = await take('update', { game: id2, from: A, replaces: id1 });
     assert.equal(st, 200, j.why);
     assert.deepEqual(await games(), [id1, id2].sort(), 'the new version runs; the old one stays for the rounds it holds');
     const list = await (await fetch(`${B}/owner/plugins`)).json();
@@ -202,9 +212,8 @@ test('install, update and remove from the owner, each running at once (no restar
     [st, j] = await post('/owner/settings', req('settings', { autoUpdate: true, sources: [C] }));
     assert.equal(st, 200);
     assert.deepEqual(j.settings, { autoUpdate: true, sources: [C] });
-    let seen = [];
-    for (let i = 0; i < 40 && !seen.includes(id3); i++) { await new Promise((r) => setTimeout(r, 100)); seen = await games(); }
-    assert.deepEqual(seen, [id2, id3].sort(), 'v3 taken by itself, running next to v2 (which keeps the rounds it holds)');
+    await updateTaken(id3, B, 4000);
+    assert.deepEqual(await games(), [id2, id3].sort(), 'v3 taken by itself, running next to v2 (which keeps the rounds it holds)');
     assert.equal((await (await fetch(`${B}/owner/plugins`)).json()).hosted.find((g) => g.id === id2).supersededBy, id3);
   } finally { await a.close(); await b.close(); await c.close(); }
 });

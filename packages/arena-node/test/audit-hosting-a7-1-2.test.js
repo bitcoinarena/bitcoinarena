@@ -18,6 +18,7 @@ import { ReplayPool } from '../src/pool.js';
 import { trialRun } from '../src/plugin-trial.js';
 import { scanSource } from '../src/plugin-check.js';
 import { RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
+import { askedAgain } from './asked-again.js';
 
 // kanban #5405: the spinning replay is ended at a CALL_MS of 20 s (core-sandbox.js ARENA_CALL_MS), not 120 s; the other game's
 // close must still answer well inside it, so a pool that holds it until the spin ends fails
@@ -42,7 +43,7 @@ const job = (core, key, word) => ({ key, core, objected: false, transcript: { ti
 test('a7-1-2: one hosted game\'s replay that does not stop does not hold another game\'s close for CALL_MS', { timeout: 60000 }, async () => {
   // the spinning game passes the store's scan and trial (no replay is run by the trial)
   assert.deepEqual(scanSource(SPIN), [], 'the scan finds nothing');
-  const t = trialRun(SPIN, { resultType: RESULT_TYPE.REPLAY, runTicksMax: 10 });
+  const t = await askedAgain(() => trialRun(SPIN, { resultType: RESULT_TYPE.REPLAY, runTicksMax: 10 }));
   console.log('  a7-1-2 trial:', JSON.stringify(t));
   assert.equal(t.ok, true, `the trial passes it: ${t.why}`);
   process.env.ARENA_CALL_MS = String(CALL_MS);   // read by the replay worker each job starts

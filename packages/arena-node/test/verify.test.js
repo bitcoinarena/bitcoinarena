@@ -49,6 +49,7 @@ import { selectCommittee } from '../../arena-protocol/src/sortition.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
 import { HOSTED } from './plugins/hosted.js';
+import { ONE_CORE } from './plugins/one-core.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 const b32 = (n) => new Uint8Array(32).fill(n);
 const FUNDED = { funded: () => true };
@@ -142,6 +143,8 @@ function play(ticks, entry) {
  */
 async function roundThrough(node, {
   objectFirst = false, carried = true, contract, keepSocket = false,
+  // A SHORT RUN, for a test that reads nothing of the replay's verdict (kanban #7728): the replay costs as much as the run is long
+  ticks = TICKS,
   // WHICH SIGNER NODE CARRIES THE MARK. A receipt only counts from a key the round's
   // committee names, so a test with a different committee has to hand in the
   // signer node that belongs to it.
@@ -171,9 +174,9 @@ async function roundThrough(node, {
   // is 180,109. BATCH_TICKS of 1500 is 30,109 bytes, and six of them chained - each naming the one
   // before, which `Round.batch` checks - carry the run. `batch` answers how many ticks were new.
   const batches = [];
-  for (let from = 0; from < TICKS; from += BATCH_TICKS) {
+  for (let from = 0; from < ticks; from += BATCH_TICKS) {
     const rows = [];
-    for (let t = from; t < from + BATCH_TICKS && t < TICKS; t++) rows.push(wordsAt(t));
+    for (let t = from; t < from + BATCH_TICKS && t < ticks; t++) rows.push(wordsAt(t));
     const b = { roundId: rid, entryId: eid, firstTick: from, ticks: rows, liquidations: [],
       previousHash: batches.length ? batchId(batches[batches.length - 1]) : GENESIS };
     assert.equal(await s.say(signedBatchOf(b, (id) => ed25519.sign(id, session))), String(rows.length));
@@ -195,7 +198,7 @@ async function roundThrough(node, {
   // AND THE MARK AT THE LAST TICK, chained onto it. The canonical transcript is the inputs the LAST
   // carried mark commits to, so this one is what makes the whole 9000-tick run canonical.
   const mark = {
-    roundId: rid, entryId: eid, tick: TICKS, stateHash: hexToBytes(play(TICKS, entry)),
+    roundId: rid, entryId: eid, tick: ticks, stateHash: hexToBytes(play(ticks, entry)),
     inputChainHash: batchId(batch), previousHash: pid,
     sessionPubkey: ed25519.getPublicKey(session),
   };
@@ -258,6 +261,7 @@ const settle = async (node) => {
  * behind, and this test never called `submit`.
  */
 test('a round closed on a running daemon leaves a signed result nobody asked it for', async () => {
+  // EVERY INSTALLED CORE HERE, so the daemon has a wrong one to pick (kanban #7728): the other tests install one
   const node = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
   try {
     const { rid, eid, contract } = await roundThrough(node);
@@ -303,7 +307,7 @@ test('a round closed on a running daemon leaves a signed result nobody asked it 
  * than inventing a world.
  */
 test('a daemon with no beacon, or one it could have known, signs nothing and says why', async () => {
-  const node = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED });
+  const node = await serve(openStore(':memory:'), { plugins: ONE_CORE, port: 0, ...FUNDED });
   try {
     const { rid, eid } = await roundThrough(node);
     const answers = await Promise.all(node.verifier.done);
@@ -322,7 +326,7 @@ test('a daemon with no beacon, or one it could have known, signs nothing and say
  * priority rule needed to be more than an arrangement between tests.
  */
 test('an objection recorded over the wire reaches the pool as an objected job', async () => {
-  const node = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
+  const node = await serve(openStore(':memory:'), { plugins: ONE_CORE, port: 0, ...FUNDED, randomnessFor: () => BEACON });
   try {
     const { rid, eid } = await roundThrough(node, { objectFirst: true });
     assert.equal(node.round.objected(rid, eid), true, 'the node did not record the objection');
@@ -361,7 +365,7 @@ test('an objection recorded over the wire reaches the pool as an objected job', 
  * a divergence in the run rather than in what was carried.
  */
 test('a transcript no committee has carried is replayed and not signed', async () => {
-  const node = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
+  const node = await serve(openStore(':memory:'), { plugins: ONE_CORE, port: 0, ...FUNDED, randomnessFor: () => BEACON });
   try {
     const { rid, eid } = await roundThrough(node, { carried: false });
     const answers = await Promise.all(node.verifier.done);
@@ -383,8 +387,8 @@ test('a transcript no committee has carried is replayed and not signed', async (
  * `run-2of2` binds on Tailscale, over real sockets here.
  */
 test('two daemons each fetch the other\'s result and a 2-of-2 counts to two', async () => {
-  const a = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
-  const b = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
+  const a = await serve(openStore(':memory:'), { plugins: ONE_CORE, port: 0, ...FUNDED, randomnessFor: () => BEACON });
+  const b = await serve(openStore(':memory:'), { plugins: ONE_CORE, port: 0, ...FUNDED, randomnessFor: () => BEACON });
   try {
     // ONE CONTRACT, naming both signer nodes. Neither node is the committee; the
     // contract is, and it names them by key.
@@ -474,7 +478,7 @@ test('two daemons each fetch the other\'s result and a 2-of-2 counts to two', as
  * answer away: a late receipt would leave that run permanently unsigned.
  */
 test('a receipt arriving after the close produces the result the replay could not sign', async () => {
-  const node = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
+  const node = await serve(openStore(':memory:'), { plugins: ONE_CORE, port: 0, ...FUNDED, randomnessFor: () => BEACON });
   try {
     // Closed with the mark held by ONE of two signer nodes, so there is no canonical
     // transcript and nothing to sign over.
@@ -529,7 +533,7 @@ test('a receipt arriving after the close produces the result the replay could no
  * that decides what this node holds.
  */
 test('a peer that serves forged or foreign records adds nothing to the store', async () => {
-  const node = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
+  const node = await serve(openStore(':memory:'), { plugins: ONE_CORE, port: 0, ...FUNDED, randomnessFor: () => BEACON });
   let liar;
   try {
     const { rid, eid } = await roundThrough(node);
@@ -606,7 +610,7 @@ test('a beacon at or before the round\'s committee time is refused before anythi
   // "committee_time: beacon value appears -> committees selected & verified".
   // It used to be the census height, which was what the fields could prove.
   const early = { hash: RANDOMNESS, height: HEIGHT, timeMs: 500n };   // the committee time itself
-  const node = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => early });
+  const node = await serve(openStore(':memory:'), { plugins: ONE_CORE, port: 0, ...FUNDED, randomnessFor: () => early });
   try {
     const { rid, eid } = await roundThrough(node);
     const answers = await Promise.all(node.verifier.done);
@@ -636,14 +640,14 @@ test('a beacon at or before the round\'s committee time is refused before anythi
  * committee cannot survive.
  */
 test('two daemons given the same published hash and height derive the same seed and signer nodes', async () => {
-  const a = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
-  const b = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, randomnessFor: () => BEACON });
+  const a = await serve(openStore(':memory:'), { plugins: ONE_CORE, port: 0, ...FUNDED, randomnessFor: () => BEACON });
+  const b = await serve(openStore(':memory:'), { plugins: ONE_CORE, port: 0, ...FUNDED, randomnessFor: () => BEACON });
   try {
     const c = { ...contractFor(a.round.pubkey), nodes: [a.round.pubkey, b.round.pubkey] };
     const signerNodeB = { secret: b.round.identity.secret, pubkey: b.round.pubkey };
     const signerNodeA = { secret: a.round.identity.secret, pubkey: a.round.pubkey };
-    const { rid } = await roundThrough(a, { contract: c, signerNode: signerNodeB });
-    await roundThrough(b, { contract: c, signerNode: signerNodeA });
+    const { rid } = await roundThrough(a, { contract: c, signerNode: signerNodeB, ticks: BATCH_TICKS });
+    await roundThrough(b, { contract: c, signerNode: signerNodeA, ticks: BATCH_TICKS });
     await settle(a); await settle(b);
 
     const seedA = a.verifier.seeds.get(toHex(rid));
