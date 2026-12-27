@@ -190,7 +190,7 @@ test('the base CI run: only a completed run at the merge base itself; a test get
   assert.equal(at([]), 'no completed CI run of node (3) at the merge base');
   assert.equal(at([{ sha: 'older', jobs: [shard('node (3)', '', 'success')] }]), 'no completed CI run of node (3) at the merge base');
   assert.equal(at([{ sha: MB, jobs: [{ ...shard('node (3)', ''), conclusion: 'cancelled' }] }]), 'no completed CI run of node (3) at the merge base');
-  assert.equal(at([{ sha: MB, jobs: [shard('node (3)', '', 'success')] }]), 'no node shard failed at the merge base');
+  assert.equal(at([{ sha: MB, jobs: [shard('node (3)', '', 'success')] }]), 'no completed node shard failed at the merge base');
   // the shards of a run that tests less hold other files (kanban #7569): the failure may stand in another one there
   assert.match(at([{ sha: MB, jobs: [shard('node (3)', '', 'success'), shard('node (5)', '')] }]), /^failed at the merge base: node \(5\); their own failures/);
   assert.equal(judge([head], 'not read: the merge base checkout /x is missing').by('test/a.test.mjs > red').base.why, 'not read: the merge base checkout /x is missing');

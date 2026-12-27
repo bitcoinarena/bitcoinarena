@@ -162,9 +162,9 @@ export function sideFrom(paths, words) {
 
 const git = (args, input) => execFileSync('git', args, { input, maxBuffer: 1 << 30, stdio: ['pipe', 'pipe', 'inherit'] });
 const read = new Map();   // blob and path -> its words: both sides of a change share nearly all files
-/** One side of a change, read from git. */
+/** One side of a change, read from git: the whole tree, whatever folder of the checkout this runs in. */
 export function sideOf(commit) {
-  const rows = git(['ls-tree', '-r', commit]).toString().split('\n').filter(Boolean).map((l) => /^(\d+) \w+ (\w+)\t(.*)$/.exec(l)).filter((m) => m && m[1] !== '120000');
+  const rows = git(['ls-tree', '-r', '--full-tree', commit]).toString().split('\n').filter(Boolean).map((l) => /^(\d+) \w+ (\w+)\t(.*)$/.exec(l)).filter((m) => m && m[1] !== '120000');
   const code = rows.filter((m) => isRead(m[3]));
   const key = (m) => `${m[2]} ${m[3]}`, need = code.filter((m) => !read.has(key(m)));
   const out = need.length ? git(['cat-file', '--batch'], need.map((m) => m[2]).join('\n') + '\n') : Buffer.alloc(0);
@@ -174,7 +174,7 @@ export function sideOf(commit) {
   }
   return sideFrom(rows.map((m) => m[3]), new Map(code.map((m) => [m[3], read.get(key(m))])));
 }
-export const changedBetween = (base, head) => git(['diff', '--name-only', '--no-renames', '-z', base, head]).toString().split('\0').filter(Boolean);
+export const changedBetween = (base, head) => git(['diff', '--name-only', '--no-relative', '--no-renames', '-z', base, head]).toString().split('\0').filter(Boolean);
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [base, head] = process.argv.slice(2);

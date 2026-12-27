@@ -162,7 +162,7 @@ export function baseOf(f, history) {
     // the shards are cut anew for each run's files: which one had this file there is not known
     if (isShard(f.job)) {
       const red = [...history.values()].filter((j) => isShard(j.name) && j.conclusion === 'failure').map((j) => j.name);
-      return { why: red.length ? `failed at the merge base: ${red.join(', ')}; their own failures, not matched to this test, are under "merge base CI" below` : 'no node shard failed at the merge base' };
+      return { why: red.length ? `failed at the merge base: ${red.join(', ')}; their own failures, not matched to this test, are under "merge base CI" below` : 'no completed node shard failed at the merge base' };
     }
     const own = h.tests?.failed.length ? '; the base job\'s own failures, not matched to this test, are under "merge base CI" below' : '';
     return { why: `${f.job} at the merge base: ${h.conclusion}${own}` };

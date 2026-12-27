@@ -19,7 +19,7 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 /** The choice for the checked-out merge of a pull request into its base: affected-files.mjs's { all, tests }. */
 async function chooseHere() {
-  execFileSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^2'], { cwd: ROOT, stdio: 'ignore' });   // no merge: its first parent is no base
+  execFileSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^2'], { stdio: 'ignore' });   // no merge: its first parent is no base
   const { changedBetween, choose, sideOf } = await import('./affected-files.mjs');   // loaded here: it needs arena-node's packages, a full run does not
   return choose(changedBetween('HEAD^1', 'HEAD'), [sideOf('HEAD^1'), sideOf('HEAD')]);
 }
@@ -30,6 +30,7 @@ export async function decide(env, choice = chooseHere) {
   if (env.PR_TESTS !== 'affected') return { tests: null, why: 'PR_TESTS in ci.yml says so' };
   try {
     const { all, tests } = await choice();
+    if (!all && !tests.size) throw new Error('it names no test, not even those of every change');
     return all ? { tests: null, why: all } : { tests: new Set(tests.keys()), why: 'what the change can reach' };
   } catch (e) { return { tests: null, failed: true, why: `the choice failed (${String(e.message).split('\n')[0]})` }; }
 }

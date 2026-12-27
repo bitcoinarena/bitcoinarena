@@ -4,8 +4,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ALWAYS } from '../../../tools/affected-files.mjs';
 import { decide, main, nodeFiles, suiteCommand } from '../../../tools/pr-tests.mjs';
 import { PERF_GUARDS, shardFiles } from '../../arena-node/test/perf-guards.mjs';
 
@@ -27,6 +30,24 @@ test('only a pull request with the switch on `affected` runs a part; a rule that
   assert.deepEqual([...(await decide(PR, some(...NODE))).tests], NODE);
   assert.deepEqual(await decide(PR, async () => ({ all: 'CI: .github/x', tests: new Map() })), { tests: null, why: 'CI: .github/x' });
   assert.deepEqual(await decide(PR, async () => { throw new Error('bad object\nmore'); }), { tests: null, failed: true, why: 'the choice failed (bad object)' });
+  assert.equal((await decide(PR, some())).tests, null, 'a choice without the tests of every change is no choice');
+});
+
+test('as a job runs it, in its package\'s folder on the merge of a pull request: the changed test and the tests of every change', () => {
+  const at = mkdtempSync(join(tmpdir(), 'pr-tests-')), git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', ...a], { cwd: at, stdio: 'ignore' });
+  const commit = (files) => { for (const [p, text] of Object.entries(files)) { mkdirSync(dirname(join(at, p)), { recursive: true }); writeFileSync(join(at, p), text); } git('add', '-A'); git('commit', '-qm', 'x'); };
+  const ask = (pkg, ...args) => execFileSync(process.execPath, [`${repo}tools/pr-tests.mjs`, ...args], { cwd: join(at, 'packages', pkg), encoding: 'utf8', env: { ...process.env, ...PR, GITHUB_STEP_SUMMARY: '' }, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const mine = 'packages/arena-installer/test/mine.test.js', of = (pkg) => ALWAYS.filter((t) => t.startsWith(`packages/${pkg}/`)).map((t) => t.slice(`packages/${pkg}/`.length));
+  try {
+    git('init', '-q', '-b', 'line');
+    commit({ ...Object.fromEntries(ALWAYS.map((p) => [p, ''])), [mine]: '1;', 'packages/arena-installer/test/other.test.js': '' });
+    git('switch', '-qc', 'pr'); commit({ [mine]: '2;' });
+    git('switch', '-q', 'line'); commit({ 'packages/arena-installer/test/other.test.js': '3;' });
+    git('merge', '-q', '--no-ff', '-m', 'merge', 'pr');
+    assert.equal(ask('arena-installer', 'suite', 'arena-installer').replace(/^.* --test-timeout=\d+ /, ''), [...of('arena-installer'), 'test/mine.test.js'].sort().join(' '));
+    assert.deepEqual(ask('arena-node', 'node', '0', '1').split('\n'), of('arena-node').sort());
+    assert.equal(ask('arena-node', 'whole'), 'false');
+  } finally { rmSync(at, { recursive: true }); }
 });
 
 test('a push may stand on a run of every file only: not on a part, nor on a run whose choice failed here and may have been made in another job', async () => {
@@ -56,7 +77,7 @@ test('a package runs its own test script with the chosen files in the place of i
   const matrix = /package: \[([^\]]+)\]/.exec(readFileSync(`${repo}.github/workflows/ci.yml`, 'utf8'))[1].split(', ');
   for (const pkg of matrix) {
     assert.match(await said(['suite', pkg], PR, some(`packages/${pkg}/test/x.test.js`)), / test\/x\.test\.js$/, pkg);
-    assert.match(await said(['suite', pkg], PR, some()), /^echo "no test file of /, pkg);
+    assert.match(await said(['suite', pkg], PR, some('packages/none/test/x.test.js')), /^echo "no test file of /, pkg);
   }
 });
 
