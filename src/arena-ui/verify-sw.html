@@ -8,10 +8,12 @@
        keeps a framed page's storage and service worker apart per top site, so only a page opened as itself can set up the node's own origin.
        The fragment never reaches the node (it is not sent) and is dropped from the address at once; once the guard says it serves only the
        signed files, the seed is kept for this tab and the node list for the lobby, and the page moves on to the lobby, through the guard.
+     THE HAND-OVER IS TAKEN ONLY FROM THE LOGIN PAGE (kanban #6937): the browser names the page that sent the player here (document.referrer, the origin only), and the
+     address carries the sha256 of the fragment that page made (?h=). Anything else keeps nothing and starts nothing: the player is asked to sign in.
      It loads nothing but the guard. -->
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bitcoin Arena - checking your node</title></head>
-<style>body{margin:0;background:#0b0f1a;color:#e8eaf0;font:16px/1.5 system-ui,-apple-system,sans-serif}main{max-width:520px;margin:0 auto;padding:48px 20px}h1{margin:0 0 18px;color:#f7931a;font-size:22px}.bar{height:8px;border-radius:99px;background:#1e2638;overflow:hidden;margin:0 0 12px}.bar i{display:block;height:100%;width:8%;background:linear-gradient(90deg,#f7931a,#ffb347);border-radius:99px;transition:width .4s}#state{margin:0 0 22px;color:#c9cfdb}#state.bad{color:#ff6b6b}.why{background:#121a2b;border:1px solid #253049;border-radius:14px;padding:14px 16px;font-size:14px;color:#aab3c5}.why b{color:#e8eaf0}a{color:#f7931a}</style>
-<body><main><h1>Bitcoin Arena</h1><div class="bar"><i id="bar"></i></div><p id="state">Opening your lobby…</p></main>
+<style>body{margin:0;background:#0b0f1a;color:#e8eaf0;font:16px/1.5 system-ui,-apple-system,sans-serif}main{max-width:520px;margin:0 auto;padding:48px 20px}h1{margin:0 0 18px;color:#f7931a;font-size:22px}.bar{height:8px;border-radius:99px;background:#1e2638;overflow:hidden;margin:0 0 12px}.bar[hidden]{display:none}.bar i{display:block;height:100%;width:6%;background:linear-gradient(90deg,#f7931a,#ffb347);border-radius:99px;animation:at0 10s ease-out forwards}@keyframes at0{to{width:36%}}.bar[data-at="40"] i{width:40%;animation:at40 8s ease-out forwards}@keyframes at40{to{width:76%}}.bar[data-at="80"] i{width:80%;animation:at80 8s ease-out forwards}@keyframes at80{to{width:96%}}@media (prefers-reduced-motion:reduce){.bar i{animation:none!important}}#state{margin:0 0 22px;color:#c9cfdb}#state.bad{color:#ff6b6b}.why{background:#121a2b;border:1px solid #253049;border-radius:14px;padding:14px 16px;font-size:14px;color:#aab3c5}.why b{color:#e8eaf0}a{color:#f7931a}</style>
+<body><main><h1>Bitcoin Arena</h1><div class="bar" id="bar" role="progressbar" aria-label="Opening your lobby" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div><p id="state">Opening your lobby…</p></main>
 <script>
 // THE LOG OUT OF THIS NODE'S ORIGIN (kanban #4887), one function for the registrar and the lobby's menu: the tab's wallet and the kept list's
 // wallets that came from the login page, the wallet connection and the Nostr login are forgotten here; the wallets' data stays
@@ -28,29 +30,51 @@ window.ARENA_LOGOUT_HERE = () => {
     sessionStorage.setItem('arena.wallet.fresh', '1');
   } catch { /* storage blocked: nothing kept to forget */ }
 };
-(() => {
-  const up = (m) => { try { if (window.parent !== window) window.parent.postMessage(m, '*'); } catch { /* no parent */ } };
-  const say = (t, bad, pct) => { const el = document.getElementById('state'); if (el) { el.textContent = t; if (bad) el.className = 'bad'; } const b = document.getElementById('bar'); if (b && pct) b.style.width = pct + '%'; if (b && bad) b.style.background = '#ff6b6b'; };
+(async () => {
+  // THE LOGIN PAGE'S ORIGINS: wallet-frame.js LOGIN_ORIGINS, the same list; on this device itself (a devnet) this device's login page
+  const LOGINS = ['https://arena-verify.github.io'];
+  const near = (h) => /^(localhost|127\.0\.0\.1|\[::1\])$|\.localhost$/.test(h);
+  const loginOf = (u) => { try { const x = new URL(String(u)); return LOGINS.includes(x.origin) || (/^https?:$/.test(x.protocol) && near(x.hostname) && near(location.hostname)) ? x.origin : null; } catch { return null; } };
+  const from = window.parent === window ? loginOf(document.referrer) : null;   // the login page this page was opened from, as the page itself
+  const loginPage = LOGINS[0] + '/login.html' + (/(^|\.)testnet\./.test(String(location.hostname || '')) ? '?net=testnet' : '');
+  const up = (m) => { try { if (window.parent !== window) for (const o of LOGINS) window.parent.postMessage(m, o); } catch { /* no parent */ } };
+  // THE BAR (kanban #6259): a step is shown only when it happened - 40 the guard is registered and active, 80 it took the signed list and the wallet is
+  // kept; between two it creeps (CSS) and stops short of the next. It goes with the page on success, and at once on a refusal, a stop or a log out
+  const endBar = () => { const b = document.getElementById('bar'); if (b) b.hidden = true; };
+  const say = (t, bad, at) => { const el = document.getElementById('state'); if (el) { el.textContent = t; if (bad) el.className = 'bad'; } if (bad) endBar();
+    const b = document.getElementById('bar'); if (b && b.setAttribute && at > Number(b.getAttribute('data-at') || 0)) { b.setAttribute('data-at', String(at)); b.setAttribute('aria-valuenow', String(at)); } };
   const hex64 = (s) => /^[0-9a-f]{64}$/.test(String(s || ''));
+  // NOT FROM THE LOGIN PAGE (kanban #6937): nothing is kept, started or forgotten; one way on
+  const askLogin = (words) => {
+    say(words, true);
+    // a fresh copy: one the browser kept from before a page swap does not name itself
+    const a = document.createElement('a'); a.href = loginPage + (loginPage.includes('?') ? '&' : '?') + 'at=' + Date.now(); a.textContent = 'Open the login page'; document.getElementById('state').appendChild(a);
+  };
   // LOG OUT (kanban #4887): the login page sends the player here with #arena-logout=<its own address>; the login this browser keeps for
   // this node is forgotten - the tab's wallet, the wallets taken over from the login page, the wallet connection - and the player goes back.
   // The wallets' own data stays (its seed opens it again); only the login is gone.
   if (location.hash.indexOf('#arena-logout=') === 0) {
     let to = ''; try { to = decodeURIComponent(location.hash.slice('#arena-logout='.length)); } catch { to = ''; }
     try { history.replaceState(null, '', location.pathname); } catch { /* kept until the move */ }
+    if (!from) { askLogin('Nothing was changed here. To log out, use Log out on the login page. '); return; }
     window.ARENA_LOGOUT_HERE();
     say('Logged out on this node.');
-    if (/^https:\/\/[^/]+\//.test(to)) location.replace(to);
+    endBar();
+    if (loginOf(to) === from) location.replace(to);
     return;
   }
   let handover = null;
   if (location.hash.indexOf('#arena-handover=') === 0) {
-    try { handover = JSON.parse(decodeURIComponent(location.hash.slice('#arena-handover='.length))); } catch { handover = null; }
+    const made = location.hash.slice('#arena-handover='.length), h = /^\?h=([0-9a-f]{64})$/.exec(String(location.search || ''));
     try { history.replaceState(null, '', location.pathname); } catch { /* the address keeps it until the move */ }
+    let own = false;
+    try { own = !!(from && h) && Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(made))), (b) => b.toString(16).padStart(2, '0')).join('') === h[1]; } catch { own = false; }
+    if (!own) { askLogin('Please sign in again on the login page. '); return; }
+    try { handover = JSON.parse(decodeURIComponent(made)); } catch { handover = null; }
   }
-  const back = handover && /^https:\/\/[^/]+\//.test(String(handover.back || '')) ? String(handover.back) : null;
+  const back = handover && loginOf(handover.back) === from ? String(handover.back) : null;
   const stop = (why) => {
-    say('Stopped: ' + why + '. ', true, 100);
+    say('Stopped: ' + why + '. ', true);
     if (back) { const a = document.createElement('a'); a.href = back; a.textContent = 'Back to the login page'; document.getElementById('state').appendChild(a); }
     up({ t: 'arena-sw-refused', why });
   };
@@ -75,10 +99,10 @@ window.ARENA_LOGOUT_HERE = () => {
     const seats = nodes.map((n) => n && originOf(n.endpoint)).filter((o) => o && /^https:/.test(o) && o !== location.origin);
     reg.active.postMessage({ t: 'arena-sw-config', list: String(c.list), release: String(c.release || ''), bundle: String(c.bundle || ''), selfHash: String(c.selfHash || ''),
       node, releaseId: hex64(c.releaseId) ? String(c.releaseId) : '', sums: typeof c.sums === 'string' ? c.sums : '', sigs: typeof c.sigs === 'string' ? c.sigs : '',
-      back: typeof c.back === 'string' ? c.back : '', seats, ...(c.trust && typeof c.trust === 'object' ? { trust: c.trust } : {}) }, [ch.port2]);   // kanban #5121b
+      back: loginOf(c.back) ? String(c.back) : '', seats, ...(c.trust && typeof c.trust === 'object' ? { trust: c.trust } : {}) }, [ch.port2]);   // kanban #5121b
   }), 5000, { t: 'arena-sw-refused', why: 'the guard did not answer within 5 s' });
   if (handover) {
-    say('Opening your lobby…', false, 40);
+    say('Opening your lobby…');
     // kanban #5411: a pocket hand-over (#4895, #5086) carries no seed - the tab makes a session seed of its own below
     if (!(handover.pocket === 1 || hex64(handover.seed)) || !hex64(handover.selfHash) || typeof handover.list !== 'string') { stop('the login page handed nothing usable'); return; }
     // A GUARD OF AN EARLIER RELEASE IN THIS BROWSER (kanban #4531): it keeps the configuration that named its own bytes, refuses a list
@@ -88,11 +112,12 @@ window.ARENA_LOGOUT_HERE = () => {
     const tries = async (first) => {
       let reg = await within(first, 10000, null);
       if (!reg) return NO;
+      say('Opening your lobby…', false, 40);
       try { await within(reg.update(), 5000); } catch { /* the one there */ }
       let w = NO;
       for (let i = 0; i < 8; i++) {
         reg = await within(navigator.serviceWorker.ready, 5000, null);
-        if (reg && reg.active && !reg.installing && !reg.waiting) { w = await configure(reg, handover); if (w.t === 'arena-sw-ready' && w.selfHash === handover.selfHash) return w; if (i === 0) say('Opening your lobby…', false, 60); }
+        if (reg && reg.active && !reg.installing && !reg.waiting) { w = await configure(reg, handover); if (w.t === 'arena-sw-ready' && w.selfHash === handover.selfHash) return w; }
         await new Promise((res) => setTimeout(res, 500));
       }
       return w;
@@ -102,7 +127,6 @@ window.ARENA_LOGOUT_HERE = () => {
     const fresh = async () => {
       const w = await tries(ready);
       if (w.t === 'arena-sw-ready' && w.selfHash === handover.selfHash) return w;
-      say('Opening your lobby…', false, 70);
       console.warn('[arena] #5121b the guard did not take the list (' + (w.why || w.t) + '): registered afresh');
       try { for (const r of await within(navigator.serviceWorker.getRegistrations(), 5000, [])) await within(r.unregister(), 5000); } catch { /* none to drop */ }
       try { await forget(); } catch { /* nothing kept */ }
@@ -142,23 +166,24 @@ window.ARENA_LOGOUT_HERE = () => {
         if (back) localStorage.setItem('arena.login.back', back);
         // kanban #4895: the wallet frame's page and the login page at the trusted origin (the login page's own); kept only when both are of one http(s) origin
         try { const wf = new URL(String(handover.wallet || '')), lg = new URL(String(handover.login || ''));
-          if (/^https?:$/.test(wf.protocol) && wf.origin === lg.origin) { localStorage.setItem('arena.wallet.frame', wf.href); localStorage.setItem('arena.wallet.login', lg.href);
-            if (/^v1\.[A-Za-z0-9+/=]{40,16000}$/.test(String(handover.walletSealed || ''))) localStorage.setItem('arena.wallet.sealed', handover.walletSealed); } } catch { /* no wallet frame handed over */ }
+          if (/^https?:$/.test(wf.protocol) && wf.origin === from && wf.origin === lg.origin) { localStorage.setItem('arena.wallet.frame', wf.href); localStorage.setItem('arena.wallet.login', lg.href);
+            if (/^v1\.[A-Za-z0-9+/=]{40,16000}$/.test(String(handover.walletSealed || ''))) localStorage.setItem('arena.wallet.sealed', handover.walletSealed);
+            else localStorage.removeItem('arena.wallet.sealed'); } } catch { /* no wallet frame handed over */ }
         // kanban #4888: a wallet the login page just made gets the faucet's start grant in the lobby (asked once; the faucet pays one per account)
         if (handover.welcome === true && !localStorage.getItem('arena.welcome.pending')) localStorage.setItem('arena.welcome.pending', '1');
         // kanban #4903: a wallet the player signed in to (not one just made) is recovered from each federation on its first open in this browser - joined
         // empty, it read "0 sat" (measured: an account holding 3,300 sat, signed in from a fresh WebKit and Chrome, 0 sat for 90 s and after a reload)
         if (handover.welcome !== true && handover.pocket !== 1) sessionStorage.setItem('arena.player.seed.recover', '1'); else sessionStorage.removeItem('arena.player.seed.recover');
       } catch (e) { stop('this browser keeps nothing for this node (' + ((e && e.message) || e) + ')'); return; }
-      say('Opening your lobby…', false, 100);
+      say('Opening your lobby…', false, 80);
       const q = typeof handover.search === 'string' && /^\?[\w=&%.,-]*$/.test(handover.search) ? handover.search : '';
       location.replace('./' + q);
     }, (e) => stop(String((e && e.message) || e)));
     return;
   }
-  ready.then(() => up({ t: 'arena-sw-registrar-ready' }), (e) => up({ t: 'arena-sw-refused', why: String((e && e.message) || e) }));
+  ready.then(() => { endBar(); up({ t: 'arena-sw-registrar-ready' }); }, (e) => { endBar(); up({ t: 'arena-sw-refused', why: String((e && e.message) || e) }); });
   window.addEventListener('message', (e) => {
-    if (e.source !== window.parent || !e.data || e.data.t !== 'arena-sw-config') return;
+    if (e.source !== window.parent || !loginOf(e.origin) || !e.data || e.data.t !== 'arena-sw-config') return;
     ready.then((reg) => configure(reg, e.data).then(up), (err) => up({ t: 'arena-sw-refused', why: String((err && err.message) || err) }));
   });
 })();

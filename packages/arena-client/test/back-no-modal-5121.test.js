@@ -13,7 +13,7 @@ const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.met
 const RID = 'ab'.repeat(32), HOSTER = 'cd'.repeat(32);
 
 const run = async ({ pending = true, record = { round: RID, sent: [{ node: HOSTER }] } } = {}) => {
-  const a = PAGE.indexOf('      const moveOn = async () => {');
+  const a = PAGE.indexOf('      const letGoRecords = async');   // with the look for the other rounds (kanban #6550), which finds none here
   const b = PAGE.indexOf('      window.ARENA_HOSTED_MOVE_ON = moveOn;', a);
   assert.ok(a > 0 && b > a, 'moveOn in the page');
   const calls = { handoff: [], card: [], notice: [], done: [], remembered: [] };
@@ -24,7 +24,7 @@ const run = async ({ pending = true, record = { round: RID, sent: [{ node: HOSTE
     handoffRemember: (_s, r) => calls.remembered.push(r),
   };
   const window = { ARENA_HANDOFF: async (o) => { calls.handoff.push(o); return { ok: true }; } };
-  const ctx = { C, window, tab: () => ({}), store: () => ({}), rebuilt: async () => null, card: (...x) => calls.card.push(x), notice: async (x) => { calls.notice.push(x); return { go: true }; },
+  const ctx = { C, window, tab: () => ({}), store: () => ({}), rebuilt: async () => null, letGoOthers() {}, letGo: async (p, r) => { C.handoffPendingDone(null, p.handoff.round); C.handoffRemember(null, { ...r, returned: Date.now() }); } /* kanban #6083: once his move is open - its own test */, card: (...x) => calls.card.push(x), notice: async (x) => { calls.notice.push(x); return { go: true }; },
     console: { log() {}, warn() {}, error() {} }, Date, Set, String, Promise };
   vm.runInNewContext('let movingOn = false;\n' + PAGE.slice(a, b) + '\nwindow.go = moveOn;', ctx);
   await window.go();

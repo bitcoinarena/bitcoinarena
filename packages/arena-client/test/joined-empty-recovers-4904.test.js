@@ -19,7 +19,7 @@ function tab() {
 function lockClient() {
   const calls = [];
   const client = () => ({ balanceMsat: async () => 0n });
-  return { calls, LC: { join: async () => { calls.push('join'); return client(); }, recover: async (i, f, s, st) => { calls.push('recover'); st.put('recovered-row', 'r'); return client(); } } };
+  return { calls, LC: { join: async () => { calls.push('join'); return client(); }, recover: async (i, f, s, st) => { calls.push('recover'); st.put('2f', 'c0'); st.put('31', '00'); st.put('recovered-row', 'r'); return client(); } } };
 }
 const open = (storage, LC, steps = []) => openPlayerWallet({ federationId: fed, invite: INVITE, seed, LockClient: LC, storage, onStep: (x) => steps.push(x) });
 const storeOf = (storage) => walletStoreFor(storage, fed, walletSecretFor(seed, fed));

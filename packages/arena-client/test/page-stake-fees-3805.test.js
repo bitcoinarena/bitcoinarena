@@ -58,7 +58,7 @@ test('#3805 the cost line is kept among the three lines Unity draws, after at mo
   assert.equal(w.ARENA_WITH_STAKE_COST(view, ''), view);
   // and the lobby Unity reads is made with it, as the round result is made with the record's own locks
   assert.match(HTML, /const plainView = window\.ARENA_LOBBY_VIEW;\s+window\.ARENA_LOBBY_VIEW = \(\) => \{\s+const view = plainView\(\);[\s\S]{0,900}window\.ARENA_WITH_STAKE_COST\(view, line\)/);
-  assert.match(HTML, /taken = window\.ARENA_ENTRY_TAKEN\(rec\)[\s\S]{0,200}window\.ARENA_ROUND_RESULT_LINE\(look, creditedMsat, taken\)/);
+  assert.match(HTML, /taken = window\.ARENA_ENTRY_TAKEN\(rec\)[\s\S]{0,400}window\.ARENA_ROUND_RESULT_LINE\(look, creditedMsat, taken, order\)/);
 });
 
 // the record #586's entry left: a 90 sat stake lock, its 4 sat fee lock, and two donation outputs (developers 4 sat, reserves 2 sat)

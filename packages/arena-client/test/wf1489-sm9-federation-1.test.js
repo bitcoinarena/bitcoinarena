@@ -66,7 +66,7 @@ test('#1489 sm9 federation-1: an evacuation that stopped with every note still t
     return migrateFromDraining({ from, to, record: { status: f.status, successorId: toId }, toFederationId: toId, fromFederationId: fromId,
       storage, onState, chunkMsat, gateways });
   };
-  const ARENACLIENT = { evacuatePlayerWallet, safeFederation, ledgerFederations: () => [OLD], federationIsKnown: () => true, federationConfirmed: () => true };
+  const ARENACLIENT = { toHex: hex, evacuatePlayerWallet, safeFederation, ledgerFederations: () => [OLD], federationIsKnown: () => true, federationConfirmed: () => true };
   const window = { ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }), ARENA_BROWSER_STORE: () => ({}), ARENA_LEDGER_GATEWAYS: [] };
   const quiet = { log: () => {}, warn: () => {} };
   const run = new Function('window', 'ARENACLIENT', 'walletSeed', 'vault', 'console', HTML.slice(a, b) + '\nreturn window.ARENA_EVACUATE;');

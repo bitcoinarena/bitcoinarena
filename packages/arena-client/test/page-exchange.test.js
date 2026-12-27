@@ -49,18 +49,24 @@ test('a seat that took the notes and failed to pay is asked again with the same 
   assert.equal(r.kept().length, 0);
 });
 
-function prepare({ parts, rows }) {
+function prepare({ parts, rows, known = () => true, confirmed = () => false }) {
   const a = HTML.indexOf('    window.ARENA_PREPARE_FUNDS = async');
   const code = HTML.slice(a, HTML.indexOf('\n    };\n', a) + 7);
   const asked = [];
   const window = { sessionStorage: { getItem: () => 'seed' }, ARENA_WALLET_BALANCE: { parts }, ARENA_LOBBY_ROWS: rows, ARENA_BROWSER_STORE: () => ({}),
     ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: 'LC' }), ARENA_ROW_NODES: () => ['http://s1'],
     ARENA_EXCHANGE_INTO: async (o) => { asked.push(o); return { ok: true, msat: String(o.needMsat), from: A, ms: 1 }; } };
-  const ARENACLIENT = { toHex: (u) => Buffer.from(u).toString('hex'), tabSeed: () => 'seed', rememberedInvite: () => 'inv' };
+  const ARENACLIENT = { toHex: (u) => Buffer.from(u).toString('hex'), tabSeed: () => 'seed', rememberedInvite: () => 'inv', federationIsKnown: known, federationConfirmed: (_s, f) => confirmed(f) };
   pageFunction(PAGE, ['window', 'ARENACLIENT', 'crypto'], [code], '')(window, ARENACLIENT, { getRandomValues: (u) => u });
   return { window, asked };
 }
 const fixedRow = (id, fed, close) => ({ id, joinable: true, free: false, entryCloseMs: close, contract: { federationId: Uint8Array.from(Buffer.from(fed, 'hex')), stakeMsat: 100000n } });
+
+test('nothing is moved ahead into a federation this browser neither knows nor has confirmed', async () => {
+  const o = { parts: [{ federation: A, sats: 1000, merging: 0, arriving: 0 }], rows: [fixedRow('r1', B, 2000)], known: (f) => f === A };
+  const no = prepare(o); await no.window.ARENA_PREPARE_FUNDS(); assert.equal(no.asked.length, 0);
+  const yes = prepare({ ...o, confirmed: (f) => f === B }); await yes.window.ARENA_PREPARE_FUNDS(); assert.equal(yes.asked.length, 1); assert.equal(yes.asked[0].to, B);
+});
 
 test('the soonest round of a fixed stake is only in a federation without the money: the money is moved there before any press', async () => {
   const p = prepare({ parts: [{ federation: A, sats: 1000, merging: 0, arriving: 0 }], rows: [fixedRow('r1', B, 2000), fixedRow('r2', B, 3000)] });

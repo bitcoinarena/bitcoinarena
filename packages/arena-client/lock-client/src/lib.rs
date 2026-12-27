@@ -365,7 +365,7 @@ impl LockClient {
         secret: String,
         store: store::LockStore,
     ) -> Result<LockClient, JsError> {
-        Self::start(invite, federation_id, secret, store, false).await
+        Self::start(invite, federation_id, secret, store, None).await
     }
 
     /// THE WALLET ON A NEW DEVICE (2026-10-04: "patch Fedimint's recovery so it runs in the browser"): as
@@ -378,7 +378,39 @@ impl LockClient {
         secret: String,
         store: store::LockStore,
     ) -> Result<LockClient, JsError> {
-        Self::start(invite, federation_id, secret, store, true).await
+        Self::start(invite, federation_id, secret, store, Some((0, Vec::new()))).await
+    }
+
+    /// THE SAME FROM A POINT (kanban #6019): the federation's history is read from item `from` on, holding the notes `open` - what
+    /// an earlier read of this very wallet had come to, and what it held open there (17 bytes of hex a note: its denomination, its
+    /// tweak). It ends with what a read from the first item ends with. A NOTE MISSING IN `open` IS NOT FOUND and nothing here can
+    /// know of it: the page keeps points only from its own reads, and offers the full one (`recover` into an emptied store).
+    /// A point at or past the history's end, or of another seed, reads everything. A store that holds a wallet opens as with `join`.
+    #[wasm_bindgen(js_name = recoverFromPoint)]
+    pub async fn recover_from_point(
+        invite: String,
+        federation_id: String,
+        secret: String,
+        store: store::LockStore,
+        from: f64,
+        open: String,
+    ) -> Result<LockClient, JsError> {
+        if !(from >= 1.0 && from.fract() == 0.0 && from <= 9_007_199_254_740_991.0) {
+            return Err(js("a recovery starts at a whole item number"));
+        }
+        let bytes = fedimint_core::hex::decode(&open).map_err(js)?;
+        if bytes.len() % 17 != 0 {
+            return Err(js("an open note is a denomination and a tweak, 17 bytes"));
+        }
+        let mut notes = Vec::with_capacity(bytes.len() / 17);
+        for note in bytes.chunks_exact(17) {
+            // the denominations the federation signs (fedimint-mintv2-whole-msat.patch)
+            if note[0] >= 42 {
+                return Err(js("no such denomination"));
+            }
+            notes.push((note[0], <[u8; 16]>::try_from(&note[1..]).map_err(js)?));
+        }
+        Self::start(invite, federation_id, secret, store, Some((from as u64, notes))).await
     }
 
     /// THE PLAYER'S REFUND (§23.2: nobody acted, and the lock expired). The
@@ -1729,7 +1761,7 @@ impl LockClient {
         federation_id: String,
         secret: String,
         store: store::LockStore,
-        recover: bool,
+        recover: Option<(u64, Vec<(u8, [u8; 16])>)>,
     ) -> Result<LockClient, JsError> {
         let invite = InviteCode::from_str(&invite).map_err(js)?;
         let named = invite.federation_id().to_string();
@@ -1753,8 +1785,27 @@ impl LockClient {
             // (at once when none is pending) instead of handing over a wallet whose notes are still being found
             client.wait_for_all_recoveries().await.map_err(js)?;
             client
-        } else if recover {
+        } else if let Some((from, notes)) = recover {
             let preview = builder.preview(connectors, &invite).await.map_err(js)?;
+            // kanban #6019: where the scan may start (fedimint-mintv2-recovery-start.patch) - or the word of an earlier try taken
+            // back, with whatever it had come to, so a recovery asked in full is never a short one
+            let mints: Vec<ModuleInstanceId> = preview.config().modules.iter()
+                .filter(|(_, m)| m.kind == fedimint_mintv2_client::common::KIND).map(|(id, _)| *id).collect();
+            for id in &mints {
+                use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
+                use fedimint_mintv2_client::client_db::{RecoveryPoint, RecoveryPointKey, RecoveryStateKey};
+                use fedimint_mintv2_client::common::Denomination;
+                let module_db = db.with_prefix_module_id(*id).0;
+                let mut dbtx = module_db.begin_transaction().await;
+                dbtx.remove_entry(&RecoveryStateKey).await;
+                if from > 0 && mints.len() == 1 {
+                    let open = notes.iter().map(|(d, tweak)| (Denomination(*d), *tweak)).collect();
+                    dbtx.insert_entry(&RecoveryPointKey, &RecoveryPoint { next_index: from, open }).await;
+                } else {
+                    dbtx.remove_entry(&RecoveryPointKey).await;
+                }
+                dbtx.commit_tx().await;
+            }
             let client = preview.recover(db, root, None).await.map_err(js)?;
             client.wait_for_all_recoveries().await.map_err(js)?;
             client

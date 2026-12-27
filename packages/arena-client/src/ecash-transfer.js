@@ -25,6 +25,14 @@ import { putRoomy } from './page-lock.js';
 import { sha256, toHex } from '../../arena-protocol/src/hash.js';   // kanban #4191
 
 export const ECASH_PENDING_PREFIX = 'arena.ecash.pending.';
+/** How long a string made for a wallet (`to`) is that wallet's alone; then it goes back to the one that sent it (`fromKey`). */
+export const ECASH_TO_MS = 120000;
+/** IS A KEPT STRING THIS WALLET'S (kanban #6937)? Made for it, or sent by it and not taken in time by the one it was made for. One that names nobody is not. */
+export function ecashIsFor(rec, phrase, nowMs = Date.now()) {
+  const me = String(phrase || '').toLowerCase().slice(0, 16), to = String((rec && rec.to) || '').toLowerCase().slice(0, 16), from = String((rec && rec.fromKey) || '').toLowerCase().slice(0, 16);
+  if (!/^[0-9a-f]{16}$/.test(me)) return false;
+  return to === me || (from === me && (!to || nowMs - Number(rec.at || 0) >= ECASH_TO_MS));
+}
 export const ECASH_EXCHANGE_PREFIX = 'arena.ecash.exchange.';
 export const ECASH_TRANSFER_STATES = Object.freeze({ NONE: 'none', INTENT: 'intent', KEPT: 'kept', HANDED: 'handed', RECLAIMING: 'reclaiming',
   ANSWERED: 'answered', SHORT: 'short', REFUSED: 'refused' });
@@ -82,12 +90,23 @@ const moved = (e) => e && e.code === 'ECASH_TRANSFER_MOVED';
 
 /** What a record still holds on its way, msat: a kept, handed or taken-back string, or a seat's answer not yet received. Intent, short, refused: 0. */
 export function ecashTransferMsatInFlight(rec) {
-  if (!rec) return 0n;
+  if (!rec || rec.look) return 0n;   // looked for (kanban #6915): not known to be there
   try {
     if (['kept', 'handed', 'reclaiming'].includes(rec.state)) return BigInt(rec.msat || 0);
     if (rec.state === 'answered') return BigInt(rec.answerMsat || rec.msat || 0);
   } catch { return 0n; }
   return 0n;
+}
+
+/**
+ * WHAT IS IN THE WALLET ALREADY IS NOT ALSO ON ITS WAY (kanban #6102, live 2026-12-22: a new player reloaded while the 3,000 sat welcome was being received; the
+ * closed page's claim keeps the record for up to ECASH_RECEIVE_CLAIM_MS, the notes had landed, and the lobby said 6,000 sat). A claimed record names what the wallet
+ * held when the receive began (`receivingHeldMsat`, its balance and what is being issued to it); once it holds that and the string's amount, the record counts for
+ * nothing. A record with no claim, or whose wallet could not be read, counts as before.
+ */
+export function ecashTransferLanded(rec, holdsMsat) {
+  if (!rec || !rec.receivingAtMs || !/^\d+$/.test(String(rec.receivingHeldMsat ?? '')) || holdsMsat === null || holdsMsat === undefined) return false;
+  try { const m = ecashTransferMsatInFlight(rec); return m > 0n && BigInt(holdsMsat) >= BigInt(rec.receivingHeldMsat) + m; } catch { return false; }
 }
 
 // THE STRING'S FACE VALUE, read here (the 1.9 lock client's receive does not say it): fedimint's prefixed base32 (lowercase RFC 4648 hex
@@ -190,15 +209,18 @@ export async function recoverEcashIntent({ storage, key, rec, wallet, put = putR
  * `agreedMsat`; less is `short`; a Rejected is `onRejected` ('refused', or 'handed' for notes a silent seat took). `settle(got)` runs
  * between a Success and the removal (the page waits for the balance to show it). The record is claimed for the receive (kanban #2212): one
  * another tab is receiving answers `busy` and receives nothing. Answers { ok, state, credited, short, refused, retry, busy, why }.
+ * `into` (kanban #6915; page-lock.js receivingWallet): the wallet itself. The record then goes only when its own notes are in it, and notes the federation calls spent while the wallet does not know them
+ * start one read-back (`look`), told by `onLook({ msat, waits })`: `waits` why it cannot begin yet, or null. Read to its end: { looked, holdsMsat }.
  */
+export const NOTES_SEEN_MS = 20000;
 export async function receiveKeptEcash({ storage, key, rec, receive, field = 'ecash', agreedMsat = null, federation = null, onRejected = 'refused',
-  settle = null, put = putRoomy, nowMs = () => Date.now(), alreadyReceivedOk = true }) {
+  settle = null, put = putRoomy, nowMs = () => Date.now(), alreadyReceivedOk = true, holds = null, into = null, onLook = () => {}, seenMs = NOTES_SEEN_MS, stepMs = 250 }) {
   const ecash = rec && rec[field];
   if (!ecash) return { ok: false, why: 'the record keeps no e-cash to receive' };
   const agreed = BigInt(agreedMsat === null ? rec.msat || 0 : agreedMsat);
   const face = ecashFaceValue(ecash);
   // every move out of the receive drops its claim (kanban #2212): a record kept as short/refused/handed carries none into its next step
-  const write = (to, patch) => { if (rec.memoryOnly) return null; try { return moveEcashTransfer(storage, key, rec, to, { ...patch, receivingAtMs: undefined }, put); } catch (e) { if (moved(e)) return null; throw e; } };
+  const write = (to, patch) => { if (rec.memoryOnly) return null; try { return moveEcashTransfer(storage, key, rec, to, { receivingAtMs: undefined, receivingHeldMsat: undefined, ...patch }, put); } catch (e) { if (moved(e)) return null; throw e; } };
   if (federation && face && face.federation && face.federation !== String(federation).toLowerCase())
     return { ok: false, why: `that e-cash is of federation ${face.federation.slice(0, 8)}, not ${String(federation).slice(0, 8)}: not received` };
   // ONE RECEIVE OF ONE RECORD AT A TIME (kanban #2212, the 2026-11-12 state audit): two tabs restored together both received the same kept
@@ -210,12 +232,17 @@ export async function receiveKeptEcash({ storage, key, rec, receive, field = 'ec
   if (!rec.memoryOnly) {
     if (rec.receivingAtMs && nowMs() - Number(rec.receivingAtMs) < ECASH_RECEIVE_CLAIM_MS)
       return { ok: false, retry: true, busy: true, why: 'another receive of this record is running (another tab)' };
-    try { rec = moveEcashTransfer(storage, key, rec, rec.state, { receivingAtMs: nowMs() }, put); }
+    // what the wallet holds before the receive (`holds()`, kanban #6102): a wallet that does not say so within a second holds nothing up. A receive cut short keeps what the first one
+    // read (kanban #6915): its notes may be in the wallet by now
+    let held = into && /^\d+$/.test(String(rec.receivingHeldMsat ?? '')) ? rec.receivingHeldMsat : null;
+    if (holds && held === null) { let timer; try { held = await Promise.race([holds(), new Promise((ok) => { timer = setTimeout(() => ok(null), 1000); })]); } catch { held = null; } clearTimeout(timer); }
+    try { rec = moveEcashTransfer(storage, key, rec, rec.state, { receivingAtMs: nowMs(), receivingHeldMsat: held === null || held === undefined ? undefined : String(held) }, put); }
     catch (e) { if (moved(e)) return { ok: false, retry: true, busy: true, why: 'the record moved under this receive (another tab is receiving it)' }; /* not written: received unclaimed, as before */ }
   }
-  const unclaim = () => { if (rec.receivingAtMs) write(rec.state, {}); };
+  const unclaim = () => { if (rec.receivingAtMs) write(rec.state, into ? { receivingHeldMsat: rec.receivingHeldMsat } : {}); };
+  if (into && rec.look) return look();
   let got;
-  try { got = JSON.parse(await receive(ecash)); }
+  try { if (into) await into.fresh(); got = JSON.parse(await receive(ecash)); }
   catch (e) { unclaim(); return { ok: false, retry: true, why: e && e.message ? e.message : String(e) }; }
   const state = got && got.state;
   // kanban #4191: an AlreadyReceived this record cannot claim as its own receive (a seat's answer this wallet took for no exchange of this
@@ -227,6 +254,10 @@ export async function receiveKeptEcash({ storage, key, rec, receive, field = 'ec
   if (state === 'Success' || state === 'AlreadyReceived') {
     const credited = creditedOf(got, ecash);
     if (credited !== null && credited >= agreed) {
+      if (into) {   // "Success" says the federation took the notes; the record goes once the new ones are in the wallet (kanban #6915)
+        const is = await arrived(); if (is === 'refused' && !rec.memoryOnly) return look();   // the wallet's log knows a receive that was refused: by a page cut short since
+        if (is === 'coming') return { ok: true, state, waiting: true, credited: String(credited) };   // the record stays claimed, and is looked at again
+      }
       if (settle && state === 'Success') { try { await settle(got); } catch { /* the removal does not wait longer */ } }
       write('none', {});
       return { ok: true, state, credited: String(credited) };
@@ -235,12 +266,38 @@ export async function receiveKeptEcash({ storage, key, rec, receive, field = 'ec
     return { ok: true, state, short: true, credited: credited === null ? null : String(credited),
       why: `credited ${credited === null ? 'an unreadable amount' : credited + ' msat'} for ${agreed} msat agreed: the record is kept` };
   }
+  if (state === 'Rejected' && into && !rec.memoryOnly) return look();
   if (state === 'Rejected') {
     write(onRejected, onRejected === 'handed' ? { seatTook: true } : { why: `the federation said Rejected: the ${field === 'answer' ? 'seat\'s' : 'kept'} notes were spent elsewhere` });
     return { ok: false, state, refused: onRejected === 'refused', why: 'the federation said Rejected' };
   }
   unclaim();
   return { ok: false, state, retry: true, why: `the federation said ${state}` };
+
+  /** Its own notes, told by the wallet's rows and never by a sum other sats can raise: 'in', 'refused', null (not known to it), or 'coming' when they are still being issued after `seenMs`. */
+  async function arrived() {
+    for (const until = Date.now() + seenMs; ;) { const is = into.received(ecash); if (is !== 'coming' || Date.now() >= until) return is; await new Promise((ok) => setTimeout(ok, stepMs)); }
+  }
+  /**
+   * SPENT NOTES THIS WALLET DOES NOT HOLD (kanban #6915: a browser ended hard had not saved its last minute; the federation had taken the welcome's notes, the wallet's record of the new ones was gone,
+   * and "Rejected" was read as spent elsewhere). The new notes are derived from the wallet's words: it is read back from the federation, once. The record says so (`look`) and counts for no money
+   * meanwhile. A read-back that may not begin yet (an open invoice, a payment under way) leaves everything as it is and is asked for again; one that began is ended by the wallet's own next open.
+   */
+  async function look() {
+    const claim = (patch) => { try { rec = moveEcashTransfer(storage, key, rec, rec.state, { receivingAtMs: nowMs(), ...patch }, put); return true; } catch { return false; } };
+    const later = (why, waits) => { write(rec.state, {}); return { ok: false, state: 'Rejected', retry: true, looking: true, waits, why }; };
+    if (!claim({ look: rec.look || { atMs: into.now() } })) return { ok: false, retry: true, busy: true, why: 'the record moved under this receive (another tab is looking for it)' };
+    if (!rec.look.begunAtMs && !into.readSince(rec.look.atMs)) {
+      let why = null; const still = setInterval(() => claim({}), ECASH_RECEIVE_CLAIM_MS / 5); if (still.unref) still.unref(); const told = (waits) => { try { onLook({ msat: String(agreed), waits }); } catch { /* the words are not the money */ } };
+      try { await into.readBack(() => { claim({ look: { ...rec.look, begunAtMs: nowMs() } }); told(null); }); } catch (e) { why = (e && e.message) || String(e); } finally { clearInterval(still); }
+      if (!rec.look.begunAtMs) { why = why || 'the wallet was busy'; told(why); return later(why, true); }
+      if (why) return later(why, false);
+    }
+    if (into.owed()) return later('the wallet is still being read back', false);
+    // read to its end the wallet holds all the federation has for its words; which of its sats were these cannot be told
+    const holdsMsat = await into.holds(); write('refused', { why: 'the federation said Rejected; the wallet was read back from it to the end' });
+    return { ok: true, state: 'Read', looked: true, holdsMsat };
+  }
 }
 
 // THE EXCHANGE (kanban #614): the seat's side is ecash-exchange.js; a retry with the same notes is answered the same, never paid twice

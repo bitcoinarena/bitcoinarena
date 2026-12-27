@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { SIGNIN_LIMIT_MS } from '../src/verify-page.js';
+import { federationIsKnown, knownFederation, inviteFederationId } from '../src/federations.js';
+import { inviteForGuardians } from '../../arena-node/src/invite.js';
 
 const VP = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
 const VH = readFileSync(new URL('../src/verify-page.html', import.meta.url), 'utf8');
@@ -53,15 +55,19 @@ test('#4708 balance: the kept federation invite opens the wallet at once; the bu
   const at = INDEX.indexOf("{ const lob = window.ARENA_LEDGER_LOBBY; let kept = null;");
   assert.ok(at > 0);
   const block = INDEX.slice(at, INDEX.indexOf('\n', INDEX.indexOf('console.log', at)) + 1);
-  const run = (lob, kept) => { const win = { ARENA_LEDGER_LOBBY: lob, ARENA_BROWSER_STORE: () => ({ getItem: () => kept }) }; new Function('window', 'console', block)(win, { log() {} }); return win; };
-  const invite = 'fed11' + 'q'.repeat(60);
+  // the page's own rule for it stands right above (kanban #7635: lobby-names-federation-7561.test.js), with the client's reviewed list
+  const rule = INDEX.slice(INDEX.indexOf('      window.ARENA_FED_REVIEWED = '), INDEX.indexOf("      // THE WALLET'S FEDERATION FROM THIS BROWSER"));
+  const C = { federationIsKnown, knownFederation, inviteFederationId, federationConfirmed: () => false, toHex: (b) => Buffer.from(b).toString('hex'), localHostName: () => false };
+  const run = (lob, kept) => { const win = { ARENA_LEDGER_LOBBY: lob, ARENA_BROWSER_STORE: () => ({ getItem: () => kept }) }; new Function('window', 'console', 'ARENACLIENT', 'location', rule + block)(win, { log() {} }, C, { hostname: 'a.example' }); return win; };
+  const inviteTo = (fid) => inviteForGuardians(Uint8Array.from(Buffer.from(fid, 'hex')), [{ url: 'wss://g.example/', peer: 0 }]), invite = inviteTo('337ae01ad1e9bb35b5628faad3457e62d69d036efe8a34bcfc20cb31b42bb75e');
   assert.equal(run({ nodes: [] }, invite).ARENA_LEDGER_LOBBY.federation, invite);
   assert.equal(run({ nodes: [], federation: 'fed11other' }, invite).ARENA_LEDGER_LOBBY.federation, 'fed11other', 'a lobby that names one keeps it');
   assert.equal(run({ nodes: [] }, 'javascript:x').ARENA_LEDGER_LOBBY.federation, undefined, 'only an invite');
+  assert.equal(run({ nodes: [] }, inviteTo('ba'.repeat(32))).ARENA_LEDGER_LOBBY.federation, undefined, 'only one on the reviewed list');
   assert.match(INDEX, /lob\.federation = pick\.invite;\n\s+try \{ window\.ARENA_BROWSER_STORE\(\)\.setItem\('arena\.wallet\.invite', pick\.invite\); \}/);
   const f = INDEX.slice(INDEX.indexOf('function walletStepLine() {'), INDEX.indexOf('function paintWalletBar() {'));
   const line = (w) => new Function('window', f + ' return walletStepLine();')(w);
   assert.equal(line({ ARENA_LEDGER_LOBBY: {} }), 'Finding federation …');
   assert.equal(line({ ARENA_LEDGER_LOBBY: { federation: 'fed11x' }, ARENA_WALLET_EARLY: {} }), 'Opening wallet …');
-  assert.match(INDEX, /ARENA_STILL_LOADING\('ARENA_BALANCE_TRIED'\) \? walletStepLine\(\) : '– sat'\)/);
+  assert.match(INDEX, /ARENA_STILL_LOADING\('ARENA_BALANCE_TRIED'\) \? walletStepLine\(\) : \(!noWallet && window\.ARENA_FINDING_FEDERATION \? window\.ARENA_FINDING_FEDERATION\(\) : ''\) \|\| '– sat'\)/);
 });

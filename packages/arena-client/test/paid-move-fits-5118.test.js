@@ -127,19 +127,22 @@ test('#5118 ARENA_PAID_PICK reads the lobby: the wallet\'s parts, the rows of th
 });
 
 test('#5118 the page uses them: the hosted Join, the stake confirmation, the move made ahead, the lobby\'s wallet', () => {
-  // the hosted Join, run: it asks ARENA_PAID_PICK about the tapped kind's round and joins the round the answer names, with its line
-  const from = PAGE.indexOf('      const join = (stakeSats, { auto = false, force = false } = {}) => {'), to = PAGE.indexOf('      window.ARENA_HOSTED_PLAY = join;', from);
+  // the hosted Join itself, run with the block's own ARENA_PAID_PICK: the tapped round closes before a move can arrive, so the round it
+  // joins is the first whose entry closes after the move, its margin and, for a game that takes the stake inside itself, that game's lead
+  const from = PAGE.indexOf('      const join = (stakeSats, '), to = PAGE.indexOf('      // "Try again" after no game node of a round answered', from);
   assert.ok(from > 0 && to > from, 'the hosted lobby has its Join');
-  for (const [entersInGame, lead] of [[true, 30000], [false, 0]]) {
-    const asked = [], joined = [];
-    const box = { entersInGame, wait: null, autoLeft: 0, tapped: null, notes: new Map(), Number, String, Math, Date, console: { log() {} },
-      openRows: () => [{ id: '34' }, { id: 'cc' }], pickOf: () => ({ id: '34' }),
-      window: { ARENA_PAID_PICK: (id, o) => { asked.push([id, o.leadMs]); return { id: 'cc', why: 'the next round' }; }, ARENA_LOBBY_ACT: { join: (id) => joined.push(id) } } };
-    vm.createContext(box);
-    vm.runInContext(PAGE.slice(from, to) + 'join(100);', box);
-    assert.deepEqual(asked, [['34', lead]], 'the hosted Join asks ARENA_PAID_PICK');
-    assert.deepEqual(joined, ['cc'], 'the round it names is joined');
-    assert.equal(box.notes.get(100), 'the next round');
+  for (const [entersInGame, fits] of [[true, 'cc'], [false, 'bd']]) {
+    const now = Date.now();
+    const rows = [row('34', B, 63000, now), row('bd', B, 123000, now), row('cc', B, 183000, now)];
+    const joined = [], notes = new Map();
+    const { w } = block({ ARENA_LOBBY_ROWS: rows, ARENA_WALLET_BALANCE: { parts: [{ federation: A, sats: 3000 }] }, ARENA_LOBBY_ACT: { join: (id) => joined.push(id) },
+      ARENA_FED_LOADS: new Map([[B, { status: 'OPEN', invite: 'inv:' + B }]]),
+      entersInGame, quiet: false, loading: null, wait: null, notes,
+      openRows: () => rows, pickOf: () => rows[0], tooSlow: () => false, leadFor: () => (entersInGame ? 30000 : 0), stakeLead: () => 0,
+      expects: () => {}, askSeated: () => {} });
+    vm.runInContext(PAGE.slice(from, to) + 'join(100);', w);
+    assert.deepEqual(joined, [rows.find((x) => x.id.startsWith(fits)).id], 'the round the paid move reaches is joined, not the one tapped');
+    assert.match(notes.get(100), new RegExp('about 90 s.*round ' + fits.repeat(4) + ', its entry closes in'), 'and the lobby says so');
   }
   const acts = PAGE.slice(PAGE.indexOf('window.ARENA_CONFIRM_ACTS = Object.assign('), PAGE.indexOf('function openMoney('));
   assert.match(acts, /ARENA_PAID_PICK\(req\.round, \{ leadMs: 0 \}\)/, 'the stake confirmation asks ARENA_PAID_PICK');

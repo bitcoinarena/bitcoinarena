@@ -22,18 +22,18 @@ function store(seeds) {
   return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), m };
 }
 
-function page({ seeds, duringClaim = async () => {}, claimMs = 150, holdClaimMs, claimForever = false, onOpen = async () => {} }) {
+function page({ seeds, own = true, duringClaim = async () => {}, claimMs = 150, holdClaimMs, claimForever = false, onOpen = async () => {} }) {
   const facts = { opened: [], swept: [], bTookDuringClaim: {}, heldAtSweep: {}, markAtSweep: {}, claimErrors: [] };
   const L = store(seeds);
   const sessionStorage = globalThis.sessionStorage = { getItem: (k) => (k === 'arena.player.seed' ? Q : null) };
-  const window = { sessionStorage, ARENA_WALLETS: new Map(), ARENA_READ_BALANCE: () => {}, ARENA_PHRASES_HELD_HERE: new Set(),
+  const window = { ARENA_POCKET: { owns: () => own }, sessionStorage, ARENA_WALLETS: new Map(), ARENA_READ_BALANCE: () => {}, ARENA_PHRASES_HELD_HERE: new Set(),
     ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }), ARENA_MONEY_ALERT: { credited() {}, lost() {}, settled() {} }, ...(holdClaimMs ? { ARENA_HOLD_CLAIM_MS: holdClaimMs } : {}) };
   const client = { receiveEcash: async () => ({}) };
   let resumed;
   const ARENACLIENT = { fromHex: (h) => Uint8Array.from(Buffer.from(h, 'hex')), toHex: (b) => Buffer.from(b).toString('hex'),
     rememberedInvite: () => 'fed1invite', phraseWalletEntries: () => 1, ECASH_PENDING_PREFIX: 'arena.ecash.pending.',
     openPlayerWallet: async ({ seed }) => { const hex = Buffer.from(seed).toString('hex'); facts.opened.push(hex.slice(0, 2)); await onOpen(hex);
-      return { hex, sendAllEcash: async () => 'ecash', awaitReceive: async () => { await duringClaim(hex, facts); if (claimForever) await new Promise(() => {}); await new Promise((r) => setTimeout(r, claimMs)); return 'claimed'; } }; },
+      return { hex, balanceMsat: async () => '7000', sendAllEcash: async () => 'ecash', awaitReceive: async () => { await duringClaim(hex, facts); if (claimForever) await new Promise(() => {}); await new Promise((r) => setTimeout(r, claimMs)); return 'claimed'; } }; },
     sendKeptEcash: async ({ wallet, storage }) => { const hex = wallet.hex; facts.swept.push(hex.slice(0, 2)); facts.heldAtSweep[hex.slice(0, 2)] = await held(hex);
       facts.markAtSweep[hex.slice(0, 2)] = !!storage.getItem('arena.seed.collecting.' + hex.slice(0, 16)); return { sent: true, msat: 1000n, rec: {} }; },
     receiveKeptEcash: async () => ({ state: 'received' }),
@@ -92,4 +92,10 @@ test('#1285 a claim that does not end lets the phrase go after the bound; resume
   assert.match(finals[0], /^waiting \(in wallet 50505050/);
   assert.equal(lost.length, 0, 'a claim left to its own tab was reported lost');
   assert.equal(pendingDeposits(s2, FED).length, 1, 'the entry stays for the next page');
+});
+
+test('#6937 a deposit of another kept wallet is claimed into that wallet and stays there; what it holds is noted', async () => {
+  const w = page({ seeds: [Q, P], own: false }); await w.done();
+  assert.deepEqual(w.facts.opened, ['50']); assert.deepEqual(w.facts.swept, []); assert.deepEqual(w.facts.claimErrors, []);
+  assert.equal(w.L.getItem(`arena.wallet.known.${FED.slice(0, 16)}.${P.slice(0, 16)}`), '7000');
 });
