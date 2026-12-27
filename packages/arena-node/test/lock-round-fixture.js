@@ -396,8 +396,9 @@ export async function lockAndPlay(w, who, { session: fixedSession = null, feeLoc
     const shown = lockFirst ? { headers: { [STAKE_LOCK_HEADER]: JSON.stringify({ outpoint: shownAt, fields: lockFieldsToJson(fields) }) } } : {};
     const handed = await fetch(`${base}/handout`, { method: 'POST', body: encodeHandout(dealt.handout), ...shown });
     assert.equal(handed.status, 201, handed.status === 201 ? undefined : await handed.text());
-    // THE ENTRY PROOF (kanban #3824): signed by the session key the fixture holds (`proof: 'sign'`), none (`null`), or the bytes given
-    const pf = proof === 'sign' ? ed25519.sign(entryProofDigest(eid), session) : proof;
+    // THE ENTRY PROOF (kanban #3824): signed by the session key the fixture holds (`proof: 'sign'`), none (`null`), the bytes given, or what
+    // a function makes of that signature and the entry id (a player's own signature behind it, kanban #6149)
+    const signed = ed25519.sign(entryProofDigest(eid), session), pf = proof === 'sign' ? signed : typeof proof === 'function' ? proof(signed, eid) : proof;
     const joined = await fetch(`${base}/entry`, { method: 'POST', body: encodeEntryContract(entry), ...(pf ? { headers: { [ENTRY_PROOF_HEADER]: toHex(pf) } } : {}) });
     assert.equal(joined.status, 201, await joined.text());
     // THE PLAYER'S CLAIM ON THE ENTRY'S LOCKS, as the page sends it with its entry (kanban #1897, #1938): signed by the stake point

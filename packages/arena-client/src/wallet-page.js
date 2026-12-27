@@ -18,7 +18,7 @@ import { walletFrameServer, walletOriginOf, WALLET_FRAME_PROTO, walletKeyOf, ope
 import { rememberLogin, recallLogin, idbKv } from './remember-login.js';
 import { clientCommittee } from './committee.js';
 import { openPlayerWallet, walletDepositOffer, markSeedRecover, lookOwed, collectIntoPlayerWallet, withdrawCollected } from './page-lock.js';
-import { claimPocketsAfterSlash } from './pocket-claims.js';
+import { claimPocketsAfterSlash, claimWords } from './pocket-claims.js';
 import { inviteFederationId } from './federations.js';
 import { parseConnection, payInvoice } from './nwc.js';
 
@@ -145,6 +145,7 @@ function ownPage({ seed, wallet, endpoints }) {
   const go = line('button', 'Withdraw'); go.type = 'button';
   const claim = line('button', 'Claim tickets of a slashed node'); claim.type = 'button'; claim.style.marginLeft = '8px';
   const said = line('p', '');
+  const stand = line('p', '');
   document.body.appendChild(box);
   const read = async () => { try { bal.textContent = `Balance: ${Math.floor(Number(await wallet.balanceMsat()) / 1000)} sat`; } catch (e) { bal.textContent = `Balance not read: ${(e && e.message) || e}`; } };
   read();
@@ -156,15 +157,16 @@ function ownPage({ seed, wallet, endpoints }) {
     } catch (e) { said.textContent = `Not sent: ${(e && e.message) || e}`; }
     go.disabled = false; read();
   };
+  const claims = async (file) => {
+    let nodes = []; try { nodes = JSON.parse(localStorage.getItem(NODES_KEY) || '[]'); } catch { nodes = []; }
+    const seats = nodes.filter((n) => n && n.endpoint && /^[0-9a-f]{64}$/.test(String(n.node || ''))).map((n) => ({ base: String(n.endpoint).replace(/^ws/, 'http').replace(/\/+$/, ''), pubkey: n.node }));
+    return claimPocketsAfterSlash({ seed, curve: pageCurve, seats, file });
+  };
+  // how the claims stand, read from the seats each time the page opens (kanban #6149): a claim that waits or was left out is told after a reload too
+  claims(false).then((r) => { if (r.claims.length && !claim.disabled) stand.textContent = claimWords(r); }).catch(() => { /* read again with the button */ });
   claim.onclick = async () => {
-    claim.disabled = true; said.textContent = 'Asking the seats\u2026';
-    try {
-      let nodes = []; try { nodes = JSON.parse(localStorage.getItem(NODES_KEY) || '[]'); } catch { nodes = []; }
-      const seats = nodes.filter((n) => n && n.endpoint && /^[0-9a-f]{64}$/.test(String(n.node || ''))).map((n) => ({ base: String(n.endpoint).replace(/^ws/, 'http').replace(/\/+$/, ''), pubkey: n.node }));
-      const r = await claimPocketsAfterSlash({ seed, curve: pageCurve, seats });
-      const took = (r.claims || []).filter((c) => c.status === 200 || c.status === 201);
-      said.textContent = !r.slashes ? 'No node is slashed for a foreign file.' : took.length ? `${took.length} claim(s) taken by the seats; paid on chain to your wallet's payout key.` : `No claim taken: ${((r.claims || [])[0] || {}).why || 'no open ticket of yours at a slashed node'}`;
-    } catch (e) { said.textContent = `Not claimed: ${(e && e.message) || e}`; }
+    claim.disabled = true; stand.textContent = 'Asking the seats\u2026';
+    try { stand.textContent = claimWords(await claims(true)); } catch (e) { stand.textContent = `Not claimed: ${(e && e.message) || e}`; }
     claim.disabled = false;
   };
 }

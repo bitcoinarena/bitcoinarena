@@ -375,16 +375,18 @@ export const ENTRY_ANSWER_MS = 15000;
 /** kanban #3824: the header carrying an entry's proof, made by `sign` (the session key's async signer); null when there is no signer or it fails. */
 // kanban #4601: `signPlayer` (the round key's BIP340 signer, a day round's entry only) appends the round key's consent - a day round takes no entry
 // without it (entry-proof.js dayEntryPlayerDigest); null from it, or a throw, sends the session key's proof alone and the seats say why.
-export async function entryProofHeadersFor(entryIdBytes, sign, signPlayer = null) {
+// kanban #6149: an entry paid from a pocket carries the round key's signature the same way (pocketEntryDigest); a throw with `stop` ends the join here,
+// before the entry is out: `entryBytes` what the wallet frame reads before it signs.
+export async function entryProofHeadersFor(entryIdBytes, sign, signPlayer = null, entryBytes = null) {
   if (typeof sign !== 'function') return null;
   try {
     const sig = await sign(entryProofDigest(entryIdBytes));
     if (!(sig && sig.length === 64)) return null;
     let tail = null;
     // kanban #4895: the entry id too - a wallet frame signs only the digest it makes itself
-    if (typeof signPlayer === 'function') { try { const t = await signPlayer(dayEntryPlayerDigest(entryIdBytes), entryIdBytes); tail = t && t.length === 64 ? t : null; } catch { tail = null; } }
+    if (typeof signPlayer === 'function') { try { const t = await signPlayer(dayEntryPlayerDigest(entryIdBytes), entryIdBytes, entryBytes); tail = t && t.length === 64 ? t : null; } catch (e) { if (e && e.stop) throw e; tail = null; } }
     return { [ENTRY_PROOF_HEADER]: toHex(sig) + (tail ? toHex(tail) : '') };
-  } catch { return null; }
+  } catch (e) { if (e && e.stop) throw e; return null; }
 }
 async function entryAnswered(fetcher, url, body, ms = ENTRY_ANSWER_MS, headers = null) {
   let timer;
@@ -809,14 +811,15 @@ export class Client {
    */
   async join(entry) {
     const mine = entryId(entry);
+    // THE ENTRY PROOF (kanban #3824): the session key - the one this client signs the marks with - signs the entry id; sent for every round
+    // (a seat of an older round ignores the header, a round of ENTRY_PROOF_VERSION or later takes no entry without it). Before the lock is named in the
+    // entry: a wallet frame that does not sign it (kanban #6149) leaves the lock free for a try again
+    this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null, encodeEntryContract(entry));   // kanban #4601: and the round key's, given one
     // THE ENTRY THE STAKE LOCK IS NAMED IN, KEPT BEFORE THE ENTRY GOES OUT (kanban #1162): a lock already named in another entry throws here,
     // and this entry is not sent - the seats that took the first refuse the lock under any other
     if (this.stakeLock && typeof this.stakeLock.onNamed === 'function') this.stakeLock.onNamed(mine);
     const votes = new EntryVotes((seat, tries) => this.#postTo(seat, entry, tries));
     let socket = null;
-    // THE ENTRY PROOF (kanban #3824): the session key - the one this client signs the marks with - signs the entry id; sent for every round
-    // (a seat of an older round ignores the header, a round of ENTRY_PROOF_VERSION or later takes no entry without it)
-    this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null);   // kanban #4601: and the round key's, given one
     try {
       const seat = await votes.take({ home: this.base, others: this.peers, keys: this.nodes, verify: this.verify, bound: this.boundIdentity, fetcher: (...a) => fetch(...a) });
       // A SEAT THAT TOOK IT WHEN THE HOME SEAT DID NOT IS THE HOME SEAT FROM HERE (kanban #7028)

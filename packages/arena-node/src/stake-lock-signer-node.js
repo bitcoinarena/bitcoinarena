@@ -721,6 +721,7 @@ export async function verifyStakeLock({ round, port, entryIdBytes, fields, claim
       if (outputClaimedByAnother(round, held, entryIdBytes, r.outpoint))   // kanban #2662
         return { ok: false, why: 'that donation output already pays for another entry: one output is one entry\'s' };
     }
+    if (typeof round.pocketLockRefusal === 'function') { const why = round.pocketLockRefusal(entryIdBytes, entry, contract); if (why) return { ok: false, why }; }   // kanban #6149
     const backNow = nowBack ? now.entryId : null;
     if (otherStakedUnderKey(round, entry, entryIdBytes, 'stake', { peerStakedLower: stakedAtPeer(stakeNamers, entryIdBytes), except: backNow }))
       return { ok: false, why: 'another entry of that player key is already staked in this round: one player key stakes one entry' };
@@ -814,6 +815,7 @@ export async function verifyFeeLock({ round, port, entryIdBytes, fields, claimPk
   { const back = waitingStakeBack(round, entryIdBytes); if (back) return { ok: false, why: back }; }   // kanban #4750, again after the awaits
   if (typeof round.contractIdHeldByAnother === 'function' && round.contractIdHeldByAnother(id, entryIdBytes, feeHolder(), outpoint)) return { ok: false, why: 'a lock with that contract id already stakes another entry at this signer node: its forfeit would cancel this lock too (one contract id, one lock - kanban #4350)' };   // kanban #4350, #4772: a refused round's kept lock too
   if (namedFirstByAnother(round, entry, entryIdBytes, 'fee', outpoint, feeNamers)) return { ok: false, why: feeNamedFirstWhy };
+  if (typeof round.pocketLockRefusal === 'function') { const why = round.pocketLockRefusal(entryIdBytes, entry, contract); if (why) return { ok: false, why }; }   // kanban #6149
   const feeBackNow = feeHolder();
   if (otherStakedUnderKey(round, entry, entryIdBytes, 'fee', { peerStakedLower: stakedAtPeer(feeNamers, entryIdBytes), except: feeBackNow }))
     return { ok: false, why: 'another entry of that player key already has a fee lock in this round: one player key, one fee lock (kanban #1215)' };

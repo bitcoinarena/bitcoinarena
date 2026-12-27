@@ -36,10 +36,12 @@ export function pocketTicketAsk(o, { round, censusFor, sign, barred = () => fals
   const hosterHex = toHex(t.hoster);
   let isBarred = false; try { isBarred = barred(hosterHex) === true; } catch { isBarred = false; }
   if (isBarred) return { status: 409, body: { ok: false, full: true, why: 'this host is barred by a SERVED_FOREIGN_FILE proof: choose another' } };
+  // no ticket beside a lock of that player he did not sign for (kanban #6149): he could play with the one and claim the other
+  if (round.lockedUnsigned(t.round, t.player)) return { status: 409, body: { ok: false, why: 'a stake under that round key is locked in this round already, without your wallet\'s signature' } };
   const census = censusFor(t.round);
   if (!census || !census.ok) return { status: 503, body: { ok: false, why: `that round's census cannot be read here yet: ${(census && census.why) || 'none'}` } };
   const hosterBondMsat = census.entries.filter((e) => toHex(e.pubkey) === hosterHex).reduce((a, e) => a + BigInt(e.bondSats || 0n), 0n) * 1000n;
-  const d = round.takePocketTicket({ hoster: t.hoster, roundId: t.round, player: t.player, claimKey: t.claimKey, id, amountMsat: t.amountMsat, expiryMs: t.expiryMs, issuedMs: t.issuedMs },
+  const d = round.takePocketTicket({ hoster: t.hoster, roundId: t.round, player: t.player, claimKey: t.claimKey, id, amountMsat: t.amountMsat, expiryMs: t.expiryMs, issuedMs: t.issuedMs, playerSig: fromHex(String(o.playerSig)) },
     (open, more = {}) => pocketTicketDecision({ ticket: t, contract, hosterBondMsat, open, nowMs: round.now(), ...more }));
   // `held`: this seat's own ticket of that round key, so the frame asks again with the issue time the seats signed (kanban #5247)
   if (!d.ok) return { status: 409, body: { ok: false, full: !!d.full, why: d.why, ...(d.held ? { held: d.held } : {}), ...(d.issueOff ? { issueOff: true, seatMs: round.now() } : {}) } };
@@ -48,7 +50,7 @@ export function pocketTicketAsk(o, { round, censusFor, sign, barred = () => fals
   // so the seats of other committees count it against the same hoster's bond; a retry of the same ticket is not told again
   // the gossip carries the round contract: the receiver checks the ticket against its round, seat, amount and expiry (kanban #5247)
   return { status: 200, body: { ok: true, ticket: pocketTicketToJson(t), id: toHex(id), seat: me, sig },
-    gossip: d.fresh ? { ticket: pocketTicketToJson(t), seat: me, sig, contract: toHex(new Uint8Array(row.contract)) } : null };
+    gossip: d.fresh ? { ticket: pocketTicketToJson(t), seat: me, sig, playerSig: String(o.playerSig), contract: toHex(new Uint8Array(row.contract)) } : null };
 }
 
 /**
@@ -65,7 +67,10 @@ export function pocketTicketHeard(o, { round, isCensusKey, verify = (sg, m, k) =
   const j = pocketHeardStands(o, { nowMs: round.now(), isCensusKey, verify, contract, contractRoundId });
   if (!j.ok) return { status: j.status, body: { ok: false, why: j.why } };
   const t = j.ticket;
-  const kept = round.hearPocketTicket({ hoster: t.hoster, roundId: t.round, player: t.player, id: j.id, amountMsat: t.amountMsat, expiryMs: t.expiryMs, seat: j.seat });
+  // the player's own signature over the ticket (kanban #6149): with it this seat holds his entry to it, whoever told it (round.js pocketTicketNames)
+  let playerSig = null;
+  try { const s = fromHex(String(o.playerSig || '')); playerSig = s.length === 64 && verify(s, j.id, t.player) ? s : null; } catch { playerSig = null; }
+  const kept = round.hearPocketTicket({ hoster: t.hoster, roundId: t.round, player: t.player, id: j.id, amountMsat: t.amountMsat, expiryMs: t.expiryMs, seat: j.seat, playerSig });
   if (kept.full) return { status: 429, body: { ok: false, why: 'that seat has told this seat as many running pocket tickets as it keeps from one seat' } };
   return { status: 200, body: { ok: true, id: toHex(j.id), seats: kept.seats, fresh: kept.fresh } };
 }

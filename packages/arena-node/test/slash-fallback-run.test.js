@@ -17,7 +17,7 @@ import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { CARRIER_PAYOUT_MARGIN_MSAT } from '../../arena-protocol/src/genesis.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { tweakPoint } from '../src/curve.js';
-import { createCensusSigner } from '../src/census-sign.js';
+import { createCensusSigner, askId } from '../src/census-sign.js';
 import { censusKeyWork } from '../src/census-key-work.js';
 import { createSlashRelease } from '../src/slash-release-run.js';
 
@@ -74,7 +74,7 @@ const entries = [{ pubkey: accused.key, txid: bond.txid, vout: bond.vout, bondSa
  * slash-start-run.js does. `down` answers nothing at its door; `unread` cannot read the losses; `deviant` reads the player's loss otherwise, so it builds another table (the loads no longer would: a fallback
  * opens past the reserve key's cap, so its reserves' part is all in the escrow, kanban #1130).
  */
-function world({ down = [], deviant = [], unread = [], tip = START_HEIGHT + clocks.fallbackBlocks - 1, refusal = 'txn-already-in-mempool', txOut = undefined } = {}) {
+function world({ down = [], deviant = [], unread = [], tip = START_HEIGHT + clocks.fallbackBlocks - 1, refusal = 'txn-already-in-mempool', asker = null, asks = [], txOut = undefined } = {}) {
   const urlOf = (k) => `http://seat-${k}`;
   const seats = new Map(), sent = [], dbs = new Map();
   const holders = LAYOUT.map(([p, xs]) => ({ key: p.hex, shares: xs.length }));
@@ -84,7 +84,7 @@ function world({ down = [], deviant = [], unread = [], tip = START_HEIGHT + cloc
     if (down.includes(k)) throw new Error('connect ECONNREFUSED');
     const s = seats.get(k);
     if (!s) return answer({ why: 'no such seat' }, 404);
-    if (u.pathname === '/census-sign/commit') return answer(await s.signer.takeCommit(JSON.parse(init.body)));
+    if (u.pathname === '/census-sign/commit') { const ask = JSON.parse(init.body); asks.push(ask); return answer(await s.signer.takeCommit(ask)); }
     if (u.pathname === '/census-sign/share') return answer(await s.signer.takeShare(JSON.parse(init.body)));
     if (u.pathname === '/slash-release') return answer(s.run.served(u.searchParams.get('start')));
     if (u.pathname === '/slash-pegin') { try { return answer(await s.run.ownPegIn(u.searchParams.get('start'), u.searchParams.get('federation'), u.searchParams.get('use') || 'players')); } catch (e) { return answer({ why: e.message }, 409); } }
@@ -105,7 +105,7 @@ function world({ down = [], deviant = [], unread = [], tip = START_HEIGHT + cloc
     let made = 0;
     const port = { peginAddress: async () => `addr-${p.hex}-${made++}` };
     const s = {};
-    s.run = createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db, tweakPoint, tipHeight: async () => tip, entriesAtTip: async () => entries, rawTx,
+    s.run = createSlashRelease({ asker: asker && asker(p), key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db, tweakPoint, tipHeight: async () => tip, entriesAtTip: async () => entries, rawTx,
       unspent: async () => true, txOut, fetchProof: async () => proofBytes, judge: Object.assign(async () => ({ verdict: true, held: { offence: 'X' } }), { read: () => ({ ok: true, roundId, contract }) }),
       panelsOf: () => ({ ok: true, ...panels }), seatsOf: async () => [seat.hex],
       lossesFor: async () => (unread.includes(p.hex) ? { ok: false, why: 'no seat answers' } : { ok: true, losses: new Map([[player.hex, deviant.includes(p.hex) ? LOSS - 1000n : LOSS]]), entryIds: new Map([[player.hex, b32(0x31)]]) }),
@@ -165,6 +165,13 @@ test('every holder answers: one fallback goes out, signed by the key over the ta
   assert.equal(toHex(players.script), (await w.seats.get(firstCarrier.hex).run.ownPegIn(startHex, fedA, 'players')).script);
   assert.equal(players.value * 1000n, LOSS + CARRIER_PAYOUT_MARGIN_MSAT.regtest, 'the loss plus the carrier margin the fallback\'s table names too (kanban #1086)');
   assert.deepEqual([t.marginMsat, t.marginOff], [CARRIER_PAYOUT_MARGIN_MSAT.regtest, 'reserves']);
+});
+
+test('a filer\'s signature over its ask still verifies where the ask arrives (kanban #1386)', async () => {
+  const asks = [], w = world({ asks, asker: (p) => ({ node: p.hex, sign: (d) => schnorr.sign(d, p.secret) }) });
+  assert.ok((await w.passOf(others[0])).ok);
+  assert.ok(asks.length >= 1);
+  for (const a of asks) assert.ok(verify(fromHex(a.asker.sig), askId(a, a.asker.at), fromHex(a.asker.node)), `the ask of ${Object.keys(a).join(', ')}`);
 });
 
 test('exactly t shares answer (the accused and the seat down): the fallback goes out with the four of them', async () => {

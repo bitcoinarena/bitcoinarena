@@ -90,10 +90,9 @@ test('#2035 index.html names every entry before it goes out: each submitPick cal
   const at = (re) => [...PAGE.matchAll(re)].map((m) => m.index);
   const picks = at(/ARENACLIENT\.submitPick\(/g);
   assert.equal(picks.length, 3, 'a pick, a hidden move and a stake a hosted round\'s client asked for (#3978)');
-  // within 2,500 characters: since #3824 (f70802583) the session-key proof is made between the naming and the pick's submit, and since
-  // #5858/#5374 (page n8e) the stake path also keeps the entry per round and explains the held-lock verdict there (1,872 characters, kanban #5412),
-  // and since #6086/#6087 an order's entry is kept by its number and the seats that must hold it are counted there (2,837 characters)
-  for (const i of picks) assert.match(PAGE.slice(i - 3000, i), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);
+  // between the line that makes the entry and the one that sends it, whatever else stands there (a window of characters was too small three times:
+  // kanban #5412, #6086, #6149)
+  for (const i of picks) assert.match(PAGE.slice(PAGE.lastIndexOf('const entry = ', i), i), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);
   const join = PAGE.indexOf('client.join = async function (entry) {');
   const sent = PAGE.indexOf('const out = await join(entry);', join);
   assert.match(PAGE.slice(join, sent), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);
