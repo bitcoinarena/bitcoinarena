@@ -31,7 +31,7 @@ setTimeout(() => { fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ d,
 `);
   chmodSync(bin, 0o755);
   const port = stakeLockPort({ bin, dataDir: '/seat/client', readDataDir: '/seat/client.read', serve: false });
-  const ex = createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: async (f) => (f === HOME ? port : null) });
+  const ex = createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: async (f) => (f === HOME ? port : null) });
   // what server.js passes: the comma list filtered to 64-hex ids, sliced to 8 - the same public id 8 times passes
   const feds = String(Array(8).fill(HOME).join(',')).split(',').filter((f) => /^[0-9a-f]{64}$/.test(f)).slice(0, 8);
   // 25 stranger requests at once

@@ -70,10 +70,11 @@ const aes = async (raw, use) =>
 /**
  * SEAL ONE SHARE FOR ONE SIGNER NODE.
  *
+ * `context` (bytes): authenticated with the envelope (kanban #7315).
  * `ephemeralSecret` is the dealer's, one per handout: the signer nodes each learn a
  * different shared secret from it and none of them learns another's.
  */
-export async function sealShare({ value, signerNode, signerNodePubkey, ephemeralSecret, curve }) {
+export async function sealShare({ value, signerNode, signerNodePubkey, ephemeralSecret, curve, context = null }) {
   if (typeof value !== 'bigint' || value < 0n || value >= FIELD)
     throw new Error('that share is not a scalar of the group');
   if (!(signerNodePubkey instanceof Uint8Array) || signerNodePubkey.length !== 32)
@@ -82,7 +83,7 @@ export async function sealShare({ value, signerNode, signerNodePubkey, ephemeral
   if (refused) throw new Error(refused);
   const shared = curve.ecdhShared(ephemeralSecret, signerNodePubkey);
   const { key, nonce } = keyAndNonce(shared, signerNode);
-  const sealed = await subtle().encrypt({ name: 'AES-GCM', iv: nonce },
+  const sealed = await subtle().encrypt({ name: 'AES-GCM', iv: nonce, ...(context ? { additionalData: context } : {}) },
     await aes(key, 'encrypt'), scalarTo32(value));
   return new Uint8Array(sealed);
 }
@@ -95,7 +96,7 @@ export async function sealShare({ value, signerNode, signerNodePubkey, ephemeral
  * signer node that cannot open its envelope knows it, rather than checking a garbage
  * scalar against the commitments and calling the dealer crooked.
  */
-export async function openShare({ sealed, signerNode, secret, ephemeralPubkey, curve }) {
+export async function openShare({ sealed, signerNode, secret, ephemeralPubkey, curve, context = null }) {
   if (!(sealed instanceof Uint8Array) || sealed.length !== VSS_SEALED_BYTES)
     return { ok: false, why: `a sealed share is ${VSS_SEALED_BYTES} bytes and that is ${sealed ? sealed.length : 'nothing'}` };
   const refused = signerNodeRefusal(signerNode);
@@ -109,7 +110,7 @@ export async function openShare({ sealed, signerNode, secret, ephemeralPubkey, c
   const { key, nonce } = keyAndNonce(shared, signerNode);
   let plain;
   try {
-    plain = new Uint8Array(await subtle().decrypt({ name: 'AES-GCM', iv: nonce },
+    plain = new Uint8Array(await subtle().decrypt({ name: 'AES-GCM', iv: nonce, ...(context ? { additionalData: context } : {}) },
       await aes(key, 'decrypt'), sealed));
   } catch {
     return { ok: false, why: `signer node ${signerNode}'s share does not open under this key: it was sealed to somebody else` };

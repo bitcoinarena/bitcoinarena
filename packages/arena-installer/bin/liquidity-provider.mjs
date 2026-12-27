@@ -15,7 +15,7 @@
 // dynamic never in just a daily.json. For a seed node daily.json is ok"): daily.json only seeds the first nodes to ask; every node the
 // census names is kept (in the state file) and asked next time, so the provider finds the network without it.
 import http from 'node:http';
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, renameSync, chmodSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { lndChannels, lndFunds, lndConnect, lndOpenTo, lndCoins, lndSignWithAddr, testLnd } from '../src/lnd.js';
@@ -70,7 +70,9 @@ const p = createLiquidityProvider({ node, sign: (h) => schnorr.sign(h, secret), 
   lnd: { channels: () => lndChannels(cfg), funds: () => lndFunds(cfg), info: () => testLnd(cfg), connect: (o) => lndConnect(cfg, o), openTo: (o) => lndOpenTo(cfg, o),
     coins: () => lndCoins(cfg), signWithAddr: (o) => lndSignWithAddr(cfg, o) },
   endpoints, network: net, state, log,
-  writeClaim: async (c) => { current = c; if (claimFile) writeFileSync(claimFile, JSON.stringify(c, null, 2) + '\n'); } });
+  // THE CLAIM IS WRITTEN BESIDE THE SERVED FILE AND RENAMED ONTO IT (kanban #6988): a seat that reads at that moment gets the claim before, never half of one. The file
+  // keeps the mode its operator gave it
+  writeClaim: async (c) => { current = c; if (claimFile) { const beside = `${claimFile}.tmp`; writeFileSync(beside, JSON.stringify(c, null, 2) + '\n'); if (existsSync(claimFile)) chmodSync(beside, statSync(claimFile).mode & 0o777); renameSync(beside, claimFile); } } });
 const port = Number(opt('--listen', 0));
 // its local port (127.0.0.1 only): GET /liquidity-claim, and POST /new-address - the seat's owner page asks it (ARENA_LIQUIDITY_PROVIDER_URL)
 if (port) http.createServer(async (q, s) => {

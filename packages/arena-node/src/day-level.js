@@ -132,9 +132,13 @@ export class DayLevel {
     }
     return this.heard.get(rh);
   }
-  /** The readings that count: one a key, from keys that read once; in ascending key order. */
-  #counted(rh) {
-    return [...this.#heardOf(rh)].filter(([, l]) => l.length === 1).map(([key, [x]]) => ({ key, candles: x.candles, signature: x.signature })).sort(byKey);
+  /**
+   * The readings that count: one a key, from keys that read once; in ascending key order. ONLY THE COMMITTEE'S OF NOW (kanban #6379):
+   * a v2 round's id does not name its seats, and a reading taken from a seat that has left since (a reserve seated, another draw)
+   * stays held but goes into no set and is asked of none - a set with it stands nowhere (dayLevelReadingsStand).
+   */
+  #counted(rh, keys) {
+    return [...this.#heardOf(rh)].filter(([k, l]) => l.length === 1 && keys.includes(k)).map(([key, [x]]) => ({ key, candles: x.candles, signature: x.signature })).sort(byKey);
   }
 
   /** POST /day-level-reading: { round, key, candles, signature } - one committee seat's own signed reading of the day. */
@@ -183,7 +187,7 @@ export class DayLevel {
 
   /** The certificate this seat would sign of what it holds, or why not. */
   #build(rid, c) {
-    const rh = toHex(rid), readings = this.#counted(rh);
+    const rh = toHex(rid), readings = this.#counted(rh, c.keys);
     const s = dayLevelReadingsStand({ roundId: rid, dayStartS: c.dayStartS, readings, committee: c.committee, threshold: c.needed, verify });
     if (!s.ok) return s;
     return { ok: true, levelHash: toHex(s.levelHash), readings, id: dayLevelCertificateId({ roundId: rid, dayStartS: c.dayStartS, levelHash: s.levelHash, readingIds: s.readingIds }) };
@@ -191,7 +195,7 @@ export class DayLevel {
 
   /** The one certificate id this seat signs for a round: recorded on disk before the signature leaves. Refuses a second -
    *  unless (kanban #4837) the first counts a key this seat now holds two signed readings of and no certificate stands here yet. */
-  #signOnce(rh, idHex, keys) {
+  #signOnce(rh, idHex, readings) {
     const had = this.#slot(rh, 'signed', this.signed);
     if (had && had.id === idHex) return { ok: true, key: had.key, signature: had.signature };   // the same answer again
     if (had) {
@@ -204,8 +208,23 @@ export class DayLevel {
       if (!countsNone || this.#slot(rh, 'held', this.held)) return refuse(`this seat signed another day level for that round (certificate ${had.id.slice(0, 16)})`);
     }
     const sig = this.#sign(fromHex(idHex));
-    this.#keep(rh, 'signed', this.signed, { id: idHex, ...sig, keys: keys.map((k) => String(k).toLowerCase()) }, !!had);
+    // kanban #6229: the set signed over is kept with the signature - a leader asks for that same certificate again (#signedSet)
+    const set = readings.map((x) => ({ key: String(x.key).toLowerCase(), candles: x.candles, signature: String(x.signature).toLowerCase() }));
+    this.#keep(rh, 'signed', this.signed, { id: idHex, ...sig, keys: set.map((x) => x.key), readings: set }, !!had);
     return { ok: true, ...sig };
+  }
+
+  /**
+   * The certificate this seat signed already, built again of the set it signed - or null (kanban #6229). A seat signs one certificate
+   * a round: a leader that signed one and later holds more readings can only ever lead that one, so it asks for it again.
+   */
+  #signedSet(rid, c) {
+    const had = this.#slot(toHex(rid), 'signed', this.signed);
+    if (!had || !Array.isArray(had.readings)) return null;
+    const s = dayLevelReadingsStand({ roundId: rid, dayStartS: c.dayStartS, readings: had.readings, committee: c.committee, threshold: c.needed, verify });
+    if (!s.ok) return null;
+    const id = dayLevelCertificateId({ roundId: rid, dayStartS: c.dayStartS, levelHash: s.levelHash, readingIds: s.readingIds });
+    return toHex(id) === had.id ? { ok: true, levelHash: toHex(s.levelHash), readings: had.readings, id } : null;
   }
 
   /** POST /day-level-sign: { round, certificate: { levelHash, readings } } - this seat's countersignature, or why not. */
@@ -237,12 +256,19 @@ export class DayLevel {
     // signatures are randomised, so a seat that signed its one reading twice and posted each signature to half the committee split
     // the honest seats by signature and voided the round. Any valid signature of the same candles is the same reading here.
     const inSet = new Map(cert.readings.map((x) => [String(x.key).toLowerCase(), x.candles]));
-    for (const x of this.#counted(rh)) if (!sameCandles(inSet.get(x.key), x.candles)) return refuse(`that set leaves out the reading of ${x.key.slice(0, 16)} this seat holds`);
+    const id = dayLevelCertificateId({ roundId: rid, dayStartS: c.dayStartS, levelHash: s.levelHash, readingIds: s.readingIds });
+    // kanban #6229: the certificate this seat signed already is signed for good - asked for it again, a reading that came in since
+    // does not take that signature back (the same id, the same signature: nothing new is signed)
+    const again = this.#slot(rh, 'signed', this.signed)?.id === toHex(id);
+    for (const x of again ? [] : this.#counted(rh, c.keys)) if (!sameCandles(inSet.get(x.key), x.candles)) return refuse(`that set leaves out the reading of ${x.key.slice(0, 16)} this seat holds`);
     for (const [key, list] of this.#heardOf(rh)) if (list.length > 1 && inSet.has(key)) return refuse(`${key.slice(0, 16)} read the day twice: its reading counts for none`);
     // (3) it has signed no other certificate for the round
-    const id = dayLevelCertificateId({ roundId: rid, dayStartS: c.dayStartS, levelHash: s.levelHash, readingIds: s.readingIds });
     if (!verify(fromHex(leadSig), id, fromHex(leadKey))) return refuse('the leader\'s signature of that certificate does not verify');   // kanban #4565
-    return this.#signOnce(rh, toHex(id), cert.readings.map((x) => x.key));
+    const got = this.#signOnce(rh, toHex(id), cert.readings);
+    // kanban #6229: the readings signed over are held here from now on, and served (GET /day-level): a set of them can be built again,
+    // also of one only the asking leader held
+    if (got.ok) for (const x of cert.readings) this.reading({ ...x, round: rh });
+    return got;
   }
 
   /** POST /day-level-attested: { round, certificate: { levelHash, readings, sigs } } - kept when it stands; the first one only. */
@@ -327,12 +353,17 @@ export class DayLevel {
     const rh = toHex(rid);
     if (this.#slot(rh, 'held', this.held)) return { ok: true, held: true };
     // every reading the committee holds first (GET /day-level of every seat): a set that leaves out one some seat holds is refused by it
-    if (this.#counted(rh).length < c.keys.length && (await this.catchUp(rid, { all: true })).held) return { ok: true, held: true };
-    const b = this.#build(rid, c); if (!b.ok) return b;
-    const own = this.#signOnce(rh, toHex(b.id), b.readings.map((x) => x.key)); if (!own.ok) return own;
+    if (this.#counted(rh, c.keys).length < c.keys.length && (await this.catchUp(rid, { all: true })).held) return { ok: true, held: true };
+    let b = this.#build(rid, c); if (!b.ok) return b;
+    let own = this.#signOnce(rh, toHex(b.id), b.readings);
+    if (!own.ok) {   // kanban #6229: this seat signed a certificate of fewer readings - it leads that one, or none
+      const before = this.#signedSet(rid, c); if (!before) return own;
+      b = before;
+      own = this.#signOnce(rh, toHex(b.id), b.readings); if (!own.ok) return own;
+    }
     const cert = { levelHash: b.levelHash, readings: b.readings };
     const doubles = [];
-    for (const [key, list] of this.#heardOf(rh)) if (list.length > 1) for (const x of list.slice(0, 2)) doubles.push({ key, candles: x.candles, signature: x.signature });
+    for (const [key, list] of this.#heardOf(rh)) if (list.length > 1 && c.keys.includes(key)) for (const x of list.slice(0, 2)) doubles.push({ key, candles: x.candles, signature: x.signature });
     // kanban #4565: the leader's own signature of the certificate travels with the ask - the seats countersign only their leader's
     const got = await this.#post(rid, 'day-level-sign', { round: rh, certificate: cert, leader: { key: own.key, signature: own.signature }, ...(doubles.length ? { doubles } : {}) });
     const sigs = [{ key: own.key, signature: own.signature }, ...got.filter((x) => x && typeof x.key === 'string' && typeof x.signature === 'string').map((x) => ({ key: x.key, signature: x.signature }))];
@@ -392,7 +423,7 @@ export class DayLevel {
         out.push(['reading', mine.ok ? { ok: true } : mine]);
         if (mine.ok) { const { ok, source, ...body } = mine; await this.#post(rid, 'day-level-reading', body); }
       }
-      const heard = this.#counted(rh).length;
+      const heard = this.#counted(rh, c.keys).length;
       if (this.leaderAt(c, now) === me && (heard === c.keys.length || now >= c.startMs + SERVE_AFTER_MS)) out.push(['lead', await this.lead(rid)]);
       else if (now >= c.startMs + SERVE_AFTER_MS && now - (this.asked.get(`${rh}:ask`) || 0) >= ASK_EVERY_MS) {
         this.asked.set(`${rh}:ask`, now);

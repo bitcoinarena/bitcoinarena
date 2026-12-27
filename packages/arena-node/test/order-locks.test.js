@@ -181,13 +181,22 @@ test('positions backed by locks: placement, an agreed match, a failed one (void)
     assert.match(facts.cancelPartly.back, /^409 that order filled/);
 
     mark('sell');
-    // 7. A SELL BEFORE RESOLUTION: A sells 5 sat of its Up at >= 0.70 to J; a sell of more than A holds unsold is left out;
+    // 7. A SELL BEFORE RESOLUTION: A sells 5 sat of its Up at >= 0.70 to J; a sell of more than A holds unsold is refused at the door (kanban #7418)
+    //    and, stored at every seat as from before that rule, left out of the batch;
     //    nothing moves in the federation; the shares pass to the buyer
     const aPos = w.nodes[0].orderBook.ledger(w.rid).positions.get(toHex(A.eid));
     const sell = (sharesMsat, nonce) => { const s = { roundId: w.rid, entryId: A.eid, outcome: YES, price: 70000n, sharesMsat, nonce };
       return { entry: toHex(A.eid), outcome: YES, price: '70000', sharesMsat: String(sharesMsat), nonce: String(nonce), signature: toHex(ed25519.sign(sellId(s), A.session)) }; };
-    for (const d of w.nodes) for (const s of [sell(5000n, 1n), sell(aPos.shares[YES] + 1n, 2n)])
-      assert.ok([200, 201].includes((await fetch(`${base(d)}/sell?round=${rid}`, { method: 'POST', body: JSON.stringify(s) })).status));   // 200: a seat's relay brought it first (kanban #4261)
+    const post = (d, s) => fetch(`${base(d)}/sell?round=${rid}`, { method: 'POST', body: JSON.stringify(s) });
+    const over = sell(aPos.shares[YES] + 1n, 2n);
+    for (const d of w.nodes) {
+      const refused = await post(d, over);
+      assert.equal(refused.status, 409);
+      assert.match(await refused.text(), new RegExp(`has not ${over.sharesMsat} msat .* it holds ${aPos.shares[YES]} unsold`));
+      assert.ok([200, 201].includes((await post(d, sell(5000n, 1n))).status));   // 200: a seat's relay brought it first (kanban #4261)
+      d.orderBook.db.prepare("INSERT INTO market_book_events (event_id, round_id, kind, entry_id, body, received_ms, batch) VALUES (?, ?, 'sell', ?, ?, ?, NULL)")
+        .run(toHex(sellId({ roundId: w.rid, entryId: A.eid, outcome: YES, price: 70000n, sharesMsat: aPos.shares[YES] + 1n, nonce: 2n })), Buffer.from(w.rid), over.entry, JSON.stringify(over), testNow());
+    }
     const J = await order(12, YES, 75);
     const b9 = await batch();
     const L9 = w.nodes[0].orderBook.ledger(w.rid);

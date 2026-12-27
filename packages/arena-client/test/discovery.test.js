@@ -726,6 +726,8 @@ test('no file in the client reads an address off the page', () => {
       // pocket-lobby's injectable defaults (#4895 part 4, protocol 42): the page's window, document and sessionStorage, none an address;
       // the seats still come from the caller's list (kanban #5247)
       if (file === 'pocket-lobby.js' && (r === 'globalThis.window' || r === 'globalThis.document' || r === 'globalThis.sessionStorage')) continue;
+      // the marks and batches this tab signed, kept for its own reload (kanban #6126): this run's bytes, no address
+      if (file === 'client.js' && r === 'globalThis.sessionStorage') continue;
       guilty.push(`${file}: ${r}`);
     }
     for (const m of text.matchAll(/(?<![\w$.])location\s*\.\s*([\w$]+)/g)) guilty.push(`${file}: location.${m[1]}`);

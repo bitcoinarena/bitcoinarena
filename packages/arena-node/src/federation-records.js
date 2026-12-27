@@ -25,8 +25,9 @@ import { abandonedRows, outputsLeft, encodeAbandonedProof, decodeAbandonedProof,
 import { abandonedSlashPoint, networkOf, SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
 import { versionInForce } from '../../arena-protocol/src/version-in-force.js';   // kanban #5109
 import { decodeBoundProof, encodeBoundProof, boundProofId, boundSlashStands } from '../../arena-protocol/src/bound-slash.js';
-import { haltProof } from '../../arena-protocol/src/halt-proof.js';
-import { decodeHaltAbandonedProof, encodeHaltAbandonedProof, haltAbandonedProofId, haltAbandonedSlashStands, haltSlashDue } from '../../arena-protocol/src/halt-abandoned-slash.js';
+import { haltProof, haltObservationId, guardianHaltObservationId } from '../../arena-protocol/src/halt-proof.js';
+import { decodeHaltAbandonedProof, encodeHaltAbandonedProof, haltAbandonedProofId, haltAbandonedSlashStands, haltSlashDue, recordOfAccused } from '../../arena-protocol/src/halt-abandoned-slash.js';
+import { spentSetStands } from '../../arena-protocol/src/spent-set.js';
 import { encodeTheftProof, decodeTheftProof, theftProofId, theftOutputs, theftSlashStands, theftTakes, sessionsShowMark, spendStands, theftVerifyInput } from '../../arena-protocol/src/theft-slash.js';
 import { absenceHex, readAbsenceHex, departureHex, readDepartureHex, dueDeparture, emergencyHex, readEmergencyHex } from './absences.js';
 import { emergencyEntryOf, emergencyDepartureStands, emergencyDepartureEffect, emergencyDepartureId } from '../../arena-protocol/src/emergency.js';
@@ -891,6 +892,58 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     const [v] = judge(fid, [{ bytes: record, census: entries }], { inviteFederationId, keys: await keysFor(fid), tip: await tipNow(), net: networkId, ownBand: false });
     return v.ok ? { ok: true, record: v.record } : { ok: false, status: 409, why: `that record does not stand: ${v.why}` };
   }
+  // ---- WHAT A HANDED PROOF MUST CARRY BEFORE IT IS KEPT (kanban #6571): it is kept 180 days, so nothing a stranger made up may be in it. The record
+  // stands (recordStands), and here: every signature row behind it, the output it names, and the signatures of what it claims.
+  const signed = (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } };
+  const seatsFor = async (recordBytes) => {
+    const at = await Promise.resolve().then(() => censusAt(splitSignedRecord(recordBytes).record.height)).catch(() => null), b = basis();
+    return [...(at || []), ...((b && b.ok && b.census.entries) || [])].map((e) => e.pubkey).filter(Boolean);
+  };
+  /** Every signature row of the record is over it, of a census seat or a guardian it lists, each once. */
+  async function rowsStand(recordBytes) {
+    const x = splitSignedRecord(recordBytes), id = federationRecordId(x.record), seen = new Set();
+    const known = new Set([...(await seatsFor(recordBytes)), ...x.record.guardians.map((g) => g.nodePubkey)].map((k) => toHex(k)));
+    return x.signatures.every((r) => { const k = toHex(r.nodePubkey); if (!known.has(k) || seen.has(k)) return false; seen.add(k); return signed(r.signature, id, r.nodePubkey); });
+  }
+  /** Every halt observation is signed by a census seat (a guardian's by that guardian), none twice. */
+  async function observationsStand(record, recordBytes, observations, guardianObservations = []) {
+    const seats = new Set((await seatsFor(recordBytes)).map((k) => toHex(k))), seen = new Set();
+    const node = new Map(record.guardians.map((g) => [toHex(g.peerKey), g.nodePubkey]));
+    const one = (id, who, sig, key) => { const k = `${who}:${toHex(id)}`; if (seen.has(k)) return false; seen.add(k); return signed(sig, id, key); };
+    try {
+      return observations.every((o) => seats.has(toHex(o.observer)) && one(haltObservationId(o), toHex(o.observer), o.signature, o.observer))
+        && guardianObservations.every((o) => node.has(toHex(o.guardian)) && one(guardianHaltObservationId(o), toHex(o.guardian), o.signature, node.get(toHex(o.guardian))));
+    } catch { return false; }
+  }
+  /** `txid:vout` as a bond output of that node, spent or not, on this seat's chain now or at the record's height. null: not read here. */
+  async function bondKnown(recordBytes, nodePubkey, txid, vout) {
+    if (typeof bondsAt !== 'function' || typeof chainTip !== 'function') return null;
+    const hex = (x) => (typeof x === 'string' ? x.toLowerCase() : toHex(x)), node = toHex(nodePubkey), want = toHex(txid);
+    let read = false;
+    for (const height of [splitSignedRecord(recordBytes).record.height, null]) {
+      const bonds = await Promise.resolve().then(async () => bondsAt(height ?? Number(await chainTip()))).catch(() => null);
+      if (!Array.isArray(bonds)) continue;
+      read = true;
+      if (bonds.some((b) => hex(b.pubkey || (b.advert && b.advert.nodePubkey) || '') === node && hex(b.txid) === want && b.vout === vout)) return true;
+    }
+    return read ? false : null;
+  }
+  /** The refusal of a proof for its record's rows or its output, or null. */
+  async function proofRefusal(p) {
+    if (!(await rowsStand(p.record))) return { ok: false, status: 409, why: 'that record carries a signature row that does not stand' };
+    const known = await bondKnown(p.record, p.nodePubkey, p.txid, p.vout);
+    if (known === null) return { ok: false, status: 503, wait: true, why: 'this seat reads no bonds from its chain yet' };
+    return known ? null : { ok: false, status: 409, why: 'that proof names no bond output of that node' };
+  }
+  // a theft's sessions are verified by a tool run: one at a time, a few waiting - past that the sender asks again
+  let sessionChecks = Promise.resolve(), sessionChecksWaiting = 0;
+  async function sessionsOfProof(p) {
+    if (sessionChecksWaiting >= 8) return null;
+    sessionChecksWaiting++;
+    const run = sessionChecks.then(() => verifySessions(theftVerifyInput(p))).catch(() => undefined);
+    sessionChecks = run;
+    try { return await run; } finally { sessionChecksWaiting--; }
+  }
   /** A THEFT'S PROOF HANDED TO THIS SEAT (PUT /slash/<id>): kept when the bytes hash to that id, the record in them stands here, is the proof's federation's, and seats the node. */
   async function takeTheftProof(id, bytes, inviteFederationId) {
     let p;
@@ -899,6 +952,13 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     if (!st.ok) return st;
     if (toHex(st.record.federationId) !== toHex(p.federationId)) return { ok: false, status: 409, why: 'that record is another federation\'s' };
     if (!theftTakes(st.record).some((k) => toHex(k) === toHex(p.nodePubkey))) return { ok: false, status: 409, why: 'that record does not seat that node as a guardian' };
+    const refusal = await proofRefusal(p);
+    if (refusal) return refusal;
+    // the sessions against the federation's own keys (kanban #6571): what the mark says of them is judged later (theftVerdict)
+    const v = await sessionsOfProof(p);
+    if (!v) return { ok: false, status: 503, wait: true, why: 'this seat cannot verify signed sessions now' };
+    if (v.federationMatches !== true || (v.unverified || []).length || v.sessions !== p.sessions.length || v.verified !== p.sessions.length)
+      return { ok: false, status: 409, why: 'the sessions of that proof do not verify for that federation' };
     keptProof(id, bytes);
     return { ok: true, status: 201 };
   }
@@ -916,8 +976,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     const at = beforeHeight === null ? Number(await chainTip()) : beforeHeight;
     const bonds = await Promise.resolve().then(() => bondsAt(at)).catch(() => null);
     if (!Array.isArray(bonds)) return { verdict: undefined, why: `the bonds at ${at} are not read here` };
-    const fid = toHex(p.federationId), held = kept.get(fid);
-    const base = { record: st.record, newest: held && held.record ? { ...held.record, height: held.height } : null, proof: p, bonds, atHeight: at };
+    const base = { record: st.record, newest: newestHeld(toHex(p.federationId)), proof: p, bonds, atHeight: at };
     // the cheap checks first: a record or an output that does not stand needs no verifier
     const pre = theftSlashStands({ ...base, shown: { ok: true, why: '' }, spend: { ok: true } });
     if (pre.verdict !== true) return { verdict: pre.verdict, why: pre.why };
@@ -943,6 +1002,16 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     if (!st.ok) return st;
     if (toHex(st.record.federationId) !== toHex(p.federationId)) return { ok: false, status: 409, why: 'that record is another federation\'s' };
     if (!theftTakes(st.record).some((k) => toHex(k) === toHex(p.nodePubkey))) return { ok: false, status: 409, why: 'that record does not seat that node as a guardian' };
+    // THE COPY AND THE HALT ARE SIGNED BEFORE THE BYTES ARE KEPT (kanban #6571), as for a halt's abandonment (#4827); a later session is weighed in boundVerdict
+    if (toHex(p.copy.signer) !== toHex(p.nodePubkey) || !spentSetStands(p.copy, { record: st.record, verify: signed }).ok) return { ok: false, status: 409, why: 'the copy is not the signed word of that guardian' };
+    const seats = (() => { const b = basis(); return b && b.ok ? (b.census.entries || []).map((e) => e.pubkey).filter(Boolean) : []; })();
+    if (!seats.length || !Number.isInteger(abandonBlocks)) return { ok: false, status: 503, wait: true, why: 'this seat holds no census to weigh the halt observations on' };
+    if (p.observations.length > 2 * seats.length + 8) return { ok: false, status: 413, why: 'more halt observations than the census seats sign' };
+    const halt = haltProof(p.observations, { record: st.record, censusSeats: seats, abandonBlocks, verify: signed });
+    if (!halt.ok) return { ok: false, status: 409, why: `no halt proven: ${halt.why}` };
+    if (!(await observationsStand(st.record, p.record, p.observations))) return { ok: false, status: 409, why: 'an observation in that proof is not a census seat\'s signed word' };
+    const refusal = await proofRefusal(p);
+    if (refusal) return refusal;
     keptProof(id, bytes);
     return { ok: true, status: 201 };
   }
@@ -1003,6 +1072,10 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     }
     return out;
   }
+  /** The newest record this seat holds of a federation, with its height, or null. */
+  const newestHeld = (fid) => { const held = kept.get(fid); return held && held.record ? { ...held.record, height: held.height } : null; };
+  /** Every record this seat holds of a federation, the stored history read in. */
+  const recordsHeld = (fid) => { const now = newestHeld(fid), m = historyOf(fid); return [...(m ? m.values() : []), ...(now ? [now] : [])]; };
   /** A HALT'S ABANDONMENT PROOF HANDED TO THIS SEAT (PUT /slash/<id>, kanban #3901): kept when the bytes hash to that id, the record in them stands here, is the proof's federation's, and seats the node. */
   async function takeHaltAbandonedProof(id, bytes, inviteFederationId) {
     let p;
@@ -1010,8 +1083,6 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     const st = await recordStands(p.record, inviteFederationId);
     if (!st.ok) return st;
     if (toHex(st.record.federationId) !== toHex(p.federationId)) return { ok: false, status: 409, why: 'that record is another federation\'s' };
-    const seat = (st.record.guardians || []).find((g) => toHex(g.nodePubkey) === toHex(p.nodePubkey));
-    if (!seat) return { ok: false, status: 409, why: 'that record does not seat that node as a guardian' };
     // THE OBSERVATIONS ARE VERIFIED BEFORE THE BYTES ARE KEPT (kanban #4827, audit wf20 e0-longrun-custody 2): any federation's public record
     // seating the node was enough, so a stranger wrapped it with made-up observations and txid:vout into any number of distinct ids, each up to
     // the body limit, all relayed under the 'transcript' tally until honest transcripts got 507 (#1532/#1816 again). Now the observations, at
@@ -1021,11 +1092,21 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     if (!seats.length || !Number.isInteger(abandonBlocks)) return { ok: false, status: 503, wait: true, why: 'this seat holds no census to weigh the halt observations on' };
     if (p.observations.length > 2 * seats.length + 8 || p.guardianObservations.length > 2 * (st.record.guardians || []).length + 8)
       return { ok: false, status: 413, why: 'more halt observations than the census seats and the guardians sign' };
-    const halt = haltProof(p.observations, { record: st.record, censusSeats: seats, abandonBlocks, verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } },
+    const read = (record) => haltProof(p.observations, { record, censusSeats: seats, abandonBlocks, verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } },
       guardianObservations: p.guardianObservations });
+    let halt = read(st.record);
     if (!halt.ok) return { ok: false, status: 409, why: `no halt proven: ${halt.why}` };
+    // whose guardian it was, by the records held here as in the verdict below (kanban #7448)
+    const of = recordOfAccused({ records: [...recordsHeld(toHex(p.federationId)), st.record], nodePubkey: p.nodePubkey, windowStart: halt.haltHeight - abandonBlocks });
+    if (!of.record) return { ok: false, status: 409, why: of.why };
+    if (of.record !== st.record) halt = read(of.record);
+    const seat = of.record.guardians.find((g) => toHex(g.nodePubkey) === toHex(p.nodePubkey));
     if (!halt.abandoned.some((k) => toHex(k) === toHex(seat.peerKey))) return { ok: false, status: 409, why: 'the halt proof does not name that guardian ABANDONED' };
     if (!Number.isInteger(abandonedFrom) || halt.haltHeight < abandonedFrom) return { ok: false, status: 409, why: `a halt at ${halt.haltHeight} is below this network's abandoned-slash height` };
+    // and nothing beside what made it (kanban #6571)
+    if (!(await observationsStand(st.record, p.record, p.observations, p.guardianObservations))) return { ok: false, status: 409, why: 'an observation in that proof is not a signed word of a seat or a guardian' };
+    const refusal = await proofRefusal(p);
+    if (refusal) return refusal;
     keptProof(id, bytes);
     return { ok: true, status: 201 };
   }
@@ -1050,7 +1131,10 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     if (typeof guardianObservationsOf !== 'function') return { verdict: undefined, why: 'this seat keeps no guardian halt observations to weigh the proof against' };
     let mine; try { mine = guardianObservationsOf(toHex(p.federationId)); } catch { mine = null; }
     if (!Array.isArray(mine)) return { verdict: undefined, why: 'this seat cannot read its guardian halt observations yet' };
-    const got = haltAbandonedSlashStands({ record: st.record, proof: p, verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } }, censusSeats: seats, abandonBlocks,
+    // WHO LEFT THE FEDERATION IS SAID BY THE RECORDS HELD HERE (kanban #7448), not by the one the filer packed: a seat that holds none cannot say
+    const held = recordsHeld(toHex(p.federationId));
+    if (!held.length) return { verdict: undefined, why: 'this seat holds no record of that federation to read its departures from' };
+    const got = haltAbandonedSlashStands({ record: st.record, held, proof: p, verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } }, censusSeats: seats, abandonBlocks,
       laterSession: Number.isInteger(later) ? later : null, bonds, from: abandonedFrom, guardianObservations: mine });
     if (got.verdict === true && !haltSlashDue({ tip: at, haltHeight: got.halt.haltHeight, abandonBlocks }))
       return { verdict: undefined, why: `the guardians have until ${got.halt.haltHeight + 2 * abandonBlocks} to sign their halt observations (height ${at} here)` };
@@ -1081,6 +1165,8 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     if (!v.ok) return { ok: false, status: 409, why: `that record does not stand: ${v.why}` };
     if (toHex(v.record.federationId) !== toHex(p.federationId)) return { ok: false, status: 409, why: 'that record is another federation\'s' };
     if (!abandonedRows(v.record, abandonedFrom).some((r) => toHex(r.nodePubkey) === toHex(p.nodePubkey) && toHex(r.proofRef) === toHex(p.proofRef))) return { ok: false, status: 409, why: 'that record has no such ABANDONED row' };
+    const refusal = await proofRefusal(p);
+    if (refusal) return refusal;
     keptProof(id, bytes);
     return { ok: true, status: 201 };
   }
@@ -1552,6 +1638,14 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     const sv = (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } };
     const gone = [];
     const signRanks = emergencyRanks(requests);
+    // THIS SEAT'S OWN REQUEST FOR A GUARDIAN (kanban #7143), ranked among the handed ones and those it holds itself; in time against the newest height it was
+    // seen at, by the attestations handed along (`p`) or by its own
+    const heldRequest = (g) => (absences && absences.emergencyFor ? absences.emergencyFor(g.nodePubkey) : null);
+    const heldRanks = emergencyRanks(plain.guardians.filter((x) => goneHex.includes(toHex(x.peerKey)))
+      .map((x) => requests.find((d) => toHex(d.nodePubkey) === toHex(x.nodePubkey)) || heldRequest(x)));
+    const heldInTime = (g, p) => { const req = heldRequest(g); if (!req) return false;
+      const own = absences.proofFor(plain.record, g.peerKey, abandonBlocks);
+      const out = emergencyDeparted(b, g, req, own.ok && own.sinceHeight > p.sinceHeight ? own : p, { rank: heldRanks.get(toHex(g.nodePubkey)) ?? 0, seatedBase: seatedOf(plain.record).length, nominal: plain.record.nominal }); return !!out && out.kind === GONE.DEPARTED; };
     for (const g of plain.guardians.filter((x) => goneHex.includes(toHex(x.peerKey)))) {
       // an owner's leave request handed along for this guardian's node (§23A.5a): DEPARTED from its posted_at - only if it stands here
       // and arrived in time against the absence attestations this seat holds itself
@@ -1591,6 +1685,14 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
       if (!p.ok) return { ok: false, why: `that abandonment does not stand here: ${p.why}` };
       // AN ABSENCE FROM THE BOND'S MATURITY ON IS A DEPARTURE ON SCHEDULE (#1318), judged here as the gatherer judged it
       const onTime = lockOn(b) ? guardianSlashStands({ proof: p, scheduled: scheduledDeparture({ outputs: g.outputs, departureNotice }) }) : null;
+      // NOT SIGNED ABANDONED OVER WHAT THIS SEAT HOLDS ITSELF (kanban #7143): the owner's request in time, or a due notice served out, frees the bond - and the
+      // gatherer's leaving it out does not make an absence of it. The seats that hold it sign it DEPARTED when it is handed along
+      if (!(onTime && onTime.onSchedule)) {
+        if (heldInTime(g, p)) return { ok: false, why: `this seat holds an emergency departure of guardian ${toHex(g.peerKey).slice(0, 16)}, posted in time: it is not signed abandoned` };
+        const d = absences && Number.isInteger(departureNotice) ? absences.departureFor(plain.record, g.peerKey, departureNotice, b.height) : { ok: false };
+        if (d.ok && !guardianSlashStands({ proof: p, departure: { ok: true, peerKey: g.peerKey, leaveAfterHeight: d.sinceHeight } }).slash)
+          return { ok: false, why: `this seat holds a due departure notice of guardian ${toHex(g.peerKey).slice(0, 16)}, served out: it is not signed abandoned` };
+      }
       gone.push({ peerKey: g.peerKey, sinceHeight: p.sinceHeight, kind: onTime && onTime.onSchedule ? GONE.DEPARTED : GONE.ABANDONED, proofRef: p.id });
     }
     return signBody(bodyFor(b, fromHex(federationIdHex), gone, res.reserveSats, eps, was, pl.player, keys).record,

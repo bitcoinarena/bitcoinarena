@@ -10,7 +10,7 @@ import { REGTEST_CLOCKS } from '../../arena-protocol/src/federation-slash.js';
 import { createLiquidationClaims } from '../src/liquidation-claims.js';
 import * as cap from '../src/theft-cap.js';
 
-const FID = '39'.repeat(32), PK = (n) => `02${String(n).padStart(2, '0').repeat(32)}`;
+const FID = '39'.repeat(32), PK = (n) => `02${['12', '22', '33'][n - 1].repeat(32)}`;
 // sessions 0..5: consensus heights 340, 345, 350, 355, 360, 365; issued/redeemed running totals per session
 const HEIGHTS = [340, 345, 350, 355, 360, 365], ISSUED = [0, 200, 500, 600, 900, 1000].map((x) => BigInt(x) * 1000n), REDEEMED = [0, 0, 100, 100, 100, 300].map((x) => BigInt(x) * 1000n);
 const verify = (calls) => async (input) => { const k = input.sessions.length - 1; calls.push(k);

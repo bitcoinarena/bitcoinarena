@@ -90,7 +90,7 @@ test('the arbiter\'s times: firstMs once, atMs moved only when the event changed
 });
 
 test('the remainder\'s payees are kept with their part and output, and each step with its time - not only the count', async () => {
-  const FED = 'ab'.repeat(32), P1 = '02' + '11'.repeat(32);
+  const FED = 'ab'.repeat(32), P1 = '02' + '12'.repeat(32);
   let tip = 1012;
   const claims = createLiquidationClaims({ validate: async () => ({ ok: true, notes: [{ nonce: '02' + 'a1'.repeat(32), amountMsat: 512000n }], amountMsat: 512000n }),
     liquidationOf: async () => ({ federation: FED, haltHeight: 1000, liquidatesAt: 1010, claimWindowCloses: 1100, lateClaimsUntil: 1100, spentNonces: [] }),

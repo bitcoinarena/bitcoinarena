@@ -13,6 +13,7 @@
 // does not parse or does not name that root, as the decode-everything index before it never held one.
 import { speaksVersion } from '../../arena-protocol/src/constants.js';
 import { transact } from './store.js';
+import { timed } from './slow.js';
 
 /** The row's columns from a rounds row, in SQL (1-based substr): root, height (u32 BE), version (u16 BE). */
 const COLUMNS = 'substr(contract, 238, 32), rowid, round_id, substr(contract, 230, 4), substr(contract, 2, 2)';
@@ -85,7 +86,7 @@ export function startRoundCensusFill(db, { rows = 2000, everyMs = 100, idleMs = 
   const step = () => {
     if (stopped || !live()) return;
     let s;
-    try { s = fillRoundCensus(db, { rows }); } catch (e) { log(`[round-census] ${e.message}`); s = { more: false, looked: 0 }; }
+    try { s = timed('round census step', () => fillRoundCensus(db, { rows })); } catch (e) { log(`[round-census] ${e.message}`); s = { more: false, looked: 0 }; }
     total += s.looked;
     if (!s.more && total) { log(`[round-census] ${total} round(s) indexed by census root, up to rowid ${s.doneTo}`); total = 0; }
     arm(s.more ? everyMs : idleMs);

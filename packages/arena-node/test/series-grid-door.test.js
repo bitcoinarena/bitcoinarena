@@ -193,3 +193,40 @@ test('#4189 a grid written below the version in force and held before the floor 
   assert.equal(refused.status, 409);
   assert.match(refused.body, /round written at version 11, the version in force at its census height is 33/);
 });
+
+// kanban #7173: every time of a series is a date (at most 8.64e15 ms), checked before it is held or kept; a line of the grid file that is
+// not taken is left where it is and the others are held
+test('#7173 a grid whose times are no date is refused and kept nowhere; such a line on disk is passed over', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'grid-nodate-'));
+  const db = join(dir, 'node.db'), gridFile = join(dir, 'node.db.grid-series');
+  const probe = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true });
+  const nodes = [probe.round.pubkey, b32(8)]; await probe.close();
+  const FAR = 9000000000000000n;
+  const honest = gridOf(nodes);
+  const farStart = gridOf(nodes, { startTimeMs: FAR, entryCloseMs: FAR + 80000n });
+  const farClose = gridOf(nodes, { entryCloseMs: FAR });
+  const lineOf = (t) => seriesLineOf(t, encodeRoundContract);
+  const opts = { plugins: HOSTED, port: 0, funded: () => true, roundClock: () => NOW, gridSeriesFile: gridFile };
+  const held = async (s) => (await (await fetch(`http://127.0.0.1:${s.port}/series`)).json()).series.map((x) => x.series);
+  const s = await serve(openStore(db), opts);
+  try {
+    const post = (t) => fetch(`http://127.0.0.1:${s.port}/series`, { method: 'POST', body: lineOf(t) });
+    for (const t of [farStart, farClose]) {
+      const r = await post(t);
+      assert.equal(r.status, 409);
+      assert.match(await r.text(), /after the last instant a date holds/);
+    }
+    assert.equal((await post(honest)).status, 200);
+    assert.deepEqual(await held(s), [toHex(seriesId(honest))], 'only the honest grid is held');
+  } finally { await s.close(); }
+  assert.equal(readFileSync(gridFile, 'utf8').trim().split('\n').length, 1, 'only the honest line is kept on disk');
+  // what an earlier node kept, and a line the read-back cannot reckon with (no round count)
+  const day = seriesLineOf({ ...honest, seriesGrid: undefined, seriesPeriodMs: undefined, seriesCount: undefined }, encodeRoundContract);
+  const before = `${lineOf(farStart)}\n${day}\n${lineOf(farClose)}\n${readFileSync(gridFile, 'utf8')}`;
+  writeFileSync(gridFile, before);
+  const again = await serve(openStore(db), opts);
+  try {
+    assert.deepEqual(await held(again), [toHex(seriesId(honest))], 'the honest grid is held again');
+  } finally { await again.close(); }
+  assert.equal(readFileSync(gridFile, 'utf8'), before, 'the lines stay in the file');
+});

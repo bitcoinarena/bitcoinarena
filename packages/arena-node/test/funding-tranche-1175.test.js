@@ -68,6 +68,14 @@ test('#1175: a row the old rule fixed is set right while no part is payable; onc
   assert.deepEqual([t.id, t.of], [IDH, 1], 'its single payment may have gone under the proposal\'s id: the row stands');
 });
 
+test('#6968: every payment of a passed vote is named from the rows alone, whatever holds it back; a cancelled one and those after it are not', async () => {
+  const w = seat(); assert.deepEqual(w.b.plannedPayments(), []); await passed(w); await roundTo(w, 111);
+  const ids = [0, 1, 2, 3].map((k) => trancheIdOf(IDH, k, 4)), ahead = w.b.plannedPayments(); assert.deepEqual(ahead.map((t) => t.id), ids);
+  await roundTo(w, 117); const [due] = w.b.payments({ tip: 117 }); assert.deepEqual([ahead[0].id, ahead[0].decidableAt], [due.id, due.decidableAt]);
+  // a restart: no census read yet and no tip, so nothing is payable, and all four still wait
+  const again = seat(w.db); assert.deepEqual(again.b.payments({ tip: null }), []); assert.deepEqual(again.b.plannedPayments(), ahead);
+  w.db.prepare("UPDATE funding_payments SET cancelled = 'no', cancelled_k = 2 WHERE proposal = ?").run(IDH); assert.deepEqual(again.b.plannedPayments().map((t) => t.id), ids.slice(0, 2));
+});
 test('#1175: the payment row has one transition function; a cancellation is terminal', () => {
   const { fundingPaymentStep: step, FUNDING_PAYMENT_STATE: S, fundingPaymentStateOf: stateOf, paymentIdsOf } = book;
   const f = step(null, { kind: 'fix', tranches: 4 });

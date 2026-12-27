@@ -84,10 +84,38 @@ export const READ_TIMEOUT_MS = 4000;
 /** kanban #5155: the reading timer fires this long after each 5 s mark, the beat (signing and posting) this long after it. */
 export const READ_AFTER_MARK_MS = 100;
 export const BEAT_AFTER_MARK_MS = 300;
+/** A beat is set for every mark, whether the one before has ended or not (kanban #7011); at most this many run at once: the oldest is given up. */
+export const BEATS_OPEN_MAX = 3;
 /** Protocol 5: a standing sample is served once every committee reading is in, or this long after its moment (all were posted). */
 export const SERVE_AFTER_MS = 2500;
 /** Protocol 39 and 42+ (kanban #3864, #5109): how long a silent sample leader is waited on before the next committee rank passes it over (matches order-batch.js BATCH_FETCH_MS). */
 export const CERT_LEADER_WAIT_MS = 1000;
+/**
+ * ASKING AGAIN FOR A CERTIFICATE (kanban #6655): a tape or sample that failed was led again by every seat of the committee every second and at
+ * every beat until the round closed, beside its own asks still running. One that can never stand (the committee signed two sets) cost each seat
+ * several hundred POST /price-cert-sign a minute. Now one ask runs at a time per round and slot; the pause after a failure doubles from the
+ * first of these to the second. A new reading makes a new set: asked at once. The asking goes on once a minute until the round is closed: more
+ * seats than the threshold can spare may give no signature for minutes and then be back, and a seat that stopped asking left the slot
+ * uncertified for good. The pause grows also when no seat answered, or the seats too busy to answer would be asked the most.
+ */
+export const CERT_AGAIN_MS = 500;
+export const CERT_AGAIN_MAX_MS = 60000;
+/**
+ * OPEN SLOTS DO NOT ADD UP (kanban #6655, review): while every seat is slow no slot is certified, a market opens one every 5 s, and each went on
+ * being asked: the load on seats already too slow rose by the minute. A slot asked this often (about half a minute) joins the round's old ones, of
+ * which one is asked every CERT_OLD_EVERY_MS. One that is certified shows the seats are back: up to CERT_OLD_AT_ONCE more follow at once.
+ */
+export const CERT_OLD_TRIES = 6;
+export const CERT_OLD_EVERY_MS = 5000;
+export const CERT_OLD_AT_ONCE = 5;
+/**
+ * A ROUND NOBODY PLAYS NEEDS NO CERTIFIED PRICES (kanban #6917): measured over a day, 32 of 2,048 rounds of a game had a player and every one had its
+ * tape and 17 samples certified. The tape and the samples up to this one are certified in every round, so they stand for who joins up to the
+ * start; a later one is led only by a seat that knows of a player (#playerSince). Readings are signed and posted in every round.
+ */
+export const CERT_ALWAYS_K = 1;
+/** A late entry's first tick may lie this far before its post (round.js LATE_ENTRY_TICK_SLACK_MS and the handout's way here). */
+export const PLAYER_BACK_MS = 15000;
 /** Protocol 5: a seat short of an end's readings asks the committee again at most this often. */
 export const ASK_ENDS_EVERY_MS = 30000;
 // the most of one peer's GET /price-samples?ks= answer that is read (kanban #1729): two samples of a committee's readings are a few kB
@@ -118,6 +146,9 @@ export const priceRefusalAsJson = (door, got) => door === 'price-cert-sign' && !
 // stream (a test's stub) is read as it is
 async function cappedJson(r, cap) {
   if (!r.body || typeof r.body.getReader !== 'function') return r.json();
+  return JSON.parse(await cappedText(r, cap));
+}
+async function cappedText(r, cap) {
   const reader = r.body.getReader(), parts = [];
   let n = 0;
   for (;;) {
@@ -127,8 +158,16 @@ async function cappedJson(r, cap) {
     if (n > cap) { try { await reader.cancel(); } catch { /* gone */ } throw new Error(`an answer of more than ${cap} bytes`); }
     parts.push(value);
   }
-  return JSON.parse(Buffer.concat(parts).toString('utf8'));
+  return Buffer.concat(parts).toString('utf8');
 }
+/** A seat's answer to POST /price-cert-sign: JSON as it is, a refusal in plain text as { why }. */
+async function certAnswer(r) {
+  if (!r.body || typeof r.body.getReader !== 'function') return r.json();
+  const text = await cappedText(r, FETCH_READINGS_MAX_BYTES);
+  try { return JSON.parse(text); } catch { return { why: text }; }
+}
+// the refusal that stays a refusal for that set (countersign (3)): what a seat signed is kept, and a chain of sets only grows
+const SIGNED_ANOTHER = /^this seat already signed another certified /;
 // kanban #1489 / #1770: ONLY WELL-FORMED SIGNATURES TRAVEL. One committee seat answering the leader's POST /price-sign with
 // { key, signature: 'a' } was counted nothing, but its junk was kept raw (in memory, and in price_ends for an end, so across a
 // restart), handed to every seat and served by GET /price-samples to every page, whose hex2u8 (`"a".match(/../g)` is null)
@@ -241,8 +280,9 @@ export class PriceFeed {
    * the feed. `readPrice()`: cents, the seat's own read. `peersFor(roundIdBytes)`: the other seats' base URLs.
    */
   constructor(round, { priceRound = () => false, readPrice = (o) => coinbaseReading(fetch, o), peersFor = () => [], fetcher = (u, o) => fetch(u, o),
-    now = () => Date.now(), tolerance = DEFAULT_TOLERANCE, certLeaderWaitMs = CERT_LEADER_WAIT_MS, log = (line) => console.log(line), marketWindow = () => null } = {}) {
-    Object.assign(this, { round, priceRound, readPrice, peersFor, fetcher, now, tolerance, certLeaderWaitMs, log, marketWindow });
+    now = () => Date.now(), tolerance = DEFAULT_TOLERANCE, certLeaderWaitMs = CERT_LEADER_WAIT_MS, log = (line) => console.log(line), marketWindow = () => null,
+    steady = () => performance.now(), playerIn = () => true } = {}) {   // `steady`: a clock nothing sets back, for pauses (kanban #6655)
+    Object.assign(this, { round, priceRound, readPrice, peersFor, fetcher, now, tolerance, certLeaderWaitMs, log, marketWindow, steady, playerIn });
     this.readings = new Map();   // grid ms -> cents, this seat's own
     this.samples = new Map();    // round hex -> Map(k -> { tick, priceCents, sigs })
     this.tapes = new Map();      // round hex -> { tick, prices, sigs }
@@ -255,6 +295,10 @@ export class PriceFeed {
     // PROTOCOL 39 AND 42+ (certifiesPrices, kanban #3864, #5109): the committee-certified sample per tick (and certified pre-start tape)
     this.certified = new Map();      // round hex -> Map(k -> { k, tick, priceCents, id, readings, sigs })
     this.certifiedTapes = new Map(); // round hex -> { tick: 0, prices, id, readings, sigs }
+    this.certAsks = new Map();   // `${round}:${slot}` -> how this seat's own asks for that certificate went (kanban #6655, #leadPaced)
+    this.certOld = new Map();    // round hex -> { next, running }: whose turn its old open slots have (#askOld)
+    this.players = new Map();    // round hex -> since when this seat knows of a player in it (kanban #6917)
+    this.committees = new Map(); // round hex -> { key: its committee's keys, aside: readings of keys that left it } (kanban #6655)
     this.endsAsked = new Map();  // round hex -> when this seat last asked the committee for the ends' readings
     this.endsInFlight = new Map(); // round hex -> the pre-protocol-5 ask of the ends now running (kanban #2395): callers share it
     // every map above but `readings` is let go of a round once it is finished (tidy, kanban #742)
@@ -505,10 +549,35 @@ export class PriceFeed {
     if (!this.priceRound(contract)) return refuse('that round does not play against the price feed');
     // a committee too small for the network's rule (a one-seat test round) needs every seat
     let needed; try { needed = receiptsNeeded(contract.gameVerifySlots); } catch { needed = contract.nodes.length; }
+    this.#reseated(toHex(roundIdBytes), contract.nodes.map(toHex));
     // `grows`: the round runs spec ruling #5228 (missing readings sent back, a strictly growing set countersigned, the largest set stands) -
     // 42 and on only; a round of 39 keeps ONE signed set per tick, exactly as a 1.9 seat (kanban #5246, review of F6 finding 2)
     return { ok: true, contract, needed, committee: contract.nodes, median: mediansPrices(contract), certified: certifiesPrices(contract),
       grows: runsHeldFixes(contract.protocolVersion) };
+  }
+  /**
+   * ONLY THE COMMITTEE'S OWN READINGS COUNT, ALSO AFTER IT CHANGED (kanban #6655): a round's certified seating can replace the draw's first seats
+   * after the first readings came in. The reading of a seat that left stayed held, so this seat built sets of 8 readings for 7 seats ("invalid
+   * certified sample readings") and refused every set without it, for the whole round. Such readings are set aside when the committee changes, and
+   * taken back should their key return.
+   */
+  #reseated(rh, keys) {
+    const key = [...keys].sort().join();
+    const had = this.committees.get(rh);
+    if (had && had.key === key) return;
+    const now = { key, aside: [] };
+    this.committees.set(rh, now);
+    if (!had) return;
+    const slots = new Map([...(this.heard.get(rh) || []), ['tape', this.#tapeHeard(rh)]]);
+    for (const [slot, byKey] of slots) {
+      for (const [k, list] of [...byKey]) if (!keys.includes(k)) { now.aside.push([slot, k, list]); byKey.delete(k); }
+      this.built.delete(`${rh}:${slot}`);
+    }
+    for (const x of had.aside) {
+      const [slot, k, list] = x, byKey = slots.get(slot);
+      if (!keys.includes(k)) now.aside.push(x);
+      else if (byKey && !byKey.has(k)) byKey.set(k, list);
+    }
   }
   #sign(id) { return { key: toHex(this.round.identity.pubkey || this.round.pubkey), signature: toHex(schnorr.sign(id, this.round.identity.secret)) }; }
 
@@ -861,11 +930,13 @@ export class PriceFeed {
   forgetGames() { this.kept = null; this.keptOut = null; }
 
   /** One beat of the timer (every 5 s): read the feed; lead the samples (and the tape) this seat leads in its open price rounds. */
-  async beat() {
+  async beat({ signal = null } = {}) {   // `signal`: this beat is given up (kanban #7011) - its posts are let go, it leads no further certificate
     await this.read();
+    if (signal?.aborted) return [];   // given up, or the feed stopped, while the price was read: nothing is signed (#7011)
     const now = this.now();
     const out = [], fives = [];
     for (const r of this.#openPriceRounds()) {
+      if (signal?.aborted) break;
       const contract = r.contract;
       const clock = this.#clock(contract), start = clock.startMs;
       if (now < start - EVERY) continue;   // the tape and sample 0 go out a period before the start
@@ -873,7 +944,7 @@ export class PriceFeed {
       const n = contract.nodes.length;
       const me = toHex(this.round.identity.pubkey || this.round.pubkey);
       // protocol 5: every round's readings at once (kanban #2780: one after another, the posts of many rounds made the beat run past its mark)
-      if (mediansPrices(contract)) { fives.push(this.#beat5(r.roundId, contract, now, me).catch((e) => [['error', refuse(e.message)]])); continue; }
+      if (mediansPrices(contract)) { fives.push(this.#beat5(r.roundId, contract, now, me, signal).catch((e) => [['error', refuse(e.message)]])); continue; }
       if (clock.tape && !this.tapes.has(rh) && toHex(contract.nodes[0]) === me) out.push(['tape', await this.leadTape(r.roundId).catch((e) => refuse(e.message))]);
       const k = Math.floor((now - start) / EVERY) + 1;   // the next sample: one period ahead of its tick
       if (clock.market && k > clock.closeK) continue;
@@ -921,17 +992,17 @@ export class PriceFeed {
    * sizes at most every HELD_LOG_EVERY_MS. Answers the rounds let go of.
    */
   // the per-round maps of the results (kanban #1375, #1693 / #1759 / #1804), made only once a result is asked of
-  #resultMaps() { return [this.firstResultAsk, this.peerResults, this.resultSigs, this.endsSeq, this.mine5].filter(Boolean); }
+  #resultMaps() { return [this.firstResultAsk, this.peerResults, this.resultSigs, this.endsSeq, this.endsSeen, this.mine5].filter(Boolean); }
   tidy() {
     const now = this.now();
     const gone = new Set();
     if (this.ends) {
       const rounds = new Set();
-      for (const m of [this.samples, this.tapes, this.heard, this.heardTapes, this.certified, this.certifiedTapes, this.endsAsked, ...this.#resultMaps()]) for (const rh of m.keys()) rounds.add(rh);
-      for (const m of [this.signed, this.mine, this.built]) for (const key of m.keys()) rounds.add(key.slice(0, 64));
+      for (const m of [this.samples, this.tapes, this.heard, this.heardTapes, this.certified, this.certifiedTapes, this.certOld, this.players, this.committees, this.endsAsked, ...this.#resultMaps()]) for (const rh of m.keys()) rounds.add(rh);
+      for (const m of [this.signed, this.mine, this.built, this.certAsks]) for (const key of m.keys()) rounds.add(key.slice(0, 64));
       for (const rh of rounds) if (this.#finished(rh, now)) gone.add(rh);
-      for (const m of [this.samples, this.tapes, this.heard, this.heardTapes, this.certified, this.certifiedTapes, this.endsAsked, ...this.#resultMaps()]) for (const rh of gone) m.delete(rh);
-      if (gone.size) for (const m of [this.signed, this.mine, this.built]) for (const key of m.keys()) if (gone.has(key.slice(0, 64))) m.delete(key);
+      for (const m of [this.samples, this.tapes, this.heard, this.heardTapes, this.certified, this.certifiedTapes, this.certOld, this.players, this.committees, this.endsAsked, ...this.#resultMaps()]) for (const rh of gone) m.delete(rh);
+      if (gone.size) for (const m of [this.signed, this.mine, this.built, this.certAsks]) for (const key of m.keys()) if (gone.has(key.slice(0, 64))) m.delete(key);
       // a finished round signs nothing more: its signed rows go too (kanban #1181)
       if (gone.size && this.signedDb) for (const rh of gone) { try { this.signedDb.drop.run(rh); } catch { /* kept */ } }
       // THE ENDS OF A ROUND THE SEAT NO LONGER HOLDS GO TOO (kanban #4290, audit #4138 q93-longrun-attest-1): price_ends kept both ends of every
@@ -1302,10 +1373,16 @@ export class PriceFeed {
     // exchange awaits its answers, so a second GET /round-result while one seat held its own answer open skipped the exchange and signed at
     // once on the results taken before the others signed - the honest seats split 4/2. A call that finds the round's exchange running waits
     // for it, then signs on what it took (the legacy path shares its running ask the same way, #2395)
+    // NOR ON AN EXCHANGE OLDER THAN A READING IT COUNTS (kanban #6736): an end reading that comes in after the exchange ended was counted
+    // at once, beside the results taken before. endsSeen is the count the last exchange had seen; past it the committee is asked again,
+    // however short ago it was asked (at most two readings a key and end, so the asks stay bounded)
     if (!this.endsRunning) this.endsRunning = new Map();
+    if (!this.endsSeen) this.endsSeen = new Map();
     const runningExchange = this.endsRunning.get(rh);
-    if (runningExchange) { try { await runningExchange; } catch { /* its own caller reports it */ } }
-    else if (!(this.now() - (this.endsAsked.get(rh) ?? -Infinity) < ASK_RESULTS_EVERY_MS)) {
+    // looked at anew once it ended: a reading may have come in since, or the waiting caller before this one signed
+    if (runningExchange) { try { await runningExchange; } catch { /* its own caller reports it */ } return this.#result5(rid, rh, c, endTick, kClose); }
+    const newer = this.endsSeen.has(rh) && (this.endsSeq?.get(rh) || 0) !== this.endsSeen.get(rh);
+    if (newer || !(this.now() - (this.endsAsked.get(rh) ?? -Infinity) < ASK_RESULTS_EVERY_MS)) {
       const exchange = (async () => {
       if (!this.peerResults) this.peerResults = new Map();
       if (!this.endsSeq) this.endsSeq = new Map();
@@ -1325,6 +1402,7 @@ export class PriceFeed {
         }
         this.peerResults.set(rh, m);
         for (const x of m.values()) this.#peerResult(x, rid, rh, c, endTick, kClose);   // takes their counted readings here too
+        this.endsSeen.set(rh, before);
         if ((this.endsSeq.get(rh) || 0) === before) break;
       }
       })();
@@ -1380,13 +1458,14 @@ export class PriceFeed {
     return { ...answer, ...this.#sign(id) };
   }
 
-  async #post(roundIdBytes, body) {
+  async #post(roundIdBytes, body, signal = null) {
+    const limit = () => (signal ? AbortSignal.any([AbortSignal.timeout(5000), signal]) : AbortSignal.timeout(5000));
     await Promise.all(this.peersFor(roundIdBytes).map((base) => this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/price-reading`,
-      { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(5000) }).catch(() => null)));
+      { method: 'POST', body: JSON.stringify(body), signal: limit() }).catch(() => null)));
   }
 
   /** One beat for a protocol-5 round: this seat's own tape (once, at the start) and its own reading of the next sample, posted. */
-  async #beat5(rid, contract, now, me) {
+  async #beat5(rid, contract, now, me, signal = null) {
     if (!contract.nodes.some((k) => toHex(k) === me)) return [];   // only the committee reads for the round
     const clock = this.#clock(contract), rh = toHex(rid), start = clock.startMs, out = [];
     // SIGNED AT ITS MOMENT, POSTED BESIDE THE REST (kanban #5155): each post waited for its peers' answers (up to 5 s for a seat that is down
@@ -1398,13 +1477,13 @@ export class PriceFeed {
       const { ok, ...body } = got;
       const kept = this.reading(body);
       if (!kept.ok) return kept;
-      posts.push(this.#post(rid, body));
+      posts.push(this.#post(rid, body, signal));
       return { ok: true, ...(body.kind === 'tape' ? {} : { priceCents: body.priceCents }) };
     };
     if (clock.tape && !this.mine.has(`${rh}:tape`) && now <= start + SIGN_SLACK_MS * 4) out.push(['tape', await send(this.ownTapeReading(rid)).catch((e) => refuse(e.message))]);
     const k = Math.floor((now - start) / EVERY) + 1;
-    // AND THE SAMPLES A LATE BEAT PASSED OVER (kanban #2780): a beat is set for the next 5 s mark only once the last one ended, and one that
-    // ran past a mark (a slow read, the posts of many rounds) skipped that mark's sample for good - measured 11-15 09:00Z on rounds whose 7
+    // AND THE SAMPLES A LATE BEAT PASSED OVER (kanban #2780): a beat was set for the next 5 s mark only once the last one ended (until
+    // #7011), and one that ran past a mark (a slow read, the posts of many rounds) skipped that mark's sample for good - measured 11-15 09:00Z on rounds whose 7
     // seats are all ours: 9 and 10 of 17 samples attested, k 5, 6, 9, 13-16 missing. The two before this one are read too while their moment
     // is still signable (ownReading: within SIGN_SLACK_MS); each is posted once (`mine`)
     const closeK = clock.closeK;
@@ -1414,8 +1493,8 @@ export class PriceFeed {
       if (j === k || got.ok) out.push([j, got]);   // a caught-up one that is no longer signable says nothing
     }
     await Promise.all(posts);
-    if (certifiesPrices(contract)) {
-      const certOut = await this.#certifyDue(rid, contract, now, me);
+    if (certifiesPrices(contract) && !signal?.aborted) {
+      const certOut = await this.#certifyDue(rid, contract, now, me, signal);
       out.push(...certOut);
     }
     return out;
@@ -1546,6 +1625,7 @@ export class PriceFeed {
     let id; try { id = certifiedPriceSampleId({ roundId: rid, tick, readings }); } catch (e) { return refuse(e.message, 400); }
     const leader = c.committee[sampleLeaderIndex(k, n, attempt)];
     if (!verify(leaderSig, id, leader)) return refuse('that cert-sign ask is not signed by the active leader', 403);
+    if (k > CERT_ALWAYS_K && !this.players.has(rh)) this.players.set(rh, this.now());   // that leader knows of a player (kanban #6917)
     // (2) contains every reading of tick t this seat itself holds (keys that read once)
     const byKey = new Map(readings.map((r) => [r.key, r.priceCents]));
     for (const [key, list] of this.#heardAt(rh, k)) {
@@ -1631,28 +1711,105 @@ export class PriceFeed {
     return { ok: true, id: idHex, priceCents: full.priceCents };
   }
 
-  async #askCertSign(roundIdBytes, body) {
-    const sigs = [];
-    const learned = [];
-    const missing = [];
+  /**
+   * The committee's countersignatures of `id`, asked of every seat whose answer to it is not known yet (`mem`, kanban #6655): one that signed it is
+   * not asked twice, one that signed another set never again. Answers once the threshold is reached - a slow seat was waited for up to 2 s with
+   * enough signatures in, and the next ranks led the same sample meanwhile - so only signatures that verify are counted.
+   */
+  #askCertSign(roundIdBytes, body, { id, c, mem }) {
+    const idHex = toHex(id);
+    if (mem.id !== idHex) { mem.id = idHex; mem.sigs = new Map(); mem.never = new Set(); }
+    const { sigs, never } = mem;   // a late answer still counts, for the next ask of the same set
+    const learned = [], missing = [];
+    const committee = new Set(c.committee.map(toHex)), me = toHex(this.round.identity.pubkey || this.round.pubkey);
     const timeoutMs = Math.max(2000, this.certLeaderWaitMs);
-    await Promise.all(this.peersFor(roundIdBytes).map(async (base) => {
+    const ask = async (base) => {
       try {
         const r = await this.fetcher(`${String(base).replace(/(?<!\/)\/+$/, '')}/price-cert-sign`, {
           method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
         });
-        const j = await cappedJson(r, FETCH_READINGS_MAX_BYTES).catch(() => null);
-        if (r.ok && j) {
+        const j = await certAnswer(r).catch(() => null);
+        if (!j) return;
+        if (r.ok) {
           const x = sigShape(j);
-          if (x) sigs.push(x);
-        } else if (j && j.certified && typeof j.certified === 'object') {
-          learned.push(j.certified);
-        } else if (j && Array.isArray(j.missing)) {
-          missing.push(...j.missing.slice(0, 64));   // #5228 point 1: the readings a seat holds that the set lacks
+          if (x && committee.has(x.key) && verify(fromHex(x.signature), id, fromHex(x.key))) sigs.set(base, x);
+          return;
         }
+        if (SIGNED_ANOTHER.test(String(j.why))) never.add(base);
+        if (j.certified && typeof j.certified === 'object') learned.push(j.certified);
+        else if (Array.isArray(j.missing)) missing.push(...j.missing.slice(0, 64));   // #5228 point 1: the readings a seat holds that the set lacks
       } catch { /* that seat counts nothing */ }
-    }));
-    return { sigs, learned, missing };
+    };
+    const bases = this.peersFor(roundIdBytes).filter((base) => !sigs.has(base) && !never.has(base));
+    return new Promise((resolve) => {
+      let open = bases.length;
+      const check = () => {
+        if (open && new Set([me, ...[...sigs.values()].map((x) => x.key).filter((k) => committee.has(k))]).size < c.needed) return;
+        resolve({ sigs: [...sigs.values()], learned, missing });
+      };
+      check();
+      for (const base of bases) ask(base).then(() => { open--; check(); });
+    });
+  }
+
+  /** A certificate this seat's own set can no longer become, asked of one seat that may hold it (kanban #6655): the hand-out can be missed. */
+  async #fetchCertified(roundIdBytes, slot, turn) {
+    const peers = this.peersFor(roundIdBytes);
+    if (!peers.length) return;
+    const rh = toHex(roundIdBytes), tape = slot === 'tape';
+    try {
+      const r = await this.fetcher(`${String(peers[turn % peers.length]).replace(/(?<!\/)\/+$/, '')}/price-samples?round=${rh}${tape ? `&since=${Number.MAX_SAFE_INTEGER}` : `&ks=${slot}`}`, { signal: AbortSignal.timeout(2000) });
+      if (!r.ok) return;
+      const j = await cappedJson(r, FETCH_READINGS_MAX_BYTES);
+      const x = tape ? j && j.tape : j && Array.isArray(j.samples) ? j.samples.find((y) => y && y.k === slot) : null;
+      if (x && Array.isArray(x.certSigs)) this.holdCertified({ round: rh, ...(tape ? { kind: 'tape' } : { kind: 'sample', k: slot }), readings: x.readings, sigs: x.certSigs });
+    } catch { /* another seat next time */ }
+  }
+
+  /**
+   * One slot's lead, paced (kanban #6655). `set`: the sample or tape made of the readings held (#sample5 and #tape5 keep one object until a reading
+   * comes in). `lead(mem)` asks the committee; once it can not certify this set any more - this seat, or more seats than the threshold can spare,
+   * signed another - the committee is not asked for it again, only whether a certificate stands. Answers the lead's own answer, or null.
+   */
+  async #leadPaced(roundIdBytes, slot, set, c, lead) {
+    const at = `${toHex(roundIdBytes)}:${slot}`;
+    let st = this.certAsks.get(at);
+    if (!st) { st = { set: null, tries: 0, next: 0, never: false, running: false, mem: {} }; this.certAsks.set(at, st); }
+    if (st.running) return null;
+    if (st.set !== set) Object.assign(st, { set, tries: 0, next: 0, never: false });
+    if (this.steady() < st.next) return null;
+    st.running = true;
+    try {
+      if (st.never) { await this.#fetchCertified(roundIdBytes, slot, st.tries); return null; }
+      const got = await lead(st.mem).catch((e) => refuse(e.message));
+      st.never = !got.ok && (SIGNED_ANOTHER.test(String(got.why)) || (st.mem.never ? st.mem.never.size : 0) > c.committee.length - c.needed);
+      return got;
+    } finally {
+      st.running = false;
+      st.next = this.steady() + Math.min(CERT_AGAIN_MAX_MS, CERT_AGAIN_MS * 2 ** st.tries);
+      st.tries++;
+    }
+  }
+
+  /** The round's old open slots, one at a time in no fixed order, so the seats do not all ask for the same one (CERT_OLD_TRIES). */
+  async #askOld(rh, old) {
+    let b = this.certOld.get(rh);
+    if (!b) { b = { next: 0, running: false }; this.certOld.set(rh, b); }
+    if (b.running || this.steady() < b.next) return [];
+    const out = [], due = old.filter(({ k }) => this.steady() >= this.certAsks.get(`${rh}:${k}`).next);
+    if (!due.length) return out;
+    b.running = true;
+    let back = true;
+    try {
+      for (let i = 0; i < CERT_OLD_AT_ONCE && back && due.length; i++) {
+        const { k, lead } = due.splice(Math.floor(Math.random() * due.length), 1)[0];
+        if (this.#heldCertified(rh, k)) continue;
+        const got = await lead();
+        if (got) out.push([`cert-${k}`, got]);
+        back = !!this.#heldCertified(rh, k);
+      }
+    } finally { b.running = false; b.next = this.steady() + (back ? 0 : CERT_OLD_EVERY_MS); }
+    return out;
   }
 
   async #handOutCertified(roundIdBytes, body) {
@@ -1663,7 +1820,7 @@ export class PriceFeed {
   }
 
   /** Lead certification of sample k (protocol 39 and 42+): build from ALL held readings, countersign, broadcast certificate. */
-  async leadCertifiedSample(roundIdBytes, k, { attempt = 0 } = {}) {
+  async leadCertifiedSample(roundIdBytes, k, { attempt = 0, mem = {}, signal = null } = {}) {
     const rh = toHex(roundIdBytes);
     const c = this.#contract(roundIdBytes); if (!c.ok) return c;
     if (!c.certified) return refuse('that round does not use certified price samples');
@@ -1687,6 +1844,7 @@ export class PriceFeed {
     // any reading) and the set is built again - a strict superset, which this seat and the seats that signed the first may sign (point 2)
     let set = readings, held = null;
     for (let pass = 0; pass < 2; pass++) {
+      if (signal?.aborted) return refuse('this beat was given up or the feed stopped: nothing more is signed');   // nor the second signature of a rebuild (#7011)
       const id = certifiedPriceSampleId({ roundId: roundIdBytes, tick, readings: set });
       const idHex = toHex(id);
       // Persist own commitment BEFORE signing so this seat never equivocates (a strict superset of what it signed is no equivocation)
@@ -1695,7 +1853,7 @@ export class PriceFeed {
       const own = this.#sign(id);
       const { sigs: peerSigs, learned, missing } = await this.#askCertSign(roundIdBytes, {
         round: rh, kind: 'sample', k, attempt, readings: set, leaderSig: own.signature,
-      });
+      }, { id, c, mem });
       for (const l of learned) {
         this.holdCertified({ round: rh, kind: 'sample', k, readings: l.readings, sigs: l.sigs });
       }
@@ -1722,7 +1880,7 @@ export class PriceFeed {
   }
 
   /** Lead certification of the pre-start 64-price tape (protocol 39 and 42+): rank 0 + pass-over. */
-  async leadCertifiedTape(roundIdBytes, { attempt = 0 } = {}) {
+  async leadCertifiedTape(roundIdBytes, { attempt = 0, mem = {}, signal = null } = {}) {
     const rh = toHex(roundIdBytes);
     const c = this.#contract(roundIdBytes); if (!c.ok) return c;
     if (!c.certified) return refuse('that round does not use certified price samples');
@@ -1744,12 +1902,13 @@ export class PriceFeed {
     }
     const id = certifiedPriceTapeId({ roundId: roundIdBytes, tick: 0, tapes: readings });
     const idHex = toHex(id);
+    if (signal?.aborted) return refuse('this beat was given up or the feed stopped: nothing more is signed');
     const st = this.#stepSign(rh, 'cert:tape', idHex);
     if (!st.ok) return refuse('this seat already signed another certified tape for that round');
     const own = this.#sign(id);
     const { sigs: peerSigs, learned } = await this.#askCertSign(roundIdBytes, {
       round: rh, kind: 'tape', attempt, readings, leaderSig: own.signature,
-    });
+    }, { id, c, mem });
     for (const l of learned) {
       this.holdCertified({ round: rh, kind: 'tape', readings: l.readings, sigs: l.sigs });
     }
@@ -1770,7 +1929,7 @@ export class PriceFeed {
     for (const r of this.#openPriceRounds()) {
       if (!certifiesPrices(r.contract)) continue;
       if (now < this.#clock(r.contract).startMs - EVERY) continue;
-      jobs.push(this.#certifyDue(r.roundId, r.contract, now, me).catch((e) => [['error', refuse(e.message)]]));
+      jobs.push(this.#certifyDue(r.roundId, r.contract, now, me, this.ending).catch((e) => [['error', refuse(e.message)]]));
     }
     if (!jobs.length) return [];
     const out = [];
@@ -1778,8 +1937,22 @@ export class PriceFeed {
     return out;
   }
 
+  /**
+   * Since when this seat knows of a player in the round, or null (kanban #6917): `playerIn(roundIdBytes)` - an entry or a player's handout held here
+   * - or another seat asked it to sign a later sample. A seat that says there is a player costs the round's ordinary work; none can say there is
+   * none for another. A seat that cannot tell goes on as if there were one.
+   */
+  #playerSince(rid, rh) {
+    if (!this.players.has(rh)) {
+      let is = true; try { is = !!this.playerIn(rid); } catch { is = true; }
+      if (!is) return null;
+      this.players.set(rh, this.now());
+    }
+    return this.players.get(rh);
+  }
+
   /** Protocol 39 and 42+: check any uncertified tape or sample due at `now` that this seat leads (primary or pass-over). */
-  async #certifyDue(rid, contract, now, me) {
+  async #certifyDue(rid, contract, now, me, signal = null) {
     const rh = toHex(rid);
     const c = this.#contract(rid); if (!c.ok || !c.certified) return [];
     const n = contract.nodes.length;
@@ -1801,16 +1974,30 @@ export class PriceFeed {
       const t = this.#tape5(rh, c);
       if (t) {
         const att = activeAttempt(start - EVERY, t.readings.length, 0);
-        if (att >= 0) out.push(['cert-tape', await this.leadCertifiedTape(rid, { attempt: att }).catch((e) => refuse(e.message))]);
+        const got = att >= 0 && !signal?.aborted ? await this.#leadPaced(rid, 'tape', t, c, (mem) => this.leadCertifiedTape(rid, { attempt: att, mem, signal })) : null;
+        if (got) out.push(['cert-tape', got]);
       }
     }
+    const old = [];
     for (const k of [...(this.heard.get(rh) || new Map()).keys()].sort((a, b) => a - b)) {
+      if (signal?.aborted) break;   // this beat was given up (#7011): a newer one, or certify(), leads the rest
       if (this.#heldCertified(rh, k)) continue;
+      if (clock.tape && k > CERT_ALWAYS_K) {   // a market shows its price to everyone, with or without an entry
+        const since = this.#playerSince(rid, rh);
+        // and of a late player's round only what he can still play: a run begins at the tick the round is at
+        if (since === null || start + k * EVERY < since - PLAYER_BACK_MS) continue;
+      }
       const s = this.#sample5(rh, rid, k, c);
       if (!s) continue;
       const att = activeAttempt(readingMoment(start, k), s.readings.length, k);
-      if (att >= 0) out.push([`cert-${k}`, await this.leadCertifiedSample(rid, k, { attempt: att }).catch((e) => refuse(e.message))]);
+      if (att < 0) continue;
+      const lead = () => (signal?.aborted ? null : this.#leadPaced(rid, k, s, c, (mem) => this.leadCertifiedSample(rid, k, { attempt: att, mem, signal })));
+      const st = this.certAsks.get(`${rh}:${k}`);
+      if (st && st.set === s && st.tries >= CERT_OLD_TRIES) { old.push({ k, lead }); continue; }
+      const got = await lead();
+      if (got) out.push([`cert-${k}`, got]);
     }
+    if (old.length && !signal?.aborted) out.push(...await this.#askOld(rh, old));
     return out;
   }
 
@@ -1841,15 +2028,27 @@ export class PriceFeed {
         this.read().catch(() => null);
       }, next(READ_AFTER_MARK_MS)));
     };
+    // THE BEAT DOES NOT WAIT FOR THE ONE BEFORE (kanban #7011, measured 12-23 on the live seats). A beat ends only once every post is answered
+    // (up to 5 s) and every certificate it leads has been asked, and the next was set only then: 6-12 % of the seats' own readings were signed
+    // one mark late with the seat not standing still, and about a fifth of the prices reached a page after their tick. Now the next mark's beat is
+    // set first. At most BEATS_OPEN_MAX run at once, the oldest is given up. Nothing is signed twice: a reading is kept as it is signed
+    // (`mine`), a seat's certificate signature is held to one set (#stepSignCert) and one ask runs a slot at a time (#leadPaced).
+    const open = [];   // the beats still running, oldest first
+    const ending = new AbortController();   // aborted by stop(): a sweep of certify() still under way signs nothing more either
+    this.ending = ending.signal;
     const beats = () => {
       beatT = unref(setTimer(async () => {
         if (stopped) return;
-        const out = await this.beat().catch((e) => [['error', refuse(e.message)]]);
+        beats();
+        const giveUp = new AbortController();
+        open.push(giveUp);
+        while (open.length > BEATS_OPEN_MAX) open.shift().abort();
+        const out = await this.beat({ signal: giveUp.signal }).catch((e) => [['error', refuse(e.message)]]);
+        const at = open.indexOf(giveUp); if (at >= 0) open.splice(at, 1);
         try { report(out); } catch { /* a report never stops the beat */ }
-        if (!stopped) beats();
       }, next(BEAT_AFTER_MARK_MS)));
     };
     reads(); beats();
-    return () => { stopped = true; clearTimer(readT); clearTimer(beatT); this.stopThread(); };
+    return () => { stopped = true; clearTimer(readT); clearTimer(beatT); ending.abort(); for (const b of open.splice(0)) b.abort(); this.stopThread(); };
   }
 }

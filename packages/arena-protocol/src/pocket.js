@@ -112,6 +112,9 @@ export function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = 
   if (BigInt(contract.stakeMsat || 0n) <= 0n) return { ok: false, why: 'a free round needs no pocket ticket' };
   if (BigInt(t.expiryMs) !== BigInt(contract.entryCloseMs)) return { ok: false, why: 'a pocket ticket expires at its round\'s entry close' };
   if (!(BigInt(nowMs) < BigInt(contract.entryCloseMs))) return { ok: false, why: 'that round\'s entry is closed' };
+  // THE RANGE OF A TICKET'S NUMBERS (kanban #7399): the round's creator chooses them as u64; a seat signs what it keeps exactly
+  if (BigInt(contract.entryCloseMs) > POCKET_NUMBER_MOST || pocketCapMsat(contract) > POCKET_NUMBER_MOST)
+    return { ok: false, why: `a pocket ticket's expiry and amount are at most ${POCKET_NUMBER_MOST}` };
   // THE ISSUE TIME IS THE SIGNING SEATS' TIME (#5226 comment 15743): within 2 minutes of this seat's clock - except the very ticket this seat
   // signed already (a retry, a reload: the same id is the same signature, no new claim)
   const issued = BigInt(t.issuedMs ?? 0n), skew = issued > BigInt(nowMs) ? issued - BigInt(nowMs) : BigInt(nowMs) - issued;
@@ -154,6 +157,8 @@ export function pocketTicketDecision({ ticket, contract, hosterBondMsat, open = 
  * and the slash pays it pro rata at the window's end (served-file.js 'in-order').
  */
 export const POCKET_HEARD_SEATS = 2;
+/** The largest expiry or amount of a ticket a seat keeps: 2^53 - 1, the last whole number read back exactly (kanban #7399). */
+export const POCKET_NUMBER_MOST = BigInt(Number.MAX_SAFE_INTEGER);
 /** A ticket runs to its round's entry close; a heard ticket that runs longer than this is refused, so the heard rows stay bounded. */
 export const POCKET_HEARD_MOST_MS = 7 * 24 * 3600 * 1000;
 /** The running heard rows one census seat may open at another (review of #5227 finding 4, kanban #5247): the table stays bounded per seat. */
@@ -182,6 +187,7 @@ export function pocketHeardStands(msg, { nowMs, isCensusKey, verify, contract = 
   if (!(BigInt(t.expiryMs) > BigInt(nowMs))) return { ok: false, status: 409, why: 'that ticket has expired' };
   if (BigInt(t.expiryMs) > BigInt(nowMs) + BigInt(POCKET_HEARD_MOST_MS)) return { ok: false, status: 409, why: 'a pocket ticket runs to its round\'s entry close, not this long' };
   if (!(BigInt(t.amountMsat) > 0n)) return { ok: false, status: 409, why: 'a pocket ticket holds more than nothing' };
+  if (BigInt(t.amountMsat) > POCKET_NUMBER_MOST) return { ok: false, status: 409, why: `a pocket ticket's amount is at most ${POCKET_NUMBER_MOST} msat` };   // kanban #7399
   return { ok: true, status: 200, why: null, ticket: t, id, seat };
 }
 

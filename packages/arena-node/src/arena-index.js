@@ -32,7 +32,7 @@
 // and first height are kept beside the rows: an index opened for another network or another first height starts empty.
 import { DatabaseSync } from 'node:sqlite';
 import { parseTransaction, blockMerkleRoot } from '../../arena-protocol/src/tx.js';
-import { blockHashOf, previousHashOf, merkleRootOf, merkleBranchOf, provesTransaction, meetsTarget } from '../../arena-protocol/src/chain.js';
+import { blockHashOf, previousHashOf, merkleRootOf, merkleBranchesOf, provesTransaction, meetsTarget } from '../../arena-protocol/src/chain.js';
 import { CENSUS_WHOLE, isTaprootOutput, partialViewOf } from '../../arena-protocol/src/census.js';
 import { arenaKindsOf } from '../../arena-protocol/src/arena-kinds.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -186,7 +186,8 @@ export function openArenaIndex({ db = null, path = ':memory:', network, firstHei
     atomically(() => {
       db.prepare('INSERT INTO arena_index_headers (height, hash, header, tx_count) VALUES (?, ?, ?, ?)').run(height, hash, block.header, txs.length);
       const put = db.prepare('INSERT INTO arena_index_txs (height, position, txid, raw, kinds, branch) VALUES (?, ?, ?, ?, ?, ?)');
-      for (const k of kept) put.run(height, k.position, k.txid, k.raw, k.kinds.join(','), joinBranch(merkleBranchOf(txids, k.position)));
+      const branchAt = kept.length ? merkleBranchesOf(txids) : null;
+      for (const k of kept) put.run(height, k.position, k.txid, k.raw, k.kinds.join(','), joinBranch(branchAt(k.position)));
       const w = db.prepare('INSERT OR IGNORE INTO arena_index_watch (txid, vout, kind, height) VALUES (?, ?, ?, ?)');
       for (const x of watchAdd) w.run(x.txid, x.vout, x.kind, height);
     });

@@ -33,7 +33,7 @@ import { handoffCheck, handoffPlayUrl, handoffBackOf } from './handoff.js';
 import { confirmOfSearch, confirmRelayIn, confirmRelayOut, returnedOfSearch } from './confirm-relay.js';   // kanban #4501, #4506
 // kanban #4405 (ruling 12713 Q4 (a)): the census checked in the page, by the page's own round check (headers of two chain sources agreeing)
 import { clientCommittee, checkedCensusFor } from './committee.js';
-import { federationStatuses, pickFederation } from './federations.js';   // kanban #4531
+import { federationStatuses, pickFederation, depositFederation, federationIsKnown } from './federations.js';   // kanban #4531, #7351
 import { pageCurve } from './page-curve.js';
 import { provenKeyAt } from './seat-identity.js';   // kanban #4618
 import { installPocket, pocketFlag, handoverWallet, pocketForNode } from './verify-pocket.js';   // kanban #4895, #5086, #5412
@@ -1357,7 +1357,9 @@ function startLogin() {
     const ch = checkedCensus; if (!ch || !ch.entries || !nodes.length) return null;
     try {
       const all = await Promise.race([federationStatuses({ nodes, census: ch.entries, verify: pageCurve.verify, censusHeight: ch.height }), new Promise((res) => setTimeout(() => res(null), FED_PICK_MS))]);
-      const pick = all ? pickFederation([...all.values()].filter((f) => f && f.invite), { need: 'deposit' }) : null;
+      // THE FEDERATION OF THE MAIN WALLET (kanban #7351): on the reviewed list and at least drain_blocks old; a page on this device (a devnet's) takes the lowest load
+      const statuses = all ? [...all.values()].filter((f) => f && f.invite) : [];
+      const pick = localOk ? pickFederation(statuses, { need: 'deposit' }) : depositFederation({ lobbyInvite: null, statuses, known: federationIsKnown });
       if (pick && typeof pick.invite === 'string') T(`the wallet's federation for the handover: ${String(pick.federation || '').slice(0, 16)}`);
       return pick && typeof pick.invite === 'string' ? pick.invite : null;
     } catch { return null; }

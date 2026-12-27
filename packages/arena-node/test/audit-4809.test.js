@@ -73,3 +73,15 @@ test('audit-4809: a second observation listed to the arbiter alone moves nothing
   assert.equal(mine.haltHeight, seatProof.haltHeight);
   assert.equal(toHex(mine.proof.id), toHex(seatProof.id));
 });
+
+test('kanban #6200: one guardian\'s newer view, or a second one of the same height, handed to one seat alone does not move the arbiter\'s proof away from the one the other seats make', () => {
+  const view = (height, peersSeen) => signGuardianHaltObservation({ federationId: FED, session: 28, firstHeight: 900, height, peersSeen, guardian: guardians[3].guardianKey }, (h) => schnorr.sign(h, guardians[3].secret));
+  const seatProof = haltProof([...honest, A], { record, censusSeats: nodes.map((n) => n.pubkey), abandonBlocks: AB, verify, guardianObservations: gObs });
+  for (const B3 of [view(909 + AB + 31, []), view(909 + AB + 30, [])]) {
+    const said = [...nodes.slice(0, 9).map(() => ({ observations: [...honest, A].map(asHex), guardianObservations: gObs.map(asHexG) })),
+      { observations: [...honest, A].map(asHex), guardianObservations: [B3, B3, B3, ...gObs.slice(0, 3)].map(asHexG) }, { observations: 7, guardianObservations: 7 }];
+    const mine = haltProofFromSeats({ said, record, censusSeats: nodes.map((n) => n.pubkey), abandonBlocks: AB });
+    assert.equal(mine.ok, true, mine.why);
+    assert.equal(toHex(mine.proof.id), toHex(seatProof.id));
+  }
+});

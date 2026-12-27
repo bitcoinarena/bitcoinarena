@@ -11966,7 +11966,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               // hints names no federation; the OPEN one of lowest load these verified records name is the wallet's, and the wallet opens on it
               { const lob = window.ARENA_LEDGER_LOBBY;
                 if (lob && !lob.federation && ARENACLIENT.pickFederation) {
-                  const pick = ARENACLIENT.pickFederation([...all.values()].filter((f) => f && f.invite), { need: 'deposit' }) || [...all.values()].find((f) => f && f.invite && f.status === 'OPEN');
+                  // kanban #7351: picked by the deposit's rule
+                  const known = (fid) => ARENACLIENT.federationIsKnown(fid) || ARENACLIENT.federationConfirmed(window.ARENA_BROWSER_STORE(), fid);
+                  const best = ARENACLIENT.depositFederation({ lobbyInvite: null, statuses: [...all.values()], known });
+                  const pick = best && best.invite ? best : [...all.values()].find((f) => f && f.invite && f.status === 'OPEN' && known(f.federation));
                   if (pick && pick.invite) {
                     lob.federation = pick.invite;
                     try { window.ARENA_BROWSER_STORE().setItem('arena.wallet.invite', pick.invite); } catch (e) { /* not kept */ }   // kanban #4708

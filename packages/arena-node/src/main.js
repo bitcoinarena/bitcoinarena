@@ -47,11 +47,13 @@ import { bitcoindRpc, chainSources, blocksOver, sharedBlocksOver, blocksReadOn, 
 import { openArenaIndex, syncArenaIndex, indexServesCensus, displayHash } from './arena-index.js';
 import { spentHoldsOf, startedIn, startsAmong } from './slash-starts.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
-import { chainBeacon } from './beacon-source.js';
+import { chainBeacon, storeBeaconKeep } from './beacon-source.js';
+import { pruneCensusKept } from './census-kept-prune.js';
 import { lightningFromEnv } from './node-start.js';
 import { stakeLocksFromEnv } from './stake-lock-port.js';
 import { fundingFromEnv } from './funding.js';
 import { checkRuleSwitches } from './server.js';
+import { bondsInReach } from './slash-start-run.js';
 import { bondMinDefaultSats } from '../../arena-protocol/src/census-median.js';
 import { startNode } from './node-start.js';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -419,7 +421,8 @@ if (url) {
   }
   // A 400-header window, as the 2-of-2 tool reads one: the rule refuses a
   // window that does not reach back before a round's committee_time.
-  const beacon = chainBeacon({ call, window: 400 });
+  // AND EACH ROUND'S BEACON KEPT ACROSS A RESTART in this store, checked against the chain before it is used (kanban #6008, beacon-source.js)
+  const beacon = chainBeacon({ call, window: 400, keep: storeBeaconKeep(db) });
   // THE BEACON OF EVERY ROUND THIS STORE STILL OWES A PAYOUT ON, read before
   // the daemon starts: the start-up sweep asks it whose turn it is, and the
   // other readers of a beacon ask synchronously.
@@ -555,7 +558,7 @@ if (url) {
       if (census.ok) {
         try {
           db.prepare('INSERT OR REPLACE INTO census_kept (key, body, kept_ms) VALUES (?, ?, ?)').run(key, JSON.stringify(census, censusReplacer), Date.now());
-          db.prepare("DELETE FROM census_kept WHERE key LIKE 'chain:%' AND kept_ms < ?").run(Date.now() - 3 * 86400000);
+          pruneCensusKept(db, 'chain:', Date.now() - 3 * 86400000);   // kanban #6104: reads the rows that go, not every census kept
         } catch { /* in memory only */ }
       }
       return census;
@@ -981,6 +984,7 @@ if (url) {
         return census.ok ? census : null;
       };
       const censusEntriesAt = async (height) => { const census = await keyCensusAt(height); return census ? census.entries : null; };
+      const censusBondsAt = async (height) => { const census = await keyCensusAt(height); return census ? bondsInReach(census) : null; };   // kanban #7187
       // THE STARTED BONDS OF THAT CENSUS, ALSO THOSE IT LEFT OUT FOR WHAT THEIR NODES SAY (kanban #6134, slash-starts.js startedIn): the same census, read for the bond
       const censusStartedAt = async (height) => { const census = await keyCensusAt(height); return census ? startedIn(census) : null; };
       const censusNamedAt = async (height) => { const census = await keyCensusAt(height); return census ? { ...census.heldKeys, ...census.namedKeys } : null; };
@@ -1009,7 +1013,7 @@ if (url) {
         return got;
       };
       options.censusKey = { scan: censusKeyScan, network: net, networkId, firstHeight: here, foundingWindow, censusConfirmations, tipHeight, blockHashAt, censusEntriesAt, censusEvidenceAt, startsIn: slashStartsIn,
-        rawTxAt: async (height, txid) => fromHex(String(await call('getrawtransaction', [txid, 0, await blockHashAt(height)]))), censusStartedAt, censusSpentAt,
+        rawTxAt: async (height, txid) => fromHex(String(await call('getrawtransaction', [txid, 0, await blockHashAt(height)]))), censusBondsAt, censusStartedAt, censusSpentAt,
         // WHAT EACH INPUT OF A TRANSACTION IN THAT BLOCK SPENT, [{ value, script }] (kanban #6134): the block's own record of it, which a node keeps beside every block it has, so it
         // needs no transaction index and the spent coin may be of any age. Null for an input the node names no previous output of (Bitcoin Core before 25 names none)
         prevoutsAt: async (height, txid) => (await call('getrawtransaction', [txid, 2, await blockHashAt(height)])).vin
@@ -1045,10 +1049,12 @@ if (tlsFiles) {
 // still syncing), its guardian reads that Core directly - ARENA_GUARDIAN_BITCOIND_URL / _COOKIE, else the node's own chain
 const gUrl = process.env.ARENA_GUARDIAN_BITCOIND_URL || ownChain.url, gCookie = process.env.ARENA_GUARDIAN_BITCOIND_COOKIE || ownChain.cookiePath;
 // V8'S KEPT PAGES GIVEN BACK (kanban #5953, memory-release.js): one memory-reducing GC when the start is over, then hourly; ARENA_MEMORY_RELEASE=0 stops it
-const memoryRelease = process.env.ARENA_MEMORY_RELEASE === '0' ? null : createMemoryRelease();
+let whoIsIn = () => null;   // set once the node runs: it waits while a paid player would feel it (kanban #6654)
+const memoryRelease = process.env.ARENA_MEMORY_RELEASE === '0' ? null : createMemoryRelease({ busy: () => whoIsIn() });
 if (memoryRelease) options.onStartDone = () => { memoryRelease.startDone(); };
 const node = await startNode({ db, path }, options,
   { bitcoindUrl: gUrl, cookiePath: gCookie, call: gUrl ? bitcoindRpc({ url: gUrl, cookiePath: gCookie }) : null });
+if (typeof node.paidPlayersInTheWay === 'function') whoIsIn = node.paidPlayersInTheWay;
 // AND STOPS WITH IT: a signal closes the node, and its close() stops its guardian - never one without the other.
 let stopping = false;
 for (const sig of ['SIGINT', 'SIGTERM']) {

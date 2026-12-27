@@ -92,3 +92,29 @@ test('a forged or foreign claim relayed by a seat is not taken', async () => {
   assert.deepEqual(got.equivocated, []);
   assert.deepEqual(got.seated, [{ node: keys[0].hex, url: 'https://n0.example/gateway/', lightningPublicKey: ln(1) }]);
 });
+
+// kanban #6329 (audit #6135): a node that moved its gateway before the epoch did not equivocate - its older claim, handed on by another seat, takes nothing away
+const T = Date.UTC(2026, 11, 22), DAY = 86400000;
+const readOf = (own, relayed, over = {}) => readSeatedGateways({ federationId: fid, epoch: 7, seats: [keys[0].hex], verify, peers: ['https://seatA.example', 'https://seatB.example'], endpointOf: () => 'https://s0.example',
+  since: T, until: T + 2 * DAY, getJson: async (u) => (u.includes('&node=') ? { claims: u.startsWith('https://seatA') ? relayed : [] } : own), ...over });
+const before = (d) => claimOf(0, { gatewayUrl: `https://n0-was-${d}.example/gateway/`, atMs: T - d * DAY }), now0 = claimOf(0, { atMs: T + DAY });
+
+test('#6329 a claim from before the epoch does not stand against the one the node stands by: seated, whichever came first and whoever answers', async () => {
+  for (const got of [await readOf(now0, [before(30)]), await readOf(null, [before(30), before(40)], { held: { [keys[0].hex]: [now0] } }), await readOf(null, [before(30), now0]),
+    await readOf(now0, [], { held: { [keys[0].hex]: [before(30), before(40)] } })]) {
+    assert.deepEqual([got.equivocated, got.seated.map((x) => x.url)], [[], ['https://n0.example/gateway/']]);
+    assert.deepEqual(got.claims[keys[0].hex], [now0], 'only the claim it stands by is handed on');
+  }
+});
+
+test('#6329 a past epoch read again: the claim signed in it stands, not the one the node signed after it', async () => {
+  const got = await readOf(claimOf(0, { gatewayUrl: 'https://n0-later.example/gateway/', atMs: T + 3 * DAY }), [now0]);
+  assert.deepEqual([got.equivocated, got.seated.map((x) => x.url)], [[], ['https://n0.example/gateway/']]);
+});
+
+test('#6329 two gateways signed inside the epoch, or two of which neither is, still equivocate; so do any two where the times are not known', async () => {
+  const other = claimOf(0, { gatewayUrl: 'https://n0-other.example/gateway/', atMs: T + DAY + 1 });
+  assert.deepEqual((await readOf(now0, [before(30), other])).equivocated, [keys[0].hex]);
+  assert.deepEqual((await readOf(before(1), [before(30)])).equivocated, [keys[0].hex]);
+  assert.deepEqual((await readOf(now0, [before(30)], { since: null, until: null })).equivocated, [keys[0].hex]);
+});

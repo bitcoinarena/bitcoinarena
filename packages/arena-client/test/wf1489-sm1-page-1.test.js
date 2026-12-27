@@ -44,7 +44,7 @@ test('wf1489-sm1-page-2: an exchange the seat took is not given up as refused wh
   };
   const db = new DatabaseSync(':memory:');
   const portOf = async (f) => (f === B && !bPortUp ? null : ports[f] || null);
-  let seat = createEcashExchange({ db, portOf });
+  let seat = createEcashExchange({ trusted: () => true, db, portOf });
   const fetcher = async (url, o = {}) => {
     if (!o.method || o.method === 'GET') return { ok: true, status: 200, json: async () => ({ maxMsat: '1000000', holds: { [B]: String(seatB) } }) };
     const r = await seat.exchange(JSON.parse(o.body));
@@ -59,7 +59,7 @@ test('wf1489-sm1-page-2: an exchange the seat took is not given up as refused wh
   const key = [...store.keys()].find((k) => k.startsWith(ECASH_EXCHANGE_PREFIX));
   const afterFirst = JSON.parse(store.get(key)).state;
   // 2. THE SEAT RESTARTS: same database; its client of B is not up yet (portOf null) - its federation B answers again
-  seat = createEcashExchange({ db, portOf });
+  seat = createEcashExchange({ trusted: () => true, db, portOf });
   bPortUp = false; bAnswers = true;
   // 3. THE PAGE IS RELOADED and resumes the exchange it keeps
   const resumed = await resumeEcashExchanges({ storage, keys: [...store.keys()], walletFor: async (f) => wallets[f], takeUnnamed: true, fetcher, seats: [SEAT], nowMs: T0 + 60000 });

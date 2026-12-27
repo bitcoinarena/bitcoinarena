@@ -14580,6 +14580,162 @@
  },
  {
   "method": "GET",
+  "path": "/forfeit-reason",
+  "params": "query round, entry, ask (64 hex each)",
+  "auth": "none",
+  "returns": "200 JSON {reason} or {none:{node, sig}}; 400; 409 this seat can say neither",
+  "purpose": "Why a seat signed FORFEIT where a replay cannot say it: the player's two marks for one tick (13B), or the run the entry copies with its receipts (13D). Each justification proves itself. A seat that held the round and holds none signs that for this ask. A judge finds a signer of FORFEIT guilty only when four of the round's seven seats sign it; with fewer it says nothing, so a false FORFEIT escapes only while fewer than four of them answer.",
+  "audience": "node-to-node",
+  "line": 21190,
+  "summary": "Why an entry was forfeited",
+  "query": [
+   {
+    "name": "round",
+    "required": true,
+    "type": "string",
+    "description": "The round id, 64 hex."
+   },
+   {
+    "name": "entry",
+    "required": true,
+    "type": "string",
+    "description": "The entry id, 64 hex."
+   },
+   {
+    "name": "ask",
+    "required": false,
+    "type": "string",
+    "description": "32 random bytes, 64 hex: what the seat signs its answer for. Needed for an answer that it holds no justification."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{reason} or {none:{node, sig}}."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Not the ids, or no ask."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "The round still runs, or this seat holds no whole record of it, or it can neither prove nor rule out a reason."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/forfeit-reason",
+  "params": "query round, entry (64 hex each); body JSON",
+  "auth": "none",
+  "returns": "201 kept; 200 already kept; 400; 404; 413; 422",
+  "purpose": "Hands a seat the justification of a FORFEIT, from anybody. It is checked before it is kept, one per entry, for a round this seat holds or an entry it was asked to judge a proof about.",
+  "audience": "node-to-node",
+  "line": 21190,
+  "summary": "Hand in why an entry was forfeited",
+  "query": [
+   {
+    "name": "round",
+    "required": true,
+    "type": "string",
+    "description": "The round id, 64 hex."
+   },
+   {
+    "name": "entry",
+    "required": true,
+    "type": "string",
+    "description": "The entry id, 64 hex."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "201",
+    "contentType": "text/plain",
+    "description": "Kept."
+   },
+   {
+    "status": "200",
+    "contentType": "text/plain",
+    "description": "One is kept already."
+   },
+   {
+    "status": "404",
+    "contentType": "text/plain",
+    "description": "No such round here, and no proof about that entry."
+   },
+   {
+    "status": "413",
+    "contentType": "text/plain",
+    "description": "Over 4 MiB."
+   },
+   {
+    "status": "422",
+    "contentType": "text/plain",
+    "description": "It does not hold, and why."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/outcome-held",
+  "params": "query round (64 hex)",
+  "auth": "none",
+  "returns": "200 JSON {round, deadlineMs, held, none, against[]}; 400; 404 no such round; 409 no attested market with a deadline",
+  "purpose": "This seat's signed word that it took a market's outcome itself before the deadline, or, after the deadline, that it did not. A settlement seat that was down over the deadline takes the outcome late on three such words, and refunds the market once so many seats signed that they held none that three can no longer come.",
+  "audience": "node-to-node",
+  "line": 18581,
+  "summary": "Was a market's outcome held in time",
+  "query": [
+   {
+    "name": "round",
+    "required": true,
+    "type": "string",
+    "description": "The round id, 64 hex."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{round, deadlineMs, held, none, against[]}: held or none signed by the seat, against the attestations of another outcome it holds."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Not a round id."
+   },
+   {
+    "status": "404",
+    "contentType": "text/plain",
+    "description": "No such round."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "No attested market with a deadline."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
   "path": "/audit-run",
   "params": "query round (64 hex)",
   "auth": "none",
@@ -14944,6 +15100,37 @@
     "status": "200",
     "contentType": "application/json",
     "description": "{node, alarms}."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/reserve-key",
+  "params": "query federation (hex 32, optional)",
+  "auth": "none",
+  "returns": "200 JSON {missing: true | false} for the federation asked; without one {missing: [{federation, otherSeatsWithout}]}",
+  "purpose": "Whether this seat lacks a federation's reserve key, without which it cannot settle that federation's paid rounds; with no federation asked, every one it lacks and how many of the seats it asked lack it too.",
+  "audience": "node-to-node",
+  "line": 19491,
+  "summary": "Reserve keys this seat lacks",
+  "query": [
+   {
+    "name": "federation",
+    "required": false,
+    "type": "string",
+    "description": "Federation id, 64 hex (32 bytes)."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{missing}."
    }
   ],
   "headers": [],
@@ -16492,7 +16679,7 @@
   "path": "/page-checks",
   "params": "query node (64 hex) or since (at_ms)",
   "auth": "none",
-  "returns": "200 JSON {node, state, checks[up to 500]} or {since, checks[up to 2000], more}; 400",
+  "returns": "200 JSON {node, state, checks[up to 500]} or {since, checks[up to 2000], more}; 400; 503 when too many asks wait",
   "purpose": "The page checks held about one subject and its state, or every check held after a time (the pull) (kanban #3997).",
   "audience": "node-to-node",
   "line": 18875,
@@ -16520,7 +16707,7 @@
   "path": "/page-states",
   "params": "none",
   "auth": "none",
-  "returns": "200 JSON the page states",
+  "returns": "200 JSON the page states; 503 when too many asks wait",
   "purpose": "The node list's page states, the login page's places and this node's own (kanban #3997, \u00a724C.6).",
   "audience": "player/page",
   "line": 18894,

@@ -251,7 +251,7 @@ test('a seat that refuses the round: nothing is locked and the reason is named',
   const net = network(w, ({ seated }) => seated.slice(1));
   net.refusesRound = true;
   globalThis.fetch = net.fetcher;
-  await assert.rejects(press(w, net), /the node refused the round/);
+  await assert.rejects(press(w, net), /the node did not take the round: its address answered 500/);   // a refusal below 500 names the node's own reason (client.js)
 });
 
 test('one or two dishonest seats of seven, asked first, change the round\'s nodes: the stake is locked and the entry goes out', async (t) => {

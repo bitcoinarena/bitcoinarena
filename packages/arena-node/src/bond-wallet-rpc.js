@@ -27,7 +27,7 @@ import {
 } from '../../arena-protocol/src/bond-script.js';
 import { tapSighash, scriptPathWitness, serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { encodeAdvert, advertId, joinSignedAdvert, splitSignedAdvert, decodeAdvert } from '../../arena-protocol/src/advert.js';
-import { parseTransaction, commitmentsOf, witnessRunsOf } from '../../arena-protocol/src/tx.js';
+import { parseTransaction, commitmentsOf, committedIds, witnessRunsOf } from '../../arena-protocol/src/tx.js';
 import { splitBlock } from '../../arena-protocol/src/block.js';
 import { bondMarker } from '../../arena-protocol/src/constants.js';
 import { advertUpdatePayload, readAdvertUpdate } from '../../arena-protocol/src/advert-update.js';
@@ -239,13 +239,12 @@ export function regtest(cli, { wallet = 'arena', network = 'regtest', scan = nul
     const out = [];
     for (const u of unspent) {
       const tx = parseTransaction(fromHex(cli('getrawtransaction', u.txid, 'false', cli('getblockhash', String(u.height)))));
-      const commitments = commitmentsOf(tx);
+      const commits = committedIds(commitmentsOf(tx));
       let advert = null, advertSignature = null, advertIdBytes = null;
       let ancestor = false;
       for (const item of witnessRunsOf(tx)) {
         try {
           const signed = splitSignedAdvert(item);
-          const commits = (id) => commitments.some((c) => c.length === 32 && id.every((b, i) => b === c[i]));
           // a bond of this network, or one the BLWP network posted (ancestor.js): read by its own layout and id
           let a = null;
           try { a = decodeAdvert(signed.body); if (!commits(advertId(a))) a = null; } catch { a = null; }
@@ -303,13 +302,13 @@ export function regtest(cli, { wallet = 'arena', network = 'regtest', scan = nul
       let tx;
       try { tx = parseTransaction(fromHex(cli('getrawtransaction', m.txid, 'false', cli('getblockhash', String(m.height))))); }
       catch { continue; }
-      const commitments = commitmentsOf(tx);
+      const commits = committedIds(commitmentsOf(tx));
       let advert = null;
       for (const item of witnessRunsOf(tx)) {
         try {
           const a = decodeAdvert(splitSignedAdvert(item).body);
           const id = advertId(a);
-          if (commitments.some((c) => c.length === 32 && id.every((b, i) => b === c[i]))) { advert = a; break; }
+          if (commits(id)) { advert = a; break; }
         } catch { /* not a signed body */ }
       }
       if (!advert || ![BOND_TEMPLATE_V2, BOND_TEMPLATE_V3].includes(advert.bondScriptTemplateVersion) || toHex(advert.nodePubkey) !== toHex(nodeKey)) continue;

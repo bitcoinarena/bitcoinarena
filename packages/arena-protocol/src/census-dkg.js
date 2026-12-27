@@ -18,7 +18,7 @@ import { Writer, Reader } from './encode.js';
 import { TAG, PROTOCOL_VERSION, speaksVersion, TYPE_CENSUS_DEAL, TYPE_CENSUS_COMPLAINT, VSS_SEALED_BYTES } from './constants.js';
 import { taggedHash, toHex, fromHex, bytesToBigInt } from './hash.js';
 import { bytesEqual } from './bytes.js';
-import { FIELD, splitSecret, shareOpensTo, scalarFrom32, scalarTo32 } from './shares.js';
+import { FIELD, splitSecret, scalarFrom32, scalarTo32 } from './shares.js';
 import { sealShare, openShare } from './seal.js';
 import { proveKnowledge, knowledgeIsProven, groupKeyOf } from './dkg.js';
 import { COMMITMENT_BYTES } from './handout.js';
@@ -145,10 +145,29 @@ export function acceptCensusDeal(d, { holders, dealers = holders, runId, needed,
   return knowledgeIsProven({ id: dealerScalar(runId, d.from), commitment: d.commitments[0], proof: d.proof, curve });
 }
 
-/** This holder's shares of one deal. An envelope that does not open is a complaint, by x. */
+const isPoint = (point, curve) => { try { curve.combinePoints([{ point, coefficient: 1n }]); return true; } catch { return false; } };
+const pointsOf = (d) => [liftEven(d.ephemeralPubkey), ...d.commitments];
+const NO_POINT = { ok: false, why: 'a point of that deal is not on the curve' };
+/** Whether the ephemeral key and every commitment of a deal are curve points. 33 zero bytes are the identity, the commitment to a coefficient of 0. */
+export const censusPointsHold = (d, curve) => (pointsOf(d).every((p) => isPoint(p, curve)) ? { ok: true } : NO_POINT);
+
+/**
+ * WHETHER EVERY PUBLIC VALUE OF A DEAL IS VALID OF ITS KIND (kanban #6274, ruling comment 20436 on #7596): its proof of knowledge holds and its points
+ * are on the curve. One that is not makes it no deal, at every holder alike: its dealer counts as one that did not deal, and it proves nothing against it.
+ * `slice()` hands the loop back between points: a deal of 683 is some 70 ms.
+ */
+export async function censusDealValues(d, { curve, slice = async () => {} }) {
+  const known = knowledgeIsProven({ id: dealerScalar(d.runId, d.from), commitment: d.commitments[0], proof: d.proof, curve });
+  if (!known.ok) return known;
+  for (const p of pointsOf(d)) { if (!isPoint(p, curve)) return NO_POINT; await slice(); }
+  return { ok: true };
+}
+
+/** This holder's shares of one deal. An envelope that does not open is a complaint, by x; a deal whose ephemeral key is no point (`malformed`) is no deal. */
 export async function openCensusDeal(d, { ids, secret, curve }) {
   const shares = [];
-  const agreed = curve.ecdhShared(secret, d.ephemeralPubkey);
+  let agreed;
+  try { agreed = curve.ecdhShared(secret, d.ephemeralPubkey); } catch { return { ...NO_POINT, malformed: true }; }
   const once = { ...curve, ecdhShared: () => agreed };
   for (const x of ids) {
     const opened = await openShare({ sealed: d.sealed[x - 1].bytes, signerNode: x, secret, ephemeralPubkey: d.ephemeralPubkey, curve: once });
@@ -180,7 +199,8 @@ function batchHolds(opened, xs, ps, random, curve) {
     left = modN(left + r * line);
     for (let j = 0; j < needed; j++) { points.push(deal.commitments[j]); scalars.push(modN(r * powers[j])); }
   }
-  return toHex(curve.msm(points, scalars)) === toHex(curve.pointFromScalar(left));
+  // a commitment that is no curve point throws there: the batch does not hold, and the halves find its deal (kanban #6274)
+  try { return toHex(curve.msm(points, scalars)) === toHex(curve.pointFromScalar(left)); } catch { return false; }
 }
 
 /** Answers { ok: true, checks } or { ok: false, bad: [deals], checks }: every bad deal is found, by halves, and `checks` counts the batches run. */
@@ -250,6 +270,9 @@ export async function censusComplaintHolds({ complaint: c, deal, holders, curve 
   if (!sameBytes(c.runId, deal.runId) || !sameBytes(c.dealer, deal.from)) return { ok: false, why: 'that complaint is about another deal' };
   const holder = holders.find((h) => h.key === toHex(c.node));
   if (!holder || !holder.ids.includes(c.x)) return { ok: false, why: `that node does not hold share ${c.x}` };
+  // a deal of another size than its run's is bad at every holder by that alone (kanban #6274); what it does not carry, no complaint proves
+  const envelope = deal.sealed[c.x - 1];
+  if (!envelope || envelope.x !== c.x || !deal.commitments.length) return { ok: false, why: `that deal has no such envelope as ${c.x}, or no polynomial` };
   const P = liftEven(c.node), E = liftEven(deal.ephemeralPubkey);
   const k = complaintChallenge(c.runId, c.dealer, c.x, P, E, c.shared, c.a1, c.a2);
   let sound = false;
@@ -259,10 +282,11 @@ export async function censusComplaintHolds({ complaint: c, deal, holders, curve 
   } catch { sound = false; }
   if (!sound) return { ok: false, why: 'that complaint\'s proof of its shared secret does not verify' };
   const agreed = c.shared.subarray(1);
-  const opened = await openShare({ sealed: deal.sealed[c.x - 1].bytes, signerNode: c.x, secret: new Uint8Array(32), ephemeralPubkey: deal.ephemeralPubkey, curve: { ...curve, ecdhShared: () => agreed } });
+  const opened = await openShare({ sealed: envelope.bytes, signerNode: c.x, secret: new Uint8Array(32), ephemeralPubkey: deal.ephemeralPubkey, curve: { ...curve, ecdhShared: () => agreed } });
   if (!opened.ok) return { ok: true, why: `share ${c.x} of that deal does not open` };
-  const on = shareOpensTo({ signerNode: c.x, value: opened.share.value }, { commitments: deal.commitments, curve });
-  if (!on.ok) return { ok: true, why: on.why };
+  let on;
+  try { on = censusShareHolds({ x: c.x, value: opened.share.value }, { commitments: deal.commitments, curve }); } catch { return NO_POINT; }
+  if (!on) return { ok: true, why: `share ${c.x} of that deal is not on the polynomial its dealer published` };
   return { ok: false, why: `share ${c.x} of that deal lies on its polynomial` };
 }
 
@@ -334,6 +358,9 @@ export function censusPublicShare({ commitments, x, curve }) {
   const scalars = commitments.map(() => { const p = power; power = modN(power * BigInt(x)); return p; });
   return curve.msm(commitments, scalars);
 }
+
+/** Whether a share lies on its dealer's polynomial, one that is zero at that x too (kanban #6274). */
+export const censusShareHolds = ({ x, value }, { commitments, curve }) => toHex(curve.pointFromScalar(value)) === toHex(censusPublicShare({ commitments, x, curve }));
 
 /** What a run's key is, as CensusKeyRecord says it (census-key.js). The transcript is the run and the set of deals. */
 export const censusRecordOf = ({ networkId, epoch, censusHeight, runId, setId, groupPublicKey, total, threshold }) => ({

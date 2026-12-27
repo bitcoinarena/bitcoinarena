@@ -12,6 +12,8 @@
 //                              body with its own tool and holds the spend false when its body id is another, or its claims name different
 //                              signer sets - on a transaction that claims a lock the correct table claims (a late entry's own table claims
 //                              no lock of the round's table, so it is never read against it). A table not shown exactly F builds no proof.
+//                              THAT TABLE IS THE FILER'S WORD, signed by nobody (kanban #6225): a body that differs from it is held only when the
+//                              transaction is false by itself, read against the FINALs of the entries it settles (named-claim-finals.js).
 //   (b) FORFEIT_OF_LOST_ENTRY  + the entry and the accused's own signed result for it, non-qualifying (a VOID is not a lost result). The spend is
 //                              a Cancel of that entry's stake or fee lock naming the accused.
 //
@@ -30,6 +32,7 @@ import { decodeSettlementTable, settlementTableId } from './settlement-ack.js';
 import { isAttested, payoutRuleForRound } from './manifest.js';
 import { offTableClaims, forfeitsOfLostEntries, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY } from './named-claim-offence.js';
 import { unpayableClaims } from './named-claim-payees.js';
+import { claimAgainstFinals } from './named-claim-finals.js';
 
 export const NAMED_ROW_OFF_TABLE = 1;
 export const NAMED_ROW_FORFEIT = 2;
@@ -169,13 +172,25 @@ export function slashHoldsOnNamedClaim({ got, read, contract, committee, advert,
     const found = offTableClaims({ spends, roundId: nhex(rid), correctBodyIds: [rebuilt] }).find((x) => x.txid === txid);
     if (!found) return no(`transaction ${txid.slice(0, 16)} is the rebuild of the correct table`);
     if (!found.offenders.includes(accused)) return no('the accused is not a named signer of that claim');
-    held = { offence: OFF_TABLE_CLAIM, why: `the node is a named signer of claim ${txid.slice(0, 16)}: ${found.why}` };
+    let why = found.why;
+    if (!spends.some((s) => s.one_signer_set === false)) {
+      const own = claimAgainstFinals({ spends: (read.spends || []).filter((s) => s.lock && nlow(s.lock.round_id) === nhex(rid)), txid, proved: reading.proved, roundId: rid, contract,
+        payoutShares: rule.payoutShares, fees: feesOf(home), payees, entries: [...(ownEntries || []), ...got.entries] });
+      if (own.false === null) return { slashed: undefined, why: `transaction ${txid.slice(0, 16)} is not the shown table's, and whether it is false cannot be said: ${own.why}` };
+      if (!own.false) return no(`transaction ${txid.slice(0, 16)} is not the shown table's, and no FINAL shows it false: ${own.why}`);
+      why = own.why;
+    }
+    held = { offence: OFF_TABLE_CLAIM, why: `the node is a named signer of claim ${txid.slice(0, 16)}: ${why}` };
   } else if (got.row === NAMED_ROW_PAYEE) {
     // LEVEL 2 (rulings #1138 2, #1140): the judge's OWN payees and its OWN entries of the round, the proof's entries added - a filer that leaves an entry
     // out cannot make its player's payout look unpayable here. A judge that does not hold the round, or reads no payee, cannot say.
     if (!payees || !Array.isArray(ownEntries) || !ownEntries.length) return { slashed: undefined, why: 'this seat does not hold the round\'s entries and payees, so it cannot read who that claim may pay' };
     if (got.entries.some((e) => nhex(e.roundId) !== nhex(rid))) return no('an entry shown is of another round');
-    const found = unpayableClaims({ spends, roundId: nhex(rid), entries: [...ownEntries, ...got.entries], payees }).find((x) => x.txid === txid);
+    const said = [];
+    const found = unpayableClaims({ spends, roundId: nhex(rid), entries: [...ownEntries, ...got.entries], payees, read: said }).find((x) => x.txid === txid);
+    // A PAYEE UNREAD HERE IS NO ANSWER (kanban #6609): said false, a seat that could not read the game's keys for a moment would keep a true proof as false
+    const unread = !found && said.find((x) => x.txid === txid && x.unread.length);
+    if (unread) return { slashed: undefined, why: `whether transaction ${txid.slice(0, 16)} pays only keys the round may pay cannot be read here: ${unread.unread[0]}` };
     if (!found) return no(`transaction ${txid.slice(0, 16)} pays only keys the round may pay, within the node row's cap`);
     if (!found.offenders.includes(accused)) return no('the accused is not a named signer of that claim');
     held = { offence: OFF_TABLE_CLAIM, why: `the node is a named signer of claim ${txid.slice(0, 16)}: ${found.why}` };

@@ -175,6 +175,23 @@ test('a signer node whose peer is down at the close holds - no result, no Void -
   } finally { await w.close(); }
 });
 
+// kanban #6076 (devnet 2026-12-22, round 457eebfb): a player who never started is signed at the door while every seat is up; then one seat is down at the
+// round's close. The living seats never asked for each other's result of him: no quorum, and the winner's money was held.
+test('#6076 an entry signed at the door is gathered though a peer is down at the close: final 2 of 2 when it answers', async () => {
+  const w = await signerNodes({ endIn: 5000 });
+  try {
+    const { P, W } = await playedAndJoined(w);
+    for (const d of [w.a, w.b]) { const r = await d.verifier.retryClose(w.rid, W.eid); assert.equal(r.stored, true, r.why); }   // the door sweep's own call
+    assert.equal(look(w, w.a, W).signers, 1, 'each seat holds its own signature only');
+    await w.downB();
+    assert.equal(await say(w.a.port, `close ${toHex(w.rid)}`), 'closed');
+    await wait(1500);
+    assert.deepEqual(look(w, w.a, W).results, ['FORFEIT/0'], 'nothing else is signed for him while B is down');
+    await backAndFinal(w, [P, W]);
+    assertOneFinal({ P: { a: look(w, w.a, P), b: look(w, w.b, P) }, W: { a: look(w, w.a, W), b: look(w, w.b, W) } });
+  } finally { await w.close(); }
+});
+
 // THE OWNER 2026-09-15 07:49: the result window is the objection window (the contract's
 // objection_window_ms, WINDOW_MS here), and a signer node that cannot retrieve the transcript in it
 // treats the entry as VOID. Until then (M3.3-34) this signer node kept asking past the window and both

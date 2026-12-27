@@ -35,7 +35,7 @@ function seat({ lostReceive = 0, lostSend = 0, oldTool = false, carries = 100_00
         return out; },
       ...(oldTool ? {} : { ecashSent: async (key) => { calls.push('sent?'); return log.has(key) ? { found: true, ...log.get(key) } : { found: false }; } }) },
   };
-  const x = ex.createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null });
+  const x = ex.createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null });
   return { x, calls, spent: () => 500_000n - holdsB };
 }
 const ask = (x) => x.exchange({ from: A, to: B, ecash: NOTES, amountMsat: '100000' }).catch((e) => ({ ok: false, status: 'threw', why: e.message }));
@@ -84,7 +84,7 @@ test('#1160 one transition table: paid and refused go nowhere; a receive the fed
   let receives = 0;
   const ports = { [A]: { ecashBalance: async () => 0n, ecashReceive: async () => { receives++; return { state: 'Rejected', msat: 0n }; } },
     [B]: { ecashBalance: async () => 500_000n, ecashSend: async () => { throw new Error('never'); }, ecashSent: async () => ({ found: false }) } };
-  const x = ex.createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null });
+  const x = ex.createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null });
   const a = await ask(x), b = await ask(x);
   assert.deepEqual([a.ok, a.status, b.ok, b.status], [false, 409, false, 409]);
   assert.equal(receives, 1, 'refused for good: not asked again');

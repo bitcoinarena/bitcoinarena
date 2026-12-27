@@ -50,7 +50,7 @@ test('wf1489-sm4-federation-1: an exchange is paid at most what its own notes ca
     ecashSend: async (m) => { holdsB -= m; paid += m; return { ecash: `fedimintb${++n}`, msat: m }; },
     ecashSent: async () => ({ found: false }),
   };
-  const x = createEcashExchange({ db, portOf: async (f) => (f === A ? portA : f === B ? portB : null) });
+  const x = createEcashExchange({ trusted: () => true, db, portOf: async (f) => (f === A ? portA : f === B ? portB : null) });
 
   // 1. the honest player hands 100 sat of A's notes: the reissue is submitted, the tool run is killed at its timeout - 503, ask again
   const e1 = await x.exchange({ from: A, to: B, ecash: N1, amountMsat: '100000' });
@@ -73,7 +73,7 @@ test('wf1489-sm4-federation-1b: a Success whose balance had not risen yet is not
     ecashReceive: async (e) => (late ? (late = false, { state: 'Success', msat: 0n }) : { state: 'AlreadyReceived', msat: 0n, earlier: 'Success', carriedMsat: VALUE.get(e) }) };
   let paid = 0n;
   const portB = { ecashBalance: async () => 1_000_000n, ecashSend: async (m) => { paid += m; return { ecash: 'fedimintbx', msat: m }; }, ecashSent: async () => ({ found: false }) };
-  const x = createEcashExchange({ db, portOf: async (f) => (f === A ? portA : f === B ? portB : null) });
+  const x = createEcashExchange({ trusted: () => true, db, portOf: async (f) => (f === A ? portA : f === B ? portB : null) });
   const first = await x.exchange({ from: A, to: B, ecash: N1, amountMsat: '100000' });
   const again = await x.exchange({ from: A, to: B, ecash: N1, amountMsat: '100000' });
   const row = db.prepare('SELECT state, in_msat FROM ecash_exchanges').get();
@@ -86,7 +86,7 @@ test('wf1489-sm4-federation-1c (kanban #1936): a row left TAKEN with in_msat 0 b
   let paid = 0n; let sends = 0;
   const portA = { ecashBalance: async () => 0n, ecashReceive: async (e) => ({ state: 'AlreadyReceived', msat: 0n, earlier: 'Success', carriedMsat: VALUE.get(e) }) };
   const portB = { ecashBalance: async () => 1_000_000n, ecashSend: async (m) => { paid += m; sends++; return { ecash: 'fedimintby', msat: m }; }, ecashSent: async () => ({ found: false }) };
-  const x = createEcashExchange({ db, portOf: async (f) => (f === A ? portA : f === B ? portB : null) });
+  const x = createEcashExchange({ trusted: () => true, db, portOf: async (f) => (f === A ? portA : f === B ? portB : null) });
   const { noteKey } = await import('../src/ecash-exchange.js');
   db.prepare("INSERT INTO ecash_exchanges (id, from_fed, to_fed, in_msat, state, made_ms, want_msat, receive_asked) VALUES (?, ?, ?, '0', 'taken', 0, '100000', 1)").run(noteKey(N1), A, B);
   const first = await x.exchange({ from: A, to: B, ecash: N1, amountMsat: '100000' });

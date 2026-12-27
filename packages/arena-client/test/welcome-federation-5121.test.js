@@ -20,5 +20,5 @@ test('#5121 a deposit (and so the welcome and the login page\'s handover) never 
 
 test('#5121 the login page hands over the deposit pick', () => {
   const vp = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
-  assert.match(vp, /pickFederation\(\[\.\.\.all\.values\(\)\]\.filter\(\(f\) => f && f\.invite\), \{ need: 'deposit' \}\)/);
+  assert.match(vp, /depositFederation\(\{ lobbyInvite: null, statuses, known: federationIsKnown \}\)/);
 });

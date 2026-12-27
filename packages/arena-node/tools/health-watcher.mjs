@@ -12,6 +12,7 @@
  *   DETECT  a. per app, the next hour's rounds: none listed / listed but not seated / seated but none open - the health page's own
  *              roundSeating() (src/arena-ui/health/network.js, #758) over the seats' GET /rounds?next=8
  *           b. a seat not answering GET /identity; a seat unit restarting over and over (systemd NRestarts climbing)
+ *           b2. between the passes, a seat that answered nobody for 60 s: said once (kanban #6104, ./health-watcher-silent.mjs)
  *           c. today or tomorrow with no posting for an app (the seats' GET /duty: the dutyday runners are gone since #702)
  *           d. our pending transactions (GET /pending) old and not on miner C's list, or listed and still unconfirmed; the tip not moving
  *           e. the the test host's 15-min load above HW_LOAD_MAX (12)
@@ -64,6 +65,7 @@ import { mirrorsConfig, readMirrors, assessMirrors, mirrorsLine } from './health
 import { openWindows, applyPlanned, autoWindow, rollsIn } from './health-watcher-planned.mjs';
 import { botsConfig, gatherBots, botProblems, signalSend, BOT_KEYS } from './health-watcher-bots.mjs';   // kanban #3893
 import { walletConfig, readWallet, assessWallet, walletLine } from './health-watcher-wallet.mjs';   // kanban #4475
+import { silentConfig, watchSilent } from './health-watcher-silent.mjs';   // kanban #6104
 import { playableProblems, refusalHint, playableLines } from './health-watcher-playable.mjs';   // kanban #5114
 import { gatherShortfalls, shortfallProblems } from './health-watcher-shortfall.mjs';   // kanban #6095
 import { pubsConfig, gatherPubs, assessPubs, pubMemTxs, doResend, doCpfp, doPublicMine, lookScript, parseLook, callsScript, parseCalls, opsPublished, esploraCalls } from './health-watcher-pubs.mjs';
@@ -858,6 +860,7 @@ export function report(r, cfg) {
 
 async function main() {
   const cfg = config(process.env, process.argv.slice(2)), io = realIo(cfg);
+  if (!cfg.once) watchSilent(io, cfg, silentConfig(process.env), say);
   for (;;) {
     const t0 = Date.now();
     try {

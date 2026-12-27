@@ -368,7 +368,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
 
   // ---- BUILDING, AT A NAMED HEIGHT ----
   /**
-   * This seat's escrow spend by `path` at `loadHeight`, from its own records at that height and the peg-ins it holds. `closing` { turn, proofIds, from } makes it the closing, over the
+   * This seat's escrow spend by `path` at `loadHeight`, from its own records at that height and the peg-ins it holds. `closing` { turn, proofIds, from, atDoor } makes it the closing, `atDoor` where another seat asks for it, over the
    * proofs a proposal names or, with none named, over every one this seat holds (slash-held-run.js closingOf).
    */
   async function buildAt(ctx, w, path, loadHeight, closing = null) {
@@ -381,7 +381,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     if (unread.length) return { ok: false, why: `the reserve key of federation ${unread.map((f) => String(f.federation).slice(0, 16)).join(', ')} is not read here yet: no escrow spend is built without its reserves' part`, wait: true };
     const inputs = { ...spendInputs(ctx, w, path), loadHeight, carriers: await carriersFor(ctx, path, w.cur.name, loadHeight), federations };
     if (!closing) return slashEscrowSpend(inputs);
-    const c = await held.closingOf(ctx, closing.turn, closing.proofIds, closing.from);
+    const c = await held.closingOf(ctx, closing.turn, closing.proofIds, closing.from, closing.atDoor === true);
     if (!c.ok) return c;
     const b = slashEscrowSpend({ ...inputs, closing: c.closing, lockTime: c.lockTime });
     // SO LITTLE LEFT THAT THE OUTPUTS ARE WHAT IT CANNOT PAY: it closes back into itself
@@ -537,7 +537,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     if (turn && !turn.ok) return turn;
     if (turn && h !== closesAt(turn, w)) return { ok: false, why: `that closing names height ${closesAt(turn, w)}, not ${h}` };
     if (turn && !named) return { ok: false, why: `a closing names its proofs in order, each once, at most ${PROOF_IDS_READ}` };
-    const b = await buildAt(ctx, w, 'fallback', h, turn ? { turn, proofIds: named, from: null } : null);
+    const b = await buildAt(ctx, w, 'fallback', h, turn ? { turn, proofIds: named, from: null, atDoor: true } : null);
     if (!b.ok) return b;
     if (toHex(b.outputsId) !== String(request.outputsId).toLowerCase()) return { ok: false, why: `this seat's own outputs at ${h} are ${toHex(b.outputsId).slice(0, 16)}, not ${String(request.outputsId).slice(0, 16)}` };
     keepProp(ctx, w, 'fallback', b, h);
@@ -651,5 +651,5 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     return w.done || height === null || startedAt <= height || cannotClose(ctx, w) ? [] : undefined;
   }
 
-  return { pass, carry, checkEscrow, takeCarrierPegIn, servedCarriers, served, waitsOf: held.waitsOf, unreadHolds: held.unreadHolds, closedEntries, takeEntryProof: held.takeEntryProof, proofsOf: held.proofsOf, takeEntryBytes: held.takeEntryBytes, entryBytesOf: held.entryBytesOf };
+  return { pass, carry, checkEscrow, takeCarrierPegIn, servedCarriers, served, waitsOf: held.waitsOf, unreadHolds: held.unreadHolds, holdLeft: held.holdLeft, closedEntries, takeEntryProof: held.takeEntryProof, proofsOf: held.proofsOf, takeEntryBytes: held.takeEntryBytes, entryBytesOf: held.entryBytesOf };
 }

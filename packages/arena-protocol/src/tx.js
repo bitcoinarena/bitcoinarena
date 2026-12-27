@@ -18,6 +18,7 @@
 // checked, no amount is summed. It parses a serialization and answers two
 // questions: what is this transaction called, and what does it commit to.
 import { sha256bytes } from './sha256.js';
+import { signedAdvertEnds } from './advert.js';
 
 /** Bitcoin hashes twice, everywhere. */
 export const hash256 = (bytes) => sha256bytes(sha256bytes(bytes));
@@ -175,14 +176,17 @@ export function parseTransaction(raw) {
   stripped.set(raw.subarray(at, at + 4), 4 + (bodyTo - bodyFrom));
 
   const tx = { version, segwit, inputs, outputs, witnesses: undefined, locktime, txid: hash256(stripped) };
+  if (segwit) WITNESS_AT.set(tx, { raw, at: witnessAt, count: inputs.length });
   Object.defineProperty(tx, 'witnesses', {
     enumerable: true, configurable: true,
-    get() { const w = witnessesAt(raw, witnessAt, segwit ? inputs.length : 0); Object.defineProperty(tx, 'witnesses', { value: w, enumerable: true, writable: true, configurable: true }); return w; },
-    set(v) { Object.defineProperty(tx, 'witnesses', { value: v, enumerable: true, writable: true, configurable: true }); },
+    get() { WITNESS_AT.delete(tx); const w = witnessesAt(raw, witnessAt, segwit ? inputs.length : 0); Object.defineProperty(tx, 'witnesses', { value: w, enumerable: true, writable: true, configurable: true }); return w; },
+    set(v) { WITNESS_AT.delete(tx); Object.defineProperty(tx, 'witnesses', { value: v, enumerable: true, writable: true, configurable: true }); },
   });
   return tx;
 }
 
+// where a parse's witness begins in its raw bytes, while its stacks were not made: witnessRunsOf reads it there
+const WITNESS_AT = new WeakMap();
 /** The witness stacks of `count` inputs from `at` (already checked by parseTransaction): views of the raw bytes. */
 function witnessesAt(raw, at, count) {
   const witnesses = [];
@@ -228,6 +232,13 @@ export function commitmentsOf(tx) {
   return out;
 }
 
+/** Whether a 32-byte id is among these commitments: a function of the id, the commitments looked up once. */
+export function committedIds(commitments) {
+  const key = (x) => String.fromCharCode.apply(null, x), ids = new Set();
+  for (const c of commitments) if (c.length === 32) ids.add(key(c));
+  return (id) => ids.has(key(id));
+}
+
 /** Every witness item of every input, flattened - a place to look, not a claim. */
 export function witnessItemsOf(tx) {
   const out = [];
@@ -235,8 +246,30 @@ export function witnessItemsOf(tx) {
   return out;
 }
 
+/** The witness stacks of a transaction, each as its items' bytes joined and the offset each item ends at; items of no bytes are left out. */
+function joinedStacks(tx) {
+  const at0 = WITNESS_AT.get(tx);
+  if (!at0) return [...tx.witnesses].map((stack) => {
+    const items = stack.filter((x) => x.length), ends = []; let n = 0;
+    for (const x of items) ends.push(n += x.length);
+    const joined = new Uint8Array(n); items.forEach((x, k) => joined.set(x, ends[k] - x.length));
+    return { joined, ends };
+  });
+  const { raw, count } = at0, out = []; let at = at0.at;
+  for (let i = 0; i < count; i++) {
+    const items = readVarint(raw, at), first = items.next, ends = []; let n = 0;
+    at = first;
+    for (let k = 0; k < items.value; k++) { const item = readVarint(raw, at); at = item.next + item.value; if (item.value) ends.push(n += item.value); }
+    const joined = new Uint8Array(n); let p = first, to = 0;
+    for (let k = 0; k < items.value; k++) { const item = readVarint(raw, p); p = item.next + item.value; if (item.value) { joined.set(raw.subarray(item.next, p), to); to += item.value; } }
+    out.push({ joined, ends });
+  }
+  return out;
+}
+const has = (sorted, x) => { let lo = 0, hi = sorted.length - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (sorted[m] === x) return true; if (sorted[m] < x) lo = m + 1; else hi = m - 1; } return false; };
+
 /**
- * EVERY WITNESS ITEM, AND EVERY RUN OF CONSECUTIVE ITEMS IN ONE STACK, JOINED.
+ * EVERY PLACE IN THE WITNESS A SIGNED ADVERTISEMENT CAN STAND, one after the other: single items, then runs of consecutive items of one stack, joined.
  *
  * A signed advertisement is 266 bytes (`arena-protocol/tools/advert-layout.mjs`) and Bitcoin Core holds a
  * tapscript witness stack item to 80 - measured on a real node, the bond was refused
@@ -244,26 +277,34 @@ export function witnessItemsOf(tx) {
  * travels in pieces of at most 80 bytes with an `OP_DROP` each, and a reader that only looked at single
  * items would see four fragments and no advertisement at all.
  *
- * Single items come FIRST, so a one-item body - every bond posted before this - is found exactly as it
- * was and at the same cost. The runs are tried after, and a run is believed only if its bytes decode AND
- * its `advertId` matches a commitment in the transaction's own outputs, so joining bytes that were never
- * one body cannot invent an advertisement.
+ * Single items come FIRST, stack by stack, so a one-item body - every bond posted before this - is found first; then the runs, by the item they
+ * begin at and then by length. A run is handed out only where its bytes can be a signed advertisement of either layout (advert.js signedAdvertEnds:
+ * its header says where it ends); the reader decodes it, and believes it only if its `advertId` matches a commitment in the transaction's own
+ * outputs. Bytes neither decoder can read are not handed out, nor are the same bytes twice in a row for an item of no bytes beside them.
+ *
+ * THE RUNS OF ONE TRANSACTION TOGETHER ARE BOUNDED, by its bytes alone, so every reader stops at the same run. A transaction whose every run of consecutive
+ * items, joined, comes to at most PLAIN_BYTES_MOST is read to its end. In a larger one each run handed out counts its bytes and RUN_COST, up to
+ * RUN_BYTES_TIMES times the witness bytes and RUN_BYTES_LEAST.
  */
-export function witnessRunsOf(tx) {
-  const out = witnessItemsOf(tx);
-  for (const stack of tx.witnesses) {
-    for (let i = 0; i < stack.length; i++) {
-      let length = stack[i].length;
-      for (let j = i + 1; j < stack.length; j++) {
-        length += stack[j].length;
-        const run = new Uint8Array(length);
-        let at = 0;
-        for (let k = i; k <= j; k++) { run.set(stack[k], at); at += stack[k].length; }
-        out.push(run);
-      }
-    }
+export const PLAIN_BYTES_MOST = 2 ** 31;
+export const RUN_BYTES_TIMES = 32;
+export const RUN_BYTES_LEAST = 65536;
+export const RUN_COST = 512;
+export function* witnessRunsOf(tx) {
+  const stacks = joinedStacks(tx);
+  let most = RUN_BYTES_LEAST, plain = 0;
+  for (const { joined, ends } of stacks) {
+    most += RUN_BYTES_TIMES * joined.length;
+    for (let k = 0, from = 0; k < ends.length && plain <= PLAIN_BYTES_MOST; from = ends[k], k++) plain += (ends[k] - from) * (k + 1) * (ends.length - k);   // the runs item k is in
+    for (let k = 0, from = 0; k < ends.length; from = ends[k], k++)
+      if (signedAdvertEnds(joined, from, ends[k]).includes(ends[k])) yield joined.slice(from, ends[k]);
   }
-  return out;
+  for (const { joined, ends } of stacks) for (let k = 0, from = 0; k < ends.length - 1; from = ends[k], k++)
+    for (const end of signedAdvertEnds(joined, from)) {
+      if (end <= ends[k] || !has(ends, end)) continue;
+      if (plain > PLAIN_BYTES_MOST && (most -= end - from + RUN_COST) < 0) return;
+      yield joined.slice(from, end);
+    }
 }
 
 /**

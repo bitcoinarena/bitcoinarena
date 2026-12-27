@@ -9,12 +9,12 @@ import { eventMessage } from '../../arena-protocol/src/arbitration-event.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { createLiquidationClaims, payOutLiquidation, escrowCoverageMsat } from '../src/liquidation-claims.js';
 import { notesOfDecoded, fedimintNoteValidator } from '../src/note-validate.js';
-import { serveArbiter } from '../src/arbiter.js';
+import { liquidationFromSeats, serveArbiter } from '../src/arbiter.js';
 import { presentNotes, pendingClaimKey } from '../../arena-client/src/liquidation-claim.js';
 import { REGTEST_CLOCKS } from '../../arena-protocol/src/federation-slash.js';
 
 const FED = 'ab'.repeat(32);
-const P1 = '02' + '11'.repeat(32), P2 = '02' + '22'.repeat(32);
+const P1 = '02' + '12'.repeat(32), P2 = '02' + '22'.repeat(32);
 const NOTES = { e1: [{ nonce: '02' + 'a1'.repeat(32), amountMsat: 512000n }, { nonce: '02' + 'a2'.repeat(32), amountMsat: 256000n }],
   e2: [{ nonce: '02' + 'b1'.repeat(32), amountMsat: 1024000n }], e3: [{ nonce: '02' + 'a1'.repeat(32), amountMsat: 512000n }],
   e4: [{ nonce: '02' + 'c1'.repeat(32), amountMsat: 128000n }] };
@@ -225,7 +225,7 @@ test('the client presents its outputs still in issuance too: once, at the signed
   const fetcher = async (url, o) => { const b = JSON.parse(o.body); posts.push([url, b]); if (mode === 'down') throw new Error('fetch failed');
     return mode === 'ok' ? { ok: true, json: async () => ({ accepted: b.pending.map((r) => ({ request: r })) }) }
       : { ok: false, json: async () => ({ refused: b.pending.map(() => ({ why: 'that output was claimed before' })) }) }; };
-  const PK = '02' + '11'.repeat(32);
+  const PK = '02' + '12'.repeat(32);
   const ev = (extra = {}) => [SET.sign({ kind: 'liquidation', network: 'regtest', federation: FED, status: 'claims open', halt: { height: 1000, proof: null }, door: 'http://arb.example', firstMs: 1, atMs: 1, ...extra })];
   const run = (events = ev()) => presentNotes({ events, network: 'regtest', arbitration: SET.terms, verify: SET.verify, held: [FED], walletFor, payoutPk: PK, height: LIQ.liquidatesAt, storage, fetcher });
   const first = (await run()).find((x) => x.pending);
@@ -492,4 +492,85 @@ test('#2926 a claim row of an earlier halt is never planned in a later one (feed
   }
   assert.equal((await c1.offer({ federation: FED, ecash: 'e2', payoutPk: P2 })).ok, true);
   assert.deepEqual((await c1.plan(FED)).payouts, [{ payoutPk: P2, msat: '1024000' }]);
+});
+
+// ---- KANBAN #6491, #6529: WHAT ONE TRANSACTION CAN PAY ----
+const keyOf = (i) => toHex(secp256k1.Point.BASE.multiply(BigInt(i)).toBytes(true));
+const NO_POINT = `02${'ff'.repeat(32)}`, HONEST = keyOf(5000);
+const rowOf = (i, payoutPk, amountMsat = 512n) => ({ federation: FED, nonce: `02${i.toString(16).padStart(64, '0')}`, amountMsat: String(amountMsat), height: 1012, payoutPk, haltHeight: 1000 });
+/** The stake-lock tool as it ships: every key parsed before anything is submitted, one transaction at most `room` outputs; `pay-sent` answers by key. */
+function tool(balance, room = 381) {
+  const sent = new Map(), pays = [];
+  const run = async (args) => {
+    const at = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : null; };
+    const mode = args[1];
+    if (mode === 'pegin-address') return { address: 'tb1qsafe' };
+    if (mode === 'pegin-claim') return { balance_before_msat: 0, balance_after_msat: Number(balance) };
+    if (mode === 'balance') return { msat: Number(balance) };
+    const list = at('--payouts').split(',').map((x) => x.split(':'));
+    for (const [k] of list) { try { secp256k1.Point.fromHex(k); } catch { return { error: 'malformed public key' }; } }
+    if (mode === 'pay-sent') return sent.has(at('--key')) ? { mode, found: true, ...sent.get(at('--key')) } : { mode, found: false };
+    if (list.length > room) return { error: `transaction of ${list.length} outputs is too large` };
+    const got = { txid: (pays.length + 1).toString(16).padStart(64, '0'), payouts: list.map(([k, m], i) => ({ refund_pk: k, amount_msat: Number(m), out_idx: i })) };
+    pays.push(list); sent.set(at('--key'), got);
+    return got;
+  };
+  return { run, pays, sent, toKey: (k) => pays.flat().filter((x) => x[0] === k).reduce((a, x) => a + BigInt(x[1]), 0n) };
+}
+const bookOf = (rows, logs = []) => createLiquidationClaims({ validate: async () => ({ ok: true, notes: [{ nonce: '02' + 'd1'.repeat(32), amountMsat: 512n }] }), liquidationOf: async () => ({ ...LIQ, spentNonces: [] }),
+  height: async () => 1012, escrowMsatOf: async () => 900_000_000n, clocks: REGTEST_CLOCKS, load: () => rows, log: (l) => logs.push(l) });
+const passOf = (claims, v, t) => payOutLiquidation({ fid: FED, v, claims, height: async () => 1012, run: t.run, spendEscrow: async () => ({ txid: 'e'.repeat(64), sats: '900000' }) });
+
+test('#6491: a payout key that is no curve point is refused at both doors; a row kept from before is left out with a line and the others are paid', async () => {
+  const logs = [];
+  const claims = bookOf([rowOf(1, NO_POINT), rowOf(2, HONEST, 100_000_000n)], logs);
+  for (const got of [await claims.offer({ federation: FED, ecash: 'e', payoutPk: NO_POINT }), await claims.offerPending({ federation: FED, pending: ['aa'], payoutPk: NO_POINT })])
+    assert.deepEqual([got.ok, got.status], [false, 400]);
+  assert.equal(logs.filter((l) => /no curve point/.test(l)).length, 1);
+  assert.deepEqual(claims.claimed(FED).map((c) => c.payoutPk), [HONEST], 'the census-key escrows read this ledger');
+  const p = await claims.plan(FED);
+  assert.deepEqual([p.accepted.length, p.paidNotes.length, p.payouts.map((x) => x.payoutPk)], [1, 1, [HONEST]]);
+  // a batch ASKED with such a key never went out: it is dropped and the notes due are asked again
+  const t = tool(900_000_000n);
+  const v = { escrowTxid: 'e'.repeat(64), claimedMsat: '900000000', notesPay: { step: 'ASKED', key: `liq-notes:${FED}:1`, base: `liq-notes:${FED}:1`, batch: 1,
+    list: [{ key: NO_POINT, msat: '512' }, { key: HONEST, msat: '100000000' }], notes: [{ nonce: rowOf(1, NO_POINT).nonce, payoutPk: NO_POINT, msat: '512' }, { nonce: rowOf(2, HONEST).nonce, payoutPk: HONEST, msat: '100000000' }] } };
+  const r = await passOf(claims, v, t);
+  assert.deepEqual([r.paid, t.toKey(HONEST), v.paidNonces], [1, 100_000_000n, [rowOf(2, HONEST).nonce]], r.why);
+});
+
+test('#6529: more keys than one transaction holds are paid in several batches, each under its own key; an oversized batch is dropped only if it never went out', async () => {
+  const rows = [...Array.from({ length: 400 }, (_, i) => rowOf(i + 1, keyOf(i + 1))), rowOf(401, HONEST, 100_000_000n)];
+  const claims = bookOf(rows), t = tool(900_000_000n), v = {};
+  // the batch of all 401, asked before this cap and never submitted
+  const all = (await claims.plan(FED)).paidNotes;
+  Object.assign(v, { escrowTxid: 'e'.repeat(64), claimedMsat: '900000000', notesPay: { step: 'ASKED', key: `liq-notes:${FED}:1`, base: `liq-notes:${FED}:1`, batch: 1,
+    list: all.map((n) => ({ key: n.payoutPk, msat: n.msat })), notes: all.map((n) => ({ nonce: n.nonce, payoutPk: n.payoutPk, msat: n.msat })) } });
+  const kept = structuredClone(v);
+  for (let i = 0; i < 3; i++) await passOf(claims, v, t);
+  assert.deepEqual(t.pays.map((x) => x.length), [200, 200, 1]);
+  assert.deepEqual([t.sent.size, v.paidNonces.length, t.toKey(HONEST), t.toKey(keyOf(7))], [3, 401, 100_000_000n, 512n]);
+  // the same batch, but the tool says it went out: kept, read back, nothing paid twice
+  const back = tool(900_000_000n, 500);
+  back.sent.set(kept.notesPay.key, { txid: 'ab'.repeat(32), payouts: [] });
+  const r = await passOf(claims, kept, back);
+  assert.deepEqual([r.paid, back.pays.length, kept.paidNonces.length], [401, 0, 401], r.why);
+});
+
+// ---- KANBAN #6459: THE LEDGER THE CENSUS-KEY ESCROWS PAY ----
+test('#6459: the accepted ledger holds this halt\'s claims only, none the spent set holds, and none while no spent set stands in an open window', async () => {
+  const rows = [rowOf(1, keyOf(1)), rowOf(2, keyOf(2)), { ...rowOf(3, keyOf(3)), haltHeight: 400, height: 420 }];
+  let liq = { ...LIQ, spentNonces: null }, tip = 1012;
+  const claims = createLiquidationClaims({ validate: async () => ({ ok: false }), liquidationOf: async () => liq, height: async () => tip, escrowMsatOf: async () => 900_000_000n,
+    clocks: REGTEST_CLOCKS, load: () => rows });
+  const ledger = async () => (await claims.plan(FED)).accepted.map((c) => c.nonce);
+  assert.deepEqual(await ledger(), [], 'no spent set yet: the claims wait');
+  tip = 1101;
+  assert.deepEqual(await ledger(), [rows[0].nonce, rows[1].nonce], 'the window closed: against the empty set');
+  tip = 1012; liq = { ...LIQ, spentNonces: [rows[0].nonce] };
+  assert.deepEqual(await ledger(), [rows[1].nonce], 'the redeemed note and the earlier halt\'s row are not owed');
+  assert.equal(claims.claimed(FED).length, 3, 'the book still names every claim taken');
+  // a theft after its window: a redeemed note takes no share of the cap
+  liq = { ...LIQ, spentNonces: [rows[0].nonce], haltBy: 'theft', windowOpen: false, theftCapMsat: '512', escrowsAvailableMsat: '1000000' }; tip = 1101;
+  const p = await claims.plan(FED);
+  assert.deepEqual([p.accepted.map((c) => [c.nonce, c.amountMsat]), p.theftPay.claimsMsat, p.refused.length], [[[rows[1].nonce, '512']], '512', 1]);
 });

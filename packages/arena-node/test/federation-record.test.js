@@ -1044,3 +1044,32 @@ test('#1320 three emergency departures in one window on a seven: the first leave
   assert.deepEqual(bySince, [[POSTED, GONE.DEPARTED], [POSTED + 1, GONE.ABANDONED], [POSTED + 2, GONE.ABANDONED]]);
   assert.ok(got.signers >= 3, 'the signers agree on the same body');
 });
+
+test('#7143 a guardian its owner took out in time, or gone after its due notice, is not signed ABANDONED where the gatherer leaves that out; a late request still is', async () => {
+  const { createAbsences, absenceHex } = await import('../src/absences.js');
+  const { signAbsence, signDeparture } = await import('../../arena-protocol/src/absence.js');
+  const { emergencyCodeBytes, emergencySecret, signEmergencyDeparture } = await import('../../arena-protocol/src/emergency.js');
+  const ABANDON = 288, POSTED = 156000, LEAVE = 156020;
+  const secret = emergencySecret(emergencyCodeBytes(new Uint8Array(32).fill(0x44))), pub = schnorr.getPublicKey(secret);
+  // the gatherer (seat 0) holds the attestations and nothing else; every other seat holds the owner's request or the notice too
+  const run = async (lastSeen, { request = false, notice = false } = {}) => {
+    const stores = Array.from({ length: 7 }, () => createAbsences({ verify }));
+    const s = seven({ absencesOf: (i) => stores[i], abandonBlocks: ABANDON, departureNotice: 18, emergencyKeys: { 3: pub } }), leaver = s.nodes[3];
+    const attested = s.nodes.filter((x) => x !== leaver).slice(0, 5).map((n) => signAbsence({ federationId: FED, peerKey: leaver.guardianKey, lastSeenHeight: lastSeen, height: lastSeen + ABANDON, attester: n.pubkey }, (m) => schnorr.sign(m, n.secret)));
+    for (const a of attested) assert.equal(stores[0].offer(a).kept, true);
+    for (const st of stores.slice(1)) {
+      if (request) assert.equal(st.offerEmergency(signEmergencyDeparture({ nodePubkey: leaver.pubkey, emergencyPubkey: pub, postedAt: POSTED }, (m) => schnorr.sign(m, secret))).kept, true);
+      if (notice) assert.equal(st.offerDeparture(signDeparture({ federationId: FED, peerKey: leaver.guardianKey, leaveAfterHeight: LEAVE, postedAt: POSTED, nodePubkey: leaver.pubkey }, (m) => schnorr.sign(m, leaver.secret))).kept, true);
+    }
+    const got = await s.seats[0].gather(FED, inviteFederationId), kept = s.seats[0].list()[0];
+    const v = kept ? verifyFederationRecord(fromHex(kept.record), { census: s.census.entries, verify, inviteFederationId }) : null;
+    const said = await s.seats[1].mySignatureWithGone(toHex(FED), [toHex(leaver.guardianKey)], null, null, attested.map(absenceHex));
+    return { got, kind: v && v.record.gone[0] ? v.record.gone[0].kind : null, said };
+  };
+  const inTime = await run(155900, { request: true });
+  assert.deepEqual([inTime.got.ok, inTime.kind], [false, null], 'no record names it ABANDONED'); assert.match(inTime.said.why, /emergency departure .* posted in time: it is not signed abandoned/);
+  const served = await run(LEAVE, { notice: true });
+  assert.deepEqual([served.got.ok, served.kind], [false, null]); assert.match(served.said.why, /due departure notice .* served out: it is not signed abandoned/);
+  // guilty as before: a late request, one gone before its leave_after, one that said nothing
+  for (const x of [await run(155700, { request: true }), await run(LEAVE - 10, { notice: true }), await run(155900)]) assert.deepEqual([x.got.ok, x.got.signers, x.kind], [true, 7, 2], x.got.why);
+});

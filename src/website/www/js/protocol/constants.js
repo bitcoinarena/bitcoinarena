@@ -104,8 +104,14 @@ export const runsHeldFixes = (v) => { const n = Number(v); return Number.isInteg
  * only when its game version speaks it). No height, no date. Below 42 every one of these is today's behaviour: no ticket, no slash, no bar.
  */
 export const POCKET_VERSION = HELD_FIXES_VERSION;
+/** A HANDOUT ROUND RULE (kanban #7523, #7315), from this version on. Not active: no build lists a version above 42. */
+export const HANDOUT_BOUND_VERSION = 43;
+export const bindsHandout = (v) => { const n = Number(v); return Number.isInteger(n) && n >= HANDOUT_BOUND_VERSION; };
 /** Whether version `v` (a round's, or the version in force at a census height) runs the pocket rules (kanban #4895): 42 and on. */
 export const runsPocketRule = (v) => { const n = Number(v); return Number.isInteger(n) && n >= POCKET_VERSION; };
+/** THE RECEIPTS OF AN OBJECTION'S MARKS (kanban #7050): a round rule from this version on. Not active: no build lists a version above 42. */
+export const OBJECTION_THRESHOLD_VERSION = 43;
+export const objectsAtThreshold = (v) => { const n = Number(v); return Number.isInteger(n) && n >= OBJECTION_THRESHOLD_VERSION; };
 /**
  * THE HELD REST OF A SLASH (kanban #6134; spec ruling comment 19724): an escrow keeps what is unsure for 30 days, so a census names a key until its hold is spent + 31 days
  * (census-key-held.js). For rounds of 44 and later, and for censuses with 44 in force. Not in SUPPORTED_PROTOCOL_VERSIONS: no build lists it before all of #6134 is in, so it is in
@@ -1021,6 +1027,7 @@ export const TAG = Object.freeze({
   // an Entry Contract's `vss_shares_ref` names. Its own tag, so a ref can
   // never be produced by hashing a single share.
   vssHandout: 'ARENA/v1/VssHandout',
+  vssHandoutContext: 'ARENA/v1/VssHandoutContext',   // kanban #7315
   remainder: 'ARENA/v1/Remainder',
   // One signer node's attestation of (round_id, claim_pk), and the attested set an
   // entry names as `claim_key_attestation_ref` (§7, §23.1 step 0, v4.6.2).

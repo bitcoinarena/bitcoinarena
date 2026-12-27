@@ -572,6 +572,25 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
     }
     return out;
   }
+  /**
+   * Every payment of a passed vote, by its id and the height it is payable from, from this seat's rows alone - whether or not its due block, the
+   * late census or a cap holds it back now (kanban #6968: a payout that waits must keep the seatings it goes by, right after a restart too). The
+   * cancelled one and those after it are left out. Nothing is paid by this list: payments() is.
+   */
+  function plannedPayments() {
+    const out = [];
+    for (const row of rows('proposal')) {
+      const decided = voteOutcome(row.id); if (!decided || !decided.passed) continue;
+      const p = read('proposal', row.hex); if (!p.ok) continue;
+      const period = votePeriodOf({ proposal: p.obj, signal: outcomeOf(row.id), schedule }); if (!period) continue;
+      const fixed = paymentRow(row.id), parts = fixed ? fixed.tranches : trancheCountOf(p.obj.amountSats);
+      for (const t of trancheSchedule({ amountSats: p.obj.amountSats, reservesSats: parts === 1 ? 0n : p.obj.amountSats, last: period.last, schedule })) {
+        if (fixed && fixed.cancelled_k !== null && t.k >= fixed.cancelled_k) break;
+        out.push({ id: trancheIdOf(row.id, t.k, t.of), decidableAt: t.payableAt });
+      }
+    }
+    return out;
+  }
   // THE FEE DECISIONS: accepted sets in activation order; feesAt(height) the one in force
   const feeOutcomes = () => db.prepare('SELECT proposal, outcome, activation FROM fee_outcomes ORDER BY activation, proposal').all()
     .map((r) => ({ proposal: r.proposal, activation: r.activation, ...JSON.parse(r.outcome) }));
@@ -762,6 +781,7 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
     feeList,
     devMajorityOf: (pid, devKeys) => devMajority({ proposalId: fromHex(pid), approvals: approvalsOf(pid), devKeys, verify: heldVerify }),
     payments,
+    plannedPayments,
     cancelledOf,
     // `heldAtMs` (kanban #1279): when a peer says it first held the object (GET /funding-items' atMs) - a signal or an approval is kept as of the
     // earliest time any seat held it, never later than now

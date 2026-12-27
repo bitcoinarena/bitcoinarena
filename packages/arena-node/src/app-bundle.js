@@ -19,7 +19,7 @@
 // carries its policy as a <meta http-equiv="Content-Security-Policy"> first in its <head> (inside the hashed bytes), which cannot forbid
 // framing; a place that sends headers (a node's /app/) sends the same policy with frame-ancestors 'none' added (policyHeaderOf).
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync, createReadStream } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { isCompressedPoint } from '../../arena-protocol/src/point.js';
 import { sumsHashOf } from '../../arena-protocol/src/release-sums.js';
@@ -137,7 +137,7 @@ export function appBundle(dir) {
     if (!c.ok) return { ok: false, status: 503, why: `this node's ${path} does not match its line in ${PAGE_HASHES_FILE}: not served` };
     return { ok: true, abs, size: want.size, sha256: want.sha256, type: contentTypeOf(path), csp: policyHeaderOf(h, path), bundle: h.bundle };
   };
-  return { held, file, stream: (abs) => createReadStream(abs) };
+  return { held, file };
 }
 
 /** PAGE-SHA256SUMS written (§24C.2): the csp line(s), then each file's line sorted by path (byte order). Round-trips with parsePageHashes. */
