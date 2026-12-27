@@ -32,8 +32,10 @@ import { canOwe, readAuditRun } from './arbiter.js';
 import { entryForSlash } from './slash-owing.js';
 import { roundBonds, slashEntryBytes } from './slash-keep.js';
 import { schnorr } from './schnorr.js';
+import { keptVerifierOf } from './verified.js';
 
-const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
+/** Every entry of a round proven by its lock set brings the same certificate, so an answer is kept: room for the largest round's 256 x 9 FINALs. A cache of its own, as in slash-escrow-run.js. */
+const verifySig = keptVerifierOf((s, m, k) => schnorr.verify(s, m, k), 4096);
 const DAY_SEC = 86400;
 export const SLASH_CLOSE_SEC = 30 * DAY_SEC;
 /** Blocks read at each new block, per hold, in search of what spent it. */

@@ -309,7 +309,7 @@ async function handle(name, listers, last = false) {
   if (taken?.v.claim) return { done: true, why: `the bond is spent already: the escrow of slash ${taken.name.slice(0, 16)} is claimed for the players of proof ${taken.v.claim.slice(0, 16)}` };
   if (taken?.v.stages?.length) return taken.v.stages[0].pending ? { done: false, node, why: `the escrow of slash ${taken.name.slice(0, 16)} is being spent` }
     : { done: true, why: `the bond is spent already, and the escrow of slash ${taken.name.slice(0, 16)} was paid out before this proof was complete` };
-  const core = double || falseTable ? null : coreForRound(contract, rid, hostedPlugins(await loadApps()));
+  const core = double || falseTable ? null : coreForRound(contract, rid, await hostedApps());
   // THE ROUND'S ENTRIES AND RESULTS, OFF EVERY DRAWN NODE'S GET /audit-run, checked against their own entry ids: a slash pays whoever the
   // false result harmed, and that takes the whole field (kanban #975)
   const readRound = async () => {
@@ -323,7 +323,7 @@ async function handle(name, listers, last = false) {
   let heard = audit ? await readRound() : null;
   let verdict;
   if (falseTable) {
-    const found = pluginForRound(contract, hostedPlugins(await loadApps()));
+    const found = pluginForRound(contract, await hostedApps());
     if (!found.ok) return { done: false, why: `no manifest for that round: ${found.why}` };
     const record = splitTableSlashEvidence(evidence);
     const table = decodeSettlementTable(record.table);
@@ -386,7 +386,7 @@ async function handle(name, listers, last = false) {
   if (pays) heard ||= await readRound();
   // AN EARLIER PROOF CORRECTED THE ROUND, so an empty list from every node is not the round: paying nobody waits for one that lists it
   if (truth.length && heard.run.empty) return { done: false, why: 'every node drawn for the round answers and none lists an entry, yet an earlier proof of the round corrected one' };
-  const rule = payoutRuleOfRound(contract, hostedPlugins(await loadApps()));
+  const rule = payoutRuleOfRound(contract, await hostedApps());
   if (!rule.ok) return { done: false, why: rule.why };
   let entries = pays ? heard.entries : [{ playerPubkey: verdict.playerPubkey }], chosen = null;
   // AN ENTRY FEW NODES LIST MAY BE MADE UP OR AN HONEST PLAYER'S (kanban #6136): it is waited for only where it could matter, as a seat's table does, by the
@@ -502,6 +502,15 @@ async function loadApps() {
   games = [];
   for (const p of list) { const m = await import(p); games.push(m.GAME || Object.values(m).find((v) => v && v.gameId && v.manifest)); }
   return games;
+}
+
+// The games, checked once: each check loads every core of every game, about 1 s of processor (kanban #7727). One that was left out is asked again.
+let hosted = null;
+async function hostedApps() {
+  if (hosted) return hosted;
+  const got = hostedPlugins(await loadApps());
+  if (!got.refused.length) hosted = got;
+  return got;
 }
 
 // THE TABLE PAID (§23A.5 step 4): once a liquidating federation's claim window has closed, its escrow into the set's

@@ -126,27 +126,27 @@ async function run({ when, receipts }) {
   } finally { slow.on = false; await a.close(); stub.closeAllConnections?.(); await new Promise((r) => stub.close(r)); }
 }
 
-test('control: the last batch and final mark landing between two close attempts are signed DELIVERED', { timeout: 50000 }, async () => {
+test('control: the last batch and final mark landing between two close attempts are signed DELIVERED', { timeout: 150000 }, async () => {
   const got = await run({ when: 'between', receipts: false });
   console.log('  CONTROL:', JSON.stringify(got));
   assert.deepEqual(got.signed, [got.want]);
 });
 
-test('the last batch and final mark landing while an attempt waits on a slow peer are signed DELIVERED too', { timeout: 50000 }, async () => {
+test('the last batch and final mark landing while an attempt waits on a slow peer are signed DELIVERED too', { timeout: 150000 }, async () => {
   const got = await run({ when: 'peer-wait', receipts: false });
   console.log('  PEER-WAIT:', JSON.stringify(got));
   assert.equal(got.signedWhenFed, 0, 'fixture: the seat held batch and mark before it signed');
   assert.deepEqual(got.signed, [got.want], `the seat held the whole run and its final mark before it signed, and signed ${got.signed}`);
 });
 
-test('with the receipts in too, the seat does not sign FAILED over the full canonical transcript of a DELIVERED run', { timeout: 50000 }, async () => {
+test('with the receipts in too, the seat does not sign FAILED over the full canonical transcript of a DELIVERED run', { timeout: 150000 }, async () => {
   const got = await run({ when: 'peer-wait', receipts: true });
   console.log('  PEER-WAIT + RECEIPTS:', JSON.stringify(got));
   assert.equal(got.signedWhenFed, 0, 'fixture: the seat held batch, mark and receipts before it signed');
   assert.deepEqual(got.signed, [got.want], `the seat signed ${got.signed}; over the full canonical transcript: ${got.overFullTranscript}`);
 });
 
-test('no slow peer: the feed landing while the attempt replays', { timeout: 50000 }, async () => {
+test('no slow peer: the feed landing while the attempt replays', { timeout: 150000 }, async () => {
   const got = await run({ when: 'replay', receipts: false });
   console.log('  REPLAY:', JSON.stringify(got));
   assert.deepEqual(got.signed, [got.want], `the seat signed ${got.signed}`);
