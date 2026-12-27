@@ -396,8 +396,9 @@ export async function lockAndPlay(w, who, { session: fixedSession = null, feeLoc
     const shown = lockFirst ? { headers: { [STAKE_LOCK_HEADER]: JSON.stringify({ outpoint: shownAt, fields: lockFieldsToJson(fields) }) } } : {};
     const handed = await fetch(`${base}/handout`, { method: 'POST', body: encodeHandout(dealt.handout), ...shown });
     assert.equal(handed.status, 201, handed.status === 201 ? undefined : await handed.text());
-    // THE ENTRY PROOF (kanban #3824): signed by the session key the fixture holds (`proof: 'sign'`), none (`null`), or the bytes given
-    const pf = proof === 'sign' ? ed25519.sign(entryProofDigest(eid), session) : proof;
+    // THE ENTRY PROOF (kanban #3824): signed by the session key the fixture holds (`proof: 'sign'`), none (`null`), the bytes given, or what
+    // a function makes of that signature and the entry id (a player's own signature behind it, kanban #6149)
+    const signed = ed25519.sign(entryProofDigest(eid), session), pf = proof === 'sign' ? signed : typeof proof === 'function' ? proof(signed, eid) : proof;
     const joined = await fetch(`${base}/entry`, { method: 'POST', body: encodeEntryContract(entry), ...(pf ? { headers: { [ENTRY_PROOF_HEADER]: toHex(pf) } } : {}) });
     assert.equal(joined.status, 201, await joined.text());
     // THE PLAYER'S CLAIM ON THE ENTRY'S LOCKS, as the page sends it with its entry (kanban #1897, #1938): signed by the stake point
@@ -515,7 +516,8 @@ export const standing = async (d, w) => (await fetch(`http://127.0.0.1:${d.port}
 // end + 600 s + 5 s), where a seat decides the window and may sign FINAL. `window: false` stays inside the window.
 // `inside`: an async step run INSIDE the window, once every run is agreed and published and before the clock skips past
 // final_after - what an auditor does there (§13A.1: its AUDIT is taken until window_close, never after).
-export async function closeRound(w, { window = true, inside = null } = {}) {
+// `awaited`: the ids of the entries to wait for, when another one is never agreed at some seat and would sit out the whole 30 s.
+export async function closeRound(w, { window = true, inside = null, awaited = null } = {}) {
   const nodes = w.nodes || [w.a, w.b];
   const said = await Promise.all(nodes.map((d) => say(d.port, `close ${toHex(w.rid)}`)));
   for (const d of nodes) for (const p of d.verifier.done || []) { try { await p; } catch { /* a close that failed says so itself */ } }
@@ -527,6 +529,7 @@ export async function closeRound(w, { window = true, inside = null } = {}) {
     const win = windowsOf(w.c);
     skipTo(Number(win.openMs) + 1000);
     const ready = () => nodes.every((d) => d.round.entriesOf(w.rid).every(({ entryId }) => {
+      if (awaited && !awaited.some((id) => toHex(id) === toHex(entryId))) return true;
       if (d.round.entryVoid(entryId) || d.round.noQuorum(entryId)) return true;
       const f = resultFinality(d.round, w.rid, entryId);
       return f.state === PROVISIONALLY_FINAL && f.published === true;

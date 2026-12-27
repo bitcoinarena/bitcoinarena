@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { lockRound, lockAndPlay, closeRound, untilSettled } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, closeRound } from './lock-round-fixture.js';
 // kanban #2536 (re-check on 1.9 acbc1948c): #1603's signatures outside the entry id (fc66bff0b) are not on the 1.9 line - there the
 // entry id hashes every byte of the entry (contracts.js entryId), so a peer cannot serve other bytes under the same id; the players are
 // named by their bare b32 key (no fixtureKey). The test is adapted: the first peer serves the entry with a byte changed (the nearest the
@@ -70,8 +70,8 @@ const run = async (label, rewrite) => {
     await reveal(w, a, SCISSORS, sa);
     await reveal(w, b, ROCK, sb, w.nodes.slice(0, 6));
     await closeRound(w);
-    await untilSettled(w, 45000);
-    for (const stop = Date.now() + 10000; Date.now() < stop && !short.round.entry(b.eid);) await new Promise((r) => setTimeout(r, 250));
+    // not untilSettled: the seat whose row was changed may hold the settlement back, and nothing below asks for one
+    for (const stop = Date.now() + 55000; Date.now() < stop && !short.round.entry(b.eid);) await new Promise((r) => setTimeout(r, 100));
     console.log(`  FACTS (${label}): short seat holds the entry: ${!!short.round.entry(b.eid)}; five good peers hold it: ${w.nodes.slice(0, 6).filter((d) => d !== bad && d.round.entry(b.eid)).length}`);
     assert.ok(short.round.entry(b.eid), `${label}: one peer's bytes with bad signatures kept the short seat from taking an entry five good peers hold and the threshold signed`);
   } finally { await w.close(); }

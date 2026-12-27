@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { PERF_GUARDS, TIMINGS, shardFiles, testFiles } from '../../arena-node/test/perf-guards.mjs';
-import { placeTests, testsOf } from '../../../tools/shard-timings.mjs';
+import { timesOf, placeTests, testsOf } from '../../../tools/shard-timings.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -19,6 +19,9 @@ test('the cut takes the longest file first, each to the shard with the least tim
   // without slow (a speed guard): 100 60 50 40 10, median 50, so new runs after c: a→0, b→1, c→1, new→0, d→1, e→0 (a tie, the lower shard)
   assert.deepEqual(shardFiles(0, 2, files, ['slow.test.js'], times), ['a.test.js', 'e.test.js', 'new.test.js']);
   assert.deepEqual(shardFiles(1, 2, files, ['slow.test.js'], times), ['b.test.js', 'c.test.js', 'd.test.js']);
+  // starting a file costs START_MS: four files of 10 ms do not all go beside one of 1000 ms (kanban #7671)
+  const short = new Map([['a', 1000], ['b', 10], ['c', 10], ['d', 10], ['e', 10]].map(([f, ms]) => [`${f}.test.js`, ms]));
+  assert.deepEqual(shardFiles(0, 2, [...short.keys()], [], short), ['a.test.js', 'e.test.js']);
 });
 
 test('the real cut: every file in exactly one shard, no speed guard, by name as node --test runs them, the same twice, no shard over the mean plus the longest file', () => {
@@ -37,10 +40,16 @@ test('the real cut: every file in exactly one shard, no speed guard, by name as 
 test('ci.yml prints each shard\'s files in the form tools/shard-timings.mjs reads back', () => {
   const ci = readFileSync(join(repo, '.github/workflows/ci.yml'), 'utf8');
   const lines = ci.split('\n').map((l) => l.trim());
-  const pick = lines.find((l) => /^files=\$\(node test\/perf-guards\.mjs shard /.test(l)), print = lines.find((l) => /^echo "shard files:"/.test(l));
+  const pick = lines.find((l) => /^files=\$\(node \.\.\/\.\.\/tools\/pr-tests\.mjs node /.test(l)), print = lines.find((l) => /^echo "shard files:"/.test(l));
   assert.ok(pick && print, 'the node job picks its files and prints them');
-  const out = execFileSync('bash', ['-ec', `${pick}\n${print}`], { cwd: join(repo, 'packages/arena-node'), encoding: 'utf8', env: { ...process.env, SHARD: '3', SHARDS: '8' } });
+  const out = execFileSync('bash', ['-ec', `${pick}\n${print}`], { cwd: join(repo, 'packages/arena-node'), encoding: 'utf8', env: { ...process.env, SHARD: '3', SHARDS: '8', PR_TESTS: 'all' } });
   assert.deepEqual(testsOf(`2026-12-18T07:52:04.1699639Z ${out}`).listed, shardFiles(3, 8));
+});
+
+test('a file\'s time is the median over the runs that had it as the newest run has it; a file that run lacks has none', () => {
+  const run = (o) => ({ blobs: new Map(Object.entries(o).map(([f, [blob]]) => [f, blob])), ms: new Map(Object.entries(o).filter(([, [, ms]]) => ms != null).map(([f, [, ms]]) => [f, ms])) });
+  const runs = [run({ 'cut': ['b2', 60], 'same': ['b1', 30], 'unplaced': ['b1', null] }), run({ 'cut': ['b1', 500], 'same': ['b1', 10], 'unplaced': ['b1', 7], 'gone': ['b1', 9] }), run({ 'cut': ['b1', 520], 'same': ['b1', 20] })];
+  assert.deepEqual([...timesOf(runs)], [['cut', 60], ['same', 20], ['unplaced', 7]]);
 });
 
 test('the log reader: top-level tests with their times (todo and failing ones too), the summary\'s files, nested tests and other lines left out', () => {

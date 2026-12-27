@@ -40,6 +40,9 @@ test('#3389 a core that overruns the heap while it compiles is refused, and the 
 test('#3389 compileApart: a normal core compiles, a syntax error is left to the core thread, the child gets less heap than the thread', () => {
   assert.deepEqual(compileApart(new Map([['core.mjs', 'export const A = 1;\n']]), { maxOldGenerationSizeMb: 128 }, 10000), { ok: true });
   assert.equal(compileApart(new Map([['core.mjs', 'export const = ;\n']]), { maxOldGenerationSizeMb: 128 }, 10000).ok, true);
+  // a child not done in time is the machine's (kanban #7586): marked, so the game is asked again
+  const slow = compileApart(new Map([['core.mjs', 'export const B = 2;\n']]), { maxOldGenerationSizeMb: 128 }, 1);
+  assert.deepEqual([slow.ok, slow.outOfTime], [false, true], slow.why);
   assert.equal(apartMb(128), 112);
   assert.equal(apartMb(16), 12);
   assert.ok(apartMb(4) >= 4);

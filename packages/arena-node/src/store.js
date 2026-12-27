@@ -1326,6 +1326,7 @@ export function openStore(path = ':memory:') {
       expiry_ms   INTEGER NOT NULL,
       signed_ms   INTEGER NOT NULL,
       issued_ms   INTEGER NOT NULL DEFAULT 0,   -- the ticket's signed issue time (spec ruling #5226 comment 15743, kanban #5247)
+      player_sig  BLOB,                         -- the player's signature over the ticket id, told on with it (kanban #6149)
       PRIMARY KEY (hoster, id)
     );
     CREATE INDEX IF NOT EXISTS pocket_tickets_open ON pocket_tickets (hoster, expiry_ms);   -- named apart from the v40 table's index (#5152 F1)
@@ -1343,9 +1344,29 @@ export function openStore(path = ':memory:') {
       seats       TEXT NOT NULL,
       heard_ms    INTEGER NOT NULL,
       first_seat  TEXT,                         -- the seat whose gossip opened the row (its running rows are capped, kanban #5247)
+      player_sig  BLOB,                         -- the player's own signature over the ticket id, where a seat told it (kanban #6149)
       PRIMARY KEY (hoster, id)
     );
     CREATE INDEX IF NOT EXISTS pocket_tickets_heard_open ON pocket_tickets_heard (hoster, expiry_ms);
+
+    -- THE ROUNDS OF HEARD TICKETS, kept until a claim of one can no longer be filed (kanban #6149): its round_id column marks a round used
+    -- (transcript-prune.js usedMarkerTables); seat: the census seat whose gossip made the mark (its marks are capped)
+    CREATE TABLE IF NOT EXISTS pocket_rounds (
+      round_id BLOB PRIMARY KEY,
+      until_ms INTEGER NOT NULL,
+      seat     TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS pocket_rounds_until ON pocket_rounds (until_ms);
+    CREATE INDEX IF NOT EXISTS pocket_rounds_by_seat ON pocket_rounds (seat);
+
+    -- A LOCK THIS SEAT VERIFIED ONLY WHEN ANOTHER SEAT OF THE ROUND SHOWED IT (kanban #6149, pocket-locked.js): what its statement of the player's
+    -- locks names from then on. The round's settlement never reads it.
+    CREATE TABLE IF NOT EXISTS pocket_locks_shown (
+      round_id    BLOB NOT NULL,
+      player      BLOB NOT NULL,
+      amount_msat TEXT NOT NULL,
+      PRIMARY KEY (round_id, player)
+    );
 
     -- THE LAST PAGE FILE THIS NODE SIGNED (kanban #4894, ruling 14786 point 4): a bond withdrawal waits out 30 days after it; one row, written at most once a minute
     CREATE TABLE IF NOT EXISTS served_file_last (
@@ -1849,6 +1870,11 @@ export function openStore(path = ':memory:') {
   // #5227 finding 4): a store from before 42 went live (a devnet of the candidate) gets the two columns; old rows keep 0 / NULL
   if (!db.prepare('PRAGMA table_info(pocket_tickets)').all().some((c) => c.name === 'issued_ms')) db.exec('ALTER TABLE pocket_tickets ADD COLUMN issued_ms INTEGER NOT NULL DEFAULT 0');
   if (!db.prepare('PRAGMA table_info(pocket_tickets_heard)').all().some((c) => c.name === 'first_seat')) db.exec('ALTER TABLE pocket_tickets_heard ADD COLUMN first_seat TEXT');
+  // kanban #6149: the entry door asks both for a ticket of the entry's player in its round (round.js pocketTicketNames)
+  for (const t of ['pocket_tickets', 'pocket_tickets_heard']) {
+    if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'player_sig')) db.exec(`ALTER TABLE ${t} ADD COLUMN player_sig BLOB`);
+    db.exec(`CREATE INDEX IF NOT EXISTS ${t}_of_player ON ${t} (round_id, player)`);
+  }
   db.exec('CREATE INDEX IF NOT EXISTS pocket_tickets_heard_by_seat ON pocket_tickets_heard (first_seat, expiry_ms)');
   // A RELAYED COPY NAMES ITS ROUND AND ENTRY (kanban #1725, #1795, refute of #1532): the relay door bounds what one entry and one round
   // may park there, and keeps a reserve for transcripts a held result names and for slash proofs, so it needs them without reading

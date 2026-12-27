@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE SAME TREE IS NOT TESTED TWICE (operator 12-25): a pull request's run tests the PR merged into its base, and where the merge that is then
-// pushed has that very tree, the push ran every test job a second time. A pull request's run names the tree it tests in an artifact
-// (treeRecord); a push looks among the finished runs of the commit its merge brought in for one that recorded the pushed tree and tested it,
-// and names it: ci.yml then starts no test job. A pull request marked ready (ANY_TREE) stands on the finished run of its head, of any tree.
+// pushed has that very tree, the push ran every test job a second time. A pull request's run that tests every file names its tree in an
+// artifact (treeRecord); one that tests only what its change can reach (tools/pr-tests.mjs) names none. A push looks among the finished runs of
+// the commit its merge brought in for one that recorded the pushed tree and tested it, and names it: ci.yml then starts no test job. A pull request marked ready (ANY_TREE) stands on the finished run of its head, of any tree.
 // Read rights only. Anything it cannot establish, a silent API included, leaves every job to run.
 //
 //     node tools/same-tree.mjs      (ci.yml's tree job, in the checkout: GITHUB_REPOSITORY, GITHUB_TOKEN, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY)

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { buyItem, ownedItems, itemsKeyFor, entryItemsFor, entryUnlocks, shopOf, itemUnlocksOf } from '../src/item-buy.js';
+import { PAID_PURCHASE_PREFIX } from '../src/paid-records.js';
 import { entryItemDigest, encodeEntryContract, decodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
 import { decodePurchase, purchaseStands, purchaseId } from '../../arena-protocol/src/purchase.js';
@@ -102,6 +103,52 @@ test('#3081 refused by the guardians: not paid, the kept record dropped, the nex
   const again = await buyItem({ drawnOf: DRAWN, ...base, itemId: 'large-truck', wallet: walletPaying() });
   assert.equal(again.ok, true, again.why); assert.equal(posted.length, 1);
 });
+
+// TWO GAMES OF ONE NAME (kanban #4234, #7696): another developer's game may carry this game's name and sell an item of the same id. A purchase kept from
+// it - paid, no seat keeps the record - and naming its developer is not taken for this game's item
+const COPYCAT = { ...MANIFEST, gameDevPubkey: b32(0xee) };
+const OLD_KEY = `${PAID_PURCHASE_PREFIX}nextblock.large-truck.${toHex(player.pubkey).slice(0, 16)}`;   // as records were kept before #4234
+function shopper() {
+  const kept = new Map(), storage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k), key: (i) => [...kept.keys()][i] ?? null, get length() { return kept.size; } };
+  const paying = walletPaying(), paid = [];
+  const wallet = { ...paying, paySubmit: async (json, tag) => { paid.push(tag); return JSON.stringify({ ...JSON.parse(await paying.paySubmit(json, tag)), txid: toHex(b32(0x90 + paid.length)) }); } };
+  const buy = async (manifest, keep) => {
+    const { fetch, posted } = seatsWith({ keep });
+    const r = await buyItem({ drawnOf: DRAWN, manifest, itemId: 'large-truck', networkSet: NET, gameSet: NET, wallet, federationId: 'fe'.repeat(32),
+      player, seats: ['https://s1', 'https://s2'], fetch, verify, nowMs: () => NOW, bondedKeys: NODE_KEYS.map(toHex), storage });
+    return { r, handed: posted.map((x) => decodePurchase(fromHex(x.purchase))).map((d) => [toHex(d.gameDevPubkey), toHex(d.txid)]) };
+  };
+  // the one kept record, moved to the key of before #4234 and naming `dev`, or none
+  const underOldKey = (dev) => { const [[k, v]] = kept; const { gameDevPubkey, ...rec } = JSON.parse(v); kept.delete(k); kept.set(OLD_KEY, JSON.stringify(dev ? { ...rec, gameDevPubkey: dev } : rec)); };
+  return { kept, paid, buy, underOldKey };
+}
+const REAL = toHex(MANIFEST.gameDevPubkey), OTHER = toHex(COPYCAT.gameDevPubkey), tx = (n) => toHex(b32(0x90 + n));
+
+for (const old of [false, true]) {
+  test(`#7696 a purchase kept from another developer's game of the same name${old ? ', under the old key,' : ''} is not taken for this game's: the item is paid and its record names this game's developer`, async () => {
+    const { kept, paid, buy, underOldKey } = shopper();
+    const copy = await buy(COPYCAT, 409);
+    assert.deepEqual([copy.r.ok, copy.r.paid, paid.length, kept.size], [false, true, 1, 1], 'the copycat\'s item is paid and its record kept here');
+    if (old) underOldKey(OTHER);
+    const real = await buy(MANIFEST, 200);
+    assert.equal(real.r.ok, true, real.r.why);
+    assert.equal(real.r.earlier, undefined, 'a purchase of its own, not an earlier one');
+    assert.equal(paid.length, 2, 'this game\'s item is paid, once');
+    assert.deepEqual(real.handed, [[REAL, tx(2)], [REAL, tx(2)]]);
+    assert.equal(kept.size, 1, 'the copycat\'s record is still kept');
+  });
+}
+
+for (const dev of [null, REAL]) {
+  test(`#7696 a purchase of this game kept under the old key, naming ${dev ? 'this' : 'no'} developer, goes on: handed again, nothing paid again`, async () => {
+    const { kept, paid, buy, underOldKey } = shopper();
+    assert.equal((await buy(MANIFEST, 409)).r.paid, true);
+    underOldKey(dev);
+    const { r, handed } = await buy(MANIFEST, 200);
+    assert.deepEqual([r.ok, r.earlier, paid.length, kept.size], [true, true, 1, 0]);
+    assert.deepEqual(handed, [[REAL, tx(1)], [REAL, tx(1)]]);
+  });
+}
 
 // THE ITEMS IN A RUN: one items key in every round, its proof per entry, the shop of a game, the unlocks a run starts with
 const CURVE = { pointX: (sk) => schnorr.getPublicKey(sk), signSchnorr: (m, sk) => schnorr.sign(m, sk) };

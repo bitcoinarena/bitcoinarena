@@ -7,7 +7,7 @@
 // freshness tests; the release's test-checks job (which the build needs) runs the guard, the licence check and bundle-fresh before anything is built; core.yml is retired.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -16,10 +16,6 @@ import { PERF_GUARDS } from '../../arena-node/test/perf-guards.mjs';
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const wf = (f) => readFileSync(join(repo, '.github/workflows', f), 'utf8');
 const code = (t) => t.split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n');
-
-test('the dead core.yml (packages/core, packages/protocol, branch master) is retired', () => {
-  assert.ok(!existsSync(join(repo, '.github/workflows/core.yml')));
-});
 
 test('ci.yml runs on pushes to the release branches and on pull requests', () => {
   const t = code(wf('ci.yml'));
@@ -50,7 +46,8 @@ test('ci.yml runs npm test in every package that has one, arena-node in shards t
   const shards = /shard:\s*\[([0-9, ]+)\]/.exec(t)[1].split(',').map((s) => Number(s.trim()));
   const total = Number(/SHARDS:\s*(\d+)/.exec(t)[1]);
   assert.deepEqual(shards, Array.from({ length: total }, (_, i) => i), 'every shard of arena-node runs');
-  assert.match(t, /npm test/);
+  // tools/pr-tests.mjs answers `npm test` for a run of every file
+  assert.match(t, /command=\$\(node \.\.\/\.\.\/tools\/pr-tests\.mjs suite "\$PKG"\)\n(.*\n)? *sh -c "\$command"\n/);
 });
 
 test('ci.yml and the release\'s test-checks job run the money guard, the licence check and the client bundle freshness test', () => {
@@ -70,7 +67,7 @@ test('ci.yml runs every arena-node test file exactly once: the shards skip the s
     const end = rest.slice(1).search(/\n  [a-z][\w-]*:\n/); return end < 0 ? rest : rest.slice(0, end + 1); };
   const select = (name) => { const m = /^\s*(files=\$\(.*\))\s*$/m.exec(job(name)); assert.ok(m, `the ${name} job picks its files with one files=$(...) line`); return m[1]; };
   const dir = join(repo, 'packages/arena-node');
-  const run = (line, env = {}) => execFileSync('bash', ['-ec', `${line}\nprintf '%s\\n' $files`], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } })
+  const run = (line, env = {}) => execFileSync('bash', ['-ec', `${line}\nprintf '%s\\n' $files`], { cwd: dir, encoding: 'utf8', env: { ...process.env, PR_TESTS: 'all', ...env } })
     .split('\n').filter(Boolean);
   const total = Number(/SHARDS:\s*(\d+)/.exec(t)[1]);
   const shards = Array.from({ length: total }, (_, k) => run(select('node'), { SHARD: String(k), SHARDS: String(total) }));

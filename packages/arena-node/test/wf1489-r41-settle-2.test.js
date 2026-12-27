@@ -22,7 +22,8 @@ test('r41-settle-2: a slash claim whose payTo is no standard output script is re
   const PROOF = 'ab'.repeat(32);
   const keyOf = (i) => Uint8Array.from(Buffer.alloc(32, 70 + i));
   const tickets = new Map();
-  const ticketOf = (i) => { const t = { id: `t${i}`, hoster: BAD, round: 'cd'.repeat(32), player: hex(schnorr.getPublicKey(keyOf(i))), amountMsat: 1_000_000n, issuedMs: T0 - 7200e3, expiryMs: T0 + 3600e3 /* protocol 42: a ticket signs its issue time */ }; tickets.set(t.id, t); return { id: t.id }; };
+  const idOf = (i) => String(i).padStart(64, '0');
+  const ticketOf = (i) => { const t = { id: idOf(i), hoster: BAD, round: 'cd'.repeat(32), player: hex(schnorr.getPublicKey(keyOf(i))), amountMsat: 1_000_000n, issuedMs: T0 - 7200e3, expiryMs: T0 + 3600e3 /* protocol 42: a ticket signs its issue time */ }; tickets.set(t.id, t); return { id: t.id }; };
   const s = await joinedWithLock({ servedFileGiven: { peers: () => [],
     slashOf: (p) => (p === PROOF ? { id: PROOF, node: BAD, offenceMs: T0 - 3600e3, slashMs: T0, confirmedMs: T0, escrowMsat: 5_000_000n } : null),
     ticketStands: (json) => tickets.get(json.id) || null } });

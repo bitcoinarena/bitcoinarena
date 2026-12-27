@@ -3,7 +3,7 @@
 // kanban #6086, #6087 (found with the TLA+ model): the page said "not placed" when the federation had not answered after 60 s and sent no cancel - the lock taken a
 // moment later, the first order traded beside the player's second one. And it said "placed" at the first seat that took the entry, before any lock. The page's own
 // confirmation and order acts over seven stand-in seats and a stand-in join.
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -31,6 +31,8 @@ function page() {
   w.asks = () => { const x = PAGE.indexOf("window.addEventListener('beforeunload', (e) => {"), f = new Function('window', `let h; window.addEventListener = (t, g) => { h = g; }; ${PAGE.slice(x, PAGE.indexOf('\n    });', x) + 8)} let asked = false; h({ preventDefault() { asked = true; } }); return asked;`); return f(w); };
   return w;
 }
+// every test has its own page and spends its time waiting for it: side by side
+describe('an order that is not placed', { concurrency: 8 }, () => {
 test('#6086 an order said to be not placed is cancelled at every seat of the round, signed with its own key', async () => {
   const w = page(); w.end = 'refused'; const got = await w.order();
   assert.equal(got.ok, false); assert.match(got.why, /did not decide on it/); await sleep(300);
@@ -149,4 +151,5 @@ test('#6086 an order in no honest book, one or two seats invent a row: held for 
     w.book = () => ({ positions: [{ entry: E1, shares: [165000, 0], cancelled: true }] });   // it had traded all the same: every honest book shows it only now
     await sleep(14000 - (Date.now() - t0)); assert.equal(w.told.length, 1, `${n}: he was not told`); assert.match(w.told[0], /did go in/);
   }));
+});
 });

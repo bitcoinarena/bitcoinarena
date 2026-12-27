@@ -21,7 +21,7 @@ import { encodeRoundContract, roundId, encodeEntryContract, entryId } from '../.
 import { dealHandout, encodeHandout, handoutId } from '../../arena-protocol/src/handout.js';
 import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
 import { encodeInputBatch, signedBatchOf, batchId } from '../../arena-protocol/src/batch.js';
-import { encodeCheckpoint, checkpointId, joinSigned, NO_PREVIOUS } from '../../arena-protocol/src/checkpoint.js';
+import { encodeCheckpoint, decodeCheckpoint, checkpointId, joinSigned, splitSigned, NO_PREVIOUS } from '../../arena-protocol/src/checkpoint.js';
 import { seedWordForEntry } from '../../arena-protocol/src/seed.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { netStakeMsat } from '../../arena-protocol/src/payout.js';
@@ -273,6 +273,19 @@ export async function voidAtZeroToThree(w, run) {
   for (const i of [0, 1, 2, 3]) for (const m of [...run.first, ...run.past]) await say(w.signerNodes[i].port, m);
   for (let t = Date.now(); Date.now() - t < 10000 && [0, 1, 2, 3].some((i) => !w.signerNodes[i].round.entryVoid(run.eid)); await wait(200));
   return [0, 1, 2, 3].filter((i) => w.signerNodes[i].round.entryVoid(run.eid)).length;
+}
+
+/**
+ * Signer node `from` hands signer node `to` the first mark with its Void and every receipt, the message forwardFirstMark sends. A signer node sends
+ * it once, when it records the Void: one that comes back a moment later misses it, and a case that needs it there cannot hang on that moment.
+ */
+export async function handVoid(w, run, from, to) {
+  const { round } = w.signerNodes[from], mark = round.firstMarkHeld(w.rid, run.eid), v = round.entryVoid(run.eid);
+  const c = decodeCheckpoint(splitSigned(mark).body), id = checkpointId(c), { batches, signatures } = round.batchesThroughSigned(w.rid, run.eid, c.inputChainHash);
+  const r = await fetch(`http://127.0.0.1:${w.signerNodes[to].port}/first-mark`, { method: 'POST', body: JSON.stringify({ mark: toHex(mark), batches: batches.map((b) => toHex(b)),
+    signatures: signatures.map((s) => (s ? toHex(s) : null)), receipt: toHex(round.ownReceipt(id)), receipts: round.receiptsOfMark(id).map((x) => toHex(x)), ask: null,
+    entryVoid: { kind: v.evidenceKind, evidence: v.evidence ? toHex(v.evidence) : null } }) });
+  return r.json();
 }
 
 /**

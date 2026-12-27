@@ -15,7 +15,7 @@ export const DECIDE = Object.freeze({ name: 'rps', decide(moves) {
   const out = {}; for (const m of moves) out[m.key] = 'DRAW'; return out;
 } });`;
   const manifest = { resultType: RESULT_TYPE.HEAD_TO_HEAD, moveCount: 3, players: 2 };
-  const r = trialRun(src, manifest);
+  const r = trialRun(src, manifest, { ms: 10000 });   // about memory: a busy machine's time is not what it asks
   console.log(JSON.stringify(r));
   assert.equal(r.ok, true, `an honest adapter was refused: ${r.why}`);
 });

@@ -19,6 +19,7 @@ const { readFileSync } = await import('node:fs');
 const HTML = readFileSync(PAGE, 'utf8');
 const cut = (from, end) => { const a = HTML.indexOf(from); assert.ok(a > 0, from); const b = HTML.indexOf(end, a); assert.ok(b > a, end); return HTML.slice(a, b + end.length); };
 const STORAGE_SLICE = cut(STORE, STORE_END);
+const POCKET_SLICE = cut('    const pocketKept = ', 'made) : proof);');
 const JOIN_SLICE = cut('      const hiding = hiddenFor(named.roundIdHex);',
   "        window.ARENA_HIDDEN = { round: named.roundIdHex, entryIdHex: sent.entryId, move: hidden.move };\n        return;\n      }");
 
@@ -48,7 +49,7 @@ test('an entry the seats hold has its move and salt in sessionStorage before the
   };
   const storage = pageFunction(PAGE, ['window'], [STORAGE_SLICE], 'return { readHidden, rememberHidden };')(window);
   const body = pageFunction(PAGE, ['window', 'ARENACLIENT', 'named', 'hiddenFor', 'random', 'crypto', 'seed', 'player', 'stake', 'claimKey', 'stakeLock',
-    'donation', 'pageFrontendPk', 'roundWithId', 'performance', 'pressAt', 'rememberHidden'], [JOIN_SLICE], '})();', 'return (async () => {');
+    'donation', 'pageFrontendPk', 'roundWithId', 'performance', 'pressAt', 'rememberHidden'], [POCKET_SLICE, JOIN_SLICE], '})();', 'return (async () => {');
   const random = (n) => new Uint8Array(n).fill(3);
   const noEd25519 = { subtle: { generateKey: async () => { throw new Error('no Ed25519 here'); } } };
   body(window, ARENACLIENT, named, () => ({ round: R, move: 1 }), random, noEd25519, new Uint8Array(32), { pubkey: new Uint8Array(32), order: 0 }, null, null,

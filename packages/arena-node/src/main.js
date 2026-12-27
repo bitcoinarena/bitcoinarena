@@ -43,7 +43,7 @@ import { TESTNET4_DONATION_SET_KEYS } from '../../arena-protocol/src/testnet4-do
 import { openStore } from './store.js';
 import { tipHeaderView } from './tip-view.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
-import { bitcoindRpc, chainSources, blocksOver, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
+import { bitcoindRpc, chainSources, blocksOver, sharedBlocksOver, blocksReadOn, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
 import { openArenaIndex, syncArenaIndex, indexServesCensus, displayHash } from './arena-index.js';
 import { spentHoldsOf, startedIn, startsAmong } from './slash-starts.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
@@ -183,6 +183,7 @@ for (const at of (process.env.ARENA_APPS || '').split(',').map((x) => x.trim()).
 // AND THE GAMES ITS OWNER INSTALLED FROM OTHER SEATS (plugin-package.js): each package checked again -
 // manifest, donation set, every file's hash, the scan - before it is loaded; a refused one is said and left out
 const pluginsDir = process.env.ARENA_PLUGINS_DIR || `${path}.plugins`;
+let lateInstalled = [];
 {
   const { loadInstalled } = await import('./plugin-package.js');
   const { verifyEd25519 } = await import('./ed25519.js');
@@ -194,6 +195,7 @@ const pluginsDir = process.env.ARENA_PLUGINS_DIR || `${path}.plugins`;
     for (const [id, why] of r.why) console.log(`[games] ${id.slice(0, 16)} stays loaded: ${why}`); return r.idle; };
   const got = await loadInstalled(pluginsDir, { verify: verifyEd25519, keepUnloaded });
   for (const r of got.refused) console.error(`[games] installed game refused: ${r.dir}: ${r.why}`);
+  lateInstalled = got.refused.filter((r) => r.late);   // kanban #7586
   if (got.unloaded.length) console.log(`[games] ${got.unloaded.length} superseded version(s) kept, unloaded until needed: ${got.unloaded.map((x) => x.slice(0, 16)).join(', ')}`);
   for (const g of got.registrations) if (!apps.some((x) => Buffer.from(x.gameId).equals(Buffer.from(g.gameId)))) apps.push(g);
 }
@@ -236,7 +238,7 @@ const syncOption = (() => {
     return { oprf: oprfKeyPair({ seed: new Uint8Array(Buffer.from(seed, 'hex')) }), limits: { createsPerAddressDay: syncCreatesPerDay(process.env.ARENA_SYNC_CREATES_PER_DAY, process.env.ARENA_DONATION_NETWORK) } };
   } catch (e) { console.error(`[sync] no sync service: ${e.message}`); return null; }
 })();
-const options = { port, host, publicEndpoint: process.env[`ARENA_WSS_${port}`] || null, sync: syncOption, funded: fundingFromEnv(process.env), plugins: apps, owner: ownerFiles, operator: operatorFiles, pluginsDir, ...(fed.given ? { stakeLocks: fed.stakeLocks } : {}) };
+const options = { port, host, publicEndpoint: process.env[`ARENA_WSS_${port}`] || null, sync: syncOption, funded: fundingFromEnv(process.env), plugins: apps, owner: ownerFiles, operator: operatorFiles, pluginsDir, lateInstalled, ...(fed.given ? { stakeLocks: fed.stakeLocks } : {}) };
 if (ln.given) options.lightning = ln.lightning;
 // HOSTING STANDING (§25B.6, protocol 41, kanban #3982): the seat's hosting book (server.js opens it on this node's store) answers whether a hosting
 // root stands; every census of a round of 41 this process derives - the roster's and the duty poster's - asks it through this holder. Until the
@@ -470,7 +472,7 @@ if (url) {
         } catch (e) { console.error(`[index] census ${censusHeight} reads whole blocks: ${e.message}`); }
       }
     }
-    return blocksOver(call, from, to, { cache: blocksKept });
+    return sharedBlocksOver(call, from, to, { cache: blocksKept });
   };
   // THE TRANSACTIONS OF A SLASH START'S SHAPE IN THE BLOCKS `from`..`to` (kanban #6134, slash-starts.js): a seat lists the starts it missed off its own chain, so no peer names one to it.
   // Out of the index where it serves a census of those heights and holds them under bitcoind's own block at `to`: it keeps every spend of a bond, so this is one query. Else out of whole
@@ -834,12 +836,10 @@ if (url) {
             // past the census lookback; ten rounds re-reading theirs on the 10 s clock finished minutes after their entry
             // closed, measured). A first new block that does not link to the held tip - a reorganised chain - reads the
             // whole view again.
-            const end = had.firstHeight + had.blocks.length - 1;
             const to = Math.min(tip, Math.max(contract.censusHeight, seen.height + contract.censusConfirmations - 1));
-            const more = to > end ? await blocksOver(call, end + 1, to, { cache: blocksKept }) : { blocks: [] };
-            const links = !more.blocks.length || toHexMain(more.blocks[0].header.subarray(4, 36)) === toHexMain(blockHashOf(had.blocks[had.blocks.length - 1].header));
-            if (!links) { views.set(key, await viewOf(contract)); return; }
-            const view = { ...had, blocks: [...had.blocks, ...more.blocks] };
+            const blocks = await blocksReadOn(call, had, to, { cache: blocksKept });
+            if (!blocks) { views.set(key, await viewOf(contract)); return; }
+            const view = { ...had, blocks };
             Object.defineProperty(view, 'shortOfBeacon', { value: tip < contract.censusHeight, enumerable: false });
             Object.defineProperty(view, 'readAtMs', { value: Date.now(), enumerable: false, writable: true });
             Object.defineProperty(view, 'tipAtRead', { value: tip, enumerable: false });

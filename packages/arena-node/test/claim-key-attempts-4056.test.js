@@ -21,7 +21,7 @@ import {
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { FIELD } from '../../arena-protocol/src/shares.js';
-import { claimKeyAttestationId, claimKeyIsAttested, claimKeyEquivocation, encodeClaimKeyAttestation } from '../../arena-protocol/src/claim-key.js';
+import { claimKeyAttestationId, claimKeyIsAttested } from '../../arena-protocol/src/claim-key.js';
 
 const curve = { ...feldmanGroup, tweakPoint };
 const rand = (n) => new Uint8Array(randomBytes(n));
@@ -376,18 +376,6 @@ test('equivocation proofs: SIGN after ABANDON of one attempt, two proposals of o
   assert.match(attemptEquivocation(a0, other, ctx).why, /two seats/);
   const forged = { ...s0, sig: Uint8Array.from(s0.sig) }; forged.sig[0] ^= 1;
   assert.match(attemptEquivocation(a0, forged, ctx).why, /does not verify/);
-});
-
-test('ruling 6: two claim keys attested for one round by one seat are no longer an equivocation proof', () => {
-  const sk = rand(32); const rid = rand(32);
-  const signed = (claimPk) => {
-    const a = { roundId: rid, claimPk, signerNodePubkey: schnorr.getPublicKey(sk) };
-    const body = encodeClaimKeyAttestation(a);
-    const out = new Uint8Array(body.length + 64); out.set(body, 0); out.set(schnorr.sign(claimKeyAttestationId(a), sk), body.length);
-    return out;
-  };
-  const said = claimKeyEquivocation(signed(Uint8Array.from([0x02, ...rand(32)])), signed(Uint8Array.from([0x02, ...rand(32)])), { verify });
-  assert.equal(said.ok, false); assert.equal(said.doubleSigned, true); assert.equal(said.proof, false);
 });
 
 test('a key run that starts after its deadline (a table key asked for late): attempt 0 waits for every dealing, then forms at once', async () => {

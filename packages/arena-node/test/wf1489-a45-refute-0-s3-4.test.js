@@ -3,9 +3,8 @@
 // kanban #2386, #2389 (wf1489-a45-refute-0-s3-4): THE FORFEIT'S COPY of the two holes WinningsSend closed in #2308 / #2322 and the settlement in
 // #2386 - forfeit.js kept one shared cap of PAIRS_PER_FORFEIT pairs per forfeit (a door commit refused with 503 once full of pairs younger than
 // holdMs) and spent a pair on the first list that carried its commitment, with /forfeit-commit and /forfeit-share open to anyone. So a stranger
-// refilling each seat's cap kept every peer's commit refused, and one committee seat handed the asker's list re-posted it with its own commitment
-// swapped: the honest seats signed that list and refused the asker's. Either way a qualifier's refund (an ENTRY_VOID lock, a cancelled order's
-// locks) never formed. Seven real Forfeit instances with a real 5-of-7 FROST key, each seat a node key of the round's contract.
+// refilling each seat's cap kept every peer's commit refused, and a qualifier's refund (an ENTRY_VOID lock, a cancelled order's locks) never
+// formed. The second hole, a seat that re-posts the list with its own commitment swapped, is tested in sup-2408-forfeit-share-front-run. Seven real Forfeit instances with a real 5-of-7 FROST key, each seat a node key of the round's contract.
 import { moneyWriters } from './money-store-stub.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,7 +16,7 @@ import * as curve from '../src/curve.js';
 import { evenGroupSecret } from '../../arena-protocol/src/frost-bip340.js';
 import { trustedDealerSplit } from '../../arena-protocol/src/frost.js';
 import { sha256, toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { SEND_PLAN_ASK_HEADER, PLAN_ASK, sendPlanAskHeaders } from '../src/send-plan-ask.js';
+import { SEND_PLAN_ASK_HEADER } from '../src/send-plan-ask.js';
 
 // EACH SEAT'S NODE KEY, a seat of the round's contract: the asker signs its commit and share asks with it, as server.js hands the header on
 const NODE_KEYS = [0, 1, 2, 3, 4, 5, 6].map((k) => { const secret = sha256(Uint8Array.from([0x60, k])); return { secret, pubkey: schnorr.getPublicKey(secret) }; });
@@ -34,10 +33,6 @@ const GRACE_MS = 100;
 
 const base = (k) => `http://seat${k}`;
 const seatOf = (u) => Number(new URL(u).hostname.slice(4));
-// A FETCH TO A PROCESS THAT TOOK THE CONNECTION AND STOPPED: it never answers, and only the caller's signal ends it, as with fetch
-const hang = (o) => new Promise((_, reject) => {
-  if (o && o.signal) o.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-});
 
 function stubRound(k) {
   const kept = new Map();
@@ -108,8 +103,6 @@ async function within(p, ms) {
   return { ...out, ms: Date.now() - t0 };
 }
 
-
-
 test('wf1489-a45-refute-0-s3-4: a stranger filling every seat\'s /forfeit-commit cap does not keep the forfeit from forming', async () => {
   const w = seven({ seed: 0x77 });
   let drawn = 0;
@@ -117,44 +110,6 @@ test('wf1489-a45-refute-0-s3-4: a stranger filling every seat\'s /forfeit-commit
   const got = await within(w.seats[0].forfeit(RID, ENTRY), 8000);
   console.log(`  FACTS: stranger drew ${drawn} pairs; forfeit: ${got.stuck ? 'still waiting' : got.value.ok ? 'made' : got.value.why}`);
   assert.ok(!got.stuck && verifies(got.value), `a stranger's /forfeit-commit flood kept the forfeit unsigned: ${got.stuck ? 'stuck' : got.value.why}`);
-});
-
-const LAG_MS = 150;   // the asker is farther from the honest seats than the bad seat is
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const BAD = 6;
-
-test('wf1489-a45-refute-0-s3-4: one seat re-posting the asker\'s forfeit list with its own commitment swapped spends no honest pair', async () => {
-  let w;
-  let forged = 0;
-  const q = `round=${toHex(RID)}&entry=${toHex(ENTRY)}`;
-  w = seven({ seed: 0x78, misbehave: (to, path, o) => {
-    if (path !== '/forfeit-share') return undefined;
-    const body = new Uint8Array(o.body);
-    const header = headerOf(o);
-    if (to !== BAD) return (async () => { await sleep(LAG_MS); return serve(w.seats[to], new URL(`${base(to)}/forfeit-share?${q}`), body, header); })();
-    return (async () => {
-      const list = decodeCommitments(body);
-      const id = String(DEAL.shares[BAD].id);
-      const fake = list.map((c) => (String(c.id) === id ? { id: c.id, hiding: curve.pointFromScalar(BigInt(2000 + forged * 2 + 1)), binding: curve.pointFromScalar(BigInt(2000 + forged * 2 + 2)) } : c));
-      const forgedBody = encodeCommitments(fake);
-      // signed with the bad seat's own node key, a seat of the round
-      const signed = PLAN_ASK.FORFEIT_SHARE ? sendPlanAskHeaders({ identity: { secret: NODE_KEYS[BAD].secret }, pubkey: NODE_KEYS[BAD].pubkey },
-          { kind: PLAN_ASK.FORFEIT_SHARE, roundId: RID, lateEntryId: ENTRY, body: forgedBody })[SEND_PLAN_ASK_HEADER] : null;   // a build with no such kind: unsigned
-      const r = await Promise.all([0, 1, 2, 3, 4, 5].map((k) => serve(w.seats[k], new URL(`${base(k)}/forfeit-share?${q}`), forgedBody, signed)));
-      forged += r.filter((x) => x.ok).length;
-      return serve(w.seats[BAD], new URL(`${base(BAD)}/forfeit-share?${q}`), body, header);   // and to the asker it answers as an honest seat
-    })();
-  } });
-  const passes = [];
-  let got = null;
-  for (let i = 0; i < 4; i++) {
-    got = await within(w.seats[i % 2].forfeit(RID, ENTRY), 8000);
-    passes.push(got.stuck ? 'still waiting' : got.value.ok ? 'made' : String(got.value.why).slice(0, 100));
-    if (!got.stuck && got.value.ok) break;
-  }
-  console.log(`  FACTS: the bad seat spent ${forged} honest pairs on its lists; passes: ${passes.join(' | ')}`);
-  assert.equal(forged, 0, 'a seat\'s list spent pairs another asker drew');
-  assert.ok(!got.stuck && verifies(got.value), `one seat kept the forfeit unsigned: ${passes.join(' | ')}`);
 });
 
 test('wf1489-a45-refute-0-s3-4 honest: unsigned asks (a seat on an older build) still form the forfeit', async () => {

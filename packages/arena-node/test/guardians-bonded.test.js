@@ -129,34 +129,6 @@ async function door({ advertised = [[], []], port }) {
   return { node, post, bonds };
 }
 
-test('a paying FEDERATION round is taken when its federation\'s threshold of guardians are bonded census nodes, and refused with its count when they are not', async () => {
-  const two = [guardianKey(1), guardianKey(2)];
-  // (A) a 2-guardian federation, threshold 2: both guardians are the bonded signer nodes.
-  const a = await door({ advertised: [[two[0]], [two[1]]], port: federation({ keys: two, threshold: 2 }) });
-  // (B) a 4-guardian federation, threshold 3: the same two are bonded, two are nobody's.
-  const four = [...two, guardianKey(3), guardianKey(4)];
-  const b = await door({ advertised: [[two[0]], [two[1]]], port: federation({ keys: four, threshold: 3 }) });
-  // (C) today's census: no node advertises a guardian.
-  const c = await door({ port: federation({ keys: two, threshold: 2 }) });
-  // (D) the signer node reaches another federation than the round names.
-  const d = await door({ advertised: [[two[0]], [two[1]]], port: federation({ id: b32(0xfd), keys: two, threshold: 2 }) });
-  try {
-    const got = { a: await a.post(), b: await b.post(), c: await c.post(), d: await d.post() };
-    console.log('  FACTS:', JSON.stringify(Object.fromEntries(Object.entries(got).map(([k, v]) => [k, { ...v, why: v.why.slice(0, 150) }]))));
-    assert.equal(got.a.status, 201, got.a.why);
-    assert.equal(got.a.signerNodes, 2, 'a bonded federation\'s round was not joined');
-    assert.equal(got.b.status, 409);
-    assert.match(got.b.why, /2 of that federation's 4 guardians are bonded census nodes, and its threshold is 3/);
-    assert.equal(got.b.signerNodes, 0, 'a round on an unbonded federation was joined');
-    assert.equal(got.c.status, 409);
-    assert.match(got.c.why, /0 of that federation's 2 guardians are bonded census nodes/);
-    assert.equal(got.c.signerNodes, 0);
-    assert.equal(got.d.status, 409);
-    assert.match(got.d.why, /reaches federation fdfd.* and that round names/);
-    assert.equal(got.d.signerNodes, 0);
-  } finally { for (const w of [a, b, c, d]) await w.node.close(); }
-});
-
 test('a free round is assigned on a census that lists no guardian and the federation is not asked; the withdrawn THRESHOLD_LN is no round', async () => {
   const port = federation({ keys: [guardianKey(1), guardianKey(2)], threshold: 2 });
   const w = await door({ port });

@@ -19,7 +19,7 @@ import { dutyDrawOrder, dutyMarkerOutput, backupMarkerOutput, dayStartMs, itemTa
 import { serializeUnsigned } from '../src/fund-at-rate.js';
 import { createDayDuty, createGridBase } from '../src/duty-day.js';
 import { walletVerdict, dutySetting, planFederations, posterOf, dayTemplate, DUTY_TEMPLATE, RPS_TICKS, esploraSender } from '../src/duty-poster.js';
-import { catalogOf } from '../src/duty-guard.js';
+import { catalogOf, dayGrid, drawCount, GRID } from '../src/duty-guard.js';
 import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
 setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
@@ -52,13 +52,13 @@ const header = (timeS, n) => { const h = new Uint8Array(80); h[0] = n & 0xff; h[
  */
 function world({ nowMs = T0 + 10 * MIN, local = [ORDER[0]], inBlocks = [], mempool = [], wallet = {}, blockHash = {}, seats = ['http://s1'], seatRounds = null,
   canPay = async () => ({ ok: true }), role = 'primary', postedPrimary = async () => false, game = 'nextblock', view = null, dir = null,
-  census = async () => ENTRIES, mempoolFails = false, hexes = {},
+  census = async () => ENTRIES, mempoolFails = false, hexes = {}, blockMs = 10 * MIN,
   // WHO A MARKER'S SERIES IS FROM (kanban #1168: only a posting by a node of the day's duty order counts): every series here is held, its
   // creator the census key its first byte names
   creatorOf = async (id) => toHex(KEYS[parseInt(String(id).slice(0, 2), 16) % KEYS.length]) } = {}) {
   const firstHeight = 1000;
   const blocks = [];
-  for (let t = T0 - 40 * H, i = 0; t <= nowMs; t += 10 * MIN, i++) blocks.push({ header: header(Math.floor(t / 1000), i), transactions: [], t });
+  for (let t = T0 - 40 * H, i = 0; t <= nowMs; t += blockMs, i++) blocks.push({ header: header(Math.floor(t / 1000), i), transactions: [], t });
   for (const { atMs, raw } of inBlocks) { const b = blocks.find((x) => x.t >= atMs); b.transactions.push(raw); }
   const tip = firstHeight + blocks.length - 1;
   const pool = new Map(mempool.map((x) => [x.txid, x.raw]));
@@ -596,4 +596,359 @@ test('kanban #3970: a template day posts every stake as its own table, the shape
   assert.equal(got.length, 1);
   assert.equal(toHex(got[0].extraOutputs[0].script.subarray(10, 14)), tagOf('t-stacker-cdcdcdcdcdcdcdcd-day'));
   assert.throws(() => createDayDuty({ ...b.opts, template: false }), /no day duty/);
+});
+
+// KANBAN #7678 (live 2026-12-25 23:58:47Z): the 12-26 day had a confirmed grid of version 16, drawn on 5 of 5 seats; 17 got listed during the day, the
+// duty asked the seats only about 17, read "drawn on 0 of 0 seats" as "no seat lists its first rounds" and posted an emergency grid of 17 beside it.
+// The grid base is the real one (createGridBase) over a census that lists `listed`.
+const V15 = '15'.repeat(32), V16 = '16'.repeat(32), V17 = '17'.repeat(32), S16 = 0x61, S17 = 0x62;
+const NEXT = dayStartMs(DAY + 1), FIVE = [1, 2, 3, 4, 5].map((n) => `http://s${n}`);
+const markerTx = (item, seriesByte) => txOf([dutyMarkerOutput(DAY, item), seriesPublicationOutput(new Uint8Array(32).fill(seriesByte))]);
+const drawnRow = (id, ms) => ({ game: { id }, startTime: new Date(ms).toISOString(), committee: { drawn: { game: ['k'], settlement: ['k'] } } });
+const unreadRow = (id, ms) => ({ game: { id }, startTime: new Date(ms).toISOString(), committee: { drawn: false, why: 'this node has no chain view for that round, so it cannot say who is bonded' } });
+const comingRows = (id, nowMs, rowOf = drawnRow) => [1, 2, 3].map((i) => Math.max(NEXT, nowMs) + i * 90000).filter((ms) => ms < NEXT + 24 * H && ms - nowMs <= 3 * H).map((ms) => rowOf(id, ms));
+function versionWorld({ nowMs, grids = [[markerTx('nextblock-day', S16), T0 + 20 * MIN]], rounds = () => [], listed = [V16, V17], held = { [S16]: V16, [S17]: V17 }, dir = null, pin = null, builtin = undefined, local = KEYS, blockMs = 10 * MIN }) {
+  // today's own rounds are drawn, so tomorrow (DAY) is the only day a pass could post for
+  const today = nowMs < NEXT ? [drawnRow(V17, nowMs + 60000)] : [];
+  // every key is this node's unless a test says otherwise: rank 0 on both days, so no rank's wait hides a grid that is due
+  const w = world({ nowMs, dir, local, blockMs, seats: FIVE, inBlocks: grids.map(([tx, atMs]) => ({ raw: tx.raw, atMs })),
+    seatRounds: (url) => { const own = rounds(FIVE.findIndex((s) => url.startsWith(s))); if (own === null) throw new Error('fetch failed'); return { rounds: [...today, ...own] }; } });
+  const manifests = [[V15, 15], [V16, 16], [V17, 17]].map(([id, version]) => ({ id, m: { gameName: 'nextblock', version, gameDevPubkey: fromHex(DEV), requiredProtocolVersion: 2, cores: [{ hash: 'cc'.repeat(32), configs: [] }] } }));
+  const said = [], hdr = header(1793000000, 7), hash = toHex(Uint8Array.from(blockHashOf(hdr)).reverse());
+  const gb = createGridBase({ chainCall: async (m) => (m === 'getblockcount' ? w.tip : hash), contractAt: () => ({ networkId: NETWORK_ID_TESTNET4 }),
+    censusEntriesAt: async () => listed && [1, 2, 3].map((n) => ({ roles: ['game', 'verify', 'settlement'], hostedGames: listed.map(fromHex), pubkey: new Uint8Array(32).fill(n) })),
+    catalogSeats: async () => FIVE, chainSeats: async () => FIVE, localCount: 1, devOf: { nextblock: DEV }, donationSetAt: () => new Uint8Array(32), now: () => nowMs,
+    say: (o) => said.push(o), ...(pin ? { pinnedFor: (game, slot) => (slot === DAY ? { gameId: fromHex(pin), fields: { gameId: fromHex(pin) } } : null) } : {}),
+    ...(builtin ? { builtinFor: () => ({ gameId: fromHex(builtin), fields: { gameId: fromHex(builtin) } }) } : {}),
+    decode: (bytes) => manifests.find((g) => g.id === toHex(bytes)).m, idOf: (m) => fromHex(manifests.find((g) => g.m === m).id), manifestSigned: () => true, blockHashOf,
+    fetchFn: async (url) => (url.endsWith('/games') ? { ok: true, json: async () => ({ games: manifests.map((g) => ({ id: g.id, manifest: g.id })) }) } : { ok: true, arrayBuffer: async () => hdr.buffer.slice(0) }) });
+  Object.assign(w.opts, { gridBase: gb.gridBase, seatCatalog: gb.seatCatalog,
+    seriesInfoOf: async (id) => { const game = held[parseInt(id.slice(0, 2), 16)]; return game ? { creator: toHex(ORDER[0]), gameId: game, firstCloseMs: NEXT + 45000 } : null; } });
+  const run = async () => { const st = await createDayDuty(w.opts).look(); const day = st.days[new Date(NEXT).toISOString().slice(0, 10)];
+    return { day, state: st, said, built: w.did.published.filter((p) => p.marker.slot === DAY && p.marker.tag === tagOf('nextblock-day-emergency')).map((p) => toHex(p.kind.fields.gameId)) }; };
+  return { ...w, run, hash };
+}
+
+// ONE DUTY LOOKING EVERY `stepMs` from `fromMs` (12:30Z: the hours of the day's regular posting are over), `at(nowMs)` the world then -> its first emergency grid of the day: when, its game, its first start
+async function firstEmergency(at, fromMs = NEXT - 11.5 * H, toMs = NEXT + 6 * H, stepMs = 15 * MIN) {
+  let nowMs = fromMs, w = versionWorld({ nowMs, ...at(nowMs) });
+  const now = (k) => (...a) => w.opts[k](...a);
+  const duty = createDayDuty({ ...w.opts, now: () => nowMs, chain: { ...w.opts.chain, view: () => w.opts.chain.view() }, ...Object.fromEntries(['chainCall', 'gridBase', 'openGrid', 'fetchFn', 'seatCatalog', 'seriesInfoOf'].map((k) => [k, now(k)])) });
+  for (; nowMs < toMs; nowMs += stepMs) {
+    const o = at(nowMs);
+    w = versionWorld({ nowMs, ...o, grids: (o.grids || [[OWN16, T0 + 20 * MIN]]).filter(([, t]) => t <= nowMs) });
+    await duty.look();
+    const p = w.did.published.find((x) => x.marker.slot === DAY && x.marker.tag === tagOf('nextblock-day-emergency'));
+    if (p) return { at: hhmm(nowMs), game: toHex(p.kind.fields.gameId).slice(0, 2), start: hhmm(p.firstCloseMs - 45000) };
+  }
+  return null;
+}
+const OWN16 = markerTx('nextblock-day', S16), hhmm = (ms) => `${ms < NEXT ? '' : '+1 '}${new Date(ms).toISOString().slice(11, 16)}`;
+
+test('#7678 a day whose own grid the seats draw gets no emergency grid of a newer listed version, at any pass from 4 h before it to its end', async () => {
+  const posted = [], notDrawable = [];
+  for (let nowMs = NEXT - 4 * H; nowMs < NEXT + 24 * H; nowMs += 30 * MIN) {
+    const { day, state, built } = await versionWorld({ nowMs, rounds: () => comingRows(V16, nowMs) }).run(), at = new Date(nowMs).toISOString();
+    assert.equal(state.ready.ok, true, state.ready.why);
+    if (built.length) posted.push(`${at} ${built[0].slice(0, 4)}: ${day.emergency.why}`);
+    if (comingRows(V16, nowMs).length && day.state !== 'drawable') notDrawable.push(`${at}: ${day.why}`);
+  }
+  assert.deepEqual(posted, []);
+  assert.deepEqual(notDrawable, []);
+});
+
+test('#7678 the day\'s own grid listed by no seat 1 h before it: an emergency grid at that grid\'s version, not at the newer one', async () => {
+  const nowMs = NEXT - H, alone = await versionWorld({ nowMs }).run();
+  assert.deepEqual(alone.built, [V16], JSON.stringify(alone.day));
+  assert.match(alone.day.emergency.why, /5 of 5 seats answered, none lists its rounds/);
+  // an emergency grid of the newer version stands beside it, first in the chain: the day's own is still the primary's
+  const both = await versionWorld({ nowMs, grids: [[markerTx('nextblock-day-emergency', S17), T0 + 10 * MIN], [markerTx('nextblock-day', S16), T0 + 20 * MIN]] }).run();
+  assert.deepEqual(both.built, [V16], JSON.stringify(both.day));
+  // so it is when every seat lists the newer one's rounds, not drawn
+  const outvoted = await versionWorld({ nowMs, grids: [[markerTx('nextblock-day-emergency', S17), T0 + 10 * MIN], [markerTx('nextblock-day', S16), T0 + 20 * MIN]],
+    rounds: () => comingRows(V17, nowMs, (id, ms) => ({ ...drawnRow(id, ms), committee: { drawn: false, why: 'no committee' } })) }).run();
+  assert.deepEqual(outvoted.built, [V16], JSON.stringify(outvoted.day));
+  // and this node's own dead posting names the version too
+  const dir = mkdtempSync(join(tmpdir(), 'duty-'));
+  keptPosting(dir, { slot: DAY, txid: 'c1'.repeat(32), gameId: V16, version: 16, committeeMs: NEXT - 12 * H, firstStartMs: NEXT });
+  const w = versionWorld({ nowMs: NEXT - 10 * H, grids: [], dir });
+  w.opts.walletRpc = async () => ({ confirmations: -1 });
+  assert.deepEqual((await w.run()).built, [V16]);
+});
+
+test('#7678 the day\'s own version no longer listed by the census: the emergency grid takes the newest, and the status says so', async () => {
+  const w = versionWorld({ nowMs: NEXT - H, listed: [V17] }), { day, built } = await w.run();
+  assert.deepEqual(built, [V17]);
+  assert.match(day.emergency.versionWhy, /version 17, the newest: the day's own 16 \(1616\w+\) cannot be posted/);
+  assert.match((await w.run()).day.postings[0].versionWhy, /the day's own 16/, 'kept with the posting');
+  // a census that could not be read says nothing of the version: nothing is posted this pass
+  assert.deepEqual((await versionWorld({ nowMs: NEXT - H, listed: null }).run()).built, []);
+});
+
+test('#7678 in place of the day\'s own version: only a version the seats list, none above the one the operator names, both versions in one log line', async () => {
+  const gone = (o) => versionWorld({ nowMs: NEXT - H, ...o }).run();
+  // no version is listed: neither the pin nor the built-in stands in, on a seat (which has neither) or a runner
+  for (const o of [{}, { builtin: V17 }, { pin: V17 }]) {
+    const r = await gone({ listed: [], ...o });
+    assert.equal(r.state.mine.length, 0);
+    assert.match(r.day.emergency.failed, /the day's own 16 \(1616\w+\) cannot be posted .*, nor any listed version/);
+  }
+  // the operator names 16 for the day: not 17, but an older listed one; names 17: 17
+  const barred = await gone({ listed: [V17], pin: V16 });
+  assert.deepEqual(barred.built, []); assert.match(barred.day.emergency.failed, /nor any listed version up to 16, which the operator names/);
+  assert.deepEqual((await gone({ listed: [V15, V17], pin: V16 })).built, [V15]);
+  assert.deepEqual((await gone({ listed: [V15, V17], pin: V17 })).built, [V17]);
+  // a named version no seat lists: what is above it is not known
+  const unknown = await gone({ listed: [V17], pin: '18'.repeat(32) });
+  assert.deepEqual(unknown.built, []); assert.match(unknown.day.emergency.failed, /no seat lists the version the operator names \(1818/);
+  const line = (await gone({ listed: [V17] })).said.filter((l) => l.versionWhy);
+  assert.equal(line.length, 1);
+  console.log('  LOG #7678:', JSON.stringify(line[0]));
+  assert.deepEqual([line[0].version, line[0].dayGame, line[0].gameId], [17, V16.slice(0, 16), V17.slice(0, 16)]);
+  assert.match(line[0].versionWhy, /^version 17, the newest: the day's own 16 /);
+});
+
+test('#7678 a day nothing was posted for gets the newest version; one whose grid only the seats still show is covered', async () => {
+  const nowMs = NEXT + 8 * H;
+  assert.deepEqual((await versionWorld({ nowMs, grids: [] }).run()).built, [V17]);
+  // the marker is older than the 300 blocks this node reads: the seats draw the running grid of the older version
+  const shown = await versionWorld({ nowMs, grids: [], rounds: () => comingRows(V16, nowMs) }).run();
+  assert.deepEqual([shown.built, shown.day.state], [[], 'drawable']);
+  // so is one covered by its backup grid alone
+  const backup = txOf([backupMarkerOutput(DAY, 'nextblock-day'), seriesPublicationOutput(new Uint8Array(32).fill(S16))]);
+  const w = versionWorld({ nowMs: NEXT - H, grids: [[backup, T0 + 12 * H]] });
+  w.opts.seriesInfoOf = async () => ({ creator: toHex(ORDER[1]), gameId: V16, firstCloseMs: NEXT + 45000 });
+  assert.deepEqual((await w.run()).built, [V16]);
+});
+
+test('#7678 no answer, a seat still reading its chain, and seats that list nothing are told apart: only the last posts', async () => {
+  const nowMs = NEXT - H, say = async (rounds) => { const r = await versionWorld({ nowMs, rounds }).run(); return { built: r.built, why: r.day.why }; };
+  const silent = await say(() => null);
+  assert.deepEqual(silent.built, []); assert.match(silent.why, /no seat answered \(0 of 5\)/);
+  const reading = await say((i) => (i < 3 ? comingRows(V16, nowMs, unreadRow) : []));
+  assert.deepEqual(reading.built, []); assert.match(reading.why, /5 of 5 seats answered, 3 still reading their chain/);
+  const none = await say((i) => (i < 2 ? comingRows(V16, nowMs, unreadRow) : []));
+  assert.deepEqual(none.built, [V16]); assert.match(none.why, /5 of 5 seats answered, none lists its rounds, 2 still reading/);
+});
+
+test('#7678 seats that go on reading their chain hold the emergency grid no longer than 30 min from when they began', async () => {
+  const from = (ms, seats) => (nowMs) => ({ rounds: (i) => (nowMs >= ms && i < seats ? comingRows(V16, nowMs, unreadRow) : []) });
+  assert.deepEqual(await firstEmergency(from(0, 5)), { at: '23:00', game: '16', start: '+1 02:31' }, 'reading since the seats list the day: nothing is lost');
+  assert.deepEqual(await firstEmergency(from(0, 3)), { at: '23:00', game: '16', start: '+1 02:31' }, '3 reading, 2 list none');
+  assert.equal((await firstEmergency(from(NEXT - 75 * MIN, 5))).at, '23:15');
+  assert.equal((await firstEmergency((nowMs) => (nowMs < NEXT - H ? { rounds: () => comingRows(V16, nowMs) } : from(0, 5)(nowMs)))).at, '23:30', 'restarted as the hour came');
+  assert.equal((await firstEmergency((nowMs) => (nowMs < NEXT - 15 * MIN ? { rounds: () => comingRows(V16, nowMs) } : from(0, 5)(nowMs)))).at, '+1 00:15', 'a drawn day whose seats all restart');
+  const again = (nowMs) => (nowMs < NEXT - 2.5 * H || nowMs >= NEXT - 15 * MIN ? from(0, 5)(nowMs) : { rounds: () => comingRows(V16, nowMs) });
+  assert.equal((await firstEmergency(again)).at, '+1 00:15', 'the same after they had read once before');
+  // 3 and 2 of 5 reading in turn, 20 min each, 3 answers without its rounds needed: rank 1 posts its 20 min after the hour, as beside seats that read all the time
+  const turns = (nowMs) => ({ local: [ORDER[1]], rounds: (i) => (i < (Math.floor(nowMs / (20 * MIN)) % 2 ? 3 : 2) ? comingRows(V16, nowMs, unreadRow) : []) });
+  assert.equal((await firstEmergency(turns, NEXT - 3 * H, NEXT + 6 * H, 10 * MIN)).at, '23:20');
+});
+
+test('#7678 the day\'s primary out of the blocks read, an emergency grid of the newer version in them: the older one drawn covers the day', async () => {
+  const nowMs = NEXT + 8 * H, em = [markerTx('nextblock-day-emergency', S17), T0 + 23 * H], rounds = () => comingRows(V16, nowMs);
+  const { built, day } = await versionWorld({ nowMs, grids: [em], rounds }).run();
+  assert.deepEqual([built, day.state], [[], 'drawable']);
+  // the newest version's rounds drawn cover the day of an older primary too
+  const newer = await versionWorld({ nowMs, rounds: () => comingRows(V17, nowMs) }).run();
+  assert.deepEqual([newer.built, newer.day.state], [[], 'drawable']);
+  // with the primary seen, a drawn leftover of an older version does not hide that it is dead
+  const left = await versionWorld({ nowMs: NEXT - H, rounds: () => comingRows(V15, NEXT - H) }).run();
+  assert.deepEqual(left.built, [V16], JSON.stringify(left.day));
+});
+
+test('#7678 a grid whose series no seat gives the line of is unknown: it waits until 8 h before the day, and the day loses no round', async () => {
+  const held = {}, waits = await versionWorld({ nowMs: NEXT - 9 * H, held }).run();
+  assert.deepEqual(waits.built, [], JSON.stringify(waits.day));
+  assert.match(waits.day.emergency.waits, /version is not known .*: until .*T16:00:00/);
+  assert.deepEqual(await firstEmergency(() => ({ held })), { at: '16:00', game: '17', start: '+1 00:00' });
+  assert.equal(await firstEmergency((nowMs) => ({ held: nowMs < NEXT - 9 * H ? {} : undefined, rounds: () => comingRows(V16, nowMs) })), null, 'its line read meanwhile');
+  // at the hour the seats list rounds, those say its version, drawn or not
+  const nowMs = NEXT - H, undrawn = (id, ms) => ({ ...drawnRow(id, ms), committee: { drawn: false, why: 'no committee' } });
+  const drawn = await versionWorld({ nowMs, held, rounds: () => comingRows(V16, nowMs) }).run();
+  assert.deepEqual([drawn.built, drawn.day.state], [[], 'drawable']);
+  for (const row of [undrawn, unreadRow]) assert.deepEqual((await versionWorld({ nowMs, held, rounds: () => comingRows(V16, nowMs, row) }).run()).built, [V16]);
+  // beside a primary that is read there is no wait: this node's own, dead
+  const dir = mkdtempSync(join(tmpdir(), 'duty-'));
+  keptPosting(dir, { slot: DAY, txid: 'c1'.repeat(32), gameId: V16, version: 16, committeeMs: NEXT - 12 * H, firstStartMs: NEXT });
+  const dead = versionWorld({ nowMs: NEXT - 9 * H, held, dir });
+  dead.opts.walletRpc = async () => ({ confirmations: -1 });
+  assert.deepEqual((await dead.run()).built, [V16]);
+  // a series read and of another day is no unknown grid
+  const w = versionWorld({ nowMs: NEXT - 9 * H });
+  w.opts.seriesInfoOf = async () => ({ creator: toHex(ORDER[0]), gameId: V16, firstCloseMs: T0 + 45000 });
+  assert.deepEqual((await w.run()).built, [V17]);
+});
+
+// THE DAY FROM `fromMs` TO 8 H INTO IT, one duty looking every 30 min: what it posts is in the next block and drawn by every seat. `rounds(i, nowMs)` what
+// seat i lists until then -> the games it posted, the first one's start, the last state of the day
+async function dayWalk({ fromMs, grids, rounds, ownDead }) {
+  const dir = mkdtempSync(join(tmpdir(), 'duty-')), posted = [];
+  if (ownDead) keptPosting(dir, { slot: DAY, txid: 'c1'.repeat(32), gameId: V16, version: 16, committeeMs: NEXT - 12 * H, firstStartMs: NEXT });
+  let nowMs = fromMs, w = null, state = null;
+  const world2 = () => { const v = versionWorld({ nowMs, dir, grids: [...grids, ...posted.map((p) => [p.tx, p.atMs + 10 * MIN])].filter(([, t]) => t <= nowMs),
+    rounds: (i) => (posted.length ? comingRows(posted[0].game, nowMs) : rounds(i, nowMs)) });
+  v.opts.walletRpc = async (m, [txid]) => ({ confirmations: txid === 'c1'.repeat(32) ? -1 : 1 });
+  const open = v.opts.openGrid, call = v.opts.chainCall;
+  v.opts.chainCall = async (m, p) => (m === 'getblockhash' ? v.hash : call(m, p));   // the census block of what it posts stays in the chain
+  v.opts.openGrid = async (kind, o) => { const g = await open(kind, o), { marker } = v.did.published.at(-1);
+    if (marker.slot !== DAY || marker.tag !== tagOf('nextblock-day-emergency')) return g;   // the next day's own grid, posted from 00:00Z on
+    const tx = markerTx('nextblock-day-emergency', 0x70); posted.push({ tx, atMs: nowMs, game: toHex(kind.fields.gameId), startMs: Number(o.firstCloseMs) - 45000 });
+    return { ok: true, txid: tx.txid, series: ['70'.repeat(32)], lines: ['line'], rounds: o.slots }; };
+  return v; };
+  w = world2();
+  const now = (k) => (...a) => w.opts[k](...a);
+  // a new duty each run, its seats' rounds read again at every look
+  const duty = createDayDuty({ ...w.opts, now: () => nowMs, chain: { ...w.opts.chain, view: () => w.opts.chain.view() }, ...Object.fromEntries(['chainCall', 'walletRpc', 'gridBase', 'openGrid', 'fetchFn', 'seatCatalog', 'seriesInfoOf'].map((k) => [k, now(k)])) });
+  for (; nowMs <= NEXT + 8 * H; nowMs += 30 * MIN) { w = world2(); state = (await duty.look()).days[new Date(NEXT).toISOString().slice(0, 10)].state; }
+  return { games: posted.map((p) => p.game.slice(0, 2)).join(), atMs: posted.length ? posted[0].atMs : null, startMs: posted.length ? posted[0].startMs : null, state };
+}
+
+test('#7678 a marker whose series cannot be read changes only the time of an emergency grid, never whether there is one, how many or which version', async () => {
+  const undrawn = (id, ms) => ({ ...drawnRow(id, ms), committee: { drawn: false, why: 'no committee' } });
+  const seats = (n, row) => (i, nowMs) => (i < n ? comingRows(V16, nowMs, row) : []);
+  const GRIDS = { 'nothing posted': {}, 'own primary dead': { ownDead: true }, 'primary of 16': { grids: [[OWN16, T0 + 20 * MIN]] },
+    'emergency grid of 16': { grids: [[markerTx('nextblock-day-emergency', S16), T0 + 20 * MIN]] }, 'emergency grid of 17': { grids: [[markerTx('nextblock-day-emergency', S17), T0 + 20 * MIN]] } };
+  const LISTED = { none: () => [], 'one seat': seats(1, undrawn), 'a majority': seats(3, undrawn), 'drawn': seats(5, drawnRow), 'one seat, drawn': seats(1, drawnRow), 'all reading': seats(5, unreadRow) };
+  const UNREAD = { primary: [markerTx('nextblock-day', 0x99), T0 + 30 * MIN], emergency: [markerTx('nextblock-day-emergency', 0x99), T0 + 30 * MIN] };
+  const wrong = [], games = {}, byMs = NEXT - 8 * H;
+  for (const [from, fromMs] of [['12:30', NEXT - 11.5 * H], ['22:00', NEXT - 2 * H]]) for (const [g, { grids = [], ownDead }] of Object.entries(GRIDS)) for (const [l, rounds] of Object.entries(LISTED)) {
+    const name = `from ${from}, ${g}, listed by ${l}`, without = await dayWalk({ fromMs, grids, rounds, ownDead });
+    games[name] = without.games;
+    for (const [kind, marker] of Object.entries(UNREAD)) {
+      const r = await dayWalk({ fromMs, grids: [...grids, marker], rounds, ownDead });
+      const same = r.games === without.games && r.state === without.state && (r.atMs === null || (r.atMs >= without.atMs && r.atMs <= Math.max(without.atMs, byMs) && r.startMs <= Math.max(without.startMs, NEXT)));
+      if (!same) wrong.push(`${name}, unread ${kind} marker: ${JSON.stringify(r)}, without it ${JSON.stringify(without)}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+  assert.equal(games['from 22:00, nothing posted, listed by one seat'], '17');
+  assert.equal(games['from 22:00, nothing posted, listed by a majority'], '16');
+  assert.equal(games['from 22:00, emergency grid of 16, listed by none'], '16');
+  assert.equal(games['from 22:00, emergency grid of 17, listed by a majority'], '16');
+  assert.equal(games['from 22:00, primary of 16, listed by drawn'], '');
+});
+
+test('#7678 of two primaries of a day the one in the earlier block names its version, one in no block last', async () => {
+  const two = (a, b) => versionWorld({ nowMs: NEXT - H, grids: [[markerTx('nextblock-day', a), T0 + 20 * MIN], [markerTx('nextblock-day', b), T0 + 50 * MIN]] }).run();
+  assert.deepEqual((await two(S16, S17)).built, [V16]);
+  assert.deepEqual((await two(S17, S16)).built, [V17]);
+  const at = (height, gameId) => ({ kind: GRID.PRIMARY, gameId, height });
+  assert.equal(dayGrid([at(null, V17), at(9, V16)]).gameId, V16);
+});
+
+test('#7678 a seat\'s rows are found whatever the case of their game id, and a round that starts as the day ends is not the day\'s', () => {
+  const of = (id, ms) => drawCount([{ rounds: [drawnRow(id, ms)] }], { gameId: 'ab'.repeat(32), fromMs: NEXT, toMs: NEXT + 24 * H }).of;
+  assert.deepEqual([of('AB'.repeat(32), NEXT), of('ab'.repeat(32), NEXT + 24 * H - 1), of('ab'.repeat(32), NEXT + 24 * H)], [1, 1, 0]);
+});
+
+// WHAT ONE DAY COSTS: one duty (or, `restart`, a new one each pass) looking from 12:30Z to the day's end, every minute for `everyMinMs` after
+// the start and after each grid it pays for, else every 10 min. `fate(game, n)` what the seats do with the n-th grid it pays for of that version (0: the
+// day's own): 'drawn', 'undrawn', 'unlisted' (none lists it), 'refused', 'dies' (never mined). `wipe`: the duty's folder is empty after its first grid.
+// `others`: the grids of `chain` are another node's, and refused. `took`: how many of 5 seats take a line
+// -> the versions it paid for, in order, the first starts, and the last status of the day
+async function dayPaid({ fate, own = false, grids = [], restart = false, wipe = false, upgradeDay = null, listed = undefined, pin = null, everyMinMs = 0, others = false, took = 5 }) {
+  const posted = [], held = { [S16]: V16, [S17]: V17 }, byteOf = (id) => parseInt(id.slice(0, 2), 16);
+  let dir = mkdtempSync(join(tmpdir(), 'duty-')), nowMs = NEXT - 11.5 * H, w = null, duty = null, last = null, wiped = false, madeAt = -1, madeMs = 0;
+  if (own) keptPosting(dir, { slot: DAY, txid: OWN16.txid, series: [toHex(new Uint8Array(32).fill(S16))], gameId: V16, version: 16, committeeMs: NEXT - 12 * H, firstStartMs: NEXT, postedAtMs: T0 + H });
+  const ownDies = own && fate(V16, 0) === 'dies', chain = ownDies ? [] : own ? [[OWN16, T0 + 20 * MIN]] : grids;
+  const rowsOf = (id, n, fromMs) => { const f = fate(id, n); return ['refused', 'unlisted', 'dies'].includes(f) || nowMs < fromMs - 3 * H ? []
+    : comingRows(id, Math.max(nowMs, fromMs), f === 'drawn' ? drawnRow : (g, ms) => ({ ...drawnRow(g, ms), committee: { drawn: false, why: 'no committee' } })); };
+  const fateOfSeries = (id) => { const p = posted.find((x) => x.byte === byteOf(id)); return p ? fate(p.game, p.n) : others ? 'refused' : fate(held[byteOf(id)], 0); };
+  const make = () => { const block = nowMs - nowMs % (10 * MIN), alive = posted.filter((p) => fate(p.game, p.n) !== 'dies'), pool = alive.filter((p) => p.atMs + 10 * MIN > block);
+    const v = versionWorld({ nowMs, dir, held, listed, pin, ...(others ? { local: [ORDER[0]] } : {}), grids: [...chain, ...alive.map((p) => [p.tx, p.atMs + 10 * MIN])].filter(([, t]) => t <= block),
+      rounds: () => [...(chain.length && !others ? rowsOf(V16, 0, NEXT) : []), ...posted.flatMap((p) => rowsOf(p.game, p.n, p.startMs))] });
+    const open = v.opts.openGrid, call = v.opts.chainCall, info = v.opts.seriesInfoOf;
+    v.opts.chainCall = async (m, p) => { const t = m === 'getrawtransaction' && pool.find((x) => x.tx.txid === p[0]);
+      return m === 'getblockhash' ? v.hash : m === 'getrawmempool' ? pool.map((x) => x.tx.txid) : t ? toHex(t.tx.raw) : call(m, p); };
+    v.opts.walletRpc = async (m, [txid]) => ({ confirmations: ownDies && txid === OWN16.txid || posted.some((p) => p.tx.txid === txid && fate(p.game, p.n) === 'dies') ? -1 : 1 });
+    if (upgradeDay) v.opts.upgradeDay = [{ ok: true, name: 'nextblock', dayStartMs: NEXT }];
+    if (others) v.opts.seriesInfoOf = async (id) => { const i = await info(id); return i && byteOf(id) < 0x70 ? { ...i, creator: toHex(ORDER[1]) } : i; };
+    v.opts.postSeries = async () => ({ took, of: 5, refused: [] });
+    v.opts.seriesRefused = async (ids) => (ids.length && ids.every((id) => fateOfSeries(id) === 'refused') ? 'its core does not run that config' : null);
+    v.opts.openGrid = async (kind, o) => { const g = await open(kind, o), { marker } = v.did.published.at(-1);
+      if (marker.slot !== DAY || marker.tag !== tagOf('nextblock-day-emergency')) return g;
+      const byte = 0x70 + posted.length, tx = markerTx('nextblock-day-emergency', byte), game = toHex(kind.fields.gameId);
+      held[byte] = game; posted.push({ tx, byte, atMs: nowMs, game, n: posted.filter((p) => p.game === game).length + 1, startMs: Number(o.firstCloseMs) - 45000 });
+      return { ok: true, txid: tx.txid, series: [toHex(new Uint8Array(32).fill(byte))], lines: ['line'], rounds: o.slots }; };
+    return v; };
+  const now = (k) => (...a) => w.opts[k](...a);
+  for (; nowMs < NEXT + 24 * H && posted.length < 20; nowMs += nowMs < (posted.length ? posted.at(-1).atMs : NEXT - 11.5 * H) + everyMinMs ? MIN : 10 * MIN) {
+    if (wipe && posted.length && !wiped) { wiped = true; dir = mkdtempSync(join(tmpdir(), 'duty-')); duty = null; }
+    if (nowMs >= madeMs + 10 * MIN || posted.length !== madeAt) { w = make(); madeAt = posted.length; madeMs = nowMs; }   // a block every 10 min
+    if (!duty || restart) duty = createDayDuty({ ...w.opts, now: () => nowMs, chain: { ...w.opts.chain, view: () => w.opts.chain.view() }, ...Object.fromEntries(['chainCall', 'walletRpc', 'gridBase', 'openGrid', 'fetchFn', 'seatCatalog', 'seriesInfoOf', 'seriesRefused'].map((k) => [k, now(k)])) });
+    last = (await duty.look()).days[new Date(NEXT).toISOString().slice(0, 10)] || last;
+  }
+  return { paid: posted.map((p) => p.game.slice(0, 2)).join(' '), starts: posted.map((p) => hhmm(p.startMs)), gapMin: posted.slice(1).map((p, i) => (p.atMs - posted[i].atMs) / MIN), last };
+}
+
+test('#7678 a version whose grid of the day the seats refuse is paid for once, one they do not draw or list at most twice, and the newest takes its place', async () => {
+  const fates = (a, b) => (id) => (id === V16 ? a : b), of16 = [[OWN16, T0 + 20 * MIN]], em = (b) => [markerTx('nextblock-day-emergency', b), T0 + 20 * MIN];
+  const got = {}, want = {}, stopped = [];
+  const day = async (name, paid, o) => { const r = await dayPaid(o); got[name] = r.paid; want[name] = paid; return r; };
+  for (const [how, first, newest] of [['refused', '', '17'], ['undrawn', '16 ', '17 17'], ['unlisted', '16 ', '17 17']]) {
+    // (the day's own refused says it of the version before anything is paid)
+    const only16 = how === 'refused' ? '' : '16 16', both = fates(how, how);
+    await day(`own 16 ${how}, 17 drawn`, `${first}17`, { own: true, fate: fates(how, 'drawn') });
+    for (const o of [{}, { restart: true }, { took: 4 }]) {
+      const r = await day(`own 16 and 17 ${how} ${JSON.stringify(o)}`, `${first}${newest}`, { own: true, fate: both, ...o });
+      if (!/failed it already|no round fits/.test(String(r.last.emergency && (r.last.emergency.failed || r.last.emergency.plan)))) stopped.push(`${how}: ${JSON.stringify(r.last.emergency)}`);
+    }
+    await day(`a primary of 16 by a marker, 16 and 17 ${how}`, `${first}${newest}`, { grids: of16, fate: both });
+    await day(`nothing posted, 17 ${how}`, newest, { fate: both });
+    await day(`16 ${how}, 16 the newest`, only16, { own: true, listed: [V16], fate: both });
+    await day(`16 ${how}, the operator names 16`, only16, { own: true, pin: V16, fate: both });
+  }
+  await day('all refused, the folder empty after the first', '17', { own: true, wipe: true, fate: fates('refused', 'refused') });
+  await day('other nodes\' grids of 16 and 17 refused, a good 17 not', '17', { grids: [em(S16), em(S17)], others: true, fate: fates('drawn', 'drawn') });
+  await day('drawn', '', { own: true, fate: fates('drawn', 'drawn') });
+  await day('a named upgrade day, 17 drawn', '17', { own: true, upgradeDay: true, fate: fates('drawn', 'drawn') });
+  await day('a named upgrade day, all refused', '17', { own: true, upgradeDay: true, fate: fates('refused', 'refused') });
+  assert.deepEqual(got, want);
+  assert.deepEqual(stopped, [], 'the status says why nothing more is posted');
+});
+
+test('#7678 a first emergency grid the seats did not draw or list for a passing reason is followed by one that gives the day its rounds', async () => {
+  for (const how of ['undrawn', 'unlisted']) for (const [name, o, paid] of [['16 is the newest', { own: true, listed: [V16] }, '16 16'], ['17 is the newest', { own: true }, '16 17'], ['nothing posted', {}, '17 17']]) {
+    const r = await dayPaid({ ...o, fate: (id, n) => (n === 0 ? 'dies' : n === 1 && id === (paid.startsWith('16') ? V16 : V17) ? how : 'drawn') });
+    assert.deepEqual([r.paid, r.last.state], [paid, 'drawable'], `${how}, ${name}`);
+  }
+});
+
+test('#7678 a node pays for at most six emergency and upgrade grids of a day, dead ones included, and waits 30 min after one that died', async () => {
+  const dies = () => 'dies', wrong = [];
+  for (const [name, o, paid] of [['a day of 16', { own: true, fate: dies }, '16 16 16 16 16 16'], ['a restart each pass', { own: true, restart: true, fate: dies }, '16 16 16 16 16 16'],
+    ['nothing posted', { fate: dies }, '17 17 17 17 17 17'], ['a named upgrade day', { own: true, upgradeDay: true, fate: dies }, '17 17 17 17 17 17'],
+    ['a named upgrade day of a live 16', { own: true, upgradeDay: true, fate: (id) => (id === V16 ? 'drawn' : 'dies') }, '17 17'],
+    ['both refused', { own: true, fate: () => 'refused' }, '17'], ['16 refused, 17 dies', { own: true, fate: (id) => (id === V16 ? 'refused' : 'dies') }, '17 17 17 17 17 17']]) {
+    const r = await dayPaid({ ...o, everyMinMs: 2 * H });
+    if (r.paid !== paid || r.gapMin.some((x) => x < 30 || x > 32)) wrong.push(`${name}: ${r.paid}, ${r.gapMin} min between them`);
+    if (paid.length > 5 && !/paid for 6 emergency and upgrade grids/.test(String(r.last.emergency && r.last.emergency.off))) wrong.push(`${name}: the status says ${JSON.stringify(r.last.emergency)}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('#7678 an older grid that fewer than half of the seats draw does not bring about an upgrade grid', async () => {
+  const nowMs = NEXT + 2 * H, row = (id, ms) => ({ ...drawnRow(id, ms), committee: { drawn: false, why: 'no committee' } });
+  const built = async (rounds) => { const w = versionWorld({ nowMs, grids: [], rounds }); w.opts.upgradeDay = [{ ok: true, name: 'nextblock', dayStartMs: NEXT }]; const r = await w.run(); return [r.built.join(), r.state.wouldPost.length]; };
+  assert.deepEqual(await built((i) => (i === 0 ? comingRows(V16, nowMs) : [])), ['', 0], 'one seat lists it');
+  assert.deepEqual(await built((i) => (i < 2 ? comingRows(V16, nowMs) : i === 2 ? comingRows(V16, nowMs, row) : [])), ['', 0], 'three list it, two draw it');
+  assert.deepEqual(await built((i) => (i < 3 ? comingRows(V16, nowMs) : [])), [V17, 0], 'three draw it');
+});
+
+test('#7678 a named upgrade day gets one grid of the newest version, also when its own grid is out of the blocks read, cannot be read or is dead', async () => {
+  const wrong = [], own = [[OWN16, T0 + 20 * MIN]], unread = [[markerTx('nextblock-day', 0x99), T0 + 20 * MIN]];
+  for (const blockMs of [2 * MIN, 5 * MIN, 10 * MIN]) for (const nowMs of [NEXT - 2 * H, NEXT + 2 * H]) for (const [name, grids] of [['read', own], ['cannot be read', unread], ['no marker', []], ['dead', null]]) {
+    const dir = mkdtempSync(join(tmpdir(), 'duty-'));
+    if (!grids) keptPosting(dir, { slot: DAY, txid: 'c1'.repeat(32), gameId: V16, version: 16, committeeMs: NEXT - 12 * H, firstStartMs: NEXT });
+    const w = versionWorld({ nowMs, dir, blockMs, grids: grids || [], rounds: () => (grids ? comingRows(V16, nowMs) : []) });
+    if (!grids) w.opts.walletRpc = async () => ({ confirmations: -1 });
+    w.opts.upgradeDay = [{ ok: true, name: 'nextblock', dayStartMs: NEXT }];
+    const { built, day } = await w.run();
+    if (built.join() !== V17) wrong.push(`a block every ${blockMs / MIN} min, ${hhmm(nowMs)}, ${name}: ${built.map((x) => x.slice(0, 2))} ${day.state}`);
+    // the newest version's rounds drawn: nothing more is posted
+    if (grids) { const done = versionWorld({ nowMs, blockMs, grids, rounds: () => [...comingRows(V16, nowMs), ...comingRows(V17, nowMs)] }); done.opts.upgradeDay = w.opts.upgradeDay;
+      const more = (await done.run()).built; if (more.length) wrong.push(`a block every ${blockMs / MIN} min, ${hhmm(nowMs)}, ${name}, the newest drawn too: ${more.length} posted`); }
+  }
+  assert.deepEqual(wrong, []);
 });

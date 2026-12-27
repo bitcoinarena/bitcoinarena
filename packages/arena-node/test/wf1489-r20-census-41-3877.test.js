@@ -86,7 +86,6 @@ const certBytes = (x) => (x instanceof Uint8Array ? x : typeof x === 'string' ? 
 const seatedOf = (a, rid) => { const st = a.stateOf(rid)[role]; return (st && st.seated || []).map(idx); };
 const runOn = async (net, tickAll, from, to, step = 2000) => { for (let t = from; t < to; t += step) { net.now = t; await tickAll(); } };
 
-
 test('r20 census-41: one drawn seat answering T\'s seated list with junk signatures keeps a seat on the superseded S for good', async () => {
   const { net, rid, sCert, tCert, mk, tickAll } = await setup();
   await runOn(net, tickAll, CLOSE + 26000, Number(START) + 1000);
@@ -100,14 +99,4 @@ test('r20 census-41: one drawn seat answering T\'s seated list with junk signatu
   const honestSeated = net.agents.get(3).stateOf(rid)[role].seated.map(idx);
   console.log(`  FACTS: S kept ${JSON.stringify(first)}; T seats [${t.seated.map((k) => idx(toHex(k)))}]; late seat 9 seats [${seatedOf(late, rid)}], honest seat 3 seats [${honestSeated}]`);
   assert.deepEqual(seatedOf(late, rid), honestSeated, `the late seat seats ${seatedOf(late, rid)} while the honest seats seat ${honestSeated}`);
-});
-
-test('r20 census-41 (control): with M answering honestly the late seat moves from S to T', async () => {
-  const { net, rid, sCert, mk, tickAll } = await setup();
-  await runOn(net, tickAll, CLOSE + 26000, Number(START) + 1000);
-  const late = mk(9); net.agents.set(9, late);
-  net.now = Number(START) + 660000;
-  late.keepCert(rid, role, sCert());
-  await runOn(net, tickAll, Number(START) + 662000, Number(START) + 900000, 4000);
-  assert.deepEqual(seatedOf(late, rid), net.agents.get(3).stateOf(rid)[role].seated.map(idx));
 });

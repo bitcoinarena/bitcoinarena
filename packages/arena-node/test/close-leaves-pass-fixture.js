@@ -109,7 +109,7 @@ export async function forfeitReopened(t, { players = 1, third = false, late = fa
     for (const entry of entries)
       assert.equal((await fetch(`http://127.0.0.1:${d.port}/entry`, { method: 'POST', body: encodeEntryContract(entry) })).status, 201);
   }
-  await wait(Number(roundEndMs(c)) - testNow() + 100);
+  skipTo(Number(roundEndMs(c)) + 100);
   for (const d of [w.a, w.b]) await say(d.port, `close ${toHex(rid)}`);
   for (const d of [w.a, w.b]) await d.stakes();
   assert.ok(await until(() => eids.every((eid) => w.a.round.results(rid, eid).length === 2)), 'both seats signed the walk-away');

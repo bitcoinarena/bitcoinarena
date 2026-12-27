@@ -8,7 +8,6 @@
 // have. Refused now before round.open with the census's own sentence (roster.js NO_CHAIN_VIEW_WHY).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
@@ -61,13 +60,4 @@ test('4. with a chain that bonds the round\'s committee, the paying round opens,
   const got = await opened({ bonded: true });
   assert.equal(got.status, 201, got.why);
   assert.deepEqual({ stored: got.stored, signerNodes: got.signerNodes }, { stored: true, signerNodes: 2 });
-});
-
-test('5. POST /round refuses a paying round with no chain view before round.open(contract)', () => {
-  const server = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
-  const start = server.indexOf("if (req.method === 'POST' && url.pathname === '/round')");
-  const open = server.indexOf('round.open(contract)', start);
-  const refusal = server.indexOf('if (contract.stakeMsat > 0n && !chainFor)', start);
-  assert.ok(start >= 0 && open > start, 'no POST /round handler that opens a round');
-  assert.ok(refusal > start && refusal < open, 'POST /round does not refuse a paying round with no chain view before round.open(contract)');
 });

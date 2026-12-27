@@ -4,7 +4,7 @@
 // THE ARENA-NODE FILE TIMES (kanban #5405): ci.yml's node shards are cut by these times (test/perf-guards.mjs), not by file position, so
 // no shard waits on another that drew the slow files. This reads the node shard logs of the release branch's last completed push runs
 // whose eight shards all finished and writes packages/arena-node/test/timings.json: each test file's milliseconds, the median over the
-// runs of the sum of its top-level tests.
+// runs of the sum of its top-level tests. Only runs that had the file as the newest one has it count: a file cut in two is as long as it is now.
 //
 // The spec reporter names tests, not files, but it keeps each file's tests together, the files by name (node --test sorts them). That order is
 // the shard's file list, which ci.yml prints ("shard files: ..."); a log from before that line has the files of the old cut, rebuilt here at
@@ -144,6 +144,16 @@ export function fileTimes(log, sha, k) {
   return { ms, tests: tests.length, failures: failedIn.size, misplaced, empty: order.filter((f) => !ms.has(f)) };
 }
 
+/** file -> its time, for the files of the newest run: the median over the runs whose copy of the file (its git blob) is that run's. runs: newest
+ * first, each { blobs: file -> blob, ms: file -> milliseconds }. */
+export function timesOf(runs) {
+  const files = new Set(runs.flatMap((r) => [...r.ms.keys()]).filter((f) => runs[0].blobs.has(f)));
+  return new Map([...files].sort().flatMap((f) => {
+    const xs = runs.filter((r) => r.ms.has(f) && r.blobs.get(f) === runs[0].blobs.get(f)).map((r) => r.ms.get(f));
+    return xs.length ? [[f, Math.round(median(xs))]] : [];
+  }));
+}
+
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
 async function main(argv) {
@@ -153,7 +163,8 @@ async function main(argv) {
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
   if (!repo || !token) throw new Error('needs --repo <owner/name> (or GITHUB_REPOSITORY) and GH_TOKEN or GITHUB_TOKEN');
   const api = async (path, text = false) => {
-    const r = await fetch(`https://api.github.com/repos/${repo}/${path}`, { headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'shard-timings' } });
+    const ask = () => fetch(`https://api.github.com/repos/${repo}/${path}`, { headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'shard-timings' } });
+    const r = await ask().catch(ask);   // reading a run's logs blocks this process for half a minute: GitHub has closed the kept connection by then
     if (!r.ok) throw new Error(`GET ${path}: ${r.status}`);
     return text ? r.text() : r.json();
   };
@@ -165,7 +176,7 @@ async function main(argv) {
     return text;
   };
   const { workflow_runs: runs } = await api(`actions/workflows/ci.yml/runs?branch=${encodeURIComponent(branch)}&event=push&status=completed&per_page=100`);
-  const sources = [], seen = new Map();
+  const sources = [], seen = [];
   for (const run of runs) {
     if (sources.length === want) break;
     const { jobs } = await api(`actions/runs/${run.id}/jobs?per_page=100`);
@@ -177,21 +188,25 @@ async function main(argv) {
     const ks = node.map((j) => Number(/\d+/.exec(j.name)[0])).sort((a, b) => a - b);
     if (ks.join() !== [...Array(shardsAt(run.head_sha)).keys()].join()) continue;
     let tests = 0, failures = 0;
-    for (const job of node) {
-      const t = fileTimes(await logOf(job), run.head_sha, Number(/\d+/.exec(job.name)[0]));
+    const blobs = new Map(execFileSync('git', ['ls-tree', run.head_sha, `${TEST_DIR}/`], { cwd: REPO_DIR, encoding: 'utf8', maxBuffer: 1 << 26 }).trim().split('\n').map((l) => { const [about, path] = l.split('\t'); return [posix.basename(path), about.split(' ')[2]]; }));
+    const times = new Map();
+    const texts = await Promise.all(node.map(logOf));   // read together: one after another, five runs took over two minutes (kanban #7671)
+    for (const [i, job] of node.entries()) {
+      const t = fileTimes(texts[i], run.head_sha, Number(/\d+/.exec(job.name)[0]));
       for (const m of t.misplaced) console.error(`run ${run.id} ${job.name}: misplaced ${m}`);
       if (t.empty.length) console.error(`run ${run.id} ${job.name}: no test placed in ${t.empty.join(', ')}`);
-      for (const [f, ms] of t.ms) (seen.get(f) ?? seen.set(f, []).get(f)).push(ms);
+      for (const [f, ms] of t.ms) times.set(f, ms);
       tests += t.tests; failures += t.failures;
     }
+    seen.push({ blobs, ms: times });
     sources.push({ run: run.id, sha: run.head_sha.slice(0, 10), tests });
     console.error(`run ${run.id} at ${run.head_sha.slice(0, 10)}: ${tests} top-level tests, ${failures} failing ones checked against the summary's files`);
   }
   if (!sources.length) throw new Error(`no completed push run of ${branch} whose node shards all finished`);
-  const files = Object.fromEntries([...seen].sort(([a], [b]) => (a < b ? -1 : 1)).map(([f, xs]) => [f, Math.round(median(xs))]));
+  const files = Object.fromEntries(timesOf(seen));
   writeFileSync(OUT, `${JSON.stringify({
     regenerate: 'GH_TOKEN=$(gh auth token) node tools/shard-timings.mjs --repo <owner/name>  (kanban #5405)',
-    ms: 'each test file: the median over the runs of the sum of its top-level tests, in milliseconds',
+    ms: 'each test file: the median over the runs that had it as the newest one has it, of the sum of its top-level tests, in milliseconds',
     runs: sources,
     files,
   }, null, 1)}\n`);

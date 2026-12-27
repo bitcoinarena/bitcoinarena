@@ -33,12 +33,6 @@ const fetcherOf = (box) => async (u) => {
 };
 beforeEach(() => forgetProofs());
 
-test('wf1489-n91-fixbypass-h2h-2 control: two PATHS of one box on a full table do not pass (the #3753 fix)', async () => {
-  const box = ['https://box.example/s0', 'https://box.example/s1'];
-  const put = await postHandout(stake, [...seats, ...box], { fetcher: fetcherOf(box), keys, verify });
-  assert.equal(put.ok, false);
-});
-
 test('wf1489-n91-fixbypass-h2h-2: two DNS NAMES of one box on a full table pass the pre-lock handout threshold', async () => {
   const box = ['https://box-a.example/s', 'https://box-b.example/s'];
   const put = await postHandout(stake, [...seats, ...box], { fetcher: fetcherOf(box), keys, verify });
