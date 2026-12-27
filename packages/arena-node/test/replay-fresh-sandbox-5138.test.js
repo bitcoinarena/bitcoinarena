@@ -145,3 +145,13 @@ test('#7737 a replay worker refuses a core that does not load, or describes no g
     [{ ...good, hash: 'ab'.repeat(32) }, `${NOT_LOADED}core abababababababab: its file hashes to ${good.hash.slice(0, 16)}, not abababababababab`],
   ]) assert.deepEqual(await replayInWorker(transcript, entry, { core, seedWord: 7 }), { ok: false, why }, core.name);
 });
+
+test('#7737 a replay worker runs no code of the core between its load and the run', async () => {
+  const spoken = coreOf('spoken', `let spoken = 0;
+Object.prototype.toJSON = function () { if (Object.hasOwn(this, 'runTicksFits')) spoken++; return this; };
+export const CORE = { name: 'spoken', RUN_TICKS: ${TICKS}, start: () => ({}), eventsOf: () => ({ count: {}, before() {} }), step() {},
+  stateHash: () => String(spoken).padStart(64, '0'), result: () => ({ outcome: 'DELIVERED', score: spoken, heat: 0 }) };
+`);
+  const got = await replayInWorker(transcript, entry, { core: spoken, seedWord: 7 });
+  assert.equal(got.score, 0, got.why);
+});
