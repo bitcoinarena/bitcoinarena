@@ -256,6 +256,8 @@ export function hostingRootCandidates(view, censusHeight, { censusDay = null, st
 // ---- A HOSTER THAT FAILS IN A ROUND (§25B.6 last bullet, kanban #4407, ruling 12701 (7) on #4392) ----
 /** The ranks each seat probes during a round's entry window: 1 to 3. */
 export const HOSTING_MISS_RANKS = 3;
+// kanban #6473: the most notes (and hex characters a note) a bundle's miss is read with, at a checker that does not hold the round too
+export const HOSTING_MISS_NOTES_MOST = 32, HOSTING_MISS_NOTE_HEX = 4096;
 /** A node's hoster rank key at a round: taggedHash("ARENA/v1/Hoster", round_id || node_pubkey) - the login page's own (arena-client handoff.js handoffRankKey). */
 export function hosterRankKey(roundId, node) {
   const m = new Uint8Array(64); m.set(fromHex(hx(roundId)), 0); m.set(fromHex(hx(node)), 32);
@@ -276,6 +278,8 @@ export function hostingMissStands(node, m, { roundOf, verify }) {
   const r = roundOf ? roundOf(m.round) : null;
   if (!r || !Array.isArray(r.seats)) return { ok: false, why: `this checker does not hold round ${String(m.round).slice(0, 16)} the miss names` };
   const seats = new Set(r.seats.map(hx)), by = new Set();
+  // kanban #6473: one note a seat at most - a longer list is refused before any signature
+  if (m.notes.length > seats.size) return { ok: false, why: `a miss of round ${String(m.round).slice(0, 16)} carries ${m.notes.length} notes, the round has ${seats.size} seats` };
   for (const h of m.notes) {
     let bytes; try { bytes = fromHex(String(h)); } catch { return { ok: false, why: 'a miss note is not hex' }; }
     const v = verifyStallNote(bytes, { verify });
@@ -338,7 +342,16 @@ export function checkHostingBundle(b, { networkId, root, entries, proberEntries 
   // A PADDED BUNDLE IS REFUSED BEFORE ANY SIGNATURE (kanban #4521): at most one proof list per node of the census, each at most HOSTING_PROBERS long
   const proofKeys = Object.keys(b.proofs);
   if (proofKeys.length > subjects.length) return { ok: false, peer: true, why: `the bundle carries ${proofKeys.length} proof lists, the census has ${subjects.length} nodes` };
-  for (const k of proofKeys) if (!Array.isArray(b.proofs[k]) || b.proofs[k].length > HOSTING_PROBERS) return { ok: false, peer: true, node: hx(k), why: `the proof of ${hx(k).slice(0, 16)} is not a list of at most ${HOSTING_PROBERS} attests` };
+  for (const k of proofKeys) if (!Array.isArray(b.proofs[k]) || b.proofs[k].length > HOSTING_PROBERS || b.proofs[k].some((h) => typeof h !== 'string' || h.length > 2 * HOSTING_ATTEST_BYTES)) return { ok: false, peer: true, node: hx(k), why: `the proof of ${hx(k).slice(0, 16)} is not a list of at most ${HOSTING_PROBERS} attests` };
+  // AND SO ARE ITS MISSES (kanban #6473): they are not under the root either - only of nodes the root names without standing, a bounded list each
+  if (b.misses !== undefined && b.misses !== null) {
+    if (typeof b.misses !== 'object') return { ok: false, peer: true, why: 'the bundle\'s misses are not a map' };
+    for (const k of Object.keys(b.misses)) {
+      const m = b.misses[k];
+      if (!out.has(k) || !m || !Array.isArray(m.notes) || m.notes.length > HOSTING_MISS_NOTES_MOST || m.notes.some((h) => typeof h !== 'string' || h.length > HOSTING_MISS_NOTE_HEX))
+        return { ok: false, peer: true, node: hx(k), why: `the miss of ${hx(k).slice(0, 16)} is not of a node the root names without standing, with at most ${HOSTING_MISS_NOTES_MOST} notes` };
+    }
+  }
   for (const k of listed) if (!inCensus.has(k)) return { ok: false, node: k, why: `the root names ${k.slice(0, 16)} without standing, and it is not in the census of the day's anchor` };
   const standing = new Set();
   for (const s of subjects) {

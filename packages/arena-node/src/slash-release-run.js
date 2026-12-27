@@ -22,7 +22,7 @@ import { runsSlashHeld } from '../../arena-protocol/src/constants.js';
 import { BOND_TEMPLATE_V3, holdOutputKey, panelThreshold } from '../../arena-protocol/src/bond-script.js';
 import { arbitrationCommitmentIn, holdSlashSpend } from '../../arena-protocol/src/arbitration-tx.js';
 import { CARRIER_PEG_IN_USES, carrierPegInId, fallbackCarriers } from '../../arena-protocol/src/census-key.js';
-import { decodeSlashPayoutTable, fraudProofHash, slashDistribution, slashPayoutTableId } from '../../arena-protocol/src/slash.js';
+import { decodeSlashPayoutTable, fraudProofHash, slashDistribution, slashPayoutTableId, TWO_RESULTS } from '../../arena-protocol/src/slash.js';
 import { carrierSlices, fallbackWitness, releaseWitness, signedHoldSpend, slashEscrowOutput, slashHoldSpend, startFeeRate } from '../../arena-protocol/src/slash-release.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { carrierMarginOf, carrierPayoutFeeOf } from '../../arena-protocol/src/slash-presig.js';
@@ -34,7 +34,7 @@ import { answersUpTo } from './peer-read.js';
 import { createSlashEscrow } from './slash-escrow-run.js';
 import { createSlashStarts } from './slash-starts.js';
 import { roundBonds } from './slash-keep.js';
-import { DEEP_BLOCKS, NAMED_OFFENCES, holdsRest, ofHeldVersion } from './slash-held-run.js';
+import { DEEP_BLOCKS, holdsRest, ofHeldVersion } from './slash-held-run.js';
 import { createLiquidationEscrow } from './liquidation-escrow-run.js';
 import { createServedFilePayout } from './served-file-payout-run.js';   // kanban #4894
 import { closingWait } from './served-file-claims.js';
@@ -122,7 +122,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     const txid = display(toHex(parseTransaction(serializeSpend({ ...b.spend.tx, witnesses: [[new Uint8Array(64)]] })).txid));
     db.prepare('INSERT OR IGNORE INTO slash_tables (table_id, bytes) VALUES (?, ?)').run(toHex(b.tableId), b.bytes);
     const had = spendOf(start, path);
-    if (had && had.table_id === toHex(b.tableId)) return had;
+    // A FALLBACK THIS SEAT HAS SENT STAYS ITS ROW, whatever a later pass builds (kanban #7530): the served row names the table that is on its way
+    if (had && (had.table_id === toHex(b.tableId) || (path === 'fallback' && had.sent))) return had;
     db.prepare('INSERT OR REPLACE INTO slash_spends (start, path, table_id, tbl, txid, fee, signature, sent, made_ms) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)')
       .run(start, path, toHex(b.tableId), b.bytes, txid, Number(b.feeSats), signature, now());
     return spendOf(start, path);
@@ -275,44 +276,56 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
   }
 
   // ---- THE TABLE'S INPUTS ----
-  /** What earlier slashes of the same round pay its players: their tables' entries, in chain order then proof id, for every one not returned. Undefined while one cannot be read. */
-  // A NAMED CLAIM'S BONDS PAY IN ASCENDING NODE KEY (RULED 2026-11-06, kanban #1146 B): the proof names five, all started at one height, and the first bond by node
-  // key pays each loss, the next only what is still owed. Every other offence keeps proof id order within a height.
-  async function paidBefore(info, byNode = false) {
-    const rid = toHex(info.read.roundId), mine = toHex(info.proofId), { contract } = info.read;
+  /**
+   * ONE BOND OF A ROUND AFTER THE OTHER (RULED 2026-12-26, kanban #7530). What the earlier slashes of the same round paid its players, { paid }, or { why } while this
+   * bond's table waits. An earlier bond counts with the table a block has, with nothing once it is back with its owner, and until either is so this bond gets no table:
+   * a seat cannot say what an unspent hold will pay, and every table built on a guess of it paid a loss twice or not at all. A spend that is only on its way is no fact
+   * either: two signed tables of one hold can both be on their way. What a block has is read at the tip; a replaced tip that names another table changes the next build.
+   * THE WAIT ENDS, BOND BY BOND: an earlier bond that is still unspent GIVE_UP_STEP blocks after its fallback opened is given up and counts as nothing, the next in the
+   * order GIVE_UP_STEP blocks later, and those that do not fit before the return together at the last step.
+   * THE ORDER IS ONE FOR EVERY SEAT AND EVERY OFFENCE: height, then proof, then the bonded node. A named claim's proof names several bonds, which so pay in ascending
+   * node key (RULED 2026-11-06, kanban #1146 B); every other offence keeps proof order within a height.
+   */
+  const GIVE_UP_STEP = DEEP_BLOCKS;
+  const givenUpAt = (r, place) => r.height + clocks.fallbackBlocks + GIVE_UP_STEP * Math.min(place + 1, Math.max(1, Math.floor((clocks.returnBlocks - clocks.fallbackBlocks) / GIVE_UP_STEP) - 1));
+  async function paidBefore(info) {
+    const rid = toHex(info.read.roundId), { contract } = info.read;
     // A SEAT WHOSE STORE IS NEW does not know of an earlier bond before it has listed its own chain for it, nor its round before the proof or the table is read (kanban #6134): in a round that holds back
     // it waits for both. A hold still unspent has paid nobody, and whoever slashes a bond of his own under a proof nobody can read must not hold this table up until the return
     if (runsSlashHeld(contract.protocolVersion)) {
-      if (await startRows.lacksStart(Number(contract.censusHeight), info.height)) return undefined;
-      if ((await escrow.unreadHolds(contract, info.height)).some((h) => !(h.left && h.left.unspent))) return undefined;
+      if (await startRows.lacksStart(Number(contract.censusHeight), info.height)) return {};
+      if ((await escrow.unreadHolds(contract, info.height)).some((h) => !(h.left && h.left.unspent))) return {};
     }
-    const me = String(info.read.nodePubkey ? toHex(info.read.nodePubkey) : '').toLowerCase();
-    const bonds = roundBonds(db, rid), nodeOf = (h) => String(h.node).toLowerCase();
-    const earlier = bonds.filter((h) => h.height < info.height || (h.height === info.height && (byNode && me ? nodeOf(h) < me || (nodeOf(h) === me && h.proof_id < mine) : h.proof_id < mine)));
+    const nodeOf = (h) => String(h.node).toLowerCase(), keyOf = (h) => [h.proof_id, nodeOf(h)].join();
+    const bonds = roundBonds(db, rid).sort((a, b) => a.height - b.height || (keyOf(a) < keyOf(b) ? -1 : keyOf(a) > keyOf(b) ? 1 : 0));
+    const self = bonds.find((h) => h.start === info.start) || { height: info.height, proof_id: toHex(info.proofId), node: '' };
+    const earlier = bonds.filter((h) => h.start !== info.start && (h.height < self.height || (h.height === self.height && keyOf(h) < keyOf(self))));
+    const tip = await tipHeight();
     // PAST ITS RETURN HEIGHT A HOLD GETS NO TABLE where another bond of the round holds a part (kanban #6134): that escrow's closing waits for this hold until 6 blocks after it and no longer
-    if (await tipHeight() >= info.height + clocks.returnBlocks) for (const r of bonds.filter((h) => h.start !== info.start)) {
+    if (tip >= info.height + clocks.returnBlocks) for (const r of bonds.filter((h) => h.start !== info.start)) {
       const conf = await confirmedOf(r.start);
-      if (conf && holdsRest(conf.table)) return undefined;
+      if (conf && holdsRest(conf.table)) return {};
     }
     const paid = new Map();
     const pays = (entries) => { for (const e of entries) { const k = toHex(e.playerPubkey); paid.set(k, (paid.get(k) || 0n) + e.lossMsat); } };
-    for (const r of earlier) {
-      // A TABLE THAT HOLDS A PART COUNTS ONCE THE CHAIN HAS IT, and its closing beside it (kanban #6134); what a peer says of one is no payment
+    for (const [place, r] of earlier.entries()) {
       const conf = await confirmedOf(r.start);
+      const gone = !conf && !(await txOut(r.start, 0).catch(() => null)), left = gone ? await escrow.holdLeft(r) : null;
+      if (left && left.back) continue;
+      // A TABLE THAT HOLDS A PART COUNTS ONCE THE CHAIN HAS IT, and its closing beside it (kanban #6134); what a peer says of one is no payment
       if (conf && (ofHeldVersion(conf.table) || r.ended || r.over)) {
-        if (!conf.deep) return undefined;
+        if (!conf.deep) return {};
         const closed = holdsRest(conf.table) ? await escrow.closedEntries(r.start, info.height) : [];
-        if (!closed) return undefined;
+        if (!closed) return {};
         pays([...conf.table.entries, ...closed]);
         continue;
       }
-      const kept = spendOf(r.start, 'release') || spendOf(r.start, 'fallback');
-      let bytes = kept ? new Uint8Array(kept.tbl) : null;
-      if (!bytes) bytes = await askPeers(`paid:${r.start}`, r.start, (s) => { const t = s.release || s.fallback, b = t && t.table && fromHex(t.table); return b && !ofHeldVersion(decodeSlashPayoutTable(b)) ? b : null; });
-      if (!bytes) return undefined;
-      pays(decodeSlashPayoutTable(bytes).entries);
+      if (conf) { pays(conf.table.entries); continue; }
+      // gone by no table this seat can name yet: a wait, whatever the height
+      if (gone) return {};
+      if (tip < givenUpAt(r, place)) return { why: `an earlier slash of that round is not spent yet: this table waits for it until height ${givenUpAt(r, place)}` };
     }
-    return paid;
+    return { paid };
   }
 
   /** The bonds by node, at the tip: a carrier carries no more than its own. */
@@ -329,12 +342,17 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
    */
   async function build({ e, info, hold, panels, path, verdict, carrierKeys, pegs }) {
     const { contract, roundId } = info.read;
+    // TWO RESULTS SHOW NO LOSS (§5A.3), whoever they are about: the table needs no reading of the round, and a round with no entry at all, which no seat can say how it
+    // settled, holds up no slash (kanban #7322). Nothing owed, nothing to take off it: it waits for no earlier one. The same bytes as with the reading
+    const lossless = !!verdict.held && verdict.held.offence === TWO_RESULTS;
+    // ASKED BEFORE THE LOSSES ARE READ (kanban #7530): a bond that waits for an earlier one costs no reading of the round
+    const { paid, why: waits } = lossless ? { paid: new Map() } : await paidBefore(info);
+    if (!paid) return { ok: false, why: waits || (runsSlashHeld(contract.protocolVersion) && await startRows.lacksStart(Number(contract.censusHeight), info.height)) || 'an earlier slash of that round has no table this node can read yet', wait: true };
     // THE TABLE WAITS FOR THE ROUND (RULED 2026-11-06, kanban #1146 B): a named claim's loss is read once the round's remaining locks are settled or expired, and from
     // #1130's cap on against what the federation shows then (`capAt`, `tip`: the loss reader's to apply)
-    const owed = await lossesFor({ contract, rid: roundId, held: verdict.held, tip: await tipHeight(), capAt: reserveCapOf(info) });
+    const owed = lossless ? { ok: true, losses: new Map(), entryIds: new Map() }
+      : await lossesFor({ contract, rid: roundId, held: verdict.held, tip: await tipHeight(), capAt: reserveCapOf(info) });
     if (!owed.ok) return { ok: false, why: `the losses cannot be read yet: ${owed.why}`, wait: true };
-    const paid = await paidBefore(info, NAMED_OFFENCES.includes(verdict.held && verdict.held.offence));
-    if (!paid) return { ok: false, why: (runsSlashHeld(contract.protocolVersion) && await startRows.lacksStart(Number(contract.censusHeight), info.height)) || 'an earlier slash of that round has no table this node can read yet', wait: true };
     const playersFed = toHex(contract.federationId);
     const open = (await federations()).filter((f) => f && f.status === 'OPEN');
     // A RESERVE KEY THIS SEAT HAS NOT READ YET IS NOT "NO RESERVE KEY" (kanban #1129, measured 11-04 on the slash-release regtest): a federation whose guardian seats
@@ -580,16 +598,26 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     return build({ e, info, hold, panels: null, path: 'fallback', verdict, carrierKeys: carriers.map((c) => ({ key: c.key, bondSats: c.bondSats })), pegs });
   }
 
-  const fbDone = new Set(), fbSince = new Map();
+  const fbSince = new Map();
+  const ownFallback = new Map();                  // start -> { pass, tableId, digest } of the fallback this seat's pass built last, or { pass, why } where that build failed or waits
+  let passes = 0;                                 // the passes begun: a table of this pass or the one before is this seat's own
   async function fallback({ e, info, hold, verdict, entries }) {
-    if (fbDone.has(info.start)) return null;
     const keyHex = toHex(e.advert.censusKey);
     const holders = (await holdersOf(keyHex, info.height)).map((h) => h.key);
     if (!fbSince.has(info.start)) fbSince.set(info.start, now());
-    // EVERY HOLDER BUILDS AND KEEPS IT, so a holder the table names as a carrier knows to carry whoever files it; only the filing waits its turn
-    const b = await fallbackBuild({ e, info, hold, verdict, entries });
-    if (!b.ok) return b;
-    keepSpend(info.start, 'fallback', b, null);
+    // EVERY HOLDER BUILDS AND KEEPS IT IN EVERY PASS, also once it has sent it: a holder the table names as a carrier knows to carry whoever files it, and a holder asked for
+    // its signature answers from this table alone (checkFallback). Only the filing waits its turn
+    const b = await fallbackBuild({ e, info, hold, verdict, entries }).catch((x) => ({ ok: false, why: x.message }));
+    ownFallback.set(info.start, b.ok ? { pass: passes, tableId: toHex(b.tableId), digest: b.digest } : { pass: passes, why: b.why });
+    if (!b.ok) return spendOf(info.start, 'fallback')?.sent ? null : b;
+    const row = keepSpend(info.start, 'fallback', b, null);
+    // SENT, BY THE ROW ON DISK, COUNTS WHILE THIS SEAT'S OWN NODE HOLDS THAT TRANSACTION OR THE HOLD IS GONE (kanban #7530): then it is not filed again, after a restart either.
+    // One its node has dropped, with the hold still there, is no longer on its way: the row is this pass's build again and it is filed in its turn
+    if (row.sent) {
+      if (await rawTx(row.sent).catch(() => null) || !(await txOut(info.start, 0).catch(() => null))) return null;
+      db.prepare("UPDATE slash_spends SET sent = NULL WHERE start = ? AND path = 'fallback'").run(info.start);
+      keepSpend(info.start, 'fallback', b, null);
+    }
     const rank = fallbackRank(info.proofId, holders, me);
     if (rank < 0 || now() - fbSince.get(info.start) < rank * stepMs) return { ok: false, why: `not this holder's turn to file yet (rank ${rank})`, quiet: true };
     const threshold = thresholdOf(keyHex);
@@ -605,12 +633,14 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
       if (!ALREADY.test(e2.message)) return { ok: false, why: `the fallback was not taken: ${e2.message}` };
       sent = display(toHex(txid));
     }
-    fbDone.add(info.start);
     db.prepare('UPDATE slash_spends SET sent = ? WHERE start = ? AND path = ?').run(sent, info.start, 'fallback');
     return { ok: true, txid: sent, tableId: toHex(b.tableId), signers: got.signers, shares: got.shares, feeSats: b.feeSats, vsize: b.vsize };
   }
 
-  /** A HOLDER ASKED TO SIGN A FALLBACK: the hold is one of its census, its clock has run, the proof holds on its own replay, and its own table is the one named. The digest is its own. */
+  /**
+   * A HOLDER ASKED TO SIGN A FALLBACK: the hold is one of its census, its clock has run, and the table named is the one its own pass built whole, in this pass or the one before
+   * (kanban #7530). Nothing is built or read for the asker: a table built here would join what this seat read before with what it reads now. The digest is its own.
+   */
   async function checkFallback(request) {
     const entries = await entriesAtTip();
     if (!entries) return { ok: false, why: 'this seat reads no census at the tip yet' };
@@ -620,19 +650,28 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     if (!whole(info)) return { ok: false, why: info && info.bytes ? 'this seat cannot read what that start\'s fee input spent' : 'this seat cannot read that start or its proof' };
     if (toHex(info.bytes) !== String(request.proof)) return { ok: false, why: 'that is not the proof the start names' };
     if ((await tipHeight()) < info.height + clocks.fallbackBlocks - 1) return { ok: false, why: 'that hold\'s fallback has not opened yet' };
+    // A SERVED-FILE FALLBACK IS BUILT HERE, with the asker's claims (kanban #6149): it has no round, so nothing of a round's seats is read for it (#7530)
+    if (info.read.kind === 'served-file' && servedFileClaims && Array.isArray(request.claims)) return checkServedFileFallback({ e, info, entries, request });
+    const b = ownFallback.get(info.start);
+    if (!b || b.pass < passes - 1 || !b.tableId) return { ok: false, why: `this seat's own pass has built no table for that start${b && b.pass >= passes - 1 ? `: ${b.why}` : ''}: ask again after its next pass` };
+    if (b.tableId !== String(request.tableId)) return { ok: false, why: `this seat's own table is ${b.tableId.slice(0, 16)}, not ${String(request.tableId).slice(0, 16)}` };
+    db.prepare('INSERT OR IGNORE INTO slash_fallback_given (start, table_id) VALUES (?, ?)').run(info.start, b.tableId);
+    return { ok: true, digest: b.digest, publicKey: e.advert.censusKey };
+  }
+  /** The same for a fallback that pays claims: the asker's claims are taken first, then the table is this seat's own build over them and its own, as at a payout (served-file-payout-run.js check). */
+  async function checkServedFileFallback({ e, info, entries, request }) {
     const got = holdOf(e, info);
     if (!got) return { ok: false, why: 'that start pays no hold this seat can rebuild' };
     const verdict = await judge(info.bytes, { startHeight: info.height });
     if (verdict.verdict !== true) return { ok: false, why: verdict.verdict === false ? `the proof does not hold here: ${verdict.why}` : `this seat cannot judge that proof yet: ${verdict.why}` };
-    // a served-file fallback pays claims: the asker's first, as at a payout (served-file-payout-run.js check)
-    const took = info.read.kind === 'served-file' && servedFileClaims && Array.isArray(request.claims) ? await servedFileClaims.take(toHex(info.proofId), request.claims) : null;
-    if (took?.refused) return { ok: false, why: took.why };
-    const built = () => fallbackBuild({ e, info, hold: got.hold, verdict, entries, asked: took?.asked });
+    const took = await servedFileClaims.take(toHex(info.proofId), request.claims);
+    if (took.refused) return { ok: false, why: took.why };
+    const built = () => fallbackBuild({ e, info, hold: got.hold, verdict, entries, asked: took.asked });
     let b = await built();
-    while (took && b.ok && toHex(b.tableId) !== String(request.tableId) && await servedFileClaims.unborne(toHex(info.proofId), b.claims || [], took)) b = await built();
+    while (b.ok && toHex(b.tableId) !== String(request.tableId) && await servedFileClaims.unborne(toHex(info.proofId), b.claims || [], took)) b = await built();
     if (!b.ok) return b;
     if (toHex(b.tableId) !== String(request.tableId)) {
-      const refusal = took && servedFileClaims.refusal(toHex(info.proofId), b.claims || [], took);
+      const refusal = servedFileClaims.refusal(toHex(info.proofId), b.claims || [], took);
       return { ok: false, ...(refusal || { why: `this seat's own table is ${toHex(b.tableId).slice(0, 16)}, not ${String(request.tableId).slice(0, 16)}` }) };
     }
     keepSpend(info.start, 'fallback', b, null);
@@ -655,32 +694,41 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
   const tablesServed = (s) => [s.confirmed && [s.confirmed.path, s.confirmed.table, s.confirmed.height], ...['release', 'fallback'].map((path) => s[path] && [path, s[path].table]),
     ...(s.release && Array.isArray(s.release.proposals) ? s.release.proposals.slice(0, SERVED_PROPOSALS_READ).map((p) => p && ['release', p.table]) : [])]
     .filter((x) => x && ['release', 'fallback'].includes(x[0])).map(([path, table, height]) => [path, fromHex(table), height]);
+  /** A hold's row once its start was read whole: what a spend of it is built from. */
+  const holdRead = (start) => { const h = db.prepare('SELECT * FROM slash_holds WHERE start = ?').get(start); return h && h.hold_script && h.proof_id && h.slash_height !== null && h.slash_height !== undefined ? h : null; };
+  /** The spend of that hold a table's bytes name, as this seat builds it: null where they are no table of that hold. */
+  function spendNamed(h, path, bytes) {
+    let table; try { table = decodeSlashPayoutTable(bytes); } catch { return null; }
+    const tableId = slashPayoutTableId(table);
+    if (toHex(table.proofId) !== h.proof_id) return null;
+    const built = holdSlashSpend({ path, hold: { txid: fromHex(h.start).reverse(), vout: 0, value: BigInt(h.hold_value), script: new Uint8Array(h.hold_script) }, proofId: fromHex(h.proof_id), slashHeight: h.slash_height, table, tableId, clocks });
+    if (!built.ok) return null;
+    return { path, txid: display(toHex(parseTransaction(serializeSpend({ ...built.tx, witnesses: [[new Uint8Array(64)]] })).txid)), tableId: toHex(tableId), table, bytes };
+  }
+  const ownTables = (start) => ['release', 'fallback'].flatMap((path) => { const s = spendOf(start, path); return s ? [[path, new Uint8Array(s.tbl)]] : []; });
   async function confirmedOf(start) {
     const kept = db.prepare('SELECT c.*, t.bytes FROM slash_confirmed c JOIN slash_tables t ON t.table_id = c.table_id WHERE c.start = ?').get(start);
     if (kept) { const bytes = new Uint8Array(kept.bytes); return { path: kept.path, txid: kept.txid, tableId: kept.table_id, table: decodeSlashPayoutTable(bytes), bytes, height: kept.height, deep: true }; }
-    const h = db.prepare('SELECT * FROM slash_holds WHERE start = ?').get(start);
-    if (!h || !h.hold_script || !h.proof_id || h.slash_height === null || h.slash_height === undefined) return null;
+    const h = holdRead(start);
+    if (!h) return null;
     const tip = await tipHeight();
     const atChain = async (path, bytes, said) => {
-      let table; try { table = decodeSlashPayoutTable(bytes); } catch { return null; }
-      const tableId = slashPayoutTableId(table);
-      if (toHex(table.proofId) !== h.proof_id) return null;
-      const built = holdSlashSpend({ path, hold: { txid: fromHex(start).reverse(), vout: 0, value: BigInt(h.hold_value), script: new Uint8Array(h.hold_script) }, proofId: fromHex(h.proof_id), slashHeight: h.slash_height, table, tableId, clocks });
-      if (!built.ok) return null;
-      const txid = display(toHex(parseTransaction(serializeSpend({ ...built.tx, witnesses: [[new Uint8Array(64)]] })).txid));
-      if (h.spent_txid === txid) return { path, txid, tableId: toHex(tableId), table, bytes, height: h.spent_height };   // the hold's spend as read off its block (slash-held-run.js): its outputs may be spent by now
+      const named = spendNamed(h, path, bytes);
+      if (!named) return null;
+      const { txid, table } = named;
+      if (h.spent_txid === txid) return { ...named, height: h.spent_height };   // the hold's spend as read off its block (slash-held-run.js): its outputs may be spent by now
       for (const [i, o] of table.outputs.entries()) {
         const got = await txOut(txid, i + 1).catch(() => null);
-        if (got && got.confirmations > 0 && (got.script === undefined || got.script === toHex(o.script)) && (got.sats === undefined || BigInt(got.sats) === o.value)) return { path, txid, tableId: toHex(tableId), table, bytes, height: tip - got.confirmations + 1 };
+        if (got && got.confirmations > 0 && (got.script === undefined || got.script === toHex(o.script)) && (got.sats === undefined || BigInt(got.sats) === o.value)) return { ...named, height: tip - got.confirmations + 1 };
       }
       // ALL OF THEM SPENT LONG AGO: the block the door names says whether that transaction spent the hold
       if (typeof spenderOf !== 'function' || !Number.isInteger(said) || said < h.height || said > tip) return null;
       const by = await spenderOf(start, 0, said, said).catch(() => null);
-      return by && by.txid === txid ? { path, txid, tableId: toHex(tableId), table, bytes, height: said } : null;
+      return by && by.txid === txid ? { ...named, height: said } : null;
     };
     const firstAt = async (list) => { for (const [path, bytes, said] of list) { const got = await atChain(path, bytes, said); if (got) return got; } return null; };
     const had = shallow.get(start);
-    let found = await firstAt([...(had ? [[had.path, had.bytes]] : []), ...['release', 'fallback'].flatMap((path) => { const s = spendOf(start, path); return s ? [[path, new Uint8Array(s.tbl)]] : []; })]);
+    let found = await firstAt([...(had ? [[had.path, had.bytes]] : []), ...ownTables(start)]);
     // ITS OUTPUTS ARE ALL SPENT BEFORE IT IS 6 DEEP: the block it was read in still says what spent the hold
     if (!found && had && typeof spenderOf === 'function') { const by = await spenderOf(start, 0, had.height, had.height).catch(() => null); if (by && by.txid === had.txid) found = had; }
     // A PEER'S TABLE, ONCE THE HOLD IS GONE AND NONE OF THIS NODE'S OWN IS WHAT SPENT IT: a member whose own reading differed still carries the one that went out
@@ -848,6 +896,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
   async function pass() {
     if (passing) return [];
     passing = true;
+    passes++;
     const done = [];
     try {
       const tip = await tipHeight();
@@ -863,7 +912,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
       for (const { e, info } of read) {
         const got = holdOf(e, info);
         // A HOLD THIS SEAT CANNOT REBUILD GETS NO RELEASE AND NO FALLBACK FROM IT, AND IT SAYS SO (kanban #6134, #7429): once for a start, and again only if it could rebuild it in between
-        if (!got) { if (!unbuilt.has(info.start)) { unbuilt.add(info.start); log(`[slash] start ${info.start.slice(0, 16)}: this seat cannot rebuild the hold it pays from the bond's own owner key, census key and maturity${info.read.roundId ? ' and the round\'s panels' : ''}. It builds no release and no fallback for it`); } continue; }
+        if (!got) { ownFallback.set(info.start, { pass: passes, why: 'that start pays no hold this seat can rebuild' }); if (!unbuilt.has(info.start)) { unbuilt.add(info.start); log(`[slash] start ${info.start.slice(0, 16)}: this seat cannot rebuild the hold it pays from the bond's own owner key, census key and maturity${info.read.roundId ? ' and the round\'s panels' : ''}. It builds no release and no fallback for it`); } continue; }
         unbuilt.delete(info.start);
         const onPanel = !!got.panels && [...got.panels.panelA, ...got.panels.panelB].some((k) => toHex(k) === me);
         const holder = !!heldKey(e.advert.censusKey);

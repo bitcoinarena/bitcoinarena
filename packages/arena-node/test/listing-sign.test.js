@@ -26,3 +26,15 @@ test('a small ask is answered before a large one asked earlier, and every signat
     assert.deepEqual(await signer.sign([]), []);
   } finally { await signer.close(); }
 });
+
+test('#6940 an ask that goes first is signed before every ask still waiting, however small, and the others keep their order', async () => {
+  const secret = new Uint8Array(32).fill(3), pub = schnorr.getPublicKey(secret), signer = listingSigner(secret, { chunk: 16 });
+  try {
+    const msg = (i) => { const m = new Uint8Array(32); m[0] = i & 255; m[1] = i >> 8; return m; }, done = [];
+    const ask = (name, from, n, how) => signer.sign(Array.from({ length: n }, (_, i) => msg(from + i)), how).then((s) => { done.push(name); return s; });
+    const all = [ask('large', 0, 200), ask('small', 500, 2), ask('list', 1000, 1, { first: true }), ask('second list', 1001, 1, { first: true })];
+    const [, , [sig]] = await Promise.all(all);
+    assert.deepEqual(done, ['list', 'second list', 'small', 'large']);
+    assert.ok(schnorr.verify(sig, msg(1000), pub));
+  } finally { await signer.close(); }
+});

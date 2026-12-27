@@ -25,7 +25,7 @@ function seat() {
     ecashSent: async () => ({ found: false }),
   });
   const ports = { [A]: mk(A), [B]: mk(B) };
-  return createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null });
+  return createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: async (f) => ports[f] || null });
 }
 
 test('a stranger\'s free round trips do not spend the seat\'s exchange hour for every honest player', async () => {

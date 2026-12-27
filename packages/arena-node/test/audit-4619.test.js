@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { carryCancelReady } from '../src/cancel-ready.js';
+import { carryCancelReady, goodListedCancels, BAD_CANCELS_MOST } from '../src/cancel-ready.js';
 import { cancelListId } from '../../arena-protocol/src/cancel-ready.js';
 import { cancelId } from '../../arena-protocol/src/order-book.js';
 import { encodeEntryContract, entryId as idOfEntry } from '../../arena-protocol/src/contracts.js';
@@ -58,4 +58,56 @@ test('kanban #4619: one seat\'s signed GET /cancels list of one real cancel repe
   assert.ok(u && u.lists.has(toHex(bad)), 'setup: the bad seat\'s list counted (it is a real, signed list)');
   assert.ok(entryReads <= 16, `one seat's list made this seat check ${entryReads} cancel items (an entry read and an Ed25519 verify each) for one cancel`);
   assert.ok(ms < 1500, `one ready pass over one seat's answer took ${ms} ms of synchronous signature checks on the seat's event loop`);
+});
+
+// kanban #6489, #6227: a list naming one real entry with another bad signature per item, and a list with a field that is not text
+test('kanban #6489/#6227: bad signatures and unreadable fields in one seat\'s GET /cancels cost little and stop nothing', { timeout: 120000 }, async () => {
+  const rid = new Uint8Array(randomBytes(32));
+  const sessionSk = new Uint8Array(randomBytes(32));
+  const e = { roundId: rid, playerPubkey: b32(0x51), sessionPubkey: ed25519.getPublicKey(sessionSk), stakeCommitment: b32(0x70), stakeMsat: 100000n,
+    feeMsat: 0n, donationMsat: 0n, joinTick: 0, worldSecret: b32(0), vssSharesRef: b32(0x80),
+    stakePoint: Uint8Array.from([2, ...b32(0x90)]), feePreimage: b32(0), stakeLockOutpoint: { txid: b32(0xa0), outIdx: 0n },
+    feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), pick: 0 };
+  const raw = encodeEntryContract(e), eid = idOfEntry(e);
+  const cancelSig = ed25519.sign(cancelId({ roundId: rid, entryId: eid }), sessionSk);
+  const meSk = new Uint8Array(randomBytes(32)), badSk = new Uint8Array(randomBytes(32)), otherSk = new Uint8Array(randomBytes(32));
+  const me = schnorr.getPublicKey(meSk), bad = schnorr.getPublicKey(badSk), other = schnorr.getPublicKey(otherSk);
+  let entryReads = 0;
+  const round = {
+    pubkey: me, identity: { secret: meSk },
+    signerNodes: () => [me, bad, other], cancelled: () => false,
+    entry: (id) => { entryReads++; return toHex(id) === toHex(eid) ? raw : null; },
+    cancelsOf: () => [], provisionalCancelsOf: () => [], cancelReadyMarks: () => [], putCancelReady: () => true,
+  };
+  const answer = (sk, items) => JSON.stringify({ round: toHex(rid), seat: toHex(schnorr.getPublicKey(sk)), listSig: toHex(schnorr.sign(cancelListId(rid, items), sk)),
+    cancels: items.map((i) => ({ entry: toHex(i.entryId), signature: toHex(i.signature) })), ready: [] });
+  const bySeat = (bodies) => async (url) => new Response(bodies[new URL(url).hostname], { status: 200, headers: { 'content-type': 'application/json' } });
+  const pass = (bodies) => carryCancelReady({ round, roundIdBytes: rid, peers: Object.keys(bodies).map((h) => `http://${h}`), fetcher: bySeat(bodies) });
+  const real = { entryId: eid, signature: cancelSig };
+
+  // 3000 items of the real entry, each with another bad signature: the rest of that list is not read
+  const wrong = Array.from({ length: 3000 }, () => ({ entryId: eid, signature: new Uint8Array(randomBytes(64)) }));
+  const a = await pass({ 'bad.example': answer(badSk, wrong), 'other.example': answer(otherSk, [real]) });
+  assert.ok(entryReads <= BAD_CANCELS_MOST + 2, `${entryReads} items of one bad list were checked`);
+  assert.deepEqual([...a.units.get(toHex(eid)).lists], [toHex(other)], 'the honest seat\'s list counts');
+
+  // an honest list naming many entries this seat does not hold is read to its end
+  const unknown = Array.from({ length: 2 * BAD_CANCELS_MOST }, () => ({ entryId: new Uint8Array(randomBytes(32)), signature: new Uint8Array(randomBytes(64)) }));
+  const b = await pass({ 'other.example': answer(otherSk, [...unknown, real]) });
+  assert.deepEqual([...b.units.get(toHex(eid)).lists], [toHex(other)], 'the real cancel after them counts');
+
+  // a field wrapped in a list, a seat or a signature that is no text: that answer's word is left out, the pass goes on
+  const junk = [JSON.stringify({ seat: toHex(bad), listSig: '00'.repeat(64), cancels: [{ entry: [toHex(eid)], signature: toHex(cancelSig) }], ready: [] }),
+    JSON.stringify({ seat: { toString: 1 }, listSig: { valueOf: 1 }, cancels: [], ready: [{ seat: { toString: 1 }, entry: [toHex(eid)] }, null] })];
+  for (const body of junk) {
+    const c = await pass({ 'bad.example': body, 'other.example': answer(otherSk, [real]) });
+    assert.deepEqual([...c.units.get(toHex(eid)).lists], [toHex(other)]);
+  }
+
+  // the same items before the entry close (settlement.js #carryCancels): only what stands is taken
+  const listed = [{ entry: [toHex(eid)], signature: toHex(cancelSig) }, null, { entry: toHex(eid), signature: toHex(cancelSig) }];
+  assert.deepEqual((await goodListedCancels(round, rid, listed)).map((x) => toHex(x.entryId)), [toHex(eid)]);
+  entryReads = 0;
+  assert.deepEqual(await goodListedCancels(round, rid, wrong.map((x) => ({ entry: toHex(x.entryId), signature: toHex(x.signature) }))), []);
+  assert.equal(entryReads, BAD_CANCELS_MOST);
 });

@@ -19,6 +19,7 @@ import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js'
 import { GATEWAY_EPOCH_BLOCKS } from '../../arena-protocol/src/gateway-seats.js';
 import { WinningsSend } from '../src/winnings-send.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { testInvoice } from './bolt11-fixture.js';
 
 const pk = (b) => toHex(secp256k1.getPublicKey(new Uint8Array(32).fill(b), true));
 const node = (b) => toHex(secp256k1.getPublicKey(new Uint8Array(32).fill(b), true).slice(1));
@@ -124,7 +125,7 @@ test('#4471 5: a held payout is named (round, entry, attempts, last gateway, why
   const { w, attempts } = sender((ep) => (held.has(ep) ? [SA, SB] : null));
   const planned = [];
   Object.assign(w, { heldPayouts: new Map(), portFor: async () => ({ gateways: async () => ({ gateways: listed, height: inEpoch(E + 1, 5) }),
-    fees: async () => ({ ppm: 0n, baseMsat: 0n }) }), invoiceFor: async () => ({ ok: true, invoice: 'lnbcrt1', paymentHash: 'ee'.repeat(32) }) });
+    fees: async () => ({ ppm: 0n, baseMsat: 0n }) }), invoiceFor: async () => ({ ok: true, invoice: testInvoice({ amountMsat: 1000n, paymentHash: fromHex('ee'.repeat(32)) }), paymentHash: 'ee'.repeat(32) }) });   // one that reads: its end is looked at (kanban #7012)
   w.round.putSendPlan = (r) => planned.push(r);
   w.rowOf = (_rid, _e, at) => planned.find((r) => at === undefined || r.attempt === at) || null;
   w.offerResend = async () => [];

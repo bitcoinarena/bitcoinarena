@@ -25,7 +25,7 @@ export const PEER_ROUNDS_BYTES = 8 * 1048576, PEER_ROUNDS_ROWS = 8192, PEER_HEAD
 // 3,355,443 headers hashed in the seat's own process)
 // A read cut at its bound throws an error whose code is ANSWER_TOO_LARGE, so a reader can tell the cut from a failed connection
 const tooLarge = (message) => Object.assign(new Error(message), { code: 'ANSWER_TOO_LARGE' });
-export async function bytesUpTo(r, maxBytes, onBytes) {
+export async function bytesUpTo(r, maxBytes, onBytes, refused) {
   const said = Number(r.headers?.get?.('content-length'));
   if (said > maxBytes) { try { await r.body?.cancel(); } catch { /* dropped */ } throw tooLarge(`its answer is ${said} bytes, more than ${maxBytes}`); }
   if (!r.body) return Buffer.alloc(0);
@@ -36,13 +36,52 @@ export async function bytesUpTo(r, maxBytes, onBytes) {
     if (done) break;
     n += value.length;
     if (n > maxBytes) { reader.cancel().catch(() => {}); throw tooLarge(`its answer passed ${maxBytes} bytes`); }
+    const why = refused?.(value);
+    if (why) { reader.cancel().catch(() => {}); throw tooLarge(why); }
     onBytes?.(n);
     chunks.push(value);
   }
+  if (refused) await ownTurn();   // a checked answer is long, and copied together in one piece
   return Buffer.concat(chunks.map((x) => Buffer.from(x.buffer, x.byteOffset, x.byteLength)));
 }
 
 export async function textUpTo(r, maxBytes) { return (await bytesUpTo(r, maxBytes)).toString('utf8'); }
+
+// A PEER'S JSON, JUDGED ON ITS BYTES BEFORE JSON.parse (kanban #7530): a size cap does not bound what parsing costs, in memory or in time.
+// Both follow the number of values and keys and what a key is. The keys of an honest answer are short names
+export const JSON_KEY_BYTES = 64;
+const isLetter = (c) => (c | 32) >= 0x61 && (c | 32) <= 0x7a;
+/** The check of ONE answer: called with its chunks in order, it says why the answer is not to be parsed, or null. Refused: more than
+ *  `maxStructural` of `[ { , :` outside strings, and a key of more than JSON_KEY_BYTES bytes as written or not starting with a letter.
+ *  `counted(bytes, structural)` is told what each chunk held, and may refuse it too: the count of several answers together. */
+export function jsonShapeCheck(maxStructural, counted = null) {
+  let structural = 0, inString = false, escaped = false, length = 0, first = 0;   // of the last string opened
+  return (chunk) => {
+    const bytes = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength), had = structural;
+    const plain = bytes.indexOf(0x5c) < 0;   // no escape in this chunk: a string can be jumped to its quote
+    for (let i = 0; i < bytes.length; i++) {
+      const c = bytes[i];
+      if (inString) {
+        if (!escaped && c === 0x22) { inString = false; continue; }
+        if (length === 0) first = c;
+        if (escaped || c === 0x5c) { escaped = !escaped; length++; continue; }
+        if (!plain) { length++; continue; }
+        // as far as a key may be long byte by byte, and what goes on from there to its quote at once: an honest answer is mostly long hex
+        const near = Math.min(bytes.length, i + Math.max(0, JSON_KEY_BYTES - length));
+        let end = i;
+        while (end < near && bytes[end] !== 0x22) end++;
+        if (end - i >= JSON_KEY_BYTES - length) { const quote = bytes.indexOf(0x22, end); end = quote < 0 ? bytes.length : quote; }
+        length += end - i;
+        i = end - 1;
+      } else if (c === 0x22) { inString = true; length = 0; first = 0; }
+      else if (c === 0x5b || c === 0x7b || c === 0x2c || c === 0x3a) {
+        if (c === 0x3a && (length > JSON_KEY_BYTES || !isLetter(first))) return `its answer has a key of more than ${JSON_KEY_BYTES} bytes or not starting with a letter`;
+        if (++structural > maxStructural) return `its answer holds more than ${maxStructural} of [ { , :`;
+      }
+    }
+    return counted ? counted(bytes.length, structural - had) : null;
+  };
+}
 
 // A REFUSAL'S FIRST BYTES ONLY (kanban #3011, #3012): a peer's non-ok answer is read for its reason - at most `maxBytes`, then the stream is
 // dropped. The duty poster's POST /series and a guardian's spent-set post read a refusal whole, and one seat streaming an endless body for
@@ -51,7 +90,11 @@ export const REFUSAL_BYTES = 4096;
 export async function textHead(r, maxBytes = REFUSAL_BYTES) {
   if (!r) return '';
   if (r.body === undefined) return typeof r.text === 'function' ? String(await r.text()).slice(0, maxBytes) : '';
-  if (!r.body) return '';
+  return (await bytesHead(r, maxBytes)).toString('utf8');
+}
+/** The first `maxBytes` bytes of an answer, the rest never read. */
+export async function bytesHead(r, maxBytes) {
+  if (!r.body) return Buffer.alloc(0);
   const reader = r.body.getReader();
   const chunks = []; let n = 0;
   try {
@@ -62,7 +105,7 @@ export async function textHead(r, maxBytes = REFUSAL_BYTES) {
       chunks.push(Buffer.from(take.buffer, take.byteOffset, take.byteLength)); n += take.length;
     }
   } finally { reader.cancel().catch(() => {}); }
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
 }
 
 // a fetch Response always has `body` (a stream, or null for no body); only an injected stand-in (tests' fetchFn) has none at all,
@@ -92,7 +135,7 @@ const lineageOf = (g) => {
 };
 export const listedGames = (got) => {
   if (!got || !Array.isArray(got.games)) return [];
-  const rows = got.games;
+  const rows = got.games.filter((g) => g && typeof g.id === 'string');   // kanban #6255: a row that names no game is no row - every reader takes its id as a string
   if (rows.length <= PEER_LISTING_GAMES) return rows.slice();
   const byLineage = new Map();
   rows.slice(0, PEER_LISTING_SCAN).forEach((g, i) => { const k = lineageOf(g); if (!byLineage.has(k)) byLineage.set(k, []); byLineage.get(k).push(i); });
@@ -116,18 +159,37 @@ export const listedGames = (got) => {
 export const PEER_ANSWER_BYTES = 8 * 1048576;
 /** How long a seat waits on a peer's answer, its body included, before it treats that peer as down for this pass. */
 export const PEER_WAIT_MS = 2500;
-export function capAnswer(r, maxBytes = PEER_ANSWER_BYTES, pace) {
+// ONE CHECKED ANSWER, OR ONE PIECE OF WORK ON IT (round-auditor.js breather), A TURN OF THE LOOP: the seats' answers end together and were parsed
+// back to back, and Node runs every setImmediate that is due in one turn
+let turn = Promise.resolve();
+export const ownTurn = () => (turn = turn.then(() => new Promise((resolve) => setImmediate(resolve))));
+
+// With `shape` (a jsonShapeCheck maker) each read is checked as its bytes come in, and json() reads them as latin1: one byte a character,
+// whatever a peer sends. An honest answer is ASCII. `shape.parsed`, where it is set, says why what json() read is not taken, or null
+export function capAnswer(r, maxBytes = PEER_ANSWER_BYTES, pace, shape) {
   if (!r || typeof r !== 'object' || r.body === undefined) return r;
   const own = (k, v) => { try { Object.defineProperty(r, k, { value: v, configurable: true, writable: true }); } catch { /* frozen: left as is */ } };
   const clone = typeof r.clone === 'function' ? r.clone.bind(r) : null;
-  const bytes = () => bytesUpTo(r, maxBytes, pace?.received).finally(pace?.done);
+  const bytes = () => bytesUpTo(r, maxBytes, pace?.received, shape?.()).finally(pace?.done);
   own('arrayBuffer', async () => { const b = await bytes(); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); });
   own('bytes', async () => new Uint8Array(await bytes()));
   own('text', async () => (await bytes()).toString('utf8'));
-  own('json', async () => JSON.parse((await bytes()).toString('utf8')));
+  own('json', async () => {
+    if (!shape) return JSON.parse((await bytes()).toString('utf8'));
+    // up to 89 MB and 99,000 rows: made text, parsed and judged in a turn each, and only the last form of it kept over a turn
+    let read = await bytes();
+    await ownTurn();
+    read = read.toString('latin1');
+    await ownTurn();
+    read = JSON.parse(read);
+    await ownTurn();
+    const why = shape.parsed?.(read);
+    if (why) throw tooLarge(why);
+    return read;
+  });
   own('blob', async () => new Blob([await bytes()], { type: r.headers?.get?.('content-type') || '' }));
   own('formData', async () => new Response(await bytes(), { headers: r.headers }).formData());
-  if (clone) own('clone', () => capAnswer(clone(), maxBytes));
+  if (clone) own('clone', () => capAnswer(clone(), maxBytes, undefined, shape));
   return r;
 }
 // A SEAT THAT STOPS SENDING IS LEFT EARLY, however long its whole answer may take (kanban #5872): the signal aborts once the time passed is
@@ -157,10 +219,10 @@ function paceOf({ firstByteMs, bytesPerSec, totalMs }) {
 // noRedirect), so a public endpoint the address book took cannot send this seat on to its own loopback or LAN service, whatever fetch
 // is underneath (the process's capped one, or Node's own where main.js did not install it)
 // With `floor` ({ firstByteMs, bytesPerSec, totalMs }) each call also gets paceOf's signal, beside any signal in `init`
-export const answersUpTo = (fetchFn, maxBytes = PEER_ANSWER_BYTES, floor) => async (input, init, ...rest) => {
+export const answersUpTo = (fetchFn, maxBytes = PEER_ANSWER_BYTES, floor, shape) => async (input, init, ...rest) => {
   const pace = floor && paceOf(floor);
   const paced = pace ? { ...init, signal: AbortSignal.any([pace.signal, init?.signal].filter(Boolean)) } : init;
-  try { return capAnswer(await fetchFn(input, noRedirect(paced), ...rest), maxBytes, pace); }
+  try { return capAnswer(await fetchFn(input, noRedirect(paced), ...rest), maxBytes, pace, shape); }
   catch (e) { pace?.done(); throw e; }
 };
 

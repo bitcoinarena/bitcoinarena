@@ -35,6 +35,7 @@ test('#4531 the first ask is plain and starts the work behind; the next gets the
 test('#4531 the seat answers /site/ with the compressed bytes and says so', () => {
   const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
   assert.match(src, /const enc = siteEncodingOf\(req\.headers\['accept-encoding'\], f\.type, f\.size\);/);
-  assert.match(src, /\.\.\.\(packed \? \{ 'content-encoding': enc \} : \{\}\), vary: 'accept-encoding'/);
+  assert.match(src, /const head = \{[^}]*vary: 'accept-encoding'/);
+  assert.match(src, /\.\.\.\(packed \? \{ 'content-encoding': enc \} : \{\}\), \.\.\.head,/);
   assert.match(src, /if \(packed\) return res\.end\(packed\);/);
 });

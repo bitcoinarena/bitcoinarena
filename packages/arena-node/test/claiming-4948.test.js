@@ -15,7 +15,7 @@ import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { LockSettlement, SUBMITTING } from '../src/settlement.js';
 import { Forfeit } from '../src/forfeit.js';
-import { PAYOUT, createReservePayouts, planIdOf, recordDigestOf } from '../src/reserve-payout.js';
+import { PAYOUT, createReservePayouts, nonceOf, planIdOf, recordDigestOf } from '../src/reserve-payout.js';
 import { encodeCommitments, decodeCommitments, encodeShare } from '../src/pool-wire.js';
 import { trustedDealerSplit } from '../../arena-protocol/src/frost.js';
 import { evenGroupSecret } from '../../arena-protocol/src/frost-bip340.js';
@@ -240,7 +240,7 @@ test('#4948 a guardian\'s plans handed on cost a seat that signs nothing for tha
     guardians: () => new Map([[FED, { members: [guardian], key: null, needed: 1, signer: null, peers: [] }]]),
     reserveRows: () => [], portOf: async () => null, keepRow: () => {}, broadcast: () => {}, heightNow: () => 500, log: () => {} });
   for (let i = 1; i <= 10; i++) {
-    const plan = { proposal: toHex(b32(i)), federation: FED, refunds: [] };
+    const plan = { proposal: toHex(b32(i)), federation: FED, nonce: toHex(nonceOf(toHex(b32(i)))), refunds: [] };
     const rec = { proposal: plan.proposal, planId: planIdOf(plan), federation: FED, state: PAYOUT.PLANNED, plan, from: guardian };
     const got = await payouts.learn({ ...rec, sig: toHex(schnorr.sign(recordDigestOf(rec), secret)) });
     assert.equal(got.ok, true, got.why);

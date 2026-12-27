@@ -29,6 +29,7 @@ import { decodeEntryContract, entryFederation, entryId as entryIdOf } from '../.
 import { bytesEqual, compareBytes } from '../../arena-protocol/src/bytes.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { canOwe, readAuditRun } from './arbiter.js';
+import { entryForSlash } from './slash-owing.js';
 import { roundBonds, slashEntryBytes } from './slash-keep.js';
 import { schnorr } from './schnorr.js';
 
@@ -97,19 +98,20 @@ export function entryProofsOf(rows, certificate = null) {
  * round. `bytes` either way: the contract and the result of each entry it could read, as slash-keep.js slashEntryBytes keeps them.
  */
 export function entriesAsRead({ entries, rows, shown, contract, rid }) {
-  const byId = new Map(rows.map((r) => [r.id, r])), out = [], contracts = [], bytes = [], missing = [], why = [];
+  const asked = new Set(entries.map((e) => e.entryId)), byId = new Map(rows.filter((r) => asked.has(r.id)).map((r) => [r.id, r])), out = [], contracts = [], bytes = [], missing = [], why = [];
   const lacks = (id, what) => { missing.push(id); why.push(what); };
   for (const { entryId, runId, finalProven } of entries) {
     const proofs = shown.filter((p) => toHex(p.entryId) === entryId), row = byId.get(entryId);
     const [read] = readAuditRun({ entries: [{ id: entryId, entry: proofs.length ? toHex(proofs[0].entry) : row && row.entry }] }, rid)?.entries ?? [];
     if (!read) { lacks(entryId, `the entry ${entryId.slice(0, 16)}`); continue; }
+    const entry = decodeEntryContract(fromHex(read.entry));
     const runs = new Map([...(row ? runsIn(row) : []), ...proofs.filter((p) => p.runId).map((p) => [toHex(p.runId), p.result])]);
     const result = (runId && runs.get(runId)) || null, body = result && decodePlayerResult(result);
-    if (runId && !(body && bytesEqual(body.playerPubkey, read.contract.playerPubkey))) { lacks(entryId, `the result of the run ${runId.slice(0, 16)}`); continue; }
+    if (runId && !(body && bytesEqual(body.playerPubkey, entry.playerPubkey))) { lacks(entryId, `the result of the run ${runId.slice(0, 16)}`); continue; }
     bytes.push({ entryId: fromHex(entryId), runId: runId ? fromHex(runId) : null, entry: fromHex(read.entry), result });
-    contracts.push(read.contract);
-    const fed = entryFederation(contract, read.contract);
-    out.push({ ...read.owed, entryId, federation: fed.ok ? toHex(fed.federationId) : null, runId, finalProven, unsure: null, ...(body ? { outcome: body.outcome, score: body.score } : {}) });
+    contracts.push(entry);
+    const fed = entryFederation(contract, entry);
+    out.push({ ...entryForSlash(entry), entryId, federation: fed.ok ? toHex(fed.federationId) : null, runId, finalProven, unsure: null, ...(body ? { outcome: body.outcome, score: body.score } : {}) });
   }
   return missing.length ? { ok: false, missing, bytes, why: `not shown here: ${why.slice(0, 3).join(', ')}${why.length > 3 ? ` and ${why.length - 3} more` : ''}` } : { ok: true, entries: out, contracts, bytes };
 }
@@ -490,11 +492,11 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
   }
   const readLosses = new Map();                   // one reading of the losses per set of entries: a proposal at another load height asks for the same
   /** `held`'s losses over `entries`, shown by the round's seats or in `shown`. What was read of each entry is kept: a later bond's closing for another offence reads it again. */
-  async function lossOver(ctx, held, entries, shown, settled) {
+  async function lossOver(ctx, held, entries, shown, settled, atDoor = false) {
     if (!canOwe(held)) return { ok: true, losses: new Map(), entryIds: new Map() };     // that offence costs no player anything, whatever the entries are
     const key = `${ctx.start}:${settled}:${entries.map((e) => `${e.entryId}${e.runId}${e.finalProven}`).join()}`;
     if (readLosses.has(key)) return readLosses.get(key);
-    const got = await lossesOn({ contract: ctx.contract, rid: ctx.roundId, held, entries, shown, settled });
+    const got = await lossesOn({ contract: ctx.contract, rid: ctx.roundId, held, entries, shown, settled, atDoor });
     for (const b of got.bytes ?? []) entryBytes.keep(toHex(ctx.roundId), b);
     if (got.ok || got.unreadable) { if (readLosses.size >= 16) readLosses.clear(); readLosses.set(key, got); }
     return got;
@@ -515,7 +517,7 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     if (!read) return `those bytes are not the entry ${want.entryId.slice(0, 16)} of that round`;
     if (want.runId) {
       let body = null; try { body = decodePlayerResult(result); } catch { /* no result */ }
-      if (!body || !bytesEqual(encodePlayerResult(body), result) || toHex(runOf(body)) !== want.runId || !bytesEqual(body.playerPubkey, read.contract.playerPubkey))
+      if (!body || !bytesEqual(encodePlayerResult(body), result) || toHex(runOf(body)) !== want.runId || !bytesEqual(body.playerPubkey, decodeEntryContract(fromHex(read.entry)).playerPubkey))
         return `that result is not the run ${want.runId.slice(0, 16)}, which the round's first closing names for the entry ${want.entryId.slice(0, 16)}`;
     }
     entryBytes.keep(rid, { entryId: fromHex(want.entryId), runId: want.runId && fromHex(want.runId), entry, result: want.runId ? result : null });
@@ -565,19 +567,19 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
   }
   const lacked = new Map();                       // a later escrow's start -> { tip, kept: how many entries' bytes were kept here, got }: what was missing is asked for once a block, or when some came in
   /** The losses of `held` over the fixed entries, from the round's seats, from what this seat keeps, and what it lacks from the other signers. */
-  async function lossOverFixed(ctx, held, entries, settled) {
+  async function lossOverFixed(ctx, held, entries, settled, atDoor = false) {
     const rid = toHex(ctx.roundId), tip = await tipHeight(), had = lacked.get(ctx.start);
     if (had && had.tip === tip && had.kept === entryBytes.of(rid).length) return had.got;
-    const read = () => lossOver(ctx, held, entries, [...entryBytes.of(rid), ...rowsOf(rid).map((r) => decodeSlashEntryProof(bytesOf(rid, r.id)))], settled);
+    const read = () => lossOver(ctx, held, entries, [...entryBytes.of(rid), ...rowsOf(rid).map((r) => decodeSlashEntryProof(bytesOf(rid, r.id)))], settled, atDoor);
     let got = await read();
     if (got.missing && await learnBytes(ctx, entries.filter((e) => got.missing.includes(e.entryId)))) got = await read();
     if (got.missing) lacked.set(ctx.start, { tip, kept: entryBytes.of(rid).length, got }); else lacked.delete(ctx.start);
     return got;
   }
-  /** During a later escrow's own 30 days its signers look for the bytes its closing will read: at the close a seat that had them may be gone. */
+  /** During a later escrow's own 30 days its signers look for the bytes its closing will read: at the close a seat that had them may be gone. Beside the pass, so asked as at the door. */
   async function gatherBytes(ctx) {
     const fixed = await fixedOf(toHex(ctx.roundId)), held = fixed && await heldOf(ctx);
-    if (held && canOwe(held) && !closedFor(fixed.closings, offenceOf(held))) inLane(toHex(ctx.roundId), `${ctx.start}:bytes`, () => lossOverFixed(ctx, held, fixed.reads, true));
+    if (held && canOwe(held) && !closedFor(fixed.closings, offenceOf(held))) inLane(toHex(ctx.roundId), `${ctx.start}:bytes`, () => lossOverFixed(ctx, held, fixed.reads, true, true));
   }
   /** Whether this seat holds bytes a closing names as missing: then it signs that closing no more, and builds it with them. */
   async function holdsMissing(ctx, closing) {
@@ -591,12 +593,12 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
   const lacking = new Map();                      // a later escrow's start -> the tip from which this seat has lacked an entry's bytes without a break
   const saidMissing = new Map();                  // its start -> the entries it was last said to lack
   /** A CLOSING AFTER THE ROUND'S FIRST. It names no proof: the first one fixed the entries. */
-  async function laterClosing(ctx, turn) {
+  async function laterClosing(ctx, turn, atDoor = false) {
     const { first, closings, pays, base, held, close: { tip } } = turn, offence = offenceOf(held), said = closedFor(closings, offence);
     const closing = { first: first.id, offence, proofs: [], proven: [], missing: [], entries: [] };
     // THE SAME OFFENCE: what its earlier closing named was owed at that height, with all taken off that was then 6 deep; what the chain shows since goes off now, that closing's own part too
     if (said) return { ok: true, closing: { ...closing, entries: entriesOwed(new Map(said.entries.map((e) => [toHex(e.playerPubkey), { entryId: e.entryId, msat: e.lossMsat }])), pays.filter((p) => p.height > said.height - DEEP_BLOCKS)) } };
-    const loss = await lossOverFixed(ctx, held, fixedEntries({ first, base }), base.settled);
+    const loss = await lossOverFixed(ctx, held, fixedEntries({ first, base }), base.settled, atDoor);
     if (!loss.missing) lacking.delete(ctx.start);
     else {
       if (!lacking.has(ctx.start)) lacking.set(ctx.start, tip);
@@ -612,11 +614,11 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
   }
   /**
    * THE CLOSING OF THIS ESCROW over `proofIds` (hex, ascending, as a proposal names them, beside those its table names; null: every valid one this seat holds), asked of `from` where this
-   * seat lacks one (learn). `turn` mayClose's answer. Answers { ok, closing (slashEscrowSpend's), lockTime } or { ok: false, why }.
+   * seat lacks one (learn). `turn` mayClose's answer; `atDoor`: asked by another seat, so a long reading of the losses is told to ask again where this seat's own pass waits in line. Answers { ok, closing (slashEscrowSpend's), lockTime } or { ok: false, why }.
    */
-  async function closingOf(ctx, turn, proofIds = null, from = []) {
+  async function closingOf(ctx, turn, proofIds = null, from = [], atDoor = false) {
     const { door, base } = turn, no = (why) => ({ ok: false, why }), lockTime = turn.close.sec - 1;
-    if (turn.first) return { lockTime, ...await laterClosing(ctx, turn) };
+    if (turn.first) return { lockTime, ...await laterClosing(ctx, turn, atDoor) };
     if (proofIds && !proofIdsIn(proofIds)) return no(`a closing names at most ${PROOF_IDS_READ} proofs, in order`);
     if (proofIds) await learn(door, proofIds, from);
     const beside = (ids) => [...new Set(ids)].filter((id) => !base.proofs.includes(id));
@@ -632,7 +634,7 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     const missing = reads.find((id) => !hasProof(door.rid, id));
     if (missing) return { ...no(`the proof ${missing.slice(0, 16)} cannot be read here`), wait: true };
     const shown = reads.map((id) => decodeSlashEntryProof(bytesOf(door.rid, id))), entries = entriesOf(base.counted, shown);
-    const loss = await lossOver(ctx, turn.held, entries, shown, base.settled);
+    const loss = await lossOver(ctx, turn.held, entries, shown, base.settled, atDoor);
     if (!loss.ok && !loss.unreadable) return { ...no(`the losses cannot be read yet: ${loss.why}`), wait: true };
     if (!loss.ok) log(`[slash-escrow] the closing of ${ctx.start.slice(0, 16)} pays no player: ${loss.why}`);
     const byProof = new Set(shown.map((p) => toHex(p.entryId)));

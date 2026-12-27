@@ -57,7 +57,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { bitcoindRpc, blocksOver, blockCache, headersFrom, MAX_HEADERS } from '../src/chain-rpc.js';
-import { arbitrationMembers, judgeProof, judgeAuditProof, judgeDoubleProof, judgeTableProof, judgeAbandoned, buildAbandonedSlash, buildSlash, slashPays, slashHold, slashReader, bondKey, readAuditRun, joinAuditRuns, settledEntries, slashLosses, tableReading, runsFirst, canOwe, memberSign, assemble, post, coreForRound, serveArbiter, payOutSlash, buildEscrowPegin, intentLanded, writeJsonAtomic, resumeIntent, resumeSlashIntent, txidOf, liquidationFromSeats, verifyHaltRecord, haltProofFromSeats } from '../src/arbiter.js';
+import { arbitrationMembers, judgeProof, judgeAuditProof, judgeDoubleProof, judgeTableProof, judgeAbandoned, buildAbandonedSlash, buildSlash, slashPays, slashHold, slashReader, bondKey, readAuditRun, joinAuditRuns, settledEntries, slashLosses, tableReading, runsFirst, canOwe, memberSign, assemble, post, coreForRound, serveArbiter, payOutSlash, buildEscrowPegin, intentLanded, writeJsonAtomic, resumeIntent, resumeSlashIntent, txidOf, liquidationFromSeats, verifyHaltRecord, haltProofFromSeats, resultOfRun } from '../src/arbiter.js';
 import { wsClientConfig } from '../src/federation-endpoints.js';
 import { createTrustedGuardianKeys, recordInviteSource } from '../../arena-protocol/src/trusted-guardian-keys.js';
 import { createLiquidationClaims, payOutLiquidation, escrowCoverageMsat } from '../src/liquidation-claims.js';
@@ -88,6 +88,8 @@ import { auditEligible } from '../../arena-protocol/src/auditor.js';
 import { makeVrf, SUITE_SECP256K1_TAI } from '../../arena-protocol/src/vrf.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { runId } from '../src/verdict.js';
+import { roundContractCheck, templateReader } from '../src/round-contract.js';
+import { askForfeitReason, forfeitVerdict } from '../src/forfeit-reason.js';
 import { deriveCensus, censusFirstBlock, chainCensusContract } from '../../arena-protocol/src/census.js';
 import { bondsOf, startsByCensusKey, abandonedProofId, decodeAbandonedProof } from '../../arena-protocol/src/abandoned-slash.js';
 import { splitSignedRecord } from '../../arena-protocol/src/federation-record.js';
@@ -117,6 +119,9 @@ const cache = blockCache();
 const auditVrf = makeVrf({ Point: secp256k1.Point, suite: SUITE_SECP256K1_TAI });
 const LOOKBACK = Number(env.ARENA_ARBITER_LOOKBACK || 2100);
 const verifySig = (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } };
+
+// A SERIES ROUND'S CONTRACT IS HELD TO ITS SERIES (kanban #7216, round-contract.js), read from any of the seats and proven by its own hash
+const contractCheck = roundContractCheck({ fetchTemplate: templateReader({ seats: () => seats }) });
 
 const get = async (url, as = 'json') => { const r = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error(`${url} answered ${r.status}`); return as === 'json' ? r.json() : new Uint8Array(await r.arrayBuffer()); };
 
@@ -251,6 +256,7 @@ async function handle(name, listers, last = false) {
   const contract = decodeRoundContract(contractBytes);
   const rid = roundIdOf(contract), round = toHex(rid);
   if (toHex(proof.roundId) !== round) return { done: false, why: 'the contract in that proof is not the round it accuses in' };
+  { const its = await contractCheck.check(contract, rid); if (!its.ok) return { done: its.ok === false, why: `the contract in that proof: ${its.why}` }; }
   // A PROOF AGAINST A CONTRADICTED AUDIT (kanban #724, #725): its own record (GET /audit-slash-proofs), judged by judgeAuditProof
   const audit = kind === 'audit';
   // A PROOF OF TWO RESULTS (kanban #986): its own record (GET /double-slash-proofs), judged by judgeDoubleProof on the signatures alone
@@ -344,12 +350,20 @@ async function handle(name, listers, last = false) {
     const playerKeys = new Set(heard.entries.filter((e) => !e.unsure).map((e) => toHex(e.playerPubkey)));
     const eligible = new Map([...set.eligible].filter(([key]) => !playerKeys.has(key)));
     verdict = await judgeAuditProof({ evidence, bundle, entry, contract, committee, advert: accused.advert,
-      bondOutpoint: { txid: accused.txid, vout: accused.vout }, core, roundRandomness: beacon.hash, eligible, total: set.total, vrf: auditVrf });
+      bondOutpoint: { txid: accused.txid, vout: accused.vout }, core, roundRandomness: beacon.hash, eligible, total: set.total, vrf: auditVrf,
+      resultOf: (id) => resultOfRun(heard.run.entries.find((e) => e.id === toldEntry) || {}, id) });
+    if (verdict.slashed === undefined) return { done: false, why: verdict.why };
   } else {
     verdict = await judgeProof({ evidence, bundle, entry, entryId: eid, contract, committee, advert: accused.advert,
       bondOutpoint: { txid: accused.txid, vout: accused.vout }, core, roundRandomness: beacon.hash });
   }
   if (!verdict.slashed) return { done: true, why: `not slashed: ${verdict.why}` };
+  // A SIGNER OF FORFEIT IS NOT CONVICTED BY A REPLAY ALONE (kanban #6262): the round's seats are asked for the reason, or for their word that they hold none
+  if (verdict.accusedOutcome === 'FORFEIT') {
+    const sharedWorld = (core && core.world && core.world.sharedWorld) || [], urlOf = new Map(census.entries.filter((e) => e.advert && e.advert.endpoint).map((e) => [toHex(e.pubkey), e.advert.endpoint.replace(/^ws/, 'http').replace(/\/guardian$/, '')]));
+    const v = await forfeitVerdict({ contract, own: () => [], check: null, asked: () => askForfeitReason({ seats: committee.map((k) => ({ key: toHex(k), url: urlOf.get(toHex(k)) || null })), accused: accused.pubkey, roundId: rid, entryId: eid, contract, committee, sharedWorld }) });
+    if (v.verdict !== true) return { done: v.verdict === false, why: `${v.verdict === false ? 'not slashed: ' : ''}${v.why}` };
+  }
   verdict.proofId = fraudProofHash(proofBytes);
   const bond = out && { txid: accused.txid, vout: accused.vout, value: BigInt(Math.round(out.value * 1e8)), script: fromHex(out.scriptPubKey.hex) };
   // AN AUDIT'S PROOF NAMES A RUN, NOT A SIGNED RESULT: that run's outcome and score come off the round's results for the entry
@@ -551,15 +565,18 @@ async function learnCarrierPayouts() {
   for (const seat of seats) {
     let j; try { j = await get(`${seat}/liquidations`); } catch { continue; }
     const perClaim = new Map();   // fid|nonce -> rows read from this seat
-    for (const l of (j && j.liquidations) || []) {
-      const fid = String((l && l.federation) || '').toLowerCase();
+    for (const l of j && Array.isArray(j.liquidations) ? j.liquidations : []) {
+      const fid = l && typeof l.federation === 'string' ? l.federation.toLowerCase() : '';
       if (!/^[0-9a-f]{64}$/.test(fid) || !Array.isArray(l.escrows)) continue;
       const accepted = new Map(claims.claimed(fid).map((c) => [String(c.nonce).toLowerCase(), c]));
       if (!accepted.size) continue;
-      for (const e of l.escrows) for (const c of (e && e.carried) || []) for (const p of (c && c.payouts) || []) {
-        const nonce = String(p && p.nonce).toLowerCase();
+      // kanban #6318: a row is read by type
+      const list = (x) => (Array.isArray(x) ? x : []), strings = (...x) => x.every((y) => typeof y === 'string');
+      for (const e of l.escrows) for (const c of list(e && e.carried)) for (const p of list(c && c.payouts)) {
+        if (!p || !strings(p.nonce, p.payoutPk, p.txid, c.into)) { say({ carried: fid.slice(0, 16), leftOut: 'a row with a field of another type', seat: seats.indexOf(seat) }); continue; }
+        const nonce = p.nonce.toLowerCase();
         const a = accepted.get(nonce);
-        if (!a || String(a.payoutPk).toLowerCase() !== String(p.payoutPk).toLowerCase()) continue;
+        if (!a || String(a.payoutPk).toLowerCase() !== p.payoutPk.toLowerCase()) continue;
         let msat; try { msat = BigInt(String(p.msat)); } catch { continue; }
         if (msat <= 0n || msat > BigInt(a.amountMsat)) continue;
         if (!/^[0-9a-f]{64}$/.test(String(p.txid)) || !Number.isInteger(p.outIdx) || p.outIdx < 0 || !/^[0-9a-f]{64}$/.test(String(c.into).toLowerCase())) continue;
@@ -668,46 +685,55 @@ async function capOf(fid, markHeight, lastSession, kind = null) {
   return String(c.capMsat);
 }
 // THE GUARDIAN-BOND ESCROWS AVAILABLE (kanban #4482 part 2): each census-key escrow chain the seats list, at its first spend's value, less the carrier's margin
-// (payout and peg-in parts) and a fee allowance - what the escrows can pay claims at most. Null while none is listed
+// (payout and peg-in parts) and a fee allowance - what the escrows can pay claims at most. Null while none is counted
 const ESCROW_FEE_ALLOWANCE_MSAT = 10_000_000n;
 // EVERY CHAIN ANY PASS SAW (kanban #4496, state audit sm1-federation-41): read from the seats that answered one pass only, a seat slow in the pass
 // after the close dropped its chain, the payout was pro-rated on half the escrows and the paid notes are final - short for good. `kept` (state, per
-// federation: start -> its first spend as seen) holds every chain listed in any pass; a pass adds to it and never takes one away.
-// ONE SEAT'S LISTING CANNOT EMPTY A CHAIN (kanban #4529): a seat listed the honest chains' starts again at seq -1 with 0 sats, the lower seq
-// replaced the kept one and the theft payout was pro-rated on 0 - every claim paid 0, the escrow to the reserves. A listed chain counts only
-// with a whole seq >= 0 and whole sats >= 0; at a chain's lowest seq the sats most listings (the kept one among them) name win, a tie the larger.
-function escrowsAvailableOf(listings, kept = null) {
-  const valid = (e) => !!e && Number.isSafeInteger(Number(e.seq)) && Number(e.seq) >= 0 && /^[0-9]{1,16}$/.test(String(e.sats));
-  const seen = new Map();   // start -> [entries]
-  const add = (k, e) => { if (!k || !valid(e)) return; (seen.get(k) || seen.set(k, []).get(k)).push(e); };
-  if (kept) for (const [k, e] of Object.entries(kept)) add(k, e);
-  // ONE VOTE PER SEAT AND CHAIN (kanban #4709): one seat listed each honest chain's start 5 times at seq 0 with 0 sats - every copy counted as
-  // its own listing, the lie outvoted the kept entry and the holding seat and the theft payout was pro-rated on 0. Each listing (one seat's)
-  // now names a chain at most once: its valid entry at the lowest seq, the first of them
-  for (const l of listings || []) {
+// federation: chain -> what each seat named) holds every seat's word of every pass; a pass adds to it and never takes a chain away.
+// ONE SEAT'S LISTING CANNOT EMPTY A CHAIN (kanban #4529), AND ITS WORD ALONE NAMES NONE (kanban #7368: a chain only one seat named had no vote against
+// it and was summed as sent). A chain counts at the first value a strict majority of the `seatCount` seats name for it, each seat once (kanban #4709),
+// over every pass: at its lowest listed seq, whole seq >= 0 and whole sats >= 0. A chain the seats not yet `heard` could still carry to a majority leaves
+// the sum unread (null); one they could not is left out with a line, and the others count. A seat names at most ESCROW_CHAINS_PER_SEAT chains
+const ESCROW_CHAINS_PER_SEAT = 64;
+function escrowsAvailableOf(listings, kept = null, seatCount = (listings || []).length, heard = seatCount, note = () => {}) {
+  const valid = (e) => !!e && Number.isSafeInteger(e.seq) && e.seq >= 0 && (typeof e.sats === 'string' || typeof e.sats === 'number') && /^[0-9]{1,16}$/.test(String(e.sats));
+  const nameOfChain = (e) => { const k = e && (e.start || e.escrow); return typeof k === 'string' && /^[0-9a-f]{64}(:[0-9]{1,5})?$/i.test(k) ? k : null; };
+  const book = new Map(Object.entries(kept || {}).filter(([, e]) => e && e.by).map(([k, e]) => [k, { ...e.by }]));
+  (listings || []).forEach((l, i) => {
+    const seat = String((l && l.seat) ?? `#${i}`);
     const mine = new Map();
-    for (const e of (l && l.escrows) || []) {
-      const k = String((e && (e.start || e.escrow)) || '');
+    for (const e of Array.isArray(l && l.escrows) ? l.escrows : []) {
+      const k = nameOfChain(e);
       if (!k || !valid(e)) continue;
-      const had = mine.get(k); if (!had || Number(e.seq) < Number(had.seq)) mine.set(k, e);
+      const had = mine.get(k); if (!had || e.seq < had.seq) mine.set(k, e);
     }
-    for (const [k, e] of mine) add(k, e);
-  }
+    let held = [...book.values()].filter((by) => by[seat]).length;
+    for (const [k, e] of mine) {
+      if (!book.get(k)?.[seat]) { if (held >= ESCROW_CHAINS_PER_SEAT) continue; held += 1; }
+      if (!book.has(k)) book.set(k, {});
+      book.get(k)[seat] = [e.seq, String(e.sats)];
+    }
+  });
+  const need = Math.floor(seatCount / 2) + 1;
   const first = new Map();
-  for (const [k, es] of seen) {
-    const low = Math.min(...es.map((e) => Number(e.seq)));
-    const at = es.filter((e) => Number(e.seq) === low), votes = new Map();
-    for (const e of at) votes.set(String(e.sats), (votes.get(String(e.sats)) || 0) + 1);
-    const sats = [...votes.entries()].sort((a, b) => b[1] - a[1] || (BigInt(b[0]) > BigInt(a[0]) ? 1 : BigInt(b[0]) < BigInt(a[0]) ? -1 : 0))[0][0];
-    first.set(k, at.find((e) => String(e.sats) === sats));
+  let open = false;
+  for (const [k, by] of book) {
+    if (kept) kept[k] = { start: k, by };
+    const votes = new Map();
+    for (const [seq, sats] of Object.values(by)) { const v = votes.get(`${seq}/${sats}`) || { n: 0, sats }; v.n += 1; votes.set(`${seq}/${sats}`, v); }
+    const best = [...votes.values()].sort((x, y) => y.n - x.n)[0];
+    if (best.n >= need) { first.set(k, best); continue; }
+    if (best.n + (seatCount - heard) >= need) open = true;
+    note({ escrowChain: k.slice(0, 16), notCounted: `${best.n} of ${seatCount} seats name it` });
   }
-  if (kept) for (const [k, e] of first) kept[k] = { start: e.start, escrow: e.escrow, seq: e.seq, sats: String(e.sats) };
+  if (open) return null;
   if (!first.size) return null;
   const net = CARRIER_PEGIN_FEE_MSAT[network] !== undefined ? network : 'regtest';
   const margin = CARRIER_PAYOUT_FEE_MSAT[net] + CARRIER_PEGIN_FEE_MSAT[net] + ESCROW_FEE_ALLOWANCE_MSAT;
   let sum = 0n;
-  for (const e of first.values()) { let v; try { v = BigInt(String(e.sats)) * 1000n - margin; } catch { v = 0n; } if (v > 0n) sum += v; }
-  return String(sum);
+  for (const e of first.values()) { const v = BigInt(e.sats) * 1000n - margin; if (v > 0n) sum += v; }
+  // a sum of 0 from listings is none read (kanban #7368): as a payable it sent the whole escrow to the reserves over the unpaid claims
+  return sum > 0n ? String(sum) : null;
 }
 const THEFT_IDS_PER_SEAT = 64, THEFT_READ_MS = 180000;     // kanban #4763: bounds of one pass's TheftProof reads
 async function verifyTheft(fid, mark) {
@@ -1139,7 +1165,7 @@ if (liqClients.size) {
     liquidationOf: async (fid) => {
       const answered = new Set();
       const listings = (await Promise.all(seats.map(async (s) => {
-        try { const j = await (await fetch(`${s}/liquidations`, { signal: AbortSignal.timeout(15000) })).json(); answered.add(s); return (j.liquidations || []).find((x) => x.federation === fid) || null; } catch { return null; }
+        try { const j = await (await fetch(`${s}/liquidations`, { signal: AbortSignal.timeout(15000) })).json(); answered.add(s); const x = (j.liquidations || []).find((y) => y.federation === fid); return x ? { ...x, seat: s } : null; } catch { return null; }
       }))).filter(Boolean);
       if (!listings.length) return null;
       state.liquidationHalts = state.liquidationHalts || {};
@@ -1151,7 +1177,7 @@ if (liqClients.size) {
         state.theftEscrows = state.theftEscrows || {};
         const t = state.theftEscrows[fid] = state.theftEscrows[fid] || { chains: {}, answered: [] };
         t.answered = [...new Set([...t.answered, ...answered])];
-        const avail = escrowsAvailableOf(listings, t.chains);
+        const avail = escrowsAvailableOf(listings, t.chains, seats.length, t.answered.length, (o) => say({ theft: fid.slice(0, 16), ...o }));
         keep();
         got.escrowsAvailableMsat = t.answered.length >= Math.floor(seats.length / 2) + 1 ? avail : null;
         if (avail !== null) heldEscrowMsat.set(fid, avail);

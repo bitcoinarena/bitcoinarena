@@ -23,6 +23,16 @@ const FOR_GOOD = new Set([REFUSAL.NO_COUNTED_ENTRY, REFUSAL.NOTHING_CLAIMED, REF
 /** Whether a settle's answer is a refusal that cannot change (kanban #1067), by its code. */
 export const refusedForGood = (got) => !!got && !got.ok && FOR_GOOD.has(got.code);
 
+/**
+ * AN ATTESTED ROUND NOBODY WAS IN IS NOT ASKED FOR EVER (kanban #6654, measured 2026-12-23): a seat held 11,911 attested rounds back to October, 9,237
+ * of them closed for more than a week with no entry and no lock. Each was asked to settle every 30 min, and eight times in the first hour after a
+ * restart: about a seventh of a core per seat, for nothing. `emptyClosedMs`: when such a round closed (round.js emptyClosedMs), or null. Three
+ * weeks: a day grid's market locks run up to 2,015 blocks (lock-expiry.js, kanban #5866), about 14 days, and until then a seat that holds nothing of a
+ * round may still learn of an order in it. 7,164 of those rounds are older.
+ */
+export const EMPTY_ROUND_DONE_MS = 21 * 86400000;
+export const emptyRoundDone = (emptyClosedMs, nowMs) => Number.isFinite(emptyClosedMs) && nowMs - emptyClosedMs >= EMPTY_ROUND_DONE_MS;
+
 export function createSettleBackoff({ now = () => Date.now(), firstMs = 5000, maxMs = 60000 } = {}) {
   const waits = new Map();                   // round hex -> { at, tries }
   return {

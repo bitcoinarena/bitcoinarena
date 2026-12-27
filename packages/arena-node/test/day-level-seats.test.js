@@ -76,6 +76,12 @@ function handCert(net, idx, signers, reads = READS) {
   const id = dayLevelCertificateId({ roundId: net.rid, dayStartS: DAY, levelHash: s.levelHash, readingIds: s.readingIds });
   return { levelHash: toHex(s.levelHash), readings, sigs: signers.map((i) => ({ key: toHex(net.keys[i].pubkey), signature: toHex(schnorr.sign(id, net.keys[i].secret)) })) };
 }
+// the leader's own signature of a hand-made certificate, as an ask carries it
+function leaderOf(net, i, cert) {
+  const s = dayLevelReadingsStand({ roundId: net.rid, dayStartS: DAY, readings: cert.readings, committee: net.keys.map((k) => k.pubkey), threshold: 5, verify });
+  const id = dayLevelCertificateId({ roundId: net.rid, dayStartS: DAY, levelHash: s.levelHash, readingIds: s.readingIds });
+  return { key: toHex(net.keys[i].pubkey), signature: toHex(schnorr.sign(id, net.keys[i].secret)) };
+}
 const MEDIAN = toHex(dayLevelHash({ dayStartS: DAY, candles: dayOf(2) }));   // 0, 3, -2, 1, 2, 4, 900000 -> sorted -2 0 1 2 3 4 900000 -> 2
 
 test('seven seats read the day apart, one lying: every seat holds ONE level, the median, certified by the committee', async () => {
@@ -204,4 +210,58 @@ test('a round that is not a day round has no day level; a reading of another day
   assert.match(net.seats[0].reading({ round: net.rh, ...wrong }).why, /not of the day/);
   const forged = { ...readingOf(net, 1, dayOf(0)), candles: dayOf(5) };
   assert.match(net.seats[0].reading({ round: net.rh, ...forged }).why, /does not verify/);
+});
+
+test('kanban #6379: the reading of a seat that left the committee goes into no set - the seven of now build the level', async () => {
+  const net = network();
+  const key = (i) => net.keys[i].pubkey;
+  // keys 0..6 are the first seating; key 0 leaves and key 7 takes its place under the same round id
+  const secret = b32(48);
+  net.keys.push({ secret, pubkey: schnorr.getPublicKey(secret) });
+  const base = decodeRoundContract(Buffer.from(CONTRACT_HEX, 'hex'));
+  const enc = (idx) => encodeRoundContract({ ...base, nodes: idx.map(key), gameVerifySlots: 7, startTimeMs: BigInt(START) });
+  let bytes = enc([0, 1, 2, 3, 4, 5, 6]);
+  const rid = roundIdOf(decodeRoundContract(bytes)), rh = toHex(rid), after = [1, 2, 3, 4, 5, 6, 7];
+  const seats = [];
+  const fetcher = async (url, o) => {
+    const [, n, door] = /^seat(\d)\/([a-z-]+)/.exec(url), i = Number(n);
+    const got = door === 'day-level' ? seats[i].list(rh) : door === 'day-level-reading' ? seats[i].reading(JSON.parse(o.body))
+      : door === 'day-level-sign' ? seats[i].sign(JSON.parse(o.body)) : seats[i].hold(JSON.parse(o.body));
+    return { ok: got.ok !== false, status: got.ok === false ? got.status : 200, json: async () => got };
+  };
+  const clock = { now: START - 1800000 };
+  for (let i = 0; i < 8; i++) seats.push(new DayLevel({ identity: net.keys[i], pubkey: key(i), get: (id) => (toHex(id) === rh ? { contract: bytes } : null), openRounds: () => [{ roundId: rid, contract: bytes }] },
+    { dayRound: () => true, now: () => clock.now, fetcher, log: () => {}, readDay: async () => ({ source: 'test', candles: dayOf(i % 3) }),
+      peersFor: () => decodeRoundContract(bytes).nodes.map((k) => net.keys.findIndex((x) => toHex(x.pubkey) === toHex(k))).filter((j) => j !== i).map((j) => `seat${j}`) }));
+  const early = { round: rh, key: toHex(key(0)), candles: dayOf(3),
+    signature: toHex(schnorr.sign(dayLevelReadingId({ roundId: rid, dayStartS: DAY, candles: dayOf(3) }), net.keys[0].secret)) };
+  for (const i of after) assert.deepEqual(seats[i].reading(early), { ok: true, kept: true });
+  bytes = enc(after);
+  for (const t of [START + 1000, START + 61000, START + SERVE_AFTER_MS + 1000]) { clock.now = t; for (const i of after) await seats[i].beat(); }
+  assert.equal(after.filter((i) => seats[i].levelHeld(rid)).length, 7);
+  for (const i of after) assert.ok(!seats[i].list(rh).certificate.readings.some((x) => x.key === early.key), 'the level counts no reading of the seat that left');
+});
+
+test('kanban #6229: a reading that comes in after six seats signed does not void the round - they give that certificate again', async () => {
+  const net = network(), M = net.order[0], honest = net.order.slice(1);
+  net.down.add(M);
+  net.clock.now = START + 1000;
+  await beatAll(net);                                   // the six readings are at every honest seat
+  const cert = handCert(net, honest, []), leader = leaderOf(net, M, cert);
+  for (const i of honest) assert.equal(net.seats[i].sign(JSON.parse(JSON.stringify({ round: net.rh, certificate: cert, leader }))).ok, true);
+  // the leader hands nothing out, then posts its own one reading to everybody
+  for (const i of honest) assert.deepEqual(net.seats[i].reading({ round: net.rh, ...readingOf(net, M, dayOf(READS[M])) }), { ok: true, kept: true });
+  for (let t = START + SERVE_AFTER_MS + 1000; t < START + VOID_AFTER_MS; t += 60000) { net.clock.now = t; await beatAll(net); }
+  for (const i of honest) assert.equal(net.seats[i].list(net.rh).certificate?.readings.length, 6, 'every honest seat holds the certificate of the six');
+});
+
+test('kanban #6229: a leader that asks two seats over its own unposted reading does not void the round - they serve it', async () => {
+  const net = network(), M = net.order[0], honest = net.order.slice(1);
+  net.down.add(M);
+  net.clock.now = START + 1000;
+  await beatAll(net);
+  const cert = handCert(net, net.order, []), leader = leaderOf(net, M, cert);
+  for (const i of honest.slice(-2)) assert.equal(net.seats[i].sign(JSON.parse(JSON.stringify({ round: net.rh, certificate: cert, leader }))).ok, true);
+  for (let t = START + SERVE_AFTER_MS + 1000; t < START + VOID_AFTER_MS; t += 60000) { net.clock.now = t; await beatAll(net); }
+  for (const i of honest) assert.equal(net.seats[i].list(net.rh).certificate?.readings.length, 7, 'every honest seat holds the certificate of the seven');
 });

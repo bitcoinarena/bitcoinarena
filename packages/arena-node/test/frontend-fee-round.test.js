@@ -16,6 +16,17 @@ import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { FRONTEND_FEE_VERSION } from '../../arena-protocol/src/constants.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { onCurveX } from '../../arena-protocol/src/guardian-payout.js';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { openStore } from '../src/store.js';
+import { Round } from '../src/round.js';
+import { signerSetKey } from '../src/named-settlement.js';
+import { assumeAssigned } from './assignment.js';
+import { HOSTED } from './plugins/hosted.js';
+import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
+import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
+import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH, NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 
 const STAKE = 100_000_000n;
 const DONATION = STAKE * 500n / 10000n;
@@ -141,3 +152,31 @@ test('an order book pays the website 10% of the nodes\' part of its fees; the no
     assert.deepEqual([plain.fee, site.fee, plain.stake, site.stake], [[100000n, 100000n], [100000n, 100000n], [STAKE_B, STAKE_B], [STAKE_B, STAKE_B]]);
   } finally { await w.close(); }
 });
+
+test('kanban #6398: an entry may not name as its website a key the round\'s own signers sign under; a relayed one stays as before', () => {
+  const r = new Round(openStore(), () => 1234, { plugins: HOSTED });
+  const nodes = [r.pubkey, ...Array.from({ length: 6 }, (_, i) => schnorr.getPublicKey(b32(0x61 + i)))];
+  const c = {
+    networkId: b32(0x4e), configHash: TRUCK_V3_CONFIG_HASH, censusConfirmations: 6, gameVerifySlots: 7, settlementSlots: 7, protocolVersion: FRONTEND_FEE_VERSION,
+    gameId: NEXTBLOCK_GAME_ID, simCoreHash: TRUCK_CORE_HASH, startTimeMs: 60500n, entryCloseMs: 2000n, objectionWindowMs: 600000n,
+    custody: 'FEDERATION', slashMinimumServed: 20, slashRemainder: 'SPLIT', federationId: TEST_FEDERATION_ID, stakeExpiryBlocks: 144,
+    publicationRelays: ['wss://r.example'], donationSetId: donationSetId(TEST_DONATION_SET_REGTEST.recipients), censusHeight: 900000,
+    censusRoot: b32(2), committeeTimeMs: 500n, randomnessRule: 'bitcoin-block-hash', stakeMsat: 100000n, bondMinSats: 50000n,
+    blockTicks: 3, exposureReference: 1000, corridorHalfWidth: 40, spawnFreeRadius: 20, timeFloor: 30, timeCeil: 150, minScore: 1,
+    rankNumerator: 3, rankDenominator: 4, nodes,
+  };
+  const rid = r.open(c);
+  assumeAssigned(r, rid, nodes);
+  const named = decodeRoundContract(new Uint8Array(r.get(rid).contract)).nodes, z = b32(0);
+  const entry = (n, frontendPk) => ({ roundId: rid, playerPubkey: b32(n), sessionPubkey: ed25519.getPublicKey(ed25519.utils.randomSecretKey()),
+    stakeCommitment: b32(7), stakeMsat: 100000n, feeMsat: entryFeeMsat(100000n), donationMsat: 0n, joinTick: 0, worldSecret: b32(0x5e), vssSharesRef: z,
+    stakePoint: new Uint8Array(33), feePreimage: z, stakeLockOutpoint: { txid: b32(n), outIdx: 0n }, feeLockOutpoint: { txid: b32(n), outIdx: 1n }, claimKeyAttestationRef: z, frontendPk });
+  // five of the seven (the claim) and four (the fallback claim), either parity byte
+  for (const [n, size, set, parity] of [[5, 5, [0, 1, 2, 3, 4], 2], [6, 5, [2, 3, 4, 5, 6], 3], [8, 4, [0, 2, 4, 6], 2]]) {
+    const key = signerSetKey(named, size, set); key[0] = parity;
+    assert.throws(() => r.enter(entry(n, key)), /a key the signers of this round sign under/);
+    assert.ok(r.enter(entry(n, key), { accepted: true }), 'an entry a peer took already is left as it is');
+  }
+  assert.ok(r.enter(entry(9, SITE)), 'an ordinary website key is taken');
+});
+

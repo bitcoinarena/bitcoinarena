@@ -29,7 +29,7 @@ const NAMES = ['chainTip', 'GATEWAY_EPOCH_BLOCKS', 'fedRecords', 'addressBook', 
   'checkGatewayClaim', 'checkLiquidityClaim', 'schnorrVerify', 'chainTxOut', 'provenFreeSats', 'messageCurve', 'liquiditySeatingFrom', 'liquiditySaid',
   'signLiquiditySeating', 'standingLiquiditySeating', 'schnorr', 'keepSeating', 'seatingEpochAt',
   'dialEntryOf', 'gatewaySeatings', 'seatedGateways', 'readSeatedGateways'];   // kanban #3743: the node's own signed entry is the one dialed (server.js imports it; kanban #3919)   // 2.0 reads the epoch with seatingEpochAt
-const makeGather = new Function(...NAMES, `const seatingKeepFrom = (epoch) => epoch - 6;   // kanban #4386: #4459 keeps older epochs only for an open send (none here)
+const makeGather = new Function(...NAMES, `const seatingKeepFrom = (epoch) => epoch - 6; let readingOldEpochs = false; const liquidityClaimsHeld = new Map(), liquidityHoldUntil = (e) => (e + 1) * 144 + 35, liquidityAnswersUntil = (e) => (e + 1) * 144 + 29, liquidityClaimsKept = { keep: () => {}, clean: () => {} }, bareLiquidityClaim = (c) => c;   // kanban #4386: #4459 keeps older epochs only for an open send (none here)
 ${body}\nreturn gatherLiquidity;`);
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };

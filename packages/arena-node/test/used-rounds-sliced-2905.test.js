@@ -142,7 +142,7 @@ test('called with its defaults, as the seat calls it: one page a call, and the e
   const prepare = db.prepare.bind(db);
   db.prepare = (sql) => {
     const st = prepare(sql);
-    if (!/^SELECT round_id FROM head_to_head_decisions\b/.test(sql)) return st;
+    if (!/^SELECT round_id\b.* FROM head_to_head_decisions\b/.test(sql)) return st;
     return { all: (...a) => { const rows = st.all(...a); now += USED_SLICE_MS; calls.push({ turn, rows: rows.length }); return rows; } };
   };
   let used;

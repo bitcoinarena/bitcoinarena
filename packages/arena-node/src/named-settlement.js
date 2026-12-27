@@ -76,6 +76,32 @@ export function aggregateBatch({ claimKeys, threshold, signers, messages, pubnon
 /** The refund key of the round's sends and held shares under S: KeyAgg(claim_keys[S]) lifted to 02 || x (#1134 2). */
 export const signerSetKey = (claimKeys, threshold, signers) => evenYKey(namedKey(claimKeys, threshold, signers));
 
+/**
+ * Every key a signer set of these claim keys signs under, x-only hex: of `threshold` seats, and of the fallback claim's threshold - 1
+ * (kanban #6398). The settlement's body writes such a key as Z wherever it stands, so no payout may name one. Kept per signer set,
+ * not per committee: committees drawn of the same seats share most sets, so a door asked for many rounds adds them up once.
+ */
+const SIGNER_KEYS = new Map();   // the hex keys of one set -> the key it signs under
+export function signerSetKeys(claimKeys, threshold) {
+  const got = new Set();
+  const walk = (size, set, from) => {
+    if (set.length === size) {
+      const keys = set.map((i) => claimKeys[i]), id = keys.map((k) => Buffer.from(k).toString('hex')).join('');
+      let key = SIGNER_KEYS.get(id);
+      if (!key) {
+        key = Buffer.from(namedKey(keys, size, keys.map((_, i) => i))).toString('hex');
+        if (SIGNER_KEYS.size >= 16384) SIGNER_KEYS.clear();
+        SIGNER_KEYS.set(id, key);
+      }
+      got.add(key);
+      return;
+    }
+    for (let i = from; i < claimKeys.length; i++) walk(size, [...set, i], i + 1);
+  };
+  for (const size of [threshold, threshold - 1]) if (size >= 1 && size <= claimKeys.length) walk(size, [], 0);
+  return got;
+}
+
 // ---- the bytes the doors carry ----
 const u16 = (n) => Uint8Array.of((n >> 8) & 0xff, n & 0xff);
 const cat = (...parts) => { const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
@@ -100,8 +126,10 @@ function pubnonceOf(b, i) {
 
 /** A seat's commitment at the commit door: u16 k, then k public nonces. */
 export const encodeNamedCommitment = (pubnonces) => cat(u16(pubnonces.length), ...pubnonces);
-export function decodeNamedCommitment(bytes) {
+export function decodeNamedCommitment(bytes, count = null) {
   const r = reader(bytes); const k = r.u16(); const out = [];
+  // kanban #7485: a reader that knows how many nonces there are refuses another number before any point is decoded
+  if (count !== null && k !== count) throw new Error('another number of nonces');
   for (let i = 0; i < k; i++) out.push(pubnonceOf(r.take(PUBNONCE), i));
   r.end(); return out;
 }
@@ -109,11 +137,14 @@ export function decodeNamedCommitment(bytes) {
 /** The list the share door is asked over: u8 n, then per member u8 seat index, its signed commit (195 bytes), u16 k and k public nonces. */
 export const encodeNamedList = (members) => cat(Uint8Array.of(members.length),
   ...members.flatMap((m) => [Uint8Array.of(m.seat), m.word, encodeNamedCommitment(m.pubnonces)]));
-export function decodeNamedList(bytes) {
+/** The points of a list's nonces, for a list read with `unread` (kanban #7485). */
+export const checkPubnonces = (pubnonces) => { pubnonces.forEach(pubnonceOf); };
+// `unread`: the list's form only - its nonces' points are checked by the caller (checkPubnonces), after its count, signer and signature checks
+export function decodeNamedList(bytes, { unread = false } = {}) {
   const r = reader(bytes); const n = r.u8(); const out = [];
   for (let i = 0; i < n; i++) {
     const seat = r.u8(); const word = r.take(SIGNED_SETTLEMENT_COMMIT_BYTES); const k = r.u16(); const pubnonces = [];
-    for (let j = 0; j < k; j++) pubnonces.push(pubnonceOf(r.take(PUBNONCE), j));
+    for (let j = 0; j < k; j++) { const b = r.take(PUBNONCE); pubnonces.push(unread ? b : pubnonceOf(b, j)); }
     out.push({ seat, word, pubnonces });
   }
   r.end(); return out;

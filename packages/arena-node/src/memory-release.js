@@ -33,15 +33,52 @@ export async function collectGarbage() {
   throw new Error('no way to ask V8 for a GC here (no inspector, no --expose-gc)');
 }
 
+/** A look comes again after this long, and a GC waits this long at most (kanban #6654). Not a round minute: tables close at the same second of each. */
+export const LOOK_AGAIN_MS = 67000;
+export const WAIT_MOST_MS = 3 * 3600000;
+/** Seats that waited for the same player are free at the same moment: each waits up to this long more, by chance, and looks again before it runs. */
+export const SPREAD_MS = 600000;
+export const LEAD_MS = 15000;
+/** A run's close is worked on this long after the seat closed the round. */
+export const CLOSING_MS = 90000;
+const QUIET_MS = 60000;
+
+/**
+ * WHO WOULD FEEL THE GC NOW (ruled 2026-12-23, kanban #6654): it stops the whole seat - 0.1 to 0.16 s on the copy above, but 0.9 to 6.7 s, mostly about 2 s,
+ * at seats in service - so it waits while a player is in a paid round whose run or close is under way at this seat, while somebody places an order (a
+ * handout under a minute old: his lock and his entry follow), and while a paid table's or market's round closes within 15 s. `rounds`, the paid ones, all
+ * times in ms: { id, inRun: { fromMs, toMs } or null, closes: [ms, ...] }. Answers why not now, or null.
+ */
+export function playersInTheWay({ rounds, lastHandoutMs = null }, nowMs) {
+  if (lastHandoutMs !== null && nowMs - lastHandoutMs < QUIET_MS) return 'an order is being placed';
+  for (const r of rounds) {
+    if (r.inRun && nowMs >= r.inRun.fromMs - LEAD_MS && nowMs < r.inRun.toMs + CLOSING_MS) return `a player is in paid round ${r.id}`;
+    if (r.closes.some((t) => t >= nowMs && t - nowMs <= LEAD_MS)) return `round ${r.id} closes`;
+  }
+  return null;
+}
+
 /**
  * The seat's memory release: `startDone()` once the start is over runs one GC `startDelayMs` later and arms the hourly one; `release(why)` runs one now unless the
- * last one is under `minGapMs` old. The clock, the timers, the GC and the RSS read are injected for the tests.
+ * last one is under `minGapMs` old. Both wait while `busy()` says why not now, looked at again every `lookAgainMs`, for `waitMostMs` at most. The clock, the timers, the GC and the RSS read are injected for the tests.
  */
 export function createMemoryRelease({ everyMs = 3600000, minGapMs = 1800000, startDelayMs = 300000, afterMs = 30000, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout,
+  busy = () => null, lookAgainMs = LOOK_AGAIN_MS, waitMostMs = WAIT_MOST_MS, spreadMs = SPREAD_MS, random = Math.random,
+  steady = () => performance.now(),
   collect = collectGarbage, rss = () => process.memoryUsage.rss(), log = (l) => console.log(l), stopped = () => false } = {}) {
   let lastAtMs = null, started = false, timer = null, running = null, closed = false;
   const later = (fn, ms) => { const t = setTimer(fn, ms); if (t && typeof t.unref === 'function') t.unref(); return t; };
-  const release = async (why) => {
+  // runs `go(waited)` once nobody is in the way, or when the wait has lasted long enough; a look that fails counts as somebody
+  const whenQuiet = (go, sinceMs = steady(), first = null, spread = false) => {
+    timer = null;
+    if (closed || stopped()) return go('');
+    let why; try { why = busy(); } catch (e) { why = `not known: ${e.message}`; }
+    const waitedMs = steady() - sinceMs;
+    if (why && waitedMs < waitMostMs) { timer = later(() => whenQuiet(go, sinceMs, first || why), lookAgainMs); return undefined; }
+    if (first && !why && !spread) { timer = later(() => whenQuiet(go, sinceMs, first, true), Math.round(random() * spreadMs)); return undefined; }
+    return go(first ? `, waited ${Math.round(waitedMs / 60000)} min${why ? ' and ran all the same' : ''} (${first})` : '');
+  };
+  const release = async (why, waited = '') => {
     if (closed || stopped()) return { ran: false, why: 'stopped' };
     if (running) return { ran: false, why: 'one running' };
     const at = now();
@@ -54,25 +91,24 @@ export function createMemoryRelease({ everyMs = 3600000, minGapMs = 1800000, sta
       try { how = await collect(); } catch (e) { log(`[memory] no GC (${why}): ${e.message}`); return { ran: false, why: e.message }; }
       const pauseMs = Math.round(performance.now() - t0);
       // V8 hands the pages back a few seconds after the GC (its unmapper thread; measured: RSS unchanged at once, down 655 MB 20 s later): the line is written 30 s after
-      later(() => log(`[memory] major GC (${why}, ${how}): rss ${MB(before)} -> ${MB(rss())} MB, paused ${pauseMs} ms`), afterMs);
+      later(() => log(`[memory] major GC (${why}, ${how}): rss ${MB(before)} -> ${MB(rss())} MB, paused ${pauseMs} ms${waited}`), afterMs);
       return { ran: true, pauseMs, how };
     })().finally(() => { running = null; });
     return running;
   };
-  const tick = () => { timer = null; if (closed || stopped()) return; release('hourly').finally(() => { if (!closed && !stopped()) timer = later(tick, everyMs); }); };
+  const tick = () => whenQuiet((waited) => { if (closed || stopped()) return; release('hourly', waited).finally(() => { if (!closed && !stopped()) timer = later(tick, everyMs); }); });
   return {
     release,
     startDone() {
       if (started || closed) return null;
       started = true;
       return new Promise((done) => {
-        timer = later(() => {
-          timer = null;
+        timer = later(() => whenQuiet((waited) => {
           if (closed || stopped()) return done({ ran: false, why: 'stopped' });
-          const r = release('start done');
+          const r = release('start done', waited);
           timer = later(tick, everyMs);
-          r.then(done, done);
-        }, startDelayMs);
+          return r.then(done, done);
+        }), startDelayMs);
       });
     },
     close() { closed = true; if (timer) clearTimer(timer); timer = null; },

@@ -19,7 +19,7 @@ const home = { async guardians() { return { federationId: Uint8Array.from(Buffer
 test('a stranger\'s made-up federation ids at GET /exchange do not grow the seat\'s memory without bound', async () => {
   const ports = federationPorts({ home, bin: 'lock', baseDir: '/x/federations', inviteOf: () => null, exists: () => false,
     runJoin: async () => { throw new Error('no join in this test'); } });
-  const ex = createEcashExchange({ db: new DatabaseSync(':memory:'), portOf: (f) => ports.forFederation(f) });
+  const ex = createEcashExchange({ trusted: () => true, db: new DatabaseSync(':memory:'), portOf: (f) => ports.forFederation(f) });
   const asked = [];
   // 2,500 stranger requests, 8 fresh ids each (what server.js passes: /^[0-9a-f]{64}$/, at most 8)
   for (let i = 0; i < 2500; i++) {

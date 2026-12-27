@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
-import { pocketTicketAsk } from '../src/pocket-door.js';
+import { pocketTicketAsk, pocketTicketHeard } from '../src/pocket-door.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { pocketCapMsat, pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, pocketScopeStands,
@@ -111,6 +111,42 @@ test('#4895 the seat refuses: a round before protocol 42, a round it does not si
   // a ticket without a claim key does not read
   const noClaim = { ...pocketTicketToJson(ticketOf(s.rid, c, 1, pocketCapMsat(c))) }; delete noClaim.claimKey;
   assert.equal(pocketTicketAsk({ ticket: noClaim, playerSig: '00'.repeat(64) }, { round: s.r, censusFor: () => null, sign: () => null }).status, 400);
+});
+
+// kanban #7399: the range of a ticket's expiry and amount, at the signing door, the gossip door and in the reads of what is kept
+test('#7399 no ticket with an expiry or amount past 2^53 - 1 is signed or kept, and a kept one is passed over, left in the store and said once', (t) => {
+  const most = BigInt(Number.MAX_SAFE_INTEGER);
+  for (const c of [contractV(42, { entryCloseMs: 9_100_000_000_000_000n }), contractV(42, { stakeMsat: 10n ** 18n })]) {
+    const s = seat(SEATS[2], c), got = s.ask(ticketOf(s.rid, c, 1, pocketCapMsat(c)));
+    assert.equal(got.status, 409, JSON.stringify(got.body));
+    assert.match(got.body.why, /at most 9007199254740991/);
+    assert.equal(s.r.db.prepare('SELECT COUNT(*) AS n FROM pocket_tickets').get().n, 0, 'nothing kept');
+  }
+  // the same from another census seat's gossip: the amount is the gossiped contract's
+  const rich = contractV(42, { stakeMsat: 10n ** 18n }), r = seat(SEATS[2], rich);
+  const heard = ticketOf(r.rid, rich, 2, pocketCapMsat(rich)), full = { ...heard, issuedMs: BigInt(NOW) };
+  const said = pocketTicketHeard({ ticket: pocketTicketToJson(full), seat: toHex(SEATS[3].pk), sig: toHex(schnorr.sign(pocketTicketId(full), SEATS[3].sk)),
+    contract: toHex(encodeRoundContract(rich)) }, { round: r.r, isCensusKey: () => true, verify });
+  assert.equal(said.status, 409, JSON.stringify(said.body));
+  assert.equal(r.r.db.prepare('SELECT COUNT(*) AS n FROM pocket_tickets_heard').get().n, 0, 'not kept');
+
+  // a row of each table as an earlier node kept them, on disk before the seat reads, and an honest ticket beside them
+  const warned = t.mock.method(console, 'warn', () => {});
+  const c = contractV(42), s = seat(SEATS[2], c), honest = ticketOf(s.rid, c, 1, pocketCapMsat(c)), old = ticketOf(s.rid, c, 3, pocketCapMsat(c));
+  const far = Number(most) + 1000;
+  s.r.db.prepare('INSERT INTO pocket_tickets (hoster, round_id, player, claim_key, id, amount_msat, expiry_ms, signed_ms, issued_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(HOSTER.pk, s.rid, old.player, old.claimKey, new Uint8Array(32).fill(0xee), '120000', far, NOW, NOW);
+  s.r.db.prepare('INSERT INTO pocket_tickets_heard (hoster, id, round_id, player, amount_msat, expiry_ms, seats, heard_ms, first_seat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(HOSTER.pk, new Uint8Array(32).fill(0xed), s.rid, old.player, '9100000000000000', NOW + 600000, '["a","b"]', NOW, 'a');
+  assert.equal(s.ask(honest).status, 200);
+  assert.equal(s.r.openPocketTickets(HOSTER.pk, NOW).length, 1, 'the honest ticket counts');
+  assert.equal(s.r.ownOpenPocketTickets(NOW).length, 1, 'and is told again');
+  assert.deepEqual(s.r.ownOpenPocketHosters(NOW).map((x) => x.expiryMs), [NOW + 600000]);
+  assert.equal(s.r.pocketTicketsByClaim(old.claimKey).length, 0);
+  assert.equal(s.r.pocketTicketsOfRoundPlayer(s.rid, old.player).length, 0);
+  assert.equal(s.ask(ticketOf(s.rid, c, 4, pocketCapMsat(c))).status, 200, 'the hoster still takes tickets');
+  assert.equal(s.r.db.prepare('SELECT COUNT(*) AS n FROM pocket_tickets').get().n, 3, 'the old row stays');
+  assert.equal(warned.mock.calls.filter((x) => /2 kept ticket row/.test(x.arguments[0])).length, 1, 'said once');
 });
 
 test('#4895 protocol 42 only (owner 2026-12-16: with #5109): 40 and 41 rounds get no ticket (today\'s behaviour), 42 does', () => {

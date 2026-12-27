@@ -18,6 +18,7 @@ import { taggedHash, toHex } from './hash.js';
 import { TAG, TYPE_HALT_ABANDONED_PROOF, PROTOCOL_VERSION, speaksVersion } from './constants.js';
 import { encodeHaltObservation, decodeHaltObservation, encodeGuardianHaltObservation, decodeGuardianHaltObservation, haltProof } from './halt-proof.js';
 import { outputsLeft, startsByCensusKey } from './abandoned-slash.js';
+import { GONE } from './federation-record.js';
 
 const SIG = 64;
 const varBytes = (w, b) => { w.u32(b.length); w.bytes(b); };
@@ -57,21 +58,47 @@ export const isHaltAbandonedProof = (bytes) => bytes instanceof Uint8Array && by
 export const haltAbandonedProofId = (bytes) => taggedHash(TAG.slashProof, bytes);
 
 /**
+ * THE RECORD THAT SAYS WHETHER A NODE WAS A GUARDIAN IN A HALT'S WINDOW (kanban #7448): of the records in force from `windowStart` (abandon_blocks before the
+ * halt) on, the newest one that lists it, with its departure if it gave notice. A record that merely lacks the node proves nothing: a guardian leaves the
+ * list by taking the federation out of its advert, after the halt too. { record }, or { departed: true, why } where only records from before the window
+ * list it and the last of them names its departure, or { why } where nothing says.
+ */
+export function recordOfAccused({ records, nodePubkey, windowStart }) {
+  const lists = (r) => (r.guardians || []).find((g) => same(g.nodePubkey, nodePubkey)), h = (r) => Number(r.height);
+  const newestFirst = [...records].sort((a, b) => h(b) - h(a));
+  const inForce = newestFirst.find((r) => h(r) <= windowStart);
+  const listed = newestFirst.filter(lists);
+  const record = listed.find((r) => !inForce || h(r) >= h(inForce));
+  if (record) return { record };
+  if (!listed.length) return { why: 'no record of that federation lists that node as a guardian' };
+  const g = lists(listed[0]), left = (listed[0].gone || []).find((x) => same(x.peerKey, g.peerKey) && x.kind === GONE.DEPARTED);
+  if (left && Number(left.sinceHeight) < windowStart) return { departed: true, why: `that guardian departed at ${left.sinceHeight}, before the halt's window from ${windowStart}` };
+  return { why: `the records in force from ${windowStart} on do not list that node, and none names its departure` };
+}
+
+/**
  * MAY THIS OUTPUT BE SLASHED ON THIS HALT, on one checker's own reads. `record` the proof's record, decoded and already held to its threshold on the checker's
  * census; `proof` decoded; `censusSeats` the node keys of the checker's census's active seats; `abandonBlocks`; `laterSession` the highest session the checker
  * knows of from a verified record or a signed attestation (null: none) - one after S voids the halt; `bonds` the checker's census read; `from` the network's
  * ABANDONED_SLASH_HEIGHT; `guardianObservations` the guardians' signed halt observations the CHECKER holds itself (halts.js guardianObservationsOf).
+ * `held` the records the CHECKER holds of that federation, by height: who left it before the halt is read from them (recordOfAccused, kanban #7448), a filer does
+ * not choose which record says so. Undefined where they do not say whether the accused was a guardian in the halt's window.
  * Answers { verdict, why, output?, halt? }.
  */
-export function haltAbandonedSlashStands({ record, proof, verify, censusSeats, abandonBlocks, laterSession = null, bonds, from, guardianObservations = [] }) {
+export function haltAbandonedSlashStands({ record, proof, verify, censusSeats, abandonBlocks, laterSession = null, bonds, from, guardianObservations = [], held = [] }) {
   if (!same(record.federationId, proof.federationId)) return { verdict: false, why: 'that record is another federation\'s' };
-  const seat = (record.guardians || []).find((g) => same(g.nodePubkey, proof.nodePubkey));
-  if (!seat) return { verdict: false, why: 'that record does not seat that node as a guardian' };
   // THE FILER DOES NOT CHOOSE WHOSE SIGNATURES COUNT (kanban #4605, audit wf20 d0-collusion-halt 1): who is slashed was read from the proof's guardian
   // observations alone, so a filer that left the live guardians' out got the whole federation named ABANDONED. The checker's own verified ones count too:
   // countedGuardianObservations verifies each and keeps the newest per guardian, so adding more can only spare a guardian that really signed.
   const mine = Array.isArray(guardianObservations) ? guardianObservations : [];
-  const halt = haltProof(proof.observations, { record, censusSeats, abandonBlocks, verify, laterSession, guardianObservations: [...(proof.guardianObservations || []), ...mine] });
+  const read = (of) => haltProof(proof.observations, { record: of, censusSeats, abandonBlocks, verify, laterSession, guardianObservations: [...(proof.guardianObservations || []), ...mine] });
+  // the halt's height is the observers', whichever record names the guardians
+  let halt = read(record);
+  if (!halt.ok) return { verdict: false, why: `no halt proven: ${halt.why}` };
+  const of = recordOfAccused({ records: [...held, record], nodePubkey: proof.nodePubkey, windowStart: halt.haltHeight - abandonBlocks });
+  if (!of.record) return { verdict: of.departed ? false : undefined, why: of.why, halt };
+  if (of.record !== record) { record = of.record; halt = read(record); }
+  const seat = record.guardians.find((g) => same(g.nodePubkey, proof.nodePubkey));
   if (!halt.ok) return { verdict: false, why: `no halt proven: ${halt.why}` };
   if (!halt.abandoned.some((k) => same(k, seat.peerKey))) return { verdict: false, why: 'the halt proof does not name that guardian ABANDONED: it answered through the halt, or departed before it', halt };
   if (!Number.isInteger(from) || halt.haltHeight < from) return { verdict: false, why: `a halt at ${halt.haltHeight} is below this network's abandoned-slash height ${from}`, halt };

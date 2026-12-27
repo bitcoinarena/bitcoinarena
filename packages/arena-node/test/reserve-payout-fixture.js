@@ -34,7 +34,8 @@ export const PROPOSAL = 'aa'.repeat(32);
 export const PAYEE_SECRET = new Uint8Array(32).fill(0x5e);
 export function invoiceOf(msat, paymentHash, metadata, secret = PAYEE_SECRET) {
   const words = [];
-  let ts = 1792200000; const t = []; for (let i = 0; i < 7; i++) { t.unshift(ts % 32); ts = Math.floor(ts / 32); } words.push(...t);
+  let ts = Math.floor(performance.timeOrigin / 1000);   // kanban #7012: a fresh invoice, one second for the whole run
+  const t = []; for (let i = 0; i < 7; i++) { t.unshift(ts % 32); ts = Math.floor(ts / 32); } words.push(...t);
   const field = (type, bytes) => { const w = convertBits([...bytes], 8, 5, true); words.push(type, Math.floor(w.length / 32), w.length % 32, ...w); };
   field(1, paymentHash); field(23, sha256(new TextEncoder().encode(metadata)));
   const hrp = `lntb${msat * 10n}p`, hb = new TextEncoder().encode(hrp), body = Uint8Array.from(convertBits(words, 5, 8, true));

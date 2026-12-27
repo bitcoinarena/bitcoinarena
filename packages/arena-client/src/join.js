@@ -22,7 +22,7 @@
 // a different core hash - which is precisely the substitution the round id
 // exists to prevent. Same rule as the entry a resuming client re-hashes.
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
-import { takesAnyFederation, FRONTEND_FEE_VERSION, ITEMS_VERSION, TWO_ZERO_VERSION, POCKET_VERSION, runsPocketRule } from '../../arena-protocol/src/constants.js';
+import { takesAnyFederation, FRONTEND_FEE_VERSION, ITEMS_VERSION, TWO_ZERO_VERSION, POCKET_VERSION, runsPocketRule, bindsHandout } from '../../arena-protocol/src/constants.js';
 import { OBJECTION_WINDOW_MS } from '../../arena-protocol/src/window.js';
 import { objectionWindowAllowed } from '../../arena-protocol/src/constants.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
@@ -1679,7 +1679,7 @@ export async function stakeFor(round, { signerNodes, curve, random, playerPubkey
     preimage, signerNodes, roundId: round.id, playerPubkey,
     ephemeralSecret, ephemeralPubkey: curve.pointX(ephemeralSecret),
     coefficients: Array.from({ length: needed - 1 }, () => scalarFrom32(random(32)) % FIELD),
-    needed, curve,
+    needed, curve, bound: bindsHandout(round.protocolVersion),   // kanban #7315
   });
   if (!dealt.ok) throw new Error(dealt.why);
 

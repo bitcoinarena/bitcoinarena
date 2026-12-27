@@ -45,10 +45,10 @@ test('sm1-census-14: a reissue that timed out but landed does not close a still-
   const notes = { A: 'aa'.repeat(32), B: 'bb'.repeat(32) };
   const claims = createLiquidationClaims({ validate: async (fid, ecash) => ({ ok: true, notes: [{ nonce: notes[ecash], amountMsat: '1000' }] }), liquidationOf: liq,
     height: async () => tip, escrowMsatOf: async () => 50_000_000n, clocks: REGTEST_CLOCKS, take });
-  const first = await claims.offer({ federation: FID, payoutPk: '02' + '11'.repeat(32), ecash: 'A' });
+  const first = await claims.offer({ federation: FID, payoutPk: '02' + '12'.repeat(32), ecash: 'A' });
   // whether the first offer is accepted outright (#4488) or answered 503 "present them again", the holder presents again
   if (!first.ok) {
-    const again = await claims.offer({ federation: FID, payoutPk: '02' + '11'.repeat(32), ecash: 'A' });
+    const again = await claims.offer({ federation: FID, payoutPk: '02' + '12'.repeat(32), ecash: 'A' });
     assert.equal(again.ok, true, `the landed reissue is claimed: ${JSON.stringify(again)}`);
   }
   const l = await liq();

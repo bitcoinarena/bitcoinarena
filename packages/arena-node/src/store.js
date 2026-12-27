@@ -17,6 +17,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync } from 'node:fs';
 import { schnorr } from './schnorr.js';
+import { keepInvoicesOfSends } from './one-payout.js';
 
 export const OPEN = 0, CLOSED = 1;
 // WHAT ONE ROW OF `relayed` COSTS BEYOND ITS BYTES (kanban #2055, #2073, refute 3 of #1532): its hash, entry_id, round_id, seen_ms,
@@ -871,6 +872,15 @@ export function openStore(path = ':memory:') {
     -- SLASH PROOFS AGAINST CONTRADICTED AUDITS (§13A.1, kanban #724, #725): one per (round, auditor), since one AUDIT vouched for
     -- every entry of the round and one bond pays for it; entry_id is the entry whose contradicted run the proof names. The bytes are
     -- the proof, the AUDIT and its signature, and the rows its results_hash is over.
+    -- THE JUSTIFICATIONS OF A FORFEIT HANDED IN HERE (kanban #6262, forfeit-reason.js): one per entry, each checked before it is kept - the entry's two marks
+    -- for one tick, or the run it copies - for whoever judges a proof against a signer of that FORFEIT.
+    CREATE TABLE IF NOT EXISTS forfeit_reasons (
+      round_id BLOB NOT NULL,
+      entry_id BLOB NOT NULL,
+      bytes    BLOB NOT NULL,
+      seen_ms  INTEGER NOT NULL,
+      PRIMARY KEY (round_id, entry_id)
+    );
     CREATE TABLE IF NOT EXISTS audit_slash_proofs (
       round_id    BLOB NOT NULL,
       node_pubkey BLOB NOT NULL,
@@ -1053,8 +1063,13 @@ export function openStore(path = ':memory:') {
       why          TEXT,
       at_ms        INTEGER NOT NULL
     );
-    CREATE TRIGGER IF NOT EXISTS market_states_terminal_update BEFORE UPDATE ON market_states
-      WHEN OLD.state IN ('FINAL', 'VOID') BEGIN SELECT RAISE(ABORT, 'a terminal market state is never changed'); END;
+    -- ONE WAY OUT (ruling 19718, kanban #7117): a VOID this seat reached only because it saw nothing by the deadline yields to an outcome proven held in
+    -- time (game-market.js takeLateOutcome) - to ATTESTED or FINAL, with an attestation of the round on file from before that deadline (at_ms). A VOID by
+    -- dispute or by a game's result, and FINAL, never change. Made anew on every open, so a store made before takes it.
+    DROP TRIGGER IF EXISTS market_states_terminal_update;
+    CREATE TRIGGER market_states_terminal_update BEFORE UPDATE ON market_states
+      WHEN OLD.state IN ('FINAL', 'VOID') AND NOT (OLD.state = 'VOID' AND OLD.reason IS 'deadline' AND NEW.state IN ('ATTESTED', 'FINAL') AND NEW.round_id = OLD.round_id
+        AND EXISTS (SELECT 1 FROM outcome_attestations a WHERE a.round_id = OLD.round_id AND a.received_ms < OLD.at_ms)) BEGIN SELECT RAISE(ABORT, 'a terminal market state is never changed'); END;
     -- ONE EXCEPTION (kanban #4671): a deadline VOID whose round is gone - the unused-round prune (transcript-prune.js) deletes the rounds row
     -- first and then that VOID, which only a read of the unused round past its deadline had persisted. Made anew on every open, so a store
     -- made before takes it; any other terminal row, and a deadline VOID of a round still held, is still never deleted.
@@ -1965,6 +1980,10 @@ export function openStore(path = ':memory:') {
   // belongs to; a row from before names none, and belongs to the handout whose id it is kept under
   if (!db.prepare('PRAGMA table_info(refused_locks)').all().some((c) => c.name === 'of_handout'))
     db.exec('ALTER TABLE refused_locks ADD COLUMN of_handout BLOB');
+  // WHEN THIS SEAT ITSELF TOOK AN ATTESTATION, BY ITS OWN CLOCK (kanban #7117): received_ms may be another seat's proven time. NULL on a row an older tree wrote
+  // (late-outcome.js ownIntakeMs reads those); an older tree names its columns, so it runs on this store as before
+  if (!db.prepare('PRAGMA table_info(outcome_attestations)').all().some((c) => c.name === 'taken_ms'))
+    db.exec('ALTER TABLE outcome_attestations ADD COLUMN taken_ms INTEGER');
   // A DONATION SEND'S LUD-21 VERIFY URL (kanban #3828): the proof the address issued the plan's invoice, handed with the plan; '' on every older row
   for (const t of ['winnings_sends', 'donation_sends'])
     if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'verify')) db.exec(`ALTER TABLE ${t} ADD COLUMN verify TEXT NOT NULL DEFAULT ''`);
@@ -2120,6 +2139,11 @@ export function openStore(path = ':memory:') {
         VALUES (substr(NEW.contract, 238, 32), NEW.rowid, NEW.round_id, substr(NEW.contract, 230, 4), substr(NEW.contract, 2, 2));
     END;
   `);
+  // THE PROVIDERS' SIGNED CLAIMS A GUARDIAN HOLDS FOR A LIQUIDITY LIST NOT SIGNED YET (kanban #6981, liquidity-claims-kept.js): two epochs of them, one a
+  // provider. It names no round (no round_id column), so the prune's search for tables that mark a round used passes it by; and it is no kind of
+  // gateway_seatings, where a tree from before it would take a row it does not know for a gateway seating
+  db.exec('CREATE TABLE IF NOT EXISTS liquidity_claims_held (epoch INTEGER NOT NULL, node TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (epoch, node))');
+  keepInvoicesOfSends(db);   // kanban #7012
   return db;
 }
 

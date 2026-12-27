@@ -162,7 +162,7 @@ function secondBondOf(b, more = {}) {
 }
 /** The census of a chain with that bond, its presig, and `later`: height -> raw transactions. */
 const censusWith = (b, later) => censusOf(chain({ [BONDED]: [b.raw], [BONDED + 1]: [presigUpdate(b)], ...later }));
-/** What a holder of the census key answers when asked to sign that start's fallback, over that census: it reads the start, rebuilds its hold (holdOf), then judges the proof, which this test refuses. */
+/** What a holder of the census key answers when asked to sign that start's fallback, over that census, after a pass of its own: the pass reads the start and rebuilds its hold (holdOf), and the door answers from what the pass left (kanban #7530). */
 async function fallbackAsked(census, b) {
   const seat = secretOf(120), raw = startOf(b), start = toHex([...parseTransaction(raw).txid].reverse());
   const run = createSlashRelease({ key: schnorr.getPublicKey(seat), secret: seat, networkId: NETWORK_ID_REGTEST, clocks, db: new DatabaseSync(':memory:'), tweakPoint, tipHeight: async () => CENSUS,
@@ -170,9 +170,11 @@ async function fallbackAsked(census, b) {
     prevoutsOf: async () => [null, { value: 700n, script: Uint8Array.from([0x51, 0x20, ...new Uint8Array(32).fill(0x73)]) }], txOut: async () => null, unspent: async () => true, spenderOf: async () => null,
     fetchProof: async () => PROOF, judge: Object.assign(async () => ({ verdict: false, why: 'not judged in this test' }), { read: () => ({ ok: true, kind: 'theft' }) }), panelsOf: () => ({ ok: false }),
     lossesFor: async () => ({ ok: false }), send: async () => { throw new Error('nothing is sent here'); }, urlOf: (k) => `http://seat-${k}`, fetchFn: async () => ({ ok: false, status: 404, json: async () => ({}), text: async () => '' }) });
+  await run.pass();
   return run.checkFallback({ start, proof: toHex(PROOF), tableId: '00'.repeat(32) });
 }
-const REBUILT = /^the proof does not hold here: not judged in this test$/;   // what a seat says after it rebuilt the hold; before, "that start pays no hold this seat can rebuild"
+const REBUILT = /^this seat's own pass has built no table for that start: ask again after its next pass$/;   // what a seat says after it rebuilt the hold; before, "...: that start pays no hold this seat can rebuild: ..."
+
 
 test('(a) a node that posts a second bond of template 2 with serving = false after its start: the started bond keeps its own owner key, and its hold is rebuilt', async () => {
   const b = bondOf(1), census = censusWith(b, { [STARTED]: [startOf(b)], [STARTED + 1]: [secondBondOf(b, { serving: false })] });

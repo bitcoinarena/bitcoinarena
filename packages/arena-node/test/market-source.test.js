@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runMarketCode } from '../src/market-sandbox.js';
-import { publicLookup, readMarketSources, readPage } from '../src/market-reader.js';
+import { publicLookup, readMarketSources, readPage, readSocket } from '../src/market-reader.js';
 import { testMarket } from '../src/market-test.js';
 import { marketUrlProblem, privateAddress } from '../../arena-protocol/src/market-check.js';
 
@@ -76,4 +76,20 @@ test('a URL rule runs in the sandbox as code does, and a hanging pattern is stop
   assert.match((await run({ ...source, path: 'data.none.x' }, { page: { data: {} } })).why, /no field/);
   const hang = await run({ ...source, read: MARKET_READ.PATTERN, path: '(a+)+$', rule: MARKET_RULE.FOUND }, { page: `${'a'.repeat(40)}!` });
   assert.equal(hang.ok, false); assert.match(hang.why, /Stopped/);
+});
+
+// kanban #7231: a socket read ends in an answer or a refusal of its own
+test('a socket read answers for every address and every throw, and reads a plain address as before', async () => {
+  const lookup = (host, options, done) => setImmediate(() => done(null, '1.1.1.1', 4));
+  const socket = (said, { send = () => {} } = {}) => class { constructor() { setImmediate(() => { this.onopen(); for (const x of said) this.onmessage({ data: x }); this.onclose(); }); } send(x) { send(x); } close() {} };
+  assert.deepEqual(await readSocket({ url: 'wss://feed.invalid/' }, { lookup, WS: socket(['{"p":1}']) }), [{ p: 1 }]);
+  // the runtime's own WebSocket: it throws on a fragment, an empty one too
+  for (const url of ['wss://feed.invalid/#x', 'wss://feed.invalid/#']) await assert.rejects(readSocket({ url }, { lookup, waitMs: 500 }), /fragment/);
+  assert.match((await readMarketSources([{ id: 'feed', kind: 'ws', url: 'wss://feed.invalid/#x' }], { hosts: ['feed.invalid'], socket: { lookup, waitMs: 500 } })).why, /^feed: .*fragment/);
+  const throwing = class { constructor() { throw new Error('the constructor refused'); } };
+  await assert.rejects(readSocket({ url: 'wss://feed.invalid/' }, { lookup, WS: throwing }), /the constructor refused/);
+  const init = 'function init(message, step) { return step === 0 ? "hello" : null; }';
+  const shut = () => { throw new Error('the socket is shut'); };
+  class Open { constructor() { setImmediate(() => this.onopen()); } send() { shut(); } close() {} }
+  await assert.rejects(readSocket({ url: 'wss://feed.invalid/', init }, { lookup, WS: Open, waitMs: 5000 }), /the socket is shut/);
 });

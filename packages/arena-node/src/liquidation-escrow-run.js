@@ -23,7 +23,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { gatherCensusSignature } from './census-sign.js';
 import { isStandardPegInScript } from './pegin-script.js';
-import { keyedPay, payoutOf, PAYOUT, carriedState } from './keyed-payout.js';
+import { isPayKey, keyedPay, payoutOf, PAYOUT, PAYOUT_MAX_KEYS, carriedState } from './keyed-payout.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const display = (internalHex) => toHex(fromHex(internalHex).reverse());
@@ -448,29 +448,48 @@ export function createLiquidationEscrow({ asker = null, secret, me, networkId, c
           const claimed = BigInt(state.claimedMsat);
           // EACH CLAIM AT FACE, to its key; the rest, less the payout part of the margin for this carrier's payout fee, to that federation's reserve key: the margin paid the
           // peg-in fee first (kanban #1093), and what it left goes on to the reserves, so a carrier keeps nothing past its fee
-          const pays = o.pays === 'claims_carrier' ? (slices.find((x) => x.index === i) || { claims: [] }).claims.map((c) => ({ key: c.payoutPk, msat: c.msat, nonce: c.nonce })) : [];
+          const named = o.pays === 'claims_carrier' ? (slices.find((x) => x.index === i) || { claims: [] }).claims.map((c) => ({ key: c.payoutPk, msat: c.msat, nonce: c.nonce })) : [];
+          // kanban #6491: a claim whose key is no curve point can never be paid and would stop the others' payout: left out, its part with the rest
+          const pays = named.filter((x) => isPayKey(x.key));
+          if (pays.length < named.length) log(`[liquidation] ${named.length - pays.length} claim(s) on ${row.escrow_in.slice(0, 16)} output ${i} name a payout key that is no curve point: left out`);
           const owedOut = pays.reduce((a, x) => a + x.msat, 0n);
           if (claimed < owedOut) { done.push({ escrow: row.escrow_in, index: i, why: `claimed ${claimed} msat, ${owedOut} owed: the claims wait` }); continue; }
           const reserveKey = await reserveKeyOf(peg.federation);
-          const margin = o.pays === 'claims_carrier' ? BigInt(d.marginMsat) : 0n, feeHold = margin < payoutFeeMsat ? margin : payoutFeeMsat;
+          const margin = o.pays === 'claims_carrier' ? BigInt(d.marginMsat) : 0n;
+          // SEVERAL PAYOUTS WHERE ONE TRANSACTION CANNOT HOLD THE SLICE (kanban #6529): each under its own key, a fee held back for each
+          const txs = BigInt(Math.max(1, Math.ceil((pays.length + 1) / PAYOUT_MAX_KEYS)));
+          const feeHold = margin < payoutFeeMsat * txs ? margin : payoutFeeMsat * txs;
           const rest = claimed - owedOut - feeHold;
           const list = [...pays.map(({ key, msat }) => ({ key, msat })), ...(reserveKey && rest > 0n ? [{ key: toHex(reserveKey), msat: rest }] : [])].filter((x) => x.msat > 0n);
+          // a list asked before this cap or the key check, which the tool never submitted and never can as it stands, is asked afresh
+          if (payoutOf(state.pay) === PAYOUT.ASKED && (state.pay.list.some((x) => !isPayKey(x.key))
+            || (state.pay.list.length > PAYOUT_MAX_KEYS && !(await port.payoutsSent(state.pay.list.map((x) => ({ key: x.key, msat: BigInt(x.msat) })), state.pay.key)).found))) { delete state.pay; keep(); }
           if (!list.length && payoutOf(state.pay) !== PAYOUT.ASKED) { state.paidTxid = null; state.paidNothing = true; keep(); continue; }
           // THE PAYOUT ONCE (kanban #1174, keyed-payout.js): ASKED written before the tool, read back under its key after a stop
-          if (!state.pay) state.pay = {};
-          const got = await keyedPay({ rec: state.pay, save: keep, list, key: `liq:${tag}`, pay: (l, key) => port.payouts(l, { key }), paidBack: (l, key) => port.payoutsSent(l, key), now });
-          if (!got.ok) { done.push({ escrow: row.escrow_in, index: i, why: got.why, held: !!got.held }); log(`[liquidation] carrying ${row.escrow_in.slice(0, 16)} output ${i} waits: ${got.why}`); continue; }
-          const paid = { txid: got.txid, payouts: got.payouts };
+          const xOf = (k) => String(k || '').toLowerCase().slice(-64), claimRows = [];
+          let paidTxid = null, stuck = null;
+          for (let k = 0, at0 = 0; k === 0 || at0 < list.length; k++) {
+            if (!state.pay) state.pay = {};
+            if (k > 0) state.more = state.more || [];
+            const rec = k === 0 ? state.pay : (state.more[k - 1] = state.more[k - 1] || {});
+            const got = await keyedPay({ rec, save: keep, list: list.slice(at0, at0 + PAYOUT_MAX_KEYS), key: k === 0 ? `liq:${tag}` : `liq:${tag}:${k + 1}`, pay: (l, key) => port.payouts(l, { key }), paidBack: (l, key) => port.payoutsSent(l, key), now });
+            if (!got.ok) { stuck = got; break; }
+            paidTxid = paidTxid || got.txid;
+            // EACH CLAIM ITS OWN OUTPUT (kanban #1093): one player's claims share a key, and each was given the first output of that key, so the
+            // page had one outpoint for all of them; the k-th claim of a key and amount takes the k-th output of that refund key and amount (the
+            // contracts of one key and amount are the same contract), the key read by its x coordinate (a claim may name an x-only key)
+            const taken = new Set();
+            for (const x of pays.slice(at0, at0 + rec.list.length)) {
+              const at = (got.payouts || []).find((y) => !taken.has(y.outIdx) && xOf(y.refundPk) === xOf(x.key) && (y.msat === undefined || y.msat === null || BigInt(y.msat) === x.msat));
+              if (at) taken.add(at.outIdx);
+              claimRows.push({ nonce: x.nonce, key: x.key, msat: String(x.msat), outIdx: at ? at.outIdx : null, ...(k > 0 ? { txid: got.txid } : {}) });
+            }
+            at0 += rec.list.length;
+          }
+          if (stuck) { done.push({ escrow: row.escrow_in, index: i, why: stuck.why, held: !!stuck.held }); log(`[liquidation] carrying ${row.escrow_in.slice(0, 16)} output ${i} waits: ${stuck.why}`); continue; }
+          const paid = { txid: paidTxid };
           state.paidTxid = paid.txid;
-          // EACH CLAIM ITS OWN OUTPUT (kanban #1093): one player's claims share a key, and each was given the first output of that key, so the
-          // page had one outpoint for all of them; the k-th claim of a key and amount takes the k-th output of that refund key and amount (the
-          // contracts of one key and amount are the same contract), the key read by its x coordinate (a claim may name an x-only key)
-          const xOf = (k) => String(k || '').toLowerCase().slice(-64), taken = new Set();
-          state.claims = pays.map((x) => {
-            const at = (paid.payouts || []).find((y) => !taken.has(y.outIdx) && xOf(y.refundPk) === xOf(x.key) && (y.msat === undefined || y.msat === null || BigInt(y.msat) === x.msat));
-            if (at) taken.add(at.outIdx);
-            return { nonce: x.nonce, key: x.key, msat: String(x.msat), outIdx: at ? at.outIdx : null };
-          });
+          state.claims = claimRows;
           state.into = peg.federation;
           if (reserveKey && rest > 0n) state.reserves = { key: toHex(reserveKey), msat: String(rest) };
           keep();
@@ -498,12 +517,17 @@ export function createLiquidationEscrow({ asker = null, secret, me, networkId, c
 
   /**
    * WHAT THIS SEAT SAW OF A FEDERATION'S CENSUS-KEY ESCROWS (kanban #3901: a liquidation paid by them was listed nowhere - GET /liquidations named the halt and the claims
-   * door, and the arbitration set's events only what it paid itself): each escrow spend on the chain this seat read, with what it carried - the claims it named, each output
+   * door, and the arbitration set's events only what it paid itself): each escrow confirmed here and each spend of it this seat read, with what it carried - the claims it named, each output
    * and, where this seat was its carrier, what it claimed, what it paid at face and what went to the reserves. A reading of this seat's own store; it decides nothing.
    */
   function listed(federation) {
     const fid = String(federation || '').toLowerCase();
-    return db.prepare('SELECT table_id, seq, start, escrow_in, value, outputs, claims, txid FROM liq_escrow_chain WHERE federation = ? ORDER BY table_id, seq').all(fid).map((r) => {
+    // AN ESCROW IS LISTED FROM THE MOMENT ITS TABLE CONFIRMS (kanban #7520): the arbitration set sums what is available from this list, and a spend
+    // waits for that sum - a list of spends only stayed empty. Unspent: its first output, at its first value, no txid
+    const unspent = [...contexts.values()].filter((c) => c && c.federation === fid && !chainOf(c.tableId).length)
+      .sort((a, b) => (a.tableId < b.tableId ? -1 : 1))
+      .map((c) => ({ start: c.start, table: c.tableId, seq: 0, escrow: nameOf(c.first.txid, c.first.vout), sats: String(c.first.value), txid: null, claims: 0, claimsMsat: '0', outputs: null, carried: [] }));
+    return unspent.concat(db.prepare('SELECT table_id, seq, start, escrow_in, value, outputs, claims, txid FROM liq_escrow_chain WHERE federation = ? ORDER BY table_id, seq').all(fid).map((r) => {
       let d = null, claims = [];
       try { d = decodeLiquidationEscrowOutputs(new Uint8Array(r.outputs)); claims = decodeLiquidationClaims(new Uint8Array(r.claims)); } catch { d = null; }
       const carried = db.prepare('SELECT out_index, state FROM liq_carried WHERE escrow = ? ORDER BY out_index').all(r.escrow_in).map((c) => {
@@ -512,11 +536,11 @@ export function createLiquidationEscrow({ asker = null, secret, me, networkId, c
           claimsMsat: Array.isArray(st.claims) ? String(st.claims.reduce((a, x) => a + BigInt(x.msat), 0n)) : '0', reserves: st.reserves || null,
           // WHERE EACH CLAIM WAS PAID (kanban #1093): the outpoint of its lock in the safe federation, so the arbitration set lists it for the page to collect
           into: st.into || null, payouts: st.paidTxid && Array.isArray(st.claims)
-            ? st.claims.filter((x) => x.outIdx !== null && x.outIdx !== undefined).map((x) => ({ nonce: x.nonce, payoutPk: x.key, msat: x.msat, txid: st.paidTxid, outIdx: x.outIdx })) : [] };
+            ? st.claims.filter((x) => x.outIdx !== null && x.outIdx !== undefined).map((x) => ({ nonce: x.nonce, payoutPk: x.key, msat: x.msat, txid: x.txid || st.paidTxid, outIdx: x.outIdx })) : [] };
       });
       return { start: r.start, table: r.table_id, seq: r.seq, escrow: r.escrow_in, sats: String(r.value), txid: r.txid, claims: claims.length,
         claimsMsat: String(claims.reduce((a, c) => a + BigInt(c.msat), 0n)), outputs: d ? d.outputs.map((o) => ({ pays: o.pays, sats: String(o.value) })) : null, carried };
-    });
+    }));
   }
   return { pass, carry, checkLiquidationEscrow, takeCarrierPegIn, servedCarriers, served, contextOf, walk, buildAt, claimState, listed };
 }

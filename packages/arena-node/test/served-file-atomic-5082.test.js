@@ -36,3 +36,22 @@ test('#5082 a tuple kept as recorded only stands for the slash once judged slash
   assert.equal(keep(r, { slashable: false }).fresh, false);
   assert.equal(r.servedFileProofs({ slashableOnly: true }).length, 1, 'never lowered by a later judgement');
 });
+
+// kanban #6683: the relay copy of a served-file proof counts in the slash share, against its node, and what one node's proofs may take is bounded
+test('#6683 a served-file proof counts in the slash share alone, a tuple held already adds nothing, and one node has a bounded share', () => {
+  const r = round(), most = { node: 1000, all: 100_000, since: 0 };
+  assert.equal(keep(r, { most }).fresh, true);
+  assert.equal(r.relayedTranscriptBytes(), 0, 'nothing taken from the transcripts\' share');
+  const one = r.relayedSlashBytes({ accused: Buffer.from(b32(2)) });
+  assert.ok(one > 0, 'counted against its node');
+  const again = keep(r, { most, proofId: b32(4), bytes: new Uint8Array(500) });
+  assert.equal(again.fresh, false);
+  assert.equal(count(r.db, 'relayed'), 1, 'other bytes for a tuple held already are not stored');
+  assert.equal(r.relayedSlashBytes(), one);
+  const big = keep(r, { most, tupleSig: 'ee'.repeat(64), proofId: b32(5), bytes: new Uint8Array(2000) });
+  assert.match(big.full, /against that node/);
+  assert.equal(count(r.db, 'relayed'), 1);
+  assert.equal(count(r.db, 'served_file_proofs'), 1);
+  assert.match(keep(r, { most: { ...most, all: one }, tupleSig: 'ef'.repeat(64), proofId: b32(6) }).full, /share of its store/);
+  assert.equal(keep(r, { most, tupleSig: 'fa'.repeat(64), proofId: b32(7) }).fresh, true, 'inside both bounds it is kept');
+});

@@ -138,6 +138,9 @@ export function heartbeatAgent({ round, roster, sign, verify, fetcher = fetch, n
     const c = roster.heartbeatCommitteeFor(rid, slot);
     if (!c.ok) return { ok: false, why: c.why };
     if (!c.committee.some((e) => toHex(e.pubkey) === node)) return { ok: false, why: 'that node is not on the slot\'s heartbeat committee' };
+    // AS A HEARTBEAT (takeHeartbeat) SO A HEARD (kanban #6592): it names only nodes of the round's census, or left out by it
+    const own = new Set([...c.census, ...c.leftOut]);
+    if (![...heard, ...leftOut].every((k) => own.has(k))) return { ok: false, why: 'a HEARD lists only nodes of the round\'s census, or left out by it' };
     let good = false;
     try { good = verify(fromHex(String(x.signature)), heardId({ roundId: rid, slot, heard, leftOut }), fromHex(node)); } catch { good = false; }
     if (!good) return { ok: false, refusedVerify: true, why: 'that HEARD is not signed by the member it names' };

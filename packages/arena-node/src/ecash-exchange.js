@@ -60,7 +60,11 @@ export const EXCHANGE_NEXT = Object.freeze({
   [EXCHANGE.PAID]: [], [EXCHANGE.REFUSED]: [],
 });
 
-export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourMsat = 20_000_000n, now = () => Date.now(), log = () => {}, halted = () => null }) {
+export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourMsat = 20_000_000n, now = () => Date.now(), log = () => {}, halted = () => null,
+  trusted = () => false }) {
+  // ONLY FEDERATIONS THIS SEAT TAKES AT PAR (kanban #6747): `trusted(fedHex)`, exchange-federations.js; without it, none
+  const trusts = (f) => { try { return trusted(String(f || '').toLowerCase()) === true; } catch { return false; } };
+  const NOT_TAKEN = (f) => `this seat exchanges no e-cash of federation ${String(f).slice(0, 8)}: it is not on its list`;
   db.exec(`CREATE TABLE IF NOT EXISTS ecash_exchanges (
     id        TEXT PRIMARY KEY,
     from_fed  TEXT NOT NULL,
@@ -98,7 +102,7 @@ export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourM
     return t;
   }
   // what the seat owes out of its notes already: payouts named and not yet paid, notes taken whose payout is not named yet (kanban #1637)
-  const owedRows = db.prepare("SELECT state, in_msat, want_msat, pay_msat FROM ecash_exchanges WHERE to_fed = ? AND state IN ('taken', 'sending')");
+  const owedRows = db.prepare("SELECT from_fed, state, in_msat, want_msat, pay_msat FROM ecash_exchanges WHERE to_fed = ? AND state IN ('taken', 'sending')");
   // kanban #4550: the two hour queries and the owed query read by state, not by a scan of every row ever written
   db.exec('CREATE INDEX IF NOT EXISTS ecash_exchanges_state_pay ON ecash_exchanges (state, pay_ms)');
   db.exec('CREATE INDEX IF NOT EXISTS ecash_exchanges_to_state ON ecash_exchanges (to_fed, state)');
@@ -147,6 +151,8 @@ export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourM
     // a row from before kanban #1204 is keyed by the string as it came: its retries find it there
     const legacy = createHash('sha256').update(ecash.trim()).digest('hex');
     const id = get.get(legacy) ? legacy : noteKey(ecash);
+    // kanban #6747: before a row, a place in the queue or a port (a port joins the federation)
+    if (!get.get(id)) for (const f of [from, to]) if (!trusts(f)) return refuse(409, NOT_TAKEN(f));
     // kanban #4550: a new exchange meets the source's refusal budget and the waiting caps at the door; a known row goes on as before
     if (get.get(id) || !decodeEcashBytes(ecash)) return enqueue({ id, from, to, ecash: ecash.trim(), want });
     const src = String(source || '').slice(0, 100), t = now();
@@ -200,6 +206,13 @@ export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourM
     if (!r && want > maxMsat) return refuse(409, `this seat exchanges at most ${maxMsat / 1000n} sat at a time`);
     if (r && r.state === EXCHANGE.REFUSED) return refuse(409, `federation ${r.from_fed.slice(0, 8)} did not reissue that e-cash: ${r.why || 'refused'}`);
     if (r && (r.from_fed !== from || r.to_fed !== to)) return refuse(409, 'that e-cash is in an exchange between two other federations here');
+    // AN EXCHANGE BEGUN BEFORE THE LIST (kanban #6747): nothing is taken or paid for notes of a federation not on it. One whose notes are in is held, its
+    // row kept - 503, never 4xx (#1583) - and goes on once the operator names that federation. Notes taken of a listed one are paid out, whatever `to` is
+    if (holdsNotes && !trusts(from)) {
+      note(id, r.state, `held for the operator: ${NOT_TAKEN(from)}`);
+      return refuse(503, `that exchange is held, nothing paid: ${NOT_TAKEN(from)}`);
+    }
+    if (!holdsNotes) for (const f of [from, to]) if (!trusts(f)) return refuse(409, NOT_TAKEN(f));
     // NO NEW EXCHANGE OUT OF OR INTO A FEDERATION BEING LIQUIDATED (kanban #1244, audit 3 MONEY-3): its notes are claimed at the arbitration set,
     // and notes claimed there and exchanged here too would be paid twice. Asked before anything is written - and only for an exchange whose notes
     // this seat has not taken yet (kanban #1272, audit 4 #1257 fixesB-1): one taken before the halt (TAKEN, SENDING) is paid out, a PAID one is
@@ -233,6 +246,7 @@ export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourM
       if (paidHour + w > perHourMsat) no = refuse(429, `this seat's exchanges for this hour are spent (${perHourMsat / 1000n} sat an hour)`);
       else {
         const owed = owedRows.all(to).reduce((t, x) => {
+          if (!trusts(x.from_fed)) return t;   // held below, not paid (kanban #6747)
           if (x.state === EXCHANGE.SENDING) return t + BigInt(x.pay_msat || 0);
           const a = BigInt(x.in_msat || 0), b = BigInt(x.want_msat || x.in_msat || 0);
           return t + (a < b ? a : b);
@@ -388,7 +402,7 @@ export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourM
   }
   async function offer(feds) {
     const out = {};
-    const ids = [...new Set((Array.isArray(feds) ? feds : []).map((f) => String(f).toLowerCase()).filter((f) => hex64.test(f)))].slice(0, 8);
+    const ids = [...new Set((Array.isArray(feds) ? feds : []).map((f) => String(f).toLowerCase()).filter((f) => hex64.test(f) && trusts(f)))].slice(0, 8);   // kanban #6747: an ask joins no other federation
     for (const f of ids) {
       try { const p = await portOf(f); if (p && typeof p.ecashBalance === 'function') out[f] = await offerBalance(f, p); }
       catch { /* not answered */ }

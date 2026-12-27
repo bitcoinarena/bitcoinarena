@@ -267,7 +267,8 @@ export const tunnelNameSince = (text, sinceMs = null) => {
 // THE LOG'S TAIL, NOT THE WHOLE LOG (kanban #4694): <home>/tunnel.log is never rotated, and a stranger grows it at will (one ERR line per
 // request he aborts); read whole, it cost memory and CPU every 20-60 s and past V8's string limit (~512 MiB) the read threw, the catch
 // gave '', and the node never followed its new tunnel name again. Read backwards from the end in growing tails (1, 8, 64 MiB) until a
-// trycloudflare line is in it - bounded, and the newest name is the one wanted; a cut first line is dropped (a half name is no name).
+// tunnel name is in it (quickTunnelName: any other line naming the domain is no reason to stop, kanban #6230) - bounded, and the newest name
+// is the one wanted; a cut first line is dropped (a half name is no name).
 export const tunnelLogTail = (file, tails = [1 << 20, 8 << 20, 64 << 20]) => {
   const fd = openSync(file, 'r');
   try {
@@ -278,7 +279,7 @@ export const tunnelLogTail = (file, tails = [1 << 20, 8 << 20, 64 << 20]) => {
       readSync(fd, buf, 0, n, size - n);
       text = buf.toString('utf8');
       if (n < size) text = text.slice(text.indexOf('\n') + 1);
-      if (n >= size || /\.trycloudflare\.com/.test(text)) break;
+      if (n >= size || quickTunnelName(text)) break;
     }
     return text;
   } finally { closeSync(fd); }

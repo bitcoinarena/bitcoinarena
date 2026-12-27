@@ -30,6 +30,7 @@
 // signature: claiming another signer node's key gets you an envelope only that signer node
 // can open, and not claiming one gets you refused.
 import { reconstruct, shareOpensTo, SHARES_NEEDED } from '../../arena-protocol/src/shares.js';
+import { bindsHandout } from '../../arena-protocol/src/constants.js';
 import { openMyShare, decodeHandout } from '../../arena-protocol/src/handout.js';
 import { sealShare, openShare } from '../../arena-protocol/src/seal.js';
 
@@ -126,7 +127,11 @@ export class StakeSecrets {
       return { ok: false, why: 'that entry published no shares, so there is nothing to reconstruct' };
     const held = this.round.handout(entry.vssSharesRef);
     if (!held) return { ok: false, why: 'this node accepted no handout for that entry' };
-    return { ok: true, entry, handout: decodeHandout(held.bytes) };
+    const handout = decodeHandout(held.bytes);
+    const row = this.round.get(entry.roundId);
+    const bound = !!row && bindsHandout(decodeRoundContract(new Uint8Array(row.contract)).protocolVersion);
+    if (bound && toHex(handout.playerPubkey) !== toHex(entry.playerPubkey)) return { ok: false, why: 'that entry names a handout dealt under another player key' };   // kanban #7523
+    return { ok: true, entry, handout, bound };
   }
 
   /**
@@ -142,7 +147,7 @@ export class StakeSecrets {
     const found = this.handoutOf(entryIdBytes);
     if (!found.ok) return found;
     const got = await openMyShare(found.handout, {
-      pubkey: this.round.pubkey, secret: this.round.identity.secret, curve: this.curve,
+      pubkey: this.round.pubkey, secret: this.round.identity.secret, curve: this.curve, bound: found.bound,
     });
     if (got.ok) keep(this.mineKept, k, got);
     return got;
@@ -164,6 +169,13 @@ export class StakeSecrets {
    * it means is `payout.js`'s table rather than a comparison written here.
    */
   mayRelease(roundIdBytes, entryIdBytes) {
+    const may = this.#mayBeClaimed(roundIdBytes, entryIdBytes);
+    // NO STAKE, NO SECRET (kanban #7523, #7315): a share is handed out only for an entry whose stake this seat has seen
+    if (may.ok && typeof this.round.stakeSeen === 'function' && !this.round.stakeSeen(entryIdBytes)) return { ok: false, why: 'this seat has seen no stake of that entry: there is nothing to claim, and no share of it is handed out' };
+    return may;
+  }
+
+  #mayBeClaimed(roundIdBytes, entryIdBytes) {
     const row = this.round.get(roundIdBytes);
     if (!row) return { ok: false, why: 'no such round' };
     // AN ATTESTED ROUND (§0A.7a): no run, no result - the share of a LOSING PICK is handed out once the

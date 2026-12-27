@@ -20,7 +20,7 @@
  * and posts nothing: the day falls to the next node an hour later (duty.js dayPostDue). arena.conf duty_post: auto (the default: on while the
  * wallet holds confirmed coins), on, off.
  */
-import { OBJECTION_WINDOW_MS, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, SUPPORTED_PROTOCOL_VERSIONS, SCORE_SCALE, TWO_ZERO_VERSION, TWO_ZERO_CAPITAL_BPS, HOSTING_VERSION, HELD_FIXES_VERSION } from '../../arena-protocol/src/constants.js';   // #1399, #1486; 42: #5109
+import { OBJECTION_WINDOW_MS, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, SUPPORTED_PROTOCOL_VERSIONS, SCORE_SCALE, TWO_ZERO_VERSION, TWO_ZERO_CAPITAL_BPS, HOSTING_VERSION, networkOf, HELD_FIXES_VERSION, objectionWindowAllowed } from '../../arena-protocol/src/constants.js';   // #1399, #1486; 42: #5109
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';   // #1399
 import { join } from 'node:path';
 import { appendFileSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -37,6 +37,7 @@ import { protocolMostOf, mostOfGame } from './game-protocol-most.js';   // kanba
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 // kanban #3218
 import { configForNewRound } from '../../arena-protocol/src/ballot-chain.js';
+import { inForceCensusContract, versionOfCensus } from './in-force-read.js';
 import { createGridBase, createDayDuty, DUTY_APPS, dutyFeeRates } from './duty-day.js';
 import { buildGrid, publishGridTx, announceGrid, postSeriesLine } from './grid-build.js';
 import * as guard from './duty-guard.js';
@@ -221,6 +222,20 @@ export function raiseToInForce({ written, inForce, most = null, required = 0 }) 
  */
 // `most` (kanban #4502, ruling 13892): the highest version the game version speaks (game-protocol-most.js) - a ceiling over the version in force,
 // the floor and 41; null: none
+/**
+ * A GRID NO SEAT CAN TAKE (kanban #6066, devnet 2026-12-22: two duties fell back to protocol 27 while 42 was in force, every seat refused the lines): written
+ * below the version in force at its census height. A game whose client speaks less (`most`) is measured by that. `inForce` null: not known, not judged here.
+ */
+export const belowInForce = ({ version, inForce, most = null }) => Number.isInteger(inForce) && version < (Number.isInteger(most) ? Math.min(inForce, most) : inForce);
+/**
+ * THE VERSION IN FORCE IS NOT KNOWN HERE (kanban #6066, devnet 2026-12-22: 4 and 7 blocks after the last advert update two duties wrote a day at 40 while 42
+ * was in force - they had no answer to compare with): the posting waits, at most FORCE_UNKNOWN_MS from the first such pass; then it goes out as before, so a
+ * seat that never learns it does not leave a day without rounds. `since` the first pass without an answer, kept by the caller.
+ */
+export const FORCE_UNKNOWN_MS = 20 * 60000;
+/** How long one pass waits for the census it reads the version in force from (kanban #6964); at its end nothing is posted and the next pass asks. */
+export const FORCE_READ_MS = 90000;
+export const forceStillUnknown = ({ asked, forceKnown, sinceMs, nowMs }) => !!asked && !Number.isInteger(forceKnown) && !(Number.isFinite(sinceMs) && nowMs - sinceMs >= FORCE_UNKNOWN_MS);
 export async function gridProtocolOf({ templateVersion, required, floor, drawableAt, capitalAt = null, speaks: speaksAll = SUPPORTED_PROTOCOL_VERSIONS, inForce: inForceAll = null, most = null }) {
   const capped = Number.isInteger(most) && most >= Number(required || 0);
   const speaks = capped ? speaksAll.filter((v) => v <= most) : speaksAll;
@@ -238,9 +253,10 @@ export async function gridProtocolOf({ templateVersion, required, floor, drawabl
   if (want >= TWO_ZERO_VERSION) {
     const tried = [];
     const fits = async (v) => {
-      let d; try { d = await drawableAt(v); } catch (e) { d = { ok: false, why: e.message }; }
+      // kanban #6964: a census that cannot be judged says nothing about `v` - nothing below it is tried, the grid waits
+      let d; try { d = await drawableAt(v); } catch (e) { if (e && e.unjudged) throw e; d = { ok: false, why: e.message }; }
       if (!(d && d.ok)) { tried.push(`protocol ${v}: its census draws no committee: ${(d && d.why) || 'not read'}`); return false; }
-      let c; try { c = capitalAt ? await capitalAt(v) : { ok: false, why: 'the bonded capital listing it was not read' }; } catch (e) { c = { ok: false, why: e.message }; }
+      let c; try { c = capitalAt ? await capitalAt(v) : { ok: false, why: 'the bonded capital listing it was not read' }; } catch (e) { if (e && e.unjudged) throw e; c = { ok: false, why: e.message }; }
       if (!(c && c.ok)) { tried.push(`protocol ${v}: ${(c && c.why) || 'its nodes hold under 80 % of the bonded capital'}`); return false; }
       return true;
     };
@@ -264,9 +280,21 @@ export async function gridProtocolOf({ templateVersion, required, floor, drawabl
     return { version: below.length ? below[below.length - 1] : base, raised: false, why: `protocol ${want} not written: ${tried.join('; ')}` };
   }
   if (!(Number.isInteger(floor) && floor > base)) return { version: base, raised: false, why: null };
-  let d; try { d = await drawableAt(floor); } catch (e) { d = { ok: false, why: e.message }; }
+  let d; try { d = await drawableAt(floor); } catch (e) { if (e && e.unjudged) throw e; d = { ok: false, why: e.message }; }
   if (d && d.ok) return { version: floor, raised: true, why: null };
   return { version: base, raised: false, why: `protocol ${floor} named, but its census draws no committee: ${(d && d.why) || 'not read'}` };
+}
+
+/**
+ * WHICH OF THE DAYS NOT POSTED FOR WANT OF A JUDGED CENSUS OR VERSION IN FORCE GET /duty NAMES (kanban #6964): a record stands until the day has a grid
+ * (the duty drops it) or is over - however long since this node's turn last came - and is said once it is UNJUDGED_SAID_MS old (a census after a
+ * restart takes minutes and is no alert) or its day has begun. `records` the day duties' state().unjudged with their `game`.
+ * -> entries of `notPosted`, which the health watcher alerts (#5114)
+ */
+export const UNJUDGED_SAID_MS = 30 * 60000;
+export function unjudgedSaid(records, nowMs) {
+  return (records || []).filter((r) => r && nowMs < r.endMs && (nowMs - r.sinceMs >= UNJUDGED_SAID_MS || nowMs >= r.targetMs))
+    .map((r) => ({ atMs: r.atMs, game: r.game, why: `no grid of ${new Date(r.targetMs).toISOString().slice(0, 10)} since ${new Date(r.sinceMs).toISOString().slice(11, 16)}Z, ${r.why}` }));
 }
 
 /**
@@ -284,14 +312,30 @@ export function capitalListing(entries, v) {
     why: bps >= TWO_ZERO_CAPITAL_BPS ? null : `the nodes listing ${v} hold ${Number(bps) / 100} % of the census's bonded capital, under ${Number(TWO_ZERO_CAPITAL_BPS) / 100} %` };
 }
 
+/** How far ahead of now a held grid may start and still be read as what the network's days look like: a day is posted one day ahead. */
+export const TEMPLATE_AHEAD_MS = 3 * 86400000;
+/**
+ * MAY A HELD GRID SPEAK FOR THE NETWORK (kanban #6183)? A series held here is not by that alone the network's: the duty reads a day's shape and
+ * its federations only from a grid that starts within TEMPLATE_AHEAD_MS, names an objection window a round may have, and - with `creators` given - names one of them
+ * as its creator (the creator's signature over the series was checked when its line was taken).
+ */
+export function templateStands(t, { creators = null, nowMs = Date.now() } = {}) {
+  if (!t || !(Number(t.startTimeMs) <= Number(nowMs) + TEMPLATE_AHEAD_MS)) return false;
+  if (t.objectionWindowMs !== undefined && !objectionWindowAllowed(t.objectionWindowMs)) return false;
+  return !creators || (t.creatorPubkey instanceof Uint8Array && creators.has(toHex(t.creatorPubkey)));
+}
+
 /**
  * THE DAY'S TEMPLATE FOR AN APP: the newest grid template this node holds whose game is a version of it (`family`, a Set of game ids hex),
  * its network's - else DUTY_TEMPLATE on `networkId`, its relays this node's own address. -> { contract, from: 'held' | 'built-in' }
+ * WHOSE GRID THE SHAPE COMES FROM (kanban #6183): only a grid templateStands takes - `creators` (hex keys, null: any) who may have written it.
  */
-export function dayTemplate({ held, family, networkId, game, ownRelay = null, relays = String(process.env.ARENA_PUBLICATION_RELAYS || '').split(',').filter(Boolean), fits = null }) {
+export function dayTemplate({ held, family, networkId, game, ownRelay = null, relays = String(process.env.ARENA_PUBLICATION_RELAYS || '').split(',').filter(Boolean), fits = null, creators = null, nowMs = Date.now() }) {
   const nid = toHex(networkId);
   // ONLY A DAY THE SEATS TAKE IS CARRIED ON (kanban #3380, `fits(t)`: its manifest takes it): a refused day copied by every later one refused them all
-  const mine = (held || []).filter((t) => t && isGridSeries(t) && t.networkId && toHex(t.networkId) === nid && t.gameId && family.has(toHex(t.gameId)) && (typeof fits !== 'function' || fits(t)))
+  // nor a free table of a game without a free line (kanban #5955): the legacy day takes its stake from the template it carries on
+  const offered = (t) => t.stakeMsat === undefined || guard.offeredStakes(guard.DUTY_APP_NAMES[game], [t.stakeMsat]).length > 0;
+  const mine = (held || []).filter((t) => t && isGridSeries(t) && t.networkId && toHex(t.networkId) === nid && t.gameId && family.has(toHex(t.gameId)) && templateStands(t, { creators, nowMs }) && (typeof fits !== 'function' || fits(t)) && offered(t))
     .sort((a, b) => Number(BigInt(b.startTimeMs) - BigInt(a.startTimeMs)));
   if (mine.length) {
     const c = {};
@@ -489,7 +533,7 @@ export async function peerTablesOf({ listings = [], local = [], order = [], nowM
  * config, dutyDayConfig, kanban #3218).
  */
 export function createDutyPoster({ call, walletCall, networkIdHex, censusEntriesAt, dutyCensus, chainBlocks, dir, env = {}, nodeSecret,
-  fetchFn = fetch, log = (l) => console.log(l), now = Date.now, everyMs = DUTY_EVERY_MS }) {
+  fetchFn = fetch, log = (l) => console.log(l), now = Date.now, everyMs = DUTY_EVERY_MS, forceReadMs = FORCE_READ_MS }) {
   const setting = dutySetting(env.ARENA_DUTY_POST);
   const { feeRate, maxFeeRate } = dutyFeeRates(env);   // 2 / 8 sat/vB unless set (kanban #4084)
   const apps = String(env.ARENA_DUTY_APPS || DUTY_APPS.join(',')).split(',').map((x) => x.trim()).filter((x) => DUTY_APPS.includes(x));
@@ -579,15 +623,23 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
   };
   // THE SEATS TO ASK: this node's own first, then every other node of the census with an address - the census at a height that moves every
   // 36 blocks (read once there and kept, not a new 2,016-block census at every block)
+  let censusKeys = [];   // the keys of the census last read for the seats to ask (kanban #6183)
   const seatUrls = async () => {
     const own = self();
     try {
       const nid = networkIdHex(); const tip = Number(await call('getblockcount', [])) - 6;
       const entries = nid ? (await censusEntriesAt(nid, tip - (tip % 36))) || [] : [];
       const mine = seat && seat.nodeKey ? toHex(seat.nodeKey) : '';
+      if (entries.length) censusKeys = entries.map((e) => toHex(e.pubkey));
       lastSeats = [...new Set(entries.filter((e) => toHex(e.pubkey) !== mine).map(peerAt).filter(Boolean))];   // kanban #3090/#3093
     } catch { /* the last list */ }
     return [...(own ? [own] : []), ...lastSeats];
+  };
+  // WHOSE GRID THE DUTY READS AS THE NETWORK'S (kanban #6183): this node, the creators the operator names, every node of the census
+  const namedCreators = () => String(env.ARENA_DUTY_CREATORS || '').split(',').map((x) => x.trim().toLowerCase()).filter((x) => /^[0-9a-f]{64}$/.test(x));
+  const shapeCreators = async () => {
+    await seatUrls();
+    return new Set([...(seat && seat.nodeKey ? [toHex(seat.nodeKey)] : []), ...namedCreators(), ...censusKeys]);
   };
   // WHO IS WHERE: a census node's address, for GET /duty's names
   const endpointOf = new Map();
@@ -627,12 +679,29 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
   const fitsHeld = (t) => guard.templateFitsManifest(t, catalogKept, roundFitsManifest).ok;
   const templates = new Map();     // game -> { contract, from }
   const contractAt = (game, height) => ({ ...(templates.get(game) || dayTemplate({ held: [], family: new Set(), networkId: fromHex(networkIdHex()), game })).contract, censusHeight: height });
+  // NO CENSUS IS NO VERDICT (kanban #6964): a read that failed, or a census this node has not judged yet (a hosting root, a ration, a reorg), is marked
+  // `unjudged` - the grid waits for it. A census that was read and draws no committee is a verdict, said by hostsOf, not by this
   const censusFor = async (contract) => {
-    const c = await dutyCensus(contract);
-    if (!c || !c.ok) throw new Error(`no census at ${contract.censusHeight}: ${c ? c.why : 'not read'}`);
+    const unread = (why) => Object.assign(new Error(`no census at ${contract.censusHeight}: ${why}`), { unjudged: true });
+    let c; try { c = await dutyCensus(contract); } catch (e) { throw unread((e && e.message) || 'the read failed'); }
+    if (!c || !c.ok) throw unread(c ? c.why : 'not read');
     return c;
   };
+  // THE VERSION IN FORCE READ OFF THE CHAIN'S CENSUS AT A HEIGHT (kanban #6964), as the seats' floor reads it (in-force-read.js) but
+  // through no round's view - that view is not read yet on the first ask for a new height or committee time. Waited for, at most `forceReadMs`; a read
+  // that runs on is kept by the seat for the next pass. -> { ok: true, version (null: none in force) } | { ok: false, why }
+  const NEWEST_SPOKEN = Math.max(...SUPPORTED_PROTOCOL_VERSIONS);
+  const inForceAtHeight = async (contract) => {
+    let timer = null;
+    const late = new Promise((done) => { timer = setTimeout(() => done({ ok: false, why: `its census was not read within ${Math.round(forceReadMs / 1000)} s` }), forceReadMs); });
+    const asked = inForceCensusContract({ networkId: contract.networkId, height: Number(contract.censusHeight), of: contract });   // kanban #5939: the one census it is read from
+    const read = (asked ? censusFor(asked) : Promise.reject(new Error('no census is known for this network')))
+      .then((c) => ({ ok: true, version: versionOfCensus(c.entries, contract.networkId) }))
+      .catch((e) => ({ ok: false, why: e.message }));
+    try { return await Promise.race([read, late]); } finally { clearTimeout(timer); }
+  };
   // ONE GRID BUILT, FUNDED FROM THIS NODE'S WALLET, SENT AND ANNOUNCED - the node's openGrid (waitBeacon false: the engine posts the series)
+  const forceUnknownSince = new Map();   // game -> the first pass that had no answer about the version in force (forceStillUnknown)
   const openGrid = (game) => async (kind, opts) => {
     const base = kind.base || {};
     const t = templates.get(game);
@@ -656,9 +725,10 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     if (floor.why) say({ dutyDay: 'PROTOCOL FLOOR REFUSED', game, why: floor.why });
     // THE VERSION IN FORCE AT THE DAY'S CENSUS HEIGHT (kanban #4189): not known yet -> nothing posted this pass (a day below it is refused)
     let inForce = null;
+    const forceNotHere = () => ({ ok: false, unjudged: true, why: `the version in force at census height ${kind.fields.censusHeight} is not known here yet` });
     if (seat && typeof seat.versionInForceAt === 'function') {
       try { inForce = await seat.versionInForceAt({ ...t.contract, ...kind.fields }, Number(kind.fields.censusHeight)); } catch { inForce = null; }
-      if (inForce && inForce.pending) return { ok: false, why: `the version in force at census height ${kind.fields.censusHeight} is not known here yet` };
+      if (inForce && inForce.pending) return forceNotHere();
     }
     const picked = await gridProtocolOf({ templateVersion: t.contract.protocolVersion, required: base.requiredProtocol, floor: floor.version, inForce: Number.isInteger(inForce) ? inForce : null,
       most: mostOfGame(base.protocolMost, clientMostOf({ ...t.contract, ...kind.fields })),   // kanban #4502, #5111: and the pinned client's
@@ -677,7 +747,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     if (picked.why) say({ dutyDay: 'PROTOCOL FLOOR NOT DRAWABLE', game, posts: picked.version, why: picked.why });
     // A TEMPLATE DAY IS 2.0's (kanban #3921, #3970): never written at 40 where the census does not take 40 - nothing posted, said
     if (base.template && picked.why) return { ok: false, why: `nothing posted: ${picked.why}` };
-    let protocolVersion = picked.version;
+    let protocolVersion = picked.version, forceKnown = Number.isInteger(inForce) ? inForce : null;
     let contract = { ...t.contract, protocolVersion, censusHeight: kind.fields.censusHeight };
     let census = await censusFor({ ...contract, ...kind.fields });
     // FROM PROTOCOL 22 LESS THE ABSENT (§5A.3, kanban #727): nodes that seating certificates prove drawn and not present at 3 seatings of
@@ -699,10 +769,21 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     // AND ASKED AGAIN ON THE GRID'S OWN FIRST TEMPLATE (kanban #4189, live 2026-12-06): the day's fields alone name no federation, times or
     // series, so the seat's inForceAt could not take their round id and answered null - the 12-07 Next Block day went out at 11 with 33 in
     // force and every seat refused it. Its first round (seriesRound 0) is the very contract the seats' floor reads (POST /series); below its version in force -> built again at it
-    if (seat && typeof seat.versionInForceAt === 'function' && built.templates && built.templates[0]) {
+    // ONLY A GRID BELOW THE NEWEST PROTOCOL THIS BUILD AND ITS GAME CAN USE CAN BE TOO OLD (kanban #6964, ruled 2026-12-23): for such a grid the version in
+    // force has to be known - a seat that does not know it posts nothing, however long that lasts (`unjudged`: the duty asks again and says it)
+    const canBeTooOld = () => protocolVersion < Math.min(NEWEST_SPOKEN, mostOfGame(base.protocolMost, clientMostOf({ ...t.contract, ...kind.fields })) ?? NEWEST_SPOKEN);
+    if (built.templates && built.templates[0] && canBeTooOld()) {
       let w = null;
-      try { w = await seat.versionInForceAt(seriesRound(built.templates[0], 0), Number(kind.fields.censusHeight)); } catch { w = null; }
-      if (w && w.pending) return { ok: false, why: `the version in force at census height ${kind.fields.censusHeight} is not known here yet` };
+      if (seat && typeof seat.versionInForceAt === 'function') {
+        try { w = await seat.versionInForceAt(seriesRound(built.templates[0], 0), Number(kind.fields.censusHeight)); } catch { w = null; }
+      }
+      // no number from the seat: the census says
+      if (!Number.isInteger(w)) {
+        const got = await inForceAtHeight({ ...t.contract, ...kind.fields, censusHeight: Number(kind.fields.censusHeight) });
+        if (!got.ok) { say({ dutyDay: 'WAITS FOR THE VERSION IN FORCE', game, why: got.why }); return forceNotHere(); }
+        w = got.version;
+      }
+      if (Number.isInteger(w)) forceKnown = w;
       // NEVER PAST THE GAME'S CLIENT (kanban #4912, #4502 ruling 13892): raised to the version in force only up to the most the game version speaks
       const most = mostOfGame(base.protocolMost, clientMostOf({ ...t.contract, ...kind.fields }));   // kanban #5111: and the pinned client's
       const r = raiseToInForce({ written: protocolVersion, inForce: w, most, required: base.requiredProtocol });
@@ -736,9 +817,27 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
         return { ok: false, why: `NOT POSTED: ${no.text}` };
       }
       notPosted.delete(game); }
+    { const asked = !!(seat && typeof seat.versionInForceAt === 'function') && protocolVersion >= TWO_ZERO_VERSION && canBeTooOld();
+      if (Number.isInteger(forceKnown) || !asked) forceUnknownSince.delete(game);
+      else {
+        if (!forceUnknownSince.has(game)) forceUnknownSince.set(game, now());
+        if (forceStillUnknown({ asked, forceKnown, sinceMs: forceUnknownSince.get(game), nowMs: now() })) {
+          const why = `the version in force at census height ${kind.fields.censusHeight} is not known here yet, the grid would be written at ${protocolVersion}`;
+          say({ dutyDay: 'WAITS FOR THE VERSION IN FORCE', game, why });
+          return { ok: false, why };
+        }
+      } }
+    // NEVER BELOW THE VERSION IN FORCE (kanban #6066), asked of the finished grid: the raise above and the write-down to the client come first
+    if (belowInForce({ version: protocolVersion, inForce: forceKnown, most: mostOfGame(base.protocolMost, clientMostOf({ ...t.contract, ...kind.fields })) })) {
+      const why = `protocol ${protocolVersion} is below ${forceKnown}, the version in force at census height ${kind.fields.censusHeight}: no seat takes it${picked.why ? ` (${picked.why})` : ''}`;
+      say({ dutyDay: 'NOT POSTED', game, why });
+      return { ok: false, why: `NOT POSTED: ${why}` };
+    }
     // LISTED BY THE CENSUS ITS ROUNDS COMMIT TO, OR NOTHING IS POSTED (kanban #6051): a page takes no stake on an unlisted version
     { const l = guard.gridListed({ entries: census.entries, templates: built.templates });
-      // an upgrade grid only: the day has its older version's rounds, which it would hide. A day's own grid goes out and is said - no day without rounds
+      // A DAY'S OWN GRID AND AN EMERGENCY GRID are answered `unlisted`, and the day duty asks again with the next older version (kanban #6066); only when
+      // there is none (kind.postUnlisted) the newest goes out and is said - no day without rounds. An upgrade grid is never posted unlisted
+      if (!l.ok && !kind.upgrade && !kind.postUnlisted) return { ok: false, unlisted: l.gameId.toLowerCase(), why: `NOT LISTED: ${l.why}` };
       if (!l.ok && !kind.upgrade) say({ dutyDay: 'POSTED THOUGH NOT LISTED', game, why: l.why, protocol: protocolVersion, censusHeight: Number(kind.fields.censusHeight) });
       else if (!l.ok) {
         say({ dutyDay: 'NOT POSTED', game, why: l.why, protocol: protocolVersion, censusHeight: Number(kind.fields.censusHeight) });
@@ -782,7 +881,9 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     // THE FEDERATIONS THE LAST THREE DAYS' GRIDS OF THE DUTY'S APPS NAMED, as this node holds them
     const ids = new Set(); for (const g of games()) for (const id of (await familyOf(g, gridBaseOf()))) ids.add(id);
     const since = BigInt(now() - 3 * 86400000);
+    const creators = await shapeCreators(), nowMs = Number(now());
     const played = [...new Set(seat.heldTemplates().filter((t) => t && isGridSeries(t) && t.gameId && ids.has(toHex(t.gameId)) && BigInt(t.startTimeMs) >= since
+      && templateStands(t, { creators, nowMs })   // from a grid that stands (kanban #6183)
       && t.federationId instanceof Uint8Array && takesNewRounds(t.federationId)).map((t) => toHex(t.federationId)))];
     return planFederations((await seatJson(`${own}/federations`)).federations || [], { named, played }).filter((f) => takesNewRounds(f));   // B's successor list and the OPEN fallback too (kanban #807)
   };
@@ -1027,7 +1128,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       const lastClose = Math.max(0, ...covering.map((c) => Number(c.lastCloseMs) || 0));
       const firstClose = Math.max(committee + Math.max(45 * 60000, WANT_SEED_WAIT_MS) + tpl.entryAfterStartMs + 1000, lastClose > now() ? lastClose + tpl.periodMs : 0);
       const tableFields = tpl.stakesSat.map((k) => ({ donationSetId: base.donationSetId, federationId: fromHex(feds[0]), stakeMsat: BigInt(k) * 1000n }));
-      const kind = { creatorSecret: nodeSecret, fields: { ...base.fields, ...extraOf(game, base), censusHeight: base.censusHeight }, tableFields, mustDraw: true, base };
+      const kind = { creatorSecret: nodeSecret, fields: { ...base.fields, ...extraOf(game, base), censusHeight: base.censusHeight }, tableFields, mustDraw: true, base, postUnlisted: true };   // as before #6066: this path asks for no older version
       say({ h2hWant: 'publishing', game, rank: rank + 1, wantAt: new Date(wantAtMs).toISOString(), stakesSat: tpl.stakesSat.map(String), slots: WANT_SLOTS, firstClose: new Date(firstClose).toISOString() });
       let got; try {
         got = await openGrid(game)(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(committee), extraOutputs: [], waitBeacon: false, slots: WANT_SLOTS,
@@ -1054,7 +1155,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       for (const game of games()) {
         if (!devOf[game]) { engines.delete(game); engines.delete(`${game}:backup`); continue; }   // an app this node does not host: the next node in order posts it
         try {
-          catalogKept = (await gb.seatCatalog().catch(() => null)) || catalogKept; templates.set(game, dayTemplate({ held: seat.heldTemplates(), fits: fitsHeld, family: await familyOf(game, gb), networkId: fromHex(networkIdHex()), game, ownRelay: seat.endpoint ? reach(seat.endpoint) : self() }));
+          catalogKept = (await gb.seatCatalog().catch(() => null)) || catalogKept; templates.set(game, dayTemplate({ held: seat.heldTemplates(), creators: await shapeCreators(), nowMs: Number(now()), fits: fitsHeld, family: await familyOf(game, gb), networkId: fromHex(networkIdHex()), game, ownRelay: seat.endpoint ? reach(seat.endpoint) : self() }));
           // A DAY ROUND HAS NO BACKUP GRID (kanban #3990): rank 2 posts the day when rank 1 has not, by the day's fallback
           for (const role of (fams.get(game) || {}).kind === DUTY_KIND.DAY ? ['primary'] : ['primary', 'backup']) {
             const st = await engineFor(game, gb, role).look();
@@ -1112,7 +1213,9 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       h2hWant: { published: onDemand.map((x) => ({ game: x.game, txid: x.txid, series: x.series, firstCloseMs: String(x.firstCloseMs), lastCloseMs: String(x.lastCloseMs), posted: !!x.posted })), last: wantSaid },
       lastError: lastError ? { atMs: String(lastError.atMs), app: lastError.app || null, role: lastError.role || null, why: lastError.why } : null,
       // kanban #5111: the grids this node built and did not post because the game's pinned client cannot read them
-      notPosted: [...notPosted.values()].map((x) => ({ ...x, atMs: String(x.atMs) })) };
+      // kanban #6964: and the days not posted while the census cannot be judged
+      notPosted: [...notPosted.values(), ...unjudgedSaid([...engines.values()].flatMap((e) => (e.state().unjudged || []).map((r) => ({ ...r, game: e.game }))), nowMs)]
+        .map((x) => ({ ...x, atMs: String(x.atMs) })) };
   };
 
   return {
@@ -1129,6 +1232,8 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     pass, status,
     // for the tests: one pass at once
     get engines() { return engines; },
+    // for the tests: the real openGrid of `game` on a named day template (kanban #6964)
+    openGridOn: (game, template) => { templates.set(game, { contract: template, from: 'held' }); return openGrid(game); },
   };
 }
 

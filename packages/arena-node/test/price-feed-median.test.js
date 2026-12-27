@@ -14,7 +14,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { priceSampleStands5, priceTapeStands5, priceReadingId, sampleTick, checkBatchPrices, centsToTapeUnits } from '../../arena-protocol/src/price-sample.js';
 import { encodeInputBatch, decodeInputBatch } from '../../arena-protocol/src/batch.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
-import { PriceFeed, closeSampleK, SERVE_AFTER_MS } from '../src/price-feed.js';
+import { PriceFeed, closeSampleK, SERVE_AFTER_MS, ASK_ENDS_EVERY_MS } from '../src/price-feed.js';
 
 const CONTRACT_HEX = readFileSync(new URL('../../arena-client/test/page-collect-other-seeds.test.js', import.meta.url), 'utf8').match(/CONTRACT_HEX = '([0-9a-f]+)'/)[1];
 const b32 = (n) => new Uint8Array(32).fill(n);
@@ -232,4 +232,27 @@ test('#1375 a seat short of two close readings signs one result, and keeps it wh
   net.restart(0);
   const z = await net.seats[0].result(net.rh);
   assert.equal(z.closeCents, x.closeCents);
+});
+
+test('kanban #6736: an end reading that comes in just after a seat asked the committee is not signed on that ask - the six sign one result', async () => {
+  let t; let base;
+  const dbs = [0, 1, 2, 3, 4, 5, 6].map(() => new DatabaseSync(':memory:'));
+  const net = network({ readings: [0, 1, 2, 3, 4, 5, 6].map((i) => () => base + i * 10), now: () => t, dbs }), honest = [0, 1, 2, 3, 4, 5];
+  const kClose = closeSampleK(Number(net.contract.blockTicks));
+  for (const [k, p] of [[0, 8297000], [3, 8299000], [kClose, 8296000]]) { t = START + (k - 1) * 5000 + 300; base = p; await beatAll(net, honest); }
+  const late = { round: net.rh, kind: 'sample', k: kClose, priceCents: 9000000, key: toHex(net.keys[6].pubkey),
+    signature: toHex(schnorr.sign(priceReadingId({ roundId: net.rid, tick: sampleTick(kClose), priceCents: 9000000 }), net.keys[6].secret)) };
+  const t0 = START + Number(msForTicks(BigInt(net.contract.blockTicks)).ms) + 1000;
+  const ask = (i) => net.seats[i].result(net.rh);
+  t = t0;
+  for (const i of honest) assert.equal((await ask(i)).status, 503, 'one reading of each end is missing: every seat waits');
+  t = t0 + 2 * ASK_ENDS_EVERY_MS - 1000;          // seats 3-5 ask the committee once more, nobody has signed yet
+  for (const i of [3, 4, 5]) assert.equal((await ask(i)).status, 503);
+  t = t0 + 2 * ASK_ENDS_EVERY_MS;                 // the wait is over: seats 0-2 sign
+  for (const i of [0, 1, 2]) assert.equal((await ask(i)).ok, true);
+  t += 1000;                                      // within ASK_RESULTS_EVERY_MS of the last ask of seats 3-5
+  for (const i of [3, 4, 5]) assert.deepEqual(net.seats[i].reading(late), { ok: true, kept: true });
+  const got = [];
+  for (const i of honest) got.push(await ask(i));
+  assert.equal(new Set(got.map((x) => x.resultId)).size, 1, `one result: ${got.map((x) => x.closeCents)}`);
 });

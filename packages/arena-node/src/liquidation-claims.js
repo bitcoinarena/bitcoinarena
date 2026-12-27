@@ -21,7 +21,7 @@
 // entry for it (halt height, clocks, the newest spent set's nonces); `height()` the arbitration set's chain tip;
 // `escrowMsatOf(federationHex)` what the escrow holds. Nothing here pays: `plan` is the table payOutLiquidation pays, pass by pass.
 import { settleClaims } from '../../arena-protocol/src/federation-slash.js';
-import { keyedPay, payoutOf, PAYOUT, runPayouts } from './keyed-payout.js';
+import { isPayKey, keyedPay, payoutOf, PAYOUT, PAYOUT_MAX_KEYS, runPayouts } from './keyed-payout.js';
 import { proRataClaims } from './theft-cap.js';
 
 // A HALT THE ARBITER CANNOT STAND ON (kanban #2617): liquidationOf answers { ok: false, why } - no verified HALTED record a strict majority of
@@ -34,7 +34,7 @@ export const REMAINDER_FEE_MARGIN_MSAT = 10_000n;
 // PENDING OUTPUTS (spec §23A.5 "Notes still in issuance at the halt", RULED 2026-10-14): `checkPending(federationHex, requestHex)`
 // recomputes an issuance request's note nonce, the hash160 of its blinded message and its amount (the fork's `mintv2 check-pending`)
 // and answers { ok, nonce, nonceHash, amountMsat } or why not; `liquidationOf(fid).issuedHashes` is the issued set's nonce hashes.
-export function createLiquidationClaims({ validate, liquidationOf, height, escrowMsatOf, clocks, checkPending = null, load = () => [], save = () => {}, take = null }) {
+export function createLiquidationClaims({ validate, liquidationOf, height, escrowMsatOf, clocks, checkPending = null, load = () => [], save = () => {}, take = null, log = (l) => console.log(l) }) {
   const claims = new Map();                  // federation hex -> Map(nonce hex -> { nonce, amountMsat, height, payoutPk })
   // NOTES BEING TAKEN, WRITTEN AHEAD (kanban #1352, audit 4 fixesB-2): a reissue that lands after its timeout, or across a restart, took the notes
   // and kept no claim - presented again, the federation answered "spent" and the holder got 409 for good. Each fresh note is kept as TAKING (its
@@ -46,6 +46,8 @@ export function createLiquidationClaims({ validate, liquidationOf, height, escro
     if (!claims.has(c.federation)) claims.set(c.federation, new Map());
     claims.get(c.federation).set(c.nonce, { nonce: c.nonce, amountMsat: BigInt(c.amountMsat), height: c.height, payoutPk: c.payoutPk, ...(c.messageHash ? { messageHash: c.messageHash } : {}),
       ...(Number.isInteger(c.haltHeight) ? { haltHeight: c.haltHeight } : {}) });
+    // kanban #6491: a row kept before the door's check - it stays in the book (its note is not taken again) and is left out of every table
+    if (!isPayKey(c.payoutPk)) log(`[liquidation] claim ${String(c.nonce).slice(0, 16)} of federation ${String(c.federation).slice(0, 16)} names a payout key that is no curve point: left out`);
   }
   // A ROW BELONGS TO THE HALT IT WAS PRESENTED IN (kanban #2926, feedback #229): rows were kept with no halt and every one fed the current
   // liquidation's settleClaims, so a note claimed in halt #1 counted again in halt #2 unless that halt's spent set refused it. A row names
@@ -59,7 +61,7 @@ export function createLiquidationClaims({ validate, liquidationOf, height, escro
     const fid = String(body && body.federation || '').toLowerCase();
     const payoutPk = String(body && body.payoutPk || '').toLowerCase();
     if (!isHex(fid, 64)) return { ok: false, status: 400, why: 'a claim names its federation (64 hex)' };
-    if (!isHex(payoutPk, 66) || !/^0[23]/.test(payoutPk)) return { ok: false, status: 400, why: 'a claim names the key it is paid to: a refund key, 33 bytes compressed (66 hex)' };
+    if (!isPayKey(payoutPk)) return { ok: false, status: 400, why: 'a claim names the key it is paid to: a refund key, 33 bytes compressed (66 hex)' };
     if (typeof body.ecash !== 'string' || !body.ecash) return { ok: false, status: 400, why: 'a claim presents its notes as e-cash' };
     const liq = await liquidationOf(fid);
     if (!liq) return { ok: false, status: 409, why: 'that federation is not being liquidated: no seat holds it HALTED' };
@@ -123,7 +125,7 @@ export function createLiquidationClaims({ validate, liquidationOf, height, escro
     const fid = String(body && body.federation || '').toLowerCase();
     const payoutPk = String(body && body.payoutPk || '').toLowerCase();
     if (!isHex(fid, 64)) return { ok: false, status: 400, why: 'a claim names its federation (64 hex)' };
-    if (!isHex(payoutPk, 66) || !/^0[23]/.test(payoutPk)) return { ok: false, status: 400, why: 'a claim names the key it is paid to: a refund key, 33 bytes compressed (66 hex)' };
+    if (!isPayKey(payoutPk)) return { ok: false, status: 400, why: 'a claim names the key it is paid to: a refund key, 33 bytes compressed (66 hex)' };
     if (!Array.isArray(body.pending) || !body.pending.length) return { ok: false, status: 400, why: 'a pending-output claim presents its issuance requests' };
     if (typeof checkPending !== 'function') return { ok: false, status: 501, why: 'this arbitration service checks no pending outputs' };
     const liq = await liquidationOf(fid);
@@ -158,7 +160,7 @@ export function createLiquidationClaims({ validate, liquidationOf, height, escro
     const liq = await liquidationOf(fid);
     if (!liq) return { ok: false, status: 404, why: 'that federation is not being liquidated' };
     if (liq.ok === false) return refusedLiq(liq);
-    let mine = [...(claims.get(fid) || new Map()).values()].filter(ofHalt(liq));
+    let mine = [...(claims.get(fid) || new Map()).values()].filter(ofHalt(liq)).filter((c) => isPayKey(c.payoutPk));
     // A THEFT'S CAPPED, PRO-RATA PAYOUT (RULED 2026-12-07, kanban #4482 part 2): claims are collected for the whole window and nothing is paid before it
     // closes (the ledger names none); then payable = min(the cap - the robbed federation's outstanding e-cash at the mark session - and the guardian-bond
     // escrows available), every claim in full at or below it, pro rata above it. No cap read yet: nothing paid
@@ -176,9 +178,11 @@ export function createLiquidationClaims({ validate, liquidationOf, height, escro
         mine = [];
       } else {
         const cap = BigInt(liq.theftCapMsat), avail = BigInt(liq.escrowsAvailableMsat), payable = cap < avail ? cap : avail;
-        const r = proRataClaims(mine, payable);
+        // kanban #6459: a redeemed note takes no share of the cap (it stays in the list below, for the table to refuse it by name)
+        const gone = new Set((liq.spentNonces || []).map((n) => String(n).toLowerCase())), redeemed = mine.filter((c) => gone.has(c.nonce));
+        const r = proRataClaims(mine.filter((c) => !gone.has(c.nonce)), payable);
         theftPay = { held: false, capMsat: String(cap), escrowsAvailableMsat: String(avail), payableMsat: String(payable), claimsMsat: String(r.sumMsat), paidMsat: String(r.paidMsat), proRata: r.proRata };
-        mine = r.claims.map((c) => ({ ...c, amountMsat: BigInt(c.amountMsat) }));
+        mine = r.claims.map((c) => ({ ...c, amountMsat: BigInt(c.amountMsat) })).concat(redeemed);
       }
     }
     // what the escrow holds: on chain until it is pegged in, then what the safe federation credited for it (payOutLiquidation)
@@ -190,7 +194,11 @@ export function createLiquidationClaims({ validate, liquidationOf, height, escro
       atHeight: liq.windowOpen ? Math.min(tip, liq.liquidatesAt) : tip, clocks, noteSigned: () => true });
     if (!got.ok) return { ok: false, status: 409, why: got.why };
     const payTo = new Map(mine.map((c) => [c.nonce, c.payoutPk]));
-    const ledger = theftPay ? mine.map((c) => ({ nonce: c.nonce, amountMsat: String(c.amountMsat), height: c.height, payoutPk: c.payoutPk })) : claimed(fid);
+    // THE LEDGER A CENSUS-KEY ESCROW PAYS BY THE SAME RULES AS THE TABLE (kanban #6459: it was every row ever kept): this halt's claims, none the spent set
+    // holds, and none at all while no verified spent set stands and the claim window is open (ruled 2026-11-07, kanban #1237: nothing per note is paid then)
+    const spentNow = new Set((liq.spentNonces || []).map((n) => String(n).toLowerCase()));
+    const waits = !got.spentSetPublished && Number.isInteger(liq.claimWindowCloses) && tip <= liq.claimWindowCloses;
+    const ledger = waits ? [] : mine.filter((c) => !spentNow.has(c.nonce)).map((c) => ({ nonce: c.nonce, amountMsat: String(c.amountMsat), height: c.height, payoutPk: c.payoutPk }));
     const byKey = new Map();
     for (const p of got.paid) byKey.set(payTo.get(p.nonce), (byKey.get(payTo.get(p.nonce)) || 0n) + p.msat);
     return { ok: true, federation: fid, escrowMsat: String(escrowMsat), notes: mine.length, proRata: got.proRata, rate: got.rate, short: got.short,
@@ -204,7 +212,7 @@ export function createLiquidationClaims({ validate, liquidationOf, height, escro
       remainderSplitsAt: got.remainderSplitsAt };
   }
   // THE CLAIMS TAKEN for one federation, as kept (kanban #723: the liquidation's event names every note accepted)
-  const claimed = (fidHex) => [...(claims.get(String(fidHex || '').toLowerCase()) || new Map()).values()]
+  const claimed = (fidHex) => [...(claims.get(String(fidHex || '').toLowerCase()) || new Map()).values()].filter((c) => isPayKey(c.payoutPk))
     .map((c) => ({ nonce: c.nonce, amountMsat: String(c.amountMsat), height: c.height, payoutPk: c.payoutPk }));
   return { offer, offerPending, plan, claimed, liquidation: liquidationOf };
 }
@@ -272,16 +280,31 @@ export async function payOutLiquidation({ fid, v, claims, height, run, spendEscr
   const paidSoFar = v.notesPaidMsat !== undefined ? BigInt(v.notesPaidMsat) : (v.payouts || []).reduce((a, x) => a + BigInt(x.msat), 0n);
   const holds = BigInt(v.claimedMsat) - paidSoFar;
   // A NOTE BATCH ASKED BEFORE A STOP (kanban #1174) is the batch: its notes, its list, read back under its key - not the notes due now
-  const asked = v.notesPay && payoutOf(v.notesPay) === PAYOUT.ASKED ? v.notesPay : null;
+  let asked = v.notesPay && payoutOf(v.notesPay) === PAYOUT.ASKED ? v.notesPay : null;
+  // EXCEPT ONE THE TOOL NEVER SUBMITTED AND NEVER CAN (kanban #6491, #6529): a key that is no point ends it before it submits; a list over one
+  // transaction's keys is dropped only when the tool says nothing went out under its key - the notes due are then batched afresh
+  if (asked) {
+    const noKey = asked.notes.some((n) => !isPayKey(n.payoutPk));
+    let drop = noKey;
+    if (!drop && new Set(asked.notes.map((n) => n.payoutPk)).size > PAYOUT_MAX_KEYS) {
+      try { drop = !(await runPayouts(run).paidBack(asked.list.map((x) => ({ key: x.key, msat: BigInt(x.msat) })), asked.key)).found; } catch { drop = false; }
+    }
+    if (drop) {
+      say({ federation: fid.slice(0, 16), droppedBatch: asked.batch, notes: asked.notes.length, why: noKey ? 'a key that is no curve point' : `more than ${PAYOUT_MAX_KEYS} keys, never submitted` });
+      v.notesPay = null; asked = null; keep();
+    }
+  }
   // PAID AT ONCE ONLY AGAINST A VERIFIED SPENT SET (ruled 2026-11-07, kanban #1237, audit 2 RES-4): without one nothing per note is paid, and no
   // remainder, until the claim window closes - then against the empty set, pro rata if the escrow is short (§23A.5 rule 3). A set that arrives
   // first pays every waiting claim at once, against it. A batch asked before a stop is finished whatever (kanban #1174).
   if (!asked && p.spentSetPublished === false && Number.isInteger(p.claimWindowCloses) && (await height()) <= p.claimWindowCloses)
     return { why: `no verified spent set of the federation yet: the claims wait for one, or for the claim window to close at ${p.claimWindowCloses}` };
   let room = holds;
-  const due = asked ? asked.notes.map((n) => ({ ...n })) : p.paidNotes.filter((n) => !done.has(n.nonce) && BigInt(n.msat) > 0n)
+  let due = asked ? asked.notes.map((n) => ({ ...n })) : p.paidNotes.filter((n) => !done.has(n.nonce) && BigInt(n.msat) > 0n)
     .map((n) => { const m = BigInt(n.msat) < room ? BigInt(n.msat) : (room > 0n ? room : 0n); room -= m; return { ...n, msat: String(m) }; })
     .filter((n) => BigInt(n.msat) > 0n);
+  // ONE TRANSACTION'S KEYS A BATCH, in the table's order (kanban #6529): the rest are due at the next pass, under the next batch's key
+  if (!asked) { const keys = new Set(); const over = due.findIndex((n) => keys.add(n.payoutPk).size > PAYOUT_MAX_KEYS); if (over >= 0) due = due.slice(0, over); }
   if (!due.length) {
     // THE REMAINDER, once: only after the claim window (settleClaims names a split only then), every note's payout made first
     if (!p.split || v.remainderTxid || !remainderPayees) return { paid: 0, notes: done.size, ...(p.split && !remainderPayees ? { why: 'the remainder waits for its payees' } : {}) };

@@ -14,13 +14,14 @@
  *   node tools/exchange-liquidity-keeper.mjs once|keep  with KEEPER_SEATS (a JSON file: [{ url, homeFederation, homeDir, clientsDir }]) and/or
  *   KEEPER_TARGETS ([{ federation, dataDir, seats: [url] }]), KEEPER_DIR (wallets, notes, state), KEEPER_INVITES (dir of invite-<fed8> files, #4015;
  *   else each record's own invite), STAKE_LOCK_BIN, WASM_PKG, FAUCET_LNCLI, PAYER, GATEWAYS, KEEPER_LOW_SAT (8000), KEEPER_FILL_SAT (25000),
- *   KEEPER_DAY_SAT (200000), KEEPER_EVERY_S (300), KEEPER_SEATS_PER_FED (2), KEEPER_LEVELS ("<id prefix>:<low>:<fill>,..."), KEEPER_ALERT_EVERY_S (10800), FM_WS_API_CONNECT_OVERRIDES (the guardians' local doors, as the
+ *   KEEPER_DAY_SAT (200000), KEEPER_EVERY_S (300), KEEPER_SEATS_PER_FED (2), ARENA_DONATION_NETWORK (testnet4) and ARENA_EXCHANGE_FEDERATIONS as the seats have them, KEEPER_LEVELS ("<id prefix>:<low>:<fill>,..."), KEEPER_ALERT_EVERY_S (10800), FM_WS_API_CONNECT_OVERRIDES (the guardians' local doors, as the
  *   seats run with: the keeper wallets reach them without the Funnel), HW_SIGNAL_URL, HW_SIGNAL_TO or HW_SIGNAL_TO_FILE
  */
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { keepPass, targetsOf, seatTargets, keeperWalletIo, runJson, signalSend, parseLevels } from '../src/exchange-liquidity.js';
+import { exchangeFederations } from '../src/exchange-federations.js';
 import { servedRecords } from './gateway-keeper.mjs';
 
 export { keepPass, targetsOf, seatTargets };
@@ -70,7 +71,9 @@ export async function passTargets(env, { learn = learnFederations, offerAll = nu
   const fixed = env.KEEPER_TARGETS && existsSync(env.KEEPER_TARGETS) ? JSON.parse(readFileSync(env.KEEPER_TARGETS, 'utf8')) : [];
   if (!env.KEEPER_SEATS) return { targets: targetsOf(fixed), missing: [], invites: new Map() };
   const seats = JSON.parse(readFileSync(env.KEEPER_SEATS, 'utf8'));
-  const { federations, invites } = await learn(seats.map((s) => s.url));
+  const { federations: served, invites } = await learn(seats.map((s) => s.url));
+  // only the federations a seat's exchange deals in (kanban #6747), the list the seats read
+  const federations = served.filter(exchangeFederations({ network: env.ARENA_DONATION_NETWORK || 'testnet4', named: env.ARENA_EXCHANGE_FEDERATIONS }));
   // each seat's offer in every served federation: a seat joins a federation it holds no client of on this ask (stake-lock-port forFederation)
   const ask = offerAll || (async (url, feds) => { try { await getJson(`${base(url)}/exchange?federations=${feds.join(',')}`, 200000); } catch { /* read per target */ } });
   await Promise.all(seats.map((s) => ask(s.url, federations)));

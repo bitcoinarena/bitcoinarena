@@ -10,7 +10,7 @@ import { REGTEST_CLOCKS } from '../../arena-protocol/src/federation-slash.js';
 import { liquidationFromSeats } from '../src/arbiter.js';
 import { createLiquidationClaims } from '../src/liquidation-claims.js';
 
-const FID = '39'.repeat(32), SPEND = 'ee'.repeat(32), P1 = '02' + '11'.repeat(32), NONCE = 'ab'.repeat(32);
+const FID = '39'.repeat(32), SPEND = 'ee'.repeat(32), P1 = '02' + '12'.repeat(32), NONCE = 'ab'.repeat(32);
 const mark = { federation: FID, kind: 'unbacked-spend', height: 352, txid: SPEND, state: 'CONFIRMED' };
 const listing = () => ({ federation: FID, haltRecord: null, record: null, haltProof: null, alarm: mark, spentSet: null });
 

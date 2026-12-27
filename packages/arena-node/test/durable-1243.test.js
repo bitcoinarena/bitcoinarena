@@ -43,7 +43,7 @@ test('#1243 the exchange\'s RECEIVING, asked and SENDING rows are durable before
     [A]: { ecashBalance: async () => 0n, ecashReceive: async () => { log.push('receive'); return { state: 'Success', msat: 100_000n, carriedMsat: 100_000n }; } },
     [B]: { ecashBalance: async () => 10_000_000n, ecashSend: async (m) => { log.push('send'); return { ecash: 'fedimintb-1', msat: m }; }, ecashSent: async () => ({ found: false }) },
   };
-  const x = ex.createEcashExchange({ db, portOf: async (f) => ports[f] || null, perHourMsat: 1_000_000_000n });
+  const x = ex.createEcashExchange({ trusted: () => true, db, portOf: async (f) => ports[f] || null, perHourMsat: 1_000_000_000n });
   const got = await x.exchange({ from: A, to: B, ecash: NOTES, amountMsat: '100000' });
   console.log('  MEASURED #1243 exchange order:', JSON.stringify(log));
   assert.equal(got.ok, true, got.why);

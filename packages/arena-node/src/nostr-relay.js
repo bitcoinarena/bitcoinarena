@@ -326,6 +326,11 @@ export function clientAddress(remote, headers = {}, { trustProxy = [], proxyHead
   for (let i = list.length - 1; i >= 0; i--) { if (!list[i]) return peer; if (!trusted.has(list[i])) return list[i]; }
   return peer;
 }
+// kanban #6292: what a REQ's stored answer really cost (index rows counted, walked and checked, and the JSON read) is charged over the same
+// sliding window to its address (its /48 at FANOUT_NET_TIMES the share) and to the relay as a whole. Past a share a REQ is still answered, on
+// REQ_LEAN's small budgets: an exact lookup (a login's seed, a result by its d) is whole within them; one they cut short is CLOSED 'rate-limited:'
+export const REQ_WORK_ADDRESS = 600000, REQ_WORK_ALL = 2000000;
+const REQ_LEAN = { left: 500, count: 2000, drive: 2000, work: 2000, driveRows: 200 };
 // kanban #4028: a count over a sliding window of `n` steps
 const ring = (n = FANOUT_STEPS) => ({ at: -1, b: new Array(n).fill(0), sum: 0 });
 const slideTo = (r, step) => {
@@ -571,7 +576,7 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
     verifyStandingBurst: VERIFY_STANDING_BURST, verifyStandingPerS: VERIFY_STANDING_PER_S, verifyCleanBurst: VERIFY_CLEAN_BURST, verifyCleanPerS: VERIFY_CLEAN_PER_S,
     badSigsPerSocket: BAD_SIGS_PER_SOCKET, keepSigsKept: KEEP_SIGS_KEPT, wsBudget: WS_BUDGET, wsMessageMs: WS_MESSAGE_MS,
     fanoutWaste: FANOUT_WASTE, fanoutWindowMs: FANOUT_WINDOW_MS, fanoutCoolMs: FANOUT_COOL_MS, fanoutCoolMaxMs: FANOUT_COOL_MAX_MS,
-    fanoutCoolRepeatMs: FANOUT_COOL_REPEAT_MS, ...limits };   // kanban #4021: fanoutWaste, fanoutWindowMs; #4028: fanoutAddressWaste, the cool-down
+    fanoutCoolRepeatMs: FANOUT_COOL_REPEAT_MS, reqWorkAddress: REQ_WORK_ADDRESS, reqWorkAll: REQ_WORK_ALL, ...limits };   // kanban #4021: fanoutWaste, fanoutWindowMs; #4028: fanoutAddressWaste, the cool-down
   if (!(lim.fanoutAddressWaste > 0)) lim.fanoutAddressWaste = Math.floor(lim.fanoutWaste * FANOUT_ADDRESS_SHARE);   // kanban #4028: 50,000
   if (!(lim.fanoutNetWaste > 0)) lim.fanoutNetWaste = lim.fanoutAddressWaste * FANOUT_NET_TIMES;   // kanban #4391: an IPv6 /48, 200,000
   // THE UNFINISHED MESSAGES OF ALL SOCKETS TOGETHER (kanban #3691, bypass audit wf_12229180-099, the twin of #2075 in the seat): a socket may send
@@ -652,9 +657,9 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
   // kanban #4021: the open subscriptions with near misses in the window (sub.wasteRing each), and their sum (openWaste); kanban #4028: by
   // address too (addrs: each address's sockets, the values its open subscriptions hold, its near misses and the values of its closed
   // subscriptions still in the window, its cool-down) - an address's counts are not given back when a subscription or socket closes
-  const wasters = new Set(), openWaste = ring(), addrs = new Map();
+  const wasters = new Set(), openWaste = ring(), addrs = new Map(), allWork = ring();   // kanban #6292: allWork, every REQ's cost
   const stepNow = () => Math.floor(now() / Math.max(1, Math.floor(lim.fanoutWindowMs / FANOUT_STEPS)));
-  const addrOf = (key) => { let a = addrs.get(key); if (!a) addrs.set(key, (a = { key, conns: new Set(), held: 0, near: ring(), ghost: ring(), coolUntil: 0, coolMs: 0, trippedAt: -Infinity })); return a; };
+  const addrOf = (key) => { let a = addrs.get(key); if (!a) addrs.set(key, (a = { key, conns: new Set(), held: 0, near: ring(), ghost: ring(), work: ring(), coolUntil: 0, coolMs: 0, trippedAt: -Infinity })); return a; };
   const addrWeight = (a) => a.held + slideTo(a.ghost, stepNow()).sum;   // kanban #4028: #2998's values, charged to the address over the window
   const unwaste = (s) => {   // a closed subscription's near misses leave the relay-wide open count (#4021), never its address's (#4028)
     if (!wasters.delete(s)) return;
@@ -762,9 +767,9 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
     let best = null;
     for (const c of drivers) {   // kanban #2258: index ROWS read, at most DRIVE_ROWS+1 - a thousand copies of one tag are a thousand rows
       if (budget.drive <= 0) break;   // kanban #2378: counting is charged too (rows + seeks)
-      const n = db.prepare(`SELECT COUNT(*) AS n FROM (${c.count || c.drive} LIMIT ${DRIVE_ROWS + 1})`).get(...c.driveArgs).n;
+      const n = db.prepare(`SELECT COUNT(*) AS n FROM (${c.count || c.drive} LIMIT ${budget.driveRows + 1})`).get(...c.driveArgs).n;
       budget.drive -= n + c.seeks;
-      if (n <= DRIVE_ROWS && (!best || n < best.n)) best = { c, n };
+      if (n <= budget.driveRows && (!best || n < best.n)) best = { c, n };
     }
     if (best) {   // the smallest set drives: at most DRIVE_ROWS rows are read and sorted, and their checks fit the REQ's work
       const chk = checkFor(best.c), can = chk.cost ? Math.floor(Math.max(0, budget.work) / chk.cost) : Infinity;
@@ -829,10 +834,11 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
   };
   // ONE QUERY ENGINE (merge of #1720/#1915 with #1826/#2246/#2378/#2418, kanban #1489): the walk above, over the tags table #1915 keeps -
   // one row per (event, name, value), each with its event's kind and created_at, (id, name, value) unique (tag_key)
-  const stored = (filters) => {
+  const stored = (filters, lean = false) => {
     // kanban #2246: one REQ checks at most SCAN_ROWS walked candidates and counts at most 4 x SCAN_ROWS rows to choose its walks, all its
     // filters together; kanban #2378: and at most WORK_ROWS seeks checking candidates, 4 x SCAN_ROWS counting drives
-    const out = new Map(), budget = { left: SCAN_ROWS, count: 4 * SCAN_ROWS, drive: 4 * SCAN_ROWS, work: WORK_ROWS };
+    const full = lean ? REQ_LEAN : { left: SCAN_ROWS, count: 4 * SCAN_ROWS, drive: 4 * SCAN_ROWS, work: WORK_ROWS, driveRows: DRIVE_ROWS };
+    const out = new Map(), budget = { ...full };
     let broad = false;
     // A REQ READS AT MOST REQ_READ_BYTES OF STORED JSON (kanban #2738, audit #1489 r6-nostr-1, high): the plan budgets bounded the scan, not the
     // bytes - ten disjoint limit:500 filters over 63 KB events with 6,200 multi-letter tags each handed ~5,000 rows (~320 MB) to JSON.parse
@@ -863,6 +869,8 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
     }
     const events = [...out.values()].sort((a, b) => b.created_at - a.created_at);
     events.broad = broad;
+    // kanban #6292: the rows this REQ spent, and its stored JSON at 4 rows a KB; 100 for the asking itself
+    events.cost = 100 + ['left', 'count', 'drive', 'work'].reduce((a, k) => a + full[k] - budget[k], 0) + (readBytes >> 8);
     return events;
   };
   // A SUBSCRIBER THAT DOES NOT READ IS DROPPED (kanban #1542): every matching subscription of every client gets its own copy of each
@@ -896,7 +904,7 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
     for (const o of clients) { const b = o.ws.bufferedAmount; queued += b; if (b > 0) { if (!o.heldSince) o.heldSince = now; } else o.heldSince = 0; }
     // kanban #4028: an address with no socket, nothing in the window and no cool-down (nor one to double) is forgotten
     const st = stepNow(), t = nowMs();
-    for (const [k, a] of addrs) if (!a.conns.size && !slideTo(a.near, st).sum && !slideTo(a.ghost, st).sum && a.coolUntil <= t && t - a.trippedAt > lim.fanoutCoolRepeatMs) addrs.delete(k);
+    for (const [k, a] of addrs) if (!a.conns.size && !slideTo(a.near, st).sum && !slideTo(a.ghost, st).sum && !slideTo(a.work, st).sum && a.coolUntil <= t && t - a.trippedAt > lim.fanoutCoolRepeatMs) addrs.delete(k);
   }, 1000);
   recount.unref?.();
   const before = (x, y) => (x.heldSince && y.heldSince ? x.heldSince < y.heldSince || (x.heldSince === y.heldSince && x.ws.bufferedAmount > y.ws.bufferedAmount)
@@ -1251,7 +1259,13 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
         // A SOCKET THAT DOES NOT READ IS NOT READ FOR (kanban #3952): stored() ran before the send loop's backlog check, so a socket that
         // never read paid its full parse on every REQ; past SLOW_BYTES unsent nothing is read and the subscription ends
         if (ws.bufferedAmount > SLOW_BYTES) { dropSub(sid); return send(['CLOSED', sid, 'error: too slow, read what was sent first']); }
-        const found = stored(filters);
+        // kanban #6292: REQs that cost much are bounded per address and for the relay, not only per socket
+        const step = stepNow(), shares = [[c.addr.work, lim.reqWorkAddress], [allWork, lim.reqWorkAll]];
+        if (c.net) shares.push([c.net.work, lim.reqWorkAddress * FANOUT_NET_TIMES]);
+        const lean = shares.some(([r, most]) => slideTo(r, step).sum > most);
+        const found = stored(filters, lean);
+        for (const [r] of shares) ringAdd(r, step, found.cost);
+        if (lean && found.broad) { dropSub(sid); return send(['CLOSED', sid, 'rate-limited: the relay is busy answering - narrow the filter (authors, #d, ids) or ask again in a few seconds']); }
         for (const e of found) {
           if (ws.readyState !== 1) return undefined;
           // kanban #1717: the stored answer stops once this socket's unsent backlog passes SLOW_BYTES; the subscription ends

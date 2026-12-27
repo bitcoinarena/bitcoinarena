@@ -31,7 +31,7 @@ import { openStore } from '../../arena-node/src/store.js';
 import { serve } from '../../arena-node/src/server.js';
 import { Client } from '../src/client.js';
 import { entryId as entryIdOf, encodeRoundContract } from '../../arena-protocol/src/contracts.js';
-import { MIN_ENTRY_WINDOW_MS, TYPE_SIGNED_INPUT_BATCH } from '../../arena-protocol/src/constants.js';
+import { MIN_ENTRY_WINDOW_MS, TYPE_SIGNED_INPUT_BATCH, STAKE_NOT_SEEN } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { assumeStakeSeen } from '../../arena-node/test/assignment.js';
 import { HOSTED } from '../../arena-node/test/plugins/hosted.js';
@@ -98,10 +98,11 @@ async function maliciousFront(a) {
   return front;
 }
 
-async function rig() {
+async function rig({ frontPeer = false } = {}) {
   const a = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED });   // the home seat
   const b = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED });   // an honest peer
   const front = await maliciousFront(a);
+  const peer = frontPeer ? await maliciousFront(b) : null;   // the same front before the honest peer, to have it answer as a seat still waiting does
   const session = ed25519.utils.randomSecretKey();
   const sign = (id) => ed25519.sign(id, session);
   const contract = {
@@ -117,7 +118,7 @@ async function rig() {
     nodes: [a.round.pubkey, b.round.pubkey],
   };
   const client = new Client({ base: `http://127.0.0.1:${front.port}`, core, sign, verify });
-  client.deliverTo([`http://127.0.0.1:${b.port}`]);
+  client.deliverTo([`http://127.0.0.1:${peer ? peer.port : b.port}`]);
   const rid = await client.openRound(contract);
   const r = await fetch(`http://127.0.0.1:${b.port}/round`, { method: 'POST', body: encodeRoundContract(contract) });
   assert.ok(r.status === 201 || r.status === 200, `the peer took the round (${r.status})`);
@@ -131,7 +132,7 @@ async function rig() {
   for (const n of [a, b]) { assert.ok(n.round.entry(eid), 'both seats hold the entry'); assumeStakeSeen(n.round, entry); }
   await client.connect();
   client.setRound({ roundId: rid, entryId: eid, blockTicks: contract.blockTicks });
-  return { a, b, front, client, rid, eid };
+  return { a, b, front, peer, client, rid, eid };
 }
 
 let recorded = 0;
@@ -176,5 +177,41 @@ for (const [name, lie] of [
         `one home seat keeps the player's signed ticks from every peer: the honest peer holds ${ticksAt(b, rid, eid).length} of 120 `
         + `(client ended=${client.ended} ${client.endingReason || ''}; held ${client.hold.length}; stakeWaits ${client.stakeWaits})`);
     } finally { client.close(); await front.close(); await a.close(); await b.close(); }
+  });
+}
+
+// kanban #6676: the home seat refuses with other words while the honest peer still waits for the stake
+const NOT_YET = () => `error ${STAKE_NOT_SEEN}its stake lock has not been verified by this signer node (§23.1 step 5)`;
+const OTHER = () => 'error the batch breaks a rule of this seat';
+
+test('#6676: while a peer still waits for the stake, the home seat\'s refusal is a wait and ends no run; once the peer has seen it, every tick reaches it', async () => {
+  const { a, b, front, peer, client, rid, eid } = await rig({ frontPeer: true });
+  try {
+    front.lie = OTHER; peer.lie = NOT_YET;
+    for (let k = 0; k < 3; k++) await drive(client, 15);
+    assert.equal(client.ended, false, client.endingReason || '');
+    assert.equal(client.refusals, 0);
+    assert.ok(client.stakeWaits > 0, 'held as a stake wait');
+    peer.lie = null;                    // the peer has verified the stake
+    await drive(client, 15);
+    await settle(client, b, rid, eid, 60);
+    assert.equal(ticksAt(b, rid, eid).length, 60);
+    assert.equal(client.ended, false, client.endingReason || '');
+  } finally { client.close(); await front.close(); await peer.close(); await a.close(); await b.close(); }
+});
+
+for (const [name, first, peerSays] of [
+  ['the peers refuse the batch too', 0, OTHER],
+  ['the peer has taken batches of the run, so its stake wait is no wait', 30, NOT_YET],
+]) {
+  test(`#6676 control: the home seat's refusal still ends the run when ${name}`, async () => {
+    const { a, b, front, peer, client, rid, eid } = await rig({ frontPeer: true });
+    try {
+      if (first) { await drive(client, first); await settle(client, b, rid, eid, first); assert.equal(ticksAt(b, rid, eid).length, first); }
+      front.lie = OTHER; peer.lie = peerSays;
+      for (let k = 0; k < 4 && !client.ended; k++) await drive(client, 15);
+      assert.ok(client.ended, `held ${client.hold.length}, stakeWaits ${client.stakeWaits}, refusals ${client.refusals}`);
+      assert.ok(client.refusals >= 2);
+    } finally { client.close(); await front.close(); await peer.close(); await a.close(); await b.close(); }
   });
 }

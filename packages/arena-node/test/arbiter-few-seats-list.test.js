@@ -170,7 +170,7 @@ async function judged(kind, answers, { endpoint = (i) => `ws://node${i}`, accuse
       if (!entries) throw new Error('no answer');
       return { ok: true, json: async () => ({ entries }) };
     },
-    parseRoutes, routed, env: {}, fetch: null, state: { handled: {} }, keep: () => {},
+    parseRoutes, routed, contractCheck: { check: async () => ({ ok: true }) }, env: {}, fetch: null, state: { handled: {} }, keep: () => {},
     censusAt: async () => ({ ok: true, root: b32(4), entries: census, tip: 10, view: { blocks: [], firstHeight: 0 } }), blocksOver: async () => ({ blocks: [], firstHeight: 0 }), headersFrom: async () => ({ headers: [], firstHeight: 0 }), MAX_HEADERS: 1, rpc: async () => ({ value: 0.001, scriptPubKey: { hex: '00' } }), LOOKBACK: 1, cache: null,
     beaconFromChain: () => ({ ok: true, hash: b32(5) }), committeeSeedFromBeacon: () => ({ ok: true, seed: b32(5) }), drawCommittee: () => census, slotsForRole: () => 7,
     coreForRound: () => null, hostedPlugins: () => [], loadApps: async () => [], windowsOf: () => ({ finalAfterMs: 0 }), auditEligible, auditVrf: null,

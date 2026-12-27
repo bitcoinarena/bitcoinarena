@@ -12,6 +12,8 @@ import { decodeTranscript, transcriptHash, transcriptHashFor } from '../../arena
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { SETTLEMENT_THRESHOLD } from '../../arena-protocol/src/payout.js';
 import { seatsOf } from './seat-identity.js';
+import { decodeCheckpoint, checkpointId, splitSigned, SIGNED_CHECKPOINT_BYTES } from '../../arena-protocol/src/checkpoint.js';
+import { decodeCheckpointReceipt, receiptId, splitSignedReceipt, SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
 
 // AS MANY AS SETTLE THE ROUND (2026-10-30: "0 of 2 macht gar keinen sinn"): the two was the two-node test network's; a run fewer than five signer nodes hold cannot settle
 export const NODES_HOLDING = SETTLEMENT_THRESHOLD;
@@ -20,13 +22,52 @@ export const NODES_HOLDING = SETTLEMENT_THRESHOLD;
 // status and headers) has not come within this many ms is counted as unanswered and the others decide. kanban #1868: the bound is on
 // the ANSWER and on a body that STALLS this long, never on the whole transfer - an honest seat still sending on a slow link is not silent.
 export const NODE_WAIT_MS = 8000;
+/** The most one seat's list of marks or receipts is read up to (kanban #6074). */
+const FINAL_MARK_BYTES_MAX = 4 * 1024 * 1024;
+
+/**
+ * HOW MANY SEATS OF THE COMMITTEE HAVE RECEIPTED THE RUN'S FINAL MARK (kanban #6074), read off the seats by a tab that no longer has the run's client: each
+ * seat's mark at `tick` (GET /checkpoints), then the receipts over those marks (GET /receipts), each counted only when it verifies under a key of `keys`.
+ * A seat brings in one mark and one check per key, however much it serves. `read(url)` -> the answer's bytes. -> the most seats behind one mark
+ */
+async function finalMarkSigners({ roundId, entryId, bases, tick, keys, verify, read }) {
+  const q = `round=${toHex(roundId)}&entry=${toHex(entryId)}`, at = (b, door) => read(`${String(b).replace(/\/+$/, '')}/${door}?${q}`);
+  const seats = new Set((keys || []).map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k)))), ids = new Set(), signed = new Map();
+  await Promise.all(bases.map(async (base) => {
+    try {
+      const b = await at(base, 'checkpoints');
+      for (let i = b.length - SIGNED_CHECKPOINT_BYTES; i >= 0; i -= SIGNED_CHECKPOINT_BYTES) {
+        const m = decodeCheckpoint(splitSigned(b.subarray(i, i + SIGNED_CHECKPOINT_BYTES)).body);
+        if (m.tick === tick && toHex(m.roundId) === toHex(roundId) && toHex(m.entryId) === toHex(entryId)) { ids.add(toHex(checkpointId(m))); return; }
+      }
+    } catch { /* a seat that does not say holds none that is known */ }
+  }));
+  if (ids.size) await Promise.all(bases.map(async (base) => {
+    try {
+      const b = await at(base, 'receipts'), tried = new Set();
+      for (let i = b.length - SIGNED_RECEIPT_BYTES; i >= 0; i -= SIGNED_RECEIPT_BYTES) {
+        const { body, signature } = splitSignedReceipt(b.subarray(i, i + SIGNED_RECEIPT_BYTES)), r = decodeCheckpointReceipt(body);
+        const id = toHex(r.checkpointId), key = toHex(r.nodePubkey);
+        if (!ids.has(id) || !seats.has(key) || tried.has(id + key)) continue;
+        tried.add(id + key);
+        if (!verify(signature, receiptId(r), r.nodePubkey)) continue;
+        if (!signed.has(id)) signed.set(id, new Set());
+        signed.get(id).add(key);
+      }
+    } catch { /* it adds none */ }
+  }));
+  return Math.max(0, ...[...signed.values()].map((x) => x.size));
+}
 
 /**
  * `nodes` the committee's bases; `finalTick` the run's last tick (the client's own count); `mirror` an optional base. Answers
  * { safe, holders: [base], hash, ticks, mirrored, why }.
  */
+// `finalMark` (kanban #6074): { seats() } the receipts the run's own client counts by now, or { tick, keys, verify } for a tab without it - then the run is safe only
+// once `need` seats have receipted its final mark too. Every seat may hold every tick and the run still end at an earlier mark, as FAILED: a seat signs a run
+// only up to the last mark five of them receipted. Answered in `marked`; not given, the ticks alone decide, as before.
 // `keys` and `verify` (kanban #4304): the round's committee keys and BIP-340 - given, URLs of one host count as one holder unless each proves its own key
-export async function secureTranscript({ roundId, entryId, nodes, finalTick, mirror = null, fetcher = fetch, need = NODES_HOLDING, waitMs = NODE_WAIT_MS, keys = null, verify = null } = {}) {
+export async function secureTranscript({ roundId, entryId, nodes, finalTick, mirror = null, fetcher = fetch, need = NODES_HOLDING, waitMs = NODE_WAIT_MS, keys = null, verify = null, finalMark = null } = {}) {
   const q = `round=${toHex(roundId)}&entry=${toHex(entryId)}`;
   const said = [];
   // kanban #1508, #1687: every request this function makes - each node's GET /transcript and the mirror's POST - races one timer for
@@ -45,7 +86,7 @@ export async function secureTranscript({ roundId, entryId, nodes, finalTick, mir
     catch (e) { ac.abort(); throw e; }
     finally { clearTimeout(timer); }
   };
-  const readBytes = async (r, ac) => {
+  const readBytes = async (r, ac, max = Infinity) => {
     let stall, total, cut;
     const stop = new Promise((_, no) => { cut = (why) => { ac.abort(); no(new Error(why)); }; });
     const poke = () => { clearTimeout(stall); stall = setTimeout(() => cut(`body stalled for ${waitMs} ms`), waitMs); };
@@ -59,6 +100,7 @@ export async function secureTranscript({ roundId, entryId, nodes, finalTick, mir
         const { done, value } = await reader.read();
         if (done) break;
         poke(); parts.push(value); n += value.length;
+        if (n > max) cut(`more than ${max} bytes`);
       }
       const out = new Uint8Array(n); let at = 0;
       for (const p of parts) { out.set(p, at); at += p.length; }
@@ -105,6 +147,13 @@ export async function secureTranscript({ roundId, entryId, nodes, finalTick, mir
   if (best.length < need)
     return { safe: false, need, holders: best.map((h) => h.base), hash: best[0] ? best[0].hash : null, ticks: best[0] ? best[0].ticks : null, mirrored: false,
       why: `${best.length} of the ${need} committee nodes the run needs hold its whole transcript (${said.join('; ') || 'no answer'})` };
+  let marked = null;
+  if (finalMark) {
+    marked = typeof finalMark.seats === 'function' ? finalMark.seats() : await finalMarkSigners({ roundId, entryId, bases: best.map((h) => h.base), tick: finalMark.tick, keys: finalMark.keys, verify: finalMark.verify,
+      read: async (url) => { const { r, ac } = await bounded(url, {}); if (!r.ok) { drop(r); throw new Error(String(r.status)); } return readBytes(r, ac, FINAL_MARK_BYTES_MAX); } });
+    if (marked < need) return { safe: false, need, marked, holders: best.map((h) => h.base), hash: best[0].hash, ticks: best[0].ticks, mirrored: false,
+      why: `${marked} of the ${need} committee nodes the run needs have receipted its final mark` };
+  }
   let mirrored = false, mirrorWhy = null;
   if (mirror) {
     // kanban #1868: one holder's bytes at a time (the link is not split seven ways), checked against the agreed hash before the POST
@@ -128,6 +177,6 @@ export async function secureTranscript({ roundId, entryId, nodes, finalTick, mir
       } catch (e) { mirrorWhy = e.message; }
     }
   }
-  return { safe: true, need, holders: best.map((h) => h.base), hash: best[0].hash, ticks: best[0].ticks, mirrored,
+  return { safe: true, need, ...(marked === null ? {} : { marked }), holders: best.map((h) => h.base), hash: best[0].hash, ticks: best[0].ticks, mirrored,
     why: `${best.length} committee nodes hold the whole transcript${mirror ? (mirrored ? ', and the mirror took it' : ` (mirror: ${mirrorWhy})`) : ''}` };
 }
