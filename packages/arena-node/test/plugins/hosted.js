@@ -8,6 +8,7 @@ import { sandboxFor } from '../../src/core-sandbox.js';
 
 // LOADED ONCE PER TEST FILE, WHEN A SEAT FIRST READS THE LIST (kanban #7738): a seat's start checks each core in its sandbox and
 // throws the sandbox away, about 0.3 processor seconds a start. One loaded here already is found, and no seat loads it again.
+// The first load of a core fixes its options: a test that wants its own calls sandboxFor before it reads this list.
 let loaded = false;
 export const HOSTED = Object.defineProperty([], 0, { enumerable: true, get: () => {
   if (!loaded) { for (const core of NEXTBLOCK.cores.values()) sandboxFor(core); loaded = true; }
