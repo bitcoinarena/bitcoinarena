@@ -34,7 +34,7 @@ function parkSeeds(dbPath, n) {
   db.close();
 }
 
-async function msPerWrite(seeds) {
+async function cpuMsPerWrite(seeds) {
   const dir = mkdtempSync(join(tmpdir(), 'audit-nostr-r3-1-'));
   const dbPath = join(dir, 'relay.db');
   const first = await startRelay({ port: 0, dbPath, limits: { totalEvents: TOTAL } });
@@ -48,20 +48,22 @@ async function msPerWrite(seeds) {
     const fill = Array.from({ length: TOTAL }, (_, i) => ev(key(), { kind: 0, at: t0 + i, content: '{}' }));
     const oks = await publish(r.port, fill, socks);
     assert.ok(oks.every((m) => m[2] === true));
-    // now each new profile makes room for itself: time it, in the relay's own process (the event loop every player shares)
+    // now each new profile makes room for itself: the processor time of this thread, which the relay and its database run in (the event
+    // loop every player shares) - not the wall clock, which a busy machine stretches (kanban #7717)
     const next = Array.from({ length: 40 }, (_, i) => ev(key(), { kind: 0, at: t0 + TOTAL + i, content: '{}' }));
     const ws = await open(r.port); socks.push(ws);
-    const start = performance.now();
+    const from = process.threadCpuUsage();
     for (const e of next) { const [ok] = await ask(ws, ['EVENT', e], (m) => m[0] === 'OK'); assert.equal(ok[2], true, ok[3]); }
-    return (performance.now() - start) / next.length;
+    const spent = process.threadCpuUsage(from);
+    return (spent.user + spent.system) / 1000 / next.length;
   } finally { for (const w of socks) w.terminate(); await r.close(); }
 }
 
 test('audit nostr r3 #1: a write into a full pool costs no more with 90,000 parked seeds than with none', async () => {
-  const base = await msPerWrite(0);
-  const parked = await msPerWrite(90000);
-  console.log(`ms per write: no seeds ${base.toFixed(2)}, 90,000 seeds ${parked.toFixed(2)}`);
-  assert.ok(parked < Math.max(5 * base, 5), `one write into a full pool took ${parked.toFixed(1)} ms with 90,000 parked seeds (${base.toFixed(2)} ms with none): `
+  const base = await cpuMsPerWrite(0);
+  const parked = await cpuMsPerWrite(90000);
+  console.log(`processor ms per write: no seeds ${base.toFixed(2)}, 90,000 seeds ${parked.toFixed(2)}`);
+  assert.ok(parked < Math.max(5 * base, 5), `one write into a full pool used ${parked.toFixed(1)} ms of processor time with 90,000 parked seeds (${base.toFixed(2)} ms with none): `
     + 'each eviction re-reads every kept seed, so ~60 writes a second per stranger hold the relay\'s event loop');
 });
 

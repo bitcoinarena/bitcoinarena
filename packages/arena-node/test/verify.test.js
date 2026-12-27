@@ -404,9 +404,10 @@ test('two daemons each fetch the other\'s result and a 2-of-2 counts to two', as
     const signerNodeB = { secret: b.round.identity.secret, pubkey: b.round.pubkey };
     const signerNodeA = { secret: a.round.identity.secret, pubkey: a.round.pubkey };
     const first = await roundThrough(a, { contract: c, signerNode: signerNodeB });
+    await settle(a);   // `a` has signed before `b` closes: both replays at once, `b`'s may end first and find nothing to fetch (kanban #7717)
     const second = await roundThrough(b, { contract: c, signerNode: signerNodeA });
     assert.equal(toHex(first.rid), toHex(second.rid), 'the two nodes are not in the same round');
-    await settle(a); await settle(b);
+    await settle(b);
 
     // THE DAEMON ALREADY ASKED. Closing a round replays it and then fetches
     // the other signer nodes, so the node that closed SECOND holds both signatures
