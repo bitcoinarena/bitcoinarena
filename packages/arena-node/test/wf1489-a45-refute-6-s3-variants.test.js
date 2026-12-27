@@ -14,6 +14,7 @@ import { hostedPlugins, coreOfGame } from '../src/plugins.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { testDonationSet, testGame } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { askedAgain, startedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const srcDir = mkdtempSync(join(tmpdir(), 'a45r6s3-'));
@@ -35,8 +36,8 @@ test('s3 variants: relayed configs in any shape are ignored - the hosted configs
   const shapes = [[], ['44'.repeat(32)], 'zz', {}, null, [123], ['22'.repeat(32).toUpperCase()]];
   for (const configs of shapes) {
     const relayed = { ...honest, cores: honest.cores.map((c) => ({ ...c, configs })) };
-    let v; try { v = verifyPackage(relayed, { verify: verifyEd25519, want: id }); } catch (e) { assert.fail(`verify throws on configs ${JSON.stringify(configs)}: ${e.message}`); }
-    if (!v.ok) continue;
+    let v; try { v = await askedAgain(() => verifyPackage(relayed, { verify: verifyEd25519, want: id })); } catch (e) { assert.fail(`verify throws on configs ${JSON.stringify(configs)}: ${e.message}`); }
+    assert.equal(v.ok, true, `configs ${JSON.stringify(configs)}: ${v.why}`);
     const at = installPackage(mkdtempSync(join(tmpdir(), 'a45r6s3d-')), relayed, id);
     const h = hostedPlugins([await registrationFromPackage(at, relayed)], { log: () => {} }).get(id);
     assert.ok(h, `configs ${JSON.stringify(configs)}: not hosted`);
@@ -48,8 +49,9 @@ test('s3 variants: one core twice under another spelling of its hash, or a core 
   const g = trioGame(), id = toHex(g.gameId), honest = packageOf(g);
   const [a, b] = honest.cores;
   for (const cores of [[a, { ...a, hash: a.hash.toUpperCase() }], [a, { ...a, hash: ' ' + a.hash }], [a, { ...b, source: a.source }], [b, a, a]]) {
-    const v = verifyPackage({ ...honest, cores }, { verify: verifyEd25519, want: id });
+    const v = await askedAgain(() => verifyPackage({ ...honest, cores }, { verify: verifyEd25519, want: id }));
     assert.equal(v.ok, false, `cores ${cores.map((c) => c.hash.slice(0, 6)).join(',')} passed`);
+    assert.match(v.why, /its source is not the file its manifest names|manifest names 2 core\(s\) and the package carries 3/);
   }
 });
 
@@ -59,7 +61,7 @@ test('s3 variants: a package.json emptied on disk (an older build kept the relay
   const at = installPackage(dir, honest, id);
   const kept = JSON.parse(readFileSync(join(at, 'package.json'), 'utf8'));
   writeFileSync(join(at, 'package.json'), JSON.stringify({ ...kept, cores: kept.cores.map((c) => ({ ...c, configs: [] })) }));
-  const { registrations, refused } = await loadInstalled(dir, { verify: verifyEd25519 });
+  const { registrations, refused } = await startedAgain(() => loadInstalled(dir, { verify: verifyEd25519 }));
   assert.equal(refused.length, 0, JSON.stringify(refused));
   const h = hostedPlugins(registrations, { log: () => {} }).get(id);
   assert.equal(allRoundsServed(g, h), null);
@@ -67,7 +69,7 @@ test('s3 variants: a package.json emptied on disk (an older build kept the relay
 
 test('s3 variants: the honest package still installs, hosts every round, and re-serves the manifest configs', async () => {
   const g = trioGame(), id = toHex(g.gameId), honest = packageOf(g);
-  const v = verifyPackage(honest, { verify: verifyEd25519, want: id });
+  const v = await askedAgain(() => verifyPackage(honest, { verify: verifyEd25519, want: id }));
   assert.equal(v.ok, true, v.why);
   const at = installPackage(mkdtempSync(join(tmpdir(), 'a45r6s3h-')), honest, id);
   const h = hostedPlugins([await registrationFromPackage(at, honest)], { log: () => {} }).get(id);

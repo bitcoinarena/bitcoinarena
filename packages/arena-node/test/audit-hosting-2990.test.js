@@ -28,6 +28,8 @@ import { testDevKey, testDonationSet } from './plugins/sign.js';
 import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { askedAgain } from './asked-again.js';
+import { refusalsOf, updateTaken } from './update-taken.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const srcDir = mkdtempSync(join(tmpdir(), 'audit-hosting-r2-1-'));
@@ -52,10 +54,10 @@ test('r2-1a: the unsigned cores[].name turns the developer\'s genuine package in
   const c = await serve(openStore(), { plugins: [{ ...v2, ancestors: [v1.manifest] }], port: 0 });
   try {
     const pkg = await (await fetch(`http://127.0.0.1:${c.port}/plugin?game=${toHex(v2.gameId)}`)).json();
-    const honest = verifyPackage(pkg, { verify: verifyEd25519, want: toHex(v2.gameId) });
+    const honest = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: toHex(v2.gameId) }));
     assert.equal(honest.ok, true, honest.why);
     const relayed = { ...pkg, cores: pkg.cores.map((x) => ({ ...x, name: { toString: 1 } })) };
-    const v = verifyPackage(relayed, { verify: verifyEd25519, want: toHex(v2.gameId) });
+    const v = await askedAgain(() => verifyPackage(relayed, { verify: verifyEd25519, want: toHex(v2.gameId) }));
     console.log('  FACTS:', JSON.stringify({ honestOk: honest.ok, relayedOk: v.ok, relayedTrial: v.trial, relayedRetry: v.retry, why: v.why }));
     // the bytes are the genuine signed ones: a field nobody signed must not make them a trial refusal kept for the game id
     assert.ok(v.ok || !v.trial, `a relaying seat's core name made the genuine version a trial verdict: ${v.why}`);
@@ -95,24 +97,28 @@ test('r2-1b: one relaying seat listed first makes the auto-updating seat skip th
     const node = (await (await fetch(`${B}/owner`)).json()).node;
     const req = (action, args) => signOwnerRequest({ node, action, args, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
     const post = async (path, body) => { const x = await fetch(B + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return [x.status, await x.json()]; };
-    const games = async () => (await (await fetch(`${B}/games`)).json()).games.map((g) => g.id);
     // the network's seats as sources: the relaying one happens to come first, the honest one holds the same genuine version
     const [st] = await post('/owner/settings', req('settings', { autoUpdate: true, sources: [R, C] }));
     assert.equal(st, 200);
-    let seen = [];
-    for (let i = 0; i < 40 && !seen.includes(id2); i++) { await new Promise((ok) => setTimeout(ok, 100)); seen = await games(); }
-    console.log('  FACTS:', JSON.stringify({ hostedAfter4s: seen.map((g) => g.slice(0, 16)), v2: id2.slice(0, 16) }));
-    assert.ok(seen.includes(id2), `the genuine v2 ${id2.slice(0, 16)} that the honest source C holds was never taken: one relaying seat's unsigned core name filed it as refused by the trial`);
+    const { ok: taken } = await updateTaken(id2, B, 4000);
+    assert.ok(taken, `the genuine v2 ${id2.slice(0, 16)} that the honest source C holds was never taken: one relaying seat's unsigned core name filed it as refused by the trial`);
   } finally { await b.close(); await c.close(); await new Promise((ok) => r.close(ok)); }
 });
 
 test('#7586: a version whose check ran out of time is asked for again soon, one refused for what it is only after a day', { timeout: 115000 }, async () => {
+  const seen = await askedAgain(updatesAskedFor);
+  assert.equal(seen.ok, true, seen.why);
+});
+
+// the whole course once; the machine may cut off the first trial of `wrong` too: that says nothing of the pause after a refusal of its own
+async function updatesAskedFor() {
   const of = (name, body) => {
     const v1 = ticGame({ name, version: 1, tag: `${name}1` });
     return { v1, v2: ticGame({ name, version: 2, parent: v1.gameId, tag: `${name}2`, src: `export const DECIDE = { name: '${name}', decide(moves) { ${body} } };\n` }) };
   };
   const slow = of('slow', 'while (moves.length) {}');
-  const wrong = of('wrong', "throw new Error('the core did not stop within 1500 ms: the trial did not finish within 1500 ms');");
+  const OWN_WORDS = 'the words of the game itself';
+  const wrong = of('wrong', `throw new Error('${OWN_WORDS}: the core did not stop within 1500 ms: the trial did not finish within 1500 ms');`);
   // its version 2 is installed on the seat already, off for time, and the seat asks it again itself
   const off = of('off', ticSource('off').match(/decide\(moves\) \{([^]*)\} \};/)[1]);
   const c = await serve(openStore(), { plugins: [slow, wrong, off].map(({ v1, v2 }) => ({ ...v2, ancestors: [v1.manifest] })), port: 0 });
@@ -148,9 +154,12 @@ test('#7586: a version whose check ran out of time is asked for again soon, one 
   };
   try {
     await settled([1, 1, 0]);
+    const why = refusalsOf(toHex(wrong.v2.gameId)).at(-1);
+    if (!why?.includes(OWN_WORDS)) return { ok: false, outOfTime: true, why };
     ahead += 3600000 + 1000;   // past the first pause, and past the hour a family waits whose trial thread still ended
     await settled([2, 1, 0]);
     ahead += 24 * 3600000;
     await settled([3, 2, 0]);
+    return { ok: true };
   } finally { Date.now = real; await b.close(); await c.close(); await new Promise((ok) => r.close(ok)); }
-});
+}

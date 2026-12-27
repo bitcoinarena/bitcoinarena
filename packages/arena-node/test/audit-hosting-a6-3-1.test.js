@@ -17,6 +17,7 @@ import { hostedPlugins } from '../src/plugins.js';
 import { packageOf, verifyPackage, installPackage, registrationFromPackage } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { GAME as NEXTBLOCK_V8 } from '../../nextblock/plugin/nextblock-v8.js';
+import { askedAgain } from './asked-again.js';
 
 const CHAIN = [];
 for (const f of ['nextblock', 'nextblock-v2', 'nextblock-v3', 'nextblock-v4', 'nextblock-v5', 'nextblock-v6', 'nextblock-v7']) CHAIN.push((await import(`../../nextblock/plugin/${f}.js`)).GAME);
@@ -31,7 +32,7 @@ test('audit hosting r3-1: Next Block v8 taken as a package keeps the shared worl
   const game = toHex(NEXTBLOCK_V8.gameId);
   let pkg = packageOf(builtIn, { ancestors: CHAIN.map((g) => g.manifest) });
   assert.ok(pkg, 'the built-in v8 packages');
-  const v = verifyPackage(pkg, { verify: verifyEd25519, want: game });
+  const v = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: game }));
   assert.equal(v.ok, true, v.why);
   const signedCores = decodeManifest(fromHex(String(pkg.manifest))).cores;
   pkg = { ...pkg, cores: pkg.cores.map((c) => { const m = signedCores.find((s) => toHex(s.hash) === c.hash); return { ...c, configs: m ? m.configs.map(toHex) : [] }; }) };

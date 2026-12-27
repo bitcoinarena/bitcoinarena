@@ -27,6 +27,8 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest, RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { signManifest } from '../../arena-donor/src/manifest-sign.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
+import { askedAgain } from './asked-again.js';
+import { updateTaken } from './update-taken.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const srcDir = mkdtempSync(join(tmpdir(), 'a45r6s2-'));
@@ -50,19 +52,22 @@ test('#1489 a45 refute #1814 s2-1: a genuine package with a null client entry is
   const honest = packageOf(v2);
   for (const relayed of [{ ...honest, clients: [null] }, { ...honest, cores: [null] }, { ...honest, clients: {} }]) {
     let r = null, err = null;
-    try { r = verifyPackage(relayed, { verify: verifyEd25519, want: toHex(v2.gameId) }); } catch (e) { err = e.message; }
+    try { r = await askedAgain(() => verifyPackage(relayed, { verify: verifyEd25519, want: toHex(v2.gameId) })); } catch (e) { err = e.message; }
     assert.equal(err, null, `verifyPackage throws on a relayed package (adoptPackage and the autoUpdate sweep throw with it): ${err}`);
     assert.equal(r.ok, false);
+    assert.match(r.why, /its (?:clients|cores) are not a list of files/);
   }
 });
 
-test('#1489 a45 refute #1814 s2-1: one peer seat answering /plugin with a malformed genuine package does not end the autoUpdate sweep', async () => {
+test('#1489 a45 refute #1814 s2-1: one peer seat answering /plugin with a malformed genuine package does not end the autoUpdate sweep', async (t) => {
   const v1 = await ticGame({ version: 1, tag: 's1' });
   const v2 = await ticGame({ version: 2, parent: v1.gameId, tag: 's2' });
   const c = await serve(openStore(), { plugins: [{ ...v2, ancestors: [v1.manifest] }], port: 0 });
+  t.after(() => c.close());   // also when a check before the `try` fails: an open server holds the file until its time limit
   const C = `http://127.0.0.1:${c.port}`, id2 = toHex(v2.gameId);
   const genuine = await (await fetch(`${C}/plugin?game=${id2}`)).json();
-  assert.equal(verifyPackage(genuine, { verify: verifyEd25519, want: id2 }).ok, true, 'the honest seat serves the genuine v2');
+  const served = await askedAgain(() => verifyPackage(genuine, { verify: verifyEd25519, want: id2 }));
+  assert.equal(served.ok, true, `the honest seat serves the genuine v2: ${served.why}`);
   // THE BAD SEAT: a network peer that relays the genuine v2 under its own id, with one client entry nulled (signed by nobody)
   let pluginAsks = 0;
   const bad = http.createServer((req, res) => {
@@ -84,13 +89,12 @@ test('#1489 a45 refute #1814 s2-1: one peer seat answering /plugin with a malfor
   delete process.env.ARENA_AUTO_UPDATE_MS;
   try {
     const B = `http://127.0.0.1:${b.port}`;
-    let seen = [];
-    for (let i = 0; i < 60 && !seen.includes(id2); i++) { await new Promise((r) => setTimeout(r, 100)); seen = (await (await fetch(`${B}/games`)).json()).games.map((g) => g.id); }
-    console.log(`bad seat /plugin asks: ${pluginAsks}; hosted after 6 s: ${seen.map((x) => x.slice(0, 8)).join(',')}`);
+    const { ok: taken } = await updateTaken(id2, B, 6000);
+    console.log(`bad seat /plugin asks: ${pluginAsks}; the genuine v2 taken: ${taken}`);
     assert.ok(pluginAsks >= 1, 'the bad seat was asked');
-    assert.ok(seen.includes(id2), `the honest seat's genuine v2 is not taken within 6 s: the bad seat's package (asked ${pluginAsks} times) ends every sweep before the honest seat`);
+    assert.ok(taken, `the honest seat's genuine v2 is not taken within 6 s: the bad seat's package (asked ${pluginAsks} times) ends every sweep before the honest seat`);
   } finally {
     bad.closeAllConnections?.(); bad.close();
-    await b.close(); await c.close();
+    await b.close();
   }
 });

@@ -23,6 +23,7 @@ import { headToHeadResults } from '../../arena-protocol/src/head-to-head.js';
 import { testHeadToHeadGame, testDonationSet } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
+import { askedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 function pkgOf(src, { name, moveCount = 3 }) {
@@ -50,11 +51,11 @@ export const DECIDE = {
   },
 };`;
   const { pkg, gameId } = pkgOf(src, { name: 'rps-first-call' });
-  const v = verifyPackage(pkg, { verify: verifyEd25519, want: gameId });
+  const v = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: gameId }));
   console.log(`trial: ok=${v.ok} ${v.why || ''} | ${(v.checks || []).at(-1)?.detail || ''}`);
   // kanban #2844: the trial now decides random move sets (at least one with a non-zero move) as the first call of a fresh thread, as the seat
   // does - this adapter is refused there; a package that passes is still checked against the seat's own decide below
-  if (!v.ok) { assert.match(String(v.why), /on a fresh thread/); return; }
+  if (!v.ok) { assert.match(String(v.why), /on a fresh thread it does not answer each player/); return; }
   const at = installPackage(mkdtempSync(join(tmpdir(), 'wf1489-r25-hosting-3-')), pkg, gameId);
   const reg = await registrationFromPackage(at, pkg);
   const core = [...reg.cores.values()][0];
