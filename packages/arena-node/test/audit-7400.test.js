@@ -3,6 +3,7 @@
 // kanban #7400: A CLOSE SIGNS THE RUN THE SEAT HOLDS WHEN IT SIGNS. A seat short of a run's last batch and final mark holds its close back and its
 // doors take exactly those. Whenever inside the hold they land - between two attempts, while one is replayed, while one waits on a peer, with
 // the receipts or without - the seat signs what the run it now holds came to: DELIVERED, never the answer of the shorter one.
+import './held-close-open.js';   // before the seat's code is loaded
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
