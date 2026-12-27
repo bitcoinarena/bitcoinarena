@@ -25,6 +25,7 @@ import { testDevKey, testDonationSet } from './plugins/sign.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest, RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
+import { startedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const MB = 24;
@@ -63,7 +64,7 @@ test('#1489 r3 hosting-2: a seat holding many installed versions of one game doe
       cores: [{ hash: HASH, name: 'spam', configs: [CFG], source: Buffer.from(SRC).toString('base64') }], clients: [] };
     installPackage(dir, pkg, toHex(gameIdOf(m)), { title: 'spam' });
   });
-  const got = await loadInstalled(dir, { verify: verifyEd25519 });
+  const got = await startedAgain(() => loadInstalled(dir, { verify: verifyEd25519 }));
   assert.deepEqual(got.refused, [], 'every version is a valid installed package');
   assert.equal(got.registrations.length, VERSIONS);
   const hosted = hostedPlugins(got.registrations, { log: () => {} });
