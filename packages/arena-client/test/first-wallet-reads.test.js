@@ -20,6 +20,7 @@ function games({ list, round = async (id) => ({ contract: { id, protocolVersion:
     fetchRound: async (id) => { seen.read.push(id); seen.most = Math.max(seen.most, ++seen.open); try { return await round(id); } finally { seen.open--; } },
     roundLocks: () => true, clientSettlementSignerNodes: async (id) => { seen.drawn.push(id); }, checkedCensusFor: () => Array(14).fill({}),
     federationStatuses: async () => new Map([[fed.federation, fed]]), pickFederation: () => fed, FEDERATION_ALLOWS: {},
+    depositFederation: ({ statuses, known }) => statuses.find((f) => known(f.federation)), federationIsKnown: (id) => id === fed.federation, federationConfirmed: () => false,
   };
   const fetch = async (url, { signal } = {}) => ({ json: () => list(new URL(url).host, signal) });
   const check = vm.runInNewContext(`${CHECK}; checkFederationsEarly`, { window, ARENACLIENT, fetch, console: { log() {} }, setTimeout: (f, ms) => setTimeout(f, ms).unref(), AbortSignal, Date, Promise, Array, Number, String });
