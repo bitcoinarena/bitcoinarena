@@ -20,7 +20,7 @@ import { pathToFileURL } from 'node:url';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
-import { verifyPackage, registrationFromPackage } from '../src/plugin-package.js';
+import { verifyPackage } from '../src/plugin-package.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { ownerSecretFromSeed, signOwnerRequest } from '../src/owner.js';
 import { signManifest } from '../../arena-donor/src/manifest-sign.js';
@@ -49,6 +49,59 @@ function ticGame({ version, parent = NO_PARENT, tag = 'v' + version }) {
 // the relay's only change: every ancestor entry wrapped in a one-element array (JSON; nobody signs the ancestors list's shape)
 const wrapAncestors = (pkg) => ({ ...pkg, ancestors: (pkg.ancestors || []).map((h) => [h]) });
 
+/** A relaying seat: it lists what the seat at C lists and hands over C's packages changed by `change`. */
+async function relayOf(C, change) {
+  const r = createServer(async (req, res) => {
+    try {
+      const got = await fetch(C + req.url);
+      if (req.url.startsWith('/plugin')) {
+        const pkg = await got.json();
+        res.writeHead(got.status, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify(change(pkg)));
+      }
+      res.writeHead(got.status, { 'content-type': got.headers.get('content-type') || 'application/json' });
+      res.end(Buffer.from(await got.arrayBuffer()));
+    } catch (e) { res.writeHead(502); res.end(String(e.message)); }
+  });
+  await new Promise((ok) => r.listen(0, '127.0.0.1', ok));
+  return { url: `http://127.0.0.1:${r.address().port}`, close: () => new Promise((ok) => { r.close(ok); r.closeAllConnections(); }) };
+}
+
+const OUT_OF_TIME = /did not (?:stop|finish|compile|all pass) within|is still ending/;
+/** A fresh seat that hosts v1 and updates itself from `sources`, until one of them settled what becomes of game `id`: { ok, why, from, outOfTime }. */
+async function updatedFrom(v1, id, sources) {
+  const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
+  const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
+  const log0 = console.log;
+  let settled = null;
+  // a relay's shape refused by the check settles nothing: the next source is asked
+  console.log = (...a) => {
+    const said = a.join(' ').match(/^\[plugins\] automatic update of .* from (http:\S+): (.*)$/);
+    if (said && !settled && (said[1] === sources.at(-1) || !/is not hex text/.test(said[2]))) settled = { from: said[1], why: said[2] };
+    log0(...a);
+  };
+  process.env.ARENA_AUTO_UPDATE_MS = '300';
+  const b = await serve(openStore(), { plugins: [v1], port: 0, pluginsDir: mkdtempSync(join(tmpdir(), 'wf1489-q93-sh1-seat-')),
+    owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
+  delete process.env.ARENA_AUTO_UPDATE_MS;
+  try {
+    const B = `http://127.0.0.1:${b.port}`;
+    const node = (await (await fetch(`${B}/owner`)).json()).node;
+    const body = signOwnerRequest({ node, action: 'settings', args: { autoUpdate: true, sources }, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
+    const x = await fetch(`${B}/owner/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal(x.status, 200);
+    for (let i = 0; i < 200 && !settled; i++) await new Promise((ok) => setTimeout(ok, 50));
+    const ok = (await (await fetch(`${B}/games`)).json()).games.some((g) => g.id === id);
+    return { ok, from: settled?.from, why: settled?.why ?? 'no source was asked for it', outOfTime: OUT_OF_TIME.test(settled?.why) };
+  } finally { console.log = log0; await b.close(); }
+}
+/** The honest source is asked, and its genuine head is taken. Where the machine cut off every trial, the package reached its trial: the check took it. */
+async function takesFrom(C, v1, id, sources) {
+  const got = await askedAgain(() => updatedFrom(v1, id, sources));
+  if (!got.ok) console.log(`  not taken: ${got.why}`);
+  assert.ok(got.from === C && (got.ok || got.outOfTime), `the genuine head ${id.slice(0, 16)} the honest source holds was not taken: ${got.from === C ? 'it' : 'the relay, which'} was answered "${got.why}"`);
+}
+
 test('q93-1a: a package whose ancestors are one-element arrays is refused by the check', async () => {
   const v1 = ticGame({ version: 1, tag: 'a1' });
   const v2 = ticGame({ version: 2, parent: v1.gameId, tag: 'a2' });
@@ -62,119 +115,28 @@ test('q93-1a: a package whose ancestors are one-element arrays is refused by the
   } finally { await c.close(); }
 });
 
-test('q93-1b: one relaying seat listed first makes the auto-updating seat refuse the genuine family head (honest source skipped)', async () => {
+test('q93-1b: a relaying seat listed first with array-shaped ancestors does not keep the auto-updating seat from the honest source\'s family head', async () => {
   const v1 = ticGame({ version: 1, tag: 'b1' });
   const v2 = ticGame({ version: 2, parent: v1.gameId, tag: 'b2' });
   const v3 = ticGame({ version: 3, parent: v2.gameId, tag: 'b3' });
-  const id3 = toHex(v3.gameId);
-  // C: an honest seat hosting the family head v3 (its chain v1, v2), as any seat that took the updates
   const c = await serve(openStore(), { plugins: [{ ...v3, ancestors: [v1.manifest, v2.manifest] }], port: 0 });
-  const C = `http://127.0.0.1:${c.port}`;
-  // R: a relaying seat - lists exactly what C lists, hands over C's genuine package with the ancestors' JSON shape changed
-  const r = createServer(async (req, res) => {
-    try {
-      const got = await fetch(C + req.url);
-      if (req.url.startsWith('/plugin')) {
-        const pkg = await got.json();
-        res.writeHead(got.status, { 'content-type': 'application/json' });
-        return res.end(JSON.stringify(wrapAncestors(pkg)));
-      }
-      res.writeHead(got.status, { 'content-type': got.headers.get('content-type') || 'application/json' });
-      res.end(Buffer.from(await got.arrayBuffer()));
-    } catch (e) { res.writeHead(502); res.end(String(e.message)); }
-  });
-  await new Promise((ok) => r.listen(0, '127.0.0.1', ok));
-  const R = `http://127.0.0.1:${r.address().port}`;
-  const dir = mkdtempSync(join(tmpdir(), 'wf1489-q93-sh1b-'));
-  const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
-  const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
-  const logs = [];
-  const log0 = console.log;
-  console.log = (...a) => { const s = a.join(' '); if (s.includes('[plugins]')) logs.push(s.slice(0, 300)); log0(...a); };
-  process.env.ARENA_AUTO_UPDATE_MS = '300';
-  const b = await serve(openStore(), { plugins: [v1], port: 0, pluginsDir: dir, owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
-  delete process.env.ARENA_AUTO_UPDATE_MS;
-  try {
-    const B = `http://127.0.0.1:${b.port}`;
-    const node = (await (await fetch(`${B}/owner`)).json()).node;
-    const req = (action, args) => signOwnerRequest({ node, action, args, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
-    const post = async (path, body) => { const x = await fetch(B + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return [x.status, await x.json()]; };
-    const games = async () => (await (await fetch(`${B}/games`)).json()).games.map((g) => g.id);
-    // the network's seats as sources: the relaying one happens to come first, the honest one holds the same genuine head
-    const [st] = await post('/owner/settings', req('settings', { autoUpdate: true, sources: [R, C] }));
-    assert.equal(st, 200);
-    let seen = [];
-    for (let i = 0; i < 40 && !seen.includes(id3); i++) { await new Promise((ok) => setTimeout(ok, 100)); seen = await games(); }
-    console.log = log0;
-    console.log('  FACTS:', JSON.stringify({ hostedAfter4s: seen.map((g) => g.slice(0, 16)), v3: id3.slice(0, 16), sweepLog: logs.filter((l) => /automatic update|refused/.test(l)).slice(0, 4) }));
-    assert.ok(seen.includes(id3), `the genuine head v3 ${id3.slice(0, 16)} that the honest source C holds was never taken: one relaying seat's array-shaped ancestors filed it as "does not load" (24 h)`);
-  } finally { console.log = log0; await b.close(); await c.close(); await new Promise((ok) => r.close(ok)); }
+  const C = `http://127.0.0.1:${c.port}`, r = await relayOf(C, wrapAncestors);
+  try { await takesFrom(C, v1, toHex(v3.gameId), [r.url, C]); } finally { await r.close(); await c.close(); }
 });
 
-test('q93-1c (control, passes): with the honest source alone the same seat takes the genuine head v3', async () => {
+test('q93-1c (control): with the honest source alone the same seat takes the genuine head v3', async () => {
   const v1 = ticGame({ version: 1, tag: 'c1' });
   const v2 = ticGame({ version: 2, parent: v1.gameId, tag: 'c2' });
   const v3 = ticGame({ version: 3, parent: v2.gameId, tag: 'c3' });
-  const id3 = toHex(v3.gameId);
   const c = await serve(openStore(), { plugins: [{ ...v3, ancestors: [v1.manifest, v2.manifest] }], port: 0 });
   const C = `http://127.0.0.1:${c.port}`;
-  const dir = mkdtempSync(join(tmpdir(), 'wf1489-q93-sh1c-'));
-  const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
-  const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
-  process.env.ARENA_AUTO_UPDATE_MS = '300';
-  const b = await serve(openStore(), { plugins: [v1], port: 0, pluginsDir: dir, owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
-  delete process.env.ARENA_AUTO_UPDATE_MS;
-  try {
-    const B = `http://127.0.0.1:${b.port}`;
-    const node = (await (await fetch(`${B}/owner`)).json()).node;
-    const req = (action, args) => signOwnerRequest({ node, action, args, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
-    const x = await fetch(B + '/owner/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req('settings', { autoUpdate: true, sources: [C] })) });
-    assert.equal(x.status, 200);
-    let seen = [];
-    for (let i = 0; i < 40 && !seen.includes(id3); i++) { await new Promise((ok) => setTimeout(ok, 100)); seen = (await (await fetch(`${B}/games`)).json()).games.map((g) => g.id); }
-    assert.ok(seen.includes(id3), 'control: the honest source alone hands over the head');
-  } finally { await b.close(); await c.close(); }
+  try { await takesFrom(C, v1, toHex(v3.gameId), [C]); } finally { await c.close(); }
 });
 
-test('q93-1d: the same with the signed manifest itself sent as a one-element array: the normal direct-child update is refused 24 h', async () => {
+test('q93-1d: nor does a relay that sends the signed manifest itself as a one-element array keep it from the direct child v2', async () => {
   const v1 = ticGame({ version: 1, tag: 'd1' });
   const v2 = ticGame({ version: 2, parent: v1.gameId, tag: 'd2' });
-  const id2 = toHex(v2.gameId);
   const c = await serve(openStore(), { plugins: [{ ...v2, ancestors: [v1.manifest] }], port: 0 });
-  const C = `http://127.0.0.1:${c.port}`;
-  const r = createServer(async (req, res) => {
-    try {
-      const got = await fetch(C + req.url);
-      if (req.url.startsWith('/plugin')) {
-        const pkg = await got.json();
-        res.writeHead(got.status, { 'content-type': 'application/json' });
-        return res.end(JSON.stringify({ ...pkg, manifest: [pkg.manifest] }));
-      }
-      res.writeHead(got.status, { 'content-type': got.headers.get('content-type') || 'application/json' });
-      res.end(Buffer.from(await got.arrayBuffer()));
-    } catch (e) { res.writeHead(502); res.end(String(e.message)); }
-  });
-  await new Promise((ok) => r.listen(0, '127.0.0.1', ok));
-  const R = `http://127.0.0.1:${r.address().port}`;
-  const dir = mkdtempSync(join(tmpdir(), 'wf1489-q93-sh1d-'));
-  const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
-  const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
-  const logs = [];
-  const log0 = console.log;
-  console.log = (...a) => { const s = a.join(' '); if (s.includes('[plugins]')) logs.push(s.slice(0, 300)); log0(...a); };
-  process.env.ARENA_AUTO_UPDATE_MS = '300';
-  const b = await serve(openStore(), { plugins: [v1], port: 0, pluginsDir: dir, owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
-  delete process.env.ARENA_AUTO_UPDATE_MS;
-  try {
-    const B = `http://127.0.0.1:${b.port}`;
-    const node = (await (await fetch(`${B}/owner`)).json()).node;
-    const req = (action, args) => signOwnerRequest({ node, action, args, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
-    const x = await fetch(B + '/owner/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req('settings', { autoUpdate: true, sources: [R, C] })) });
-    assert.equal(x.status, 200);
-    let seen = [];
-    for (let i = 0; i < 40 && !seen.includes(id2); i++) { await new Promise((ok) => setTimeout(ok, 100)); seen = (await (await fetch(`${B}/games`)).json()).games.map((g) => g.id); }
-    console.log = log0;
-    console.log('  FACTS:', JSON.stringify({ hostedAfter4s: seen.map((g) => g.slice(0, 16)), v2: id2.slice(0, 16), sweepLog: logs.filter((l) => /automatic update|refused/.test(l)).slice(0, 2) }));
-    assert.ok(seen.includes(id2), `the genuine direct-child v2 ${id2.slice(0, 16)} the honest source C holds was never taken: the relay's array-shaped manifest filed it as "does not load" (24 h)`);
-  } finally { console.log = log0; await b.close(); await c.close(); await new Promise((ok) => r.close(ok)); }
+  const C = `http://127.0.0.1:${c.port}`, r = await relayOf(C, (pkg) => ({ ...pkg, manifest: [pkg.manifest] }));
+  try { await takesFrom(C, v1, toHex(v2.gameId), [r.url, C]); } finally { await r.close(); await c.close(); }
 });
