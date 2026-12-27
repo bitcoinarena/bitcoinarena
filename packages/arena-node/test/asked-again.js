@@ -13,7 +13,7 @@ const TRIES = 20;   // each a fresh chance: with six endless loops on the test's
 /** `ask()` gives { ok, why, retry }: asked until it is ok or refused for a reason of its own, at most TRIES times. The last answer. */
 export async function askedAgain(ask) {
   for (let asked = 1; ; asked++) {
-    const r = ask();
+    const r = await ask();
     const passing = !r.ok && (r.retry === true || PASSING.test(String(r.why)));
     if (asked > 1 || passing) console.log(`  asked ${asked} of at most ${TRIES} times: ${r.ok ? 'ok' : r.why}`);
     if (!passing || asked === TRIES) return r;
