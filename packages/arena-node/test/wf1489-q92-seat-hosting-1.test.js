@@ -26,6 +26,8 @@ import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-proto
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { closeEach } from './close-each.js';
+import { startedAgain } from './asked-again.js';
+import { updateTaken } from './update-taken.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const dir0 = mkdtempSync(join(tmpdir(), 'wf1489-q92-1-'));
@@ -66,12 +68,7 @@ async function takerFrom(fam, source) {
     const req = signOwnerRequest({ node, action: 'settings', args: { autoUpdate: true, sources: [source] }, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
     assert.equal((await fetch(`${B}/owner/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req) })).status, 200);
     const v4 = toHex(fam[3].gameId);
-    let held = false;
-    for (let i = 0; i < 150 && !held; i++) {
-      await new Promise((ok) => setTimeout(ok, 200));
-      const games = (await (await fetch(`${B}/games`)).json()).games;
-      held = games.some((g) => g.id === v4);
-    }
+    const { ok: held } = await updateTaken(v4, B, 30000);
     return { b, dir, held };
   } catch (e) { try { await b.close(); } catch { /* the setup error is the one to report */ } throw e; }
 }
@@ -100,13 +97,13 @@ test('a head taken from one relaying seat with a chain cut to [v2, v3] is still 
     // control: taken from the honest seat, the installed v4 loads at the next start
     honest = await takerFrom(fam, C);
     assert.ok(honest.held, 'control: the seat takes v4 from the honest source');
-    const h = await loadInstalled(honest.dir, { verify: verifyEd25519 });
+    const h = await startedAgain(() => loadInstalled(honest.dir, { verify: verifyEd25519 }));
     assert.deepEqual(h.registrations.map((g) => toHex(g.gameId)), [v4], 'control: v4 from the honest source loads at the next start');
     // the attack: the same genuine v4, relayed with the cut chain
     poisoned = await takerFrom(fam, R);
     assert.ok(poisoned.held, 'the seat takes the genuine v4 from the relay and runs it now');
     assert.ok(readdirSync(poisoned.dir).includes(v4), 'v4 is kept on disk');
-    const p = await loadInstalled(poisoned.dir, { verify: verifyEd25519 });   // what main.js and the installer's games refresh read
+    const p = await startedAgain(() => loadInstalled(poisoned.dir, { verify: verifyEd25519 }));   // what main.js and the installer's games refresh read
     console.log('  at the next start:', JSON.stringify({ hosted: p.registrations.map((g) => `v${g.manifest.version}`), refused: p.refused.map((x) => x.why) }));
     assert.deepEqual(p.registrations.map((g) => toHex(g.gameId)), [v4], 'the v4 the seat took and runs is still hosted after its next start');
   } catch (e) { failed = true; throw e; } finally {

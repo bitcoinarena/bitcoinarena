@@ -11,6 +11,7 @@ import { checkPackage, treeHashHex, TREE_LIMITS } from '../src/plugin-check.js';
 import { coreTree } from '../src/core-hash.js';
 import { verifyEd25519 } from '../src/ed25519.js';
 import { testGame, testDonationSet } from './plugins/sign.js';
+import { askedAgain } from './asked-again.js';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '.apps', 'arena-app-next-block', 'frozen', '7d197042');
 const { hash: TREE, files } = coreTree(ROOT);
@@ -75,11 +76,12 @@ test('#3085: the trial runs a tree core from its entry; a tree whose entry impor
   const adapter = "import { beats } from './rules/rps.js';\nexport const DECIDE = { name: 'tree rps', decide(moves) { const out = {};\n"
     + "  for (const x of moves) { const w = moves.some((y) => y !== x && beats(x.move, y.move)), l = moves.some((y) => y !== x && beats(y.move, x.move));\n"
     + "    out[x.key] = w && !l ? 'WIN' : l && !w ? 'LOSS' : 'DRAW'; } return out; } };\n";
-  const good = trialRun({ files: new Map([['adapter.js', adapter], ['rules/rps.js', rule]]), entry: 'adapter.js' }, m);
+  const good = await askedAgain(() => trialRun({ files: new Map([['adapter.js', adapter], ['rules/rps.js', rule]]), entry: 'adapter.js' }, m));
   console.log('  MEASURED #3085 tree trial:', JSON.stringify({ ok: good.ok, cases: good.cases, why: good.why }));
   assert.equal(good.ok, true, good.why);
-  const lacking = trialRun({ files: new Map([['adapter.js', adapter]]), entry: 'adapter.js' }, m);
+  const lacking = await askedAgain(() => trialRun({ files: new Map([['adapter.js', adapter]]), entry: 'adapter.js' }, m));
   assert.equal(lacking.ok, false);
+  assert.match(lacking.why, /imports "\.\/rules\/rps\.js", which is not one of its hashed files/);
 });
 
 // the round trip (kanban #3085): a hosted tree core -> packageOf -> verifyPackage -> installPackage -> registrationFromPackage, which
@@ -94,7 +96,7 @@ test('#3085: a hosted tree core goes out as its tree, is checked, installed unde
     cores: new Map([[TREE, { name: 'truck', hash: TREE, root: pathToFileURL(ROOT + '/').href, url: pathToFileURL(join(ROOT, 'adapter.js')).href, configs: new Map([[CFG, {}]]) }]]) };
   const pkg = packageOf(hosted);
   assert.equal(pkg.cores[0].entry, 'adapter.js'); assert.equal(pkg.cores[0].files.length, 26); assert.equal(pkg.cores[0].source, undefined);
-  const v = verifyPackage(JSON.parse(JSON.stringify(pkg)), { verify: verifyEd25519, want: toHex(g.gameId) });
+  const v = await askedAgain(() => verifyPackage(JSON.parse(JSON.stringify(pkg)), { verify: verifyEd25519, want: toHex(g.gameId) }));
   assert.equal(v.ok, true, v.why);
   const at = installPackage(mkdtempSync(join(tmpdir(), 'tree-3085-')), pkg, toHex(g.gameId));
   const reg = await registrationFromPackage(at, pkg);

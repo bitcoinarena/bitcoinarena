@@ -21,6 +21,7 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { packageOf, installPackage, loadInstalled } from '../../arena-node/src/plugin-package.js';
 import { verifyEd25519 } from '../../arena-node/src/ed25519.js';
 import { hostedGameIdsOf } from '../src/apps.js';
+import { startedAgain } from '../../arena-node/test/asked-again.js';
 
 const repo = join(import.meta.dirname, '..', '..', '..');
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -63,8 +64,8 @@ test('the seat\'s games check does not load every installed version of a family 
   const plugins = join(dir0, 'node.db.plugins'); mkdirSync(plugins, { recursive: true });
   for (const g of family(N)) installPackage(plugins, packageOf(g, { ancestors: g.ancestors }), toHex(g.gameId));
   // the seat's start (main.js): every version's trial once (marked), the superseded ones left unloaded
-  await loadInstalled(plugins, { verify: verifyEd25519 });   // the start that took them in: each trial run once and marked
-  const start = await loadInstalled(plugins, { verify: verifyEd25519, keepUnloaded: (ids) => ids });
+  await startedAgain(() => loadInstalled(plugins, { verify: verifyEd25519 }));   // the start that took them in: each trial run once and marked
+  const start = await startedAgain(() => loadInstalled(plugins, { verify: verifyEd25519, keepUnloaded: (ids) => ids }));
   assert.deepEqual(start.refused, [], 'every version of the family is installed and hosted');
   assert.equal(start.registrations.length, N);
   console.log(`  start: ${start.unloaded.length} of ${N} versions left unloaded`);

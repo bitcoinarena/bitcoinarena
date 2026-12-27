@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import * as plugins from '../src/plugins.js';
 import { trialRun } from '../src/plugin-trial.js';
+import { askedAgain } from './asked-again.js';
 
 const DIR = mkdtempSync(join(process.env.TMPDIR || '.', 'audit-hosting-a8-3-1-'));
 
@@ -47,7 +48,7 @@ test('a8-3-1: past 1024 failed run lengths, POST /round\'s run-length check hold
   writeFileSync(file, SRC);
   const core = { name: 'fill-then-spin', hash: createHash('sha256').update(SRC).digest('hex'), url: pathToFileURL(file).href };
   // the store's trial passes it (a replay game, runTicksMax 10800)
-  const t = trialRun(SRC, { resultType: 1, runTicksMax: 10800 }, {});
+  const t = await askedAgain(() => trialRun(SRC, { resultType: 1, runTicksMax: 10800 }, {}));
   assert.equal(t.ok, true, `the trial passes it: ${t.why}`);
 
   // before the fill: a spinning length is asked without blocking, then answered from the memo (the #3556 behaviour)

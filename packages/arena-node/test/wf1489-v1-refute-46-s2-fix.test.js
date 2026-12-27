@@ -16,6 +16,7 @@ import { TRIAL_MS } from '../src/plugin-trial.js';
 import { testHeadToHeadGame, testDonationSet } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest } from '../../arena-protocol/src/manifest.js';
+import { askedAgain } from './asked-again.js';
 
 // 2.0 (kanban #1489 port of #1880): a trial loads each core under its own name, as the seat does (#1694), not 'plugin trial' - so every
 // lingering core thread is waited for here
@@ -40,7 +41,7 @@ const CASES = [
 // ITS OWN TIME (measured 2026-11-23 on a 12-core Linux box, Node 24): each case waits for the earlier trial's thread, and a
 // 6e6-element sort ran ~33 s in the core's thread there. kanban #5405: 3e6 elements still outlive the trial's deadline by seconds
 // (asserted below: the thread still sorts when the trial answers), in a fraction of the wait
-test('#1880/#1913: each uninterruptible builtin, measured alone, holds the seat\'s thread at most ASK_MS; the next trial waits for nothing', { timeout: 180000 }, async () => {
+test('#1880/#1913: the trial cuts each uninterruptible builtin off: measured alone, it holds the seat\'s thread at most ASK_MS; the next trial waits for nothing', { timeout: 180000 }, async () => {
   let n = 0;
   for (const [what, src] of CASES) {
     for (let t = Date.now(); lingeringCores() && Date.now() - t < 60000;) await new Promise((r) => setTimeout(r, 50));
@@ -59,6 +60,6 @@ test('#1880/#1913: each uninterruptible builtin, measured alone, holds the seat\
   }
   // and an honest adapter is taken once the threads are gone
   for (let t = Date.now(); lingeringCores() && Date.now() - t < 60000;) await new Promise((r) => setTimeout(r, 50));
-  const ok = verifyPackage(pkgOf(`export const DECIDE = { name: "h", decide(moves) { const out = {}; for (const m of moves) out[m.key] = "DRAW"; return out; } };`, { name: 'honest' }), { verify: verifyEd25519 });
+  const ok = await askedAgain(() => verifyPackage(pkgOf(`export const DECIDE = { name: "h", decide(moves) { const out = {}; for (const m of moves) out[m.key] = "DRAW"; return out; } };`, { name: 'honest' }), { verify: verifyEd25519 }));
   assert.equal(ok.ok, true, ok.why);
 });

@@ -19,6 +19,7 @@ import { verifyEd25519 } from '../src/ed25519.js';
 import { testGame, testDonationSet } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
+import { askedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 
@@ -33,7 +34,7 @@ async function hostWith(C) {
   const pkg = { format: 'arena-plugin/v1', name, manifest: toHex(encodeManifest(game.manifest)),
     donationSet: testDonationSet(name).map((r) => ({ recipientPk: toHex(r.recipientPk), shareBps: r.shareBps, label: r.label })),
     cores: [{ hash, name, configs: cfgs, source: Buffer.from(src).toString('base64') }], clients: [] };
-  const v = verifyPackage(pkg, { verify: verifyEd25519, want: gameId });
+  const v = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: gameId }));
   // kanban #3847: the count is now bounded - a manifest past MAX_MANIFEST_BYTES (here 1500 or 3000 configs) is refused at once, and
   // hostedPlugins leaves it out without a config check; within the bound (400 configs) the check stays linear
   if (pkg.manifest.length / 2 > MAX_MANIFEST_BYTES) {

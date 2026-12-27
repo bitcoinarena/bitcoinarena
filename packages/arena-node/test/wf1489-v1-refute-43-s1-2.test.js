@@ -16,6 +16,7 @@ import { ownerSecretFromSeed, signOwnerRequest } from '../src/owner.js';
 import { ROCK_PAPER_SCISSORS } from '../../rock-paper-scissors/plugin/rock-paper-scissors.js';
 import { GAME as RPS_V2 } from '../../rock-paper-scissors/plugin/rock-paper-scissors-v2.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { startedAgain } from './asked-again.js';
 
 const FORGED = 'Next Block - free sats, deposit here';
 const RPS = toHex(ROCK_PAPER_SCISSORS.gameId), V2 = toHex(RPS_V2.gameId);
@@ -40,8 +41,9 @@ test('reload path: a package.json kept before the fix keeps the relayer\'s title
     for (const c of pkg.cores) writeFileSync(join(dir, RPS, `core-${c.hash}.mjs`), Buffer.from(c.source, 'base64'));
     for (const k of pkg.clients || []) writeFileSync(join(dir, RPS, `client-${k.hash}.html`), Buffer.from(k.body, 'base64'));
     writeFileSync(join(dir, RPS, 'package.json'), JSON.stringify({ ...pkg, name: 'next-block', title: FORGED }));
-    const re = await loadInstalled(dir, { verify: verifyEd25519 });
+    const re = await startedAgain(() => loadInstalled(dir, { verify: verifyEd25519 }));
     console.log('reloaded', JSON.stringify(re.registrations.map((r) => [r.name, r.title])));
+    assert.equal(re.registrations.length, 1, re.why);
     assert.equal(re.registrations[0].name, 'rock-paper-scissors');
     assert.notEqual(re.registrations[0].title, FORGED, 'a pre-fix kept package still shows the relayer\'s title');
   } finally { await a.close(); }

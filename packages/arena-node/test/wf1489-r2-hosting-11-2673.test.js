@@ -28,6 +28,8 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest, RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { signManifest } from '../../arena-donor/src/manifest-sign.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
+import { askedAgain } from './asked-again.js';
+import { updateTaken } from './update-taken.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const srcDir = mkdtempSync(join(tmpdir(), 'r2h1-'));
@@ -51,7 +53,7 @@ test('#1489 r2 hosting-1: what verifyPackage passes, hostedPlugins hosts', async
   const v1 = await ticGame({ version: 1, tag: 'h1' });
   const honest = packageOf(v1);
   const relayed = { ...honest, donationSet: honest.donationSet.map((r) => ({ ...r, shareBps: String(r.shareBps) })) };
-  const v = verifyPackage(relayed, { verify: verifyEd25519, want: toHex(v1.gameId) });
+  const v = await askedAgain(() => verifyPackage(relayed, { verify: verifyEd25519, want: toHex(v1.gameId) }));
   const dir = mkdtempSync(join(tmpdir(), 'r2h1-one-'));
   let hostedErr = null;
   if (v.ok) {
@@ -60,16 +62,19 @@ test('#1489 r2 hosting-1: what verifyPackage passes, hostedPlugins hosts', async
     try { hostedPlugins([reg], { log: () => {} }); } catch (e) { hostedErr = e.message; }
   }
   console.log(`verifyPackage ok=${v.ok}; hostedPlugins: ${hostedErr || 'hosted'}`);
+  assert.ok(!v.outOfTime, v.why);
   assert.ok(!v.ok || hostedErr === null, `the checks pass a package the seat then cannot host: ${hostedErr}`);
 });
 
-test('#1489 r2 hosting-1: a relayed genuine package with a string shareBps does not hold the automatic update', async () => {
+test('#1489 r2 hosting-1: a relayed genuine package with a string shareBps does not hold the automatic update', async (t) => {
   const v1 = await ticGame({ version: 1, tag: 's1' });
   const v2 = await ticGame({ version: 2, parent: v1.gameId, tag: 's2' });
   const c = await serve(openStore(), { plugins: [{ ...v2, ancestors: [v1.manifest] }], port: 0 });
+  t.after(() => c.close());   // also when a check before the `try` fails: an open server holds the file until its time limit
   const C = `http://127.0.0.1:${c.port}`, id2 = toHex(v2.gameId);
   const genuine = await (await fetch(`${C}/plugin?game=${id2}`)).json();
-  assert.equal(verifyPackage(genuine, { verify: verifyEd25519, want: id2 }).ok, true, 'the honest seat serves the genuine v2');
+  const served = await askedAgain(() => verifyPackage(genuine, { verify: verifyEd25519, want: id2 }));
+  assert.equal(served.ok, true, `the honest seat serves the genuine v2: ${served.why}`);
   // THE BAD SEAT: a network peer that relays the genuine v2 under its own id, with one client entry nulled (signed by nobody)
   let pluginAsks = 0;
   const bad = http.createServer((req, res) => {
@@ -91,13 +96,12 @@ test('#1489 r2 hosting-1: a relayed genuine package with a string shareBps does 
   delete process.env.ARENA_AUTO_UPDATE_MS;
   try {
     const B = `http://127.0.0.1:${b.port}`;
-    let seen = [];
-    for (let i = 0; i < 60 && !seen.includes(id2); i++) { await new Promise((r) => setTimeout(r, 100)); seen = (await (await fetch(`${B}/games`)).json()).games.map((g) => g.id); }
-    console.log(`bad seat /plugin asks: ${pluginAsks}; hosted after 6 s: ${seen.map((x) => x.slice(0, 8)).join(',')}`);
+    const { ok: taken } = await updateTaken(id2, B, 6000);
+    console.log(`bad seat /plugin asks: ${pluginAsks}; the genuine v2 taken: ${taken}`);
     assert.ok(pluginAsks >= 1, 'the bad seat was asked');
-    assert.ok(seen.includes(id2), `the honest seat's genuine v2 is not taken within 6 s: the bad seat's package (asked ${pluginAsks} times) ends every sweep before the honest seat`);
+    assert.ok(taken, `the honest seat's genuine v2 is not taken within 6 s: the bad seat's package (asked ${pluginAsks} times) ends every sweep before the honest seat`);
   } finally {
     bad.closeAllConnections?.(); bad.close();
-    await b.close(); await c.close();
+    await b.close();
   }
 });
