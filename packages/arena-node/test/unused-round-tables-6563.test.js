@@ -24,7 +24,7 @@ import { contractFor } from './window-fixture.js';
 const MARKS_USE = {
   'a player entered, or named themselves for the round': ['entries', 'entry_identities', 'h2h_identities', 'lobby_names', 'lobby_name_ready', 'entry_voids'],
   'a stake, a lock or a fee': ['stake_locks', 'fee_locks', 'handout_locks', 'handout_lock_outpoints', 'refused_locks', 'gone_stakes', 'lock_fates', 'lock_unopened', 'payout_address',
-    'pocket_tickets', 'pocket_tickets_heard', 'fed_lock_split'],
+    'pocket_tickets', 'pocket_tickets_heard', 'pocket_rounds', 'fed_lock_split'],
   'the certified lock set, signed by the seats': ['lock_set_certs', 'lock_set_conflicts', 'lock_set_double_signs', 'lock_set_double_views', 'lock_set_signed', 'lock_set_views'],
   'a play, a result or its finality': ['head_to_head_reveals', 'results', 'final_sigs', 'entry_finals', 'held_final_ask', 'no_quorum', 'reruns', 'close_holds', 'postings', 'match_records',
     'audits', 'h2h_audits', 'offered_marks', 'refused_first_marks', 'refused_mark_ids', 'first_mark_pairs', 'input_arrivals', 'lag_refused_marks'],
