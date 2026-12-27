@@ -39,5 +39,5 @@ test('#6958 #6940 the signer dies each time at a list\'s signature: today\'s sig
   assert.ok(got.slowest < 5000, `an asker waited ${got.slowest} ms`);
   assert.ok(got.busiest < BUSY_MS, `the seat used ${got.busiest} ms of processor time while an asker waited`);
   assert.ok(got.ends >= 1 && got.workers <= 5, `${got.workers} signers in 13 s, ${got.ends} of them ended`);
-  assert.ok(got.back[0] && got.back[1] && got.back[2] <= 25000, `the list back after ${got.back[2]} ms`);
+  assert.ok(got.back[0] && got.back[1] && got.back[2] <= 18000, `the list back after ${got.back[2]} ms`);
 });
