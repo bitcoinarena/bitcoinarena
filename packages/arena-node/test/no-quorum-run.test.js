@@ -147,7 +147,7 @@ test('a seat out through the window\'s end takes five re-runs signed inside it a
   } finally { await w.close(); }
 });
 
-test('a seat that asked for FINAL all through the window signs as soon as it may: the wait does not carry past its own final_after', { timeout: 110000 }, async () => {
+test('a seat that asked for FINAL all through the window signs as soon as it may: the wait does not carry past its own final_after', { timeout: 110000 }, async (t) => {
   const w = await seven();
   try {
     signRun(w, 'agrees', () => ({}));
@@ -166,8 +166,12 @@ test('a seat that asked for FINAL all through the window signs as soon as it may
     const run = stateOf(w, eid).signable.runId;
     const mine = () => w.holder.round.finalSigs(w.rid, eid, run).some((r) => toHex(r.signerPubkey) === toHex(w.holder.round.pubkey));
     assert.equal(agreed().contradictedRunId.every((b) => b === 0), true);
-    const t0 = Date.now();
-    assert.ok(await until(mine, 3000), 'its own FINAL waited on the back-off');
-    console.log('  FACTS (own FINAL after its window):', Date.now() - t0, 'ms');
+    // THE CLOCK STANDS STILL FROM HERE (kanban #7717): a back-off never runs out, so only a seat that does not wait for it signs,
+    // however long a slow machine takes to its next pass
+    const now = Date.now(), t0 = performance.now();
+    t.mock.method(Date, 'now', () => now);
+    while (!mine() && performance.now() - t0 < 45000) await wait(50);
+    assert.ok(mine(), 'its own FINAL waited on the back-off');
+    console.log('  FACTS (own FINAL after its window):', Math.round(performance.now() - t0), 'ms');
   } finally { await w.close(); }
 });
