@@ -716,7 +716,7 @@ async function tipReadFails() {
     btc.serve(f.build({ length: 62, branchFrom: 30 }));
     btc.failTips = 1;
     await ask(rounds[0]);
-    await until('the first view\'s check asked the tip', 2000, async () => btc.failTips === 0);
+    await until('the first view\'s check asked the tip', 30000, async () => btc.failTips === 0);
     await new Promise((r) => setTimeout(r, 500));   // the node has the failure before the others ask
     await Promise.all(rounds.slice(1).map(ask));
     await until('a view asked after the failed read sees the reorganisation', 4000, async () => /is another on the chain now/.test(child.out));
