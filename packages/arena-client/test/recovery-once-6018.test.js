@@ -372,8 +372,8 @@ test('kanban #7016: the page names the lobby\'s federation, and the one of the r
     ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: { federationIdOf: (i) => (i === 'fed1own' ? own : old) } }) };
   const ARENACLIENT = { fromHex: (h) => h, toHex: (h) => String(h), seedRecovers: () => true, ledgerFederations: () => [], restoreFirst: (s, f) => said.push(`first ${f.slice(0, 2)}`),
     openPlayerWallet: (o) => { said.push(`open ${o.federationId.slice(0, 2)}`); return new Promise(() => {}); }, walletRestoring: () => ({ running: false, percent: null }), restoringWords: () => 'w', rememberedInvite: () => 'fed1own' };
-  // the sum of the balances, asked before the lobby's own open
-  new Function('window', 'ARENACLIENT', 'walletSeed', 'vault', 'setTimeout', 'console', cut('      window.ARENA_WALLETS = window.ARENA_WALLETS || new Map();', '      // WHERE THE MONEY SITS, ON A TAP'))(window, ARENACLIENT, () => id(1), () => ({ getItem: () => null }), () => 0, quiet);
+  // the sum of the balances, asked before the lobby's own open (no BroadcastChannel: the page keeps its one open for good, and it would keep this process alive)
+  new Function('window', 'ARENACLIENT', 'walletSeed', 'vault', 'setTimeout', 'console', 'BroadcastChannel', cut('      window.ARENA_WALLETS = window.ARENA_WALLETS || new Map();', '      // WHERE THE MONEY SITS, ON A TAP'))(window, ARENACLIENT, () => id(1), () => ({ getItem: () => null }), () => 0, quiet, undefined);
   window.ARENA_SUM_BALANCES().catch(() => {}); await settle();
   assert.equal(said[0], 'first 82', said.join(', ')); assert.ok(said.includes('open 81') && said.includes('open 82'), said.join(', '));
   // the lobby's own open
