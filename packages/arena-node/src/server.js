@@ -81,7 +81,7 @@ import { createReserveAudit } from './reserve-audit.js';
 import { createReserveSpendWatch, spendWatchReads } from './reserve-spend-watch.js';
 import { theftTools } from './theft-evidence.js';
 import { readBody, readClaims } from './stake-lock-port.js';
-import { namedClaims, namedClaimKeys, arenaLockContractId } from '../../arena-protocol/src/arena-lock.js';
+import { namedClaims, namedClaimKeys } from '../../arena-protocol/src/arena-lock.js';
 import { signerSetKey } from './named-settlement.js';
 import { capacityView, capacityPlea, bondIncentive, pressureOf, guardianWeights as capacityGuardianWeights, gatewayWeights as capacityGatewayWeights } from '../../arena-protocol/src/capacity.js';
 import { GATEWAY_MINIMUMS, GATEWAY_EPOCH_BLOCKS, pegInPastCap } from '../../arena-protocol/src/gateway-seats.js';
@@ -447,7 +447,7 @@ import { fileURLToPath } from 'node:url';
 import { readTranscript } from './transcript-read.js';
 import { SIGNED_RERUN_BYTES, rerunResultId, decodeRerunResult, splitSignedRerun, encodeRerunResult, joinSignedRerun } from '../../arena-protocol/src/rerun.js';
 import { decodeFinalSig, splitSignedFinalSig, finalSigFault, SIGNED_FINAL_SIG_BYTES } from '../../arena-protocol/src/final-sig.js';
-import { verifyStakeLock, verifyFeeLock, lockFieldsFromJson, roundMintsFees, federationTakesNoBaseFee } from './stake-lock-signer-node.js';
+import { verifyStakeLock, verifyFeeLock, lockFieldsFromJson, roundMintsFees, federationTakesNoBaseFee, roundLockForm } from './stake-lock-signer-node.js';
 import { lockSetEntryCheck } from './lock-set-entry-check.js';
 import { refundKeyOf, lockFieldsToJson, lockMatchesEntry } from '../../arena-protocol/src/stake-lock.js';
 import { encodeClaimKeyAttestation, claimKeyAttestationId, decodeClaimKeyAttestation, claimKeyIsAttested } from '../../arena-protocol/src/claim-key.js';
@@ -11468,6 +11468,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }));
     return said.some(Boolean);
   };
+  const lockFormOf = (rid, contract, fields) => roundLockForm({ contract, roundId: rid, fields, claimKey: () => claimKeyOf(rid), keyChanged: () => roundKeyChangedWhy(rid, fields.claimPk) });
   // A STAKE LOCK ALREADY MADE FOR THIS HANDOUT (kanban #1596, after #1485): what a lock-first client (tools/rps-opponent.mjs before #1596, the
   // lock-round fixture) shows with its handout, as STAKE_LOCK_HEADER = JSON { outpoint: "txid:index", fields, federation? }. Checked as POST
   // /refused-lock checks a lock: its image is this handout's A0, its refund key the handout player's, its claim key the round's, and the
@@ -11490,35 +11491,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (image.kind !== 'point' || !(image.bytes instanceof Uint8Array) || !handout.commitments[0] || toHex(image.bytes) !== toHex(handout.commitments[0]))
       return 'that lock\'s image is not this handout\'s A0';
     if (toHex(refundKeyOf(handout.playerPubkey)) !== toHex(fields.refundPk)) return 'that lock\'s refund key is not the handout player\'s';
-    // AN ARENA LOCK (kanban #5181): a round at or past its network's NAMED_CLAIM_HEIGHT locks to the round's settlement seats' keys and threshold
-    // (arena-lock.js, fields.claimKeys), never to one claim_pk - this check read fields.claimPk alone and threw on it (toHex(undefined)): every seat
-    // answered the page's re-posted handout 400 "Cannot read properties of undefined", and the order stayed at "Placing your order" for good
-    if (fields.arena) {
-      let rc = null; try { const row = round.get(handout.roundId); rc = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { rc = null; }
-      if (!rc || !namedClaims(rc)) return 'that lock is an Arena lock, and this round locks to the stock contract to one claim key';
-      const { seatKeys, threshold } = namedClaimKeys(rc);
-      if (!(fields.roundId instanceof Uint8Array) || toHex(fields.roundId) !== toHex(handout.roundId)) return 'that lock names another round than this handout\'s';
-      if (fields.claimKeys.length !== seatKeys.length || fields.claimKeys.some((k, i) => toHex(k) !== toHex(seatKeys[i]))) return 'that lock\'s claim keys are not this round\'s settlement seats in seat order';
-      if (fields.threshold !== threshold) return `that lock's threshold ${fields.threshold} is not the round's ${threshold}`;
-      try {
-        const port = (fed ? await portOfFederation(fed) : await portOfRid(handout.roundId)) || stakeLocks;
-        if (!port.arenaStatus) return 'this seat\'s federation tool reads no Arena lock';
-        const st = await port.arenaStatus(outpoint);
-        if (!st || !st.stored) return 'the federation holds no lock at that outpoint (not accepted yet, spent, or never made)';
-        if (toHex(arenaLockContractId(fields)) !== String(st.stored.contractId)) return 'the lock at that outpoint is not the contract shown';
-      } catch (e) { return `the federation could not be asked: ${e.message}`; }
-      return null;
-    }
-    if (!(fields.claimPk instanceof Uint8Array)) return 'that lock names no claim key';
-    const claimPk = claimKeyOf(handout.roundId);
-    if (!(claimPk instanceof Uint8Array) || toHex(claimPk) !== toHex(fields.claimPk)) return roundKeyChangedWhy(handout.roundId, fields.claimPk) || 'that lock names another claim key than this round\'s';
+    let rc = null; try { const row = round.get(handout.roundId); rc = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { rc = null; }
+    const form = lockFormOf(handout.roundId, rc, fields);
+    if (!form.ok) return form.why;
     try {
-      const port = (fed ? await portOfFederation(fed) : await portOfRid(handout.roundId)) || stakeLocks;
-      const [st, id] = await Promise.all([port.status(outpoint), port.contractId(fields)]);
-      if (!st || !st.stored) return 'the federation holds no lock at that outpoint (not accepted yet, spent, or never made)';
-      if (String(id) !== String(st.stored.contractId)) return 'the lock at that outpoint is not the contract shown';
+      const held = await form.heldAt((fed ? await portOfFederation(fed) : await portOfRid(handout.roundId)) || stakeLocks, outpoint);
+      return held.ok ? null : held.why;
     } catch (e) { return `the federation could not be asked: ${e.message}`; }
-    return null;
   };
   // `lockMade`: the STAKE_LOCK_HEADER a client sent with the handout, or null.
   const takeHandout = async (bytes, { accepted = false, lockMade = null } = {}) => {

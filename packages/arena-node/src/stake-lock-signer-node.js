@@ -191,6 +191,39 @@ export async function verifyEntryGifts({ round, port, entry, contract, entryIdBy
   return { ok: true, rows: [...devs.rows, ...res.rows.map((r) => ({ ...r, reserve: true }))] };
 }
 
+const lockNo = (no, why) => ({ ok: false, no, why });
+/**
+ * IS THIS A LOCK OF THE ROUND'S FORM, AND DOES THE FEDERATION HOLD EXACTLY IT (kanban #5181, #6252): what a seat asks of a lock no entry here has
+ * staked. One way for both forms: a stock contract to the round's one claim key, an Arena lock to its settlement seats' keys in seat order, its
+ * threshold and its round id. The form is read first and asks no federation; only its `heldAt(port, outpoint)` does, so a lock that can never fit costs
+ * no question. Each answers { ok: true, ... } or { ok: false, no, why }, `no` naming the check. `claimKey()` the round's claim key at this seat,
+ * `keyChanged()` why it is another than the lock's (a later key epoch), or null.
+ */
+export function roundLockForm({ contract, roundId, fields, claimKey, keyChanged = () => null }) {
+  const arena = !!fields.arena;
+  let arenaId = null;
+  if (arena) {
+    if (!namedClaims(contract)) return lockNo('form', 'that lock is an Arena lock, and this round locks to the stock contract to one claim key');
+    const { seatKeys, threshold } = namedClaimKeys(contract);
+    if (hexOf(fields.roundId) !== hexOf(roundId)) return lockNo('round', 'that lock names another round than this one');
+    if (fields.claimKeys.length !== seatKeys.length || fields.claimKeys.some((k, i) => hexOf(k) !== hexOf(seatKeys[i])))
+      return lockNo('keys', 'that lock\'s claim keys are not this round\'s settlement seats in seat order');
+    if (fields.threshold !== threshold) return lockNo('threshold', `that lock's threshold ${fields.threshold} is not the round's ${threshold}`);
+    try { arenaId = hexOf(arenaLockContractId(fields)); } catch (e) { return lockNo('fields', `that is not an Arena lock: ${e.message}`); }
+  } else {
+    const claimPk = claimKey();
+    if (!(claimPk instanceof Uint8Array) || hexOf(claimPk) !== hexOf(fields.claimPk)) return lockNo('keys', keyChanged() || 'that lock names another claim key than this round\'s');
+  }
+  const heldAt = async (port, outpoint) => {
+    if (arena && !port.arenaStatus) return lockNo('tool', 'this seat\'s federation tool reads no Arena lock');
+    const [st, id] = arena ? [await port.arenaStatus(outpoint), arenaId] : await Promise.all([port.status(outpoint), port.contractId(fields)]);
+    if (!st || !st.stored) return lockNo('none', 'the federation holds no lock at that outpoint (not accepted yet, spent, or never made)');
+    if (String(id) !== String(st.stored.contractId)) return lockNo('other', 'the lock at that outpoint is not the contract shown');
+    return { ok: true, contractId: String(id) };
+  };
+  return { ok: true, heldAt };
+}
+
 /**
  * §23.1 STEP 5 FOR A PROTOCOL-27 ROUND (kanban #1044 B1): its locks are Arena locks. The federation must run the variant (`gate(contract, federation
  * hex)` -> null or why: a threshold of its guardians at LNv2 >= 1.100), hold at the outpoint exactly the contract handed over (its id, its expiration),
