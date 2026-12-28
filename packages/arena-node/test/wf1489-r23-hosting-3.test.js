@@ -5,7 +5,7 @@
 // manifest's whole list with toHex - C x C hex encodings on the seat's thread. hostedPlugins runs on every adoptPackage (an owner's
 // install, or autoUpdate taking the developer's next signed version unattended), at every start for every installed version (server.js
 // serve), and a head-to-head game's single decide adapter may carry them too (the trial does not look at configs).
-// Safe behaviour: the config check is linear (or the count bounded): a core with 3000 configs is hosted in well under a second.
+// Safe behaviour: the config check is linear, and the count bounded: a core with 3000 configs is refused outright (kanban #3847).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -39,24 +39,25 @@ async function hostWith(C) {
   // hostedPlugins leaves it out without a config check; within the bound (400 configs) the check stays linear
   if (pkg.manifest.length / 2 > MAX_MANIFEST_BYTES) {
     assert.equal(v.ok, false); assert.match(v.why, /its manifest is \d+ bytes, more than/);
-    const t0 = Date.now();
     assert.throws(() => hostedPlugins([game], { verify: verifyEd25519, log: () => {} }), /more than the \d+ a seat hosts/);
-    return Date.now() - t0;
+    return null;
   }
   assert.ok(v.ok, v.why);
   const at = installPackage(mkdtempSync(join(tmpdir(), 'wf1489-r23-hosting-3-')), pkg, gameId);
   const reg = await registrationFromPackage(at, pkg);
-  const t0 = Date.now();
-  const hosted = hostedPlugins([reg], { verify: verifyEd25519 });
-  const ms = Date.now() - t0;
-  console.log(`  FACTS r23-hosting-3: ${C} configs (manifest ${pkg.manifest.length / 2} bytes): hostedPlugins held the thread ${ms} ms, hosted=${hosted.has(gameId)}`);
-  return ms;
+  // kanban #7755: the work is counted, not the time - how often the manifest's list of configs is read
+  let reads = 0;
+  const counted = (list) => new Proxy(list, { get(of, key) { if (typeof key === 'string' && /^\d+$/.test(key)) reads++; return Reflect.get(of, key); } });
+  const manifest = { ...reg.manifest, cores: reg.manifest.cores.map((c) => ({ ...c, configs: counted(c.configs) })) };
+  const hosted = hostedPlugins([{ ...reg, manifest }], { verify: verifyEd25519 });
+  assert.ok(hosted.has(gameId), 'the game is hosted');
+  console.log(`  FACTS r23-hosting-3: ${C} configs: hostedPlugins read the manifest's list ${reads} times`);
+  return reads;
 }
 
-test('#1489 r23-hosting-3: hostedPlugins checks a core\'s configs in C x C', async () => {
-  const a = await hostWith(1500);
-  const b = await hostWith(3000);
-  assert.ok(await hostWith(400) < 1000, 'a core with 400 configs (within MAX_MANIFEST_BYTES) is hosted in under a second');   // kanban #3847
-  console.log(`  FACTS r23-hosting-3: doubling the configs took ${(b / Math.max(1, a)).toFixed(1)}x; 65535 configs (a 4 MB manifest) about ${Math.round(b * (65535 / 3000) ** 2 / 60000)} min`);
-  assert.ok(b < 1000, `a core with 3000 configs held the seat's thread ${b} ms in hostedPlugins (quadratic)`);
+test('#1489 r23-hosting-3: hostedPlugins reads a core\'s listed configs a few times each, never once per installed config', async () => {
+  await hostWith(3000);   // kanban #3847: past MAX_MANIFEST_BYTES, refused before any config check
+  const C = 400, reads = await hostWith(C);
+  assert.ok(reads >= C, `the count sees the config check: ${reads} reads of ${C} configs`);
+  assert.ok(reads < 50 * C, `${reads} reads of a list of ${C} configs: the check is quadratic`);
 });
