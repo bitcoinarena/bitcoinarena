@@ -34,10 +34,11 @@ test('#7586: a late check leaves no dead process behind', { skip: process.platfo
   assert.deepEqual(children(), []);
   let most = 0;
   const watch = setInterval(() => { most = Math.max(most, children().length); }, 5);
-  for (let i = 0; i < 3; i++) assert.deepEqual(await askedAgain(() => checkApart({ dir: join(dir, toHex(RPS.gameId)), id: toHex(RPS.gameId), parents: [] })), { ok: true });
-  clearInterval(watch);
+  try {   // a timer left running after a red keeps the file from ending (kanban #7750)
+    for (let i = 0; i < 3; i++) assert.deepEqual(await askedAgain(() => checkApart({ dir: join(dir, toHex(RPS.gameId)), id: toHex(RPS.gameId), parents: [] })), { ok: true });
+  } finally { clearInterval(watch); }
   assert.ok(most > 0, 'the check ran its core in a process of its own');
-  while (children().some((state) => state !== 'Z')) await new Promise((ok) => setTimeout(ok, 20));
+  for (const end = Date.now() + 30000; Date.now() < end && children().some((state) => state !== 'Z');) await new Promise((ok) => setTimeout(ok, 20));
   assert.deepEqual(children(), []);
 });
 
