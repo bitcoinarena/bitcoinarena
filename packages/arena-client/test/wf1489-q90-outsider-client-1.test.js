@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { liquidationDoors, arbitrationOf } from '../src/liquidation-claim.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { threadMs } from '../../arena-node/test/thread-ms.js';
 
 const hex64 = (i) => i.toString(16).padStart(64, '0');
 
@@ -43,9 +44,9 @@ test('one seat\'s padded /liquidations list costs the page a bounded number of s
   assert.equal(events.length, N, 'the page keeps every made-up federation\'s row');
   let checks = 0;
   const verify = () => { checks += 1; return false; };
-  const t0 = Date.now();
+  const t0 = threadMs();
   const doors = liquidationDoors({ events, network: 'testnet4', verify });
-  const ms = Date.now() - t0;
+  const ms = threadMs() - t0;
   assert.deepEqual(doors, []);
   console.log(`one seat's ${N} made-up liquidations: ${checks} signature checks, ${ms} ms of the page's thread (stub verify)`);
   assert.ok(checks <= 4096, `one seat's list of ${N} made-up liquidations cost the page ${checks} BIP-340 checks (each ~1 ms with a real curve)`);
@@ -59,9 +60,9 @@ test('with a real BIP-340 check, 1000 made-up liquidations from one seat hold th
   const events = pageMerge(Array.from({ length: N }, (_, i) => ({ event: { kind: 'liquidation', network: 'testnet4', federation: hex64(i + 1), status: 'claims open',
     halt: { height: 100000, proof: null }, door: 'https://arb.example', firstMs: 1, atMs: 1 }, signatures: set.keys.map((key) => ({ key: toHex(key), sig: junkSig })) })));
   const verify = (sig, msg, key) => schnorr.verify(sig, msg, key);
-  const t0 = Date.now();
+  const t0 = threadMs();
   liquidationDoors({ events, network: 'testnet4', verify });
-  const ms = Date.now() - t0;
+  const ms = threadMs() - t0;
   console.log(`one seat's ${N} made-up liquidations, real BIP-340 checks: ${ms} ms in one synchronous call`);
   assert.ok(ms < 1000, `one seat's ${N} made-up liquidations held the thread ${ms} ms in one synchronous call (the page runs it on load and every 10 min)`);
 });

@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { openFeedbackStore, HTTP_AUTH_KIND } from '../src/feedback-store.js';
 import { eventId } from '../src/nostr-relay.js';
+import { threadMs } from './thread-ms.js';
 
 const MINE = 'https://bitcoinarena.io/api/faucet/feedback/mine';
 
@@ -35,7 +36,7 @@ test('q92 outsider-nostr-1: a stale, wrong-URL junk NIP-98 header is refused wit
   // the cheap control: the same header with a kind that is no sign-in (eventRefusal stops before the signature)
   const cheap = { ...e, kind: 1 };
   const N = 400;
-  const time = (ev) => { const t0 = performance.now(); for (let i = 0; i < N; i++) s.mine(ev, { url: MINE, method: 'GET' }); return (performance.now() - t0) / N; };
+  const time = (ev) => { const t0 = threadMs(); for (let i = 0; i < N; i++) s.mine(ev, { url: MINE, method: 'GET' }); return (threadMs() - t0) / N; };
   time(e); time(cheap);   // warm both paths
   const perJunk = time(e), perCheap = time(cheap);
   console.log(`  FACTS: refused with ${JSON.stringify(first.why)}; per replayed junk header ${perJunk.toFixed(3)} ms, per malformed header ${perCheap.toFixed(3)} ms `

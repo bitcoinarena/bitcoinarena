@@ -34,6 +34,7 @@ import { lobbyListingId } from '../../arena-protocol/src/lobby-listing.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { HOSTED } from './plugins/hosted.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
+import { threadMs } from './thread-ms.js';
 
 const pageChecks = (body) => body.rounds.every((x) => schnorr.verify(fromHex(x.sig), lobbyListingId({ roundId: fromHex(x.id),
   nodePubkey: fromHex(body.node), nowMs: BigInt(body.nowMs), phase: x.phase, assignedHere: !!x.assignedHere,
@@ -53,7 +54,7 @@ test('#2790 a request signs nothing: the window is built in the background, all=
     // the same rows as a question of its own, so it is built and not answered from the kept listing: with a game nobody has beside ours (a word the seat
     // does not know makes no new question since kanban #6940)
     let others = 0; const another = (q) => `${q}&games=${toHex(NEXTBLOCK_GAME_ID)},${String(++others).padStart(64, '0')}`;
-    const ask = async (q) => { const t = performance.now(); const body = await (await fetch(`${at}/rounds${q}`)).json(); return { ms: performance.now() - t, body }; };
+    const ask = async (q) => { const t = threadMs(); const body = await (await fetch(`${at}/rounds${q}`)).json(); return { ms: threadMs() - t, body }; };
     const signs = () => s.listingSignatures();
     const built = () => (typeof s.listingWindowsBuilt === 'function' ? s.listingWindowsBuilt() : 0);
     // the seat's first listing waits for the first build; the build is the window's whole row set

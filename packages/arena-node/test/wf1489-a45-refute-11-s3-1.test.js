@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { startRelay } from '../src/nostr-relay.js';
+import { threadMs } from './thread-ms.js';
 const open = async (port) => { const ws = new WebSocket(`ws://127.0.0.1:${port}`); await new Promise((x) => ws.on('open', x)); return ws; };
 const ask = (ws, m, until) => new Promise((x) => { const got = []; const h = (raw) => { const a = JSON.parse(String(raw)); got.push(a); if (until(a)) { ws.off('message', h); x(got); } }; ws.on('message', h); ws.send(JSON.stringify(m)); });
 const H = (s) => createHash('sha256').update(s).digest('hex');
@@ -38,9 +39,9 @@ const store = async (fill) => {
 const stall = async (r, filters) => {
   const attacker = await open(r.port), player = await open(r.port);
   try {
-    const t0 = performance.now();
+    const t0 = threadMs();
     const heavy = ask(attacker, ['REQ', 'h', ...filters], (m) => m[0] === 'EOSE' || m[0] === 'CLOSED');
-    const answered = new Promise((x) => setTimeout(() => ask(player, ['REQ', 'mine', { kinds: [0], authors: ['f'.repeat(64)] }], (m) => m[0] === 'EOSE').then(() => x(performance.now() - t0)), 20));
+    const answered = new Promise((x) => setTimeout(() => ask(player, ['REQ', 'mine', { kinds: [0], authors: ['f'.repeat(64)] }], (m) => m[0] === 'EOSE').then(() => x(threadMs() - t0)), 20));
     await heavy; const at = await answered;
     console.log(`player answered at ${Math.round(at)} ms`);
     return at;

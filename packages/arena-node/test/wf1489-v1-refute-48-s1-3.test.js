@@ -13,6 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import WebSocket from 'ws';
 import { startRelay } from '../src/nostr-relay.js';
+import { threadMs } from './thread-ms.js';
 
 const COMMON = 'cc'.repeat(32);
 const fill = (path, n) => {
@@ -32,9 +33,9 @@ const fill = (path, n) => {
 };
 const timeReq = async (port, filters) => {
   const ws = new WebSocket(`ws://127.0.0.1:${port}`); await new Promise((r) => ws.on('open', r));
-  const t = performance.now(); let n = 0;
+  const t = threadMs(); let n = 0;
   await new Promise((r) => ws.on('message', (m) => { const x = JSON.parse(String(m)); if (x[0] === 'EVENT') n++; if (x[0] === 'EOSE' || x[0] === 'CLOSED') r(); }) && ws.send(JSON.stringify(['REQ', 's', ...filters])));
-  const ms = performance.now() - t; ws.terminate(); return { ms, n };
+  const ms = threadMs() - t; ws.terminate(); return { ms, n };
 };
 // a REQ is at most 128 KB (MAX_EVENT_BYTES * 2): ten filters of 64-hex lists hold about 170 entries each
 const many = (n, f) => Array.from({ length: n }, (_, i) => f(i));

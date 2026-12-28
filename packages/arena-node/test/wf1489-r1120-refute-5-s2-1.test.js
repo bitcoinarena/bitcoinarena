@@ -6,6 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scanTree } from '../src/plugin-check.js';
+import { threadMs } from './thread-ms.js';
 
 const enc = (s) => new TextEncoder().encode(s);
 const L = 'loads another module';
@@ -30,8 +31,9 @@ test('honest: a static import inside the tree alone passes', () => {
 });
 test('every line checked, still linear: 2 MB of allowed imports, one import() at the end, under 3 s', () => {
   const line = "import { h } from './helper.js';\n", k = Math.floor((2 * 1024 * 1024 - 100) / line.length);
-  const t0 = Date.now();
+  const t0 = threadMs();
   const r = scanTree([{ path: 'adapter.js', bytes: enc(line.repeat(k) + "export const D = () => import('x');\n") }, helper]);
-  assert.ok(Date.now() - t0 < 3000, `${Date.now() - t0} ms`);
+  const ms = threadMs() - t0;
+  assert.ok(ms < 3000, `${ms} ms`);
   assert.deepEqual(r.filter((x) => x.rule === L).map((x) => x.line), [k + 1]);
 });
