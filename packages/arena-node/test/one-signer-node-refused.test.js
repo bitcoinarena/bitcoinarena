@@ -227,8 +227,8 @@ test('one signer node refused (1): B is up and refuses the on-time first mark - 
     // hold - in the full suite a close can take longer than a fixed sleep. The
     // assertions below (HOLDING, "no quorum yet", nothing decided) are what show
     // the read came inside the result window.
-    await until(async () => (await Promise.all([w.a, w.b].map(async (d) => ((await (await fetch(
-      `http://127.0.0.1:${d.port}/closing?round=${toHex(w.rid)}`)).json()).some((s) => s.entry === toHex(run.eid)))))).every(Boolean), 10000);
+    assert.ok(await until(async () => (await Promise.all([w.a, w.b].map(async (d) => ((await (await fetch(
+      `http://127.0.0.1:${d.port}/closing?round=${toHex(w.rid)}`)).json()).some((s) => s.entry === toHex(run.eid)))))).every(Boolean), 60000), 'both closes are recorded');
     const inWindow = { a: await at(w.a, w, run), b: await at(w.b, w, run) };
     skipTo(Number(roundEndMs(w.c)) + 605000 + 100);                        // past the result window (WINDOW-10-SPEC)
     await until(() => w.a.round.noQuorum(run.eid) && w.b.round.noQuorum(run.eid));
