@@ -10,6 +10,7 @@ import { entryChoice, buildChosenEntry } from '../src/entry-before-lock.js';
 import { entryFor, fillEntry, playerFor, roundPays, roundLocks } from '../src/join.js';
 import { encodeEntryContract, decodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { namedClaims } from '../../arena-protocol/src/arena-lock.js';
+import * as H from '../src/head-to-head.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { pageFunction } from './page-script.js';
 
@@ -102,6 +103,7 @@ async function join(way, { round = null, claimKey = F.claimKey, kept = null, cho
   };
   const C = {
     toHex, fromHex, roundPays, roundLocks, namedClaims, entryChoice, buildChosenEntry, fillEntry, entryFor,
+    hiddenMove: H.hiddenMove, moveCommitment: H.moveCommitment,
     savedLock: () => kept, keptLockUse: (k) => (k ? { use: 'reuse', kept: k } : { use: 'new' }), joinFundingPlan: () => ({ coveredBy: 'merge', mergeFirst: ['ab'], askEarly: false }),
     checkedCensusFor: () => [], ledgerFederations: () => ['cd'.repeat(32)], federationStatus: async ({ federationIdHex: f }) => (f.startsWith('cd') ? { status: 'DRAINING', successorId: toHex(F.roundOf(w.game).federationId), invite: 'x' } : { status: 'ok' }),
     migratePlayerWallet: async () => { moved.push('succession'); return { moved: 0n, state: 'moved' }; }, playerWallet: async () => wallet, locksForRound: async () => ({}), oneRoundNeedMsat: () => 1n, encodeRoundContract: () => new Uint8Array(1),
