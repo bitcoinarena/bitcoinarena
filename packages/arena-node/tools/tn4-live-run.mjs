@@ -51,7 +51,7 @@ import { settlementOf, forfeitOf, isArenaLock } from '../../arena-client/src/pag
 import { GATE_X } from '../../nextblock/src/rules/gate.js';
 import { netStakeMsat } from '../../arena-protocol/src/payout.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
-import { entrySplit, lockEntry } from './entry-locks.mjs';
+import { claimKeyRefFor, entrySplit, lockEntry } from './entry-locks.mjs';
 import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { worldIsShared } from '../../arena-protocol/src/seed.js';
@@ -324,7 +324,7 @@ try {
     // A SHARED-WORLD ROUND'S ENTRY NAMES NO WORLD SECRET, as the page's join writes it (join.js; found by the regtest run of
     //: every seat refused a random one, "an entry names no world secret (32 zero bytes)")
     worldSecret: worldIsShared(c, sharedWorldOf(c.gameId)) ? new Uint8Array(32) : rand(32), vssSharesRef: handoutId(dealt.handout), stakePoint: dealt.handout.commitments[0],
-    ...locks.entryFields, claimKeyAttestationRef: att.ref,
+    ...locks.entryFields, claimKeyAttestationRef: claimKeyRefFor(c, att.ref),
     // THE OPERATOR THIS PLAYER DECLARES (§5A.13): OPERATOR_ID=<64 hex> - a committee node advertising the same operator
     // is conflicted in this round: it neither signs nor earns
     ...(/^[0-9a-f]{64}$/.test(env.OPERATOR_ID || '') ? { operatorId: fromHex(env.OPERATOR_ID) } : {}),

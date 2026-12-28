@@ -10,6 +10,9 @@ import * as K from '../src/kept-move.js';
 import * as H from '../src/handoff.js';
 import { forgetRounds } from '../src/join.js';
 import { rpsTable } from './rps-table-6083.js';
+import { fastClock } from './fast-clock.js';
+
+fastClock();
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const until = async (f, ms) => { const t0 = Date.now(); while (!f() && Date.now() - t0 < ms) await wait(50); };
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -67,7 +70,8 @@ test('#6083 staked, back to the lobby, another game that takes the whole tab, ba
 const b33 = new Uint8Array(33).fill(2), FIELDS = { paymentImage: { kind: 'point', bytes: b33 }, amountMsat: 100000n, claimPk: b33, refundPk: b33, expiration: 1000 };
 const lock = (over = {}) => { const k = { kept: { state: 'accepted', entry: null, committedTo: null, lock: { fields: FIELDS, feeLock: { fields: FIELDS } }, ...over }, claimFor: null, done: 0, committed: () => { k.done += 1; } }; return k; };
 test('#6083 reloaded after the entry went out and before a seat had its lock: the kept lock is handed on, for that entry, until the seats hold it', async () => {
-  forgetRounds(); const t = await rpsTable({ closeInMs: 5000 }), local = shelf(), tab = shelf(), k = lock({ entry: t.mine }); H.handoffPendingKeep(tab, t.handoff, { threshold: 5 }); H.handoffRemember(local, record(t, { entry: t.mine })); const at = Date.now(); t.accepted = () => Date.now() > at + 1500;
+  forgetRounds(); const t = await rpsTable({ closeInMs: 5000 }), local = shelf(), tab = shelf(), k = lock({ entry: t.mine }); H.handoffPendingKeep(tab, t.handoff, { threshold: 5 }); H.handoffRemember(local, record(t, { entry: t.mine })); const at = Date.now();
+  t.accepted = () => Date.now() > at + 1500 || t.locks.length >= 60;   // posts without a pause leave the test's clock standing: they end at the number that is too many
   page(t, { local, tab, kept: k }).window.start(); await until(() => k.done, 4800); assert.equal(k.done, 1, 'noted as committed once');
   assert.ok(t.locks.every((x) => x.entry === t.mine) && new Set(t.locks.filter((x) => x.door === '/lock').map((x) => x.seat)).size === 7 && t.locks.some((x) => x.door === '/fee-lock')); assert.ok(t.locks.length < 60, `${t.locks.length} posts`); t.close();
 });

@@ -386,7 +386,7 @@ async function placeOrder(c, rid, rung, orderIndex, signers, closeMs, marginMs =
   const session = ed25519.utils.randomSecretKey();
   // the entry as tn4-rps-paid.mjs builds a paid one, with the order's pick, limit price (until the market closes) and the bot mark - and on a
   // round of protocol 40 or later its entry proof (market-order.mjs orderEntry, kanban #3898/#3824)
-  const { entry, headers: proofHeaders } = orderEntry({ rid, player, session, preimage: p, rung, split, handout: dealt.handout, entryFields: locks.entryFields, claimKeyRef: att.ref });
+  const { entry, headers: proofHeaders } = orderEntry({ rid, c, player, session, preimage: p, rung, split, handout: dealt.handout, entryFields: locks.entryFields, claimKeyRef: att.ref });
   const eid = entryId(entry);
   // MARKED BOT IN THE EXPLORER AS IT GOES OUT (kanban #2035): by the admin code, so the real-player count stays true
   // NOT A DEVNET'S (kanban #3898): a regtest round's entries are not the live explorer's, and nothing of a devnet is written there

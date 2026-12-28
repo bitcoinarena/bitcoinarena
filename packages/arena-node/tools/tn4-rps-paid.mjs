@@ -49,7 +49,7 @@ import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { settlementOf, forfeitOf, isArenaLock } from '../../arena-client/src/page-lock.js';
 import { netStakeMsat } from '../../arena-protocol/src/payout.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
-import { entrySplit, lockEntry } from './entry-locks.mjs';
+import { claimKeyRefFor, entrySplit, lockEntry } from './entry-locks.mjs';
 import { pickSeatedTableRound } from './seated-table-pick.mjs';
 import { addressBook } from './signer-addresses.mjs';
 import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
@@ -199,7 +199,7 @@ async function paidEntry(c, rid, roundHex, move, who, hosted = null) {
       // A SHARED-WORLD ROUND'S ENTRY NAMES NO WORLD SECRET, as the page's join writes it (join.js; found by the regtest run of
       //: every seat refused a random one, "an entry names no world secret (32 zero bytes)")
       worldSecret: worldIsShared(c, sharedWorldOf(c.gameId)) ? new Uint8Array(32) : rand(32), vssSharesRef: handoutId(dealt.handout), stakePoint: dealt.handout.commitments[0],
-      ...locks.entryFields, claimKeyAttestationRef: att.ref };
+      ...locks.entryFields, claimKeyAttestationRef: claimKeyRefFor(c, att.ref) };
     // THE HIDDEN MOVE (head-to-head.js): the entry commits to it; the move and salt are revealed after the entry close
     const hidden = hiddenMove(move, rand);
     // A MARKET'S PLAIN PICK (MARKET=1): the outcome index, shown by the page and not hidden - the hosted client's, or `move`

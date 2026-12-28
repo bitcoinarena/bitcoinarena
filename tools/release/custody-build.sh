@@ -72,7 +72,9 @@ else ARENA_COMMIT="none (not a git checkout)"; ARENA_CLEAN=unknown; fi
 { echo "fork $FORK_HASH"; echo "stake-lock-features ${STAKE_LOCK_FEATURES:-none}"; echo "arena $ARENA_COMMIT clean=$ARENA_CLEAN"
   echo "rustc $(rustc --version)"; echo "zig $(zig version 2>/dev/null || echo none)"; } > "$OUT/BUILT-FROM.custody"
 cd "$OUT"; shopt -s nullglob; built=(gatewayd-* fedimintd-* fedimint-cli-* fedimint-dbtool-* arena-stake-lock-*)
-shasum -a 256 -- "${built[@]}" > SHA256SUMS.custody; cat SHA256SUMS.custody BUILT-FROM.custody
+# kanban #7732: shasum is part of Perl and not on every Linux's path; sha256sum writes the same lines
+if command -v shasum >/dev/null; then shasum -a 256 -- "${built[@]}"; else sha256sum -- "${built[@]}"; fi > SHA256SUMS.custody
+cat SHA256SUMS.custody BUILT-FROM.custody
 # the release asset names (kanban #5040): <bin>-<os>-<arch>-<16 hex of its SHA-256>[.exe], uploaded beside the others, never with --clobber
 while read -r h f; do b="${f%.exe}"; e="${f#"$b"}"; echo "upload $f as $b-${h:0:16}$e"; done < SHA256SUMS.custody
 say done

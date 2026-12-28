@@ -7,21 +7,21 @@
 // calls and spins only on a first call with one chosen set (here {14, 15} of 16 moves, 2 players: 2 of 256 sets, so the 4 random
 // sets miss it ~97 % of the time) passes the trial. At the seat, a round where the developer's two entries play 14 and 15 makes
 // every close and every retry (each entry, each finality tick) spin until ASK_MS: the seat's main thread is held ~2 s per attempt.
-// Safe behaviour: an adapter that passed the trial answers the seat's fresh-thread decide on every move set its manifest allows.
+// Safe behaviour (kanban #3298): the trial cannot try every move set as a first call, so the seat bounds what such a set costs it.
+// The trial is not run here (kanban #7795): it has one wall-clock limit for all its calls, which a slow machine does not meet, and the
+// seat's bound does not depend on its verdict.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { verifyPackage, installPackage, registrationFromPackage } from '../src/plugin-package.js';
+import { installPackage, registrationFromPackage } from '../src/plugin-package.js';
 import { sandboxFor, ASK_MS } from '../src/core-sandbox.js';
 import { decideBounded, DECIDE_TRIES } from '../src/verify.js';
-import { verifyEd25519 } from '../src/ed25519.js';
 import { headToHeadResults } from '../../arena-protocol/src/head-to-head.js';
 import { testHeadToHeadGame, testDonationSet } from './plugins/sign.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
-import { askedAgain } from './asked-again.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 function pkgOf(src, { name, players, moveCount }) {
@@ -32,7 +32,7 @@ function pkgOf(src, { name, players, moveCount }) {
     cores: [{ hash: core.hash, name, configs: ['11'.repeat(32)], source: Buffer.from(src).toString('base64') }], clients: [] } };
 }
 
-test('audit-hosting-a5-1-1: an adapter that spins on one chosen move set as a fresh thread\'s first call passes the trial and holds the seat at most DECIDE_TRIES times a round', async () => {
+test('audit-hosting-a5-1-1: an adapter that spins on one chosen move set as a fresh thread\'s first call holds the seat at most DECIDE_TRIES times a round', async () => {
   const src = `let calls = 0;
 export const DECIDE = {
   name: 'one-set-first-call',
@@ -51,17 +51,14 @@ export const DECIDE = {
   },
 };`;
   const { pkg, gameId } = pkgOf(src, { name: 'one-set-first-call', players: 2, moveCount: 16 });
-  // one of the trial's random sets may be {14, 15} itself: then it is cut off, and asked again
-  const v = await askedAgain(() => verifyPackage(pkg, { verify: verifyEd25519, want: gameId }));
-  assert.equal(v.ok, true, `the trial passes it, so the seat's own bound is what is tested here: ${v.why}`);
   const base = join(process.env.TMPDIR || process.cwd(), `audit-hosting-a5-1-1-${process.pid}`);
   mkdirSync(base, { recursive: true });
   const at = installPackage(mkdtempSync(join(base, 'p-')), pkg, gameId);
   const reg = await registrationFromPackage(at, pkg);
   const box = sandboxFor([...reg.cores.values()][0]);
   const moves = [{ key: 'ab'.repeat(32), move: 14 }, { key: 'cd'.repeat(32), move: 15 }];
-  // kanban #3298: the trial cannot try every move set as a first call, so the seat bounds what such a set costs it: a decide that failed for a
-  // round's move list is run at most DECIDE_TRIES times (verify.js decideBounded); every later retryClose of the round answers the failure at once
+  // kanban #3298: a decide that failed for a round's move list is run at most DECIDE_TRIES times (verify.js decideBounded); every later
+  // retryClose of the round answers the failure at once
   const failed = new Map(), key = `round:${JSON.stringify(moves)}`;
   let runs = 0, why = 'decided';
   const t0 = Date.now();

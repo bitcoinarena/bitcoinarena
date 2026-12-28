@@ -73,9 +73,10 @@ export async function nwcAsk({ wallet, relay, secret }, pool, method, params = {
 }
 
 /** The wallet's NIP-47 calls. `kept.invoice` gets the 1 sat invoice the wallet made, so a payment to us can be paid back (kanban #2950). */
-export async function checkNwc(link, { pay = null, kept = {}, requireReturnInvoice = false, ms = 20000 } = {}) {
+export async function checkNwc(link, { pay = null, kept = {}, requireReturnInvoice = false, ms = 20000, asked = () => {} } = {}) {
   const c = parseNwc(link), pool = new SimplePool(), checks = {};
   const one = async (name, method, params, ok) => { try { const r = await nwcAsk(c, pool, method, params, ms); checks[name] = ok(r) ? 'ok' : 'odd answer'; } catch (e) { checks[name] = String(e?.message ?? e).slice(0, 120); } };
+  asked();
   await one('get_info', 'get_info', {}, (r) => !!r);
   await one('get_balance', 'get_balance', {}, (r) => Number.isFinite(Number(r.balance)));
   await one('make_invoice', 'make_invoice', { amount: 1000, description: 'Bitcoin Arena compatibility check' }, (r) => { kept.invoice = String(r.invoice); return /^ln/.test(kept.invoice); });
@@ -85,13 +86,14 @@ export async function checkNwc(link, { pay = null, kept = {}, requireReturnInvoi
   return checks;
 }
 
-export async function checkSigner(link, { ms = 60000, expectedPubkey = null } = {}) {
+export async function checkSigner(link, { ms = 60000, expectedPubkey = null, asked = () => {} } = {}) {
   const bp = await parseBunkerInput(link);
   if (!bp) throw new Error('that is not a bunker:// link');
   const pool = new SimplePool(), checks = {};
   const signer = BunkerSigner.fromBunker(generateSecretKey(), bp, { pool });
   const step = async (name, run) => { try { checks[name] = (await timed(run(), ms, name)) ? 'ok' : 'odd answer'; } catch (e) { checks[name] = String(e?.message ?? e).slice(0, 120); } };
   let me = null;
+  asked();
   await step('connect', async () => { await signer.connect(); return true; });
   await step('get_public_key', async () => { me = await signer.getPublicKey(); return /^[0-9a-f]{64}$/.test(me) && (!expectedPubkey || me === expectedPubkey); });
   const signs = (kind, tags, content) => async () => {

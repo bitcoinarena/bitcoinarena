@@ -8,10 +8,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { publishIssues } from '../tools/compat-publish.mjs';
 import { publish, start } from '../tools/compat-results.mjs';
+import { run } from '../tools/compat-run.mjs';
 
 test('triage creates one issue per product and updates it only for a changed failure', async () => {
   const issues = [], updates = [];
-  const report = { date: '2026-11-17', works: [], skipped: [], reminders: [], failed: [{ name: 'Wallet', kind: 'NWC wallet', version: '1', failing: { get_info: 'timeout' } }] };
+  const report = { date: '2026-11-17', works: [], skipped: [], reminders: [], ours: [{ name: 'Other', kind: 'NWC wallet', why: 'open login' }], failed: [{ name: 'Wallet', kind: 'NWC wallet', version: '1', failing: { get_info: 'timeout' } }] };
   const api = { list: async () => issues, create: async (row) => issues.push({ ...row, number: 1 }), update: async (n, body) => { updates.push(n); issues[0].body = body; } };
   await publishIssues(report, api);
   await publishIssues(report, api);
@@ -22,6 +23,7 @@ test('triage creates one issue per product and updates it only for a changed fai
   await publishIssues(report, api);
   assert.deepEqual(updates, [1]);
   assert.match(issues[0].body, /report suspected product bugs to the team/);
+  assert.doesNotMatch(issues[0].body, /Other/, 'what failed on our side stays out of a product\'s issue');
 });
 
 const FILE = 'src/website/www/compatibility/results.json';
@@ -44,9 +46,10 @@ function repository() {
   let n = 0;
   const clone = (...args) => { const name = `c${++n}`; git('.', 'clone', '-q', ...args, `file://${join(top, 'remote.git')}`, name); return name; };
   return {
-    hook,
+    hook, write,
     /** A night: the start step, then the rows the run leaves (none: it changed nothing). */
-    night(...rows) { const job = clone('--depth=1'); start(join(top, job)); if (rows.length) write(job, text(...rows)); return job; },
+    night(...rows) { const job = clone('--depth=1'); start(join(top, job)); if (rows.length) write(job, text(...rows)); this.report(job); return job; },
+    report(job, report = { ours: [] }) { write(job, JSON.stringify(report), 'compat-report/report.json'); },
     publish: (job) => publish(join(top, job), { check: () => {}, wait: 0 }),
     /** Somebody else's commit on the results branch. */
     hand(...rows) { const job = clone('-b', 'compatibility-results'); write(job, text(...rows)); commit(job); git(job, 'push', '-q', 'origin', 'HEAD'); },
@@ -89,4 +92,19 @@ test('nightly results: nothing is published over a product changed meanwhile, no
   await assert.rejects(repo.publish(repo.night(row('A', '4'))), /B: missing/);
   await assert.rejects(repo.publish(repo.night(row('A', '3'), row('B', '1'), row('B', '2'))), /two rows/);
   assert.equal(repo.tip(), tip);
+});
+
+test('nightly results: a product that failed on our side turns publishing red, after the other product\'s row is stored', async () => {
+  const repo = repository();
+  await repo.publish(repo.night());
+  const job = repo.night();
+  const got = await run({
+    products: ['A', 'B'].map((name) => ({ name, kind: 'NWC wallet', check: 'nwc', secret: `COMPAT_${name}`, version: '2' })),
+    results: JSON.parse(repo.checkedOut(job)), secrets: { COMPAT_A: 'pairing-A', COMPAT_B: 'pairing-B' }, versionOf: async () => '2',
+    checkers: { nwc: async (secret, { asked }) => { if (secret === 'pairing-B') throw new Error('open login: no button'); asked(); return { get_info: 'ok' }; } },
+  });
+  repo.write(job, text(...got.results));
+  repo.report(job, got.report);
+  await assert.rejects(repo.publish(job), /Our check failed.*B \(run: open login: no button\)/);
+  assert.deepEqual(repo.published(), ['A 2', 'B 1']);
 });

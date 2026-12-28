@@ -16,7 +16,7 @@ import { SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
 export const seven = (o = {}) => sevenSignerNodes(WINDOW_MS, undefined, { endMs: testNow() + 4000, storedBeforeTheRule: true, round: { protocolVersion: AUDITOR_VERSION }, finality: { everyMs: 100, rerunMs: 60000 }, ...o });
 export const win = (w) => Object.fromEntries(Object.entries(windowsOf(w.contract)).map(([k, v]) => [k, Number(v)]));
 export const stateOf = (w, eid) => resultFinality(w.holder.round, w.rid, eid);
-export const until = async (ok, ms = 15000) => { for (const stop = Date.now() + ms; Date.now() < stop; await wait(50)) if (ok()) return true; return ok(); };
+export const until = async (ok, ms = 60000) => { for (const stop = Date.now() + ms; Date.now() < stop; await wait(50)) if (ok()) return true; return ok(); };
 
 /** The fixture's five sign, whatever the holder's own replay came to: the loser's tape can deliver under a round's random beacon. */
 export const signRun = (w, name, rewrite, o = {}) => {

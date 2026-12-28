@@ -69,8 +69,12 @@ test('#7539 a row signed while the answer without it is still being built is in 
     assert.ok(w.s.listingSignatures() > n && short.rounds.length >= 4, `the case did not come about: ${w.s.listingSignatures() - n} signed while an answer of ${short.rounds.length} rows was built`);
     w.s.round.lobbyNames = names;
     await delay(1500);
-    const next = await w.same(SOON), all = await w.ask(SOON);
+    let next = await w.same(SOON);
+    const all = await w.ask(SOON);
     assert.ok(short.rounds.length < all.rounds.length, 'the first answer lacked nothing');
+    // a seat that needs over 800 ms to build the answer again hands out the kept one meanwhile and builds behind it, so ask until that is
+    // done. Far below the 45 s for which an answer marked as current stands (the fault here)
+    for (const stop = Date.now() + 10000; next.rounds.length < all.rounds.length && Date.now() < stop;) { await delay(200); next = await w.same(SOON); }
     assert.equal(next.rounds.length, all.rounds.length, `the short answer was given again: ${next.rounds.length} of ${all.rounds.length} rows`);
   } finally { await w.close(); }
 });
