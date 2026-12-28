@@ -18,7 +18,7 @@ An earlier Up or Down list (since game version 31) with measured green/red state
 fix branch of #5949 (`docs/updown-regression-checks.md`, PR #548). Its lines are folded in here; its
 checks that exist only on that branch are marked MISSING on this line until the branch is merged.
 
-Faults: 88. With a check: 49. MISSING: 39.
+Faults: 88. With a check: 52. MISSING: 36.
 
 | Card | What the player saw | Cause | Fixed in | Check |
 |---|---|---|---|---|
