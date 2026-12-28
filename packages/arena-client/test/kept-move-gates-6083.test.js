@@ -266,7 +266,7 @@ test('#6083 offline from the start until long after the close: the move is given
 
 test('#7816 a table is closed for good only by more than half of the seats, never by one seat\'s word', async () => {
   for (const word of [{ certificate: 'aa' }, { void: true }]) {
-    for (const [seats, saying, over] of [[7, 1, false], [7, 3, false], [7, 4, true], [6, 3, false], [6, 4, true]]) {   // half of an even table is not more than half
+    for (const [seats, saying, over] of [[7, 1, false], [7, 3, false], [7, 4, true], [6, 3, false], [6, 4, true], [5, 3, true]]) {   // half of an even table is not more than half
       const fetcher = async (url) => res(200, NODES.findIndex((n) => url.startsWith(`${n}/`)) < saying ? word : { required: true });
       assert.equal(await keptMoveOver({ round: RID, nodes: NODES.slice(0, seats), fetcher }), over, `${saying} of ${seats} say ${JSON.stringify(word)}`);
     }
