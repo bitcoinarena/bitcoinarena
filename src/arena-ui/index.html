@@ -6226,7 +6226,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const p = await framedOr(ARENACLIENT.playerFor(roundWithId, { seed, curve: window.ARENA_CURVE, order: Number(((l.press || {}).own || {}).orderIndex) || 0 }));
         if (tagOf(p) === l.player16) { player = p; keptLock = l; break; }   // one of another wallet of this browser is not this player's
       }
-      let back = keptLock && keptLock.press;
+      // a run's kept bytes name the tick it joins at, and past that no seat takes them as new: unless one has them, the run goes in at the tick of now, with the same lock
+      let tooLate = false;
+      const goesOnWith = (p) => { tooLate = !!p && ARENACLIENT.runTooLate(p, named.round, Date.now() + (window.ARENA_SEAT_AHEAD_MS || 0)); return tooLate ? { ...p, sent: false } : p; };
+      let back = goesOnWith(keptLock && keptLock.press);
       if (back) press = named.press = ARENACLIENT.pressBack(press, back);
       if (beside && !back) return;
       if (keptLock && !back && !(await isRunRound(named))) {
@@ -6399,7 +6402,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const first = (ARENACLIENT.openLocks(vault(), named.roundIdHex).find((l) => l.player16 === tagOf(player)) || {}).press;
         if (first && first.sent && !first.over) {
           if (first.choice !== joinAs.choice) { keptSeen.delete(named.roundIdHex + tagOf(player)); refuseEntry('your first choice for this round is on its way with your stake, and one stake carries one choice. It is sent again now'); return; }
-          back = first; ({ joinAs, built } = ARENACLIENT.pressFromKept(back, roundWithId));
+          back = goesOnWith(first); ({ joinAs, built } = ARENACLIENT.pressFromKept(back, roundWithId));
         }
       }
       // THE LAST MOMENT THIS ENTRY CAN GO IN: a run played at a node joins at a tick of the round, every other entry by the close
@@ -6679,7 +6682,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       };
       // AND UNTIL THE ROUND CLOSES A RUN ALREADY STARTED IS RESUMED (2026-10-03, "That run must not be lost")
       const closeMsOf = () => { try { return Number(ARENACLIENT.roundEndMs(named.round)); } catch { return NaN; } };
-      const keptUseOf = (kept) => ARENACLIENT.keptLockUse(kept, { entry: back && back.sent ? ARENACLIENT.decodeEntryContract(ARENACLIENT.fromHex(back.entry)) : keptSentEntry(named.roundIdHex),
+      const keptUseOf = (kept) => ARENACLIENT.keptLockUse(kept, { entry: back && back.sent ? ARENACLIENT.decodeEntryContract(ARENACLIENT.fromHex(back.entry)) : tooLate ? null : keptSentEntry(named.roundIdHex),
         beforeStart: Date.now() < Number(named.round.startTimeMs), beforeClose: Date.now() < closeMsOf() });
       // handout run while the player pays; the lock waits for both. A lock kept from before a reload asks no deposit.
       const depositEl = document.getElementById('arena-deposit');
@@ -6705,10 +6708,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // good in a new tab; the round's seats are asked, and when every one answered and none names the lock under that entry, the entry is let go of
         if (keptEarly && !keptEarly.committedTo && keptUseOf(keptEarly).use === 'staked' && ARENACLIENT.releaseUntakenEntry) {
           try {
+            const askedAt = Date.now() + (window.ARENA_SEAT_AHEAD_MS || 0);   // a run too late by now can reach no seat after its answer
             const locksNow = await ARENACLIENT.findLock({ roundId: ARENACLIENT.fromHex(named.roundIdHex), playerPubkey: player.pubkey, nodes: named.nodes });
             // AND WHETHER A SEAT HOLDS THE ENTRY ITSELF (kanban #1839): "no lock listed" is not "no entry took it"; without the entry's answer the lock is kept
             const entriesNow = ARENACLIENT.entryHeldAt ? await ARENACLIENT.entryHeldAt({ entryId: String(keptEarly.entry), nodes: named.nodes }) : null;
-            if (ARENACLIENT.releaseUntakenEntry(vault(), { roundId: ARENACLIENT.fromHex(named.roundIdHex), playerPubkey: player.pubkey, locks: locksNow, entries: entriesNow })) {
+            if (ARENACLIENT.releaseUntakenEntry(vault(), { roundId: ARENACLIENT.fromHex(named.roundIdHex), playerPubkey: player.pubkey, locks: locksNow, entries: entriesNow, round: named.round, nowMs: askedAt })) {
               keptEarly = ARENACLIENT.savedLock(vault(), { roundId: ARENACLIENT.fromHex(named.roundIdHex), playerPubkey: player.pubkey });
               console.log('[arena] #1254 the stake lock was named in an entry no seat took (' + locksNow.answered + ' of ' + locksNow.asked + ' seats answered): it is used again');
             }
@@ -7024,6 +7028,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // run is the seats' and the collect runs from the kept record. Nothing went wrong, so nothing red is said: the plain lobby, as a dropped join.
         if (use.use === 'staked') {
           console.log('[arena] join: ' + use.why);
+          if (tooLate) { refuseStaked('The moment your run was to begin is past, and a node may have your entry'); return; }   // kanban #7814: not every node said that it has none
           if (!beside && !use.kept.committedTo) keptSeen.delete(named.roundIdHex + tagOf(player));   // named by another tab meanwhile (kanban #7814): its kept bytes go out again once this join has ended
           if (thisJoin) Object.assign(thisJoin, { state: 'refused', why: '', stage: '', held: false, cancelled: true });
           // and the round leaves the address, or the next PLAY joins this one again
@@ -7336,7 +7341,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // the session key the same way (blwp.jslib sessionKeyFor), so the entry the nodes are sent is byte for byte the first.
       const entrySlot = 'arena.entry.' + named.roundIdHex;
       const keptEntry = (() => {
-        if (!stakeLock || (back && back.sent)) return null;   // kanban #7814: the lock's own record holds the very bytes
+        if (!stakeLock || tooLate || (back && back.sent)) return null;   // kanban #7814: the lock's own record holds the very bytes
         try {
           const back = (k, v) => (v && typeof v === 'object' && typeof v.u8 === 'string' ? ARENACLIENT.fromHex(v.u8)
             : v && typeof v === 'object' && typeof v.big === 'string' ? BigInt(v.big) : v);
@@ -8928,6 +8933,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // own join tick - the hand-over's lead from now, after the player's last run. Read from the round's seats (GET /day-board); the seats check it again.
       // The session key is the wallet's for that entry index (ruling 12096 (2): "the attempt index of a day round").
       let entryIndex = 0, signPlayer = null, dayPlan = null, planAhead = false;
+      // THE BYTES KEPT WITH THE LOCK NAME THEIR ATTEMPT AND JOIN TICK (kanban #7814): they go out as they are, and nothing is planned again
+      const named = !!(entry0.sessionPubkey && entry0.sessionPubkey.some((x) => x)), namedDay = named && Number.isInteger(entry0.attempt);
       // the places taken are asked beside the day's board, not after it (kanban #5986, measured 12-22: 0.75 s of an Orange Pill Run tap)
       const placesAsked = ARENACLIENT.slotsAhead ? ARENACLIENT.slotsAhead({ contract: round, nodes, seats: committeeP.then((drawn) => {
         const all = ARENACLIENT.roundSeatsOf && window.ARENA_HOSTERS_OF ? ARENACLIENT.roundSeatsOf(window.ARENA_HOSTERS_OF({ roundIdHex, committee: drawn }), [drawn.map((c) => c.node)]) : null; return all && all[0]; }) }) : null;
@@ -8938,8 +8945,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // FIRST MAJORITY WINS (kanban #5121): every seat is asked at once and the read ends once more than half of the round's seats answered with
         // the day's level (or all answered, or 10 s) - a slow seat no longer holds the entry
         const roundSeats = Number(round.gameVerifySlots) > 0 ? Number(round.gameVerifySlots) : nodes.length;
-        let plan = null; const kept = dayBoardsKept.get(roundIdHex); dayBoardsKept.delete(roundIdHex);   // for one entry: the next one's board shows this run
-        for (let read = !kept || !kept.got || Date.now() - kept.atMs > ARENACLIENT.DAY_BOARD_KEPT_MS ? 1 : 0; read <= 2; read++) {
+        let plan = namedDay ? { ok: true, attempt: entry0.attempt, joinTick: entry0.joinTick } : null; const kept = dayBoardsKept.get(roundIdHex); dayBoardsKept.delete(roundIdHex);   // for one entry: the next one's board shows this run
+        if (!namedDay) for (let read = !kept || !kept.got || Date.now() - kept.atMs > ARENACLIENT.DAY_BOARD_KEPT_MS ? 1 : 0; read <= 2; read++) {
           const got = read === 0 ? kept.got : await dayBoards(roundIdHex, round, nodes); planAhead = read === 0;
           console.log('[arena] #5121 day board: ' + got.boards.length + ' of ' + nodes.length + ' seats in ' + got.ms + ' ms' + (read > 1 ? ' (read again)' : '') + ': '
             + got.answered.map((x) => { let h = x.url; try { const u = new URL(x.url); h = u.host + u.pathname.replace(/\/day-board$/, ''); } catch (e) { /* as asked */ } return h + ' ' + x.ms + ' ms' + (x.level ? '' : ' (no level)'); }).join(', '));
@@ -8992,7 +8999,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const sameLock = !!(lockTx && sent && sent.lock === lockTx);
       // what the wallet frame kept of the entry it signed comes first (kanban #6149)
       // AN ENTRY NAMED ON ITS LOCK BEFORE THE PAGE WAS GONE HAS ITS KEY (kanban #7814): found in the wallet by its public half, in another tab too
-      const namedKey = lockTx && entry0.sessionPubkey && entry0.sessionPubkey.some((x) => x) ? ARENACLIENT.toHex(entry0.sessionPubkey) : null;
+      const namedKey = lockTx && named && (!dayPlan || namedDay) ? ARENACLIENT.toHex(entry0.sessionPubkey) : null;
       if (sameLock && !runKept) draw = sent.draw;
       if (namedKey && !runKept) { let d = 0; for (; d < 64; d++) { const k = await window.ARENA_HOSTED_SESSION_KEY(roundIdHex, entryIndex, d); if (k && k.pubHex === namedKey) break; }
         if (d === 64) throw new Error('this wallet does not make the session key of the entry your stake is named in'); draw = d; }
@@ -9002,7 +9009,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // THE JOIN TICK AS THE ENTRY GOES OUT (kanban #5539, play test 2026-12-18: "that entry joins at tick 2565970, and the round's clock is at
       // 2566536"): planned at the board read, the entry reached the seat ~40 s later (client, round, session key, consent) - past the 20 s lead and
       // the seat's slack. Taken again from the round's clock right before the post, and once more after a seat refused it for the clock.
-      const freshJoin = (e) => (dayPlan ? Object.assign({}, e, { joinTick: ARENACLIENT.freshJoinTick({ joinTick: dayPlan.joinTick, startMs: Number(round.startTimeMs) }) }) : e);
+      const freshJoin = (e) => (dayPlan && !namedDay ? Object.assign({}, e, { joinTick: ARENACLIENT.freshJoinTick({ joinTick: dayPlan.joinTick, startMs: Number(round.startTimeMs) }) }) : e);
       let entry = Object.assign({}, entry0, { roundId: ARENACLIENT.fromHex(roundIdHex), sessionPubkey });
       const sign = async (m) => new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, m));
       // THE ENTRY'S FIRST SEAT IS A SEATED ONE (kanban #5956, play test 2026-12-19 21:46Z, round 328a70e5: the first proven bond was a drawn seat
@@ -9050,7 +9057,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (paidEntry) keep(null);
         if (/^the node refused the entry/.test(String(e && e.message))) known('no');
         if (planAhead && ARENACLIENT.dayBoardStale(e && e.message)) return again(e.message);
-        if (!dayPlan || !ARENACLIENT.dayClockRefusal(e && e.message)) throw e;
+        if (!dayPlan || namedDay || !ARENACLIENT.dayClockRefusal(e && e.message)) throw e;
         console.log('[arena] #5539 day entry refused for the clock (join tick ' + entry.joinTick + '): taken again from the round\'s clock');
         entry = freshJoin(entry);
         await client.join(entry);

@@ -30,20 +30,21 @@ export const POSTS = new Map([['https://seat.example', Promise.resolve()]]), RID
 const pressOf = (c) => ({ asked: c.asked ? { ...c.asked, round: RID } : null, hiding: c.hiding ? { ...c.hiding, round: RID } : null, chosen: c.chosen ? { ...c.chosen, round: RID } : null });
 
 /**
- * One join. `on`: what happens elsewhere in the page while the join waits, by the wait's name (read, core, choice, seats, handout, last, items), called with the window.
+ * One join. `on`: what happens elsewhere in the page while the join waits, by the wait's name (read, core, choice, seats, handout, last, items, held), called with the window.
  * `read`: the join's own joinFromQuery, else a round of its own. `slow`: ms the wallet's opening and each question to the seats take.
  * `disk`: the browser's storage, which outlives a page (kanban #7814): the lock's real record is kept in it. `address`: the page is opened again by the round's own address, with no press.
- * `closed`: the page is gone after its lock ('lock'), before its entry is made for a lock kept from before ('press') or while its entry is posted ('post'). `manifest` false: the round's seats and its game cannot be read. `answers`: what the seats say to the entry.
+ * `link`: by a round link the player confirmed.
+ * `closed`: the page is gone after its lock ('lock'), before its entry is made for a lock kept from before ('press') or while its entry is posted ('post'). `manifest` false: the round's seats and its game cannot be read. `answers`: what the seats say to the entry. `heldBy`: the seats that hold the one named on the lock.
  */
 export async function join(way, { round = null, claimKey = F.claimKey, kept = null, choice = {}, pocket = false, on = {}, read = null, session = {}, build = buildChosenEntry, pocketKept = async () => null, slow = null,
-  disk = null, address = false, closed = null, manifest = true, answers = null, closeMs = Date.now() + 600000 } = {}) {
-  const w = F.WAYS[way], moved = [], sent = [], handed = [], collects = [], logs = [], locked = [], steps = [], c = { ...w.choice, ...choice }, press = address ? pressOf({}) : pressOf(c), t0 = performance.now();
+  disk = null, address = false, closed = null, link = false, manifest = true, answers = null, heldBy = [], closeMs = Date.now() + 600000 } = {}) {
+  const w = F.WAYS[way], moved = [], sent = [], handed = [], collects = [], logs = [], locked = [], steps = [], c = { ...w.choice, ...choice }, press = address || link ? pressOf({}) : pressOf(c), t0 = performance.now();
   const named = { round: { ...(round || F.roundOf(w.game, { ...w.more, named: true })), entryCloseMs: BigInt(closeMs) }, roundIdHex: RID, nodes: ['https://seat.example'], federation: 'fed1', chain: {} };
   const during = async (step) => { steps.push(step); if (on[step]) { const f = on[step]; delete on[step]; return f(window); } }, seats = (ms = slow && slow.seats) => (ms ? new Promise((go) => setTimeout(go, ms)) : beat());
   let open = null, leave = null; const gone = new Promise((go) => { leave = go; }), pageGone = () => { leave(); return new Promise(() => {}); };
   const wallet = { balanceMsat: async () => 0n, receiveEcash: async () => '{}' }, say = (...a) => { logs.push(a.join(' ')); };
   const window = {
-    ARENA_JOIN: address ? null : { round: RID, state: 'joining' }, ARENA_ROUND_BEGUN: () => true, ARENA_CURVE: F.curve, sessionStorage: disk || store(session), ArenaText: { say() {} }, ARENA_PLACED_IDS: new Set(), ARENA_LINK_LOADS_FIRST: async () => { if (!manifest) await new Promise((go) => setTimeout(go, 50)); return manifest ? false : null; },
+    ARENA_JOIN: link ? { round: RID, state: 'joining', link: true } : address ? null : { round: RID, state: 'joining' }, ARENA_ROUND_BEGUN: () => true, ARENA_CURVE: F.curve, sessionStorage: disk || store(session), ArenaText: { say() {} }, ARENA_PLACED_IDS: new Set(), ARENA_LINK_LOADS_FIRST: async () => { if (!manifest) await new Promise((go) => setTimeout(go, 50)); return manifest ? false : null; },
     ARENA_STAKE_ASKED: press.asked, ARENA_HIDDEN_CHOSEN: press.hiding, ARENA_PICK_CHOSEN: press.chosen, ARENA_ORDER_SESSION_KEY: F.keys.orderKey, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }),
     ARENA_WALLET_BALANCE: { parts: [], merging: 5 }, ARENA_MERGE_NOW: async () => { moved.push('merge'); }, ARENA_EXCHANGE_INTO: async () => { moved.push('exchange'); return { ok: false, why: 'none' }; },
     ARENA_FED_KEYS_OF: () => null, ARENA_LOBBY_ROWS: [], ARENA_GAMES_FULL: manifest ? [{ id: toHex(named.round.gameId), manifest: { gameName: w.game, version: 1, resultType: way === 'run' ? RESULT_TYPE.REPLAY : RESULT_TYPE.HEAD_TO_HEAD } }] : [], ARENA_ASKED_STAKE_PROOF: async () => null, ARENA_H2H_LEAD_MS: () => 0,
@@ -55,7 +56,7 @@ export async function join(way, { round = null, claimKey = F.claimKey, kept = nu
   const C = {
     toHex, fromHex, roundCoreHex: () => 'core', roundPays, roundLocks, namedClaims, joinPress, entryChoice, buildChosenEntry: build, fillEntry, entryFor, hiddenMove: H.hiddenMove, moveCommitment: H.moveCommitment,
     joinFromQuery: async (q) => { const n = read ? await read(q) : named; n.nodes = named.nodes; n.federation = 'fed1'; await during('read'); return n; }, inviteNamesFederation: () => true, tabSeed: () => F.seed, seedOrigin: () => 'minted', playerFor, donationNotedState: () => null,
-    ...K, changeKeptPress, keptLocks, bindLockEntry, decodeEntryContract, handoffEntersInGame, ...(disk ? { releaseUntakenEntry, findLock: async () => Object.assign([], { asked: 1, answered: 1 }), entryHeldAt: async (x) => ({ entryId: x.entryId, asked: 1, answered: 1, heldBy: [] }), handoffHostedRound, roundPaysReserves: () => !manifest } : {}),   // a new stake in such a round waits for its donation set, which needs the manifest
+    ...K, changeKeptPress, keptLocks, bindLockEntry, decodeEntryContract, handoffEntersInGame, ...(disk ? { releaseUntakenEntry, findLock: async () => Object.assign([], { asked: 1, answered: 1 }), entryHeldAt: async (x) => { await during('held'); return { entryId: x.entryId, asked: 1, answered: 1, heldBy }; }, handoffHostedRound, roundPaysReserves: () => !manifest } : {}),   // a new stake in such a round waits for its donation set, which needs the manifest
     savedLock: (_, who) => { if (!disk) return kept; const { state, record } = lockRecordOf(disk, who); return record && state !== 'intent' ? { stake: F.stake, lock: F.lockOf(named.round), committedTo: record.committedTo, entry: record.entry, state } : null; },
     keptLockUse: disk ? keptLockUse : (k) => (k ? { use: 'reuse', kept: k, ...k.as } : { use: 'new' }), joinFundingPlan: () => ({ coveredBy: 'merge', mergeFirst: ['ab'], askEarly: false }),
     checkedCensusFor: () => [], ledgerFederations: () => ['cd'.repeat(32)], federationStatus: async ({ federationIdHex: f }) => (f.startsWith('cd') ? { status: 'DRAINING', successorId: toHex(F.roundOf(w.game).federationId), invite: 'x' } : { status: 'ok' }),

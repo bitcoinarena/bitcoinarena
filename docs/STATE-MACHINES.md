@@ -711,7 +711,7 @@ Persisted: localStorage `arena.lock.saved.<round>.<pk16>` (the record), `arena.l
 
 Invariants: only accepted/committed records are reused (submitted is checked first); `entry` written once; lockRecordOf reads the saved record first, so an intent under it is invisible. Outside keptLockStake, `arena.lock.intent` is read by `keptLocks` alone.
 
-The press kept with the lock (kanban #7814, `packages/arena-client/src/kept-press.js`, model `spec/tla/way-back`): the intent is v4 and holds `press` (the way in, the choice, the entry's bytes, the session key, a hidden move's salt); the record takes it over. `submitting` and, for an Arena lock, `untagged` are written before the lock client is asked: an untagged submission with no transaction id cannot be found again, so no second lock is made over it.
+The press kept with the lock (kanban #7814, `packages/arena-client/src/kept-press.js`, model `spec/tla/way-back`): the intent is v4 and holds `press` (the way in, the choice, the entry's bytes, the session key, a hidden move's salt); the record takes it over. `submitting` and, for an Arena lock, `untagged` are written before the lock client is asked: an untagged submission with no transaction id cannot be found again, so no second lock is made over it. The press goes with a failed intent, a copy kept aside and the entry's commitment. A named entry's bytes stay named, but for a run of a day or late-join round whose join tick is past (`runJoinPast`) and which no seat has: it is made again for the same lock.
 
 | the round's own address opened again, the lock is | press | what the page does |
 |---|---|---|

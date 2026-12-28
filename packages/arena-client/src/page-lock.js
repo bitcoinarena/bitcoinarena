@@ -17,6 +17,7 @@
 // wallet that holds it; and a lock already made, that no signer node has committed
 // yet, is kept with its stake (`saveLock`), so a reload before the signer node takes
 // the entry uses that lock instead of dealing and paying again.
+import { runJoinPast } from './late-join.js';
 import { ANCESTOR_TAG } from '../../arena-protocol/src/ancestor.js';
 import { noteInvite, wholeInvite } from './guardian-invites.js';
 import { taggedHash, toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
@@ -3018,7 +3019,7 @@ async function keptLockStake(ask) {
       // nothing submitted: the intent failed, and the next PLAY writes over it; submitted and then refused by this page: it stays, for the collect
       const r = readJson(storage, iKey);
       // a relock in flight (kanban #3813: `refused` names the refused one) is not failed: the next PLAY asks the operation log for its tag
-      if (r && !r.txid && !(r.refused && r.refused.length)) { try { storage.setItem(iKey, JSON.stringify({ ...r, failed: String((e && e.message) || e).slice(0, 200) })); } catch { storage.removeItem(iKey); } }
+      if (r && !r.txid && !(r.refused && r.refused.length)) { try { storage.setItem(iKey, JSON.stringify({ ...r, press: undefined, failed: String((e && e.message) || e).slice(0, 200) })); } catch { storage.removeItem(iKey); } }
       throw e;
     }
     let kept = true;
@@ -3266,15 +3267,17 @@ export function bindLockEntry(storage, { roundId, playerPubkey, entryId: eid, ou
  * seat (a lock stakes the entry that named it first, #1489), and stake and fee backed nothing until expiry. `entries` is entryHeldAt's answer for the
  * kept entry: the lock is let go of only when every seat asked answered and none holds that entry; without it, never. An entry a seat holds keeps the
  * lock, and its stake comes back through the seats' unentered return (POST /refused-lock) after the round's close.
- * AND NEVER ONE WHOSE BYTES ARE KEPT (kanban #7814): they go out again from any tab, while a post of the tab that named it may still be on its way.
+ * AND NOT ONE WHOSE BYTES ARE KEPT (kanban #7814): they go out again from any tab, while a post of the tab that named it may still be on its way. Only a run's that no seat
+ * can take any more (runJoinPast, asked with the round and the time before the seats were asked) is: there is no choice in it, and it goes in at the round's tick of now.
  */
-export function releaseUntakenEntry(storage, { roundId, playerPubkey, locks, entries = null }) {
+export function releaseUntakenEntry(storage, { roundId, playerPubkey, locks, entries = null, round = null, nowMs = Date.now() }) {
   const now = lockRecordOf(storage, { roundId, playerPubkey });
   if (now.state === 'none' || now.state === 'intent' || now.record.committedTo || !now.record.entry) return false;
   if (!locks || !(locks.asked > 0) || locks.answered !== locks.asked) return false;
   if (!entries || String(entries.entryId || '').toLowerCase() !== String(now.record.entry).toLowerCase()
     || !(entries.asked > 0) || entries.answered !== entries.asked || entries.heldBy.length) return false;
-  if (now.record.press && toHex(entryId(decodeEntryContract(fromHex(now.record.press.entry)))) === now.record.entry) return false;
+  const bytes = now.record.press && decodeEntryContract(fromHex(now.record.press.entry));
+  if (bytes && toHex(entryId(bytes)) === now.record.entry && !(round && now.record.press.way === 'run' && runJoinPast(bytes, round, nowMs))) return false;
   const at = now.record.outpoint ? `${String(now.record.outpoint.txid)}:${String(now.record.outpoint.outIdx)}` : null;
   const named = (locks || []).some((l) => String(l.entryId || '').toLowerCase() === String(now.record.entry).toLowerCase()
     || (at && l.outpoint && `${toHex(l.outpoint.txid)}:${String(l.outpoint.outIdx)}` === at));

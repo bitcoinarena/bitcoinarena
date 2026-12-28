@@ -188,7 +188,7 @@ async function play(t, { fresh = true } = {}) {
     ARENA_ROW_NODES: () => w.nodes, ARENA_HOSTED_COMMITTEE: async () => [], ARENA_GAMES_FULL: [{ id: toHex(GAME), manifest: { clients: ['ab'.repeat(32)] } }],
     ARENA_HOSTED_SESSION_KEY: (_r, _i, draw) => keyOf(t, draw), ARENA_HANDOFF: async (o) => { t.handedOff.push(o); return { ok: true }; } };
   const lib = libOf(t, window);
-  const useOf = new Function('ARENACLIENT', 'window', 'named', `const back = null; ${KEPT_USE}; return keptUseOf;`)(lib, window, { round: w.contract, roundIdHex: w.rhex });
+  const useOf = new Function('ARENACLIENT', 'window', 'named', `const back = null, tooLate = false; ${KEPT_USE}; return keptUseOf;`)(lib, window, { round: w.contract, roundIdHex: w.rhex });
   const named = lockRecordOf(t.vault, t.who).record;
   if (!fresh) assert.equal(useOf({ state: named.state, committedTo: named.committedTo, entry: named.entry }).use, 'reuse', 'the tab takes its own lock and entry again');
   new Function('window', 'ARENACLIENT', 'location', 'sessionStorage', 'console', HOSTED_GO)(window, lib, { hostname: 'arena.example' }, t.session, { log: () => {} });
