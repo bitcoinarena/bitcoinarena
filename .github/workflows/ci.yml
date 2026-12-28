@@ -266,6 +266,7 @@ jobs:
         env:
           CHROMIUM: ''   # the one Playwright installed
           RESULT_FILE: ${{ runner.temp }}/browser-check-result.json
+        shell: bash   # pipefail: without it a red check is hidden behind tee
         run: |
           code=0
           timeout 300 node packages/arena-node/tools/browser-check/check.mjs 2>&1 | tee "$RUNNER_TEMP/browser-check.log" || code=${PIPESTATUS[0]}
