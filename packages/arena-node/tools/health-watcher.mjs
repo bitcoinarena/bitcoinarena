@@ -18,6 +18,7 @@
  *           e. the the test host's 15-min load above HW_LOAD_MAX (12)
  *           h. each federation's guardians (HW_FEDERATIONS, kanban #6960): no session completed for 15 min, or fewer than 5 run
  *           i. once an hour each host's swap and largest processes (HW_MEM_HOSTS, kanban #6949)
+ *           m. a fault a seat's timer meets at every pass, from the seats' logs (HW_SEAT_LOGS, kanban #7620)
  *           k. our timed jobs: one whose last three runs failed (live timers only, HW_TIMERS_SKIP leaves some out, kanban #6973)
  *           l. the explorer (HW_EXPLORER_URL, kanban #6980): no entry stored while the seats hold newer ones, or its list not answering
  *           j. once an hour each seated gateway claim at its seat: proof, e-cash, renewal (HW_CLAIMS, kanban #6969)
@@ -59,6 +60,7 @@ import { readGateway } from '../src/hosts.js';
 import { netMoves } from '../src/gateway-loss.js';
 import { federationsConfig, readFederations, assessFederations, federationsLine } from './health-watcher-federations.mjs';   // kanban #6960
 import { hostMemConfig, readHostMem, hostMemDue, assessHostMem, hostMemLine } from './health-watcher-hostmem.mjs';   // kanban #6949
+import { faultsConfig, faultsDue, readFaults, assessFaults, faultsLine } from './health-watcher-faults.mjs';   // kanban #7620
 import { timersConfig, readTimerJobs, assessTimerJobs, timerJobsLine } from './health-watcher-timers.mjs';   // kanban #6973
 import { explorerConfig, readExplorer, assessExplorer, explorerLine } from './health-watcher-explorer.mjs';   // kanban #6980
 import { claimsConfig, readClaims, claimsDue, assessClaims, claimsLine } from './health-watcher-claims.mjs';   // kanban #6969
@@ -129,6 +131,7 @@ export function config(env = process.env, argv = []) {
     wallet: walletConfig(env),                          // the posting wallet's days of postings (./health-watcher-wallet.mjs, #4475)
     federations: federationsConfig(env),                // h. the federations' guardians (./health-watcher-federations.mjs, #6960)
     hostMem: hostMemConfig(env),                        // i. the hosts' swap and largest processes (./health-watcher-hostmem.mjs, #6949)
+    faults: faultsConfig(env),                          // m. the lasting faults in the seats' logs (./health-watcher-faults.mjs, #7620)
     timers: timersConfig(env),                          // k. our timed jobs (./health-watcher-timers.mjs, #6973)
     explorer: explorerConfig(env),                      // l. the explorer (./health-watcher-explorer.mjs, #6980)
     claims: claimsConfig(env),                          // j. the seated gateway claims (./health-watcher-claims.mjs, #6969)
@@ -237,6 +240,9 @@ export async function gather(io, cfg, state, nowMs) {
   // i. swap and process memory (kanban #6949), read only: the hosts due this pass
   const due = io.hostMem ? hostMemDue(cfg.hostMem, state.hostMem, nowMs) : [];
   f.hostMem = due.length ? await io.hostMem(due).catch((e) => due.map((h) => ({ ...h, error: e.message }))) : null;
+  // m. the seats' logs (kanban #7620), read only
+  const logsDue = io.faults ? faultsDue(cfg.faults, state.seatFaults, nowMs) : [];
+  f.faults = logsDue.length ? await io.faults(logsDue, state.seatFaults).catch((e) => logsDue.map((l) => ({ label: l.label, error: e.message }))) : null;
   // k. the units of our live timers (kanban #6973), read only
   f.timerJobs = io.timerJobs && cfg.timers.on ? await io.timerJobs(cfg.timers).catch((e) => ({ error: e.message })) : null;
   // l. the explorer's newest order and what the seats hold after it (kanban #6980), read only
@@ -479,6 +485,9 @@ export function assess(f, prev, cfg) {
 
   // i. THE HOSTS' MEMORY (kanban #6949)
   assessHostMem(f.hostMem, cfg.hostMem, problems, streak, st, nowMs, cfg.confirm);
+
+  // m. A FAULT THAT LASTS (kanban #7620)
+  assessFaults(f.faults, cfg.faults, problems, st, nowMs);
 
   // k. OUR TIMED JOBS (kanban #6973)
   assessTimerJobs(f.timerJobs, cfg.timers, problems, streak, st, nowMs, cfg.confirm);
@@ -760,6 +769,7 @@ export function realIo(cfg) {
     wallet: (c, nowMs) => readWallet((cmd, args, timeout) => run(cmd, args, { timeout }), c, nowMs),
     federations: (c) => readFederations(run, c),   // kanban #6960
     hostMem: (hosts) => readHostMem(run, hosts),   // kanban #6949
+    faults: (logs, prev) => readFaults(run, logs, prev),   // kanban #7620
     timerJobs: (c) => readTimerJobs(run, c),   // kanban #6973
     claims: (seats) => readClaims(globalThis.fetch, seats),   // kanban #6969
     mirrors: (c) => readMirrors(run, c),   // kanban #6966
@@ -844,6 +854,7 @@ export function report(r, cfg) {
     ...(r.facts.wallet ? { wallet: walletLine(r.facts.wallet, cfg.wallet) } : {}),
     ...(r.facts.federations ? { federations: federationsLine(r.facts.federations) } : {}),
     ...(r.facts.hostMem ? { hostMem: hostMemLine(r.facts.hostMem) } : {}),
+    ...(r.facts.faults ? { faults: faultsLine(r.facts.faults) } : {}),
     ...(r.facts.timerJobs ? { timerJobs: timerJobsLine(r.facts.timerJobs) } : {}),
     ...(r.facts.explorer ? { explorer: explorerLine(r.facts.explorer, cfg.explorer, r.facts.nowMs) } : {}),
     ...(r.facts.claims ? { claims: claimsLine(r.facts.claims, cfg.claims) } : {}),
