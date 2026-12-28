@@ -4,7 +4,8 @@
 // nicht sein"). The real replay path: replay() into the core's sandbox, off files checked against the core's hash, as ghosts.js and
 // verify.js resolve a round's core - against the page's own stepping, the browser bundle started the way arena.jslib starts it.
 // A run's place comes from its entry (seed.js worldSlot), so a seat and a page reach it apart, and must arrive at one state hash.
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
+import { sandboxFor } from '../src/core-sandbox.js';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
@@ -51,6 +52,11 @@ const entryOf = (contract, session, worldSecret = zero) => ({
   worldSecret, vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32),
   stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32),
 });
+// THE RUNS ARE COMPARED HERE, NOT THE SEAT'S LIMITS FOR A SLOW GHOST, as in warm-ghost-matches-replay (kanban #7692): on a busy runner even a
+// 150-tick step took longer than STEP_MS. The clock the sandbox counts slow asks by stands still, and the truck is loaded before the list of
+// games is read, with a longer step limit. The limits have their own tests: ghost-catchup-slow-5377, wf1489-r20-hosting-3-3883, core-main-thread-3556.
+mock.method(performance, 'now', () => 0);
+sandboxFor(TRUCK_8CBC, { stepMs: 60000 });
 // AS GHOSTS.JS AND VERIFY.JS RESOLVE A ROUND'S CORE: the game's shared-world configs, off its registration
 const game = hostedPlugins(HOSTED).get(toHex(NEXTBLOCK_GAME_ID));
 const worldOf = (contract) => ({ configHash: contract.configHash, censusRoot: contract.censusRoot, roundId: roundIdOf(contract), sharedWorld: [...game.sharedWorld] });
@@ -122,7 +128,7 @@ test('the worker\'s replay and the warm ghost run take the same place as the col
   const cold = replay(transcript, a, { core: core(shared), roundRandomness: RAND, pictures: [300] });
   const warm = new RunInProgress(a, { core: core(shared), roundRandomness: RAND });
   assert.equal(warm.ok, true, warm.why);
-  // In two halves: one call of 300 ticks takes about 0.6 s on a laptop, and a slow runner passes the call's own time limit (kanban #7738)
+  // In two halves, as the seat steps it: at most 150 ticks a call (ghosts.js STEP_BUDGET)
   for (const to of [150, 300]) { const stepped = warm.stepTo(transcript, to); assert.equal(stepped.ok, true, stepped.why); }
   assert.deepEqual(warm.pose(), cold.pictures[0]);
 });
