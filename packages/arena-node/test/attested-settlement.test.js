@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { lockRound, openLockRound, lockAndPlay, closeRound, standing } from './lock-round-fixture.js';
 import { marketExpiryBlocks } from '../../arena-protocol/src/lock-expiry.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow, closePickRound } from './test-clock.js';
+import { closePickRound, holdClock, releaseClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { testAttestedGame, attestorSign } from './plugins/sign.js';
 import { encodeAttestation, pariMutuelTable } from '../../arena-protocol/src/attested.js';
@@ -58,7 +58,9 @@ async function marketRound(w, picks, { open = false } = {}) {
   if (open) skipTo(Number(r.c.committeeTimeMs) + 100);
   const target = { network: NETWORK, game: MARKET.registration.donationSet };
   const played = [];
+  holdClock();   // the entries stay open until the test has made them all, however slow the machine (kanban #7792)
   for (const [i, pick] of picks.entries()) played.push(await lockAndPlay(r, player(i + (open ? 30 : 0)), { noMarks: true, pick }));
+  releaseClock();
   return { r, played };
 }
 

@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockRound, openLockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32, LOSER } from './window-fixture.js';
-import { skipTo, testNow, closePickRound } from './test-clock.js';
+import { closePickRound, holdClock, releaseClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { testAttestedGame, attestorSign, testDevKey } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -47,6 +47,7 @@ test('an attested round: picks in, no replay, the outcome\'s refusals by name, t
   // ITS ENTRIES OPEN: the round's end 15 min out and the clock at its committee (slice 2: no pick after the entry close)
   const w = await lockRound({ stakeMsat: STAKE, round: ROUND, endMs: testNow() + 900000, serveOpts: { plugins: [NEXTBLOCK, MARKET.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST] } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
+  holdClock();   // the entries stay open until the test has made them all, however slow the machine (kanban #7792)
   try {
     const jobs = watchReplays(w.nodes);
     const target = { network: NETWORK, game: MARKET.registration.donationSet };
@@ -61,6 +62,7 @@ test('an attested round: picks in, no replay, the outcome\'s refusals by name, t
     // AN ENTRY WITHOUT A PICK, OR OUT OF RANGE, IS REFUSED AT THE DOOR
     await assert.rejects(lockAndPlay(w, player(8), { noMarks: true }), /backs one of its outcomes: it carries no pick/);
     await assert.rejects(lockAndPlay(w, player(9), { noMarks: true, pick: 3 }), /picks outcome 3, out of range: game "btc-close" has 3 outcomes/);
+    releaseClock();
     await closePickRound(w);
 
     // CHECK 1: NOTHING OF IT REACHED THE REPLAY CODE
@@ -147,6 +149,7 @@ test('an attested round: picks in, no replay, the outcome\'s refusals by name, t
     // CHECK 3: A SECOND ROUND, TWO STANDING ATTESTATIONS OF DIFFERENT OUTCOMES - THE PROOF, AND NEITHER SETTLES
     const r2 = await openLockRound(w, { stakeMsat: STAKE, round: ROUND, endMs: testNow() + 900000 });
     skipTo(Number(r2.c.committeeTimeMs) + 100);
+    holdClock();
     const two = [];
     for (const [i, pick] of [1, 2].entries()) two.push(await lockAndPlay(r2, player(20 + i), { noMarks: true, pick }));
     // NO PICK ONCE AN OUTCOME IS HELD, even with the entry door still open: it would be a copy, not a pick (an attestation
@@ -154,6 +157,7 @@ test('an attested round: picks in, no replay, the outcome\'s refusals by name, t
     // the entry close)
     w.b.round.putOutcomeAttestation({ bodyId: b32(0x5e), roundId: r2.rid, outcome: 1, observedAtMs: 1n, bytes: encodeAttestation(signedBy({ roundId: r2.rid, outcome: 1, observedAtMs: 1n }, [A0, A1])) });
     await assert.rejects(lockAndPlay(r2, player(27), { noMarks: true, pick: 1 }), /outcome is already attested at this signer node: it takes no pick after it/);
+    releaseClock();
     await closePickRound(r2);
     const after = r2.c.entryCloseMs + 1n;
     const said1 = await post(w.a, r2.rid, signedBy({ roundId: r2.rid, outcome: 1, observedAtMs: after }, [A0, A1]));

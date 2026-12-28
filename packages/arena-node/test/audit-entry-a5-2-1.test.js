@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockRound, lockAndPlay, standing } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow, closePickRound } from './test-clock.js';
+import { closePickRound, holdClock, releaseClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -35,6 +35,7 @@ test('audit entry r2-1: a pool pick locked at one seat in the last second before
   const w = await lockRound({ stakeMsat: STAKE, round: ROUND, endMs: testNow() + 900000,
     serveOpts: { plugins: [NEXTBLOCK, MARKET.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], entryCloseGraceMs: 15000 } });   // every live seat's (main.js ENTRY_CLOSE_GRACE_MS)
   skipTo(Number(w.c.committeeTimeMs) + 100);
+  holdClock();   // the entries stay open until the test has made them all, however slow the machine (kanban #7792)
   try {
     // two picks placed in full at both seats, well before the close
     await lockAndPlay(w, player(0), { noMarks: true, pick: 0 });
@@ -44,6 +45,7 @@ test('audit entry r2-1: a pool pick locked at one seat in the last second before
     const t0 = testNow();
     const late = await lockAndPlay(w, player(2), { noMarks: true, pick: 0, only: [0] });
     const lockedBeforeCloseMs = Number(w.c.entryCloseMs) - testNow();
+    releaseClock();
     // the seats' own background passes: seat a's hand-on (1.5-2 s later) and the close pull
     await wait(4000);
     await closePickRound(w);

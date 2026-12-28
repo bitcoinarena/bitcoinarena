@@ -17,7 +17,7 @@ import { randomBytes } from 'node:crypto';
 import { cancelId, bookBatchId } from '../../arena-protocol/src/order-book.js';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { holdClock, releaseClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { testAttestedGame } from './plugins/sign.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
@@ -66,7 +66,10 @@ async function run(name, patch) {
       const k = nextK() + 16;
       const leader = w.nodes.find((d) => d.orderBook.leads(w.rid, k));
       const bad = w.nodes.find((d) => !d.orderBook.leads(w.rid, k));
-      const extra = patch({ w, k, A, leaderHex: toHex(leader.orderBook.round.pubkey) });
+      // the clock stands while the flood is signed: 3,000 signatures can take longer than the time to k's batch on a busy runner (kanban #7792)
+      holdClock();
+      let extra;
+      try { extra = patch({ w, k, A, leaderHex: toHex(leader.orderBook.round.pubkey) }); } finally { releaseClock(); }
       const orig = bad.orderBook.proposal.bind(bad.orderBook);
       // a modified seat: its GET /batch-proposal answers its honest proposal plus the extra items (built beforehand: answering is instant)
       bad.orderBook.proposal = (rid, kk) => { const p = orig(rid, kk); return { ...p, cancels: [...(p.cancels || []), ...(extra.cancels || [])], pending: [...(p.pending || []), ...(extra.pending || [])] }; };

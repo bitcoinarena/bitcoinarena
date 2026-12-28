@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { holdClock, releaseClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
@@ -27,6 +27,7 @@ test('a cancel two seats took at their player door before the margin reaches eve
   const w = await lockRound({ n: 7, stakeMsat: 1_000_000n, round, endMs: testNow() + 900000,
     serveOpts: { plugins: [NEXTBLOCK, MARKET.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST] } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
+  holdClock();   // the entries stay open until the test has made them all, however slow the machine (kanban #7792)
   const realFetch = globalThis.fetch;
   try {
     const e = await lockAndPlay(w, player(90), { noMarks: true, pick: 1 });
@@ -42,6 +43,7 @@ test('a cancel two seats took at their player door before the margin reaches eve
     const sig = ed25519.sign(cancelId({ roundId: w.rid, entryId: e.eid }), e.session);
     const said = await Promise.all([0, 1].map((i) => realFetch(`http://127.0.0.1:${w.nodes[i].port}/cancel?entry=${hex}`,
       { method: 'POST', body: sig }).then((r) => r.status)));
+    releaseClock();
     await wait(Math.max(0, close - testNow()) + 2600);
     const heldAt = w.nodes.map((d) => !!d.round.cancelled(e.eid));
     console.log('  audit-entry-a5-1-1:', JSON.stringify({ said, heldAt }));
