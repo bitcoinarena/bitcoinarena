@@ -134,11 +134,19 @@ async function join(way, { round = null, claimKey = F.claimKey, kept = null, cho
     setTimeout: (f, ms) => { const t = setTimeout(f, ms); if (ms > 1000) t.unref(); return t; },
   };
   const run = pageFunction(PAGE, Object.keys(params), [JOIN], '\n    }\n    return joinTheRoundIfOneWasNamed();');
-  let threw = null; try { await run(...Object.values(params)); } catch (e) { threw = e; }
+  let threw = null, done; try { done = await run(...Object.values(params)); } catch (e) { threw = e; }
   await beat();
-  return { moved, threw, logs, locked, steps, press, sent: window.ARENA_ENTRY || sent[0] || null, refused: window.ARENA_JOIN_REFUSED || null, window };
+  return { moved, threw, done, logs, locked, steps, press, sent: window.ARENA_ENTRY || sent[0] || null, refused: window.ARENA_JOIN_REFUSED || null, window };
 }
 
+/** The lobby's end of that join: its own lines, from the join's answer to the state its tile shows. */
+const END = slice('          joinTheRoundIfOneWasNamed()\n            .then(', "          return answer(true, 'started');");
+async function endOf({ window, done, threw }, join = window.ARENA_JOIN) {
+  const nothing = () => {}, params = { window, join, id: RID, back: '', next: false, link: false, holdUntilMs: 0, ARENACLIENT: {}, console: { log() {}, error() {} }, location: { pathname: '/' }, history: { replaceState: nothing },
+    joinTheRoundIfOneWasNamed: async () => { if (threw) throw threw; return done; }, balanceAfterStake: nothing, readMarketOutcomes: async () => {}, moveOnIfMissed: nothing, refuse: (why) => Object.assign(join, { state: 'refused', why }) };
+  pageFunction(PAGE, Object.keys(params), [END], '')(...Object.values(params)); await beat(); await beat();
+  return { state: join.state, stage: join.stage, why: join.why };
+}
 const badBuild = () => ({ ...F.claimKey, ref: F.fill(0) });   // a claim key with no attestation, which only the build looks at here
 for (const way of Object.keys(F.WAYS)) {
   test(`#7803 the page, ${way}: an entry that can be made moves the sats, locks once and goes out with the lock filled in`, async () => {
@@ -237,4 +245,20 @@ test('#7803 the page: the wallet opens beside the questions to the seats, and a 
   const strays = [], stray = (e) => strays.push(e); process.on('unhandledRejection', stray);
   const got = await join('run', { round: F.roundOf('tally'), claimKey: badBuild() }); await beat(); await beat(); process.off('unhandledRejection', stray);
   assert.match(got.logs.join('\n'), /the join ended before its entry was made/); assert.match(got.refused, /attestation/); assert.deepEqual([strays, got.moved], [[], []]);
+});
+
+// THE END OF A JOIN IS SAID FROM ITS OWN RESULT: another press, or an earlier order of the round, has its own choice and result in the page's globals
+test('#7803 the lobby: a placed order is shown by its own label, and a choice made while it went in stands', async () => {
+  for (const [way, at, stage] of [['pick', 'ARENA_PICK_CHOSEN', "picked 'Yes'"], ['move', 'ARENA_HIDDEN_CHOSEN', 'move hidden']]) {
+    const newer = { round: RID, pick: 0, label: 'No', move: 2 }, choice = way === 'pick' ? { chosen: { ...F.WAYS.pick.choice.chosen, label: 'Yes' } } : {};
+    const got = await join(way, { choice, on: { handout: (window) => { window[at] = newer; } } });
+    assert.deepEqual(await endOf(got), { state: 'picked', stage, why: undefined }); assert.equal(got.window[at], newer);
+    const alone = await join(way, { choice }); assert.equal((await endOf(alone)).stage, stage); assert.equal(alone.window[at], null);
+  }
+});
+test('#7803 the lobby: a refused second order or move is said as refused, although an earlier one of the round went in', async () => {
+  for (const way of ['pick', 'move']) {
+    const got = await join(way, { round: F.roundOf(F.WAYS[way].game), claimKey: badBuild(), on: { read: (window) => { window.ARENA_PICKED = { round: RID, pick: 1, state: 'placed' }; window.ARENA_HIDDEN = { round: RID, move: 1 }; } } });
+    const end = await endOf(got); assert.equal(end.state, 'refused', way); assert.match(end.why, /attestation/);
+  }
 });

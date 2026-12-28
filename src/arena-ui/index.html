@@ -6101,6 +6101,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       }
       return g ? !!ARENACLIENT.loadsFirst({ name: g.manifest.gameName, version: Number(g.manifest.version) }) : null;
     };
+    // answers what went in without a run: { way: 'move' | 'pick', was: the choice's own object, label }; nothing for a run, a hosted entry or a refusal
     async function joinTheRoundIfOneWasNamed() {
       const atEnd = [];   // what a join started beside itself hears of its end, however it ends
       try { return await joinNamedRound(atEnd); } finally { for (const f of atEnd) f(); }
@@ -7409,7 +7410,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           if (tookMs > (window.ARENA_SLOW_TX_MS || 2000) && window.ARENA_KEEP_SLOW_TX) setTimeout(() => window.ARENA_KEEP_SLOW_TX(sent.entryId, tookMs), 8000); }
         rememberHidden(hiddenRecord(sent.entryId));
         window.ARENA_HIDDEN = { round: named.roundIdHex, entryIdHex: sent.entryId, move: hidden.move };
-        return;
+        return { way: 'move', was: pressed.hiding };
       }
       if (joinAs.way === 'pick') {
         const { chosen, choice: pickChoice, priv: sessionPriv = null } = joinAs;
@@ -7540,7 +7541,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           if (tookMs > (window.ARENA_SLOW_TX_MS || 2000) && window.ARENA_KEEP_SLOW_TX) setTimeout(() => window.ARENA_KEEP_SLOW_TX(sent.entryId, tookMs), 8000);
         }
         setTimeout(() => prepStake(named.roundIdHex, named.round, named.nodes), 0);   // the next order's stake, dealt now (kanban #601)
-        return;
+        return { way: 'pick', was: pressed.chosen, label: chosen.label || String(chosen.pick) };
       }
       // THE ITEMS THIS RUN PLAYS WITH: on a round of version 10 or later whose game sells items, the ones this
       // player owns (GET /items, by the items key) and plays with (the shop's "Play with it"), each signed for this entry by the
@@ -16097,7 +16098,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             return Promise.resolve().then(() => window.ARENA_SUM_BALANCES()).catch(() => {}).then(() => window.ARENA_SUM_BALANCES()).catch(() => {});
           };
           joinTheRoundIfOneWasNamed()
-            .then(() => {
+            .then((done) => {
               join.committed = true;
               balanceAfterStake();   // a refused or cancelled join may have locked its stake all the same
               // CANCELLED: refused by time, or by the session (ARENA_REFUSED_JOIN cancels it)
@@ -16108,9 +16109,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               }
               // A HEAD-TO-HEAD MOVE TAKEN BY THE SEATS: no run and no ARENA_ENTRY either, so it fell through to the refusal below
               // (2026-10-30, RPS in A: "Order not placed: this page did not join that round" while the seats held his entry)
-              if (window.ARENA_HIDDEN && window.ARENA_HIDDEN.round === id) {
+              // SAID FROM THIS JOIN'S OWN ANSWER (kanban #7803): ARENA_HIDDEN and ARENA_PICKED may be an earlier entry's of this round, and the choice a newer one, which stands
+              if (done && done.way === 'move') {
                 join.held = false; join.loaded = false; join.state = 'picked'; join.stage = 'move hidden';
-                window.ARENA_ROUND = undefined; window.ARENA_HIDDEN_CHOSEN = null;
+                window.ARENA_ROUND = undefined; if (window.ARENA_HIDDEN_CHOSEN === done.was) window.ARENA_HIDDEN_CHOSEN = null;
                 history.replaceState(null, '', location.pathname + back);
                 console.log('[arena] hidden move ' + String(id).slice(0, 16) + ': taken, no run');
                 readMarketOutcomes().catch(() => {});
@@ -16118,11 +16120,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               }
               // A MARKET'S PICK: handed to the seats, no run - the join ends 'picked', the lobby's address
               // back, nothing named for Unity to open; the lobby's market line says the pick from here on
-              if (window.ARENA_PICKED && window.ARENA_PICKED.round === id) {
-                const c = window.ARENA_PICK_CHOSEN;
+              if (done && done.way === 'pick') {
                 join.held = false; join.loaded = false; join.state = 'picked';
-                join.stage = 'picked \'' + (c && c.label ? c.label : window.ARENA_PICKED.pick) + '\'';
-                window.ARENA_ROUND = undefined; window.ARENA_PICK_CHOSEN = null;
+                join.stage = 'picked \'' + done.label + '\'';
+                window.ARENA_ROUND = undefined; if (window.ARENA_PICK_CHOSEN === done.was) window.ARENA_PICK_CHOSEN = null;
                 history.replaceState(null, '', location.pathname + back);
                 console.log('[arena] pick ' + String(id).slice(0, 16) + ': ' + join.stage + ', no run');
                 readMarketOutcomes().catch(() => {});

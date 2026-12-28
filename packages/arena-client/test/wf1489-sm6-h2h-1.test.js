@@ -22,7 +22,7 @@ const cut = (from, end) => { const a = HTML.indexOf(from); assert.ok(a > 0, from
 const STORAGE_SLICE = cut(STORE, STORE_END);
 const POCKET_SLICE = cut('    const pocketKept = ', 'made) : proof);');
 const JOIN_SLICE = cut("      if (joinAs.way === 'move') {",
-  "        window.ARENA_HIDDEN = { round: named.roundIdHex, entryIdHex: sent.entryId, move: hidden.move };\n        return;\n      }");
+  "        window.ARENA_HIDDEN = { round: named.roundIdHex, entryIdHex: sent.entryId, move: hidden.move };\n        return { way: 'move', was: pressed.hiding };\n      }");
 
 test('an entry the seats hold has its move and salt in sessionStorage before the join waits on the seats', async () => {
   const kept = new Map();
