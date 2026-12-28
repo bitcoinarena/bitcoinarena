@@ -20,7 +20,7 @@ import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { resultFinality } from '../src/finality.js';
 import { CLOCK } from './block-clock.js';
-import { sevenSignerNodes, object, WINDOW_MS, wait, opts, say } from './window-fixture.js';
+import { sevenSignerNodes, object, WINDOW_MS, wait, opts, say, until } from './window-fixture.js';
 import { testNow, skipTo } from './test-clock.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { rerunIsAgreed, decodeRerunResult, splitSignedRerun } from '../../arena-protocol/src/rerun.js';
@@ -29,10 +29,6 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { HOSTED } from './plugins/hosted.js';
 
 const at = (d, now) => Object.assign(Object.create(d.round), { now: () => now });
-async function until(cond, ms = 8000) {
-  for (const stop = Date.now() + ms; Date.now() < stop; await wait(25)) if (cond()) return true;
-  return cond();
-}
 
 // THE LATE PAIR: the objection, the holder's re-run and three others - short of five, so §13C decides at the round's end +
 // 1205 s. After both holders decided, the player's second first mark reaches node A only. Both holders must name the same
@@ -64,7 +60,7 @@ test('a pair that reaches a holder after it decided the re-run window counts for
     const endTs = decidesAt(w);
     skipTo(endTs + 1000);
     // EACH HOLDER'S RE-RUN WATCH DECIDES ON ITS NEXT TICK, AND WRITES IT.
-    assert.ok(await until(() => [w.holder, b].every((d) => d.round.noQuorum(eid)), 20000), 'a holder did not write its §13C decision');
+    assert.ok(await until(() => [w.holder, b].every((d) => d.round.noQuorum(eid))), 'a holder did not write its §13C decision');
     const pairAfterEnd = testNow() >= endTs;
     const said = await say(w.holder.port, w.runs.dissents.otherFirstMark());          // to A only, after it decided
     await wait(300);
@@ -114,7 +110,7 @@ test('a pair that reaches both holders before they decide the re-run window coun
     w.rerunBy('dissents', 3);
     for (const r of w.holder.round.reruns(w.rid, eid)) b.round.putRerun(w.rid, eid, r.signerNodePubkey, r.bytes);
     skipTo(endTs + 1000);
-    await until(() => [w.holder, b].every((d) => d.round.noQuorum(eid)), 20000);
+    await until(() => [w.holder, b].every((d) => d.round.noQuorum(eid)));
     const states = [w.holder, b].map((d) => { const f = resultFinality(d.round, w.rid, eid); return { state: f.state, noQuorum: !!f.noQuorum }; });
     for (const d of [w.holder, b]) await d.verifier.fileFirstResultSlashProofs(w.rid, eid);
     const slashes = [w.holder, b].map((d) => d.round.slashProofs(w.rid, eid).map((p) => toHex(p.nodePubkey)).sort().join(','));

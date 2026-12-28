@@ -17,22 +17,12 @@ import assert from 'node:assert/strict';
 import { testNow } from './test-clock.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { resultFinality } from '../src/finality.js';
-import { decodeRerunResult, splitSignedRerun } from '../../arena-protocol/src/rerun.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
-import { wait, sevenSignerNodes, object, objectionBundleFor, WINDOW_MS } from './window-fixture.js';
+import { wait, sevenSignerNodes, object, objectionBundleFor, WINDOW_MS, holdersRerun } from './window-fixture.js';
 
 const seven = (o = {}) => sevenSignerNodes(WINDOW_MS, undefined, { endMs: testNow() + 4000, ...o });
 const at = (w, now) => Object.assign(Object.create(w.holder.round), { now: () => now });
 
-async function holdersRerun(w, eid, ms = 15000) {
-  const stop = Date.now() + ms;
-  while (Date.now() < stop) {
-    const own = w.holder.round.reruns(w.rid, eid).find((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey));
-    if (own) return decodeRerunResult(splitSignedRerun(own.bytes).body);
-    await wait(50);
-  }
-  return null;
-}
 
 test('wf1489-sm1-round-1: a queued copy of the first objection, checked against the first run, voids the honest agreed re-run as a "second objection"', async () => {
   const w = await seven();

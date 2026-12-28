@@ -576,6 +576,19 @@ export async function objectionBundleFor(w, eid, opts = {}) {
     receipts: opts.receipts || null });
 }
 
+/** What `done()` gives, waited for until it is something. A seat's watch asks again at every tick, so on a loaded machine what it writes comes late, not never
+ *  (kanban #7828: a GitHub runner's replay worker took 20 s). The 90 s are the end of a test whose seat never writes it, before the test's own limit. */
+export async function until(done) {
+  for (const stop = performance.now() + 90_000; performance.now() < stop; await wait(50)) { const got = done(); if (got) return got; }
+  return done();
+}
+
+/** The holder's own signed re-run of `eid`, waited for; null when it never signs one. */
+export async function holdersRerun(w, eid) {
+  const own = await until(() => w.holder.round.reruns(w.rid, eid).find((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey)));
+  return own ? decodeRerunResult(splitSignedRerun(own.bytes).body) : null;
+}
+
 export const object = async (w, eid, block = CLOCK.tipAt(Date.now()), opts = {}) => {
   const at = `http://127.0.0.1:${w.holder.port}/objection?round=${toHex(w.rid)}&entry=${toHex(eid)}&block=${toHex(block)}`;
   const body = opts.body !== undefined ? opts.body : (await objectionBundleFor(w, eid, opts)).bundle;

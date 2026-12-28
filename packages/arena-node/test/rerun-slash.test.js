@@ -33,26 +33,15 @@ import { Verifier } from '../src/verify.js';
 import { slashHoldsOnRerun, splitRerunSlashEvidence, decodeFraudProof, encodeFraudProof, REPLAY_CONTRADICTS, slashHolds, splitSlashEvidence } from '../../arena-protocol/src/slash.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { decodePlayerResult, splitSignedResult, resultId, joinSignedResult, encodePlayerResult } from '../../arena-protocol/src/result.js';
-import { runOf, decodeRerunResult, splitSignedRerun } from '../../arena-protocol/src/rerun.js';
+import { runOf } from '../../arena-protocol/src/rerun.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { b32, rand, wait, sevenSignerNodes, object, objectionBundleFor, WINNER, WINDOW_MS } from './window-fixture.js';
+import { b32, rand, sevenSignerNodes, object, objectionBundleFor, WINNER, WINDOW_MS, holdersRerun, until } from './window-fixture.js';
 import { HOSTED } from './plugins/hosted.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { beaconFromChain } from '../../arena-protocol/src/beacon.js';
 import { createProofJudge } from '../src/proof-judge.js';
 import { coreForRound } from '../src/arbiter.js';
 
-/** Wait until the holder has signed its own re-run of `eid`, and return it. */
-// 45 s: the re-run comes late on a loaded machine, not never (kanban #7828: a GitHub runner's replay worker took 20 s).
-async function holdersRerun(w, eid, ms = 45000) {
-  const stop = Date.now() + ms;
-  while (Date.now() < stop) {
-    const own = w.holder.round.reruns(w.rid, eid).find((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey));
-    if (own) return decodeRerunResult(splitSignedRerun(own.bytes).body);
-    await wait(50);
-  }
-  return null;
-}
 
 // EVERY ROUND HERE ENDS A FEW SECONDS AHEAD (WINDOW-10-SPEC, RULED 2026-10-01): its windows run from the round's
 // end on the wall clock - the objection window to + 600 s, the re-run window to + 1200 s (decided at + 1205 s), the
@@ -358,8 +347,7 @@ test('§13C VOID on the real clock: the re-run watch, on its default budget, fil
     assert.ok(await holdersRerun(w, s.eid), 'the holder never re-ran the suspended result');
     w.rerunBy('dissents', 3);
     skipTo(s.win.rerunDeadlineMs + 50);                                           // the re-run window decided, on every clock
-    const stop = Date.now() + 15000;                                              // the watch's next ticks, and margin
-    while (Date.now() < stop && w.holder.round.slashProofs(w.rid, s.eid).length < 5) await wait(100);
+    await until(() => w.holder.round.slashProofs(w.rid, s.eid).length >= 5);
     const rows = w.holder.round.slashProofs(w.rid, s.eid);
     console.log('  FACTS (13C watch):', JSON.stringify({ rows: rows.length, afterFilingMs: rows.length ? Math.max(...rows.map((p) => p.seenMs)) - s.filed : null,
       state: resultFinality(w.holder.round, w.rid, s.eid).state }));
