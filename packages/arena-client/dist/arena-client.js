@@ -35490,7 +35490,7 @@ const ZAPS_REFUNDS_PER_PASS = 50;
 const ZAPS_SEEN_KEPT = 4000;
 const ZAPS_NOT_HELD_KEY = 'arena.zaps.notheld';
 const ZAPS_FILED_KEY = 'arena.zaps.filed';
-const ZAPS_HOUR_MS = 3600000, ZAPS_DAY_MS = 24 * ZAPS_HOUR_MS;
+const ZAPS_MINUTE_MS = 60000, ZAPS_HOUR_MS = 60 * ZAPS_MINUTE_MS, ZAPS_DAY_MS = 24 * ZAPS_HOUR_MS;
 const ZAPS_NOT_HELD_FILED_MS = 14 * ZAPS_DAY_MS;
 const ZAPS_OLD_ROW_MS = 30 * ZAPS_DAY_MS;
 const ZAPS_NOT_HELD_KEPT = 4000;
@@ -35503,7 +35503,7 @@ function zapsNotHeld(keep) {
   try { o = JSON.parse((keep && keep.getItem(ZAPS_NOT_HELD_KEY)) || '{}'); } catch { o = null; }
   return new Map(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => /^[0-9a-f]{64}:\d+$/.test(k) && Array.isArray(v) && (v.length === 3 || v.length === 4) && v.every(Number.isSafeInteger)));
 }
-const zapWaitMs = (e, old) => e[3] ? ZAPS_HOUR_MS : old ? ZAPS_DAY_MS : Math.min(ZAPS_DAY_MS, Math.max(ZAPS_HOUR_MS, (e[1] - e[0]) / 4));
+const zapWaitMs = (e, old) => e[3] ? Math.min(ZAPS_HOUR_MS, Math.max(ZAPS_MINUTE_MS, (e[1] - e[0]) / 4)) : old ? ZAPS_DAY_MS : Math.min(ZAPS_DAY_MS, Math.max(ZAPS_HOUR_MS, (e[1] - e[0]) / 4));
 const zapDue = (e, now, old) => Math.abs(now - e[1]) >= zapWaitMs(e, old);
 function keepZapLists(keep, filed, missed) {
   const now = Date.now(), held = zapsNotHeld(keep), known = new Set(zapOutpoints(keep, ZAPS_FILED_KEY)), all = new Set(zapOutpoints(keep, ZAPS_COLLECTED_KEY));
@@ -35513,8 +35513,8 @@ function keepZapLists(keep, filed, missed) {
     if (known.has(o)) continue;   // another tab collected it meanwhile
     const was = held.get(o);
     if (was && !zapDue(was, now)) continue;   // another tab asked just now
-    const age = was ? Math.max(0, was[1] - was[0]) + Math.min(ZAPS_DAY_MS, Math.max(0, now - was[1])) : 0;
-    if (age >= ZAPS_NOT_HELD_FILED_MS) file(o); else held.set(o, silent ? [now - age, now, seats, 1] : [now - age, now, seats]);
+    const age = was && (silent || !was[3]) ? Math.max(0, was[1] - was[0]) + Math.min(ZAPS_DAY_MS, Math.max(0, now - was[1])) : 0;
+    if (age >= ZAPS_NOT_HELD_FILED_MS && !silent) file(o); else held.set(o, silent ? [now - age, now, seats, 1] : [now - age, now, seats]);
   }
   for (const o of held.keys()) if (known.has(o)) held.delete(o);
   const kept = [...held].sort((a, b) => b[1][2] - a[1][2] || a[1][0] - b[1][0]).slice(0, ZAPS_NOT_HELD_KEPT);
@@ -35591,7 +35591,7 @@ async function collectZaps({ storage, keep = storage, random, curve, clients, se
     let f = was;
     if (rows.length >= ZAPS_SEAT_LIST_MAX) {
       const at = rows.findIndex((d) => (notHeld.has(d.outpoint) && !filedHere.has(d.outpoint)
-        ? listedMs(d) === null || startMs - listedMs(d) < ZAPS_NOT_HELD_FILED_MS : standing(d) === 'new')), pickRow = at < 0 ? rows[rows.length - 1] : rows[at];
+        ? notHeld.get(d.outpoint)[3] || listedMs(d) === null || startMs - listedMs(d) < ZAPS_NOT_HELD_FILED_MS : standing(d) === 'new')), pickRow = at < 0 ? rows[rows.length - 1] : rows[at];
       const ms = Number(pickRow && pickRow.verifiedMs);
       if (Number.isSafeInteger(ms) && ms > f) f = ms;
     }
@@ -35604,7 +35604,8 @@ async function collectZaps({ storage, keep = storage, random, curve, clients, se
   let asked = 0;
   const askedBefore = (o) => notHeld.has(o) || done.has(o);
   const again = [...open].filter(([o]) => askedBefore(o)).sort((a, b) => (notHeld.get(a[0]) || [0, 0])[1] - (notHeld.get(b[0]) || [0, 0])[1]);
-  let budget = ZAPS_REFUNDS_PER_PASS - Math.min(ZAPS_AGAIN_PER_PASS, again.length);
+  const named = ([o]) => new Set([...found.get(o).values()].map((v) => String(v.d.federationId).toLowerCase())).size;
+  let budget = ZAPS_REFUNDS_PER_PASS - Math.min(ZAPS_AGAIN_PER_PASS, again.reduce((n, row) => n + named(row), 0));
   const order = fairOrder([...open].filter(([o]) => !askedBefore(o)), filedHere);
   for (const [i, [outpoint]] of [...order, ...again].entries()) {
     if (i >= order.length) budget = ZAPS_REFUNDS_PER_PASS;
@@ -35628,7 +35629,11 @@ async function collectZaps({ storage, keep = storage, random, curve, clients, se
       else missed.set(outpoint, [seatsOf, tried.length > 0]);
       settled = true;
     }
-    if (!settled) { failed.push(...tried); if (waits.length) waiting.push(waits[0]); }
+    if (!settled) {
+      failed.push(...tried);
+      if (tried.length && !waits.length) missed.set(outpoint, [new Set(said.flatMap((v) => [...v.seats])).size, true]);
+      if (waits.length) waiting.push(waits[0]);
+    }
   }
   async function collectOne(d) {
     const client = clients && clients.get ? clients.get(String(d.federationId).toLowerCase()) : null;
