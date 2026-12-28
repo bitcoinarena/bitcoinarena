@@ -344,7 +344,7 @@ test('#7758 the right federation\'s wallet not open yet, or silent: the prize wa
   const d = withOther(device({ held: new Set([opAt(0)]), rows })), right = d.clients.get(FED7758);
   d.clients.delete(FED7758);
   for (let m = 0; m < 5; m++) assert.equal((await d.pass(T0 + m * 60e3)).waiting.length, 1);
-  assert.deepEqual([listOf(d.keep, ZAPS_COLLECTED_KEY), listOf(d.keep, 'arena.zaps.notheld')], [[], {}]);
+  assert.deepEqual([listOf(d.keep, ZAPS_COLLECTED_KEY), Object.keys(listOf(d.keep, 'arena.zaps.notheld'))], [[], [opAt(0)]], 'kept to be asked again, not filed');
   d.clients.set(FED7758, right);
   assert.equal((await d.pass(T0 + 6 * 60e3)).collected.length, 1);
   const e = withOther(device({ held: new Set([opAt(0)]), rows }));
@@ -398,6 +398,33 @@ test('#7758 one federation named with three amounts, nothing held: asked once in
     rows: seatRows({ a: [prize({ amountMsat: '1' })], b: [prize()], c: [prize({ amountMsat: '2' })] }) });
   await d.pass(T0);
   assert.equal(d.asks.length, 1);
+});
+
+test('#7758 one seat names a federation without a wallet here for 60 rows not held: a new prize is still collected at once', async () => {
+  const rows = Array.from({ length: 60 }, (_, i) => zapOf(i + 1, T0 - 60e3 - i)), lie = rows.map((r) => ({ ...r, federationId: OTHER7758 }));
+  const d = device({ rows: seatRows({ a: lie, b: rows }) });
+  for (let m = 0; m < 3; m++) await d.pass(T0 + m * 60e3);
+  d.rows = seatRows({ a: lie, b: [...rows, prize()] }); d.held.add(opAt(0));
+  assert.equal((await d.pass(T0 + 3 * 60e3)).collected.length, 1);
+  assert.deepEqual(listOf(d.keep, ZAPS_COLLECTED_KEY), [opAt(0)], 'the others are not filed');
+});
+
+test('#7758 a federation that takes 16 s to say nothing is asked once a pass, and what the pass found is kept if the page closes in it', async () => {
+  const dead = Array.from({ length: 20 }, (_, i) => zapOf(i + 1, T0 - 60e3 - i, { federationId: OTHER7758 }));
+  const d = device({ rows: [...dead, prize()], held: new Set([opAt(0)]) }); let calls = 0;
+  d.clients.set(OTHER7758, { refund: async () => { calls++; d.at += 16500; throw new Error('timeout'); } });
+  const p = await d.pass(T0);
+  assert.deepEqual([calls, p.collected.length], [1, 1]);
+  assert.equal(Object.keys(listOf(d.keep, 'arena.zaps.notheld')).length, 20);
+  // a prize further on whose call never comes back: the list written before it stands
+  const e = device({ rows: [...dead, prize()] }); e.refund = () => new Promise(() => {});
+  e.clients.set(OTHER7758, { refund: async () => { e.at += 16500; throw new Error('timeout'); } });
+  const real = Date.now; const never = e.pass(T0); await Promise.race([never, new Promise((r) => setTimeout(r, 200))]); Date.now = real;
+  assert.equal(Object.keys(listOf(e.keep, 'arena.zaps.notheld')).length, 20);
+  // a call that fails at once says nothing of its federation: a made-up row does not close it to the others
+  const f = device({ rows: [zapOf(1, T0 - 1), prize()], held: new Set([opAt(0)]) });
+  f.refund = (o) => { if (o === opAt(1)) throw new Error('bad outpoint'); f.refund = null; return JSON.stringify({ accepted: true, stored_before: { contract_id: 'c', blocks_left: 0 } }); };
+  assert.equal((await f.pass(T0)).collected.length, 1);
 });
 
 test('#7758 the page runs one pass at a time, and one that hangs holds the next for 10 minutes only', async () => {
