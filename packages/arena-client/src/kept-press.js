@@ -5,7 +5,7 @@
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { encodeEntryContract, decodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { namedClaims } from '../../arena-protocol/src/arena-lock.js';
-import { bindLockEntry, changeKeptPress, keptLocks, lockRecordOf, onLockRecord, putRoomy, storageKeys } from './page-lock.js';
+import { bindLockEntry, changeKeptPress, keptLocks, lockIntentOf, lockRecordOf, onLockRecord, putRoomy, storageKeys } from './page-lock.js';
 
 const NO_KEY = new Uint8Array(32);
 
@@ -88,8 +88,8 @@ export function entryToSend(storage, who, { entry, lock, press }) {
 
 /** A hand-over to the guardians that a closed page left without an answer, and that no wallet can find again (page-lock.js: an Arena lock's submission has no tag, and an intent of an older page does not say so). */
 export function lockUnsure(storage, who, round) {
-  const now = lockRecordOf(storage, who), { state, record: r } = now;
-  return isUnsure(now) || (state === 'intent' && !(Number(r.v) >= 4) && !r.failed && !r.txid && namedClaims(round));
+  const r = ['intent', 'refused'].includes(lockRecordOf(storage, who).state) && lockIntentOf(storage, who);
+  return !!r && (isUnsure({ state: 'intent', record: r }) || (!(Number(r.v) >= 4) && !r.failed && !r.txid && namedClaims(round)));
 }
 const isUnsure = ({ state, record: r }) => state === 'intent' && !!(r.submitting && r.untagged) && !r.failed && !r.txid;
 

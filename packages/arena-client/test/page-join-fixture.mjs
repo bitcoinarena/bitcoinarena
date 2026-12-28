@@ -33,11 +33,11 @@ const pressOf = (c) => ({ asked: c.asked ? { ...c.asked, round: RID } : null, hi
  * One join. `on`: what happens elsewhere in the page while the join waits, by the wait's name (read, core, choice, seats, handout, last, items), called with the window.
  * `read`: the join's own joinFromQuery, else a round of its own. `slow`: ms the wallet's opening and each question to the seats take.
  * `disk`: the browser's storage, which outlives a page (kanban #7814): the lock's real record is kept in it. `address`: the page is opened again by the round's own address, with no press.
- * `link`: by a round link the player confirmed.
+ * `link`: by a round link the player confirmed. `short`: the wallets hold less than the stake, so a deposit is asked for as the join starts.
  * `closed`: the page is gone after its lock ('lock'), before its entry is made for a lock kept from before ('press') or while its entry is posted ('post'). `manifest` false: the round's seats and its game cannot be read. `answers`: what the seats say to the entry.
  */
 export async function join(way, { round = null, claimKey = F.claimKey, kept = null, choice = {}, pocket = false, on = {}, read = null, session = {}, build = buildChosenEntry, pocketKept = async () => null, slow = null,
-  disk = null, address = false, closed = null, link = false, manifest = true, answers = null, closeMs = Date.now() + 600000 } = {}) {
+  disk = null, address = false, closed = null, link = false, short = false, manifest = true, answers = null, closeMs = Date.now() + 600000 } = {}) {
   const w = F.WAYS[way], moved = [], sent = [], handed = [], collects = [], logs = [], locked = [], steps = [], c = { ...w.choice, ...choice }, press = address || link ? pressOf({}) : pressOf(c), t0 = performance.now();
   const named = { round: { ...(round || F.roundOf(w.game, { ...w.more, named: true })), entryCloseMs: BigInt(closeMs) }, roundIdHex: RID, nodes: ['https://seat.example'], federation: 'fed1', chain: {} };
   const during = async (step) => { steps.push(step); if (on[step]) { const f = on[step]; delete on[step]; return f(window); } }, seats = (ms = slow && slow.seats) => (ms ? new Promise((go) => setTimeout(go, ms)) : beat());
@@ -58,7 +58,7 @@ export async function join(way, { round = null, claimKey = F.claimKey, kept = nu
     joinFromQuery: async (q) => { const n = read ? await read(q) : named; n.nodes = named.nodes; n.federation = 'fed1'; await during('read'); return n; }, inviteNamesFederation: () => true, tabSeed: () => F.seed, seedOrigin: () => 'minted', playerFor, donationNotedState: () => null,
     ...K, changeKeptPress, keptLocks, bindLockEntry, decodeEntryContract, handoffEntersInGame, ...(disk ? { releaseUntakenEntry, findLock: async () => Object.assign([], { asked: 1, answered: 1 }), entryHeldAt: async (x) => ({ entryId: x.entryId, asked: 1, answered: 1, heldBy: [] }), handoffHostedRound, roundPaysReserves: () => !manifest } : {}),   // a new stake in such a round waits for its donation set, which needs the manifest
     savedLock: (_, who) => { if (!disk) return kept; const { state, record } = lockRecordOf(disk, who); return record && state !== 'intent' ? { stake: F.stake, lock: F.lockOf(named.round), committedTo: record.committedTo, entry: record.entry, state } : null; },
-    keptLockUse: disk ? keptLockUse : (k) => (k ? { use: 'reuse', kept: k, ...k.as } : { use: 'new' }), joinFundingPlan: () => ({ coveredBy: 'merge', mergeFirst: ['ab'], askEarly: false }),
+    keptLockUse: disk ? keptLockUse : (k) => (k ? { use: 'reuse', kept: k, ...k.as } : { use: 'new' }), joinFundingPlan: () => ({ coveredBy: 'merge', mergeFirst: ['ab'], askEarly: short }), earlyDepositOffer: async () => { moved.push('early deposit'); return null; },
     checkedCensusFor: () => [], ledgerFederations: () => ['cd'.repeat(32)], federationStatus: async ({ federationIdHex: f }) => (f.startsWith('cd') ? { status: 'DRAINING', successorId: toHex(F.roundOf(w.game).federationId), invite: 'x' } : { status: 'ok' }),
     migratePlayerWallet: async () => { moved.push('succession'); return { moved: 0n, state: 'moved' }; }, locksForRound: async () => ({}), oneRoundNeedMsat: () => 1n, encodeRoundContract: () => new Uint8Array(1),
     playerWallet: () => open || (steps.push('open'), open = (slow ? seats(slow.open) : beat()).then(() => wallet)),   // one client per wallet, as page-lock.js keeps it
@@ -72,7 +72,7 @@ export async function join(way, { round = null, claimKey = F.claimKey, kept = nu
     entryId: disk ? entryId : () => F.fill(9), submitPick: async (x) => { sent.push(x.entry); handed.push(x.handedOut);
       if (closed === 'post') return pageGone();
       if (answers) { if (x.onEntries) x.onEntries({ entryId: '09'.repeat(32), entries: answers }); return { ok: false, why: answers[0].why, entries: answers, entryId: '09'.repeat(32) }; }
-      if (disk) markLockCommitted(disk, { roundId: named.round.id, playerPubkey: x.entry.playerPubkey, entryId: entryId(x.entry) }); if (x.stakeLock.onHeld) { x.stakeLock.onHeld(1); x.stakeLock.onCommitted('09'.repeat(32)); } return { ok: true, entries: [{ status: 201 }], entryId: '09'.repeat(32) }; }, markLockCommitted: () => {}, seatClockAheadMs: () => 0, h2hLockRecheck: async () => null, fetchDonationSet: async () => { await during('seats'); return { ok: false, why: 'none' }; },
+      if (disk) markLockCommitted(disk, { roundId: named.round.id, playerPubkey: x.entry.playerPubkey, entryId: entryId(x.entry) }); if (x.stakeLock.onHeld) { x.stakeLock.onHeld(1); x.stakeLock.onCommitted('09'.repeat(32)); } return { ok: true, entries: [{ status: 201 }], entryId: '09'.repeat(32) }; }, seatCommittedLock: () => {}, seatClockAheadMs: () => 0, h2hLockRecheck: async () => null, fetchDonationSet: async () => { await during('seats'); return { ok: false, why: 'none' }; },
   };
   const vault = () => disk || none, none = store(); new Function('window', 'ARENACLIENT', 'vault', STAKE_WORDS)(window, C, vault);
   const nothing = () => null, params = {

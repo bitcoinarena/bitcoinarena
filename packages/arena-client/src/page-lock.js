@@ -2846,6 +2846,8 @@ export function lockRecordStep(from, to) {
 /** A kept record's state. A record kept before #1162 names none: committed when it names its entry, else submitted - read before it is reused. */
 const lockStateOf = (j) => (j && j.state && j.state !== 'none' && LOCK_RECORD_EDGES[j.state] ? j.state : j && j.committedTo ? 'committed' : 'submitted');
 const readJson = (storage, key) => { try { const raw = storage.getItem(key); return raw ? JSON.parse(raw) : null; } catch { return null; } };
+/** The intent itself, also one a closed tab left beside a refused record, which `lockRecordOf` answers first (kanban #1946). */
+export const lockIntentOf = (storage, { roundId, playerPubkey }) => (storage ? readJson(storage, lockIntentKey(roundId, playerPubkey)) : null);
 /** WHERE A ROUND'S LOCK STANDS FOR THIS PLAYER: the kept record (its state), else the intent, else none. */
 export function lockRecordOf(storage, { roundId, playerPubkey }) {
   const saved = storage ? readJson(storage, savedLockKey(roundId, playerPubkey)) : null;
@@ -3348,6 +3350,11 @@ export function markLockCommitted(storage, { roundId, playerPubkey, entryId, out
     for (const r of rows) if (r.kind === 'stake' && r.round === round && r.player === player && !r.entry) { r.entry = toHex(entryId); changed = true; }
     if (changed) { try { storage.setItem(k, JSON.stringify(rows)); } catch { /* kept as it was */ } }
   }
+}
+
+/** The same from a page, in its turn: no other tab puts a newer lock on the record between the look at it and the write (kanban #7814). */
+export function seatCommittedLock(storage, said) {
+  return onLockRecord(said, () => markLockCommitted(storage, said)).catch((e) => console.error(`[arena] #7814 the commit is not noted on the stake lock: ${e && e.message}`));
 }
 
 /**

@@ -3,13 +3,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as F from './entry-before-lock-fixture.mjs';
-import { join, store, RID } from './page-join-fixture.mjs';
+import { join, slice, store, RID } from './page-join-fixture.mjs';
 import { entryChoice, joinPress, buildChosenEntry } from '../src/entry-before-lock.js';
 import { fillEntry, playerFor } from '../src/join.js';
 import { entryId, encodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
-import { bindLockEntry, keptLocks, lockRecordOf, lockStake, markLockCommitted, releaseUntakenEntry, saveLock, savedLockRaw } from '../src/page-lock.js';
+import { bindLockEntry, keptLocks, lockRecordOf, lockStake, markLockCommitted, onLockRecord, saveLock, savedLockRaw, seatCommittedLock } from '../src/page-lock.js';
 import { dropOldPresses, entryToSend, openLocks, pressFromKept, pressPast, pressRefused, pressToKeep, stakeWords, takePress } from '../src/kept-press.js';
 
 // A PLAYER WHOSE STAKE IS LOCKED OPENS THE ROUND AGAIN (kanban #7814): `disk` is the browser's storage, which outlives the page
@@ -151,6 +151,17 @@ test('#7814 the page: an intent an older page left of an Arena lock asks for no 
   }
 });
 
+test('#7814 the page: a wallet short of the stake is asked for no deposit while an earlier hand-over is unclear, also one left beside a refused lock', async () => {
+  const round = { ...F.roundOf('tally', { named: true }), id: F.fill(7) }, who = playerFor(round, { seed: F.seed, curve: F.curve }), at = `${RID}.${toHex(who.pubkey).slice(0, 16)}`;
+  const intent = { v: 4, state: 'intent', submitting: true, untagged: true, txid: null }, refused = { v: 2, state: 'refused', outpoint: { txid: 'dd'.repeat(32), outIdx: '0' }, fields: {} };
+  for (const [name, kept, asked] of [['the intent alone', [intent, null], false], ['beside a refused lock', [intent, refused], false], ['beside a refused lock, from an older page', [{ v: 3, state: 'intent', txid: null }, refused], false],
+    ['one that failed', [{ ...intent, failed: 'x' }, null], true], ['a refused lock alone', [null, refused], true]]) {
+    const disk = store(); [['intent', kept[0]], ['saved', kept[1]]].forEach(([k, r]) => { if (r) disk.setItem(`arena.lock.${k}.${at}`, JSON.stringify(r)); });
+    const got = await join('run', { disk, short: true }); if (asked) { assert.ok(got.moved.length > 0, name); continue; }
+    assert.deepEqual(got.moved, [], name); assert.match(got.refused, /nobody can tell yet/, name); assert.doesNotMatch(got.refused, NOTHING, name);
+  }
+});
+
 test('#7814 the page: by the round\'s own address with nothing kept, nothing is locked and the player reads that', async () => {
   const got = await join('run', { disk: store(), address: true });
   assert.deepEqual([got.sent, got.moved], [null, []]); assert.match(got.refused, NOTHING);
@@ -199,6 +210,15 @@ test('#7814 the key and the salt lie with the lock until its entry is in, or the
   const taken = store(); keep(taken, x); const id = entryId(fillEntry(x.built, { stakeLock: F.lockOf(x.round) }));
   bindLockEntry(taken, { ...who, entryId: id }); markLockCommitted(taken, { ...who, entryId: id });
   const { state, record } = lockRecordOf(taken, who); assert.deepEqual([state, 'press' in record], ['committed', false]);
+});
+
+test('#7814 the page: as it opens and every minute after, the keys and salts of rounds long over go, with no join', async () => {
+  const x = await pressOf('move', { untilMs: Date.now() - 1 }), y = await pressOf('move', { untilMs: Date.now() + 3600000 }), disk = store(), ticks = []; keep(disk, x);
+  const kept = () => lockRecordOf(disk, whoOf(x)).record.press;
+  new Function('ARENACLIENT', 'vault', 'setInterval', slice('    const dropOldPresses = ', '\n    // EACH TAB IS A SEPARATE PLAYER'))({ dropOldPresses }, () => disk, (f, ms) => ticks.push([f, ms]));
+  assert.equal(kept(), undefined); assert.deepEqual(ticks.map(([, ms]) => ms), [60000]);
+  const again = (press) => { const { key, record } = lockRecordOf(disk, whoOf(x)); disk.setItem(key, JSON.stringify({ ...record, press })); ticks[0][0](); };
+  again(y.press); assert.ok(kept().key && kept().salt); again(x.press); assert.equal(kept(), undefined);
 });
 
 test('#7814 a second stake is never locked over a hand-over that was cut off, and one never handed on is let go of', async () => {
@@ -260,6 +280,18 @@ test('#7814 a seat that commits an earlier lock of the round does not commit the
   const { key, record } = lockRecordOf(disk, who); disk.setItem(key, JSON.stringify({ ...record, outpoint: { txid: 'ee'.repeat(32), outIdx: '0' } }));
   markLockCommitted(disk, { ...who, entryId: F.fill(9), outpoint: was.outpoint }); assert.equal(openLocks(disk, RID)[0].press.key, x.press.key);
   markLockCommitted(disk, { ...who, entryId: F.fill(9), outpoint: { txid: F.fill(0xee), outIdx: 0n } }); assert.equal(lockRecordOf(disk, who).state, 'committed');
+});
+
+test('#7814 a seat\'s commit waits while another tab puts a newer lock on the record, and leaves that one alone', async () => {
+  const x = await pressOf('pick'), who = whoOf(x), was = F.lockOf(x.round), disk = store(); keep(disk, x);
+  let write; const writes = new Promise((go) => { write = go; }), before = Object.getOwnPropertyDescriptor(globalThis, 'navigator'), queue = new Map();
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: { request: (name, f) => { const turn = (queue.get(name) || Promise.resolve()).then(f); queue.set(name, turn); return turn; } } } });
+  try {
+    const other = onLockRecord(who, async () => { await writes; const { key, record } = lockRecordOf(disk, who); disk.setItem(key, JSON.stringify({ ...record, outpoint: { txid: 'ee'.repeat(32), outIdx: '0' } })); });
+    const said = seatCommittedLock(disk, { ...who, entryId: F.fill(9), outpoint: was.outpoint }); await new Promise((go) => setImmediate(go)); write(); await Promise.all([other, said]);
+    assert.deepEqual([lockRecordOf(disk, who).state, openLocks(disk, RID)[0].press.key], ['accepted', x.press.key]);
+    await seatCommittedLock(disk, { ...who, entryId: F.fill(9), outpoint: { txid: F.fill(0xee), outIdx: 0n } }); assert.equal(lockRecordOf(disk, who).state, 'committed');
+  } finally { if (before) Object.defineProperty(globalThis, 'navigator', before); else delete globalThis.navigator; }
 });
 
 test('#7814 the page: an entry another tab named meanwhile is not let go of while its post may be on its way: its very bytes go out again', async () => {

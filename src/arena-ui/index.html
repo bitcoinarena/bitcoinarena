@@ -4852,6 +4852,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     };
     try { window.ARENA_POCKET_FRAMED = JSON.parse(sessionStorage.getItem('arena.pocket.framed') || '{}'); } catch { window.ARENA_POCKET_FRAMED = {}; }
     setInterval(() => { if (window.ARENA_POCKET) window.ARENA_POCKET_COLLECT().catch(() => {}); }, 60000);
+    // THE KEPT KEYS AND SALTS OF ROUNDS LONG OVER GO (kanban #7814), whether or not anybody joins again: as the page opens, and every minute it is open
+    const dropOldPresses = () => { try { ARENACLIENT.dropOldPresses(vault(), Date.now()); } catch { /* the next minute */ } };
+    dropOldPresses(); setInterval(dropOldPresses, 60000);
     // EACH TAB IS A SEPARATE PLAYER, AND THE PAGE SAYS SO (kanban #3803, feedback #580: three tabs, three names and report lists, one balance,
     // no word why). The identity stays per tab (the ruling on #3803); each tab that plays beats a record in the browser's storage
     // (ARENACLIENT.beatTabPlayer: its shown name, identity and phrase), and one that finds another live tab of another player names it in
@@ -5085,7 +5088,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // THE LOCK THIS BROWSER KEEPS FOR A ROUND (kanban #6083), for the lobby that hands it on after a reload; `committed` as the join notes it (its collect record is kept since the lock was made)
     window.ARENA_KEPT_LOCK = (roundIdHex, playerPubkey, nodes) => {
       const whose = { roundId: ARENACLIENT.fromHex(roundIdHex), playerPubkey }, kept = ARENACLIENT.savedLock(vault(), whose);
-      return kept ? { kept, claimFor: ARENACLIENT.lockClaimer ? ARENACLIENT.lockClaimer(window.ARENA_CURVE, kept.stake) : null, committed: (eid) => { ARENACLIENT.markLockCommitted(vault(), { entryId: eid, outpoint: kept.lock && kept.lock.outpoint, ...whose });
+      return kept ? { kept, claimFor: ARENACLIENT.lockClaimer ? ARENACLIENT.lockClaimer(window.ARENA_CURVE, kept.stake) : null, committed: (eid) => { ARENACLIENT.seatCommittedLock(vault(), { entryId: eid, outpoint: kept.lock && kept.lock.outpoint, ...whose });
         const key = 'arena.pending.' + roundIdHex + '.' + ARENACLIENT.toHex(eid); if (!vault().getItem(key)) ARENACLIENT.putRoomy(vault(), key, JSON.stringify({ roundIdHex, entryIdHex: ARENACLIENT.toHex(eid), nodes })); } } : null;
     };
     // THE SEATS THAT CAN HOLD A ROUND'S ENTRY (kanban #6779, #6889): each drawn committee as [{ node, at }], `at` every address this page knows the key by - its
@@ -6125,7 +6128,6 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     const keptSeen = new Set();
     const otherKeptLocks = async (id, search) => {
       if (typeof ARENACLIENT === 'undefined' || !ARENACLIENT.openLocks || !/^[0-9a-f]{64}$/.test(id)) return;
-      ARENACLIENT.dropOldPresses(vault(), Date.now());   // the kept keys and salts of rounds long over
       for (let l; (l = ARENACLIENT.openLocks(vault(), id).find((x) => x.press && !x.press.over && x.press.way !== 'run' && !keptSeen.has(id + x.player16)));) { keptSeen.add(id + l.player16);
         // one that cannot be gone on with now is told, and does not keep the next from its turn
         try { await joinTheRoundIfOneWasNamed({ search, player16: l.player16 }); } catch (e) { console.error('[arena] #7814 ' + (e && e.message ? e.message : e)); if (window.ARENA_SHOW_NOTICE) window.ARENA_SHOW_NOTICE('Your earlier stake in this round', window.ARENA_STAKE_WORDS(id, '')); } }
@@ -6508,7 +6510,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const coveredElsewhere = !pressPlan.askEarly;
       if (coveredElsewhere) console.log('[arena] join step: the balance covers the stake (' + pressPlan.coveredBy + ') - no deposit asked at the press');
       if (pays && !coveredElsewhere && !window.ARENA_POCKET && ARENACLIENT.roundLocks(named.round) && ARENACLIENT.earlyDepositOffer
-          && !ARENACLIENT.savedLock(vault(), { roundId: ARENACLIENT.fromHex(named.roundIdHex), playerPubkey: player.pubkey })) {
+          && !ARENACLIENT.savedLock(vault(), whoseLock) && !ARENACLIENT.lockUnsure(vault(), whoseLock, named.round)) {
         earlyDeposit = (async () => {
           try {
             await federationTrusted();
@@ -6721,7 +6723,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           if (no) { window.ARENA_JOIN_REFUSED = no; console.error('[arena] join refused before any lock: ' + no + (named.noHome ? ' (' + named.noHome + ')' : '')); return; }
         }
         // HANDED TO THE GUARDIANS BY A PAGE THAT CLOSED, AND NOBODY CAN FIND IT AGAIN (kanban #7814): no second stake, and no deposit is asked for one
-        if (keptUseOf(keptEarly).use === 'new' && ARENACLIENT.lockUnsure && ARENACLIENT.lockUnsure(vault(), whoseLock, named.round)) {
+        if (keptUseOf(keptEarly).use === 'new' && ARENACLIENT.lockUnsure(vault(), whoseLock, named.round)) {
           refuseEntry(window.ARENA_STAKE_WORDS(named.roundIdHex, '')); return;
         }
         // A RELOAD GOES ON WITH THE STAKE THAT IS OUT, IT NEVER PAYS A NEW ONE (kanban #7779): that stake was refused, or no lock of it is kept - only the tile, which looks at the files and the time left, pays again
@@ -7126,7 +7128,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             } catch { /* no note, no line */ }
             // an admin's entry is told to the explorer at once (kanban #1090), not only by the minute's sweep
             if (window.ARENA_ADMIN_REPORT) setTimeout(window.ARENA_ADMIN_REPORT, 2000);
-            return ARENACLIENT.markLockCommitted(vault(), Object.assign({ entryId: eid, outpoint: stakeLock && stakeLock.outpoint }, whose));
+            return ARENACLIENT.seatCommittedLock(vault(), Object.assign({ entryId: eid, outpoint: stakeLock && stakeLock.outpoint }, whose));
           };
           // THE ENTRY THE LOCK IS NAMED IN, KEPT BEFORE IT GOES OUT (kanban #1162): another entry with the same lock throws, and is not sent
           // A run played at a node is made again from the wallet, so its bytes are kept too (kanban #7814); one played in this page has its session key in its tab alone

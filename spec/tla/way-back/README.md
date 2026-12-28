@@ -61,7 +61,7 @@ Bounds: `G3` has one reload, `G4` one reload and no lost post, `G5` one tab, so 
 - The payout, the refund after the lock's expiry and the unentered return: `told` stands for "the player reads that the stake is locked and when it comes back".
 - A run made again for the same lock, at a later tick, once every seat asked says it has none. It is not built: a node that was not asked, a device clock or a post on its way can each bring the first entry in after all,
   the wallet frame signs one entry a ticket, and the one round whose runs start all day (a day round) takes no stake. So a kept run goes out as it is, and one the seats no longer take is told.
-- The commit of a lock is noted only on the record of that very lock (`markLockCommitted` compares the outpoint). A test, not a scenario.
+- The commit of a lock is noted only on the record of that very lock (`markLockCommitted` compares the outpoint, and a page notes it in its turn: `seatCommittedLock`). Tests, not a scenario.
 - An order's own end and a run's last joining tick: both are the `Close` of the entry, seen by the page before a post.
 - The storage taking no write: the join stops before any sats move (#1162).
 - A lock from before this rule has no press on its record. `Build` tells the player; that a run goes on is a test, not a scenario.
