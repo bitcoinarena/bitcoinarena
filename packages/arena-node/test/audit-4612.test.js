@@ -99,8 +99,7 @@ async function sweepWithEvilFirst(evilFirst = true) {
     const r = await fetch(`${B}/owner/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req('settings', { autoUpdate: true, sources: evilFirst ? [E, C] : [C, E] })) });
     assert.equal(r.status, 200);
     let games = [];
-    // on a slow machine the trial runs out of time and the seat asks again only 60 s later (kanban #7586): waited for past that (kanban #7750)
-    for (let i = 0; i < 1500 && !games.some((g) => g.id === id2); i++) { await new Promise((ok) => setTimeout(ok, 100)); games = (await (await fetch(`${B}/games`)).json()).games; }
+    for (let i = 0; i < 60 && !games.some((g) => g.id === id2); i++) { await new Promise((ok) => setTimeout(ok, 100)); games = (await (await fetch(`${B}/games`)).json()).games; }
     return { id2, onB: games.map((g) => g.id) };
   } catch (e) { failed = true; throw e; } finally {
     await closeEach([b && (() => b.close()), () => c.close(), evil && (() => new Promise((ok) => evil.close(ok)))], failed);
