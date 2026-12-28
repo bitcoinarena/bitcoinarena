@@ -893,6 +893,7 @@ export class Client {
     this.nodes = [...contract.nodes];
     this.boundIdentity = bindsIdentity(contract.protocolVersion);
     this.gameVerifySlots = contract.gameVerifySlots || this.nodes.length;
+    if (Number.isInteger(contract.startDeadlineTicks)) this.startDeadlineTicks = contract.startDeadlineTicks;
     const mine = roundId(contract);
     // THE NODE'S ANSWER FOR THIS ROUND IS KEPT FOR THE PAGE (2026-10-02, the join's 2-3 s): POST /round took 1.4 s
     // of a paid join after the stake was locked, and the page can ask it at the click, beside the lock. Kept per node
@@ -1417,6 +1418,66 @@ export class Client {
     return held >= need;
   }
 
+  /** A mark's end, counted. */
+  #marked(r, tick) {
+    if (r.timedOut) {
+      this.marksTimedOut++;
+      this.marksTimedOutWhy = `tick ${tick}: ${r.behind.join('; ')}`;
+    }
+    if (r.skippedForLink || r.skippedNoSocket) this.marksSkipped++;
+    if (r.answer === 'receipted') this.marksSent++;
+    if (r.live) this.marksAccepted++;
+    if (r.refused && r.refused.length) { this.marksRefused++; this.marksRefusedWhy = r.refused.join('; '); }
+    if (r.unreached && r.unreached.length) {
+      this.marksUnreached++;
+      this.marksUnreachedWhy = r.unreached.join('; ');
+    }
+    this.marking = null;
+    return r;
+  }
+
+  /**
+   * THE RUN'S FIRST MARK (kanban #7645, live round f5825a85: three seats stood still around the start; each try waited 10 s, was sent to nobody, and the next one had its own tick: 60, 720, 1380,
+   * and past 900 it is FORFEIT). It goes out as every mark: when every seat holds its inputs, or five of them after MARK_QUORUM_WAIT_MS. Until then each due mark is kept, unsigned, none past the start
+   * deadline, and the newest that five hold is signed and sent, once: a seat takes a mark for 25 s from its tick, so the newest still reaches the seats that come back late. NOT TO FEWER: five carry a mark.
+   * (The home seat counts as holding what it was sent, as for every mark, #quorumHoldsThrough: away itself, it makes that four.)
+   */
+  #firstMark(stateHash, tick, inputChainHash, where) {
+    const joined = this.joinedEntry && Number.isInteger(this.joinedEntry.joinTick) ? this.joinedEntry.joinTick : 0;
+    const w = this.firstWait = { marks: [{ stateHash, tick }], last: joined + (this.startDeadlineTicks ?? START_DEADLINE_TICKS), look: () => {} }, since = Date.now(); let seen = null, moved = 0;
+    const pick = () => {
+      // what every seat holds, at once; after the wait what five hold: one seat that stops at an old tick does not draw the choice back to it (found by a critic)
+      const held = w.marks.filter((m) => this.#holdsThrough(m.tick) || (Date.now() - since >= MARK_QUORUM_WAIT_MS && this.#quorumHoldsThrough(m.tick)));
+      if (!held.length) return null;
+      if (Date.now() - since < 2 * MARK_QUORUM_WAIT_MS) return held[0];   // as ever, the one that has waited, while the wait is an ordinary one
+      // SEATS THAT WAKE TAKE THE RUN IN ORDER (found by the tables): for a moment tick 60 is the newest five hold, 26 s old and refused by all. So not while that moves on, unless it is as good as the newest there is
+      const best = held.at(-1);
+      if (best !== seen) { seen = best; moved = Date.now(); }
+      return w.marks.at(-1).tick - best.tick <= 60 || Date.now() - moved >= 1000 ? best : null;
+    };
+    return new Promise((resolve, reject) => {
+      let n = 0;
+      const t = setInterval(() => {
+        // after the run's end no new batch feeds a seat that comes back: it is fed from here
+        if (this.finishing && ++n % 4 === 0) for (const b of this.peers) if (this.peerFeed(b).ticks < w.last && !this.peerFeed(b).running) this.#feed(b).catch(() => { /* asked again */ });
+        w.look();
+      }, 250);
+      if (t.unref) t.unref();
+      w.look = () => {
+        const gone = this.firstWait !== w || this.leftPage || this.ending === 'VOID', m = gone ? null : pick();
+        if (!gone && !m) return;
+        clearInterval(t); w.look = () => {}; if (this.firstWait === w) this.firstWait = null; this.markWaiting = null;
+        if (gone) { resolve(null); return; }
+        if (!this.#holdsThrough(m.tick)) this.marksWithoutEvery = (this.marksWithoutEvery || 0) + 1;
+        this.marking = this.mark(m.stateHash, { roundId: where.roundId, entryId: where.entryId, tick: m.tick, inputChainHash: inputChainHash || this.#inputHeadThrough(m.tick) })
+          .then((r) => this.#marked(r, m.tick)).catch((e) => { this.marking = null; throw e; });
+        this.marking.then(resolve, reject);
+      };
+      w.look();
+      if (this.firstWait === w) { this.marksWaited++; this.markWaiting = tick; const d = this.drain(); if (d && d.catch) d.catch(() => {}); }
+    });
+  }
+
   /** Which committee nodes do not yet hold the inputs before `tick`, and how far they got. */
   #behind(tick) {
     const out = [];
@@ -1677,6 +1738,7 @@ export class Client {
 
   /** Sends every waiting mark whose inputs every node now holds. */
   #wakeMarks() {
+    if (this.firstWait) this.firstWait.look();
     if (!this.inputWaiters.length) return;
     const still = [];
     for (const w of this.inputWaiters) {
@@ -3458,6 +3520,7 @@ export class Client {
     this.marksTimedOut = 0;
     this.marksTimedOutWhy = null;
     this.pendingLink = null;
+    this.firstWait = null;
     this.marksRelinked = 0;
     this.marksHeadRecovered = 0;
     this.marksCaughtUp = 0;
@@ -3567,6 +3630,7 @@ export class Client {
       await new Promise((r) => { const t = setTimeout(r, FINAL_RELINK_EVERY_MS); if (t.unref) t.unref(); });
       const link = this.pendingLink;
       if (this.leftPage || this.finalLink) return;
+      if (this.firstWait || this.marking) continue;   // the first mark goes before it (kanban #7645)
       if ([this.base, ...this.peers].filter((b) => !this.markFeed(b).out).length < receiptsForLive({ gameVerifySlots: this.gameVerifySlots, nodes: this.nodes })) return;
       try {
         if (await this.#combined()) return;
@@ -4004,6 +4068,16 @@ export class Client {
     // which held the inputs and no checkpoint over them (FORFEIT at the first-mark window, or a DELIVERED run closed on its previous mark).
     // With peers the mark goes to them now, the home seat's answer counted unreached (CLOSED); a mark not carried stays the pending link
     // and is offered to the home seat again, the same bytes, once it is back (#relink / #catchUpFinal). Without peers: skipped, as before.
+    // THE FIRST MARK IS NOT OUT YET (#firstMark): this one is kept beside it, past the start deadline it is none. A run that ends in time sends its end mark as the first; one that ends later, after it
+    if (this.firstWait) {
+      const w = this.firstWait;
+      if (final && tick <= w.last) { this.firstWait = null; w.look(); }
+      else {
+        if (!final && tick <= w.last) w.marks.push({ stateHash, tick });
+        this.marksSkipped++; w.look();
+        return final ? { answer: 'skipped: the first mark is not at five seats yet', skippedForLink: true, refused: [], live: false, receipt: null } : null;
+      }
+    }
     if (this.marking || !this.where || (this.#homeDown() && !this.peers.length)) {
       this.marksSkipped++;
       return null;
@@ -4031,6 +4105,7 @@ export class Client {
     // exists so two marks cannot name the same parent, and a final mark has no successor to be that second child. A
     // peer that is behind is caught up afterwards, feed first, on the re-offer of this same mark (`#catchUpFinal`).
     const where = this.where;
+    if (!final && !this.pendingLink && toHex(this.head) === toHex(NO_PREVIOUS) && this.peers.length) return this.#firstMark(stateHash, tick, inputChainHash, where);
     const holds = () => (final ? this.nextTick >= tick : this.#holdsThrough(tick));
     const ready = holds() ? true : new Promise((resolve) => {
       const w = { tick, final, resolve };
@@ -4118,22 +4193,7 @@ export class Client {
         answer: `timed out after ${this.markWaitMs} ms waiting for the inputs before tick ${tick}`,
         timedOut: true, behind: this.#behind(tick), refused: [], live: false, receipt: null,
       };
-    }).then((r) => {
-      if (r.timedOut) {
-        this.marksTimedOut++;
-        this.marksTimedOutWhy = `tick ${tick}: ${r.behind.join('; ')}`;
-      }
-      if (r.skippedForLink || r.skippedNoSocket) this.marksSkipped++;
-      if (r.answer === 'receipted') this.marksSent++;
-      if (r.live) this.marksAccepted++;
-      if (r.refused && r.refused.length) { this.marksRefused++; this.marksRefusedWhy = r.refused.join('; '); }
-      if (r.unreached && r.unreached.length) {
-        this.marksUnreached++;
-        this.marksUnreachedWhy = r.unreached.join('; ');
-      }
-      this.marking = null;
-      return r;
-    }).catch((e) => { this.marking = null; throw e; });
+    }).then((r) => this.#marked(r, tick)).catch((e) => { this.marking = null; throw e; });
     return this.marking;
   }
 

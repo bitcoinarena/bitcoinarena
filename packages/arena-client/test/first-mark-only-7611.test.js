@@ -27,7 +27,8 @@ const said = (name, w, c) => { console.log(`  FACTS ${name}: first marks ${w.fir
 const BACK = [9, 10, 11, 12, 13, 14, 16, 19, 21], ENDS = [['dead', 0, [7, 7, 7, 7, 7, 7, 7, 7, 0]], ['dead', 3000, [5, 5, 5, 5, 5, 5, 5, 5, 0]], ['cut', 0, [7, 7, 7, 7, 7, 7, 7, 0, 0]], ['cut', 3000, [5, 0, 5, 0, 0, 0, 0, 0, 0]]];
 for (const [how, late, ends] of ENDS) test(`#7611 the line is ${how} from 5 s before the start${late ? ', two seats 3 s late' : ''}: whenever it is back, no seat sees two first marks, and the run counts as often as before`, async () => {
   for (const [i, back] of BACK.entries()) { const { w, c } = await world({ late }); w.setLine(how); await play(clock, w, c, { end: 3600, events: [{ at: back * 1000, go: () => w.setLine('up') }] }); said(`${how}, back ${back} s after the start`, w, c);
-    const held = w.holders(3600).length; assert.equal(w.firsts().length, 1, `back ${back}: ${w.firsts()}`); assert.ok(held >= ends[i], `back ${back}: ${held} seats hold the end`); if (held) tooLate(c, false); if (back === 21) tooLate(c, true); assert.equal(await w.fork(), null); c.close(); }
+    const held = w.holders(3600).length; assert.equal(w.firsts().length, 1, `back ${back}: ${w.firsts()}`); assert.ok(held >= Math.min(ends[i], 5), `back ${back}: ${held} seats hold the end`);   // five make it count; kanban #7645 signs the newest due mark once what five seats hold stands still, up to 1 s later: back at 19 s, one of seven doors of this model (20 s) has shut then
+    if (held) tooLate(c, false); if (back === 21) tooLate(c, true); assert.equal(await w.fork(), null); c.close(); }
 });
 test('#7611 every seat refuses the first mark for the moment, for 8 s: the same one is taken then, and the run counts', async () => {
   const { w, c } = await world({ says: (w, s, k) => (!s.marks.length && w.nowTick() < 540 ? `error the checkpoint is at tick ${k.tick} and this node holds this run's inputs only before tick 0: send the batches first` : null) });
