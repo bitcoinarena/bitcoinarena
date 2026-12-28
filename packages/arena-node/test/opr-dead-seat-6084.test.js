@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { ROOT, world, until, sleep, finished } from './opr-seats-fixture.js';
+import { ROOT, SPEED, CLOCK, world, later, cancel, until, sleep, finished } from './opr-seats-fixture.js';
 
 const run = (name, o, f) => test(name, { timeout: 110000 }, async () => { const w = world(o); try { await f(w); } finally { w.end(); } });
 
@@ -18,7 +18,7 @@ for (const how of ['proxy', 'refused', 'silent']) {
     await until(() => p.did('level') || p.O().stopped, 20000, 'the level'); assert.equal(p.O().stopped, undefined);
     const last = Math.max(...w.asks.filter((x) => x[1] === '/day-board').map((x) => x[2])) - t0, first = w.asks.filter((x) => x[1] === '/entry').map((x) => x[2] - t0);
     assert.ok(last < 5500, `the level was asked ${Math.round(last)} ms after the load (the entry at ${first.map(Math.round)})`);
-    const took = p.did('level')[2] - w.asks.filter((x) => x[1] === '/day-board')[0][2]; assert.ok(took < 5500 + w.seedMs, `a silent seat held the level ${Math.round(took)} ms (its check alone ${w.seedMs})`);
+    const took = p.did('level')[2] - w.asks.filter((x) => x[1] === '/day-board')[0][2]; assert.ok(took < 5500, `a silent seat held the level ${Math.round(took)} ms`);
     await finished(p, 'the run'); assert.ok(p.O().result.receipts >= 5); assert.equal(p.did('late'), undefined); assert.equal(p.bare, undefined, 'nobody is asked at the bare shared host');
   });
   run(`#6084 in mid-run: the hosting seat dies (${how}); the player notices nothing, six seats hold the run`, {}, async (w) => {
@@ -92,16 +92,20 @@ run('#6084 closing the tab is asked about while only the tab holds the run, not 
 const GUARD = readFileSync(ROOT + 'tools/hosted-games/opr-guard.js', 'utf8'), R = 'ab'.repeat(32), CL = 'cc'.repeat(32), KEY = [1, 2, 3].map((n) => String(n).repeat(64));
 const H = { v: 1, round: R, entry: 'ee'.repeat(32), game: 'dd'.repeat(32), client: CL, hoster: KEY[0], rank: 1, session: '00', name: 'Zoë', back: 'https://login.example/', expires: 9e15, committee: KEY.map((node, i) => ({ node, endpoint: `wss://seat${i + 1}.example` })) };
 const frag = (h) => '#arena-handoff=' + Buffer.from(JSON.stringify(h)).toString('base64url');
+// The guard's page on the fixture's stand-in clock (kanban #3919): its timers, its `performance` and the answers run on it, a hundred times as fast as they would be.
 function guarded({ dead = {}, hash = frag(H) } = {}) {
-  const g = { went: [], reloads: 0, asks: [], on: {}, said: '', dead, timers: [] };
+  const g = { went: [], reloads: 0, asks: [], on: {}, said: '', dead, timers: [], held: [] };
+  // the line comes back: what was asked of a silent node meanwhile is answered now, to whoever still waits for it
+  g.answers = () => { g.dead = {}; for (const answer of g.held.splice(0)) answer(); };
   const fetch = (url, init) => new Promise((ok, no) => { const u = new URL(url), n = Number(/seat(\d)/.exec(u.href)[1]), d = g.dead[n]; g.asks.push([n, u.pathname]);
     if (init && init.signal) init.signal.addEventListener('abort', () => no(new Error('aborted')), { once: true });
-    if (d === 'silent') return; if (d === 'refused') { no(new TypeError('Failed to fetch')); return; } if (d) { ok(new Response('bad gateway', { status: 502 })); return; }
-    const nonce = u.searchParams.get('nonce'); setTimeout(() => ok(new Response(u.pathname === '/hosting/ready' ? JSON.stringify({ round: R, nonce, node: KEY[n - 1], client: g.client || CL }) : `seat${n}`)), 2); });
-  const fast = (f, ms) => { const t = setTimeout(f, ms / 100); g.timers.push(t); return t; };
+    const answer = () => { const nonce = u.searchParams.get('nonce'); later(() => ok(new Response(u.pathname === '/hosting/ready' ? JSON.stringify({ round: R, nonce, node: KEY[n - 1], client: g.client || CL }) : `seat${n}`)), 2 * SPEED); };
+    if (d === 'silent') { g.held.push(answer); return; } if (d === 'refused') { no(new TypeError('Failed to fetch')); return; } if (d) { ok(new Response('bad gateway', { status: 502 })); return; }
+    answer(); });
+  const fast = (f, ms) => { if (g.over) return 0; const t = later(f, ms * SPEED / 100); g.timers.push(t); return t; }, mono = { now: () => CLOCK.t * 100 / SPEED };
   const W = { fetch, sessionStorage: { getItem: () => null }, addEventListener: (t, f) => { g.on[t] = f; }, document: { getElementById: () => ({ set textContent(t) { g.said = t; } }) }, console: { log() {} }, URL, TextEncoder, TextDecoder, Uint8Array, Promise, JSON, AbortController,
-    atob, btoa, crypto, performance, setTimeout: fast, clearTimeout, location: { origin: 'https://seat1.example', href: 'https://seat1.example/play/' + R, pathname: '/play/' + R, hash, assign: (u) => g.went.push(u), reload: () => { g.reloads++; } } };
-  W.window = W; W.globalThis = W; runInNewContext(GUARD, W); g.G = W.ARENA_OPR_GUARD; g.W = W; g.end = () => g.timers.forEach(clearTimeout);
+    atob, btoa, crypto, performance: mono, setTimeout: fast, clearTimeout: cancel, location: { origin: 'https://seat1.example', href: 'https://seat1.example/play/' + R, pathname: '/play/' + R, hash, assign: (u) => g.went.push(u), reload: () => { g.reloads++; } } };
+  W.window = W; W.globalThis = W; runInNewContext(GUARD, W); g.G = W.ARENA_OPR_GUARD; g.W = W; g.end = () => { g.over = true; g.timers.forEach(cancel); };
   return g;
 }
 const handed = (u) => JSON.parse(Buffer.from(u.split('#arena-handoff=')[1], 'base64url').toString('utf8'));
@@ -114,7 +118,10 @@ test('#6084 a slow load at a node that answers is not left; nor is one that came
   const g = guarded(); g.on.error({ target: { tagName: 'IMG' } }); await sleep(250); assert.deepEqual(g.went, []); g.G.up(); g.dead[1] = 'refused'; await sleep(150); assert.deepEqual(g.went, []); assert.equal(g.G.leaving(), false); g.end();
 });
 test('#6084 a line so busy that no node answers in time: nothing is left, and the load is waited for; the same when the node answers again', async () => {
-  const g = guarded({ dead: { 1: 'silent', 2: 'silent', 3: 'silent' } }); await sleep(260); assert.deepEqual(g.went, []); g.dead = {}; await sleep(200); assert.deepEqual(g.went, []); assert.equal(g.G.leaving(), false); g.end();
+  const g = guarded({ dead: { 1: 'silent', 2: 'silent', 3: 'silent' } }); await sleep(260); assert.deepEqual(g.went, []);
+  assert.equal(g.G.leaving(), true, 'the looking has begun'); for (const n of [1, 2, 3]) assert.ok(g.asks.some((x) => x[0] === n), `node ${n} was asked`);
+  const asked = g.asks.length; g.answers(); await sleep(200); assert.deepEqual(g.went, []); assert.equal(g.G.leaving(), false);
+  assert.ok(g.asks.slice(asked).some((x) => x[0] === 1), 'the load is watched again'); g.end();
 });
 test('#6084 no other node stands: asked again until one does; a node with another client is none', async () => {
   const g = guarded({ dead: { 1: 'proxy', 2: 'proxy', 3: 'proxy' } }); g.on.error({ target: { tagName: 'SCRIPT' } }); await sleep(80); assert.deepEqual(g.went, []); g.client = '99'.repeat(32); g.dead = { 1: 'proxy' }; await sleep(80); assert.deepEqual(g.went, []);
