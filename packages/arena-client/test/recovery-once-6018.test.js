@@ -313,6 +313,28 @@ test('kanban #7016: the wallet is read afresh by a client that is held: an open 
   assert.equal(again.state, 'open'); assert.equal(read, 'done'); assert.equal(W.F.most['82'], 1);
 });
 
+test('kanban #7016: a read begun by a held client is longer than the limit: an open that waits for it is not refused while it moves', async (t) => {
+  const W = await world(t, { 82: { slices: 6, everyS: 10 } });
+  const y = W.open(W.M, Y); await W.pass(61); W.M.forgetPhraseWallets(toHex(SEED));
+  W.F.plan['82'].everyS = 60;   // the second read takes 360 s, twice the limit
+  let read = null; y.wallet.recoverAfresh().then(() => { read = 'done'; }, (e) => { read = e.message; }); await W.pass(5);
+  const again = W.open(W.M, Y); await W.pass(LIMIT + 60);
+  assert.deepEqual([again.state, read], ['waiting', null], again.error);
+  await W.pass(130);
+  assert.deepEqual([again.state, read, W.F.most['82']], ['open', 'done', 1], again.error);
+});
+
+test('kanban #7016: a read begun by a held client that stands still: the open that waits is refused after the limit, and nothing is opened beside it', async (t) => {
+  const W = await world(t, { 82: { slices: 3, everyS: 10 } });
+  const y = W.open(W.M, Y); await W.pass(31); W.M.forgetPhraseWallets(toHex(SEED));
+  W.F.plan['82'].everyS = null;
+  y.wallet.recoverAfresh().catch(() => {}); await W.pass(5);
+  const began = W.F.began(Y).length, again = W.open(W.M, Y); await W.pass(LIMIT - 10);
+  assert.equal(again.state, 'waiting');
+  await W.pass(20);
+  assert.deepEqual([again.state, W.F.began(Y).length, W.F.most['82']], ['refused', began, 1]);
+});
+
 for (const [name, before, asleep] of [['60 s', 100, 60], ['60 s, ending just after the limit', 130, 60], ['90 s, ending just after the limit', 95, 90], ['10 minutes', 100, 600], ['a minute, just before its limit', 178, 60]])
   test(`kanban #7016: a page that slept ${name}: the healthy read keeps its turn, and nobody says its federation does not answer`, async (t) => {
     const W = await world(t, { 81: { slices: 3, everyS: null }, 82: { slices: 3, everyS: 10 } });
