@@ -9,6 +9,7 @@
 //     node tools/pr-tests.mjs node <shard> <shards>    arena-node's files of one shard, one per line; none when the change reaches none
 //     node tools/pr-tests.mjs perf                     arena-node's speed guards, the same way
 //     node tools/pr-tests.mjs suite <package>          the command that tests another package, run in its folder
+//     node tools/pr-tests.mjs browser                  true when the change can reach the browser check: when its test is among the files
 //     node tools/pr-tests.mjs whole                    true when this run tests every file, so that a push may stand on it (same-tree.mjs)
 import { appendFileSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -62,11 +63,12 @@ export async function main([what, a, b], env, choice) {
     const { scripts } = JSON.parse(readFileSync(`${ROOT}packages/${a}/package.json`, 'utf8'));
     return suiteCommand(got.tests, a, scripts.test) ?? `echo "no test file of ${a}: the change reaches none"`;
   }
+  if (what === 'browser') return String(!got.tests || got.tests.has('packages/arena-node/test/browser-check-7799.test.js'));
   if (what === 'whole') {
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `This run tests ${said}.${got.tests ? ' The merge into the line tests every file.' : ''}\n`);
     return String(!got.tests && !got.failed);   // after a failed choice another job may have made it
   }
-  throw new Error('usage: node tools/pr-tests.mjs node <shard> <shards> | perf | suite <package> | whole');
+  throw new Error('usage: node tools/pr-tests.mjs node <shard> <shards> | perf | suite <package> | browser | whole');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

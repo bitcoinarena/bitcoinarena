@@ -51,6 +51,10 @@ test('never named: one that takes no new money, alone on the list as well; that 
     const p = lobby([new Map([[x.federation, x]]), new Map([[A, row()]])]); await p.check(); assert.equal(p.lob.federation, null, name); assert.equal(p.window.ARENA_FED_NONE, true, name); assert.equal(p.kept['arena.wallet.invite'], undefined);
     await p.later(); assert.equal(p.lob.federation, 'fed1aaa', 'looked for on'); assert.equal(p.window.ARENA_FED_NONE, false); }
 });
+test('#6048 a first deposit goes to the federation that takes new deposits, not to testnet4 B with the lower load, whose guardians no protocol-42 round could draw', () => {
+  const B = 'b18947f085d40df3ce4bc8ac64df9c45256223e88fe7fdbdebf3eae13fb10b73', st = (federation, load) => ({ federation, status: 'OPEN', load, invite: `invite-${federation.slice(0, 8)}`, height: 100 });
+  assert.equal(depositFederation({ lobbyInvite: 'lobby', statuses: [st(B, 0.1), st(A, 0.9)], sameFederation: () => false }).federation, A);
+});
 test('a page of this device has no list for its federation: three seats, or both of two', async () => {
   const at = (seats, nodes = NODES) => named([row({ federation: OTHER, invite: 'fed1bbb', seats })], { device: true, nodes });
   assert.deepEqual([await at(1), await at(2), await at(3)], [null, null, 'fed1bbb']); assert.deepEqual([await at(1, NODES.slice(0, 2)), await at(2, NODES.slice(0, 2))], [null, 'fed1bbb']); assert.equal(await named([row({ federation: OTHER, allows: SHUT })], { device: true }), null);
