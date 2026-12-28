@@ -43,15 +43,6 @@ export function entryOpenUntilMs(c) {
   return isLateJoinRound(c) ? Math.min(close, lateJoinLastEntryMs(c) - LATE_JOIN_JOIN_MS) : close;
 }
 
-/** How long after its join tick a run's entry may still be new to a seat: the seats' slack of 10 s (round.js LATE_ENTRY_TICK_SLACK_MS), and 5 s for clocks that differ. */
-export const RUN_JOIN_PAST_MS = 15000;
-/**
- * IS IT TOO LATE FOR ANY SEAT TO TAKE THIS RUN'S ENTRY AS A NEW ONE (kanban #7814)? A run of a day round (it names its attempt) and one of a late-join round start where the round
- * is, so the bytes kept of one are good for a moment only. Any other entry waits for its round's close.
- */
-export const runJoinPast = (entry, c, nowMs) => ((entry.attempt !== undefined && entry.attempt !== null) || isLateJoinRound(c))
-  && Number(nowMs) > Number(c.startTimeMs) + Number(msForTicks(BigInt(entry.joinTick || 0)).ms) + RUN_JOIN_PAST_MS;
-
 /**
  * THE TICK A JOIN MADE AT `nowMs` ENTERS AT, and the instant that tick is due on the round clock. 0 (and no instant) for
  * a round not yet started or not a late-join round; else the first whole tick at or after now + LATE_JOIN_SESSION_MS, so

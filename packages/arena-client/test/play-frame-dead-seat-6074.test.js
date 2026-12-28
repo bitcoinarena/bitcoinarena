@@ -22,7 +22,7 @@ function lobby({ name = 'btc-updown-15m', version = 35 } = {}) {
   // the frame's own load of the empty page, as a browser says it when the frame is put in
   document.body.appendChild = (c) => { for (const x of [c, ...c.children]) if (x.isFrame) x.fire('load'); };
   const manifest = { gameName: name, version, resultType: 2 };
-  const window = { ARENA_GAMES_FULL: [{ id: GID, manifest }], addEventListener: (t, g) => w.ls.push(g), removeEventListener: (t, g) => { w.ls = w.ls.filter((x) => x !== g); } };
+  const window = { ARENA_STAKE_WORDS: (id, said) => `${said} (${id})`, ARENA_GAMES_FULL: [{ id: GID, manifest }], addEventListener: (t, g) => w.ls.push(g), removeEventListener: (t, g) => { w.ls = w.ls.filter((x) => x !== g); } };
   const seat = (u, o) => { const i = new URL(u).host[1]; w.asked.push(u); const d = w.dead.get(i); return d ? d(u, o) : Promise.resolve({ ok: true, status: 200, text: async () => '{}' }); };
   // whether a node stands is the library's own check (handoff-3978.test.js); here a dead one does not
   const stands = async (origin) => !w.dead.has(new URL(origin).host[1]);
@@ -66,6 +66,7 @@ test('#6074 the player\'s own line is away for a moment: the frame is kept, no w
 test('#6074 no node stands: said, not an empty frame', async () => {
   const w = lobby(); w.open(); for (let i = 1; i <= 7; i++) w.dead.set(String(i), WAYS['a proxy answers 502']);
   await w.pass(90000); assert.equal(w.cards.length, 1); assert.equal(w.cards[0][0], 'Your game did not load');
+  assert.match(w.cards[0][1], new RegExp(`Nothing was paid on the way\\. \\(${RID}\\)`), 'what became of the stake is asked for this round');
 });
 test('#6074 a player who left, or asked for his order, is not moved', async () => {
   const w = lobby(); w.open(); await w.pass(500);

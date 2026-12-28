@@ -19,7 +19,7 @@ const html = readFileSync(PAGE, 'utf8');
 const a = html.indexOf('          const committedTo = (eid) => {');
 const b = html.indexOf('          // THE ENTRY THE LOCK IS NAMED IN', a);
 assert.ok(a > 0 && b > a, 'committedTo is in the page');
-const liftCommitted = pageFunction(PAGE, ['ARENACLIENT', 'vault', 'named', 'seed', 'player', 'whose', 'window'], html.slice(a, b), '; return committedTo;');
+const liftCommitted = pageFunction(PAGE, ['ARENACLIENT', 'vault', 'named', 'seed', 'player', 'whose', 'window', 'stakeLock'], html.slice(a, b), '; return committedTo;');
 
 // a browser storage with a quota: key + value characters, as a browser counts them
 function quotaStore(cap) {

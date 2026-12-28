@@ -4,7 +4,7 @@
 // entry as it was built before the lock. The page reads it here and goes on; it makes no second stake and no entry of another kind. Model: spec/tla/way-back.
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { encodeEntryContract, decodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
-import { runJoinPast } from './late-join.js';
+import { namedClaims } from '../../arena-protocol/src/arena-lock.js';
 import { bindLockEntry, changeKeptPress, keptLocks, lockRecordOf, onLockRecord, putRoomy, storageKeys } from './page-lock.js';
 
 const NO_KEY = new Uint8Array(32);
@@ -22,7 +22,7 @@ export function pressToKeep(joinAs, { round, entry }, { untilMs = 0, chosen = nu
 /** The join's two halves again (entry-before-lock.js), as `entryChoice` and `buildChosenEntry` made them: nothing of the round's fees or its game's manifest is read. */
 export function pressFromKept(press, round) {
   const whole = decodeEntryContract(fromHex(press.entry)), { way, choice, own, key } = press;
-  const { roundId, sessionPubkey, attempt, items, ...run } = whole, entry = way === 'run' && !press.sent ? run : whole;
+  const { roundId, sessionPubkey, ...run } = whole, entry = way === 'run' && !press.sent ? run : whole;
   const joinAs = { way, choice, ...(own ? { [CHOICE_OF[way]]: { ...own } } : {}), sessionPubkey, commit: whole.commit || null, pick: whole.pick ?? null, keep: { key },
     keyPkcs8: way === 'move' || whole.limitPrice ? key : null, ...(way === 'move' ? { hidden: { move: own.move, salt: press.salt ? fromHex(press.salt) : null } } : {}), ...(whole.limitPrice ? { limitPrice: whole.limitPrice } : {}) };
   return { joinAs, built: { round, entry, stakePoint: whole.stakePoint } };
@@ -51,14 +51,13 @@ export function pressRefused(storage, roundIdHex, entry, why) {
   const id = toHex(entryId(entry));
   return changeKeptPress(storage, roundIdHex, (p, l) => (l.entry === id ? { ...p, key: null, salt: null, over: 'the seats refused your entry: ' + (why || 'no seat said why') } : p));
 }
-/** The presses whose round is long over, with their keys and salts. */
+/** The presses whose round is long over, with their keys and salts: of every record, also one whose stake is back already. */
 export function dropOldPresses(storage, nowMs) {
-  for (const id of new Set(storageKeys(storage).map((k) => (/^arena\.lock\.(?:saved|intent)\.([0-9a-f]{64})\./.exec(k) || [])[1]).filter(Boolean)))
-    changeKeptPress(storage, id, (p) => (p.untilMs > 0 && p.untilMs < nowMs ? undefined : p));
+  for (const k of storageKeys(storage).filter((x) => /^arena\.lock\.(?:saved|intent|orphan)\./.test(x))) {
+    try { const r = JSON.parse(storage.getItem(k)); if (r.press && r.press.untilMs > 0 && r.press.untilMs < nowMs) storage.setItem(k, JSON.stringify({ ...r, press: undefined })); } catch { /* as it was */ }
+  }
 }
 
-/** A run whose entry was named and can be taken by no seat any more, as it would be new to them (late-join.js): made again for the same lock once every seat said it has none (releaseUntakenEntry). */
-export const runTooLate = (press, round, nowMs) => press.way === 'run' && !!press.sent && runJoinPast(decodeEntryContract(fromHex(press.entry)), round, nowMs);
 /** Why a kept press can no longer go in, or null. Nothing is built anew for its lock: the stake comes back. */
 export function pressPast(press, { nowMs, closeMs }) {
   const end = press && press.own ? Number(press.own.orderExpiryMs) || 0 : 0;
@@ -87,9 +86,10 @@ export function entryToSend(storage, who, { entry, lock, press }) {
   });
 }
 
-/** A hand-over to the guardians that a closed page left without an answer, and that no wallet can find again (page-lock.js: an Arena lock's submission has no tag). */
-export function lockUnsure(storage, who) {
-  return isUnsure(lockRecordOf(storage, who));
+/** A hand-over to the guardians that a closed page left without an answer, and that no wallet can find again (page-lock.js: an Arena lock's submission has no tag, and an intent of an older page does not say so). */
+export function lockUnsure(storage, who, round) {
+  const now = lockRecordOf(storage, who), { state, record: r } = now;
+  return isUnsure(now) || (state === 'intent' && !(Number(r.v) >= 4) && !r.failed && !r.txid && namedClaims(round));
 }
 const isUnsure = ({ state, record: r }) => state === 'intent' && !!(r.submitting && r.untagged) && !r.failed && !r.txid;
 
@@ -107,6 +107,7 @@ export function stakeWords(storage, roundIdHex, said = '', { height = 0 } = {}) 
   const all = keptLocks(storage, roundIdHex), lost = all.filter((l) => l.state === 'intent'), sure = all.filter((l) => ['submitted', 'accepted', 'committed'].includes(l.state));
   if (!all.length) return words;
   const open = sure.filter((l) => l.state !== 'committed'), ends = Math.max(...open.map((l) => Number(l.record.fields && l.record.fields.expiration) || 0));
+  const earlier = sure.length && all.length > sure.length ? '. An earlier stake was sent for this round too, and nobody could tell whether it went through. If it did, it comes back to your wallet when its lock expires' : '';
   const stake = !sure.length && !lost.length
     ? 'An earlier stake for this round was sent, and the federation did not show it when this page asked. If it went through after all, it comes back to your wallet when its lock expires'
     : !sure.length
@@ -114,5 +115,5 @@ export function stakeWords(storage, roundIdHex, said = '', { height = 0 } = {}) 
     : !open.length ? 'Your stake for this round went in with your entry, and no other one was made now'
     : `A stake of yours for this round is locked already, and no other one was made now. If the round does not take it, it comes back to your wallet by itself, at the latest when its lock expires${Number(height) > 0 ? inAbout(ends - Number(height)) : ''}`;
   let once = false;
-  return (words || 'Nothing was locked').replace(NOTHING, (_, before, end) => { if (once) return end; once = true; return (before ? '. ' : '') + stake + end; }).trim();
+  return (words || 'Nothing was locked').replace(NOTHING, (_, before, end) => { if (once) return end; once = true; return (before ? '. ' : '') + stake + earlier + end; }).trim();
 }

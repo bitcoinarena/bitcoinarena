@@ -1,4 +1,4 @@
-sync 3783b3efa0
+sync a10bdcff6b
 src/arena-ui/index.html     const otherKeptLocks = async (id, search) => {
 src/arena-ui/index.html       const nameIt = async (entry) =>
 src/arena-ui/index.html       const seatsSaid = (sent, entry) => {
@@ -14,6 +14,4 @@ packages/arena-client/src/page-lock.js export async function reconcileKeptLock(
 packages/arena-client/src/page-lock.js export function releaseUntakenEntry(
 packages/arena-client/src/kept-press.js export function pressRefused(
 packages/arena-client/src/page-lock.js function orphanLocksOf(
-packages/arena-client/src/late-join.js export const runJoinPast =
-packages/arena-client/src/kept-press.js export const runTooLate =
-src/arena-ui/index.html       const goesOnWith = (p) =>
+packages/arena-client/src/page-lock.js export function markLockCommitted(
