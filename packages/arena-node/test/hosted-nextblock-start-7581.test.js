@@ -25,9 +25,11 @@ const SHELL = readFileSync(process.env.NB_SHELL || new URL('../../../tools/hoste
 const PURE = {}; runInNewContext(SHELL, { window: PURE, globalThis: PURE, URL, btoa, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, Promise, Response, ReadableStream, Uint8Array });
 const S = PURE.NB_HOSTED;
 // hashes at once: the test's time must not run on while a real thread counts
-const CRYPTO = { getRandomValues: (a) => webcrypto.getRandomValues(a), subtle: { importKey: (...a) => webcrypto.subtle.importKey(...a), exportKey: (...a) => webcrypto.subtle.exportKey(...a), sign: (...a) => webcrypto.subtle.sign(...a),
+// the browser's key work runs in other threads: on a loaded machine the test's clock ran on for seconds meanwhile. A turn waits for it (kanban #3919)
+let working = 0; const beside = (name) => async (...a) => { working++; try { return await webcrypto.subtle[name](...a); } finally { working--; } };
+const CRYPTO = { getRandomValues: (a) => webcrypto.getRandomValues(a), subtle: { importKey: beside('importKey'), exportKey: beside('exportKey'), sign: beside('sign'),
   digest: async (_n, b) => new Uint8Array(createHash('sha256').update(new Uint8Array(b.buffer || b, b.byteOffset || 0, b.byteLength)).digest()).buffer } };
-const sha = (b) => createHash('sha256').update(b).digest('hex'), hx = (n) => n.toString(16).padStart(2, '0').repeat(32), turn = () => new Promise((ok) => setImmediate(ok));
+const sha = (b) => createHash('sha256').update(b).digest('hex'), hx = (n) => n.toString(16).padStart(2, '0').repeat(32), turn = async () => { do await new Promise((ok) => setImmediate(ok)); while (working); };
 const ROUND = hx(0xab), ENTRY = hx(0xcd), GAME = hx(0x11), CORE = hx(0x22), T0 = Date.parse('2026-12-24T17:58:42Z');
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
 const PKCS8 = privateKey.export({ type: 'pkcs8', format: 'der' }).toString('hex'), PUB = new Uint8Array(publicKey.export({ type: 'spki', format: 'der' }).subarray(-32));
