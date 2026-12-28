@@ -2384,8 +2384,9 @@ export class Client {
       const carried = (typeof answer !== 'string' || !answer.startsWith(CLOSED))
           // A HOME SEAT THAT IS GONE IS NOT READ FIRST (kanban #6074, devnet 2026-12-22, round 1dc7670a: the hosting seat was killed, its address took the
           // connection and never answered; this read waited READ_MS twice before the first batch went to the others, and nothing of the run left for a
-          // minute). It refused nothing, so there is nothing to find in its store. Nor is one that is there waited for (kanban #6815): the read only names a fault, beside the run
-          && this.peers.length && (resuming || aside || this.#homeDown() || (this.#homeForged(roundId, entryId).catch(() => {}), true))
+          // minute). It refused nothing, so there is nothing to find in its store. Nor is one that is there waited for (kanban #6815): the read only names a fault, beside the run.
+          // ONE THAT GAVE NO ANSWER AT ALL (the player's own line may be gone, kanban #7611, #7726) is waited for once more: sent at once on a dead line, the batch was lost at every seat and the first mark came after the start door
+          && this.peers.length && (resuming || aside || this.#homeDown() || (unheard(answer) ? await this.#within(this.#homeForged(roundId, entryId), this.batchAnswerMs) : this.#homeForged(roundId, entryId).catch(() => {}), true))
           && await this.#carriedByPeers(bytes, b.firstTick + ticks.length);
       if (carried === true) {
         this.batchHead = batchId(b);
