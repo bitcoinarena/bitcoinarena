@@ -62,7 +62,7 @@ const orderOf = async (split, stakeMsat, signers) => {
   const e = rand(32);
   const dealt = await dealHandout({ preimage, signerNodes: signers, roundId: RID, playerPubkey: player, ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e),
     coefficients: Array.from({ length: 4 }, () => scalarFrom32(rand(32)) % FIELD), needed: 5, curve: feldmanGroup });
-  return { dealt, made: orderEntry({ rid: RID, player, session: ed25519.utils.randomSecretKey(), preimage, rung: { outcome: 1, price: 48n * TICK, stakeMsat }, split,
+  return { dealt, made: orderEntry({ rid: RID, c: ROUND, player, session: ed25519.utils.randomSecretKey(), preimage, rung: { outcome: 1, price: 48n * TICK, stakeMsat }, split,
     handout: dealt.handout, entryFields: { stakeLockOutpoint: { txid: rand(32), outIdx: 0n }, feeLockOutpoint: { txid: rand(32), outIdx: 1n }, feePreimage: rand(32) },
     claimKeyRef: b32(0x64) }) };
 };

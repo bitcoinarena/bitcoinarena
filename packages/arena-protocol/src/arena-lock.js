@@ -32,6 +32,8 @@ export const NAMED_CLAIM_VERSION = 40;   // kanban #3921 (RULED 2026-11-28): the
  * THE FIRST CENSUS HEIGHT WHOSE ROUNDS LOCK TO AN ARENA LOCK (RULED #1131 6). ONE CONSTANT PER NETWORK; a network not named here, or null:
  * never. Regtest and devnet 0 so the code stays run; mainnet from its genesis; testnet4 null until its seats and guardians roll, then a height
  * above the tip at that time.
+ * Before a height is set for a network with players, EVERY seat there must run the refusal of a non-zero claimKeyAttestationRef (arena-node
+ * round.js enter, kanban #7803, spec 21970): with only some of them refusing, one entry is taken at one seat and refused at the next.
  */
 export const NAMED_CLAIM_HEIGHT = Object.freeze({ mainnet: 0, testnet4: null, regtest: 0, devnet: 0 });
 /**
