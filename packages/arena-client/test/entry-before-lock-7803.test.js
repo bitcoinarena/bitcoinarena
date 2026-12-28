@@ -92,7 +92,7 @@ const RID = '07'.repeat(32), beat = () => new Promise((go) => setImmediate(go));
 const pressOf = (c) => ({ asked: c.asked ? { ...c.asked, round: RID } : null, hiding: c.hiding ? { ...c.hiding, round: RID } : null, chosen: c.chosen ? { ...c.chosen, round: RID } : null });
 
 /**
- * One join. `on`: what happens elsewhere in the page while the join waits, by the wait's name (read, choice, seats, handout, last), called with the window.
+ * One join. `on`: what happens elsewhere in the page while the join waits, by the wait's name (read, core, choice, seats, handout, last, items), called with the window.
  * `read`: the join's own joinFromQuery, else a round of its own. `slow`: ms the wallet's opening and each question to the seats take.
  */
 async function join(way, { round = null, claimKey = F.claimKey, kept = null, choice = {}, pocket = false, on = {}, read = null, session = {}, build = buildChosenEntry, pocketKept = async () => null, slow = null } = {}) {
@@ -108,9 +108,11 @@ async function join(way, { round = null, claimKey = F.claimKey, kept = null, cho
     ARENA_FED_KEYS_OF: () => null, ARENA_LOBBY_ROWS: [], ARENA_ASKED_STAKE_PROOF: async () => null, ARENA_H2H_LEAD_MS: () => 0,
     ...(pocket ? { ARENA_POCKET: { framedKeys: async () => false, fund: async () => { moved.push('pocket'); return { ok: true, amountMsat: 1n }; }, spent: async () => ({}) } } : {}),
   };
+  if (on.core) Object.assign(window, { ARENA_LOAD_CORE: () => during('core'), ARENA_USE_CORE: () => ({ ok: true }) });
+  if (on.items) Object.assign(window, { ARENA_ITEMS_MANIFEST_OF: () => ({}), ARENA_ITEMS_FOR_ENTRY: async () => { await during('items'); return []; } });
   new Function('window', EXPIRY_AT)(window);
   const C = {
-    toHex, fromHex, roundPays, roundLocks, namedClaims, joinPress, entryChoice, buildChosenEntry: build, fillEntry, entryFor, hiddenMove: H.hiddenMove, moveCommitment: H.moveCommitment,
+    toHex, fromHex, roundCoreHex: () => 'core', roundPays, roundLocks, namedClaims, joinPress, entryChoice, buildChosenEntry: build, fillEntry, entryFor, hiddenMove: H.hiddenMove, moveCommitment: H.moveCommitment,
     joinFromQuery: async (q) => { const n = read ? await read(q) : named; n.nodes = named.nodes; n.federation = 'fed1'; await during('read'); return n; }, inviteNamesFederation: () => true, tabSeed: () => F.seed, seedOrigin: () => 'minted', playerFor, donationNotedState: () => null,
     savedLock: () => kept, keptLockUse: (k) => (k ? { use: 'reuse', kept: k } : { use: 'new' }), joinFundingPlan: () => ({ coveredBy: 'merge', mergeFirst: ['ab'], askEarly: false }),
     checkedCensusFor: () => [], ledgerFederations: () => ['cd'.repeat(32)], federationStatus: async ({ federationIdHex: f }) => (f.startsWith('cd') ? { status: 'DRAINING', successorId: toHex(F.roundOf(w.game).federationId), invite: 'x' } : { status: 'ok' }),
@@ -193,7 +195,7 @@ test('#7803 the page: two joins of one round with their own amounts lock and ent
   assert.deepEqual([second.refused, second.sent.stakeMsat, stakeOf(second.locked[0])], [null, 700000n, 700000n]);
 });
 test('#7803 the page: a join given up during its last wait before the lock locks nothing and enters nothing', async () => {
-  for (const way of Object.keys(F.WAYS)) { const got = await join(way, { on: { last: (window) => { window.ARENA_JOIN.cancelled = true; } } }); assert.deepEqual(got.moved, ['succession', 'merge', 'exchange', 'deposit']); assert.equal(got.sent, null); }
+  for (const way of Object.keys(F.WAYS)) { const got = await join(way, { on: { last: (window) => { window.ARENA_JOIN.cancelled = true; } } }); assert.deepEqual(got.moved, ['succession', 'merge', 'exchange', 'deposit']); assert.deepEqual([got.sent, got.refused], [null, null]); }
 });
 
 // A RELOAD ONTO A LOCK MADE BEFORE: the entry made before goes out again, whatever a new one would say
@@ -227,8 +229,13 @@ test('#7803 the page: a hosted entry goes in with its own commitment, and a newe
   const got = await join('asked', { on: { handout: (window) => { window.ARENA_STAKE_ASKED = NEWER; } } });
   assert.equal(toHex(got.sent.commit), F.WAYS.asked.choice.asked.commit); assert.equal(got.window.ARENA_STAKE_ASKED, NEWER); assert.deepEqual([got.window.ARENA_STAKE_DONE.why, got.window.ARENA_STAKE_DONE.ok, got.window.ARENA_STAKE_DONE.asked], [undefined, true, got.press.asked]);
 });
+// `ARENA_JOIN` at the seats' wait: another round's join, which gives this one up, or only a refusal of a second press, beside which this join goes on
+test('#7803 the page: a join says its refusal while it goes on, also when a second press was refused meanwhile', async () => {
+  const got = await join('pick', { round: F.roundOf('updown'), claimKey: badBuild(), on: { seats: (window) => { window.ARENA_JOIN = { round: RID, state: 'refused' }; window.ARENA_ORDER_BUSY_UNTIL = 5; } } });
+  assert.match(got.refused, /attestation/); assert.equal(got.window.ARENA_ORDER_BUSY_UNTIL, 0);
+});
 test('#7803 the page: a join that is no longer the page\'s own says its refusal to nobody else', async () => {
-  const other = { round: 'aa'.repeat(32), state: 'joining' }, got = await join('pick', { round: F.roundOf('updown'), claimKey: badBuild(), on: { handout: null, seats: (window) => { window.ARENA_JOIN = other; window.ARENA_ORDER_BUSY_UNTIL = 5; } } });
+  const other = { round: 'aa'.repeat(32), state: 'joining' }, got = await join('pick', { round: F.roundOf('updown'), claimKey: badBuild(), on: { handout: null, seats: (window) => { window.ARENA_JOIN.cancelled = true; window.ARENA_JOIN = other; window.ARENA_ORDER_BUSY_UNTIL = 5; } } });
   assert.deepEqual([got.refused, got.window.ARENA_ORDER_BUSY_UNTIL, other.state], [null, 5, 'joining']);
 });
 
@@ -261,4 +268,18 @@ test('#7803 the lobby: a refused second order or move is said as refused, althou
     const got = await join(way, { round: F.roundOf(F.WAYS[way].game), claimKey: badBuild(), on: { read: (window) => { window.ARENA_PICKED = { round: RID, pick: 1, state: 'placed' }; window.ARENA_HIDDEN = { round: RID, move: 1 }; } } });
     const end = await endOf(got); assert.equal(end.state, 'refused', way); assert.match(end.why, /attestation/);
   }
+});
+
+// A JOIN GIVEN UP FOR ANOTHER ROUND'S runs on to its next look: what the page holds is the new join's by then
+const NEXT = Object.fromEntries(['ROUND', 'PAGE_CORE_ROUND', 'GIVEN_ROUND', 'NODES', 'ENTRY', 'ENTRY_ROUND', 'ITEM_UNLOCKS', 'LATE_AT_MS'].map((k) => ['ARENA_' + k, 'next ' + k]));
+const giveUp = (window) => { window.ARENA_JOIN.cancelled = true; Object.assign(window, NEXT); };
+const nextOnes = (window) => Object.fromEntries(Object.keys(NEXT).map((k) => [k, window[k]]));
+test('#7803 the page: a join given up while its round or its core was read leaves the next join\'s round alone', async () => {
+  for (const way of Object.keys(F.WAYS)) assert.deepEqual(nextOnes((await join(way, { on: { read: giveUp } })).window), NEXT, way);
+  const old = () => ({ ...F.roundOf('tally'), protocolVersion: 39 }), again = { core: () => { again.core = giveUp; } };   // an in-page run waits for its core twice
+  for (const on of [{ core: giveUp }, again]) { const got = await join('run', { round: old(), on }); assert.equal(on.core, undefined); assert.deepEqual(nextOnes(got.window), NEXT); }
+});
+test('#7803 the page: a free join given up while it waited for its items leaves the next join\'s entry alone; one that holds a lock goes on', async () => {
+  const free = await join('run', { round: F.roundOf('tally', { stakeMsat: 0n }), on: { items: giveUp } }); assert.deepEqual([free.threw, free.moved], [null, []]); assert.deepEqual(nextOnes(free.window), NEXT);
+  const paid = await join('run', { on: { items: (window) => { window.ARENA_JOIN.cancelled = true; } } }); assert.equal(toHex(paid.sent.stakeLockOutpoint.txid), 'd8'.repeat(32));
 });

@@ -74,13 +74,13 @@ test('the round\'s hash picks its core: under Unity\'s state and as the global t
 
 /** The page's own lines from naming the round to the refusal, run for one round. `not`: with the refusal's `return` taken out, to show that the test sees it. */
 async function nameRound(w, round, { chosen = null, not = false } = {}) {
-  const a = html.indexOf('      window.ARENA_ROUND = named.round;\n'), b = html.indexOf('      window.ARENA_GIVEN_ROUND = named.roundIdHex;', a);
+  const a = html.indexOf('      {\n        // (measured 2026-10-14 04:12-04:40Z: an RPS tap'), b = html.indexOf('      window.ARENA_GIVEN_ROUND = named.roundIdHex;', a);
   assert.ok(a > 0 && b > a, 'the join names the round, takes its core and goes on');
   let block = html.slice(a, b);
   assert.doesNotMatch(block, /\b(entryFor|openRound|Client\.at|lockStake|stakeFor)\b/, 'something of the round is made before its core is taken');
   if (not) { const was = block; block = block.replace(/(console\.error\('\[arena\] join refused: '[^\n]*\n\s*)return;/, '$1'); assert.notEqual(block, was); }
   Object.assign(w, { ARENA_GAME_CHOSEN: chosen, ARENA_JOIN: { state: 'joining' }, ARENA_JOIN_REFUSED: null });
-  const join = new Function('window', 'ARENACLIENT', 'named', 'press', 'console', `return (async () => { const thisJoin = window.ARENA_JOIN; ${block}\nreturn 'went on'; })();`);
+  const join = new Function('window', 'ARENACLIENT', 'named', 'press', 'console', `return (async () => { const thisJoin = window.ARENA_JOIN, givenUp = () => false; ${block}\nreturn 'went on'; })();`);
   return { went: await join(w, { roundCoreHex: (r) => r.core }, { round, roundIdHex: '11'.repeat(32) }, {}, { log() {}, error() {} }), refused: w.ARENA_JOIN_REFUSED, join: w.ARENA_JOIN };
 }
 

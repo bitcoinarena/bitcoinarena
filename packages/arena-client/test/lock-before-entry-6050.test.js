@@ -31,7 +31,7 @@ async function join({ nowMs, lockAt, says = null, round = roundOf(), way = 'run'
   const src = `${PAGE.includes('async function lockBeforeEntry(') ? cut('    async function lockBeforeEntry(', "    // THE PHRASE'S HIDDEN MOVES") : ''}
     return (async () => { const stageEl = null, thisJoin = window.ARENA_JOIN, givenUp = () => false; { ${cut("window.ARENA_SHOW_NOTICE('Browser storage full', 'Your browser\\'s storage is full - your payout for this round", '      const entrySlot =').split('\n').slice(3).join('\n').replace(/\n {6}\} else \{\n[\s\S]*?\n {6}\}\n/, '\n      }\n')}
       const keptEntry = null;
-      ${cut('      const HOSTED_JOIN_LEAD_MS', "      window.ARENA_LATE_AT_MS = late.atMs;")}
+      ${cut('      const HOSTED_JOIN_LEAD_MS', "      if (late.joinTick > 0) console.log(")}
       return late; })();`;
   const quiet = { log() {}, warn() {}, error() {} };
   const FakeDate = class extends Date { static now() { return clock; } };

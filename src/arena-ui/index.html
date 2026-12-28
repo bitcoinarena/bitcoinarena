@@ -6109,6 +6109,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     async function joinNamedRound(atEnd) {
       if (typeof ARENACLIENT === 'undefined') return;
       const thisJoin = window.ARENA_JOIN || null;   // the lobby's join this call makes (null for a round link)
+      // GIVEN UP BEFORE ITS STAKE WAS LOCKED: such a join locks nothing, enters nothing and writes nothing the next one reads. Past its lock it goes on, as the entry is all the
+      // stake is good for
+      const givenUp = () => !!(thisJoin && thisJoin.cancelled);
       // WHAT THIS JOIN WAS PRESSED WITH, TAKEN BEFORE ITS FIRST WAIT (kanban #7803): another press replaces these globals, or clears them, while this join waits. From here on
       // the join reads `press`, its own record of them (entry-before-lock.js), and compares a global with it only to clear it
       const pressed = { asked: window.ARENA_STAKE_ASKED, hiding: window.ARENA_HIDDEN_CHOSEN, chosen: window.ARENA_PICK_CHOSEN, at: window.ARENA_ORDER_PRESSED_AT };
@@ -6174,7 +6177,6 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (window.ARENA_LOAD_CORE && !(window.ARENA_GAME_CHOSEN && window.ARENA_GAME_CHOSEN.name !== 'nextblock') && !(Number((named.round || {}).protocolVersion || 0) >= 40)   // kanban #4708
         && !(window.ARENA_GAME_CHOSEN && Number((window.ARENA_GAME_CHOSEN.manifest || {}).requiredProtocolVersion || 0) >= 40))
         await window.ARENA_LOAD_CORE(ARENACLIENT.roundCoreHex(named.round));
-      window.ARENA_ROUND = named.round;
       // THE ROUND'S OWN CORE, before anything of the round is made (path A): a round on a core this page does not carry is
       // refused here by name rather than played on the wrong one
       {
@@ -6185,6 +6187,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const ownClient = !!(window.ARENA_GAME_CHOSEN && (window.ARENA_GAME_CHOSEN.name !== 'nextblock' || Number((window.ARENA_GAME_CHOSEN.manifest || {}).requiredProtocolVersion || 0) >= 40)) || Number((named.round || {}).protocolVersion || 0) >= 40;
         // kanban #5990: an in-page run's core is fetched now (a run kept over a reload comes through here too)
         if (window.ARENA_LOAD_CORE && window.ARENA_USE_CORE && !ownClient && !press.chosen && !press.hiding) await window.ARENA_LOAD_CORE(ARENACLIENT.roundCoreHex(named.round));
+        if (givenUp()) return;   // after the last wait before the round is named to the page
+        window.ARENA_ROUND = named.round;
         const core = window.ARENA_USE_CORE && !ownClient && !press.chosen && !press.hiding ? window.ARENA_USE_CORE(ARENACLIENT.roundCoreHex(named.round)) : { ok: true };
         // kanban #6020: the round this page runs on its own core (the price block reads the committee's samples only for it)
         window.ARENA_PAGE_CORE_ROUND = window.ARENA_USE_CORE && !ownClient && !press.chosen && !press.hiding && core.ok ? named.roundIdHex : null;
@@ -6322,10 +6326,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const refuseEntry = (why) => {
         console.error('[arena] join refused, no entry can be made: ' + why);
         if (press.asked) { askTaken(); said({ ok: false, why }); }
-        if ((window.ARENA_JOIN || null) === thisJoin) { window.ARENA_ORDER_BUSY_UNTIL = 0; window.ARENA_JOIN_REFUSED = why; }
+        if (!givenUp()) { window.ARENA_ORDER_BUSY_UNTIL = 0; window.ARENA_JOIN_REFUSED = why; }
       };
-      // GIVEN UP BEFORE ITS STAKE WAS LOCKED: such a join locks nothing and enters nothing. Past its lock it goes on, as the entry is all the stake is good for
-      const givenUp = () => !!(thisJoin && thisJoin.cancelled);
       let joinAs = null, built = null;
       try {
         joinAs = await ARENACLIENT.entryChoice(roundWithId, { ...press, random,
@@ -7184,6 +7186,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             // the console's.
             const unreached = [...String(e.message).matchAll(/(\d+) => Transport error/g)].map((m) => m[1]);
             console.error('[arena] the stake lock was not made: ' + e.message);
+            if (givenUp()) return;   // the page's refusal is the next join's
             const noHome = noHomeFor(named) || clockWrong(named);
             window.ARENA_JOIN_REFUSED = noHome && String(e.message).includes(noHome) ? noHome : unreached.length   // kanban #6656
               ? 'the stake lock was not made: guardian' + (unreached.length > 1 ? 's ' : ' ') + unreached.join(', ') + ' could not be reached. Try PLAY again.'
@@ -7261,7 +7264,6 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const HOSTED_JOIN_LEAD_MS = 30000;
       const late = keptEntry ? { joinTick: Number(keptEntry.joinTick) || 0, atMs: null }
         : ARENACLIENT.lateJoinTick(named.round, Date.now(), ARENACLIENT.handoffHostedRound && ARENACLIENT.handoffHostedRound(named.round) ? HOSTED_JOIN_LEAD_MS : undefined);
-      window.ARENA_LATE_AT_MS = late.atMs;
       if (late.joinTick > 0) console.log('[arena] late join: entry at round tick ' + late.joinTick + ', its first tick due at '
         + (late.atMs ? new Date(late.atMs).toISOString().slice(11, 23) + 'Z' : 'its reload'));
       // A MARKET'S PICK (§0A.7a): the entry backs the outcome the player chose on the pick sheet, and
@@ -7553,6 +7555,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           manifest: roundManifest, nodes: named.nodes }); }
         catch (e) { console.error('[arena] items for this entry: ' + (e && e.message ? e.message : e)); runItems = []; }
       }
+      if (!stakeLock && givenUp()) return;   // a free join, given up while it waited for its items
+      window.ARENA_LATE_AT_MS = late.atMs;
       if (keptEntry) window.ARENA_ENTRY = keptEntry;
       else window.ARENA_ENTRY = newEntry({ joinTick: late.joinTick, items: runItems });
       window.ARENA_ENTRY_ROUND = named.roundIdHex;   // whose entry this is (an add-on bought after it counts from the round after)

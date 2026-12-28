@@ -41,7 +41,7 @@ async function askedStakeJoin(stakeSats) {
   const sent = [], made = [], dealt = {};
   const asked = { round: R, session: S, stakeSats };
   const env = {
-    press: joinPress({ asked }, R), thisJoin: null, atEnd: [], reuse: null,
+    press: joinPress({ asked }, R), thisJoin: null, givenUp: () => false, atEnd: [], reuse: null,
     window: { ARENA_STAKE_ASKED: asked, ARENA_ASKED_STAKE_PROOF: async () => new Uint8Array(64) },
     named: { roundIdHex: R, nodes: ['http://seat-a'], round: { stakeMsat: BigInt(ROUND_SATS) * 1000n, entryCloseMs: Date.now() + 60000 } },
     player: { pubkey: new Uint8Array(32), order: 0 }, seed: new Uint8Array(32), random: (n) => new Uint8Array(n), claimKey: null, stake: dealt,
