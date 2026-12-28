@@ -104,7 +104,7 @@ test('#6905 a) three seats that invent an open table cost a look at it, never a 
   const rowsOf = (o) => [table(4, 134000, { joinable: false, signerNodesAgree: 3, ...o }), table(3, 194000)], why = cut('      const notJoinableWhy = (id) => {', '      // A BALANCE THAT CANNOT BE PLAYED SAYS SO');
   const find = cut('          let r = (window.ARENA_LOBBY || []).find(', '          { const closeAt = Number(');
   const act = (rows, asked) => { const window = { ARENA_LOBBY: [], ARENA_LOBBY_ROWS: rows, ARENA_STAKE_ASKED: asked ? { round: id(4) } : null, ARENA_GAMES_FULL: [{ id: RPS, manifest: { resultType: 3, requiredProtocolVersion: 40 } }] };
-    const got = new Function('window', 'id', 'next', 'link', 'holdUntilMs', 'ARENACLIENT', 'rowSearch', 'search', 'ORDER_CUTOFF_MS', 'answer', 'Date', `${why}\n${find}\nreturn { row: r };`)(window, id(4), false, false, 0,
+    const got = new Function('window', 'id', 'next', 'link', 'holdUntilMs', 'ARENACLIENT', 'rowSearch', 'search', 'ORDER_CUTOFF_MS', 'answer', 'Date', `const checked = false;\n${why}\n${find}\nreturn { row: r };`)(window, id(4), false, false, 0,
       { ...H, toHex: hex, lobbyStakeSats: () => 100, lobbyJoinSearch: () => '?x' }, new Map(), '', 3000, (ok, w, more) => ({ ok, why: (more && more.why) || w }), { now: () => T0 }); return { ...got, window }; };
   assert.equal(act(rowsOf({ short: true }), false).row.id, id(4), 'its game is not opened');
   const refused = act(rowsOf({ short: true }), true); assert.equal(refused.row, undefined, 'a stake went to a table five seats do not know');

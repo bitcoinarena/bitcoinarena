@@ -63,7 +63,7 @@ async function play({ bonds, rest = no, named: at0 = 0, pocket = false, headersH
     return new Response('no', { status: 404 });
   };
   const named = await joinFromQuery(`?round=${RID}&node=${SEATS.slice(0, 7).map((s) => s.at).join(',')}&bond=${SEATS[at0].at}/bond`, { kept: false });
-  const window = { ARENA_JOIN: { round: RID, state: 'joining' }, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }) };
+  const window = { ARENA_JOIN: { round: RID, state: 'joining' }, ARENA_LINK_LOADS_FIRST: async () => false, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }) };
   if (asked) window.ARENA_STAKE_ASKED = { round: RID };
   const settle = () => new Promise((r) => setTimeout(r, 60));   // the wallet's own time: the read ahead's answer lands in it
   // the round's signer list, which the pocket path waits for before it funds (#6990); `noInPrep`: the read ahead's answer lands in that wait

@@ -112,7 +112,7 @@ test('the lobby\'s federation check stands behind the tapped round - but not whe
 
 // the lobby's own join as the page has it, up to the point where the pages part
 function lobbyJoin({ next = false, stakeSats = 100, waiting = false, closedIn = 600000 } = {}) {
-  const i = PAGE.indexOf('join(id, { holdUntilMs = 0, next = false, link = false, leave = false } = {}) {'), j = PAGE.indexOf('          const back = location.search;\n          window.ARENA_LOBBY_BACK = back;', i);
+  const i = PAGE.indexOf('join(id, { holdUntilMs = 0, next = false, link = false, leave = false'), j = PAGE.indexOf('          const back = location.search;\n          window.ARENA_LOBBY_BACK = back;', i);
   assert.ok(i > 0 && j > i);
   const said = [], row = { id: 'r1', joinable: true, free: !stakeSats, entryCloseMs: Date.now() + closedIn, contract: { gameId: 'n' } };
   const window = { ARENA_LOBBY: [{ id: 'r1', join: '?x', stakeSats, free: !stakeSats, raw: row }], ARENA_LOBBY_ROWS: [row], ARENA_GAMES_FULL: [], ARENA_HOSTER_WAITS: () => waiting,
