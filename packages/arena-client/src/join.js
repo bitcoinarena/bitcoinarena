@@ -48,6 +48,7 @@ import { gameIsKnownGood, sharedWorldOf } from '../../arena-protocol/src/known-g
 import { listingOf } from '../../arena-protocol/src/game-registry.js';
 import { copiedRunApplies, copiedRunRuleHashFor } from '../../arena-protocol/src/copied-run.js';   // §13D, kanban #3612
 import { entryFeeMsat, feeMatchesEntry, NODE_FEE_BPS } from '../../arena-protocol/src/fee.js';
+import { namedClaims } from '../../arena-protocol/src/arena-lock.js';
 import { feeOfKnownGame } from '../../arena-protocol/src/known-game.js';
 import { paysReserves, RESERVES_NODE_FEE_BPS, giftsInFeeLock, giftsFeeBps } from '../../arena-protocol/src/reserves.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
@@ -1702,7 +1703,11 @@ export function buildEntry(round, { seed, curve, playerPubkey, random, stake, cl
   // A LOCKING ROUND'S ENTRY NAMES THE ATTESTED CLAIM KEY (§23.1 step 0): with
   // no attestation the page refuses the signer node - "a client MUST refuse to lock
   // to a key without them" - rather than name a key nobody vouched for.
-  if (roundLocks(round) && !(claimKey && claimKey.ref instanceof Uint8Array && claimKey.ref.some((b) => b !== 0)))
+  // A round whose locks name its seats' own keys has no claim key, so its entry names 32 zero bytes there (§7, ruling 21939, kanban #7803).
+  const attested = roundLocks(round) && !namedClaims(round);
+  if (claimKey && roundLocks(round) && !attested)
+    throw new Error('this round\'s locks name its seats\' own keys, so it has no claim key, and one was handed in');
+  if (attested && !(claimKey && claimKey.ref instanceof Uint8Array && claimKey.ref.some((b) => b !== 0)))
     throw new Error('this round\'s stake goes into a federation lock, and no claim key has its seats\' '
       + 'attestation: a client must refuse to lock to a key without it (23.1 step 0)');
   const entry = {
@@ -1724,7 +1729,7 @@ export function buildEntry(round, { seed, curve, playerPubkey, random, stake, cl
     feePreimage: new Uint8Array(32),
     stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
     feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
-    claimKeyAttestationRef: roundLocks(round) ? claimKey.ref : new Uint8Array(32),
+    claimKeyAttestationRef: attested ? claimKey.ref : new Uint8Array(32),
     // THE FEDERATION ITS LOCKS ARE IN, on a round that takes any (inFederation; contracts.js FEDERATION_MARKER)
     ...(round.anyFederation ? { federationId: round.federationId } : {}),
     // THE OPERATOR THIS PLAYER IS (§7 operator_id_declaration): only when the player declared one (a player who runs nodes)

@@ -197,7 +197,7 @@ async function press(w, net, { kept = false } = {}) {
 /** After the lock (index.html ARENA_HOSTED_GO): the session by the round's bonds, the round opened at its node, the entry handed in. */
 async function goes(w, net, { named, stake }, made) {
   const entry = Object.assign(entryFor({ ...named.round, id: w.rid }, { seed: b32(0x51), curve: pageCurve, random: () => b32(0x33), stake,
-    claimKey: { ref: b32(9) }, stakeLock: made }), { roundId: w.rid, sessionPubkey: b32(0x44) });
+    stakeLock: made }), { roundId: w.rid, sessionPubkey: b32(0x44) });
   const client = await session(w, net, named);
   await client.openRound(named.round);
   await client.join(entry);
