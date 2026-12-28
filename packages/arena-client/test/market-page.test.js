@@ -267,7 +267,7 @@ test('picked: the join of a pick ends \'picked\' before the session\'s globals -
   // the pick's own return closes its branch, and the session's entry is written only after it (the run's items, added later, came
   // between the two lines, so the order is checked, not that they touch)
   const pickReturn = PAGE.indexOf("\n        return { way: 'pick', ", pickJoin);
-  const entryWritten = PAGE.indexOf('if (keptEntry) window.ARENA_ENTRY = keptEntry;', pickJoin);
+  const entryWritten = PAGE.indexOf('try { window.ARENA_ENTRY = keptEntry || newEntry(', pickJoin);
   assert.ok(pickJoin > 0 && pickReturn > pickJoin && entryWritten > pickReturn, 'the pick does not return before the entry the session opens');
   assert.doesNotMatch(PAGE.slice(pickJoin, pickReturn), /window\.ARENA_ENTRY =|warmTheSession\(/);
   // and Unity: unchanged, it waits on "joined" and adopts only "joining"/"joined" (no C# change in slice 2)

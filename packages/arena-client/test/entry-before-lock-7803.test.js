@@ -81,6 +81,11 @@ test('#7803 a choice no entry can be made of is refused, and "nothing was locked
   for (const c of [{ chosen: { pick: 1 } }, { hiding: { move: 1 } }]) assert.equal(toHex((await entryChoice(F.roundOf('rps'), { ...c, ...without, random: F.counted() })).sessionPubkey), '01'.repeat(32));
 });
 
+test('#7803 a join holds one choice, the first given: one left over from another press neither goes in nor sets a rule for it', () => {
+  const at = { round: '07'.repeat(32) }, asked = { ...at, session: 'a' }, hiding = { ...at, move: 1 }, chosen = { ...at, pick: 1 }, held = (p) => ['asked', 'hiding', 'chosen'].filter((k) => joinPress(p, at.round)[k]);
+  assert.deepEqual([held({ asked, hiding, chosen }), held({ hiding, chosen }), held({ asked, chosen }), held({ chosen }), held({})], [['asked'], ['hiding'], ['asked'], ['chosen'], []]);
+});
+
 // THE PAGE'S OWN JOIN, from the round it has read to the entry it hands out, over the real rules above; wallet, seats and federation are stubs that count.
 const PAGE = process.env.PAGE_HTML || new URL('../../../src/arena-ui/index.html', import.meta.url), TEXT = readFileSync(PAGE, 'utf8');
 const slice = (from, to) => { const a = TEXT.indexOf(from), b = TEXT.indexOf(to, a); assert.ok(a > 0 && b > a, from); return TEXT.slice(a, b); };
@@ -214,7 +219,10 @@ test('#7803 the page: an entry the wallet frame kept goes out as it was while no
   }
 });
 test('#7803 the page: with a kept lock and no entry kept, one that cannot be built is refused by its reason', async () => {
-  const got = await join('move', { kept: keptLock(), build: noManifest }); assert.equal(got.sent, null); assert.match(got.refused, /not known yet/);
+  for (const way of Object.keys(F.WAYS)) {
+    const got = await join(way, { kept: keptLock(), build: noManifest, on: { seats: (window) => { window.ARENA_ORDER_BUSY_UNTIL = 5; } } });
+    assert.deepEqual([got.threw, got.sent, got.window.ARENA_ORDER_BUSY_UNTIL], [null, null, 0], way); assert.equal(got.refused, 'the game of this round is not known yet');
+  }
 });
 
 // THE HOSTED REQUEST: a join answers and clears its own, never a newer one

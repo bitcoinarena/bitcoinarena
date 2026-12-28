@@ -6348,7 +6348,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           playerPubkey: player.pubkey, playerOrder: player.order || 0, framed: player.framed ? player : null, frontendPk: pageFrontendPk(), confirmedGames: press.confirmedGames });
         entryIsBuilt();
       };
-      // the entry with its lock; a join that goes on with a kept lock builds it only here, where no entry made before was found
+      // the entry with its lock; a join that goes on with a kept lock builds it only here, where no entry made before was found:
+      // one that cannot be made is refused by its reason, which says nothing of the lock, as that is held (kanban #7814 has the words)
       const newEntry = (late) => { if (!built) buildTheEntry(); return ARENACLIENT.fillEntry(built, { stakeLock, ...late }); };
       // IS IT PLAYED IN ITS WINDOW, ASKED BESIDE THE REST (the backup rule; live 2026-12-23 03:18Z, a stake locked in a backup's round and refused): the round's own seats, now, at the
       // door that judges as the entry door does; the lobby's list is up to 45 s old, and a seat's word in it 30 s more. Known by the time the handout is taken; a stake is never locked on their no. An answer that does not come changes nothing
@@ -7426,7 +7427,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // ITS END IS SIGNED ON THE SEATS' CLOCK (kanban #6998): a seat refuses an entry whose expiry has passed by its own time, after the stake is locked - and a market
         // order lives 60 s, counted here by the device, so on a clock more than a minute slow every order was refused. The tab's own record keeps the device's time
         const orderExpiryMs = BigInt(chosen.orderExpiryMs || 0) + (Number(chosen.orderExpiryMs) > 0 ? BigInt(named.seatsAheadMs || 0) : 0n);
-        const entry = keptEntry || (pickKept && pickKept.entry) || newEntry({ orderExpiryMs });
+        let entry;
+        try { entry = keptEntry || (pickKept && pickKept.entry) || newEntry({ orderExpiryMs }); } catch (e) { refuseEntry(e.message); return; }
         // SUBMITTED AT ONCE, PLACED AFTER (kanban #601, 2026-10-23: "Deutlich unter 1s ist die Zielmarke", ruling "Sofort eingereicht"): the
         // order is the tab's - shown, cancellable - as soon as its locks are sent to the federation and the first seat took its entry
         // (`submitted`); it is placed once the first seat holds the accepted lock; refused by the federation or every seat, it is taken back
@@ -7556,8 +7558,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       }
       if (!stakeLock && givenUp()) return;   // a free join, given up while it waited for its items
       window.ARENA_LATE_AT_MS = late.atMs;
-      if (keptEntry) window.ARENA_ENTRY = keptEntry;
-      else window.ARENA_ENTRY = newEntry({ joinTick: late.joinTick, items: runItems });
+      try { window.ARENA_ENTRY = keptEntry || newEntry({ joinTick: late.joinTick, items: runItems }); } catch (e) { refuseEntry(e.message); return; }
       window.ARENA_ENTRY_ROUND = named.roundIdHex;   // whose entry this is (an add-on bought after it counts from the round after)
       window.ARENA_ITEM_UNLOCKS = roundManifest ? ARENACLIENT.entryUnlocks(window.ARENA_ENTRY, roundManifest) : [];
       if (window.ARENA_ITEM_UNLOCKS.length) console.log('[arena] this run plays with ' + (window.ARENA_ENTRY.items || []).map((x) => x.itemId).join(', '));
