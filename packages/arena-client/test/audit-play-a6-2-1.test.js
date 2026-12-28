@@ -25,6 +25,7 @@ test('one home seat\'s unsigned "ACCEPTED" at /lock-settlement, right at the run
   c.peers = [PEER];
   c.peerFeed(PEER).ticks = 1_000_000;
   c.where = { roundId: b32(0x31), entryId: b32(0x32) };
+  c.nextTick = 1000; c.sock = { readyState: 1, send() {}, close() {} };   // the home seat is there and holds the inputs (kanban #7561: one that is not is fed first)
   let toB = 0;
   c.send = async (bytes) => receipt(bytes, A);                       // the home seat takes the mark (and keeps it to itself)
   // seat B is still taking the last inputs: it receipts the mark on its third offer, as an honest seat behind by a second does

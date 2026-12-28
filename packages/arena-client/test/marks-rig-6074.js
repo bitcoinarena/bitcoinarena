@@ -9,7 +9,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../../arena-node/src/store.js';
 import { serve } from '../../arena-node/src/server.js';
-import { Client } from '../src/client.js';
+const { Client } = await import(process.env.NB_CLIENT || '../src/client.js');   // NB_CLIENT: another version's client, as the one of a package
 import { entryId as entryIdOf, encodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { MIN_ENTRY_WINDOW_MS } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
@@ -41,7 +41,10 @@ export async function front(a) {
   // `marks`: the tick of every mark that reached the seat; `gets`: every GET by its path; `dropMarks`: the line breaks whenever a mark is sent;
   // `loseAnswer`: the seat takes the mark, and the line breaks before its answer; `refuse`: these words for every mark, which never reaches the seat
   const f = { cut: false, dead: null, refused: 0, marks: [], gets: [] };
+  // `frozen` / `mute`: promises (kanban #7645, a seat's process that stands still): every HTTP request / play frame and socket waits for it and is answered then; `waiting`: the requests that wait
+  f.waiting = [];
   const server = http.createServer(async (req, res) => {
+    if (f.frozen) { f.waiting.push(req.url.split('?')[0]); await f.frozen; if (req.destroyed) return; }   // given up meanwhile
     if (f.dead === '502') { res.writeHead(502); res.end('proxy: connect ECONNREFUSED'); return; }
     if (f.dead === 'silent' || f.dead === 'vanished') return;   // the connection is taken, no answer ever comes
     if (f.dead) { req.socket.destroy(); return; }
@@ -49,7 +52,7 @@ export async function front(a) {
     if (f.stall && req.method === 'GET' && req.url.startsWith('/transcript')) { f.stalled = (f.stalled || 0) + 1; return; }   // taken, never answered
     if (req.method === 'GET') f.gets.push(req.url.split('?')[0]);
     const chunks = [];
-    for await (const c of req) chunks.push(c);
+    try { for await (const c of req) chunks.push(c); } catch { return; }   // the asker went away
     const body = Buffer.concat(chunks);
     try {
       const r = await fetch(`http://127.0.0.1:${a.port}${req.url}`, {
@@ -66,6 +69,7 @@ export async function front(a) {
   const wss = new WebSocketServer({ noServer: true });
   const open = new Set(); server.on('connection', (x) => { open.add(x); x.on('close', () => open.delete(x)); });
   server.on('upgrade', (req, socket, head) => {
+    if (f.mute) { f.mute.then(() => server.emit('upgrade', req, socket, head)); return; }
     if (f.dead === '502') { f.refused++; socket.write('HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n'); socket.destroy(); return; }
     if (f.dead === 'silent' || f.noSocket) { f.refused++; return; }
     if (f.openMs) { const ms = f.openMs; f.openMs = 0; setTimeout(() => server.emit('upgrade', req, socket, head), ms); return; }   // a slow line: this one opens late
@@ -78,6 +82,7 @@ export async function front(a) {
       chain.catch(() => {});   // killed before it was open and before anything was said: nobody waits for it
       up.on('message', (data, isBinary) => { const w = waiting.shift(); if (w) w({ data, isBinary }); });
       down.on('message', (data, isBinary) => {
+        if (f.mute) { const m = f.mute; chain = chain.then(() => m); }
         if (f.half) return;   // just restarted: the socket is taken, its questions are not answered yet
         if (f.dead === 'vanished') return;   // machine or tunnel gone: the socket still reads open, nothing is answered
         if (isBinary && data[0] === TYPE_CHECKPOINT) {
@@ -107,8 +112,10 @@ export async function front(a) {
  * Seven real seats and the real client. `clock` ({ ms }): the round runs at protocol 39 on that clock, which the test moves - tick t is due at
  * START + t x 50/3 ms, and a seat takes a mark up to 1,500 ticks behind it. Without it the round is one of protocol 1, 120 ticks long, on the real clock.
  */
-export async function rig({ clock = null } = {}) {
-  const seats = [], fronts = [], game = clock ? LONG_GAME : COUNTER_GAME, cfg = clock ? LONG : LOW;
+export async function rig({ clock = null, length = null } = {}) {
+  // `length`: a run of so many ticks that is DELIVERED at its last one and not before (kanban #7645)
+  const own = length && (() => { const config = { target: 65536 * length, ticks: length }; return { config, hash: createHash('sha256').update(`counter-config:${config.target}:${length}`).digest() }; })();
+  const seats = [], fronts = [], cfg = own || (clock ? LONG : LOW), game = own ? testGame({ name: 'counter-own', cores: new Map([[COUNTER.hash, { ...COUNTER, configs: new Map([[own.hash.toString('hex'), own.config]]) }]]), runTicksMax: length }) : clock ? LONG_GAME : COUNTER_GAME;
   for (let i = 0; i < 7; i++) { seats.push(await serve(openStore(':memory:'), { plugins: [game], port: 0, ...FUNDED, ...(clock ? { roundClock: () => clock.ms } : {}) })); fronts.push(await front(seats[i])); }
   const session = ed25519.utils.randomSecretKey();
   const sign = (id) => ed25519.sign(id, session);
@@ -153,7 +160,7 @@ export async function rig({ clock = null } = {}) {
     for (const c of clients) { c.ended = true; c.leftPage = true; try { c.close(); } catch { /* gone */ } }
     for (const f of fronts) await f.close(); for (const s of seats) await s.close();
   };
-  return { seats, fronts, client, rid, eid, bases, contract, reload, close };
+  return { seats, fronts, client, rid, eid, bases, contract, entry, reload, close };
 }
 function asPage(client) {
   client.sleep = (ms) => wait(Math.min(ms, 50));

@@ -62,9 +62,19 @@ test('#5373 a provider that never answers still stops at the wait', async () => 
     const t0 = Date.now();
     const got = await agreedChain([httpProvider(a.url), httpProvider(b.url), httpProvider(c.url)], { anchor: ANCHOR, timeoutMs: WAIT_MS });
     assert.equal(got.ok, true, got.why);
-    assert.match(got.refused.join('; '), /provider 2: no answer in 800 ms/);
+    assert.match(got.refused.join('; '), /provider 2: (no answer in 800 ms|not waited for any longer: enough others agree)/);
     assert.ok(Date.now() - t0 < 10000);
   } finally { for (const x of [a, b, c]) { x.server.closeAllConnections(); x.server.close(); } }
+});
+
+test('#5373 with two seats alone, one that never answers is waited for the plain limit, and there is no chain', async () => {
+  for (const silentFirst of [false, true]) {
+    const a = await trickling(MAINNET, 5), c = await trickling(MAINNET, null), t0 = Date.now();
+    try {
+      const got = await agreedChain((silentFirst ? [c, a] : [a, c]).map((x) => httpProvider(x.url)), { anchor: ANCHOR, timeoutMs: 300 }); assert.equal(got.ok, false); assert.match(got.why, /only 1 of 2 providers gave a chain/);
+      assert.match(got.refused, /no answer in 300 ms/); assert.ok(Date.now() - t0 >= 295, 'not given up before its time');
+    } finally { for (const x of [a, c]) { x.server.closeAllConnections(); x.server.close(); } }
+  }
 });
 
 test('#5373 a provider that tells no progress has the whole wait, as before', async () => {

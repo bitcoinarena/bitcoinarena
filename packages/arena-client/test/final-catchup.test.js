@@ -26,6 +26,7 @@ function client(seatB, settlement = () => new Response('', { status: 404 })) {
   c.peers = [PEER];
   c.peerFeed(PEER).ticks = 1_000_000;            // seat B holds the run's inputs: offered at once, no feed first
   c.where = { roundId: b32(0x31), entryId: b32(0x32) };
+  c.nextTick = 1000; c.sock = { readyState: 1, send() {}, close() {} };   // the home seat is there and holds the inputs (kanban #7561: one that is not is fed first)
   const offered = [];
   let toB = 0;
   c.send = async (bytes) => { offered.push(idOf(bytes)); return receipt(bytes, A); };

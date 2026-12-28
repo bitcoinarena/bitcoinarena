@@ -12326,7 +12326,7 @@ const CHAIN_BASES = Object.freeze({
 // ---- arena-client/src/headers.js
 
 
-async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000, from, onProgress } = {}) {
+async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000, from, onProgress, sofar } = {}) {
   const cap = maxHeaders * HEADER_BYTES;
   const moved = typeof onProgress === 'function' ? () => { try { onProgress(); } catch { /* the read goes on */ } } : () => {};
   const delta = Number.isSafeInteger(from) && from > 0;
@@ -12348,6 +12348,7 @@ async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 1000
     const reader = r.body.getReader();
     const parts = [];
     let total = 0;
+    if (sofar) { sofar.from = fromHeight; sofar.bytes = () => total; sofar.headers = () => wholeHeaders(parts, total); }
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -12377,6 +12378,14 @@ async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 1000
   return out;
 }
 
+function wholeHeaders(parts, total) {
+  const all = new Uint8Array(total); let at = 0;
+  for (const p of parts) { if (at + p.length > total) break; all.set(p, at); at += p.length; }
+  const out = [];
+  for (let i = 0; i + HEADER_BYTES <= at; i += HEADER_BYTES) out.push(all.subarray(i, i + HEADER_BYTES));
+  return out;
+}
+
 function httpProvider(where, { tag, ...rest } = {}) {
   const at = (ask) => (typeof where === 'function' ? where(ask) : where);
   const get = (ask, opts) => headersOverHttp(at(ask), { ...rest, ...opts });
@@ -12387,6 +12396,67 @@ function httpProvider(where, { tag, ...rest } = {}) {
 
 const tips = (headers) => headers.map((h) => toHex(blockHashOf(h)));
 const HEADER_READ_CAP_MS = 30000;
+const REST_MS = 3000, FEW_REST_MS = 10000;
+const WHOLE_QUIET_MS = 3000, WHOLE_LOOK_MS = 5000, WHOLE_LEAST_BPS = 30000, WHOLE_CAP_MS = 90000, WHOLE_HANGS_MS = 40000;
+let wantedUntil = 0;
+function headersWantedUntil(ms) { wantedUntil = Number(ms) > 0 ? Number(ms) : 0; }
+
+function wholeFromOne(providers, at, { ask, timeoutMs, why, needed, cutAt }) {
+  const quietMs = Math.min(WHOLE_QUIET_MS, timeoutMs * 0.8), began = Date.now(), open = new Set(), failed = new Set();
+  let reached = [], newest = null, turn = 0;
+  const onto = (hs, base) => (hs.length > 0 && sameHash(previousHashOf(hs[0]), blockHashOf(base[base.length - 1])) ? base.concat(hs) : null);
+  return new Promise((resolve) => {
+    let ticker = null, over = false;
+    const end = (x) => { if (over) return; over = true; clearInterval(ticker); for (const r of open) r.stop.abort(); resolve(x); };
+    const drop = (r, said) => { open.delete(r); r.stop.abort(); if (said) { keep(r); why[r.i] = said; if (![...open].some((o) => o.i === r.i)) failed.add(r.i); } };
+    const keep = (r) => {
+      const hs = r.sofar.headers ? r.sofar.headers() : [], chain = r.base && r.sofar.from !== undefined ? onto(hs, r.base) : hs;
+      if (chain && chain.length > reached.length) reached = chain;
+    };
+    const lags = (r) => { const now = Date.now(); return now - r.moved >= quietMs || (now - r.since >= WHOLE_LOOK_MS && (r.sofar.bytes ? r.sofar.bytes() : 0) * 1000 / (now - r.since) < WHOLE_LEAST_BPS); };
+    const start = (i, whole = false) => {
+      const base = !whole && reached.length > DELTA_BACK_BLOCKS + 1 ? reached.slice(0, reached.length - DELTA_BACK_BLOCKS) : null;
+      const r = { i, base, stop: new AbortController(), sofar: {}, moved: Date.now(), since: Date.now() };
+      open.add(r); newest = r;
+      Promise.resolve().then(() => providers[i](ask, { signal: r.stop.signal, from: base ? base.length : undefined, sofar: r.sofar, onProgress: () => {
+        r.moved = Date.now();
+        for (const o of [...open]) if (o !== r && o.since <= r.since && lags(o)) drop(o);
+      } })).then((hs) => {
+        if (over || !open.has(r)) return;
+        const chain = base && hs.fromHeight !== undefined ? onto(hs, base) : hs;
+        if (chain) { end({ at: i, headers: chain }); return; }
+        open.delete(r); reached = []; start(i, true);   // it stands on another chain, or is far behind: read from its start
+      }).catch((e) => {
+        if (over || !open.has(r)) return;
+        if (base && e && e.status === 400) { open.delete(r); start(i, true); return; }
+        drop(r, causeOf(e)); look();
+      });
+    };
+    const look = () => {
+      if (over) return;
+      const now = Date.now(), wanted = needed && now < wantedUntil;
+      if (cutAt() !== null && now >= cutAt()) { for (const i of at) why[i] = NOT_WAITED; end(null); return; }
+      for (const r of [...open]) if (now - r.moved >= (wanted ? Math.max(timeoutMs, WHOLE_HANGS_MS) : timeoutMs)) drop(r, `no answer in ${timeoutMs} ms`);
+      if (now - began >= WHOLE_CAP_MS && !wanted) { for (const r of open) why[r.i] = `no whole chain in ${now - began} ms`; end(null); return; }
+      const r = newest && open.has(newest) ? newest : null;
+      if (r && !lags(r)) return;
+      let next = at.find((i) => ![...open].some((o) => o.i === i) && !failed.has(i));
+      if (next === undefined && wanted && now - turn >= 1000) {
+        next = [...failed][0]; if (next === undefined) next = at.find((i) => { const of = [...open].filter((o) => o.i === i); return of.length === 1 && now - of[0].moved >= timeoutMs; });
+        failed.delete(next);
+      }
+      if (next === undefined) { if (!open.size && !wanted) end(null); return; }
+      for (const o of open) keep(o);
+      turn = now; start(next);
+    };
+    ticker = setInterval(look, Math.max(5, Math.min(250, quietMs / 4))); if (ticker.unref) ticker.unref();
+    look();
+  });
+}
+const NOT_WAITED = 'not waited for any longer: enough others agree';
+const sameHash = (x, y) => x.length === y.length && x.every((v, k) => v === y[k]);
+const causeOf = (e) => `${e.message}${e.cause ? `: ${[e.cause.code, e.cause.message].filter(Boolean).join(' ')}` : ''}`;
+
 const AGREED_KEPT_MS = 600000;
 const agreedChainKey = (networkId) => (networkId instanceof Uint8Array ? toHex(networkId)
   : typeof networkId === 'string' && networkId ? networkId.toLowerCase() : 'mainnet');
@@ -12459,13 +12529,6 @@ async function agreedChain(providers, opts = {}) {
     if (stored) return agreedChainOnce(providers, { ...opts, held: stored, heldFrom: 'storedBase' });
     const shipped = await shippedChain(key, opts);
     if (shipped) return agreedChainOnce(providers, { ...opts, held: shipped, heldFrom: 'shippedBase' });
-    if (providers && providers.length > (opts.least || 2) && providers.every((p) => p && p.delta)) {
-      const first = await oneWholeRead(providers[0], opts);
-      if (first) {
-        const rest = await agreedChainOnce(providers.slice(1), { ...opts, proven: first });
-        if (rest.ok) return { ...rest, firstWhole: true };
-      }
-    }
     return agreedChainOnce(providers, opts);
   })();
   agreedReads.set(key, mine);
@@ -12549,23 +12612,56 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
   let base = Array.isArray(proven) ? proven : proven && Array.isArray(proven.headers) ? proven.headers : null;
   if (!base && keep) { const kept = keptAgreedChain(keep, { maxAgeMs: DELTA_KEPT_MS }); base = kept ? kept.chain.headers : null; }
   if (!base && heldBase) base = heldBase;
-  const from = base && base.length > back + 1 ? base.length - back : 0;
-  const below = from ? blockHashOf(base[from - 1]) : null;
-  const sameBytes = (x, y) => x.length === y.length && x.every((v, k) => v === y[k]);
-  const read = async (p, signal, onProgress) => {
+  const staged = providers.every((p) => p && p.delta), PROVEN = base;
+  let from = 0, below = null;
+  const against = (chain) => { base = chain; from = base && base.length > back + 1 ? base.length - back : 0; below = from ? blockHashOf(base[from - 1]) : null; };
+  against(base);
+  const UNLINKED = {};   // a seat to be read whole
+  const read = async (p, signal, onProgress, at) => {
     if (!from || !p.delta) return { headers: await p(ask, { signal, onProgress }), delta: false };
     let got;
     try { got = await p(ask, { signal, from, onProgress }); } catch (e) {
-      if (e && e.status === 400 && !signal.aborted) return { headers: await p(ask, { signal, onProgress }), delta: false, whole: 'the seat does not read from=' };
+      if (e && e.status >= 400 && e.status < 500 && !signal.aborted) {
+        heard.add(at); return staged ? UNLINKED : { headers: await p(ask, { signal, onProgress }), delta: false, whole: 'the seat does not read from=' };
+      }
       throw e;
     }
     if (got.fromHeight !== from) return { headers: got, delta: false };   // an older seat: its whole chain
-    if (got.length && sameBytes(previousHashOf(got[0]), below)) return { headers: base.slice(0, from).concat(got), delta: true };
+    if (got.length && sameHash(previousHashOf(got[0]), below)) return { headers: base.slice(0, from).concat(got), delta: base === PROVEN };
+    if (staged) { newest[at] = tips(got); return UNLINKED; }
     return { headers: await p(ask, { signal, onProgress }), delta: false, whole: got.length ? 'its new headers do not link onto the proven chain' : 'it holds nothing past the proven chain' };
   };
+  const judged = (at, headers, delta) => {
+    const seen = chainWork(headers);
+    if (!seen.ok) return { at, ok: false, why: seen.why };
+    const hashes = tips(headers);
+    const held = anchors.find((a) => hashes.includes(toHex(a)));
+    if (!held)
+      return { at, ok: false, why: `this chain does not contain ${anchors.map(toHex).join(' or ')}, the block this client is anchored to`
+        + ` (it answered ${headers.length} headers, tip ${hashes[hashes.length - 1]})` };
+    return { at, ok: true, headers, work: seen.work, hashes, anchor: held, delta };
+  };
 
-  const reads = providers.map(async (p, at) => {
-    let timer;
+  const answers = new Array(providers.length), all = providers.map((_, i) => i);
+  let cutAt = null, many = false, agree = 0; const waiting = new Set(), newest = {}, heard = new Set();   // `newest`: what a seat showed that stands on no chain read so far; `heard`: those that sent anything
+  const cut = (at) => { if (cutAt === null || at < cutAt) { cutAt = at; for (const f of [...waiting]) f(); } };
+  const common = () => {
+    const ok = answers.filter((a) => a && a.ok), most = Math.max(0, ...ok.map((a) => a.hashes.length));
+    return ok.some((a) => { if (a.hashes.length < most - TIP_LAG_BLOCKS) return false; const tip = a.hashes[a.hashes.length - 1]; return ok.filter((b) => b.hashes[a.hashes.length - 1] === tip || b.hashes.includes(tip)).length * 2 > providers.length; });
+  };
+  let sure = false;
+  const agreedEnough = () => {
+    if (!sure && common()) { sure = many = true; cut(Date.now() + HEADERS_GRACE_MS); }
+    if (!staged || many) return;
+    const sound = answers.filter((a) => a && a.ok).map((a) => ({ of: new Set(a.hashes), at: a.hashes[a.hashes.length - 1 - (a.hashes.length > TIP_SPLIT_BLOCKS + 1 ? TIP_SPLIT_BLOCKS : 0)] }));
+    agree = Math.max(0, ...sound.map((a) => sound.filter((b) => a.of.has(b.at)).length));
+    if (agree < least) return;
+    const half = agree > providers.length / 2, at = Date.now() + Math.min(half ? REST_MS : FEW_REST_MS, half ? timeoutMs / 3 : timeoutMs);
+    if (half) many = true;
+    cut(at);
+  };
+  const askOne = async (p, at) => {
+    let timer, rest, resting;
     try {
       const stop = new AbortController();
       const started = Date.now();
@@ -12580,31 +12676,44 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
           if (timer.unref) timer.unref();
         };
         arm(timeoutMs);
+        rest = () => { if (cutAt !== null) { clearTimeout(resting); const t = setTimeout(() => { stop.abort(); no(new Error(NOT_WAITED)); }, Math.max(0, cutAt - Date.now())); if (t.unref) t.unref(); resting = t; } };
+        waiting.add(rest); rest();
       });
-      const onProgress = () => { moving = true; arm(Math.max(0, Math.min(timeoutMs, started + Math.max(timeoutMs, HEADER_READ_CAP_MS) - Date.now()))); };
-      const { headers, delta } = await Promise.race([
-        Promise.resolve().then(() => read(p, stop.signal, onProgress)),
+      const onProgress = () => { moving = true; heard.add(at); arm(Math.max(0, Math.min(timeoutMs, started + Math.max(timeoutMs, HEADER_READ_CAP_MS) - Date.now()))); };
+      const got = await Promise.race([
+        Promise.resolve().then(() => read(p, stop.signal, onProgress, at)),
         late,
       ]);
-      const seen = chainWork(headers);
-      if (!seen.ok) return { at, ok: false, why: seen.why };
-      const hashes = tips(headers);
-      const held = anchors.find((a) => hashes.includes(toHex(a)));
-      if (!held)
-        return { at, ok: false, why: `this chain does not contain ${anchors.map(toHex).join(' or ')}, the block this client is anchored to`
-          + ` (it answered ${headers.length} headers, tip ${hashes[hashes.length - 1]})` };
-      return { at, ok: true, headers, work: seen.work, hashes, anchor: held, delta };
+      return got === UNLINKED ? UNLINKED : judged(at, got.headers, got.delta);
     } catch (e) {
-      const cause = e.cause ? `: ${[e.cause.code, e.cause.message].filter(Boolean).join(' ')}` : '';
-      return { at, ok: false, why: `${e.message}${cause}` };
-    } finally { clearTimeout(timer); }
-  });
-  const answers = await new Promise((resolve) => {
-    const got = new Array(reads.length); let out = reads.length, late = null;
-    const now = () => { clearTimeout(late); resolve(Array.from(got, (a, at) => a || { at, ok: false, why: 'not heard while the majority of the sources asked agreed' })); };
-    const common = () => { const ok = got.filter((a) => a && a.ok), most = Math.max(0, ...ok.map((a) => a.hashes.length)); return ok.some((a) => { if (a.hashes.length < most - TIP_LAG_BLOCKS) return false; const tip = a.hashes[a.hashes.length - 1]; return ok.filter((b) => b.hashes[a.hashes.length - 1] === tip || b.hashes.includes(tip)).length * 2 > reads.length; }); };
-    reads.forEach((p, at) => p.then((a) => { got[at] = a; out--; if (!out) now(); else if (!late && common()) late = setTimeout(now, HEADERS_GRACE_MS); }));
-  });
+      return { at, ok: false, why: causeOf(e) };
+    } finally { clearTimeout(timer); clearTimeout(resting); waiting.delete(rest); }
+  };
+  if (!staged) await Promise.all(providers.map(async (p, i) => { answers[i] = await askOne(p, i); agreedEnough(); }));
+  else {
+    const why = {}, good = () => answers.filter((a) => a && a !== UNLINKED && a.ok).length;
+    for (let left = all; left.length;) {
+      if (from) {
+        const get = (list) => Promise.all(list.map(async (i) => { answers[i] = await askOne(providers[i], i); agreedEnough(); }));
+        await get(left);
+        for (let no; (no = left.filter((i) => answers[i] !== UNLINKED && !answers[i].ok)).length && good() < least && Date.now() < wantedUntil;) {
+          await new Promise((r) => setTimeout(r, 1000)); await get(no);
+        }
+        left = left.filter((i) => answers[i] === UNLINKED);
+        if (!left.length) break;
+      }
+      const one = await wholeFromOne(providers, left, { ask, timeoutMs, why, needed: good() < least, cutAt: () => cutAt });
+      if (!one) { for (const i of left) answers[i] = { at: i, ok: false, why: why[i] || `no answer in ${timeoutMs} ms` }; break; }
+      answers[one.at] = judged(one.at, one.headers, false); agreedEnough(); left = left.filter((i) => i !== one.at);
+      against(answers[one.at].ok ? one.headers : null);
+    }
+  }
+
+  if (staged && !many && agree >= least) {
+    const left = answers.filter((a) => !a.ok && a.why === NOT_WAITED), told = (a) => newest[a.at] && newest[a.at].length, out = left.filter(told).map((a) => newest[a.at]);
+    const against = Math.max(0, ...out.map((x) => out.filter((y) => y.some((h) => x.includes(h))).length)) + left.filter((a) => !told(a) && (newest[a.at] || heard.has(a.at))).length;
+    if (against >= agree) return { ok: false, why: `${agree} of ${providers.length} providers agree on a chain and ${against} may stand on another one: neither is taken`, refused: answers.filter((a) => !a.ok).map((a) => `provider ${a.at}: ${a.why}`).join('; ') };
+  }
 
   const good = answers.filter((a) => a.ok);
   const bad = answers.filter((a) => !a.ok);
@@ -29377,7 +29486,8 @@ const PEER_ANSWER_MS = BATCH_ANSWER_MS;
 
 const FINISH_WAIT_MS = 300;
 const PEERS_MORE_MS = 500;
-const GAP_WAIT_MS = 60000;
+const MARK_LAG_TICKS = 600;
+const RELOAD_ASKS_MS = 60000;
 const FINISH_CUT_MS = 35000;
 const FINAL_RELINK_EVERY_MS = 1000;
 const MARK_WINDOW = 8;
@@ -29671,6 +29781,7 @@ class Client {
     this.nodes = [...contract.nodes];
     this.boundIdentity = bindsIdentity(contract.protocolVersion);
     this.gameVerifySlots = contract.gameVerifySlots || this.nodes.length;
+    if (Number.isInteger(contract.startDeadlineTicks)) this.startDeadlineTicks = contract.startDeadlineTicks;
     const mine = roundId(contract);
     const key = `${this.base}|${toHex(mine)}`;
     if (!OPENED_ROUNDS.has(key)) {
@@ -30041,6 +30152,56 @@ class Client {
     return held >= need;
   }
 
+  #marked(r, tick) {
+    if (r.timedOut) {
+      this.marksTimedOut++;
+      this.marksTimedOutWhy = `tick ${tick}: ${r.behind.join('; ')}`;
+    }
+    if (r.skippedForLink || r.skippedNoSocket) this.marksSkipped++;
+    if (r.answer === 'receipted') this.marksSent++;
+    if (r.live) this.marksAccepted++;
+    if (r.refused && r.refused.length) { this.marksRefused++; this.marksRefusedWhy = r.refused.join('; '); }
+    if (r.unreached && r.unreached.length) {
+      this.marksUnreached++;
+      this.marksUnreachedWhy = r.unreached.join('; ');
+    }
+    this.marking = null;
+    return r;
+  }
+
+  #firstMark(stateHash, tick, inputChainHash, where) {
+    const joined = this.joinedEntry && Number.isInteger(this.joinedEntry.joinTick) ? this.joinedEntry.joinTick : 0;
+    const w = this.firstWait = { marks: [{ stateHash, tick }], last: joined + (this.startDeadlineTicks ?? START_DEADLINE_TICKS), look: () => {} }, since = Date.now(); let seen = null, moved = 0;
+    const pick = () => {
+      const held = w.marks.filter((m) => this.#holdsThrough(m.tick) || (Date.now() - since >= MARK_QUORUM_WAIT_MS && this.#quorumHoldsThrough(m.tick)));
+      if (!held.length) return null;
+      if (Date.now() - since < 2 * MARK_QUORUM_WAIT_MS) return held[0];   // as ever, the one that has waited, while the wait is an ordinary one
+      const best = held.at(-1);
+      if (best !== seen) { seen = best; moved = Date.now(); }
+      return w.marks.at(-1).tick - best.tick <= 60 || Date.now() - moved >= 1000 ? best : null;
+    };
+    return new Promise((resolve, reject) => {
+      let n = 0;
+      const t = setInterval(() => {
+        if (this.finishing && ++n % 4 === 0) for (const b of this.peers) if (this.peerFeed(b).ticks < w.last && !this.peerFeed(b).running) this.#feed(b).catch(() => { /* asked again */ });
+        w.look();
+      }, 250);
+      if (t.unref) t.unref();
+      w.look = () => {
+        const gone = this.firstWait !== w || this.leftPage || this.ending === 'VOID', m = gone ? null : pick();
+        if (!gone && !m) return;
+        clearInterval(t); w.look = () => {}; if (this.firstWait === w) this.firstWait = null; this.markWaiting = null;
+        if (gone) { resolve(null); return; }
+        if (!this.#holdsThrough(m.tick)) this.marksWithoutEvery = (this.marksWithoutEvery || 0) + 1;
+        this.marking = this.mark(m.stateHash, { roundId: where.roundId, entryId: where.entryId, tick: m.tick, inputChainHash: inputChainHash || this.#inputHeadThrough(m.tick) })
+          .then((r) => this.#marked(r, m.tick)).catch((e) => { this.marking = null; throw e; });
+        this.marking.then(resolve, reject);
+      };
+      w.look();
+      if (this.firstWait === w) { this.marksWaited++; this.markWaiting = tick; const d = this.drain(); if (d && d.catch) d.catch(() => {}); }
+    });
+  }
+
   #behind(tick) {
     const out = [];
     if (this.nextTick < tick) out.push(`${this.base} holds inputs before tick ${this.nextTick}`);
@@ -30053,13 +30214,8 @@ class Client {
   }
 
   async #relink(link = this.pendingLink) {
-    let peers = this.peers;
-    if (link.final) {
-      await Promise.all([this.#homeAgain(), ...this.peers.filter((b) => this.peerFeed(b).ticks < link.tick).map((b) => this.#feed(b))]);
-      peers = this.peers.filter((b) => this.peerFeed(b).ticks >= link.tick);
-    }
     const mark = this.#keepMark(link.bytes);
-    const all = [this.base, ...peers];
+    const all = link.final ? this.#endBeside(mark) : [this.base, ...this.peers];
     const bases = all.filter((b) => this.#nextInLine(b, mark));
     const behind = all.filter((b) => !bases.includes(b));
     for (const b of behind) this.#feedMarks(b, mark);
@@ -30084,6 +30240,17 @@ class Client {
     return { live, refused, unreached, tick: link.tick, witnessed: this.witnessed(link.id) };
   }
 
+  #endBeside(mark) {
+    if (!this.peers.length) return [this.base];
+    const all = [this.base, ...this.peers], ready = all.filter((b) => this.#inputsAt(b) >= mark.tick && !(b === this.base && this.#homeDown()));
+    for (const b of all) {
+      const f = this.markFeed(b);
+      if (ready.includes(b) || f.ending || f.out) continue;
+      f.ending = (b === this.base ? this.#homeAgain() : this.#feed(b)).then(() => (this.#inputsAt(b) >= mark.tick ? this.#feedMarks(b, mark) : null)).catch(() => { /* asked again in a second */ }).finally(() => { f.ending = null; });
+    }
+    return ready;
+  }
+
   #keepMark(bytes) {
     const c = decodeCheckpoint(splitSigned(bytes).body);
     const id = checkpointId(c);
@@ -30104,12 +30271,17 @@ class Client {
   }
 
   #heard(base, mark, a) {
-    if (unheard(a)) { mark.unheard.add(base); return; }
+    if (unheard(a)) { mark.unheard.add(base); mark.left = true; return; }
     if (typeof a === 'string' && a.startsWith(CLOSED)) return;   // not asked: what is known of it stands
-    mark.unheard.delete(base);
+    mark.unheard.delete(base); mark.left = true;
   }
 
-  #mayBeHeld(mark) { return mark.unheard.size > 0; }
+  #mayBeHeld(mark) { return mark.unheard.size > 0 || this.#onlyFirst(mark); }
+  #onlyFirst(mark) { return !!mark.left && mark.prev === toHex(NO_PREVIOUS); }
+  firstMarkTooLate() {
+    const link = this.pendingLink, mark = link && this.marks.get(toHex(link.id)), all = [this.base, ...this.peers];
+    return !!mark && this.#onlyFirst(mark) && all.filter((b) => !this.markFeed(b).out).length < receiptsForLive({ gameVerifySlots: this.gameVerifySlots, nodes: this.nodes });
+  }
 
   #tookMark(base, mark) {
     const f = this.markFeed(base);
@@ -30181,7 +30353,7 @@ class Client {
   #markRefused(f, mark, answer) {
     f.why = answer;
     if (answer.startsWith(CLOSED)) return false;
-    if (MARK_NEVER.test(answer) && this.witnessed(mark.id) > 0) { this.#neverAgain(f, mark, answer); return false; }
+    if (MARK_NEVER.test(answer) && (this.witnessed(mark.id) > 0 || this.#onlyFirst(mark))) { this.#neverAgain(f, mark, answer); return false; }
     if (!MARK_OFF_CHAIN.test(answer)) { if (++f.strikes > 1) this.#askLater(f); return false; }
     f.at = undefined;                               // it stands elsewhere than this client thought: its own list says where
     if (++f.strikes > 2) { this.#askLater(f); return false; }
@@ -30217,7 +30389,7 @@ class Client {
       const f = this.markFeed(b);
       f.why = a;
       if (a.startsWith(CLOSED)) return;
-      if (MARK_NEVER.test(a) && this.witnessed(mark.id) > 0) this.#neverAgain(f, mark, a);
+      if (MARK_NEVER.test(a) && (this.witnessed(mark.id) > 0 || this.#onlyFirst(mark))) this.#neverAgain(f, mark, a);
       else if (MARK_OFF_CHAIN.test(a) && this.witnessed(mark.id) > 0) { f.at = undefined; f.strikes++; this.#feedMarks(b, mark); }
     });
   }
@@ -30240,6 +30412,7 @@ class Client {
   }
 
   #wakeMarks() {
+    if (this.firstWait) this.firstWait.look();
     if (!this.inputWaiters.length) return;
     const still = [];
     for (const w of this.inputWaiters) {
@@ -30441,11 +30614,10 @@ class Client {
     const built = await markHashed(hex, {
       roundId, entryId, tick, previousHash: this.head, inputChainHash,
     }, this.sign);
-    const to = final ? this.peers.filter((b) => this.peerFeed(b).ticks >= tick) : this.peers;
     const kept = this.#keepMark(built.bytes);
     this.#lastMarkInTab(entryId, built.bytes);
     this.#dropBatchesHeld();
-    const all = [this.base, ...to];
+    const all = final ? this.#endBeside(kept) : [this.base, ...this.peers];
     const direct = all.filter((b) => this.#nextInLine(b, kept));
     const behind = all.filter((b) => !direct.includes(b));
     for (const b of behind) this.#feedMarks(b, kept);
@@ -30478,12 +30650,12 @@ class Client {
     if (live) { this.#headTo(built.id); this.pendingLink = null; }
     else if (this.witnessed(built.id) > 0) this.pendingLink = { id: built.id, bytes: built.bytes, tick, final };
     else if (onItsWay.length) this.pendingLink = { id: built.id, bytes: built.bytes, tick, final, onItsWay };
-    else if (this.#mayBeHeld(kept)) this.pendingLink = { id: built.id, bytes: built.bytes, tick, final, unheard: true };
-    if (final && (this.witnessed(built.id) > 0 || onItsWay.length || kept.unheard.size || unreached.length || to.length < this.peers.length)) {
+    else if (this.#mayBeHeld(kept)) this.pendingLink = { id: built.id, bytes: built.bytes, tick, final, unheard: true, first: this.#onlyFirst(kept) };
+    if (final && (this.witnessed(built.id) > 0 || onItsWay.length || kept.unheard.size || unreached.length || all.length <= this.peers.length)) {
       this.finalLink = { id: built.id, bytes: built.bytes, tick, final: true };
       if (this.witnessed(built.id) < this.nodes.length) this.#catchUpFinal();
     }
-    return { ...built, answer: receipt ? 'receipted' : answer, receipt, refused, unreached, live, sentTo: to.length + 1 };
+    return { ...built, answer: receipt ? 'receipted' : answer, receipt, refused, unreached, live, sentTo: all.length };
   }
 
   async checkpoint(st, { roundId, entryId, tick, inputChainHash = GENESIS }) {
@@ -30614,7 +30786,7 @@ class Client {
 
     if (typeof answer !== 'string' || !/^[0-9]+$/.test(answer)) {
       const carried = (typeof answer !== 'string' || !answer.startsWith(CLOSED))
-          && this.peers.length && (resuming || aside || this.#homeDown() || (this.#homeForged(roundId, entryId).catch(() => {}), true))
+          && this.peers.length && (resuming || aside || this.#homeDown() || (unheard(answer) ? await this.#within(this.#homeForged(roundId, entryId), this.batchAnswerMs) : this.#homeForged(roundId, entryId).catch(() => {}), true))
           && await this.#carriedByPeers(bytes, b.firstTick + ticks.length);
       if (carried === true) {
         this.batchHead = batchId(b);
@@ -30657,9 +30829,10 @@ class Client {
 
   #askAllAtOnce({ roundId, entryId }) {
     const q = `round=${toHex(roundId)}&entry=${toHex(entryId)}`, start = Date.now(), need = Math.min(RECEIPTS_FOR_LIVE, this.peers.length + 1);
-    let pass; const ahead = { reads: new Map(), answered: new Set(), limit: new Promise((ok) => { pass = ok; }) };
+    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), READ_MS), signal = ac.signal;
+    let pass; const ahead = { reads: new Map(), answered: new Set(), limit: new Promise((ok) => { pass = ok; }), stop: () => { clearTimeout(timer); ac.abort(); } };   // a try's reads end with it
     for (const base of this.peers) {
-      const reads = [[`${base}/transcript?${q}`, (u) => this.readInputs(u, roundId, entryId)], [`${base}/receipts?${q}`], [`${base}/checkpoints?${q}`]].map(([u, ask = (x) => readWithOneRetry(fetch, x)]) => {
+      const reads = [[`${base}/transcript?${q}`, (u) => this.readInputs(u, roundId, entryId, signal)], [`${base}/receipts?${q}`], [`${base}/checkpoints?${q}`]].map(([u, ask = (x) => readWithOneRetry(fetch, x, { signal })]) => {
         const r = ask(u); r.catch(() => { /* read where it is used */ }); ahead.reads.set(u, r); return r;
       });
       Promise.all(reads).then(() => {
@@ -30702,7 +30875,7 @@ class Client {
       try { globalThis.sessionStorage.removeItem(`arena.batch.${toHex(this.where.entryId)}.${splitSignedBatch(this.published[this.tabDropped].bytes).batch.firstTick}`); } catch { return; }
     }
   }
-  async #batchesInTab(entry, roundId, entryId, t) {
+  async #batchesInTab(entry, roundId, entryId, t, round) {
     const left = new Map(); let notes = [];
     try { notes = this.#batchNotes(entryId); } catch { return []; }
     for (const { key } of notes) {
@@ -30714,7 +30887,11 @@ class Client {
     }
     const out = []; let head = t.batches.length ? batchId(t.batches.at(-1)) : GENESIS, next = t.batches.length ? batchTicks(t.batches.at(-1)).at(-1) + 1 : entry.joinTick;
     for (let one; (one = left.get(toHex(head))); head = batchId(one.b), next = batchTicks(one.b).at(-1) + 1) { left.delete(toHex(head)); out.push(one); }
-    if ([...left.values()].some((x) => x.b.firstTick > next)) throw Object.assign(new Error('a node that is away holds a part of your run no other node has, and a second one in its place would not count: load this page again when it is back'), { gap: true });
+    const signed = Math.max(...[...left.values()].map((x) => batchTicks(x.b).at(-1) + 1), 0);
+    if (signed > next) {
+      const last = Number(round.startTimeMs) + Number(msForTicks(signed + MARK_LAG_TICKS + (round.startDeadlineTicks ?? START_DEADLINE_TICKS)).ms);
+      throw Object.assign(new Error('a node that is away holds a part of your run no other node has: waiting for it'), { gap: true, last });
+    }
     return out;
   }
 
@@ -30920,11 +31097,11 @@ class Client {
     } catch { return undefined; }
   }
 
-  async readInputs(url, roundId, entryId) {
-    const init = await this.inputsReadInit(roundId, entryId);
-    if (!init) return readWithOneRetry(fetch, url);
-    try { return await readWithOneRetry(fetch, url, init); }
-    catch { return readWithOneRetry(fetch, url); }
+  async readInputs(url, roundId, entryId, signal = null) {
+    const init = await this.inputsReadInit(roundId, entryId), stop = signal ? { signal } : undefined;
+    if (!init) return readWithOneRetry(fetch, url, stop);
+    try { return await readWithOneRetry(fetch, url, { ...init, ...stop }); }
+    catch (e) { if (signal && signal.aborted) throw e; return readWithOneRetry(fetch, url, stop); }
   }
 
   async entryFor(id) {
@@ -31037,7 +31214,7 @@ class Client {
     }
 
     if (this.reloading) {
-      const own = await this.#batchesInTab(entry, roundId, entryId, t);
+      const own = await this.#batchesInTab(entry, roundId, entryId, t, round);
       if (own.length) { homeCount ??= t.batches.length; t = { ...t, batches: [...t.batches, ...own.map((x) => x.b)] }; frames = [...frames, ...own.map((x) => x.bytes)]; for (const x of own) this.signedFrames.set(toHex(batchId(x.b)), x.bytes); }
     }
     const before = this.nextTick;
@@ -31294,7 +31471,7 @@ class Client {
           let c = null; try { const { body, signature } = splitSigned(bytes); c = decodeCheckpoint(body); if (!entry || !(await this.verifySession(signature, checkpointId(c), entry.sessionPubkey))) c = null; } catch { c = null; }   // damaged, or not this player's
           if (c && toHex(c.roundId) === toHex(roundId) && toHex(c.entryId) === toHex(entryId) && !ticks.has(toHex(checkpointId(c))) && [...ticks.values()].every((t) => t === null || t < c.tick)) {
             const own = this.#keepMark(bytes);
-            for (const base of [this.base, ...(this.peers || [])]) own.unheard.add(base);
+            for (const base of [this.base, ...(this.peers || [])]) own.unheard.add(base); own.left = true;
             this.pendingLink = { id: own.id, bytes, tick: own.tick, final: false, unheard: true };
             adopted = c.previousHash;
           }
@@ -31309,17 +31486,26 @@ class Client {
     const where = this.where;
     this.where = null;
     this.reloading = true;   // carriedHead: a reload never falls behind the newest signed mark (feedback #033)
-    const until = Date.now() + GAP_WAIT_MS;
+    const words = 'the node that holds the missing part of your run did not come back in time: your run counts up to its last checkpoint five nodes hold';
+    let last = Infinity;   // when this run can go on at the latest, once a gap has named its place
+    const began = performance.now(), gone = () => performance.now() - began, within = Number(msForTicks(MARK_LAG_TICKS + START_DEADLINE_TICKS).ms);
     try {
       for (;;) {
+        if (this.ahead) this.ahead.stop();
         this.#askAllAtOnce(where);
-        try { return await this.resume(where); } catch (e) {
-          if (!(e && e.gap) || this.ended || this.leftPage || Date.now() >= until) throw e;
+        try {
+          const r = await this.resume(where);
+          if (Date.now() > last && this.onWait) this.onWait(words, true);   // taken back, too late by the clock alone: said, never thrown away
+          return r;
+        } catch (e) {
+          if (!(e && e.gap) || this.ended || this.leftPage) throw e;
+          last = e.last;
+          if ((Date.now() > last && gone() >= within) || gone() >= RELOAD_ASKS_MS) throw new Error(words);
           if (this.onWait) this.onWait(e.message);
           await this.sleep(1500);
         }
       }
-    } finally { this.where = where; this.reloading = false; this.ahead = null; }
+    } finally { this.where = where; this.reloading = false; if (this.ahead) this.ahead.stop(); this.ahead = null; }
   }
 
   setRound({ roundId, entryId, blockTicks }) {
@@ -31364,6 +31550,7 @@ class Client {
     this.marksTimedOut = 0;
     this.marksTimedOutWhy = null;
     this.pendingLink = null;
+    this.firstWait = null;
     this.marksRelinked = 0;
     this.marksHeadRecovered = 0;
     this.marksCaughtUp = 0;
@@ -31423,6 +31610,7 @@ class Client {
       await new Promise((r) => { const t = setTimeout(r, FINAL_RELINK_EVERY_MS); if (t.unref) t.unref(); });
       const link = this.pendingLink;
       if (this.leftPage || this.finalLink) return;
+      if (this.firstWait || this.marking) continue;   // the first mark goes before it (kanban #7645)
       if ([this.base, ...this.peers].filter((b) => !this.markFeed(b).out).length < receiptsForLive({ gameVerifySlots: this.gameVerifySlots, nodes: this.nodes })) return;
       try {
         if (await this.#combined()) return;
@@ -31628,11 +31816,21 @@ class Client {
   markNow(stateHash, tick, inputChainHash = null, { final = false } = {}) {
     this.pumpPeers();
     if (this.ended) return null;
+    if (this.firstWait) {
+      const w = this.firstWait;
+      if (final && tick <= w.last) { this.firstWait = null; w.look(); }
+      else {
+        if (!final && tick <= w.last) w.marks.push({ stateHash, tick });
+        this.marksSkipped++; w.look();
+        return final ? { answer: 'skipped: the first mark is not at five seats yet', skippedForLink: true, refused: [], live: false, receipt: null } : null;
+      }
+    }
     if (this.marking || !this.where || (this.#homeDown() && !this.peers.length)) {
       this.marksSkipped++;
       return null;
     }
     const where = this.where;
+    if (!final && !this.pendingLink && toHex(this.head) === toHex(NO_PREVIOUS) && this.peers.length) return this.#firstMark(stateHash, tick, inputChainHash, where);
     const holds = () => (final ? this.nextTick >= tick : this.#holdsThrough(tick));
     const ready = holds() ? true : new Promise((resolve) => {
       const w = { tick, final, resolve };
@@ -31684,10 +31882,10 @@ class Client {
         const r = await this.mark(stateHash, {
           roundId: where.roundId, entryId: where.entryId, tick, inputChainHash: inputChainHash || this.#inputHeadThrough(tick), final,
         });
-        if (!r.live && !this.pendingLink && r.refused && r.refused.length && !final) {
+        if (!r.live && (!this.pendingLink || this.pendingLink.first) && r.refused && r.refused.length && !final) {
           try {
             const { adopted } = await this.carriedHead(where);
-            if (adopted && toHex(adopted) !== toHex(this.head)) { this.head = adopted; this.marksHeadRecovered++; r.headRecovered = toHex(adopted); }
+            if (adopted && toHex(adopted) !== toHex(this.head)) { if (this.pendingLink && this.pendingLink.first && this.live(adopted)) this.pendingLink = null; this.head = adopted; this.marksHeadRecovered++; r.headRecovered = toHex(adopted); }
           } catch (e) { r.headRecoverFailed = e.message; }
         }
         return r;
@@ -31696,22 +31894,7 @@ class Client {
         answer: `timed out after ${this.markWaitMs} ms waiting for the inputs before tick ${tick}`,
         timedOut: true, behind: this.#behind(tick), refused: [], live: false, receipt: null,
       };
-    }).then((r) => {
-      if (r.timedOut) {
-        this.marksTimedOut++;
-        this.marksTimedOutWhy = `tick ${tick}: ${r.behind.join('; ')}`;
-      }
-      if (r.skippedForLink || r.skippedNoSocket) this.marksSkipped++;
-      if (r.answer === 'receipted') this.marksSent++;
-      if (r.live) this.marksAccepted++;
-      if (r.refused && r.refused.length) { this.marksRefused++; this.marksRefusedWhy = r.refused.join('; '); }
-      if (r.unreached && r.unreached.length) {
-        this.marksUnreached++;
-        this.marksUnreachedWhy = r.unreached.join('; ');
-      }
-      this.marking = null;
-      return r;
-    }).catch((e) => { this.marking = null; throw e; });
+    }).then((r) => this.#marked(r, tick)).catch((e) => { this.marking = null; throw e; });
     return this.marking;
   }
 
@@ -42012,7 +42195,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          discover: discover, agreedChain: agreedChain,
          askForBond: askForBond, provenBond: provenBond,
          headersOverHttp: headersOverHttp, httpProvider: httpProvider, preferHeaderSources: preferHeaderSources,
-         keptAgreedChain: keptAgreedChain, agreedChainKey: agreedChainKey, chainAnchorsFor: chainAnchorsFor,
+         keptAgreedChain: keptAgreedChain, agreedChainKey: agreedChainKey, headersWantedUntil: headersWantedUntil, chainAnchorsFor: chainAnchorsFor,
          GENESIS: GENESIS, NO_PREVIOUS: NO_PREVIOUS,
          encodeRoundContract: encodeRoundContract, roundId: roundId,
          encodeEntryContract: encodeEntryContract, entryId: entryId,
