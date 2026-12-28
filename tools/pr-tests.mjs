@@ -9,13 +9,15 @@
 //     node tools/pr-tests.mjs node <shard> <shards>    arena-node's files of one shard, one per line; none when the change reaches none
 //     node tools/pr-tests.mjs perf                     arena-node's speed guards, the same way
 //     node tools/pr-tests.mjs suite <package>          the command that tests another package, run in its folder
-//     node tools/pr-tests.mjs browser                  true when the change can reach the browser check: when its test is among the files
+//     node tools/pr-tests.mjs browser                  true when the change can reach what the browser job runs: when one of BROWSER is among the files
 //     node tools/pr-tests.mjs whole                    true when this run tests every file, so that a push may stand on it (same-tree.mjs)
 import { appendFileSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { perfFiles, shardFiles, testFiles } from '../packages/arena-node/test/perf-guards.mjs';
 
+/** The browser check's own test, through which a change leads to the check, and the test the browser job itself runs in its browser (kanban #7772). */
+const BROWSER = ['packages/arena-node/test/browser-check-7799.test.js', 'packages/arena-client/test/tile-words-seen-6259.test.js'];
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 /** The choice for the checked-out merge of a pull request into its base: affected-files.mjs's { all, tests }. */
@@ -63,7 +65,7 @@ export async function main([what, a, b], env, choice) {
     const { scripts } = JSON.parse(readFileSync(`${ROOT}packages/${a}/package.json`, 'utf8'));
     return suiteCommand(got.tests, a, scripts.test) ?? `echo "no test file of ${a}: the change reaches none"`;
   }
-  if (what === 'browser') return String(!got.tests || got.tests.has('packages/arena-node/test/browser-check-7799.test.js'));
+  if (what === 'browser') return String(!got.tests || BROWSER.some((t) => got.tests.has(t)));
   if (what === 'whole') {
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `This run tests ${said}.${got.tests ? ' The merge into the line tests every file.' : ''}\n`);
     return String(!got.tests && !got.failed);   // after a failed choice another job may have made it
