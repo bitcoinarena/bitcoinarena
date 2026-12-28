@@ -9427,6 +9427,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const r = seed ? ARENACLIENT.walletRestoring(store, seed, ARENACLIENT.fromHex(fed)) : null;
       if (window.ARENA_WALLETS && window.ARENA_WALLETS.has(fed)) return r && r.heal ? { ...r, words: ARENACLIENT.restoringWords(r) } : null;   // open, and being read back (kanban #6824)
       if (!r) return null;
+      if (ARENACLIENT.restoreFirst) ARENACLIENT.restoreFirst(store, ARENACLIENT.fromHex(fed));   // the round he enters: before the older ones that wait (kanban #7016)
       const opens = (window.ARENA_RESTORE_OPENS = window.ARENA_RESTORE_OPENS || new Map());
       const invite = (window.ARENA_INVITE_OF && window.ARENA_INVITE_OF(fed)) || (ARENACLIENT.rememberedInvite ? ARENACLIENT.rememberedInvite(store, fed) : null);
       if (invite && !(opens.get(fed) > Date.now())) {
@@ -14976,6 +14977,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const missing = [...new Set([...held, ...listed])].filter((f) => !window.ARENA_WALLETS.has(f));
           if (seed && missing.length && ARENACLIENT.openPlayerWallet) {
             const wasm = await window.ARENA_LOCK_WASM(); await wasm.default();
+            // THE LOBBY'S FEDERATION IS RESTORED BEFORE THE OLDER ONES (kanban #7016): said once per lobby, so the round he enters keeps its place
+            const lobbyInvite = window.ARENA_LEDGER_LOBBY && window.ARENA_LEDGER_LOBBY.federation;
+            if (lobbyInvite && ARENACLIENT.restoreFirst && window.ARENA_RESTORE_FIRST !== lobbyInvite) { try { ARENACLIENT.restoreFirst(vault(), ARENACLIENT.fromHex(String(wasm.LockClient.federationIdOf(lobbyInvite)))); window.ARENA_RESTORE_FIRST = lobbyInvite; } catch { /* in the order they come */ } }
             // SIDE BY SIDE (playtest 2026-10-21 ~19:45Z: "when having a wallet with 0 sats it takes 20-30 seconds to display the balance of 0" - one
             // wallet opened after another, about 2 s each in a desktop Chrome, several times that on a phone)
             // A FEDERATION THAT IS SLOW OR DOWN HOLDS NO OTHER (kanban #5990, the critic's B2: one silent federation held the whole sum back, and
@@ -15424,6 +15428,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const wasm = await window.ARENA_LOCK_WASM(); await wasm.default();
           const federationId = ARENACLIENT.fromHex(String(wasm.LockClient.federationIdOf(lobby.federation)));
           own = ARENACLIENT.toHex(federationId); window.ARENA_OWN_OPENING = { fed: own, at: Date.now() };
+          if (ARENACLIENT.restoreFirst) { ARENACLIENT.restoreFirst(vault(), federationId); window.ARENA_RESTORE_FIRST = lobby.federation; }   // kanban #7016
           // AND THE WALLETS IN THE OTHER FEDERATIONS BESIDE IT: with the lobby's own federation down, a stake another one holds is still paid
           if (window.ARENA_SUM_BALANCES) Promise.resolve(window.ARENA_SUM_BALANCES()).catch(() => {});
           const client = await ARENACLIENT.openPlayerWallet({ federationId, invite: lobby.federation, seed, LockClient: wasm.LockClient, storage: vault(),
