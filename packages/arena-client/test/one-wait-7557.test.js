@@ -32,7 +32,7 @@ async function load({ keeps, ms = 40, againMs = 40 }) {
 }
 test('what the newest whole read took is what the game\'s page may need: the second one where there was one, never nothing, and the same for the rounds after it', async () => {
   const kept = await load({ keeps: true }); assert.equal(kept.ready, true); assert.notEqual(kept.keptMs, undefined); assert.ok(kept.againMs >= 1 && kept.againMs < 60, `${kept.againMs}`);
-  for (const keeps of [true, false]) { const st = await load({ keeps, againMs: 20000 }); assert.equal(st.ready, true); assert.equal(st.keptMs, undefined, 'a quick load is not read again'); assert.ok(st.againMs >= 150 && st.againMs < 2000, `${st.againMs}`); }
+  for (const keeps of [true, false]) { const st = await load({ keeps, againMs: 20000 }); assert.equal(st.ready, true); assert.equal(st.keptMs, undefined, 'a quick load is not read again'); assert.ok(st.againMs >= 185 && st.againMs < 2000, `${st.againMs}`); }
 });
 
 test('the critic\'s case: nothing is kept, the first load stalled, the second read came over the line inside the check\'s time - it is not taken for the browser\'s store', async () => {
@@ -46,9 +46,9 @@ test('a node of another site finds nothing of what the lobby loaded: the whole l
   const run = async ({ at = ['https://a.net.x.org'], top, body = 4, ms = 40 } = {}) => { const had = new Set(), here = 'https://a.net.x.org';
     const fetcher = async (url, i = {}) => { if (url.includes('/hosting/')) return new Response(HTML); if (i.method === 'HEAD') return new Response(null); if (!had.has(url) && ms) await new Promise((ok) => setTimeout(ok, ms)); had.add(url); return new Response(new Uint8Array(body)); };
     const st = loadRound({ right: null, roundId: 'r', gameId: G, here, ...(top === undefined ? {} : { top }), hosters: async () => at.map((origin) => ({ origin })), fetcher, rounds: new Map(), loads: new Map(), unkept: new Map(), known: new Map(), againMs: 60 }); await st.promise; assert.equal(st.ready, true); return st.againMs; };
-  // five files of the first load are each `ms` late: 200 ms of them, so 150 leaves a timer its early millisecond and one part alone (two or three files) never reaches it (kanban #7750)
+  // five files of the first load are each `ms` late: 200 ms of them, so 185 leaves each timer its early millisecond and no four of the five reach it (kanban #7750)
   assert.ok(await run() < 60, 'the same host'); assert.ok(await run({ at: ['https://a.net.x.org', 'https://b.net.x.org'] }) < 60, 'one site');
-  assert.ok(await run({ at: ['https://a.net.x.org', 'https://b.example'] }) >= 150, 'one node of the round is elsewhere'); assert.ok(await run({ top: '' }) >= 150, 'the lobby is a frame of another page');
+  assert.ok(await run({ at: ['https://a.net.x.org', 'https://b.example'] }) >= 185, 'one node of the round is elsewhere'); assert.ok(await run({ top: '' }) >= 185, 'the lobby is a frame of another page');
   assert.equal(await run({ at: ['https://b.example'], body: 5e6, ms: 0 }), null, 'quicker than a line: it came from the store');
 });
 
