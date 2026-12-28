@@ -9705,30 +9705,41 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const own = roundSeats(x.roundIdHex), all = [...new Set(x.nodes.concat(own).map((n) => String(n).replace(/\/+$/, '')))];
             // A DEADLINE PER SEAT (kanban #3352, audit client a6-1-3): one seat that took the POST and never answered held the press for good - the
             // honest seat's 200 was never read and the order never marked cancelled; each seat now has 15 s, its answer's body read inside them
+            const end = new AbortController(), endIn = (ms) => setTimeout(() => end.abort(new DOMException('The operation timed out.', 'TimeoutError')), ms), limits = [endIn(made ? 5000 : 15000)];
             // A CANCEL A BATCH ALREADY CARRIES IS DONE (kanban #3276): the seats answer 409 "that cancel is already carried by batch N" to a
             // second tap - the order is cancelled, not refused
             const cancelTaken = (r) => (r.status >= 200 && r.status < 300) || (r.status === 409 && /already carried by batch/.test(String(r.why || '')));
-            const seats = await Promise.all(all.map((n) => fetch(String(n).replace(/\/+$/, '') + '/cancel?entry=' + entryIdHex, { method: 'POST', body: sig, signal: AbortSignal.timeout(made ? 5000 : 15000) })
-              .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message }))));
+            const posts = all.map((n) => fetch(String(n).replace(/\/+$/, '') + '/cancel?entry=' + entryIdHex, { method: 'POST', body: sig, signal: end.signal })
+              .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message })));
             // NOT ON ONE SEAT'S WORD (kanban #3880, audit r40-client-93): any one 2xx marked the order cancelled for good, so a seat that
             // answered 200 and kept nothing while the book seats were busy (503) or slow left the order resting - and filling - in every honest
             // seat's book. The cancel stands only when two hosts of the round took it (one when all its seats sit on one host; one host is
             // one vote, as the round result read counts them); otherwise the order stays open and a second tap posts it again (a seat that
             // already holds it answers the #3276 409, which counts)
             const hostKey = (n) => { try { const u = new URL(String(n).trim()); if (u.hostname) return u.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return String(n).replace(/\/+$/, ''); };
-            const hosts = new Set(x.nodes.map(hostKey)), listed = seats.filter((r) => x.nodes.some((n) => String(n).replace(/\/+$/, '') === r.node)), took = new Set(listed.filter(cancelTaken).map((r) => hostKey(r.node)));
+            const hosts = new Set(x.nodes.map(hostKey));
             // TWO ADDRESSES ON A ONE-HOST LIST (kanban #4157, audit #4138 q90-page-gossip-2; the rule #3829 uses for reveals): the live seats
             // share one tunnel host and differ by path, so the bar above was 1 and one seat path's 200 against four 503s cancelled the order
             const addrKey = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
-            const addrs = new Set(x.nodes.map(addrKey)), tookAddrs = new Set(listed.filter(cancelTaken).map((r) => addrKey(r.node)));
+            const addrs = new Set(x.nodes.map(addrKey));
             // A MAJORITY OF THE ROUND'S SEATS, NOT TWO (kanban #4272, audit #4138 q92-collusion-client-3): two colluding seats of seven, each on its
             // own host, answered 200 and kept nothing while the five book seats were busy - the bar of two marked the order cancelled for good and
             // it filled in every honest book. The cancel stands when more than half of the round's hosts took it (on a one-host list, more than
             // half of its addresses); otherwise the order stays open and the next tap posts it again
             // MORE THAN HALF OF THE SEATS THAT RUN THE ROUND (kanban #6086): on a list with other seats in it the bar above was out of reach. For an order taken back
             // (`made`) f + 1 seats of the round that hold no such entry are enough too: the others are too few to trade it; so is a list of which every seat says so
-            const S = seatsOf(x.roundIdHex), at = (f) => new Set(seats.filter(f).map((r) => S.of(r.node)).filter(Boolean)).size;
-            const ok = (took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2)) || (S.n > 0 && at(cancelTaken) > S.n / 2) || (!!made && S.n > 0 && at((r) => r.status === 404) >= ARENACLIENT.orderPlacedSeats(S.n)) || (!!made && seats.length > 0 && seats.every((r) => r.status === 404));
+            const S = seatsOf(x.roundIdHex), at = (seats, f) => new Set(seats.filter(f).map((r) => S.of(r.node)).filter(Boolean)).size;
+            const stands = (seats) => {
+              const taken = seats.filter((r) => cancelTaken(r) && x.nodes.some((n) => String(n).replace(/\/+$/, '') === r.node)), took = new Set(taken.map((r) => hostKey(r.node))), tookAddrs = new Set(taken.map((r) => addrKey(r.node)));
+              return (took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2)) || (S.n > 0 && at(seats, cancelTaken) > S.n / 2);
+            };
+            // ANSWERED ONCE THAT MAJORITY TOOK IT: no later answer undoes it, so a seat that hangs does not hold the press for its 15 s; the other posts
+            // go on for 3 s, then they are ended: each holds one of the six connections a browser opens to the seats' host, and the next cancel needs them.
+            // Short of a majority every seat is waited for, and always for an order taken back: a seat's "no such entry" counts there
+            let seats = [];
+            await new Promise((enough) => { Promise.all(posts.map(async (post) => { const r = await post; seats = [...seats, r]; if (!made && stands(seats)) enough(); })).then(() => { limits.forEach(clearTimeout); enough(); }); });
+            const ok = stands(seats) || (!!made && S.n > 0 && at(seats, (r) => r.status === 404) >= ARENACLIENT.orderPlacedSeats(S.n)) || (!!made && seats.length > 0 && seats.every((r) => r.status === 404));
+            if (ok) limits.push(endIn(3000));
             if (ok && x !== made) { x.order.cancelled = true; rememberPick(x); }
             return { ok, seats };
           },
@@ -9751,17 +9762,24 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, key, id));
             const body = JSON.stringify({ entry: entryIdHex, outcome, price: String(price), sharesMsat: String(sharesMsat), nonce: String(nonce), signature: ARENACLIENT.toHex(sig) });
             const own = roundSeats(x.roundIdHex), all = [...new Set(x.nodes.concat(own).map((n) => String(n).replace(/\/+$/, '')))];
-            const seats = await Promise.all(all.map((n) => fetch(String(n).replace(/\/+$/, '') + '/sell?round=' + x.roundIdHex, { method: 'POST', body, signal: AbortSignal.timeout(15000) })   // kanban #3352
-              .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message }))));
+            const end = new AbortController(), endIn = (ms) => setTimeout(() => end.abort(new DOMException('The operation timed out.', 'TimeoutError')), ms), limits = [endIn(15000)];
+            const posts = all.map((n) => fetch(String(n).replace(/\/+$/, '') + '/sell?round=' + x.roundIdHex, { method: 'POST', body, signal: end.signal })   // kanban #3352
+              .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message })));
             // NOT ON ONE SEAT'S WORD (kanban #4161, audit #4138 q90-page-gossip-1, the gap #3880 left): one seat answering 200 and keeping nothing
             // while the book seats answered 503 recorded the sell as resting - its shares counted as offered, the ask in no honest book. The
             // cancel's bar (#3880, #4157): two hosts of the round took it, and on a one-host list two of its addresses
             const hostKey = (n) => { try { const u = new URL(String(n).trim()); if (u.hostname) return u.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return String(n).replace(/\/+$/, ''); };
             const addrKey = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
-            const yes = (r) => r.status >= 200 && r.status < 300, taken = seats.filter((r) => yes(r) && x.nodes.some((n) => String(n).replace(/\/+$/, '') === r.node)), S = seatsOf(x.roundIdHex);
-            const hosts = new Set(x.nodes.map(hostKey)), took = new Set(taken.map((r) => hostKey(r.node)));
-            const addrs = new Set(x.nodes.map(addrKey)), tookAddrs = new Set(taken.map((r) => addrKey(r.node)));
-            const ok = took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2) || (S.n > 0 && new Set(seats.filter(yes).map((r) => S.of(r.node)).filter(Boolean)).size > S.n / 2);   // kanban #4272: a majority, as the cancel; #6086: of the round's own seats
+            const hosts = new Set(x.nodes.map(hostKey)), addrs = new Set(x.nodes.map(addrKey)), S = seatsOf(x.roundIdHex), yes = (r) => r.status >= 200 && r.status < 300;
+            const stands = (seats) => {
+              const taken = seats.filter((r) => yes(r) && x.nodes.some((n) => String(n).replace(/\/+$/, '') === r.node)), took = new Set(taken.map((r) => hostKey(r.node))), tookAddrs = new Set(taken.map((r) => addrKey(r.node)));
+              return (took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2)) || (S.n > 0 && new Set(seats.filter(yes).map((r) => S.of(r.node)).filter(Boolean)).size > S.n / 2);   // kanban #4272: a majority, as the cancel; #6086: of the round's own seats
+            };
+            // answered once that majority took it, as the cancel
+            let seats = [];
+            await new Promise((enough) => { Promise.all(posts.map(async (post) => { const r = await post; seats = [...seats, r]; if (stands(seats)) enough(); })).then(() => { limits.forEach(clearTimeout); enough(); }); });
+            const ok = stands(seats);
+            if (ok) limits.push(endIn(3000));
             const sellIdHex = ARENACLIENT.toHex(id);
             if (ok) { x.order.sells = [...(x.order.sells || []), { id: sellIdHex, outcome, price: String(price), sharesMsat: String(sharesMsat), atMs: Date.now() }]; rememberPick(x); }
             return { ok, seats, id: sellIdHex };
@@ -9830,6 +9848,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       topup: async () => { if (window.ARENA_HOSTED_CLOSE) window.ARENA_HOSTED_CLOSE(); const r = await openMoney('deposit', window.ARENA_WALLET_BAR_SAY); return r && r.ok === false ? r : { ok: true, result: { opened: 'deposit' } }; },
     });
     function openMoney(which, say = (t) => { window.ArenaText.say(document.getElementById('arena-money-why'), t); }, opts = {}) {
+      const orClosed = (box, tell, work) => { const done = work(); return box && box.closed ? Promise.race([done, box.closed.then((r) => { tell(''); return r; })]) : done; };
       window.ARENA_TRACK(which + '-open');
       if (which === 'deposit' && !window.ARENA_MONEY_ALERT.room()) { window.ARENA_MONEY_ALERT.needRoom(); say('Compress this browser\u2019s storage first: the button is at the top of the page.'); return Promise.resolve({ ok: false, why: 'storage nearly full' }); }
       // WITHDRAW IS NOT GATED. Taking your own money OUT never needs a backup - it is putting money in, and staking
@@ -9868,7 +9887,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               gateways: window.ARENA_LEDGER_GATEWAYS || [], onClaimed: (d) => { if (d && d.amountMsat) window.ARENA_MONEY_ALERT.credited(d.amountMsat, true); paintHistory(); if (window.ARENA_READ_BALANCE) window.ARENA_READ_BALANCE(); } });
             window.ARENA_DEPOSIT_FIXED = String(fixed.federation);
             if (offer.client && window.ARENA_KEEP_WALLET) window.ARENA_KEEP_WALLET(String(fixed.federation).toLowerCase(), offer.client);
-            showDepositOffer(offer, { title: 'Deposit into federation ' + String(fixed.federation).slice(0, 8) + '\u2026 (debug)', overSettings: true });
+            (wait && wait.show || showDepositOffer)(offer, { title: 'Deposit into federation ' + String(fixed.federation).slice(0, 8) + '\u2026 (debug)', overSettings: true });
             say(''); return { ok: true };
           } catch (e) { const why = 'No deposit: ' + (e && e.message ? e.message : e); say(why); if (wait) wait.say(why); return { ok: false, why }; }
         })();
@@ -9892,7 +9911,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (noRound) {
         say('Opening your wallet and making the invoice \u2026');
         const wait = depositWait('Deposit into your player wallet', 'Opening your wallet and making the invoice \u2026 (the first time takes up to 20 s)');
-        return (async () => {
+        return orClosed(wait, say, async () => {
           try {
             const wasm = await window.ARENA_LOCK_WASM(); await wasm.default();
             { const no = await clockStop(wait); if (no) return no; }
@@ -9900,11 +9919,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const federationId = ARENACLIENT.fromHex(String(wasm.LockClient.federationIdOf(into)));
             const offer = await ARENACLIENT.walletDepositOffer({ federationId, invite: into, seed: seed0, LockClient: wasm.LockClient, storage: vault(),
               gateways: window.ARENA_LEDGER_GATEWAYS || [], onClaimed: (d) => { if (d && d.amountMsat) window.ARENA_MONEY_ALERT.credited(d.amountMsat, true); paintHistory(); if (window.ARENA_READ_BALANCE) window.ARENA_READ_BALANCE(); } });
-            showDepositOffer(offer, { title: 'Deposit into your player wallet', overSettings: true, faucetNow: !!opts.faucetNow });
+            (wait && wait.show || showDepositOffer)(offer, { title: 'Deposit into your player wallet', overSettings: true, faucetNow: !!opts.faucetNow });
             say('');
             return { ok: true };
           } catch (e) { const why = 'No deposit: ' + (e && e.message ? e.message : e); say(why); if (wait) wait.say(why); return { ok: false, why }; }
-        })();
+        });
       }
       if (which === 'withdraw' && opts.overlay) {
         // ITS OWN OVERLAY: Settings' withdraw panel and its why-line moved into the box while it is open
@@ -9937,7 +9956,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // the deposit modal at all"; measured in Chrome: 14.2 s from the tap to the modal, the player wallet joining the federation
       // all that time): the box opens on the tap with what it waits for, and the invoice fills it when it is made
       const waitBox = which === 'deposit' ? depositWait('Deposit into your player wallet', 'Opening your wallet and making the invoice \u2026 (the first time takes up to 20 s)') : null;
-      return (async () => {
+      return orClosed(waitBox, say, async () => {
         // A FEDERATION NOT ON THE LIST IS SHOWN AND CONFIRMED FIRST; Move takes notes out, so it is not asked
         if (which === 'deposit' && window.ARENA_FEDERATION_GATE) {
           const lob = window.ARENA_LEDGER_LOBBY || {};
@@ -9956,11 +9975,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const offer = await ARENACLIENT.settingsDepositOffer({ round: ctx.round, invite: ctx.invite, seed: ctx.seed, LockClient: wasm.LockClient,
             storage: vault(), gateways: ctx.gateways, donationMsat,
             donationRecipients: window.ARENA_DONATION_TARGET || null, onClaimed: (d) => { if (d && d.amountMsat) window.ARENA_MONEY_ALERT.credited(d.amountMsat, true); paintHistory(); if (window.ARENA_READ_BALANCE) window.ARENA_READ_BALANCE(); } });
-          showDepositOffer(offer, { title: 'Deposit into your player wallet', overSettings: true, faucetNow: !!opts.faucetNow });
+          (waitBox && waitBox.show || showDepositOffer)(offer, { title: 'Deposit into your player wallet', overSettings: true, faucetNow: !!opts.faucetNow });
           say('');
           return { ok: true };
         } catch (e) { const why = 'No deposit: ' + (e && e.message ? e.message : e); say(why); if (waitBox) waitBox.say(why); return { ok: false, why }; }
-      })();
+      });
     }
     // WITHDRAW AND MOVE OPEN THEIR OVERLAYS (kanban #554, 2026-10-20: "Clicking on withdrawal raises, and error message instead of opening the
     // withdrawal layer. same for move"; #555: "clicking on the withdrawal button should open the withdrawal overlay, as its done with deposit"): as
@@ -10235,12 +10254,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       el.textContent = ''; el.className = 'deposit-modal over-settings'; el.style.width = 'min(92vw, 420px)';
       const host = document.createElement('div'); host.className = 'dep-host'; host.style.display = 'contents';
       el.appendChild(host);
+      let shut = false, left; const closed = new Promise((ok) => { left = ok; });
       const wait = window.ArenaDeposit.wait(host, { title, line, onClose: () => {
         if (el._deposit !== wait) return;
+        shut = true; left({ ok: true, closed: true });
         wait.unmount(); el._deposit = null; el.textContent = ''; el.className = ''; } });
       el._deposit = wait;
       try { paintMoney(); } catch { /* painted on the next pass */ }   // its backup warning with it
-      return { say: (why) => { if (el._deposit === wait) wait.say(why); } };
+      // CLOSED IS CLOSED (kanban #7016): the invoice that is made later opens no window the player has closed, nor one over a newer window; `closed` answers
+      // the tap at once, so the next tap begins anew. The offer itself is left alone: what was paid to it is still claimed
+      return { say: (why) => { if (el._deposit === wait) wait.say(why); }, closed,
+        show: (offer, how) => { const now = depositPlace()._deposit; if (!shut && (!now || now === wait)) showDepositOffer(offer, how); } };
     }
     // THE DEPOSIT WINDOW (kanban #564: drawn by React, window.ArenaDeposit - DepositModal): the page keeps where it stands, the note for a
     // reload, which offer's window this is, and the rules it hands over - the whole notes a deposit is (ARENACLIENT.ceilNote), the QR, why a

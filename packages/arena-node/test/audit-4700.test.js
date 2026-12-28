@@ -13,6 +13,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 // the LIVE hosted client: Orange Pill Run v2's game script (hosted-v2 package, the one manifest v2 names)
 const OPR_SCRIPT = 'tools/hosted-games/opr.js';   // the built game script (kanban #4597: the source hosted-v2's asset was built from, rebuilt)
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { encodeTranscript } from '../../arena-protocol/src/transcript.js';
 import { entryId, encodeEntryContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { COPIED_RUN_RULE_HASH_40 } from '../../arena-protocol/src/copied-run.js';
 import { CORE } from '../../orange-pill-run/src/sim/core.js';
@@ -56,6 +57,7 @@ async function play(t, bad) {
   const els = new Map(), doc = { getElementById: (id) => { if (!els.has(id)) els.set(id, el(id)); return els.get(id); }, createElement: () => el('new'), addEventListener() {}, documentElement: {}, body: el('body') };
   const lib = require(ROOT + 'tools/hosted-games/lib/arena-client.js');
   const fetchStub = async (u) => { const s = String(u);
+    if (s.includes('/transcript?')) return new Response(encodeTranscript({ roundId: fromHex(rid), entryId: fromHex(eid), batches: [], marks: [] }));   // a seat that holds nothing of the run yet (kanban #6084)
     if (s.includes('/entry?id=')) return new Response(encodeEntryContract(e));
     if (s.includes('/day-board?round=')) return new Response(JSON.stringify(s.startsWith('http://s7/') ? bad(honest) : honest));
     return new Response('no', { status: 404 }); };
@@ -67,7 +69,9 @@ async function play(t, bad) {
   const W = { document: doc, addEventListener() {}, getComputedStyle: () => ({ getPropertyValue: () => '' }), matchMedia: () => ({ matches: false }), devicePixelRatio: 1,
     requestAnimationFrame: (f) => later(() => f(performance.now()), 0), setTimeout: later, clearTimeout, console, fetch: fetchStub, Response, AbortSignal, TextEncoder, Uint8Array, Promise, Math, Date, JSON, BigInt,
     performance, WebSocket: WS, crypto: { subtle: { sign: async () => new Uint8Array(64).buffer } },
-    location: { host: 'x', pathname: '/play/' + rid, hash: '' }, localStorage: null, sessionStorage: null,
+    location: { host: 'x', pathname: '/play/' + rid, hash: '' }, localStorage: null,
+    // the round began long ago: the run was played, and this tab kept it (a run that never began is refused at once since kanban #6084)
+    sessionStorage: { getItem: (k) => (k === 'arena.hosted.opr.' + eid ? JSON.stringify({ v: 1, presses: [], sentTo: 10800, prev: '00'.repeat(32), prevMark: '00'.repeat(32), receipts: 5, pending: [] }) : null), setItem() {} },
     ARENACLIENT: lib,
     ARENA_HOSTED: { ready: Promise.resolve(), handoff: { round: rid, entry: eid, hoster: 'aa'.repeat(32), rank: 1, committee: seats.map((s) => ({ node: 'aa'.repeat(32), endpoint: s })) },
       seats, round: { ...contract, startTimeMs: contract.startTimeMs, gameVerifySlots: 7 }, sessionPub: pub, sessionPubHex: toHex(pub), sessionKey: {}, step: (s, x) => steps.push([s, x]), back() {} } };

@@ -27,6 +27,7 @@ import { dayEntryCloseMs, DAY_ROUND_MS } from '../../arena-protocol/src/day-roun
 import { ticksForMs } from '../../arena-protocol/src/tick.js';
 import { MARK_LAG_TICKS } from '../src/round.js';
 import { OPR_CORE_HASH, OPR_CONFIG_HASH } from '../../orange-pill-run/plugin/opr.js';
+import { encodeTranscript } from '../../arena-protocol/src/transcript.js';
 
 const ROOT = new URL('../../../', import.meta.url).pathname;
 const req = createRequire(import.meta.url);
@@ -74,6 +75,7 @@ async function playRun(hang) {
   const lib = req(ROOT + 'tools/hosted-games/lib/arena-client.js');
   const fetchStub = async (u) => { const s = String(u);
     if (s.includes('/entry?id=')) return new Response(encodeEntryContract(e));
+    if (s.includes('/transcript?')) return new Response(encodeTranscript({ roundId: fromHex(rid), entryId: fromHex(eid), batches: [], marks: [] }));   // a seat that holds nothing of the run yet (kanban #6084)
     if (s.includes('/day-board?round=')) return new Response(JSON.stringify(board));
     return new Response('no', { status: 404 }); };
   // the seats' /play: honest seats answer at once (a batch's index, a mark's receipt); `hang` opens the socket and says nothing

@@ -20,7 +20,7 @@ const PAGE = new URL('../../../src/arena-ui/index.html', import.meta.url);
 const HTML = readFileSync(PAGE, 'utf8');
 const slice = (from, to) => { const a = HTML.indexOf(from); assert.ok(a > 0, from.slice(0, 40)); return HTML.slice(a, HTML.indexOf(to, a) + to.length); };
 const PAINT = slice('    window.ARENA_PAINT_FEDERATION = () => {', '\n    };\n');
-const OPEN = slice('    function openMoney(which, say = ', '\n      })();\n    }\n');
+const OPEN = slice('    function openMoney(which, say = ', '\n      });\n    }\n');
 
 function page(status, extra = {}) {
   const els = {}; const classes = new Set();
