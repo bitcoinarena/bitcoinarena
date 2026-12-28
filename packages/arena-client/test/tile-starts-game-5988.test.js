@@ -171,7 +171,7 @@ test('the rounds are read while the games are looked at, checked, and drawn from
 // ---- the critic's second round, on the fixes above: each red on 854a648d0c
 /** The page's own ARENA_LOBBY_ACT.join up to where a round is entered in the page itself: 'look' = the game is opened, 'STAKED' = it goes on to stake here. */
 function realJoin(s, P = PAGE) {
-  const from = P.indexOf('        join(id, { holdUntilMs = 0, next = false, link = false, leave = false } = {}) {'), to = P.indexOf('          const back = location.search;\n', from), did = [];
+  const from = P.indexOf('        join(id, { holdUntilMs = 0, next = false, link = false, leave = false'), to = P.indexOf('          const back = location.search;\n', from), did = [];
   assert.ok(from > 0 && to > from);
   // the page's market part (legacy/games/btc-updown/market-page.js:12), as built
   const pf = 'function pickFor(roundIdHex) { const c = window.ARENA_PICK_CHOSEN; return c && c.round === roundIdHex ? c : null; }';
