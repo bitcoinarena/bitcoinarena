@@ -64,8 +64,8 @@ test('#1489 a44-96 v2: one seat that took a late head-to-head lock hands it to t
     const atHonestDoor = await postLock(w.nodes[1], x.eid, x.fields);
     skipTo(Number(w.c.entryCloseMs) + 4000);
     await Promise.all(w.nodes.map((d) => fetch(`http://127.0.0.1:${d.port}/reveal?entry=${toHex(x.eid)}`, { method: 'POST', body: JSON.stringify({ move: PAPER, salt: toHex(sx) }) })));
-    await closeRound(w);
-    const settled = await untilSettled(w, 15000);
+    await closeRound(w, { sitOut: true });
+    const settled = await untilSettled(w, 15000, { sitOut: true });
     const honest = w.nodes[1];
     const got = { atBad, atHonestDoor, honestHoldsLock: !!honest.round.stakeLock(x.eid), honestSeated: honest.round.seatedEntriesOf(w.rid, w.c.stakeMsat).length,
       xAtHonest: ownOf(honest, w, x.eid), yAtHonest: ownOf(honest, w, y.eid), settlement: settled && settled.state };
@@ -96,8 +96,8 @@ test('#2199 (1.9, three seats): one colluding seat that took a late head-to-head
     await postLock(w.nodes[2], x.eid, x.fields);
     skipTo(Number(w.c.entryCloseMs) + 4000);
     await Promise.all(w.nodes.map((d) => fetch(`http://127.0.0.1:${d.port}/reveal?entry=${toHex(x.eid)}`, { method: 'POST', body: JSON.stringify({ move: PAPER, salt: toHex(sx) }) })));
-    await closeRound(w);
-    const settled = await untilSettled(w, 15000);
+    await closeRound(w, { sitOut: true });
+    const settled = await untilSettled(w, 15000, { sitOut: true });
     const honest = w.nodes.slice(1);
     const got = { atBad, atHonestDoor, honestHoldsLock: honest.some((d) => !!d.round.stakeLock(x.eid)), honestSeated: honest.map((d) => d.round.seatedEntriesOf(w.rid, w.c.stakeMsat).length),
       xAtHonest: honest.map((d) => ownOf(d, w, x.eid)).join('|'), yAtHonest: honest.map((d) => ownOf(d, w, y.eid)).join('|'), settlement: settled && settled.state };

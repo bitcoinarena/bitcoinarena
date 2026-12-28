@@ -61,8 +61,8 @@ test('#1789 (1.9, two seats) #1598 refute 2: ONE seat (a pre-#1598 build with th
     const p = moves[win].played, e = decodeEntryContract(new Uint8Array(w.nodes[0].round.entry(p.eid)));
     w.nodes[0].round.putStakeLock({ entryId: p.eid, roundId: w.rid, outpoint: e.stakeLockOutpoint, fields: lockFieldsToJson(p.fields), contractId: String(await w.port.contractId(p.fields)) });
     await reveal(w, p, win, moves[win].salt);
-    await closeRound(w);
-    const settled = await untilSettled(w, 20000);
+    await closeRound(w, { sitOut: true });
+    const settled = await untilSettled(w, 20000, { sitOut: true });
     const got = { honest: results(w, honest.eid), attacker: results(w, p.eid) };
     const heldAt = w.nodes.map((d) => !!d.round.stakeLock(p.eid));
     console.log('  FACTS (#1598 refute 2):', JSON.stringify({ seen, lockedMove: win, atFixed, heldAt, results: got, state: settled && settled.state }));

@@ -514,7 +514,7 @@ export const proposerOf = (w) => {
 export const proposalsFor = (w, k, orders) => w.nodes.map((d) => ({ seat: toHex(d.round.pubkey), orders,
   signature: toHex(schnorr.sign(proposalDigest(w.rid, k, orders), d.round.identity.secret)) }));
 export const standing = async (d, w) => (await fetch(`http://127.0.0.1:${d.port}/lock-settlement?round=${toHex(w.rid)}`)).json();
-// NO RUN OF THIS ENTRY CAN BE AGREED ANY MORE (kanban #7585): a seat signs one result per entry, `d` holds every seat's, and no run has the threshold.
+// EVERY SEAT'S RESULT IS HELD AND NO RUN HAS THE THRESHOLD (kanban #7585). A seat signs again only when its own answer changes, which `sitOut` waits for.
 const splitForGood = (w, d, entryId) => {
   const held = d.round.results(w.rid, entryId);
   if (new Set(held.map((r) => toHex(r.nodePubkey))).size < w.c.nodes.length) return false;
@@ -526,12 +526,13 @@ const splitForGood = (w, d, entryId) => {
 // `inside`: an async step run INSIDE the window, once every run is agreed and published and before the clock skips past
 // final_after - what an auditor does there (§13A.1: its AUDIT is taken until window_close, never after).
 // `awaited`: the ids of the entries to wait for, when another one is never agreed at some seat and would sit out the whole 30 s.
-export async function closeRound(w, { window = true, inside = null, awaited = null } = {}) {
+// `sitOut`: wait the whole time for a run that is split for good. For a test whose fault is a seat that changes its answer LATE, by a lock it takes after its result.
+export async function closeRound(w, { window = true, inside = null, awaited = null, sitOut = false } = {}) {
   const nodes = w.nodes || [w.a, w.b];
   const said = await Promise.all(nodes.map((d) => say(d.port, `close ${toHex(w.rid)}`)));
   for (const d of nodes) for (const p of d.verifier.done || []) { try { await p; } catch { /* a close that failed says so itself */ } }
   // AND EVERY AGREED RUN PUBLISHED AT EVERY SEAT, as a live seat does seconds after its result - inside the window (§13A:
-  // a posting counts only if its seat held it before final_after). Up to 30 s; a run that can never agree is not waited for (splitForGood).
+  // a posting counts only if its seat held it before final_after). Up to 30 s; a run whose results are all in and split is not waited for (splitForGood).
   // IN LIVE ORDER: the round's end first (the §15 door decides its walk-aways by then, and signs them), every entry decided
   // inside the window - agreed and published, or void at the door - and only then past final_after.
   if (window) {
@@ -541,7 +542,7 @@ export async function closeRound(w, { window = true, inside = null, awaited = nu
       if (awaited && !awaited.some((id) => toHex(id) === toHex(entryId))) return true;
       if (d.round.entryVoid(entryId) || d.round.noQuorum(entryId)) return true;
       const f = resultFinality(d.round, w.rid, entryId);
-      return (f.state === PROVISIONALLY_FINAL && f.published === true) || splitForGood(w, d, entryId);
+      return (f.state === PROVISIONALLY_FINAL && f.published === true) || (!sitOut && splitForGood(w, d, entryId));
     }));
     for (const stop = Date.now() + 30000; Date.now() < stop && !ready(); await wait(100));
     if (inside) await inside();
@@ -550,9 +551,9 @@ export async function closeRound(w, { window = true, inside = null, awaited = nu
   return said;
 }
 
-// THE ROUND PAYS NOBODY, FOR GOOD (kanban #7585): /lock-settlement says NONE for "nothing to pay" and for "not yet". Here every entry's outcome
+// THE ROUND PAYS NOBODY AS IT STANDS (kanban #7585): /lock-settlement says NONE for "nothing to pay" and for "not yet". Here every entry's outcome
 // stands at every seat - past final_after no late result moves it (finality.js) - and so many seats' own plans claim no lock that the others are
-// short of the settlement's threshold.
+// short of the settlement's threshold. A plan can still change when a seat learns of a lock or a key late: `sitOut` waits for that.
 const DECIDED = new Set([FINAL, 'VOID', 'FORFEIT']);
 async function paysNobody(w) {
   const nodes = w.nodes || [w.a, w.b];
@@ -564,16 +565,16 @@ async function paysNobody(w) {
   return claiming < receiptsNeeded(w.c.settlementSlots);
 }
 
-// Waits for the settlement, up to `ms`; a round that pays nobody for good is answered as it stands, without sitting out the wait.
+// Waits for the settlement, up to `ms`; a round that pays nobody (paysNobody) is answered as it stands, unless `sitOut`.
 // `every` (kanban #3662): ACCEPTED at every signer node, not only at w.a - the seat that submits the settlement holds it ACCEPTED a moment
 // before the other finds it in the federation, and a forfeit needs both: asked in between, the other refused. w.a's standing is answered.
-export async function untilSettled(w, ms = 30000, { every = false } = {}) {
+export async function untilSettled(w, ms = 30000, { every = false, sitOut = false } = {}) {
   let got;
   const others = every ? (w.nodes || [w.a, w.b]).filter((d) => d !== w.a) : [];
   for (const stop = Date.now() + ms; Date.now() < stop; await wait(250)) {
     got = await standing(w.a, w);
     if (got.state === 'ACCEPTED' && (await Promise.all(others.map((d) => standing(d, w)))).every((s) => s.state === 'ACCEPTED')) return got;
-    if (await paysNobody(w)) return got;
+    if (!sitOut && await paysNobody(w)) return got;
   }
   return got;
 }
