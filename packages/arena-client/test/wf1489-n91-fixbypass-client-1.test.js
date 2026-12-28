@@ -26,6 +26,7 @@ test('the home seat named under extra paths in the link does not outvote the hon
   c.deliverTo([HOME, PEER, `${HOME}/x`, `${HOME}/y`]);
   for (const p of c.peers) c.peerFeed(p).ticks = 1_000_000;
   c.where = { roundId: b32(0x31), entryId: b32(0x32) };
+  c.nextTick = 1000; c.sock = { readyState: 1, send() {}, close() {} };   // the home seat is there and holds the inputs (kanban #7561: one that is not is fed first)
   let toB = 0;
   c.send = async (bytes) => receipt(bytes, A);
   c.sendPeer = async (base, bytes) => (base !== PEER ? 'error no such entry'

@@ -41,10 +41,10 @@ test('an ordinary run: every seat gets every mark once, and nothing else is aske
   try {
     for (let t = 60; t <= 360; t += 60) assert.ok((await g.mark(t)).live);
     await g.finish(420); await wait(1500); await g.facts('ordinary');
-    // the final mark goes first to the seats that hold the last inputs and is offered a second later to every seat again when one was missing: the home seat
-    // may see it twice, as before (673844823e: 8,7,7,7,7,7,7)
-    g.fronts.forEach((f, i) => assert.deepEqual(i ? f.marks : [...new Set(f.marks)], [60, 120, 180, 240, 300, 360, 420]));
-    assert.ok(g.fronts[0].marks.length <= 8);
+    // the final mark goes to each seat as soon as it holds the last inputs, and is offered again to every seat when one was missing: a seat may see it twice, the same bytes
+    // (kanban #7561; before, the home seat alone). What a real seat makes of that: end-mark-twice-seat-7561
+    for (const f of g.fronts) { assert.deepEqual([...new Set(f.marks)], [60, 120, 180, 240, 300, 360, 420]); assert.equal(f.marks.filter((t) => t < 420).length, 6, 'no other mark twice'); assert.ok(f.marks.length <= 8, `${f.marks}`); }
+    const ends = [...g.client.marks.values()].filter((m) => m.tick === 420); assert.equal(ends.length, 1, 'one end mark, one signature'); assert.equal(g.finalSeats(), 7);
     assert.equal(g.fronts.flatMap((f) => f.gets).filter((u) => u === '/checkpoints' || u === '/receipts').length, 0);
   } finally { await g.close(g.client); }
 });

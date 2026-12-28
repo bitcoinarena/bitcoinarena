@@ -37,3 +37,8 @@ test('#7561 one seat silent from the start: the end mark is at the six others at
 test('#7561 the runs of the table that were lost: the end mark is at five seats within the 25 s', async () => {
   for (const [ms, slow, ends] of [[1000, [6], [1560, 1980, 3240]], [625, [6], [2820]], [1500, [5, 6], [720, 1140, 2400]]]) for (const end of ends) { const took = await run(`${slow.length} with ${2 * ms} ms, end at ${end}`, { lat: Object.fromEntries(slow.map((i) => [i, ms])), end }); assert.ok(within(took, 24000) >= 5, `${end}: ${took}`); }
 });
+test('#7561 the home seat is gone at the end, for good, or its socket alone, with one more seat slow or dead: the five others have the end mark', async () => {
+  for (const [name, o] of [['home seat gone, one slow', { lat: { 6: 1000 }, atEnd: (w) => w.setSeat(0, 'down') }], ['home seat gone, one dead', { dead: [6], atEnd: (w) => w.setSeat(0, 'down') }], ['home seat mute, one slow', { lat: { 6: 1000 }, atEnd: (w) => w.setSeat(0, 'silent') }],
+    ['home socket closed, one slow', { lat: { 6: 1000 }, atEnd: (w) => { for (const s of [...w.socks]) if (s.seat.i === 0) s.cut(); } }]]) for (const end of [1300, 1560]) {
+    const took = await run(`${name}, end at ${end}`, { ...o, end }); assert.ok(within(took.slice(1), 24000) >= 5, `${name} ${end}: ${took}`); }
+});
