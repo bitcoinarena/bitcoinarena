@@ -57,7 +57,8 @@ import {
 // formula in the client would be a second opinion about what the player owes,
 // which is the one number they are about to part with money over.
 import { parseConnection, payInvoice } from './nwc.js';
-import { STAKE_NOT_SEEN } from '../../arena-protocol/src/constants.js';
+import { msForTicks } from '../../arena-protocol/src/tick.js';
+import { STAKE_NOT_SEEN, START_DEADLINE_TICKS } from '../../arena-protocol/src/constants.js';
 import { stakeSeenBy, settlementBy, settlementDecided, feeBpsForRound } from './join.js';
 import { handLock, postLockClaim } from './page-lock.js';
 import { invoiceQrSvg } from './qr.js';
@@ -67,7 +68,7 @@ import { playOwnerDigest } from '../../arena-protocol/src/play-owner.js';   // k
 import { discover } from './directory.js';
 import { EntryVotes, TOOK } from './entry-elsewhere.js';   // kanban #7028
 import { bindsIdentity } from '../../arena-protocol/src/identity-proof.js';
-import { readWithOneRetry, reasonUpTo } from './reread.js';   // reasonUpTo: kanban #4017
+import { READ_MS, readWithOneRetry, reasonUpTo } from './reread.js';   // reasonUpTo: kanban #4017
 import { readJsonUpTo } from './item-buy.js';   // kanban #4017
 import { NO_SHARES } from '../../arena-protocol/src/handout.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
@@ -364,8 +365,13 @@ export const PEER_ANSWER_MS = BATCH_ANSWER_MS;
 const FINISH_WAIT_MS = 300;
 /** How long a batch one seat has taken waits for the other seats' answers (kanban #6126). */
 const PEERS_MORE_MS = 500;
-/** How long a reloaded page asks for the part of the run only a seat that is away can show (kanban #6126). */
-const GAP_WAIT_MS = 60000;
+/**
+ * HOW FAR A RUN MAY BE BEHIND THE ROUND'S CLOCK (protocol 39, constants.js ROUND_CLOCK_VERSION): no seat takes a mark later than that. The seats' MARK_LAG_TICKS (the node's
+ * round.js; a test holds this one to it) and the start deadline: 1,500 ticks, 25 s. So long a reloaded page asks for the part of the run only a seat that is away can show.
+ */
+export const MARK_LAG_TICKS = 600;
+/** After this long a reloaded page starts no new try for that part, whatever the device's clock says (kanban #6126). */
+const RELOAD_ASKS_MS = 60000;
 /** ...and with no seat to be reached (kanban #6126): the player's own line is cut. As long as a mark may still be taken (1,500 ticks, 25 s) and a reconnect takes. */
 const FINISH_CUT_MS = 35000;
 // HOW OFTEN THE FINAL MARK IS OFFERED AGAIN to a signer node that has not receipted it - a cadence, not a timeout: the
@@ -2363,9 +2369,10 @@ export class Client {
    */
   #askAllAtOnce({ roundId, entryId }) {
     const q = `round=${toHex(roundId)}&entry=${toHex(entryId)}`, start = Date.now(), need = Math.min(RECEIPTS_FOR_LIVE, this.peers.length + 1);
-    let pass; const ahead = { reads: new Map(), answered: new Set(), limit: new Promise((ok) => { pass = ok; }) };
+    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), READ_MS), signal = ac.signal;
+    let pass; const ahead = { reads: new Map(), answered: new Set(), limit: new Promise((ok) => { pass = ok; }), stop: () => { clearTimeout(timer); ac.abort(); } };   // a try's reads end with it
     for (const base of this.peers) {
-      const reads = [[`${base}/transcript?${q}`, (u) => this.readInputs(u, roundId, entryId)], [`${base}/receipts?${q}`], [`${base}/checkpoints?${q}`]].map(([u, ask = (x) => readWithOneRetry(fetch, x)]) => {
+      const reads = [[`${base}/transcript?${q}`, (u) => this.readInputs(u, roundId, entryId, signal)], [`${base}/receipts?${q}`], [`${base}/checkpoints?${q}`]].map(([u, ask = (x) => readWithOneRetry(fetch, x, { signal })]) => {
         const r = ask(u); r.catch(() => { /* read where it is used */ }); ahead.reads.set(u, r); return r;
       });
       Promise.all(reads).then(() => {
@@ -2417,7 +2424,7 @@ export class Client {
     }
   }
   /** The batches this tab signed that go on from the chain `t` the seats showed, in order: [{ b, bytes }]. A note that is not this run's, or damaged, is left out alone. */
-  async #batchesInTab(entry, roundId, entryId, t) {
+  async #batchesInTab(entry, roundId, entryId, t, round) {
     const left = new Map(); let notes = [];
     try { notes = this.#batchNotes(entryId); } catch { return []; }
     for (const { key } of notes) {
@@ -2430,7 +2437,11 @@ export class Client {
     const out = []; let head = t.batches.length ? batchId(t.batches.at(-1)) : GENESIS, next = t.batches.length ? batchTicks(t.batches.at(-1)).at(-1) + 1 : entry.joinTick;
     for (let one; (one = left.get(toHex(head))); head = batchId(one.b), next = batchTicks(one.b).at(-1) + 1) { left.delete(toHex(head)); out.push(one); }
     // signed here further on, and neither a seat heard nor a note shows what stands before it: that place has a signature too, so nothing is signed until a seat shows it
-    if ([...left.values()].some((x) => x.b.firstTick > next)) throw Object.assign(new Error('a node that is away holds a part of your run no other node has, and a second one in its place would not count: load this page again when it is back'), { gap: true });
+    const signed = Math.max(...[...left.values()].map((x) => batchTicks(x.b).at(-1) + 1), 0);
+    if (signed > next) {
+      const last = Number(round.startTimeMs) + Number(msForTicks(signed + MARK_LAG_TICKS + (round.startDeadlineTicks ?? START_DEADLINE_TICKS)).ms);
+      throw Object.assign(new Error('a node that is away holds a part of your run no other node has: waiting for it'), { gap: true, last });
+    }
     return out;
   }
 
@@ -2762,11 +2773,11 @@ export class Client {
    * request before it is sent (measured live 2026-12-04 19:23Z: the page with the signing bundle and seats on 36f315331 - the canary's
    * transcript reads failed and its round timed out). A seat that answers (any status) is taken at its word.
    */
-  async readInputs(url, roundId, entryId) {
-    const init = await this.inputsReadInit(roundId, entryId);
-    if (!init) return readWithOneRetry(fetch, url);
-    try { return await readWithOneRetry(fetch, url, init); }
-    catch { return readWithOneRetry(fetch, url); }
+  async readInputs(url, roundId, entryId, signal = null) {
+    const init = await this.inputsReadInit(roundId, entryId), stop = signal ? { signal } : undefined;
+    if (!init) return readWithOneRetry(fetch, url, stop);
+    try { return await readWithOneRetry(fetch, url, { ...init, ...stop }); }
+    catch (e) { if (signal && signal.aborted) throw e; return readWithOneRetry(fetch, url, stop); }
   }
 
   async entryFor(id) {
@@ -2950,7 +2961,7 @@ export class Client {
     }
 
     if (this.reloading) {
-      const own = await this.#batchesInTab(entry, roundId, entryId, t);
+      const own = await this.#batchesInTab(entry, roundId, entryId, t, round);
       if (own.length) { homeCount ??= t.batches.length; t = { ...t, batches: [...t.batches, ...own.map((x) => x.b)] }; frames = [...frames, ...own.map((x) => x.bytes)]; for (const x of own) this.signedFrames.set(toHex(batchId(x.b)), x.bytes); }
     }
     const before = this.nextTick;
@@ -3346,19 +3357,30 @@ export class Client {
     const where = this.where;
     this.where = null;
     this.reloading = true;   // carriedHead: a reload never falls behind the newest signed mark (feedback #033)
-    const until = Date.now() + GAP_WAIT_MS;
+    const words = 'the node that holds the missing part of your run did not come back in time: your run counts up to its last checkpoint five nodes hold';
+    let last = Infinity;   // when this run can go on at the latest, once a gap has named its place
+    // TOO LATE ONLY WHEN THE CLOCK AND THE TIME SINCE THE RELOAD BOTH SAY SO (kanban #6126, found by a critic): `last` is the round's time read off the device's clock, and one that is
+    // 30 s fast gave up a run that could be saved. The time gone by is counted by itself; with a slow clock no new try starts after RELOAD_ASKS_MS (one under way ends by its own limits)
+    const began = performance.now(), gone = () => performance.now() - began, within = Number(msForTicks(MARK_LAG_TICKS + START_DEADLINE_TICKS).ms);
     try {
       for (;;) {
+        if (this.ahead) this.ahead.stop();
         this.#askAllAtOnce(where);
-        try { return await this.resume(where); } catch (e) {
+        try {
+          const r = await this.resume(where);
+          if (Date.now() > last && this.onWait) this.onWait(words, true);   // taken back, too late by the clock alone: said, never thrown away
+          return r;
+        } catch (e) {
           // A SEAT THAT IS AWAY HOLDS WHAT STANDS BEFORE THIS TAB'S OWN LAST BATCHES (kanban #6126): asked again until it is back. The built bridge takes this call's no for good
-          // and the player read "Not played", so the asking is here
-          if (!(e && e.gap) || this.ended || this.leftPage || Date.now() >= until) throw e;
+          // and the player read "Not played", so the asking is here - as long as a seat may still take a mark of the run
+          if (!(e && e.gap) || this.ended || this.leftPage) throw e;
+          last = e.last;
+          if ((Date.now() > last && gone() >= within) || gone() >= RELOAD_ASKS_MS) throw new Error(words);
           if (this.onWait) this.onWait(e.message);
           await this.sleep(1500);
         }
       }
-    } finally { this.where = where; this.reloading = false; this.ahead = null; }
+    } finally { this.where = where; this.reloading = false; if (this.ahead) this.ahead.stop(); this.ahead = null; }
   }
 
   /**
