@@ -35,16 +35,16 @@ const ROUND_SATS = 50000;
 async function askedStakeJoin(stakeSats) {
   const from = PAGE.indexOf('const askedStake = window.ARENA_STAKE_ASKED'), to = PAGE.indexOf('const hiding = hiddenFor(named.roundIdHex);', from);
   assert.ok(from > 0 && to > from, 'the asked-stake join is in index.html');
-  const sent = [];
+  const sent = [], made = [], dealt = {};
   const env = {
     window: { ARENA_STAKE_ASKED: { round: R, session: S, stakeSats }, ARENA_ASKED_STAKE_PROOF: async () => new Uint8Array(64) },
     named: { roundIdHex: R, nodes: ['http://seat-a'], round: { stakeMsat: BigInt(ROUND_SATS) * 1000n, entryCloseMs: Date.now() + 60000 } },
-    player: { pubkey: new Uint8Array(32), order: 0 }, seed: new Uint8Array(32), random: (n) => new Uint8Array(n), claimKey: null, stake: null,
+    player: { pubkey: new Uint8Array(32), order: 0 }, seed: new Uint8Array(32), random: (n) => new Uint8Array(n), claimKey: null, stake: dealt,
     stakeLock: { needed: 1, fields: { amountMsat: BigInt(ROUND_SATS) * 1000n } }, donation: { donationMsat: 0n }, pageFrontendPk: () => null,
     pocketKept: async () => null, pocketProof: async (round, order, entry, proof) => proof, console: { log() {} },
     ARENACLIENT: {
       fromHex: (h) => Uint8Array.from(Buffer.from(h, 'hex')), toHex: (b) => Buffer.from(b).toString('hex'), askedEntryVerdict,
-      entryFor: () => ({}), entryId: () => new Uint8Array(32).fill(7),
+      entryFor: (round, opts) => { made.push(opts); return {}; }, entryId: () => new Uint8Array(32).fill(7),
       submitPick: async ({ stakeLock }) => {
         sent.push(Number(stakeLock.fields.amountMsat / 1000n));
         stakeLock.onHeld(1); stakeLock.onCommitted('07'.repeat(32));
@@ -53,11 +53,11 @@ async function askedStakeJoin(stakeSats) {
     },
   };
   await pageFunction(PAGE_URL, Object.keys(env), PAGE.slice(from, to), '})();', 'return (async () => {')(...Object.values(env));
-  return { sent, answer: env.window.ARENA_STAKE_DONE };
+  return { sent, made, dealt, answer: env.window.ARENA_STAKE_DONE };
 }
 
 test('wf1489 r110 entry-1: a stake that is not the round\'s own locks nothing', async () => {
-  for (const asked of [1, ROUND_SATS - 1, ROUND_SATS + 1, String(ROUND_SATS), undefined]) {
+  for (const asked of [1, ROUND_SATS - 1, ROUND_SATS + 1, 2 * ROUND_SATS, String(ROUND_SATS), undefined]) {
     const { sent, answer } = await askedStakeJoin(asked);
     assert.deepEqual(sent, [], `the player confirmed ${asked} sat and a stake of ${sent} sat went to the seats`);
     assert.equal(answer.ok, false);
@@ -65,7 +65,8 @@ test('wf1489 r110 entry-1: a stake that is not the round\'s own locks nothing', 
 });
 
 test('wf1489 r110 entry-1: the round\'s own stake goes to the seats once', async () => {
-  const { sent, answer } = await askedStakeJoin(ROUND_SATS);
+  const { sent, made, dealt, answer } = await askedStakeJoin(ROUND_SATS);
   assert.deepEqual(sent, [ROUND_SATS]);
+  assert.equal(made[0].stake, dealt, 'the entry names the stake dealt for the round');
   assert.equal(answer.ok, true, answer.why);
 });
