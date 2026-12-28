@@ -3,7 +3,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE TEST FILE TIMES (kanban #5405): ci.yml's node shards are cut by these times (test/perf-guards.mjs), not by file position, so
 // no shard waits on another that drew the slow files. This reads the node shard logs of the release branch's last completed push runs
-// whose eight shards all finished and writes packages/arena-node/test/timings.json: each test file's milliseconds, the median over the
+// whose shards all finished and writes packages/arena-node/test/timings.json: each test file's milliseconds, the median over the
 // runs of the sum of its top-level tests. Only runs that had the file as the newest one has it count: a file cut in two is as long as it is now.
 //
 // The spec reporter names tests, not files, but it keeps each file's tests together, the files by name (node --test sorts them). That order is
