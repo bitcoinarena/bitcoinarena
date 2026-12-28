@@ -115,6 +115,7 @@ const FLOWS = [
     await depositWindow(stage.page, 'Not enough sats');
   }],
 ].filter(([name]) => !only || only.split(',').some((x) => name.startsWith(x)));
+if (!FLOWS.length) { console.error(`no flow begins with "${only}"`); process.exit(2); }
 
 const began = Date.now(), waiting = [...FLOWS], running = new Set(), reds = [];
 const seconds = (from) => Number(((Date.now() - from) / 1000).toFixed(1));
