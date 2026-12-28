@@ -59,4 +59,3 @@ test('two commits in, the notes with file and line out, exit 0', (t) => {
     'change: p/test/old.test.js:2 waits a fixed 1_500 ms: wait for the event, or move the clock',
     'test-rules: 1 to change, 1 to look at, in 2 changed files\n'].join('\n'));
 });
-export const planted = () => new Promise((resolve) => setTimeout(resolve, 1500));

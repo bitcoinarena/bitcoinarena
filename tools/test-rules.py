@@ -151,7 +151,6 @@ def main(base, head):
     for x in change: print('change:', x)
     files = len(git('diff', '--name-only', span).splitlines())
     print(f'test-rules: {len(change)} to change, {len(look)} to look at, in {files} changed files')
-    raise RuntimeError('planted crash')
 
 
 if __name__ == '__main__':
