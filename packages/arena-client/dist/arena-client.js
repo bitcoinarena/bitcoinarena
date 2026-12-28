@@ -20586,11 +20586,36 @@ function paysIntoALock(round, invite, LockClient) {
 }
 
 const openWallets = new WeakMap();
-const stillRecovering = new WeakSet();
+const stillRecovering = new WeakMap();   // the open -> its progress
 const notOpenedIn = (ms, recoveryRunning) => Object.assign(new Error(`the federation did not open the player wallet in ${Math.round(ms / 1000)} s - press PLAY again`
   + (recoveryRunning ? ' (its recovery from the federation goes on and is resumed)' : '')), { recoveryRunning: !!recoveryRunning });
-const RECOVERY_TURN_MS = 600000;
-let recoveryTurn = Promise.resolve();
+const recoveriesRun = new Set(), recoveriesWait = [];   // { progress, storage, seed, atMs, start }
+const RECOVERY_FIRST_MS = 10000;   // so long an older federation's recovery waits for the one the player is in to be opened (after a reload the older one may be asked for first)
+let recoveryLook = null, recoveryFirst = null;
+const BEAT_MS = 5000, BEAT_LATE_MS = 10000, PAGE_SLEPT_MS = 90000;
+const clock = { users: new Set(), beatMs: 0, wokeMs: 0, late: false, timer: null };
+function awake() {
+  const now = Date.now(), gap = now - clock.beatMs;
+  if (!clock.users.size || gap < BEAT_MS / 2) return;   // another timer beside the beat
+  const late = gap > BEAT_LATE_MS;
+  if (late && (!clock.late || gap > PAGE_SLEPT_MS)) clock.wokeMs = now;
+  clock.late = late; clock.beatMs = now;
+}
+function watchClock(user) {
+  awake(); clock.users.add(user);
+  if (clock.timer) return;
+  clock.beatMs = Date.now(); clock.late = false;
+  const beat = () => { awake(); clock.timer = clock.users.size ? setTimeout(beat, BEAT_MS) : null; if (clock.timer && clock.timer.unref) clock.timer.unref(); };
+  beat();
+}
+const silentSince = (r) => Math.max(r.atMs, clock.wokeMs);
+const storeReads = new WeakMap();
+const storeRead = (storage, key) => (storage && storeReads.get(storage) ? storeReads.get(storage).get(key) : undefined);
+function holdStore(storage, key, read, progress) {
+  if (!storage) return;
+  const m = storeReads.get(storage) || storeReads.set(storage, new Map()).get(storage), r = { progress }, done = () => { if (m.get(key) === r) m.delete(key); };
+  r.ended = read.then(done, done); m.set(key, r);
+}
 const RECOVERY_ROW = /^ff(?:[0-9a-f]{2}|fd[0-9a-f]{4})21$/i;
 function recoveryCheckpoint(keyHex, valueHex) {
   if (!RECOVERY_ROW.test(String(keyHex || ''))) return null;
@@ -20627,24 +20652,23 @@ async function readAgainDue(storage, seed, federationId, { now = () => Date.now(
   return !!got.point && got.point.g > read.g;
 }
 const recoveries = new Map();   // `<federation>:<secret print>` -> { federation, done, total, running, atMs } of this tab
-let recoveryMovedMs = 0;        // when any recovery of this tab last read on: one waiting for its turn waits as long as the one before it moves
-function untilStandstill(p, stillMs) {
-  let since = Date.now(), timer = null;
+const standsStill = (r) => !!(r && r.running) && Date.now() - clock.beatMs <= BEAT_LATE_MS && Date.now() - silentSince(r) >= r.stillMs;   // no beat since: it has just woken
+function untilStandstill(p, stillMs, progress) {
+  let since = 0, timer = null, over = false; const user = {};
   return new Promise((ok, no) => {
     const look = () => {
-      const left = Math.max(since, recoveryMovedMs) + stillMs - Date.now();
+      awake(); const left = Math.max(since, silentSince(progress)) + stillMs - Date.now();
       if (left <= 0) { no(notOpenedIn(stillMs, true)); return; }
-      const due = Date.now() + left;
-      timer = setTimeout(() => { if (Date.now() - due > 5000) since = Date.now(); look(); }, left);
+      timer = setTimeout(look, left);
     };
-    look();
+    progress.turn.then(() => { if (!over) { watchClock(user); since = Date.now(); look(); } });
     p.then(ok, no);
-  }).finally(() => clearTimeout(timer));
+  }).finally(() => { over = true; clearTimeout(timer); clock.users.delete(user); });
 }
 const percentOf = (r) => (r && r.total > 0 ? Math.floor(100 * r.done / r.total) : null);
 function recoveryNow() {
   const r = [...recoveries.values()].filter((x) => x.running).sort((a, b) => b.atMs - a.atMs)[0];
-  return r ? { federation: r.federation, done: r.done, total: r.total, percent: percentOf(r) } : null;
+  return r ? { federation: r.federation, done: r.done, total: r.total, percent: percentOf(r), still: standsStill(r) } : null;
 }
 function walletRestoring(storage, seed, federationId) {
   try {
@@ -20654,10 +20678,12 @@ function walletRestoring(storage, seed, federationId) {
     const begun = storage.getItem(`arena.wallet.recovering.${fed.slice(0, 16)}.${print}`) === '1';
     const due = !begun && seedRecovers(storage, seed) && storage.getItem(`arena.wallet.recovered.${fed.slice(0, 16)}.${print}`) === null && !pendingDeposits(storage, federationId).length;
     if (!begun && !due) return null;
-    return { running: !!(r && r.running), done: r ? r.done : 0, total: r ? r.total : 0, percent: percentOf(r), ...(storage.getItem(`arena.wallet.healing.${fed.slice(0, 16)}.${print}`) === '1' ? { heal: true } : {}) };
+    return { running: !!(r && r.running), done: r ? r.done : 0, total: r ? r.total : 0, percent: percentOf(r), still: standsStill(r), ...(storage.getItem(`arena.wallet.healing.${fed.slice(0, 16)}.${print}`) === '1' ? { heal: true } : {}) };
   } catch { return null; }
 }
-const restoringWords = (r) => r && r.heal ? HEAL_WORDS + (r.percent !== null && r.percent !== undefined ? ' (' + r.percent + ' % read)' : '') : 'Your wallet is being restored on this device' + (r && r.percent !== null && r.percent !== undefined ? ': ' + r.percent + ' % read' : '') + '. Your sats are safe; you can play as soon as it is done.';
+const restoringWords = (r) => r && r.heal ? HEAL_WORDS + (r.percent !== null && r.percent !== undefined ? ' (' + r.percent + ' % read)' : '')
+  : r && r.still ? 'The federation that holds this wallet does not answer at the moment, so your wallet is not restored yet. Your sats are safe; it goes on as soon as the federation answers.'
+  : 'Your wallet is being restored on this device' + (r && r.percent !== null && r.percent !== undefined ? ': ' + r.percent + ' % read' : '') + '. Your sats are safe; you can play as soon as it is done.';
 const FRESH_WALLET = new Set(['01020000', '00020000']);   // complete, and still being set up; a recovered one: 0003010100, then 01020100
 const HEAL_AGAIN_MS = 86_400_000, HEAL_WORDS = 'We are checking your wallet again, this can take some minutes; your balance may go up';
 const walletName = (federationId, secret) => `${toHex(federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`, healRow = (name, federationId, secret) => `arena.wallet.${name}.${walletName(federationId, secret)}`;
@@ -20732,22 +20758,58 @@ function receivingWallet({ client, storage, seed, federationId, idle = () => tru
     holds: async () => { for (let i = 0; i < 80 && await issuing() > 0n; i++) await new Promise((ok) => setTimeout(ok, 250)); return String(BigInt(await client.balanceMsat()) + await issuing()); },
   };
 }
-function oneRecoveryAtATime(fn) {
-  const run = recoveryTurn.then(fn, fn);
-  let passed = null;
-  const turn = new Promise((r) => { const from = Date.now();
-    const look = () => { const left = Math.max(from, recoveryMovedMs) + RECOVERY_TURN_MS - Date.now(); if (left <= 0) { r(); return; } passed = setTimeout(look, left); if (passed.unref) passed.unref(); };
-    look(); run.then(r, r); }).finally(() => clearTimeout(passed));
-  recoveryTurn = turn;
+function restoreFirst(storage, federationId) {
+  const was = recoveryFirst; recoveryFirst = toHex(federationId);
+  try { if (storage.getItem('arena.restore.first') !== recoveryFirst) storage.setItem('arena.restore.first', recoveryFirst); } catch { /* this page only */ }
+  if (was !== recoveryFirst) nextRecovery();
+}
+const isFirst = (w) => { let f = recoveryFirst; if (!f) { try { f = w.storage.getItem('arena.restore.first'); } catch { f = null; } } return { f, first: !!f && f === w.progress.federation }; };
+function leavesFirstMs(w, now) {
+  const { f } = isFirst(w); if (!/^[0-9a-f]{64}$/.test(String(f))) return 0;
+  const left = w.atMs + RECOVERY_FIRST_MS - now; if (left <= 0) return 0;
+  const r = walletRestoring(w.storage, w.seed, Uint8Array.from(f.match(/../g), (x) => parseInt(x, 16)));
+  return r && !r.running ? left : 0;
+}
+function nextRecovery() {
+  clearTimeout(recoveryLook); recoveryLook = null; awake();
+  if (!recoveriesWait.length) return;
+  const now = Date.now();
+  let left = 0, next = null;
+  for (const r of recoveriesRun) left = Math.max(left, silentSince(r) + r.stillMs - now);
+  if (left <= 0) {
+    next = recoveriesWait.find((w) => isFirst(w).first) || recoveriesWait.find((w) => leavesFirstMs(w, now) <= 0);
+    if (next) { recoveriesWait.splice(recoveriesWait.indexOf(next), 1); next.start(); }
+    if (!recoveriesWait.length) return;
+    left = next ? next.progress.stillMs : Math.min(...recoveriesWait.map((w) => leavesFirstMs(w, now)));
+  }
+  recoveryLook = setTimeout(nextRecovery, left);
+}
+function oneRecoveryAtATime(fn, progress, storage, seed) {
+  let begun = null; progress.turn = new Promise((r) => { begun = r; });
+  const run = new Promise((ok, no) => {
+    const start = () => {
+      recoveriesRun.add(progress); watchClock(progress); progress.running = true; progress.atMs = Date.now(); begun();
+      fn().finally(() => { progress.running = false; recoveriesRun.delete(progress); clock.users.delete(progress); nextRecovery(); }).then(ok, no);
+    };
+    recoveriesWait.push({ progress, storage, seed, atMs: Date.now(), start });
+  });
+  Promise.resolve().then(nextRecovery);   // not at once: the open is kept first, and those asked for together are put in order
   return run;
 }
 const phraseWallets = new Map();
 function forgetPhraseWallets(seedHex) {
   const k = String(seedHex || '').toLowerCase().slice(0, 16);
   const list = phraseWallets.get(k) || [];
-  for (const { map, key } of list) map.delete(key);
+  for (const { map, key, drop } of list) { if (drop) drop(); else map.delete(key); }
   phraseWallets.delete(k);
   return list.length;
+}
+async function readEndedFirst(before, seed, joinWaitMs) {
+  const ph = seed instanceof Uint8Array ? toHex(seed).slice(0, 16) : '', entry = {};
+  const left = new Promise((_, no) => { entry.drop = () => no(Object.assign(new Error('this wallet is still being read back from the federation - open it again'), { recoveryRunning: true })); });
+  if (!phraseWallets.has(ph)) phraseWallets.set(ph, []);
+  const list = phraseWallets.get(ph); list.push(entry);
+  try { await untilStandstill(Promise.race([before.ended, left]), joinWaitMs, before.progress); } finally { list.splice(list.indexOf(entry), 1); }
 }
 let walletGate = null;
 function useWalletGate(fn) { walletGate = typeof fn === 'function' ? fn : null; }
@@ -20776,7 +20838,7 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
   if (open && open.has(key) && stillRecovering.has(open.get(key))) {
     const kept = open.get(key);
     onStep('the player wallet is still being recovered from the federation - the same recovery, waited for');
-    try { const v = await untilStandstill(kept, joinWaitMs); onStep('the player wallet is open'); return v; }
+    try { const v = await untilStandstill(kept, joinWaitMs, stillRecovering.get(kept)); onStep('the player wallet is open'); return v; }
     catch (e) {
       if (e && e.recoveryRunning) throw e;
       if (open.get(key) === kept) open.delete(key);
@@ -20792,6 +20854,12 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
       if (open.get(key) === kept) open.delete(key);
       onStep(`the player wallet did not open (${e && e.message ? e.message : e}) - joining the federation again`);
     } finally { clearTimeout(said); }
+  }
+  const before = storeRead(storage, key);
+  if (before) {
+    onStep('the player wallet is still being recovered from the federation - the same recovery, waited for');
+    await readEndedFirst(before, seed, joinWaitMs);
+    return openPlayerWallet({ federationId, invite, seed, LockClient, storage, onStep, openWaitMs, joinWaitMs, ancestor });
   }
   const store = storage ? walletStoreFor(storage, round.federationId, secret) : unkeptLockStore();
   let kept = JSON.parse(store.entries()).length;
@@ -20816,7 +20884,7 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
   onStep(kept ? 'reopening the player wallet this tab keeps for this federation'
     : again ? 'this wallet was joined empty here before - recovering it from the federation once'
     : recover ? 'recovering the player wallet of this seed from the federation' : 'joining the federation with the player wallet');
-  const progress = { federation: toHex(round.federationId), done: 0, total: 0, running: false, atMs: Date.now() };
+  const progress = { federation: toHex(round.federationId), done: 0, total: 0, running: false, atMs: Date.now(), stillMs: joinWaitMs };
   let saidAt = -5;
   const keeps = !!storage && !ancestor && !!restoreRelay, named = { secret, federation: toHex(round.federationId) }, rowOf = (name) => pointRow(name, round.federationId, secret), modules = new Set();
   let at = null, planned = null;
@@ -20845,12 +20913,14 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     const p = readEnded(began, at, modules.size === 1).catch(() => { /* no room, or no relay: the next read is as long as this one */ }).finally(() => { if (pointEnds.get(row) === p) pointEnds.delete(row); });
     began = null; pointEnds.set(row, p);
   };
+  const moves = (p, c) => { if (c.done > p.done || !p.total) p.atMs = Date.now(); Object.assign(p, c); };
+  const ownProgress = () => ({ turn: Promise.resolve(), done: 0, total: 0, atMs: Date.now() });
+  const movedBy = (st, p) => ({ ...st, put(k, v) { st.put(k, v); const c = recoveryCheckpoint(k, v); if (c) moves(p, c); } });
   const watched = (st) => (heavy || again ? { ...st, put(k, v) {
     st.put(k, v);
     const c = recoveryCheckpoint(k, v);
     if (!c) return;
-    if (c.done > progress.done || !progress.total) { progress.atMs = Date.now(); recoveryMovedMs = Date.now(); }
-    Object.assign(progress, c);
+    moves(progress, c);
     const pct = percentOf(progress);
     if (pct !== null && pct >= saidAt + 5) { saidAt = pct; onStep(`the player wallet is being recovered from the federation: ${pct} % read`); }
   } } : st);
@@ -20873,9 +20943,12 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     return enter(whole, st, how);
   });
   const reopen = async () => {
+    for (let r; (r = storeRead(storage, key));) await r.ended;   // another client's read of this store: never beside it
     const st = storage ? walletStoreFor(storage, round.federationId, secret) : unkeptLockStore();
     const due = owed(); if (due) clear(st);
-    const c = await joinOnce(st, due ? LockClient.recover : LockClient.join);
+    const mine = ownProgress(), reading = joinOnce(movedBy(st, mine), due ? LockClient.recover : LockClient.join);
+    if (due || (storage && storage.getItem(recoveringKey) === '1')) holdStore(storage, key, reading, mine);
+    const c = await reading;
     noLongerOwed();   // an open waits for a recovery still under way: nothing is owed any more
     noteClientFederation(c, toHex(round.federationId));   // the tweak feed already running goes on through the wallet to this client
     return { client: c, store: st };
@@ -20897,6 +20970,7 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     const asked = !!heal && (heal.look || heal.asked);   // else a wallet joined empty (healWallet)
     if (heal) { const why = asked ? notNow(storage, seed, round.federationId, { ...heal, marked: !!heal.look || progress.running }) : healState(storage, seed, round.federationId, heal).why, was = !asked && !empty; if (was || why || !heal.idle()) throw notReadNow(was ? 'it was already' : why || 'something is going on'); }
     if (!heal && pays()) throw putOff();
+    if (storeRead(storage, key)) throw notReadNow('it is being read already');   // by another client of this tab
     const st = walletStoreFor(storage, round.federationId, secret), rows = JSON.parse(st.entries()), had = storage.getItem(recoveringKey), healing = healRow('healing', round.federationId, secret);
     if (heal && !asked) storage.setItem(healRow('healtry', round.federationId, secret), String(now()));
     storage.setItem(recoveringKey, '1');
@@ -20907,15 +20981,16 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     } catch (e) { if (had === null) storage.removeItem(recoveringKey); storage.removeItem(healing); throw e; }
     if (heal && heal.begun) heal.begun();
     for (const [k] of rows) st.remove(k);
-    storage.removeItem(elsewhereKey); planned = start; const c = await joinOnce(st, LockClient.recover).finally(() => { planned = null; });
+    storage.removeItem(elsewhereKey); planned = start; const mine = ownProgress(), reading = joinOnce(movedBy(st, mine), LockClient.recover).finally(() => { planned = null; }); holdStore(storage, key, reading, mine); const c = await reading;
     noLongerOwed();
     noteClientFederation(c, toHex(round.federationId));
     return { client: c, store: st };
   } : null;
   noteInvite(invite);
-  const opening = (heavy ? oneRecoveryAtATime(() => { progress.running = true; progress.atMs = recoveryMovedMs = Date.now(); return joinOnce().finally(() => { progress.running = false; }); }) : joinOnce()).then((c) => (storage ? freshWallet(c, store, reopen, onStep, recoverAfresh, storage.getItem(elsewhereKey) !== null) : c));
+  const opening = (heavy ? oneRecoveryAtATime(() => joinOnce(), progress, storage, seed) : joinOnce()).then((c) => (storage ? freshWallet(c, store, reopen, onStep, recoverAfresh, storage.getItem(elsewhereKey) !== null) : c));
   if (heavy && storage) opening.then(() => { try { noLongerOwed(); } catch { /* opened as a recovery again: cheap once it is done */ } }, () => {});
-  const joining = heavy ? untilStandstill(opening, joinWaitMs) : Promise.race([
+  if (heavy) holdStore(storage, key, opening, progress);
+  const joining = heavy ? untilStandstill(opening, joinWaitMs, progress) : Promise.race([
     opening,
     new Promise((_, no) => { timer = setTimeout(() => no(notOpenedIn(joinWaitMs, false)), joinWaitMs); }),
   ]).finally(() => clearTimeout(timer));
@@ -20925,7 +21000,7 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
   if (byStore) {
     const m = open || new Map(); if (!open) byStore.set(storage, m);
     const entry = heavy ? opening : joining;
-    if (heavy) stillRecovering.add(opening);
+    if (heavy) stillRecovering.set(opening, progress);
     m.set(key, entry);
     entry.catch(() => { if (m.get(key) === entry) m.delete(key); });
     if (seed instanceof Uint8Array) { const ph = toHex(seed).slice(0, 16); if (!phraseWallets.has(ph)) phraseWallets.set(ph, []); phraseWallets.get(ph).push({ map: m, key }); }
@@ -42337,7 +42412,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          lockStake: lockStake, handLock: handLock, lockSecretFor: lockSecretFor, lockLine: lockLine,
          lockClaimer: lockClaimer, postLockClaim: postLockClaim,
          fetchReserveKey: fetchReserveKey, fetchReservesTotal: fetchReservesTotal, fetchReservesPaymentsOut: fetchReservesPaymentsOut, paymentOutLine: paymentOutLine, fetchProposals: fetchProposals, fetchNetworkId: fetchNetworkId, signedProposal: signedProposal, signedComment: signedComment, signedName: signedName, forumIdentity: forumIdentity, forumNameOf: forumNameOf, giftDonation: giftDonation, signedLeaderboardPayout: signedLeaderboardPayout, splitFromPercents: splitFromPercents, fetchLeaderboards: fetchLeaderboards, heightAtDate: heightAtDate, LB_SCOPE: LB_SCOPE, LB_PERIOD_DAYS: LB_PERIOD_DAYS, LB_TOP_MAX: LB_TOP_MAX, fetchFees: fetchFees, feeChangesFrom: feeChangesFrom, signedFeeProposal: signedFeeProposal, earliestActivation: earliestActivation, roundFeesLine: roundFeesLine, marketFeesLine: marketFeesLine, marketFeeBpsOf: marketFeeBpsOf, FEE_UNITS: FEE_UNITS, FEES: FEES, FEES_TODAY: FEES_TODAY, feeProposalStands: feeProposalStands, zapPlayer: zapPlayer, collectZaps: collectZaps, referralOf: referralOf, referralNameFor: referralNameFor, myOrdersFromEntries: myOrdersFromEntries, mountExchange: mountExchange, exchangeLadder: exchangeLadder, exchangeHistory: exchangeHistory, exchangeVolume: exchangeVolume, giftAmountOf: giftAmountOf, giftRecipientsLine: giftRecipientsLine, GIFT_CHOICES_SAT: GIFT_CHOICES_SAT, postFunding: postFunding, newProposalKey: newProposalKey, keyOfNsec: keyOfNsec, npubOf: npubOf, npubOfKey: npubOfKey, reservesDonation: reservesDonation, reservesDonationForRound: reservesDonationForRound, roundPaysReserves: roundPaysReserves, roundGiftsInFee: roundGiftsInFee,
-         playerWallet: playerWallet, openPlayerWallet: openPlayerWallet, recoveryNow: recoveryNow, walletRestoring: walletRestoring, receivingWallet: receivingWallet, healWallet: healWallet, healNote: healNote, restoringWords: restoringWords, FAUCET_GRANTS: FAUCET_GRANTS, askFaucet: askFaucet, faucetEcashRowOnce: faucetEcashRowOnce, forgetPhraseWallets: forgetPhraseWallets, useSeatedGateways: useSeatedGateways, seatedGatewaysOf: seatedGatewaysOf, walletDepositOffer: walletDepositOffer, walletDepositChoices: walletDepositChoices, fundPlayerWallet: fundPlayerWallet, earlyDepositOffer: earlyDepositOffer, joinFundingPlan: joinFundingPlan, notSpendableYet: notSpendableYet, walletSecretFor: walletSecretFor, markSeedRecover: markSeedRecover, tidyStorage: tidyStorage, seedRecovers: seedRecovers,
+         playerWallet: playerWallet, openPlayerWallet: openPlayerWallet, recoveryNow: recoveryNow, restoreFirst: restoreFirst, walletRestoring: walletRestoring, receivingWallet: receivingWallet, healWallet: healWallet, healNote: healNote, restoringWords: restoringWords, FAUCET_GRANTS: FAUCET_GRANTS, askFaucet: askFaucet, faucetEcashRowOnce: faucetEcashRowOnce, forgetPhraseWallets: forgetPhraseWallets, useSeatedGateways: useSeatedGateways, seatedGatewaysOf: seatedGatewaysOf, walletDepositOffer: walletDepositOffer, walletDepositChoices: walletDepositChoices, fundPlayerWallet: fundPlayerWallet, earlyDepositOffer: earlyDepositOffer, joinFundingPlan: joinFundingPlan, notSpendableYet: notSpendableYet, walletSecretFor: walletSecretFor, markSeedRecover: markSeedRecover, tidyStorage: tidyStorage, seedRecovers: seedRecovers,
          withdrawPlayerWallet: withdrawPlayerWallet,
          onStorageRefused: onStorageRefused, packWallets: packWallets, scanLostDeposits: scanLostDeposits, saveLock: saveLock, savedLock: savedLock, savedLockRaw: savedLockRaw, markLockCommitted: markLockCommitted, reopenUncheckedDone: reopenUncheckedDone, releaseUntakenEntry: releaseUntakenEntry, entryHeldAt: entryHeldAt, ownEntrySeated: ownEntrySeated, joinSaidRoundFull: joinSaidRoundFull, keptLockUse: keptLockUse,
          reconcileKeptLock: reconcileKeptLock, bindLockEntry: bindLockEntry, lockRecordOf: lockRecordOf, collectState: collectState, collectOrder: collectOrder, forfeitCheck: forfeitCheck, settlementAgreement: settlementAgreement, useWalletGate: useWalletGate,
