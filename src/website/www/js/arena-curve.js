@@ -2757,13 +2757,27 @@ var ARENA_CURVE_EXPORTS = (() => {
       return false;
     }
   };
-  var verify = (sig, msg, key) => {
+  var PAGE_CURVE_KEPT_MAX = 4096;
+  var bytesOfLength = (b, n) => b instanceof Uint8Array && b.length === n;
+  var keptByBytes = (answers, id, make) => {
+    let got = answers.get(id);
+    if (got === void 0) got = make();
+    else answers.delete(id);
+    if (got === false) return got;
+    answers.set(id, got);
+    if (answers.size > PAGE_CURVE_KEPT_MAX) answers.delete(answers.keys().next().value);
+    return got;
+  };
+  var pageVerified = /* @__PURE__ */ new Map();
+  var pageTweaked = /* @__PURE__ */ new Map();
+  var verifyNow = (sig, msg, key) => {
     try {
       return schnorr.verify(sig, msg, key);
     } catch {
       return false;
     }
   };
+  var verify = (sig, msg, key) => bytesOfLength(sig, 64) && bytesOfLength(msg, 32) && bytesOfLength(key, 32) ? keptByBytes(pageVerified, String.fromCharCode(...sig, ...msg, ...key), () => verifyNow(sig, msg, key)) : verifyNow(sig, msg, key);
   var ecdhShared = (secret, theirXOnly) => {
     const n = secp256k1.Point.Fn.ORDER;
     const d = (typeof secret === "bigint" ? secret : big(secret)) % n;
@@ -2772,14 +2786,22 @@ var ARENA_CURVE_EXPORTS = (() => {
     return Uint8Array.from(x.match(/../g).map((h) => parseInt(h, 16)));
   };
   var signSchnorr = (message, secret) => schnorr.sign(message, secret);
-  var bondTweakPoint = (P, t) => {
+  var tweakNow = (P, t) => {
     const Q = schnorr.utils.lift_x(big(P)).add(secp256k1.Point.BASE.multiply(big(t)));
     return { outputKey: schnorr.utils.pointToBytes(Q), parity: Number(Q.toAffine().y & 1n) };
+  };
+  var bondTweakPoint = (P, t) => {
+    if (!(bytesOfLength(P, 32) && bytesOfLength(t, 32))) return tweakNow(P, t);
+    const got = keptByBytes(pageTweaked, String.fromCharCode(...P, ...t), () => tweakNow(P, t));
+    return { outputKey: got.outputKey.slice(), parity: got.parity };
   };
   var bondCombine = (terms) => {
     let sum = null;
     for (const { key, coefficient } of terms) {
-      const p = schnorr.utils.lift_x(big(key)).multiply(big(coefficient));
+      const lifted = schnorr.utils.lift_x(big(key));
+      const k = big(coefficient);
+      if (k === 0n) throw new RangeError("invalid scalar: out of range");
+      const p = lifted.multiplyUnsafe(k);
       sum = sum === null ? p : sum.add(p);
     }
     return schnorr.utils.pointToBytes(sum);
