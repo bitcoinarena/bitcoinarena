@@ -455,6 +455,24 @@ test('#7779 the page and the lock call the same try fresh', async () => {
   const { LOCK_INTENT_LIVE_MS } = await import('../src/page-lock.js');
   assert.equal(Number(/INTENT_LIVE_MS = (\d+);/.exec(cut('    window.ARENA_ROUND_BEGUN = (round) => {', '    async function heldRoundLink() {'))[1]), LOCK_INTENT_LIVE_MS);
 });
+test('#7779 a round chosen from the list before its seating is waited for, its seats are asked, and it opens; one held back for another reason is refused', async () => {
+  const go = async ({ back, opensAt = Infinity, entryCloses = 150000 }) => {
+    let now = T, handler = null; const w = { asked: [], opened: [], joined: [] }, set = new Set(), row = { ...heldBack(B, entryCloses).row, ...(back.row || {}) };
+    const window = { ARENA_LOBBY_ROWS: [], ARENA_LOBBY_UNOFFERED: [{ id: B, why: back.why, row }], ARENA_LOBBY_ACT: { join: (id) => w.joined.push(id) }, ARENA_HOSTED_ROUND: (id, o) => { w.opened.push(o ? o.no : id); return true; }, ARENA_SEATED_NOW: set };
+    const el = { parentNode: null, closest: (q) => (q === '.row' ? el : null) }, body = { children: [el], addEventListener: (n, f) => { handler = f; } }; el.parentNode = body;
+    const box = { window, body, console: { log() {}, warn(m) { throw new Error(m); } }, close() {}, Date: { now: () => now }, drawn: [{ row: { round: B, endMs: T + 200000 } }], picked: { g: { name: 'nextblock' } },
+      setTimeout: (f, ms) => setImmediate(() => { now += ms; if (set.has(B)) { window.ARENA_LOBBY_ROWS = [{ id: B, joinable: true }]; window.ARENA_LOBBY_UNOFFERED = []; } f(); }),
+      ARENACLIENT: { rowMayBeSeated: (r, at) => r === row && at >= T + 37000, roundSeatedNow: async (r) => { w.asked.push(now - T); return now - T >= opensAt; } } };
+    vm.runInNewContext(cut("      body.addEventListener('click', (e) => {", '      window.ARENA_CHIP_LIST = async function'), box);
+    handler({ target: el }); for (let i = 0; i < 2000 && !w.opened.length && window.ARENA_JOIN?.state !== 'refused'; i++) await new Promise((r) => setImmediate(r));
+    return { ...w, join: window.ARENA_JOIN, at: now - T, closes: Number(row.entryCloseMs) - T };
+  };
+  const ok = await go({ back: { why: 'not seated' }, opensAt: 41000 });
+  assert.deepEqual(ok.opened, [B], 'opened, no word of refusal'); assert.ok(ok.at >= 41000 && ok.at < 46000, String(ok.at)); assert.ok(ok.asked[0] >= 37000, 'nobody is asked before its seating'); assert.ok(ok.asked.every((x, i) => !i || x - ok.asked[i - 1] >= 2000));
+  assert.deepEqual((await go({ back: { why: 'not drawn' }, opensAt: 41000 })).opened, [B]);
+  const no = await go({ back: { why: 'not played' } }); assert.match(no.opened[0], /not open to your wallet: not played/); assert.equal(no.at, 0);
+  const never = await go({ back: { why: 'not seated' } }); assert.equal(never.join.state, 'refused'); assert.match(never.opened[0], /did not open this round in time. Nothing was paid/); assert.ok(never.at >= never.closes && never.at <= never.closes + 1000, 'said once its entry is closed');
+});
 test('#7779 a kept try of a round is seen, whatever became of it, and only of that round', () => {
   const at = (kept) => { const window = {}, keys = Object.keys(kept), S = { length: keys.length, key: (i) => keys[i], getItem: (k) => kept[k] };
     vm.runInNewContext(cut('    window.ARENA_ROUND_TRIED = (round) => {', '    window.ARENA_ROUND_BEGUN = (round) => {'), { window, vault: () => S }); return window.ARENA_ROUND_TRIED(A); };

@@ -11641,10 +11641,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           if (!window.ARENA_LOBBY_ACT) return;
           if (!listed()) {
             const waiting = window.ARENA_JOIN = { state: 'joining', why: '', stage: 'waiting for round ' + id.slice(0, 8) + ' to open', round: id, kindKnown: false, finding: true };
+            let askedAt = -Infinity;
             while (!listed() && Date.now() < endMs) {
               const held = (window.ARENA_LOBBY_UNOFFERED || []).find((x) => x.id === id);
-              if (held) { if (!want.dropped && window.ARENA_HOSTED_ROUND) window.ARENA_HOSTED_ROUND(id, { no: 'This round is not open to your wallet: ' + held.why });
-                waiting.state = 'refused'; waiting.stage = ''; waiting.finding = false; waiting.why = 'round ' + id.slice(0, 8) + ' is not open to this wallet: ' + held.why; return; }
+              // A PAID ROUND IS SEATED FROM 2 MIN BEFORE ITS START ON (kanban #7779): chosen earlier it is waited for, not refused, and its seats are asked as the tile asks them (#7557)
+              const unready = held && (held.why === 'not drawn' || held.why === 'not seated'), early = unready && held.row && Number(held.row.entryCloseMs) > Date.now();
+              const no = unready ? 'The game servers did not open this round in time. Nothing was paid.' : held && 'This round is not open to your wallet: ' + held.why;
+              if (early && Date.now() - askedAt >= 2000 && ARENACLIENT.roundSeatedNow && ARENACLIENT.rowMayBeSeated(held.row, Date.now())) {
+                askedAt = Date.now(); ARENACLIENT.roundSeatedNow(held.row).then((yes) => { if (yes) (window.ARENA_SEATED_NOW = window.ARENA_SEATED_NOW || new Set()).add(id); }).catch(() => {});
+              }
+              if (held && !early) { if (!want.dropped && window.ARENA_HOSTED_ROUND) window.ARENA_HOSTED_ROUND(id, { no });
+                waiting.state = 'refused'; waiting.stage = ''; waiting.finding = false; waiting.why = unready ? no : 'round ' + id.slice(0, 8) + ' is not open to this wallet: ' + held.why; return; }
               await new Promise((r) => setTimeout(r, 1000));
               if (window.ARENA_JOIN !== waiting) return;
               if (want.dropped) { waiting.state = 'refused'; waiting.stage = ''; waiting.finding = false; return; }   // another tap, or Back
