@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 
 const HTML = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const slice = (from, to) => { const a = HTML.indexOf(from); assert.ok(a >= 0, 'slice start'); const b = HTML.indexOf(to, a); assert.ok(b > a, 'slice end'); return HTML.slice(a, b + to.length); };
-const KEEP = slice('    function hiddenFor(roundIdHex)', '    window.ARENA_HIDDEN_MOVES = readHidden;');
+const KEEP = slice("    const HIDDEN_KEY = 'arena.h2h.moves';", '    window.ARENA_HIDDEN_MOVES = readHidden;');
 const mem = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), m }; };
 // the browser's store through its one door, window.ARENA_BROWSER_STORE (kanban #3543)
 const tab = (localStorage, sessionStorage) => new Function('window', KEEP + '\n return { rememberHidden, readHidden };')({ localStorage, sessionStorage, ARENA_BROWSER_STORE: () => localStorage });

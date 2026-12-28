@@ -1397,7 +1397,8 @@ export function bondProvider(where, { fetcher = fetch, body = null, none = false
 // 8 s whenever the kept answer had run out - committeeBonds waits 8 s for a seat that does not answer): a round's contract is its id's,
 // so the answer is kept up to JOIN_KEPT_MS per query and read again behind it once it is JOIN_FRESH_MS old - a press never waits for that
 // read; the lobby warms it while it shows the round. A failed read is not kept. Each caller gets its own copy, the round too (the
-// page sets `federation` on it, and an order's own amount and the fees on its round: kanban #7803).
+// page sets `federation` on it, and an order's own amount and the fees on its round: kanban #7803). `keptRound` is the kept answer's own
+// round: a seats' list proved by one join is written there too (takeSeatedList), so that the next press asks no seat for it.
 const JOIN_KEPT = new Map();
 const JOIN_KEPT_MS = 900000;
 const JOIN_FRESH_MS = 60000;
@@ -1418,7 +1419,7 @@ export async function joinFromQuery(search, { fetcher = fetch, kept = fetcher ==
   if (!k) { k = read(); JOIN_KEPT.set(key, k); }
   else if (k.done && now - k.at > JOIN_FRESH_MS && !k.refreshing) { k.refreshing = true; read(); }   // the kept answer serves; a new one behind it
   const got = await k.p;
-  return { ...got, round: { ...got.round } };
+  return { ...got, round: { ...got.round }, keptRound: got.round };
 }
 // THE SIGNED ADVERTISEMENT A JOIN LINK NAMES BY URL IS READ UP TO A BOUND (kanban #4017): it was read with r.text() whole. Its one honest
 // answer is 128 hex characters and maybe a line end; 1 KiB is eight times that. Over it, the join fails as for any answer not a signature.

@@ -16,7 +16,7 @@ const SEATED_COPY_ASK_MS = 6000;
 
 /**
  * Writes the seats this client derived (`seated`) into `named.round.nodes`, in place: the deposit, the lock and the game client all hold that
- * object. A kept list naming other seats is replaced only when a threshold of the round's nodes serve a copy that names the derived ones: on
+ * object, and the next join of the round starts from `named.keptRound`. A kept list naming other seats is replaced only when a threshold of the round's nodes serve a copy that names the derived ones: on
  * fewer no entry would stand, and lockStake refuses the list left as it was. Where the join's bonds were picked by a list naming other seats,
  * they are read again and the session is opened as far as it goes without an entry; what cannot be read or proved throws, and nothing is locked.
  */
@@ -48,4 +48,5 @@ export async function takeSeatedList(named, seated, { curve, localOk = false, fe
     chain.seatsRead = list;
   }
   round.nodes = list;
+  if (named.keptRound) named.keptRound.nodes = list;
 }
