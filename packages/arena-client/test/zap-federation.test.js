@@ -246,10 +246,47 @@ const zapOf = (i, verifiedMs, o = {}) => ({ outpoint: opAt(i), federationId: FED
 // a second federation whose wallet is open too and that holds nothing
 const withOther = (d) => { d.otherAsks = 0; d.clients.set(OTHER7758, { refund: async () => { d.otherAsks++; return JSON.stringify({ accepted: false, stored_before: null }); } }); return d; };
 
-test('#7758 a new device: 300 rows settled 60 days ago are asked once each, not every hour', async () => {
+test('#7758 a new device: 300 rows settled 60 days ago are asked once a day each, filed after 14 days, and then not asked at all', async () => {
   const d = device({ rows: Array.from({ length: 300 }, (_, i) => zapOf(i, T0 - 60 * DAY)) });
-  for (let m = 0; m < 48 * 60; m += 10) await d.pass(T0 + m * 60e3);
-  assert.deepEqual([d.asks.length, new Set(d.asks).size], [300, 300]);
+  const perDay = [];
+  for (let day = 0; day < 17; day++) {
+    const before = d.asks.length;
+    for (let m = 0; m < 24 * 60; m += 10) await d.pass(T0 + day * DAY + m * 60e3);
+    perDay.push(d.asks.length - before);
+  }
+  assert.deepEqual(perDay, [...Array(15).fill(300), 0, 0]);
+  assert.deepEqual([listOf(d.keep, 'arena.zaps.filed').length, listOf(d.keep, 'arena.zaps.notheld')], [300, {}]);
+});
+
+test('#7758 a device clock 40 days ahead, for one pass or for good: a payout queued at the first ask is still collected', async () => {
+  for (const item of ['zap', 'website', 'leaderboard payout']) for (const forGood of [false, true]) {
+    const name = `${item}, ${forGood ? 'for good' : 'one pass'}`, off = 40 * DAY, d = device({ rows: [prize({ item })] });
+    await d.pass(T0 + off);
+    const then = T0 + (forGood ? off : 0);
+    for (let m = 1; m <= 3; m++) await d.pass(then + m * 60e3);
+    assert.deepEqual([listOf(d.keep, ZAPS_COLLECTED_KEY), Object.keys(listOf(d.keep, 'arena.zaps.notheld'))], [[], [opAt(0)]], name);
+    d.held.add(opAt(0));
+    let at = null;
+    for (let h = 1; h <= 26 && at === null; h++) if ((await d.pass(then + h * HOUR)).collected.length) at = h;
+    assert.ok(at !== null && at <= (forGood ? 24 : 2), `${name}: collected at hour ${at}`);
+  }
+});
+
+test('#7758 two seats date a row back while the others are silent for one pass: it is asked again within the hour and collected', async () => {
+  for (const item of ['zap', 'website', 'leaderboard payout']) {
+    let silent = true;
+    const d = device({ seats: ['a', 'b', 'c', 'd'].map((s) => `https://${s}.example`), rows: (u) => {
+      if (new URL(u).hostname[0] < 'c') return [prize({ item, verifiedMs: T0 - 60 * DAY })];
+      if (silent) throw new Error('no answer');
+      return [prize({ item })];
+    } });
+    await d.pass(T0);
+    silent = false;
+    await d.pass(T0 + HOUR);   // still queued at the second ask
+    assert.deepEqual([d.asks.length, listOf(d.keep, ZAPS_COLLECTED_KEY)], [2, []], item);
+    d.held.add(opAt(0));
+    assert.equal((await d.pass(T0 + 2 * HOUR)).collected.length, 1, item);
+  }
 });
 
 test('#7758 one seat that dates a row back does not end the asking: every seat that lists it must say it is old', async () => {
@@ -274,7 +311,7 @@ test('#7758 an old row that one seat lists while another seat does not answer is
     return [zapOf(0, T0 - 60 * DAY, { federationId: OTHER7758 })]; } }));
   assert.deepEqual([(await d.pass(T0)).collected.length, d.otherAsks], [0, 1]);
   silent = false;
-  assert.equal((await d.pass(T0 + HOUR)).collected.length, 1);
+  assert.equal((await d.pass(T0 + DAY)).collected.length, 1);
 });
 
 test('#7758 a prize queued for three hours is collected within about an hour after', async () => {
