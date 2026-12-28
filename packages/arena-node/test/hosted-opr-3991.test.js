@@ -59,10 +59,10 @@ test('#3991 the client names the game script, its look is the game\'s own, nothi
   const others = { rps: clientHash('rock-paper-scissors'), updown: clientHash('btc-updown-15m') };
   assert.ok(GAMES['orange-pill-run'], 'Orange Pill Run has a hosted client');
   const html = clientHtml('orange-pill-run'), t = html.toString('utf8'), s = scriptsOf('orange-pill-run');
-  assert.deepEqual(s.map((x) => x.key), ['curve', 'client', 'hosted', 'game']);
-  assert.equal(s[3].path, OPR_SCRIPT);
-  assert.deepEqual(assetRefsOf(html), new Set(s.map((x) => x.hash)));
-  assert.equal(inlineHashes(html, 'script').length, 0, 'no inline code');
+  assert.deepEqual(s.map((x) => x.key), ['guard', 'curve', 'client', 'hosted', 'game']);
+  assert.equal(s[4].path, OPR_SCRIPT);
+  assert.deepEqual(assetRefsOf(html), new Set(s.filter((x) => !x.inline).map((x) => x.hash)));
+  assert.equal(inlineHashes(html, 'script').length, 1, 'one inline script, the guard (kanban #6084), allowed by its hash');
   assert.equal(inlineHashes(html, 'style').length, 1);
   assert.doesNotMatch(t, /https?:\/\/(?!127\.0\.0\.1)|fonts\.googleapis|style="/, 'no font sheet, no outside address, no style attribute (the play policy allows none)');
   const csp = playCsp({ origin: 'http://127.0.0.1:9', client: html, peers: ['ws://127.0.0.1:10'] });
@@ -87,7 +87,7 @@ test('#3991 Orange Pill Run\'s first manifest names its hosted client and only i
   assert.equal(p.client, clientHash('orange-pill-run'));
   const reg = oprRegistration(OPR_TEST_MANIFEST, registrationOf(out));
   assert.equal(reg.clientUrls.length, 1);
-  assert.deepEqual(reg.assets.map((a) => a.hash), scriptsOf('orange-pill-run').map((x) => x.hash));
+  assert.deepEqual(reg.assets.map((a) => a.hash), scriptsOf('orange-pill-run').filter((x) => !x.inline).map((x) => x.hash));
   assert.equal(oprRegistration(OPR_TEST_MANIFEST).clientUrls, undefined, 'without a package: no client');
 });
 

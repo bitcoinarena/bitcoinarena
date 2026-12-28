@@ -14,6 +14,7 @@ import { createRequire } from 'node:module';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { encodeTranscript } from '../../arena-protocol/src/transcript.js';
 import { entryId, encodeEntryContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { SIGNED_RECEIPT_BYTES, encodeCheckpointReceipt, receiptId, joinSignedReceipt } from '../../arena-protocol/src/receipt.js';
 import { splitSigned, decodeCheckpoint, checkpointId, SIGNED_CHECKPOINT_BYTES } from '../../arena-protocol/src/checkpoint.js';
@@ -72,6 +73,7 @@ async function play(t, answer) {
   const els = new Map(), doc = { getElementById: (id) => { if (!els.has(id)) els.set(id, el(id)); return els.get(id); }, createElement: () => el('new'), addEventListener() {}, documentElement: {}, body: { classList: { add() {}, remove() {} } } };
   const lib = req(ROOT + 'tools/hosted-games/lib/arena-client.js');
   const fetchStub = async (u) => { const s = String(u);
+    if (s.includes('/transcript?')) return new Response(encodeTranscript({ roundId: fromHex(rid), entryId: fromHex(eid), batches: [], marks: [] }));   // a seat that holds nothing of the run yet (kanban #6084)
     if (s.includes('/entry?id=')) return new Response(encodeEntryContract(e));
     if (s.includes('/day-board?round=')) return new Response(JSON.stringify(board));
     return new Response('no', { status: 404 }); };
