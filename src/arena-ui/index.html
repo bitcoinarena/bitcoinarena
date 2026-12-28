@@ -9849,6 +9849,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       topup: async () => { if (window.ARENA_HOSTED_CLOSE) window.ARENA_HOSTED_CLOSE(); const r = await openMoney('deposit', window.ARENA_WALLET_BAR_SAY); return r && r.ok === false ? r : { ok: true, result: { opened: 'deposit' } }; },
     });
     function openMoney(which, say = (t) => { window.ArenaText.say(document.getElementById('arena-money-why'), t); }, opts = {}) {
+      const orClosed = (box, tell, work) => { const done = work(); return box && box.closed ? Promise.race([done, box.closed.then((r) => { tell(''); return r; })]) : done; };
       window.ARENA_TRACK(which + '-open');
       if (which === 'deposit' && !window.ARENA_MONEY_ALERT.room()) { window.ARENA_MONEY_ALERT.needRoom(); say('Compress this browser\u2019s storage first: the button is at the top of the page.'); return Promise.resolve({ ok: false, why: 'storage nearly full' }); }
       // WITHDRAW IS NOT GATED. Taking your own money OUT never needs a backup - it is putting money in, and staking
@@ -9887,7 +9888,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               gateways: window.ARENA_LEDGER_GATEWAYS || [], onClaimed: (d) => { if (d && d.amountMsat) window.ARENA_MONEY_ALERT.credited(d.amountMsat, true); paintHistory(); if (window.ARENA_READ_BALANCE) window.ARENA_READ_BALANCE(); } });
             window.ARENA_DEPOSIT_FIXED = String(fixed.federation);
             if (offer.client && window.ARENA_KEEP_WALLET) window.ARENA_KEEP_WALLET(String(fixed.federation).toLowerCase(), offer.client);
-            showDepositOffer(offer, { title: 'Deposit into federation ' + String(fixed.federation).slice(0, 8) + '\u2026 (debug)', overSettings: true });
+            (wait && wait.show || showDepositOffer)(offer, { title: 'Deposit into federation ' + String(fixed.federation).slice(0, 8) + '\u2026 (debug)', overSettings: true });
             say(''); return { ok: true };
           } catch (e) { const why = 'No deposit: ' + (e && e.message ? e.message : e); say(why); if (wait) wait.say(why); return { ok: false, why }; }
         })();
@@ -9911,7 +9912,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (noRound) {
         say('Opening your wallet and making the invoice \u2026');
         const wait = depositWait('Deposit into your player wallet', 'Opening your wallet and making the invoice \u2026 (the first time takes up to 20 s)');
-        return (async () => {
+        return orClosed(wait, say, async () => {
           try {
             const wasm = await window.ARENA_LOCK_WASM(); await wasm.default();
             { const no = await clockStop(wait); if (no) return no; }
@@ -9919,11 +9920,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const federationId = ARENACLIENT.fromHex(String(wasm.LockClient.federationIdOf(into)));
             const offer = await ARENACLIENT.walletDepositOffer({ federationId, invite: into, seed: seed0, LockClient: wasm.LockClient, storage: vault(),
               gateways: window.ARENA_LEDGER_GATEWAYS || [], onClaimed: (d) => { if (d && d.amountMsat) window.ARENA_MONEY_ALERT.credited(d.amountMsat, true); paintHistory(); if (window.ARENA_READ_BALANCE) window.ARENA_READ_BALANCE(); } });
-            showDepositOffer(offer, { title: 'Deposit into your player wallet', overSettings: true, faucetNow: !!opts.faucetNow });
+            (wait && wait.show || showDepositOffer)(offer, { title: 'Deposit into your player wallet', overSettings: true, faucetNow: !!opts.faucetNow });
             say('');
             return { ok: true };
           } catch (e) { const why = 'No deposit: ' + (e && e.message ? e.message : e); say(why); if (wait) wait.say(why); return { ok: false, why }; }
-        })();
+        });
       }
       if (which === 'withdraw' && opts.overlay) {
         // ITS OWN OVERLAY: Settings' withdraw panel and its why-line moved into the box while it is open
@@ -9956,7 +9957,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // the deposit modal at all"; measured in Chrome: 14.2 s from the tap to the modal, the player wallet joining the federation
       // all that time): the box opens on the tap with what it waits for, and the invoice fills it when it is made
       const waitBox = which === 'deposit' ? depositWait('Deposit into your player wallet', 'Opening your wallet and making the invoice \u2026 (the first time takes up to 20 s)') : null;
-      return (async () => {
+      return orClosed(waitBox, say, async () => {
         // A FEDERATION NOT ON THE LIST IS SHOWN AND CONFIRMED FIRST; Move takes notes out, so it is not asked
         if (which === 'deposit' && window.ARENA_FEDERATION_GATE) {
           const lob = window.ARENA_LEDGER_LOBBY || {};
@@ -9975,11 +9976,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const offer = await ARENACLIENT.settingsDepositOffer({ round: ctx.round, invite: ctx.invite, seed: ctx.seed, LockClient: wasm.LockClient,
             storage: vault(), gateways: ctx.gateways, donationMsat,
             donationRecipients: window.ARENA_DONATION_TARGET || null, onClaimed: (d) => { if (d && d.amountMsat) window.ARENA_MONEY_ALERT.credited(d.amountMsat, true); paintHistory(); if (window.ARENA_READ_BALANCE) window.ARENA_READ_BALANCE(); } });
-          showDepositOffer(offer, { title: 'Deposit into your player wallet', overSettings: true, faucetNow: !!opts.faucetNow });
+          (waitBox && waitBox.show || showDepositOffer)(offer, { title: 'Deposit into your player wallet', overSettings: true, faucetNow: !!opts.faucetNow });
           say('');
           return { ok: true };
         } catch (e) { const why = 'No deposit: ' + (e && e.message ? e.message : e); say(why); if (waitBox) waitBox.say(why); return { ok: false, why }; }
-      })();
+      });
     }
     // WITHDRAW AND MOVE OPEN THEIR OVERLAYS (kanban #554, 2026-10-20: "Clicking on withdrawal raises, and error message instead of opening the
     // withdrawal layer. same for move"; #555: "clicking on the withdrawal button should open the withdrawal overlay, as its done with deposit"): as
@@ -10254,12 +10255,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       el.textContent = ''; el.className = 'deposit-modal over-settings'; el.style.width = 'min(92vw, 420px)';
       const host = document.createElement('div'); host.className = 'dep-host'; host.style.display = 'contents';
       el.appendChild(host);
+      let shut = false, left; const closed = new Promise((ok) => { left = ok; });
       const wait = window.ArenaDeposit.wait(host, { title, line, onClose: () => {
         if (el._deposit !== wait) return;
+        shut = true; left({ ok: true, closed: true });
         wait.unmount(); el._deposit = null; el.textContent = ''; el.className = ''; } });
       el._deposit = wait;
       try { paintMoney(); } catch { /* painted on the next pass */ }   // its backup warning with it
-      return { say: (why) => { if (el._deposit === wait) wait.say(why); } };
+      // CLOSED IS CLOSED (kanban #7016): the invoice that is made later opens no window the player has closed, nor one over a newer window; `closed` answers
+      // the tap at once, so the next tap begins anew. The offer itself is left alone: what was paid to it is still claimed
+      return { say: (why) => { if (el._deposit === wait) wait.say(why); }, closed,
+        show: (offer, how) => { const now = depositPlace()._deposit; if (!shut && (!now || now === wait)) showDepositOffer(offer, how); } };
     }
     // THE DEPOSIT WINDOW (kanban #564: drawn by React, window.ArenaDeposit - DepositModal): the page keeps where it stands, the note for a
     // reload, which offer's window this is, and the rules it hands over - the whole notes a deposit is (ARENACLIENT.ceilNote), the QR, why a
@@ -11928,8 +11934,16 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         }
         if (got.collected.length) { console.log('[arena] zaps collected: ' + got.collected.length + ', ' + got.totalMsat + ' msat'); if (window.ARENA_READ_BALANCE) window.ARENA_READ_BALANCE(); }
       };
-      setTimeout(() => collect().catch(() => {}), 20000);
-      setInterval(() => collect().catch((e) => console.warn('[arena] zaps: ' + e.message)), 60000);
+      // kanban #7758: one pass at a time - a second one would ask the same rows again; one that hangs holds the next ones for 10 minutes only
+      let passAt = null;
+      const collectPass = async () => {
+        const at = performance.now();
+        if (passAt !== null && at - passAt < 600000) return;
+        passAt = at;
+        try { await collect(); } finally { if (passAt === at) passAt = null; }
+      };
+      setTimeout(() => collectPass().catch(() => {}), 20000);
+      setInterval(() => collectPass().catch((e) => console.warn('[arena] zaps: ' + e.message)), 60000);
     })();
     (function seasonBoard() {
       const box = document.getElementById('arena-season');
