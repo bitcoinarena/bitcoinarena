@@ -21,6 +21,7 @@ import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { lockFieldsToJson } from '../src/stake-lock-signer-node.js';
+import { H2H_REVEAL_HOLD_MS } from '../src/server.js';
 
 const START_DEADLINE = 300, BLOCK_TICKS = 600;
 const SPAN_MS = Number(msForTicks(2 * START_DEADLINE + BLOCK_TICKS).ms);
@@ -46,11 +47,12 @@ test('#1489 sm3-h2h-2: a player who held his stake lock back hands it after read
     skipTo(Number(w.c.entryCloseMs) + 120);
     const yReveal = await Promise.all(w.nodes.map((d) => fetch(`http://127.0.0.1:${d.port}/reveal?entry=${toHex(y.eid)}`, { method: 'POST', body: JSON.stringify({ move: ROCK, salt: toHex(sy) }) }).then((r) => r.status)));
     // the attacker reads the public reveals and sees his committed move wins
-    skipTo(Number(w.c.entryCloseMs) + 1000);
+    skipTo(Number(w.c.entryCloseMs) + H2H_REVEAL_HOLD_MS + 100);   // no seat serves a move before the close + the hold (#1822)
     const pub = await (await fetch(`http://127.0.0.1:${w.nodes[0].port}/reveals?round=${toHex(w.rid)}`)).json();
     const theirs = pub.reveals.find((r) => r.entry === toHex(y.eid));
     const wins = theirs && BEATS[theirs.move] === PAPER;
-    // ...so now, 1 s after the close, he hands his stake lock to every seat, and reveals
+    assert.ok(wins, 'precondition: the attacker read the opponent\'s move and beats it');
+    // ...so now, after the close, he hands his stake lock to every seat, and reveals
     const lockAnswers = wins ? await Promise.all(w.nodes.map((d) => fetch(`http://127.0.0.1:${d.port}/lock?entry=${toHex(x.eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(x.fields)) })
       .then(async (r) => `${r.status} ${(await r.text()).slice(0, 60)}`))) : [];
     skipTo(Number(w.c.entryCloseMs) + 4000);

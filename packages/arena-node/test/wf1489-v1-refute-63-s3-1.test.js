@@ -10,7 +10,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { lockRound, lockAndPlay, closeRound, untilSettled } from './lock-round-fixture.js';
-import { standing } from './lock-round-fixture.js';
 import { resultFinality } from '../src/finality.js';
 import { b32 } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
@@ -74,7 +73,7 @@ test('#1916 variant: an honest seat\'s VOID for the lockless winner counts as "a
     let settled = await untilSettled(w, 15000);
     const atOthers = {};
     for (const [n, d] of [['B', seatB], ['C', badSeat]]) {
-      let g; for (const stop = Date.now() + 15000; Date.now() < stop; await new Promise((r) => setTimeout(r, 250))) { g = await standing(d, w); if (g.state === 'ACCEPTED') break; }
+      const g = await untilSettled({ ...w, a: d }, 15000);
       atOthers[n] = { state: g.state, why: g.why && String(g.why).slice(0, 160) };
     }
     if (settled.state !== 'ACCEPTED' && Object.values(atOthers).some((x) => x.state === 'ACCEPTED')) settled = { ...settled, state: 'ACCEPTED', at: atOthers };
