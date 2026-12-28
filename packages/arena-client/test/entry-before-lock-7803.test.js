@@ -92,6 +92,7 @@ const slice = (from, to) => { const a = TEXT.indexOf(from), b = TEXT.indexOf(to,
 // the whole join, from the press; it stops where the run's session takes the entry over
 const JOIN = slice('    async function joinTheRoundIfOneWasNamed() {', '      window.ARENA_CHAIN = named.chain;');
 const EXPIRY_AT = slice('    window.ARENA_ORDER_EXPIRY_AT = ', '\n    };') + '\n    };';
+const SOLD = {};   // what the round's game sells (its manifest): the unlocks are looked up in it
 const store = (o = {}) => { const m = new Map(Object.entries(o)); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
 const POSTS = new Map([['https://seat.example', Promise.resolve()]]), RID = '07'.repeat(32), beat = () => new Promise((go) => setImmediate(go));
 const pressOf = (c) => ({ asked: c.asked ? { ...c.asked, round: RID } : null, hiding: c.hiding ? { ...c.hiding, round: RID } : null, chosen: c.chosen ? { ...c.chosen, round: RID } : null });
@@ -114,7 +115,7 @@ async function join(way, { round = null, claimKey = F.claimKey, kept = null, cho
     ...(pocket ? { ARENA_POCKET: { framedKeys: async () => false, fund: async () => { moved.push('pocket'); return { ok: true, amountMsat: 1n }; }, spent: async () => ({}) } } : {}),
   };
   if (on.core) Object.assign(window, { ARENA_LOAD_CORE: async (hash) => { await during('core'); await beat(); steps.push('loaded ' + hash); }, ARENA_USE_CORE: (hash) => { steps.push('taken ' + hash); return { ok: true }; } });
-  if (on.items) Object.assign(window, { ARENA_ITEMS_MANIFEST_OF: () => ({}), ARENA_ITEMS_FOR_ENTRY: async () => (await during('items')) || [] });
+  if (on.items) Object.assign(window, { ARENA_ITEMS_MANIFEST_OF: () => SOLD, ARENA_ITEMS_FOR_ENTRY: async () => (await during('items')) || [] });
   new Function('window', EXPIRY_AT)(window);
   const C = {
     toHex, fromHex, roundCoreHex: () => 'core', roundPays, roundLocks, namedClaims, joinPress, entryChoice, buildChosenEntry: build, fillEntry, entryFor, hiddenMove: H.hiddenMove, moveCommitment: H.moveCommitment,
@@ -126,7 +127,7 @@ async function join(way, { round = null, claimKey = F.claimKey, kept = null, cho
     fundPlayerWallet: async () => { await C.playerWallet(); moved.push('deposit'); }, notSpendableYet: () => false, takeSeatedList: async () => {}, roundEndMs: () => Date.now() + 60000,
     awaitAttestedClaimKey: async () => { await seats(); return claimKey; }, stakeFor: async () => F.stake, sharesNeededFor: () => 1, postHandout: async (s, n, { out }) => { out.posted = POSTS; await during('handout'); await seats(); return { ok: true, accepted: 7, refused: [] }; }, bindsIdentity: () => true,
     marketForRound: () => null, chooseDonation: () => ({ bps: 0, donationMsat: 0n }), isLateJoinRound: () => false, lockLine: () => '', saveCollect: (s, x) => { collects.push(x); return true; }, askedEntryVerdict: () => ({ ok: true, held: 1, needed: 1 }),
-    lockStake: async (x) => { moved.push('LOCK'); locked.push(x.round); steps.push(`lock after ${Math.round(performance.now() - t0)} ms`); return { ...F.lockOf(x.round), feeGate: {} }; }, lateJoinTick: () => ({ joinTick: 40, atMs: null }), entryUnlocks: (e) => (e.items || []).map((x) => x.itemId), pickRecord: () => ({}), orderPlacedSeats: () => 1,
+    lockStake: async (x) => { moved.push('LOCK'); locked.push(x.round); steps.push(`lock after ${Math.round(performance.now() - t0)} ms`); return { ...F.lockOf(x.round), feeGate: {} }; }, lateJoinTick: () => ({ joinTick: 40, atMs: null }), entryUnlocks: (e, sold) => (sold === SOLD ? (e.items || []).map((x) => x.itemId) : []), pickRecord: () => ({}), orderPlacedSeats: () => 1,
     entryId: () => F.fill(9), submitPick: async (x) => { sent.push(x.entry); handed.push(x.handedOut); if (x.stakeLock.onHeld) { x.stakeLock.onHeld(1); x.stakeLock.onCommitted('09'.repeat(32)); } return { ok: true, entries: [{ status: 201 }], entryId: '09'.repeat(32) }; }, markLockCommitted: () => {}, seatClockAheadMs: () => 0, h2hLockRecheck: async () => null, fetchDonationSet: async () => { await during('seats'); return { ok: false, why: 'none' }; },
   };
   const nothing = () => null, params = {
@@ -302,6 +303,10 @@ test('the page: a run\'s entry carries the player\'s items and the website\'s ke
   const items = [{ itemId: 'ab'.repeat(32) }], got = await join('run', { on: { items: () => items } });
   assert.deepEqual([got.threw, got.refused, got.sent.items, toHex(got.sent.frontendPk)], [null, null, items, toHex(F.frontendPk)]);
   assert.deepEqual(got.window.ARENA_ITEM_UNLOCKS, [items[0].itemId]);
+  // after a reload no item is asked for: the entry kept from before names them
+  const { round, built: b } = await built('run'), was = fillEntry(b, { stakeLock: F.lockOf(round), joinTick: 11, items });
+  const again = await join('run', { kept: keptLock(), session: { ['arena.entry.' + RID]: asKept(was) }, on: { items: () => [] } });
+  assert.deepEqual([again.refused, again.sent.items, again.window.ARENA_ITEM_UNLOCKS], [null, items, [items[0].itemId]]);
 });
 test('the page: an in-page run\'s core is loaded by the round\'s hash before it is taken, also for a run kept over a reload (kanban #5990)', async () => {
   const running = { ...keptLock(), committedTo: '09'.repeat(32), as: { use: 'reuse', resumed: 'running' } };
