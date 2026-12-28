@@ -43,8 +43,24 @@ test('#7601 the first seat trickles, or sends nothing for good, or stops half wa
 });
 /** Four seats read whole and side by side, as before: the same function with providers that know no `from`. */
 const whole = (chains, o) => agreedChain(chains.map((c, i) => Object.assign(async () => c, { tag: 's' + i })), o);
-const staged = (chains, o, asks = []) => agreedChain(chains.map((c, i) => httpProvider(`https://s${i}.example/headers`, { fetcher: async (url) => { const q = new URL(url).searchParams.get('from'); asks.push([i, q]); return new Response(Buffer.concat(c.slice(q === null ? 0 : Number(q))), { headers: q === null ? {} : { 'x-arena-headers-from': q } }); } })), o);
+const providersOf = (chains, asks = []) => chains.map((c, i) => httpProvider(`https://s${i}.example/headers`, { fetcher: async (url) => { const q = new URL(url).searchParams.get('from'); asks.push([i, q]); return new Response(Buffer.concat(c.slice(q === null ? 0 : Number(q))), { headers: q === null ? {} : { 'x-arena-headers-from': q } }); } }));
+const staged = (chains, o, asks) => agreedChain(providersOf(chains, asks), o);
 const said = (r) => ({ ok: r.ok, headers: r.ok ? hex(r.headers) : null, agreed: r.agreed, split: r.split || 0, refused: (r.ok ? r.refused : [r.refused || r.why]).length });
+test('#6017 a fresh read: one seat answers the whole chain, the other three only the headers past it, and they agree', async () => {
+  H.forgetAgreedChains(); const chain = LONG.slice(0, 300), asks = [], r = await staged([chain, chain, chain, chain], { anchor: ANCHOR, keep: 'net-6017a' }, asks);
+  assert.equal(r.ok, true, `${r.why} ${r.refused || ''}`); assert.equal(r.headers.length, 300);
+  assert.equal(asks.filter((x) => x[1] === null).length, 1, `whole answers for one fresh read of four seats: ${JSON.stringify(asks)}`);
+  assert.equal(r.deltaReads, 0);   // counts answers on a chain held before this read
+  const sent = asks.reduce((n, x) => n + Math.max(0, 300 - Number(x[1])), 0); assert.ok(sent <= 300 + 3 * (H.DELTA_BACK_BLOCKS + 1), `${sent} headers`);
+});
+test('#6017 the first seat never answers, or serves a chain without the anchor: one of the others is read whole, and only one', async () => {
+  const chain = LONG.slice(0, 40), never = Object.assign(() => new Promise(() => {}), { tag: 'never.example', delta: true });   // it does not heed the abort either
+  for (const [name, first, o] of [['silent', () => never, { timeoutMs: 150 }], ['no anchor', (p) => p, {}]]) {
+    H.forgetAgreedChains(); const asks = [], [bad, ...good] = providersOf([LONG.slice(1, 41), chain, chain, chain], asks), r = await agreedChain([first(bad), ...good], { anchor: ANCHOR, keep: `net-6017 ${name}`, ...o });
+    assert.equal(r.ok, true, `${name}: ${r.why} ${r.refused || ''}`); assert.deepEqual(hex(r.headers), hex(chain), name); assert.equal(asks.filter((x) => x[0] > 0 && x[1] === null).length, 1, `${name}: ${JSON.stringify(asks)}`);
+  }
+  H.forgetAgreedChains();
+});
 test('#7601 a lying first seat: a shorter chain, another branch, bad work, free headers on top, no anchor: the answer is the one four whole reads give', async () => {
   const honest = LONG.slice(0, 80), badAt = (i) => { const bad = honest.slice(); bad[i] = Uint8Array.from(bad[i]); bad[i][76] ^= 1; return bad; }; const lies = { 'a shorter chain': honest.slice(0, 40), 'a little shorter': honest.slice(0, 75), 'another branch, more work': grow(honest, 30, 70, 90), 'a branch at the tip': grow(honest, 74, 9, 91), 'bad work': badAt(75), 'free headers on top': grow(honest, 80, 15, 92), 'no anchor': mine(80, new Uint8Array(32).fill(9), 5), 'one header': honest.slice(0, 1) };
   for (const [name, lie] of Object.entries(lies)) for (const place of [0, 2]) {
