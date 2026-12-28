@@ -1075,9 +1075,9 @@ Every inflow has to leave one of two marks, or its federation's wallet is never 
   - `waiting`: no open wallet client for `d.federationId` (272-273). Retried; no wallet is ever opened for it.
   - `failed`: the refund threw, or the federation refused (279, 282). Retried.
   - `collected`: `accepted` (280). Added to seen.
-  - `spent`: `stored_before` null in the named federation: spent, or not there yet (kanban #7758). Kept in `arena.zaps.notheld`, asked again at most once an hour, filed after 14 days.
+  - `spent`: `stored_before` null in the named federation: spent, or not there yet (kanban #7758). Settled for the pass only when every other version naming another federation was asked too; one that waits settles nothing. Kept in `arena.zaps.notheld` and asked again after a quarter of its counted age (at least 1 hour, at most 1 day), filed after 14 counted days. A row that every seat listing it dates 30 days back or more goes on `arena.zaps.collected` at its first ask, and is asked again only if a seat lists it as younger. That needs two seats listing it, or an answer from every seat.
 - Persisted: `arena.zaps.collected` (the last 500 seen outpoints, in browser storage, not per phrase), 285. Memory: ARENA_ZAPS_IN.
-- Driver: index.html 6698-6716 (20 s after load, then every 60 s; `clients` = ARENA_WALLETS only, 6701).
+- Driver: index.html 6698-6716 (20 s after load, then every 60 s, no new pass while one runs, a hanging one holds the next for 10 minutes at most (kanban #7758); `clients` = ARENA_WALLETS only, 6701).
 
 ##### SM-MA3 Withdraw (page-lock.js withdrawCollected 2758-2789, withdrawPlayerWallet 2791-2801; lock client lib.rs withdraw 583-640)
 - States: asked -> invoice (pasted, or made by NWC) -> `ln.send` (fedimint persists the send state machine) -> Success | Refunded | Failure.

@@ -324,7 +324,8 @@ export const ZAPS_REFUNDS_PER_PASS = 50;
 export const ZAPS_SEEN_KEPT = 4000;
 // kanban #7758: NOT HELD IS NOT COLLECTED. A seat may list a payout while the federation still has it queued; it was filed as collected at
 // the first ask and the money stayed there. Such an outpoint is kept as outpoint -> [first ms, last asked ms, seats that listed it], asked
-// again at most once an hour and filed after 14 days. `arena.zaps.filed` names what this rule filed: an outpoint only in
+// again after an hour, then more and more seldom (zapWaitMs), and filed after 14 days. One that is old by every seat's listing goes on
+// arena.zaps.collected alone at its first ask, so it is asked again if a seat lists it as young later. `arena.zaps.filed` names what this rule filed: an outpoint only in
 // arena.zaps.collected was filed by an older page (perhaps still open in another tab), and is asked once more while it is young.
 export const ZAPS_NOT_HELD_KEY = 'arena.zaps.notheld';
 export const ZAPS_FILED_KEY = 'arena.zaps.filed';
@@ -342,13 +343,15 @@ function zapsNotHeld(keep) {
   try { o = JSON.parse((keep && keep.getItem(ZAPS_NOT_HELD_KEY)) || '{}'); } catch { o = null; }
   return new Map(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => /^[0-9a-f]{64}:\d+$/.test(k) && Array.isArray(v) && v.length === 3 && v.every(Number.isSafeInteger)));
 }
-// a last ask in the future is a clock that was set back: an hour off either way is due
-const zapDue = (e, now) => Math.abs(now - e[1]) >= ZAPS_HOUR_MS;
+// the wait after an ask: a quarter of the age counted so far, never under an hour or over a day
+const zapWaitMs = (e) => Math.min(ZAPS_DAY_MS, Math.max(ZAPS_HOUR_MS, (e[1] - e[0]) / 4));
+// a last ask in the future is a clock that was set back: the wait off either way is due
+const zapDue = (e, now) => Math.abs(now - e[1]) >= zapWaitMs(e);
 /**
  * A pass's own changes put into the lists as they stand now (no await between read and write), so a tab loses nothing another one wrote.
- * `filed`: outpoints settled; `missed`: outpoint -> seats, not held in this pass.
+ * `filed`: outpoints settled; `missed`: outpoint -> seats, not held in this pass; `old`: not held at the first ask and listed long ago.
  */
-function keepZapLists(keep, filed, missed) {
+function keepZapLists(keep, filed, missed, old) {
   const now = Date.now(), held = zapsNotHeld(keep), known = new Set(zapOutpoints(keep, ZAPS_FILED_KEY)), all = new Set(zapOutpoints(keep, ZAPS_COLLECTED_KEY));
   const file = (o) => { known.add(o); all.add(o); };
   for (const o of filed) file(o);
@@ -361,6 +364,7 @@ function keepZapLists(keep, filed, missed) {
     if (age >= ZAPS_NOT_HELD_FILED_MS) file(o); else held.set(o, [now - age, now, seats]);
   }
   for (const o of held.keys()) if (known.has(o)) held.delete(o);
+  for (const o of old) if (!held.has(o)) all.add(o);   // on the list: another tab saw it listed as young
   // over the limit the rows fewest seats list go first, then the newest: one dropped is only asked as a new row again
   const kept = [...held].sort((a, b) => b[1][2] - a[1][2] || a[1][0] - b[1][0]).slice(0, ZAPS_NOT_HELD_KEPT);
   try { if (keep) keep.setItem(ZAPS_COLLECTED_KEY, JSON.stringify([...all].slice(-ZAPS_SEEN_KEPT))); } catch { /* not kept: asked again, then not held */ }
@@ -371,17 +375,20 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
   if (!curve || typeof curve.pointX !== 'function') throw new Error('a zap is collected with the identity key, and no curve was injected');
   const secret = identitySecretFor(tabSeed({ storage, random }));
   const pk = toHex(refundKeyOf(curve.pointX(secret)));
-  // kanban #7758: what a row is to this pass - 'new' (never asked), 'again' (not held an hour ago or longer, or filed by an older page and
-  // young), 'later' (not held, asked within the hour) or 'filed'
+  // kanban #7758: what a row is to this pass - 'new' (never asked), 'again' (not held and its wait is over, or on the collected list alone
+  // and young), 'later' (not held, its wait not over) or 'filed'
   const startMs = Date.now();
   const filedHere = new Set(zapOutpoints(keep, ZAPS_FILED_KEY)), done = new Set(zapOutpoints(keep, ZAPS_COLLECTED_KEY)), notHeld = zapsNotHeld(keep);
   const listedMs = (d) => { const ms = Number(d.verifiedMs); return Number.isSafeInteger(ms) && ms > 0 ? ms : null; };
+  // outpoint -> the youngest listing of all seats, null when one gives no valid time: one seat's word makes no row old
+  const youngest = new Map();
+  const isOld = (o) => { const ms = youngest.get(o); return Number.isSafeInteger(ms) && startMs - ms >= ZAPS_OLD_ROW_MS; };
   const standing = (d) => {
     if (filedHere.has(d.outpoint)) return 'filed';
     const e = notHeld.get(d.outpoint);
     if (e) return zapDue(e, startMs) ? 'again' : 'later';
     if (!done.has(d.outpoint)) return 'new';
-    return listedMs(d) === null || startMs - listedMs(d) < ZAPS_OLD_ROW_MS ? 'again' : 'filed';
+    return isOld(d.outpoint) ? 'filed' : 'again';
   };
   const filed = new Set(), missed = new Map();
   let cursors = {};
@@ -408,15 +415,22 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
   try { floors = JSON.parse((keep && keep.getItem(ZAPS_FLOOR_KEY)) || '{}') || {}; } catch { floors = {}; }
   if (typeof floors !== 'object' || Array.isArray(floors)) floors = {};
   const floorOf = (s) => { const f = Number(floors[s]); return Number.isSafeInteger(f) && f > 0 ? f : 0; };
+  let answered = 0;
   const rowsOf = await Promise.all(seatList.map(async (s) => {
     try {
       const r = await fetcher(`${s}/donations?key=${pk}&since=${floorOf(s)}`, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
       if (!r.ok) return [];
       // kanban #6739: types checked
-      return peerRows(peerAnswer(await readJsonUpTo(r, DONATIONS_BYTES_MAX))?.donations).filter((d) => /^[0-9a-f]{64}:\d+$/.test(String(d.outpoint))
+      const rows = peerRows(peerAnswer(await readJsonUpTo(r, DONATIONS_BYTES_MAX))?.donations).filter((d) => /^[0-9a-f]{64}:\d+$/.test(String(d.outpoint))
         && /^[0-9a-f]{64}$/i.test(String(d.federationId)) && /^[1-9]\d{0,20}$/.test(String(d.amountMsat)));
+      answered++;
+      return rows;
     } catch { return []; /* another seat answers for it */ }
   }));
+  for (const d of rowsOf.flat()) {
+    const ms = listedMs(d), was = youngest.get(d.outpoint);
+    youngest.set(d.outpoint, ms === null || was === null ? null : Math.max(ms, was || 0));
+  }
   const nextCursors = {};
   rowsOf.forEach((rows, si) => {
     for (const d of rows) note(found, d, si);
@@ -425,7 +439,7 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
     // 20,000 Refund calls.
     // kanban #2428 (refute of #1618): the seats list a key's rows OLDEST FIRST and never delete a player's, so the first 200 rows
     // alone froze every zap after the 200th for good (200 old zaps or referral payouts, or 200 one-msat dust zaps a stranger sent).
-    // Rows already settled (and rows not held whose hour is not over, #7758) no longer use the per-seat budget, and when more than ZAPS_ROWS_PER_SEAT unsettled rows are
+    // Rows already settled (and rows not held whose wait is not over, #7758) no longer use the per-seat budget, and when more than ZAPS_ROWS_PER_SEAT unsettled rows are
     // listed, a per-seat cursor (kept in `keep`) moves the window forward each pass and wraps, so every row is reached in turn.
     const unsettled = rows.filter((d) => { const st = standing(d); return st === 'new' || st === 'again'; });
     let start = 0;
@@ -443,7 +457,8 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
     const s = seatList[si], was = floorOf(s);
     let f = was;
     if (rows.length >= ZAPS_SEAT_LIST_MAX) {
-      // kanban #7758: a row not held stays in sight for the 14 days it is asked again; one listed longer ago does not hold later rows back
+      // kanban #7758: a row not held stays in sight for the 14 days it is asked again; one listed longer ago does not hold later rows back.
+      // This seat's own time, not the youngest: the floor is asked of this seat alone, and another seat's word must not hold it still
       const at = rows.findIndex((d) => (notHeld.has(d.outpoint) && !filedHere.has(d.outpoint)
         ? listedMs(d) === null || startMs - listedMs(d) < ZAPS_NOT_HELD_FILED_MS : standing(d) === 'new')), pickRow = at < 0 ? rows[rows.length - 1] : rows[at];
       const ms = Number(pickRow && pickRow.verifiedMs);
@@ -453,7 +468,7 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
   });
   try { if (keep) keep.setItem(ZAPS_FLOOR_KEY, JSON.stringify(nextFloors)); } catch { /* not kept: asked from the oldest row again */ }
   try { if (keep) keep.setItem(ZAPS_CURSOR_KEY, JSON.stringify(nextCursors)); } catch { /* not kept: the window starts at the oldest row again */ }
-  const collected = [], spent = [], failed = [], waiting = [];
+  const collected = [], spent = [], failed = [], waiting = [], oldRows = new Set();
   const accepted = new Map(); // outpoint -> the version a refund accepted
   let asked = 0;
   // kanban #2133, #2195 (refute of #1618): the ZAPS_REFUNDS_PER_PASS budget is spent fairly, not in the order the seats' answers
@@ -465,37 +480,35 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
   const again = [...open].filter(([o]) => askedBefore(o)).sort((a, b) => (notHeld.get(a[0]) || [0, 0])[1] - (notHeld.get(b[0]) || [0, 0])[1]);
   let budget = ZAPS_REFUNDS_PER_PASS - Math.min(ZAPS_AGAIN_PER_PASS, again.length);
   const order = fairOrder([...open].filter(([o]) => !askedBefore(o)), filedHere);
-  for (const [i, [outpoint, byVersion]] of [...order, ...again].entries()) {
+  for (const [i, [outpoint]] of [...order, ...again].entries()) {
     if (i >= order.length) budget = ZAPS_REFUNDS_PER_PASS;
     // a version in a federation this tab holds no wallet in is looked at first (it waits, asking nothing), so a spent answer elsewhere never files
     // the outpoint ahead of it (kanban #2833)
     const noWallet = (d) => { const c = clients && clients.get ? clients.get(String(d.federationId).toLowerCase()) : null; return !c || typeof c.refund !== 'function' ? 0 : 1; };
-    const versions = [...byVersion.values()].sort((a, b) => noWallet(a.d) - noWallet(b.d) || b.seats.size - a.seats.size).map((v) => v.d);
-    const tried = [], waits = [];
+    // every version the seats list, also one outside its seat's window this pass (kanban #7758)
+    const said = [...found.get(outpoint).values()], versions = said.sort((a, b) => noWallet(a.d) - noWallet(b.d) || b.seats.size - a.seats.size).map((v) => v.d);
+    const tried = [], waits = [], none = new Set();
     let settled = false;
     for (const d of versions) {
-      // A SPENT ANSWER FROM ONE FEDERATION DOES NOT FILE AN OUTPOINT ANOTHER VERSION NAMES IN A FEDERATION NOT YET ASKED (kanban #2833, #1489
-      // r24-client-1): one seat listed a real zap's outpoint under a federation this tab holds a wallet in; the refund there found no contract
-      // ("spent") and the outpoint was filed for good, so the real zap - in a federation the tab had no wallet in yet - was never collected.
-      // While a version in another federation is waiting (no wallet open, or no budget left this pass), a spent answer elsewhere settles nothing.
-      if (waits.some((w) => String(w.federationId).toLowerCase() !== String(d.federationId).toLowerCase())) {
-        const r0 = await collectOne(d);
-        // kanban #4567: settled as the main path does - keepSeen/collecting/keepCollecting were never defined here, so a ReferenceError
-        // after the accepted refund lost the pass (no history row, no referral, arena.zaps.collected not written); the lists are kept below
-        if (r0 === 'collected') { accepted.set(outpoint, d); filed.add(outpoint); settled = true; break; }
-        if (r0 === 'waiting') waits.push(d); else if (r0 && r0.why !== undefined) tried.push(r0);
-        continue;
-      }
+      const fid = String(d.federationId).toLowerCase();
+      if (none.has(fid)) continue;   // nothing at the outpoint there, whatever amount a version names
       const r = await collectOne(d);
-      if (r === 'waiting') { waits.push(d); continue; }
-      if (r === 'skip') continue;
-      if (r && r.why !== undefined) { tried.push(r); continue; }
-      if (r === 'collected') { accepted.set(outpoint, d); filed.add(outpoint); }
-      // kanban #7758: a row an older page filed is asked this once - it cannot tell a collected one - but a leaderboard payout waits its 14 days
-      else if (done.has(outpoint) && !notHeld.has(outpoint) && !versions.some((v) => v.item === 'leaderboard payout')) filed.add(outpoint);
-      else missed.set(outpoint, new Set([...byVersion.values()].flatMap((v) => [...v.seats])).size);
+      if (r === 'collected') { accepted.set(outpoint, d); filed.add(outpoint); settled = true; break; }
+      if (r === 'waiting') waits.push(d);
+      else if (r === 'spent') none.add(fid);
+      else if (r && r.why !== undefined) tried.push(r);
+    }
+    // NOT HELD IN ONE FEDERATION SETTLES NOTHING WHILE A VERSION NAMES ANOTHER ONE NOT YET ASKED (kanban #2833, #1489 r24-client-1, #7758): the
+    // others are asked in the same pass; one that waits (no wallet open, or no budget left) keeps the outpoint as it is.
+    if (!settled && none.size && !waits.length) {
+      const seatsOf = new Set(said.flatMap((v) => [...v.seats])).size;
+      // one ask is enough only when every federation named gave its answer, and the rows are not one seat's word while another seat was silent
+      const sure = !tried.length && (seatsOf > 1 || answered === seatList.length);
+      if (sure && !askedBefore(outpoint) && isOld(outpoint)) oldRows.add(outpoint);
+      // a row an older page filed is asked this once - it cannot tell a collected one - but a leaderboard payout waits its 14 days
+      else if (sure && done.has(outpoint) && !notHeld.has(outpoint) && !said.some((v) => v.d.item === 'leaderboard payout')) filed.add(outpoint);
+      else missed.set(outpoint, seatsOf);
       settled = true;
-      break;
     }
     if (!settled) { failed.push(...tried); if (waits.length) waiting.push(waits[0]); }
   }
@@ -515,7 +528,7 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
     if (said.stored_before === null || said.stored_before === undefined) { spent.push(d); return 'spent'; }
     return { ...d, why: said.error || 'the federation did not accept the collect' };
   }
-  keepZapLists(keep, filed, missed);
+  keepZapLists(keep, filed, missed, oldRows);
   // kanban #1929 (the owner 2026-11-14: only collected payments count): the referral total is the website payouts the federation
   // accepted to this key, in this pass or an earlier one, kept in `keep` (arena.zaps.referral: outpoint -> msat) - never a seat's
   // bare /donations list, which one seat could make up (a row with no contract behind it). A payout waiting for a wallet in its
