@@ -94,11 +94,19 @@ test('#6017 a file that never answers is given up after the read\'s own wait', a
   assert.equal(r.got.ok, true, r.got.why); assert.equal(wholes(r), 1);
 });
 
-test('#6017 the chain left the shipped one below its end: the seats are read whole and their chain is taken', async () => {
+test('#6017 the chain left the shipped one below its end: their chain is read whole from one seat and taken when all four stand on it (kanban #7601)', async () => {
   const now = chain.slice(0, 100).concat(run(120, { previous: blockHashOf(chain[99]), seed: 180 }));
   const r = await load(four(now), { pinned: chain.slice(0, 150), anchor });
   assert.equal(r.got.ok, true, r.got.why);
-  assert.deepEqual(hashes(r.got.headers), hashes(now)); assert.equal(r.got.deltaReads, 0); assert.equal(wholes(r), 4);
+  assert.deepEqual(hashes(r.got.headers), hashes(now)); assert.equal(r.got.deltaReads, 0); assert.equal(wholes(r), 1); assert.equal(r.got.agreed, 4);
+});
+
+test('#7601 one seat that lies alone is never believed, with the shipped chain and without it', async () => {
+  const lie = chain.slice(0, 100).concat(run(130, { previous: blockHashOf(chain[99]), seed: 77 }));   // more work than the honest one, and it leaves the shipped one
+  for (const file of [undefined, () => new Response('no', { status: 404 })]) for (const place of [0, 1, 2, 3]) {
+    const chains = four(chain); chains[place] = lie; const r = await load(chains, { pinned: chain.slice(0, 150), anchor, file }), name = `${file ? 'no file' : 'the file'}, the liar at ${place}`;
+    assert.equal(r.got.ok, true, `${name}: ${r.got.why}`); assert.deepEqual(hashes(r.got.headers), hashes(chain), name); assert.equal(r.got.agreed, 3, name);
+  }
 });
 
 test('#6017 the shipped chain is newer than a seat\'s tip: that seat counts for what it holds, the others carry the tip', async () => {

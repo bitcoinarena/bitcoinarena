@@ -77,9 +77,9 @@ test('the file damaged by one byte, cut short, or the file of another chain unde
   }
 });
 
-test('a reorganisation below the file\'s end: the seats\' own chain is taken, at the price of reading it whole', async () => {
+test('a reorganisation below the file\'s end: the seats\' own chain is taken, at the price of reading it whole from one seat (kanban #7601)', async () => {
   const now = real.slice(0, real.length - 40).concat(run(60, blockHashOf(real[real.length - 41])));
   const r = await fresh(now);
   assert.equal(r.got.ok, true, r.got.why); assert.equal(tipOf(r.got.headers), tipOf(now), 'the file does not decide the tip');
-  assert.equal(r.got.headers.length, now.length); assert.equal(r.got.deltaReads, 0); assert.equal(wholes(r), 4);
+  assert.equal(r.got.headers.length, now.length); assert.equal(r.got.deltaReads, 0); assert.equal(wholes(r), 1); assert.equal(r.got.agreed, 4);
 });
