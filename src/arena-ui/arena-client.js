@@ -18556,38 +18556,6 @@ function itemsSecretFor(seed) {
   throw new Error('no scalar of the group in 256 tries, which should not happen');
 }
 
-// ---- arena-client/src/late-join.js
-
-
-const LATE_JOIN_SESSION_MS = 3000;
-const LATE_JOIN_JOIN_MS = 5000;
-
-const LATE_JOIN_WINDOW_MS = 45000n;
-const isLateJoinRound = (c) => !!c && c.seriesId instanceof Uint8Array
-  && c.entryCloseMs !== undefined && c.startTimeMs !== undefined && BigInt(c.entryCloseMs) - BigInt(c.startTimeMs) === LATE_JOIN_WINDOW_MS;
-
-const lateJoinLastEntryMs = (c) => Number(BigInt(c.startTimeMs) + LATE_JOIN_LAST_ENTRY_MS);
-
-function entryOpenUntilMs(c) {
-  const close = Number(c.entryCloseMs);
-  return isLateJoinRound(c) ? Math.min(close, lateJoinLastEntryMs(c) - LATE_JOIN_JOIN_MS) : close;
-}
-
-const RUN_JOIN_PAST_MS = 15000;
-const runJoinPast = (entry, c, nowMs) => ((entry.attempt !== undefined && entry.attempt !== null) || isLateJoinRound(c))
-  && Number(nowMs) > Number(c.startTimeMs) + Number(msForTicks(BigInt(entry.joinTick || 0)).ms) + RUN_JOIN_PAST_MS;
-
-function lateJoinTick(c, nowMs = Date.now(), leadMs = LATE_JOIN_SESSION_MS) {
-  if (!isLateJoinRound(c)) return { joinTick: 0, atMs: null };
-  const start = BigInt(c.startTimeMs);
-  const gone = BigInt(Math.ceil(nowMs + leadMs)) - start;
-  if (gone <= 0n) return { joinTick: 0, atMs: null };
-  const t = ticksForMs(gone);
-  const j = t.ticks + (t.exact ? 0n : 1n);
-  const m = msForTicks(j);
-  return { joinTick: Number(j), atMs: Number(start + m.ms + (m.exact ? 0n : 1n)) };
-}
-
 // ---- arena-node/src/invite.js
 const CHARSET_invite = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
 const GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
@@ -22421,14 +22389,13 @@ function bindLockEntry(storage, { roundId, playerPubkey, entryId: eid, outpoint 
   return true;
 }
 
-function releaseUntakenEntry(storage, { roundId, playerPubkey, locks, entries = null, round = null, nowMs = Date.now() }) {
+function releaseUntakenEntry(storage, { roundId, playerPubkey, locks, entries = null }) {
   const now = lockRecordOf(storage, { roundId, playerPubkey });
   if (now.state === 'none' || now.state === 'intent' || now.record.committedTo || !now.record.entry) return false;
   if (!locks || !(locks.asked > 0) || locks.answered !== locks.asked) return false;
   if (!entries || String(entries.entryId || '').toLowerCase() !== String(now.record.entry).toLowerCase()
     || !(entries.asked > 0) || entries.answered !== entries.asked || entries.heldBy.length) return false;
-  const bytes = now.record.press && decodeEntryContract(fromHex(now.record.press.entry));
-  if (bytes && toHex(entryId(bytes)) === now.record.entry && !(round && now.record.press.way === 'run' && runJoinPast(bytes, round, nowMs))) return false;
+  if (now.record.press && toHex(entryId(decodeEntryContract(fromHex(now.record.press.entry)))) === now.record.entry) return false;
   const at = now.record.outpoint ? `${String(now.record.outpoint.txid)}:${String(now.record.outpoint.outIdx)}` : null;
   const named = (locks || []).some((l) => String(l.entryId || '').toLowerCase() === String(now.record.entry).toLowerCase()
     || (at && l.outpoint && `${toHex(l.outpoint.txid)}:${String(l.outpoint.outIdx)}` === at));
@@ -22466,10 +22433,12 @@ async function ownEntrySeated({ entryIds, nodes, fetcher = fetch } = {}) {
   return null;
 }
 
-function markLockCommitted(storage, { roundId, playerPubkey, entryId }) {
+function markLockCommitted(storage, { roundId, playerPubkey, entryId, outpoint = null }) {
   const who = { roundId, playerPubkey };
   const now = lockRecordOf(storage, who);
   if (now.state === 'none' || now.state === 'intent') return;
+  const at = now.record.outpoint;
+  if (outpoint && at && (toHex(outpoint.txid) !== at.txid || String(outpoint.outIdx) !== String(at.outIdx))) { console.warn('[arena] #7814 a seat committed an earlier stake lock of this round: the newer one stays as it is'); return; }
   const id = toHex(entryId);
   const named = now.state === 'committed' ? now.record.committedTo : now.record.entry;
   if (named && named !== id) { console.error(`[arena] #1162 the stake lock is ${now.state === 'committed' ? 'committed to' : 'named in'} entry ${String(named).slice(0, 16)}…; a commit to ${id.slice(0, 16)}… is not written`); return; }
@@ -33605,7 +33574,7 @@ function pressToKeep(joinAs, { round, entry }, { untilMs = 0, chosen = null } = 
 
 function pressFromKept(press, round) {
   const whole = decodeEntryContract(fromHex(press.entry)), { way, choice, own, key } = press;
-  const { roundId, sessionPubkey, attempt, items, ...run } = whole, entry = way === 'run' && !press.sent ? run : whole;
+  const { roundId, sessionPubkey, ...run } = whole, entry = way === 'run' && !press.sent ? run : whole;
   const joinAs = { way, choice, ...(own ? { [CHOICE_OF[way]]: { ...own } } : {}), sessionPubkey, commit: whole.commit || null, pick: whole.pick ?? null, keep: { key },
     keyPkcs8: way === 'move' || whole.limitPrice ? key : null, ...(way === 'move' ? { hidden: { move: own.move, salt: press.salt ? fromHex(press.salt) : null } } : {}), ...(whole.limitPrice ? { limitPrice: whole.limitPrice } : {}) };
   return { joinAs, built: { round, entry, stakePoint: whole.stakePoint } };
@@ -33627,11 +33596,11 @@ function pressRefused(storage, roundIdHex, entry, why) {
   return changeKeptPress(storage, roundIdHex, (p, l) => (l.entry === id ? { ...p, key: null, salt: null, over: 'the seats refused your entry: ' + (why || 'no seat said why') } : p));
 }
 function dropOldPresses(storage, nowMs) {
-  for (const id of new Set(storageKeys(storage).map((k) => (/^arena\.lock\.(?:saved|intent)\.([0-9a-f]{64})\./.exec(k) || [])[1]).filter(Boolean)))
-    changeKeptPress(storage, id, (p) => (p.untilMs > 0 && p.untilMs < nowMs ? undefined : p));
+  for (const k of storageKeys(storage).filter((x) => /^arena\.lock\.(?:saved|intent|orphan)\./.test(x))) {
+    try { const r = JSON.parse(storage.getItem(k)); if (r.press && r.press.untilMs > 0 && r.press.untilMs < nowMs) storage.setItem(k, JSON.stringify({ ...r, press: undefined })); } catch { /* as it was */ }
+  }
 }
 
-const runTooLate = (press, round, nowMs) => press.way === 'run' && !!press.sent && runJoinPast(decodeEntryContract(fromHex(press.entry)), round, nowMs);
 function pressPast(press, { nowMs, closeMs }) {
   const end = press && press.own ? Number(press.own.orderExpiryMs) || 0 : 0;
   if (press && press.over) return press.over;
@@ -33654,8 +33623,9 @@ function entryToSend(storage, who, { entry, lock, press }) {
   });
 }
 
-function lockUnsure(storage, who) {
-  return isUnsure(lockRecordOf(storage, who));
+function lockUnsure(storage, who, round) {
+  const now = lockRecordOf(storage, who), { state, record: r } = now;
+  return isUnsure(now) || (state === 'intent' && !(Number(r.v) >= 4) && !r.failed && !r.txid && namedClaims(round));
 }
 const isUnsure = ({ state, record: r }) => state === 'intent' && !!(r.submitting && r.untagged) && !r.failed && !r.txid;
 
@@ -33667,6 +33637,7 @@ function stakeWords(storage, roundIdHex, said = '', { height = 0 } = {}) {
   const all = keptLocks(storage, roundIdHex), lost = all.filter((l) => l.state === 'intent'), sure = all.filter((l) => ['submitted', 'accepted', 'committed'].includes(l.state));
   if (!all.length) return words;
   const open = sure.filter((l) => l.state !== 'committed'), ends = Math.max(...open.map((l) => Number(l.record.fields && l.record.fields.expiration) || 0));
+  const earlier = sure.length && all.length > sure.length ? '. An earlier stake was sent for this round too, and nobody could tell whether it went through. If it did, it comes back to your wallet when its lock expires' : '';
   const stake = !sure.length && !lost.length
     ? 'An earlier stake for this round was sent, and the federation did not show it when this page asked. If it went through after all, it comes back to your wallet when its lock expires'
     : !sure.length
@@ -33674,7 +33645,7 @@ function stakeWords(storage, roundIdHex, said = '', { height = 0 } = {}) {
     : !open.length ? 'Your stake for this round went in with your entry, and no other one was made now'
     : `A stake of yours for this round is locked already, and no other one was made now. If the round does not take it, it comes back to your wallet by itself, at the latest when its lock expires${Number(height) > 0 ? inAbout(ends - Number(height)) : ''}`;
   let once = false;
-  return (words || 'Nothing was locked').replace(NOTHING, (_, before, end) => { if (once) return end; once = true; return (before ? '. ' : '') + stake + end; }).trim();
+  return (words || 'Nothing was locked').replace(NOTHING, (_, before, end) => { if (once) return end; once = true; return (before ? '. ' : '') + stake + earlier + end; }).trim();
 }
 
 // ---- arena-client/src/seated-list.js
@@ -35915,6 +35886,34 @@ function encodeLobbyListing({ roundId, nodePubkey, nowMs, phase, assignedHere, j
 }
 
 const lobbyListingId = (listing) => taggedHash(TAG.lobbyListing, encodeLobbyListing(listing));
+
+// ---- arena-client/src/late-join.js
+
+
+const LATE_JOIN_SESSION_MS = 3000;
+const LATE_JOIN_JOIN_MS = 5000;
+
+const LATE_JOIN_WINDOW_MS = 45000n;
+const isLateJoinRound = (c) => !!c && c.seriesId instanceof Uint8Array
+  && c.entryCloseMs !== undefined && c.startTimeMs !== undefined && BigInt(c.entryCloseMs) - BigInt(c.startTimeMs) === LATE_JOIN_WINDOW_MS;
+
+const lateJoinLastEntryMs = (c) => Number(BigInt(c.startTimeMs) + LATE_JOIN_LAST_ENTRY_MS);
+
+function entryOpenUntilMs(c) {
+  const close = Number(c.entryCloseMs);
+  return isLateJoinRound(c) ? Math.min(close, lateJoinLastEntryMs(c) - LATE_JOIN_JOIN_MS) : close;
+}
+
+function lateJoinTick(c, nowMs = Date.now(), leadMs = LATE_JOIN_SESSION_MS) {
+  if (!isLateJoinRound(c)) return { joinTick: 0, atMs: null };
+  const start = BigInt(c.startTimeMs);
+  const gone = BigInt(Math.ceil(nowMs + leadMs)) - start;
+  if (gone <= 0n) return { joinTick: 0, atMs: null };
+  const t = ticksForMs(gone);
+  const j = t.ticks + (t.exact ? 0n : 1n);
+  const m = msForTicks(j);
+  return { joinTick: Number(j), atMs: Number(start + m.ms + (m.exact ? 0n : 1n)) };
+}
 
 // ---- arena-client/src/lobby-reads.js
 const LIST_WINDOW_MS = 45000;
@@ -42523,7 +42522,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          worldSlot: worldSlot, keyOnFreeSlot: keyOnFreeSlot, slotsAhead: slotsAhead,
          tabSeed: tabSeed, importSeed: importSeed, restoreSeed: restoreSeed, seedOrigin: seedOrigin,
          playerFor: playerFor, entryFor: entryFor, joinPress: joinPress, entryChoice: entryChoice, buildChosenEntry: buildChosenEntry, fillEntry: fillEntry,
-         pressToKeep: pressToKeep, pressFromKept: pressFromKept, openLocks: openLocks, pressBack: pressBack, takePress: takePress, dropOldPresses: dropOldPresses, pressPast: pressPast, pressRefused: pressRefused, runTooLate: runTooLate, entryToSend: entryToSend, lockUnsure: lockUnsure, stakeWords: stakeWords, changeKeptPress: changeKeptPress, keptLocks: keptLocks,
+         pressToKeep: pressToKeep, pressFromKept: pressFromKept, openLocks: openLocks, pressBack: pressBack, takePress: takePress, dropOldPresses: dropOldPresses, pressPast: pressPast, pressRefused: pressRefused, entryToSend: entryToSend, lockUnsure: lockUnsure, stakeWords: stakeWords, changeKeptPress: changeKeptPress, keptLocks: keptLocks,
          chooseDonation: chooseDonation, donationChoice: donationChoice, DONATION_CONFIRM_BPS: DONATION_CONFIRM_BPS,
          DONATION_DEFAULT_BPS: DONATION_DEFAULT_BPS, DONATION_CHOICES_BPS: DONATION_CHOICES_BPS,
          keptDonation: keptDonation, depositDonationMsat: depositDonationMsat,
