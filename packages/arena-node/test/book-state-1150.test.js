@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE ORDER BOOK'S BATCH STATES (kanban #1150, the state machine audit of 2026-11-06, critical). Seven seats of one Up/Down market round,
-// each scenario of the ticket played against them as a leader seat (or a player with one) would:
+// THE ORDER BOOK'S BATCH STATES (kanban #1150, the state machine audit of 2026-11-06, critical), each scenario of the ticket played as a leader seat (or a player
+// with one) would:
 //   A. A LATE LOWER k REORDERS FILLS AFTER "CANCELLED, UNFILLED": X rests, its cancel is certified in batch k3 and every seat says
 //      "cancelled, unfilled"; then a leader posts batch k2 < k3 carrying a sell X buys. Before the fix every seat signed it, its
 //      certificate went in before k3, and X filled after all.
@@ -11,7 +11,8 @@
 //   C. A LATE BET: an order whose locks came after the market closed. Before the fix the honest leader of the batch whose cutoff follows
 //      the close put it in that batch and it filled against the resting orders; and a back-dated batch, posted ten seconds after the
 //      close (the outcome known), was signed by every seat.
-// The facts of all three are printed first (MEASURED), then checked - so the same file run on the old source prints what it did.
+// Each refusal is one seat's own, so A, B and C are asked of one book; A is also played over the doors of seven seats, and
+// there a lock that comes after the close is kept, so that it can come back.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -24,6 +25,7 @@ import { testAttestedGame } from './plugins/sign.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { bookBatchId, cancelId, sellId, YES, NO } from '../../arena-protocol/src/order-book.js';
+import { oneBook, CLOSE } from './one-book-fixture.js';
 import { UP_DOWN_OUTCOMES } from '../../arena-protocol/src/up-down.js';
 import { lockFieldsToJson } from '../../arena-protocol/src/stake-lock.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
@@ -35,10 +37,69 @@ const B = 500;
 const player = (n) => ({ ...LOSER, name: `q${n}`, key: b32(0xa0 + n), worldSecret: b32(0) });
 const cents = (c) => ({ price: BigInt(c) * 1000n });
 
-test('kanban #1150: no batch below one a seat holds is signed, a signed sell is sold once, and nothing locked after the close trades - seven seats', { timeout: 170000 }, async () => {
-  // the close on a batch boundary (alignCloseMs): C1 needs the late locks in before the cutoff after the close, and that was whatever
-  // the close's place in its 500 ms interval left - 84 / 216 ms measured, against seven seats' locks of 374..473 ms on Linux
-  const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000, alignCloseMs: B,
+// ONE SEAT, handed each batch as its leader signed it. `at(k)`: the seat's clock 100 ms after batch k's cutoff, when k is posted to it
+function seat() {
+  const s = oneBook(), at = (k) => { s.clock.ms = s.book.cutoffOf(k) + 100; };
+  const k1 = s.kNow();
+  const A = s.order(YES, 60), other = s.order(NO, 45), X = s.order(YES, 40);
+  s.certify(k1, { orders: [A, other, X] });
+  return { ...s, at, k1, A, X, posted: (k, set) => s.book.accept(s.rid, s.led(k, set).record) };
+}
+
+test('#1150 one seat, control: a batch at its cutoff with an order and a sell this seat holds is signed', () => {
+  const s = seat(), k = s.k1 + 1, sell = s.sell(s.A, { sharesMsat: 1000, cents: 40, nonce: 1 }), late = s.order(YES, 30);
+  assert.equal(s.ask('sell', sell).ok, true);
+  s.at(k);
+  const said = s.posted(k, { orders: [late], sells: [sell] });
+  assert.equal(said.ok, true, said.why);
+});
+
+test('#1150 A, one seat: no batch below a certified one is signed, so an order cancelled unfilled stays unfilled', () => {
+  const s = seat(), k3 = s.k1 + 2, cancel = s.cancel(s.X), sell = s.sell(s.A, { sharesMsat: 4000, cents: 40, nonce: 7 });
+  assert.equal(s.ask('cancel', cancel).ok, true);
+  assert.equal(s.ask('sell', sell).ok, true);
+  s.certify(k3, { cancels: [cancel] });
+  s.at(k3);
+  const lower = s.posted(k3 - 1, { sells: [sell] });
+  assert.equal(lower.ok, false);
+  assert.match(lower.why, new RegExp(`holds batch ${k3} \\(certified\\): it signs no batch below one it holds`));
+  const x = s.book.standing(s.rid, s.X.eid);
+  assert.deepEqual([x.filled, x.cancelled], [false, true]);
+});
+
+test('#1150 B, one seat: a signed sell another batch carried is neither signed nor taken with a certificate', () => {
+  const s = seat(), k4 = s.k1 + 1, sell = s.sell(s.A, { sharesMsat: 5000, cents: 40, nonce: 1 });
+  assert.equal(s.ask('sell', sell).ok, true);
+  s.certify(k4, { sells: [sell] });
+  assert.equal(s.sharesOf(s.A)[NO], 5000n, 'setup: X bought what A sold');
+  const J = s.order(YES, 75);
+  s.at(k4 + 1);
+  assert.match(s.posted(k4 + 1, { orders: [J], sells: [sell] }).why, /a signed sell is sold once|is in batch \d+ at this seat/);
+  const taken = s.book.certify(s.rid, s.certificateOf(s.led(k4 + 1, { orders: [J], sells: [sell] })));
+  assert.equal(taken.ok, false);
+  assert.match(taken.why, new RegExp(`is in batch ${k4} at this seat \\(CERTIFIED\\): it is in one batch only`));
+  assert.equal(s.sharesOf(s.A)[NO], 5000n);
+});
+
+test('#1150 C, one seat: an order locked after a batch\'s cutoff or after the close is in no batch, and no batch is signed past its limit', () => {
+  const s = seat(), last = CLOSE / s.book.intervalMs;   // the batch whose cutoff follows the close
+  s.clock.ms = CLOSE - 100;
+  const inTime = s.order(NO, 45);
+  s.clock.ms = CLOSE + 1;
+  const late = s.order(NO, 45);
+  assert.match(s.posted(last - 1, { orders: [late] }).why, /was tradable here only 1 ms after batch \d+'s cutoff/);
+  s.at(last);
+  assert.deepEqual(s.book.proposal(s.rid, last).orders, [inTime.id], 'its own proposal names the one locked before the close');
+  assert.match(s.posted(last, { orders: [late] }).why, /only after the market closed: it never trades/);
+  s.clock.ms = CLOSE + 10000;
+  for (const lagMs of [null, 60000]) {   // no setting of a seat lifts the bound (ruling 16873, kanban #5844)
+    s.book.lagMs = lagMs;
+    assert.match(s.posted(last - 1, { orders: [inTime] }).why, /a batch is signed no later than \d+ ms after its cutoff/);
+  }
+});
+
+test('#1150 seven seats, over their doors: a leader\'s batch below a certified one gets no signature, every seat holds the same book, and a lock after the close is kept', { timeout: 170000 }, async () => {
+  const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
     serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
   const rid = toHex(w.rid);
@@ -108,78 +169,9 @@ test('kanban #1150: no batch below one a seat holds is signed, a signed sell is 
     for (const d of w.nodes) d.orderBook.lagMs = null;
     facts.A = { k1: b1.k, k2, k3: b3.k, xBefore, lowerBatch: pushedA, xAfter: standingOf(X), xCost: String(pos(X).cost) };
 
-    // B. ONE SIGNED SELL, TWICE
-    const soldBeforeS1 = pos(A).shares[NO];
-    const S1 = signSell(A, 5000n, 70000n, 1n);
-    // ruling #4432 (kanban #4261): a seat hands a fresh sell on to the round's other seats at once - a later seat may hold it already (200)
-    for (const d of w.nodes) assert.ok([200, 201].includes((await fetch(`${base(d)}/sell?round=${rid}`, { method: 'POST', body: JSON.stringify(S1) })).status));
-    const J = await order(5, YES, 75);
-    const b4 = await batch();
-    assert.equal(b4.certified, true);
-    assert.equal(b4.sells, 1);
-    const aSold = () => pos(A).shares[NO];
-    const soldByS1 = aSold() - soldBeforeS1;
-    const J2 = await order(6, YES, 75);
-    const k5 = Math.floor(testNow() / B);
-    while (testNow() < (k5 + 1) * B + 20) await wait(5);
-    const attackB = crafted(k5, { orders: [toHex(J2.eid)], sells: [S1] });
-    const pushedB = await push(attackB.record);
-    // and its certificate, signed by five seats (an old seat's, or five that agree): taken at a seat?
-    const five = w.nodes.slice(0, w.needed).map((d) => ({ seat: toHex(d.round.pubkey), signature: toHex(schnorr.sign(attackB.id, d.round.identity.secret)) }));
-    const holder = w.nodes[w.nodes.length - 1];
-    const certB = await fetch(`${base(holder)}/batch-certificate?round=${rid}`, { method: 'POST', body: JSON.stringify({ record: attackB.record, sigs: five }) })
-      .then(async (r) => `${r.status} ${(await r.text()).trim().replace(/[0-9a-f]{16}/g, '<id>').replace(/batch \d+/g, 'batch K').slice(0, 160)}`);
-    facts.B = { k4: b4.k, k5, signedSharesMsat: S1.sharesMsat, soldByS1: String(soldByS1), repeat: pushedB, certificateAtOneSeat: certB,
-      soldByS1Now: String(aSold() - soldBeforeS1), soldByS1AtHolder: String(holder.orderBook.ledger(w.rid).positions.get(toHex(A.eid)).shares[NO] - soldBeforeS1) };
-
-    // C. A LATE BET. Z's entry is in before the close, its locks only after it
-    const close = Number(w.c.entryCloseMs);
-    const lateEntry = async (n) => {
-      const z = await order(n, NO, 45, { only: [] });
-      const fee = { paymentImage: { kind: 'hash', bytes: sha256(z.entry.feePreimage) }, amountMsat: z.entry.feeMsat, claimPk: z.fields.claimPk, refundPk: z.fields.refundPk, expiration: z.fields.expiration };
-      return { ...z, lock: async () => Promise.all(w.nodes.map(async (d) => {
-        const s = await fetch(`${base(d)}/lock?entry=${toHex(z.eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(z.fields)) });
-        const f = await fetch(`${base(d)}/fee-lock?entry=${toHex(z.eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(fee)) });
-        return `${s.status}/${f.status}`;
-      })) };
-    };
-    // R1 and R2 bid for Up at 0.60 and rest: what a late Down order would fill against
-    const R1 = await order(3, YES, 60);
-    const R2 = await order(4, YES, 60);
-    await batch();
-    const Z = await lateEntry(7);
-    const Z2 = await lateEntry(8);
-    // C1. LOCKED IN THE LAST INTERVAL, AFTER THE CLOSE: the honest leader of the batch whose cutoff follows the close
-    const kLast = Math.floor((close + B) / B) - 1;
-    skipTo(close + 1);
-    const t0 = testNow();
-    const zLocks = [...new Set(await Z.lock())];
-    const lockedInMs = testNow() - t0;
-    // a batch cut off at or before the close, posted still inside its limit D: refused for the order's lock time, not for k's age
-    const inTime = await push(crafted(kLast - 1, { orders: [toHex(Z.eid)] }).record);
-    while (testNow() < (kLast + 1) * B + 20) await wait(5);
-    const last = await leaderOf(kLast).orderBook.lead(w.rid, kLast);
-    const zPos = pos(Z);
-    // (J2, left unbatched by B, rides in this batch: it was locked before the close)
-    facts.C1 = { close, kLast, cutoffAfterCloseMs: (kLast + 1) * B - close, lockedInMs, zLocks, inTime, led: last.empty ? 'empty' : { orders: (last.orderIds || []).length, certified: last.certified, why: last.why },
-      zInBatch: (last.orderIds || []).includes(toHex(Z.eid)), zFilled: !!zPos && zPos.cost > 0n, r1Cost: String(pos(R1).cost), r2Cost: String(pos(R2).cost) };
-    // C2. TEN SECONDS AFTER THE CLOSE, the outcome known: Z2's locks, and a back-dated batch carrying it
-    skipTo(close + 10000);
-    await Z2.lock();
-    const kBack = kLast - 1;
-    const attackC = crafted(kBack, { orders: [toHex(Z2.eid)] });
-    const pushedC = await push(attackC.record);
-    // and no setting of a seat lifts that bound: D is at most one turn of every seat (ruling 16873, kanban #5844)
-    for (const d of w.nodes) d.orderBook.lagMs = 60000;
-    const pushedC2 = (await push(crafted(kBack, { orders: [toHex(Z2.eid)] }).record));
-    for (const d of w.nodes) d.orderBook.lagMs = null;
-    const z2Pos = pos(Z2);
-    facts.C2 = { kBack, backDated: pushedC, lagRaised: pushedC2, z2Filled: !!z2Pos && z2Pos.cost > 0n };
-
     // EVERY SEAT HOLDS THE SAME BOOK
     const books = await Promise.all(w.nodes.map((d) => fetch(`${base(d)}/book?round=${rid}`).then((r) => r.json())));
     facts.booksAgree = books.every((b) => JSON.stringify(b.batches) === JSON.stringify(books[0].batches));
-    facts.batchStates = { k2: w.nodes[0].orderBook.batchState?.(w.rid, k2), k3: w.nodes[0].orderBook.batchState?.(w.rid, b3.k), k5: w.nodes[0].orderBook.batchState?.(w.rid, k5) };
     console.log('  MEASURED #1150:', JSON.stringify(facts, null, 1));
 
     // A: the lower batch is signed by no seat; X stays cancelled, unfilled
@@ -188,27 +180,18 @@ test('kanban #1150: no batch below one a seat holds is signed, a signed sell is 
     // since 2849ca423 (ruling #4432 (d), kanban #4261) a seat may refuse that batch first for its sell, which never reached it - signed by none either way
     assert.match(facts.A.lowerBatch.refused.join(' | '), /it signs no batch below one it holds|never reached this seat in time: it is signed only by seats that took it/);
     assert.equal(facts.A.xAfter, 'unfilled, cancelled', 'X filled after every seat said it was cancelled unfilled');
-    // B: the repeated sell is signed by no seat, its five-seat certificate is not taken, and A sold 5 sat once
-    assert.equal(facts.B.repeat.signed, 0, 'a seat signed a batch carrying a sell another batch carried');
-    assert.match(facts.B.repeat.refused.join(' | '), /a signed sell is sold once|is in batch K at this seat/);
-    assert.match(facts.B.certificateAtOneSeat, /^409 sell <id> is in batch K at this seat \(CERTIFIED\): it is in one batch only/);
-    assert.equal(facts.B.soldByS1, '5000');
-    assert.equal(facts.B.soldByS1Now, '5000', 'one signed sell of 5 sat sold more');
-    assert.equal(facts.B.soldByS1AtHolder, '5000', 'the seat that was shown the certificate sold the sell twice');
-    // C: the late lock is kept (it can come back) but trades in no batch: inside D it is refused for the order's lock time, the back-dated
-    // batch for its age
-    assert.deepEqual(facts.C1.zLocks, ['201/201']);
-    assert.ok(facts.C1.lockedInMs < facts.C1.cutoffAfterCloseMs, `the late locks took ${facts.C1.lockedInMs} ms: the scenario needs them before batch ${kLast}'s cutoff`);
-    assert.equal(facts.C1.inTime.signed, 0, 'a seat signed a batch carrying an order locked after its cutoff');
-    assert.match(facts.C1.inTime.refused.join(' | '), /was tradable here only N ms after batch K's cutoff/);
-    assert.equal(facts.C1.zInBatch, false, 'the honest leader batched an order locked after the close');
-    assert.equal(facts.C1.zFilled, false, 'an order locked after the close filled');
-    assert.equal(facts.C2.backDated.signed, 0, 'a seat signed a back-dated batch ten seconds after the close');
-    assert.match(facts.C2.backDated.refused.join(' | '), /a batch is signed no later than N ms after its cutoff/);
-    assert.equal(facts.C2.lagRaised.signed, 0);
-    assert.match(facts.C2.lagRaised.refused.join(' | '), /a batch is signed no later than N ms after its cutoff/);
-    assert.equal(facts.C2.z2Filled, false);
     assert.equal(facts.booksAgree, true, 'two seats hold the book differently');
-    assert.deepEqual(facts.batchStates, { k2: 'ABSENT', k3: 'CERTIFIED', k5: 'ABSENT' });
+
+    // C, AT THE LOCK DOORS: the entry is in before the close, its locks come ten seconds after it. Every seat keeps them, and the order is in no batch
+    const Z = await order(3, NO, 45, { only: [] });
+    const fee = { paymentImage: { kind: 'hash', bytes: sha256(Z.entry.feePreimage) }, amountMsat: Z.entry.feeMsat, claimPk: Z.fields.claimPk, refundPk: Z.fields.refundPk, expiration: Z.fields.expiration };
+    skipTo(Number(w.c.entryCloseMs) + 10000);
+    const kept = await Promise.all(w.nodes.map(async (d) => {
+      const lock = (door, fields) => fetch(`${base(d)}/${door}?entry=${toHex(Z.eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(fields)) }).then((r) => r.status);
+      return [await lock('lock', Z.fields), await lock('fee-lock', fee)];
+    }));
+    assert.deepEqual(kept, w.nodes.map(() => [201, 201]), 'a seat turned away a lock it has to give back');
+    const last = Math.floor(Number(w.c.entryCloseMs) / B) - 1;
+    assert.equal((await push(crafted(last, { orders: [toHex(Z.eid)] }).record)).signed, 0, 'a seat signed a batch with an order locked after the close');
   } finally { await w.close(); }
 });
