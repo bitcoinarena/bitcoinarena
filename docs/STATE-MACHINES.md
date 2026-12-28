@@ -1075,7 +1075,7 @@ Every inflow has to leave one of two marks, or its federation's wallet is never 
   - `waiting`: no open wallet client for `d.federationId` (272-273). Retried; no wallet is ever opened for it.
   - `failed`: the refund threw, or the federation refused (279, 282). Retried.
   - `collected`: `accepted` (280). Added to seen.
-  - `spent`: `stored_before` null in the named federation (281). Added to seen and final.
+  - `spent`: `stored_before` null in the named federation: spent, or not there yet (kanban #7758). Kept in `arena.zaps.notheld`, asked again at most once an hour, filed after 14 days.
 - Persisted: `arena.zaps.collected` (the last 500 seen outpoints, in browser storage, not per phrase), 285. Memory: ARENA_ZAPS_IN.
 - Driver: index.html 6698-6716 (20 s after load, then every 60 s; `clients` = ARENA_WALLETS only, 6701).
 
