@@ -27,7 +27,7 @@ function gate(rows) {
   const document = { getElementById: (id) => els[id] || null, createElement: () => ({ textContent: '' }) };
   // the page's bundle (window.ArenaConfirm, React) as a record of what it was asked to show
   const asked = [];
-  const window = { ARENA_LOBBY_ROWS: rows, ArenaConfirm: { ask: (host, props) => asked.push(props), clear: () => {} } };
+  const window = { ARENA_STAKE_WORDS: (_, said) => said, ARENA_LOBBY_ROWS: rows, ArenaConfirm: { ask: (host, props) => asked.push(props), clear: () => {} } };
   const fn = pageFunction(PAGE, ['document', 'window', 'ARENACLIENT'], [
     (() => { const h = readFileSync(PAGE, 'utf8'); const a = h.indexOf('    window.ARENA_ASK_IN_REACT = (boxId, props) => {'); return h.slice(a, h.indexOf('\n    };\n', a) + 7); })(),
     (() => { const html = require_(); const a = html.indexOf('    window.ARENA_WARNINGS_GATE = async'); return html.slice(a, html.indexOf('\n    };\n', a) + 7); })()],
@@ -50,7 +50,7 @@ test('the gate: no warning, no dialog; a warning shown and Cancel refuses the en
   g.asked[0].onAnswer(false);
   const r = await p;
   assert.deepEqual([r.ok, r.codes, g.els['arena-warn-confirm'].style.display], [false, ['flat_rank_curve', 'exposure_ignored'], 'none']);
-  assert.match(r.why, /warnings were not accepted: nothing is staked/);
+  assert.match(r.why, /warnings were not accepted\. Nothing is staked/);
   const g2 = gate([{ id, warnings: ['exposure_ignored'] }]);
   const p2 = g2.run({ round: base, roundIdHex: id });
   await new Promise((r2) => setTimeout(r2, 0));

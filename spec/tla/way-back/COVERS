@@ -1,0 +1,14 @@
+sync cc60c91773
+src/arena-ui/index.html     const otherKeptLocks = async (id, search) => {
+src/arena-ui/index.html       const nameIt = async (entry) =>
+src/arena-ui/index.html       const seatsSaid = (sent) => {
+src/arena-ui/index.html           const namedIn = async (eid, bytes) => {
+packages/arena-client/src/kept-press.js export function openLocks(storage, roundIdHex) {
+packages/arena-client/src/kept-press.js export function takePress(
+packages/arena-client/src/kept-press.js export function entryToSend(
+packages/arena-client/src/page-lock.js export function keptLocks(storage, roundIdHex) {
+packages/arena-client/src/page-lock.js export function onLockRecord(
+packages/arena-client/src/page-lock.js async function keptLockStake(ask) {
+packages/arena-client/src/page-lock.js export function bindLockEntry(
+packages/arena-client/src/page-lock.js export async function reconcileKeptLock(
+packages/arena-client/src/page-lock.js export function releaseUntakenEntry(

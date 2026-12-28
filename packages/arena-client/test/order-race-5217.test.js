@@ -13,7 +13,7 @@ const R = 'cd'.repeat(32), sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 function lobby() {
   const a = PAGE.indexOf('    // THE 90 S RUN FROM THE JOIN'), b = PAGE.indexOf('    function openMoney(', a), store = new Map(), w = { n: 0 };
   assert.ok(a > 0 && b > a);
-  Object.assign(w, { window: w, console: { log() {}, warn() {}, error() {} }, sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) }, Date, Promise, setTimeout, clearTimeout, setInterval, clearInterval, Object, JSON, String, Number, Array, Math,
+  Object.assign(w, { window: w, ARENA_STAKE_WORDS: (_, said) => said, console: { log() {}, warn() {}, error() {} }, sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) }, Date, Promise, setTimeout, clearTimeout, setInterval, clearInterval, Object, JSON, String, Number, Array, Math,
     ARENACLIENT: { confirmOrderMost: () => 51 }, confirmLobbyFor: async () => {}, openMoney: async () => ({ ok: true }), ARENA_LOBBY_ROWS: [{ id: R, joinable: true }] });
   // entered at once, sent on to the slower seats for `slowMs`; a join of the round already going starts nothing (the lobby's "already-joining")
   w.slowMs = 400; w.ARENA_LOBBY_ACT = { join(round) {
@@ -37,7 +37,7 @@ test('#5217 the first order is never held back by the join of the tile\'s own ta
 });
 test('#3075 #3709 an order for a round its seats have not got ready is refused in the player\'s words, and the game gets them', async () => {
   const x = PAGE.indexOf('const notJoinableWhy = (id) => {'), y = PAGE.indexOf('\n      };', x) + 9, now = Date.now();
-  const why = (window) => new Function('window', 'ORDER_CUTOFF_MS', `${PAGE.slice(x, y)} return notJoinableWhy('${R}');`)(window, 5000), row = (o) => ({ ARENA_LOBBY_ROWS: [{ id: R, entryCloseMs: now + 600000, ...o }] });
+  const why = (window) => new Function('window', 'ORDER_CUTOFF_MS', `${PAGE.slice(x, y)} return notJoinableWhy('${R}');`)({ ARENA_STAKE_WORDS: (_, said) => said, ...window }, 5000), row = (o) => ({ ARENA_LOBBY_ROWS: [{ id: R, entryCloseMs: now + 600000, ...o }] });
   const said = [why({}), why({ ARENA_LOBBY_UNOFFERED: [{ id: R, why: 'seating' }] }), why(row({ entryCloseMs: now + 1000 })), why(row({ seating: { state: 'waiting' } })), why(row({ seating: { state: 'named' } }))];
   for (const s of said) assert.match(s, /tap again/, s); assert.match(said[4], /nothing was paid/);
   const w = lobby(); w.refuse = said[3]; const got = await w.order(); assert.equal(got.ok, false); assert.equal(got.why, said[3]);

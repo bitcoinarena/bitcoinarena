@@ -709,7 +709,19 @@ Persisted: localStorage `arena.lock.saved.<round>.<pk16>` (the record), `arena.l
 | submitted/accepted | markLockCommitted | entry matches | committed (final) |
 | refused | new PLAY | - | overwritten by the new lock |
 
-Invariants: only accepted/committed records are reused (submitted is checked first); `entry` written once; lockRecordOf reads the saved record first, so an intent under it is invisible. Nothing outside keptLockStake and the tests reads `arena.lock.intent` / `arena.lock.orphan`.
+Invariants: only accepted/committed records are reused (submitted is checked first); `entry` written once; lockRecordOf reads the saved record first, so an intent under it is invisible. Outside keptLockStake, `arena.lock.intent` is read by `keptLocks` alone.
+
+The press kept with the lock (kanban #7814, `packages/arena-client/src/kept-press.js`, model `spec/tla/way-back`): the intent is v4 and holds `press` (the way in, the choice, the entry's bytes, the session key, a hidden move's salt); the record takes it over. `submitting` and, for an Arena lock, `untagged` are written before the lock client is asked: an untagged submission with no transaction id cannot be found again, so no second lock is made over it.
+
+| the round's own address opened again, the lock is | press | what the page does |
+|---|---|---|
+| submitted, accepted | kept | goes on with it: the same lock, the entry of that press; its bytes are written into the record (`entryToSend`) before the first post, and from then on only they are sent |
+| submitted, accepted | its order or the entry close is past, or every seat refused the entry (`over`) | sends nothing; tells why, and when the stake comes back |
+| submitted, accepted | none (an older page's lock) | a run goes on; for the other ways the player is told and can choose again on the same lock |
+| intent, `submitting`, `untagged` | - | makes no stake, tells that nobody can tell yet |
+| no lock | - | locks nothing; only a press does |
+
+`press.key` and `press.salt` leave the record when a seat has committed the lock, when every seat refused the entry, or one hour after the round's end (`dropOldPresses`). When a join has ended, the round's other kept locks are gone on with, each once a page (`otherKeptLocks`). `stakeWords` alone decides whether "nothing was locked" may be said.
 
 #### SM-L2 Collect record (kanban #1163 fix)
 `saveCollect` 2519, `markCollectDone` 2650 gated by `collectState` 2634, `tidyStorage` 354. Persisted: `arena.collect.<round>.<seed16>[.oN]` `{done}`, notes `arena.payout.*` / `arena.stakeback.*`, `arena.tabempty.<round>` (index.html 4388).

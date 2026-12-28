@@ -67,6 +67,7 @@ walk(SRC + 'log-scrub.js');
 // run must not depend on how the page was told which round to publish to.
 walk(SRC + 'join.js');
 walk(SRC + 'entry-before-lock.js');   // kanban #7803: the join's entry, settled before any sats move
+walk(SRC + 'kept-press.js');   // kanban #7814: and kept with its lock, for the page that comes back
 // AND THE COMMITTEE THE CLIENT BUILDS ITSELF (spec 5A.6): what a paid join deals the stake to
 walk(SRC + 'committee.js');
 walk(SRC + 'seated-list.js');   // and the round's seat list, held to that committee before a lock (kanban #6990)
@@ -264,7 +265,7 @@ out += '         fetchRound: fetchRound, bondProvider: bondProvider, advertInTra
 out += '         fetchRandomness: fetchRandomness, worldSeedFor: worldSeedFor,\n';
 out += '         seedWordForEntry: seedWordForEntry, worldSeedWord: worldSeedWord, worldIsShared: worldIsShared, sharedWorldOf: sharedWorldOf,\n';
 out += '         worldSlot: worldSlot, keyOnFreeSlot: keyOnFreeSlot, slotsAhead: slotsAhead,\n';
-out += '         tabSeed: tabSeed, importSeed: importSeed, restoreSeed: restoreSeed, seedOrigin: seedOrigin,\n'; out += '         playerFor: playerFor, entryFor: entryFor, joinPress: joinPress, entryChoice: entryChoice, buildChosenEntry: buildChosenEntry, fillEntry: fillEntry,\n';
+out += '         tabSeed: tabSeed, importSeed: importSeed, restoreSeed: restoreSeed, seedOrigin: seedOrigin,\n'; out += '         playerFor: playerFor, entryFor: entryFor, joinPress: joinPress, entryChoice: entryChoice, buildChosenEntry: buildChosenEntry, fillEntry: fillEntry,\n'; out += '         pressToKeep: pressToKeep, pressFromKept: pressFromKept, openLocks: openLocks, pressBack: pressBack, takePress: takePress, dropOldPresses: dropOldPresses, pressPast: pressPast, entryToSend: entryToSend, lockUnsure: lockUnsure, stakeWords: stakeWords, changeKeptPress: changeKeptPress, keptLocks: keptLocks,\n';
 out += '         chooseDonation: chooseDonation, donationChoice: donationChoice, DONATION_CONFIRM_BPS: DONATION_CONFIRM_BPS,\n';
 out += '         DONATION_DEFAULT_BPS: DONATION_DEFAULT_BPS, DONATION_CHOICES_BPS: DONATION_CHOICES_BPS,\n';
 out += '         keptDonation: keptDonation, depositDonationMsat: depositDonationMsat,\n';

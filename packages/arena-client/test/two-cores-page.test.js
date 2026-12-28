@@ -80,7 +80,7 @@ async function nameRound(w, round, { chosen = null, not = false } = {}) {
   assert.doesNotMatch(block, /\b(entryFor|openRound|Client\.at|lockStake|stakeFor)\b/, 'something of the round is made before its core is taken');
   if (not) { const was = block; block = block.replace(/(console\.error\('\[arena\] join refused: '[^\n]*\n\s*)return;/, '$1'); assert.notEqual(block, was); }
   Object.assign(w, { ARENA_GAME_CHOSEN: chosen, ARENA_JOIN: { state: 'joining' }, ARENA_JOIN_REFUSED: null });
-  const join = new Function('window', 'ARENACLIENT', 'named', 'press', 'console', `return (async () => { const thisJoin = window.ARENA_JOIN, givenUp = () => false; ${block}\nreturn 'went on'; })();`);
+  const join = new Function('window', 'ARENACLIENT', 'named', 'press', 'console', `return (async () => { const thisJoin = window.ARENA_JOIN, givenUp = () => false, beside = null; ${block}\nreturn 'went on'; })();`);
   return { went: await join(w, { roundCoreHex: (r) => r.core }, { round, roundIdHex: '11'.repeat(32) }, {}, { log() {}, error() {} }), refused: w.ARENA_JOIN_REFUSED, join: w.ARENA_JOIN };
 }
 
@@ -97,7 +97,7 @@ test('the join takes the round\'s core before anything of the round is made, and
 // (core-gate.test.js), and no lock is made before it
 test('a hosted round takes no core here; its stake is dealt by stakeFor, which refuses an unlisted core, before any lock is made', async () => {
   const w = await page(), r = await nameRound(w, { protocolVersion: 42, core: 'ab'.repeat(32) }); assert.equal(r.went, 'went on'); assert.equal(r.refused, null);
-  const join = html.slice(html.indexOf('async function joinTheRoundIfOneWasNamed()')), dealt = join.search(/dealtAhead \|\| await ARENACLIENT\.stakeFor\(/), lock = join.search(/ARENACLIENT\.lockStake\(/);
+  const join = html.slice(html.indexOf('async function joinNamedRound(')), dealt = join.search(/dealtAhead \|\| await ARENACLIENT\.stakeFor\(/), lock = join.search(/ARENACLIENT\.lockStake\(/);
   assert.ok(dealt > 0 && lock > dealt, 'the stake is locked before it is dealt'); assert.equal(html.split('ARENACLIENT.lockStake(').length, 2, 'another place locks a stake');
   assert.equal((html.match(/ARENACLIENT\.stakeFor\(/g) || []).length, 2, 'the join and the stake dealt ahead');
   const lib = readFileSync(new URL('../src/join.js', import.meta.url), 'utf8'), at = lib.indexOf('export async function stakeFor(');

@@ -4,6 +4,7 @@ import './held-games-3967.js';   // kanban #3967: the page has read its games (s
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as PL from '../src/page-lock.js';
+import { stakeWords } from '../src/kept-press.js';
 import { stakeFor } from '../src/join.js';
 import { pageCurve } from '../src/page-curve.js';
 import { TRUCK_V3_CONFIG_HASH } from '../../nextblock/plugin/nextblock.js';
@@ -130,4 +131,14 @@ test('audit client r4-2-1: one seat that never answers POST /refused-lock keeps 
   clearTimeout(timer);
   assert.notEqual(look, 'HUNG', `lookOwed never returned within ${BOUND_MS / 1000} s: the stake (expired, refundable by the player's key) is never owed back while one seat holds POST /refused-lock open`);
   assert.equal(look.stake.state, 'owed');
+});
+
+test('#7814 a stake whose page closed before its entry comes back by itself once its lock has expired, and until then the player reads that it is locked', async () => {
+  const fed = new Map(), storage = browser(), b = lockClient(fed, { first: 2 }), nodes = NODES.slice(0, 1), lock = await pageLocks(storage, b.LockClient, await dealt()); await lock.accepted;
+  PL.saveCollect(storage, { roundIdHex: toHex(rid), round, invite: INVITE, nodes, seed, stakeLock: lock });
+  const client = new b.LockClient(), ask = { round, roundId: rid, seed, curve: pageCurve, nodes, fetcher: seats, storage, client }, words = () => stakeWords(storage, toHex(rid), 'Nothing was locked');
+  assert.equal((await PL.lookOwed(ask)).stake.state, 'waiting'); assert.match(words(), /locked already.*comes back to your wallet by itself/);
+  for (const [t] of fed) fed.set(t, 'expired');
+  const got = await PL.collectIntoPlayerWallet({ look: await PL.lookOwed(ask), ...ask, invite: INVITE, LockClient: b.LockClient });
+  assert.deepEqual([got.collected, got.got.refund.ok], [true, true]);
 });

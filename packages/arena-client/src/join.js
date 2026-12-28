@@ -1618,7 +1618,7 @@ export function playerFor(round, { seed, curve, order = 0 } = {}) {
  * hands over and its amount the entry's own fee - or none. A fee lock that is not
  * that is refused here, so the page never names one a signer node would refuse.
  */
-function feeLockOf(stakeLock, round) {
+function feeLockOf(stakeLock, want) {
   const f = stakeLock && stakeLock.feeLock;
   if (!f) return null;
   if (!(f.preimage instanceof Uint8Array) || f.preimage.length !== 32 || f.preimage.every((b) => b === 0))
@@ -1626,7 +1626,6 @@ function feeLockOf(stakeLock, round) {
   if (!f.fields || !f.fields.paymentImage || f.fields.paymentImage.kind !== 'hash'
     || toHex(f.fields.paymentImage.bytes) !== toHex(sha256(f.preimage)))
     throw new Error('that fee lock is not locked to H(F) of the F it hands over');
-  const want = entryFeeMsat(stakeOf(round), feeBpsForRound(round));
   if (f.fields.amountMsat !== want) throw new Error(`that fee lock holds ${f.fields.amountMsat} msat and the entry's fee is ${want}`);
   return f;
 }
@@ -1794,7 +1793,7 @@ export function fillEntry({ round, entry, stakePoint }, { stakeLock = null, join
   if (stakeLock && stakePoint && !(stakeLock.fields && stakeLock.fields.paymentImage
     && toHex(stakeLock.fields.paymentImage.bytes) === toHex(stakePoint)))
     throw new Error('that lock is not to this stake\'s point, so it is not this entry\'s lock');
-  const feeLock = feeLockOf(stakeLock, round), at = (o) => ({ txid: o.txid, outIdx: BigInt(o.outIdx) });
+  const feeLock = feeLockOf(stakeLock, entry.feeMsat), at = (o) => ({ txid: o.txid, outIdx: BigInt(o.outIdx) });
   const donations = (stakeLock && Array.isArray(stakeLock.donations) && stakeLock.donations) || [], reserve = donations.find((d) => d.reserve), given = donations.filter((d) => !d.reserve);
   return {
     ...entry,

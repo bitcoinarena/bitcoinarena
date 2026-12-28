@@ -2259,7 +2259,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
   if (!stake || namesNothing(stake.stakePoint)) throw new Error('a lock is to the stake\'s point, and this stake names none');
   // A PROTOCOL-27 ROUND LOCKS TO AN ARENA LOCK (kanban #1044 B1, ruling #1131 2): its claim names the round's settlement seats' own node keys,
   // so there is no per-round claim key and no step-0 attestation to wait for
-  if (namedClaims(round)) return lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat, donationRecipients, onStep, seating, onSubmitted });
+  if (namedClaims(round)) return lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat, donationRecipients, onStep, seating, onSubmitted, onSubmitting });
   if (!claimKey || !claimKey.ok || namesNothing(claimKey.claimPk))
     throw new Error('no claim key has its seats\' attestation: a client must refuse to lock to a key without it (23.1 step 0)');
   if (!(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32)
@@ -2457,7 +2457,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
  * the lock's JSON (lockFieldsToJson, `arena: true`).
  */
 export async function lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat = 0n,
-  donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {} } = {}) {
+  donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {}, onSubmitting = () => {} } = {}) {
   if (!(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32)
     throw new Error('a lock refunds to the player\'s key, and that is 32 bytes');
   if (!(roundId instanceof Uint8Array) || roundId.length !== 32) throw new Error('an Arena lock names its round, and this one names none');
@@ -2494,6 +2494,7 @@ export async function lockArenaStake({ round, roundId, invite, seed, stake, play
   }
   const asJson = (f) => { const j = arenaLockFieldsToJson({ ...f, expiration: 0, fallbackAfter: 0 }); delete j.expiration; delete j.fallbackAfter; j.stallBlocks = stallBlocks; return JSON.stringify(j); };
   onStep(`locking the stake${feeGate.pays ? ', the node fee' : ''}${donationShares.length ? ' and the donation' : ''} to the round's ${seatKeys.length} settlement seats, ${threshold} named signers (submitted, accepted behind)`);
+  onSubmitting({ untagged: true });   // kanban #7814: as a stock lock's (#2459); this call takes no tag, so a page closed from here on cannot find its submission again
   const submitted = JSON.parse(await client.arenaLockSubmit(asJson(stakeFields), feeFields ? asJson(feeFields) : '', delta,
     JSON.stringify(donationShares.map((d) => ({ pk: toHex(d.recipientPk), msat: String(d.amountMsat), image: toHex(playerPubkey) })))));
   onSubmitted(submitted);
@@ -2663,7 +2664,7 @@ function ledgerAppend(storage, federationId, row, id = null) {
     return true;
   } catch { return false; /* a tab that cannot write keeps no history; the money is not touched */ }
 }
-const storageKeys = (storage) => {
+export const storageKeys = (storage) => {
   const out = [];
   try { for (let i = 0; i < storage.length; i++) { const k = storage.key(i); if (k) out.push(k); } } catch { /* none */ }
   return out;
@@ -2853,6 +2854,43 @@ export function lockRecordOf(storage, { roundId, playerPubkey }) {
   if (intent) return { state: 'intent', record: intent, key: lockIntentKey(roundId, playerPubkey) };
   return { state: 'none', record: null, key: null };
 }
+/**
+ * EVERY LOCK THIS BROWSER KEEPS FOR A ROUND, whatever its order number (kanban #7814): each { player16, state, record }. Not one given back or booked back as refused, and
+ * not an intent that failed or was never handed to the lock client. An intent of an older page does not say whether it was handed on, so it counts.
+ */
+export function keptLocks(storage, roundIdHex) {
+  const round = String(roundIdHex).toLowerCase(), keys = storageKeys(storage), out = [];
+  for (const k of keys) {
+    const m = /^arena\.lock\.(saved|intent)\.([0-9a-f]{64})\.([0-9a-f]{16})$/.exec(k);
+    if (!m || m[2] !== round) continue;
+    const record = readJson(storage, k), intent = m[1] === 'intent';
+    if (!record || (intent && (record.failed || (Number(record.v) >= 4 && !record.submitting && !record.txid)))) continue;
+    const tx = String((record.outpoint && record.outpoint.txid) || record.txid || '').toLowerCase();
+    // given back: noted under the refund key, which is 02 and the player's (noteKeyOf)
+    if (keys.some((x) => x.startsWith(`${STAKE_NOTE}${round}.02${m[3].slice(0, 14)}`)) || (tx && keys.some((x) => x.endsWith(`.refused-${tx}`)))) continue;
+    out.push({ player16: m[3], state: intent ? 'intent' : lockStateOf(record), record });
+  }
+  return out;
+}
+/** One step on a lock's record that no other tab is in. It waits its turn: a tab that is locking for this player has the same name (keptLockStake). */
+export function onLockRecord({ roundId, playerPubkey }, step) {
+  const locks = typeof navigator !== 'undefined' && navigator ? navigator.locks : null;
+  return locks && typeof locks.request === 'function' ? locks.request(lockName({ roundId, playerPubkey }), async () => step()) : Promise.resolve().then(step);
+}
+const lockName = ({ roundId, playerPubkey }) => `arena.lock.${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`;
+/** The press of a lock's record, written again by `change` (null: taken away, with its key and salt). Answers whether a record had one. */
+export function changeKeptPress(storage, roundIdHex, change) {
+  let any = false;
+  for (const { player16, record, state } of keptLocks(storage, roundIdHex)) {
+    if (!record.press) continue;
+    const press = change(record.press, { player16, state });
+    if (press === record.press) continue;
+    any = true;
+    try { storage.setItem(`arena.lock.${state === 'intent' ? 'intent' : 'saved'}.${roundIdHex}.${player16}`, JSON.stringify({ ...record, press })); } catch { /* as it was */ }
+  }
+  return any;
+}
+
 // the state written: compare-and-set on what is kept now, never on what a caller read earlier
 function stepLockRecord(storage, who, to, patch = {}, { expect = null } = {}) {
   const now = lockRecordOf(storage, who);
@@ -2893,7 +2931,7 @@ async function keptLockStake(ask) {
   if (!storage || !(roundId instanceof Uint8Array) || !(playerPubkey instanceof Uint8Array)) return lockStakeNow(ask);
   const who = { roundId, playerPubkey };
   const tag = `${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`;
-  return exclusively(`arena.lock.${tag}`, async () => {
+  return exclusively(lockName(who), async () => {
     const now = lockRecordOf(storage, who);
     if (['submitted', 'accepted', 'committed'].includes(now.state))
       throw new Error(`no second lock is made for this round: this player's stake lock for it is already ${now.state}`);
@@ -2913,9 +2951,8 @@ async function keptLockStake(ask) {
       // asked for the submission tagged with this intent (lockSubmittedFor); found, its transaction is named in the orphan copy; not there,
       // nothing was handed on. A wallet that cannot say (an older lock client, an intent written before the tag) refuses this PLAY by name -
       // never a second stake over a first one nobody can find.
-      if (!r.failed && !r.txid && (r.submitting || !(Number(r.v) >= 3))) {
-        const wallet = await playerWallet({ round: ask.round, invite: ask.invite, seed: ask.seed, LockClient: ask.LockClient, storage, onStep: ask.onStep || (() => {}) });
-        const found = await lockSubmittedBy(wallet, r.submitTag);
+      if (!r.failed && !r.txid && (r.submitting || !(Number(r.v) >= 4))) {
+        const found = r.untagged ? undefined : await lockSubmittedBy(await playerWallet({ round: ask.round, invite: ask.invite, seed: ask.seed, LockClient: ask.LockClient, storage, onStep: ask.onStep || (() => {}) }), r.submitTag);
         if (found === undefined)
           throw new Error('an earlier stake lock for this round was handed to the guardians from a tab that closed before it answered, and this wallet cannot find it: no second lock is made');
         if (found) {
@@ -2945,15 +2982,15 @@ async function keptLockStake(ask) {
     // fits where it was; refused here, nothing is spent
     const atMs = Date.now();
     const submitTag = `arena.lock.${tag}.${atMs}`;
-    putRoomy(storage, iKey, JSON.stringify({ v: 3, state: 'intent', atMs, submitTag, preimage: toHex(stake.preimage), body: toHex(stake.body || new Uint8Array(0)),
+    putRoomy(storage, iKey, JSON.stringify({ v: 4, state: 'intent', atMs, submitTag, press: ask.press || null, preimage: toHex(stake.preimage), body: toHex(stake.body || new Uint8Array(0)),
       amountMsat: String(lockAmountMsat(ask.round, ask.donationMsat || 0n)), refundPk: toHex(refundKeyOf(playerPubkey)), txid: null, room: '-'.repeat(LOCK_RECORD_ROOM) }));
     let made;
     try {
-      made = await lockStakeNow({ ...ask, submitTag, onSubmitting: () => {
+      made = await lockStakeNow({ ...ask, submitTag, onSubmitting: (how = {}) => {
         // handed on from here (kanban #2459): written into the intent's own room; a browser that cannot write it submits nothing
         const r = readJson(storage, iKey);
         if (!r) throw new Error('the stake lock\'s intent is gone from this browser: nothing is submitted');
-        storage.setItem(iKey, JSON.stringify({ ...r, room: '-'.repeat(LOCK_RECORD_ROOM - 50), submitting: true }));
+        storage.setItem(iKey, JSON.stringify({ ...r, room: '-'.repeat(LOCK_RECORD_ROOM - 50), ...how, submitting: true }));
       }, onSubmitted: (sub) => {
         // the transaction's id the moment it is answered, before anything else can happen to the tab (written into the intent's own room)
         // and its stake and fee outputs with the claim key (kanban #2460): an intent left by a closed tab is refunded from these after its expiry
@@ -2985,7 +3022,7 @@ async function keptLockStake(ask) {
     const intentNow = storage.getItem(iKey);
     storage.removeItem(iKey);
     try {
-      saveLock(storage, { ...who, stake, lock: made, federationId, state: made.accepted ? 'submitted' : 'accepted' });
+      saveLock(storage, { ...who, stake, lock: made, federationId, press: ask.press || null, state: made.accepted ? 'submitted' : 'accepted' });
     } catch (e) {
       kept = false;
       try { if (intentNow) storage.setItem(iKey, intentNow); } catch { /* nothing left to write it to */ }
@@ -3039,7 +3076,7 @@ export function recordRefusedLock(storage, federationId, { roundId, playerPubkey
 
 const lockSubmissionOf = (s) => { const o = { ...s }; delete o.timing; return o; };   // the lock client's timings are not kept
 
-export function saveLock(storage, { roundId, playerPubkey, stake, lock, federationId = null, state = 'accepted' }) {
+export function saveLock(storage, { roundId, playerPubkey, stake, lock, federationId = null, state = 'accepted', press = null }) {
   const lockMsat = BigInt(lock.fields && lock.fields.amountMsat ? lock.fields.amountMsat : 0n)
     + BigInt(lock.feeLock && lock.feeLock.fields && lock.feeLock.fields.amountMsat ? lock.feeLock.fields.amountMsat : 0n);
   const was = lockRecordOf(storage, { roundId, playerPubkey }).state;
@@ -3052,7 +3089,7 @@ export function saveLock(storage, { roundId, playerPubkey, stake, lock, federati
     ...(fed ? { federationId: fed } : {}),
     preimage: toHex(stake.preimage), body: toHex(stake.body),
     outpoint: { txid: toHex(lock.outpoint.txid), outIdx: String(lock.outpoint.outIdx) },
-    fields: lockFieldsToJson(lock.fields), committedTo: null, entry: null,
+    fields: lockFieldsToJson(lock.fields), committedTo: null, entry: null, ...(press ? { press } : {}),   // kanban #7814
     // AND ITS FEE LOCK, when one was minted (Pick b): the same reload keeps it.
     feeLock: lock.feeLock ? { preimage: toHex(lock.feeLock.preimage),
       outpoint: { txid: toHex(lock.feeLock.outpoint.txid), outIdx: String(lock.feeLock.outpoint.outIdx) },
@@ -3199,16 +3236,19 @@ export function keptLockUse(kept, { entry = null, beforeStart = false, beforeClo
 /**
  * THE ENTRY A KEPT LOCK IS NAMED IN, WRITTEN BEFORE THAT ENTRY GOES OUT (kanban #1162): once - the same entry again is fine, another one
  * throws, and the entry is then not sent with it. Nothing kept (a tab that could not keep its lock): nothing to check, false.
+ * ONLY ON ITS OWN LOCK (kanban #7814): `outpoint` is the lock the entry was made for; after a refusal the record may hold a newer one. `press`: kept with it, the entry's bytes in it.
  */
-export function bindLockEntry(storage, { roundId, playerPubkey, entryId: eid }) {
+export function bindLockEntry(storage, { roundId, playerPubkey, entryId: eid, outpoint = null, press = null }) {
   const now = lockRecordOf(storage, { roundId, playerPubkey });
   if (now.state === 'none' || now.state === 'intent') return false;
   const id = toHex(eid);
   const named = now.record.entry || now.record.committedTo || null;
   if (named && named !== id) throw new Error(`this stake lock is named in entry ${named.slice(0, 16)}…, and one lock is one entry: entry ${id.slice(0, 16)}… is not sent with it`);
   if (now.state === 'refused') throw new Error('this stake lock was refused by the guardians: no entry is sent with it');
+  const at = now.record.outpoint;
+  if (outpoint && at && (toHex(outpoint.txid) !== at.txid || String(outpoint.outIdx) !== at.outIdx)) throw new Error('this entry was made for an earlier stake lock of this round, and a newer one is kept: it is not sent');
   if (named === id) return true;
-  putRoomy(storage, now.key, JSON.stringify({ ...now.record, entry: id }));
+  putRoomy(storage, now.key, JSON.stringify({ ...now.record, entry: id, ...(press ? { press } : {}) }));
   return true;
 }
 
@@ -3288,7 +3328,7 @@ export function markLockCommitted(storage, { roundId, playerPubkey, entryId }) {
   const named = now.state === 'committed' ? now.record.committedTo : now.record.entry;
   if (named && named !== id) { console.error(`[arena] #1162 the stake lock is ${now.state === 'committed' ? 'committed to' : 'named in'} entry ${String(named).slice(0, 16)}…; a commit to ${id.slice(0, 16)}… is not written`); return; }
   if (now.state === 'committed') return;
-  try { stepLockRecord(storage, who, 'committed', { committedTo: id, entry: id }); } catch (e) { console.error(`[arena] #1162 ${e.message}`); return; }
+  try { stepLockRecord(storage, who, 'committed', { committedTo: id, entry: id, press: undefined }); } catch (e) { console.error(`[arena] #1162 ${e.message}`); return; }
   // AND THE STAKE ROW NAMES ITS ENTRY, in whichever federation's history holds it
   const round = toHex(roundId), player = toHex(playerPubkey).slice(0, 16);
   for (const k of storageKeys(storage)) {

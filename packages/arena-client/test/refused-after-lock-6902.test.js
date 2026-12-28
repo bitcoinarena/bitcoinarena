@@ -21,7 +21,7 @@ test('#6902 the tile: no addresses, the stake is on its way, and from when', () 
 });
 /** The confirmation's card for an action that came to nothing. */
 function said(out, { locks = [], free = false } = {}) {
-  let text = null; const window = { ARENA_LOBBY_ROWS: [{ id: R, entryCloseMs: CLOSE, free }] };
+  let text = null; const window = { ARENA_STAKE_WORDS: (_, said) => said, ARENA_LOBBY_ROWS: [{ id: R, entryCloseMs: CLOSE, free }] };
   if (PAGE.includes('    window.ARENA_LOCK_MADE = ')) new Function('window', cut('    window.ARENA_LOCK_MADE = ', '    // NOR BEFORE A MARKET OPENS'))(window); window.ARENA_LOCKS = locks;
   new Function('window', 'C', 'rid', 'rec', 'store', 'close', 'location', 'document', 'card', 'out', `${cut('        const plainWhy = (why) =>', "        const idle = () => card('Your round")}; ${PAGE.includes('let askedAt = Infinity;   //') ? 'askedAt = 100;' : ''} notDone(out);`)(
     window, { ...H, handoffRecordOf: () => null }, R, {}, () => null, () => {}, {}, {}, (t, lines) => { text = lines[0]; return { querySelector: () => null }; }, out);
