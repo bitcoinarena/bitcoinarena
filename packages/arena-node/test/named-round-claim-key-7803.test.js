@@ -44,7 +44,7 @@ const REFUSED = /claimKeyAttestationRef must be 32 zero bytes/;
 
 test('a named round refuses a claim key at the door, also with its stake lock held, and takes zeros', () => {
   const round = seat(NAMED);
-  const { entry, proof } = entryOf(NAMED, b32(0x9a));
+  const { entry, proof } = entryOf(NAMED, new Uint8Array(32).fill(1, 31));
   assert.throws(() => round.enter(entry, { proof }), REFUSED);
   assert.throws(() => round.enter(entry, { proof, stakeLockHeld: true }), REFUSED);
   assert.equal(round.entry(entryId(entry)), null);
