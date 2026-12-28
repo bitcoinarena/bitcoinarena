@@ -34,7 +34,7 @@ export function oneBook() {
   const kNow = () => Math.floor(clock.ms / book.intervalMs);
 
   let made = 0;
-  /** An order of a fresh player, tradable at this seat (its locks verified here). */
+  /** An order of a fresh player whose stake lock this seat verifies now: the book itself notes it, and since when it is tradable. */
   const order = (outcome, cents) => {
     const n = ++made, session = ed25519.utils.randomSecretKey();
     const entry = { roundId: rid, playerPubkey: b32(0xc0 + n), sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: b32(0x61), stakeMsat: STAKE, feeMsat: 0n,
@@ -43,7 +43,8 @@ export function oneBook() {
       pick: outcome, limitPrice: cents * 1000, orderExpiryMs: 0n };
     const eid = entryId(entry);
     db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, ?)').run(eid, rid, encodeEntryContract(entry), clock.ms);
-    db.prepare("INSERT INTO market_orders (order_id, round_id, body, received_ms, batch) VALUES (?, ?, '', ?, NULL)").run(toHex(eid), rid, clock.ms);
+    round.putStakeLock({ entryId: eid, roundId: rid, outpoint: entry.stakeLockOutpoint, fields: {}, contractId: toHex(b32(0x30 + n)) });
+    book.noteTradable(rid);
     return { eid, id: toHex(eid), session };
   };
   const sell = (E, { sharesMsat, cents, nonce, outcome = YES }) => {

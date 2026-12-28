@@ -11,7 +11,8 @@
 //   C. A LATE BET: an order whose locks came after the market closed. Before the fix the honest leader of the batch whose cutoff follows
 //      the close put it in that batch and it filled against the resting orders; and a back-dated batch, posted ten seconds after the
 //      close (the outcome known), was signed by every seat.
-// Each refusal is one seat's own, so A, B and C are asked of one book; A is also played over the doors of seven seats.
+// Each refusal is one seat's own, so A, B and C are asked of one book; A is also played over the doors of seven seats, and
+// there a lock that comes after the close is kept, so that it can come back.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -26,7 +27,8 @@ import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { bookBatchId, cancelId, sellId, YES, NO } from '../../arena-protocol/src/order-book.js';
 import { oneBook, CLOSE } from './one-book-fixture.js';
 import { UP_DOWN_OUTCOMES } from '../../arena-protocol/src/up-down.js';
-import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { lockFieldsToJson } from '../../arena-protocol/src/stake-lock.js';
+import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 
 const UPDOWN = testAttestedGame({ name: 'btc-updown-15m-1150', outcomes: [...UP_DOWN_OUTCOMES] });
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
@@ -96,7 +98,7 @@ test('#1150 C, one seat: an order locked after a batch\'s cutoff or after the cl
   }
 });
 
-test('#1150 seven seats, over their doors: a leader\'s batch below a certified one gets no signature, and every seat holds the same book', { timeout: 170000 }, async () => {
+test('#1150 seven seats, over their doors: a leader\'s batch below a certified one gets no signature, every seat holds the same book, and a lock after the close is kept', { timeout: 170000 }, async () => {
   const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
     serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
@@ -179,5 +181,17 @@ test('#1150 seven seats, over their doors: a leader\'s batch below a certified o
     assert.match(facts.A.lowerBatch.refused.join(' | '), /it signs no batch below one it holds|never reached this seat in time: it is signed only by seats that took it/);
     assert.equal(facts.A.xAfter, 'unfilled, cancelled', 'X filled after every seat said it was cancelled unfilled');
     assert.equal(facts.booksAgree, true, 'two seats hold the book differently');
+
+    // C, AT THE LOCK DOORS: the entry is in before the close, its locks come ten seconds after it. Every seat keeps them, and the order is in no batch
+    const Z = await order(3, NO, 45, { only: [] });
+    const fee = { paymentImage: { kind: 'hash', bytes: sha256(Z.entry.feePreimage) }, amountMsat: Z.entry.feeMsat, claimPk: Z.fields.claimPk, refundPk: Z.fields.refundPk, expiration: Z.fields.expiration };
+    skipTo(Number(w.c.entryCloseMs) + 10000);
+    const kept = await Promise.all(w.nodes.map(async (d) => {
+      const lock = (door, fields) => fetch(`${base(d)}/${door}?entry=${toHex(Z.eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(fields)) }).then((r) => r.status);
+      return [await lock('lock', Z.fields), await lock('fee-lock', fee)];
+    }));
+    assert.deepEqual(kept, w.nodes.map(() => [201, 201]), 'a seat turned away a lock it has to give back');
+    const last = Math.floor(Number(w.c.entryCloseMs) / B) - 1;
+    assert.equal((await push(crafted(last, { orders: [toHex(Z.eid)] }).record)).signed, 0, 'a seat signed a batch with an order locked after the close');
   } finally { await w.close(); }
 });
