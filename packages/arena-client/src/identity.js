@@ -342,27 +342,28 @@ function zapOutpoints(keep, key) {
 function zapsNotHeld(keep) {
   let o = null;
   try { o = JSON.parse((keep && keep.getItem(ZAPS_NOT_HELD_KEY)) || '{}'); } catch { o = null; }
-  return new Map(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => /^[0-9a-f]{64}:\d+$/.test(k) && Array.isArray(v) && v.length === 3 && v.every(Number.isSafeInteger)));
+  return new Map(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => /^[0-9a-f]{64}:\d+$/.test(k) && Array.isArray(v) && (v.length === 3 || v.length === 4) && v.every(Number.isSafeInteger)));
 }
-// the wait after an ask: a day for a row listed long ago, else a quarter of the age counted so far, never under an hour or over a day
-const zapWaitMs = (e, old) => old ? ZAPS_DAY_MS : Math.min(ZAPS_DAY_MS, Math.max(ZAPS_HOUR_MS, (e[1] - e[0]) / 4));
+// the wait after an ask: an hour when a federation named did not answer in it (a fourth value, 1: the prize may lie there), a day for a row listed long
+// ago, else a quarter of the age counted so far, never under an hour or over a day
+const zapWaitMs = (e, old) => e[3] ? ZAPS_HOUR_MS : old ? ZAPS_DAY_MS : Math.min(ZAPS_DAY_MS, Math.max(ZAPS_HOUR_MS, (e[1] - e[0]) / 4));
 // a last ask in the future is a clock that was set back: the wait off either way is due
 const zapDue = (e, now, old) => Math.abs(now - e[1]) >= zapWaitMs(e, old);
 /**
  * A pass's own changes put into the lists as they stand now (no await between read and write), so a tab loses nothing another one wrote.
- * `filed`: outpoints settled; `missed`: outpoint -> seats, not held in this pass.
+ * `filed`: outpoints settled; `missed`: outpoint -> [seats, whether a federation named did not answer], not held in this pass.
  */
 function keepZapLists(keep, filed, missed) {
   const now = Date.now(), held = zapsNotHeld(keep), known = new Set(zapOutpoints(keep, ZAPS_FILED_KEY)), all = new Set(zapOutpoints(keep, ZAPS_COLLECTED_KEY));
   const file = (o) => { known.add(o); all.add(o); };
   for (const o of filed) file(o);
-  for (const [o, seats] of missed) {
+  for (const [o, [seats, silent]] of missed) {
     if (known.has(o)) continue;   // another tab collected it meanwhile
     const was = held.get(o);
     if (was && !zapDue(was, now)) continue;   // another tab asked just now
     // the time between two asks counts as a day at most, and never backwards: a clock that jumped files nothing early
     const age = was ? Math.max(0, was[1] - was[0]) + Math.min(ZAPS_DAY_MS, Math.max(0, now - was[1])) : 0;
-    if (age >= ZAPS_NOT_HELD_FILED_MS) file(o); else held.set(o, [now - age, now, seats]);
+    if (age >= ZAPS_NOT_HELD_FILED_MS) file(o); else held.set(o, silent ? [now - age, now, seats, 1] : [now - age, now, seats]);
   }
   for (const o of held.keys()) if (known.has(o)) held.delete(o);
   // over the limit the rows fewest seats list go first, then the newest: one dropped is only asked as a new row again
@@ -506,7 +507,7 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
       // One ask is enough only when every federation named gave its answer, and the rows are not one seat's word while another seat was silent
       const sure = !tried.length && (seatsOf > 1 || answered === seatList.length);
       if (sure && done.has(outpoint) && !notHeld.has(outpoint) && !said.some((v) => v.d.item === 'leaderboard payout')) filed.add(outpoint);
-      else missed.set(outpoint, seatsOf);
+      else missed.set(outpoint, [seatsOf, tried.length > 0]);
       settled = true;
     }
     if (!settled) { failed.push(...tried); if (waits.length) waiting.push(waits[0]); }

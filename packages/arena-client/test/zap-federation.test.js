@@ -137,12 +137,14 @@ test('#7758 a device clock that jumps ahead or is set back neither files a queue
   const d = device({ rows: [prize()] });
   await d.pass(T0);
   await d.pass(T0 + 365 * DAY);   // a jump counts as one day at most
-  await d.pass(T0 + 365 * DAY + 7 * HOUR);   // a day counted: the wait is six hours
+  await d.pass(T0 + 365 * DAY + 23 * HOUR);
+  assert.equal(d.asks.length, 2, 'by this clock the row is old: asked once a day');
+  await d.pass(T0 + 366 * DAY + HOUR);
   assert.deepEqual([d.asks.length, listOf(d.keep, ZAPS_COLLECTED_KEY)], [3, []]);
   await d.pass(T0 - 365 * DAY);   // set back: the last ask lies in the future
   assert.deepEqual([d.asks.length, listOf(d.keep, ZAPS_COLLECTED_KEY)], [4, []]);
   d.held.add(opAt(0));
-  assert.equal((await d.pass(T0 - 365 * DAY + 9 * HOUR)).collected.length, 1);
+  assert.equal((await d.pass(T0 - 365 * DAY + 13 * HOUR)).collected.length, 1);
 });
 
 test('#7758 two tabs at once: neither loses what the other filed, and one prize is booked once', async () => {
@@ -345,6 +347,7 @@ test('#7758 the right federation\'s wallet not open yet, or silent: the prize wa
   const e = withOther(device({ held: new Set([opAt(0)]), rows }));
   e.refund = async () => { throw new Error('no guardian answered'); };
   assert.equal((await e.pass(T0)).collected.length, 0);
+  const n = e.asks.length; await e.pass(T0 + HOUR / 2); assert.equal(e.asks.length, n, 'a federation that is silent is not asked every minute');
   e.refund = null;
   assert.equal((await e.pass(T0 + HOUR)).collected.length, 1);
 });
