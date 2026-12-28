@@ -256,13 +256,15 @@ test('our return payment that fails says nothing about the wallet that had answe
 const PACKAGE = join(mkdtempSync(join(tmpdir(), 'compat-package-')), 'extension.crx');
 writeFileSync(PACKAGE, crx({ 'manifest.json': '{"version":"2"}' }));
 
-function stubBrowser({ noButton = null, afterClick }) {
+function stubBrowser({ noButton = null, noModule = null, afterClick = null, noClose = false }) {
+  let waits = 0;
   const page = {
     goto: async () => {},
     getByRole: (role, { name }) => ({ click: async () => { if (noButton && name.test('Browser extension')) throw new Error(noButton); } }),
-    waitForFunction: async () => { throw new Error(afterClick); },
+    // first the wait for our module, then the waits for the login itself
+    waitForFunction: async () => { const why = waits++ ? afterClick : noModule; if (why) throw new Error(why); },
   };
-  const context = { setDefaultTimeout() {}, serviceWorkers: () => [{ evaluate: async () => {} }], newPage: async () => page, close: async () => {} };
+  const context = { setDefaultTimeout() {}, serviceWorkers: () => [{ evaluate: async () => {} }], newPage: async () => page, close: async () => { if (noClose) throw new Error('context would not close'); } };
   return { launchPersistentContext: async () => context };
 }
 
@@ -282,6 +284,17 @@ test('our page without the login button: the row stays, no issue, the report nam
   assert.match(reportMarkdown(night.report), /### Our side failed \(row unchanged\)[^]*open login/);
 });
 
+test('our page whose own module does not load after the button never asked the extension', async () => {
+  const night = await extensionNight({ noModule: 'the Nostr login did not load' });
+  assert.deepEqual([night.results, night.issues], [[night.old], []]);
+  assert.equal(night.report.ours[0].why, 'browser: open login: the Nostr login did not load');
+});
+
+test('a browser that does not close leaves what was measured', async () => {
+  const night = await extensionNight({ afterClick: 'no answer', noClose: true });
+  assert.equal(night.results[0].checks.browser, 'read wallet seed: no answer');
+});
+
 test('an extension that does not answer after the login button is "problems" with an issue', async () => {
   const night = await extensionNight({ afterClick: 'page.waitForFunction: Timeout 90000ms exceeded' });
   assert.equal(night.results[0].result, 'problems');
@@ -289,8 +302,17 @@ test('an extension that does not answer after the login button is "problems" wit
 });
 
 test('a login that needs our relay while it takes no connection is our failure', async () => {
-  const night = await extensionNight({ afterClick: 'page.waitForFunction: Timeout 90000ms exceeded' }, 'ws://127.0.0.1:1');
-  assert.deepEqual([night.results, night.issues, night.report.ours.length], [[night.old], [], 1]);
+  for (const steps of [{ afterClick: 'page.waitForFunction: Timeout 90000ms exceeded' }, {}]) { // at the login, and at the read-back
+    const night = await extensionNight(steps, 'ws://127.0.0.1:1');
+    assert.deepEqual([night.results, night.issues, night.report.ours.length], [[night.old], [], 1]);
+  }
+});
+
+test('an Android app that cannot be erased is our failure, not the signer\'s', async () => {
+  const adb = join(mkdtempSync(join(tmpdir(), 'compat-adb-')), 'adb');
+  writeFileSync(adb, '#!/bin/sh\n[ "$3" != emu ] || echo arena-compat-amber\n', { mode: 0o755 });
+  const out = await checkAmber({ serial: 'emulator-5554', adb });
+  assert.deepEqual([Object.keys(out.checks), out.ours], [['emulator', 'cleanup'], ['cleanup']]);
 });
 
 test('signers and wallets: a failure before the first call is ours, a refusal of a call is theirs', async () => {

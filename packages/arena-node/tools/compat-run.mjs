@@ -215,7 +215,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const pool = new SimplePool();
   const got = await run({
     products, results, secrets, pay: process.argv.includes('--pay'), only: arg('only'), releasesOnly: process.argv.includes('--releases-only'),
-    checkers: { ...(amber ? { amber: (_p, o) => amber(o) } : {}), signer: (l, o) => checkSigner(l, o), nwc: (l, o) => checkNwc(l, o), ...(extension ? { extension } : {}) },
+    checkers: { ...(amber ? { amber: (_p, o) => amber(o) } : {}), signer: checkSigner, nwc: checkNwc, ...(extension ? { extension } : {}) },
     versionOf: (p) => latestVersion(p, { githubToken: process.env.GITHUB_TOKEN || null }),
     payWallet: secrets.COMPAT_PAY_WALLET ? () => payRound(secrets.COMPAT_PAY_WALLET, { pool }) : null,
   });
