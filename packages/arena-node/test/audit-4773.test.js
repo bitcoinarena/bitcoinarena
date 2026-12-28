@@ -99,6 +99,8 @@ function pageLoad({ tab, startMs, hang, press, inbox }) {
     send(bytes) { if (ctl.dead) return; const seat = this.u.slice(5, 7), b = new Uint8Array(bytes);
       const answered = ![].concat(hang || []).includes(seat);
       inbox.push({ seat, b: Uint8Array.from(b), load: ctl.name, answered });
+      // load 1 dies as its first mark reaches s2: the 10 ms look below comes too late when a late start lets the test clock run the whole run
+      if (ctl.name === 'load1' && seat === 's2' && inbox.filter((m) => m.load === 'load1' && m.seat === 's2').length === 2) ctl.dead = true;
       if (!answered) return;
       const reply = isSignedBatchFrame(b) ? '0' : new Uint8Array(SIGNED_RECEIPT_BYTES).fill(0x11).buffer;
       setTimeout(() => { if (!ctl.dead && this.onmessage) this.onmessage({ data: reply }); }, 1); }
@@ -127,12 +129,13 @@ const marksOf = (msgs) => msgs.filter((m) => !isSignedBatchFrame(m.b) && m.b.len
 const batchesOf = (msgs) => msgs.filter((m) => isSignedBatchFrame(m.b)).map((m) => { const s = splitSignedBatch(m.b);
   return { load: m.load, first: s.batch.firstTick, prev: toHex(s.batch.previousHash), id: toHex(s.id), jumps: s.batch.ticks.filter((w) => w[0] === 1).length }; });
 
-test('wf20-c2-longrun-opr-1: a reload while a cut is still being delivered makes the hosted client sign a second, different first mark (a §13B equivocation)', { timeout: 120000 }, async () => {
+test('wf20-c2-longrun-opr-1: a reload while a cut is still being delivered makes the hosted client sign a second, different first mark (a §13B equivocation)', { timeout: 120000 }, async (t) => {
   const kept = new Map(), tab = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), setItem: (k, v) => { kept.set(k, String(v)); } };
-  const inbox = [];
+  const inbox = [], loads = [];
+  t.after(() => { for (const l of loads) l.dead = true; });   // a page left running keeps the file from ending
   const startMs = Date.now() + 4000;
   // LOAD 1: the player plays and presses; seats s1, s3, s4 take the /play socket and never answer, so deliver() of the first cut waits on them
-  const one = pageLoad({ tab, startMs, hang: ['s1', 's3', 's4'], press: true, inbox }); one.name = 'load1';
+  const one = pageLoad({ tab, startMs, hang: ['s1', 's3', 's4'], press: true, inbox }); one.name = 'load1'; loads.push(one);
   for (let i = 0; i < 2000; i++) {
     if (one.O() && one.O().stopped) break;
     if (inbox.filter((m) => m.load === 'load1' && m.seat === 's2').length >= 2) break;
@@ -145,7 +148,7 @@ test('wf20-c2-longrun-opr-1: a reload while a cut is still being delivered makes
   one.dead = true;
   console.log('kept in the tab at the crash:', JSON.stringify([...kept.keys()]));
   // LOAD 2: the same entry handed over again; the player is not pressing now
-  const two = pageLoad({ tab, startMs, hang: null, press: false, inbox }); two.name = 'load2';
+  const two = pageLoad({ tab, startMs, hang: null, press: false, inbox }); two.name = 'load2'; loads.push(two);
   for (let i = 0; i < 2000; i++) {
     if (two.O() && two.O().stopped) break;
     if (marksOf(inbox.filter((m) => m.load === 'load2' && m.seat === 's2')).length >= 1) break;
