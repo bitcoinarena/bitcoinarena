@@ -92,7 +92,7 @@ test('#7591 a seat that never answers is waited for SEATS_ASK_MS on the clock ha
 });
 
 test('#7591 the join takes the step once the committee is known, before the claim key, the handout and the lock', () => {
-  const join = TEXT.slice(TEXT.indexOf('    async function joinTheRoundIfOneWasNamed() {'));
+  const join = TEXT.slice(TEXT.indexOf('    async function joinNamedRound('));
   const order = ["joinStep('clientSettlementSignerNodes'", 'await moreSeatsBeforeStake(named, signerNodes.signerNodes', 'ARENACLIENT.awaitAttestedClaimKey(', 'ARENACLIENT.postHandout(', 'await ARENACLIENT.lockStake(']
     .map((x) => join.indexOf(x));
   assert.ok(order.every((x, i) => x > 0 && (i === 0 || x > order[i - 1])), order.join(' '));

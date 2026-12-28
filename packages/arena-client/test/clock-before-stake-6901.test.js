@@ -43,7 +43,7 @@ async function join(skew, { name = 'nextblock', version = 15, lies = {}, funding
     lockStake: async () => { w.locked += 1; return { outpoint: { txid: 0, outIdx: 0 }, fields: {}, feeGate: { why: '' } }; } };
   const src = `${cut('    const MARKET_OPEN_ROOM_MS', '    // NOR WHEN NO NODE WILL HOST IT')}
     return (async () => { const thisJoin = window.ARENA_JOIN, reuse = null, stake = {}, claimKey = null, player = { pubkey: 'k' }, signerNodes = null, committedTo = null, namedIn = null, depositEl = null, stageEl = null, marketHere = null, put = { ok: true };
-      const press = {}, givenUp = () => false, vault = () => null, noHomeFor = () => null, hosterWord = async () => {}; let stakeLock = null;
+      const press = {}, keptPress = () => null, givenUp = () => false, vault = () => null, noHomeFor = () => null, hosterWord = async () => {}; let stakeLock = null;
       ${PAGE.includes('      askClock(named);\n') ? 'askClock(named);' : ''}
       const funding = new Promise((r) => setTimeout(() => r({}), ${fundingMs}));
       if (reuse) {

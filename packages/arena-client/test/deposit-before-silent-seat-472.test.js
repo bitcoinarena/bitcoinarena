@@ -15,11 +15,11 @@ test('a wallet short of the stake is asked for its deposit while a seat still ow
   let asked;
   const waiting = new Promise((r) => { asked = r; });
   const window = { ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }), ARENA_ASK_JOIN_DEPOSIT: async (o) => { windows.push(o); } };
-  const client = { joinFundingPlan: () => ({ askEarly: true }), roundLocks: () => true, savedLock: () => null, fromHex: () => new Uint8Array(32), earlyDepositOffer: async () => offer,
+  const client = { joinFundingPlan: () => ({ askEarly: true }), roundLocks: () => true, savedLock: () => null, lockUnsure: () => false, fromHex: () => new Uint8Array(32), earlyDepositOffer: async () => offer,
     fetchDonationSet: () => { asked(); return new Promise(() => {}); } };
   const named = { round: { federationId: new Uint8Array(32), stakeMsat: 100000n }, roundIdHex: 'ab'.repeat(32), nodes: [], federation: '' };
   const join = new Function('window', 'ARENACLIENT', 'named', 'location', 'console', `return (async () => {
-    const pays = true, seed = 'cd', player = { pubkey: new Uint8Array(32) }, vault = () => null, ROUND_PREP = new Map(), joinStep = (name, f) => f(), pageEd25519Verify = null, showDepositOffer = () => {};
+    const pays = true, seed = 'cd', player = { pubkey: new Uint8Array(32) }, whoseLock = {}, back = null, vault = () => null, ROUND_PREP = new Map(), joinStep = (name, f) => f(), pageEd25519Verify = null, showDepositOffer = () => {};
     ${JOIN} })();`);
   join(window, client, named, { search: '' }, { log() {}, error() {} });
   await waiting;

@@ -46,7 +46,7 @@ async function play({ says, pocket = false, pays = true, version = 42, asked = f
     ${cut('    function warmTheSession(named) {', '    // ---------------------------------------------------------------- head-to-head moves')}
     return (async () => { const pays = true, thisJoin = null, earlyDeposit = null, depositEl = null, stageEl = null, donation = { donationMsat: 0n }, donationTarget = null, marketHere = null, signerNodes = null, stake = {}, claimKey = null, seed = null;
       let stakeLock = null; const player = { pubkey: new Uint8Array(32), order: 0 }, keptUseOf = () => ({ use: 'new' }), committedTo = null, namedIn = null, reuse = null, entryBuilt = Promise.resolve();   // the entry is built (kanban #7803)
-      const prepRound = () => ({ signer: Promise.resolve({ signerNodes: [] }) }), press = named.press, givenUp = () => false, vault = () => null, txStep = () => {}, federationTrusted = async () => {};   // the federation question (kanban #6937): page-federation-confirm.test.js
+      const prepRound = () => ({ signer: Promise.resolve({ signerNodes: [] }) }), press = named.press, back = null, byAddress = false, newStake = true, whoseLock = {}, keptPress = () => null, givenUp = () => false, vault = () => null, txStep = () => {}, federationTrusted = async () => {};   // the federation question (kanban #6937): page-federation-confirm.test.js
       ${cut('      if (!press.chosen && !press.hiding) ', '\n')}
       ${cut('      let funding = null;', '      if (pays) {\n        let signerNodes = null;')}
       if (reuse) {

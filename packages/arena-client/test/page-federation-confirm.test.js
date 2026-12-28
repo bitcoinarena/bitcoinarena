@@ -165,7 +165,7 @@ test('with no status read by a join yet, the modal asks the seats for the signed
   await asking;
   assert.deepEqual(p.asked, ['status']);
   assert.deepEqual(p.dialog().rows[1], ['Status', 'OPEN \u00b7 6 of 7 guardians signed']);
-  const join = HTML.indexOf("          await federationTrusted();\n          // AND WHAT ITS RULES WARN OF, CONFIRMED");
+  const join = HTML.indexOf("          if (!back) await federationTrusted();\n          // AND WHAT ITS RULES WARN OF, CONFIRMED");
   const lock = HTML.indexOf("signerNodes = await joinStep('clientSettlementSignerNodes'");
   assert.ok(join > 0 && join < lock, 'the join asks before the signer nodes and the lock');
 });

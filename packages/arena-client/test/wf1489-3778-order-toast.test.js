@@ -25,7 +25,7 @@ async function run(submitPick, handout) {
     document: { getElementById: () => (made ? el : null), createElement: () => { made = true; return el; }, body: { appendChild() {} } },
     setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.length; }, clearTimeout() {},
     ARENACLIENT: { submitPick, toHex: (x) => x, entryId: () => 'e' },
-    named: { roundIdHex: 'ab'.repeat(32), nodes: [] }, chosen: { pick: 1 }, entry: {}, stakeLock: {}, t0: 0, press: {}, putP: handout, handedOut: {},
+    named: { roundIdHex: 'ab'.repeat(32), nodes: [] }, chosen: { pick: 1 }, entry: {}, stakeLock: {}, t0: 0, press: {}, putP: handout, handedOut: {}, seatsSaid: (sent) => sent, back: null,
     player: { order: 0 }, sessionKeyPkcs8: 'aa', sessionPriv: null, pickChoice: 'pick:1:',
     placedIds: new Set(), rememberPick() {}, recordOf: () => ({}), readPicks: () => [],
   });

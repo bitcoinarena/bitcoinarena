@@ -29,7 +29,8 @@ async function join({ nowMs, lockAt, says = null, round = roundOf(), way = 'run'
   Object.defineProperty(J, 'lockWait', { get: () => J.w, set: (t) => { J.w = t; if (t) said.push(t); } });
   const w = { ARENA_JOIN: J, ArenaText: { say() {} }, sessionStorage: { getItem: () => null }, ...extra };
   const src = `${PAGE.includes('async function lockBeforeEntry(') ? cut('    async function lockBeforeEntry(', "    // THE PHRASE'S HIDDEN MOVES") : ''}
-    return (async () => { const stageEl = null, thisJoin = window.ARENA_JOIN, givenUp = () => false; { ${cut("window.ARENA_SHOW_NOTICE('Browser storage full', 'Your browser\\'s storage is full - your payout for this round", '      const entrySlot =').split('\n').slice(3).join('\n').replace(/\n {6}\} else \{\n[\s\S]*?\n {6}\}\n/, '\n      }\n')}
+    return (async () => { const stageEl = null, back = null, thisJoin = window.ARENA_JOIN, givenUp = () => false;
+      ${cut('      const hostedRun = ', '      const past = ')} { ${cut("window.ARENA_SHOW_NOTICE('Browser storage full', 'Your browser\\'s storage is full - your payout for this round", '      const entrySlot =').split('\n').slice(3).join('\n').replace(/\n {6}\} else \{\n[\s\S]*?\n {6}\}\n/, '\n      }\n')}
       const keptEntry = null;
       ${cut('      const HOSTED_JOIN_LEAD_MS', "      if (late.joinTick > 0) console.log(")}
       return late; })();`;

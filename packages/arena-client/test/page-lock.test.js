@@ -2493,3 +2493,18 @@ test('a protocol-27 round: one arenaLockSubmit with stake, fee and donations, no
   await assert.rejects(lockStake({ round: { ...round27, protocolVersion: 26 }, roundId: rid27, invite: INVITE, seed, stake: { stakePoint: POINT }, playerPubkey: player,
     LockClient, storage: tabStorage() }), /no claim key has its seats' attestation/);
 });
+
+// kanban #7814: an Arena lock is handed on without a tag, so nobody can find it again for a page that closed before the answer: the next PLAY locks no second stake over it
+test('#7814 a page closed while its Arena lock is handed on: the next PLAY locks no second stake', async () => {
+  const round40 = { ...round, stakeMsat: 100000n, protocolVersion: 40 }, who = { roundId: b32(0x28), playerPubkey: player };
+  const { LockClient, log } = lockClient({ feeRule: RULE, both: true, donations: true, submit: true, arena: 'same' }), tab = tabStorage(), left = tabStorage();
+  await fundPlayerWallet({ round: round40, invite: INVITE, seed, LockClient, storage: tab, donationMsat: 0n });
+  const ask = (storage) => lockStake({ round: round40, ...who, invite: INVITE, seed, stake: { stakePoint: POINT, preimage: b32(3), body: b32(4) }, LockClient, storage, keep: true });
+  const submit = LockClient.prototype.arenaLockSubmit;   // what the browser holds at that moment is all the closed page leaves
+  LockClient.prototype.arenaLockSubmit = function (...a) { if (!left.length) for (let i = 0; i < tab.length; i += 1) left.setItem(tab.key(i), tab.getItem(tab.key(i))); return submit.apply(this, a); };
+  await ask(tab);
+  const key = `arena.lock.intent.${toHex(who.roundId)}.${toHex(player).slice(0, 16)}`;   // younger than LOCK_INTENT_LIVE_MS it counts as a tab still at work
+  left.setItem(key, JSON.stringify({ ...JSON.parse(left.getItem(key)), atMs: Date.now() - 3600000 }));
+  const said = await ask(left).then(() => 'a second stake is locked', (e) => e.message);
+  assert.deepEqual([log.filter((l) => l.arenaLockSubmit).length, said], [1, 'an earlier stake lock for this round was handed to the guardians from a tab that closed before it answered, and this wallet cannot find it: no second lock is made']);
+});

@@ -16,7 +16,7 @@ const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
 export function namesAsked(all) {
   const text = all.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');   // a comment calls nothing
   const names = new Set([...text.matchAll(/\bARENACLIENT\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)/g)].map((m) => m[1]));
-  for (const m of text.matchAll(/\{([^{}]*)\}\s*=\s*(?:window\.)?ARENACLIENT\b/g)) for (const x of m[1].split(',')) { const n = x.split(':')[0].split('=')[0].trim(); if (n) names.add(n); }
+  for (const m of text.matchAll(/\{([^{}]*)\}\s*=\s*(?:window\.)?ARENACLIENT\b(?!\s*\??\.)/g)) for (const x of m[1].split(',')) { const n = x.split(':')[0].split('=')[0].trim(); if (n) names.add(n); }
   for (const m of text.matchAll(/\b([A-Za-z_$][\w$]*)\s*=\s*(?:window\.)?ARENACLIENT\s*[;,)]/g)) {
     let depth = 0, end = m.index; for (; end < text.length; end++) { if (text[end] === '{') depth++; else if (text[end] === '}' && --depth < 0) break; }
     for (const x of text.slice(m.index, end).matchAll(new RegExp(`(?<![\\w$.])${m[1].replace(/\$/g, '\\$')}\\.([A-Za-z_$][\\w$]*)`, 'g'))) names.add(x[1]);
@@ -38,5 +38,5 @@ test('the login page and the wallet page call nothing on that client: their own 
   assert.equal(namesAsked(read('../../../src/arena-ui/verify-sw.html')).size, 0);
 });
 test('the names are found however the page writes them', () => {
-  assert.deepEqual([...namesAsked('// ARENACLIENT.z\nARENACLIENT.a(); window.ARENACLIENT?.b; const { c, d: e } = window.ARENACLIENT; { const C = window.ARENACLIENT, v = 1; C.f(C.g); } C.h')].sort(), ['a', 'b', 'c', 'd', 'f', 'g']);
+  assert.deepEqual([...namesAsked('// ARENACLIENT.z\nARENACLIENT.a(); window.ARENACLIENT?.b; const { c, d: e } = window.ARENACLIENT; { const C = window.ARENACLIENT, v = 1; C.f(C.g); } C.h; ({ x, y } = ARENACLIENT.i());')].sort(), ['a', 'b', 'c', 'd', 'f', 'g', 'i']);
 });

@@ -706,10 +706,22 @@ Persisted: localStorage `arena.lock.saved.<round>.<pk16>` (the record), `arena.l
 | submitted | `made.accepted` resolves (only in the making tab) | - | accepted |
 | submitted | reload: lockStatus stored | - | accepted |
 | submitted | reload: 3 reads 2 s apart, none stored | - | refused |
-| submitted/accepted | markLockCommitted | entry matches | committed (final) |
+| submitted/accepted | markLockCommitted (a page: seatCommittedLock, under the round's navigator lock) | entry and outpoint match | committed (final) |
 | refused | new PLAY | - | overwritten by the new lock |
 
-Invariants: only accepted/committed records are reused (submitted is checked first); `entry` written once; lockRecordOf reads the saved record first, so an intent under it is invisible. Nothing outside keptLockStake and the tests reads `arena.lock.intent` / `arena.lock.orphan`.
+Invariants: only accepted/committed records are reused (submitted is checked first); `entry` written once; lockRecordOf reads the saved record first, so an intent under it is invisible. Outside keptLockStake, `arena.lock.intent` is read by `keptLocks` alone.
+
+The press kept with the lock (kanban #7814, `packages/arena-client/src/kept-press.js`, model `spec/tla/way-back`): the intent is v4 and holds `press` (the way in, the choice, the entry's bytes, the session key, a hidden move's salt); the record takes it over. `submitting` and, for an Arena lock, `untagged` are written before the lock client is asked: an untagged submission with no transaction id cannot be found again, so no second lock is made over it. The press goes with the lock's commit, a failed intent and a copy kept aside. A seat's commit is noted only on the record of the lock it names.
+
+| the round's own address opened again, the lock is | press | what the page does |
+|---|---|---|
+| submitted, accepted | kept | goes on with it: the same lock, the entry of that press; its bytes are written into the record (`entryToSend`) before the first post, and from then on only they are sent |
+| submitted, accepted | its order or the entry close is past, or every seat refused the entry (`over`) | sends nothing; tells why, and when the stake comes back |
+| submitted, accepted | none (an older page's lock) | a run goes on; for the other ways the player is told and can choose again on the same lock |
+| intent, `submitting`, `untagged` | - | makes no stake and asks for no deposit, also when it lies beside a refused record; tells that nobody can tell yet |
+| no lock | - | locks nothing; only a press does |
+
+`press.key` and `press.salt` leave the record when a seat has committed the lock, when every seat refused that very entry (`pressRefused`), or one hour after the round's end (`dropOldPresses`, as the page opens and every minute it is open); a record kept aside (`arena.lock.orphan`) and the copy the wallet frame gets have no press. An entry whose bytes are kept is never let go of (`releaseUntakenEntry`). When a join has ended, the round's other kept locks are gone on with, each once a page (`otherKeptLocks`). `stakeWords` alone decides whether "nothing was locked" may be said; a record 'refused' only by "not stored" answers, and one kept aside, still count until the refusal is booked.
 
 #### SM-L2 Collect record (kanban #1163 fix)
 `saveCollect` 2519, `markCollectDone` 2650 gated by `collectState` 2634, `tidyStorage` 354. Persisted: `arena.collect.<round>.<seed16>[.oN]` `{done}`, notes `arena.payout.*` / `arena.stakeback.*`, `arena.tabempty.<round>` (index.html 4388).
