@@ -293,6 +293,28 @@ test('a PLAY that read the round before the one ahead proved its list takes that
   await takeSeatedList(second, named.round.nodes, { curve: pageCurve, fetcher: net.fetcher });
   assert.deepEqual(second.round.nodes, named.round.nodes); assert.deepEqual(net.asked.slice(before), []);
 });
+test('a PLAY that asks the seats while the one ahead proves the list takes that list, although too few seats answer it', async () => {
+  const w = seatRound();
+  const net = network(w, ({ unseated }) => unseated);
+  const second = await joinFromQuery(net.search, { fetcher: net.fetcher, kept: true });
+  const derived = net.seated.map(fromHex);
+  let asks = 0, answers;
+  const proved = new Promise((go) => { answers = go; });
+  const taking = takeSeatedList(second, derived, { curve: pageCurve, fetcher: async (u, o) => { if (u.includes('/round?')) { asks += 1; await proved; return new Response('', { status: 503 }); } return net.fetcher(u, o); } });
+  const { named } = await playsThrough(w, net, { kept: true });
+  assert.ok(asks > 0); assert.equal(second.keptRound, named.keptRound); assert.notDeepEqual(second.round.nodes, named.round.nodes);
+  answers(); await taking;
+  assert.deepEqual(second.round.nodes, named.round.nodes);
+});
+test('a list in the kept answer that no seat bore out is not taken', async () => {
+  const w = seatRound();
+  const net = network(w, ({ unseated }) => unseated);
+  const named = await joinFromQuery(net.search, { fetcher: net.fetcher, kept: true });
+  const read = named.round.nodes, other = named.keptRound.nodes = [...read].reverse();
+  net.down = net.nodes;
+  await takeSeatedList(named, net.seated.map(fromHex), { curve: pageCurve, fetcher: net.fetcher });
+  assert.equal(named.round.nodes, read); assert.equal(named.keptRound.nodes, other);
+});
 
 // the kept join is read again behind a press once it is a minute old: that read picks its bonds by the list as served, while the press sets the list
 test('a PLAY that gets the join read again behind the one before takes the seats\' bonds', async (t) => {

@@ -25,16 +25,16 @@ export async function takeSeatedList(named, seated, { curve, localOk = false, fe
   if (!namedClaims(round)) return;
   const names = (keys) => keys.map(toHex).sort().join();
   const want = names(seated);
-  // another join of this round proved the list while this one waited: `keptRound` is the same kept answer's, so it is taken and no seat asked
-  const proved = !!named.keptRound && names(named.keptRound.nodes) === want;
-  if (names(round.nodes) !== want && !proved) {
+  // the list is the round's, not the join's: read where its joins share it, as another of them may prove it while this one waits
+  const listed = () => names((named.keptRound || round).nodes) === want;
+  if (!listed()) {
     const asked = [...new Set(nodes.map((u) => String(u).replace(/\/+$/, '')))].map(async (u) => {
       try {
         const r = await fetcher(`${u}/round?id=${roundIdHex}`, { signal: AbortSignal.timeout(SEATED_COPY_ASK_MS) });
         return r.ok && names(decodeRoundContract(await bytesUpTo(r, SEATED_COPY_MAX)).nodes) === want;
       } catch { return false; }
     });
-    if ((await Promise.all(asked)).filter(Boolean).length < namedClaimKeys({ ...round, nodes: seated }).threshold) return;
+    if ((await Promise.all(asked)).filter(Boolean).length < namedClaimKeys({ ...round, nodes: seated }).threshold && !listed()) return;
   }
   const list = [...seated].sort(compareBytes);
   if (names(chain.seatsRead) !== want) {
