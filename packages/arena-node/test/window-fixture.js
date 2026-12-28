@@ -4,6 +4,8 @@
 // (M3.3-32) and publication-finality.test.js (P2): one daemon on a seven-signer node
 // round whose other six keys the test holds. Its rounds are FEDERATION, the one custody
 // (§23.6); the paid fake Lightning its hold-invoice tests ran on went with them.
+// also for a file started by a bare `node --test`: after 8 s of standstill every request on a kept connection failed with ECONNRESET (kanban #7846)
+import '../../../tools/test-keep-alive.mjs';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { CLOCK } from './block-clock.js';
 import { testNow, skipTo } from './test-clock.js';

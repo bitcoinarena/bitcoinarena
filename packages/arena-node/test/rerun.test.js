@@ -31,7 +31,7 @@ import { Verifier } from '../src/verify.js';
 import { slashHoldsOnRerun, splitRerunSlashEvidence, decodeFraudProof, encodeFraudProof, REPLAY_CONTRADICTS, slashHolds, splitSlashEvidence } from '../../arena-protocol/src/slash.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { decodePlayerResult, splitSignedResult, resultId, joinSignedResult, encodePlayerResult } from '../../arena-protocol/src/result.js';
-import { runOf } from '../../arena-protocol/src/rerun.js';
+import { runOf, decodeRerunResult, splitSignedRerun } from '../../arena-protocol/src/rerun.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { b32, rand, sevenSignerNodes, object, objectionBundleFor, WINNER, WINDOW_MS, holdersRerun } from './window-fixture.js';
 import { HOSTED } from './plugins/hosted.js';
