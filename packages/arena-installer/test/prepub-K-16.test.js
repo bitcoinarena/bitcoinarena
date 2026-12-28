@@ -93,5 +93,5 @@ test('compatibility.yml: no job both holds a secret and may write to the reposit
     const write = /:\s*write\b/.test(j.text) || /write-all/.test(j.text);
     assert.ok(!(secret && write), `job ${j.name} holds secrets and write permission`);
   }
-  assert.ok(js.some((j) => /push origin HEAD:main/.test(j.text) && !/\$\{\{\s*secrets\./.test(j.text)), 'the results go to main from a job without secrets');
+  assert.ok(js.some((j) => /compat-results\.mjs publish/.test(j.text) && !/\$\{\{\s*secrets\./.test(j.text)), 'the results are published from a job without secrets');
 });
