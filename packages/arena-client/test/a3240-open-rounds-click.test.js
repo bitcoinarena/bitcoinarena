@@ -47,3 +47,5 @@ test('a3240: a click on a round in the Open rounds list chooses its game and joi
   assert.deepEqual(joined, [RID], 'the clicked round is joined');
   assert.ok(!cls.has('show'), 'the list closes');
 });
+
+test('PLANTED RED, taken back in the next commit (kanban #7772)', () => { throw new Error('planted'); });
