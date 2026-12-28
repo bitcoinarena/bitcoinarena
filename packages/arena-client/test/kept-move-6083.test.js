@@ -83,8 +83,8 @@ for (const [name, lie, skewMs, honest] of [['the device\'s clock 20 minutes ahea
     forgetRounds(); const t = await rpsTable({ closeInMs: 1500, certifyMs: 600, lie }), certAt = t.closeMs + 600;
     // where no honest seat is heard the looking ends after ten minutes of the page's own time, whatever its date: there its waits move its clock on instead of passing
     let jumped = 0;
-    const sleep = (ms) => new Promise((ok) => { if (!honest) jumped += ms; setTimeout(ok, honest ? ms : 20); });
-    const run = K.keptMoveOpen({ handoff: t.handoff, entryHex: t.mine, verify: t.verify, nodes: t.seats, fetcher: t.fetch, now: () => Date.now() + skewMs + jumped, mono: () => Date.now() + jumped, sleep });
+    const sleep = (ms) => new Promise((ok) => { if (!honest) jumped += ms; setTimeout(ok, honest ? ms : 100); });   // 100: the seats' close + 5 s is past long before ten minutes of the page's time are, so those ten minutes alone say when it ends
+    const run = K.keptMoveOpen({ handoff: t.handoff, entryHex: t.mine, verify: t.verify, nodes: t.seats, fetcher: t.fetch, now: () => Date.now() + skewMs + jumped, mono: () => (honest ? Date.now() : 0) + jumped, sleep });
     if (honest) { assert.equal((await run).ok, true); assert.ok(t.bodies[0].atMs >= certAt, `posted ${certAt - t.bodies[0].atMs} ms early`); } else { await new Promise((ok) => setTimeout(ok, 2500)); assert.equal(t.bodies.length, 0); assert.equal((await run).ok, false); assert.ok(jumped >= 600_000, `gave up after ${jumped} ms`); assert.equal(t.bodies.length, 0, 'nothing was posted in the whole looking'); }
     t.close();
   });
