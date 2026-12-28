@@ -49,6 +49,7 @@
  * Each pass is one JSON line on stdout (the journal: journalctl --user -u arena-health-watcher -o cat) and, with HW_LOG=<file>, in that
  * file too (kanban #4039: ops/health-watcher.log).
  */
+import { uptime } from 'node:os';
 import { readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, statSync, appendFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -108,6 +109,7 @@ export function config(env = process.env, argv = []) {
     repeatMs: n('HW_REPEAT_MIN', 60) * 60000,           // the same alert again at most this often
     seatDownAlertMs: n('HW_SEAT_DOWN_ALERT_MIN', 5) * 60000,    // kanban #2773: and a 30 s check fails too (pass); #6007: 5 min (was 10), also in a planned window
     seatRecheckMs: n('HW_SEAT_RECHECK_S', 30) * 1000,
+    seatStartMs: n('HW_SEAT_START_MIN', 12) * 60000,     // kanban #7594: a seat this young is still starting (400 to 470 s with warm data, measured)
     restartGapMs: n('HW_RESTART_GAP_MIN', 10) * 60000,  // one seat restart in this long, any seat
     restartSameMs: n('HW_RESTART_SAME_MIN', 60) * 60000,// the same seat at most once in this long
     flapRestarts: n('HW_FLAP_RESTARTS', 3),             // NRestarts climbing by this much in an hour
@@ -334,6 +336,8 @@ export function assess(f, prev, cfg) {
       if (st.lastSeatRestartMs && nowMs - st.lastSeatRestartMs < cfg.restartGapMs) { blocked.push(`a seat was restarted ${mins(nowMs - st.lastSeatRestartMs)} min ago (one at a time, ${mins(cfg.restartGapMs)} min apart)`); held.push('another seat just restarted'); }
       if (fx && nowMs - fx.atMs < cfg.restartSameMs) { blocked.push(`${s.unit} was restarted ${mins(nowMs - fx.atMs)} min ago (once per ${mins(cfg.restartSameMs)} min)`); held.push('once per hour'); }
       if (u && u.active === 'activating') { blocked.push('systemd is restarting it already (activating)'); held.push('systemd restarting it'); }
+      // STILL STARTING (kanban #7594): a restart throws the start away, and the next one takes as long. A start that hangs is restarted once it is past this
+      if (u && u.active === 'active' && u.upMs != null && u.upMs < cfg.seatStartMs) { blocked.push(`${s.unit} started ${mins(u.upMs)} min ago (a start gets ${mins(cfg.seatStartMs)})`); held.push('still starting'); }
       if (restartPlanned) { blocked.push('another seat restarts this pass'); held.push('one per pass'); }
       const allowed = !blocked.length;
       fixes.push({ key: fixKey, kind: 'restart-seat', unit: s.unit, base: k, allowed, blocked });
@@ -730,10 +734,12 @@ export function realIo(cfg) {
     units: async (units) => {
       const out = {};
       try {
-        const txt = await run('systemctl', ['--user', 'show', ...units, '-p', 'Id', '-p', 'ActiveState', '-p', 'SubState', '-p', 'NRestarts']);
+        const txt = await run('systemctl', ['--user', 'show', ...units, '-p', 'Id', '-p', 'ActiveState', '-p', 'SubState', '-p', 'NRestarts', '-p', 'ActiveEnterTimestampMonotonic']);
+        const upMs = uptime() * 1000;   // both count from the boot (systemd's in microseconds)
         for (const block of txt.split(/\n\n+/)) {
           const m = Object.fromEntries(block.split('\n').filter(Boolean).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
-          if (m.Id) out[m.Id] = { active: m.ActiveState, sub: m.SubState, nRestarts: m.NRestarts != null ? Number(m.NRestarts) : null };
+          if (m.Id) out[m.Id] = { active: m.ActiveState, sub: m.SubState, nRestarts: m.NRestarts != null ? Number(m.NRestarts) : null,
+            upMs: Number(m.ActiveEnterTimestampMonotonic) > 0 ? Math.max(0, upMs - Number(m.ActiveEnterTimestampMonotonic) / 1000) : null };
         }
       } catch { /* not known this pass */ }
       return out;
