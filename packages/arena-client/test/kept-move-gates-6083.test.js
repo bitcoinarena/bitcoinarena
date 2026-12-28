@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { keptMoveReveal, keptMoveOpen, keptMoveSalt, keptMoveSeatsPast } from '../src/kept-move.js';
+import { keptMoveReveal, keptMoveOpen, keptMoveOver, keptMoveSalt, keptMoveSeatsPast } from '../src/kept-move.js';
 import { encodeLockSetCertificate, lockSetOf, lockSetId, lockSetSignatureId } from '../../arena-protocol/src/lock-set.js';
 import { encodeEntryContract, entryId, encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
@@ -262,4 +262,13 @@ test('#6083 offline from the start until long after the close: the move is given
   assert.ok(rv, `still waiting after ${(w.t - START) / 60000} min`);
   assert.equal(rv.void, true); assert.equal(rv.unsure, true);
   assert.doesNotMatch(rv.why, /VOID|every stake comes back/);
+});
+
+test('#7816 a table is closed for good only by more than half of the seats, never by one seat\'s word', async () => {
+  for (const word of [{ certificate: 'aa' }, { void: true }]) {
+    for (const [seats, saying, over] of [[7, 1, false], [7, 3, false], [7, 4, true], [6, 3, false], [6, 4, true], [5, 3, true]]) {   // half of an even table is not more than half
+      const fetcher = async (url) => res(200, NODES.findIndex((n) => url.startsWith(`${n}/`)) < saying ? word : { required: true });
+      assert.equal(await keptMoveOver({ round: RID, nodes: NODES.slice(0, seats), fetcher }), over, `${saying} of ${seats} say ${JSON.stringify(word)}`);
+    }
+  }
 });
