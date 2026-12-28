@@ -266,6 +266,7 @@ jobs:
         env:
           CHROMIUM: ''   # the one Playwright installed
           RESULT_FILE: ${{ runner.temp }}/browser-check-result.json
+        shell: bash   # pipefail: without it a red check is hidden behind tee
         run: |
           code=0
           timeout 300 node packages/arena-node/tools/browser-check/check.mjs 2>&1 | tee "$RUNNER_TEMP/browser-check.log" || code=${PIPESTATUS[0]}
@@ -281,6 +282,20 @@ jobs:
           path: ${{ runner.temp }}/browser-check-result.json
           overwrite: true   # a re-run of this job
           retention-days: 90
+      # kanban #7772: the client suite skips this file, it has no browser. Not part of the check above, its result or the count after 20
+      - name: the waiting words and the light on the bars
+        if: steps.reach.outputs.it == 'true'
+        continue-on-error: true
+        working-directory: packages/arena-client
+        env:
+          PLAYWRIGHT_CORE: ${{ github.workspace }}/packages/arena-node/node_modules/playwright-core/index.mjs
+        run: |
+          code=0
+          timeout 60 node --test --test-reporter=spec test/tile-words-seen-6259.test.js > "$RUNNER_TEMP/bars.log" 2>&1 || code=$?   # no pipe: this shell has no pipefail and would lose a red
+          cat "$RUNNER_TEMP/bars.log"
+          { echo "### The waiting words and the light on the bars (blocks nothing yet)"; echo '```'; cat "$RUNNER_TEMP/bars.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" != 0 ]; then echo "::warning title=waiting words and bar light::exit $code (1 red, 124 stopped: no result), see the job's summary. It blocks nothing"; fi
+          exit "$code"
 
   # A PR'S REDS NEXT TO THE MERGE BASE'S (kanban #5404): the base line keeps red tests of its own, so this lists every failure of the PR's
   # run as CI printed it, and each failing test's file run alone here and, when it failed here, in a tree of the merge base; the merge

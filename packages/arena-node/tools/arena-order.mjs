@@ -27,7 +27,7 @@ import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { cancelId } from '../../arena-protocol/src/order-book.js';
 import { ENTRY_PROOF_HEADER, entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
-import { lockEntry } from './entry-locks.mjs';
+import { claimKeyRefFor, lockEntry } from './entry-locks.mjs';
 import { holdMarkets, orderSplit } from './market-order.mjs';
 import { saveLock, lookOwed, collectOwed } from '../../arena-client/src/page-lock.js';
 
@@ -126,7 +126,7 @@ export async function placeOrder({ nodes, wallet, roundHex, outcome, price, stak
   const session = ed25519.utils.randomSecretKey();
   const entry = { roundId: rid, playerPubkey: player, sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: sha256(p), stakeMsat,
     feeMsat: split.feeMsat, donationMsat: split.donationMsat, joinTick: 0, worldSecret: new Uint8Array(32), vssSharesRef: handoutId(dealt.handout),
-    stakePoint: dealt.handout.commitments[0], ...locks.entryFields, claimKeyAttestationRef: att.ref,
+    stakePoint: dealt.handout.commitments[0], ...locks.entryFields, claimKeyAttestationRef: claimKeyRefFor(c, att.ref),
     pick: Number(outcome), limitPrice: Number(price), orderExpiryMs: BigInt(expiryMs || 0), bot: !!bot };
   const eid = entryId(entry);
   // ITS ENTRY PROOF (kanban #3824, #4414): the session key's signature over the entry id, beside the entry at every seat - a 2.0 seat refuses an

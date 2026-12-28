@@ -31,7 +31,7 @@ import { decodeRoundContract, roundId, encodeEntryContract, entryId } from '../.
 import { markBot, entryKeys } from './mark-bot.mjs';   // kanban #2035: every live entry marked bot in the explorer
 import { dealHandout, encodeHandout, handoutId } from '../../arena-protocol/src/handout.js';
 import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
-import { entrySplit, lockEntry } from './entry-locks.mjs';
+import { claimKeyRefFor, entrySplit, lockEntry } from './entry-locks.mjs';
 import { handoutThenLock, h2hLeadMs } from './h2h-order.mjs';
 import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
@@ -181,7 +181,7 @@ async function enter(c, rid, ready) {
   const session = ed25519.utils.randomSecretKey();
   const entry = { roundId: rid, playerPubkey: s.player, sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: sha256(s.p), stakeMsat: BigInt(c.stakeMsat), feeMsat: split.feeMsat,
     donationMsat: split.donationMsat, joinTick: 0, worldSecret: worldIsShared(c, sharedWorldOf(c.gameId)) ? new Uint8Array(32) : rand(32), vssSharesRef: handoutId(dealt.handout),
-    stakePoint: dealt.handout.commitments[0], ...locks.entryFields, claimKeyAttestationRef: att.ref };
+    stakePoint: dealt.handout.commitments[0], ...locks.entryFields, claimKeyAttestationRef: claimKeyRefFor(c, att.ref) };
   const hidden = hiddenMove(randomInt(3), rand);      // evenly: rock, paper, scissors
   entry.commit = moveCommitment({ roundId: rid, sessionPubkey: entry.sessionPubkey, move: hidden.move, salt: hidden.salt });
   const eid = entryId(entry);

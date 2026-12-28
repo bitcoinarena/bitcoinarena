@@ -8,6 +8,7 @@
 // page does, and an order pays the rate of the market the round names - or is not placed at all: a fee is never guessed.
 import { fetchGames } from '../../arena-client/src/games.js';
 import { feeBpsForRound } from '../../arena-client/src/join.js';
+import { claimKeyRefFor } from './entry-locks.mjs';
 import { heldGame } from '../../arena-protocol/src/game-registry.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { netStakeMsat } from '../../arena-protocol/src/payout.js';
@@ -49,10 +50,10 @@ export function orderSplit(c, stakeMsat) {
  * protocol 40 or later without it, and the bot sent none (kanban #3898). A round of an earlier version keeps the header unasked.
  * Answers { entry, eid, proof, headers }.
  */
-export function orderEntry({ rid, player, session, preimage, rung, split, handout, entryFields, claimKeyRef }) {
+export function orderEntry({ rid, c, player, session, preimage, rung, split, handout, entryFields, claimKeyRef }) {
   const entry = { roundId: rid, playerPubkey: player, sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: sha256(preimage), stakeMsat: BigInt(rung.stakeMsat),
     feeMsat: split.feeMsat, donationMsat: split.donationMsat, joinTick: 0, worldSecret: new Uint8Array(32), vssSharesRef: handoutId(handout),
-    stakePoint: handout.commitments[0], ...entryFields, claimKeyAttestationRef: claimKeyRef,
+    stakePoint: handout.commitments[0], ...entryFields, claimKeyAttestationRef: claimKeyRefFor(c, claimKeyRef),
     pick: Number(rung.outcome), limitPrice: Number(rung.price), orderExpiryMs: 0n, bot: true };
   const eid = entryId(entry);
   const proof = ed25519.sign(entryProofDigest(eid), session);
