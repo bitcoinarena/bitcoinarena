@@ -19711,6 +19711,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
                 return `that lock is the ${kind} lock of an entry this signer node holds, and its lock doors still take it: it is settled with the round, never returned as refused (kanban #1848, #2547)`;
             }
           }
+          // An Arena lock names its round, and every lock door takes it for that round alone (arenaLockMatchesEntry): no other round's entry is asked (kanban #6252)
+          if (fields.arena) return null;
           // NOR THE LOCK OF AN ENTRY OF ANOTHER ROUND WHOSE LOCK DOORS STILL TAKE IT (kanban #3750, audit entry a8-3-1, gap in #2547/#1639): the
           // claim key is the committee's DKG key (claimKeyOf), shared by every round of the same seats, and a non-h2h round takes a handout after
           // its close - so a stranger forged a handout of an older closed round R2 with a live R1 player's public A0 and key, and handed that

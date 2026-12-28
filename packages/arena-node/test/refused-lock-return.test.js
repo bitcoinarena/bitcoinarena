@@ -14,17 +14,18 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { lockRound, lockAndPlay } from './lock-round-fixture.js';
+import { lockRound, lockAndPlay, openLockRound } from './lock-round-fixture.js';
 import { feldmanGroup } from '../src/curve.js';
 import { rand, secretScalar, LOSER } from './window-fixture.js';
 import { dealHandout, encodeHandout, handoutId } from '../../arena-protocol/src/handout.js';
 import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
 import { refundKeyOf, lockFieldsToJson } from '../../arena-protocol/src/stake-lock.js';
-import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
+import { lockClaimDigest } from '../../arena-protocol/src/lock-claim.js';
 import { skipTo, testNow } from './test-clock.js';
 import { lockPort } from './lock-fixture.js';
 import { namedKey } from '../src/named-claim.js';
-import { decodeRoundContract, encodeRoundContract, encodeEntryContract } from '../../arena-protocol/src/contracts.js';
+import { decodeRoundContract, encodeRoundContract, encodeEntryContract, entryId, roundId } from '../../arena-protocol/src/contracts.js';
 import { ENTRY_PROOF_HEADER, entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
 import { arenaLockContractId, namedClaims, namedClaimKeys, fallbackAfterFor, LOCK_STALL_BLOCKS } from '../../arena-protocol/src/arena-lock.js';
 import { lookOwed, redeemStake } from '../../arena-client/src/page-lock.js';
@@ -193,49 +194,66 @@ test('an Arena stake and its fee lock, never entered in a round the seats refuse
   } finally { await w.close(); }
 });
 
+// A STAND-IN FEDERATION WHOSE ANSWERS CAN BE HELD BACK: `hold(what, n)` holds the next n answers ('fees' or 'lock'); `asked` resolves once all n were asked,
+// `open()` lets them go. Arena locks are put in `arenaLocks`.
+const at = (o) => `${toHex(o.txid)}:${o.outIdx}`;
+function heldBackPort() {
+  const port = lockPort(), arenaLocks = new Map(), held = {}, { status, fees } = port;
+  const hold = (what, n = 1) => {
+    let open, came;
+    const opened = new Promise((ok) => { open = ok; }), asked = new Promise((ok) => { came = ok; });
+    held[what] = async () => { if (--n === 0) { held[what] = null; came(); } await opened; };
+    return { open, asked };
+  };
+  const wait = async (what) => { if (held[what]) await held[what](); };
+  port.fees = async () => { await wait('fees'); return fees(); };
+  port.status = async (o) => { const st = await status(o); await wait('lock'); return st; };
+  port.moduleVersion = async () => ({ major: 1, minor: 100 });
+  port.arenaStatus = async (o) => {
+    const f = arenaLocks.get(at(o)); await wait('lock');
+    return { blockCount: port.height, stored: f ? { contractId: toHex(arenaLockContractId(f)), blocksLeft: f.expiration - port.height, expiration: f.expiration, fallbackAfter: f.fallbackAfter } : null };
+  };
+  return { port, arenaLocks, hold };
+}
+const arenaFields = (w, { claimPk, ...fields }) => {
+  const { seatKeys, threshold } = namedClaimKeys(decodeRoundContract(encodeRoundContract(w.c)));
+  return { ...fields, arena: true, fallbackAfter: fallbackAfterFor(fields.expiration, LOCK_STALL_BLOCKS.regtest), roundId: w.rid, claimKeys: seatKeys, threshold };
+};
+const say = async (d, path, init) => { const r = await fetch(`http://127.0.0.1:${d.port}${path}`, init); return [r.status, await r.text()]; };
+const post = (d, path, body, headers = {}) => say(d, path, { method: 'POST', body, headers });
+const enter = (d, entry, session) => post(d, '/entry', encodeEntryContract(entry), { [ENTRY_PROOF_HEADER]: toHex(ed25519.sign(entryProofDigest(entryId(entry)), session)) });
+const handBack = (d, w, outpoint, fields) => post(d, `/refused-lock?round=${toHex(w.rid)}`, JSON.stringify({ outpoint: at(outpoint), fields: lockFieldsToJson(fields) }));
+
 // AN ENTRY STORED WHILE THE RETURN DOOR ASKS THE FEDERATION (kanban #6252): POST /entry passes its own refusal check, then waits for the federation's fee
 // rule; the round turns refused for new entries meanwhile and its lock is handed to the return door. Stored before the door's row is written, the entry
 // keeps its lock (409, no row, POST /lock takes it). Stored after it, POST /lock refuses the lock by name and the seats sign its way back.
 for (const [form, protocol] of [['stock', {}], ['Arena', { protocolVersion: 40 }]])
   test(`an entry stored while the return door asks the federation keeps its ${form} lock; stored after the lock was kept, its lock is refused by name and comes back`, { timeout: 120000 }, async () => {
-    const port = lockPort(), arenaLocks = new Map(), at = (o) => `${toHex(o.txid)}:${o.outIdx}`;
-    const gate = () => { let open, came; const opened = new Promise((ok) => { open = ok; }), asked = new Promise((ok) => { came = ok; }); return { open, came, opened, asked }; };
-    let feesAsked = null, lockAsked = null;
-    const heldBack = async (g) => { if (g) { g.came(); await g.opened; } };
-    const status = port.status, fees = port.fees;
-    port.fees = async () => { const g = feesAsked; feesAsked = null; await heldBack(g); return fees(); };
-    port.status = async (o) => { const st = await status(o), g = lockAsked; lockAsked = null; await heldBack(g); return st; };
-    port.moduleVersion = async () => ({ major: 1, minor: 100 });
-    port.arenaStatus = async (o) => { const f = arenaLocks.get(at(o)), g = lockAsked; lockAsked = null; await heldBack(g);
-      return { blockCount: port.height, stored: f ? { contractId: toHex(arenaLockContractId(f)), blocksLeft: f.expiration - port.height, expiration: f.expiration, fallbackAfter: f.fallbackAfter } : null }; };
+    const { port, arenaLocks, hold } = heldBackPort();
     const w = await lockRound({ port, round: protocol, leadMs: 600000 });
     try {
-      const c = decodeRoundContract(encodeRoundContract(w.c)), hex = toHex(w.rid);
-      assert.equal(namedClaims(c), form === 'Arena', 'the round locks to the other form');
+      assert.equal(namedClaims(decodeRoundContract(encodeRoundContract(w.c))), form === 'Arena', 'the round locks to the other form');
       // the seats' chain view names the round's publication as late, or not: refused for new entries only (kanban #5223)
       let late = false;
       for (const d of w.nodes) { const read = d.roster.publishedBelowBeacon.bind(d.roster); d.roster.publishedBelowBeacon = (...a) => (late ? { ok: false, late: true, why: 'test: published after its beacon' } : read(...a)); }
-      const say = async (d, path, init) => { const r = await fetch(`http://127.0.0.1:${d.port}${path}`, init); return [r.status, await r.text()]; };
-      const post = (d, path, body, headers = {}) => say(d, path, { method: 'POST', body, headers });
       const join = async () => {
         const p = await lockAndPlay(w, { ...LOSER, key: rand(32) }, { noMarks: true, unreached: [0, 1] });
         if (form === 'Arena') {
-          const { seatKeys, threshold } = namedClaimKeys(c), { claimPk, ...stake } = p.fields;
-          p.fields = { ...stake, arena: true, fallbackAfter: fallbackAfterFor(stake.expiration, LOCK_STALL_BLOCKS.regtest), roundId: w.rid, claimKeys: seatKeys, threshold };
+          p.fields = arenaFields(w, p.fields);
           arenaLocks.set(at(p.outpoint), p.fields);
         }
         for (const d of w.nodes) assert.equal((await post(d, '/handout', p.handout))[0], 201);
-        const lock = JSON.stringify(lockFieldsToJson(p.fields)), waits = feesAsked = gate();
-        const entered = post(w.a, '/entry', encodeEntryContract(p.entry), { [ENTRY_PROOF_HEADER]: toHex(ed25519.sign(entryProofDigest(p.eid), p.session)) });
+        const lock = JSON.stringify(lockFieldsToJson(p.fields)), waits = hold('fees');
+        const entered = enter(w.a, p.entry, p.session);
         await waits.asked;
         return { ...p, waits, entered, giveLock: () => post(w.a, `/lock?entry=${toHex(p.eid)}`, lock),
-          giveBack: (d) => post(d, `/refused-lock?round=${hex}`, JSON.stringify({ outpoint: at(p.outpoint), fields: lockFieldsToJson(p.fields) })) };
+          giveBack: (d) => handBack(d, w, p.outpoint, p.fields) };
       };
 
       skipTo(Number(w.c.committeeTimeMs) + 20);
       const during = await join();
       late = true;
-      const asks = lockAsked = gate(), returned = during.giveBack(w.a);
+      const asks = hold('lock'), returned = during.giveBack(w.a);
       await asks.asked;
       assert.equal(w.a.round.entry(during.eid), null, 'the entry was stored before the federation was asked');
       during.waits.open();
@@ -260,5 +278,63 @@ for (const [form, protocol] of [['stock', {}], ['Arena', { protocolVersion: 40 }
       const [signed, forfeit] = await say(w.a, kept.match(/\/forfeit\S+/)[0]);
       assert.equal(signed, 200, forfeit);
       assert.ok(JSON.parse(forfeit).signature, 'no signature of the way back');
+    } finally { await w.close(); }
+  });
+
+// AN ENTRY OF ANOTHER LIVE ROUND THAT NAMES THE LOCK (kanban #6252): a stock lock names no round, so that round's lock doors may still take it and it is not
+// returned (kanban #3750). An Arena lock names its round and no other round's door takes it, so a copied entry there never holds back its return.
+for (const [form, protocol] of [['stock', {}], ['Arena', { protocolVersion: 40 }]])
+  test(`an entry of another live round naming a refused round's ${form} stake and fee lock ${form === 'Arena' ? 'does not hold back' : 'holds back'} their return, stored before the federation is asked or meanwhile`, { timeout: 120000 }, async () => {
+    const { port, arenaLocks, hold } = heldBackPort();
+    let refusedRound = null;
+    const w = await lockRound({ port, round: protocol, leadMs: 600000, serveOpts: { refusedFor: (c) => (refusedRound && toHex(roundId(c)) === refusedRound ? 'test: this signer node refuses the round' : null) } });
+    try {
+      const live = await openLockRound(w, { round: protocol, endMs: testNow() + 700000 }), seat = w.a;
+      assert.notEqual(toHex(live.rid), toHex(w.rid));
+      skipTo(Math.max(Number(w.c.committeeTimeMs), Number(live.c.committeeTimeMs)) + 20);
+      const locked = async () => {
+        const p = await lockAndPlay(w, { ...LOSER, key: rand(32) }, { noMarks: true, unreached: [0, 1] });
+        const fee = { ...p.fields, paymentImage: { kind: 'hash', bytes: sha256(p.entry.feePreimage) }, amountMsat: p.entry.feeMsat };
+        const locks = [[p.outpoint, p.fields], [p.feeOutpoint, fee]].map(([o, f]) => [o, form === 'Arena' ? arenaFields(w, f) : f]);
+        if (form === 'Arena') for (const [o, f] of locks) arenaLocks.set(at(o), f);
+        const [status, why] = await post(seat, '/handout', p.handout);
+        assert.equal(status, 201, why);
+        // the copy's own handout, over the same stake point
+        const e = rand(32), dealt = await dealHandout({ preimage: p.preimage, signerNodes: live.c.nodes, roundId: live.rid, playerPubkey: p.entry.playerPubkey, ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e),
+          coefficients: Array.from({ length: live.needed - 1 }, () => scalarFrom32(rand(32)) % FIELD), needed: live.needed, curve: feldmanGroup });
+        const session = ed25519.utils.randomSecretKey(), copy = { ...p.entry, roundId: live.rid, sessionPubkey: ed25519.getPublicKey(session), vssSharesRef: handoutId(dealt.handout) }, id = entryId(copy);
+        return { locks, id, back: () => Promise.all(locks.map(([o, f]) => handBack(seat, w, o, f))),
+          storeCopy: async () => {
+            const [handed, none] = await post(seat, '/handout', encodeHandout(dealt.handout));
+            assert.equal(handed, 201, none);
+            const [entered, no] = await enter(seat, copy, session);
+            assert.equal(entered, 201, no);
+            const [claimed, not] = await post(seat, `/lock-claim?entry=${toHex(id)}`, schnorr.sign(lockClaimDigest(id), p.preimage));
+            assert.equal(claimed, 201, not);
+            assert.ok(seat.round.entry(id), 'the copy is not held');
+          } };
+      };
+      const answered = (got) => {
+        for (const [status, why] of got) {
+          assert.equal(status, form === 'Arena' ? 201 : 409, why);
+          assert.match(why, form === 'Arena' ? /^kept for its return/ : /of an entry this signer node holds in another round \([0-9a-f]{16}\), and that round's lock doors still take it/);
+        }
+      };
+
+      const before = await locked(), meanwhile = await locked();
+      refusedRound = toHex(w.rid);
+      await before.storeCopy();
+      if (form === 'Arena') for (const [i, door] of ['lock', 'fee-lock'].entries()) {
+        const [status, why] = await post(seat, `/${door}?entry=${toHex(before.id)}`, JSON.stringify(lockFieldsToJson(before.locks[i][1])));
+        assert.equal(status, 409, why);
+        assert.match(why, /lock names another round than this one/);
+      }
+      answered(await before.back());
+
+      const asks = hold('lock', 2), returned = meanwhile.back();
+      await asks.asked;
+      await meanwhile.storeCopy();
+      asks.open();
+      answered(await returned);
     } finally { await w.close(); }
   });
