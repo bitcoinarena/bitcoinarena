@@ -26,12 +26,14 @@ export async function setStage({ browser, width = 390, height = 800, rounds = []
   Object.assign(world, { games: made.games, rounds: made.rounds, answers: doors.answers });
   const wallet = await standUpWallet({ balanceSats, federation: made.federation.id, opens: walletOpens });
   const site = await servePage({ html, stand: { 'blwp_lock_client.js': wallet.source, 'arena-client.js': asPlayersLock } });
-  const context = await browser.newContext({ viewport: { width, height } });
+  const context = await browser.newContext({ viewport: { width, height }, permissions: ['clipboard-read', 'clipboard-write'] });
   const errors = [];
   await context.route((u) => !/^127\./.test(u.hostname), (r) => r.abort());
   const page = await context.newPage();
   if (slowdown > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slowdown });
-  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  // The made-up seats have few doors and nothing outside is reached: what does not load from there is no error. What the page's own site fails to give it is
+  const elsewhere = (m) => /^WebSocket connection to 'ws:\/\/127\./.test(m.text()) || (m.text().startsWith('Failed to load resource') && (!m.location().url.startsWith(site.url) || m.location().url === `${site.url}daily.json`));
+  page.on('console', (m) => { if (m.type() === 'error' && !elsewhere(m)) errors.push(`${m.text()} (${m.location().url})`); });
   page.on('pageerror', (e) => errors.push(`thrown: ${e.message}`));
   const open = async () => {
     await page.goto(`${site.url}arrive.html#${'51'.repeat(32)}`);

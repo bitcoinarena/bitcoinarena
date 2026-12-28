@@ -24,6 +24,7 @@ export async function standUpWallet({ balanceSats, federation, opens = true }) {
   const said = {
     open: () => opened,
     balanceMsat: () => String(balance), withdrawableMsat: () => String(balance), issuingMsat: () => '0', pendingOutputs: () => '[]', gateways: () => '[]',
+    receive: () => JSON.stringify({ invoice: `lnbcrt1${idOf(`made-up invoice ${++count}`)}`, operation: String(count) }), awaitReceive: () => new Promise(() => {}),   // an invoice nobody pays
     feeRule: () => JSON.stringify({ fee_ppm: 0, fee_base_msat: 0 }), lockCostMsat: (msat) => String(msat),
     lockSubmit: (point, stakeMsat, feeHash, feeMsat, claimPk, refundPk, delta, donations) => {
       const txid = idOf(`made-up lock ${++count}`), rows = [['stake', stakeMsat], ...(BigInt(feeMsat) > 0n ? [['fee', feeMsat]] : []), ...JSON.parse(donations || '[]').map((d) => ['donation', d.msat])];

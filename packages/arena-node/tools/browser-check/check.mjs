@@ -16,17 +16,32 @@ const shown = (where, what) => where.first().waitFor({ timeout: LIMIT_MS }).catc
 const press = (where, what) => where.first().click({ timeout: LIMIT_MS }).catch((e) => { throw new Error(`could not be pressed: ${what} (${e.message.split('\n')[0]})`); });
 const playButton = (page) => page.locator('.arena-hosted-join-btn', { hasText: 'Play' });
 const balance = (page, sats) => shown(page.locator('#arena-wallet-bar').getByText(`${sats.toLocaleString('en-US')} sat`), `a balance of ${sats} sat`);
-const depositWindow = (page, words) => shown(page.locator('#arena-deposit.deposit-modal', { hasText: words }), `the deposit window "${words}"`);
+/** The deposit window with these words, and in reach: a press waits until its button is on the screen, under nothing and alive. */
+const depositWindow = async (page, words, button = '.dep-close') => {
+  const box = page.locator('#arena-deposit.deposit-modal', { hasText: words });
+  await shown(box, `the deposit window "${words}"`);
+  await box.locator(button).click({ timeout: LIMIT_MS, trial: true }).catch((e) => { throw new Error(`the deposit window "${words}" is out of reach: ${button} (${e.message.split('\n')[0]})`); });
+  return box;
+};
+/** The window to pay from: its code is drawn, Copy copies the invoice, Close closes. */
+const payWindow = async (page) => {
+  const box = await depositWindow(page, 'from any Lightning wallet', '.dep-copy');
+  await shown(box.locator('.arena-deposit-qr svg'), 'the QR code of the invoice');
+  await press(box.locator('.dep-copy'), 'Copy invoice');
+  await shown(box.locator('.dep-copy.copied'), 'that the invoice is copied');
+  const copied = await page.evaluate(() => navigator.clipboard.readText()), invoice = await box.locator('.dep-invoice').textContent();
+  holds('the copied invoice is the one shown', copied === invoice, { copied, invoice });
+  await press(box.locator('.dep-close'), 'Close');
+  await box.waitFor({ state: 'hidden', timeout: LIMIT_MS }).catch(() => { throw new Error('the deposit window does not close'); });
+};
 
 /** Every control on the screen that is cut off at a side, hides its own words, or lies over another one. */
 const misplaced = (page) => page.evaluate(() => {
   const name = (e) => `${e.id || e.className || e.tagName} "${(e.innerText || '').trim().slice(0, 30)}"`;
-  const controls = [...document.querySelectorAll('button, a[href], h1, h2')].filter((e) => e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && e.getBoundingClientRect().width > 0);
+  // the page's older header stays under the wallet bar, which hides it whole: nobody sees where its parts are
+  const controls = [...document.querySelectorAll('button, a[href], h1, h2')].filter((e) => !e.closest('#arena-money') && e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && e.getBoundingClientRect().width > 0);
   const boxOf = (e) => { if (!/^H/.test(e.tagName)) return e.getBoundingClientRect(); const words = document.createRange(); words.selectNodeContents(e); return words.getBoundingClientRect(); };
-  // the wallet bar lies over the page's older header on purpose: what is wholly under something else is not on the screen
-  const onTop = (e, b) => { const spots = [0.1, 0.5, 0.9].flatMap((x) => [0.2, 0.5, 0.8].map((y) => document.elementFromPoint(b.left + x * b.width, b.top + y * b.height))).filter(Boolean);
-    return !spots.length || spots.some((x) => e.contains(x)); };
-  const boxes = controls.map((e) => [e, boxOf(e)]).filter(([e, b]) => onTop(e, b)), wrong = [];
+  const boxes = controls.map((e) => [e, boxOf(e)]), wrong = [];
   for (const [e, b] of boxes) {
     if (b.left < -1 || b.right > innerWidth + 1) wrong.push(`${name(e)} is cut off: ${Math.round(b.left)} to ${Math.round(b.right)} of ${innerWidth}`);
     if (e.innerText.trim() && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible') wrong.push(`${name(e)} hides its own words`);
@@ -71,13 +86,13 @@ const FLOWS = [
     await press(page.locator('#arena-wb-deposit'), 'Deposit');
     await depositWindow(page, 'Opening your wallet');
     wallet.open();
-    await depositWindow(page, 'from any Lightning wallet');
+    await payWindow(page);
   }],
   ['b. a whole round', {}, round],
   ['b. Deposit with 0 sat in the game\'s lobby', { balanceSats: 0 }, async ({ page }) => {
     await balance(page, 0);
     await press(page.locator('#arena-wb-deposit'), 'Deposit');
-    await depositWindow(page, 'from any Lightning wallet');
+    await payWindow(page);
   }],
   ['c. a reload in the middle of the round', {}, async (stage) => {
     const { page, wallet } = stage, game = await enter(stage);
@@ -115,8 +130,7 @@ const worker = async () => {
       stage = await setStage({ browser, width: PHONE, rounds: TWO_TABLES, slowdown, html: fault ? FAULTS[fault].plant : undefined, ...on });
       await stage.open();
       await run(stage);
-      const errors = stage.errors.filter((e) => !/^(Failed to load resource|WebSocket connection to 'ws:\/\/127\.)/.test(e));   // a door the made-up seats do not have
-      holds('errors in the console', errors.length === 0, errors);
+      holds('errors in the console', stage.errors.length === 0, stage.errors);
     } catch (e) { why = e.message; reds.push({ flow: name, why: why.slice(0, 700) }); }
     if (stage) await stage.close();
     running.delete(name);
