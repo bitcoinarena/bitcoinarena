@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // The page in a real browser against made-up seats, kanban #7799.   node packages/arena-node/tools/browser-check/check.mjs [--only a,b] [--fault 703] [--slow 4]
+import { writeFileSync } from 'node:fs';
 import { FAULTS } from './faults.mjs';
 import { openBrowser, setStage } from './stage.mjs';
 
@@ -94,24 +95,34 @@ const FLOWS = [
   }],
 ].filter(([name]) => !only || only.split(',').some((x) => name.startsWith(x)));
 
-const began = Date.now(), browser = await openBrowser(), waiting = [...FLOWS];
-let red = 0;
+const began = Date.now(), waiting = [...FLOWS], running = new Set(), reds = [];
+const seconds = (from) => Number(((Date.now() - from) / 1000).toFixed(1));
+const end = (code, words) => {
+  const result = { result: { 0: 'green', 1: 'red', 124: 'stopped' }[code], flows: FLOWS.length, reds, running: code === 124 ? [...running] : [], seconds: seconds(began) };
+  if (process.env.RESULT_FILE) writeFileSync(process.env.RESULT_FILE, `${JSON.stringify(result)}\n`);
+  console.log(`${fault ? `fault #${fault} (${FAULTS[fault].was}): ` : ''}${words} in ${result.seconds} s`);
+  process.exit(code);   // Playwright ends a browser that is still open
+};
+// Stopped from outside is neither green nor red: 124, as timeout(1) says it. Without this the flows would go on without their browser and all be red.
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(signal, () => end(124, `STOPPED by ${signal}, no result: ${running.size ? `it was in "${[...running].join('", "')}"` : 'the browser was starting'}; stopped`));
+const browser = await openBrowser().catch((e) => end(124, `NO BROWSER, no result: ${e.message.split('\n')[0]}; stopped`));
 const worker = async () => {
   for (let flow = waiting.shift(); flow; flow = waiting.shift()) {
     const [name, on, run] = flow, from = Date.now();
     let stage = null, why = null;
+    running.add(name);
     try {
       stage = await setStage({ browser, width: PHONE, rounds: TWO_TABLES, slowdown, html: fault ? FAULTS[fault].plant : undefined, ...on });
       await stage.open();
       await run(stage);
       const errors = stage.errors.filter((e) => !/^(Failed to load resource|WebSocket connection to 'ws:\/\/127\.)/.test(e));   // a door the made-up seats do not have
       holds('errors in the console', errors.length === 0, errors);
-    } catch (e) { why = e.message; red++; }
+    } catch (e) { why = e.message; reds.push({ flow: name, why: why.slice(0, 700) }); }
     if (stage) await stage.close();
-    console.log(`${why ? 'RED  ' : 'green'} ${((Date.now() - from) / 1000).toFixed(1).padStart(5)} s  ${name}${why ? `\n      ${why.slice(0, 700)}` : ''}`);
+    running.delete(name);
+    console.log(`${why ? 'RED  ' : 'green'} ${seconds(from).toFixed(1).padStart(5)} s  ${name}${why ? `\n      ${why.slice(0, 700)}` : ''}`);
   }
 };
 await Promise.all(Array.from({ length: AT_ONCE }, worker));
 await browser.close();
-console.log(`${fault ? `fault #${fault} (${FAULTS[fault].was}): ` : ''}${FLOWS.length - red} of ${FLOWS.length} green in ${((Date.now() - began) / 1000).toFixed(1)} s`);
-process.exit(red ? 1 : 0);
+end(reds.length ? 1 : 0, `${FLOWS.length - reds.length} of ${FLOWS.length} green`);

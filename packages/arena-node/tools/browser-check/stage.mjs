@@ -14,7 +14,8 @@ const COUNT = 14;
 const NAMED = 'const NAMED_CLAIM_HEIGHT = Object.freeze({ mainnet: 0, testnet4: null, regtest: 0, devnet: 0 });';
 const asPlayersLock = (client) => { if (!client.includes(NAMED)) throw new Error('the client no longer names where locks to named seats begin: look at stage.mjs'); return client.replace(NAMED, NAMED.replace('regtest: 0', 'regtest: null')); };
 
-export const openBrowser = () => chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium' });
+/** CHROMIUM: a path, or empty for the one Playwright installed. The check ends the browser itself on a stop signal (check.mjs). */
+export const openBrowser = () => chromium.launch({ executablePath: (process.env.CHROMIUM ?? '/usr/bin/chromium') || undefined, handleSIGTERM: false, handleSIGINT: false, handleSIGHUP: false });
 
 /** `rounds` as makeWorld takes them; `silent` seats never answer; `walletOpens` false: the wallet opens on `wallet.open()`. */
 export async function setStage({ browser, width = 390, height = 800, rounds = [], silent = [], balanceSats = 5000, walletOpens = true, html, slowdown = 1 }) {
