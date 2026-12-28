@@ -15500,6 +15500,15 @@ async function standingKeysFor({ contract, nodes, chain, bond, verify, genesis =
 
 const ABSENT_ASK_MS = 8000, ABSENT_ANSWER_MAX = 4 * 1024 * 1024;
 const within = (p, ms) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`no answer within ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
+async function keptAbsenceFor(contract, nodes, reads) {
+  const rootHex = toHex(contract.censusRoot);
+  const kept = keptAbsence.get(rootHex);
+  if (kept) return kept;
+  const { whole, ...verdict } = await absenceFor(contract, nodes, reads);
+  if (verdict.ok && !verdict.partial) keptAbsence.set(rootHex, verdict);
+  if (whole) whole.then((all) => { const { partial, ...full } = verdict; if (all && !keptAbsence.has(rootHex)) keptAbsence.set(rootHex, full); }).catch(() => {});
+  return verdict;
+}
 async function absenceFor(contract, nodes, { fetcher, headers, firstHeight, entries, bond, verify }) {
   const rootHex = toHex(contract.censusRoot);
   const readJson = (url) => within((async () => {
@@ -15517,7 +15526,13 @@ async function absenceFor(contract, nodes, { fetcher, headers, firstHeight, entr
       if (!left) { clearTimeout(timer); resolve(); } else if (!timer && answered * 2 > nodes.length) timer = setTimeout(resolve, COMPARE_GRACE_MS);
     }));
   });
-  const first = await judgeAbsence([...heard]);
+  const said = [...heard];
+  const first = await judgeAbsence(said);
+  if (first.ok && first.partial) {
+    const claim = (s) => (s && s.body && Array.isArray(s.body.claims) ? JSON.stringify(s.body) : null);
+    const checked = new Set(said.map(claim));
+    return { ...first, whole: Promise.all(reads).then(() => heard.every((s, i) => said[i] !== null || (s !== null && (claim(s) === null || checked.has(claim(s)))))) };
+  }
   if (first.ok || !left) return first;
   await Promise.all(reads);
   return judgeAbsence([...heard]);
@@ -15653,9 +15668,8 @@ async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = f
     const rootHex = toHex(contract.censusRoot);
     let absence = keptAbsence.get(rootHex);
     if (!absence) {
-      absence = await absenceFor(contract, nodes, { fetcher, headers: chain.chain.headers, firstHeight: chain.firstHeight, entries: got.checkedCensus ? got.checkedCensus.entries : [],
+      absence = await keptAbsenceFor(contract, nodes, { fetcher, headers: chain.chain.headers, firstHeight: chain.firstHeight, entries: got.checkedCensus ? got.checkedCensus.entries : [],
         bond: bondRead, verify: curve.verify });
-      if (absence.ok && !absence.partial) keptAbsence.set(rootHex, absence);    // kanban #4642: a claimless answer short of a seat's read is not kept
       for (const x of absence.refused || []) censusRefused.push(x);
     }
     return absence;
@@ -25338,17 +25352,34 @@ const forgetRounds = () => { ROUNDS_KEPT.clear(); SERIES_KEPT.clear(); SERIES_AS
 const SERIES_KEPT = new Map();
 const SERIES_LINE_BYTES_MAX = 256 * 1024;
 const SEAT_AHEAD_MS = 1000, SEAT_AHEAD_CALM_MS = 3000;
+const SEAT_AGAIN_MS = 1000, SEAT_AGAIN_MAX_MS = 8000, LOST = Symbol('lost');
+const lostRead = (e) => (e && (e.name === 'TimeoutError' || e.name === 'AbortError' || e.silent) ? null : LOST);
+const endedBy = (stop, ms) => (AbortSignal.any ? AbortSignal.any([stop, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
 function firstOfSeats(nodes, ask, calm = false) {
   return new Promise((done) => {
-    let at = 0, running = 0, all = false, over = false, timer = null;
-    const end = (x) => { over = true; clearTimeout(timer); done(x); };
+    const stop = new AbortController();
+    let queue = [...nodes], lost = [], running = 0, all = false, over = false, timer = null, again = null, pause = SEAT_AGAIN_MS, heard = false;
+    const end = (x) => { over = true; clearTimeout(timer); clearTimeout(again); stop.abort(); done(x); };
     const next = () => {
       if (over) return;
       clearTimeout(timer);
-      if (at >= nodes.length) { if (!running) end(null); return; }
+      if (!queue.length) { emptied(); return; }
       running += 1;
-      if (!all) timer = setTimeout(calm ? next : () => { all = true; while (at < nodes.length) next(); }, calm ? SEAT_AHEAD_CALM_MS : SEAT_AHEAD_MS);
-      ask(nodes[at++]).then((x) => { running -= 1; if (over) return; if (x) end(x); else if (!all || !running) next(); });
+      if (!all) timer = setTimeout(calm ? next : () => { all = true; while (queue.length) next(); }, calm ? SEAT_AHEAD_CALM_MS : SEAT_AHEAD_MS);
+      const node = queue.shift();
+      ask(node, stop.signal).then((x) => {
+        running -= 1;
+        if (over) return;
+        if (x === LOST) lost.push(node); else heard = true;
+        if (x && x !== LOST) end(x); else if (!all || !queue.length) next();
+      });
+    };
+    const emptied = () => {
+      if (again) return;
+      if (!calm && !heard && lost.length && pause <= SEAT_AGAIN_MAX_MS) {
+        again = setTimeout(() => { again = null; queue = lost; lost = []; all = false; next(); }, pause);
+        pause *= 2;
+      } else if (!running) end(null);
     };
     next();
   });
@@ -25381,9 +25412,10 @@ const seriesOver = (one) => { if (!seriesBeside.delete(one)) { seriesLate.delete
 const seriesIsSilent = (node) => Date.now() - (seriesSilent.get(node) ?? -Infinity) < SERIES_SILENT_MS;
 async function seriesFromSeats(id, nodes, fetcher, calm) {
   const order = [...nodes].sort((a, b) => (seriesIsSilent(a) - seriesIsSilent(b)) || ((b === seriesSeat) - (a === seriesSeat)));
-  const read = async (node, signal = AbortSignal.timeout(SERIES_READ_MS)) => {
+  const read = async (node, signal, lost = () => null) => {
+    let r;
+    try { r = await readWithOneRetry(fetcher, node.replace(/\/+$/, '') + '/series-template?id=' + id, { signal }); } catch (e) { return lost(e); }
     try {
-      const r = await readWithOneRetry(fetcher, node.replace(/\/+$/, '') + '/series-template?id=' + id, { signal });
       if (!r.ok) return null;
       const line = await lineUpTo(r, SERIES_LINE_BYTES_MAX);   // kanban #4017: read to a bound
       const t = seriesParsed(id, line);
@@ -25392,7 +25424,7 @@ async function seriesFromSeats(id, nodes, fetcher, calm) {
       return t;
     } catch { return null; /* the next seat */ }
   };
-  if (!calm) return firstOfSeats(order, read);
+  if (!calm) return firstOfSeats(order, (node, stop) => read(node, endedBy(stop, SERIES_READ_MS), lostRead));
   return new Promise((done) => {
     const left = [...order], mine = new Set(); let running = 0, tries = 0, over = false;
     const end = (t) => { over = true; for (const x of mine) x.stop.abort(); done(t); };
@@ -25464,20 +25496,26 @@ async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null, calm = fal
   let done = false;
   const run = (async () => {
     try {
-      const refused = [];
-      const got1 = await firstOfSeats(nodes, async (node) => {
+      const refused = [], asked = new Set();
+      const got1 = await firstOfSeats(nodes, async (node, stop) => {
         const keptNow = ROUNDS_KEPT.get(id);
         if (keptNow) return { contract: keptNow.contract, from: keptNow.from, refused: [], kept: true };
         const sk = seatKey(node);
-        if (entry.tried.has(sk) || seenInFlight.has(sk)) return null;
+        if (asked.has(sk) || seenInFlight.has(sk)) return null;
+        asked.add(sk);
         entry.tried.add(sk);
         if (round404Until(id, node, clock())) {
           refused.push(`${node}: answered 404 (backing off)`);
           return null;
         }
         const at = node.replace(/\/+$/, '') + '/round?id=' + id;
+        let r;
+        try { r = await readWithOneRetry(fetcher, at, { signal: endedBy(stop, READ_MS) }); } catch (e) {
+          asked.delete(sk);
+          refused.push(`${node}: ${e.message}`);
+          return lostRead(e);
+        }
         try {
-          const r = await readWithOneRetry(fetcher, at);
           if (!r.ok) {
             if (r.status === 404) noteRound404(id, node, clock());
             refused.push(`${node}: answered ${r.status}`);
@@ -25507,7 +25545,7 @@ async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null, calm = fal
         }
       }, calm);
       if (got1) return got1;
-      throw new Error('no node holds the round this URL names: ' + refused.join('; '));
+      throw new Error('no node holds the round this URL names: ' + [...new Set(refused)].join('; '));
     } finally {
       done = true;
       if (ROUNDS_ASKING.get(mineKey) === entry) ROUNDS_ASKING.delete(mineKey);
