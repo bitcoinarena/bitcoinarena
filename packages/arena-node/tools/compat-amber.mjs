@@ -62,7 +62,7 @@ export function amberUi(xml) {
 
 /** Requires an explicitly selected AVD named arena-compat-amber; its app data is erased. */
 export async function checkAmber({ serial = process.env.COMPAT_AMBER_SERIAL, adb = process.env.COMPAT_ADB || 'adb',
-  apk = process.env.COMPAT_AMBER_APK } = {}) {
+  apk = process.env.COMPAT_AMBER_APK, asked } = {}) {
   if (!/^emulator-\d+$/.test(serial || '')) throw new Error('select a dedicated emulator using COMPAT_AMBER_SERIAL');
   // Avoid passing wallet connections and host credentials to Android subprocesses.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(COMPAT_|GH_TOKEN$|GITHUB_TOKEN$|KANBAN_)/.test(key)));
@@ -146,7 +146,7 @@ export async function checkAmber({ serial = process.env.COMPAT_AMBER_SERIAL, adb
     parsed.searchParams.delete('relay');
     parsed.searchParams.append('relay', relay.url);
     stage = 'approve connection';
-    const checking = checkSigner(parsed.href, { ms: 90000, expectedPubkey: getPublicKey(testKey) }).catch(() => ({ connect: 'signer check failed' }));
+    const checking = checkSigner(parsed.href, { ms: 90000, expectedPubkey: getPublicKey(testKey), asked }).catch(() => ({ connect: 'signer check failed' }));
     try {
       await tap('I fully trust this application');
       await tap('Connect');

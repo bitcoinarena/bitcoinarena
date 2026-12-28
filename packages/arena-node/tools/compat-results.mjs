@@ -5,6 +5,7 @@
  * kanban #7801: the nightly results live on the branch compatibility-results, which holds only results.json.
  *   node tools/compat-results.mjs start     before the check: take the branch's file, keep a copy of what the run starts from
  *   node tools/compat-results.mjs publish   after it: put the products this run changed on the branch's file of now, as whole rows
+ * publish then fails when the report names a check that failed on our side (kanban #7827): the run is red, the other rows are stored.
  * Both run at the repository root. A results file is never merged line by line, and nothing is forced.
  * With GH_TOKEN set, git gets it from the environment, never from the command line.
  */
@@ -18,6 +19,7 @@ import { withRow } from './compat-check.mjs';
 const FILE = 'src/website/www/compatibility/results.json';
 const BRANCH = 'refs/heads/compatibility-results';
 const START = 'compat-report/start.json';
+const REPORT = 'compat-report/report.json';
 const PAGE_TEST = 'packages/arena-client/test/compatibility-page.test.js';
 const BOT = { NAME: 'github-actions[bot]', EMAIL: '41898282+github-actions[bot]@users.noreply.github.com' };
 
@@ -81,7 +83,13 @@ export function start(cwd) {
 
 const pageTest = (cwd) => execFileSync(process.execPath, ['--test', PAGE_TEST], { cwd, stdio: 'inherit' });
 
-export async function publish(cwd, { check = pageTest, wait = 5000 } = {}) {
+export async function publish(cwd, options) {
+  await store(cwd, options);
+  const { ours } = JSON.parse(readFileSync(join(cwd, REPORT), 'utf8'));
+  if (ours.length) throw new Error(`Our check failed, not the product; its row is unchanged. ${ours.map((x) => `${x.name} (${x.why})`).join(' | ')}`);
+}
+
+async function store(cwd, { check = pageTest, wait = 5000 } = {}) {
   const git = gitIn(cwd);
   const began = readFileSync(join(cwd, START), 'utf8');
   const mine = readFileSync(join(cwd, FILE), 'utf8');

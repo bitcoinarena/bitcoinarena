@@ -13,6 +13,9 @@
  *     wallet also pays 1 sat to our wallet (COMPAT_PAY_WALLET, an NWC link) and our wallet pays the same back to the wallet's own invoice;
  *   - check "extension": the browser extension logs in to the real page (#2951; skipped until a runner is given);
  *   - check "manual": nothing runs; a newer version than the one tested by hand is a re-test reminder.
+ * A check that fails on our side writes no row and opens no issue (kanban #7827): the report lists it as ours and publishing ends
+ * red. That is a failure before the product was asked for anything (each checker says when it asks: `asked()`), and after that only
+ * a check the checker names in `ours`. Every other failure is the product's.
  * A product that works gets its row in results.json (how: automatic) when it has none, the version changed, the row was manual or
  * failing, or the row is older than REFRESH_DAYS. A product that fails gets its failing row (result "problems") at once, so the page
  * never says "works" for a product whose check fails (owner 11-18, kanban #2971: the page follows the checks by itself); the failure
@@ -96,12 +99,13 @@ async function payRound(ourLink, { pool }) {
 }
 
 /**
- * One night. `checkers` are injected for the tests: { signer(link), nwc(link, opts), extension(product) }, each answering { checks, version? }.
+ * One night. `checkers` are injected for the tests: { signer(link, opts), nwc(link, opts), extension(product, opts), amber(product, opts) },
+ * each calling opts.asked() when it first asks the product and answering { checks, version?, ours? } (signer and nwc: the checks alone).
  * Returns the new results list and the report; writes nothing.
  */
 export async function run({ products, results, secrets = {}, today = new Date().toISOString().slice(0, 10), pay = false, only = null,
   checkers = {}, versionOf = latestVersion, payWallet = null, releasesOnly = false }) {
-  const report = { date: today, works: [], failed: [], reminders: [], skipped: [] };
+  const report = { date: today, works: [], failed: [], ours: [], reminders: [], skipped: [] };
   let list = results.slice();
   for (const p of products) {
     if (only && p.name !== only) continue;
@@ -121,28 +125,37 @@ export async function run({ products, results, secrets = {}, today = new Date().
     const base = { name: p.name, kind: p.kind, ...(versionWhy ? { versionWhy } : {}) };
     if (step.act === 'skip') { report.skipped.push({ ...base, why: step.why }); continue; }
     if (step.act === 'remind') { report.reminders.push({ ...base, why: step.why, latest, tested: old.version }); continue; }
-    let out;
+    let out, asked = false;
+    const opts = { asked: () => { asked = true; } };
     const clean = (value) => {
       let text = String(value?.message ?? value);
       for (const secret of Object.values(secrets)) if (secret) text = text.split(secret).join('[redacted]');
       return text.replace(/(?:bunker|nostr\+walletconnect):\/\/[^\s]+/g, '[redacted pairing]').slice(0, 160);
     };
     try {
-      if (p.check === 'android') out = await checkers.amber(p);
-      else if (p.check === 'signer') out = { checks: await checkers.signer(secrets[p.secret]) };
+      if (p.check === 'android') out = await checkers.amber(p, opts);
+      else if (p.check === 'signer') out = { checks: await checkers.signer(secrets[p.secret], opts) };
       else if (p.check === 'nwc') {
         const kept = {};
         let round = null;
         if (pay && !payWallet) throw new Error('payment requested but COMPAT_PAY_WALLET is not configured');
         if (pay) round = await payWallet();
-        out = { checks: await checkers.nwc(secrets[p.secret], { pay: round ? round.invoice : null, kept, requireReturnInvoice: !!round }) };
+        out = { checks: await checkers.nwc(secrets[p.secret], { ...opts, pay: round ? round.invoice : null, kept, requireReturnInvoice: !!round }) };
         if (round && out.checks.pay_invoice === 'ok' && kept.invoice) {
           try { await round.payBack(kept.invoice); out.paidBack = true; } catch (e) { out.paidBack = false; out.payBackWhy = clean(e); }
         }
-      } else out = await checkers.extension(p);
+      } else out = await checkers.extension(p, opts);
     } catch (e) { out = { checks: { run: clean(e) } }; }
     out.checks = Object.fromEntries(Object.entries(out.checks || {}).map(([k, v]) => [k, v === 'ok' ? v : clean(v)]));
-    if (out.paidBack === false) out.checks.pay_back = out.payBackWhy;
+    if (out.paidBack === false) { out.checks.pay_back = out.payBackWhy; out.ours = ['pay_back']; } // our wallet, after theirs answered
+    const bad = Object.entries(out.checks).filter(([, v]) => v !== 'ok');
+    const theirs = asked ? bad.filter(([k]) => !out.ours?.includes(k)) : [];
+    const worked = !bad.length && Object.keys(out.checks).length > 0;
+    if (!worked && !theirs.length && (!asked || bad.length)) {
+      report.ours.push({ ...base, why: bad.map(([k, v]) => `${k}: ${v}`).join('; ') || 'nothing was checked' });
+      continue;
+    }
+    if (theirs.length) for (const k of out.ours || []) delete out.checks[k];
     // A remote pairing does not prove that the latest available release is installed.
     const version = out.version || secrets[`${p.secret}_VERSION`] || p.version || (p.check === 'extension' ? latest : null) || 'unknown';
     const row = resultRow({ name: p.name, version, kind: p.kind, checks: out.checks, date: today, url: p.url || null, platform: p.platform || null, how: 'automatic' });
@@ -170,10 +183,11 @@ export function reportMarkdown(r) {
     lines.push('');
   };
   table('Fails', r.failed, [['Product', (x) => x.name], ['Kind', (x) => x.kind], ['Version', (x) => x.version], ['Failing', (x) => Object.entries(x.failing).map(([k, v]) => `${k}: ${v}`).join('; ')]]);
+  table('Our side failed (row unchanged)', r.ours || [], [['Product', (x) => x.name], ['Kind', (x) => x.kind], ['Step', (x) => x.why]]);
   table('Re-test by hand', r.reminders, [['Product', (x) => x.name], ['Kind', (x) => x.kind], ['Why', (x) => x.why]]);
   table('Works', r.works, [['Product', (x) => x.name], ['Kind', (x) => x.kind], ['Version', (x) => x.version], ['Row', (x) => (x.written ? 'updated' : 'unchanged')]]);
   table('Skipped', r.skipped, [['Product', (x) => x.name], ['Why', (x) => x.why + (x.versionWhy ? ` (version: ${x.versionWhy})` : '')]]);
-  for (const x of [...r.works, ...r.failed, ...r.reminders]) if (x.versionWhy) lines.push(`Version lookup for ${x.name}: ${x.versionWhy}`, '');
+  for (const x of [...r.works, ...r.failed, ...(r.ours || []), ...r.reminders]) if (x.versionWhy) lines.push(`Version lookup for ${x.name}: ${x.versionWhy}`, '');
   return lines.join('\n');
 }
 
@@ -201,7 +215,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const pool = new SimplePool();
   const got = await run({
     products, results, secrets, pay: process.argv.includes('--pay'), only: arg('only'), releasesOnly: process.argv.includes('--releases-only'),
-    checkers: { ...(amber ? { amber: () => amber() } : {}), signer: (l) => checkSigner(l), nwc: (l, o) => checkNwc(l, o), ...(extension ? { extension } : {}) },
+    checkers: { ...(amber ? { amber: (_p, o) => amber(o) } : {}), signer: (l, o) => checkSigner(l, o), nwc: (l, o) => checkNwc(l, o), ...(extension ? { extension } : {}) },
     versionOf: (p) => latestVersion(p, { githubToken: process.env.GITHUB_TOKEN || null }),
     payWallet: secrets.COMPAT_PAY_WALLET ? () => payRound(secrets.COMPAT_PAY_WALLET, { pool }) : null,
   });
