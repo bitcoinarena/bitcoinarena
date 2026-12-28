@@ -12,7 +12,7 @@
 // SAFE: after a reload the client never signs a second, different batch or mark for ticks it already signed and sent; it re-sends what it
 // sent (or goes on from it), so no two of its marks prove an equivocation.
 // kanban #4773 (adapted from wf20-c2-longrun-opr-1): since #4629 a cut is reported once `needed` (5 of 7) seats took it, so ONE silent seat
-// no longer holds keep() back; THREE silent seats (s1, s3, s4) do - and in any case the window is at least one round-trip.
+// no longer holds keep() back; more than two silent seats do - and in any case the window is at least one round-trip.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -61,24 +61,17 @@ const E = { roundId: fromHex(rid), playerPubkey: b32(0x51), sessionPubkey: pub, 
 const EID = toHex(entryId(E));
 const SEATS = ['http://s1', 'http://s2', 'http://s3', 'http://s4', 'http://s5', 'http://s6', 'http://s7'];
 
-// what a seat holds of the run: the batches it answered, chained. A seat answers what it holds, so a load that reaches its ask after the round's start
-// goes on (kanban #7828: with a 404 here it stopped at "0 of 5" - the first load on a slow machine, the second load always, which then sent nothing)
-function heldBy(seat, inbox) {
-  const batches = [], sigs = []; let head = '00'.repeat(32);
-  for (const m of inbox) {
-    if (m.seat !== seat || !m.answered || !isSignedBatchFrame(m.b)) continue;
-    const s = splitSignedBatch(m.b);
-    if (toHex(s.batch.previousHash) !== head) continue;   // a seat does not take a second chain
-    batches.push(s.batch); sigs.push(...s.signature); head = toHex(s.id);
-  }
-  return { batches, sigs: Uint8Array.from(sigs) };
-}
+// The seats that took load 1's messages do not answer load 2's read of the run, the other five hold nothing of it. When one of the two answers, the
+// page rebuilds the run from it and signs the same bytes whether or not the tab kept them: the test then stays green with the #4773 fault put back.
+const TOOK = ['s2', 's7'];
 
-/** One page load of the built hosted script. `hang` a seat that opens the socket and never answers; `press` the player holds jump at the run's start. */
-function pageLoad({ tab, startMs, hang, press, inbox }) {
-  const ctl = { dead: false, steps: [] };
-  let off = 0; const vnow = () => Date.now() + off;
-  const vSetTimeout = (f, ms = 0) => (ms >= 1000 ? setTimeout(() => { if (ctl.dead) return; off += ms; f(); }, 20) : setTimeout(() => { if (!ctl.dead) f(); }, ms));
+/** One page load of the built hosted script. `hang` the seats that open the socket and never answer; `press` the player holds jump at the run's start.
+ * Its clock stands at `atMs`, in the contract's own day, until the test moves it, and its waits of 1 s and more do not end (kanban #7792). On the
+ * machine's clock the round was over from 2026-12-02 on: the page then keeps nothing to send again, and a slow machine's load 2 sent nothing. */
+function pageLoad({ tab, atMs, hang, press, inbox }) {
+  const ctl = { dead: false, steps: [], now: atMs };
+  const vnow = () => ctl.now;
+  const vSetTimeout = (f, ms = 0) => (ms >= 1000 ? 0 : setTimeout(() => { if (!ctl.dead) f(); }, ms));
   class VDate extends Date { constructor(...a) { if (a.length) super(...a); else super(vnow()); } static now() { return vnow(); } }
   const candles = DAY.candles, seed = CORE.levelSeed(candles, rid).seed;
   const cents = candles.map(([t, ...p]) => [t, ...p.map((c) => Math.round(c * 100))]);
@@ -92,15 +85,12 @@ function pageLoad({ tab, startMs, hang, press, inbox }) {
   const fetchStub = async (u) => { const s = String(u);
     if (s.includes('/entry?id=')) return new Response(encodeEntryContract(E));
     if (s.includes('/day-board?round=')) return new Response(JSON.stringify(board));
-    if (s.includes('/transcript?')) return new Response(encodeTranscript({ roundId: fromHex(rid), entryId: fromHex(EID), batches: heldBy(s.slice(7, 9), inbox).batches, marks: [] }));
-    if (s.includes('/batch-signatures?')) return new Response(heldBy(s.slice(7, 9), inbox).sigs);
+    if (s.includes('/transcript?') && !TOOK.includes(s.slice(7, 9))) return new Response(encodeTranscript({ roundId: fromHex(rid), entryId: fromHex(EID), batches: [], marks: [] }));
     return new Response('no', { status: 404 }); };
   class FakeWS { constructor(u) { this.u = u; setTimeout(() => { if (!ctl.dead && this.onopen) this.onopen(); }, 1); }
     send(bytes) { if (ctl.dead) return; const seat = this.u.slice(5, 7), b = new Uint8Array(bytes);
-      const answered = ![].concat(hang || []).includes(seat);
-      inbox.push({ seat, b: Uint8Array.from(b), load: ctl.name, answered });
-      // load 1 dies as its first mark reaches s2: the 10 ms look below comes too late when a late start lets the test clock run the whole run
-      if (ctl.name === 'load1' && seat === 's2' && inbox.filter((m) => m.load === 'load1' && m.seat === 's2').length === 2) ctl.dead = true;
+      const answered = !hang.includes(seat);
+      inbox.push({ seat, b: Uint8Array.from(b), load: ctl.name });
       if (!answered) return;
       const reply = isSignedBatchFrame(b) ? '0' : new Uint8Array(SIGNED_RECEIPT_BYTES).fill(0x11).buffer;
       setTimeout(() => { if (!ctl.dead && this.onmessage) this.onmessage({ data: reply }); }, 1); }
@@ -111,8 +101,8 @@ function pageLoad({ tab, startMs, hang, press, inbox }) {
     WebSocket: FakeWS, crypto: { subtle: { sign: async (_a, _k, bytes) => ed25519.sign(bytes, session) } },
     location: { host: 'x', pathname: '/play/' + rid, hash: '' }, localStorage: null, sessionStorage: tab,
     ARENACLIENT: lib,
-    ARENA_HOSTED: { ready: Promise.resolve(), handoff: { round: rid, entry: EID, hoster: 'aa'.repeat(32), rank: 1, committee: SEATS.map((s) => ({ node: 'aa'.repeat(32), endpoint: s })) },
-      seats: SEATS, round: { ...contract, startTimeMs: BigInt(startMs), gameVerifySlots: 7 }, sessionPub: pub, sessionPubHex: toHex(pub), sessionKey: {},
+    ARENA_HOSTED: { ready: Promise.resolve(), handoff: { round: rid, entry: EID, hoster: 'aa'.repeat(32), rank: 1, committee: SEATS.map((s, i) => ({ node: toHex(b32(0xa1 + i)), endpoint: s })) },
+      seats: SEATS, round: contract, sessionPub: pub, sessionPubHex: toHex(pub), sessionKey: {},
       step: (s, x) => { ctl.steps.push([s, x]);
         // the player holds jump for the run's first ~0.3 s, then lets go
         if (s === 'running' && press) { for (const f of listeners.keydown || []) f({ code: 'Space', repeat: false, preventDefault() {} });
@@ -133,30 +123,25 @@ test('wf20-c2-longrun-opr-1: a reload while a cut is still being delivered makes
   const kept = new Map(), tab = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), setItem: (k, v) => { kept.set(k, String(v)); } };
   const inbox = [], loads = [];
   t.after(() => { for (const l of loads) l.dead = true; });   // a page left running keeps the file from ending
-  const startMs = Date.now() + 4000;
-  // LOAD 1: the player plays and presses; seats s1, s3, s4 take the /play socket and never answer, so deliver() of the first cut waits on them
-  const one = pageLoad({ tab, startMs, hang: ['s1', 's3', 's4'], press: true, inbox }); one.name = 'load1'; loads.push(one);
-  for (let i = 0; i < 2000; i++) {
-    if (one.O() && one.O().stopped) break;
-    if (inbox.filter((m) => m.load === 'load1' && m.seat === 's2').length >= 2) break;
-    await sleep(10);
-  }
+  const startMs = Number(DAY0), firstCutDue = startMs + 1500;   // the first mark is at tick 60, 1.4 s after the start with the page's lag
+  const until = async (load, done) => { for (const end = performance.now() + 50_000; !done() && !load.O()?.stopped && performance.now() < end;) await sleep(10); };
+  const marksAtS2 = (load) => marksOf(inbox.filter((m) => m.load === load && m.seat === 's2'));
+  // LOAD 1: the player plays and presses; five seats take the /play socket and never answer, so deliver() of the first cut waits on them
+  const one = pageLoad({ tab, atMs: startMs - 1000, hang: ['s1', 's3', 's4', 's5', 's6'], press: true, inbox }); one.name = 'load1'; loads.push(one);
+  await until(one, () => one.O()?.run);
+  one.now = firstCutDue;
+  await until(one, () => marksAtS2('load1').length);
   assert.equal(one.O().stopped, undefined, `load 1 stopped: ${one.O().stopped}`);
-  const load1AtS2 = inbox.filter((m) => m.load === 'load1' && m.seat === 's2');
-  assert.equal(load1AtS2.length, 2, 'the honest seat s2 got the first batch and the first mark of load 1');
+  assert.deepEqual(marksAtS2('load1').map((m) => m.tick), [60], 'the honest seat s2 got the first mark of load 1');
   // THE TAB DIES (reload / OS kill) while deliver() still waits on s1: nothing more of load 1 runs
   one.dead = true;
   console.log('kept in the tab at the crash:', JSON.stringify([...kept.keys()]));
   // LOAD 2: the same entry handed over again; the player is not pressing now
-  const two = pageLoad({ tab, startMs, hang: null, press: false, inbox }); two.name = 'load2'; loads.push(two);
-  for (let i = 0; i < 2000; i++) {
-    if (two.O() && two.O().stopped) break;
-    if (marksOf(inbox.filter((m) => m.load === 'load2' && m.seat === 's2')).length >= 1) break;
-    await sleep(10);
-  }
+  const two = pageLoad({ tab, atMs: firstCutDue, hang: [], press: false, inbox }); two.name = 'load2'; loads.push(two);
+  await until(two, () => marksAtS2('load2').length);
   // load 2 went on and sent: without this, "no second chain" is also true of a load that stopped
   assert.equal(two.O().stopped, undefined, `load 2 stopped: ${two.O().stopped}`);
-  assert.ok(marksOf(inbox.filter((m) => m.load === 'load2' && m.seat === 's2')).length, 'load 2 sent the honest seat s2 a mark');
+  assert.ok(marksAtS2('load2').length, 'load 2 sent the honest seat s2 a mark');
   const atS2 = inbox.filter((m) => m.seat === 's2');
   const bs = batchesOf(atS2), ms = marksOf(atS2);
   console.log('batches at honest seat s2:', JSON.stringify(bs.map((b) => [b.load, b.first, b.prev.slice(0, 8), b.id.slice(0, 8), 'jumps ' + b.jumps])));
