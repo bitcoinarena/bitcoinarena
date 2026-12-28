@@ -14,7 +14,7 @@ MISSING line gets its own check first.
   candidate (one file at a time, `timeout 180`, `--test-timeout=120000`, on the test machine).
 - **MISSING** means no repeatable check was found in this repo; the note says why when known.
 
-Faults: 68. With a check: 41. MISSING: 27.
+Faults: 68. With a check: 40. MISSING: 28.
 
 | Card | What the player saw | Cause | Fixed in | Check |
 |---|---|---|---|---|
