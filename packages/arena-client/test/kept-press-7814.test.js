@@ -8,7 +8,7 @@ import { entryChoice, joinPress, buildChosenEntry } from '../src/entry-before-lo
 import { fillEntry, playerFor } from '../src/join.js';
 import { entryId, encodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { bindLockEntry, keptLocks, lockRecordOf, lockStake, markLockCommitted, onLockRecord, saveLock, savedLockRaw, seatCommittedLock } from '../src/page-lock.js';
 import { dropOldPresses, entryToSend, openLocks, pressFromKept, pressPast, pressRefused, pressToKeep, stakeWords, takePress } from '../src/kept-press.js';
 
@@ -56,9 +56,9 @@ test('#7814 the page: a press on the kept lock goes in with it, and is kept with
 });
 
 test('#7814 the page: an order whose end is past is not sent, and the player reads that and when the stake comes back', async () => {
-  const disk = store(), chosen = { ...F.WAYS.pick.choice.chosen, orderExpiryMs: Date.now() + 250 };
+  const disk = store(), chosen = { ...F.WAYS.pick.choice.chosen, orderExpiryMs: Date.now() + 1500 };
   await join('pick', { disk, closed: 'lock', choice: { chosen } });
-  await new Promise((go) => setTimeout(go, 100));
+  await new Promise((go) => setTimeout(go, chosen.orderExpiryMs + 20 - Date.now()));
   const again = await join('pick', { disk, address: true });
   assert.deepEqual([again.sent, again.moved], [null, []]);
   assert.match(again.refused, /your order ended before it went in.*locked already.*comes back to your wallet by itself.*in about a day/);
@@ -205,6 +205,8 @@ test('#7814 the key and the salt lie with the lock until its entry is in, or the
   const x = await pressOf('move', { untilMs: 5000 }), who = whoOf(x); assert.ok(x.press.key && x.press.salt);
   const disk = store(); keep(disk, x); dropOldPresses(disk, 4999); assert.ok(lockRecordOf(disk, who).record.press.salt);
   dropOldPresses(disk, 5001); assert.equal(lockRecordOf(disk, who).record.press, undefined);
+  for (const kind of ['intent', 'orphan']) { const at = `arena.lock.${kind}.${RID}.${toHex(x.player.pubkey).slice(0, 16)}`, one = store({ [at]: JSON.stringify({ press: x.press }) }); dropOldPresses(one, 5001); assert.equal(JSON.parse(one.getItem(at)).press, undefined, kind); }
+  const noEnd = store(); keep(noEnd, { ...x, press: { ...x.press, untilMs: 0 } }); dropOldPresses(noEnd, 5001); assert.ok(lockRecordOf(noEnd, who).record.press, 'one that names no end stays');
   const booked = store(); keep(booked, x); const { key, record: was } = lockRecordOf(booked, who); booked.setItem(`arena.ledger.fed.refused-${was.outpoint.txid}`, '[]');
   dropOldPresses(booked, 5001); assert.equal(JSON.parse(booked.getItem(key)).press, undefined, 'also of a stake that is back already');
   const taken = store(); keep(taken, x); const id = entryId(fillEntry(x.built, { stakeLock: F.lockOf(x.round) }));
@@ -253,7 +255,7 @@ test('#7814 that nothing was locked is said only while this browser holds no loc
   assert.match(says(inIt, 'too late - nothing was paid'), /went in with your entry.*An earlier stake was sent for this round too.*comes back to your wallet when its lock expires$/);
   // one whose transaction is known is looked up and gone on with, and a press after that may lock: only the one nobody can find says that no other stake is made
   const cut = (more) => says(store({ [`arena.lock.intent.${RID}.${toHex(who.playerPubkey).slice(0, 16)}`]: JSON.stringify({ v: 4, state: 'intent', submitting: true, untagged: true, txid: null, ...more }) }), '');
-  assert.match(cut({}), /No other stake is made/); for (const more of [{ txid: 'ab' }, { untagged: undefined, submitTag: 't' }]) assert.match(cut(more), /through\. If it went through, it comes back/);
+  assert.match(cut({}), /No other stake is made/); for (const s of [cut({}), says(aside, '')]) assert.doesNotMatch(s, /for this round too/, 'the only one there is, told once'); for (const more of [{ txid: 'ab' }, { untagged: undefined, submitTag: 't' }]) assert.match(cut(more), /through\. If it went through, it comes back/);
 });
 
 test('#7814 why a kept press can no longer go in', () => {
@@ -278,8 +280,18 @@ test('#7814 an entry of a lock that was refused is not named on the newer one, a
 test('#7814 a seat that commits an earlier lock of the round does not commit the newer one, whose press stays', async () => {
   const x = await pressOf('pick'), who = whoOf(x), was = F.lockOf(x.round), disk = store(); keep(disk, x);
   const { key, record } = lockRecordOf(disk, who); disk.setItem(key, JSON.stringify({ ...record, outpoint: { txid: 'ee'.repeat(32), outIdx: '0' } }));
-  markLockCommitted(disk, { ...who, entryId: F.fill(9), outpoint: was.outpoint }); assert.equal(openLocks(disk, RID)[0].press.key, x.press.key);
+  for (const outpoint of [was.outpoint, { txid: F.fill(0xee), outIdx: 1n }]) markLockCommitted(disk, { ...who, entryId: F.fill(9), outpoint }); assert.equal(openLocks(disk, RID)[0].press.key, x.press.key);
   markLockCommitted(disk, { ...who, entryId: F.fill(9), outpoint: { txid: F.fill(0xee), outIdx: 0n } }); assert.equal(lockRecordOf(disk, who).state, 'committed');
+});
+
+test('#7814 the page: the commit it notes names the lock its entry went in with, in a join and for a kept one', async () => {
+  const disk = store(), got = await join('run', { disk }), said = await runOut(got), [mine] = keptLocks(disk, RID), beat = () => new Promise((go) => setTimeout(go, 5));
+  const newer = { ...mine.record, entry: null, outpoint: { txid: 'ee'.repeat(32), outIdx: '0' } }, who = playerFor({ ...F.roundOf('tally', { named: true }), id: F.fill(7) }, { seed: F.seed, curve: F.curve });
+  const page = {}; new Function('window', 'ARENACLIENT', 'vault', slice('    window.ARENA_KEPT_LOCK = ', '\n    };') + '\n    };')(page, { fromHex, toHex, seatCommittedLock, putRoomy: () => {}, savedLock: () => ({ stake: F.stake, lock: got.window.ARENA_STAKE_LOCK }) }, () => disk);
+  for (const [name, commit] of [['join', () => got.window.ARENA_STAKE_LOCK.onCommitted(entryId(said))], ['kept', () => page.ARENA_KEPT_LOCK(RID, who.pubkey, []).committed(entryId(said))]]) {
+    disk.setItem(mine.key, JSON.stringify(newer)); commit(); await beat(); assert.equal(keptLocks(disk, RID)[0].state, 'accepted', name + ': a newer lock is left alone');
+    disk.setItem(mine.key, JSON.stringify(mine.record)); commit(); await beat(); assert.equal(keptLocks(disk, RID)[0].state, 'committed', name + ': its own');
+  }
 });
 
 test('#7814 a seat\'s commit waits while another tab puts a newer lock on the record, and leaves that one alone', async () => {

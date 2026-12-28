@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import * as F from './entry-before-lock-fixture.mjs';
 import { joinPress, entryChoice, buildChosenEntry } from '../src/entry-before-lock.js';
 import * as K from '../src/kept-press.js';
-import { releaseUntakenEntry, saveLock, lockRecordOf, savedLock, keptLockUse, markLockCommitted, bindLockEntry, changeKeptPress, keptLocks } from '../src/page-lock.js';
+import { releaseUntakenEntry, saveLock, lockRecordOf, savedLock, keptLockUse, markLockCommitted, seatCommittedLock, bindLockEntry, changeKeptPress, keptLocks } from '../src/page-lock.js';
 import { marketForRound } from '../src/market.js';
 import { handoffEntersInGame, handoffHostedRound } from '../src/handoff.js';
 import { entryFor, fillEntry, playerFor, roundPays, roundLocks } from '../src/join.js';
@@ -72,7 +72,7 @@ export async function join(way, { round = null, claimKey = F.claimKey, kept = nu
     entryId: disk ? entryId : () => F.fill(9), submitPick: async (x) => { sent.push(x.entry); handed.push(x.handedOut);
       if (closed === 'post') return pageGone();
       if (answers) { if (x.onEntries) x.onEntries({ entryId: '09'.repeat(32), entries: answers }); return { ok: false, why: answers[0].why, entries: answers, entryId: '09'.repeat(32) }; }
-      if (disk) markLockCommitted(disk, { roundId: named.round.id, playerPubkey: x.entry.playerPubkey, entryId: entryId(x.entry) }); if (x.stakeLock.onHeld) { x.stakeLock.onHeld(1); x.stakeLock.onCommitted('09'.repeat(32)); } return { ok: true, entries: [{ status: 201 }], entryId: '09'.repeat(32) }; }, seatCommittedLock: () => {}, seatClockAheadMs: () => 0, h2hLockRecheck: async () => null, fetchDonationSet: async () => { await during('seats'); return { ok: false, why: 'none' }; },
+      if (disk) markLockCommitted(disk, { roundId: named.round.id, playerPubkey: x.entry.playerPubkey, entryId: entryId(x.entry) }); if (x.stakeLock.onHeld) { x.stakeLock.onHeld(1); x.stakeLock.onCommitted('09'.repeat(32)); } return { ok: true, entries: [{ status: 201 }], entryId: '09'.repeat(32) }; }, seatCommittedLock: disk ? seatCommittedLock : () => {}, seatClockAheadMs: () => 0, h2hLockRecheck: async () => null, fetchDonationSet: async () => { await during('seats'); return { ok: false, why: 'none' }; },
   };
   const vault = () => disk || none, none = store(); new Function('window', 'ARENACLIENT', 'vault', STAKE_WORDS)(window, C, vault);
   const nothing = () => null, params = {

@@ -66,5 +66,5 @@ Bounds: `G3` has one reload, `G4` one reload and no lost post, `G5` one tab, so 
 - The storage taking no write: the join stops before any sats move (#1162).
 - A lock from before this rule has no press on its record. `Build` tells the player; that a run goes on is a test, not a scenario.
 - A browser without `navigator.locks`: `X1` is that browser.
-- The other writes of a lock's record (accepted, committed) carry on the name they read. Two processes writing within the same millisecond are not modelled.
+- The other writes of a lock's record carry on the name they read. The commit is one step no other tab is in (`onLockRecord`). The guardians' acceptance and a seats' refusal (`pressRefused`) are read and written in one go without that lock: two processes writing within the same millisecond there are not modelled.
 - Several seats: `held` is what the seats settle on, one entry a lock (#1489).
