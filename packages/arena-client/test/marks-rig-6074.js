@@ -108,6 +108,9 @@ export async function front(a) {
   return f;
 }
 
+// each rig's round is its own: the client posts a round once to an address, and the system may hand a later rig the port of an earlier one
+let rigs = 0;
+
 /**
  * Seven real seats and the real client. `clock` ({ ms }): the round runs at protocol 39 on that clock, which the test moves - tick t is due at
  * START + t x 50/3 ms, and a seat takes a mark up to 1,500 ticks behind it. Without it the round is one of protocol 1, 120 ticks long, on the real clock.
@@ -127,7 +130,7 @@ export async function rig({ clock = null, length = null } = {}) {
     objectionWindowMs: 600000n, custody: 'FEDERATION', slashMinimumServed: 20,
     slashRemainder: 'SPLIT', federationId: TEST_FEDERATION_ID, stakeExpiryBlocks: 144, publicationRelays: ['wss://r.example'],
     donationSetId: idOfDonationSet(TEST_DONATION_SET_REGTEST.recipients), censusHeight: 900000,
-    censusRoot: b32(2), stakeMsat: 0n, bondMinSats: 50000n, blockTicks: cfg.config.ticks,
+    censusRoot: b32(++rigs), stakeMsat: 0n, bondMinSats: 50000n, blockTicks: cfg.config.ticks,
     exposureReference: 1000, corridorHalfWidth: 40, spawnFreeRadius: 20,
     timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4,
     nodes: seats.map((s) => s.round.pubkey),
