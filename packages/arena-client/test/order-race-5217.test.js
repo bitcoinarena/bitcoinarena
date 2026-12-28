@@ -35,10 +35,25 @@ test('#5217 the first order is never held back by the join of the tile\'s own ta
   const w = lobby(); w.ARENA_JOIN = { state: 'joining', round: R }; setTimeout(() => { w.ARENA_PICKED = { round: R, entryIdHex: 'dd', orderIndex: 0 }; }, 50);
   assert.deepEqual(await w.order(), { ok: true, result: { entry: 'dd' } });
 });
-test('#3075 #3709 an order for a round its seats have not got ready is refused in the player\'s words, and the game gets them', async () => {
+// what the page says of a round that cannot be joined: gone, held back, about to close, its seats waited for, named but not open yet
+function notReadyWords() {
   const x = PAGE.indexOf('const notJoinableWhy = (id) => {'), y = PAGE.indexOf('\n      };', x) + 9, now = Date.now();
   const why = (window) => new Function('window', 'ORDER_CUTOFF_MS', `${PAGE.slice(x, y)} return notJoinableWhy('${R}');`)(window, 5000), row = (o) => ({ ARENA_LOBBY_ROWS: [{ id: R, entryCloseMs: now + 600000, ...o }] });
-  const said = [why({}), why({ ARENA_LOBBY_UNOFFERED: [{ id: R, why: 'seating' }] }), why(row({ entryCloseMs: now + 1000 })), why(row({ seating: { state: 'waiting' } })), why(row({ seating: { state: 'named' } }))];
+  return [why({}), why({ ARENA_LOBBY_UNOFFERED: [{ id: R, why: 'seating' }] }), why(row({ entryCloseMs: now + 1000 })), why(row({ seating: { state: 'waiting' } })), why(row({ seating: { state: 'named' } }))];
+}
+test('#3075 #3709 an order for a round its seats have not got ready is refused in the player\'s words, and the game gets them', async () => {
+  const said = notReadyWords();
   for (const s of said) assert.match(s, /tap again/, s); assert.match(said[4], /nothing was paid/);
   const w = lobby(); w.refuse = said[3]; const got = await w.order(); assert.equal(got.ok, false); assert.equal(got.why, said[3]);
+});
+test('#3075 a round that is not ready asks for no "Something went wrong" report; a real failure does', () => {
+  const a = PAGE.indexOf('    window.ARENA_ERROR_FEEDBACK = (text) => {'), b = PAGE.indexOf('\n    };', a) + 7, asked = [];
+  assert.ok(a > 0 && b > a);
+  const node = () => ({ style: {}, setAttribute() {}, append() {}, remove() {} }), w = {};
+  const document = { getElementById: () => null, createElement: node, body: { appendChild: (n) => asked.push(n.id) } };
+  new Function('window', 'document', 'feedbackUrl', 'bountyForm', 'errorsAsked', 'setTimeout', PAGE.slice(a, b))(w, document, () => 'x', () => false, new Map(), () => {});
+  for (const why of notReadyWords()) w.ARENA_ERROR_FEEDBACK('Joining a round failed: ' + why);
+  assert.deepEqual(asked, []);
+  w.ARENA_ERROR_FEEDBACK('Joining a round failed: the stake was not taken');
+  assert.deepEqual(asked, ['arena-error-feedback']);
 });

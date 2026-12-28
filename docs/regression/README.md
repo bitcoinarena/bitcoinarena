@@ -6,11 +6,11 @@ at `abf853f795`; no test was run and no code was changed for this list.
 
 | Game | List | Faults | With a check | MISSING |
 |---|---|---|---|---|
-| Rock Paper Scissors | [rock-paper-scissors.md](rock-paper-scissors.md) | 68 | 39 | 29 |
-| Bitcoin Up or Down | [up-or-down.md](up-or-down.md) | 88 | 49 | 39 |
+| Rock Paper Scissors | [rock-paper-scissors.md](rock-paper-scissors.md) | 68 | 41 | 27 |
+| Bitcoin Up or Down | [up-or-down.md](up-or-down.md) | 88 | 52 | 36 |
 | Tick Tock Next Block | [next-block.md](next-block.md) | 62 | 32 | 30 |
 | Orange Pill Run | [orange-pill-run.md](orange-pill-run.md) | 31 | 24 | 7 |
-| **All** | | **249** | **144** | **105** |
+| **All** | | **249** | **149** | **100** |
 
 ## How the lists were made
 
@@ -36,7 +36,7 @@ at `abf853f795`; no test was run and no code was changed for this list.
 
 ## MISSING lines per game
 
-### Rock Paper Scissors (29)
+### Rock Paper Scissors (27)
 
 - #345: Paid grid rounds started without a seating (no certificate at start) while a grid was being posted
 - #350: Opening RPS showed the Next Block loading screen; Deposit on the main screen did not open
@@ -45,7 +45,6 @@ at `abf853f795`; no test was run and no code was changed for this list.
 - #501: RPS rounds at protocol 16 could not be read by the live page
 - #605: Orders and reveals took about a minute (RPS reveal 37 s)
 - #703: At phone width the wallet bar overflowed: gear cut off, menu off-screen
-- #947: The house bot came only after 2+ rounds and not in every round
 - #1360: The bot sat at the table but made no move; the reveal rarely came
 - #1361: Countdown ran on through reveal and animation; the bot vanished after a round and the score reset
 - #1364: Score board stayed one round behind
@@ -53,7 +52,6 @@ at `abf853f795`; no test was run and no code was changed for this list.
 - #1416: Opponent hand spun for 5-10 s when RPS opened or a new round opened
 - #2771: Player left alone: the house bot skipped paid rounds ('Insufficient funds')
 - #2782: RPS tile showed the raw id and a letter icon
-- #2909: First paid tap refused ('Move them over with Move') when the sats sat in the other federation - (the 2.0 line has no tap refusal on this path; the 1.9 test was not ported)
 - #2933: 'PAID' badge read as a payment; score showed one round; round state mixed two rounds
 - #2941: A NOT PLAYED round's stake came back ~11 min later while the page said 'at once'
 - #2966: Deposit room message shown twice; duplicate RPS grid rows
@@ -68,7 +66,7 @@ at `abf853f795`; no test was run and no code was changed for this list.
 - #5981: Paid play test red: 'no seat took the entry in 90 s' - (open)
 - #5983: New players got no welcome sats, so paid RPS could not start - (operations: channel keeper, no repo check)
 
-### Bitcoin Up or Down (39)
+### Bitcoin Up or Down (36)
 
 - #436: The game could not be loaded after a reload
 - #438: Buy Up did nothing: no order, no error, no progress
@@ -80,7 +78,6 @@ at `abf853f795`; no test was run and no code was changed for this list.
 - #464: Old closed orders flashed as 'waiting for the result' (looked like other players' orders)
 - #472: An order took 27 s before the deposit screen
 - #610: The game slid a few pixels up after loading
-- #615: Bet refused: the whole balance stayed 'merging', never spendable
 - #961: Bot orders refused; the chance stayed at 50 %
 - #2836: Quote 'Buy Up 2c / To win 4,950 sats' with no asks; 50 % placeholder shown as a price
 - #2908: The '-' stepper collapsed 101 / 1,001 sats to 1 sat
@@ -88,10 +85,8 @@ at `abf853f795`; no test was run and no code was changed for this list.
 - #2922: One unverifiable seat blocked the result
 - #2929: Quotes ignored the ask depth; sell quote had no no-buyer guard; stake above the balance accepted
 - #3074: An unmatched order showed 'waiting for the result'
-- #3075: Round shown as tradeable before the seats had it ready; order refused 'not open yet'
 - #3079: 'The window starts in X' while the window ran
 - #3611: 'Price to beat' showed the previous window's value for ~1 min
-- #3614: A double tap on Buy made two orders
 - #3709: Buy showed a disabled 'Opening...' with no reason while the window counted down
 - #3710: An order past its expiry still showed as open; Cancel vanished
 - #3721: Summary said 'net -0 sats' for +49 / -50
