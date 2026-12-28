@@ -136,6 +136,14 @@ test('#7766: seats that answer are not asked again, so a round that exists nowhe
   assert.equal(f.asked.length, 14);
 });
 
+test('#7766: one answer shows the link is up: with half the seats dead a round that exists nowhere is refused at once', async (t) => {
+  const f = fleet(() => 404), dead = downFor(f, Infinity);
+  let why = null; fetchRound(ID, seats(14), { fetcher: (url, o) => (Number(/\/\/s(\d+)\./.exec(url)[1]) % 2 ? dead(url, o) : f.fetcher(url, o)) }).catch((e) => { why = e.message; });
+  await settle();
+  assert.match(String(why), /^no node holds the round/);
+  assert.deepEqual([f.asked.length, f.lost], [7, 7]);
+});
+
 test('#7766: the reads that lost the race are ended', async (t) => {
   const f = fleet((seat) => (seat === 's2' ? BYTES : SILENT));
   const got = fetchRound(ID, seats(4), { fetcher: f.fetcher });

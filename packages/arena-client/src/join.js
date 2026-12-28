@@ -249,8 +249,9 @@ export const SERIES_LINE_BYTES_MAX = 256 * 1024;
  * READ_MS, 30 s; a Rock Paper Scissors reveal has 10 s. A seat that answers is still the only one asked; one that has said nothing for SEAT_AHEAD_MS and
  * all the others are asked at once - with `calm` (the lobby's list, many rounds together, kanban #6024) one more after each SEAT_AHEAD_CALM_MS, for
  * on a slow line every seat is silent for a second. A SLOW read keeps racing, up to its own limit; the reads that LOST the race are ended through `stop`.
- * A LOST read (`ask` answers LOST: the fetch failed by itself, with no HTTP answer and before that limit) says nothing about its seat: when half the seats
- * or more are lost it is the player's link (kanban #7766), and those are asked again after 1, 2, 4 and 8 s - never for a calm caller.
+ * A LOST read (`ask` answers LOST: the fetch failed by itself, with no HTTP answer and before that limit) says nothing about its seat: when no seat answered
+ * at all it is the player's link (kanban #7766), and the lost ones are asked again after 1, 2, 4 and 8 s - never for a calm caller. One answer, a 404 too,
+ * shows the link is up: dead seats beside it delay nobody.
  * `ask(node, stop)` -> what it holds, null, or LOST (never throws). -> the first that holds it, else null
  */
 export const SEAT_AHEAD_MS = 1000, SEAT_AHEAD_CALM_MS = 3000;
@@ -260,7 +261,7 @@ const endedBy = (stop, ms) => (AbortSignal.any ? AbortSignal.any([stop, AbortSig
 function firstOfSeats(nodes, ask, calm = false) {
   return new Promise((done) => {
     const stop = new AbortController();
-    let queue = [...nodes], lost = [], running = 0, all = false, over = false, timer = null, again = null, pause = SEAT_AGAIN_MS;
+    let queue = [...nodes], lost = [], running = 0, all = false, over = false, timer = null, again = null, pause = SEAT_AGAIN_MS, heard = false;
     const end = (x) => { over = true; clearTimeout(timer); clearTimeout(again); stop.abort(); done(x); };
     const next = () => {
       if (over) return;
@@ -272,13 +273,13 @@ function firstOfSeats(nodes, ask, calm = false) {
       ask(node, stop.signal).then((x) => {
         running -= 1;
         if (over) return;
-        if (x === LOST) lost.push(node);
+        if (x === LOST) lost.push(node); else heard = true;
         if (x && x !== LOST) end(x); else if (!all || !queue.length) next();
       });
     };
     const emptied = () => {
       if (again) return;
-      if (!calm && lost.length && lost.length * 2 >= nodes.length && pause <= SEAT_AGAIN_MAX_MS) {
+      if (!calm && !heard && lost.length && pause <= SEAT_AGAIN_MAX_MS) {
         again = setTimeout(() => { again = null; queue = lost; lost = []; all = false; next(); }, pause);
         pause *= 2;
       } else if (!running) end(null);
