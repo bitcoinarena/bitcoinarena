@@ -13,7 +13,7 @@ import { ticksForMs } from '../../arena-protocol/src/tick.js';
 
 const realImmediate = globalThis.setImmediate;
 export class Clock {
-  constructor() { this.t = 1_800_000_000_000; this.q = []; this.n = 0; }
+  constructor() { this.t = 1_800_000_000_000; this.q = []; this.n = 0; this.skew = 0; }   // `skew`: how far the device's clock is wrong; the time gone by is not
   at(ms, fn) { const e = { t: this.t + Math.ceil(Math.max(0, Number(ms) || 0)), n: this.n++, fn, unref() { return this; }, ref() { return this; } }; this.q.push(e); return e; }
   install() {
     const c = this;
@@ -21,7 +21,8 @@ export class Clock {
     globalThis.clearTimeout = (e) => { if (e) e.dead = true; };
     globalThis.setInterval = (fn, ms) => { const h = { unref() { return h; } }; const go = () => { if (h.dead) return; fn(); if (!h.dead) c.at(ms, go); }; c.at(ms, go); return h; };
     globalThis.clearInterval = (h) => { if (h) h.dead = true; };
-    Date.now = () => c.t;
+    Date.now = () => c.t + c.skew;
+    Object.defineProperty(globalThis, 'performance', { value: { now: () => c.t }, configurable: true, writable: true });
     AbortSignal.timeout = (ms) => { const ac = new AbortController(); c.at(ms, () => ac.abort(new Error('timeout'))); return ac.signal; };
   }
   async settle() { for (let i = 0; i < 2; i++) await new Promise((r) => realImmediate(r)); }
@@ -42,7 +43,8 @@ export const signId = (id) => { const h = sha256(cat([new TextEncoder().encode('
 export const verifySess = async (sig, id) => same(sig, signId(id));
 
 export class World {
-  constructor(clock, { lat = [10, 25, 40, 60, 80, 120, 150], blockTicks = 10800 } = {}) {
+  constructor(clock, { lat = [10, 25, 40, 60, 80, 120, 150], blockTicks = 10800, transcriptAfter = 0 } = {}) {
+    this.transcriptAfter = transcriptAfter;   // a seat reads and answers GET /transcript only so many ms after it was asked (kanban #6126)
     this.clock = clock; this.blockTicks = blockTicks; this.start = clock.t;
     this.roundId = sha256(new Uint8Array([1])); const z = new Uint8Array(32);
     this.entry = { roundId: this.roundId, playerPubkey: sha256(new Uint8Array([2])), sessionPubkey: sha256(new Uint8Array([3])), stakeCommitment: z, stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n,
@@ -62,6 +64,8 @@ export class World {
     this.clock.at(seat.lat, go);
   }
   heal() { const h = this.held; this.held = []; for (const x of h) this.clock.at(x.seat.lat, x.go); }
+  /** The line is back and the sockets of before stay open and mute: what was on them is lost, new ones and the seats' HTTP work (kanban #6126). */
+  backMute() { for (const s of this.socks) s.mute = true; this.held = []; this.setLine('up'); }
   setLine(m) { this.line = m; if (m === 'cut') for (const s of [...this.socks]) s.cut(); if (m === 'up') this.heal(); }
   // mode: up | down (its process is gone: sockets close, connects are refused) | silent (nothing comes back, sockets stay open)
   setSeat(i, m) { const s = this.seats[i]; s.mode = m; if (m === 'down') for (const k of [...this.socks]) if (k.seat === s) k.cut(); if (m === 'up') this.heal(); }
@@ -99,7 +103,8 @@ export class World {
       if (o.signal) o.signal.addEventListener('abort', () => no(new Error('aborted')));
       if (this.line === 'cut') { this.clock.at(5, () => no(new TypeError('Failed to fetch'))); return; }
       if (s.mode === 'down') { this.clock.at(s.lat * 2, () => no(new TypeError('Failed to fetch'))); return; }
-      this.leg(s, () => { const a = this.http(s, u, o); this.leg(s, () => ok(a)); });
+      const answer = () => { const a = this.http(s, u, o); this.leg(s, () => ok(a)); };
+      this.leg(s, () => { if (this.transcriptAfter && u.includes('/transcript')) this.clock.at(this.transcriptAfter, answer); else answer(); });
     });
   }
   http(s, u) {
@@ -116,7 +121,7 @@ export class World {
   client(Client, home = 0) {
     const c = new Client({ base: this.seats[home].base, core: null, sign: async (id) => signId(id), verify: () => true, verifySession: verifySess });
     c.nodes = this.seats.map((s) => s.key); c.gameVerifySlots = 7; c.joinedEntry = this.entry;
-    c.deliverTo(this.seats.map((s) => s.base)); c.roundFor = async () => ({ blockTicks: this.blockTicks });
+    c.deliverTo(this.seats.map((s) => s.base)); c.roundFor = async () => ({ blockTicks: this.blockTicks, startTimeMs: BigInt(Math.floor(this.start)) });
     c.onDrop = () => { const r = c.reconnect({ roundId: this.roundId, entryId: this.entryId }); if (r && r.catch) r.catch(() => {}); };
     return c;
   }
@@ -141,7 +146,7 @@ class Sock {
   }
   addEventListener(k, f) { (this.h[k] = this.h[k] || []).push(f); }
   emit(k, e) { for (const f of this.h[k] || []) f(e); }
-  send(d) { const data = typeof d === 'string' ? d : new Uint8Array(d); if (this.w.onFrame && this.w.onFrame(this, data) === 'lost') return;
+  send(d) { if (this.mute) return; const data = typeof d === 'string' ? d : new Uint8Array(d); if (this.w.onFrame && this.w.onFrame(this, data) === 'lost') return;
     this.w.leg(this.seat, () => { const a = this.w.frame(this.seat, data); if (this.w.onAnswer && this.w.onAnswer(this, data, a) === 'lost') return; this.w.leg(this.seat, () => { if (this.readyState === 1) this.emit('message', { data: typeof a === 'string' ? a : a.slice().buffer }); }, () => this.readyState === 1); }, () => this.readyState === 1 || (this.w.late && this.seat.mode !== 'down')); }
   cut() { if (this.readyState === 3) return; const early = this.readyState === 0; this.readyState = 3; if (early) this.emit('error', { message: 'socket error' }); this.w.socks.delete(this); this.emit('close', {}); }
   close() { this.cut(); }

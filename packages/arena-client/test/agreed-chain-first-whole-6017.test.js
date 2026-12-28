@@ -74,12 +74,12 @@ test('#6017 a fresh read: one seat answers the whole chain, the other three only
     assert.equal(r.ok, true, r.why + ' ' + (r.refused || ''));
     assert.equal(r.headers.length, 300);
     assert.equal(total.whole, 1, `${total.whole} whole answers for one fresh read of four seats`);
-    assert.equal(r.deltaReads, 3);
+    assert.equal(r.deltaReads, 0);   // counts answers on a chain held before this read (kanban #7601)
     assert.ok(total.bytes <= 300 * HEADER_BYTES + 3 * (H.DELTA_BACK_BLOCKS + 1) * HEADER_BYTES, `${total.bytes} bytes`);
   } finally { await Promise.all(seats.map((s) => s.close())); forgetAgreedChains(); }
 });
 
-test('#6017 the first seat never answers: every other seat is read whole, as before', async () => {
+test('#6017 the first seat never answers: the next is read whole, the others past it (kanban #7601)', async () => {
   forgetAgreedChains();
   const chain = run(40);
   const wire = link(4000000);
@@ -89,11 +89,11 @@ test('#6017 the first seat never answers: every other seat is read whole, as bef
     const r = await agreedChain([never(), ...seats.map((s) => s.get)], { anchor: blockHashOf(chain[0]), keep: 'net-6017b', timeoutMs: 150 });
     assert.equal(r.ok, true, r.why + ' ' + (r.refused || ''));
     assert.equal(r.headers.length, 40);
-    assert.equal(total.whole, 3);
+    assert.equal(total.whole, 1);
   } finally { await Promise.all(seats.map((s) => s.close())); forgetAgreedChains(); }
 });
 
-test('#6017 the first seat serves another chain: the others do not link onto it, and the read is whole, as before', async () => {
+test('#6017 the first seat serves another chain: the others do not link onto it, and one of them is read whole (kanban #7601)', async () => {
   forgetAgreedChains();
   const chain = run(40);
   const other = run(41).slice(1);   // another chain that never holds the client's anchor
@@ -105,7 +105,7 @@ test('#6017 the first seat serves another chain: the others do not link onto it,
     const r = await agreedChain([odd.get, ...seats.map((s) => s.get)], { anchor: blockHashOf(chain[0]), keep: 'net-6017c' });
     assert.equal(r.ok, true, r.why + ' ' + (r.refused || ''));
     assert.equal(toHexs(r.headers.at(-1)), toHexs(chain.at(-1)));
-    assert.equal(total.whole, 3);
+    assert.equal(total.whole, 1);
   } finally { await Promise.all([odd, ...seats].map((s) => s.close())); forgetAgreedChains(); }
 });
 const toHexs = (h) => Buffer.from(blockHashOf(h)).toString('hex');

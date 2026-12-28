@@ -12,6 +12,9 @@ import { Clock, World, play, run } from './seven-seats-sim.js';
 import { decodeCheckpoint, splitSigned } from '../../arena-protocol/src/checkpoint.js';
 import { toHex, sha256 } from '../../arena-protocol/src/hash.js';
 const { Client } = process.env.NB_CLIENT ? createRequire(import.meta.url)(process.env.NB_CLIENT) : await import('../src/client.js');
+import { MARK_LAG_TICKS } from '../src/client.js';
+import { MARK_LAG_TICKS as SEAT_LAG } from '../../arena-node/src/round.js';
+import { START_DEADLINE_TICKS } from '../../arena-protocol/src/constants.js';
 const clock = new Clock(); clock.install();
 const tab = new Map(); globalThis.sessionStorage = { getItem: (k) => tab.get(k) ?? null, setItem: (k, v) => tab.set(k, v), removeItem: (k) => tab.delete(k), key: (i) => [...tab.keys()][i], get length() { return tab.size; } };   // the tab's storage outlives a reload
 // THE NEXT HOSTER'S PAGE HAS ANOTHER ADDRESS, SO AN EMPTY STORAGE: what was signed goes along in the address, by the hosted shell's own two functions
@@ -134,10 +137,32 @@ test('#6126 a note is missing in the middle: nothing is signed in its place; the
   console.log(`  FACTS a hole in the notes: taken back after ${o.took} ms, last mark at ${o.final.length}`);
   assert.ok(o.took > 10000 && o.took < 20000, `${o.took} ms`); assert.equal(o.fork, null); assert.equal(o.final.length, 7);
 });
-test('#6126 the seat that has it never comes back: asked for a minute, then said in words', async () => {
-  const t0 = clock.t; await assert.rejects(reloaded((w) => { const e = lastAtOne(13000)(w); return [e[0], { at: e[1].at, go: () => { e[1].go(); w.then = null; } }]; }, 3600, false, holeInNotes), /a node that is away holds a part of your run no other node has/);
-  assert.ok(clock.t - t0 > 60000 && clock.t - t0 < 95000, `${clock.t - t0} ms`);
+for (const back of [40000, 0]) test(`#6126 the seat that has it ${back ? 'is back when no seat takes a mark of the run any more' : 'never comes back'}: the page stops asking then and says what counts`, async () => {
+  const f0 = globalThis.fetch, reads = []; let asked = 0;
+  await assert.rejects(reloaded((w) => { const e = lastAtOne(13000)(w), f = globalThis.fetch; globalThis.fetch = (u, o = {}) => { if (String(u).startsWith('http://s6.')) reads.push(o.signal); if (String(u).includes('/transcript')) asked = clock.t - w.start; return f(u, o); };
+    return [e[0], { at: e[1].at, go: () => { e[1].go(); w.then = null; if (back) clock.at(back, () => w.setSeat(6, 'up')); } }]; }, 3600, false, holeInNotes), /did not come back in time: your run counts up to its last checkpoint five nodes hold/);
+  globalThis.fetch = f0;
+  // the last note ends at tick 906 or a little after, so 1,500 ticks later is 40.1 s after the start
+  assert.ok(asked > 33000 && asked < 48000, `asked until ${asked} ms`); if (!back) assert.ok(reads.length > 3 && reads.every((x) => x && x.aborted), 'no read of the silent seat stays open');
 });
+test('#6126 the device\'s clock is 30 s fast, or 30 s slow: the seat that has the missing part is back after 12 s and the run goes on', async () => {
+  for (const skew of [30000, -30000]) {
+    const o = await reloaded((w) => { const e = lastAtOne(13000)(w); return [e[0], { at: e[1].at, go: () => { e[1].go(); w.then = null; clock.skew = skew; clock.at(12000, () => w.setSeat(6, 'up')); } }]; }, 3600, false, holeInNotes).finally(() => { clock.skew = 0; });
+    assert.ok(o.took > 10000 && o.took < 20000, `${skew}: ${o.took} ms`); assert.equal(o.fork, null); assert.equal(o.final.length, 7, `${skew}`);
+  }
+});
+test('#6126 a slow clock never ends the asking by itself: 60 s, then said in words', async () => {
+  const t0 = clock.t; await assert.rejects(reloaded((w) => { const e = lastAtOne(13000)(w); return [e[0], { at: e[1].at, go: () => { e[1].go(); w.then = null; clock.skew = -600000; } }]; }, 3600, false, holeInNotes).finally(() => { clock.skew = 0; }), /did not come back in time/);
+  assert.ok(clock.t - t0 > 70000 && clock.t - t0 < 95000, `${clock.t - t0} ms`);
+});
+for (const took of [12000, 26000]) test(`#6126 the missing part comes back ${took / 1000} s later, after the last mark could count: the run is taken back all the same, and the player is told`, async () => {
+  tab.clear(); clock.q = []; const w = new World(clock), n = w.client(Client, 0), told = []; await Promise.all([n.connectFirst(), clock.run(clock.t + 500)]);
+  let calls = 0; n.onWait = (why, late) => told.push([why.slice(0, 30), !!late]);
+  n.resume = async () => { if (!calls++) throw Object.assign(new Error('a node that is away holds a part of your run'), { gap: true, last: clock.t + 5000 }); await new Promise((ok) => setTimeout(ok, took)); return { nextTick: 7 }; };
+  let got = null; n.resumeAfterReload({ roundId: w.roundId, entryId: w.entryId, blockTicks: w.blockTicks }).then((r) => { got = r; }, (e) => { got = e; }); await clock.run(clock.t + 40000); n.close();
+  assert.equal(got && got.nextTick, 7, String(got && got.message)); assert.deepEqual(told.map((x) => x[1]), [false, true]);
+});
+test('#6126 the client and the seats mean the same 1,500 ticks', () => { assert.equal(MARK_LAG_TICKS, SEAT_LAG); assert.equal(MARK_LAG_TICKS + START_DEADLINE_TICKS, 1500); });
 test('#6126 the page is on its way to another address: nothing of the run leaves it any more', async () => {
   tab.clear(); clock.q = []; const w = new World(clock), c = w.client(Client, 0); await Promise.all([c.connectFirst(), clock.run(clock.t + 500)]); w.start = clock.t; await play(clock, w, c, { end: 9000, untilTick: 366 });
   let after = 0; w.onFrame = () => { after++; return null; }; c.leave();

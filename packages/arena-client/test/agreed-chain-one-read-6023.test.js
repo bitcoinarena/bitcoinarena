@@ -78,8 +78,7 @@ test('#6023 the committee\'s read and the door\'s read of one chain, started tog
     assert.equal(b.ok, true, b.why + ' ' + (b.refused || ''));
     assert.equal(a.headers.length, 200);
     assert.equal(b.headers.length, 200);
-    // kanban #6017: one whole answer for the first read (its other three seats asked only past it), and the second asks each of its own
-    // four seats only for the headers past the agreed chain
+    // one whole answer for the first read (kanban #7601; four before), the newest headers of its other three seats, and the second asks each of its own four seats only for the headers past the agreed chain
     assert.equal(total.whole, 1, `${total.whole} whole answers of the chain were sent, for two reads started together`);
     assert.equal(b.deltaReads, 4);
     const wholeBytes = chain.length * HEADER_BYTES;
@@ -106,8 +105,8 @@ test('#6023 when the read under way does not agree, the read that waited for it 
     assert.match(a.why, /only 0 of 2/);
     assert.equal(b.ok, true, b.why);
     assert.equal(b.headers.length, 60);
-    assert.equal(b.deltaReads, 3);   // kanban #6017: a whole read of its own - one seat whole, the other three past it
-    assert.equal(total.whole, 1);
+    assert.equal(b.deltaReads, 0);
+    assert.equal(total.whole, 1, 'one seat whole, the others linked onto it (kanban #7601)');
   } finally { await Promise.all(seats.map((s) => s.close())); forgetAgreedChains(); }
 });
 

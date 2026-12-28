@@ -48,7 +48,7 @@ import { CHAIN_BASES } from './chain-base-compiled.js';
  * counted while reading rather than only on `content-length`, because that
  * header is the provider's word too.
  */
-export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000, from, onProgress } = {}) {
+export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders = 100000, from, onProgress, sofar } = {}) {
   const cap = maxHeaders * HEADER_BYTES;
   // kanban #5373: `onProgress` is told when the answer starts and at every part of its body, so the caller's wait runs from the last byte, not the ask
   const moved = typeof onProgress === 'function' ? () => { try { onProgress(); } catch { /* the read goes on */ } } : () => {};
@@ -74,6 +74,8 @@ export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders
     const reader = r.body.getReader();
     const parts = [];
     let total = 0;
+    // kanban #7601: what has come of an answer that is still on its way, as whole headers: the next seat goes on from there
+    if (sofar) { sofar.from = fromHeight; sofar.bytes = () => total; sofar.headers = () => wholeHeaders(parts, total); }
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -100,6 +102,15 @@ export async function headersOverHttp(url, { fetcher = fetch, signal, maxHeaders
   for (let at = 0; at < body.length; at += HEADER_BYTES)
     out.push(body.subarray(at, at + HEADER_BYTES));
   if (fromHeight !== undefined) out.fromHeight = fromHeight;
+  return out;
+}
+
+/** The whole headers in the parts of an answer that has not ended, copied out of them. */
+function wholeHeaders(parts, total) {
+  const all = new Uint8Array(total); let at = 0;
+  for (const p of parts) { if (at + p.length > total) break; all.set(p, at); at += p.length; }
+  const out = [];
+  for (let i = 0; i + HEADER_BYTES <= at; i += HEADER_BYTES) out.push(all.subarray(i, i + HEADER_BYTES));
   return out;
 }
 
@@ -186,6 +197,92 @@ function walkHeaders(headers, walks) {
  * `timeoutMs`.
  */
 export const HEADER_READ_CAP_MS = 30000;
+/**
+ * THE WHOLE CHAIN COMES FROM ONE SEAT (kanban #7601, live round 3ede7cc7, 2026-12-25: a paid player read 1.14 MB from four seats at once, twice over, every read was cut after 30 s with its bytes still
+ * coming and begun again from zero; three times, and the start was closed). One seat is read whole; each of the others is asked only for the headers from DELTA_BACK_BLOCKS below its tip on, and its
+ * answer counts only when it links onto that chain. THE CHECK IS NOT WEAKER THAN FOUR WHOLE READS: a header commits by its hash to every block before it, so an answer that links IS that seat's whole
+ * chain, the reasoning of #5378 - which never needed the base to be proven, only to be what the link names. A seat whose answer does not link (another branch, a shorter chain, a lie of either) is read
+ * whole itself, and the rest are measured against that chain then. All chains are weighed by the rule below, unchanged. What the seat that is read first can do is cost time: one more whole read.
+ * NO READ IS LOST: when the seat sends nothing for WHOLE_QUIET_MS, or under WHOLE_LEAST_BPS over WHOLE_LOOK_MS, the next seat goes on from the header that was reached (it links, or it is read from the
+ * start); the slow one is ended once the next one speaks, and may still finish until then. Nothing is cut because it takes long.
+ */
+/**
+ * ONE SEAT DOES NOT HOLD THE OTHERS UP (kanban #7601, a critic: a seat on another branch that trickled its whole chain was waited for 90 s, beside three that agreed). Once `least` seats and more than half
+ * of those asked stand on one chain, the rest have REST_MS in all, their newest headers and a whole read together; who has not answered then counts as a silent seat does. Nobody's chain is judged by
+ * another rule for it: one seat alone never outvoted those, whatever its work, and what it says inside that time is weighed as ever.
+ * `least` agree, but not more than half of those asked (one silent, one trickling on another branch): the rest have FEW_REST_MS in all. Then as many may stand against them as with them, and who is fast is
+ * no reason to believe him: when the newest headers of those left out show as many of them on one other chain (or are still on their way), there is no answer, as there is none when all four are heard.
+ */
+export const REST_MS = 3000, FEW_REST_MS = 10000;
+export const WHOLE_QUIET_MS = 3000, WHOLE_LOOK_MS = 5000, WHOLE_LEAST_BPS = 30000, WHOLE_CAP_MS = 90000, WHOLE_HANGS_MS = 40000;
+/** Until when a chain is still of use to the caller's page (a round's start): so long silent seats are asked again. Not said (0), a seat that says nothing for `timeoutMs` has failed. */
+let wantedUntil = 0;
+export function headersWantedUntil(ms) { wantedUntil = Number(ms) > 0 ? Number(ms) : 0; }
+
+/** One whole chain from one of `at` (indices into `providers`), as said above -> { at, headers } or null, with `why[i]` of those that failed. `needed`: too few have answered so far. */
+function wholeFromOne(providers, at, { ask, timeoutMs, why, needed, cutAt }) {
+  const quietMs = Math.min(WHOLE_QUIET_MS, timeoutMs * 0.8), began = Date.now(), open = new Set(), failed = new Set();
+  let reached = [], newest = null, turn = 0;
+  // an answer from a height on: with the header below it, it is that seat's chain
+  const onto = (hs, base) => (hs.length > 0 && sameHash(previousHashOf(hs[0]), blockHashOf(base[base.length - 1])) ? base.concat(hs) : null);
+  return new Promise((resolve) => {
+    let ticker = null, over = false;
+    const end = (x) => { if (over) return; over = true; clearInterval(ticker); for (const r of open) r.stop.abort(); resolve(x); };
+    const drop = (r, said) => { open.delete(r); r.stop.abort(); if (said) { keep(r); why[r.i] = said; if (![...open].some((o) => o.i === r.i)) failed.add(r.i); } };
+    // what a read has brought so far
+    const keep = (r) => {
+      const hs = r.sofar.headers ? r.sofar.headers() : [], chain = r.base && r.sofar.from !== undefined ? onto(hs, r.base) : hs;
+      if (chain && chain.length > reached.length) reached = chain;
+    };
+    // nothing for quietMs, or too little for as long as it has had
+    const lags = (r) => { const now = Date.now(); return now - r.moved >= quietMs || (now - r.since >= WHOLE_LOOK_MS && (r.sofar.bytes ? r.sofar.bytes() : 0) * 1000 / (now - r.since) < WHOLE_LEAST_BPS); };
+    const start = (i, whole = false) => {
+      // DELTA_BACK_BLOCKS below what was reached: a tip that moved meanwhile is no other chain
+      const base = !whole && reached.length > DELTA_BACK_BLOCKS + 1 ? reached.slice(0, reached.length - DELTA_BACK_BLOCKS) : null;
+      const r = { i, base, stop: new AbortController(), sofar: {}, moved: Date.now(), since: Date.now() };
+      open.add(r); newest = r;
+      Promise.resolve().then(() => providers[i](ask, { signal: r.stop.signal, from: base ? base.length : undefined, sofar: r.sofar, onProgress: () => {
+        r.moved = Date.now();
+        // it speaks: the ones before it that are still silent or slow are not waited for any more
+        for (const o of [...open]) if (o !== r && o.since <= r.since && lags(o)) drop(o);
+      } })).then((hs) => {
+        if (over || !open.has(r)) return;
+        const chain = base && hs.fromHeight !== undefined ? onto(hs, base) : hs;
+        if (chain) { end({ at: i, headers: chain }); return; }
+        open.delete(r); reached = []; start(i, true);   // it stands on another chain, or is far behind: read from its start
+      }).catch((e) => {
+        if (over || !open.has(r)) return;
+        if (base && e && e.status === 400) { open.delete(r); start(i, true); return; }
+        drop(r, causeOf(e)); look();
+      });
+    };
+    const look = () => {
+      if (over) return;
+      const now = Date.now(), wanted = needed && now < wantedUntil;
+      if (cutAt() !== null && now >= cutAt()) { for (const i of at) why[i] = NOT_WAITED; end(null); return; }
+      for (const r of [...open]) if (now - r.moved >= (wanted ? Math.max(timeoutMs, WHOLE_HANGS_MS) : timeoutMs)) drop(r, `no answer in ${timeoutMs} ms`);
+      if (now - began >= WHOLE_CAP_MS && !wanted) { for (const r of open) why[r.i] = `no whole chain in ${now - began} ms`; end(null); return; }
+      const r = newest && open.has(newest) ? newest : null;
+      if (r && !lags(r)) return;
+      let next = at.find((i) => ![...open].some((o) => o.i === i) && !failed.has(i));
+      // every seat is asked or has failed: while the page still wants the chain they are asked again, one a second, a silent one beside its first ask
+      if (next === undefined && wanted && now - turn >= 1000) {
+        next = [...failed][0]; if (next === undefined) next = at.find((i) => { const of = [...open].filter((o) => o.i === i); return of.length === 1 && now - of[0].moved >= timeoutMs; });
+        failed.delete(next);
+      }
+      if (next === undefined) { if (!open.size && !wanted) end(null); return; }
+      for (const o of open) keep(o);
+      turn = now; start(next);
+    };
+    ticker = setInterval(look, Math.max(5, Math.min(250, quietMs / 4))); if (ticker.unref) ticker.unref();
+    look();
+  });
+}
+const NOT_WAITED = 'not waited for any longer: enough others agree';
+const sameHash = (x, y) => x.length === y.length && x.every((v, k) => v === y[k]);
+// THE CAUSE, NOT ONLY "fetch failed" (M3.3-27): Node's fetch puts the socket's own words - a reset, a closed keep-alive - in `cause`
+const causeOf = (e) => `${e.message}${e.cause ? `: ${[e.cause.code, e.cause.message].filter(Boolean).join(' ')}` : ''}`;
+
 /**
  * THE CHAIN THIS CLIENT LAST AGREED, PER NETWORK (kanban #5373; ported for #5378 as far as the delta read needs it): kept by the
  * client itself (never a page's value), so the next agreed-chain read asks each seat only for the headers past it.
@@ -307,12 +404,6 @@ export async function agreedChain(providers, opts = {}) {
   const going = agreedReads.get(key);
   const mine = (async () => {
     if (going) await going.catch(() => null);
-    // ONE WHOLE READ, THE OTHER SEATS ONLY PAST IT (kanban #6017, daily play test 2026-12-21 rps-paid: every /headers read of a fresh
-    // player was a whole chain - two players, ~22 MB of /headers, 1,081,680 bytes per answer - because the delta of #5378 needs a chain
-    // this client already holds). With none held, one seat is read whole and the others are asked only for the headers past it: an
-    // answer that links onto that chain commits by its hashes to every block of it, so the agreement is the same two-source rule as a
-    // whole read, weighed over the other seats alone (the first one is not counted for itself). When the first read fails, or too few
-    // of the others link onto it, the read is the whole read of every seat, as before.
     // A BASE HELD ALREADY COMES FIRST: the chain in memory, else the stored one (#5985), else the one the page ships (shippedChain); every
     // seat is then asked only past it, and nothing is read whole
     if (keptAgreedChain(key, { maxAgeMs: DELTA_KEPT_MS })) return agreedChainOnce(providers, opts);
@@ -322,13 +413,8 @@ export async function agreedChain(providers, opts = {}) {
     if (stored) return agreedChainOnce(providers, { ...opts, held: stored, heldFrom: 'storedBase' });
     const shipped = await shippedChain(key, opts);
     if (shipped) return agreedChainOnce(providers, { ...opts, held: shipped, heldFrom: 'shippedBase' });
-    if (providers && providers.length > (opts.least || 2) && providers.every((p) => p && p.delta)) {
-      const first = await oneWholeRead(providers[0], opts);
-      if (first) {
-        const rest = await agreedChainOnce(providers.slice(1), { ...opts, proven: first });
-        if (rest.ok) return { ...rest, firstWhole: true };
-      }
-    }
+    // ONE WHOLE READ, THE OTHER SEATS ONLY PAST IT (kanban #6017, daily play test 2026-12-21 rps-paid: every /headers read of a fresh player was a whole chain, ~22 MB for two players).
+    // With no base held agreedChainOnce does that itself (kanban #7601, WHOLE_QUIET_MS above): the next seat goes on where a silent or slow one stopped, and no read is cut for its length
     return agreedChainOnce(providers, opts);
   })();
   agreedReads.set(key, mine);
@@ -339,8 +425,8 @@ export const STORED_WAIT_MS = 1500;
 export const HEADERS_GRACE_MS = 400;
 const agreedReads = new Map();   // keep key -> the agreed read under way (kanban #6023)
 /**
- * ONE PROVIDER'S WHOLE CHAIN, AS A BASE FOR THE OTHERS' DELTA READS (kanban #6017): mined and holding the client's anchor, or null. It is
- * not taken as agreed by itself - agreedChain weighs only the other seats' answers that link onto it.
+ * ONE FILE'S WHOLE CHAIN, AS A BASE FOR THE SEATS' DELTA READS (kanban #6017): mined and holding the client's anchor, or null. It is
+ * not taken as agreed by itself - agreedChain weighs only the seats' answers that link onto it.
  */
 async function oneWholeRead(p, { timeoutMs = 10000, ask, anchor } = {}) {
   const anchors = Array.isArray(anchor) ? anchor : [anchor];
@@ -463,25 +549,69 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
   if (!base && keep) { const kept = keptAgreedChain(keep, { maxAgeMs: DELTA_KEPT_MS }); base = kept ? kept.chain.headers : null; }
   // kanban #5985, #6017: none in memory (a new page load) - the stored or the shipped one agreedChain found
   if (!base && heldBase) base = heldBase;
-  const from = base && base.length > back + 1 ? base.length - back : 0;
-  const below = from ? blockHashOf(base[from - 1]) : null;
-  const sameBytes = (x, y) => x.length === y.length && x.every((v, k) => v === y[k]);
+  // kanban #7601: where every provider can be asked for its newest headers alone, the whole chain is read from one of them (WHOLE_QUIET_MS above); else each is read as before
+  const staged = providers.every((p) => p && p.delta), PROVEN = base;
+  let from = 0, below = null;
+  const against = (chain) => { base = chain; from = base && base.length > back + 1 ? base.length - back : 0; below = from ? blockHashOf(base[from - 1]) : null; };
+  against(base);
+  const UNLINKED = {};   // a seat to be read whole
   // kanban #5373: `onProgress` goes to every read, so the wait runs from the last byte of whichever read is under way
-  const read = async (p, signal, onProgress) => {
+  const read = async (p, signal, onProgress, at) => {
     if (!from || !p.delta) return { headers: await p(ask, { signal, onProgress }), delta: false };
     let got;
     try { got = await p(ask, { signal, from, onProgress }); } catch (e) {
-      if (e && e.status === 400 && !signal.aborted) return { headers: await p(ask, { signal, onProgress }), delta: false, whole: 'the seat does not read from=' };
+      // 400, or a door before the seat that knows only the plain address: he is there, and read whole
+      if (e && e.status >= 400 && e.status < 500 && !signal.aborted) {
+        heard.add(at); return staged ? UNLINKED : { headers: await p(ask, { signal, onProgress }), delta: false, whole: 'the seat does not read from=' };
+      }
       throw e;
     }
     if (got.fromHeight !== from) return { headers: got, delta: false };   // an older seat: its whole chain
-    if (got.length && sameBytes(previousHashOf(got[0]), below)) return { headers: base.slice(0, from).concat(got), delta: true };
+    if (got.length && sameHash(previousHashOf(got[0]), below)) return { headers: base.slice(0, from).concat(got), delta: base === PROVEN };
+    if (staged) { newest[at] = tips(got); return UNLINKED; }
     return { headers: await p(ask, { signal, onProgress }), delta: false, whole: got.length ? 'its new headers do not link onto the proven chain' : 'it holds nothing past the proven chain' };
   };
-
+  /** One seat's chain, looked at by itself: its links and work, and that it holds the anchor. */
   const walks = keep && walkedKept.has(keep) ? [walkedKept.get(keep)] : [];
-  const reads = providers.map(async (p, at) => {
-    let timer;
+  const judged = (at, headers, delta) => {
+    const seen = walkHeaders(headers, walks);
+    if (!seen.ok) return { at, ok: false, why: seen.why };
+    const { hashes } = seen;
+    // Checked per source, not only on the winner: a chain that does not hold
+    // the anchor is not an inferior answer to the question, it is an answer
+    // to a different one, and it must not be weighed at all.
+    const held = anchors.find((a) => hashes.includes(toHex(a)));
+    if (!held)
+      return { at, ok: false, why: `this chain does not contain ${anchors.map(toHex).join(' or ')}, the block this client is anchored to`
+        + ` (it answered ${headers.length} headers, tip ${hashes[hashes.length - 1]})` };
+    return { at, ok: true, headers: seen.objects, work: seen.work, hashes, anchor: held, delta, walk: seen };
+  };
+
+  const answers = new Array(providers.length), all = providers.map((_, i) => i);
+  // since when enough seats agree, and so until when the rest are waited for; null: not yet
+  let cutAt = null, many = false, agree = 0; const waiting = new Set(), newest = {}, heard = new Set();   // `newest`: what a seat showed that stands on no chain read so far; `heard`: those that sent anything
+  const cut = (at) => { if (cutAt === null || at < cutAt) { cutAt = at; for (const f of [...waiting]) f(); } };
+  // NOT HELD FOR A DEAD SEAT (kanban #6928, measured 2026-12-23: one seat in a restart held a draw exactly these 10 s): once more than half of the sources ASKED hold
+  // one chain in common, no other answer can take a block of it away - a block needs that very majority (needAsked, kanban #4628) - so the rest get HEADERS_GRACE_MS and
+  // then count as silent. In common up to the newest block heard of: a source some blocks behind makes no majority for the blocks it lacks, and a late one could still make it (critic of
+  // #6928: a chain cut at the slowest seat's tip). Short of that the rest have REST_MS or FEW_REST_MS where the seats are asked for their newest headers alone; elsewhere every source is waited for
+  const common = () => {
+    const ok = answers.filter((a) => a && a.ok), most = Math.max(0, ...ok.map((a) => a.hashes.length));
+    return ok.some((a) => { if (a.hashes.length < most - TIP_LAG_BLOCKS) return false; const tip = a.hashes[a.hashes.length - 1]; return ok.filter((b) => b.hashes[a.hashes.length - 1] === tip || b.hashes.includes(tip)).length * 2 > providers.length; });
+  };
+  let sure = false;
+  const agreedEnough = () => {
+    if (!sure && common()) { sure = many = true; cut(Date.now() + HEADERS_GRACE_MS); }
+    if (!staged || many) return;
+    const sound = answers.filter((a) => a && a.ok).map((a) => ({ of: new Set(a.hashes), at: a.hashes[a.hashes.length - 1 - (a.hashes.length > TIP_SPLIT_BLOCKS + 1 ? TIP_SPLIT_BLOCKS : 0)] }));
+    agree = Math.max(0, ...sound.map((a) => sound.filter((b) => a.of.has(b.at)).length));
+    if (agree < least) return;
+    const half = agree > providers.length / 2, at = Date.now() + Math.min(half ? REST_MS : FEW_REST_MS, half ? timeoutMs / 3 : timeoutMs);
+    if (half) many = true;
+    cut(at);
+  };
+  const askOne = async (p, at) => {
+    let timer, rest, resting;
     try {
       // A provider that never answers must not stop the ones that did. The
       // timer is cleared and unreferenced either way, or a client that got its
@@ -502,40 +632,48 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
           if (timer.unref) timer.unref();
         };
         arm(timeoutMs);
+        // enough others agree meanwhile (REST_MS)
+        rest = () => { if (cutAt !== null) { clearTimeout(resting); const t = setTimeout(() => { stop.abort(); no(new Error(NOT_WAITED)); }, Math.max(0, cutAt - Date.now())); if (t.unref) t.unref(); resting = t; } };
+        waiting.add(rest); rest();
       });
-      const onProgress = () => { moving = true; arm(Math.max(0, Math.min(timeoutMs, started + Math.max(timeoutMs, HEADER_READ_CAP_MS) - Date.now()))); };
-      const { headers, delta } = await Promise.race([
-        Promise.resolve().then(() => read(p, stop.signal, onProgress)),
+      const onProgress = () => { moving = true; heard.add(at); arm(Math.max(0, Math.min(timeoutMs, started + Math.max(timeoutMs, HEADER_READ_CAP_MS) - Date.now()))); };
+      const got = await Promise.race([
+        Promise.resolve().then(() => read(p, stop.signal, onProgress, at)),
         late,
       ]);
-      const seen = walkHeaders(headers, walks);
-      if (!seen.ok) return { at, ok: false, why: seen.why };
-      const { hashes } = seen;
-      // Checked per source, not only on the winner: a chain that does not hold
-      // the anchor is not an inferior answer to the question, it is an answer
-      // to a different one, and it must not be weighed at all.
-      const held = anchors.find((a) => hashes.includes(toHex(a)));
-      if (!held)
-        return { at, ok: false, why: `this chain does not contain ${anchors.map(toHex).join(' or ')}, the block this client is anchored to`
-          + ` (it answered ${headers.length} headers, tip ${hashes[hashes.length - 1]})` };
-      return { at, ok: true, headers: seen.objects, work: seen.work, hashes, anchor: held, delta, walk: seen };
+      return got === UNLINKED ? UNLINKED : judged(at, got.headers, got.delta);
     } catch (e) {
-      // THE CAUSE, NOT ONLY "fetch failed" (M3.3-27): Node's fetch puts the
-      // socket's own words - a reset, a closed keep-alive - in `cause`.
-      const cause = e.cause ? `: ${[e.cause.code, e.cause.message].filter(Boolean).join(' ')}` : '';
-      return { at, ok: false, why: `${e.message}${cause}` };
-    } finally { clearTimeout(timer); }
-  });
-  // NOT HELD FOR A DEAD SEAT (kanban #6928, measured 2026-12-23: one seat in a restart held a draw exactly these 10 s): once more than half of the sources ASKED hold
-  // one chain in common, no other answer can take a block of it away - a block needs that very majority (needAsked, kanban #4628) - so the rest get HEADERS_GRACE_MS and
-  // then count as silent, as after the whole wait. In common up to the newest block heard of: a source some blocks behind makes no majority for the blocks it lacks, and a late one could
-  // still make it (critic of #6928: a chain cut at the slowest seat's tip). Short of that majority, or a fork among them: every source is waited for, as before
-  const answers = await new Promise((resolve) => {
-    const got = new Array(reads.length); let out = reads.length, late = null;
-    const now = () => { clearTimeout(late); resolve(Array.from(got, (a, at) => a || { at, ok: false, why: 'not heard while the majority of the sources asked agreed' })); };
-    const common = () => { const ok = got.filter((a) => a && a.ok), most = Math.max(0, ...ok.map((a) => a.hashes.length)); return ok.some((a) => { if (a.hashes.length < most - TIP_LAG_BLOCKS) return false; const tip = a.hashes[a.hashes.length - 1]; return ok.filter((b) => b.hashes[a.hashes.length - 1] === tip || b.hashes.includes(tip)).length * 2 > reads.length; }); };
-    reads.forEach((p, at) => p.then((a) => { got[at] = a; out--; if (!out) now(); else if (!late && common()) late = setTimeout(now, HEADERS_GRACE_MS); }));
-  });
+      return { at, ok: false, why: causeOf(e) };
+    } finally { clearTimeout(timer); clearTimeout(resting); waiting.delete(rest); }
+  };
+  if (!staged) await Promise.all(providers.map(async (p, i) => { answers[i] = await askOne(p, i); agreedEnough(); }));
+  else {
+    const why = {}, good = () => answers.filter((a) => a && a !== UNLINKED && a.ok).length;
+    for (let left = all; left.length;) {
+      if (from) {
+        // the others by their newest headers; while too few have answered and the page still wants the chain, the silent ones again
+        const get = (list) => Promise.all(list.map(async (i) => { answers[i] = await askOne(providers[i], i); agreedEnough(); }));
+        await get(left);
+        for (let no; (no = left.filter((i) => answers[i] !== UNLINKED && !answers[i].ok)).length && good() < least && Date.now() < wantedUntil;) {
+          await new Promise((r) => setTimeout(r, 1000)); await get(no);
+        }
+        left = left.filter((i) => answers[i] === UNLINKED);
+        if (!left.length) break;
+      }
+      const one = await wholeFromOne(providers, left, { ask, timeoutMs, why, needed: good() < least, cutAt: () => cutAt });
+      if (!one) { for (const i of left) answers[i] = { at: i, ok: false, why: why[i] || `no answer in ${timeoutMs} ms` }; break; }
+      answers[one.at] = judged(one.at, one.headers, false); agreedEnough(); left = left.filter((i) => i !== one.at);
+      against(answers[one.at].ok ? one.headers : null);
+    }
+  }
+
+  // cut short with no more than half of them agreeing (FEW_REST_MS): as many left out on one other chain are no silence
+  if (staged && !many && agree >= least) {
+    const left = answers.filter((a) => !a.ok && a.why === NOT_WAITED), told = (a) => newest[a.at] && newest[a.at].length, out = left.filter(told).map((a) => newest[a.at]);
+    // who was still sending his newest headers, or holds none that high (their chain is the shorter one), may stand anywhere: he counts against too
+    const against = Math.max(0, ...out.map((x) => out.filter((y) => y.some((h) => x.includes(h))).length)) + left.filter((a) => !told(a) && (newest[a.at] || heard.has(a.at))).length;
+    if (against >= agree) return { ok: false, why: `${agree} of ${providers.length} providers agree on a chain and ${against} may stand on another one: neither is taken`, refused: answers.filter((a) => !a.ok).map((a) => `provider ${a.at}: ${a.why}`).join('; ') };
+  }
 
   const good = answers.filter((a) => a.ok);
   const bad = answers.filter((a) => !a.ok);

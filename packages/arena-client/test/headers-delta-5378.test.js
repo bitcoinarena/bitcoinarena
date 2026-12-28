@@ -95,7 +95,8 @@ test('kanban #5378: new headers that do not link onto the proven chain (a deeper
     assert.equal(got.ok, true, got.why);
     assert.deepEqual(hashes(got.headers), hashes(now), 'the client kept its old branch');
     assert.equal(got.deltaReads, 0);
-    for (const s of seats) assert.deepEqual(s.seen.asks, [String(35 - H.DELTA_BACK_BLOCKS), null]);
+    // the first is read whole, the second by its newest headers on top of that one (kanban #7601)
+    assert.deepEqual(seats.map((s) => s.seen.asks), [[String(35 - H.DELTA_BACK_BLOCKS), null], [String(35 - H.DELTA_BACK_BLOCKS), String(40 - H.DELTA_BACK_BLOCKS)]]);
   } finally { await Promise.all(seats.map((s) => s.close())); }
 });
 

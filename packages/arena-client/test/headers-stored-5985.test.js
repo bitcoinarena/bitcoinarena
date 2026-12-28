@@ -50,12 +50,15 @@ const KEY = 'testnet4-5985';
 const memoryStore = () => { const m = new Map(); return { m, get: async (k) => m.get(k) || null, set: async (k, v) => { m.set(k, v); } }; };
 const tick = () => new Promise((r) => setTimeout(r, 10));
 // one page load: nothing in memory, the seats' counters fresh
-async function load(chain, anchor, n = 2) {
+async function load(chain, anchor, n = 2, chains = Array.from({ length: n }, () => chain)) {
   forgetAgreedChains();
-  const seats = await Promise.all(Array.from({ length: n }, () => seat(chain)));
+  const seats = await Promise.all(chains.map(seat));
   try { const got = await agreedChain(seats.map((s) => s.get), { anchor, keep: KEY }); await tick(); return { got, seats: seats.map((s) => s.seen) }; }
   finally { await Promise.all(seats.map((s) => s.close())); }
 }
+
+// kanban #7601: one seat is read whole, the others by their newest headers; what counts is how many of them stand on the chain that is taken
+const wholes = (seats) => seats.flatMap((s) => s.asks).filter((a) => a === null).length;
 
 test('#5985 a second page load asks the seats only for the new headers: no whole /headers read', async () => {
   assert.equal(typeof H.setChainStore, 'function', 'headers.js keeps no chain between page loads');
@@ -64,7 +67,7 @@ test('#5985 a second page load asks the seats only for the new headers: no whole
     const chain = run(40), anchor = blockHashOf(chain[0]);
     const first = await load(chain.slice(0, 30), anchor);
     assert.equal(first.got.ok, true, first.got.why);
-    for (const s of first.seats) assert.deepEqual(s.asks, [null], 'the first load reads whole');
+    assert.equal(wholes(first.seats), 1, 'the first load reads one seat whole'); assert.equal(first.got.agreed, 2);
     const second = await load(chain, anchor);
     assert.equal(second.got.ok, true, second.got.why);
     assert.deepEqual(hashes(second.got.headers), hashes(chain), 'the chain is the same as a whole read');
@@ -76,7 +79,7 @@ test('#5985 a second page load asks the seats only for the new headers: no whole
   } finally { H.setChainStore(null); forgetAgreedChains(); }
 });
 
-test('#5985 a tampered stored chain is refused: a changed byte, a foreign fork, a chain without the anchor, one too old - each read whole', async () => {
+test('#5985 a tampered stored chain is refused: a changed byte, a foreign fork, a chain without the anchor, one too old - the chain is read whole from a seat, and both seats stand on it', async () => {
   const chain = run(40), anchor = blockHashOf(chain[0]);
   const bytesOf = (hs) => { const b = new Uint8Array(hs.length * HEADER_BYTES); hs.forEach((h, i) => b.set(h, i * HEADER_BYTES)); return b; };
   const fork = chain.slice(0, 5).concat(run(30, { previous: blockHashOf(chain[4]), seed: 150 }));   // mined, holds the anchor, not the seats' chain
@@ -94,13 +97,13 @@ test('#5985 a tampered stored chain is refused: a changed byte, a foreign fork, 
       const got = await load(chain, anchor);
       assert.equal(got.got.ok, true, `${what}: ${got.got.why}`);
       assert.deepEqual(hashes(got.got.headers), hashes(chain), `${what}: the agreed chain is not the seats' chain`);
-      for (const s of got.seats) assert.equal(s.asks[s.asks.length - 1], null, `${what}: the seat was not read whole (${JSON.stringify(s.asks)})`);
+      assert.equal(wholes(got.seats), 1, `${what}: no seat was read whole (${JSON.stringify(got.seats.map((s) => s.asks))})`); assert.equal(got.got.agreed, 2, what);
       assert.ok(!got.got.deltaReads, `${what}: a delta onto the stored chain was counted`);
     } finally { H.setChainStore(null); forgetAgreedChains(); }
   }
 });
 
-test('#5985 a reorganisation below the stored tip, deeper than DELTA_BACK_BLOCKS: the seats are read whole and their chain is taken', async () => {
+test('#5985 a reorganisation below the stored tip, deeper than DELTA_BACK_BLOCKS: their chain is read whole from one seat and taken when both stand on it', async () => {
   const st = memoryStore(); H.setChainStore(st);
   try {
     const shared = run(10), anchor = blockHashOf(shared[0]);
@@ -110,7 +113,23 @@ test('#5985 a reorganisation below the stored tip, deeper than DELTA_BACK_BLOCKS
     const after = await load(now, anchor);
     assert.equal(after.got.ok, true, after.got.why);
     assert.deepEqual(hashes(after.got.headers), hashes(now));
-    for (const s of after.seats) assert.equal(s.asks[s.asks.length - 1], null, 'the seat was not read whole after the reorganisation');
+    assert.equal(wholes(after.seats), 1, 'no seat was read whole after the reorganisation'); assert.equal(after.got.agreed, 2);
     assert.equal(after.got.deltaReads, 0);
   } finally { H.setChainStore(null); forgetAgreedChains(); }
+});
+
+test('#7601 one seat that lies alone is never believed: not as the seat read whole, not onto a stored chain, not when the others are silent', async () => {
+  const chain = run(60), anchor = blockHashOf(chain[0]), lie = chain.slice(0, 20).concat(run(70, { previous: blockHashOf(chain[19]), seed: 150 }));   // more work than the honest one
+  for (const stored of [false, true]) for (const place of [0, 1, 2, 3]) {
+    H.setChainStore(memoryStore());
+    try {
+      if (stored) assert.equal((await load(chain.slice(0, 50), anchor)).got.ok, true);
+      const chains = [chain, chain, chain, chain]; chains[place] = lie;
+      const { got } = await load(null, anchor, 4, chains), name = `stored ${stored}, the liar at ${place}`;
+      assert.equal(got.ok, true, `${name}: ${got.why}`); assert.deepEqual(hashes(got.headers), hashes(chain), name); assert.equal(got.agreed, 3, name);
+    } finally { H.setChainStore(null); forgetAgreedChains(); }
+  }
+  const one = await load(null, anchor, 2, [lie, chain]); assert.equal(one.got.ok, false, 'one against one: neither');
+  const s = await seat(lie), dead = (i) => httpProvider(`https://dead${i}.example/headers`, { fetcher: async () => { throw new Error('refused'); } });
+  try { const alone = await agreedChain([s.get, dead(1), dead(2), dead(3)], { anchor, timeoutMs: 500 }); assert.equal(alone.ok, false, 'one seat alone is no chain'); } finally { await s.close(); }
 });
