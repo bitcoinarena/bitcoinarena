@@ -1441,15 +1441,11 @@ export class Client {
     // FEED FIRST, FOR THE FINAL MARK (ruled 2026-09-23): a peer behind on the inputs that mark commits to is fed from
     // the first batch it never answered - its feed restarts here, not only on a new batch that will never come - and
     // is offered the same mark only once it holds them. Nothing past the mark's tick exists to send: recording stopped.
-    let peers = this.peers;
-    if (link.final) {
-      // THE HOME SEAT TOO (kanban #6126): with two other seats dead it is the fifth, and after the run's end nothing else gives it the last batches
-      await Promise.all([this.#homeAgain(), ...this.peers.filter((b) => this.peerFeed(b).ticks < link.tick).map((b) => this.#feed(b))]);
-      peers = this.peers.filter((b) => this.peerFeed(b).ticks >= link.tick);
-    }
+    // EACH SEAT ON ITS OWN (kanban #7561, a red model run): all of them were fed before any was offered the mark, so one with a 2 s round trip that lacked the whole run kept the end mark from four
+    // seats that were ready, past the 25 s it is taken in. Those that hold the inputs are asked now, each other one as soon as it does (#endBeside).
     // A SEAT THAT LACKS MARKS BEFORE THIS ONE GETS THOSE FIRST, on its own feed (kanban #6074); the others are asked as ever
     const mark = this.#keepMark(link.bytes);
-    const all = [this.base, ...peers];
+    const all = link.final ? this.#endBeside(mark) : [this.base, ...this.peers];
     const bases = all.filter((b) => this.#nextInLine(b, mark));
     const behind = all.filter((b) => !bases.includes(b));
     for (const b of behind) this.#feedMarks(b, mark);
@@ -1475,6 +1471,21 @@ export class Client {
     else if (this.pendingLink === link && (link.onItsWay || link.unheard) && this.witnessed(link.id) === 0 && !this.#mayBeHeld(mark)
       && (link.onItsWay || []).every((f) => !f.running && f.at !== mark.key && f.why && !f.why.startsWith(CLOSED))) this.pendingLink = null;
     return { live, refused, unreached, tick: link.tick, witnessed: this.witnessed(link.id) };
+  }
+
+  /**
+   * THE END MARK TO THE SEATS THAT LACK INPUTS: each is given them, then the mark, beside all others and once at a time. Answers the seats that hold them now.
+   * THE HOME SEAT TOO (kanban #6126): with two other seats dead it is the fifth, and after the run's end nothing else gives it the last batches.
+   */
+  #endBeside(mark) {
+    if (!this.peers.length) return [this.base];
+    const all = [this.base, ...this.peers], ready = all.filter((b) => this.#inputsAt(b) >= mark.tick && !(b === this.base && this.#homeDown()));
+    for (const b of all) {
+      const f = this.markFeed(b);
+      if (ready.includes(b) || f.ending || f.out) continue;
+      f.ending = (b === this.base ? this.#homeAgain() : this.#feed(b)).then(() => (this.#inputsAt(b) >= mark.tick ? this.#feedMarks(b, mark) : null)).catch(() => { /* asked again in a second */ }).finally(() => { f.ending = null; });
+    }
+    return ready;
   }
 
   /** A mark of this run kept for the seats that will miss it (kanban #6074): { id, bytes, tick, prev }. The same mark again changes nothing. */
@@ -1999,8 +2010,6 @@ export class Client {
     const built = await markHashed(hex, {
       roundId, entryId, tick, previousHash: this.head, inputChainHash,
     }, this.sign);
-    // A FINAL MARK GOES ONLY TO THE PEERS THAT HOLD ITS INPUTS; the others get it, feed first, when they catch up.
-    const to = final ? this.peers.filter((b) => this.peerFeed(b).ticks >= tick) : this.peers;
     // TO EVERY COMMITTEE NODE AT ONCE, and each receipt checked on its own.
     // `readReceipt` counts the signer and moves the head only when the mark is
     // LIVE, so the next checkpoint names this one exactly when enough of the
@@ -2013,7 +2022,8 @@ export class Client {
     const kept = this.#keepMark(built.bytes);
     this.#lastMarkInTab(entryId, built.bytes);
     this.#dropBatchesHeld();
-    const all = [this.base, ...to];
+    // A FINAL MARK GOES ONLY TO THE SEATS THAT HOLD ITS INPUTS; the others get those first, each on its own, then the mark
+    const all = final ? this.#endBeside(kept) : [this.base, ...this.peers];
     const direct = all.filter((b) => this.#nextInLine(b, kept));
     const behind = all.filter((b) => !direct.includes(b));
     for (const b of behind) this.#feedMarks(b, kept);
@@ -2066,11 +2076,11 @@ export class Client {
     // catch-up of a signer node still behind on its inputs - or the page leaves, or the settlement is combined.
     // NOR IS IT LOST WHEN NOBODY WAS ASKED (kanban #6074): the home seat has the last ticks first, the others' answers are on their way, so it alone is asked - and one
     // that takes no mark any more (25 s behind, `out`) left the final mark at no seat, for good
-    if (final && (this.witnessed(built.id) > 0 || onItsWay.length || kept.unheard.size || unreached.length || to.length < this.peers.length)) {
+    if (final && (this.witnessed(built.id) > 0 || onItsWay.length || kept.unheard.size || unreached.length || all.length <= this.peers.length)) {
       this.finalLink = { id: built.id, bytes: built.bytes, tick, final: true };
       if (this.witnessed(built.id) < this.nodes.length) this.#catchUpFinal();
     }
-    return { ...built, answer: receipt ? 'receipted' : answer, receipt, refused, unreached, live, sentTo: to.length + 1 };
+    return { ...built, answer: receipt ? 'receipted' : answer, receipt, refused, unreached, live, sentTo: all.length };
   }
 
   async checkpoint(st, { roundId, entryId, tick, inputChainHash = GENESIS }) {
