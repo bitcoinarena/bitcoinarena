@@ -40,5 +40,6 @@ for (const [name, app] of Object.entries(lock.apps)) {
 
 test('the apps\' folders are ignored, so none is added back by accident', () => {
   const ignored = (path) => { try { execFileSync('git', ['check-ignore', '-q', '--no-index', path], { cwd: ROOT, stdio: 'ignore' }); return true; } catch { return false; } };
-  for (const app of Object.values(lock.apps)) assert.ok(ignored(`${app.copy}/app.json`), `${app.copy} is ignored`);
+  // the folder itself, not a file in it: git refuses to look through a folder that is a link (kanban #7732)
+  for (const app of Object.values(lock.apps)) assert.ok(ignored(app.copy), `${app.copy} is ignored`);
 });
