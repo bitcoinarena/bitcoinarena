@@ -21,6 +21,11 @@ const bounded = async (promise) => {
   finally { clearTimeout(timer); }
 };
 
+async function connects(relay) {
+  const pool = new SimplePool();
+  try { await bounded(pool.ensureRelay(relay)); return true; } catch { return false; } finally { pool.destroy(); }
+}
+
 // Alby's own message router encrypts the account and its separate Nostr key.
 // No bundle rewriting or fabricated encrypted storage is involved.
 async function configureAlby(context, worker, secret, pubkey, host) {
@@ -73,7 +78,8 @@ async function configureAlby(context, worker, secret, pubkey, host) {
   } finally { await setup.close(); }
 }
 
-export async function checkExtension(product, { site = SITE, relay = RELAY, packageFile = null, executablePath = process.env.COMPAT_CHROMIUM } = {}) {
+export async function checkExtension(product, { site = SITE, relay = RELAY, packageFile = null, executablePath = process.env.COMPAT_CHROMIUM,
+  browser = chromium, asked = () => {} } = {}) {
   if (!['nos2x', 'sidecar', 'alby'].includes(product.adapter)) throw new Error('no tested setup adapter for this extension');
   const dir = mkdtempSync(join(tmpdir(), 'arena-compat-extension-'));
   const key = generateSecretKey(), pubkey = getPublicKey(key), checks = {};
@@ -96,7 +102,7 @@ export async function checkExtension(product, { site = SITE, relay = RELAY, pack
     stage = 'launch Chromium';
     // English UI on every machine (#2956): an adapter clicks the extension's own labelled buttons (Alby's "Connect"), and on a host with
     // another system language the extension pages render translated - the Alby check timed out at 'read wallet seed' on a German host
-    context = await chromium.launchPersistentContext(join(dir, 'profile'), {
+    context = await browser.launchPersistentContext(join(dir, 'profile'), {
       channel: 'chromium', headless: true, locale: 'en-US', env: { ...env, LANG: 'en_US.UTF-8', LANGUAGE: 'en_US' }, ...(executablePath ? { executablePath } : {}),
       args: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`, '--lang=en-US'],
     });
@@ -121,6 +127,7 @@ export async function checkExtension(product, { site = SITE, relay = RELAY, pack
     await page.goto(site, { waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: /^Login with Nostr/ }).click();
     await page.getByRole('button', { name: /^Browser extension/ }).click();
+    asked(); // from here the page calls the extension
     stage = 'read wallet seed';
     await page.waitForFunction((pk) => {
       const why = document.querySelector('#ws-nostr-pane .ws-why')?.textContent?.trim();
@@ -155,7 +162,9 @@ export async function checkExtension(product, { site = SITE, relay = RELAY, pack
   } catch (error) {
     // Avoid browser dumps, which may include page state; diagnostics stay generic and bounded.
     const why = String(error?.message ?? error).split('\n')[0].replaceAll(Buffer.from(key).toString('hex'), '[redacted]').slice(0, 160);
-    return { version, checks: { ...checks, browser: `${stage}: ${why}` } };
+    // A step that needs our relay, while that relay takes no connection, says nothing about the extension.
+    const ours = ['read wallet seed', 'read seed from relay'].includes(stage) && !await connects(relay) ? ['browser'] : [];
+    return { version, checks: { ...checks, browser: `${stage}: ${why}` }, ours };
   } finally {
     try { await context?.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
   }
