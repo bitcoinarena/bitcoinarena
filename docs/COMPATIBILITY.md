@@ -1,10 +1,10 @@
 # Compatibility checks
 
-The public list is `src/website/www/compatibility/results.json`. `planned.json` is the shared product catalog: product link, platform, check method, release source and pairing secret name. Your four manual results remain until a passing automatic test replaces them in a reviewed PR.
+The public list is `src/website/www/compatibility/results.json`. `planned.json` is the shared product catalog: product link, platform, check method, release source and pairing secret name. Your four manual results remain until a passing automatic test replaces them in a reviewed PR. The checked-out file is only the start for the first run, so after the merge the workflow on `main` has to run before the one on any other branch (their file is older). Once the branch `compatibility-results` exists, a change to `results.json` goes by pull request against that branch, because one on the default branch no longer counts.
 
 ## Release-triggered checks (#2950, #2952)
 
-After merging the compatibility PR stack, enable GitHub Actions and the repository setting allowing Actions to create pull requests. The scheduled workflow polls release versions once daily from the default branch at 03:23 UTC. Scheduled runs use `--releases-only`: only a versioned product with a newly detected version is eligible for testing. An already checked version (passing or failing) is skipped; hosted/unversioned products are manual-only. Manual workflow/local runs can explicitly retest unchanged or unversioned products. Consequence: the schedule never re-checks the hosted nsec.app and the self-hosted nsecBunker (no release version to detect), so their rows age until someone runs the workflow manually (`workflow_dispatch`) or locally; do that after any change on their side. The Sunday `--pay` round trip also runs only for a product with a newly detected release on that day; an unchanged product's payment path is exercised only by a manual run with the `pay` input. Versioned paired apps must first be upgraded and their installed-version credential updated to the detected release. This workflow does not upgrade remote apps.
+After merging the compatibility PR stack, enable GitHub Actions. The scheduled workflow polls release versions once daily from the default branch at 03:23 UTC. Scheduled runs use `--releases-only`: only a versioned product with a newly detected version is eligible for testing. An already checked version (passing or failing) is skipped; hosted/unversioned products are manual-only. Manual workflow/local runs can explicitly retest unchanged or unversioned products. Consequence: the schedule never re-checks the hosted nsec.app and the self-hosted nsecBunker (no release version to detect), so their rows age until someone runs the workflow manually (`workflow_dispatch`) or locally; do that after any change on their side. The Sunday `--pay` round trip also runs only for a product with a newly detected release on that day; an unchanged product's payment path is exercised only by a manual run with the `pay` input. Versioned paired apps must first be upgraded and their installed-version credential updated to the detected release. This workflow does not upgrade remote apps.
 
 Set a repository secret named `COMPAT_SECRETS` containing a JSON object. Each catalog entry with `check: signer` or `check: nwc` names its connection field, for example:
 
@@ -24,7 +24,7 @@ For a payment-enabled check, set the separate `COMPAT_PAY_WALLET` repository sec
 
 Missing pairings are explicitly skipped. Manual products generate reminders when the published version differs from the last tested version. A failed test retains the previous public row and opens or updates one triage issue in **our** repository. It never opens an upstream issue. Diagnose first; our bugs get a kanban ticket, and suspected product bugs go to the team before any upstream report.
 
-Passing rows are proposed on the persistent `automation/compatibility-results` branch. A row refreshes after its version or tested calls change, when replacing a manual/failed row, or after 30 days on an explicit retest; release polling does not itself retest unchanged versions. Local adapter changes and measured results are reviewed in a PR. The scheduled workflow follows its existing publication policy. JSON and Markdown reports are retained as workflow artifacts for 30 days, including skipped pairings and version lookup errors.
+The workflow commits a changed `results.json` to the branch `compatibility-results`, and the next run starts from that file. A row refreshes after its version or tested calls change, when replacing a manual/failed row, or after 30 days on an explicit retest; release polling does not itself retest unchanged versions. Local adapter changes are reviewed in a PR, and locally measured results in a PR against `compatibility-results`. The scheduled workflow follows its existing publication policy. JSON and Markdown reports are retained as workflow artifacts for 30 days, including skipped pairings and version lookup errors.
 
 ## Running locally
 
@@ -37,6 +37,15 @@ node tools/compat-run.mjs --out=/tmp/arena-compat --only='Alby Hub'
 ```
 
 The runner writes passing changes into the working tree's `results.json`. Supply credentials through environment variables or `COMPAT_SECRETS`; supply `GITHUB_TOKEN` for authenticated release lookups. `--pay` explicitly enables the round trip. Local tests use an in-process relay, bunker and wallet and spend no funds.
+
+The checked-out `results.json` is old: a run that should be published starts from the branch's file, and its pull request starts from that branch (the two share no history with the code). From the repository root:
+
+```sh
+git fetch origin compatibility-results && git restore --source=FETCH_HEAD -- src/website/www/compatibility/results.json   # before the run
+git worktree add -b my-results ../my-results FETCH_HEAD && cp src/website/www/compatibility/results.json ../my-results/src/website/www/compatibility/   # after it
+```
+
+Commit in `../my-results` and open the pull request against `compatibility-results`.
 
 ## Browser and mobile coverage
 
@@ -77,6 +86,6 @@ COMPAT_AMBER_SERIAL=emulator-5582 \
 node --test --test-timeout=300000 test/compat-amber.test.js
 ```
 
-Successful local runs write `results.json` through the existing runner; include measured changes in an implementation/results PR. No local run pushes, publishes or merges automatically. Stop the emulator when finished. Interrupted runs may leave disposable app state; the next run clears it before creating a new key.
+Successful local runs write `results.json` through the existing runner; include measured changes in a pull request against `compatibility-results` (implementation changes go in their own). No local run pushes, publishes or merges automatically. Stop the emulator when finished. Interrupted runs may leave disposable app state; the next run clears it before creating a new key.
 
 The owner selected release-triggered checks, not nightly emulator runs. Local infrastructure stays outside this repository: the local release watcher polls stable Amber releases once daily, verifies the upstream signed manifest and APK checksum, and starts the emulator only for a newly observed release. It records the checked release after a completed result; failed versions require a manual retest or a newer release. Its launcher clears test state and shuts the emulator down. No Mac or Clave infrastructure is provisioned.
