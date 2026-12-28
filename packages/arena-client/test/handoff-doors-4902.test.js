@@ -44,8 +44,16 @@ test('#4902 the pinned shell then counts the door its session proves as inside t
     const before = ['https://seat5.testnet.bitcoinarena.io'].concat(N.seatsOf({ committee: ranks }));
     assert.notEqual(N.outsideOf(DOOR + '/round', play, before), null, name + ': with the ranks alone the door is outside (the live refusal)');
     const inside = ['https://seat5.testnet.bitcoinarena.io'].concat(N.seatsOf({ committee: withDoors(ranks, drawn, 16) }));
-    for (const u of [DOOR + '/round', 'wss://seat-host.tail0000aa.ts.net/guardian-5/ws', 'https://seat-host.tail0000aa.ts.net/guardian-1/entry'])
+    for (const u of [DOOR + '/round', 'wss://seat-host.tail0000aa.ts.net/guardian-5/ws'])
       assert.equal(N.outsideOf(u, play, inside), null, name + ': ' + u);
+    // another seat's door behind the handed host: v12 knows origins only, so it is inside with the handed one. The tree shell keeps the path (#6074):
+    // that door is inside once the session has proved it, and not before
+    const other = 'https://seat-host.tail0000aa.ts.net/guardian-1/entry';
+    if (name === 'tree') {
+      assert.notEqual(N.outsideOf(other, play, inside), null, name + ': a door not handed and not proven is outside');
+      assert.equal(N.admitProven(inside, 'wss://seat-host.tail0000aa.ts.net/guardian-1'), 'https://seat-host.tail0000aa.ts.net/guardian-1', name + ': the proven door is admitted');
+    }
+    assert.equal(N.outsideOf(other, play, inside), null, name + ': ' + other);
     assert.deepEqual([...N.seatsOf({ committee: withDoors(ranks, drawn, 16) }).slice(0, 3)], ranks.map((r) => r.endpoint), name + ': the seats asked first are the ranks\'');
     assert.notEqual(N.outsideOf('https://mempool.space/api/v1/fees/recommended', play, inside), null, name + ': a third party stays outside');
   }

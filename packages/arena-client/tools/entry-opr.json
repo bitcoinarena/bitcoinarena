@@ -1,0 +1,10 @@
+{
+  "arena-client/src/games.js": ["fetchGames"],
+  "arena-client/src/handoff.js": ["CONFIRM_ANSWER", "CONFIRM_PRICE_SCALE", "CONFIRM_READY", "CONFIRM_REQUEST", "confirmUrl", "handoffCheck", "handoffDecode", "handoffFailover", "handoffReturnUrl", "handoffSignedResult"],
+  "arena-client/src/join.js": ["joinFromQuery"],
+  "arena-protocol/src/bytes.js": ["fromHex", "toHex"],
+  "arena-protocol/src/contracts.js": ["entryId", "roundId"],
+  "arena-protocol/src/donation-keys.js": [],
+  "arena-protocol/src/identity-proof.js": ["verifyIdentityAt"],
+  "arena-protocol/src/transcript.js": ["GENESIS"]
+}

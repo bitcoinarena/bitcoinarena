@@ -46,5 +46,6 @@ test('#6013 the run\'s end secures the count runTicksOf gives, not the client\'s
   const over = SHELL.slice(SHELL.indexOf('W.ARENA_RUN_OVER = function'), SHELL.indexOf('// A RUN ALREADY BEGUN'));
   assert.ok(over.length > 0);
   assert.match(over, /var finalTick = runTicksOf\(n && n\.client\)/);
-  assert.match(over, /secureTranscript\(\{[^}]*finalTick: finalTick/);
+  assert.match(over, /secureRun\(over\.word, finalTick\)/);
+  assert.match(SHELL, /var secureRun = function \(word, finalTick\) \{[\s\S]*?secureTranscript\(\{[^}]*finalTick: finalTick/);
 });

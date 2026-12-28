@@ -42,7 +42,7 @@ test('#4708 two seats at one address are one source: the next seat at another ad
   const shared = [{ node: k('a'), endpoint: 'wss://host.example/guardian-1' }, { node: k('b'), endpoint: 'wss://host.example/guardian-2' }, ...committee.slice(2)];
   const entries = [entry(k('a'), 1), entry(k('b'), 1), entry(k('c'), 1), entry(k('d'), 1)];
   const got = N.bondEntriesOf(entries, shared, (e) => e.key);
-  assert.deepEqual(got.map((x) => x.at), ['https://host.example', 'https://seat1.example.org', 'https://seat3.example.org']);
+  assert.deepEqual(got.map((x) => x.at), ['https://host.example/guardian-1', 'https://seat1.example.org', 'https://seat3.example.org']);
   // an entry of no committee seat, or one with no branch, is no provider
   assert.deepEqual(N.bondEntriesOf([{ key: k('e'), branch: [] }, { key: k('a') }], committee, (e) => e.key), []);
 });
