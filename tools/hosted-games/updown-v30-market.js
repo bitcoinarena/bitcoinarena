@@ -13,6 +13,8 @@
 //      "≈" and the time it was read.
 //   7. (kanban #3666, feedback #451) Past orders: a refund or void whose stake is back is final, a kept row out of the live list an hour after its
 //      window is final, and the summary's "closed" counts only final rows (the <past-3666> block) - version 26's fix b94713c, never signed in 1.9.
+//   8. (v35) the fixes made for 1.9's version 26 and never signed: an order past its own expiry (#3710), the totals (#3721); the shares typed are the
+//      shares bought and a fraction is refused, not dropped (#3792); a second tap while an order goes in does nothing (#3614).
 
 window.ARENA_UPDOWN_MARKET = function (A) {
 const $ = (id) => document.getElementById(id);
@@ -97,6 +99,35 @@ const PAST = (() => {
   return { mark, isFinal, statusLine, counts };
 })();
 // </past-3666>
+// <expiry-3710> AN ORDER PAST ITS OWN EXPIRY IS NOT SHOWN AS OPEN (kanban #3710, feedback #471, #472): a limit order with expiry "in 1 min" was still
+// in My orders as open two minutes on, and a market order's Cancel went after a minute with no word. A row past its expiry says it expired (unfilled:
+// its stake comes back when the window settles, about 10 minutes after its close), a row with an expiry to come counts it down. `filled`: the book
+// holds shares of the entry (true), none (false), or no book was read (null).
+const EXPIRY = (() => {
+  const SETTLE_MS = 10 * 60000;
+  const expiryOf = (o) => Number(o.orderExpiryMs) || 0;
+  const expired = (o, l, now) => !o.cancelled && expiryOf(o) > 0 && expiryOf(o) <= now && !(l && l.state && l.state !== 'open' && l.state !== 'unknown');
+  const chip = (o, l, now, filled) => {
+    const r = HISTORY.resultOf(o, l, now);
+    if (expired(o, l, now)) {
+      if (filled === false) return ['wait', `expired unfilled · stake back when the window settles (~${hhmm(Number(o.entryCloseMs) + SETTLE_MS)} UTC)`, '', '', 0];
+      return [r[0], `${r[1]} · ${filled ? 'the unfilled rest left the book' : 'expired: what did not fill left the book'}`, ...r.slice(2)];
+    }
+    if (r[0] === 'open' && expiryOf(o) > now) return ['open', `${r[1]} · expires in ${mmss(expiryOf(o) - now)}`, ...r.slice(2)];
+    return r;
+  };
+  return { expired, chip };
+})();
+// </expiry-3710>
+// <totals-3721> WON, LOST AND NET, each rounded once from the exact msat (kanban #3721, feedback #497): each was floored on its own and the sign came
+// from the exact net, so 49,500 won and 50,000 lost read "+49 · −50 · net −0". netMsat is the net shown.
+const TOTALS = (won, lost) => {
+  const r = (msat) => Math.round(Number(msat) / 1000) || 0, w = r(won), l = r(lost), n = r(won - lost), s = (x) => Math.abs(x).toLocaleString('en-US');
+  return { won: sats(w), lost: sats(l), net: sats(Math.abs(n)), netMsat: n * 1000 || 0, wonNum: s(w), lostNum: s(l), netNum: s(n) };
+};
+// </totals-3721>
+// a number typed with a part after the point (kanban #3792: 10.5 was taken and read as 10)
+const broken = (v) => { const n = Number(v); return Number.isFinite(n) && !Number.isInteger(n); };
 
 // EVERYTHING ON THE SCREEN IS REACT'S (version 16): the view (view/UpDownView.jsx, inlined above) is handed one view model at every draw
 // and every press and keystroke comes back through `on`; this script keeps the market - its rows, the book, the prices, the orders and
@@ -139,6 +170,8 @@ if (!A || !A.market) {
   // order went in ends it with 'not placed' and why; before, the row went after 20 s or at once, without a word
   function joinStatus() {
     if (!placing) return null;
+    // its order went in after all (the lobby handed it in, kanban #6086)
+    if (placing.end && A.market.orders().some((o) => o.round === placing.round && o.placedMs >= placing.at)) { placing = null; return null; }
     if (placing.end) return placing.end;
     const j = A.state().join;
     if (!j || j.round !== placing.round) {
@@ -189,7 +222,7 @@ if (!A || !A.market) {
     const pos = new Map(((book && book.positions) || []).map((p) => [p.entry, p]));
     const resting = new Set((book && book.resting && book.resting.sells) || []);
     const refused = new Set(((book && book.refused) || []).map((r) => r.id));
-    const sides = [0, 1].map((side) => ({ side, held: 0, offered: 0, cost: 0, bought: 0, entries: [], elsewhere: 0 }));
+    const sides = [0, 1].map((side) => ({ side, held: 0, offered: 0, cost: 0, bought: 0, entries: [], elsewhere: 0, paid: 0 }));
     for (const o of mine) {
       const p = pos.get(o.entry);
       if (!p) continue;
@@ -199,7 +232,7 @@ if (!A || !A.market) {
           .reduce((t, x) => t + Number(x.sharesMsat), 0);
         const held = Math.max(0, sh[side] - sh[1 - side]), free = Math.max(0, held - offered), S = sides[side];
         S.held += held; S.offered += Math.min(offered, held);
-        if (free >= SHARE) { if (o.canSell) S.entries.push({ entry: o.entry, free: Math.floor(free / SHARE) }); else S.elsewhere += Math.floor(free / SHARE); }
+        if (free >= SHARE) { if (o.canSell) S.entries.push({ entry: o.entry, free: Math.floor(free / SHARE) }); else if (o.cancelled) S.paid += Math.floor(free / SHARE); else S.elsewhere += Math.floor(free / SHARE); }
       }
       const b = Number(p.outcome);
       if (b === 0 || b === 1) { sides[b].cost += Number(p.cost || 0); sides[b].bought += sh[b]; }
@@ -232,7 +265,8 @@ if (!A || !A.market) {
       // A SELL (version 18): Market sells at the best bid, at least 10¢ under it; Limit at its price or better. Either rests in the
       // book until it fills or the window closes, and what it sold is paid out when the market resolves, less its fee
       const H = holdings()[pick], sh = Math.floor(Number(form.ssh));
-      if (!H.free) return { sell: true, why: H.elsewhere ? (A.market.sell ? `these ${outcomes[pick]} shares were bought in another tab: sell them there` : `selling is not offered in this market yet: your ${outcomes[pick]} shares are paid when it resolves`) : H.offered ? `all your ${outcomes[pick]} shares are offered already` : `you hold no ${outcomes[pick]} shares in this window` };
+      if (broken(form.ssh) || (mode !== 'market' && broken(form.slp))) return { sell: true, why: 'whole shares and whole cents only' };
+      if (!H.free) return { sell: true, why: H.paid ? `the order of your ${outcomes[pick]} shares is cancelled: they are not sold any more, but paid when the window closes` : H.elsewhere ? (A.market.sell ? `these ${outcomes[pick]} shares were bought in another tab: sell them there` : `selling is not offered in this market yet: your ${outcomes[pick]} shares are paid when it resolves`) : H.offered ? `all your ${outcomes[pick]} shares are offered already` : `you hold no ${outcomes[pick]} shares in this window` };
       if (!(sh >= 1)) return { sell: true, why: 'at least 1 share' };
       if (sh > H.free) return { sell: true, why: `you can sell at most ${H.free.toLocaleString('en-US')} ${outcomes[pick]} shares` };
       // NO BUYER, NO PROCEEDS (bitcoin-arena, feedback #238): with no bid a market sell was priced at the last match (or the 50¢
@@ -245,6 +279,7 @@ if (!A || !A.market) {
       return { sell: true, shares: sh, limitCents, at, get: Math.floor(sh * limitCents / 100 * (1 - FEE_BPS / 10000)), free: H.free };
     }
     if (mode === 'market') {
+      if (broken(form.amt)) return { why: 'whole sats only' };
       const amt = Math.floor(Number(form.amt));
       // a market order: at most 10¢ over the price now or the book's best ask, whichever is higher, filled at the batch's
       const ask = bestOf(pick).ask, p = Math.min(99, Math.max(priceOf(pick), ask !== null ? ask : 0) + 10);
@@ -267,13 +302,14 @@ if (!A || !A.market) {
       // A MARKET ORDER DOES NOT REST: what its first batches do not fill expires 60 s on and comes back at settlement
       return { stakeSat: amt, limitCents: p, expiryMs: Date.now() + 60000, shares, win: shares, top, short };
     }
+    if (broken(form.lp) || broken(form.sh)) return { why: 'whole shares and whole cents only' };
     const lp = Math.floor(Number(form.lp)), sh = Math.floor(Number(form.sh));
     if (!(lp >= 1 && lp <= 99)) return { why: 'a limit price of 1 to 99¢' };
     if (!(sh >= MIN_SHARES)) return { why: `at least ${MIN_SHARES} shares` };
     const stakeSat = Math.ceil(sh * lp / 100 / (1 - FEE_BPS / 10000));
     if (stakeSat > MAX_SAT) return { why: `at most ${MAX_SAT.toLocaleString('en-US')} sats an order` };
     const e = Number(form.exp);
-    return { stakeSat, limitCents: lp, expiryMs: e ? Date.now() + e : 0, shares: sh, win: sh, total: sh * lp / 100 };
+    return { stakeSat, limitCents: lp, expiryMs: e ? Date.now() + e : 0, shares: sh, win: sh, total: sh * lp / 100, exact: true };
   }
   const PAST_KEY = 'arena.updown.past.v1';
   function draw() {
@@ -304,12 +340,15 @@ if (!A || !A.market) {
     const rows = mine.map((o) => ({ o, l: lineOf(o) })).reverse();
     const isClosed = ({ o, l }) => HISTORY.isClosed(o, l);
     const open = rows.filter((r) => !isClosed(r)), closed = rows.filter(isClosed);
+    // #3710: whether the book read holds shares of an order (null: no book of its window was read)
+    const filledOf = (o) => { if (!book || bookFor !== o.round) return null; const p = (book.positions || []).find((x) => x.entry === o.entry);
+      return !!(p && (p.shares || []).some((x) => Number(x) > 0)); };
     const openCards = open.map(({ o, l }) => {
       // VERSION 26 (bitcoin-arena, feedback #359): no cancel for an order past its own expiry - it left the book then
       const canCancel = !!A.market.cancel && !o.cancelled && o.entryCloseMs > Date.now() && !(Number(o.orderExpiryMs) > 0 && Number(o.orderExpiryMs) <= Date.now())
         && !(l && l.state && l.state !== 'open');
       return { key: o.entry, side: Number(o.pick), amount: satsOf(o.stakeMsat), limit: Math.round(o.limitPrice / TICK), window: win(o.entryCloseMs),
-        chip: HISTORY.resultOf(o, l, now), cancel: canCancel ? { entry: o.entry, busy: cancelling.has(o.entry) } : null, timing: o.timing || null, tx: o.entry };
+        chip: EXPIRY.chip(o, l, now, filledOf(o)), cancel: canCancel ? { entry: o.entry, busy: cancelling.has(o.entry) } : null, timing: o.timing || null, tx: o.entry };
     });
     // PAST ORDERS, KEPT IN THIS BROWSER (version 9): each closed order's summary - no key, no secret - merged with the tab's live ones
     let kept = []; try { kept = JSON.parse(window.localStorage.getItem(PAST_KEY) || '[]'); } catch { kept = []; }
@@ -329,7 +368,7 @@ if (!A || !A.market) {
       const now = bestOf(S.side).bid !== null ? bestOf(S.side).bid : priceOf(S.side);
       return { side: S.side, shares: Math.floor(S.held / SHARE).toLocaleString('en-US'), offered: S.offered >= SHARE ? Math.floor(S.offered / SHARE).toLocaleString('en-US') : '',
         avg: S.bought ? Math.round(S.cost / S.bought * 100) + '¢' : '–', now: now + '¢', value: sats(S.held / SHARE * now / 100), canSell: S.free > 0,
-        why: S.elsewhere ? (A.market.sell ? 'other tab' : '') : S.offered ? 'offered' : '' };
+        why: S.paid ? 'paid at the close' : S.elsewhere ? (A.market.sell ? 'other tab' : '') : S.offered ? 'offered' : '' };
     });
     const restingSells = new Set((book && book.resting && book.resting.sells) || []), refusedSells = new Map(((book && book.refused) || []).map((r) => [r.id, r.why]));
     const sellCards = [];
@@ -349,11 +388,9 @@ if (!A || !A.market) {
     if (sellSaid && now - sellSaid.at > 15000) sellSaid = null;
     const won = past.reduce((t, p) => t + (p.pnlMsat > 0 ? p.pnlMsat : 0), 0);
     const lost = past.reduce((t, p) => t + (p.pnlMsat < 0 ? -p.pnlMsat : 0), 0);
-    const num = (msat) => Math.floor(Math.abs(Number(msat)) / 1000).toLocaleString('en-US');
     // #3666: "closed" counts the final rows only; the pending ones are said apart
     const counted = PAST.counts(past, now);
-    const totals = { count: counted.closed, won: satsOf(won), lost: satsOf(lost), net: satsOf(Math.abs(won - lost)), netMsat: won - lost,
-      wonNum: num(won), lostNum: num(lost), netNum: num(won - lost), pend: counted.pend };
+    const totals = { count: counted.closed, ...TOTALS(won, lost), pend: counted.pend };   // #3721
     VIEW.kind(card.kind);
     const sideCents = (i) => { const b = bestOf(i); return dir === 'sell' ? (b.bid !== null ? b.bid : priceOf(i)) : priceOf(i); };
     // BEFORE THE BOOK IS READ THE PRICE IS NOT KNOWN (version 25): 50% / 50¢ is a placeholder, shown as loading, never as a price
@@ -367,7 +404,7 @@ if (!A || !A.market) {
         : 'A sell stays in the book until it fills or the window closes; you are paid when the market resolves.',
       shares: shareRows, sells: sellCards, cancelAll: cancellable.length > 1 ? { busy: cancellingAll } : null,
       mwin: a.why || a.noSeller ? '–' : sats(a.win), mprice: a.why ? '' : a.noSeller ? 'no seller yet: your order waits up to 60 s for one'
-        : 'at ' + (a.top > bestOf(pick).ask ? bestOf(pick).ask + '–' + a.top : bestOf(pick).ask) + '¢' + (a.short ? `; only ${a.win.toLocaleString('en-US')} shares rest up to ${a.limitCents}¢ now: the rest may fill dearer or not at all` : ''), ltotal: a.why ? '–' : sats(a.stakeSat), lwin: a.why ? '–' : sats(a.win),
+        : 'at ' + (a.top > bestOf(pick).ask ? bestOf(pick).ask + '–' + a.top : bestOf(pick).ask) + '¢' + (a.short ? `; only ${a.win.toLocaleString('en-US')} shares rest up to ${a.limitCents}¢ now: the rest may fill dearer or not at all` : '') + '; what does not fill in 60 s leaves the book', ltotal: a.why ? '–' : sats(a.stakeSat), lwin: a.why ? '–' : sats(a.win),
       err: current && current.free ? 'Orders need a paid round' : (a.why || said),
       go: sellGo ? { disabled: !current || !!a.why || current.free || selling, text: 'Sell ' + outcomes[pick] }
         // VERSION 26 (bitcoin-arena, feedback #351): a window the seats have not got ready is not tradeable yet
@@ -443,6 +480,9 @@ if (!A || !A.market) {
     },
     go: async () => {
       const a = asked(); if (a.why) return;
+      // A SECOND TAP BEFORE THE BUTTON IS DRAWN DISABLED (v35, kanban #3614): the first order goes in; the second was refused by the lobby's window and
+      // its refusal stood over the first one's progress
+      if (a.sell ? selling : (() => { const j = joinStatus(); return !!(j && j.state === 'joining' && !j.cls); })()) return;
       said = '';
       if (a.sell) {
         // THE SELL, SPLIT OVER THE ENTRIES THAT HOLD THE SHARES: each signed with its own entry's key
@@ -464,7 +504,7 @@ if (!A || !A.market) {
         return;
       }
       placing = { round: current.id, pick, limitCents: a.limitCents, stakeSat: a.stakeSat, entryCloseMs: current.entryCloseMs, at: Date.now(), doneAt: 0 };
-      const ok = A.market.order(current.id, pick, a.limitCents * TICK, a.expiryMs, a.stakeSat * 1000);
+      const ok = A.market.order(current.id, pick, a.limitCents * TICK, a.expiryMs, a.stakeSat * 1000, a.exact ? a.shares : 0);
       if (ok === false) { placing = null; said = 'The page did not take the order: ' + ((A.state().join || {}).why || 'no answer'); }
       draw();
       setTimeout(draw, 500);
