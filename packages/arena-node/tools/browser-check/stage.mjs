@@ -27,7 +27,7 @@ export async function setStage({ browser, width = 390, height = 800, rounds = []
   const wallet = await standUpWallet({ balanceSats, federation: made.federation.id, opens: walletOpens });
   const site = await servePage({ html, stand: { 'blwp_lock_client.js': wallet.source, 'arena-client.js': asPlayersLock } });
   const context = await browser.newContext({ viewport: { width, height }, permissions: ['clipboard-write'] });
-  const errors = [];
+  const errors = [], said = [];
   await context.route((u) => !/^127\./.test(u.hostname), (r) => r.abort());
   // what the page copies, noted per page: the flows side by side share one clipboard, and "Copied" stands for 1.5 s only
   await context.addInitScript(() => { const board = navigator.clipboard; if (!board) return; const write = board.writeText.bind(board); board.writeText = async (text) => { await write(text); window.checkCopied = text; }; });
@@ -35,12 +35,12 @@ export async function setStage({ browser, width = 390, height = 800, rounds = []
   if (slowdown > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slowdown });
   // The made-up seats have few doors and nothing outside is reached: what does not load from there is no error. What the page's own site fails to give it is
   const elsewhere = (m) => /^WebSocket connection to 'ws:\/\/127\./.test(m.text()) || (m.text().startsWith('Failed to load resource') && (!m.location().url.startsWith(site.url) || m.location().url === `${site.url}daily.json`));
-  page.on('console', (m) => { if (m.type() === 'error' && !elsewhere(m)) errors.push(`${m.text()} (${m.location().url})`); });
+  page.on('console', (m) => { if (elsewhere(m)) return; said.push(m.text().slice(0, 200)); if (m.type() === 'error') errors.push(`${m.text()} (${m.location().url.split('?')[0]})`); });
   page.on('pageerror', (e) => errors.push(`thrown: ${e.message}`));
   const open = async () => {
     await page.goto(`${site.url}arrive.html#${'51'.repeat(32)}`);
     await page.waitForFunction(() => document.title === 'arrived');
     await page.goto(`${site.url}?node=${seats.seats.join(',')}&bond=${seats.seats[0]}/bond&federation=${made.federation.invite}`, { waitUntil: 'domcontentloaded' });
   };
-  return { page, open, doors, wallet, errors, close: async () => { await context.close(); seats.close(); wallet.close(); site.close(); } };
+  return { page, open, doors, wallet, errors, said, close: async () => { await context.close(); seats.close(); wallet.close(); site.close(); } };
 }

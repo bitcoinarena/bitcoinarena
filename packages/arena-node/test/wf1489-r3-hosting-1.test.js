@@ -93,7 +93,8 @@ test('#1489 r3 hosting-1 control: with only the honest seat, the same update is 
   try {
     const B = `http://127.0.0.1:${b.port}`, id2 = toHex(v2.gameId);
     let seen = [];
-    for (let i = 0; i < 60 && !seen.includes(id2); i++) { await new Promise((r) => setTimeout(r, 100)); seen = (await (await fetch(`${B}/games`)).json()).games.map((g) => g.id); }
+    // it comes in 1.5 s, in 3.6 s on busy cores, and once on GitHub not within 6 s: it ends when it is there, 60 s are for a seat that never takes it
+    for (const end = Date.now() + 60000; Date.now() < end && !seen.includes(id2);) { await new Promise((r) => setTimeout(r, 100)); seen = (await (await fetch(`${B}/games`)).json()).games.map((g) => g.id); }
     assert.ok(seen.includes(id2));
   } finally { await b.close(); await c.close(); }
 });
