@@ -19,14 +19,14 @@ const HTML = readFileSync(new URL('../../../src/arena-ui/index.html', import.met
 
 // The page's own statements that choose the join tick, run as the page runs them.
 function pageLate({ round, nowMs }) {
-  const at = HTML.indexOf('const late = keptEntry ?');
+  const at = HTML.indexOf('const late = keptEntry ');
   assert.ok(at > 0, 'the page chooses the join tick in one statement');
   const from = HTML.lastIndexOf('\n', HTML.lastIndexOf('// A LATE ENTRY JOINS AT THE ROUND\'S TICK', at));
   const to = HTML.indexOf(';', HTML.indexOf('lateJoinTick(', at)) + 1;
   const body = HTML.slice(from, to);
   const ARENACLIENT = { lateJoinTick, handoffHostedRound };
-  const fn = new Function('ARENACLIENT', 'named', 'keptEntry', 'Date', `${body}\nreturn late;`);
-  return fn(ARENACLIENT, { round }, null, { now: () => nowMs });
+  const fn = new Function('ARENACLIENT', 'named', 'keptEntry', 'back', 'Date', `${body}\nreturn late;`);
+  return fn(ARENACLIENT, { round }, null, null, { now: () => nowMs });
 }
 
 const START = 1797753780000;                       // 2026-12-20T08:03:00Z

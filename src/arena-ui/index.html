@@ -3691,7 +3691,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           console.warn('[arena] #3979 round ' + o.roundIdHex.slice(0, 8) + ': ' + pick.why + ' - ' + pick.passed.map((p) => 'rank ' + p.rank + ' ' + p.node.slice(0, 8) + ': ' + p.why).join('; '));
           // NEVER BACK TO THE FRONTEND'S SERVERS (§25B.5): said plainly; the entry meets its start deadline or it does not
           // nothing entered yet: said in plain words, and a tap asks again through the tile's own join (a new look, never a second entry)
-          if (!o.entryIdHex && !o.moved) card('No game node answers right now', [window.ARENA_STAKE_WORDS(o.roundIdHex, 'No game node of this round answered. You are not in the round. Nothing was staked.'), 'Your connection may be busy. Try again in a moment.'],
+          if (!o.entryIdHex && !o.moved) card('No game node answers right now', [window.ARENA_STAKE_WORDS(o.roundIdHex, 'No game node of this round answered. You are not in the round and nothing was staked.'), 'Your connection may be busy. Try again in a moment.'],
             [{ label: 'Try again', id: 'arena-hoster-again', go: true, onclick: () => { close();
               // by the tile's own way (critic of page-next): a round with the tile's lead, this one or the next, so no table that is about to close is opened
               if (window.ARENA_HOSTED_AGAIN && window.ARENA_HOSTED_AGAIN(o.gameId, o.stakeSats)) return;

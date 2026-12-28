@@ -96,7 +96,7 @@ const isUnsure = ({ state, record: r }) => state === 'intent' && !!(r.submitting
 const DAY_BLOCKS = 144;
 const inAbout = (blocks) => (!(blocks > 0) ? '' : blocks >= 1.5 * DAY_BLOCKS ? `, in about ${Math.round(blocks / DAY_BLOCKS)} days` : blocks > DAY_BLOCKS / 2 ? ', in about a day' : `, in about ${Math.max(1, Math.round(blocks / 6))} h`);
 // said of this round's stake: "Nothing was locked, your sats stay in your wallet." with what joins it to the reason before it
-const NOTHING = /(^|[\s.:;,-]*)\bnothing (?:new )?(?:was|is) (?:locked|staked|paid|taken)\b[^.]*(\.|$)/gi;
+const NOTHING = /(^|[\s.:;,-]*(?:\band\s+)?)\bnothing (?:new )?(?:was|is) (?:locked|staked|paid|taken)\b[^.]*(\.|$)/gi;
 /**
  * MAY A PLAYER READ THAT NOTHING WAS LOCKED: the one place that decides it and gives the words (kanban #7814). `said` is what the page was about to say; while this browser
  * holds a stake of the round, whatever its order number, what `said` says of nothing being locked, staked, paid or taken is replaced by what became of that stake, and the

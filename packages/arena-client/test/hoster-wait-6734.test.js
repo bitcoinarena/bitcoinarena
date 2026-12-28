@@ -176,7 +176,7 @@ test('#5988 rank 1 silent, rank 2 answers: under 1 s; both stand: rank 1, also w
 });
 test('#5988 all silent until the entry closes: plain words with "Try again", and the tap asks again', async () => {
   fresh(); const joined = [], old = []; let up = false, here = true; const p = page({ answers: () => up, extra: { ARENA_LOBBY_ACT: { join: (id) => old.push(id) }, ARENA_HOSTED_AGAIN: (...a) => { joined.push(a); if (here) p.again = p.hand(look()); return here; } } }), t0 = Date.now(), got = await p.hand(look({ entryCloseMs: t0 + 4000, stakeSats: 100 }));
-  assert.equal(got.ok, false); assert.ok(Date.now() - t0 < 4600); const c = p.cards.at(-1); assert.deepEqual(c.buttons.map((b) => b.label), ['Try again', 'Back']); assert.match(c.lines.join(' '), /You are not in the round\. Nothing was staked/); assert.doesNotMatch(c.lines.join(' '), /identity|Rank/);
+  assert.equal(got.ok, false); assert.ok(Date.now() - t0 < 4600); const c = p.cards.at(-1); assert.deepEqual(c.buttons.map((b) => b.label), ['Try again', 'Back']); assert.match(c.lines.join(' '), /You are not in the round and nothing was staked/); assert.doesNotMatch(c.lines.join(' '), /identity|Rank/);
   up = true; await sleep(1500); c.buttons[0].onclick(); assert.deepEqual(joined, [[GAME, 100]], 'by the tile\'s own way, with its lead'); assert.deepEqual(old, [], 'never straight into the round that closes'); assert.equal((await p.again).ok, true); assert.equal(p.went.length, 1);
   here = false; c.buttons[0].onclick(); assert.match(p.cards.at(-1).lines.join(' '), /Tap the game to play the next one\. Nothing was staked/); assert.deepEqual(old, []); assert.match(PAGE, /Math\.min\(Date\.now\(\) \+ 30000, /, '30 s at most');
 });

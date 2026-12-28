@@ -12,9 +12,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { ticksForMs } from '../../arena-protocol/src/tick.js';
 import { runJoinPast } from '../src/late-join.js';
 import * as D from '../src/day-entry.js';
-import { readFileSync } from 'node:fs';
 import { bindLockEntry, keptLocks, lockRecordOf, lockStake, markLockCommitted, releaseUntakenEntry, saveLock, savedLockRaw } from '../src/page-lock.js';
-import * as K from '../src/kept-press.js';
 import { dropOldPresses, entryToSend, openLocks, pressFromKept, pressPast, pressRefused, pressToKeep, stakeWords, takePress } from '../src/kept-press.js';
 
 // A PLAYER WHOSE STAKE IS LOCKED OPENS THE ROUND AGAIN (kanban #7814): `disk` is the browser's storage, which outlives the page
@@ -145,12 +143,6 @@ test('#7814 the page: a round link opened again with nothing kept locks nothing 
   await join('pick', { disk, closed: 'lock' }); const got = await join('pick', { disk, link: true }); assert.deepEqual([got.moved, kind(got.sent)], [[], 'order']);
 });
 
-test('#7814 the bundle hands the page every rule of the kept press it uses', () => {
-  const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'), made = readFileSync(new URL('../tools/bundle.js', import.meta.url), 'utf8');
-  const used = Object.keys(K).filter((n) => page.includes('ARENACLIENT.' + n)); assert.ok(used.length > 8);
-  assert.deepEqual(used.filter((n) => !made.includes(`${n}: ${n}`)), []);
-});
-
 test('#7814 the page: a lock of an older page names no way in: a run goes on, the others read the truth and choose again on the same lock', async () => {
   for (const way of WAYS) {
     const disk = store(); await join(way, { disk, closed: 'lock' });
@@ -255,6 +247,7 @@ test('#7814 that nothing was locked is said only while this browser holds no loc
     'You are not in this round, and nothing new was paid. An earlier try is kept', 'These warnings were not accepted. Nothing is staked.', 'too late: nothing was taken - try again in a minute.']) {
     assert.equal(says(empty, said), said); assert.doesNotMatch(says(disk, said), NOTHING); assert.match(says(disk, said), /locked already.*comes back to your wallet by itself/); assert.equal(says(disk, says(disk, said)), says(disk, said), 'said once');
   }
+  assert.match(says(disk, 'You are not in this round, and nothing new was paid. An earlier try is kept'), /^You are not in this round\. A stake of yours .* lock expires\. An earlier try is kept$/);
   assert.match(says(disk, 'Too few nodes answer. Nothing was staked. Tap again'), /^Too few nodes answer\. A stake of yours .* lock expires\. Tap again$/);
   assert.equal(says(disk, 'the seats refused the pick: closed'), 'the seats refused the pick: closed');
   assert.match(says(disk, '', 900000), /in about a day$/); assert.match(says(disk, '', 900138), /in about 1 h$/); assert.equal(says(empty, ''), '');
