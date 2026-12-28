@@ -1080,7 +1080,7 @@
     /* kanban #6259 (measured 12-23, 500 KB/s and 150 ms: "Entering the round" stood 8.9 s with a still bar, Next Block's loading 4.5 s at 0 MB): a bar that holds its place
        still moves - a light runs along the whole of it */
     #arena-games .arena-tile-busy .arena-tile-bar, #arena-load .arena-load-bar, .arena-wait .t { position: relative; }
-    #arena-games .arena-tile-busy .arena-tile-bar::after, #arena-load .arena-load-bar::after, .arena-wait .t::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: linear-gradient(90deg, transparent 20%, rgba(255,255,255,.55) 50%, transparent 80%); animation: arena-bar-light 1.2s linear infinite; }
+    #arena-games .arena-tile-busy .arena-tile-bar::after, #arena-load .arena-load-bar::after, .arena-wait .t::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: linear-gradient(90deg, transparent 20%, rgba(255,255,255,.55) 50%, transparent 80%); animation: none; }
     @keyframes arena-bar-light { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
     /* a sentence that says the page is waiting (marked by the script at the end of the page) has a running line under it */
     #arena-wait-foot { position: fixed; left: 0; right: 0; z-index: 38; cursor: pointer; box-sizing: border-box; padding: 6px 12px 8px; background: #0d1117; border-top: 1px solid #2a3442; color: #f7a64a; font: 400 12px/1.35 system-ui, sans-serif; text-align: center; }

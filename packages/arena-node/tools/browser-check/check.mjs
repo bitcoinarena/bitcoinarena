@@ -117,7 +117,7 @@ const end = (code, words) => {
   const result = { result: { 0: 'green', 1: 'red', 124: 'stopped' }[code], flows: FLOWS.length, reds, running: code === 124 ? [...running] : [], seconds: seconds(began) };
   if (process.env.RESULT_FILE) writeFileSync(process.env.RESULT_FILE, `${JSON.stringify(result)}\n`);
   console.log(`${fault ? `fault #${fault} (${FAULTS[fault].was}): ` : ''}${words} in ${result.seconds} s`);
-  process.exit(code);   // Playwright ends a browser that is still open
+  process.exit(1);   // Playwright ends a browser that is still open
 };
 // Stopped from outside is neither green nor red: 124, as timeout(1) says it. Without this the flows would go on without their browser and all be red.
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(signal, () => end(124, `STOPPED by ${signal}, no result: ${running.size ? `it was in "${[...running].join('", "')}"` : 'the browser was starting'}; stopped`));
