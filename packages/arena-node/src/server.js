@@ -19695,6 +19695,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               return text(res, 503, `that lock is the ${kind} lock of an entry this signer node holds, and ${reached.asked - reached.answered} of the round's ${reached.asked} other seats could not be asked whether they took it in time: try again (kanban #4116)`);
           }
         }
+        // AN ARENA LOCK NAMES ITS ROUND, and every lock door takes it for that round alone (arenaLockMatchesEntry): what another round's entries or handouts
+        // say of it is asked for a stock lock only, which names none (kanban #6252)
+        const namesItsRound = !!fields.arena;
         const lockDoorsStillTake = () => {
           // A HELD ENTRY'S OWN LOCK IS NOT RETURNED WHILE THE LOCK DOORS STILL TAKE IT (kanban #2547, state audit 2026-11-12): during a drain
           // POST /lock and POST /fee-lock take the lock of an entry held here (offerRefusalOfRound with held: true, #1848), but this door read
@@ -19711,8 +19714,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
                 return `that lock is the ${kind} lock of an entry this signer node holds, and its lock doors still take it: it is settled with the round, never returned as refused (kanban #1848, #2547)`;
             }
           }
-          // An Arena lock names its round, and every lock door takes it for that round alone (arenaLockMatchesEntry): no other round's entry is asked (kanban #6252)
-          if (fields.arena) return null;
+          if (namesItsRound) return null;
           // NOR THE LOCK OF AN ENTRY OF ANOTHER ROUND WHOSE LOCK DOORS STILL TAKE IT (kanban #3750, audit entry a8-3-1, gap in #2547/#1639): the
           // claim key is the committee's DKG key (claimKeyOf), shared by every round of the same seats, and a non-h2h round takes a handout after
           // its close - so a stranger forged a handout of an older closed round R2 with a live R1 player's public A0 and key, and handed that
@@ -19826,7 +19828,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // entry last, so in that gap no entry named the lock here - a stranger forged a handout of this older round from the lock's public fields, had it
         // kept here as refused, and the player was staked nowhere. A handout of an open round this seat took BEFORE any of this round's for that key (a
         // stake: for that very A0) says whose lock it is; the one of a stake truly refused here is older than any a stranger deals to hold it back.
-        {
+        if (!namesItsRound) {
           const key = refundHex.slice(2), took = naming.filter((h) => h.refund === refundHex).map((h) => round.handoutAcceptedMs(h.id)).filter((x) => x !== null);
           const stake = image.kind === 'point';
           const live = took.length && (stake || feeTries === 0) ? round.openRoundsDealtTo(fromHex(key), { notRound: rid, byMs: Math.min(...took), a0Hex: stake ? hex : null })

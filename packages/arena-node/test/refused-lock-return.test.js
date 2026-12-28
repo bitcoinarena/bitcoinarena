@@ -281,10 +281,11 @@ for (const [form, protocol] of [['stock', {}], ['Arena', { protocolVersion: 40 }
     } finally { await w.close(); }
   });
 
-// AN ENTRY OF ANOTHER LIVE ROUND THAT NAMES THE LOCK (kanban #6252): a stock lock names no round, so that round's lock doors may still take it and it is not
-// returned (kanban #3750). An Arena lock names its round and no other round's door takes it, so a copied entry there never holds back its return.
+// WHAT ANOTHER LIVE ROUND SAYS OF THE LOCK (kanban #6252): a stock lock names no round, so a live round whose entry names it (kanban #3750) or that dealt its
+// handout first (kanban #7453) may still take it, and it is not returned. An Arena lock names its round and no other round's door takes it, so neither holds
+// its return back.
 for (const [form, protocol] of [['stock', {}], ['Arena', { protocolVersion: 40 }]])
-  test(`an entry of another live round naming a refused round's ${form} stake and fee lock ${form === 'Arena' ? 'does not hold back' : 'holds back'} their return, stored before the federation is asked or meanwhile`, { timeout: 120000 }, async () => {
+  test(`a copied entry or an earlier handout in another live round ${form === 'Arena' ? 'does not hold back' : 'holds back'} the return of a refused round's ${form} stake and fee lock`, { timeout: 120000 }, async () => {
     const { port, arenaLocks, hold } = heldBackPort();
     let refusedRound = null;
     const w = await lockRound({ port, round: protocol, leadMs: 600000, serveOpts: { refusedFor: (c) => (refusedRound && toHex(roundId(c)) === refusedRound ? 'test: this signer node refuses the round' : null) } });
@@ -292,36 +293,37 @@ for (const [form, protocol] of [['stock', {}], ['Arena', { protocolVersion: 40 }
       const live = await openLockRound(w, { round: protocol, endMs: testNow() + 700000 }), seat = w.a;
       assert.notEqual(toHex(live.rid), toHex(w.rid));
       skipTo(Math.max(Number(w.c.committeeTimeMs), Number(live.c.committeeTimeMs)) + 20);
-      const locked = async () => {
+      const store = async (entry, session, preimage) => {
+        const id = entryId(entry), [entered, no] = await enter(seat, entry, session);
+        assert.equal(entered, 201, no);
+        const [claimed, not] = await post(seat, `/lock-claim?entry=${toHex(id)}`, schnorr.sign(lockClaimDigest(id), preimage));
+        assert.equal(claimed, 201, not);
+        assert.ok(seat.round.entry(id), 'the entry is not held');
+      };
+      const locked = async ({ liveDealtFirst = false } = {}) => {
         const p = await lockAndPlay(w, { ...LOSER, key: rand(32) }, { noMarks: true, unreached: [0, 1] });
         const fee = { ...p.fields, paymentImage: { kind: 'hash', bytes: sha256(p.entry.feePreimage) }, amountMsat: p.entry.feeMsat };
         const locks = [[p.outpoint, p.fields], [p.feeOutpoint, fee]].map(([o, f]) => [o, form === 'Arena' ? arenaFields(w, f) : f]);
         if (form === 'Arena') for (const [o, f] of locks) arenaLocks.set(at(o), f);
-        const [status, why] = await post(seat, '/handout', p.handout);
-        assert.equal(status, 201, why);
         // the copy's own handout, over the same stake point
         const e = rand(32), dealt = await dealHandout({ preimage: p.preimage, signerNodes: live.c.nodes, roundId: live.rid, playerPubkey: p.entry.playerPubkey, ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e),
           coefficients: Array.from({ length: live.needed - 1 }, () => scalarFrom32(rand(32)) % FIELD), needed: live.needed, curve: feldmanGroup });
         const session = ed25519.utils.randomSecretKey(), copy = { ...p.entry, roundId: live.rid, sessionPubkey: ed25519.getPublicKey(session), vssSharesRef: handoutId(dealt.handout) }, id = entryId(copy);
+        const deal = async (handout) => { const [status, why] = await post(seat, '/handout', handout); assert.equal(status, 201, why); };
+        if (liveDealtFirst) await deal(encodeHandout(dealt.handout));
+        await deal(p.handout);
         return { locks, id, back: () => Promise.all(locks.map(([o, f]) => handBack(seat, w, o, f))),
-          storeCopy: async () => {
-            const [handed, none] = await post(seat, '/handout', encodeHandout(dealt.handout));
-            assert.equal(handed, 201, none);
-            const [entered, no] = await enter(seat, copy, session);
-            assert.equal(entered, 201, no);
-            const [claimed, not] = await post(seat, `/lock-claim?entry=${toHex(id)}`, schnorr.sign(lockClaimDigest(id), p.preimage));
-            assert.equal(claimed, 201, not);
-            assert.ok(seat.round.entry(id), 'the copy is not held');
-          } };
+          storeCopy: async () => { await deal(encodeHandout(dealt.handout)); await store(copy, session, p.preimage); } };
       };
-      const answered = (got) => {
+      const inAnother = /of an entry this signer node holds in another round \([0-9a-f]{16}\), and that round's lock doors still take it/;
+      const answered = (got, stock = inAnother) => {
         for (const [status, why] of got) {
           assert.equal(status, form === 'Arena' ? 201 : 409, why);
-          assert.match(why, form === 'Arena' ? /^kept for its return/ : /of an entry this signer node holds in another round \([0-9a-f]{16}\), and that round's lock doors still take it/);
+          assert.match(why, form === 'Arena' ? /^kept for its return/ : stock);
         }
       };
 
-      const before = await locked(), meanwhile = await locked();
+      const before = await locked(), meanwhile = await locked(), dealtFirst = await locked({ liveDealtFirst: true });
       refusedRound = toHex(w.rid);
       await before.storeCopy();
       if (form === 'Arena') for (const [i, door] of ['lock', 'fee-lock'].entries()) {
@@ -336,5 +338,7 @@ for (const [form, protocol] of [['stock', {}], ['Arena', { protocolVersion: 40 }
       await meanwhile.storeCopy();
       asks.open();
       answered(await returned);
+
+      answered(await dealtFirst.back(), /was dealt for another round of these seats .* whose entries are open/);
     } finally { await w.close(); }
   });
