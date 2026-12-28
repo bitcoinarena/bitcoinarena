@@ -152,7 +152,8 @@ export function baseHistory(baseRuns, mergeBase) {
   return byJob;
 }
 
-const isShard = (job) => job.startsWith('node (');
+/** The cut a job is one part of, when the files of a part are chosen anew for each run: 'node', 'suite (<package>' or null. */
+const cutOf = (job) => /^(node|suite \([\w-]+(?=, ))/.exec(job)?.[1] ?? null;
 const noEvidence = (why) => ({ state: 'none', why });
 
 /** What the merge base's CI run did there. history: baseHistory's map, or why it was not read. A test gets only { why }: that job's
@@ -164,9 +165,10 @@ export function baseOf(f, history) {
   if (f.kind === 'incomplete') return { why: `that job there: ${h.conclusion}` };
   if (f.kind === 'test') {
     // the shards are cut anew for each run's files: which one had this file there is not known
-    if (isShard(f.job)) {
-      const red = [...history.values()].filter((j) => isShard(j.name) && j.conclusion === 'failure').map((j) => j.name);
-      return { why: red.length ? `failed at the merge base: ${red.join(', ')}; their own failures, not matched to this test, are under "merge base CI" below` : 'no completed node shard failed at the merge base' };
+    const cut = cutOf(f.job);
+    if (cut) {
+      const red = [...history.values()].filter((j) => cutOf(j.name) === cut && j.conclusion === 'failure').map((j) => j.name);
+      return { why: red.length ? `failed at the merge base: ${red.join(', ')}; their own failures, not matched to this test, are under "merge base CI" below` : `no completed ${cut === 'node' ? 'node shard' : 'part of that suite'} failed at the merge base` };
     }
     const own = h.tests?.failed.length ? '; the base job\'s own failures, not matched to this test, are under "merge base CI" below' : '';
     return { why: `${f.job} at the merge base: ${h.conclusion}${own}` };
@@ -444,11 +446,11 @@ export function report(results, history = new Map(), budget = Infinity) {
 }
 
 /** How a job's test file runs alone: { pkg, pre: [shell commands run first, once per tree], argv }, or null when no package runs it. The
- * node shards and perf run arena-node's test command; a suite job its package's `npm test`: the build steps first, then the test
+ * node shards and perf run arena-node's test command; a suite job (one part of it too) its package's `npm test`: the build steps first, then the test
  * command with the file in place of the globs; checks the test command of the one package that holds the file, with no build step (its
  * freshness tests read dist as committed). */
 export function planFor(job, file, root = HEAD_DIR) {
-  const suite = /^suite \((.+)\)$/.exec(job)?.[1];
+  const suite = /^suite \(([\w-]+)(?:, [\d/]+)?\)$/.exec(job)?.[1];
   const holders = readdirSync(join(root, 'packages')).filter((p) => existsSync(join(root, 'packages', p, file)));
   const pkg = /^(node \(\d+\)|perf)$/.test(job) ? 'arena-node' : suite ?? (holders.length === 1 ? holders[0] : null);
   if (!pkg) return null;
@@ -517,8 +519,8 @@ export async function main(argv) {
   if (mergeBase) {
     ({ workflow_runs: atBase } = await api(`actions/workflows/${self.workflow_id}/runs?head_sha=${mergeBase}&event=push&status=completed&per_page=10`));
     const ran = (j) => failed.includes(j.name) && ['success', 'failure'].includes(j.conclusion);
-    // a run of only what its change can reach has other files in node (3) than the merge base's: every shard that failed there is read
-    const wanted = (j) => ran(j) || isShard(j.name) && j.conclusion === 'failure' && failed.some(isShard);
+    // a run of only what its change can reach has other files in node (3) than the merge base's: every part of that cut that failed there is read
+    const wanted = (j) => ran(j) || !!cutOf(j.name) && j.conclusion === 'failure' && failed.some((f) => cutOf(f) === cutOf(j.name));
     const read = await Promise.all(atBase.map(async (b) => ({ sha: b.head_sha, jobs: await jobsOf(b.id, wanted) })));
     // a push run that stood on a pull request's run of the same tree ran no test job: that run's jobs are the merge base's
     if (!read.some((r) => r.jobs.some(ran))) {

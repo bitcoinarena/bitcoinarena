@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE ARENA-NODE FILE TIMES (kanban #5405): ci.yml's node shards are cut by these times (test/perf-guards.mjs), not by file position, so
+// THE TEST FILE TIMES (kanban #5405): ci.yml's node shards are cut by these times (test/perf-guards.mjs), not by file position, so
 // no shard waits on another that drew the slow files. This reads the node shard logs of the release branch's last completed push runs
 // whose eight shards all finished and writes packages/arena-node/test/timings.json: each test file's milliseconds, the median over the
 // runs of the sum of its top-level tests. Only runs that had the file as the newest one has it count: a file cut in two is as long as it is now.
@@ -11,17 +11,19 @@
 // the run's commit (position modulo SHARDS, the speed guards left out). The tests are cut into one run of tests per listed file, in order:
 // the cut that puts the most tests in a file that runs a test of that name (git grep at the run's commit, imported test files included).
 // A test whose name is built at run time goes with the tests around it, so its time may land in a neighbouring file of the same shard.
+// --package arena-client does the same for the two parts of that suite (kanban #7772): their logs, its timings.json; the job that ran
+// it uncut printed no list and had every test file of the run's commit.
 //
-//     GH_TOKEN=$(gh auth token) node tools/shard-timings.mjs --repo <owner/name> [--branch worktree-health-199] [--runs 10] [--logs <dir>]
+//     GH_TOKEN=$(gh auth token) node tools/shard-timings.mjs --repo <owner/name> [--package arena-node|arena-client] [--branch worktree-health-199] [--runs 10] [--logs <dir>]
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
-const TEST_DIR = 'packages/arena-node/test';
-const OUT = join(REPO_DIR, TEST_DIR, 'timings.json');
-const NODE_JOB = /^node \(\d+\)$/;
+const testDir = (pkg) => `packages/${pkg}/test`;
+/** The jobs whose logs have a package's file times. */
+const JOBS = { 'arena-node': /^node \((\d+)\)$/, 'arena-client': /^suite \(arena-client(?:, (\d+)\/(\d+))?\)$/ };
 
 const STAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z /;
 const ESC = /\x1b\[[0-9;]*m/g;
@@ -58,18 +60,18 @@ const spellings = (name) => {
 };
 
 /**
- * For each name, the arena-node test files at commit sha that run a test of that name: those whose source holds it, and those that
+ * For each name, the test files of dir at commit sha that run a test of that name: those whose source holds it, and those that
  * import a file (of any package's tests) that holds it, since an imported test file's tests run in the importer's process.
  */
-export function runnersOf(names, sha) {
+export function runnersOf(names, sha, dir = testDir('arena-node')) {
   const back = new Map();
   for (const n of names) for (const s of spellings(n)) back.set(s, n);
   const git = (args, input) => execFileSync('git', args, { cwd: REPO_DIR, input, encoding: 'utf8', maxBuffer: 1 << 30 });
   const grep = (args, input) => { try { return git(['grep', '-o', '--no-color', ...args], input); } catch (e) { if (e.status === 1) return ''; throw e; } };
   const hits = (out) => out.split('\n').filter(Boolean).map((line) => { const rest = line.slice(sha.length + 1), i = rest.indexOf(':'); return [rest.slice(0, i), rest.slice(i + 1)]; });
   const importers = new Map();
-  for (const [file, spec] of hits(grep(['-E', "from '\\.\\.?/[^']+'", sha, '--', `${TEST_DIR}/*.test.js`]))) {
-    const target = posix.normalize(posix.join(TEST_DIR, spec.slice(6, -1)));
+  for (const [file, spec] of hits(grep(['-E', "from '\\.\\.?/[^']+'", sha, '--', `${dir}/*.test.js`]))) {
+    const target = posix.normalize(posix.join(dir, spec.slice(6, -1)));
     (importers.get(target) ?? importers.set(target, new Set()).get(target)).add(posix.basename(file));
   }
   const runners = new Map();
@@ -77,7 +79,7 @@ export function runnersOf(names, sha) {
     const name = back.get(text);
     if (name === undefined) continue;
     const set = runners.get(name) ?? runners.set(name, new Set()).get(name);
-    if (posix.dirname(file) === TEST_DIR && file.endsWith('.test.js')) set.add(posix.basename(file));
+    if (posix.dirname(file) === dir && file.endsWith('.test.js')) set.add(posix.basename(file));
     for (const f of importers.get(file) ?? []) set.add(f);
   }
   return { runners, importers };
@@ -94,11 +96,14 @@ const shardsAt = (sha) => Number(/SHARDS:\s*(\d+)/.exec(show(sha, '.github/workf
 export function oldShard(sha, k) {
   const shards = shardsAt(sha);
   let pg = '';
-  try { pg = show(sha, `${TEST_DIR}/perf-guards.mjs`); } catch {}
+  try { pg = show(sha, `${testDir('arena-node')}/perf-guards.mjs`); } catch {}
   const guards = new Set(pg.slice(pg.indexOf('PERF_GUARDS'), pg.indexOf('];')).match(/[\w.-]+\.test\.js/g));
-  return execFileSync('git', ['ls-tree', '--name-only', `${sha}:${TEST_DIR}`], { cwd: REPO_DIR, encoding: 'utf8' }).split('\n')
-    .filter((f) => f.endsWith('.test.js') && !guards.has(f)).sort().filter((_, i) => i % shards === k);
+  return filesAt(sha, testDir('arena-node')).filter((f) => !guards.has(f)).filter((_, i) => i % shards === k);
 }
+
+/** The test files of the folder dir at commit sha, by name. */
+const filesAt = (sha, dir) => execFileSync('git', ['ls-tree', '--name-only', `${sha}:${dir}`], { cwd: REPO_DIR, encoding: 'utf8' }).split('\n')
+  .filter((f) => f.endsWith('.test.js')).sort();
 
 /**
  * The file of each test: the tests, in log order, cut into one run per file of order, in that order. The cut puts the most tests in a file
@@ -128,18 +133,19 @@ export function placeTests(tests, runners, order) {
   return placed;
 }
 
-/** Each file's milliseconds in one shard log: the sum of its top-level tests. Also the summary's failing tests the placing got wrong. */
-export function fileTimes(log, sha, k) {
-  const { tests, failedIn, listed } = testsOf(log);
-  const order = listed ?? oldShard(sha, k);
-  const { runners, importers } = runnersOf(new Set(tests.map((t) => t.name)), sha);
+/** Each file's milliseconds in the log of one job of pkg (k: the node shard): the sum of its top-level tests. Also the summary's failing tests
+ * the placing got wrong. */
+export function fileTimes(log, sha, k, pkg = 'arena-node') {
+  const { tests, failedIn, listed } = testsOf(log), dir = testDir(pkg);
+  const order = listed ?? (pkg === 'arena-node' ? oldShard(sha, k) : filesAt(sha, dir));
+  const { runners, importers } = runnersOf(new Set(tests.map((t) => t.name)), sha, dir);
   const files = placeTests(tests, runners, order);
   const ms = new Map();
   for (const [i, t] of tests.entries()) ms.set(files[i], (ms.get(files[i]) ?? 0) + t.ms);
   const misplaced = tests.flatMap((t, i) => {
     const at = failedIn.get(t.name);
-    const p = at && posix.join(posix.dirname(TEST_DIR), at);
-    return !p || p === posix.join(TEST_DIR, files[i]) || importers.get(p)?.has(files[i]) ? [] : [`${t.name}: ${files[i]}, not ${at}`];
+    const p = at && posix.join(posix.dirname(dir), at);
+    return !p || p === posix.join(dir, files[i]) || importers.get(p)?.has(files[i]) ? [] : [`${t.name}: ${files[i]}, not ${at}`];
   });
   return { ms, tests: tests.length, failures: failedIn.size, misplaced, empty: order.filter((f) => !ms.has(f)) };
 }
@@ -159,7 +165,9 @@ const median = (xs) => { const s = [...xs].sort((a, b) => a - b), m = s.length >
 async function main(argv) {
   const arg = (name, fallback) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : fallback; };
   const repo = arg('repo', process.env.GITHUB_REPOSITORY), branch = arg('branch', 'worktree-health-199');
-  const want = Number(arg('runs', 10)), logs = arg('logs');
+  const want = Number(arg('runs', 10)), logs = arg('logs'), pkg = arg('package', 'arena-node');
+  if (!Object.hasOwn(JOBS, pkg)) throw new Error(`no times of ${pkg}: ${Object.keys(JOBS).join(' or ')}`);
+  const dir = testDir(pkg), out = join(REPO_DIR, dir, 'timings.json');
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
   if (!repo || !token) throw new Error('needs --repo <owner/name> (or GITHUB_REPOSITORY) and GH_TOKEN or GITHUB_TOKEN');
   const api = async (path, text = false) => {
@@ -180,19 +188,21 @@ async function main(argv) {
   for (const run of runs) {
     if (sources.length === want) break;
     const { jobs } = await api(`actions/runs/${run.id}/jobs?per_page=100`);
-    const node = jobs.filter((j) => NODE_JOB.test(j.name));
-    if (!node.length || !node.every((j) => ['success', 'failure'].includes(j.conclusion))) continue;
+    const mine = jobs.filter((j) => JOBS[pkg].test(j.name));
+    if (!mine.length || !mine.every((j) => ['success', 'failure'].includes(j.conclusion))) continue;
     try { execFileSync('git', ['cat-file', '-e', `${run.head_sha}^{commit}`], { cwd: REPO_DIR, stdio: 'ignore' }); }
     catch { execFileSync('git', ['fetch', '-q', 'origin', run.head_sha], { cwd: REPO_DIR, stdio: 'ignore' }); }
-    // every shard once: a jobs list that lacks some (a partial answer) would weigh only the files of the shards it has
-    const ks = node.map((j) => Number(/\d+/.exec(j.name)[0])).sort((a, b) => a - b);
-    if (ks.join() !== [...Array(shardsAt(run.head_sha)).keys()].join()) continue;
+    // every shard or part once: a jobs list that lacks some (a partial answer) would weigh only the files of those it has
+    const kOf = (j) => Number(JOBS[pkg].exec(j.name)[1] ?? 1);
+    const ks = mine.map(kOf).sort((a, b) => a - b);
+    const all = pkg === 'arena-node' ? [...Array(shardsAt(run.head_sha)).keys()] : [...Array(Number(JOBS[pkg].exec(mine[0].name)[2] ?? 1)).keys()].map((i) => i + 1);
+    if (ks.join() !== all.join()) continue;
     let tests = 0, failures = 0;
-    const blobs = new Map(execFileSync('git', ['ls-tree', run.head_sha, `${TEST_DIR}/`], { cwd: REPO_DIR, encoding: 'utf8', maxBuffer: 1 << 26 }).trim().split('\n').map((l) => { const [about, path] = l.split('\t'); return [posix.basename(path), about.split(' ')[2]]; }));
+    const blobs = new Map(execFileSync('git', ['ls-tree', run.head_sha, `${dir}/`], { cwd: REPO_DIR, encoding: 'utf8', maxBuffer: 1 << 26 }).trim().split('\n').map((l) => { const [about, path] = l.split('\t'); return [posix.basename(path), about.split(' ')[2]]; }));
     const times = new Map();
-    const texts = await Promise.all(node.map(logOf));   // read together: one after another, five runs took over two minutes (kanban #7671)
-    for (const [i, job] of node.entries()) {
-      const t = fileTimes(texts[i], run.head_sha, Number(/\d+/.exec(job.name)[0]));
+    const texts = await Promise.all(mine.map(logOf));   // read together: one after another, five runs took over two minutes (kanban #7671)
+    for (const [i, job] of mine.entries()) {
+      const t = fileTimes(texts[i], run.head_sha, kOf(job), pkg);
       for (const m of t.misplaced) console.error(`run ${run.id} ${job.name}: misplaced ${m}`);
       if (t.empty.length) console.error(`run ${run.id} ${job.name}: no test placed in ${t.empty.join(', ')}`);
       for (const [f, ms] of t.ms) times.set(f, ms);
@@ -202,15 +212,15 @@ async function main(argv) {
     sources.push({ run: run.id, sha: run.head_sha.slice(0, 10), tests });
     console.error(`run ${run.id} at ${run.head_sha.slice(0, 10)}: ${tests} top-level tests, ${failures} failing ones checked against the summary's files`);
   }
-  if (!sources.length) throw new Error(`no completed push run of ${branch} whose node shards all finished`);
+  if (!sources.length) throw new Error(`no completed push run of ${branch} whose ${pkg} test jobs all finished`);
   const files = Object.fromEntries(timesOf(seen));
-  writeFileSync(OUT, `${JSON.stringify({
-    regenerate: 'GH_TOKEN=$(gh auth token) node tools/shard-timings.mjs --repo <owner/name>  (kanban #5405)',
+  writeFileSync(out, `${JSON.stringify({
+    regenerate: 'GH_TOKEN=$(gh auth token) node tools/shard-timings.mjs --repo <owner/name>' + (pkg === 'arena-node' ? '' : ` --package ${pkg}`) + '  (kanban #5405)',
     ms: 'each test file: the median over the runs that had it as the newest one has it, of the sum of its top-level tests, in milliseconds',
     runs: sources,
     files,
   }, null, 1)}\n`);
-  console.error(`${Object.keys(files).length} files from ${sources.length} runs -> ${OUT.slice(REPO_DIR.length + 1)}`);
+  console.error(`${Object.keys(files).length} files from ${sources.length} runs -> ${dir}/timings.json`);
   return 0;
 }
 

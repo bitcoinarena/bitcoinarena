@@ -8,13 +8,14 @@
 //
 //     node tools/pr-tests.mjs node <shard> <shards>    arena-node's files of one shard, one per line; none when the change reaches none
 //     node tools/pr-tests.mjs perf                     arena-node's speed guards, the same way
-//     node tools/pr-tests.mjs suite <package>          the command that tests another package, run in its folder
+//     node tools/pr-tests.mjs suite <package> [<k>/<n>]  the command that tests another package, run in its folder; with k/n, part k of n of it,
+//                                                      cut by measured time as the node shards are (kanban #7772), its files on stderr
 //     node tools/pr-tests.mjs browser                  true when the change can reach what the browser job runs: when one of BROWSER is among the files
 //     node tools/pr-tests.mjs whole                    true when this run tests every file, so that a push may stand on it (same-tree.mjs)
 import { appendFileSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { perfFiles, shardFiles, testFiles } from '../packages/arena-node/test/perf-guards.mjs';
+import { perfFiles, readTimings, shardFiles, testFiles } from '../packages/arena-node/test/perf-guards.mjs';
 
 /** The browser check's own test, through which a change leads to the check, and the test the browser job itself runs in its browser (kanban #7772). */
 const BROWSER = ['packages/arena-node/test/browser-check-7799.test.js', 'packages/arena-client/test/tile-words-seen-6259.test.js'];
@@ -45,12 +46,21 @@ export function nodeFiles(tests, shard, shards) {
   return (shard === null ? guards : shardFiles(shard, shards, files, guards)).map((f) => `test/${f}`);
 }
 
-/** The command that tests a package: `npm test`, or that script with the run's files in the place of its patterns; null when it has none to run. */
-export function suiteCommand(tests, pkg, script) {
-  if (!tests) return 'npm test';
+/** The files of part `k/n` of a package's run, of those the run tests; relative to the package. */
+export function partFiles(tests, pkg, part, files = testFiles(`${ROOT}packages/${pkg}/test`), times = readTimings(`${ROOT}packages/${pkg}/test`)) {
+  const m = /^([1-9]\d*)\/([1-9]\d*)$/.exec(part);
+  if (!m) throw new Error(`no part ${part}: it is written <k>/<n>`);
+  const mine = files.filter((f) => !tests || tests.has(`packages/${pkg}/test/${f}`));
+  return shardFiles(m[1] - 1, Number(m[2]), mine, [], times).map((f) => `test/${f}`);
+}
+
+/** The command that tests a package: `npm test`, or that script with the run's files (part's, when the run is cut) in the place of its
+ * patterns; null when it has none to run. */
+export function suiteCommand(tests, pkg, script, part) {
+  if (!tests && !part) return 'npm test';
   const words = script.split(' '), ends = words.filter((w) => w.includes('*')).map((w) => w.slice(w.indexOf('*') + 1)), at = `packages/${pkg}/`;
   if (!ends.length) throw new Error(`${pkg}: its test script names no pattern: ${script}`);
-  const files = [...tests].filter((t) => t.startsWith(`${at}test/`) && ends.some((e) => t.endsWith(e))).map((t) => t.slice(at.length)).sort();
+  const files = part ?? [...tests].filter((t) => t.startsWith(`${at}test/`) && ends.some((e) => t.endsWith(e))).map((t) => t.slice(at.length)).sort();
   if (!files.length) return null;
   const first = words.findIndex((w) => w.includes('*'));
   return words.flatMap((w, i) => (i === first ? files : w.includes('*') ? [] : [w])).join(' ');
@@ -63,14 +73,16 @@ export async function main([what, a, b], env, choice) {
   if (what === 'perf') return nodeFiles(got.tests, null).join('\n');
   if (what === 'suite') {
     const { scripts } = JSON.parse(readFileSync(`${ROOT}packages/${a}/package.json`, 'utf8'));
-    return suiteCommand(got.tests, a, scripts.test) ?? `echo "no test file of ${a}: the change reaches none"`;
+    const part = b ? partFiles(got.tests, a, b) : undefined;
+    if (part?.length) console.error(`shard files: ${part.join(' ')}`);   // tools/shard-timings.mjs reads the log by this line
+    return suiteCommand(got.tests, a, scripts.test, part) ?? `echo "no test file of ${a}${b ? ` in part ${b}` : ''}: the change reaches none"`;
   }
   if (what === 'browser') return String(!got.tests || BROWSER.some((t) => got.tests.has(t)));
   if (what === 'whole') {
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `This run tests ${said}.${got.tests ? ' The merge into the line tests every file.' : ''}\n`);
     return String(!got.tests && !got.failed);   // after a failed choice another job may have made it
   }
-  throw new Error('usage: node tools/pr-tests.mjs node <shard> <shards> | perf | suite <package> | browser | whole');
+  throw new Error('usage: node tools/pr-tests.mjs node <shard> <shards> | perf | suite <package> [<k>/<n>] | browser | whole');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

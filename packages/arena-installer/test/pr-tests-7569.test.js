@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ALWAYS, choose, sideFrom, wordsOf } from '../../../tools/affected-files.mjs';
-import { decide, main, nodeFiles, suiteCommand } from '../../../tools/pr-tests.mjs';
+import { decide, main, nodeFiles, partFiles, suiteCommand } from '../../../tools/pr-tests.mjs';
 import { PERF_GUARDS, shardFiles } from '../../arena-node/test/perf-guards.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
@@ -79,6 +79,25 @@ test('a package runs its own test script with the chosen files in the place of i
     assert.match(await said(['suite', pkg], PR, some(`packages/${pkg}/test/x.test.js`)), / test\/x\.test\.js$/, pkg);
     assert.match(await said(['suite', pkg], PR, some('packages/none/test/x.test.js')), /^echo "no test file of /, pkg);
   }
+});
+
+test('the parts ci.yml names for arena-client are together its whole test list, no file twice, its builds first; a part with no file starts no test', async () => {
+  const parts = [...readFileSync(`${repo}.github/workflows/ci.yml`, 'utf8').matchAll(/\{ package: arena-client, part: (\S+) \}/g)].map((m) => m[1]);
+  const all = readdirSync(`${repo}packages/arena-client/test`).filter((f) => f.endsWith('.test.js')).map((f) => `test/${f}`).sort();
+  const commands = async (env, choice) => { const got = []; for (const part of parts) got.push(await said(['suite', 'arena-client', part], env, choice)); return got; };
+  const filesOf = (command) => command.split(' ').filter((w) => w.startsWith('test/'));
+  const whole = await commands({}, never);
+  for (const c of whole) assert.match(c, /^node tools\/bundle\.js && node tools\/bundle-curve\.js && node \.\.\/\.\.\/tools\/test-tmp\.mjs --test --test-timeout=120000 test\//);
+  assert.deepEqual(whole.flatMap(filesOf).sort(), all);
+  const one = await commands(PR, some(`packages/arena-client/${all[0]}`));
+  assert.deepEqual(one.flatMap(filesOf), [all[0]]);
+  const none = await commands(PR, some('packages/none/test/x.test.js'));
+  for (const c of [...one, ...none].filter((c) => !filesOf(c).length))
+    assert.match(execFileSync('sh', ['-c', c], { encoding: 'utf8' }), /^no test file of arena-client in part \d\/\d: the change reaches none\n$/);
+  assert.equal(none.flatMap(filesOf).length, 0);
+  // a new file has no time yet
+  const files = ['a.test.js', 'b.test.js', 'new.test.js'], times = new Map([['a.test.js', 5], ['b.test.js', 5]]);
+  assert.deepEqual(parts.flatMap((p) => partFiles(null, 'arena-client', p, files, times)).sort(), files.map((f) => `test/${f}`));
 });
 
 test('ci.yml: the switch is one line, and a job left without files starts no test: node --test with no file named runs them all', () => {

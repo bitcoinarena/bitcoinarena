@@ -194,6 +194,10 @@ test('the base CI run: only a completed run at the merge base itself; a test get
   assert.equal(at([{ sha: MB, jobs: [shard('node (3)', '', 'success')] }]), 'no completed node shard failed at the merge base');
   // the shards of a run that tests less hold other files (kanban #7569): the failure may stand in another one there
   assert.match(at([{ sha: MB, jobs: [shard('node (3)', '', 'success'), shard('node (5)', '')] }]), /^failed at the merge base: node \(5\); their own failures/);
+  // the same between the parts of one suite (kanban #7772), and a node shard is none of them
+  const part = shard('suite (arena-client, 1/2)', nodeOut({ 'test/a.test.mjs': red(404) }));
+  const jobs = [shard('suite (arena-client, 1/2)', '', 'success'), shard('suite (arena-client, 2/2)', ''), shard('node (5)', '')];
+  assert.match(judge([part], jobs).by('test/a.test.mjs > red').base.why, /^failed at the merge base: suite \(arena-client, 2\/2\); their own failures/);
   assert.equal(judge([head], 'not read: the merge base checkout /x is missing').by('test/a.test.mjs > red').base.why, 'not read: the merge base checkout /x is missing');
 });
 
@@ -706,6 +710,7 @@ test('a file runs as its job runs it: arena-node\'s command for the shards, a su
   assert.equal(node.pkg, 'arena-node');
   assert.deepEqual(node.argv.slice(1), ['../../tools/test-tmp.mjs', '--experimental-test-module-mocks', '--test', '--test-timeout=120000', '--test-concurrency=1', 'test/x.test.js']);
   assert.deepEqual(planFor('suite (arena-client)', 'test/nip04-stranger.test.js').pre, ['node tools/bundle.js', 'node tools/bundle-curve.js']);
+  assert.deepEqual(planFor('suite (arena-client, 2/2)', 'test/nip04-stranger.test.js'), planFor('suite (arena-client)', 'test/nip04-stranger.test.js'));
   assert.deepEqual(planFor('checks', 'test/bundle-fresh.test.js'), { ...planFor('suite (arena-client)', 'test/bundle-fresh.test.js'), pre: [] });
   assert.equal(planFor('checks', 'test/dist-fresh.test.mjs').pkg, 'arena-web');
   assert.equal(planFor('checks', 'test/no-such.test.js'), null);
