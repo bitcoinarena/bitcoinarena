@@ -8,6 +8,21 @@ import { buildEntry } from './join.js';
 import { hiddenMove, moveCommitment } from './head-to-head.js';
 
 /**
+ * ONE JOIN'S OWN RECORD OF ITS PRESS, from the page's globals as they stood then: the choice made for this round, and `at`, when an order was
+ * pressed. One choice only, the first given of the three (`entryChoice`). An order's record is a copy, as the join gives it a free number and
+ * counts its life; the hosted request is the very object, so that the page can tell its own from a newer one.
+ */
+export function joinPress({ asked, hiding, chosen, at }, roundIdHex) {
+  const mine = (x) => (x && x.round === roundIdHex ? x : null);
+  const own = { asked: mine(asked), hiding: null, chosen: null, at: at || null };
+  if (!own.asked) own.hiding = mine(hiding);
+  if (!own.asked && !own.hiding && mine(chosen)) own.chosen = { ...chosen };
+  // an unpinned market the player confirmed a second time (§0A.6): only that game, only for this join
+  own.confirmedGames = own.chosen && own.chosen.confirmed ? new Set([own.chosen.gameId]) : null;
+  return own;
+}
+
+/**
  * WHICH WAY A JOIN GOES IN, and the player's choice for it with its session key. The first given of `asked` (a stake its hosted game asked for),
  * `hiding` (a head-to-head move) and `chosen` (a market's pick or order); none of them is a run. A choice no entry can be made of is a throw.
  * `newKey` makes a fresh Ed25519 key { pub, pkcs8Hex, priv }, `orderKey` an order's own { pub, pkcs8Hex }; `lockKept`: this round's stake is
