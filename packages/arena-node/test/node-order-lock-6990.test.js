@@ -282,6 +282,18 @@ test('a second PLAY takes the list and the bonds the first one set, and asks for
   assert.deepEqual(again.askedByList, []);
 });
 
+test('a PLAY that read the round before the one ahead proved its list takes that list, also from seats that no longer answer', async () => {
+  const w = seatRound();
+  const net = network(w, ({ unseated }) => unseated);
+  const second = await joinFromQuery(net.search, { fetcher: net.fetcher, kept: true });
+  const { named } = await playsThrough(w, net, { kept: true });
+  assert.equal(second.keptRound, named.keptRound); assert.notDeepEqual(second.round.nodes, named.round.nodes);
+  net.down = net.nodes;
+  const before = net.asked.length;
+  await takeSeatedList(second, named.round.nodes, { curve: pageCurve, fetcher: net.fetcher });
+  assert.deepEqual(second.round.nodes, named.round.nodes); assert.deepEqual(net.asked.slice(before), []);
+});
+
 // the kept join is read again behind a press once it is a minute old: that read picks its bonds by the list as served, while the press sets the list
 test('a PLAY that gets the join read again behind the one before takes the seats\' bonds', async (t) => {
   const w = seatRound();

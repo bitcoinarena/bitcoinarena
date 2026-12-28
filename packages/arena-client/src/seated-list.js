@@ -25,7 +25,9 @@ export async function takeSeatedList(named, seated, { curve, localOk = false, fe
   if (!namedClaims(round)) return;
   const names = (keys) => keys.map(toHex).sort().join();
   const want = names(seated);
-  if (names(round.nodes) !== want) {
+  // another join of this round proved the list while this one waited: `keptRound` is the same kept answer's, so it is taken and no seat asked
+  const proved = !!named.keptRound && names(named.keptRound.nodes) === want;
+  if (names(round.nodes) !== want && !proved) {
     const asked = [...new Set(nodes.map((u) => String(u).replace(/\/+$/, '')))].map(async (u) => {
       try {
         const r = await fetcher(`${u}/round?id=${roundIdHex}`, { signal: AbortSignal.timeout(SEATED_COPY_ASK_MS) });
