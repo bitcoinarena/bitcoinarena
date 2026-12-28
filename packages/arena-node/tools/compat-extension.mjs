@@ -127,7 +127,14 @@ export async function checkExtension(product, { site = SITE, relay = RELAY, pack
     await page.goto(site, { waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: /^Login with Nostr/ }).click();
     await page.getByRole('button', { name: /^Browser extension/ }).click();
-    asked(); // from here the page calls the extension
+    // The page calls the extension only once our own module is there. (A finished login has reloaded and left its seed.)
+    await page.waitForFunction(() => {
+      if (window.ARENA_NOSTR || sessionStorage.getItem('arena.player.seed')) return true;
+      const why = document.querySelector('#ws-nostr-pane .ws-why')?.textContent?.trim();
+      if (why) throw new Error(why);
+      return false;
+    });
+    asked();
     stage = 'read wallet seed';
     await page.waitForFunction((pk) => {
       const why = document.querySelector('#ws-nostr-pane .ws-why')?.textContent?.trim();
@@ -166,7 +173,9 @@ export async function checkExtension(product, { site = SITE, relay = RELAY, pack
     const ours = ['read wallet seed', 'read seed from relay'].includes(stage) && !await connects(relay) ? ['browser'] : [];
     return { version, checks: { ...checks, browser: `${stage}: ${why}` }, ours };
   } finally {
-    try { await context?.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
+    // A clean-up that fails must not replace what was measured.
+    try { await context?.close(); } catch { /* the runner is thrown away */ }
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* likewise */ }
   }
 }
 

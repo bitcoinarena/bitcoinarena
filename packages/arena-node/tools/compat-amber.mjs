@@ -163,7 +163,7 @@ export async function checkAmber({ serial = process.env.COMPAT_AMBER_SERIAL, adb
     await relay?.close();
     await shell('am', 'force-stop', PACKAGE).catch(() => {});
     const erased = await shell('pm', 'clear', PACKAGE).catch(() => null);
-    if (erased !== 'Success' && outcome) outcome.checks.cleanup = 'could not erase test app data';
+    if (erased !== 'Success' && outcome) { outcome.checks.cleanup = 'could not erase test app data'; outcome.ours = ['cleanup']; }
     await shell('rm', '-f', '/sdcard/arena-compat-ui.xml').catch(() => {});
   }
 }

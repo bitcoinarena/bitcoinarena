@@ -12,7 +12,7 @@ import { run } from '../tools/compat-run.mjs';
 
 test('triage creates one issue per product and updates it only for a changed failure', async () => {
   const issues = [], updates = [];
-  const report = { date: '2026-11-17', works: [], skipped: [], reminders: [], failed: [{ name: 'Wallet', kind: 'NWC wallet', version: '1', failing: { get_info: 'timeout' } }] };
+  const report = { date: '2026-11-17', works: [], skipped: [], reminders: [], ours: [{ name: 'Other', kind: 'NWC wallet', why: 'open login' }], failed: [{ name: 'Wallet', kind: 'NWC wallet', version: '1', failing: { get_info: 'timeout' } }] };
   const api = { list: async () => issues, create: async (row) => issues.push({ ...row, number: 1 }), update: async (n, body) => { updates.push(n); issues[0].body = body; } };
   await publishIssues(report, api);
   await publishIssues(report, api);
@@ -23,6 +23,7 @@ test('triage creates one issue per product and updates it only for a changed fai
   await publishIssues(report, api);
   assert.deepEqual(updates, [1]);
   assert.match(issues[0].body, /report suspected product bugs to the team/);
+  assert.doesNotMatch(issues[0].body, /Other/, 'what failed on our side stays out of a product\'s issue');
 });
 
 const FILE = 'src/website/www/compatibility/results.json';
