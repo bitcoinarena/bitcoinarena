@@ -37,11 +37,31 @@ const contract = {
 v8.setFlagsFromString('--expose-gc');
 const collect = vm.runInNewContext('gc');
 const buffers = async () => { for (let i = 0; i < 3; i++) { collect(); await wait(30); } return process.memoryUsage().arrayBuffers; };
+// What is held once nothing moves any more: `sent` and the buffers stood still for five readings in a row, `done` or not
+const settled = async (sent, done) => {
+  for (let was = -1, mem = -1, same = 0, stop = Date.now() + 20000; ; await wait(200)) {
+    const now = sent(), held = await buffers();
+    same = done() && now === was && Math.abs(held - mem) < MiB / 4 ? same + 1 : 0;
+    was = now; mem = held;
+    if (same === 5) return held;
+    assert.ok(Date.now() < stop, `setup: still moving after 20 s, ${now} frames sent, ${(held / MiB).toFixed(1)} MiB`);
+  }
+};
+// The seat gives one peer 1.5 s; it asks them in turn, so a mark can wait this many times as long
+const PEERS = 30;
 
 test('#6411: frames behind a waiting first mark pause the socket, and every one of them is still answered in turn', { timeout: 100000 }, async () => {
   const node = await serve(openStore(), { plugins: [GAME], port: 0, funded: () => true, roundClock: () => START_MS + 1000 });
-  let asks = 0;
-  const peer = createServer((req, res) => { req.resume(); const wait4 = (req.url || '').startsWith('/entry-void') ? 4000 : 0; if (wait4) asks++; setTimeout(() => { res.writeHead(404); res.end('none'); }, wait4); });
+  // the peer keeps every /entry-void ask until the test lets it answer
+  let asks = 0, answering = false;
+  const kept = [], none = (res) => { res.writeHead(404); res.end('none'); };
+  const answer = () => { answering = true; kept.splice(0).forEach(none); };
+  const peer = createServer((req, res) => {
+    req.resume();
+    if (!(req.url || '').includes('/entry-void')) return none(res);
+    if (req.url.startsWith('/0/')) asks++;
+    if (answering) none(res); else kept.push(res);
+  });
   await new Promise((r) => peer.listen(0, '127.0.0.1', r));
   const socks = [];
   try {
@@ -55,7 +75,7 @@ test('#6411: frames behind a waiting first mark pause the socket, and every one 
     const eid = await post('/entry', encodeEntryContract(e));
     assert.equal(eid.length, 32, `setup: the free entry: ${Buffer.from(eid)}`);
     assumeStakeSeen(node.round, e);
-    node.verifier.peers = [`http://127.0.0.1:${peer.address().port}`];
+    node.verifier.peers = Array.from({ length: PEERS }, (_, i) => `http://127.0.0.1:${peer.address().port}/${i}`);
     const mark = (hash) => { const c = { roundId: rid, entryId: eid, tick: 0, stateHash: hash, inputChainHash: b32(9), previousHash: NO_PREVIOUS }; return joinSigned(encodeCheckpoint(c), ed25519.sign(checkpointId(c), session)); };
     const open = async () => { const ws = new WebSocket(`ws://127.0.0.1:${node.port}/play`); socks.push(ws); await new Promise((r, j) => { ws.on('open', r); ws.on('error', j); }); return ws; };
 
@@ -65,14 +85,15 @@ test('#6411: frames behind a waiting first mark pause the socket, and every one 
       const junk = Buffer.alloc(size, 0xff), flooder = await open(), before = await buffers();
       let sent = 0, answered = 0;
       flooder.on('message', () => { answered++; });
+      answering = false;
       flooder.send(mark(b32(hash++)));
       const flood = (async () => { for (let i = 0; i < FRAMES && flooder.readyState === 1; i++) { await new Promise((r) => flooder.send(junk, () => r())); sent++; } })();
-      await wait(700);
-      const held = (await buffers()) - before, sentWhileWaiting = sent, answeredWhileWaiting = answered;
+      const held = (await settled(() => sent, () => asks === hash - 100 && (paused || sent === FRAMES))) - before, sentWhileWaiting = sent, answeredWhileWaiting = answered;
       assert.equal(asks, hash - 100, 'setup: the first mark is asked about at the peer');
       assert.equal(answeredWhileWaiting, 0, 'setup: the mark is still waiting');
       assert.ok(held < 16 * MiB, `the seat holds ${(held / MiB).toFixed(1)} MiB behind one waiting mark, frames of ${size}`);
       if (paused) assert.ok(sentWhileWaiting < FRAMES, 'the socket is not read on while its queue is full');
+      answer();
       await flood;
       for (const stop = Date.now() + 30000; answered < FRAMES + 1 && Date.now() < stop; await wait(20));
       assert.equal(answered, FRAMES + 1, 'every frame is answered');
@@ -83,8 +104,11 @@ test('#6411: frames behind a waiting first mark pause the socket, and every one 
     const got = [];
     player.on('message', (d, bin) => got.push(bin ? 'mark' : d.toString().split(' ')[0]));
     const SMALL = 400;
+    answering = false;
     player.send(mark(b32(hash)));
     for (let i = 0; i < SMALL; i++) player.send(i === SMALL - 1 ? 'hello' : 'nonce');
+    await wait(700);
+    answer();
     for (const stop = Date.now() + 30000; got.length < SMALL + 1 && Date.now() < stop; await wait(20));
     assert.equal(asks, 3, 'setup: this mark waited at the peer too');
     assert.equal(got.length, SMALL + 1, 'every frame is answered');
