@@ -17,7 +17,7 @@ function page({ placed }) {
   if (placed) body.appendChild(mk('arena-deposit'));
   const shown = [], store = { getItem: () => null, setItem() {}, removeItem() {} };
   const ctx = { document: { body, getElementById: (id) => find(body, id), createElement: () => mk() }, sessionStorage: store, location: { search: '' }, paintMoney() {}, depositWhyLine: '', ARENACLIENT: {}, BigInt, Number, String,
-    window: { ARENA_BROWSER_STORE: () => store, ArenaDeposit: { wait: (h, o) => { shown.push(['wait', o.title]); return { say() {}, unmount() {} }; }, open: (h, o) => { shown.push(['open', o.title]); return { unmount() {} }; } } } };
+    window: { ARENA_BROWSER_STORE: () => store, ArenaDeposit: { wait: (h, o) => { shown.push(['wait', o.title]); ctx.shut = o.onClose; return { say() {}, unmount() {} }; }, open: (h, o) => { shown.push(['open', o.title]); return { unmount() {} }; } } } };
   vm.createContext(ctx); vm.runInContext(CODE + ';this.wait = depositWait; this.show = showDepositOffer;', ctx);
   return { ctx, shown, places: () => body.kids.filter((k) => k.id === 'arena-deposit') };
 }
@@ -26,4 +26,34 @@ for (const placed of [true, false]) test(`the window comes with its place ${plac
   assert.ok(p.ctx.wait('Deposit into your player wallet', 'Opening your wallet'), 'Deposit answered nothing');
   p.ctx.show({ restMsat: null }, { title: 'Deposit' });
   assert.deepEqual(p.shown, [['wait', 'Deposit into your player wallet'], ['open', 'Deposit']]); assert.equal(p.places().length, 1); assert.equal(p.places()[0].kids.length, 1);
+});
+
+// kanban #7016: an older wallet takes minutes to open. The player closed the box he waited in, and the deposit window came up again when the wallet was there.
+// The page's own openMoney over its own window functions; the offer is held open by hand
+const OPEN = part('    function openMoney(which, say', '\n    }\n') + '\n    }\n';
+function tapped() {
+  const p = page({ placed: true }), offers = [], said = [], c = p.ctx;
+  c.vault = () => ({}); c.donationBps = () => 0; c.paintHistory = () => {}; c.openWithdraw = () => {};
+  c.moneyContext = () => ({ ok: true, round: {}, invite: 'fed1', seed: new Uint8Array(32), roundIdHex: 'aa', roundStake: 1n, gateways: [] });
+  Object.assign(c.window, { ArenaText: { say() {} }, ARENA_TRACK() {}, ARENA_MONEY_ALERT: { room: () => true, needRoom() {} }, sessionStorage: {}, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: 'LC' }) });
+  c.ARENACLIENT = { depositDonationMsat: () => 0n, settingsDepositOffer: () => new Promise((ok, no) => offers.push({ ok: () => ok({ restMsat: null }), no })) };
+  vm.runInContext(OPEN + ';this.openMoney = openMoney;', c);
+  return { ...p, offers, said, tap: () => c.openMoney('deposit', (t) => said.push(t)), close: () => c.shut(), settle: () => new Promise((r) => setTimeout(r, 5)) };
+}
+test('#7016 a box that was closed stays closed: the invoice made later opens no window, and the tap is answered at once', async () => {
+  const p = tapped(); const r = p.tap(); await p.settle(); assert.equal(p.offers.length, 1, 'the wallet was asked');
+  p.close(); assert.equal((await r).closed, true, 'the tap waited for the wallet'); assert.equal(p.said.at(-1), '');
+  p.offers[0].ok(); await p.settle();
+  assert.deepEqual(p.shown.map((x) => x[0]), ['wait']);
+});
+test('#7016 closed and tapped again: one window, the second tap\'s, whichever invoice comes first', async () => {
+  for (const order of [[0, 1], [1, 0]]) {
+    const p = tapped(); p.tap(); await p.settle(); p.close(); p.tap(); await p.settle(); assert.equal(p.offers.length, 2);
+    for (const i of order) { p.offers[i].ok(); await p.settle(); }
+    assert.deepEqual(p.shown.map((x) => x[0]), ['wait', 'wait', 'open']);
+  }
+});
+test('#7016 a box left open gets its invoice as before', async () => {
+  const p = tapped(); const r = p.tap(); await p.settle(); p.offers[0].ok();
+  assert.deepEqual({ ...(await r) }, { ok: true }); assert.deepEqual(p.shown.map((x) => x[0]), ['wait', 'open']);
 });

@@ -18,7 +18,7 @@ const slice = (from, to) => { const a = HTML.indexOf(from); assert.ok(a > 0, fro
 const GATE = slice('    window.ARENA_FEDERATION_GATE = async', '\n    };\n');
 const ASK = slice('    window.ARENA_ASK_IN_REACT = (boxId, props) => {', '\n    };\n');
 const CONFIRMED = slice('    window.ARENA_PAINT_CONFIRMED = () => {', '\n    };\n');
-const OPEN = slice('    function openMoney(which, say = ', '\n      })();\n    }\n');
+const OPEN = slice('    function openMoney(which, say = ', '\n      });\n    }\n');
 
 const hex = (b) => Buffer.from(b).toString('hex');
 const UNKNOWN = new Uint8Array(32).fill(0x37);
