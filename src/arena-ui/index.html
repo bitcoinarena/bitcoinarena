@@ -15361,7 +15361,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // THE GAME, BEFORE ITS ROUNDS: the lobby below lists only the chosen game's rows
       window.ARENA_DAY_AHEAD = (id) => { ARENACLIENT.joinFromQuery(ARENACLIENT.lobbyJoinSearch(search, id)).then((n) => { if (n && window.ARENA_WARM_SESSION) window.ARENA_WARM_SESSION(n); }).catch(() => { /* the join opens it itself */ }); };
       const game = await chooseTheGame([...named.nodes, ...(testnet ? testnet.named.nodes : [])]);
-      window.ARENA_UNITY = !game || (game.known && game.name === 'nextblock');
+      // NEVER FOR A VERSION PLAYED AT ITS NODES (kanban #7779): loadTheGameClient's own rule. A game chosen from its list of rounds carries `known` from the checked census, and this page has no Unity files: the round was joined, no game came
+      window.ARENA_UNITY = !game || (!!game.known && game.name === 'nextblock' && !(game.manifest && Number(game.manifest.requiredProtocolVersion || 0) >= 40));
       // THE DOWNLOAD BEGINS NOW, NOT AFTER THE LOBBY'S FIRST READ
       if (window.ARENA_UNITY && !(window.ARENA_SITE_GAME && window.ARENA_SITE_GAME !== 'nextblock') && window.ARENA_START_UNITY) window.ARENA_START_UNITY();
       if (window.ARENA_OPEN_WALLET_EARLY) window.ARENA_OPEN_WALLET_EARLY(window.ARENA_LEDGER_LOBBY);
@@ -16283,7 +16284,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       try {
         const S = vault(), keys = []; for (let i = 0; i < S.length; i++) keys.push(String(S.key(i) || ''));
         const read = (k) => { try { return JSON.parse(S.getItem(k)); } catch { return null; } };
-        const saved = 'arena.lock.saved.' + round + '.', intent = 'arena.lock.intent.' + round + '.', INTENT_LIVE_MS = Number(ARENACLIENT.LOCK_INTENT_LIVE_MS) || 120000;
+        const saved = 'arena.lock.saved.' + round + '.', intent = 'arena.lock.intent.' + round + '.', INTENT_LIVE_MS = 120000;
         return keys.some((k) => {
           if (k.startsWith(intent)) { const j = read(k); return !!j && !j.failed && Date.now() - Number(j.atMs || 0) < INTENT_LIVE_MS; }
           if (!k.startsWith(saved)) return false;

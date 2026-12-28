@@ -407,7 +407,7 @@ test('#7779 every other caller of a join is sent to the tile; a reload with a lo
 });
 test('#7779 what counts as out: a lock that stands, one asked for just now, an entry; not a refused or returned lock, nor an old intent', () => {
   const run = (locks, entry) => { const keys = Object.keys(locks), window = { sessionStorage: { getItem: (k) => (k === entry ? '{}' : null) } };
-    vm.runInNewContext(cut('    window.ARENA_ROUND_BEGUN = (round) => {', '    async function heldRoundLink() {'), { window, console, Date: { now: () => T }, ARENACLIENT: { LOCK_INTENT_LIVE_MS: 120000 }, vault: () => ({ length: keys.length, key: (i) => keys[i], getItem: (k) => JSON.stringify(locks[k]) }) }); return window.ARENA_ROUND_BEGUN(A); };
+    vm.runInNewContext(cut('    window.ARENA_ROUND_BEGUN = (round) => {', '    async function heldRoundLink() {'), { window, console, Date: { now: () => T }, ARENACLIENT: {}, vault: () => ({ length: keys.length, key: (i) => keys[i], getItem: (k) => JSON.stringify(locks[k]) }) }); return window.ARENA_ROUND_BEGUN(A); };
   const saved = `arena.lock.saved.${A}.k`, intent = `arena.lock.intent.${A}.k`, tx = 'ab'.repeat(32), lock = (state, more) => ({ [saved]: { state, outpoint: { txid: tx }, ...more } });
   for (const [name, locks, entry] of [['accepted, no entry', lock('accepted')], ['submitted', lock('submitted')], ['committed, with its entry', lock('committed', { committedTo: 'e' }), `arena.entry.${A}`], ['an older record without a state', lock(undefined)],
     ['a fresh intent', { [intent]: { state: 'intent', atMs: T - 119000 } }], ['the entry alone', {}, `arena.entry.${A}`], ['a refused lock and a fresh intent', { ...lock('refused'), [intent]: { atMs: T - 1000 } }]]) assert.equal(run(locks, entry), true, name);
@@ -442,6 +442,16 @@ test('#7779 a round\'s own address: with nothing out it is not joined; with a lo
   const no = await go(); assert.equal(no[0], undefined); assert.match(no[1], /Nothing was paid/);
   const old = await go({ tried: true }); assert.equal(old[0], undefined, 'not joined'); assert.match(old[1], /earlier try to pay/); assert.doesNotMatch(old[1], /Nothing was paid/, 'a kept try may have gone out');
   assert.equal((await go({ begun: true }))[0], 'goes on'); assert.equal((await go({ version: 14 }))[0], 'goes on');
+});
+test('#7779 a version played at its nodes never starts the page\'s own Unity, whether the census has named its game yet or not', () => {
+  const unity = (game) => { const window = {}; vm.runInNewContext(cut('      window.ARENA_UNITY = !game', '      // THE DOWNLOAD BEGINS NOW'), { window, game }); return window.ARENA_UNITY; };
+  const nb = (known, p) => ({ name: 'nextblock', known, manifest: { requiredProtocolVersion: p } });
+  for (const known of [true, false, null, undefined]) for (const p of [40, 42, '40']) assert.equal(unity(nb(known, p)), false, JSON.stringify([known, p]));
+  assert.equal(unity(null), true); assert.equal(unity(nb(true, 39)), true); assert.equal(unity({ name: 'nextblock', known: true }), true); assert.equal(unity({ name: 'rock-paper-scissors', known: true }), false);
+});
+test('#7779 the page and the lock call the same try fresh', async () => {
+  const { LOCK_INTENT_LIVE_MS } = await import('../src/page-lock.js');
+  assert.equal(Number(/INTENT_LIVE_MS = (\d+);/.exec(cut('    window.ARENA_ROUND_BEGUN = (round) => {', '    async function heldRoundLink() {'))[1]), LOCK_INTENT_LIVE_MS);
 });
 test('#7779 a kept try of a round is seen, whatever became of it, and only of that round', () => {
   const at = (kept) => { const window = {}, keys = Object.keys(kept), S = { length: keys.length, key: (i) => keys[i], getItem: (k) => kept[k] };
