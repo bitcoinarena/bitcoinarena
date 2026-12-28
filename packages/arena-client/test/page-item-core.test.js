@@ -50,13 +50,12 @@ test('the core file is the bundle pinned for nextblock, and the page loads it on
   assert.equal(bad.ARENA_CORES[F0CC], undefined);
 });
 
-test('the shop, the run\'s items and their unlocks are wired into the page', () => {
+// (that the items, the website's key and the unlocks reach the entry and the run: entry-before-lock-7803.test.js runs the join)
+test('the shop and the run\'s items are wired into the page', () => {
   assert.match(html, /id="arena-shop-go"/);
   assert.match(html, /id="arena-shop"/);
   assert.match(html, /ARENACLIENT\.buyItem\(/);
   assert.match(html, /ARENACLIENT\.entryItemsFor\(/);
-  assert.match(html, /frontendPk: pageFrontendPk\(\), items: runItems,/);
-  assert.match(html, /window\.ARENA_ITEM_UNLOCKS = roundManifest \? ARENACLIENT\.entryUnlocks\(window\.ARENA_ENTRY, roundManifest\) : \[\];/);
   assert.match(html, /await window\.ARENA_LOAD_CORE\(ARENACLIENT\.roundCoreHex\(named\.round\)\)/);
   const jslib = readFileSync(new URL('../../../.apps/arena-app-next-block/unity/Assets/Plugins/WebGL/arena.jslib', import.meta.url), 'utf8');
   assert.equal((jslib.match(/b\.core\.init\(net\.seedWord, arenaWithItems\(/g) || []).length, 2, 'both run starts take the unlocks');

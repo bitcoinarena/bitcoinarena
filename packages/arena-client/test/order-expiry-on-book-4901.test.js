@@ -71,12 +71,12 @@ test('#4901 an order whose expiry passed before Confirm is refused in words, not
 });
 
 test('#4901 the entry and the tab\'s order record carry the expiry counted from when the entry is made', () => {
-  const a = PAGE.indexOf('      const chosen = pickFor(named.roundIdHex);');
+  const a = PAGE.indexOf("      if (joinAs.way === 'pick') {");
   const b = PAGE.indexOf('const recordOf = (eid, state)', a);
   assert.ok(a > 0 && b > a);
   const s = PAGE.slice(a, b);
   const fix = s.indexOf('chosen.orderExpiryMs = window.ARENA_ORDER_EXPIRY_AT(chosen)');
   assert.ok(fix > 0, 'the chosen order\'s expiry is counted again before its entry is made');
-  assert.ok(fix < s.indexOf('ARENACLIENT.entryFor('), 'before the entry');
-  assert.match(s, /orderExpiryMs: BigInt\(chosen\.orderExpiryMs \|\| 0\)/);
+  assert.ok(fix < s.indexOf('newEntry({ orderExpiryMs })'), 'before the entry');
+  assert.match(s, /const orderExpiryMs = BigInt\(chosen\.orderExpiryMs \|\| 0\)/);
 });

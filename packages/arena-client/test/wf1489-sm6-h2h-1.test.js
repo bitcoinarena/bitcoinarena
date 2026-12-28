@@ -10,6 +10,7 @@
 // index.html's own hidden-move join slice and its rememberHidden/readHidden, lifted, with fakes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { entryChoice } from '../src/entry-before-lock.js';
 import { pageFunction } from './page-script.js';
 
 const PAGE = new URL('../../../src/arena-ui/index.html', import.meta.url);
@@ -20,8 +21,8 @@ const HTML = readFileSync(PAGE, 'utf8');
 const cut = (from, end) => { const a = HTML.indexOf(from); assert.ok(a > 0, from); const b = HTML.indexOf(end, a); assert.ok(b > a, end); return HTML.slice(a, b + end.length); };
 const STORAGE_SLICE = cut(STORE, STORE_END);
 const POCKET_SLICE = cut('    const pocketKept = ', 'made) : proof);');
-const JOIN_SLICE = cut('      const hiding = hiddenFor(named.roundIdHex);',
-  "        window.ARENA_HIDDEN = { round: named.roundIdHex, entryIdHex: sent.entryId, move: hidden.move };\n        return;\n      }");
+const JOIN_SLICE = cut("      if (joinAs.way === 'move') {",
+  "        window.ARENA_HIDDEN = { round: named.roundIdHex, entryIdHex: sent.entryId, move: hidden.move };\n        return { way: 'move', was: pressed.hiding };\n      }");
 
 test('an entry the seats hold has its move and salt in sessionStorage before the join waits on the seats', async () => {
   const kept = new Map();
@@ -34,11 +35,8 @@ test('an entry the seats hold has its move and salt in sessionStorage before the
   let seatAnswered = null;
   const seatHasIt = new Promise((r) => { seatAnswered = r; });
   const ARENACLIENT = {
-    hiddenMove: (move, random) => ({ move, salt: random(32) }),
-    entryFor: () => ({ stakeMsat: 100000n }),
     fromHex: (h) => new Uint8Array(Buffer.from(h, 'hex')),
     toHex: (b) => Buffer.from(b).toString('hex'),
-    moveCommitment: () => new Uint8Array(32).fill(7),
     roundEndMs: () => 10_030_000,
     // THE SEATS: the first takes the entry at once (201), the other six are still answering - a slow seat, a loaded host
     submitPick: ({ entry, nodes: ns, onEntry }) => {
@@ -48,12 +46,12 @@ test('an entry the seats hold has its move and salt in sessionStorage before the
     },
   };
   const storage = pageFunction(PAGE, ['window'], [STORAGE_SLICE], 'return { readHidden, rememberHidden };')(window);
-  const body = pageFunction(PAGE, ['window', 'ARENACLIENT', 'named', 'hiddenFor', 'random', 'crypto', 'seed', 'player', 'stake', 'claimKey', 'stakeLock',
-    'donation', 'pageFrontendPk', 'roundWithId', 'performance', 'pressAt', 'rememberHidden'], [POCKET_SLICE, JOIN_SLICE], '})();', 'return (async () => {');
-  const random = (n) => new Uint8Array(n).fill(3);
-  const noEd25519 = { subtle: { generateKey: async () => { throw new Error('no Ed25519 here'); } } };
-  body(window, ARENACLIENT, named, () => ({ round: R, move: 1 }), random, noEd25519, new Uint8Array(32), { pubkey: new Uint8Array(32), order: 0 }, null, null,
-    { outpoint: 'x' }, { donationMsat: 0n }, () => null, { id: new Uint8Array(32) }, { now: () => 1 }, 0, storage.rememberHidden);
+  const body = pageFunction(PAGE, ['window', 'ARENACLIENT', 'named', 'joinAs', 'newEntry', 'player', 'stakeLock',
+    'roundWithId', 'performance', 'pressAt', 'rememberHidden'], [POCKET_SLICE, JOIN_SLICE], '})();', 'return (async () => {');
+  // the move is settled at the press and its entry built before the lock (kanban #7803)
+  const joinAs = await entryChoice({ id: new Uint8Array(32) }, { hiding: { round: R, move: 1 }, random: (n) => new Uint8Array(n).fill(3), newKey: async () => { throw new Error('no Ed25519 here'); } });
+  body(window, ARENACLIENT, named, joinAs, () => ({ stakeMsat: 100000n, commit: joinAs.commit }), { pubkey: new Uint8Array(32), order: 0 },
+    { outpoint: 'x' }, { id: new Uint8Array(32) }, { now: () => 1 }, 0, storage.rememberHidden);
   await seatHasIt;
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(atSeats.length, 1, 'the entry, with its commitment, went to the seats');

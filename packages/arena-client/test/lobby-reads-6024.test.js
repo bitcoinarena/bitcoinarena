@@ -208,9 +208,9 @@ test('#6024 three seats of a committee die while the lobby is idle, a paid tap o
   const shown = w.rows.find((r) => r.entryCloseMs > Date.now() + 30000);
   console.log(`  FACTS one second after: the round is ${shown.joinable ? 'still' : 'no longer'} shown joinable, ${shown.signerNodesAgree} of 7 agree`);
   t.mock.timers.reset();
-  const a = PAGE.indexOf('        const handedOut = {};\n'), b = PAGE.indexOf('        // AND A ROUND WHOSE STAKE GOES INTO A FEDERATION LOCK GETS ITS LOCK', a);
+  const a = PAGE.indexOf('        putP = reuse ? '), b = PAGE.indexOf('        // AND A ROUND WHOSE STAKE GOES INTO A FEDERATION LOCK GETS ITS LOCK', a);
   assert.ok(a > 0 && b > a);
-  const run = new (Object.getPrototypeOf(async () => {}).constructor)('window', 'ARENACLIENT', 'named', 'stake', 'reuse', 'signerNodes', 'pickFor', 'joinStep', 'console', 'lock', 'moreSeatsBeforeStake', `${PAGE.slice(a, b)}\nlock();`);
+  const run = new (Object.getPrototypeOf(async () => {}).constructor)('window', 'ARENACLIENT', 'named', 'stake', 'reuse', 'signerNodes', 'pickFor', 'joinStep', 'console', 'lock', 'moreSeatsBeforeStake', `const handedOut = {}; let putP;\n${PAGE.slice(a, b)}\nlock();`);
   const seats = async (u) => { const i = Number(new URL(u).pathname.split('/')[1].slice(1)) - 1; if (w.down.has(i)) throw new TypeError('Load failed');
     return u.endsWith('/handout') ? new Response('taken', { status: i < 7 ? 201 : 409 }) : new Response('no', { status: 404 }); };
   const client = { handoutRefusalWords, sharesNeededFor: () => 5, bindsIdentity: () => true, postHandout: (s, n, o) => postHandout(s, n, { ...o, fetcher: seats, waitMs: 1000, keys: keys.slice(0, 7), verify: null }) };

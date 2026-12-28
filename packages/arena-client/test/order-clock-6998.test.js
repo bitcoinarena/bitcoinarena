@@ -20,7 +20,7 @@ async function order(at, { skew = 0, seatsSay = true, handoutSays = true, period
   const fetch = async (u, o = {}) => { w.asked += 1; if (!seatsSay) throw new Error('down'); if (silent.some((n) => u.startsWith(n + '/'))) return new Promise((_, no) => { const end = setTimeout(() => no(new Error('no answer')), 1500); if (o.signal) o.signal.addEventListener('abort', () => { clearTimeout(end); no(new Error('aborted')); }); }); return Response.json({ nowMs: now, wants: {} }); };
   const src = `${PAGE.includes('const MARKET_OPEN_ROOM_MS') ? cut('    const MARKET_OPEN_ROOM_MS', '    // NOR WHEN NO NODE WILL HOST IT') : ''}
     return (async () => { const pays = true, thisJoin = window.ARENA_JOIN, reuse = null, stake = {}, claimKey = null, player = { pubkey: 'k' }, signerNodes = null, committedTo = null, namedIn = null, depositEl = null, stageEl = null;
-      const pickFor = () => ({ limitPrice: 60000 }), vault = () => null, noHomeFor = () => null, hosterWord = async () => {}; let stakeLock = null;
+      const press = { chosen: { limitPrice: 60000 } }, givenUp = () => false, vault = () => null, noHomeFor = () => null, hosterWord = async () => {}; let stakeLock = null;
       ${cut('      const marketHere = (() => {', '      // AN ORDER\'S OWN AMOUNT')}
       const put = { ok: true, seatCloseAtMs: ${handoutSays} ? Number(named.round.entryCloseMs) + (Date.now() - seatsNow()) : null }, funding = fund();
       if (reuse) {
@@ -34,8 +34,8 @@ function signedEnd({ skew, seatsNow, named, life = 60000, asked = true }) {
   const window = {}; new Function('window', cut('    window.ARENA_ORDER_EXPIRY_AT = ', '\n    };') + '\n    };')(window);
   const device = seatsNow + skew, chosen = { limitPrice: 60000, orderExpiryMs: asked ? device + life : 0, orderLifeMs: asked ? life : 0 };
   chosen.orderExpiryMs = window.ARENA_ORDER_EXPIRY_AT(chosen, device);
-  const from = '            ...(chosen.limitPrice ? { limitPrice: chosen.limitPrice', line = cut(from, '\n');
-  return new Function('chosen', 'named', `return { ${line} };`)(chosen, named).orderExpiryMs;
+  const line = cut('        const orderExpiryMs = BigInt(chosen.orderExpiryMs || 0)', '\n');   // kanban #7803: the end is filled in after the lock, a line of its own
+  return new Function('chosen', 'named', `${line}\nreturn orderExpiryMs;`)(chosen, named);
 }
 
 const CLOCKS = [['30 s', 'ahead', 30000], ['30 s', 'behind', -30000], ['2 min', 'ahead', 120000], ['2 min', 'behind', -120000], ['10 min', 'ahead', 600000], ['10 min', 'behind', -600000]];

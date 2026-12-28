@@ -19,13 +19,13 @@ async function run(submitPick, handout) {
   const el = { id: 'arena-order-took', style: {}, textContent: '', setAttribute() {} };
   let made = false;
   const timers = [];
-  const window = { ARENA_HANDOUT_DONE: handout, sessionStorage: { setItem() {} } };
+  const window = { sessionStorage: { setItem() {} } };
   const ctx = vm.createContext({
     window, console: { log() {}, warn() {} }, performance: { now: () => 1000 },
     document: { getElementById: () => (made ? el : null), createElement: () => { made = true; return el; }, body: { appendChild() {} } },
     setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.length; }, clearTimeout() {},
     ARENACLIENT: { submitPick, toHex: (x) => x, entryId: () => 'e' },
-    named: { roundIdHex: 'ab'.repeat(32), nodes: [] }, chosen: { pick: 1 }, entry: {}, stakeLock: {}, t0: 0,
+    named: { roundIdHex: 'ab'.repeat(32), nodes: [] }, chosen: { pick: 1 }, entry: {}, stakeLock: {}, t0: 0, press: {}, putP: handout, handedOut: {},
     player: { order: 0 }, sessionKeyPkcs8: 'aa', sessionPriv: null, pickChoice: 'pick:1:',
     placedIds: new Set(), rememberPick() {}, recordOf: () => ({}), readPicks: () => [],
   });
