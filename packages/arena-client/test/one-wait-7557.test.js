@@ -26,7 +26,7 @@ test('the time a stake needs is never less than it was, and more where the files
 
 const G = hex('1'), asset = (c) => `/asset/${hex(c)}`, SEAT = 'https://s';
 const HTML = `<script src="${asset('a')}"></script><script>const C={"build":{"loader":"${asset('c')}","framework":"${asset('d')}","code":"${asset('e')}","data":"${asset('f')}"}}</script>`;
-async function load({ keeps, ms = 30, againMs = 40 }) {
+async function load({ keeps, ms = 40, againMs = 40 }) {
   const had = new Set(), fetcher = async (url, i = {}) => { if (url.includes('/hosting/')) return new Response(HTML); if (i.method === 'HEAD') return new Response(null); if (!(keeps && had.has(url))) await new Promise((ok) => setTimeout(ok, ms)); had.add(url); return new Response(new Uint8Array(4)); };
   const st = loadRound({ right: null, roundId: 'r', gameId: G, here: SEAT, hosters: async () => [{ origin: SEAT }], fetcher, rounds: new Map(), loads: new Map(), unkept: new Map(), known: new Map(), againMs }); await st.promise; return st;
 }
@@ -43,9 +43,10 @@ test('the critic\'s case: nothing is kept, the first load stalled, the second re
 });
 
 test('a node of another site finds nothing of what the lobby loaded: the whole load over the line counts, also when the read again was quick; from the store alone, nobody knows how long', async () => {
-  const run = async ({ at = ['https://a.net.x.org'], top, body = 4, ms = 30 } = {}) => { const had = new Set(), here = 'https://a.net.x.org';
+  const run = async ({ at = ['https://a.net.x.org'], top, body = 4, ms = 40 } = {}) => { const had = new Set(), here = 'https://a.net.x.org';
     const fetcher = async (url, i = {}) => { if (url.includes('/hosting/')) return new Response(HTML); if (i.method === 'HEAD') return new Response(null); if (!had.has(url) && ms) await new Promise((ok) => setTimeout(ok, ms)); had.add(url); return new Response(new Uint8Array(body)); };
     const st = loadRound({ right: null, roundId: 'r', gameId: G, here, ...(top === undefined ? {} : { top }), hosters: async () => at.map((origin) => ({ origin })), fetcher, rounds: new Map(), loads: new Map(), unkept: new Map(), known: new Map(), againMs: 60 }); await st.promise; assert.equal(st.ready, true); return st.againMs; };
+  // five files of the first load are each `ms` late: 200 ms of them, so 150 leaves a timer its early millisecond and one part alone (two or three files) never reaches it (kanban #7750)
   assert.ok(await run() < 60, 'the same host'); assert.ok(await run({ at: ['https://a.net.x.org', 'https://b.net.x.org'] }) < 60, 'one site');
   assert.ok(await run({ at: ['https://a.net.x.org', 'https://b.example'] }) >= 150, 'one node of the round is elsewhere'); assert.ok(await run({ top: '' }) >= 150, 'the lobby is a frame of another page');
   assert.equal(await run({ at: ['https://b.example'], body: 5e6, ms: 0 }), null, 'quicker than a line: it came from the store');
