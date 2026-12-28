@@ -103,7 +103,7 @@ const pressOf = (c) => ({ asked: c.asked ? { ...c.asked, round: RID } : null, hi
 async function join(way, { round = null, claimKey = F.claimKey, kept = null, choice = {}, pocket = false, on = {}, read = null, session = {}, build = buildChosenEntry, pocketKept = async () => null, slow = null } = {}) {
   const w = F.WAYS[way], moved = [], sent = [], handed = [], collects = [], logs = [], locked = [], steps = [], c = { ...w.choice, ...choice }, press = pressOf(c), t0 = performance.now();
   const named = { round: { ...(round || F.roundOf(w.game, { ...w.more, named: true })), entryCloseMs: BigInt(Date.now() + 600000) }, roundIdHex: RID, nodes: ['https://seat.example'], federation: 'fed1', chain: {} };
-  const during = async (step) => { steps.push(step); if (on[step]) { const f = on[step]; delete on[step]; await f(window); } }, seats = (ms = slow && slow.seats) => (ms ? new Promise((go) => setTimeout(go, ms)) : beat());
+  const during = async (step) => { steps.push(step); if (on[step]) { const f = on[step]; delete on[step]; return f(window); } }, seats = (ms = slow && slow.seats) => (ms ? new Promise((go) => setTimeout(go, ms)) : beat());
   let open = null;
   const wallet = { balanceMsat: async () => 0n, receiveEcash: async () => '{}' }, say = (...a) => { logs.push(a.join(' ')); };
   const window = {
@@ -113,8 +113,8 @@ async function join(way, { round = null, claimKey = F.claimKey, kept = null, cho
     ARENA_FED_KEYS_OF: () => null, ARENA_LOBBY_ROWS: [], ARENA_ASKED_STAKE_PROOF: async () => null, ARENA_H2H_LEAD_MS: () => 0,
     ...(pocket ? { ARENA_POCKET: { framedKeys: async () => false, fund: async () => { moved.push('pocket'); return { ok: true, amountMsat: 1n }; }, spent: async () => ({}) } } : {}),
   };
-  if (on.core) Object.assign(window, { ARENA_LOAD_CORE: () => during('core'), ARENA_USE_CORE: () => ({ ok: true }) });
-  if (on.items) Object.assign(window, { ARENA_ITEMS_MANIFEST_OF: () => ({}), ARENA_ITEMS_FOR_ENTRY: async () => { await during('items'); return []; } });
+  if (on.core) Object.assign(window, { ARENA_LOAD_CORE: async (hash) => { await during('core'); await beat(); steps.push('loaded ' + hash); }, ARENA_USE_CORE: (hash) => { steps.push('taken ' + hash); return { ok: true }; } });
+  if (on.items) Object.assign(window, { ARENA_ITEMS_MANIFEST_OF: () => ({}), ARENA_ITEMS_FOR_ENTRY: async () => (await during('items')) || [] });
   new Function('window', EXPIRY_AT)(window);
   const C = {
     toHex, fromHex, roundCoreHex: () => 'core', roundPays, roundLocks, namedClaims, joinPress, entryChoice, buildChosenEntry: build, fillEntry, entryFor, hiddenMove: H.hiddenMove, moveCommitment: H.moveCommitment,
@@ -126,7 +126,7 @@ async function join(way, { round = null, claimKey = F.claimKey, kept = null, cho
     fundPlayerWallet: async () => { await C.playerWallet(); moved.push('deposit'); }, notSpendableYet: () => false, takeSeatedList: async () => {}, roundEndMs: () => Date.now() + 60000,
     awaitAttestedClaimKey: async () => { await seats(); return claimKey; }, stakeFor: async () => F.stake, sharesNeededFor: () => 1, postHandout: async (s, n, { out }) => { out.posted = POSTS; await during('handout'); await seats(); return { ok: true, accepted: 7, refused: [] }; }, bindsIdentity: () => true,
     marketForRound: () => null, chooseDonation: () => ({ bps: 0, donationMsat: 0n }), isLateJoinRound: () => false, lockLine: () => '', saveCollect: (s, x) => { collects.push(x); return true; }, askedEntryVerdict: () => ({ ok: true, held: 1, needed: 1 }),
-    lockStake: async (x) => { moved.push('LOCK'); locked.push(x.round); steps.push(`lock after ${Math.round(performance.now() - t0)} ms`); return { ...F.lockOf(x.round), feeGate: {} }; }, lateJoinTick: () => ({ joinTick: 40, atMs: null }), entryUnlocks: () => [], pickRecord: () => ({}), orderPlacedSeats: () => 1,
+    lockStake: async (x) => { moved.push('LOCK'); locked.push(x.round); steps.push(`lock after ${Math.round(performance.now() - t0)} ms`); return { ...F.lockOf(x.round), feeGate: {} }; }, lateJoinTick: () => ({ joinTick: 40, atMs: null }), entryUnlocks: (e) => (e.items || []).map((x) => x.itemId), pickRecord: () => ({}), orderPlacedSeats: () => 1,
     entryId: () => F.fill(9), submitPick: async (x) => { sent.push(x.entry); handed.push(x.handedOut); if (x.stakeLock.onHeld) { x.stakeLock.onHeld(1); x.stakeLock.onCommitted('09'.repeat(32)); } return { ok: true, entries: [{ status: 201 }], entryId: '09'.repeat(32) }; }, markLockCommitted: () => {}, seatClockAheadMs: () => 0, h2hLockRecheck: async () => null, fetchDonationSet: async () => { await during('seats'); return { ok: false, why: 'none' }; },
   };
   const nothing = () => null, params = {
@@ -295,6 +295,21 @@ test('#7803 the page: a join of a round already staked, given up meanwhile, leav
 test('#7803 the page: a free join given up while it waited for its items leaves the next join\'s entry alone; one that holds a lock goes on', async () => {
   const free = await join('run', { round: F.roundOf('tally', { stakeMsat: 0n }), on: { items: giveUp } }); assert.deepEqual([free.threw, free.moved], [null, []]); assert.deepEqual(nextOnes(free.window), NEXT);
   const paid = await join('run', { on: { items: (window) => { window.ARENA_JOIN.cancelled = true; } } }); assert.equal(toHex(paid.sent.stakeLockOutpoint.txid), 'd8'.repeat(32));
+});
+
+// WHAT A RUN TAKES FROM THE PAGE: its items and the website's key go into the entry, and its core is there before it is taken
+test('the page: a run\'s entry carries the player\'s items and the website\'s key, and the run starts with those items\' unlocks', async () => {
+  const items = [{ itemId: 'ab'.repeat(32) }], got = await join('run', { on: { items: () => items } });
+  assert.deepEqual([got.threw, got.refused, got.sent.items, toHex(got.sent.frontendPk)], [null, null, items, toHex(F.frontendPk)]);
+  assert.deepEqual(got.window.ARENA_ITEM_UNLOCKS, [items[0].itemId]);
+});
+test('the page: an in-page run\'s core is loaded by the round\'s hash before it is taken, also for a run kept over a reload (kanban #5990)', async () => {
+  const running = { ...keptLock(), committedTo: '09'.repeat(32), as: { use: 'reuse', resumed: 'running' } };
+  for (const kept of [null, running]) {
+    const got = await join('run', { round: { ...F.roundOf('tally'), protocolVersion: 39 }, kept, on: { core: () => {} } }), taken = got.steps.indexOf('taken core');
+    assert.ok(taken > 0 && got.steps.slice(0, taken).includes('loaded core'), got.steps.join(', '));
+    assert.equal(!!got.window.ARENA_RESUME, !!kept);
+  }
 });
 
 // WHAT ONE STEP OF A JOIN LEAVES FOR A LATER ONE is that join's own: another round's join runs the same steps beside it
