@@ -4,10 +4,10 @@ node_modules/
 devnet-data/
 .apps/
 # the apps (kanban #575): placed from their own repositories at their pins by tools/fetch-apps.mjs, never tracked here
-/packages/nextblock/
-/packages/rock-paper-scissors/
-/packages/btc-updown/
-/packages/hello-world/
+/packages/nextblock
+/packages/rock-paper-scissors
+/packages/btc-updown
+/packages/hello-world
 /packages/*.placing/
 /packages/*.fetching/
 # a package's node_modules is each machine's own - a real install or an untracked link, never a tracked path into /tmp or the test host (kanban #739)
