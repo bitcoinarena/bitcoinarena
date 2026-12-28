@@ -54,7 +54,7 @@ Faults: 88. With a check: 52. MISSING: 36.
 | #2929 | Quotes ignored the ask depth; sell quote had no no-buyer guard; stake above the balance accepted | Client kept only the best ask price | 8fcd1e15c6 | **MISSING** |
 | #3009 | An unmatched order settled at +-0 but its stake never came back | Unfilled stake not collected | 2e957d0e51, 04bb787531 | `packages/arena-client/test/unfilled-collect-3009.test.js` |
 | #3074 | An unmatched order showed 'waiting for the result' | Client did not know the 'refund in transit' state | 04bb787531 | **MISSING** |
-| #3075 | Round shown as tradeable before the seats had it ready; order refused 'not open yet' | Client enabled Buy from the listing alone | c9e6802f37, 927613ecae | `packages/arena-client/test/order-race-5217.test.js` |
+| #3075 | Round shown as tradeable before the seats had it ready; order refused 'not open yet' | Client enabled Buy from the listing alone | c9e6802f37, 927613ecae | `packages/arena-node/test/hosted-updown-client-v35.test.js` (Buy is off until the seats are ready), `packages/arena-client/test/order-race-5217.test.js` (the refusal's words) |
 | #3079 | 'The window starts in X' while the window ran | Join stage text mapped to the round start (= entry close) | 927613ecae | **MISSING** |
 | #3080 | Cancelled and expired orders read back as open with a cancel button | Cancel kept only in session storage; seats' cancel not read | 927613ecae, c8363d0d4f | `packages/arena-node/test/cancel-read-3080.test.js` |
 | #3233 | Toolbar balance not updated after a stake | Header not refreshed after the order lock | 41e368759f | `packages/arena-client/test/balance-after-stake-3233.test.js` |
@@ -63,7 +63,7 @@ Faults: 88. With a check: 52. MISSING: 36.
 | #3562 | No playable round for a window; faucet and Deposit stuck | Seats down after an outage; season reads not indexed | 759443f453 | `packages/arena-node/test/season-read-index-3562.test.js` |
 | #3601 | Order showed 'placing...', then vanished with no error | A refused or dropped order was removed from the list | acefd462ba, de41687a22 | `packages/arena-client/test/order-not-placed-kept-4036.test.js` |
 | #3611 | 'Price to beat' showed the previous window's value for ~1 min | Value replaced only once a new reading arrived | open | **MISSING** |
-| #3614 | A double tap on Buy made two orders | No in-flight guard in the client | - (no commit on this line names the card) | `packages/arena-node/test/hosted-updown-client-v35.test.js` |
+| #3614 | A double tap on Buy made two orders | No in-flight guard in the client | - (no commit on this line names the card) | `packages/arena-node/test/hosted-updown-client-v35.test.js`, `packages/arena-client/test/order-waits-for-seats-6891.test.js` (the page's own join) |
 | #3666 | A refunded order stayed 'pending' for days | Past orders did not read the refund state | 35a47e5723, c1526becdd | `packages/arena-node/test/hosted-updown-past-3666.test.js` |
 | #3667 | Result line showed two amounts for one refund | Stake and wallet credit printed separately | fc041b40d3 | `packages/arena-client/test/page-result-refund-3667.test.js` |
 | #3668 | Past orders hid orders of a round on the previous version after a page switch | Filter by the shown game id | d6b730d05f | `packages/arena-client/test/page-market-orders-3668.test.js` |

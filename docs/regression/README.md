@@ -6,11 +6,11 @@ at `abf853f795`; no test was run and no code was changed for this list.
 
 | Game | List | Faults | With a check | MISSING |
 |---|---|---|---|---|
-| Rock Paper Scissors | [rock-paper-scissors.md](rock-paper-scissors.md) | 68 | 41 | 27 |
+| Rock Paper Scissors | [rock-paper-scissors.md](rock-paper-scissors.md) | 68 | 40 | 28 |
 | Bitcoin Up or Down | [up-or-down.md](up-or-down.md) | 88 | 52 | 36 |
 | Tick Tock Next Block | [next-block.md](next-block.md) | 62 | 32 | 30 |
 | Orange Pill Run | [orange-pill-run.md](orange-pill-run.md) | 31 | 24 | 7 |
-| **All** | | **249** | **149** | **100** |
+| **All** | | **249** | **148** | **101** |
 
 ## How the lists were made
 
@@ -36,7 +36,7 @@ at `abf853f795`; no test was run and no code was changed for this list.
 
 ## MISSING lines per game
 
-### Rock Paper Scissors (27)
+### Rock Paper Scissors (28)
 
 - #345: Paid grid rounds started without a seating (no certificate at start) while a grid was being posted
 - #350: Opening RPS showed the Next Block loading screen; Deposit on the main screen did not open
@@ -45,6 +45,7 @@ at `abf853f795`; no test was run and no code was changed for this list.
 - #501: RPS rounds at protocol 16 could not be read by the live page
 - #605: Orders and reveals took about a minute (RPS reveal 37 s)
 - #703: At phone width the wallet bar overflowed: gear cut off, menu off-screen
+- #947: The house bot came only after 2+ rounds and not in every round
 - #1360: The bot sat at the table but made no move; the reveal rarely came
 - #1361: Countdown ran on through reveal and animation; the bot vanished after a round and the score reset
 - #1364: Score board stayed one round behind
