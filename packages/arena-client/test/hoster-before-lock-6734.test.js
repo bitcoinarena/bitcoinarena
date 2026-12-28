@@ -36,19 +36,18 @@ async function play({ says, pocket = false, pays = true, version = 42, asked = f
   const fetcher = async (url) => { const u = new URL(url), rank = ranks.findIndex((x) => x.origin === u.origin); assert.equal(u.pathname, '/hosting/ready'); w.asks.push(rank + 1);
     const n = (times.get(rank) || 0) + 1, all = w.asks.length; times.set(rank, n); await gate; if (answerMs) await new Promise((r) => setTimeout(r, answerMs)); if (over) return over(url); return says(n, rank + 1, all)(SEATS.find((s) => s.node === ranks[rank].node), u); };
   const window = { ARENA_JOIN: { round: RID }, ARENA_LINK_LOADS_FIRST: async () => false, ARENA_LOCK_WASM: async () => { await new Promise((r) => setTimeout(r, walletMs)); return { default: async () => {}, LockClient: {} }; }, ARENA_HOSTERS_OF: (o) => H.handoffHosters({ roundId: o.roundIdHex, committee: o.committee }), ARENA_HOSTED_COMMITTEE: async () => committee };
-  if (asked) window.ARENA_STAKE_ASKED = { round: RID };
   const settle = () => new Promise((r) => setTimeout(r, 40));
   if (pocket) window.ARENA_POCKET = { spent: async () => ({}), fund: async ({ receive }) => { free(); await settle(); try { await receive('notes'); w.taken++; } catch (e) { w.back++; return { ok: false, why: `the pocket's notes were not taken here: ${e.message}` }; } return { ok: true, amountMsat: 120000n }; } };
   const C = { ...H, takeSeatedList: async () => {}, toHex, fromHex, roundPays: () => pays, roundLocks: () => true, savedLock: () => null, savedLockRaw: () => null, encodeRoundContract: () => new Uint8Array(1), checkedCensusFor: () => null, ledgerFederations: () => [], fetchRandomness: async () => {},
     joinFundingPlan: () => ({ coveredBy: 'here', mergeFirst: [] }), playerWallet: async () => ({ balanceMsat: async () => 0n, receiveEcash: async () => '{}' }), locksForRound: async () => ({}), oneRoundNeedMsat: () => 100000n, notSpendableYet: () => false,
     fundPlayerWallet: async () => { free(); await settle(); }, isLateJoinRound: () => false, sharesNeededFor: () => 2, lockLine: () => '', lockStake: async () => { w.locked++; return { outpoint: { txid: CLIENT, outIdx: 0 }, fields: {}, feeGate: { why: '' } }; } };
-  const named = { round: { ...ROUND, protocolVersion: version }, roundIdHex: RID, nodes: [] };
+  const named = { round: { ...ROUND, protocolVersion: version }, roundIdHex: RID, nodes: [], press: { asked: asked ? { round: RID } : null } };
   const src = `${cut('    const noHomeFor = ', '    window.ARENA_WARM_SESSION = ')}
     ${cut('    function warmTheSession(named) {', '    // ---------------------------------------------------------------- head-to-head moves')}
     return (async () => { const pays = true, thisJoin = null, earlyDeposit = null, depositEl = null, stageEl = null, donation = { donationMsat: 0n }, donationTarget = null, marketHere = null, signerNodes = null, stake = {}, claimKey = null, seed = null;
       let stakeLock = null; const player = { pubkey: new Uint8Array(32), order: 0 }, keptUseOf = () => ({ use: 'new' }), committedTo = null, namedIn = null, reuse = null, entryBuilt = Promise.resolve();   // the entry is built (kanban #7803)
-      const prepRound = () => ({ signer: Promise.resolve({ signerNodes: [] }) }), pickFor = () => null, hiddenFor = () => null, vault = () => null, txStep = () => {}, federationTrusted = async () => {};   // the federation question (kanban #6937): page-federation-confirm.test.js
-      ${cut('      if (!pickFor(named.roundIdHex) && !hiddenFor(named.roundIdHex)) ', '\n')}
+      const prepRound = () => ({ signer: Promise.resolve({ signerNodes: [] }) }), press = named.press, givenUp = () => false, vault = () => null, txStep = () => {}, federationTrusted = async () => {};   // the federation question (kanban #6937): page-federation-confirm.test.js
+      ${cut('      if (!press.chosen && !press.hiding) ', '\n')}
       ${cut('      let funding = null;', '      if (pays) {\n        let signerNodes = null;')}
       if (reuse) {
       ${cut('          } else try {\n            // THE DEPOSIT ASKED AT THE START OF THE JOIN', '          // AND WHAT THE COLLECT NEEDS AFTER THE WINDOW')} })();`;

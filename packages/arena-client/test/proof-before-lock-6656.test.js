@@ -64,7 +64,7 @@ async function play({ bonds, rest = no, named: at0 = 0, pocket = false, headersH
   };
   const named = await joinFromQuery(`?round=${RID}&node=${SEATS.slice(0, 7).map((s) => s.at).join(',')}&bond=${SEATS[at0].at}/bond`, { kept: false });
   const window = { ARENA_JOIN: { round: RID, state: 'joining' }, ARENA_LINK_LOADS_FIRST: async () => false, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }) };
-  if (asked) window.ARENA_STAKE_ASKED = { round: RID };
+  named.press = { asked: asked ? { round: RID } : null };
   const settle = () => new Promise((r) => setTimeout(r, 60));   // the wallet's own time: the read ahead's answer lands in it
   // the round's signer list, which the pocket path waits for before it funds (#6990); `noInPrep`: the read ahead's answer lands in that wait
   window.PREP_SIGNER = async () => { if (noInPrep) { free(); await settle(); w.noCameInPrep = !!named.noHome; } return { signerNodes: [] }; };
@@ -80,7 +80,7 @@ async function play({ bonds, rest = no, named: at0 = 0, pocket = false, headersH
     ${cut('    function warmTheSession(named) {', '    // ---------------------------------------------------------------- head-to-head moves')}
     return (async () => { const pays = true, thisJoin = null, earlyDeposit = null, depositEl = null, stageEl = null, donation = { donationMsat: 0n }, donationTarget = null, marketHere = null, signerNodes = null, stake = {}, claimKey = null, seed = null;
       let stakeLock = null; const player = { pubkey: new Uint8Array(32), order: 0 }, keptUseOf = () => ({ use: 'new' }), committedTo = null, namedIn = null, reuse = null, entryBuilt = Promise.resolve();   // the entry is built (kanban #7803)
-      const prepRound = () => ({ signer: window.PREP_SIGNER() }), pickFor = () => null, vault = () => null, txStep = () => {}, federationTrusted = async () => {};   // the federation question (kanban #6937): page-federation-confirm.test.js
+      const prepRound = () => ({ signer: window.PREP_SIGNER() }), press = named.press, givenUp = () => false, vault = () => null, txStep = () => {}, federationTrusted = async () => {};   // the federation question (kanban #6937): page-federation-confirm.test.js
       warmTheSession(named);
       ${cut('      let funding = null;', '      if (pays) {\n        let signerNodes = null;')}
       if (reuse) {

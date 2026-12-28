@@ -80,8 +80,8 @@ async function nameRound(w, round, { chosen = null, not = false } = {}) {
   assert.doesNotMatch(block, /\b(entryFor|openRound|Client\.at|lockStake|stakeFor)\b/, 'something of the round is made before its core is taken');
   if (not) { const was = block; block = block.replace(/(console\.error\('\[arena\] join refused: '[^\n]*\n\s*)return;/, '$1'); assert.notEqual(block, was); }
   Object.assign(w, { ARENA_GAME_CHOSEN: chosen, ARENA_JOIN: { state: 'joining' }, ARENA_JOIN_REFUSED: null });
-  const join = new Function('window', 'ARENACLIENT', 'named', 'pickFor', 'hiddenFor', 'console', `return (async () => { ${block}\nreturn 'went on'; })();`);
-  return { went: await join(w, { roundCoreHex: (r) => r.core }, { round, roundIdHex: '11'.repeat(32) }, () => null, () => null, { log() {}, error() {} }), refused: w.ARENA_JOIN_REFUSED, join: w.ARENA_JOIN };
+  const join = new Function('window', 'ARENACLIENT', 'named', 'press', 'console', `return (async () => { const thisJoin = window.ARENA_JOIN; ${block}\nreturn 'went on'; })();`);
+  return { went: await join(w, { roundCoreHex: (r) => r.core }, { round, roundIdHex: '11'.repeat(32) }, {}, { log() {}, error() {} }), refused: w.ARENA_JOIN_REFUSED, join: w.ARENA_JOIN };
 }
 
 test('the join takes the round\'s core before anything of the round is made, and refuses a core it does not carry, by name', async () => {

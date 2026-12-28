@@ -18,7 +18,7 @@ const START = 1797753780000, RID = 'ab'.repeat(32), ms = (t) => Number(msForTick
 const roundOf = (protocolVersion = 42) => ({ protocolVersion, seriesId: new Uint8Array(32).fill(7), startTimeMs: BigInt(START), entryCloseMs: BigInt(START + 45000), blockTicks: 4920 });
 
 /** The join from the kept record on: `lockAt` the clock at which the guardians answer, `says` their refusal. -> { refused, joinTick, madeAt, said } */
-async function join({ nowMs, lockAt, says = null, round = roundOf(), window: extra = {} }) {
+async function join({ nowMs, lockAt, says = null, round = roundOf(), way = 'run', window: extra = {} }) {
   let clock = nowMs; const waiting = [];
   const go = (to) => { clock = to; for (const w of waiting.splice(0)) if (w.at <= clock) w.go(); else waiting.push(w); };
   const accepted = new Promise((ok, no) => waiting.push({ at: lockAt, go: () => (says ? no(new Error(says)) : ok({ ok: true })) }));
@@ -28,16 +28,15 @@ async function join({ nowMs, lockAt, says = null, round = roundOf(), window: ext
   const J = { round: RID, state: 'joining' }, said = [];
   Object.defineProperty(J, 'lockWait', { get: () => J.w, set: (t) => { J.w = t; if (t) said.push(t); } });
   const w = { ARENA_JOIN: J, ArenaText: { say() {} }, sessionStorage: { getItem: () => null }, ...extra };
-  const src = `${PAGE.includes('async function lockBeforeEntry(') ? cut('    async function lockBeforeEntry(', '    function hiddenFor(roundIdHex)') : ''}
-    ${cut('    function hiddenFor(roundIdHex)', '\n')}
-    return (async () => { const stageEl = null, thisJoin = null; { ${cut("window.ARENA_SHOW_NOTICE('Browser storage full', 'Your browser\\'s storage is full - your payout for this round", '      const entrySlot =').split('\n').slice(3).join('\n').replace(/\n {6}\} else \{\n[\s\S]*?\n {6}\}\n/, '\n      }\n')}
+  const src = `${PAGE.includes('async function lockBeforeEntry(') ? cut('    async function lockBeforeEntry(', "    // THE PHRASE'S HIDDEN MOVES") : ''}
+    return (async () => { const stageEl = null, thisJoin = window.ARENA_JOIN, givenUp = () => false; { ${cut("window.ARENA_SHOW_NOTICE('Browser storage full', 'Your browser\\'s storage is full - your payout for this round", '      const entrySlot =').split('\n').slice(3).join('\n').replace(/\n {6}\} else \{\n[\s\S]*?\n {6}\}\n/, '\n      }\n')}
       const keptEntry = null;
       ${cut('      const HOSTED_JOIN_LEAD_MS', "      window.ARENA_LATE_AT_MS = late.atMs;")}
       return late; })();`;
   const quiet = { log() {}, warn() {}, error() {} };
   const FakeDate = class extends Date { static now() { return clock; } };
-  const run = new Function('window', 'ARENACLIENT', 'named', 'stakeLock', 'pickFor', 'signerNodes', 'put', 'Date', 'setTimeout', 'console', src);
-  const got = await run(w, { ...late, handoffHostedRound }, { round, roundIdHex: RID, nodes: [] }, { accepted }, () => null, { signerNodes: [], agreed: 0 }, { accepted: 7, refused: [] }, FakeDate, timer, quiet);
+  const run = new Function('window', 'ARENACLIENT', 'named', 'stakeLock', 'joinAs', 'signerNodes', 'put', 'Date', 'setTimeout', 'console', src);
+  const got = await run(w, { ...late, handoffHostedRound }, { round, roundIdHex: RID, nodes: [] }, { accepted }, { way }, { signerNodes: [], agreed: 0 }, { accepted: 7, refused: [] }, FakeDate, timer, quiet);
   return { refused: w.ARENA_JOIN_REFUSED || null, joinTick: got ? got.joinTick : null, madeAt: got ? clock : null, said };
 }
 const doorOf = (joinTick) => START + ms(joinTick) + ms(START_DEADLINE_TICKS) + 5000;
@@ -68,7 +67,7 @@ test('#6050: a lock the guardians refuse makes no entry', async () => {
 
 test('#6050: a round played in this page, a move asked by the game and an order do not wait', async () => {
   const at = { nowMs: START - 60000, lockAt: START - 20000 };
-  for (const o of [{ round: roundOf(39) }, { window: { ARENA_STAKE_ASKED: { round: RID } } }, { window: { ARENA_HIDDEN_CHOSEN: { round: RID } } }]) {
+  for (const o of [{ round: roundOf(39) }, { way: 'asked' }, { way: 'move' }, { way: 'pick' }]) {
     const got = await join({ ...at, ...o }); assert.equal(got.refused, null); assert.ok(got.madeAt < START - 50000, 'made at once');
   }
 });

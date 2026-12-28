@@ -77,6 +77,6 @@ test('#4901 the entry and the tab\'s order record carry the expiry counted from 
   const s = PAGE.slice(a, b);
   const fix = s.indexOf('chosen.orderExpiryMs = window.ARENA_ORDER_EXPIRY_AT(chosen)');
   assert.ok(fix > 0, 'the chosen order\'s expiry is counted again before its entry is made');
-  assert.ok(fix < s.indexOf('ARENACLIENT.fillEntry('), 'before the entry');
+  assert.ok(fix < s.indexOf('newEntry({ orderExpiryMs })'), 'before the entry');
   assert.match(s, /const orderExpiryMs = BigInt\(chosen\.orderExpiryMs \|\| 0\)/);
 });

@@ -306,7 +306,7 @@ test('the page joins a named round and still invents none', () => {
       'the page never calls ' + call + ', so the round in the URL reaches nothing');
 
   for (const global of ['ARENA_ROUND', 'ARENA_CHAIN', 'ARENA_ADVERT', 'ARENA_ENTRY'])
-    assert.ok(new RegExp('window\\.' + global + '\\s*=\\s*(named|ARENACLIENT)').test(page),
+    assert.ok(new RegExp('window\\.' + global + '\\s*=\\s*(named|ARENACLIENT|newEntry)').test(page),
       global + ' is not filled from what the URL named');
 
   // AND IT WRITES NO CONTRACT. A page that carried its own fields could name

@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { confirmCheck, confirmWords, confirmAllowanceCovers, confirmCostSats, CONFIRM_REQUEST, HANDOFF_VERSION, askedEntryVerdict } from '../src/handoff.js';
-import { entryChoice } from '../src/entry-before-lock.js';
+import { joinPress, entryChoice } from '../src/entry-before-lock.js';
 import { pageFunction } from './page-script.js';
 import { readFileSync } from 'node:fs';
 
@@ -36,15 +36,17 @@ const ROUND_SATS = 50000;
 async function askedStakeJoin(stakeSats) {
   const slice = (from, to) => { const a = PAGE.indexOf(from), b = PAGE.indexOf(to, a); assert.ok(a > 0 && b > a, from); return PAGE.slice(a, b); };
   // the choice at the press, the entry built once the stake is dealt, and what the page does after the lock (kanban #7803)
-  const press = slice('const said = (x) =>', '// IS IT PLAYED IN ITS WINDOW'), build = slice('if (!buildTheEntry({ stake, claimKey,', '\n'), locked = slice("if (joinAs.way === 'asked') {", "if (joinAs.way === 'move') {");
+  const start = slice('const said = (x) =>', '// IS IT PLAYED IN ITS WINDOW'), build = slice('if (!reuse) { try { buildTheEntry();', '\n'), locked = slice("if (joinAs.way === 'asked') {", "if (joinAs.way === 'move') {");
   assert.ok(locked.includes('ARENACLIENT.submitPick('), 'the asked-stake join is in index.html');
   const sent = [], made = [], dealt = {};
+  const asked = { round: R, session: S, stakeSats };
   const env = {
-    window: { ARENA_STAKE_ASKED: { round: R, session: S, stakeSats }, ARENA_ASKED_STAKE_PROOF: async () => new Uint8Array(64) },
+    press: joinPress({ asked }, R), thisJoin: null, atEnd: [], reuse: null,
+    window: { ARENA_STAKE_ASKED: asked, ARENA_ASKED_STAKE_PROOF: async () => new Uint8Array(64) },
     named: { roundIdHex: R, nodes: ['http://seat-a'], round: { stakeMsat: BigInt(ROUND_SATS) * 1000n, entryCloseMs: Date.now() + 60000 } },
     player: { pubkey: new Uint8Array(32), order: 0 }, seed: new Uint8Array(32), random: (n) => new Uint8Array(n), claimKey: null, stake: dealt,
     stakeLock: { needed: 1, fields: { amountMsat: BigInt(ROUND_SATS) * 1000n } }, donation: { donationMsat: 0n }, pageFrontendPk: () => null,
-    pays: true, roundWithId: { id: new Uint8Array(32), stakeMsat: BigInt(ROUND_SATS) * 1000n }, hiddenFor: () => null, pickFor: () => null, vault: () => null,
+    pays: true, roundWithId: { id: new Uint8Array(32), stakeMsat: BigInt(ROUND_SATS) * 1000n }, vault: () => null,
     pocketKept: async () => null, pocketProof: async (round, order, entry, proof) => proof, console: { log() {}, error() {} },
     ARENACLIENT: {
       fromHex: (h) => Uint8Array.from(Buffer.from(h, 'hex')), toHex: (b) => Buffer.from(b).toString('hex'), askedEntryVerdict,
@@ -56,7 +58,7 @@ async function askedStakeJoin(stakeSats) {
       },
     },
   };
-  await pageFunction(PAGE_URL, Object.keys(env), [press, build, locked], '})();', 'return (async () => {')(...Object.values(env));
+  await pageFunction(PAGE_URL, Object.keys(env), [start, build, locked], '})();', 'return (async () => {')(...Object.values(env));
   return { sent, made, dealt, answer: env.window.ARENA_STAKE_DONE };
 }
 

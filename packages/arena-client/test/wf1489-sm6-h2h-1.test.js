@@ -35,7 +35,6 @@ test('an entry the seats hold has its move and salt in sessionStorage before the
   let seatAnswered = null;
   const seatHasIt = new Promise((r) => { seatAnswered = r; });
   const ARENACLIENT = {
-    fillEntry: (built) => built.entry,
     fromHex: (h) => new Uint8Array(Buffer.from(h, 'hex')),
     toHex: (b) => Buffer.from(b).toString('hex'),
     roundEndMs: () => 10_030_000,
@@ -47,11 +46,11 @@ test('an entry the seats hold has its move and salt in sessionStorage before the
     },
   };
   const storage = pageFunction(PAGE, ['window'], [STORAGE_SLICE], 'return { readHidden, rememberHidden };')(window);
-  const body = pageFunction(PAGE, ['window', 'ARENACLIENT', 'named', 'joinAs', 'built', 'player', 'stakeLock',
+  const body = pageFunction(PAGE, ['window', 'ARENACLIENT', 'named', 'joinAs', 'newEntry', 'player', 'stakeLock',
     'roundWithId', 'performance', 'pressAt', 'rememberHidden'], [POCKET_SLICE, JOIN_SLICE], '})();', 'return (async () => {');
   // the move is settled at the press and its entry built before the lock (kanban #7803)
   const joinAs = await entryChoice({ id: new Uint8Array(32) }, { hiding: { round: R, move: 1 }, random: (n) => new Uint8Array(n).fill(3), newKey: async () => { throw new Error('no Ed25519 here'); } });
-  body(window, ARENACLIENT, named, joinAs, { entry: { stakeMsat: 100000n, commit: joinAs.commit } }, { pubkey: new Uint8Array(32), order: 0 },
+  body(window, ARENACLIENT, named, joinAs, () => ({ stakeMsat: 100000n, commit: joinAs.commit }), { pubkey: new Uint8Array(32), order: 0 },
     { outpoint: 'x' }, { id: new Uint8Array(32) }, { now: () => 1 }, 0, storage.rememberHidden);
   await seatHasIt;
   await new Promise((r) => setTimeout(r, 50));
