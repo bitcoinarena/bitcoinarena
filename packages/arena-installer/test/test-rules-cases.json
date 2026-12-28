@@ -1,0 +1,18 @@
+[
+  { "rule": "a fixed wait", "add": "  await sleep(1_500);", "change": "waits a fixed 1_500 ms" },
+  { "rule": "a wait in a promise", "add": "  await new Promise((r) => setTimeout(r, 300));", "change": "waits a fixed 300 ms" },
+  { "rule": "a short wait", "add": "  await sleep(299);" },
+  { "rule": "a wait with no number", "add": "  await sleep(_);" },
+  { "rule": "a wait outside the tests", "file": "packages/a/src/x.js", "add": "  await sleep(1500);" },
+  { "rule": "elapsed time", "add": "  assert.ok(Date.now() - t0 < 2000);", "change": "asserts a time" },
+  { "rule": "processor time", "add": "  assert.ok(run.cpuMs < 2000);" },
+  { "rule": "a trial as a verdict", "add": "  const r = await verifyPackage(dir);", "change": "takes a trial for a verdict" },
+  { "rule": "a trial asked again", "add": "  const r = await askedAgain(() => verifyPackage(dir));" },
+  { "rule": "a trial named in a string", "add": "  say('verifyPackage(dir)');" },
+  { "rule": "nothing expected", "add": "  assert.equal(calls.length, 0);", "look": "expects nothing" },
+  { "rule": "something expected", "add": "  assert.equal(calls.length, 2);" },
+  { "rule": "source text", "add": "  const t = readFileSync('../src/server.js', 'utf8');", "look": "reads source text" },
+  { "rule": "another file read", "add": "  const t = readFileSync('fixtures/a.json', 'utf8');" },
+  { "rule": "one of the biggest files", "file": "src/arena-ui/index.html", "add": "  <p>x</p>", "look": "is the touched rule taken out of index.html" },
+  { "rule": "another page", "file": "src/arena-ui/other.html", "add": "  <p>x</p>" }
+]
