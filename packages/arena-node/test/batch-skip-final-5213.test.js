@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { wait } from './window-fixture.js';
-import { skipBy, skipTo } from './test-clock.js';
+import { holdClock, releaseClock, skipBy, skipTo } from './test-clock.js';
 import { bookBatchId, YES, NO } from '../../arena-protocol/src/order-book.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { OrderBook } from '../src/order-batch.js';
@@ -152,8 +152,10 @@ test('#5213 (15989 B): the last slot before entry close, with k-1 pending, books
   try {
     const close = Number(w.c.entryCloseMs), last = Math.floor(close / B);
     assert.ok(close - last * B >= 0.4 * B, `setup: the last slot's own interval is too short (${close - last * B} ms of ${B})`);
+    holdClock();   // the entries do not close while the order is handed out, however slow the machine (kanban #7750)
     skipTo(last * B + 20);
     const O2 = await order(2, NO, 50000n);
+    releaseClock();
     assert.ok(firstReceived(O2) >= last * B && received(O2) < close, 'setup: the order is tradable after cutoff(k-1) and before the close at every seat');
     await simulateLeads({ w, B }, async ({ at }) => {
       forge(leaderOf(last - 1), last - 1);

@@ -104,4 +104,4 @@ As `../nextblock-round/README.md`.
 | `R9b_page_with_older_census` | violates `NoGapAtAll` | 69669 | 14988 | 5 s | a page that has only an older census sees no round of a day with v15 alone, until it checks one |
 
 Traces turned into tests, red before #6051 and #6052 were fixed: `packages/arena-node/test/duty-lists-what-it-writes-6050.test.js` (H1) and
-`packages/arena-client/test/tile-offers-listed-6050.test.js` (H2, H3).
+`packages/arena-client/test/unlisted-version-not-offered-6051.test.js` (H2, H3).

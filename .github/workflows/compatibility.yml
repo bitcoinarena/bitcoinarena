@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # kanban #4872 (prepub K-16): this job holds the products' secrets and runs their code (extensions in Chromium): it may only
-    # read; the results go to main and the issues are opened by the publish job below, which holds no secret
+    # read; the results go to their branch and the issues are opened by the publish job below, which holds no secret
     permissions:
       contents: read
     steps:
@@ -44,6 +44,9 @@ jobs:
       - name: Chromium with extension support
         working-directory: packages/arena-node
         run: npx playwright install --with-deps chromium
+      - name: Start from the results of the last run
+        # kanban #7801: the results live on the branch compatibility-results; without this each night forgets the night before
+        run: node packages/arena-node/tools/compat-results.mjs start
       - name: Check newly released product versions
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -68,14 +71,15 @@ jobs:
           path: compat-report/
           retention-days: 30
 
-  # kanban #4872 (prepub K-16): the only job that writes (the results commit on main, the triage issues). It names no secret and runs
-  # no product: it takes the report from the job above, puts back only results.json, checks it as the page does, and pushes that file.
+  # kanban #4872 (prepub K-16): the only job that writes (the results commit on the branch compatibility-results, the triage
+  # issues). It names no secret and runs no product: it takes the report from the job above, puts back only results.json, checks
+  # it as the page does, and pushes that file.
   publish:
     needs: nightly
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write   # the results commit on main
+      contents: write   # the results commit on compatibility-results
       issues: write     # the triage issues
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
@@ -101,20 +105,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node packages/arena-node/tools/compat-publish.mjs compat-report/report.json
-      - name: Put the measured results on main
-        # #2971 (owner 11-18): the page follows the checks by itself - no PR, no manual merge. The test host deploys main's
-        # results.json to bitcoinarena.io within the hour (arena-compat-deploy timer).
-        # kanban #4850 (prepub D-05): checkout keeps no credentials, so only this step's pull and push carry the token
+      - name: Put the measured results on their branch
+        # #2971 (owner 11-18): the page follows the checks by itself - no PR, no manual merge. kanban #7801: main takes changes only
+        # by pull request, so the results go to the branch compatibility-results, which holds only results.json. The test host's
+        # timer (arena-compat-deploy) brings that file to bitcoinarena.io within the hour.
+        # kanban #4850 (prepub D-05): checkout keeps no credentials, so only this step's git carries the token
         # kanban #4872 (prepub K-16): from this job without secrets; the owner's #2971 ruling (no PR, no manual merge) stands
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          if git diff --quiet -- src/website/www/compatibility/results.json; then exit 0; fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add src/website/www/compatibility/results.json
-          git commit -m 'Compatibility results from the nightly check'
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          echo "::add-mask::$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          for i in 1 2 3; do git -c http.extraheader="$auth" pull --rebase --autostash origin main && git -c http.extraheader="$auth" push origin HEAD:main && exit 0; sleep 5; done
-          exit 1
+        run: node packages/arena-node/tools/compat-results.mjs publish

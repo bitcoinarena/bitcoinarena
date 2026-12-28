@@ -26082,7 +26082,8 @@ async function joinFromQuery(search, { fetcher = fetch, kept = fetcher === fetch
   let k = JOIN_KEPT.get(key);
   if (!k) { k = read(); JOIN_KEPT.set(key, k); }
   else if (k.done && now - k.at > JOIN_FRESH_MS && !k.refreshing) { k.refreshing = true; read(); }   // the kept answer serves; a new one behind it
-  return { ...(await k.p) };
+  const got = await k.p;
+  return { ...got, round: { ...got.round }, keptRound: got.round };
 }
 const ADVERT_ANSWER_BYTES_MAX = 1024;
 async function readJoin(named, fetcher) {
@@ -26206,8 +26207,10 @@ function entryIdentityFor(round, { seed, curve, player }) {
   return { identityPubkey, identitySig };
 }
 
-function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stake, claimKey, stakeLock,
-  donationMsat = 0n, pick = undefined, confirmedGames = null, limitPrice = undefined, orderExpiryMs = 0n, playerOrder = 0, operatorId = null, frontendPk = null, items = null,
+function entryFor(round, how = {}) { return fillEntry(buildEntry(round, how), how); }
+
+function buildEntry(round, { seed, curve, playerPubkey, random, stake, claimKey,
+  donationMsat = 0n, pick = undefined, confirmedGames = null, limitPrice = undefined, playerOrder = 0, operatorId = null, frontendPk = null,
   bot = false, framed = null } = {}) {
   if (!round) throw new Error('there is no round to join');
   if (typeof donationMsat !== 'bigint' || donationMsat < 0n)
@@ -26223,7 +26226,6 @@ function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stak
   const order = limitPrice !== undefined && limitPrice !== null;
   if (order && (pick === undefined || pick === null)) throw new Error('an order backs an outcome: it needs a pick');
   if (order && (!Number.isInteger(limitPrice) || limitPrice < 1 || limitPrice > 0xffffffff)) throw new Error('a limit price is a whole number of the price scale, 1 or more');
-  if (order && typeof orderExpiryMs !== 'bigint') throw new Error('an order\'s expiry is BigInt ms (0n: until the market closes)');
   const isFramed = !!(framed && framed.framed === true && framed.pubkey instanceof Uint8Array && framed.pubkey.length === 32);
   if (isFramed && !runsPocketRule(round.protocolVersion)) throw new Error(`a round key held by the wallet frame is for a round of protocol ${POCKET_VERSION} or later`);
   const player = isFramed ? { pubkey: framed.pubkey, roundId: roundIdOf(round), order: playerOrder, framed: true } : playerFor(round, { seed, curve, order: playerOrder });
@@ -26238,42 +26240,28 @@ function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stak
     throw new Error('that stake publishes shares and names no stake point, so no seat could check them');
   if (roundPays(round) && !roundLocks(round))
     throw new Error('this round takes a stake and names no federation, so it is not a round of this network (§23.6)');
-  if (roundLocks(round) && !(claimKey && claimKey.ref instanceof Uint8Array && claimKey.ref.some((b) => b !== 0)))
+  const attested = roundLocks(round) && !namedClaims(round);
+  if (claimKey && roundLocks(round) && !attested)
+    throw new Error('this round\'s locks name its seats\' own keys, so it has no claim key, and one was handed in');
+  if (attested && !(claimKey && claimKey.ref instanceof Uint8Array && claimKey.ref.some((b) => b !== 0)))
     throw new Error('this round\'s stake goes into a federation lock, and no claim key has its seats\' '
       + 'attestation: a client must refuse to lock to a key without it (23.1 step 0)');
-  if (roundLocks(round) && !(stakeLock && stakeLock.outpoint && stakeLock.outpoint.txid instanceof Uint8Array
-    && stakeLock.outpoint.txid.length === 32 && stakeLock.outpoint.txid.some((b) => b !== 0)))
-    throw new Error('this round\'s stake goes into a federation lock, and no lock was made: an entry naming '
-      + 'no stake lock outpoint is one no seat can commit (23.1 step 5)');
-  if (!roundLocks(round) && stakeLock)
-    throw new Error('this round names no federation, so there is no lock for its entry to name');
-  if (stakeLock && stake && stake.stakePoint && !(stakeLock.fields && stakeLock.fields.paymentImage
-    && toHex(stakeLock.fields.paymentImage.bytes) === toHex(stake.stakePoint)))
-    throw new Error('that lock is not to this stake\'s point, so it is not this entry\'s lock');
-  return {
+  const entry = {
     playerPubkey: player.pubkey,
     stakeCommitment: stake ? stake.stakeCommitment : random(32),
     worldSecret: worldIsShared(round, sharedWorldOf(round.gameId)) ? new Uint8Array(32) : random(32),
     vssSharesRef: stake ? stake.vssSharesRef : NO_SHARES,
     stakePoint: stake && stake.stakePoint ? stake.stakePoint : new Uint8Array(33),
-    feePreimage: feeLockOf(stakeLock, round) ? stakeLock.feeLock.preimage : new Uint8Array(32),
-    stakeLockOutpoint: stakeLock ? { txid: stakeLock.outpoint.txid, outIdx: BigInt(stakeLock.outpoint.outIdx) }
-      : { txid: new Uint8Array(32), outIdx: 0n },
-    feeLockOutpoint: feeLockOf(stakeLock, round)
-      ? { txid: stakeLock.feeLock.outpoint.txid, outIdx: BigInt(stakeLock.feeLock.outpoint.outIdx) }
-      : { txid: new Uint8Array(32), outIdx: 0n },
-    claimKeyAttestationRef: roundLocks(round) ? claimKey.ref : new Uint8Array(32),
-    ...(stakeLock && Array.isArray(stakeLock.donations) && stakeLock.donations.filter((d) => !d.reserve).length
-      ? { donationOutpoints: stakeLock.donations.filter((d) => !d.reserve).map((d) => ({ txid: d.txid, outIdx: BigInt(d.outIdx) })) } : {}),
-    ...(stakeLock && Array.isArray(stakeLock.donations) && stakeLock.donations.some((d) => d.reserve)
-      ? { reserveOutpoint: (({ txid, outIdx }) => ({ txid, outIdx: BigInt(outIdx) }))(stakeLock.donations.find((d) => d.reserve)) } : {}),
+    feePreimage: new Uint8Array(32),
+    stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
+    feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
+    claimKeyAttestationRef: attested ? claimKey.ref : new Uint8Array(32),
     ...(round.anyFederation ? { federationId: round.federationId } : {}),
     ...(operatorId instanceof Uint8Array && operatorId.length === 32 && operatorId.some((b) => b !== 0) ? { operatorId } : {}),
     ...(isCompressedPoint(frontendPk)
       && Number(round.protocolVersion) >= FRONTEND_FEE_VERSION ? { frontendPk } : {}),
-    ...(Array.isArray(items) && items.length && Number(round.protocolVersion) >= ITEMS_VERSION ? { items } : {}),
     ...(pick !== undefined && pick !== null ? { pick } : {}),
-    ...(order ? { limitPrice, orderExpiryMs } : {}),
+    ...(order ? { limitPrice, orderExpiryMs: 0n } : {}),
     ...(copiedRunApplies(round, sharedWorldOf(round.gameId)) ? { copiedRunRule: copiedRunRuleHashFor(round) } : {}),
     ...(bot !== true ? (isFramed ? (framed.identityPubkey instanceof Uint8Array && framed.identitySig instanceof Uint8Array && Number(round.protocolVersion) >= TWO_ZERO_VERSION
       ? { identityPubkey: framed.identityPubkey, identitySig: framed.identitySig } : {}) : entryIdentityFor(round, { seed, curve, player })) : {}),
@@ -26281,6 +26269,32 @@ function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stak
     stakeMsat: stakeOf(round),
     feeMsat: entryFeeMsat(stakeOf(round), feeBpsForRound(round)),
     donationMsat,
+    joinTick: 0,
+  };
+  return { round, entry, stakePoint: (stake && stake.stakePoint) || null };
+}
+
+function fillEntry({ round, entry, stakePoint }, { stakeLock = null, joinTick = 0, items = null, orderExpiryMs = 0n } = {}) {
+  if (entry.limitPrice !== undefined && typeof orderExpiryMs !== 'bigint') throw new Error('an order\'s expiry is BigInt ms (0n: until the market closes)');
+  if (roundLocks(round) && !(stakeLock && stakeLock.outpoint && stakeLock.outpoint.txid instanceof Uint8Array
+    && stakeLock.outpoint.txid.length === 32 && stakeLock.outpoint.txid.some((b) => b !== 0)))
+    throw new Error('this round\'s stake goes into a federation lock, and no lock was made: an entry naming '
+      + 'no stake lock outpoint is one no seat can commit (23.1 step 5)');
+  if (!roundLocks(round) && stakeLock)
+    throw new Error('this round names no federation, so there is no lock for its entry to name');
+  if (stakeLock && stakePoint && !(stakeLock.fields && stakeLock.fields.paymentImage
+    && toHex(stakeLock.fields.paymentImage.bytes) === toHex(stakePoint)))
+    throw new Error('that lock is not to this stake\'s point, so it is not this entry\'s lock');
+  const feeLock = feeLockOf(stakeLock, round), at = (o) => ({ txid: o.txid, outIdx: BigInt(o.outIdx) });
+  const donations = (stakeLock && Array.isArray(stakeLock.donations) && stakeLock.donations) || [], reserve = donations.find((d) => d.reserve), given = donations.filter((d) => !d.reserve);
+  return {
+    ...entry,
+    ...(feeLock ? { feePreimage: feeLock.preimage, feeLockOutpoint: at(feeLock.outpoint) } : {}),
+    ...(stakeLock ? { stakeLockOutpoint: at(stakeLock.outpoint) } : {}),
+    ...(given.length ? { donationOutpoints: given.map(at) } : {}),
+    ...(reserve ? { reserveOutpoint: at(reserve) } : {}),
+    ...(Array.isArray(items) && items.length && Number(round.protocolVersion) >= ITEMS_VERSION ? { items } : {}),
+    ...(entry.limitPrice !== undefined ? { orderExpiryMs } : {}),
     joinTick,
   };
 }
@@ -33543,6 +33557,48 @@ function scrubLogLine(line) {
   return s;
 }
 
+// ---- arena-client/src/entry-before-lock.js
+
+
+function joinPress({ asked, hiding, chosen, at }, roundIdHex) {
+  const mine = (x) => (x && x.round === roundIdHex ? x : null);
+  const own = { asked: mine(asked), hiding: null, chosen: null, at: at || null };
+  if (!own.asked) own.hiding = mine(hiding);
+  if (!own.asked && !own.hiding && mine(chosen)) own.chosen = { ...chosen };
+  own.confirmedGames = own.chosen && own.chosen.confirmed ? new Set([own.chosen.gameId]) : null;
+  return own;
+}
+
+async function entryChoice(round, { asked = null, hiding = null, chosen = null, lockKept = false, random, newKey, orderKey }) {
+  if (asked) {
+    const commit = asked.commit !== undefined ? fromHex(asked.commit) : null, pick = asked.pick !== undefined ? asked.pick : null;
+    if (commit && commit.length !== 32) throw new Error('a commit is exactly 32 bytes (' + commit.length + ' asked)');
+    if (commit && pick !== null) throw new Error('a stake carries a commit or a pick, not both');
+    const stakeSats = Number(BigInt(round.stakeMsat || 0) / 1000n);
+    if (!Number.isSafeInteger(asked.stakeSats) || asked.stakeSats !== stakeSats)
+      throw new Error('the request named a stake of ' + asked.stakeSats + ' sat; this round stakes ' + stakeSats + ' sat' + (lockKept ? '' : ' - nothing was locked'));
+    return { way: 'asked', asked, commit, pick, sessionPubkey: fromHex(asked.session),
+      choice: 'asked:' + asked.session + ':' + (asked.commit !== undefined ? asked.commit : '') + ':' + (pick !== null ? pick : '') };
+  }
+  if (!hiding && !chosen) return { way: 'run', choice: '' };
+  const order = !hiding && !!chosen.limitPrice;
+  const spare = random(32), key = await Promise.resolve().then(order ? orderKey : newKey).catch(() => null);
+  if (order && !key) throw new Error('this browser cannot make the Ed25519 key an order is cancelled with');
+  const sessionPubkey = key ? key.pub : spare, keyPkcs8 = key ? key.pkcs8Hex : null;
+  if (hiding) {
+    const hidden = hiddenMove(hiding.move, random);
+    return { way: 'move', hiding, hidden, sessionPubkey, keyPkcs8, commit: moveCommitment({ roundId: round.id, sessionPubkey, move: hidden.move, salt: hidden.salt }), choice: 'move:' + hiding.move };
+  }
+  return { way: 'pick', chosen, pick: chosen.pick, ...(order ? { limitPrice: chosen.limitPrice, keyPkcs8 } : { keyPkcs8: null, priv: key && key.priv }), sessionPubkey,
+    choice: 'pick:' + chosen.pick + ':' + (chosen.limitPrice || '') };
+}
+
+function buildChosenEntry({ way, commit = null, pick = null, limitPrice, sessionPubkey }, round, how) {
+  const built = buildEntry(round, { ...how, ...(pick !== null ? { pick } : {}), ...(limitPrice ? { limitPrice } : {}) });
+  if (way !== 'run') Object.assign(built.entry, { roundId: round.id, sessionPubkey }, commit ? { commit } : {});
+  return built;
+}
+
 // ---- arena-client/src/seated-list.js
 
 
@@ -33554,14 +33610,15 @@ async function takeSeatedList(named, seated, { curve, localOk = false, fetcher =
   if (!namedClaims(round)) return;
   const names = (keys) => keys.map(toHex).sort().join();
   const want = names(seated);
-  if (names(round.nodes) !== want) {
+  const listed = () => names((named.keptRound || round).nodes) === want;
+  if (!listed()) {
     const asked = [...new Set(nodes.map((u) => String(u).replace(/\/+$/, '')))].map(async (u) => {
       try {
         const r = await fetcher(`${u}/round?id=${roundIdHex}`, { signal: AbortSignal.timeout(SEATED_COPY_ASK_MS) });
         return r.ok && names(decodeRoundContract(await bytesUpTo(r, SEATED_COPY_MAX)).nodes) === want;
       } catch { return false; }
     });
-    if ((await Promise.all(asked)).filter(Boolean).length < namedClaimKeys({ ...round, nodes: seated }).threshold) return;
+    if ((await Promise.all(asked)).filter(Boolean).length < namedClaimKeys({ ...round, nodes: seated }).threshold && !listed()) return;
   }
   const list = [...seated].sort(compareBytes);
   if (names(chain.seatsRead) !== want) {
@@ -33577,6 +33634,7 @@ async function takeSeatedList(named, seated, { curve, localOk = false, fetcher =
     chain.seatsRead = list;
   }
   round.nodes = list;
+  if (named.keptRound) named.keptRound.nodes = list;
 }
 
 // ---- arena-protocol/src/trusted-guardian-keys.js
@@ -42414,7 +42472,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          seedWordForEntry: seedWordForEntry, worldSeedWord: worldSeedWord, worldIsShared: worldIsShared, sharedWorldOf: sharedWorldOf,
          worldSlot: worldSlot, keyOnFreeSlot: keyOnFreeSlot, slotsAhead: slotsAhead,
          tabSeed: tabSeed, importSeed: importSeed, restoreSeed: restoreSeed, seedOrigin: seedOrigin,
-         playerFor: playerFor, entryFor: entryFor,
+         playerFor: playerFor, entryFor: entryFor, joinPress: joinPress, entryChoice: entryChoice, buildChosenEntry: buildChosenEntry, fillEntry: fillEntry,
          chooseDonation: chooseDonation, donationChoice: donationChoice, DONATION_CONFIRM_BPS: DONATION_CONFIRM_BPS,
          DONATION_DEFAULT_BPS: DONATION_DEFAULT_BPS, DONATION_CHOICES_BPS: DONATION_CHOICES_BPS,
          keptDonation: keptDonation, depositDonationMsat: depositDonationMsat,

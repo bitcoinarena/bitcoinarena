@@ -23,6 +23,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { feldmanGroup } from '../src/curve.js';
 import { lockFieldsToJson } from '../src/stake-lock-signer-node.js';
 import { attestedClaimKey } from '../../arena-client/src/join.js';
+import { claimKeyRefFor } from './entry-locks.mjs';
 import { pageCurve } from '../../arena-client/src/page-curve.js';
 import { donationKeyShares } from '../../arena-client/src/page-lock.js';
 import { decodeRoundContract, roundId, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
@@ -108,7 +109,7 @@ try {
     const entry = { roundId: rid, playerPubkey: s.player, sessionPubkey: ed25519.getPublicKey(ed25519.utils.randomSecretKey()), stakeCommitment: sha256(s.p), stakeMsat: STAKE,
       feeMsat: FEE, donationMsat, joinTick: 0, worldSecret: worldIsShared(c, sharedWorldOf(c.gameId)) ? new Uint8Array(32) : rand(32), vssSharesRef: handoutId(dealt.handout),
       stakePoint: dealt.handout.commitments[0], feePreimage: lockOuts && lockOuts.feePreimage ? lockOuts.feePreimage : new Uint8Array(32),
-      stakeLockOutpoint: lockOuts ? lockOuts.stake.outpoint : zero, feeLockOutpoint: lockOuts && lockOuts.fee ? lockOuts.fee.outpoint : zero, claimKeyAttestationRef: att.ref,
+      stakeLockOutpoint: lockOuts ? lockOuts.stake.outpoint : zero, feeLockOutpoint: lockOuts && lockOuts.fee ? lockOuts.fee.outpoint : zero, claimKeyAttestationRef: claimKeyRefFor(c, att.ref),
       ...(lockOuts ? { donationOutpoints: lockOuts.devs.map((d) => d.outpoint), reserveOutpoint: lockOuts.reserve.outpoint } : {}) };
     return { s, dealt, entry, eid: entryId(entry) };
   };

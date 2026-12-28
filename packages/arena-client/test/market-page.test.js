@@ -256,18 +256,18 @@ test('submitPick posts a seat\'s entry only after that seat answered its handout
 });
 
 test('picked: the join of a pick ends \'picked\' before the session\'s globals - and Unity adopts only joining/joined', () => {
-  const then = PAGE.indexOf("if (window.ARENA_PICKED && window.ARENA_PICKED.round === id) {");
+  const then = PAGE.indexOf("if (done && done.way === 'pick') {");
   const entryBranch = PAGE.indexOf("if (window.ARENA_ENTRY && Number(window.ARENA_ENTRY.joinTick) > 0", then);
   assert.ok(then > 0 && entryBranch > then, 'the picked branch does not come before the run\'s');
   const branch = PAGE.slice(then, PAGE.indexOf('\n                return;\n', then));
   assert.match(branch, /join\.state = 'picked'/);
   assert.doesNotMatch(branch, /ARENA_ENTRY =|ARENA_CHAIN =|ARENA_ADVERT =/);
   // the join of a pick never sets the session's globals: it returns before window.ARENA_ENTRY is written
-  const pickJoin = PAGE.indexOf('const chosen = pickFor(named.roundIdHex);');
+  const pickJoin = PAGE.indexOf("if (joinAs.way === 'pick') {");
   // the pick's own return closes its branch, and the session's entry is written only after it (the run's items, added later, came
   // between the two lines, so the order is checked, not that they touch)
-  const pickReturn = PAGE.indexOf('\n        return;\n      }\n', pickJoin);
-  const entryWritten = PAGE.indexOf('if (keptEntry) window.ARENA_ENTRY = keptEntry;', pickJoin);
+  const pickReturn = PAGE.indexOf("\n        return { way: 'pick', ", pickJoin);
+  const entryWritten = PAGE.indexOf('try { window.ARENA_ENTRY = keptEntry || newEntry(', pickJoin);
   assert.ok(pickJoin > 0 && pickReturn > pickJoin && entryWritten > pickReturn, 'the pick does not return before the entry the session opens');
   assert.doesNotMatch(PAGE.slice(pickJoin, pickReturn), /window\.ARENA_ENTRY =|warmTheSession\(/);
   // and Unity: unchanged, it waits on "joined" and adopts only "joining"/"joined" (no C# change in slice 2)

@@ -228,6 +228,75 @@ jobs:
           if [ -z "$files" ]; then echo "no speed guard: the change reaches none"; exit 0; fi   # node --test with no file named runs them all
           node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-concurrency=1 --test-timeout=120000 $files
 
+  # THE PAGE IN A REAL BROWSER (kanban #7799, trial): the lobby, the wallet bar and a whole round against made-up seats, only for a change that can
+  # reach the page, the client or the check. IT BLOCKS NOTHING for its first 20 pull requests: a red is an annotation and a line in the summary.
+  # continue-on-error stands on the step and not on the job, whose red new-reds would list as this pull request's. Each run leaves its result
+  # in the artifact browser-check-result, for the count after 20.
+  browser:
+    needs: [tree]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && !needs.tree.outputs.stands_on }}
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2   # the merge commit and its parents: tools/pr-tests.mjs compares the first one
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: dependencies
+        run: |
+          rm -f packages/arena-node/node_modules
+          (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
+      - name: does the change reach it
+        id: reach
+        run: echo "it=$(node tools/pr-tests.mjs browser)" >> "$GITHUB_OUTPUT"
+      - name: apps at their pins
+        if: steps.reach.outputs.it == 'true'
+        run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
+      - name: Chromium
+        if: steps.reach.outputs.it == 'true'
+        continue-on-error: true   # not to be had is no fault of the pull request: the check then has no result
+        working-directory: packages/arena-node
+        run: npx playwright install --with-deps chromium
+      - name: the page in a real browser
+        if: steps.reach.outputs.it == 'true'
+        continue-on-error: true
+        env:
+          CHROMIUM: ''   # the one Playwright installed
+          RESULT_FILE: ${{ runner.temp }}/browser-check-result.json
+        shell: bash   # pipefail: without it a red check is hidden behind tee
+        run: |
+          code=0
+          timeout 300 node packages/arena-node/tools/browser-check/check.mjs 2>&1 | tee "$RUNNER_TEMP/browser-check.log" || code=${PIPESTATUS[0]}
+          { echo "### The page in a real browser (blocks nothing yet)"; echo '```'; cat "$RUNNER_TEMP/browser-check.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" != 0 ]; then echo "::warning title=browser check::exit $code (1 red, 124 stopped: no result), see the job's summary. It blocks nothing"; fi
+          exit "$code"
+      - name: keep its result
+        if: steps.reach.outputs.it == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
+        with:
+          name: browser-check-result
+          path: ${{ runner.temp }}/browser-check-result.json
+          overwrite: true   # a re-run of this job
+          retention-days: 90
+      # kanban #7772: the client suite skips this file, it has no browser. Not part of the check above, its result or the count after 20
+      - name: the waiting words and the light on the bars
+        if: steps.reach.outputs.it == 'true'
+        continue-on-error: true
+        working-directory: packages/arena-client
+        env:
+          PLAYWRIGHT_CORE: ${{ github.workspace }}/packages/arena-node/node_modules/playwright-core/index.mjs
+        run: |
+          code=0
+          timeout 60 node --test --test-reporter=spec test/tile-words-seen-6259.test.js > "$RUNNER_TEMP/bars.log" 2>&1 || code=$?   # no pipe: this shell has no pipefail and would lose a red
+          cat "$RUNNER_TEMP/bars.log"
+          { echo "### The waiting words and the light on the bars (blocks nothing yet)"; echo '```'; cat "$RUNNER_TEMP/bars.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" != 0 ]; then echo "::warning title=waiting words and bar light::exit $code (1 red, 124 stopped: no result), see the job's summary. It blocks nothing"; fi
+          exit "$code"
+
   # A PR'S REDS NEXT TO THE MERGE BASE'S (kanban #5404): the base line keeps red tests of its own, so this lists every failure of the PR's
   # run as CI printed it, and each failing test's file run alone here and, when it failed here, in a tree of the merge base; the merge
   # base's CI run is shown as its jobs' own failures, matched to no test. The list is in the job summary. The job is red, and with it the run,

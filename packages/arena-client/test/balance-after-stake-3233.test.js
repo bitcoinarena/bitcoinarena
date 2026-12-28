@@ -31,10 +31,10 @@ test('#3233: the join\'s end sums the balance again after the sum that was on it
 });
 
 test('#3233: every end of the join reads the balance again', () => {
-  const a = PAGE.indexOf('          joinTheRoundIfOneWasNamed()\n            .then(() => {');
+  const a = PAGE.indexOf('          joinTheRoundIfOneWasNamed()\n            .then((done) => {');
   const b = PAGE.indexOf('          return answer(true, \'started\');', a);
   const tail = PAGE.slice(a, b);
-  assert.match(tail, /\.then\(\(\) => \{\n\s+join\.committed = true;\n\s+balanceAfterStake\(\);/, 'the join\'s answer does not read the balance again');
+  assert.match(tail, /\.then\(\(done\) => \{\n\s+join\.committed = true;\n\s+balanceAfterStake\(\);/, 'the join\'s answer does not read the balance again');
   assert.match(tail, /\.catch\(\(e\) => \{\n\s+balanceAfterStake\(\);/, 'a join that threw does not read the balance again');
 });
 

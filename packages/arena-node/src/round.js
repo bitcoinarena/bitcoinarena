@@ -44,7 +44,7 @@ import {
 } from '../../arena-protocol/src/receipt.js';
 import { verifyEd25519Strict } from './ed25519.js';
 import { schnorr } from './schnorr.js';
-import { namedClaimKeys } from '../../arena-protocol/src/arena-lock.js';
+import { namedClaims, namedClaimKeys } from '../../arena-protocol/src/arena-lock.js';
 import { signerSetKeys } from './named-settlement.js';
 import { onCommitteeHere } from './committee-keys.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
@@ -911,6 +911,11 @@ export class Round {
     // in; one a peer already took (`accepted`) is left as it is, so that no two seats differ in the entries they hold
     if (!accepted && contract.frontendPk && namesSignerKey(asks, contract.frontendPk))
       throw new Error('that entry names as its website a key the signers of this round sign under: name another payout key');
+    // NO CLAIM KEY IN A ROUND THAT LOCKS TO NAMED SEATS (kanban #7803): its locks name the seats' own keys, so there is no attestation to name.
+    // An entry a peer already took, or one this seat holds, is left as it is: a round's members never change by this rule
+    if (!accepted && asks.stakeMsat > 0n && namedClaims(asks) && contract.claimKeyAttestationRef.some((b) => b !== 0)
+      && !this.db.prepare('SELECT 1 FROM entries WHERE entry_id = ?').get(Buffer.from(entryId(contract))))
+      throw new Error('claimKeyAttestationRef must be 32 zero bytes: that round locks to its named seats and has no claim key');
     // THE IDENTITY AN ENTRY PLAYS FOR (kanban #4281, RULED #4434 comment 13145): only on a round of version 40 or later, and only with that identity's
     // consent over this round and this entry's round key - the season books the entry to it, so a seat takes no identity its key did not sign for
     { const why = entryIdentityRefusal(contract, asks); if (why) throw new Error(why); }

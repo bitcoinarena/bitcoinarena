@@ -134,6 +134,30 @@ test('#5858 the 90 s are counted from the join, not from the lobby opening', asy
   assert.deepEqual(JSON.parse(JSON.stringify(r)), { ok: true, result: { entry: E1 } });   // the page's objects are of the vm realm
 });
 
+// one stake carries one choice: a join answers for the request it was pressed with, also when a newer one stands meanwhile (kanban #7803)
+test('#7803 an earlier request of the same choice went in -> entered; of another choice -> not entered, and said why', async () => {
+  for (const [asked, ok] of [[{}, true], [{ commit: 'ab'.repeat(32) }, false]]) {
+    const { w } = acts();
+    const got = w.ARENA_CONFIRM_ACTS.stake(req, { round: R, game: G, index: 0 });
+    await tick();
+    w.ARENA_STAKE_DONE = { round: R, ok: true, entry: E1, asked: { ...w.ARENA_STAKE_ASKED, ...asked } };
+    const r = await settle(got);
+    assert.equal(r.ok, ok);
+    if (!ok) assert.match(r.why, /your earlier choice for this round went in/);
+  }
+});
+
+test('#7803 an earlier request\'s refusal is not this one\'s: its own join is waited for', async () => {
+  const { w } = acts();
+  const got = w.ARENA_CONFIRM_ACTS.stake(req, { round: R, game: G, index: 0 });
+  await tick();
+  const asked = w.ARENA_STAKE_ASKED;
+  w.ARENA_STAKE_DONE = { round: R, ok: false, why: 'no', asked: { ...asked } };
+  await tick(600);
+  w.ARENA_STAKE_DONE = { round: R, ok: true, entry: E1, asked };
+  assert.equal((await settle(got)).ok, true);
+});
+
 test('#5858 joinSaidRoundFull reads the seats\' wording', () => {
   assert.equal(joinSaidRoundFull(FULL), true);
   assert.equal(joinSaidRoundFull('handout refused: that table is full'), true);

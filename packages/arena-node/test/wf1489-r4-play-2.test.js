@@ -16,9 +16,9 @@ import { WINNER, wait, say } from './window-fixture.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
 test('#1489-r4-play-2: one peer\'s padded /results answer does not hold an honest seat\'s thread', async () => {
-  let body = null;
+  let body = null, asked = 0;
   const evil = createServer((req, res) => {
-    if (req.url.startsWith('/results') && body) { res.writeHead(200, { 'content-type': 'application/octet-stream' }); return res.end(body); }
+    if (req.url.startsWith('/results') && body) { asked++; res.writeHead(200, { 'content-type': 'application/octet-stream' }); return res.end(body); }
     if (req.url.startsWith('/receipts')) { res.writeHead(200, { 'content-type': 'application/octet-stream' }); return res.end(Buffer.alloc(0)); }
     if (req.url.startsWith('/equivocation')) { res.writeHead(204); return res.end(); }
     res.writeHead(404); return res.end('no');
@@ -46,6 +46,7 @@ test('#1489-r4-play-2: one peer\'s padded /results answer does not hold an hones
     clearInterval(tick);
     const facts = { copies: COPIES, bodyBytes: body.length, fetched: g.fetched, kept: g.kept, tookMs: took, worstLoopGapMs: worst };
     console.log('  FACTS:', JSON.stringify(facts));
+    assert.ok(asked >= 1, 'the gather never asked the padded peer, so nothing is tested');   // kanban #7795
     assert.ok(worst < 2000, `one peer's ${COPIES} padded /results records held the seat's thread ${worst} ms in one gather (${took} ms in all)`);
   } finally {
     evil.closeAllConnections(); evil.close();
