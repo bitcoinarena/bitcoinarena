@@ -28,6 +28,9 @@ import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donat
 import { assumeStakeSeen } from '../../arena-node/test/assignment.js';
 import { COUNTER, CONFIGS, COUNTER_GAME } from '../../arena-node/test/cores/counter.js';
 import { LONG, LONG_GAME, START } from './marks-rig-6074.js';
+import { fastClock } from './fast-clock.js';
+
+fastClock({ stepMs: 25 });
 
 const { Client } = process.env.NB_CLIENT ? createRequire(import.meta.url)(process.env.NB_CLIENT) : await import('../src/client.js');
 const W = {}; new Function('window', 'globalThis', 'self', 'document', readFileSync(new URL('./fixtures/nextblock-shell-v16.js', import.meta.url), 'utf8'))(W, W, W, undefined);
@@ -68,6 +71,7 @@ async function line(a, slowMs = 0) {
   return f;
 }
 
+let rigs = 0;   // each rig's round is its own, as in marks-rig-6074.js: a later rig may get the port of an earlier one
 async function rig({ homeMs, peerMs, joinTick = 0, long = false, others = 1 }) {
   // `long`: 6,000 ticks at protocol 39 on the round's real clock, as live: a mark may be 1,500 ticks behind it (600 before 39)
   const game = long ? LONG_GAME : COUNTER_GAME, cfg = long ? LONG : LOW, clock = { from: 0 }, timed = long ? { roundClock: () => Number(START) + (clock.from ? Date.now() - clock.from : 0) } : {};
@@ -84,7 +88,7 @@ async function rig({ homeMs, peerMs, joinTick = 0, long = false, others = 1 }) {
     objectionWindowMs: 600000n, custody: 'FEDERATION', slashMinimumServed: 20,
     slashRemainder: 'SPLIT', federationId: TEST_FEDERATION_ID, stakeExpiryBlocks: 144, publicationRelays: ['wss://r.example'],
     donationSetId: idOfDonationSet(TEST_DONATION_SET_REGTEST.recipients), censusHeight: 900000,
-    censusRoot: b32(2), stakeMsat: 0n, bondMinSats: 50000n, blockTicks: cfg.config.ticks,
+    censusRoot: b32(++rigs), stakeMsat: 0n, bondMinSats: 50000n, blockTicks: cfg.config.ticks,
     exposureReference: 1000, corridorHalfWidth: 40, spawnFreeRadius: 20,
     timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4,
     nodes: [a, b, ...more].map((n) => n.round.pubkey),

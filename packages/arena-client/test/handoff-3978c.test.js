@@ -6,6 +6,9 @@
 // most one of the two; any other field and any other length is refused by name.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as F from './entry-before-lock-fixture.mjs';
+import { entryChoice, buildChosenEntry } from '../src/entry-before-lock.js';
+import { playerFor } from '../src/join.js';
 import { readFileSync } from 'node:fs';
 import { confirmCheck, confirmWords } from '../src/handoff.js';
 
@@ -46,11 +49,15 @@ test('#3978c at most one of the two; the old opaque fields are refused by name',
   assert.match(check({ move: 'rock' }).why, /carries no move/);
 });
 
-test('#3978c the page enters the choice only as commit or pick, and refuses a pick its signed terms do not name', () => {
+test('#3978c the page enters the choice only as commit or pick, and refuses a pick its signed terms do not name', async () => {
   const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   assert.match(html, /window\.ARENA_STAKE_ASKED = \{ round: req\.round, session: req\.session, index: \(rec && rec\.index\) \|\| 0, commit: req\.commit, pick: req\.pick, stakeSats: req\.stake \};/);
-  assert.match(html, /\.\.\.\(askedPick !== null \? \{ pick: askedPick \} : \{\}\),/);
-  assert.match(html, /if \(commit\) entry\.commit = commit;/);
+  // kanban #7803: the entry of an asked stake is made by entry-before-lock.js, not in the page's text
+  for (const [game, choice] of [['rps', { commit: 'ab'.repeat(32) }], ['updown', { pick: 1 }]]) {
+    const round = F.roundOf(game), joinAs = await entryChoice(round, { asked: { session: '51'.repeat(32), stakeSats: Number(round.stakeMsat / 1000n), ...choice }, random: F.counted() });
+    const { entry } = buildChosenEntry(joinAs, round, { seed: F.seed, curve: F.curve, playerPubkey: playerFor(round, { seed: F.seed, curve: F.curve }).pubkey, random: F.counted(), stake: F.stake, claimKey: F.claimKey, donationMsat: 0n, frontendPk: F.frontendPk });
+    assert.deepEqual([entry.commit ? Buffer.from(entry.commit).toString('hex') : undefined, entry.pick], [choice.commit, choice.pick]);
+  }
   assert.match(html, /if \(req\.kind === 'stake' && req\.pick !== undefined && !\(req\.pick < outcomes\.length\)\)/);
   assert.doesNotMatch(html, /fields: req\.fields/);
   const src = readFileSync(new URL('../src/handoff.js', import.meta.url), 'utf8');

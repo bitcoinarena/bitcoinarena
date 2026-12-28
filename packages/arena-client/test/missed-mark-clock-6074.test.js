@@ -8,6 +8,9 @@ import { readFileSync } from 'node:fs';
 import { secureTranscript } from '../src/transcript-upload.js';
 import { rig, drive, marksAt, cut, wait, msAt, verify, HASH } from './marks-rig-6074.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { fastClock } from './fast-clock.js';
+
+fastClock({ stepMs: 25 });
 
 const SHELL = readFileSync(new URL('./fixtures/nextblock-shell-v16.js', import.meta.url), 'utf8');
 const W = {}; new Function('window', 'globalThis', 'self', 'document', SHELL)(W, W, W, undefined);

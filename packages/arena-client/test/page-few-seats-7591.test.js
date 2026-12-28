@@ -111,22 +111,22 @@ async function order({ nodes = SIX, entries = census(), answerOf = null } = {}) 
     postHandout: (s, n, o) => postHandout(s, n, { ...o, fetcher: seat, verify: null }) };
   const more = pageFunction(PAGE, ['window', 'ARENACLIENT', 'location', 'fetch', 'console'], [lift('    async function moreSeatsBeforeStake(')], 'return moreSeatsBeforeStake;')(
     window, ARENACLIENT, { hostname: 'seat1.example' }, silent, { log() {}, warn() {} });
-  const a = TEXT.indexOf('        const handedOut = {};\n'), b = TEXT.indexOf('        // AND A ROUND WHOSE STAKE GOES INTO A FEDERATION LOCK GETS ITS LOCK', a);
+  const a = TEXT.indexOf('        putP = reuse ? '), b = TEXT.indexOf('        // AND A ROUND WHOSE STAKE GOES INTO A FEDERATION LOCK GETS ITS LOCK', a);
   assert.ok(a > 0 && b > a);
   const Async = Object.getPrototypeOf(async () => {}).constructor;
-  const run = new Async('window', 'ARENACLIENT', 'named', 'stake', 'reuse', 'signerNodes', 'pickFor', 'joinStep', 'console', 'stageEl', 'moreSeatsBeforeStake', 'lock', `${TEXT.slice(a, b)}\nlock();`);
+  const run = new Async('window', 'ARENACLIENT', 'named', 'stake', 'reuse', 'signerNodes', 'pickFor', 'joinStep', 'console', 'stageEl', 'moreSeatsBeforeStake', 'lock', `const handedOut = {}; let putP;\n${TEXT.slice(a, b)}\nlock();\nreturn handedOut;`);
   const named = { roundIdHex: 'r', nodes, round: {} };
-  await run(window, ARENACLIENT, named, STAKE, null, { signerNodes: COMMITTEE.map(key) }, () => null, (n, f) => f(), { log() {}, error() {} }, {}, more, () => locks.push(1));
-  return { window, named, posts, locks, said };
+  const handedOut = await run(window, ARENACLIENT, named, STAKE, null, { signerNodes: COMMITTEE.map(key) }, () => null, (n, f) => f(), { log() {}, error() {} }, {}, more, () => locks.push(1));
+  return { window, named, posts, locks, said, handedOut };
 }
 
 test('#7591 six addresses with three of the committee: refused once, the committee\'s other addresses are learned, the same stake goes through', async () => {
-  const { window, named, posts, locks, said } = await order();
+  const { window, named, posts, locks, said, handedOut } = await order();
   assert.deepEqual(said.map((x) => [x.w, x.locks]), [['Asking more game nodes of your round \u2026', 0]], 'said before anything is locked');
   assert.deepEqual(named.nodes, [...SIX, at(4), at(5), at(6), at(7)]);
   assert.equal(posts.length, SIX.length + named.nodes.length, 'the handout went out twice, the second time to the longer list');
   assert.equal(locks.length, 1); assert.equal(window.ARENA_JOIN_REFUSED, undefined);
-  assert.deepEqual([...window.ARENA_HANDED_OUT.keys()], named.nodes, 'the entry follows the posts that counted');
+  assert.deepEqual([...handedOut.posted.keys()], named.nodes, 'the entry follows the posts that counted');
 });
 
 test('#7591 nothing more to learn, or a seat that says why: one handout, refused as before, nothing locked', async () => {

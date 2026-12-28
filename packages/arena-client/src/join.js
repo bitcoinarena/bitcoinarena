@@ -48,6 +48,7 @@ import { gameIsKnownGood, sharedWorldOf } from '../../arena-protocol/src/known-g
 import { listingOf } from '../../arena-protocol/src/game-registry.js';
 import { copiedRunApplies, copiedRunRuleHashFor } from '../../arena-protocol/src/copied-run.js';   // §13D, kanban #3612
 import { entryFeeMsat, feeMatchesEntry, NODE_FEE_BPS } from '../../arena-protocol/src/fee.js';
+import { namedClaims } from '../../arena-protocol/src/arena-lock.js';
 import { feeOfKnownGame } from '../../arena-protocol/src/known-game.js';
 import { paysReserves, RESERVES_NODE_FEE_BPS, giftsInFeeLock, giftsFeeBps } from '../../arena-protocol/src/reserves.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
@@ -1395,8 +1396,9 @@ export function bondProvider(where, { fetcher = fetch, body = null, none = false
 // join's first step was 99-132 ms, the round, its advert and its committee's bonds read from the seats again for every order; on UI 345,
 // 8 s whenever the kept answer had run out - committeeBonds waits 8 s for a seat that does not answer): a round's contract is its id's,
 // so the answer is kept up to JOIN_KEPT_MS per query and read again behind it once it is JOIN_FRESH_MS old - a press never waits for that
-// read; the lobby warms it while it shows the round. A failed read is not kept. Each caller gets its own copy of the top level (the page
-// sets `federation` on it).
+// read; the lobby warms it while it shows the round. A failed read is not kept. Each caller gets its own copy, the round too (the
+// page sets `federation` on it, and an order's own amount and the fees on its round: kanban #7803). `keptRound` is the kept answer's own
+// round: a seats' list proved by one join is written there too (takeSeatedList), so that the next press asks no seat for it.
 const JOIN_KEPT = new Map();
 const JOIN_KEPT_MS = 900000;
 const JOIN_FRESH_MS = 60000;
@@ -1416,7 +1418,8 @@ export async function joinFromQuery(search, { fetcher = fetch, kept = fetcher ==
   let k = JOIN_KEPT.get(key);
   if (!k) { k = read(); JOIN_KEPT.set(key, k); }
   else if (k.done && now - k.at > JOIN_FRESH_MS && !k.refreshing) { k.refreshing = true; read(); }   // the kept answer serves; a new one behind it
-  return { ...(await k.p) };
+  const got = await k.p;
+  return { ...got, round: { ...got.round }, keptRound: got.round };
 }
 // THE SIGNED ADVERTISEMENT A JOIN LINK NAMES BY URL IS READ UP TO A BOUND (kanban #4017): it was read with r.text() whole. Its one honest
 // answer is 128 hex characters and maybe a line end; 1 KiB is eight times that. Over it, the join fails as for any answer not a signature.
@@ -1644,8 +1647,14 @@ export function entryIdentityFor(round, { seed, curve, player }) {
 // `confirmedGames`: game ids (hex) of markets the player confirmed a second time on this page (§0A.6).
 // `limitPrice` / `orderExpiryMs`: an ORDER on a market's book - the pick it backs at most this price of
 // the scale (protocol order-book.js), until that time (0n: until the market closes); written only with a pick.
-export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stake, claimKey, stakeLock,
-  donationMsat = 0n, pick = undefined, confirmedGames = null, limitPrice = undefined, orderExpiryMs = 0n, playerOrder = 0, operatorId = null, frontendPk = null, items = null,
+export function entryFor(round, how = {}) { return fillEntry(buildEntry(round, how), how); }
+
+/**
+ * THE ENTRY WITHOUT ITS LOCK (kanban #7803): everything that needs no lock is checked and written here, the lock's own fields are zeros until
+ * `fillEntry` names them. Every refusal here can come before any sats move. -> { round, entry, stakePoint }
+ */
+export function buildEntry(round, { seed, curve, playerPubkey, random, stake, claimKey,
+  donationMsat = 0n, pick = undefined, confirmedGames = null, limitPrice = undefined, playerOrder = 0, operatorId = null, frontendPk = null,
   bot = false, framed = null } = {}) {
   if (!round) throw new Error('there is no round to join');
   // THE PLAYER'S OWN DONATION (M3.2 6e, §22A), chosen on the page
@@ -1668,7 +1677,6 @@ export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 
   const order = limitPrice !== undefined && limitPrice !== null;
   if (order && (pick === undefined || pick === null)) throw new Error('an order backs an outcome: it needs a pick');
   if (order && (!Number.isInteger(limitPrice) || limitPrice < 1 || limitPrice > 0xffffffff)) throw new Error('a limit price is a whole number of the price scale, 1 or more');
-  if (order && typeof orderExpiryMs !== 'bigint') throw new Error('an order\'s expiry is BigInt ms (0n: until the market closes)');
   // THE SIGNER NODE'S KEY IS THE SEED'S KEY FOR THIS ROUND, and nothing else (§24,
   // v4.6.2, F2). A payout and a refund go to it, so a page that joined a player
   // under any other key - a bug, or a host that lies - would send the money
@@ -1697,23 +1705,14 @@ export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 
   // A LOCKING ROUND'S ENTRY NAMES THE ATTESTED CLAIM KEY (§23.1 step 0): with
   // no attestation the page refuses the signer node - "a client MUST refuse to lock
   // to a key without them" - rather than name a key nobody vouched for.
-  if (roundLocks(round) && !(claimKey && claimKey.ref instanceof Uint8Array && claimKey.ref.some((b) => b !== 0)))
+  // A round whose locks name its seats' own keys has no claim key, so its entry names 32 zero bytes there (§7, ruling 21939, kanban #7803).
+  const attested = roundLocks(round) && !namedClaims(round);
+  if (claimKey && roundLocks(round) && !attested)
+    throw new Error('this round\'s locks name its seats\' own keys, so it has no claim key, and one was handed in');
+  if (attested && !(claimKey && claimKey.ref instanceof Uint8Array && claimKey.ref.some((b) => b !== 0)))
     throw new Error('this round\'s stake goes into a federation lock, and no claim key has its seats\' '
       + 'attestation: a client must refuse to lock to a key without it (23.1 step 0)');
-  // AND IT NAMES THE LOCK ITSELF (§7 stake_lock_outpoint, W1b). The page used to
-  // write zeros here for every round, so a lock round's signer node named no lock and
-  // the signer node could only refuse it. A lock round's entry is not built without a
-  // real outpoint, and a round that locks nothing is not handed one.
-  if (roundLocks(round) && !(stakeLock && stakeLock.outpoint && stakeLock.outpoint.txid instanceof Uint8Array
-    && stakeLock.outpoint.txid.length === 32 && stakeLock.outpoint.txid.some((b) => b !== 0)))
-    throw new Error('this round\'s stake goes into a federation lock, and no lock was made: an entry naming '
-      + 'no stake lock outpoint is one no seat can commit (23.1 step 5)');
-  if (!roundLocks(round) && stakeLock)
-    throw new Error('this round names no federation, so there is no lock for its entry to name');
-  if (stakeLock && stake && stake.stakePoint && !(stakeLock.fields && stakeLock.fields.paymentImage
-    && toHex(stakeLock.fields.paymentImage.bytes) === toHex(stake.stakePoint)))
-    throw new Error('that lock is not to this stake\'s point, so it is not this entry\'s lock');
-  return {
+  const entry = {
     playerPubkey: player.pubkey,
     stakeCommitment: stake ? stake.stakeCommitment : random(32),
     // NONE ON A SHARED-WORLD ROUND: 32 zero bytes, kept so the entry's encoding and id stay the same shape
@@ -1729,27 +1728,10 @@ export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 
     // yet (parked), so it and a non-locking round's outpoint are zeros, said
     // here rather than defaulted.
     stakePoint: stake && stake.stakePoint ? stake.stakePoint : new Uint8Array(33),
-    // AND ITS FEE LOCK, ONLY WHEN THE PAGE MADE ONE (Pick b: a fee lock is minted only when claiming it
-    // can pay a signer node): F handed over openly (F5) and the lock's outpoint. Otherwise zeros, said
-    // here - no fee lock, nothing to claim.
-    //
-    // THERE IS NO SECOND BRANCH. A paying round with no fee lock used to mint a random F anyway, because
-    // "on Lightning custody that lock is its own hold invoice" and a hold on a zero preimage was refused.
-    // That hold was the withdrawn Lightning custody's, which does not exist (§23.6, RULED 2026-09-22 22:59): the only fee lock
-    // is the federation's, and a round that mints none has no fee secret to name.
-    feePreimage: feeLockOf(stakeLock, round) ? stakeLock.feeLock.preimage : new Uint8Array(32),
-    stakeLockOutpoint: stakeLock ? { txid: stakeLock.outpoint.txid, outIdx: BigInt(stakeLock.outpoint.outIdx) }
-      : { txid: new Uint8Array(32), outIdx: 0n },
-    feeLockOutpoint: feeLockOf(stakeLock, round)
-      ? { txid: stakeLock.feeLock.outpoint.txid, outIdx: BigInt(stakeLock.feeLock.outpoint.outIdx) }
-      : { txid: new Uint8Array(32), outIdx: 0n },
-    claimKeyAttestationRef: roundLocks(round) ? claimKey.ref : new Uint8Array(32),
-    // THE DONATION OUTPUTS THE LOCK TRANSACTION MADE (2026-10-03): named only when there are any
-    ...(stakeLock && Array.isArray(stakeLock.donations) && stakeLock.donations.filter((d) => !d.reserve).length
-      ? { donationOutpoints: stakeLock.donations.filter((d) => !d.reserve).map((d) => ({ txid: d.txid, outIdx: BigInt(d.outIdx) })) } : {}),
-    // THE RESERVE LOCK (protocol 11, §27A.9.2): the output the lock transaction paid the federation's reserve key
-    ...(stakeLock && Array.isArray(stakeLock.donations) && stakeLock.donations.some((d) => d.reserve)
-      ? { reserveOutpoint: (({ txid, outIdx }) => ({ txid, outIdx: BigInt(outIdx) }))(stakeLock.donations.find((d) => d.reserve)) } : {}),
+    feePreimage: new Uint8Array(32),
+    stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
+    feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
+    claimKeyAttestationRef: attested ? claimKey.ref : new Uint8Array(32),
     // THE FEDERATION ITS LOCKS ARE IN, on a round that takes any (inFederation; contracts.js FEDERATION_MARKER)
     ...(round.anyFederation ? { federationId: round.federationId } : {}),
     // THE OPERATOR THIS PLAYER IS (§7 operator_id_declaration): only when the player declared one (a player who runs nodes)
@@ -1760,13 +1742,10 @@ export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 
     // refuses it at encode - an honest player's join must not fail for a stranger's link)
     ...(isCompressedPoint(frontendPk)
       && Number(round.protocolVersion) >= FRONTEND_FEE_VERSION ? { frontendPk } : {}),
-    // THE ITEMS IT PLAYS WITH (protocol 10): each with its owner's proof for this entry (item-buy.js entryItemsFor) -
-    // only on a round of version 10 or later, and only when there are any, so every other entry keeps its bytes
-    ...(Array.isArray(items) && items.length && Number(round.protocolVersion) >= ITEMS_VERSION ? { items } : {}),
     // THE PICK, ON A MARKET ROUND (§0A.7a): after every other field, so an entry without one keeps its bytes
     ...(pick !== undefined && pick !== null ? { pick } : {}),
-    // AND THE ORDER, after the pick (protocol contracts.js ORDER_MARKER): its limit price and expiry
-    ...(order ? { limitPrice, orderExpiryMs } : {}),
+    // AND THE ORDER, after the pick (protocol contracts.js ORDER_MARKER): its limit price, and its expiry (`fillEntry`)
+    ...(order ? { limitPrice, orderExpiryMs: 0n } : {}),
     // THE COPIED-RUN RULE (§13D, kanban #3612): on a shared-world round of protocol 39 or later the player accepts it before staking, by its hash
     ...(copiedRunApplies(round, sharedWorldOf(round.gameId)) ? { copiedRunRule: copiedRunRuleHashFor(round) } : {}),
     // THE IDENTITY IT PLAYS FOR (version 40, kanban #4281, RULED #4434 comment 13145): this tab's identity key and its consent over (round, round key),
@@ -1791,6 +1770,52 @@ export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 
     // right for both and there is no branch to get wrong.
     feeMsat: entryFeeMsat(stakeOf(round), feeBpsForRound(round)),
     donationMsat,
+    joinTick: 0,
+  };
+  return { round, entry, stakePoint: (stake && stake.stakePoint) || null };
+}
+
+/**
+ * THE LOCK FILLED INTO A BUILT ENTRY: its outpoints and fee preimage, and what is known only once it is made - the join tick, the items
+ * signed for this run, an order's expiry. `built` stays as it was, so another lock can be filled into the same build.
+ */
+export function fillEntry({ round, entry, stakePoint }, { stakeLock = null, joinTick = 0, items = null, orderExpiryMs = 0n } = {}) {
+  if (entry.limitPrice !== undefined && typeof orderExpiryMs !== 'bigint') throw new Error('an order\'s expiry is BigInt ms (0n: until the market closes)');
+  // AND IT NAMES THE LOCK ITSELF (§7 stake_lock_outpoint, W1b). The page used to
+  // write zeros here for every round, so a lock round's signer node named no lock and
+  // the signer node could only refuse it. A lock round's entry is not built without a
+  // real outpoint, and a round that locks nothing is not handed one.
+  if (roundLocks(round) && !(stakeLock && stakeLock.outpoint && stakeLock.outpoint.txid instanceof Uint8Array
+    && stakeLock.outpoint.txid.length === 32 && stakeLock.outpoint.txid.some((b) => b !== 0)))
+    throw new Error('this round\'s stake goes into a federation lock, and no lock was made: an entry naming '
+      + 'no stake lock outpoint is one no seat can commit (23.1 step 5)');
+  if (!roundLocks(round) && stakeLock)
+    throw new Error('this round names no federation, so there is no lock for its entry to name');
+  if (stakeLock && stakePoint && !(stakeLock.fields && stakeLock.fields.paymentImage
+    && toHex(stakeLock.fields.paymentImage.bytes) === toHex(stakePoint)))
+    throw new Error('that lock is not to this stake\'s point, so it is not this entry\'s lock');
+  const feeLock = feeLockOf(stakeLock, round), at = (o) => ({ txid: o.txid, outIdx: BigInt(o.outIdx) });
+  const donations = (stakeLock && Array.isArray(stakeLock.donations) && stakeLock.donations) || [], reserve = donations.find((d) => d.reserve), given = donations.filter((d) => !d.reserve);
+  return {
+    ...entry,
+    // AND ITS FEE LOCK, ONLY WHEN THE PAGE MADE ONE (Pick b: a fee lock is minted only when claiming it
+    // can pay a signer node): F handed over openly (F5) and the lock's outpoint. Otherwise zeros, said
+    // here - no fee lock, nothing to claim.
+    //
+    // THERE IS NO SECOND BRANCH. A paying round with no fee lock used to mint a random F anyway, because
+    // "on Lightning custody that lock is its own hold invoice" and a hold on a zero preimage was refused.
+    // That hold was the withdrawn Lightning custody's, which does not exist (§23.6, RULED 2026-09-22 22:59): the only fee lock
+    // is the federation's, and a round that mints none has no fee secret to name.
+    ...(feeLock ? { feePreimage: feeLock.preimage, feeLockOutpoint: at(feeLock.outpoint) } : {}),
+    ...(stakeLock ? { stakeLockOutpoint: at(stakeLock.outpoint) } : {}),
+    // THE DONATION OUTPUTS THE LOCK TRANSACTION MADE (2026-10-03): named only when there are any
+    ...(given.length ? { donationOutpoints: given.map(at) } : {}),
+    // THE RESERVE LOCK (protocol 11, §27A.9.2): the output the lock transaction paid the federation's reserve key
+    ...(reserve ? { reserveOutpoint: at(reserve) } : {}),
+    // THE ITEMS IT PLAYS WITH (protocol 10): each with its owner's proof for this entry (item-buy.js entryItemsFor) -
+    // only on a round of version 10 or later, and only when there are any, so every other entry keeps its bytes
+    ...(Array.isArray(items) && items.length && Number(round.protocolVersion) >= ITEMS_VERSION ? { items } : {}),
+    ...(entry.limitPrice !== undefined ? { orderExpiryMs } : {}),
     joinTick,
   };
 }

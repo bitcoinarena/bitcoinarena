@@ -90,7 +90,7 @@ test('#4506 (2) the stake a hosted round asked for goes out with its entry proof
   assert.equal(await pocketProof(R, 1, entry, proof, { choice: 'c' }), proof + '5a'.repeat(64));
   assert.deepEqual(asks, [[R, 1, entry.id, { choice: 'c' }]]);
   // and the asked stake's entry carries it to the seats, the index from the handoff record
-  const asked = PAGE.slice(PAGE.indexOf('const askedStake = window.ARENA_STAKE_ASKED'), PAGE.indexOf('const askedStake = window.ARENA_STAKE_ASKED') + 6000);
+  const asked = PAGE.slice(PAGE.indexOf("if (joinAs.way === 'asked') {"), PAGE.indexOf("if (joinAs.way === 'move') {"));
   assert.match(asked, /const proof = await window\.ARENA_ASKED_STAKE_PROOF\(entry, askedStake\)/);
   // kanban #5374: the stake lock goes out as lockFor (the same lock, with onCommitted/onHeld counting the seats that hold it)
   // behind it the wallet frame's signature, asked before the stake is marked as one that may stand (kanban #6083)
