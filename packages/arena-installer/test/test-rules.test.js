@@ -41,7 +41,27 @@ test('a new test file with most of its lines in another one is a repeat, one wit
   assert.deepEqual(half, [false, 'a/new.test.js is new; 50% of its lines are in old.test.js']);
 });
 
-test('two commits in, the notes with file and line out, exit 0', (t) => {
+test('an added line that looks like a file header is a line of its file', () => {
+  const wait = cases.find((c) => c.rule === 'a fixed wait').add;
+  const diff = ['+++ b/a/x.test.js', '@@ -1 +1,2 @@', '--- a/y.js', '+++ b/y.js', `+${wait}`].join('\n');
+  const [change] = ask(`t.line_notes(given, lambda path: '')`, diff);
+  assert.equal(change.length, 1);
+  assert.match(change[0], /^a\/x\.test\.js:2 waits/);
+});
+
+test('a printed line starts no other line and carries no command for the runner', () => {
+  const [lines, long] = ask(`[[t.plain(x) for x in given], len(t.plain('x' * 9999))]`, ['a\n::error::b', ':::c', 'd\r##[error]e', '###[f', 'ä b: c # d']);
+  assert.deepEqual(lines, ['a?: :error: :b', ': : :c', 'd?# #[error]e', '## #[f', 'ä b: c # d']);
+  assert.equal(long, 500);
+});
+
+test('the job summary is cut at a number of notes and says how many are left out', () => {
+  const [cut, whole] = ask(`[t.summary(given, 'total', most) for most in (2, 3)]`, ['one', 'two', 'three']);
+  assert.match(cut, /\none\ntwo\n1 more notes are in the log of this step\ntotal\n/);
+  assert.match(whole, /\none\ntwo\nthree\ntotal\n/);
+});
+
+test('two commits in, the notes with file and line out, exit 0: also for a name with a space, one outside ASCII and a file at the root', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'test-rules-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir });
@@ -53,9 +73,15 @@ test('two commits in, the notes with file and line out, exit 0', (t) => {
   const wait = cases.find((c) => c.rule === 'a fixed wait').add;
   git('init', '-q');
   commit({ 'p/test/old.test.js': 'one();\n' });
-  commit({ 'p/test/old.test.js': `one();\n${wait}\n`, 'p/test/new.test.js': 'one();\ntwo();\n' });
-  assert.equal(execFileSync('python3', [tool, 'HEAD^1', 'HEAD'], { cwd: dir, encoding: 'utf8' }), [
+  commit({ 'p/test/old.test.js': `one();\n${wait}\n`, 'p/test/new.test.js': 'one();\ntwo();\n', 'p/test/ä b.test.js': `${wait}\n`, 'root.test.js': 'one();\n' });
+  const summary = join(dir, 'summary');
+  const out = execFileSync('python3', [tool, 'HEAD^1', 'HEAD'], { cwd: dir, encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: summary } });
+  assert.equal(out, [
     'look: p/test/new.test.js is new; 50% of its lines are in old.test.js',
+    'look: p/test/ä b.test.js is new; 0% of its lines are in old.test.js',
+    'look: root.test.js is new; first test in its folder',
     'change: p/test/old.test.js:2 waits a fixed 1_500 ms: wait for the event, or move the clock',
-    'test-rules: 1 to change, 1 to look at, in 2 changed files\n'].join('\n'));
+    'change: p/test/ä b.test.js:1 waits a fixed 1_500 ms: wait for the event, or move the clock',
+    'test-rules: 2 to change, 3 to look at, in 4 changed files\n'].join('\n'));
+  assert.match(readFileSync(summary, 'utf8'), /\nchange: p\/test\/old\.test\.js:2 /);
 });

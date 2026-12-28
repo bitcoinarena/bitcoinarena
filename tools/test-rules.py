@@ -13,10 +13,10 @@
 #   - a test that reads source text: it checks how the code is written, not what it does;
 #   - a change in one of the two biggest files: a rule moved out into a function of its own can be tested without a seat or a browser.
 #     python3 tools/test-rules.py <base> <head>
-import os, re, subprocess, sys
+import os, re, subprocess, sys, traceback
 
 TEST = re.compile(r'(\.test\.m?js$|/test/.*\.m?js$)')
-WAIT = re.compile(r'(?:\bsleep|\bdelay|\bwait|setTimeout\s*\(\s*(?:r|res|resolve|ok|done))\s*[(,]\s*([\d_]+)\s*\)')
+WAIT = re.compile(r'(?:\bsleep|\bdelay|\bwait|setTimeout\s*\(\s*(?:r|res|resolve|ok|done))\s*[(,]\s*(\d[\d_]{0,15})\s*\)')
 CLOCK = re.compile(r'assert.*(?:Date\.now\(\)|performance\.now\(\)|\belapsed|\btook\b|\w*[a-z]Ms\b|\bms\b)[^;]*(?:<|>)\s*[\d_]+')
 NOTHING = re.compile(r'assert[.\w]*\(.*(?:\.length|\bcalls|\bcount\w*|\bseen\w*|\bsent\w*)\s*,\s*0\b|deepEqual\([^,]+,\s*\[\]')
 CALL = re.compile(r'(?<![\w$])(?:verifyPackage|trialRun|loadInstalled)\s*(?:\?\.\s*)?\(')
@@ -93,12 +93,16 @@ BIG = {'packages/arena-node/src/server.js': 'serve()', 'src/arena-ui/index.html'
 def line_notes(diff, read):
     """(change, look): the notes on the added lines of a `git diff -U0`; `read(path)` gives a file's whole text after the change."""
     change, look, big, held = [], [], set(), {}
-    file, n = None, 0
+    file, n, removed, added = None, 0, 0, 0   # the last two: lines the hunk still has. Only outside a hunk is a line a header
     for l in diff.split('\n'):
-        if l.startswith('+++ '): file = l[6:] if l.startswith('+++ b/') else None
-        elif l.startswith('@@'): n = int(re.search(r'\+(\d+)', l)[1]) - 1
-        elif l.startswith('+') and file:
+        if not removed and not added:
+            if l.startswith('+++ '): file = l[6:].removesuffix('\t') if l.startswith('+++ b/') else None   # git ends a name with a space in it with a tab
+            elif m := re.match(r'@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@', l): removed, n, added = int(m[1] or 1), int(m[2]) - 1, int(m[3] or 1)
+        elif l.startswith('-'): removed -= 1
+        elif l.startswith('+'):
             n += 1
+            added -= 1
+            if not file: continue
             if file in BIG and l[1:].strip() and file not in big:
                 big.add(file)
                 look.append(f'{file} changes: is the touched rule taken out of {BIG[file]}, unchanged, with its test moved down?')
@@ -131,28 +135,49 @@ def file_note(path, text, others):
     return repeats, f'{path} is new; {share}' + (': extend that one' if repeats else '')
 
 
+def plain(line):
+    """A line for the log: names and texts of a change can neither start a new line nor give the runner a command (`::error::`, `##[error]`)."""
+    line = ''.join(c if c.isprintable() else '?' for c in line)[:500]
+    return re.sub(r'#(?=#\[)', '# ', re.sub(r':(?=:)', ': ', line))
+
+
+def summary(notes, total, most=200):
+    """The job summary, which GitHub drops whole when it is over 1 MB: the first notes, and how many are left out."""
+    left = [f'{len(notes) - most} more notes are in the log of this step'] if len(notes) > most else []
+    return '\n'.join(['### Notes on new tests (they fail nothing)', '````text', *notes[:most], *left, total, '````', ''])
+
+
 def main(base, head):
-    def git(*args, given=None):
-        return subprocess.run(['git', *args], input=given, stdout=subprocess.PIPE, encoding='utf-8', errors='replace', check=True).stdout
+    def git(*args, given=''):
+        out = subprocess.run(['git', '-c', 'core.quotePath=false', *args], input=given.encode(), capture_output=True, check=True).stdout
+        return out.decode('utf-8', 'replace')   # not text=True: that makes a line end of every carriage return
     span = f'{base}...{head}'
     read = lambda path: git('show', f'{head}:{path}')
     change, look = line_notes(git('diff', '-U0', span), read)
     folders = {}   # read once each: the largest holds thousands of files
-    for path in git('diff', '--name-only', '--diff-filter=A', span).split('\n'):
+    for path in git('diff', '-z', '--name-only', '--diff-filter=A', span).split('\0'):
         if not re.search(r'\.test\.m?js$', path): continue
-        folder = os.path.dirname(path) + '/'
+        folder = os.path.dirname(path)
         if folder not in folders:
-            old = [o for o in git('ls-tree', '--name-only', base, folder).split('\n') if o.endswith(('.test.js', '.test.mjs'))]
-            texts = re.split(r'^[0-9a-f]{40} blob \d+\n', git('cat-file', '--batch', given='\n'.join(f'{base}:{o}' for o in old)), flags=re.M)[1:]
-            folders[folder] = {o: set(code_lines(x)) for o, x in zip(old, texts)}
+            rows = [x.split('\t', 1) for x in git('ls-tree', '-z', base, *([folder + '/'] if folder else [])).split('\0') if x]
+            old = [(name, kind.split()[2]) for kind, name in rows if ' blob ' in kind and name.endswith(('.test.js', '.test.mjs'))]
+            texts = re.split(r'^[0-9a-f]{40} blob \d+\n', git('cat-file', '--batch', given='\n'.join(blob for _, blob in old)), flags=re.M)[1:]
+            folders[folder] = {name: set(code_lines(x)) for (name, _), x in zip(old, texts)}
         repeats, note = file_note(path, read(path), folders[folder])
         (change if repeats else look).append(note)
-    for x in look: print('look:', x)
-    for x in change: print('change:', x)
-    files = len(git('diff', '--name-only', span).splitlines())
-    print(f'test-rules: {len(change)} to change, {len(look)} to look at, in {files} changed files')
+    files = git('diff', '-z', '--name-only', span).count('\0')
+    change, look = [plain(f'change: {x}') for x in change], [plain(f'look: {x}') for x in look]
+    total = f'test-rules: {len(change)} to change, {len(look)} to look at, in {files} changed files'
+    print(*look, *change, total, sep='\n')
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f: f.write(summary(change + look, total))
 
 
 if __name__ == '__main__':
     if len(sys.argv) != 3: sys.exit('usage: test-rules.py <base> <head>')
-    main(*sys.argv[1:])
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    try: main(*sys.argv[1:])
+    except Exception as e:
+        said = traceback.format_exc() + (getattr(e, 'stderr', None) or b'').decode('utf-8', 'replace')
+        print(*map(plain, said.split('\n')), sep='\n')
+        sys.exit(1)

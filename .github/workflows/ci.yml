@@ -116,9 +116,7 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
         run: |
-          notes=$(timeout 60 python3 tools/test-rules.py HEAD^1 HEAD 2>&1) || notes="$notes"$'\n'"the script broke off (exit $?): these notes are not complete"
-          echo "$notes"
-          printf '### Notes on new tests (they fail nothing)\n````text\n%s\n````\n' "$notes" >> "$GITHUB_STEP_SUMMARY"
+          timeout 60 python3 tools/test-rules.py HEAD^1 HEAD || echo "notes on new tests: the script broke off (exit $?), they are not complete" | tee -a "$GITHUB_STEP_SUMMARY"
 
   suite:
     needs: [tree]

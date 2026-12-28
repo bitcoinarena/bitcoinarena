@@ -2,6 +2,7 @@
   { "rule": "a fixed wait", "add": "  await sleep(1_500);", "change": "waits a fixed 1_500 ms" },
   { "rule": "a wait in a promise", "add": "  await new Promise((r) => setTimeout(r, 300));", "change": "waits a fixed 300 ms" },
   { "rule": "a short wait", "add": "  await sleep(299);" },
+  { "rule": "a wait with no number", "add": "  await sleep(_);" },
   { "rule": "a wait outside the tests", "file": "packages/a/src/x.js", "add": "  await sleep(1500);" },
   { "rule": "elapsed time", "add": "  assert.ok(Date.now() - t0 < 2000);", "change": "asserts a time" },
   { "rule": "processor time", "add": "  assert.ok(run.cpuMs < 2000);" },
