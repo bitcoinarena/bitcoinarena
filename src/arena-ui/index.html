@@ -11934,8 +11934,16 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         }
         if (got.collected.length) { console.log('[arena] zaps collected: ' + got.collected.length + ', ' + got.totalMsat + ' msat'); if (window.ARENA_READ_BALANCE) window.ARENA_READ_BALANCE(); }
       };
-      setTimeout(() => collect().catch(() => {}), 20000);
-      setInterval(() => collect().catch((e) => console.warn('[arena] zaps: ' + e.message)), 60000);
+      // kanban #7758: one pass at a time - a second one would ask the same rows again; one that hangs holds the next ones for 10 minutes only
+      let passAt = null;
+      const collectPass = async () => {
+        const at = performance.now();
+        if (passAt !== null && at - passAt < 600000) return;
+        passAt = at;
+        try { await collect(); } finally { if (passAt === at) passAt = null; }
+      };
+      setTimeout(() => collectPass().catch(() => {}), 20000);
+      setInterval(() => collectPass().catch((e) => console.warn('[arena] zaps: ' + e.message)), 60000);
     })();
     (function seasonBoard() {
       const box = document.getElementById('arena-season');
