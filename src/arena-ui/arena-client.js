@@ -22094,6 +22094,7 @@ function lockRecordStep(from, to) {
 }
 const lockStateOf = (j) => (j && j.state && j.state !== 'none' && LOCK_RECORD_EDGES[j.state] ? j.state : j && j.committedTo ? 'committed' : 'submitted');
 const readJson = (storage, key) => { try { const raw = storage.getItem(key); return raw ? JSON.parse(raw) : null; } catch { return null; } };
+const lockIntentOf = (storage, { roundId, playerPubkey }) => (storage ? readJson(storage, lockIntentKey(roundId, playerPubkey)) : null);
 function lockRecordOf(storage, { roundId, playerPubkey }) {
   const saved = storage ? readJson(storage, savedLockKey(roundId, playerPubkey)) : null;
   if (saved) return { state: lockStateOf(saved), record: saved, key: savedLockKey(roundId, playerPubkey) };
@@ -22453,6 +22454,10 @@ function markLockCommitted(storage, { roundId, playerPubkey, entryId, outpoint =
     for (const r of rows) if (r.kind === 'stake' && r.round === round && r.player === player && !r.entry) { r.entry = toHex(entryId); changed = true; }
     if (changed) { try { storage.setItem(k, JSON.stringify(rows)); } catch { /* kept as it was */ } }
   }
+}
+
+function seatCommittedLock(storage, said) {
+  return onLockRecord(said, () => markLockCommitted(storage, said)).catch((e) => console.error(`[arena] #7814 the commit is not noted on the stake lock: ${e && e.message}`));
 }
 
 const LOCKS_PER_SEAT = 8;
@@ -33624,8 +33629,8 @@ function entryToSend(storage, who, { entry, lock, press }) {
 }
 
 function lockUnsure(storage, who, round) {
-  const now = lockRecordOf(storage, who), { state, record: r } = now;
-  return isUnsure(now) || (state === 'intent' && !(Number(r.v) >= 4) && !r.failed && !r.txid && namedClaims(round));
+  const r = ['intent', 'refused'].includes(lockRecordOf(storage, who).state) && lockIntentOf(storage, who);
+  return !!r && (isUnsure({ state: 'intent', record: r }) || (!(Number(r.v) >= 4) && !r.failed && !r.txid && namedClaims(round)));
 }
 const isUnsure = ({ state, record: r }) => state === 'intent' && !!(r.submitting && r.untagged) && !r.failed && !r.txid;
 
@@ -42540,7 +42545,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          fetchReserveKey: fetchReserveKey, fetchReservesTotal: fetchReservesTotal, fetchReservesPaymentsOut: fetchReservesPaymentsOut, paymentOutLine: paymentOutLine, fetchProposals: fetchProposals, fetchNetworkId: fetchNetworkId, signedProposal: signedProposal, signedComment: signedComment, signedName: signedName, forumIdentity: forumIdentity, forumNameOf: forumNameOf, giftDonation: giftDonation, signedLeaderboardPayout: signedLeaderboardPayout, splitFromPercents: splitFromPercents, fetchLeaderboards: fetchLeaderboards, heightAtDate: heightAtDate, LB_SCOPE: LB_SCOPE, LB_PERIOD_DAYS: LB_PERIOD_DAYS, LB_TOP_MAX: LB_TOP_MAX, fetchFees: fetchFees, feeChangesFrom: feeChangesFrom, signedFeeProposal: signedFeeProposal, earliestActivation: earliestActivation, roundFeesLine: roundFeesLine, marketFeesLine: marketFeesLine, marketFeeBpsOf: marketFeeBpsOf, FEE_UNITS: FEE_UNITS, FEES: FEES, FEES_TODAY: FEES_TODAY, feeProposalStands: feeProposalStands, zapPlayer: zapPlayer, collectZaps: collectZaps, referralOf: referralOf, referralNameFor: referralNameFor, myOrdersFromEntries: myOrdersFromEntries, mountExchange: mountExchange, exchangeLadder: exchangeLadder, exchangeHistory: exchangeHistory, exchangeVolume: exchangeVolume, giftAmountOf: giftAmountOf, giftRecipientsLine: giftRecipientsLine, GIFT_CHOICES_SAT: GIFT_CHOICES_SAT, postFunding: postFunding, newProposalKey: newProposalKey, keyOfNsec: keyOfNsec, npubOf: npubOf, npubOfKey: npubOfKey, reservesDonation: reservesDonation, reservesDonationForRound: reservesDonationForRound, roundPaysReserves: roundPaysReserves, roundGiftsInFee: roundGiftsInFee,
          playerWallet: playerWallet, openPlayerWallet: openPlayerWallet, recoveryNow: recoveryNow, walletRestoring: walletRestoring, receivingWallet: receivingWallet, healWallet: healWallet, healNote: healNote, restoringWords: restoringWords, FAUCET_GRANTS: FAUCET_GRANTS, askFaucet: askFaucet, faucetEcashRowOnce: faucetEcashRowOnce, forgetPhraseWallets: forgetPhraseWallets, useSeatedGateways: useSeatedGateways, seatedGatewaysOf: seatedGatewaysOf, walletDepositOffer: walletDepositOffer, walletDepositChoices: walletDepositChoices, fundPlayerWallet: fundPlayerWallet, earlyDepositOffer: earlyDepositOffer, joinFundingPlan: joinFundingPlan, notSpendableYet: notSpendableYet, walletSecretFor: walletSecretFor, markSeedRecover: markSeedRecover, tidyStorage: tidyStorage, seedRecovers: seedRecovers,
          withdrawPlayerWallet: withdrawPlayerWallet,
-         onStorageRefused: onStorageRefused, packWallets: packWallets, scanLostDeposits: scanLostDeposits, saveLock: saveLock, savedLock: savedLock, savedLockRaw: savedLockRaw, markLockCommitted: markLockCommitted, reopenUncheckedDone: reopenUncheckedDone, releaseUntakenEntry: releaseUntakenEntry, entryHeldAt: entryHeldAt, ownEntrySeated: ownEntrySeated, joinSaidRoundFull: joinSaidRoundFull, keptLockUse: keptLockUse,
+         onStorageRefused: onStorageRefused, packWallets: packWallets, scanLostDeposits: scanLostDeposits, saveLock: saveLock, savedLock: savedLock, savedLockRaw: savedLockRaw, markLockCommitted: markLockCommitted, seatCommittedLock: seatCommittedLock, reopenUncheckedDone: reopenUncheckedDone, releaseUntakenEntry: releaseUntakenEntry, entryHeldAt: entryHeldAt, ownEntrySeated: ownEntrySeated, joinSaidRoundFull: joinSaidRoundFull, keptLockUse: keptLockUse,
          reconcileKeptLock: reconcileKeptLock, bindLockEntry: bindLockEntry, lockRecordOf: lockRecordOf, collectState: collectState, collectOrder: collectOrder, forfeitCheck: forfeitCheck, settlementAgreement: settlementAgreement, useWalletGate: useWalletGate,
          roundEndMs: roundEndMs,
          ledgerRows: ledgerRows, ledgerReadSavedStakes: ledgerReadSavedStakes, ledgerHistory: ledgerHistory,
