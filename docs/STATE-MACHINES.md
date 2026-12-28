@@ -721,7 +721,7 @@ The press kept with the lock (kanban #7814, `packages/arena-client/src/kept-pres
 | intent, `submitting`, `untagged` | - | makes no stake, tells that nobody can tell yet |
 | no lock | - | locks nothing; only a press does |
 
-`press.key` and `press.salt` leave the record when a seat has committed the lock, when every seat refused the entry, or one hour after the round's end (`dropOldPresses`). When a join has ended, the round's other kept locks are gone on with, each once a page (`otherKeptLocks`). `stakeWords` alone decides whether "nothing was locked" may be said.
+`press.key` and `press.salt` leave the record when a seat has committed the lock, when every seat refused that very entry (`pressRefused`), or one hour after the round's end (`dropOldPresses`); a record kept aside (`arena.lock.orphan`) and the copy the wallet frame gets have no press. An entry whose bytes are kept is never let go of (`releaseUntakenEntry`). When a join has ended, the round's other kept locks are gone on with, each once a page (`otherKeptLocks`). `stakeWords` alone decides whether "nothing was locked" may be said; a record 'refused' only by "not stored" answers, and one kept aside, still count until the refusal is booked.
 
 #### SM-L2 Collect record (kanban #1163 fix)
 `saveCollect` 2519, `markCollectDone` 2650 gated by `collectState` 2634, `tidyStorage` 354. Persisted: `arena.collect.<round>.<seed16>[.oN]` `{done}`, notes `arena.payout.*` / `arena.stakeback.*`, `arena.tabempty.<round>` (index.html 4388).

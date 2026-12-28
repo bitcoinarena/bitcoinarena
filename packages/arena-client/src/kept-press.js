@@ -45,6 +45,11 @@ export function takePress(storage, { roundId, playerPubkey }, press) {
   const { state, record, key } = lockRecordOf(storage, { roundId, playerPubkey });
   if ((state === 'submitted' || state === 'accepted') && !record.entry) putRoomy(storage, key, JSON.stringify({ ...record, press }));
 }
+/** Every seat that was asked refused this entry: the press of the lock it is named on is over, and its key and salt go. Not that of a newer lock (kanban #1584). */
+export function pressRefused(storage, roundIdHex, entry, why) {
+  const id = toHex(entryId(entry));
+  return changeKeptPress(storage, roundIdHex, (p, l) => (l.entry === id ? { ...p, key: null, salt: null, over: 'the seats refused your entry: ' + (why || 'no seat said why') } : p));
+}
 /** The presses whose round is long over, with their keys and salts. */
 export function dropOldPresses(storage, nowMs) {
   for (const id of new Set(storageKeys(storage).map((k) => (/^arena\.lock\.(?:saved|intent)\.([0-9a-f]{64})\./.exec(k) || [])[1]).filter(Boolean)))
@@ -64,14 +69,17 @@ export function pressPast(press, { nowMs, closeMs }) {
  * One named before is the one that goes out, never this one. Throws when the record holds another lock by now, or another tab's entry of another press.
  */
 export function entryToSend(storage, who, { entry, lock, press }) {
+  // the lock this tab holds and the one the entry was made for are one, and bindLockEntry looks that it is the record's
+  const ofLock = (e) => { const a = e.stakeLockOutpoint, b = lock && lock.outpoint; if (a && b && (toHex(a.txid) !== toHex(b.txid) || String(a.outIdx) !== String(b.outIdx))) throw new Error('this entry was made for an earlier stake lock of this round: it is not sent'); return e; };
   return onLockRecord(who, () => {
     const { state, record } = lockRecordOf(storage, who);
     const named = record && (record.entry || record.committedTo), kept = named && record.press && record.press.entry;
     if (named && kept && named !== toHex(entryId(entry))) {
       const first = decodeEntryContract(fromHex(kept));
-      if (toHex(entryId(first)) === named && record.press.choice === press.choice && record.press.key === press.key && record.press.salt === press.salt) return first;
+      if (toHex(entryId(first)) === named && record.press.choice === press.choice && record.press.key === press.key && record.press.salt === press.salt) return ofLock(first);
     }
-    if (state !== 'none' && state !== 'intent') bindLockEntry(storage, { ...who, entryId: entryId(entry), outpoint: lock && lock.outpoint, press: { ...press, sent: undefined, entry: toHex(encodeEntryContract(entry)) } });
+    ofLock(entry);
+    if (state !== 'none' && state !== 'intent') bindLockEntry(storage, { ...who, entryId: entryId(entry), outpoint: entry.stakeLockOutpoint || (lock && lock.outpoint), press: { ...press, sent: undefined, entry: toHex(encodeEntryContract(entry)) } });
     return entry;
   });
 }
@@ -93,10 +101,12 @@ const NOTHING = /(^|[\s.:;,-]*)\bnothing (?:new )?(?:was|is) (?:locked|staked|pa
  */
 export function stakeWords(storage, roundIdHex, said = '', { height = 0 } = {}) {
   const words = String(said || ''); if (words && !words.match(NOTHING)) return words;
-  const all = keptLocks(storage, roundIdHex).filter((l) => l.state !== 'refused'), sure = all.filter((l) => l.state !== 'intent');
+  const all = keptLocks(storage, roundIdHex), sure = all.filter((l) => ['submitted', 'accepted', 'committed'].includes(l.state));
   if (!all.length) return words;
   const open = sure.filter((l) => l.state !== 'committed'), ends = Math.max(...open.map((l) => Number(l.record.fields && l.record.fields.expiration) || 0));
-  const stake = !sure.length
+  const stake = !sure.length && !all.some((l) => l.state === 'intent')
+    ? 'An earlier stake for this round was sent, and the federation did not show it when this page asked. If it went through after all, it comes back to your wallet when its lock expires'
+    : !sure.length
     ? 'This page was closed or reloaded while your stake was being locked, and nobody can tell yet whether it went through. No other stake is made for this round. If it went through, it comes back to your wallet when its lock expires'
     : !open.length ? 'Your stake for this round went in with your entry, and no other one was made now'
     : `A stake of yours for this round is locked already, and no other one was made now. If the round does not take it, it comes back to your wallet by itself, at the latest when its lock expires${Number(height) > 0 ? inAbout(ends - Number(height)) : ''}`;

@@ -33,7 +33,7 @@ import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
 import { roundLocks, playerFor, sharesNeededFor, sourceKey, keptRoundContract, keepRoundContract, seriesTemplateHashed, round404Until, noteRound404, clearRound404, forgetRounds } from './join.js';
 import { seatsOf, seatVoice, hostOf } from './seat-identity.js';
 import { bindsIdentity } from '../../arena-protocol/src/identity-proof.js';   // kanban #3800
-import { encodeRoundContract, decodeRoundContract, roundId, idBodyOf, custodyFieldsAreValid, entryId } from '../../arena-protocol/src/contracts.js';
+import { encodeRoundContract, decodeRoundContract, roundId, idBodyOf, custodyFieldsAreValid, entryId, decodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { seriesRoundCheck } from '../../arena-protocol/src/series.js';
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
 import { takesDeposits } from '../../arena-protocol/src/known-federations.js';
@@ -2855,20 +2855,22 @@ export function lockRecordOf(storage, { roundId, playerPubkey }) {
   return { state: 'none', record: null, key: null };
 }
 /**
- * EVERY LOCK THIS BROWSER KEEPS FOR A ROUND, whatever its order number (kanban #7814): each { player16, state, record }. Not one given back or booked back as refused, and
- * not an intent that failed or was never handed to the lock client. An intent of an older page does not say whether it was handed on, so it counts.
+ * EVERY LOCK THIS BROWSER KEEPS FOR A ROUND, whatever its order number (kanban #7814): each { key, player16, state, record }. Not one given back or booked back as refused, and
+ * not an intent that failed or was never handed to the lock client. An intent of an older page does not say whether it was handed on, so it counts. State 'refused' was read
+ * from a few "not stored" answers, and an 'orphan' was kept aside for a newer lock: the guardians may hold either (#1584).
  */
 export function keptLocks(storage, roundIdHex) {
   const round = String(roundIdHex).toLowerCase(), keys = storageKeys(storage), out = [];
   for (const k of keys) {
-    const m = /^arena\.lock\.(saved|intent)\.([0-9a-f]{64})\.([0-9a-f]{16})$/.exec(k);
+    const m = /^arena\.lock\.(saved|intent|orphan)\.([0-9a-f]{64})\.([0-9a-f]{16})(?=\.|$)/.exec(k);
     if (!m || m[2] !== round) continue;
     const record = readJson(storage, k), intent = m[1] === 'intent';
     if (!record || (intent && (record.failed || (Number(record.v) >= 4 && !record.submitting && !record.txid)))) continue;
     const tx = String((record.outpoint && record.outpoint.txid) || record.txid || '').toLowerCase();
+    if (m[1] === 'orphan' && !tx) continue;   // its wallet said that nothing was handed on
     // given back: noted under the refund key, which is 02 and the player's (noteKeyOf)
     if (keys.some((x) => x.startsWith(`${STAKE_NOTE}${round}.02${m[3].slice(0, 14)}`)) || (tx && keys.some((x) => x.endsWith(`.refused-${tx}`)))) continue;
-    out.push({ player16: m[3], state: intent ? 'intent' : lockStateOf(record), record });
+    out.push({ key: k, player16: m[3], state: m[1] === 'saved' ? lockStateOf(record) : m[1], record });
   }
   return out;
 }
@@ -2881,12 +2883,12 @@ const lockName = ({ roundId, playerPubkey }) => `arena.lock.${toHex(roundId)}.${
 /** The press of a lock's record, written again by `change` (null: taken away, with its key and salt). Answers whether a record had one. */
 export function changeKeptPress(storage, roundIdHex, change) {
   let any = false;
-  for (const { player16, record, state } of keptLocks(storage, roundIdHex)) {
+  for (const { key, player16, record, state } of keptLocks(storage, roundIdHex)) {
     if (!record.press) continue;
-    const press = change(record.press, { player16, state });
+    const press = change(record.press, { player16, state, entry: record.entry || null });
     if (press === record.press) continue;
     any = true;
-    try { storage.setItem(`arena.lock.${state === 'intent' ? 'intent' : 'saved'}.${roundIdHex}.${player16}`, JSON.stringify({ ...record, press })); } catch { /* as it was */ }
+    try { storage.setItem(key, JSON.stringify({ ...record, press })); } catch { /* as it was */ }
   }
   return any;
 }
@@ -2951,8 +2953,10 @@ async function keptLockStake(ask) {
       // asked for the submission tagged with this intent (lockSubmittedFor); found, its transaction is named in the orphan copy; not there,
       // nothing was handed on. A wallet that cannot say (an older lock client, an intent written before the tag) refuses this PLAY by name -
       // never a second stake over a first one nobody can find.
-      if (!r.failed && !r.txid && (r.submitting || !(Number(r.v) >= 4))) {
-        const found = r.untagged ? undefined : await lockSubmittedBy(await playerWallet({ round: ask.round, invite: ask.invite, seed: ask.seed, LockClient: ask.LockClient, storage, onStep: ask.onStep || (() => {}) }), r.submitTag);
+      // an Arena lock's intent says so itself from v4 on; an older one never did (kanban #7814)
+      const untagged = r.untagged || (!(Number(r.v) >= 4) && namedClaims(ask.round));
+      if (!r.failed && !r.txid && (r.submitting || untagged || !(Number(r.v) >= 3))) {
+        const found = untagged ? undefined : await lockSubmittedBy(await playerWallet({ round: ask.round, invite: ask.invite, seed: ask.seed, LockClient: ask.LockClient, storage, onStep: ask.onStep || (() => {}) }), r.submitTag);
         if (found === undefined)
           throw new Error('an earlier stake lock for this round was handed to the guardians from a tab that closed before it answered, and this wallet cannot find it: no second lock is made');
         if (found) {
@@ -2963,7 +2967,7 @@ async function keptLockStake(ask) {
       }
       // a tab closed while its lock client was asked: the transaction it names (if any) may hold the stake - kept aside, never written over
       if (!r.failed) {
-        const o = kept;
+        const o = { ...kept, press: undefined };   // no entry goes out under it any more, so no key or salt lies there (kanban #7814)
         try { putRoomy(storage, `arena.lock.orphan.${tag}.${Number(o.atMs || 0)}`, JSON.stringify(o)); } catch { /* the next intent is refused for room below */ }
         console.warn(`[arena] #1162 an earlier stake lock for this round did not finish (${o.txid ? `transaction ${String(o.txid).slice(0, 16)}… submitted` : 'nothing answered'}): kept as arena.lock.orphan.${tag}.*`);
       }
@@ -2974,7 +2978,7 @@ async function keptLockStake(ask) {
     // PLAY is refused here, before anything is spent.
     if (now.state === 'refused') {
       const r = now.record;
-      putRoomy(storage, `arena.lock.orphan.${tag}.${Number(r.refusedMs || r.stateMs || Date.now())}`, JSON.stringify(r));
+      putRoomy(storage, `arena.lock.orphan.${tag}.${Number(r.refusedMs || r.stateMs || Date.now())}`, JSON.stringify({ ...r, press: undefined }));
       console.warn(`[arena] #1584 an earlier stake lock for this round was read "not stored" (transaction ${String((r.outpoint && r.outpoint.txid) || '').slice(0, 16)}…): kept as arena.lock.orphan.${tag}.*`);
     }
     lockRecordStep(now.state, 'intent');
@@ -3107,8 +3111,8 @@ export function saveLock(storage, { roundId, playerPubkey, stake, lock, federati
   if (federationId && donated > 0n) ledgerAppend(storage, federationId, { kind: 'donation', msat: String(donated), round: toHex(roundId) });
 }
 
-/** The kept lock's record as it is stored (pocket mode: handed to the wallet frame, whose key takes the lock back), or null. */
-export const savedLockRaw = (storage, { roundId, playerPubkey }) => { try { return storage.getItem(savedLockKey(roundId, playerPubkey)); } catch { return null; } };
+/** The kept lock's record as it is stored (pocket mode: handed to the wallet frame, whose key takes the lock back), or null. Without its press, which nothing there needs (kanban #7814). */
+export const savedLockRaw = (storage, { roundId, playerPubkey }) => { const r = readJson(storage, savedLockKey(roundId, playerPubkey)); return r ? JSON.stringify({ ...r, press: undefined }) : null; };
 /** Such a record taken from another page: kept only when it reads and its lock comes back to this very player. Answers whether it is kept. */
 export function takeSavedLock(storage, { roundId, playerPubkey, raw, aside = false }) {
   try {
@@ -3262,6 +3266,7 @@ export function bindLockEntry(storage, { roundId, playerPubkey, entryId: eid, ou
  * seat (a lock stakes the entry that named it first, #1489), and stake and fee backed nothing until expiry. `entries` is entryHeldAt's answer for the
  * kept entry: the lock is let go of only when every seat asked answered and none holds that entry; without it, never. An entry a seat holds keeps the
  * lock, and its stake comes back through the seats' unentered return (POST /refused-lock) after the round's close.
+ * AND NEVER ONE WHOSE BYTES ARE KEPT (kanban #7814): they go out again from any tab, while a post of the tab that named it may still be on its way.
  */
 export function releaseUntakenEntry(storage, { roundId, playerPubkey, locks, entries = null }) {
   const now = lockRecordOf(storage, { roundId, playerPubkey });
@@ -3269,6 +3274,7 @@ export function releaseUntakenEntry(storage, { roundId, playerPubkey, locks, ent
   if (!locks || !(locks.asked > 0) || locks.answered !== locks.asked) return false;
   if (!entries || String(entries.entryId || '').toLowerCase() !== String(now.record.entry).toLowerCase()
     || !(entries.asked > 0) || entries.answered !== entries.asked || entries.heldBy.length) return false;
+  if (now.record.press && toHex(entryId(decodeEntryContract(fromHex(now.record.press.entry)))) === now.record.entry) return false;
   const at = now.record.outpoint ? `${String(now.record.outpoint.txid)}:${String(now.record.outpoint.outIdx)}` : null;
   const named = (locks || []).some((l) => String(l.entryId || '').toLowerCase() === String(now.record.entry).toLowerCase()
     || (at && l.outpoint && `${toHex(l.outpoint.txid)}:${String(l.outpoint.outIdx)}` === at));

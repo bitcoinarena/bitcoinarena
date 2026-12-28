@@ -9,8 +9,8 @@ import { fillEntry, playerFor } from '../src/join.js';
 import { entryId, encodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
-import { bindLockEntry, keptLocks, lockRecordOf, lockStake, markLockCommitted, saveLock } from '../src/page-lock.js';
-import { dropOldPresses, entryToSend, openLocks, pressFromKept, pressPast, pressToKeep, stakeWords, takePress } from '../src/kept-press.js';
+import { bindLockEntry, keptLocks, lockRecordOf, lockStake, markLockCommitted, releaseUntakenEntry, saveLock, savedLockRaw } from '../src/page-lock.js';
+import { dropOldPresses, entryToSend, openLocks, pressFromKept, pressPast, pressRefused, pressToKeep, stakeWords, takePress } from '../src/kept-press.js';
 
 // A PLAYER WHOSE STAKE IS LOCKED OPENS THE ROUND AGAIN (kanban #7814): `disk` is the browser's storage, which outlives the page
 const NOTHING = /nothing (was|is|new was) (locked|staked|paid|taken)/i, bytes = (e) => toHex(encodeEntryContract(e)), kind = (e) => (e.commit ? 'move' : e.limitPrice ? 'order' : 'run');
@@ -200,7 +200,11 @@ test('#7814 that nothing was locked is said only while this browser holds no loc
   assert.equal(says(disk, 'the seats refused the pick: closed'), 'the seats refused the pick: closed');
   assert.match(says(disk, '', 900000), /in about a day$/); assert.match(says(disk, '', 900138), /in about 1 h$/); assert.equal(says(empty, ''), '');
   assert.equal(stakeWords(disk, '08'.repeat(32), 'Nothing was locked'), 'Nothing was locked');
-  const refused = store(); keep(refused, x); { const { key, record } = lockRecordOf(refused, who); refused.setItem(key, JSON.stringify({ ...record, state: 'refused' })); } assert.equal(says(refused, 'Nothing was locked'), 'Nothing was locked');
+  const refused = store(); keep(refused, x); { const { key, record } = lockRecordOf(refused, who); refused.setItem(key, JSON.stringify({ ...record, state: 'refused' })); }
+  // read "not stored" a few times, which is not the guardians' word: a slow one may still be accepted, also once it is kept aside for a newer lock
+  const slow = /An earlier stake for this round was sent.*If it went through after all, it comes back to your wallet when its lock expires/; assert.match(says(refused, 'Nothing was locked'), slow);
+  const aside = store(); { const { key, record } = lockRecordOf(refused, who); aside.setItem(key.replace('.saved.', '.orphan.') + '.17', JSON.stringify(record)); refused.setItem(`arena.ledger.fed.refused-${record.outpoint.txid}`, '[]'); }
+  assert.match(says(aside, 'Nothing was locked'), slow); assert.equal(says(refused, 'Nothing was locked'), 'Nothing was locked', 'refused by the guardians and booked back');
   const back = store(); keep(back, x); back.setItem(`arena.stakeback.${RID}.${toHex(refundKeyOf(who.playerPubkey)).slice(0, 16)}.o3`, '1'); assert.equal(says(back, 'Nothing was locked'), 'Nothing was locked');
   const inIt = store(); keep(inIt, x); markLockCommitted(inIt, { ...who, entryId: F.fill(9) }); assert.equal(says(inIt, 'too late - nothing was paid'), 'too late. Your stake for this round went in with your entry, and no other one was made now');
 });
@@ -210,4 +214,51 @@ test('#7814 why a kept press can no longer go in', () => {
   assert.equal(pressPast(p({}), { nowMs: now, closeMs: 1000 }), null); assert.match(pressPast(p({}), { nowMs: now, closeMs: 999 }), /entry closed/);
   assert.match(pressPast(p({ orderExpiryMs: 1000 }), { nowMs: now, closeMs: 5000 }), /order ended/); assert.equal(pressPast(p({ orderExpiryMs: 1001 }), { nowMs: now, closeMs: 5000 }), null);
   assert.equal(pressPast(p({}, { over: 'refused' }), { nowMs: now, closeMs: 5000 }), 'refused'); assert.equal(pressPast(p({}), { nowMs: now, closeMs: 0 }), null);
+});
+
+test('#7814 an entry of a lock that was refused is not named on the newer one, and its late refusal leaves the newer press alone', async () => {
+  const x = await pressOf('pick'), who = whoOf(x), was = F.lockOf(x.round), now = { ...was, outpoint: { txid: F.fill(0xee), outIdx: 0n } }, late = F.WAYS.pick.late;
+  const old = fillEntry(x.built, { stakeLock: was, ...late }), entry = fillEntry(x.built, { stakeLock: now, ...late }), disk = store(); keep(disk, x);
+  { const { key, record } = lockRecordOf(disk, who); disk.setItem(key, JSON.stringify({ ...record, outpoint: { txid: 'ee'.repeat(32), outIdx: '0' } })); }
+  await assert.rejects(entryToSend(disk, who, { entry: old, lock: now, press: x.press }), /earlier stake lock/); assert.equal(lockRecordOf(disk, who).record.entry, null);
+  await assert.rejects(entryToSend(disk, who, { entry: old, lock: was, press: x.press }), /earlier stake lock/, 'a tab that holds the refused lock still');
+  await entryToSend(disk, who, { entry, lock: now, press: x.press });
+  pressRefused(disk, RID, old, 'the lock is not accepted'); assert.deepEqual([openLocks(disk, RID)[0].press.over, openLocks(disk, RID)[0].press.key], [undefined, x.press.key]);
+  pressRefused(disk, RID, entry, 'closed'); assert.deepEqual([openLocks(disk, RID)[0].press.over, openLocks(disk, RID)[0].press.key], ['the seats refused your entry: closed', null]);
+});
+
+test('#7814 the page: an entry another tab named meanwhile is not let go of while its post may be on its way: its very bytes go out again', async () => {
+  const disk = store(), order = (limitPrice) => ({ chosen: { ...F.WAYS.pick.choice.chosen, limitPrice } }); let first = null; await join('pick', { disk, closed: 'lock', choice: order(60000) });
+  const other = await join('pick', { disk, choice: order(41000), on: { seats: async () => { first = (await join('pick', { disk, address: true, closed: 'post' })).sent; } } });
+  assert.ok(first); assert.deepEqual([other.moved, other.all.map(bytes)], [[], [bytes(first)]]);
+});
+
+test('#7814 the page: an entry that is not sent because its lock was replaced meanwhile is told with what becomes of the stake', async () => {
+  for (const way of ['asked', 'move', 'pick']) {
+    const disk = store(); await join(way, { disk, closed: 'lock' });
+    const got = await join(way, { disk, address: true, pocketKept: async () => { const k = [...Array(disk.length).keys()].map((i) => disk.key(i)).find((x) => x.startsWith('arena.lock.saved.')), r = JSON.parse(disk.getItem(k)); disk.setItem(k, JSON.stringify({ ...r, outpoint: { txid: 'ee'.repeat(32), outIdx: '0' } })); return null; } });
+    assert.equal(got.sent, null, way); assert.match(got.refused, /earlier stake lock.*locked already.*comes back to your wallet by itself/, way);
+  }
+});
+
+test('#7814 the page: a kept lock that cannot be gone on with now is told, and the next one has its turn', async () => {
+  const disk = store(), notices = [], on = {}; let reads = 0;
+  for (const orderIndex of [3, 5, 7]) await join('pick', { disk, closed: 'lock', choice: { chosen: { pick: 1, limitPrice: 50000 + orderIndex, orderIndex } } });
+  on.read = (window) => { on.read = again; window.ARENA_SHOW_NOTICE = (title, words) => notices.push(words); reads += 1; if (reads === 2) throw new Error('the lookup broke off'); }; const again = on.read;
+  const got = await join('pick', { disk, address: true, on });
+  assert.deepEqual([reads, got.all.length], [3, 2]); assert.equal(notices.length, 1); assert.match(notices[0], /locked already.*comes back to your wallet by itself/);
+});
+
+test('#7814 the press lies in the lock\'s own record alone: not in one kept aside, and not in what the wallet frame is handed', async () => {
+  const x = await pressOf('move'), who = whoOf(x), disk = store(); keep(disk, x); assert.ok(lockRecordOf(disk, who).record.press.salt); assert.ok(JSON.parse(savedLockRaw(disk, who)).outpoint); assert.equal(JSON.parse(savedLockRaw(disk, who)).press, undefined);
+  const { key, record } = lockRecordOf(disk, who); disk.setItem(key, JSON.stringify({ ...record, state: 'refused' }));
+  await assert.rejects(lockStake({ ...who, round: x.round, keep: true, storage: disk, stake: { ...F.stake, preimage: F.fill(3), body: F.fill(4) }, press: x.press, seed: F.seed }));
+  const aside = [...Array(disk.length).keys()].map((i) => disk.key(i)).filter((k) => k.startsWith('arena.lock.orphan.')); assert.equal(aside.length, 1);
+  assert.deepEqual([JSON.parse(disk.getItem(aside[0])).outpoint, JSON.parse(disk.getItem(aside[0])).press], [record.outpoint, undefined]);
+});
+
+test('#7814 an intent an older page left: an Arena lock\'s may have been handed on and is not locked over; another lock\'s says so itself', async () => {
+  const x = await pressOf('move'), who = whoOf(x), key = `arena.lock.intent.${RID}.${toHex(x.player.pubkey).slice(0, 16)}`;
+  const ask = (round) => lockStake({ ...who, round, keep: true, storage: store({ [key]: JSON.stringify({ v: 3, state: 'intent', submitTag: 't', txid: null }) }), stake: { ...F.stake, preimage: F.fill(3), body: F.fill(4) }, press: x.press, seed: F.seed });
+  await assert.rejects(ask(x.round), /cannot find it: no second lock is made/); await assert.rejects(ask({ ...x.round, protocolVersion: 39 }), (e) => !/no second lock/.test(e.message));
 });

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import * as F from './entry-before-lock-fixture.mjs';
 import { joinPress, entryChoice, buildChosenEntry } from '../src/entry-before-lock.js';
 import * as K from '../src/kept-press.js';
-import { saveLock, lockRecordOf, savedLock, keptLockUse, markLockCommitted, bindLockEntry, changeKeptPress, keptLocks } from '../src/page-lock.js';
+import { releaseUntakenEntry, saveLock, lockRecordOf, savedLock, keptLockUse, markLockCommitted, bindLockEntry, changeKeptPress, keptLocks } from '../src/page-lock.js';
 import { marketForRound } from '../src/market.js';
 import { handoffEntersInGame, handoffHostedRound } from '../src/handoff.js';
 import { entryFor, fillEntry, playerFor, roundPays, roundLocks } from '../src/join.js';
@@ -55,7 +55,7 @@ export async function join(way, { round = null, claimKey = F.claimKey, kept = nu
   const C = {
     toHex, fromHex, roundCoreHex: () => 'core', roundPays, roundLocks, namedClaims, joinPress, entryChoice, buildChosenEntry: build, fillEntry, entryFor, hiddenMove: H.hiddenMove, moveCommitment: H.moveCommitment,
     joinFromQuery: async (q) => { const n = read ? await read(q) : named; n.nodes = named.nodes; n.federation = 'fed1'; await during('read'); return n; }, inviteNamesFederation: () => true, tabSeed: () => F.seed, seedOrigin: () => 'minted', playerFor, donationNotedState: () => null,
-    ...K, changeKeptPress, keptLocks, bindLockEntry, decodeEntryContract, handoffEntersInGame, ...(disk ? { handoffHostedRound, roundPaysReserves: () => !manifest } : {}),   // a new stake in such a round waits for its donation set, which needs the manifest
+    ...K, changeKeptPress, keptLocks, bindLockEntry, decodeEntryContract, handoffEntersInGame, ...(disk ? { releaseUntakenEntry, findLock: async () => Object.assign([], { asked: 1, answered: 1 }), entryHeldAt: async (x) => ({ entryId: x.entryId, asked: 1, answered: 1, heldBy: [] }), handoffHostedRound, roundPaysReserves: () => !manifest } : {}),   // a new stake in such a round waits for its donation set, which needs the manifest
     savedLock: (_, who) => { if (!disk) return kept; const { state, record } = lockRecordOf(disk, who); return record && state !== 'intent' ? { stake: F.stake, lock: F.lockOf(named.round), committedTo: record.committedTo, entry: record.entry, state } : null; },
     keptLockUse: disk ? keptLockUse : (k) => (k ? { use: 'reuse', kept: k, ...k.as } : { use: 'new' }), joinFundingPlan: () => ({ coveredBy: 'merge', mergeFirst: ['ab'], askEarly: false }),
     checkedCensusFor: () => [], ledgerFederations: () => ['cd'.repeat(32)], federationStatus: async ({ federationIdHex: f }) => (f.startsWith('cd') ? { status: 'DRAINING', successorId: toHex(F.roundOf(w.game).federationId), invite: 'x' } : { status: 'ok' }),

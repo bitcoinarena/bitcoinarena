@@ -5114,7 +5114,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const post = async () => {
         const entry = ARENACLIENT.decodeEntryContract(ARENACLIENT.fromHex(kept.posting)), eid = ARENACLIENT.entryId(entry), got = window.ARENA_KEPT_LOCK(kept.roundIdHex, entry.playerPubkey, kept.nodes);
         if (ARENACLIENT.toHex(eid) !== kept.entryIdHex || !got || got.kept.state === 'refused') throw new Error('this browser no longer holds the lock of that entry');
-        ARENACLIENT.bindLockEntry(vault(), { roundId: entry.roundId, playerPubkey: entry.playerPubkey, entryId: eid });   // throws when the lock is another entry's
+        ARENACLIENT.bindLockEntry(vault(), { roundId: entry.roundId, playerPubkey: entry.playerPubkey, entryId: eid, outpoint: entry.stakeLockOutpoint });   // throws when the lock is another entry's, or the entry another lock's
         const proof = await window.ARENA_ENTRY_PROOF(entry, kept.sessionKeyPkcs8), lock = got.kept.lock;
         let enough; const held = new Promise((go) => { enough = () => go('held'); });
         while (!late()) {
@@ -6126,7 +6126,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     const otherKeptLocks = async (id, search) => {
       if (typeof ARENACLIENT === 'undefined' || !ARENACLIENT.openLocks || !/^[0-9a-f]{64}$/.test(id)) return;
       ARENACLIENT.dropOldPresses(vault(), Date.now());   // the kept keys and salts of rounds long over
-      for (let l; (l = ARENACLIENT.openLocks(vault(), id).find((x) => x.press && !x.press.over && x.press.way !== 'run' && !keptSeen.has(id + x.player16)));) { keptSeen.add(id + l.player16); await joinTheRoundIfOneWasNamed({ search, player16: l.player16 }); }
+      for (let l; (l = ARENACLIENT.openLocks(vault(), id).find((x) => x.press && !x.press.over && x.press.way !== 'run' && !keptSeen.has(id + x.player16)));) { keptSeen.add(id + l.player16);
+        // one that cannot be gone on with now is told, and does not keep the next from its turn
+        try { await joinTheRoundIfOneWasNamed({ search, player16: l.player16 }); } catch (e) { console.error('[arena] #7814 ' + (e && e.message ? e.message : e)); if (window.ARENA_SHOW_NOTICE) window.ARENA_SHOW_NOTICE('Your earlier stake in this round', window.ARENA_STAKE_WORDS(id, '')); } }
     };
     // Is this round's game a run, with no choice in it? Asked for a lock an older page kept, which does not say how it was to go in: false when its game is not known
     const isRunRound = async (named) => {
@@ -6378,6 +6380,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (press.asked) { askTaken(); said({ ok: false, why }); }
         if (!givenUp()) { window.ARENA_ORDER_BUSY_UNTIL = 0; window.ARENA_JOIN_REFUSED = why; }
       };
+      // after the lock: why, and what becomes of the stake (kanban #7814); a free round has none
+      const refuseStaked = (why) => { const stake = window.ARENA_STAKE_WORDS(named.roundIdHex, ''); refuseEntry(stake ? why + '. ' + stake : why); };
       let joinAs = null, built = null;
       try {
         if (back) ({ joinAs, built } = ARENACLIENT.pressFromKept(back, roundWithId));
@@ -6402,7 +6406,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const hostedRun = joinAs.way === 'run' && !!ARENACLIENT.handoffHostedRound && ARENACLIENT.handoffHostedRound(named.round);
       const entryUntilMs = () => (!hostedRun ? Number(named.round.entryCloseMs) : ARENACLIENT.isLateJoinRound(named.round) ? ARENACLIENT.lateJoinLastEntryMs(named.round) - ARENACLIENT.LATE_JOIN_JOIN_MS : Number(named.round.entryCloseMs) + 10000);
       const past = back && ARENACLIENT.pressPast(back, { nowMs: Date.now() + (window.ARENA_SEAT_AHEAD_MS || 0), closeMs: joinAs.way === 'run' && !hostedRun ? 0 : entryUntilMs() });
-      if (past) { refuseEntry(past + '. ' + window.ARENA_STAKE_WORDS(named.roundIdHex, '')); return; }
+      if (past) { refuseStaked(past); return; }
       // WHAT MOVES SATS WAITS FOR THIS: kept once the entry is built, broken off when the join ends without one
       let entryIsBuilt = null;
       const entryBuilt = new Promise((go, no) => { entryIsBuilt = go; atEnd.push(() => no(new Error('the join ended before its entry was made'))); });
@@ -6421,8 +6425,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         chosen: press.chosen && press.chosen.orderLifeMs && window.ARENA_ORDER_EXPIRY_AT ? { ...press.chosen, orderExpiryMs: window.ARENA_ORDER_EXPIRY_AT(press.chosen), orderLifeMs: 0 } : null });
       const nameIt = async (entry) => (stakeLock ? ARENACLIENT.entryToSend(vault(), whoseLock, { entry, lock: stakeLock, press: keptPress(entry) }) : entry);
       // THE SEATS REFUSED IT, EVERY ONE THAT WAS ASKED: that press is over, and no other entry is made for its lock
-      const seatsSaid = (sent) => { const no = (sent && sent.entries) || [];
-        if (stakeLock && no.length && no.every((x) => x.status >= 400 && x.status < 500 && !/publish the handout first|not seated yet/.test(String(x.why)))) ARENACLIENT.changeKeptPress(vault(), named.roundIdHex, (p, l) => (l.player16 === tagOf(player) ? { ...p, key: null, salt: null, over: 'the seats refused your entry: ' + (no.map((x) => x.why).filter(Boolean)[0] || 'no seat said why') } : p));
+      const seatsSaid = (sent, entry) => { const no = (sent && sent.entries) || [];
+        if (stakeLock && no.length && no.every((x) => x.status >= 400 && x.status < 500 && !/publish the handout first|not seated yet/.test(String(x.why)))) ARENACLIENT.pressRefused(vault(), named.roundIdHex, entry, no.map((x) => x.why).filter(Boolean)[0]);
         return sent; };
       // IS IT PLAYED IN ITS WINDOW, ASKED BESIDE THE REST (the backup rule; live 2026-12-23 03:18Z, a stake locked in a backup's round and refused): the round's own seats, now, at the
       // door that judges as the entry door does; the lobby's list is up to 45 s old, and a seat's word in it 30 s more. Known by the time the handout is taken; a stake is never locked on their no. An answer that does not come changes nothing
@@ -7020,6 +7024,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // run is the seats' and the collect runs from the kept record. Nothing went wrong, so nothing red is said: the plain lobby, as a dropped join.
         if (use.use === 'staked') {
           console.log('[arena] join: ' + use.why);
+          if (!beside && !use.kept.committedTo) keptSeen.delete(named.roundIdHex + tagOf(player));   // named by another tab meanwhile (kanban #7814): its kept bytes go out again once this join has ended
           if (thisJoin) Object.assign(thisJoin, { state: 'refused', why: '', stage: '', held: false, cancelled: true });
           // and the round leaves the address, or the next PLAY joins this one again
           window.ARENA_ROUND = undefined; window.ARENA_ENTRY = undefined;
@@ -7126,7 +7131,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // THE ENTRY THE LOCK IS NAMED IN, KEPT BEFORE IT GOES OUT (kanban #1162): another entry with the same lock throws, and is not sent
           // A run played at a node is made again from the wallet, so its bytes are kept too (kanban #7814); one played in this page has its session key in its tab alone
           const namedIn = async (eid, bytes) => {
-            if (!bytes || !hostedRun) { if (ARENACLIENT.bindLockEntry) ARENACLIENT.bindLockEntry(vault(), Object.assign({ entryId: eid, outpoint: stakeLock.outpoint }, whose)); return; }
+            if (!bytes || !hostedRun) { if (ARENACLIENT.bindLockEntry) ARENACLIENT.bindLockEntry(vault(), Object.assign({ entryId: eid, outpoint: (bytes && ARENACLIENT.decodeEntryContract(bytes).stakeLockOutpoint) || stakeLock.outpoint }, whose)); return; }
             const goes = await ARENACLIENT.entryToSend(vault(), whose, { entry: ARENACLIENT.decodeEntryContract(bytes), lock: stakeLock, press: keptPress(ARENACLIENT.decodeEntryContract(bytes)) });
             if (ARENACLIENT.toHex(ARENACLIENT.entryId(goes)) !== ARENACLIENT.toHex(eid)) throw new Error('another tab sent the entry of this stake lock: this one is not sent with it');
           };
@@ -7372,7 +7377,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         try {   // kanban #6149: the same entry again for the same stake and choice
           const askedKept = await pocketKept(named.roundIdHex, player.order || 0, stakeLock, askedChoice);
           entry = await nameIt(askedKept ? askedKept.entry : newEntry());
-        } catch (e) { refuseEntry(e.message); return; }
+        } catch (e) { refuseStaked(e.message); return; }
         // NAMED BEFORE IT GOES OUT (kanban #2035), as every other entry of this page: the admin's report marks it by its key (kanban #3919)
         try { if (window.ARENA_MADE_ENTRY) window.ARENA_MADE_ENTRY(ARENACLIENT.toHex(ARENACLIENT.entryId(entry))); } catch { /* the stake still goes */ }
         let madeRow = null;
@@ -7394,7 +7399,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // kanban #6083: from here on it may stand, whatever is answered - named in the round's record too, so a reload or a second tab knows of it
           if (madeRow) Object.assign(madeRow, { maybe: true, held: false });
           if (commit) { try { const store = window.ARENA_BROWSER_STORE(), rec = ARENACLIENT.handoffRecordOf(store, named.roundIdHex); if (rec && rec.session === askedStake.session) ARENACLIENT.handoffRemember(store, { ...rec, entry: ARENACLIENT.toHex(ARENACLIENT.entryId(entry)) }); } catch { /* the stake still goes */ } }
-          sent = seatsSaid(await ARENACLIENT.submitPick({ entry, stakeLock: lockFor, nodes: named.nodes, proof: signed }));
+          sent = seatsSaid(await ARENACLIENT.submitPick({ entry, stakeLock: lockFor, nodes: named.nodes, proof: signed }), entry);
         } catch (e) { said({ ok: false, why: 'the entry did not go out: ' + (e && e.message ? e.message : e) }); return; }
         // also when no seat holds the lock yet but some took the entry (a slow federation): the locks are handed again in the background meanwhile
         if (stakeLock && !reached && (sent.ok || (sent.entries || []).some((x) => x.status === 201))) {
@@ -7418,7 +7423,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         let { hidden, keyPkcs8: hiddenKeyPkcs8 } = joinAs;   // the key signs this entry's timing
         let hiddenKept = null;   // kanban #6149: the same entry again for the same stake and move, with its salt and session key
         let entry = null;
-        try { hiddenKept = await pocketKept(named.roundIdHex, player.order || 0, stakeLock, joinAs.choice); entry = await nameIt(hiddenKept ? hiddenKept.entry : newEntry()); } catch (e) { refuseEntry(e.message); return; }
+        try { hiddenKept = await pocketKept(named.roundIdHex, player.order || 0, stakeLock, joinAs.choice); entry = await nameIt(hiddenKept ? hiddenKept.entry : newEntry()); } catch (e) { refuseStaked(e.message); return; }
         if (hiddenKept) { hidden = { move: hidden.move, salt: ARENACLIENT.fromHex(hiddenKept.keep.salt) }; hiddenKeyPkcs8 = hiddenKept.keep.key; }
         // HELD WHEN THE SEATS TOOK THE ENTRY: the move is the tab's once all its seats answered 201; the locks are
         // handed to them while the guardians accept, in the background - the join no longer waits on the 7 seats' lock checks
@@ -7476,7 +7481,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             });
           } catch (e) { console.log('[arena] #1263 no name record: ' + String(e && e.message || e).slice(0, 120)); }
         }
-        const sent = seatsSaid(await tookEntries);
+        const sent = seatsSaid(await tookEntries, entry);
         all.then((done) => { if (done && done.lock) console.log('[arena] hidden move ' + named.roundIdHex.slice(0, 16) + ': locks with ' + done.lock.committed + ' of ' + done.lock.needed + ' seats'
           + (done.why ? ' - ' + done.why : '')); }, (e) => console.error('[arena] hidden move ' + named.roundIdHex.slice(0, 16) + ': the locks were not handed: ' + e.message));
         console.log('[arena] hidden move in ' + named.roundIdHex.slice(0, 16) + ': ' + JSON.stringify(sent.entries.map((x) => x.status)));
@@ -7517,7 +7522,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // order lives 60 s, counted here by the device, so on a clock more than a minute slow every order was refused. The tab's own record keeps the device's time
         const orderExpiryMs = BigInt(chosen.orderExpiryMs || 0) + (Number(chosen.orderExpiryMs) > 0 ? BigInt(named.seatsAheadMs || 0) : 0n);
         let entry;
-        try { entry = await nameIt(keptEntry || (pickKept && pickKept.entry) || newEntry({ orderExpiryMs })); } catch (e) { refuseEntry(e.message); return; }
+        try { entry = await nameIt(keptEntry || (pickKept && pickKept.entry) || newEntry({ orderExpiryMs })); } catch (e) { refuseStaked(e.message); return; }
         // SUBMITTED AT ONCE, PLACED AFTER (kanban #601, 2026-10-23: "Deutlich unter 1s ist die Zielmarke", ruling "Sofort eingereicht"): the
         // order is the tab's - shown, cancellable - as soon as its locks are sent to the federation and the first seat took its entry
         // (`submitted`); it is placed once the first seat holds the accepted lock; refused by the federation or every seat, it is taken back
@@ -7587,7 +7592,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           if (window.ARENA_NOTE_ORDER_TIME) window.ARENA_NOTE_ORDER_TIME(named.roundIdHex + ':' + (Number(chosen.orderIndex) || 0), 'submittedMs', submittedAt);
           tookNote('Order submitted in ' + secs(submittedAt) + ' · placing …', false);
         } }); } catch (e) { tookEnd(); throw e; }
-        seatsSaid(sent);
+        seatsSaid(sent, entry);
         console.log('[arena] pick ' + chosen.pick + ' in ' + named.roundIdHex.slice(0, 16) + ': ' + JSON.stringify(sent.entries.map((x) => x.status))
           + (sent.ok ? ' - placed in ' + Math.round(performance.now() - t0) + ' ms' : ''));
         // THE HANDOUT'S WORD, NOW (a market order sent beside it): fewer seats than needed hold the stake - the order is refused
