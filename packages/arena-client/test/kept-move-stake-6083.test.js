@@ -136,12 +136,12 @@ test('#6083 a reload with the entry out, and no seat has answered yet: another g
     for (const i of Object.keys(t.dead)) delete t.dead[i]; t.close(); }   // the seats answer again, so the page's own loop ends and the file with it
 });
 test('#6083 the tap on another game asks before anything of it is entered', () => {
-  const a = PAGE.indexOf('join(id, { holdUntilMs = 0, next = false, link = false, leave = false } = {}) {'), ask = PAGE.indexOf('window.ARENA_MOVE_FIRST({ round: id', a); assert.ok(a > 0 && ask > a);
+  const a = PAGE.indexOf('join(id, { holdUntilMs = 0, next = false, link = false, leave = false'), ask = PAGE.indexOf('window.ARENA_MOVE_FIRST({ round: id', a); assert.ok(a > 0 && ask > a);
   for (const x of ['window.ARENA_HOSTED_LOOK(id, c)', 'window.ARENA_HOSTED_GO(id)', "'&play=1'"]) assert.ok(PAGE.indexOf(x, a) > ask, x); assert.match(PAGE.slice(ask, ask + 400), /leave: true \}\)/);
 });
 // "Go on" was pressed minutes after the tile had looked at the time (found by the critic): the join itself asks for the tile's time again
 test('#6083 gone on with after the wait: a paid round that closes within the tile\'s 45 s is not joined, one with time left and a free one are', () => {
-  const i = PAGE.indexOf('join(id, { holdUntilMs = 0, next = false, link = false, leave = false } = {}) {'), j = PAGE.indexOf('          const back = location.search;\n          window.ARENA_LOBBY_BACK = back;', i); assert.ok(i > 0 && j > i);
+  const i = PAGE.indexOf('join(id, { holdUntilMs = 0, next = false, link = false, leave = false'), j = PAGE.indexOf('          const back = location.search;\n          window.ARENA_LOBBY_BACK = back;', i); assert.ok(i > 0 && j > i);
   for (const [leftMs, stakeSats, joined] of [[60000, 100, true], [44000, 100, false], [10000, 100, false], [10000, 0, true], [2000, 0, false]]) {
     const id = 'dd'.repeat(32), row = { id, joinable: true, free: !stakeSats, entryCloseMs: Date.now() + leftMs, contract: { gameId: 'n' } }, asked = [];
     const window = { ARENA_LOBBY: [{ id, join: '?x', stakeSats, raw: row }], ARENA_LOBBY_ROWS: [row], ARENA_GAMES_FULL: [{ id: 'n', manifest: { gameName: 'nextblock', version: 16, resultType: 1 } }], ARENA_MOVE_FIRST: ({ go }) => { asked.push(go); return 'opened first'; } };

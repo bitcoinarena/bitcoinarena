@@ -153,7 +153,7 @@ test('#5414 a listed round counts until its entry closes, not until it starts, a
   assert.equal(await on('22:29:59', at('22:30:00', 0, 'btc-updown-15m')), true); assert.equal(await on('22:32:00', at('22:30:00', 0, 'btc-updown-15m')), false); assert.equal(await on('22:21:40', at('22:21:00', 45, 'nextblock', { protocolVersion: 41 })), false);
 });
 test('#5414 the lobby with a pocket does not offer a paid round of an older protocol; a free one, and any round without a pocket, as before', () => {
-  const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'), i = page.indexOf('      window.ARENA_ROW_ALLOWED = (r) => {');
+  const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'), i = page.indexOf('window.ARENA_ROW_ALLOWED = (r) => {');
   const w = { ARENA_POCKET: {}, ARENA_DENIED_GAMES: new Set() }; new Function('window', 'ARENACLIENT', page.slice(i, page.indexOf('has(id); };', i) + 11))(w, { toHex, roundPays: (c) => BigInt(c.stakeMsat) > 0n });
   const row = (v, stakeMsat) => ({ contract: { gameId: new Uint8Array(32), protocolVersion: v, stakeMsat } });
   assert.equal(w.ARENA_ROW_ALLOWED(row(41, 100000n)), false); assert.equal(w.ARENA_ROW_ALLOWED(row(42, 100000n)), true); assert.equal(w.ARENA_ROW_ALLOWED(row(40, 0n)), true);

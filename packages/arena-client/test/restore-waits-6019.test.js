@@ -116,7 +116,7 @@ test('#6019 the lobby\'s wait does not end after 3 minutes while the wallet is b
 });
 
 test('#6019 the lobby\'s join refuses a stake or an order before anything of it starts, while the wallet is being restored', () => {
-  const a = PAGE.indexOf('        join(id, { holdUntilMs = 0, next = false, link = false, leave = false } = {}) {'), b = PAGE.indexOf('          // ANOTHER TAB OF THIS BROWSER IS IN A PAID RUN', a);
+  const a = PAGE.indexOf('        join(id, { holdUntilMs = 0, next = false, link = false, leave = false'), b = PAGE.indexOf('          // ANOTHER TAB OF THIS BROWSER IS IN A PAID RUN', a);
   assert.ok(a > 0 && b > a);
   const run = ({ free = false, link = false, restoring = true, pick = null } = {}) => {
     const row = { id: R, join: '?', free, joinable: true, stakeSats: 100, entryCloseMs: Date.now() + 600000, raw: { entryCloseMs: Date.now() + 600000, contract: { federationId: B, gameId: G } } };

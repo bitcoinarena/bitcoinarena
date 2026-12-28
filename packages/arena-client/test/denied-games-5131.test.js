@@ -23,7 +23,7 @@ test('#5131 the page names the versions it leaves out in one constant', () => {
 
 test('#5131 every games read and the rounds listed leave them out', () => {
   const calls = PAGE.match(/ARENACLIENT\.fetchGames\(\{[^}]*\}\)/g) || [];
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);   // the third: a round's own address asks its seats (#7779)
   for (const c of calls) assert.ok(PAGE.includes('window.ARENA_KEEP_GAMES(' + c + ')') || PAGE.includes('await window.ARENA_KEEP_GAMES(' + c + ')') , c);
   assert.match(PAGE, /window\.ARENA_LOBBY_ROWS = \[\.\.\.mine, \.\.\.theirs\]\.filter\(\(r\) => !window\.ARENA_ROW_ALLOWED \|\| window\.ARENA_ROW_ALLOWED\(r\)\);/);
   const from = PAGE.indexOf('window.ARENA_DENIED_GAMES = ');

@@ -131,7 +131,8 @@ test('whatever fails here, the join goes on: nothing is thrown', async () => {
   const p = page({ committee: async () => { throw new Error('no committee'); } }); p.box.scriptsAtTap(R); p.window.ARENA_LOBBY_ROWS = [{ id: R, contract: {} }]; p.box.ARENACLIENT.toHex = () => { throw new Error('x'); }; p.box.scriptsAtTap(R); p.box.scriptsAtTap('none'); await settle(); assert.deepEqual(p.taps, []);
 });
 test('both ways into a hosted round start the scripts before the join', () => {
-  assert.equal(PAGE.split('if (window.ARENA_SCRIPTS_AT_TAP) window.ARENA_SCRIPTS_AT_TAP(fit.id); window.ARENA_LOBBY_ACT.join(fit.id)').length - 1, 2); assert.equal(PAGE.split('window.ARENA_LOBBY_ACT.join(fit.id)').length - 1, 2);
+  const joins = PAGE.match(/window\.ARENA_LOBBY_ACT\.join\(fit\.id[,)]/g) || [], led = PAGE.match(/if \(window\.ARENA_SCRIPTS_AT_TAP\) window\.ARENA_SCRIPTS_AT_TAP\(fit\.id\); window\.ARENA_LOBBY_ACT\.join\(fit\.id[,)]/g) || [];
+  assert.equal(joins.length, 2); assert.equal(led.length, 2, 'the scripts first, whatever the join is told');
 });
 test('the page names the next round\'s node only once its committee is drawn, soonest rounds first, and touches nothing of the round', async () => {
   let drawn = 0; const p = page({ committee: async () => { drawn++; return [{ node: 'n' }]; } }), r = p.window.ARENA_LOBBY_ROWS[0], g = { id: G }, R2 = { id: 'dd'.repeat(32), contract: r.contract };
