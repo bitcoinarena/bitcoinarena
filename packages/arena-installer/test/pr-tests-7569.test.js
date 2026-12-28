@@ -4,11 +4,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ALWAYS } from '../../../tools/affected-files.mjs';
+import { ALWAYS, choose, sideFrom, wordsOf } from '../../../tools/affected-files.mjs';
 import { decide, main, nodeFiles, suiteCommand } from '../../../tools/pr-tests.mjs';
 import { PERF_GUARDS, shardFiles } from '../../arena-node/test/perf-guards.mjs';
 
@@ -93,4 +93,14 @@ test('ci.yml: the switch is one line, and a job left without files starts no tes
     assert.doesNotMatch(execFileSync('bash', ['-ec', run], { encoding: 'utf8' }), /STARTED/, what);
     assert.match(execFileSync('bash', ['-ec', run.replace('files=', 'files=test/a.test.js')], { encoding: 'utf8' }), /STARTED/, what);
   }
+});
+
+// kanban #7799: the way from the page to the check is read from the files here, so a check that no longer names its page is red, and not a job that never runs
+test('the browser check runs for a change of the page, the client or the check itself, and not for another', async () => {
+  const under = (dir) => readdirSync(repo + dir).filter((f) => /\.m?js$/.test(f)).map((f) => `${dir}/${f}`), at = 'packages/arena-node/tools/browser-check', own = 'packages/arena-node/test/browser-check-7799.test.js';
+  const read = [own, ...under(at), 'tools/build-arena-page.mjs', 'src/arena-ui/index.html', ...under('packages/arena-client/src')], other = 'packages/arena-installer/src/service.js';
+  const side = sideFrom([...read, ...ALWAYS, other, 'packages/arena-installer/test/service.test.js'], new Map([...read.map((p) => [p, wordsOf(p, readFileSync(repo + p, 'utf8'))]), ['packages/arena-installer/test/service.test.js', wordsOf('packages/arena-installer/test/service.test.js', "import '../src/service.js';")]]));
+  const browser = (path) => said(['browser'], PR, async () => { const got = choose([path], [side]); assert.equal(got.all, null, `${path}: ${got.all}`); return got; });
+  for (const path of ['src/arena-ui/index.html', 'packages/arena-client/src/page-lock.js', `${at}/check.mjs`]) assert.equal(await browser(path), 'true', path);
+  assert.equal(await browser(other), 'false');
 });
