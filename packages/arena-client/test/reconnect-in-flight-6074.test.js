@@ -28,6 +28,9 @@ import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donat
 import { assumeStakeSeen } from '../../arena-node/test/assignment.js';
 import { COUNTER, CONFIGS, COUNTER_GAME } from '../../arena-node/test/cores/counter.js';
 import { LONG, LONG_GAME, START } from './marks-rig-6074.js';
+import { fastClock } from './fast-clock.js';
+
+fastClock({ stepMs: 25 });
 
 const { Client } = process.env.NB_CLIENT ? createRequire(import.meta.url)(process.env.NB_CLIENT) : await import('../src/client.js');
 const W = {}; new Function('window', 'globalThis', 'self', 'document', readFileSync(new URL('./fixtures/nextblock-shell-v16.js', import.meta.url), 'utf8'))(W, W, W, undefined);
