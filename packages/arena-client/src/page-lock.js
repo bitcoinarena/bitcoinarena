@@ -776,7 +776,7 @@ const silentSince = (r) => Math.max(r.atMs, clock.wokeMs);
 // both write the store, and a late row of one could bring back notes the other's wallet has spent
 const storeReads = new WeakMap();
 const storeRead = (storage, key) => (storage && storeReads.get(storage) ? storeReads.get(storage).get(key) : undefined);
-function holdStore(storage, key, read, progress = { turn: Promise.resolve(), atMs: Date.now() }) {
+function holdStore(storage, key, read, progress) {
   if (!storage) return;
   const m = storeReads.get(storage) || storeReads.set(storage, new Map()).get(storage), r = { progress }, done = () => { if (m.get(key) === r) m.delete(key); };
   r.ended = read.then(done, done); m.set(key, r);
@@ -1180,12 +1180,15 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
     const p = readEnded(began, at, modules.size === 1).catch(() => { /* no room, or no relay: the next read is as long as this one */ }).finally(() => { if (pointEnds.get(row) === p) pointEnds.delete(row); });
     began = null; pointEnds.set(row, p);
   };
+  const moves = (p, c) => { if (c.done > p.done || !p.total) p.atMs = Date.now(); Object.assign(p, c); };
+  // A READ BEGUN BY A CLIENT ALREADY OPEN (kanban #7016) has a progress of its own, counted from nothing again: an open that waits for it is refused only once this read stands still
+  const ownProgress = () => ({ turn: Promise.resolve(), done: 0, total: 0, atMs: Date.now() });
+  const movedBy = (st, p) => ({ ...st, put(k, v) { st.put(k, v); const c = recoveryCheckpoint(k, v); if (c) moves(p, c); } });
   const watched = (st) => (heavy || again ? { ...st, put(k, v) {
     st.put(k, v);
     const c = recoveryCheckpoint(k, v);
     if (!c) return;
-    if (c.done > progress.done || !progress.total) progress.atMs = Date.now();
-    Object.assign(progress, c);
+    moves(progress, c);
     const pct = percentOf(progress);
     if (pct !== null && pct >= saidAt + 5) { saidAt = pct; onStep(`the player wallet is being recovered from the federation: ${pct} % read`); }
   } } : st);
@@ -1217,8 +1220,8 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
     for (let r; (r = storeRead(storage, key));) await r.ended;   // another client's read of this store: never beside it
     const st = storage ? walletStoreFor(storage, round.federationId, secret) : unkeptLockStore();
     const due = owed(); if (due) clear(st);
-    const reading = joinOnce(st, due ? LockClient.recover : LockClient.join);
-    if (due || (storage && storage.getItem(recoveringKey) === '1')) holdStore(storage, key, reading);
+    const mine = ownProgress(), reading = joinOnce(movedBy(st, mine), due ? LockClient.recover : LockClient.join);
+    if (due || (storage && storage.getItem(recoveringKey) === '1')) holdStore(storage, key, reading, mine);
     const c = await reading;
     noLongerOwed();   // an open waits for a recovery still under way: nothing is owed any more
     noteClientFederation(c, toHex(round.federationId));   // the tweak feed already running goes on through the wallet to this client
@@ -1263,7 +1266,7 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
     } catch (e) { if (had === null) storage.removeItem(recoveringKey); storage.removeItem(healing); throw e; }
     if (heal && heal.begun) heal.begun();
     for (const [k] of rows) st.remove(k);
-    storage.removeItem(elsewhereKey); planned = start; const reading = joinOnce(st, LockClient.recover).finally(() => { planned = null; }); holdStore(storage, key, reading); const c = await reading;
+    storage.removeItem(elsewhereKey); planned = start; const mine = ownProgress(), reading = joinOnce(movedBy(st, mine), LockClient.recover).finally(() => { planned = null; }); holdStore(storage, key, reading, mine); const c = await reading;
     noLongerOwed();
     noteClientFederation(c, toHex(round.federationId));
     return { client: c, store: st };
