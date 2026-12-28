@@ -5,12 +5,18 @@
 // one gets its failing row at once (kanban #2971) and is reported, a manual product with a newer version is a reminder, nothing is written twice for the same result.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { deflateRawSync } from 'node:zlib';
+import { crc32, deflateRawSync } from 'node:zlib';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { WebSocketServer } from 'ws';
 import { generateSecretKey, getPublicKey, finalizeEvent } from 'nostr-tools/pure';
 import * as nip44 from 'nostr-tools/nip44';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { checkSigner, checkNwc, resultRow } from '../tools/compat-check.mjs';
+import { checkAmber } from '../tools/compat-amber.mjs';
+import { checkExtension } from '../tools/compat-extension.mjs';
+import { publishIssues } from '../tools/compat-publish.mjs';
 import { run, plan, worthWriting, manifestFromCrx, reportMarkdown, secretsFrom, latestVersion } from '../tools/compat-run.mjs';
 
 // --- a relay: EVENT, REQ (ids, kinds, authors, #e, #p), CLOSE ---
@@ -119,8 +125,8 @@ function crx(files) {
   for (const [name, text] of Object.entries(files)) {
     const raw = Buffer.from(text), data = deflateRawSync(raw), n = Buffer.from(name);
     const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(8, 6); lh.writeUInt16LE(8, 8); lh.writeUInt16LE(n.length, 26);
-    const dd = Buffer.alloc(16); dd.writeUInt32LE(0x08074b50, 0); dd.writeUInt32LE(data.length, 8); dd.writeUInt32LE(raw.length, 12);
-    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(8, 8); ch.writeUInt16LE(8, 10); ch.writeUInt32LE(data.length, 20); ch.writeUInt32LE(raw.length, 24); ch.writeUInt16LE(n.length, 28); ch.writeUInt32LE(off, 42);
+    const dd = Buffer.alloc(16); dd.writeUInt32LE(0x08074b50, 0); dd.writeUInt32LE(crc32(raw), 4); dd.writeUInt32LE(data.length, 8); dd.writeUInt32LE(raw.length, 12);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt32LE(crc32(raw), 16); ch.writeUInt16LE(8, 8); ch.writeUInt16LE(8, 10); ch.writeUInt32LE(data.length, 20); ch.writeUInt32LE(raw.length, 24); ch.writeUInt16LE(n.length, 28); ch.writeUInt32LE(off, 42);
     locals.push(lh, n, data, dd); central.push(ch, n);
     off += 30 + n.length + data.length + 16;
   }
@@ -226,13 +232,101 @@ test('remote versions describe the paired installation, not the newest downloada
 
 test('a failed return payment or missing receiving wallet is reported, and secrets in errors are removed', async () => {
   const opts = { products: [{ name: 'W', kind: 'NWC wallet', check: 'nwc', secret: 'COMPAT_W' }], results: [], secrets: { COMPAT_W: 'private-pairing' }, pay: true,
-    versionOf: async () => null, checkers: { nwc: async (link, { kept }) => { kept.invoice = 'invoice'; return { pay_invoice: 'ok' }; } } };
+    versionOf: async () => null, checkers: { nwc: async (link, { kept, asked }) => { asked(); kept.invoice = 'invoice'; return { pay_invoice: 'ok' }; } } };
   const missing = await run(opts);
-  assert.match(missing.report.failed[0].failing.run, /COMPAT_PAY_WALLET/);
-  const refund = await run({ ...opts, payWallet: async () => ({ invoice: 'ours', payBack: async () => { throw 'failed private-pairing'; } }) });
-  assert.deepEqual(refund.results.map((r) => [r.name, r.result, r.checks.pay_back]), [['W', 'problems', 'failed [redacted]']], 'the failing row is written (#2971), without the secret');
-  assert.ok(!JSON.stringify(refund.results).includes('private-pairing'));
-  assert.equal(refund.report.failed[0].failing.pay_back, 'failed [redacted]');
+  assert.deepEqual([missing.results, missing.report.failed], [[], []]);
+  assert.match(missing.report.ours[0].why, /COMPAT_PAY_WALLET/);
+});
+
+test('our return payment that fails says nothing about the wallet that had answered; its own failures still count', async () => {
+  const old = resultRow({ name: 'W', version: 'hosted', kind: 'NWC wallet', checks: { pay_invoice: 'ok' }, date: '2026-01-01' });
+  const night = (checks) => run({ products: [{ name: 'W', kind: 'NWC wallet', check: 'nwc', secret: 'COMPAT_W', version: 'hosted' }], results: [old],
+    secrets: { COMPAT_W: 'private-pairing' }, pay: true, versionOf: async () => null,
+    checkers: { nwc: async (link, { kept, asked }) => { asked(); kept.invoice = 'invoice'; return checks; } },
+    payWallet: async () => ({ invoice: 'ours', payBack: async () => { throw 'failed private-pairing'; } }) });
+  const ours = await night({ pay_invoice: 'ok' });
+  assert.deepEqual([ours.results, ours.report.failed, ours.report.works], [[old], [], []]);
+  assert.equal(ours.report.ours[0].why, 'pay_back: failed [redacted]');
+  const theirs = await night({ pay_invoice: 'ok', get_balance: 'odd answer' });
+  assert.deepEqual(theirs.results[0].checks, { pay_invoice: 'ok', get_balance: 'odd answer' });
+  assert.deepEqual(theirs.report.failed[0].failing, { get_balance: 'odd answer' });
+});
+
+// --- the real extension check over a stand-in browser: the page's steps are given, nothing else is faked (kanban #7827) ---
+const PACKAGE = join(mkdtempSync(join(tmpdir(), 'compat-package-')), 'extension.crx');
+writeFileSync(PACKAGE, crx({ 'manifest.json': '{"version":"2"}' }));
+
+function stubBrowser({ noButton = null, noModule = null, afterClick = null, noClose = false }) {
+  let waits = 0;
+  const page = {
+    goto: async () => {},
+    getByRole: (role, { name }) => ({ click: async () => { if (noButton && name.test('Browser extension')) throw new Error(noButton); } }),
+    // first the wait for our module, then the waits for the login itself
+    waitForFunction: async () => { const why = waits++ ? afterClick : noModule; if (why) throw new Error(why); },
+  };
+  const context = { setDefaultTimeout() {}, serviceWorkers: () => [{ evaluate: async () => {} }], newPage: async () => page, close: async () => { if (noClose) throw new Error('context would not close'); } };
+  return { launchPersistentContext: async () => context };
+}
+
+async function extensionNight(steps, relay = RELAY) {
+  const old = resultRow({ name: 'nos2x', version: '1', kind: 'Browser extension', checks: { login: 'ok' }, date: '2026-01-01' });
+  const out = await run({ products: [{ name: 'nos2x', kind: 'Browser extension', check: 'extension', adapter: 'nos2x' }], results: [old], versionOf: async () => '2',
+    checkers: { extension: (p, o) => checkExtension(p, { ...o, relay, packageFile: PACKAGE, browser: stubBrowser(steps) }) } });
+  const issues = [];
+  await publishIssues(out.report, { list: async () => [], create: async (i) => issues.push(i), update: async (n, body) => issues.push(body) });
+  return { ...out, old, issues };
+}
+
+test('our page without the login button: the row stays, no issue, the report names our step', async () => {
+  const night = await extensionNight({ noButton: 'locator.click: Timeout 90000ms exceeded' });
+  assert.deepEqual([night.results, night.issues, night.report.failed], [[night.old], [], []]);
+  assert.equal(night.report.ours[0].why, 'browser: open login: locator.click: Timeout 90000ms exceeded');
+  assert.match(reportMarkdown(night.report), /### Our side failed \(row unchanged\)[^]*open login/);
+});
+
+test('our page whose own module does not load after the button never asked the extension', async () => {
+  const night = await extensionNight({ noModule: 'the Nostr login did not load' });
+  assert.deepEqual([night.results, night.issues], [[night.old], []]);
+  assert.equal(night.report.ours[0].why, 'browser: open login: the Nostr login did not load');
+});
+
+test('a browser that does not close leaves what was measured', async () => {
+  const night = await extensionNight({ afterClick: 'no answer', noClose: true });
+  assert.equal(night.results[0].checks.browser, 'read wallet seed: no answer');
+});
+
+test('an extension that does not answer after the login button is "problems" with an issue', async () => {
+  const night = await extensionNight({ afterClick: 'page.waitForFunction: Timeout 90000ms exceeded' });
+  assert.equal(night.results[0].result, 'problems');
+  assert.deepEqual([night.report.failed.map((f) => f.name), night.report.ours, night.issues.length], [['nos2x'], [], 1]);
+});
+
+test('a login that needs our relay while it takes no connection is our failure', async () => {
+  for (const steps of [{ afterClick: 'page.waitForFunction: Timeout 90000ms exceeded' }, {}]) { // at the login, and at the read-back
+    const night = await extensionNight(steps, 'ws://127.0.0.1:1');
+    assert.deepEqual([night.results, night.issues, night.report.ours.length], [[night.old], [], 1]);
+  }
+});
+
+test('an Android app that cannot be erased is our failure, not the signer\'s', async () => {
+  const adb = join(mkdtempSync(join(tmpdir(), 'compat-adb-')), 'adb');
+  writeFileSync(adb, '#!/bin/sh\n[ "$3" != emu ] || echo arena-compat-amber\n', { mode: 0o755 });
+  const out = await checkAmber({ serial: 'emulator-5554', adb });
+  assert.deepEqual([Object.keys(out.checks), out.ours], [['emulator', 'cleanup'], ['cleanup']]);
+});
+
+test('signers and wallets: a failure before the first call is ours, a refusal of a call is theirs', async () => {
+  const night = (check, checkers, secret) => run({ products: [{ name: 'P', kind: 'Remote signer', check, secret: 'COMPAT_P' }], results: [],
+    secrets: { COMPAT_P: secret }, versionOf: async () => '1', checkers });
+  const signer = { signer: (l, o) => checkSigner(l, { ...o, ms: 8000 }) };
+  const nwc = { nwc: (l, o) => checkNwc(l, { ...o, ms: 8000 }) };
+  for (const out of [
+    await night('signer', signer, 'not a pairing'),
+    await night('nwc', nwc, 'not a pairing'),
+    await night('android', { amber: (p, o) => checkAmber({ ...o, serial: 'physical-device' }) }, 'unused'),
+  ]) assert.deepEqual([out.results, out.report.failed, out.report.ours.length], [[], [], 1]);
+  const refused = await night('signer', signer, fakeBunker({ refuse: ['sign_event'] }));
+  assert.deepEqual([refused.results[0].result, refused.report.ours], ['problems', []]);
 });
 
 test('Amber requires an explicitly selected local adapter and records installed version', async () => {
