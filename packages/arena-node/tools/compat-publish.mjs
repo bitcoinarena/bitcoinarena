@@ -18,7 +18,7 @@ export async function publishIssues(report, { list, create, update }) {
       const existing = issues.find((i) => i.body?.includes(marker));
       const body = `${marker}\n${fingerprint}\n\n${type === 'failure'
         ? 'Compatibility check failed. The previous public result is retained. Triage here first: fix our bugs under a kanban ticket; report suspected product bugs to the team before filing anything upstream.'
-        : 'A new release needs a manual compatibility check.'}\n\n${reportMarkdown({ ...report, works: [], skipped: [], failed: type === 'failure' ? [row] : [], reminders: type === 'reminder' ? [row] : [] })}`;
+        : 'A new release needs a manual compatibility check.'}\n\n${reportMarkdown({ ...report, works: [], ours: [], skipped: [], failed: type === 'failure' ? [row] : [], reminders: type === 'reminder' ? [row] : [] })}`;
       if (!existing) await create({ title: `Compatibility ${type}: ${row.name}`, body });
       else if (!existing.body.includes(fingerprint)) {
         // Keep the issue body as the latest snapshot.
