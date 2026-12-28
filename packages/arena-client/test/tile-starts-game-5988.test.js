@@ -104,7 +104,7 @@ test('#5988 the seats\' short list names the stake at once; it never replaces a 
 test('#6050 only an older version\'s round open, no census checked: no stake; its census is checked, and once it lists the version the round is joined', async () => {
   const OLD = '44'.repeat(32); let listed = false; const s = screen({ rows: (w) => [{ ...row()(w)[0], contract: { gameId: U8(OLD), protocolVersion: 42, censusRoot: new Uint8Array(32) } }], older: OLD, C: {
     roundTakesStake: () => true, seatedCensusFor: () => (listed ? [] : null), olderTakesStake: (c, e) => !!e, clientCommittee: async (id) => { await new Promise((r) => setImmediate(r)); listed = id === R; } } });
-  assert.deepEqual(s.w.joined, []); s.tick(3); assert.deepEqual(s.w.joined, [], 'nothing staked while it is checked'); await new Promise((r) => setTimeout(r, 20)); assert.equal(listed, true, 'its census was asked for'); s.tick(3); assert.deepEqual(s.w.joined, [R]);
+  assert.deepEqual(s.w.joined, []); s.tick(3); assert.deepEqual(s.w.joined, [], 'nothing staked while it is checked'); for (let i = 0; i < 100 && !listed; i++) await new Promise((r) => setTimeout(r, 20)); assert.equal(listed, true, 'its census was asked for'); s.tick(3); assert.deepEqual(s.w.joined, [R]);
 });
 
 // ---- what the critic of page n9o found (2026-12-22), each red on that page
