@@ -4,7 +4,7 @@
 // run alone at the head and at the merge base. No test of one log is matched to a test of another: the merge base's CI run is shown as
 // its jobs' own failures. It compares no text. It fails the run for a red the PR brings or one it could not judge: a test red in the
 // run and green alone at the head, and a job that failed, was cancelled or timed out and named no test, included.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -13,6 +13,15 @@ import { join } from 'node:path';
 import { baseHistory, build, check, failuresOfRun, jobOf, main, newReds, planFor, report, runAlone, SUMMARY_BYTES, testsOf } from '../../../tools/new-reds.mjs';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..');
+/** dir as a git checkout with one commit. */
+function gitTree(dir) {
+  execFileSync('git', ['init', '-q', dir]);
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'base'], { cwd: dir });
+  return dir;
+}
+// the merge base of the cases that name none: not ROOT, a copied tree has no .git and then no commit to compare with (kanban #7792)
+const BASE = gitTree(mkdtempSync(join(tmpdir(), 'new-reds-merge-base-')));
+after(() => rmSync(BASE, { recursive: true }));
 const T = '2026-12-17T21:49:07.0634211Z ';
 const FORBIDDEN = /no new red|\bsame\b|\bknown\b|base red|passed there|failed there too, \d/i;
 
@@ -392,7 +401,7 @@ test('a build that fails or runs past its time is named; the time left is taken 
   } finally { rmSync(dir, { recursive: true }); }
 });
 
-/** A test file of this package that main() runs alone at the head (and at the base when --base-dir is ROOT), removed afterwards. */
+/** A test file of this package that main() runs alone at the head, removed afterwards. */
 function fixture(body) {
   const rel = `test/.new-reds-${process.pid}/red.mjs`, abs = join(ROOT, 'packages', 'arena-installer', rel);
   mkdirSync(join(abs, '..'), { recursive: true });
@@ -413,7 +422,7 @@ async function cli(api, args = [], env = {}) {
   Object.assign(process.env, { GH_TOKEN: 't', GITHUB_STEP_SUMMARY: summaryFile, ARENA_TEST_APPS: '0', ...env });
   let code;
   try {
-    code = await main([...args, '--run', '1', '--base', 'main', '--repo', 'o/r', '--base-dir', ROOT]);
+    code = await main([...args, '--run', '1', '--base', 'main', '--repo', 'o/r', '--base-dir', BASE]);
   } finally {
     globalThis.fetch = saved.fetch; console.log = saved.log;
     for (const k of Object.keys(process.env)) if (!(k in saved.env)) delete process.env[k];
@@ -428,9 +437,7 @@ const verdict = ({ fresh = 0, onlyHead = 0, late = 0, noHead = 0, green = 0, sil
 /** A merge base checkout of its own, in the temporary folder: a commit, the test wrapper, and the file rel of this package with body (none
  * when body is null). */
 function baseTree(rel, body) {
-  const dir = mkdtempSync(join(tmpdir(), 'new-reds-base-')), pkg = join(dir, 'packages', 'arena-installer');
-  execFileSync('git', ['init', '-q', dir]);
-  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'base'], { cwd: dir });
+  const dir = gitTree(mkdtempSync(join(tmpdir(), 'new-reds-base-'))), pkg = join(dir, 'packages', 'arena-installer');
   mkdirSync(join(pkg, rel, '..'), { recursive: true });
   mkdirSync(join(dir, 'tools'));
   for (const f of ['test-tmp.mjs', 'test-keep-alive.mjs']) writeFileSync(join(dir, 'tools', f), readFileSync(join(ROOT, 'tools', f)));
@@ -521,7 +528,7 @@ const headRun = (log, more = {}) => ({
 test('the CLI exits 0 for a test red at both, reads the base logs of the jobs that did not pass at the head, runs a failing file alone at both sides and counts the runs that started', { skip: NO_SETSID }, async () => {
   const f = fixture(red(404));
   try {
-    const { code, fetched, summary } = await cli(headRun(nodeOut({ [f.rel]: red(404) })));
+    const { code, fetched, summary } = await cli(headRun(nodeOut({ [f.rel]: red(404) })), ['--base-dir', baseTree(f.rel, red(404))]);
     assert.equal(code, 0);
     assert.deepEqual(fetched.filter((p) => p.endsWith('/logs')).sort(), ['actions/jobs/12/logs', 'actions/jobs/22/logs']);
     assert.ok(!fetched.some((p) => p.startsWith('git/commits/')), 'the push run ran the failed job: no other run is looked for');
@@ -545,7 +552,7 @@ test('of a failed node shard every shard that failed at the merge base is read: 
 });
 
 test('a merge base whose push run stood on a pull request run of its tree shows that run\'s jobs', { skip: NO_SETSID }, async () => {
-  const mergeBase = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+  const mergeBase = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: BASE, encoding: 'utf8' }).trim();
   const { code, fetched, summary } = await cli(headRun(nodeOut({ 'test/x.test.mjs': red(404) }), {
     'actions/runs/2/jobs?per_page=100': { jobs: [apiJob(21, 'tree', 'success'), apiJob(22, 'suite', 'skipped'), apiJob(23, 'node', 'skipped')] },
     [`git/commits/${mergeBase}`]: { tree: { sha: 'T' }, parents: [{ sha: 'B' }, { sha: 'H' }] },
@@ -616,7 +623,7 @@ globalThis.fetch = async (url) => {
 };
 `);
     const { NODE_TEST_CONTEXT: _, ...env } = process.env;
-    const child = spawn(process.execPath, ['--import', join(dir, 'mock.mjs'), join(ROOT, 'tools', 'new-reds.mjs'), '--run', '1', '--base', 'main', '--repo', 'o/r', '--base-dir', ROOT],
+    const child = spawn(process.execPath, ['--import', join(dir, 'mock.mjs'), join(ROOT, 'tools', 'new-reds.mjs'), '--run', '1', '--base', 'main', '--repo', 'o/r', '--base-dir', BASE],
       { env: { ...env, GH_TOKEN: 't', GITHUB_STEP_SUMMARY: join(dir, 'summary.md') }, stdio: ['ignore', 'pipe', 'pipe'] });
     const out = [], err = [];
     child.stdout.on('data', (c) => out.push(c));
