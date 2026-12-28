@@ -32,7 +32,8 @@ test('POST /name from fresh keys: no per-address limit, and each save scans ever
     for (let i = 0; i < 300; i++) if ((await name(keypair(), `bulk${i}`)) === 200) ok++;
     // the time one save holds the service, measured at the service itself (sign-in and HTTP cost are the same in both measurements)
     const keys = Array.from({ length: 40 }, () => keypair());
-    const timeSaves = async (from) => { let ms = 0; for (let i = 0; i < 20; i++) { const t0 = performance.now(); await name(keys[from + i], `probe${from + i}`); ms += performance.now() - t0; } return ms / 20; };
+    // the middle one of 20: a scan slows every save, a runner that stands still for a moment only one or two (red on GitHub that way, 12-28)
+    const timeSaves = async (from) => { const ms = []; for (let i = 0; i < 20; i++) { const t0 = performance.now(); await name(keys[from + i], `probe${from + i}`); ms.push(performance.now() - t0); } return ms.sort((a, b) => a - b)[10]; };
     const small = await timeSaves(0);
     // the table as the same door leaves it after 300,000 such requests (rows written directly here only to keep the test short)
     const ins = w.opr.db.prepare('INSERT INTO players (pubkey, name, seen_ms) VALUES (?, ?, ?)');

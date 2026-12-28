@@ -27,10 +27,9 @@ const depositWindow = async (page, words, button = '.dep-close') => {
 const payWindow = async (page) => {
   const box = await depositWindow(page, 'from any Lightning wallet', 'button.dep-copy');
   await shown(box.locator('.arena-deposit-qr svg'), 'the QR code of the invoice');
+  const invoice = await box.locator('.dep-invoice').textContent();
   await press(box.locator('button.dep-copy'), 'Copy invoice');
-  await shown(box.locator('button.dep-copy.copied'), 'that the invoice is copied');
-  const copied = await page.evaluate(() => navigator.clipboard.readText()), invoice = await box.locator('.dep-invoice').textContent();
-  holds('the copied invoice is the one shown', copied === invoice, { copied, invoice });
+  await page.waitForFunction((text) => window.checkCopied === text, invoice, { timeout: LIMIT_MS }).catch(() => { throw new Error('Copy invoice does not copy the invoice that is shown'); });
   await press(box.locator('.dep-close'), 'Close');
   await box.waitFor({ state: 'hidden', timeout: LIMIT_MS }).catch(() => { throw new Error('the deposit window does not close'); });
 };

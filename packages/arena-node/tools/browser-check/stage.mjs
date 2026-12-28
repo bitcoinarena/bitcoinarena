@@ -26,9 +26,11 @@ export async function setStage({ browser, width = 390, height = 800, rounds = []
   Object.assign(world, { games: made.games, rounds: made.rounds, answers: doors.answers });
   const wallet = await standUpWallet({ balanceSats, federation: made.federation.id, opens: walletOpens });
   const site = await servePage({ html, stand: { 'blwp_lock_client.js': wallet.source, 'arena-client.js': asPlayersLock } });
-  const context = await browser.newContext({ viewport: { width, height }, permissions: ['clipboard-read', 'clipboard-write'] });
+  const context = await browser.newContext({ viewport: { width, height }, permissions: ['clipboard-write'] });
   const errors = [];
   await context.route((u) => !/^127\./.test(u.hostname), (r) => r.abort());
+  // what the page copies, noted per page: the flows side by side share one clipboard, and "Copied" stands for 1.5 s only
+  await context.addInitScript(() => { const board = navigator.clipboard; if (!board) return; const write = board.writeText.bind(board); board.writeText = async (text) => { await write(text); window.checkCopied = text; }; });
   const page = await context.newPage();
   if (slowdown > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slowdown });
   // The made-up seats have few doors and nothing outside is reached: what does not load from there is no error. What the page's own site fails to give it is
