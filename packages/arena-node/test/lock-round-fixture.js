@@ -106,12 +106,13 @@ export const curve = { ...feldmanGroup, tweakPoint };
 // `round`: fields of the round's contract over the fixture's (another game's id, core, config and run length).
 // `alignCloseMs`: the round shifted forward so its entry close lands on that period's grid (a market's own clock), `closeResidueMs` after it;
 // `stakeExpiryFor(contract)`: the round's own lock span (lock-expiry.js), from its final times
-export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPort(), serveOpts = {}, n = 2, endMs = testNow() + 3000, round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null, leadMs = null } = {}) {
+export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPort(), serveOpts = {}, n = 2, endMs = testNow() + 3000, round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null, leadMs = null, serves = null } = {}) {
   const address = lnurl(port);
   // A CHAIN THAT BONDS THE ROUND'S TWO SIGNER NODES (RULED 2026-09-25: a paying round opens only on a node that reads the
   // chain). Both signer nodes are running daemons, so the round's claim key is their own live DKG, as before.
   const slot = bondedChainSlot(port);
-  const mk = () => serve(openStore(':memory:'), { plugins: HOSTED, port: 0, seatedGatewaysGiven: slot.port.seatedGateways ? () => slot.port.seatedGateways() : null, payoutFeeMaxGiven: slot.port.payoutFeeMax ? () => slot.port.payoutFeeMax() : null, ...opts, stakeLocks: slot.port, poolCurve: curve, finality: { everyMs: 100 },
+  // `serves`: the serve() of each seat, for a round whose seats run different trees (kanban #7199)
+  const mk = (i) => (serves ? serves[i] : serve)(openStore(':memory:'), { plugins: HOSTED, port: 0, seatedGatewaysGiven: slot.port.seatedGateways ? () => slot.port.seatedGateways() : null, payoutFeeMaxGiven: slot.port.payoutFeeMax ? () => slot.port.payoutFeeMax() : null, ...opts, stakeLocks: slot.port, poolCurve: curve, finality: { everyMs: 100 },
     chainFor: slot.chainFor, randomnessFor: slot.randomnessFor, lnurlFetch: address.fetchLike, ...serveOpts });
   // THE CHAIN §13A'S WINDOWS ARE READ FROM (RULED 2026-09-24): one block clock both signer nodes read.
   const nodes = [];
@@ -126,7 +127,7 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
   const booting = testNow();
   // kanban #3919, #5132: a round that fails to open closes its nodes, or their servers hold the test file open
   try {
-    for (let i = 0; i < n; i++) { const d = await mk(); d.round.chainView = CLOCK.chainView(); nodes.push(d); }
+    for (let i = 0; i < n; i++) { const d = await mk(i); d.round.chainView = CLOCK.chainView(); nodes.push(d); }
     if (leadMs !== null) endMs = testNow() + leadMs;
     else if (endMs !== null && n > 2) endMs += testNow() - booting;
     const [a, b] = nodes;

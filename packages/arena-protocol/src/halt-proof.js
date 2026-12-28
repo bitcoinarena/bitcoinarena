@@ -109,22 +109,46 @@ export function largestMutualSubsets(views) {
 /**
  * The guardians' observations that count in a proof at session S from haltHeight: of the record's seated guardians, signed with the node
  * key the record binds to that peer key, naming S, signed in the halt window (height >= haltHeight); the newest per guardian.
+ * `own`: a checker's own, read after `observations` with a count of their own, so a proof's copies never use up the checker's (kanban #4605, #6725).
  */
-export function countedGuardianObservations(observations, { record, session, haltHeight, verify }) {
+export function countedGuardianObservations(observations, { record, session, haltHeight, verify, own = [] }) {
   const gone = new Set((record.gone || []).map((g) => toHex(g.peerKey)));
   const nodeOf = new Map((record.guardians || []).filter((g) => !gone.has(toHex(g.peerKey))).map((g) => [toHex(g.peerKey), g.nodePubkey]));
   const fid = toHex(record.federationId);
   const by = new Map();
-  for (const o of observations || []) {
-    try { encodeGuardianHaltObservation(o); } catch { continue; }
-    const g = toHex(o.guardian);
-    if (toHex(o.federationId) !== fid || !nodeOf.has(g) || o.session !== session || o.height < haltHeight) continue;
-    if (!verify(o.signature, guardianHaltObservationId(o), nodeOf.get(g))) continue;
-    const had = by.get(g);
-    if (!had || o.height > had.height) by.set(g, o);
+  for (const list of [observations, own]) {
+    const check = signatureChecks(verify);
+    for (const o of list || []) {
+      try { encodeGuardianHaltObservation(o); } catch { continue; }
+      const g = toHex(o.guardian);
+      if (toHex(o.federationId) !== fid || !nodeOf.has(g) || o.session !== session || o.height < haltHeight) continue;
+      if (!check(o, g, guardianHaltObservationId(o), nodeOf.get(g))) continue;
+      const had = by.get(g);
+      if (!had || o.height > had.height) by.set(g, o);
+    }
   }
   return by;
 }
+
+// ONE SIGNER'S OBSERVATIONS OF ONE SESSION COUNT TWICE AT MOST (kanban #6725): a list repeating one signer had every copy verified in one
+// synchronous run (2001 checks, 4.5 s, from a 300 KB proof). ONLY A VERIFIED ONE COUNTS: the signer an observation names is not proven before its
+// signature is, so a count of named ones let two forged observations placed before a seat's own word use it up and take a halt proof away.
+// A copy of one already checked (same id, same signature) is not checked again, whether it verified or not. Distinct forged ones are each
+// checked: how many there are is bounded where the list comes in (a proof: 2 x seats + 8 before any signature; a seat or an arbiter: its doors).
+const VERIFIED_PER_SIGNER_SESSION = 2;
+const signatureChecks = (verify) => {
+  const checked = new Set(), verified = new Map();
+  return (o, who, id, key) => {
+    const signer = `${who}:${o.session}`, n = verified.get(signer) || 0;
+    if (n >= VERIFIED_PER_SIGNER_SESSION) return null;
+    const copy = `${toHex(id)}:${toHex(o.signature)}`;
+    if (checked.has(copy)) return null;
+    checked.add(copy);
+    if (!verify(o.signature, id, key)) return false;
+    verified.set(signer, n + 1);
+    return true;
+  };
+};
 
 /** How many of `seats` active census seats a halt proof needs: a majority, never fewer than HALT_MIN_OBSERVERS. */
 export const haltQuorum = (seats) => Math.max(HALT_MIN_OBSERVERS, Math.floor(seats / 2) + 1);
@@ -135,17 +159,20 @@ export const haltQuorum = (seats) => Math.max(HALT_MIN_OBSERVERS, Math.floor(sea
  * the highest session any verified record or signed attestation names (null if none) - a session after S voids the proof.
  * Answers { ok, session, haltHeight, observers, abandoned: [peer key], answered: [peer key] } or { ok: false, why }.
  */
-export function haltProof(observations, { record, censusSeats, abandonBlocks, verify, laterSession = null, guardianObservations = [] }) {
+export function haltProof(observations, { record, censusSeats, abandonBlocks, verify, laterSession = null, guardianObservations = [], ownGuardianObservations = [] }) {
   const seats = new Set((censusSeats || []).map(toHex));
   const need = haltQuorum(seats.size);
   const bySession = new Map();
   const why = [];
+  const check = signatureChecks(verify);
   for (const o of observations || []) {
     try { encodeHaltObservation(o); } catch (e) { why.push(e.message); continue; }
     if (toHex(o.federationId) !== toHex(record.federationId)) continue;
     if (!seats.has(toHex(o.observer))) { why.push('an observer is not an active seat of the census'); continue; }
     if (o.height - o.firstHeight < abandonBlocks) { why.push(`an observation spans ${o.height - o.firstHeight} blocks, short of abandon_blocks ${abandonBlocks}`); continue; }
-    if (!verify(o.signature, haltObservationId(o), o.observer)) { why.push('an observation is not signed by its seat'); continue; }
+    const signed = check(o, toHex(o.observer), haltObservationId(o), o.observer);
+    if (signed === false) why.push('an observation is not signed by its seat');
+    if (!signed) continue;                                 // null: checked already, or this signer has counted enough
     const k = o.session;
     if (!bySession.has(k)) bySession.set(k, new Map());
     bySession.get(k).set(toHex(o.observer), o);            // one observation per seat and session
@@ -162,7 +189,7 @@ export function haltProof(observations, { record, censusSeats, abandonBlocks, ve
   // smallest first_height: fewer than a quorum of observers can move it neither up nor down past what honest observers saw.
   const haltHeight = set.map((o) => o.firstHeight).sort((a, b) => a - b)[need - 1];
   // WHO IS SLASHED: the guardians' own signatures (kanban #1289), not who the seats could reach
-  const counted = countedGuardianObservations(guardianObservations, { record, session: best.session, haltHeight, verify });
+  const counted = countedGuardianObservations(guardianObservations, { record, session: best.session, haltHeight, verify, own: ownGuardianObservations });
   const views = new Map([...counted].map(([g, o]) => [g, new Set([g, ...o.peersSeen.map(toHex)])]));
   const largest = largestMutualSubsets(views);
   // A MUTUAL EDGE TO A SPARED SIGNER SPARES (kanban #4747, audit wf20 c1 collusion/custody 2): the largest clique alone let two colluders that

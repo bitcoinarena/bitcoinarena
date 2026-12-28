@@ -51,6 +51,9 @@ export function holdManifest(manifest) {
   return regHeld.get(e.id);
 }
 
+/** Forget the manifest of one game id (hex): a seat lets go what it held only to judge a proof (kanban #7342). */
+export function releaseManifest(id) { regHeld.delete(String(id).toLowerCase()); }
+
 /** The held entry of a game id (bytes or hex), or null. */
 export function heldGame(gameId) {
   const id = gameId instanceof Uint8Array ? (gameId.length === 32 ? toHex(gameId) : null) : String(gameId || '').toLowerCase();

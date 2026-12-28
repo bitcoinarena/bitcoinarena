@@ -178,6 +178,12 @@ export const canMove = (from, to) => (PAYOUT_NEXT[from || 'NONE'] || []).include
 const RECORD_FIELDS = ['proposal', 'planId', 'federation', 'state', 'plan', 'txid', 'preimage', 'refundTxid', 'why', 'claimTxid', 'claimMsat', 'from'];
 export const recordDigestOf = (rec) => taggedHash('ARENA/v1/ReservePayoutRecord', new TextEncoder().encode(JSON.stringify(RECORD_FIELDS.map((k) => (rec[k] === undefined ? null : rec[k])))));
 export const TAKEOVER_BLOCKS = 2;
+/** NO PLAN OF OURS IS LARGER THAN A TRANSACTION THE FEDERATION TAKES (kanban #7605): fedimint-core takes 50,000 bytes. An input is at least its outpoint (33)
+ *  and its signature (64), an output at least its key (32) and an amount (1). A record over it is made up: refused when heard, before anything is read for it. */
+export const TX_BYTES_MAX = 50000;
+export const planFits = (plan) => { const n = (x) => (Array.isArray(x) ? x.length : 0); return n(plan.refunds) * 97 + n(plan.winners) * 33 <= TX_BYTES_MAX; };
+/** What one pass reads for heard records: after this many reads the others wait for the next pass; of one record at most HEARD_OUTPUTS outputs a pass. */
+export const HEARD_READS_PER_PASS = 128, HEARD_OUTPUTS = 64;
 export const RESERVE_PAYOUT_SQL = `CREATE TABLE IF NOT EXISTS reserve_payouts (proposal TEXT PRIMARY KEY, plan_id TEXT, federation TEXT, state TEXT NOT NULL,
     plan TEXT, txid TEXT, preimage TEXT, refund_txid TEXT, why TEXT, updated_ms INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS reserve_payout_inputs (outpoint TEXT PRIMARY KEY, proposal TEXT NOT NULL);
@@ -404,6 +410,10 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     if (!db.prepare('PRAGMA table_info(reserve_payouts)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE reserve_payouts ADD COLUMN ${col} ${type}`);
   // kanban #1663: a store from before the fix may hold the inputs of a SUBMITTING attempt it expired at its cutoff - freed at open
   db.prepare(`DELETE FROM reserve_payout_inputs WHERE proposal IN (SELECT proposal FROM reserve_payouts WHERE state = 'EXPIRED')`).run();
+  // kanban #7605: a signed attempt with its whole plan, so that its transaction is known when it lands late; `dead_by`: the other payout's transaction this
+  // seat saw in the federation on one of its inputs. An attempt signed before this column has its plan only where it is still the kept one
+  for (const col of ['plan', 'dead_by']) if (!db.prepare('PRAGMA table_info(reserve_payout_signed)').all().some((c) => c.name === col)) db.exec(`ALTER TABLE reserve_payout_signed ADD COLUMN ${col} TEXT`);
+  db.exec('UPDATE reserve_payout_signed SET plan = (SELECT r.plan FROM reserve_payouts r WHERE r.plan_id = reserve_payout_signed.plan_id) WHERE plan IS NULL');
   // A MOVE ONCE CALLED FOR STAYS KNOWN: planned, its inputs count as spent and the drained federation's unspent reserves read 0, so the
   // records no longer list it - and its signing, sending and claiming must go on
   const knownMoves = new Map();
@@ -456,7 +466,9 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
   // `release`: the inputs this proposal held are freed first (kanban #1159: an expired plan, or the plan that replaces it)
   // `overShort` (kanban #2543): a SHORT that was only said, replaced by the payment record the federation confirms (learn)
   // `heard` (kanban #7012): a plan this seat neither checked nor found in the federation - its invoice is not kept as that payout's
-  function transition(pid, from, to, fields = {}, { plan = null, rows = [], release = false, overShort = false, heard = false, durable = true } = {}) {
+  // `landed` (kanban #7605): the plan whose transaction (`fields.txid` or the row's) THIS seat saw in the federation. Its inputs are this payout's, also one a
+  // payout that has no transaction yet had planned with, and no signed attempt of another payout over one of them can land any more
+  function transition(pid, from, to, fields = {}, { plan = null, rows = [], release = false, overShort = false, heard = false, durable = true, landed = null } = {}) {
     if (!canMove(from, to) && !(overShort && from === PAYOUT.SHORT && SHORT_OVERRIDDEN_BY.has(to))) return refuse(`a payout does not go from ${from || 'no record'} to ${to}`, 409);
     const set = Object.fromEntries(Object.entries(fields).filter(([k, v]) => COLS.includes(k) && v !== undefined));
     const step = () => {
@@ -482,6 +494,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
           keepInvoice(db, hash, reservePayout(pid));
         }
         if (release) db.prepare('DELETE FROM reserve_payout_inputs WHERE proposal = ?').run(pid);
+        if (landed) tookInputs(pid, landed, String((rowOf(pid) || {}).txid || ''));
         if (plan) for (const x of plan.refunds || []) {
           const sb = spentBy(x.outpoint);
           if (sb && sb !== pid) throw new Error(`${String(x.outpoint).slice(0, 16)}… is spent by another payout`);
@@ -497,6 +510,37 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     };
     try { return durable && WRITE_AHEAD.has(to) ? durably(db, step) : step(); } catch (e) { return refuse(`that payout is not moved to ${to}, the store refused it: ${e.message}`, 503); }
   }
+  // kanban #7605 (inside a transition's step): `plan`'s transaction `txid` is in the federation, so its inputs went there and nowhere else
+  function tookInputs(pid, plan, txid) {
+    for (const x of plan.refunds || []) {
+      const sb = spentBy(x.outpoint), holder = sb && sb !== pid ? rowOf(sb) : null;
+      if (saidPaidOnly(holder, x.outpoint, txid)) { neverPaid(holder, txid); continue; }
+      if (holder && (holder.state === PAYOUT.PLANNED || holder.state === PAYOUT.SUBMITTING)) db.prepare('UPDATE reserve_payout_inputs SET proposal = ? WHERE outpoint = ?').run(pid, x.outpoint);
+    }
+    for (const a of othersOver(pid, plan)) db.prepare('UPDATE reserve_payout_signed SET dead_by = ? WHERE plan_id = ? AND dead_by IS NULL').run(txid, a.plan_id);
+  }
+  // PAID IN WORDS ONLY (kanban #7605, #7756): a tree before "accepted is not landed" booked a leaderboard payout PAID when one guardian had queued it. An output is
+  // spent once, and this seat saw `txid` spend this one: the other transaction never landed, its winners are still to be paid
+  const saidPaidOnly = (o, outpoint, txid) => !!(o && o.state === PAYOUT.PAID && o.txid && o.txid !== txid && (planOfRow(o) || {}).kind === 'leaderboard' && planOfRow(o).refunds.some((x) => x.outpoint === outpoint));
+  // it goes back to EXPIRED for a next attempt, inside the landed payout's own step. Its change was booked as a reserve output nobody holds: no plan may take it.
+  // Its winners' rows name outputs that never were and go in the same step (GET /donations served a winner the prize twice after the next attempt). Another seat's
+  // PAID of that transaction brings none back: a heard PAID writes rows only once the federation shows an output of it (federationSays)
+  function neverPaid(o, txid) {
+    const plan = planOfRow(o), made = `${o.txid}:${plan.winners.length}`;
+    db.prepare('UPDATE reserve_payouts SET state = ?, txid = NULL, submit_sig = NULL, why = ?, updated_ms = ? WHERE proposal = ?')
+      .run(PAYOUT.EXPIRED, `booked paid, and another payout's transaction (${txid.slice(0, 16)}) took its input in the federation: it was never paid`, now(), o.proposal);
+    db.prepare('DELETE FROM reserve_payout_inputs WHERE proposal = ?').run(o.proposal);
+    db.prepare('INSERT OR REPLACE INTO reserve_payout_inputs (outpoint, proposal) VALUES (?, ?)').run(made, `never:${o.txid}`);
+    const drop = db.prepare('DELETE FROM donation_outputs WHERE outpoint = ? AND contract_id = ?');
+    plan.winners.forEach((_, i) => drop.run(`${o.txid}:${i}`, `leaderboard:${o.proposal}:${i}`));
+    for (const a of db.prepare('SELECT plan_id, refunds FROM reserve_payout_signed WHERE dead_by IS NULL').all())
+      if (JSON.parse(a.refunds).some((x) => x.outpoint === made)) db.prepare('UPDATE reserve_payout_signed SET dead_by = ? WHERE plan_id = ?').run(txid, a.plan_id);
+    log(`[payout] ${o.proposal.slice(0, 16)}: EXPIRED - it was booked PAID (tx ${o.txid.slice(0, 16)}) and never landed; it is paid by the next attempt`);
+  }
+  // the signed attempts of other payouts that need one of `plan`'s inputs and are not known dead
+  const othersOver = (pid, plan) => { const ins = new Set((plan.refunds || []).map((x) => x.outpoint));
+    return db.prepare('SELECT plan_id, refunds FROM reserve_payout_signed WHERE proposal <> ? AND federation = ? AND dead_by IS NULL').all(String(pid), String(plan.federation))
+      .filter((a) => JSON.parse(a.refunds).some((x) => ins.has(x.outpoint))); };
   /** What a step said, kept on the record without moving it (only while it is still in `state`). */
   const note = (pid, state, why) => db.prepare('UPDATE reserve_payouts SET why = ?, updated_ms = ? WHERE proposal = ? AND state = ?').run(why, now(), pid, state);
   // A RECORD HANDED ON, signed by this seat's node key (kanban #1156): the record the others keep, and who said it
@@ -602,9 +646,9 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
   const checkedHere = (plan) => !!db.prepare('SELECT 1 FROM reserve_payout_checked WHERE plan_hash = ?').get(markOf(plan));
   const markChecked = (plan) => db.prepare('INSERT OR IGNORE INTO reserve_payout_checked (plan_hash) VALUES (?)').run(markOf(plan));
   const laterAttempt = (had, plan) => had.state === PAYOUT.EXPIRED && attemptOf(plan) > attemptOf(planOfRow(had));
-  async function planStands(plan, { late = false, evidence = [] } = {}) {
+  async function planStands(plan, { late = false, evidence = [], landed = false } = {}) {
     if (!plan || typeof plan !== 'object') return refuse('no plan');
-    if (plan.kind === 'leaderboard') return leaderboardPlanStands(plan, { late, evidence });
+    if (plan.kind === 'leaderboard') return leaderboardPlanStands(plan, { late, evidence, landed });
     const isMove = plan.kind === 'move';
     if (isMove && !movesOpen && !late) return refuse(MOVE_HELD, 409);
     if (isMove) {
@@ -628,13 +672,13 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     // coordinator may still hold its threshold-signed transaction. A next attempt from other outputs let that withheld transaction land beside
     // it - one proposal funded twice. A seat that gave its share of an earlier attempt's transaction signs a later one only if it spends every
     // input of that attempt, in the same federation: the two transactions conflict and at most one lands. Any two thresholds share a signer.
-    { const c = signedConflict(plan); if (c) return c; }
-    const own = new Map(unspent(plan.federation, plan.proposal, true).map((r) => [r.outpoint, r]));   // rows whose round this seat cannot read too (kanban #1409)
+    if (!landed) { const c = signedConflict(plan); if (c) return c; }   // the federation shows this one landed: the earlier attempt lost its inputs or never went
+    const own = new Map((landed ? reserveRows(plan.federation) || [] : unspent(plan.federation, plan.proposal, true)).map((r) => [r.outpoint, r]));   // rows whose round this seat cannot read too (kanban #1409)
     const seen = new Set();
     for (const x of plan.refunds || []) {
       if (seen.has(x.outpoint)) return refuse('an input twice'); seen.add(x.outpoint);
       const sb = spentBy(x.outpoint);
-      if (sb && sb !== plan.proposal) return refuse(`${x.outpoint.slice(0, 16)}… was spent by another payout`, 409);
+      if (sb && sb !== plan.proposal && !landed) return refuse(`${x.outpoint.slice(0, 16)}… was spent by another payout`, 409);
       const r = own.get(x.outpoint);
       if (!r && sb !== plan.proposal) return refuse(`${x.outpoint.slice(0, 16)}… is no unspent reserve output of this seat`);
       if (r && String(r.amountMsat) !== String(x.amountMsat)) return refuse(`${x.outpoint.slice(0, 16)}… holds ${r.amountMsat} msat, not ${x.amountMsat}`);
@@ -715,7 +759,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
    * frozen read left out (winners book `check`, kanban #1153); at most 10 % of that federation's reserves; the change as those inputs
    * leave it. `bind` in the answer: the list to persist (book `plan`) before this seat commits.
    */
-  async function leaderboardPlanStands(plan, { late = false, evidence = [] } = {}) {
+  async function leaderboardPlanStands(plan, { late = false, evidence = [], landed = false } = {}) {
     const lb = (leaderboards() || []).find((x) => x.id === plan.proposal);
     if (!lb) return refuse('this seat has no passed leaderboard payout of that id');
     if (lb.federation !== plan.federation || String(lb.amountSats) !== String(plan.amountSats)) return refuse('the plan pays from another federation or another amount than the request');
@@ -728,12 +772,12 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     if (!Array.isArray(plan.winners) || !plan.winners.length) return refuse('a leaderboard payout pays at least one winner');
     if (!listStands(plan)) return refuse(LIST_NOT_ITS_ID, 422);
     if (!late) { const c = signedConflict(plan); if (c) return c; }   // kanban #6328: as a funding proposal's
-    const own = new Map(unspent(plan.federation, plan.proposal, true).map((r) => [r.outpoint, r]));   // rows whose round this seat cannot read too (kanban #1409)
+    const own = new Map((landed ? reserveRows(plan.federation) || [] : unspent(plan.federation, plan.proposal, true)).map((r) => [r.outpoint, r]));   // rows whose round this seat cannot read too (kanban #1409)
     const seen = new Set();
     for (const x of plan.refunds || []) {
       if (seen.has(x.outpoint)) return refuse('an input twice'); seen.add(x.outpoint);
       const sb = spentBy(x.outpoint);
-      if (sb && sb !== plan.proposal) return refuse(`${x.outpoint.slice(0, 16)}… was spent by another payout`, 409);
+      if (sb && sb !== plan.proposal && !landed) return refuse(`${x.outpoint.slice(0, 16)}… was spent by another payout`, 409);
       const r = own.get(x.outpoint);
       if (!r && sb !== plan.proposal) return refuse(`${x.outpoint.slice(0, 16)}… is no unspent reserve output of this seat`);
       if (r && String(r.amountMsat) !== String(x.amountMsat)) return refuse(`${x.outpoint.slice(0, 16)}… holds ${r.amountMsat} msat, not ${x.amountMsat}`);
@@ -800,6 +844,74 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     if (!turns.includes(from)) return refuse(`${from.slice(0, 16)}… is not the guardian seat whose turn it is to open a plan at height ${h}`, 409);
     return { ok: true };
   }
+  // THE TRANSACTION OF `plan`, IF THE FEDERATION TOOK IT (kanban #7605), read through this seat's own port: the plan's inputs are gone and one of its own outputs
+  // is held. The change first, it stays longest; a winner that has collected its output leaves the others. An outgoing contract the gateway has claimed is
+  // proven by the preimage the guardians keep at that outpoint. Every read is an answer a threshold of the guardians gave alike (stake-lock status and
+  // send-claimed: request_current_consensus), never one guardian's. null: not seen, asked again
+  // `from`, `most`: only so many of its outputs are asked, from the `from`-th on (a heard record's look, lookAgain)
+  async function landedOf(port, plan, { from = 0, most = Infinity } = {}) {
+    try {
+      const first = (plan.refunds || [])[0]; if (!first) return null;
+      if ((await port.status(outpointOf(first.outpoint))).stored) return null;
+      const txid = await txidOfPlan(port, plan); if (!txid) return null;
+      const outs = payoutsOf({ plan: JSON.stringify(plan) }).length;
+      for (let n = 0; n < Math.min(outs, most); n++) { const i = outs - 1 - ((from + n) % outs), s = await port.status({ txid: fromHex(txid), outIdx: BigInt(i) }); if (s && s.stored) return txid; }
+      if (plan.kind !== 'leaderboard' && typeof port.sendClaimed === 'function') {
+        const c = await port.sendClaimed({ txid: fromHex(txid), outIdx: 0n });
+        if (c && c.claimed && c.preimage && toHex(sha256(c.preimage)) === String(plan.paymentHash).toLowerCase()) return txid;
+      }
+    } catch { /* not read: asked again */ }
+    return null;
+  }
+  // this payout's own transaction, seen in the federation: the row goes to it, whichever attempt it was, with its outputs' rows, and the others are told
+  function landHere(r, plan, txid, why) {
+    const lb = plan.kind === 'leaderboard';
+    const rows = [...(lb ? winnerRowsOf(plan, txid) : []), ...(BigInt(plan.changeMsat || 0) > 0n ? [changeRowOf(plan, txid)] : [])];
+    const t = transition(r.proposal, r.state, lb ? PAYOUT.PAID : PAYOUT.SENT, { ...FRESH, txid, why, plan_id: planIdOf(plan), federation: plan.federation, plan: JSON.stringify(plan), attempt: attemptOf(plan) },
+      { plan, rows, release: true, landed: plan });
+    if (t.ok) { log(`[payout] ${r.proposal.slice(0, 16)}: ${t.state} - attempt ${attemptOf(plan)} is in the federation (tx ${txid.slice(0, 16)})`); say(recordOf(rowOf(r.proposal))); }
+    return t;
+  }
+  // AN INPUT OF THE KEPT PLAN BELONGS TO ANOTHER PAYOUT: only tookInputs does that, after this seat saw the other transaction - this plan can never land
+  const lostAnInput = (r) => (r.state === PAYOUT.PLANNED || r.state === PAYOUT.SUBMITTING) && ((planOfRow(r) || {}).refunds || []).some((x) => { const sb = spentBy(x.outpoint); return sb && sb !== r.proposal; });
+  const expireLost = (r) => transition(r.proposal, r.state, PAYOUT.EXPIRED, { submit_sig: null, why: 'another payout\'s transaction took one of its inputs in the federation: it can no longer land' }, { release: true }).ok;
+  // THE PLAN OF AN ATTEMPT SIGNED BEFORE ITS PLAN WAS KEPT (kanban #7605): a leaderboard payout's attempts differ in inputs, change and nonce only, so it is made
+  // again out of the kept attempt's list - and believed only when its id, the hash of all of it, is the signed one. A proposal's attempt had an invoice of its
+  // own, which is kept nowhere: said once
+  const planLost = new Set();
+  async function planAgain(a, r, port) {
+    const kept = planOfRow(r);
+    if (kept && kept.kind === 'leaderboard' && kept.federation === a.federation) {
+      const { attempt: _, ...same } = kept, n = Number(a.attempt), refunds = JSON.parse(a.refunds);
+      const plan = { ...same, refunds, changeMsat: String(leaderboardAmounts({ inputs: refunds, winners: kept.winners, fees: await port.fees() }).changeMsat), nonce: toHex(nonceOf(r.proposal, n)), ...(n ? { attempt: String(n) } : {}) };
+      if (planIdOf(plan) === a.plan_id && listStands(plan)) { db.prepare('UPDATE reserve_payout_signed SET plan = ? WHERE plan_id = ? AND plan IS NULL').run(JSON.stringify(plan), a.plan_id); return plan; }
+    }
+    if (!planLost.has(a.plan_id)) { planLost.add(a.plan_id); log(`[payout] ${r.proposal.slice(0, 16)}: attempt ${a.attempt} was signed here before its plan was kept, and it cannot be made again: this seat cannot see whether it landed`); }
+    return null;
+  }
+  /**
+   * THE ATTEMPTS THIS SEAT SIGNED BEFORE THE KEPT ONE (kanban #7605), read before every pass on a payout with no transaction yet: one that landed late is the
+   * payout - before, the kept attempt waited for a record only the seat that withheld the other could give. One whose input another payout's transaction took
+   * binds no later attempt; that is this seat's own reading of the federation, never another seat's word. Returns the row as it is then.
+   */
+  async function earlierAttempts(pid) {
+    const open = (r) => r && (r.state === PAYOUT.PLANNED || r.state === PAYOUT.SUBMITTING || r.state === PAYOUT.EXPIRED);
+    let r = rowOf(pid); if (!open(r)) return r;
+    if (lostAnInput(r)) { expireLost(r); r = rowOf(pid); }
+    for (const a of db.prepare('SELECT plan_id, federation, attempt, refunds, plan FROM reserve_payout_signed WHERE proposal = ? AND dead_by IS NULL ORDER BY attempt').all(String(pid))) {
+      if (a.plan_id === r.plan_id && r.state !== PAYOUT.EXPIRED) continue;   // the kept one goes its own way (submit, expireIfDue)
+      const port = await portOf(a.federation); if (!port) continue;
+      const plan = a.plan ? JSON.parse(a.plan) : await planAgain(a, r, port).catch(() => null), txid = plan && await landedOf(port, plan);
+      r = rowOf(pid); if (!open(r)) return r;
+      if (txid) { landHere(r, plan, txid, `attempt ${attemptOf(plan)} is in the federation (it landed late)`); return rowOf(pid); }
+      for (const id of new Set(JSON.parse(a.refunds).map((x) => spentBy(x.outpoint)).filter((id) => id && id !== pid))) {
+        const o = rowOf(id), theirs = o && o.txid && !open(o) ? planOfRow(o) : null, by = theirs && await landedOf(port, theirs);
+        if (by && JSON.parse(a.refunds).some((x) => theirs.refunds.some((y) => y.outpoint === x.outpoint))) { db.prepare('UPDATE reserve_payout_signed SET dead_by = ? WHERE plan_id = ? AND dead_by IS NULL').run(by, a.plan_id); break; }
+      }
+      r = rowOf(pid); if (!open(r)) return r;
+    }
+    return r;
+  }
   /**
    * PLANNED -> EXPIRED (kanban #1159): a plan this seat has held PLAN_EXPIRY_BLOCKS with no transaction. The federation is read first: a
    * transaction of the plan that landed (its output 0 held) moves it on instead; an input spent by anything keeps it PLANNED until the
@@ -807,6 +919,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
    */
   async function expireIfDue(r) {
     const h = tipNow();
+    if (r && lostAnInput(r)) return { expired: expireLost(r) };
     if (!r || r.state !== PAYOUT.PLANNED || !Number.isInteger(h)) return { expired: false };
     if (r.planned_at === null || r.planned_at === undefined) {
       db.prepare('UPDATE reserve_payouts SET planned_at = ? WHERE proposal = ? AND state = ? AND planned_at IS NULL').run(h, r.proposal, PAYOUT.PLANNED);
@@ -817,17 +930,8 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     const port = plan && await portOf(plan.federation);
     if (!port) return { expired: false, why: 'no port into that federation: a plan is expired only on the federation\'s word' };
     const st = async (o) => { try { return await port.status(o); } catch (e) { return { error: e.message }; } };
-    let txid = null; try { txid = await txidOfPlan(port, plan); } catch { txid = null; }
-    if (txid) {
-      const out0 = await st({ txid: fromHex(txid), outIdx: 0n });
-      if (out0.stored) {
-        const to = plan.kind === 'leaderboard' ? PAYOUT.PAID : PAYOUT.SENT;
-        const rows = [...(plan.kind === 'leaderboard' ? winnerRowsOf(plan, txid) : []), ...(BigInt(plan.changeMsat || 0) > 0n ? [changeRowOf(plan, txid)] : [])];
-        const t = transition(r.proposal, PAYOUT.PLANNED, to, { txid, why: 'its transaction is in the federation (read when it was due to expire)' }, { rows });
-        if (t.ok) say(recordOf(rowOf(r.proposal)));
-        return { expired: false, landed: t.ok };
-      }
-    }
+    const txid = await landedOf(port, plan);
+    if (txid) return { expired: false, landed: landHere(r, plan, txid, 'its transaction is in the federation (read when it was due to expire)').ok };
     for (const x of plan.refunds || []) {
       const s = await st(outpointOf(x.outpoint));
       if (s.error || !s.stored) {
@@ -945,8 +1049,8 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     if (!a.ok) return a;
     return shareHere({ planId, kind, commitments }, a.from);
   }
-  // kanban #4334: the plans whose transaction ('tx') this seat gave a share of - kept for good, read by planStands for every later attempt
-  const signedAttemptsOf = (pid) => db.prepare('SELECT plan_id, federation, attempt, refunds FROM reserve_payout_signed WHERE proposal = ?').all(String(pid))
+  // kanban #4334: the plans whose transaction ('tx') this seat gave a share of - kept for good, read by planStands for every later attempt (but one that can no longer land, #7605)
+  const signedAttemptsOf = (pid) => db.prepare('SELECT plan_id, federation, attempt, refunds FROM reserve_payout_signed WHERE proposal = ? AND dead_by IS NULL').all(String(pid))
     .map((x) => ({ planId: x.plan_id, federation: x.federation, attempt: Number(x.attempt), refunds: JSON.parse(x.refunds) }));
   // THE SHARES OF ONE PAYOUT NEVER STAND ON TWO TRANSACTIONS THAT CAN BOTH LAND (kanban #4334; a leaderboard payout too, #6328): null, or why `plan` waits.
   // A move is left out: it goes from one reserve key of the federations to another
@@ -983,8 +1087,8 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
       if (r.state === PAYOUT.EXPIRED) return refuse('that plan expired here: nothing more is signed for it', 409);
       const p = JSON.parse(r.plan), c = signedConflict(p);
       if (c) return c;
-      if (p.kind !== 'move') durably(db, () => db.prepare('INSERT OR IGNORE INTO reserve_payout_signed (plan_id, proposal, federation, attempt, refunds) VALUES (?, ?, ?, ?, ?)')
-        .run(String(planId), String(p.proposal), String(r.federation), attemptOf(p), JSON.stringify((p.refunds || []).map((x) => ({ outpoint: x.outpoint, amountMsat: String(x.amountMsat) })))));
+      if (p.kind !== 'move') durably(db, () => db.prepare('INSERT OR IGNORE INTO reserve_payout_signed (plan_id, proposal, federation, attempt, refunds, plan) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(String(planId), String(p.proposal), String(r.federation), attemptOf(p), JSON.stringify((p.refunds || []).map((x) => ({ outpoint: x.outpoint, amountMsat: String(x.amountMsat) }))), String(r.plan)));
     }
     if (pair.share === null) { pair.share = signShare340({ id: g.signer.id, share: g.signer.share, groupPublicKey: g.key, nonces: { hiding: pair.hiding, binding: pair.binding }, message: pair.message, commitments, curve }); pair.list = list; }
     return { ok: true, share: pair.share };
@@ -1184,7 +1288,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
   /**
    * WHAT THE FEDERATION SAYS OF A RECORD PAST PLANNED (kanban #1156), read through this seat's own port into it: the transaction the
    * record names is the one its plan makes, and the plan's inputs are spent; REFUNDED - the refund is the one the plan makes and the
-   * contract is gone. A seat with no port into it keeps the guardian's signed word and the preimage.
+   * contract is gone. A seat with no port into it books nothing and looks again (kanban #7756).
    */
   async function federationSays(rec) {
     if (rec.state === PAYOUT.PLANNED) return { ok: true };
@@ -1216,7 +1320,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     if (!/^[0-9a-f]{64}$/.test(String(rec.txid || ''))) return refuse(`a ${rec.state} record names its transaction`);
     if (!Array.isArray(rec.plan.refunds) || !rec.plan.refunds.length) return refuse('a plan spends at least one reserve output');
     const port = await portOf(rec.plan.federation);
-    if (!port) return { ok: true, word: true };
+    if (!port) return refuse('this seat has no port into the federation: the record is kept pending until it can look itself', 503);
     let built; try { built = await txidOfPlan(port, rec.plan); } catch (e) { return refuse(`this seat cannot rebuild that plan's transaction: ${e.message}`, 503); }
     if (built !== String(rec.txid).toLowerCase()) return refuse('the record names another transaction than its plan makes');
     const st = async (outpoint) => { try { return await port.status(outpoint); } catch (e) { return { error: e.message }; } };
@@ -1241,8 +1345,60 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
       const r = await st({ txid: fromHex(rec.refundTxid), outIdx: 0n });
       if (r.error) return refuse(`this seat cannot read the federation: ${r.error}`, 503);
       if (!r.stored) return refuse('the federation holds no output of that refund: the REFUNDED record is kept pending', 503);
+      return { ok: true, landed: true };   // the refund spends the payout's own output 0
     }
-    return { ok: true };
+    // AND BY THIS TRANSACTION (kanban #7756): spent inputs say that some transaction took them. One guardian's PAID over an attempt that lost its inputs to
+    // another transaction was believed by every seat, and its winners were never paid
+    if (!(await landedOf(port, rec.plan))) return refuse(`the federation shows no output of that payout's transaction: the ${rec.state} record is kept pending`, 503);
+    return { ok: true, landed: true };
+  }
+  // THE RECORDS THIS SEAT COULD NOT CONFIRM YET (kanban #7756): another seat's word is a reason to look, so it is looked at again every pass - one record a
+  // guardian and plan, few a guardian, PLAN_EXPIRY_BLOCKS long; a plan kept here is read once more when it is due to expire. Anyone can post a signed record
+  // again, so a full guardian's slots go to its newest payouts (this seat's own height of them, then the attempt), and an earlier step never replaces a later one
+  const heardOf = new Map(), HEARD_PER_GUARDIAN = 4;
+  const olderHeard = (a, b) => (a.start !== b.start ? a.start < b.start : a.rec.proposal === b.rec.proposal && attemptOf(a.rec.plan) < attemptOf(b.rec.plan));
+  function keepHeard(rec) {
+    const k = `${rec.from}:${rec.proposal}:${rec.planId}`, old = heardOf.get(k), start = startOf(rec.plan);
+    if (old) { if (PAYOUT_SAID.indexOf(rec.state) > PAYOUT_SAID.indexOf(old.rec.state)) old.rec = rec; return; }
+    const x = { rec, since: tipNow(), start: start === null ? -1 : start, at: 0 };
+    const his = [...heardOf].filter(([, y]) => y.rec.from === rec.from);
+    if (his.length >= HEARD_PER_GUARDIAN) {
+      const [oldest, y] = his.reduce((m, z) => (olderHeard(z[1], m[1]) ? z : m));
+      if (!olderHeard(y, x)) return;
+      heardOf.delete(oldest);
+    }
+    heardOf.set(k, x);
+  }
+  // ONE LOOK (kanban #7605): an output held under the transaction the plan makes proves every input of it, so the inputs are read (learn) only once that is
+  // seen: made-up inputs cost one read. Gives what it cost in reads, and whether the record is done with
+  async function lookAt(x) {
+    const { rec } = x, had = rowOf(rec.proposal);
+    if (had && had.plan_id === rec.planId && !canMove(had.state, rec.state)) return { cost: 0, done: true };
+    let cost = HEARD_OUTPUTS;                                             // a claim is rebuilt in the destination, with a wait: it counts as a full look
+    if (rec.state !== PAYOUT.CLAIMED) {
+      const port = await portOf(rec.plan.federation); if (!port) return { cost: 1, done: false };
+      let seen;
+      if (rec.state === PAYOUT.REFUNDED) { cost = 1; const s = await port.status({ txid: fromHex(String(rec.refundTxid)), outIdx: 0n }); seen = !!(s && s.stored); }
+      else {
+        const outs = payoutsOf({ plan: JSON.stringify(rec.plan) }).length, most = Math.min(outs, HEARD_OUTPUTS);
+        cost = 1 + most; seen = !!(await landedOf(port, rec.plan, { from: x.at, most })); x.at = (x.at + most) % outs;
+      }
+      if (!seen) return { cost, done: false };
+      cost += rec.plan.refunds.length;
+    }
+    const said = await learn(rec);
+    return { cost, done: said.ok || (said.status !== 409 && said.status !== 503) };
+  }
+  async function lookAgain() {
+    const h = tipNow();
+    let left = HEARD_READS_PER_PASS;
+    for (const [k, x] of [...heardOf]) {
+      if (left <= 0) break;
+      if (x.since === null) x.since = h;
+      const l = await lookAt(x).catch(() => ({ cost: HEARD_OUTPUTS, done: false }));
+      left -= l.cost; heardOf.delete(k);
+      if (!l.done && !(Number.isInteger(h) && h >= x.since + PLAN_EXPIRY_BLOCKS)) heardOf.set(k, x);   // to the end: the next pass begins with those not looked at
+    }
   }
 
   // A RECORD ANOTHER SEAT SENT (its broadcast): signed by a guardian seat of the federation whose step it is (kanban #1156), kept once per
@@ -1252,6 +1408,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     if (!rec || typeof rec.proposal !== 'string' || !/^[0-9a-f]{64}$/.test(rec.proposal) || !PAYOUT_SAID.includes(rec.state)) return refuse('no payout record');
     const who = saidByGuardian(rec);
     if (!who.ok) return who;
+    const said = rec;
     const had = rowOf(rec.proposal);
     if (rec.state === PAYOUT.SHORT) {
       if (had) return { ok: true, kept: had.state };
@@ -1261,6 +1418,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     }
     if (!rec.plan || typeof rec.plan !== 'object' || planIdOf(rec.plan) !== rec.planId) return refuse('the record\'s plan is not its id');
     if (attemptOf(rec.plan) < 0 || rec.plan.nonce !== toHex(nonceOf(rec.plan.proposal, attemptOf(rec.plan)))) return refuse('the record\'s plan carries another nonce than its attempt\'s');
+    if (!planFits(rec.plan)) return refuse('the record\'s plan is larger than any transaction the federation takes', 413);
     if (!listStands(rec.plan)) return refuse(LIST_NOT_ITS_ID, 422);
     // A PLAN SPENDS ONLY ITS OWN FEDERATION'S RESERVES (kanban #1221, audit 2 #1204 RES-2): a record stands on a guardian of the federation
     // it names, and its inputs were locked by outpoint alone - a guardian of one federation named another's reserve outputs in a PLANNED of
@@ -1303,12 +1461,19 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     // would otherwise hold the proposal's one place here and refuse the real one
     const g = guardians().get(rec.plan.federation);
     let checked = false;
+    // ITS INPUTS BOOKED TO ANOTHER PAYOUT, or signed for one (kanban #7605): this seat reads in the federation itself whether the record's transaction took them
+    let landed = false;
+    if (rec.state !== PAYOUT.PLANNED && rec.state !== PAYOUT.CLAIMED && ((rec.plan.refunds || []).some((x) => { const sb = spentBy(x.outpoint); return sb && sb !== rec.proposal; }) || othersOver(rec.proposal, rec.plan).length || signedConflict(rec.plan))) {
+      const port = await portOf(rec.plan.federation), id = port && await landedOf(port, rec.plan);
+      landed = !!id && id === String(rec.txid).toLowerCase();
+    }
     if (g && g.signer && !(had && had.plan_id === rec.planId)) {
-      const st = await planStands(rec.plan, { late: rec.state !== PAYOUT.PLANNED }); if (!st.ok) return st;
+      const st = await planStands(rec.plan, { late: rec.state !== PAYOUT.PLANNED, landed }); if (!st.ok) return st;
       if (rec.state === PAYOUT.PLANNED) { const b = bindWinners(rec.plan, st); if (!b.ok) return b; checked = true; }
     }
     const fs = await federationSays(rec);
-    if (!fs.ok) return fs;
+    if (!fs.ok) { keepHeard(said); return fs; }
+    landed = landed || !!fs.landed;
     // a plan not yet signed has no transaction, whatever its record names
     const unsigned = rec.state === PAYOUT.PLANNED;
     const txid = unsigned ? null : rec.txid || (had && had.txid) || null;
@@ -1342,7 +1507,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
       claim_txid: rec.claimTxid || null, claim_msat: rec.claimMsat ? String(rec.claimMsat) : null, attempt: attemptOf(rec.plan),
       ...(same ? {} : { planned_at: tipNow() }) },
     // a seat that signs nothing for that federation rests nothing on the record: a guardian's made-up plans cost it no disk write each (kanban #4948)
-    { plan: rec.plan, rows, release, overShort, heard: !checked && (unsigned || !!fs.word), durable: !!(guardians().get(rec.plan.federation) || {}).signer });
+    { plan: rec.plan, rows, release, overShort, landed: landed ? rec.plan : null, heard: !checked && unsigned, durable: !!(guardians().get(rec.plan.federation) || {}).signer });
     if (t.ok && checked) markChecked(rec.plan);
     return t.ok ? { ok: true, kept: rec.state } : t;
   }
@@ -1366,8 +1531,13 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     return refuse('another plan of that proposal is kept here', 409);
   }
 
-  /** THE COORDINATOR'S PASS: plan, sign, submit, have the gateway pay - for every passed proposal whose turn this seat has. */
-  async function round({ height } = {}) {
+  /** THE COORDINATOR'S PASS, then what others said of theirs: after this seat's own payouts and votes, never before them (kanban #7756), and also when a
+   *  federation that does not answer ends the pass: the prize of another federation is still shown. */
+  async function round(o = {}) {
+    try { return await ownRound(o); } finally { await lookAgain(); }
+  }
+  /** Plan, sign, submit, have the gateway pay - for every passed proposal whose turn this seat has. */
+  async function ownRound({ height } = {}) {
     const out = [];
     if (Number.isInteger(height)) lastHeight = height;
     const feds = guardians();
@@ -1375,7 +1545,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     out.push(...await moveRound({ height, feds }));
     out.push(...await leaderboardRound({ height, feds }));
     for (const v of passed() || []) {
-      let r = rowOf(v.id);
+      let r = await earlierAttempts(v.id);   // kanban #7605
       if (r && DONE.has(r.state)) continue;
       // A PLAN THAT WENT NOWHERE gives way (kanban #1159): expired here, its inputs freed, the turn's guardian plans the next attempt
       if (r && r.state === PAYOUT.PLANNED) { await expireIfDue(r); r = rowOf(v.id); if (DONE.has(r.state)) continue; }
@@ -1440,7 +1610,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
   async function leaderboardRound({ height, feds }) {
     const out = [];
     for (const lb of leaderboards() || []) {
-      let r = rowOf(lb.id);
+      let r = await earlierAttempts(lb.id);   // kanban #7605
       if (r && DONE.has(r.state)) continue;
       const g = feds.get(lb.federation);
       if (!g || !g.signer || !g.key) continue;
@@ -1535,7 +1705,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
       todo.set(r.proposal, m);
     }
     for (const m of todo.values()) {
-      let r = rowOf(m.id);
+      let r = await earlierAttempts(m.id);
       if (r && (DONE.has(r.state) || r.state === PAYOUT.PAID)) continue;
       const g = feds.get(m.from);
       if (!g || !g.signer || !g.key) continue;
@@ -1585,12 +1755,14 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     void ids;
     return out;
   }
+  const holds = async (port, txid) => { try { const s = await port.status({ txid: fromHex(txid), outIdx: 0n }); return !!(s && s.stored); } catch { return false; } };
   async function claimMove(pid, plan) {
     const s = await sign(plan, 'claim');
     if (!s.ok) return s;
     const to = await portOf(plan.to);
     const c = await to.claimIncoming({ contractHex: plan.contractHex, seed: moveSeedFor(plan), payoutPk: fromHex(plan.toKey), nonce: nonceOf(pid, attemptOf(plan), 'claim'), signature: s.signature });
-    if (!c || !c.accepted) return refuse(`the destination's guardians refused the claim: ${c ? c.error : '?'}`);
+    // accepted is queued (kanban #7756): CLAIMED, and the reserve row, once the destination holds the claim's output, also one handed in on an earlier pass
+    if (!(c && c.txid && await holds(to, c.txid))) return refuse(!c || !c.accepted ? `the destination's guardians refused the claim: ${c ? c.error : '?'}` : 'the claim is handed in, and the destination does not hold its output yet: looked at again next pass', 503);
     const msat = String(c.payout && c.payout.msat);
     const t = transition(pid, PAYOUT.PAID, PAYOUT.CLAIMED, { claim_txid: c.txid, claim_msat: msat, why: `claimed into ${msat} msat under the destination's reserve key` },
       { rows: [claimRowOf(plan, c.txid, msat)] });
@@ -1621,9 +1793,12 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
    * THE PLAN'S TRANSACTION INTO THE FEDERATION (kanban #1159): PLANNED -> SUBMITTING -> SENT (a leaderboard payout: PAID). Its id and the
    * 5-of-7 signature are persisted (SUBMITTING) before it is handed in, so a seat that stops between the hand-in and the record hands in the
    * same transaction again on its next pass - the federation answers an accepted transaction accepted - or finds its output 0 held.
+   * `accepted` IS NOT LANDED (kanban #7605): one guardian validated and queued it, and another transaction over the same input may be ordered first. SENT or PAID,
+   * the rows and the end of the attempts over its inputs come only when landedOf reads it in the federation; until then it stays SUBMITTING, read every pass.
    */
   async function submit(pid, plan, port) {
     let r = rowOf(pid);
+    const before = r.state;
     if (r.state === PAYOUT.PLANNED) {
       const s = await sign(plan, 'tx');
       if (!s.ok) return s.learned ? { ok: true, state: s.state } : s;   // a co-signer's record moved it on (kanban #2330)
@@ -1634,6 +1809,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
       r = rowOf(pid);
     }
     if (r.state !== PAYOUT.SUBMITTING) return { ok: true, state: r.state };
+    if (before === PAYOUT.SUBMITTING && await landedOf(port, plan)) return booked(pid, plan, r);   // handed in on an earlier pass
     // NOT HANDED IN ONCE ITS PLAN IS DUE TO EXPIRE (kanban #1229, audit 3 #1210 FIXES-10): a coordinator that stopped came back and handed in a
     // signed attempt after its co-signers had expired it and a later attempt had paid from other inputs - a second contract nobody can
     // authorise or refund, or a leaderboard paid twice. Past PLAN_EXPIRY_BLOCKS - SUBMIT_CUTOFF_BLOCKS, with its output 0 not in the
@@ -1665,21 +1841,25 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
       tx = await port.settle({ claimPk: fromHex(plan.reserveKey), claims: [], refunds: plan.refunds.map((x) => ({ outpoint: outpointOf(x.outpoint), amountMsat: BigInt(x.amountMsat) })),
         payouts: payoutsOf(r), nonce: fromHex(plan.nonce), signature: fromHex(r.submit_sig) });
     } catch (e) { tx = { accepted: false, error: e.message }; }
-    if (!(tx && tx.accepted)) {
-      // HANDED IN BEFORE: the federation holds the transaction's output 0 (its answer to the first hand-in was lost)
-      let s0 = null; try { s0 = await port.status({ txid: fromHex(r.txid), outIdx: 0n }); } catch { s0 = null; }
-      if (!(s0 && s0.stored)) {
-        // kanban #4077: refused with output 0 gone - another seat may have carried this plan on; its record is asked for
-        const got = await recordFromCoSigners(pid, plan, r.txid); if (got) return got;
-        const why = `the guardians refused the payout: ${tx ? tx.error : '?'}`;
-        note(pid, PAYOUT.SUBMITTING, `${why} - handed in again next pass`);
-        return refuse(why);
+    if (!(await landedOf(port, plan))) {
+      if (tx && tx.accepted) {
+        note(pid, PAYOUT.SUBMITTING, 'handed in, and not in the federation yet: looked at again next pass');
+        return refuse('the payout is handed in, and the federation does not show it yet: looked at again next pass', 503);
       }
+      // kanban #4077: refused and not landed as far as this seat reads - another seat may have carried this plan on; its record is asked for
+      const got = await recordFromCoSigners(pid, plan, r.txid); if (got) return got;
+      const why = `the guardians refused the payout: ${tx ? tx.error : '?'}`;
+      note(pid, PAYOUT.SUBMITTING, `${why} - handed in again next pass`);
+      return refuse(why);
     }
+    return booked(pid, plan, r);
+  }
+  // SUBMITTING -> SENT (a leaderboard payout: PAID), only behind landedOf
+  function booked(pid, plan, r) {
     const lb = plan.kind === 'leaderboard';
     const rows = [...(lb ? winnerRowsOf(plan, r.txid) : []), ...(BigInt(plan.changeMsat || 0) > 0n ? [changeRowOf(plan, r.txid)] : [])];
     const t = transition(pid, PAYOUT.SUBMITTING, lb ? PAYOUT.PAID : PAYOUT.SENT,
-      { why: lb ? `${plan.winners.length} winner(s) paid ${plan.amountSats} sat in the federation` : 'the payout transaction is accepted; the gateway is asked' }, { rows });
+      { why: lb ? `${plan.winners.length} winner(s) paid ${plan.amountSats} sat in the federation` : 'the payout transaction is accepted; the gateway is asked' }, { rows, landed: plan });
     if (!t.ok) return t;
     say(recordOf(rowOf(pid)));
     return { ok: true, state: t.state };
@@ -1707,13 +1887,10 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
       tx = await port.settle({ claimPk: fromHex(plan.reserveKey), claims: [], refunds: [{ outpoint: at, amountMsat: BigInt(plan.contractMsat) }],
         payouts: [{ payoutPk: fromHex(plan.reserveKey), msat: back }], nonce: nonceOf(pid, attemptOf(plan), 'refund'), signature: fromHex(r.refund_sig) });
     } catch (e) { tx = { accepted: false, error: e.message }; }
-    if (!(tx && tx.accepted)) {
-      let s0 = null; try { s0 = await port.status({ txid: fromHex(r.refund_txid), outIdx: 0n }); } catch { s0 = null; }
-      if (!(s0 && s0.stored)) {
-        const why = `the guardians refused the refund: ${tx ? tx.error : '?'}`;
-        note(pid, PAYOUT.REFUNDING, `${why} - handed in again next pass`);
-        return refuse(why);
-      }
+    if (!(await holds(port, r.refund_txid))) {   // accepted is queued (kanban #7756)
+      const why = tx && tx.accepted ? 'the refund is handed in, and the federation does not hold its output yet' : `the guardians refused the refund: ${tx ? tx.error : '?'}`;
+      note(pid, PAYOUT.REFUNDING, `${why} - handed in again next pass`);
+      return refuse(why, 503);
     }
     const t = transition(pid, PAYOUT.REFUNDING, PAYOUT.REFUNDED, { why: `the gateway did not pay; ${back} msat back to the reserve key` },
       { rows: [{ ...changeRowOf(plan, r.refund_txid), outpoint: { txid: fromHex(r.refund_txid), outIdx: 0n }, amountMsat: back, contractId: `payout-refund:${pid}`, item: 'payout refund' }] });

@@ -113,7 +113,7 @@ const CONTRACT_ANSWER_BYTES = 64 * 1024;
 async function cappedJson(r, cap) { return JSON.parse((await cappedBytes(r, cap)).toString('utf8')); }
 async function cappedBytes(r, cap) {
   const said = Number(r.headers.get('content-length'));
-  if (said > cap) { try { await r.body?.cancel(); } catch { /* dropped */ } throw new Error(`its answer is ${said} bytes, more than ${cap}`); }
+  if (said > cap) { try { await r.body?.cancel(); } catch { /* dropped */ } throw Object.assign(new Error(`its answer is ${said} bytes, more than ${cap}`), { tooBig: true }); }
   if (!r.body) throw new Error('its answer has no body');
   const reader = r.body.getReader();
   const parts = []; let n = 0;
@@ -121,7 +121,7 @@ async function cappedBytes(r, cap) {
     const { done, value } = await reader.read();
     if (done) break;
     n += value.byteLength;
-    if (n > cap) { reader.cancel().catch(() => {}); throw new Error(`its answer passed ${cap} bytes`); }
+    if (n > cap) { reader.cancel().catch(() => {}); throw Object.assign(new Error(`its answer passed ${cap} bytes`), { tooBig: true }); }
     parts.push(value);
   }
   return Buffer.concat(parts);
@@ -195,29 +195,56 @@ const sayContract = (round, seat, answer, line) => {
   said.set(seat, answer); contractSaid.set(round, said); log(line);
 };
 const getJson = async (u, cap = ROUNDS_ANSWER_BYTES) => { const r = await fetch(u, { signal: AbortSignal.timeout(8000) }); if (!r.ok) return null; return cappedJson(r, cap); };   // kanban #2457: every answer read up to a cap
+// ONLY THIS MARKET'S ROUNDS ARE ASKED (kanban #7264): a seat's whole listing - every game it hosts, each row with its drawn keys - passed the
+// cap (600-800 KB measured live), so every honest seat was dropped at once and no round of the market was seen. Its ids in groups of 16 (the
+// seat takes at most 16 an ask), the committee as `drawn` only (compact=1 - nothing read here changes). No id known yet: every game, as before.
+// A seat that does not know `games=` answers every ask with everything, and counts as before while that is under the cap.
+const LIST_GAMES_MOST = 16;
+const listingAsks = () => {
+  const ids = [...marketIds];
+  if (!ids.length) return ['/rounds?next=16&compact=1'];
+  const asks = [];
+  for (let i = 0; i < ids.length; i += LIST_GAMES_MOST) asks.push(`/rounds?next=16&compact=1&games=${ids.slice(i, i + LIST_GAMES_MOST).join(',')}`);
+  return asks;
+};
+const tooBigSaid = new Set();          // seats whose listing was dropped for its size, logged once each (kanban #7264)
+// a seat's rows of this market, each round once, in the listing's own order (by start); an ask that fails leaves the others standing
+const listedBySeat = async (seat) => {
+  const asks = listingAsks();
+  const rows = new Map();
+  await Promise.all(asks.map(async (ask) => {
+    try {
+      const j = await getJson(`${seat}${ask}`, ROUNDS_ANSWER_BYTES);   // kanban #2457: capped
+      if (!j) return;
+      let kept = 0;
+      for (const x of Array.isArray(j) ? j : j.rounds || []) {
+        // entryCloseMs is decimal ms (a string on the wire)
+        if (!x || !x.game || !ofThisMarket(x) || !/^[0-9a-f]{64}$/i.test(String(x.id)) || !/^[0-9]{1,16}$/.test(String(x.entryCloseMs))) continue;
+        rows.set(String(x.id).toLowerCase(), x);
+        if (++kept > SEAT_ROWS) break;
+      }
+    } catch (e) {
+      if (e.tooBig && !tooBigSaid.has(seat)) { tooBigSaid.add(seat); log({ step: 'listing dropped for its size', seat, why: e.message }); }
+    }
+  }));
+  const all = [...rows];
+  // several asks came back side by side: put in order again, so the cut below keeps the soonest as one listing did
+  if (asks.length > 1) all.sort(([, a], [, b]) => (String(a.startTime) < String(b.startTime) ? -1 : String(a.startTime) > String(b.startTime) ? 1 : 0));
+  return all.slice(0, SEAT_ROWS);   // (kanban #1613)
+};
 const roundsOfGame = async () => {
   await readMarkets();
   const byId = new Map();              // round hex -> Map seat -> listed close
   await Promise.all(nodesNow().map(async (seat) => {
-    try {
-      // THE NEXT 16 OF EACH SERIES, NOT EVERY ROUND (2026-10-12 "Bring down test-host CPU usage back to 12"):
-      // the full listing every 5 s made a seat sign all its ~2,400 rows each 45 s window - 4,800 signatures a window, its
-      // listing-sign worker at ~42 % (measured 16:02Z on seat 3). A market's rounds whose window ended within the hour are a
-      // handful, kept in the listing's closed tally.
-      const j = await getJson(`${seat}/rounds?next=16`, ROUNDS_ANSWER_BYTES);   // kanban #2457: capped
-      if (!j) return;
-      const rows = Array.isArray(j) ? j : j.rounds || [];
-      // entryCloseMs is decimal ms (a string on the wire)
-      let taken = 0;
-      for (const x of rows) {
-        if (!x || !x.game || !ofThisMarket(x) || !/^[0-9a-f]{64}$/i.test(String(x.id)) || !/^[0-9]{1,16}$/.test(String(x.entryCloseMs))) continue;
-        if (++taken > SEAT_ROWS) break;   // (kanban #1613)
-        const id = String(x.id).toLowerCase();
-        // EACH SEAT'S OWN (close, game) PAIR (kanban #2080): not the game label of whichever seat answered first
-        if (!byId.has(id)) byId.set(id, { listedBy: new Map() });
-        byId.get(id).listedBy.set(seat, { close: BigInt(x.entryCloseMs), gameId: String(x.game.id || '').toLowerCase() });
-      }
-    } catch { /* the next seat */ }
+    // THE NEXT 16 OF EACH SERIES, NOT EVERY ROUND (2026-10-12 "Bring down test-host CPU usage back to 12"):
+    // the full listing every 5 s made a seat sign all its ~2,400 rows each 45 s window - 4,800 signatures a window, its
+    // listing-sign worker at ~42 % (measured 16:02Z on seat 3). A market's rounds whose window ended within the hour are a
+    // handful, kept in the listing's closed tally.
+    for (const [id, x] of await listedBySeat(seat)) {
+      // EACH SEAT'S OWN (close, game) PAIR (kanban #2080): not the game label of whichever seat answered first
+      if (!byId.has(id)) byId.set(id, { listedBy: new Map() });
+      byId.get(id).listedBy.set(seat, { close: BigInt(x.entryCloseMs), gameId: String(x.game.id || '').toLowerCase() });
+    }
   }));
   return [...byId].map(([id, v]) => ({ id, ...v }));
 };

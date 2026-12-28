@@ -12,10 +12,10 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { serve } from '../src/server.js';
 import { openStore } from '../src/store.js';
 import { DEADLINE_VOID_GRACE_MS } from '../src/game-market.js';
-import { ownIntakeMs } from '../src/late-outcome.js';
+import { ownIntakeMs, saidNotHeld } from '../src/late-outcome.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { encodeAttestation, attestationBodyId } from '../../arena-protocol/src/attested.js';
-import { outcomeHeldId } from '../../arena-protocol/src/outcome-held.js';
+import { outcomeHeldId, outcomeNotHeldId } from '../../arena-protocol/src/outcome-held.js';
 import { GAME_MARKET_VERSION } from '../../arena-protocol/src/constants.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -34,7 +34,7 @@ const PEERS = [1, 2, 3, 4, 5, 6].map((n) => ({ sk: b32(n + 40), pk: schnorr.getP
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (what, ok, ms = 10000) => { for (const stop = Date.now() + ms; !ok(); await sleep(25)) assert.ok(Date.now() < stop, `timed out: ${what}`); };
 
-let seat, dir, tip, asks, answers, servers, settles;
+let seat, dir, tip, asks, answers, servers, settles, posts;
 const start = async () => {
   seat = await serve(openStore(join(dir, 'seat.db')), { port: 0, plugins: [MARKET.registration], roundClock: testNow, chainTip: async () => tip });
   seat.dkg.peers = servers.map((s) => `http://127.0.0.1:${s.address().port}`);
@@ -43,10 +43,11 @@ const start = async () => {
   seat.settlements.settle = (rid) => { settles.set(toHex(rid), (settles.get(toHex(rid)) || 0) + 1); return settle(rid); };
 };
 const withSeat = async (fn) => {
-  dir = mkdtempSync(join(tmpdir(), 'late-outcome-')); tip = EXPIRY - 100; asks = new Map(); answers = new Map(); servers = [];
+  dir = mkdtempSync(join(tmpdir(), 'late-outcome-')); tip = EXPIRY - 100; asks = new Map(); answers = new Map(); servers = []; posts = [];
   for (const i of PEERS.keys()) {
     const s = createServer((req, res) => {
       const u = new URL(req.url, 'http://x'), rid = u.searchParams.get('round');
+      if (u.pathname === '/outcome') posts.push({ peer: i, rid, word: req.headers['x-arena-outcome-held'] });
       if (u.pathname !== '/outcome-held') { res.statusCode = 404; return res.end(); }
       if (i === 0) asks.set(rid, (asks.get(rid) || 0) + 1);
       const a = answers.get(rid) && answers.get(rid)[i];
@@ -62,10 +63,10 @@ const withSeat = async (fn) => {
 
 // A MARKET WHOSE DEADLINE PASSED 40 s AGO, two entries staked at this seat, no outcome taken here
 let nonce = 0;
-const market = ({ state = true, expiration = EXPIRY, attested = null } = {}) => {
+const market = ({ agoMs = 40000, state = true, expiration = EXPIRY, attested = null } = {}) => {
   nonce++;
   const c = { protocolVersion: GAME_MARKET_VERSION, networkId: b32(0x4e), configHash: b32(0), censusConfirmations: 6, gameVerifySlots: 7, settlementSlots: 7,
-    gameId: MARKET.registration.gameId, simCoreHash: b32(0), startTimeMs: 0n, entryCloseMs: BigInt(testNow() - RESOLVE_MS - DEADLINE_AFTER_MS - 40000), objectionWindowMs: 600000n,
+    gameId: MARKET.registration.gameId, simCoreHash: b32(0), startTimeMs: 0n, entryCloseMs: BigInt(testNow() - RESOLVE_MS - DEADLINE_AFTER_MS - agoMs), objectionWindowMs: 600000n,
     custody: 'FEDERATION', slashMinimumServed: 20, slashRemainder: 'SPLIT', federationId: TEST_FEDERATION_ID, stakeExpiryBlocks: 144, publicationRelays: [],
     donationSetId: b32(0xd0), censusHeight: 964900, censusRoot: b32(nonce), committeeTimeMs: 500n, randomnessRule: 'bitcoin-block-hash', stakeMsat: 0n,
     bondMinSats: 100000n, blockTicks: 9000, exposureReference: 12451840, corridorHalfWidth: 3014656, spawnFreeRadius: 1441792, timeFloor: 16384,
@@ -219,4 +220,48 @@ test('#7117 a seat gives its word on what it took in time itself, not on an outc
   assert.equal(said.held.key, toHex(seat.round.pubkey));
   assert.equal((await ask(handed)).held, null, 'a word was given on a time another seat proved');
   assert.equal((await fetch(`http://127.0.0.1:${seat.port}/outcome-held?round=${toHex(b32(9))}`)).status, 404);
+}));
+
+test('#6118 a seat\'s signed word goes with the first post of the outcome it took; a peer\'s is kept once a key, only signed by a seat of the round and dated before the deadline', () => withSeat(async () => {
+  const m = market({ state: null, agoMs: -500000 }), other = market({ state: null, agoMs: -500000 }), a = attestation(m), [P0, P1, P2] = PEERS;
+  const post = async (w) => { const r = await fetch(`http://127.0.0.1:${seat.port}/outcome?round=${m.hex}`, { method: 'POST', body: a.raw, headers: { 'x-arena-relayed': '1', ...(w === null ? {} : { 'x-arena-outcome-held': typeof w === 'string' ? w : JSON.stringify(w) }) } });
+    assert.ok(r.status === 200 || r.status === 201, `${r.status} ${await r.text()}`); };
+  const said = (p, x) => { const { key, takenMs, sig } = word(p, m, a, { takenMs: testNow() - 5, ...x }).held; return { key, takenMs, sig }; };
+  const kept = () => JSON.parse(seat.round.outcomeAttestations(m.rid)[0].words || '[]');
+  await post(null);
+  // ITS OWN WORD, once to each peer (they answer 404 and are not posted to again), and it is this seat's over this body
+  await until('the outcome is handed on', () => posts.filter((p) => p.rid === m.hex).length === PEERS.length);
+  for (const p of posts) { assert.ok(p.word, 'handed on without this seat\'s word'); const w = JSON.parse(p.word); assert.equal(w.key, toHex(seat.round.pubkey)); assert.ok(w.takenMs < m.deadlineMs);
+    assert.ok(schnorr.verify(Buffer.from(w.sig, 'hex'), outcomeHeldId({ roundId: m.rid, bodyId: a.body, takenMs: BigInt(w.takenMs), deadlineMs: BigInt(m.deadlineMs) }), seat.round.pubkey)); }
+  const outside = { sk: b32(99), pk: schnorr.getPublicKey(b32(99)) };
+  for (const w of [said(P0, { takenMs: m.deadlineMs }), said(P0, { takenMs: m.deadlineMs + 5 }), said(P0, { sk: P1.sk }), said(outside), said(P0, { roundId: other.rid }), said(P0, { bodyId: attestation(m, 1).body }),
+    said(P0, { deadlineMs: m.deadlineMs + 1 }), said(P0, { key: seat.round.pubkey }), 'x', 'null', '[]', '{"key":5}', JSON.stringify({ ...said(P0), more: 'x'.repeat(600) })]) await post(w);
+  assert.deepEqual(kept(), [], 'a word that proves nothing was kept');
+  const first = said(P0);
+  await post(first); await post(said(P0, { takenMs: first.takenMs - 1000 }));
+  assert.deepEqual(kept(), [first], 'more than one word of a key');
+  for (let i = 0; i < 3; i++) for (const p of [...PEERS, outside]) await post(said(p, { takenMs: testNow() - 10 - i }));
+  assert.deepEqual(kept().map((w) => w.key).sort(), PEERS.map((p) => toHex(p.pk)).sort(), 'the bound is one word a settlement seat');
+  assert.equal(posts.filter((p) => p.rid === m.hex).length, PEERS.length, 'a peer was posted to again');
+}));
+
+test('#6118 a word another seat kept counts, also when its signer denies it later; of two words the denier is not counted among those that can give none', () => withSeat(async () => {
+  const none = (p, m) => { const saidMs = m.deadlineMs + 50; return { round: m.hex, deadlineMs: String(m.deadlineMs), held: null, against: [], none: { saidMs, key: toHex(p.pk),
+    sig: toHex(schnorr.sign(outcomeNotHeldId({ roundId: m.rid, deadlineMs: BigInt(m.deadlineMs), saidMs: BigInt(saidMs) }), p.sk)) } }; };
+  const carries = (p, m, others) => { const o = word(p, m); return { ...o, carried: { attestation: o.held.attestation, words: others.map((q) => { const { key, takenMs, sig } = word(q, m).held; return { key, takenMs, sig }; }) } }; };
+  const [P0, P1, P2, P3, P4] = PEERS, yes = market(), no = market();
+  await notTaken([['two words, one of them denied', no, [carries(P0, no, [P1]), none(P1, no), none(P2, no), none(P3, no), none(P4, no), null]]]);
+  // seat 6 has not answered: with its word there would be three, so this seat signs no refund yet
+  assert.match(seat.round.marketState(no.rid).state, /VOID/);
+  const given = answers.get(no.hex), seats = [seat.round.pubkey, ...PEERS.map((p) => p.pk)], q = { roundId: no.rid, deadlineMs: no.deadlineMs, seats, own: seat.round.pubkey };
+  assert.deepEqual([saidNotHeld(given, q), saidNotHeld(given, { ...q, gave: [toHex(P0.pk), toHex(P1.pk)] })], [4, 3]);
+  await taken(yes, [carries(P0, yes, [P1, P2]), none(P1, yes), none(P2, yes), null, null, null]);
+}));
+
+test('#7765 a dishonest seat whose words cannot be read keeps the winner\'s outcome from nobody', () => withSeat(async () => {
+  const key = { toString: 1 };
+  for (const bad of [(h) => ({ ...h, key }), (h, m) => ({ ...word(PEERS[0], m).held, takenMs: key }), (h) => ({ ...h, sig: key })]) {
+    const m = market(), o = word(PEERS[3], m), h = bad(o.held, m);
+    await taken(m, [...three(m).slice(0, 3), { ...o, held: h, carried: { attestation: o.held.attestation, words: [h] }, none: { key, saidMs: m.deadlineMs + 5, sig: key } }, null, null]);
+  }
 }));

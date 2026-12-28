@@ -6,6 +6,7 @@
 // seat answering tens of MB of whitespace + '{}' is buffered and parsed whole by every honest committee seat, for every entry, every pass.
 // SAFE: a peer's GET /order-locks / GET /payout-address answer is read only up to a small cap, as handLocks reads it.
 import { test } from 'node:test';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { lockRound, lockAndPlay, closeRound } from './lock-round-fixture.js';
@@ -40,7 +41,8 @@ const padded = (st) => {
   return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
 };
 
-async function play(door) {
+// `answer(c)`: what the bad seat says on `door` of the abandoned entry, instead of the padded body. Answers { ...st, kept: the honest seat's address }
+async function play(door, answer = null) {
   const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 25000 });
   const realFetch = globalThis.fetch;
   const st = { asked: 0, pulled: 0 };
@@ -54,7 +56,10 @@ async function play(door) {
     const [, bad] = w.nodes;
     globalThis.fetch = async (url, opts) => {
       const u = String(url);
-      if (u.startsWith(`http://127.0.0.1:${bad.port}/${door}?entry=${toHex(c.eid)}`)) return padded(st);
+      if (u.startsWith(`http://127.0.0.1:${bad.port}/${door}?entry=${toHex(c.eid)}`)) {
+        if (!answer) return padded(st);
+        st.asked++; return new Response(JSON.stringify(answer(c)), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
       return realFetch(url, opts);
     };
     skipTo(Number(w.c.entryCloseMs) + 500);
@@ -62,7 +67,7 @@ async function play(door) {
     await Promise.race([closeRound(w, { window: false }), sleep(15000)]);
     for (let i = 0; i < 40 && st.asked === 0; i++) await sleep(250);
     await sleep(500);
-    return st;
+    return { ...st, kept: w.nodes[0].round.payoutAddress(c.eid)?.address ?? null };
   } finally { globalThis.fetch = realFetch; await w.close(); }
 }
 
@@ -73,5 +78,15 @@ for (const door of ['order-locks', 'payout-address']) {
     console.log(`  FACTS (${door}): the bad seat was asked ${st.asked} time(s); ${st.pulled} bytes pulled in all, ${per} per ask (cap ${CAP})`);
     assert.ok(st.asked >= 1, `no seat asked the bad peer's GET /${door}`);
     assert.ok(per <= CAP, `an honest seat read ${per} bytes of one peer's GET /${door} answer (cap ${CAP})`);
+  });
+}
+
+// kanban #7213: the copy pulled from a peer is held to the door's rule - the signed text is the address alone
+const copyOf = (text) => (c) => { const signed = new TextEncoder().encode(text); return { signed: text, signature: toHex(ed25519.sign(signed, c.session)) }; };
+for (const [name, text, kept] of [['the address alone', 'winner@pay.example', 'winner@pay.example'], ['line breaks before it', `${'\n'.repeat(1000)}winner@pay.example`, null], ['one line break after it', 'winner@pay.example\n', null]]) {
+  test(`kanban #7213: a peer's signed copy of a payout address - ${name} - is ${kept ? 'taken' : 'not kept'}`, async () => {
+    const st = await play('payout-address', copyOf(text));
+    assert.ok(st.asked >= 1, 'the peer was asked');
+    assert.equal(st.kept, kept);
   });
 }

@@ -39,6 +39,13 @@ import { createSlashRelease } from '../src/slash-release-run.js';
 import { slashNeeds } from '../src/slash-keep.js';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
+import { createServer as httpServer } from 'node:http';
+import { roundRulesOf } from '../src/proof-judge.js';
+import { packageOf } from '../src/plugin-package.js';
+import { ROCK_PAPER_SCISSORS } from '../../rock-paper-scissors/plugin/rock-paper-scissors.js';
+import { releaseManifest } from '../../arena-protocol/src/game-registry.js';
+import { gameIdOf } from '../../arena-protocol/src/manifest.js';
+import { testGame, testHeadToHeadGame } from './plugins/sign.js';
 import { CLOSING_STEP_BLOCKS, PROOF_IDS_READ, SLASH_CLOSE_SEC, entriesAsRead, entryProofsOf } from '../src/slash-held-run.js';
 
 // every signature check that reaches libsecp256k1 (schnorr.js asks this module each time)
@@ -181,7 +188,7 @@ function startOf(b) {
   return [[b.hex, raw], [display(txid), coin]];
 }
 
-function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, lossesOn = everyRunLoses(), federations = ROOMY, own = () => [], ports = true, holders = [], started = [], unreadAt = null, federationsAt = null, generations = null } = {}) {
+function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, lossesOn = everyRunLoses(), federations = ROOMY, own = () => [], ports = true, holders = [], started = [], unreadAt = null, federationsAt = null, generations = null, of = contract, rules = null, ready = null } = {}) {
   const c = chain(tip, timeWith(close)), urlOf = (k) => `http://seat-${k}`, made = new Map(), dbs = new Map(), logs = [], asked = [];
   const onChain = (b) => (b.spent ? b.table.outputs.forEach((o, i) => c.add(b.spendTxid, i + 1, o.value, o.script, b.at)) : c.add(b.hex, 0, BOND, b.script, b.start));
   bonds.forEach(onChain);
@@ -244,9 +251,9 @@ function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, l
     if (!shelves.has(p.hex)) shelves.set(p.hex, new Set(byProof.keys()));
     s.run = createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db, tweakPoint, tipHeight: async () => c.tip, entriesAtTip: async () => census, rawTx: c.rawTx, spenderOf: c.spenderOf,
       unspent: async (t, v) => !!(await c.txOut(t, v)), txOut: c.txOut, fetchProof: async (id) => proofAt(p, toHex(id)), ...(joined.has(p.hex) ? startsRead : {}),
-      judge: Object.assign(async (bytes) => ({ verdict: true, held: byProof.get(toHex(taggedHash('ARENA/v1/SlashProof', bytes))).held }), { read: () => ({ ok: true, roundId: ROUND, contract }) }), panelsOf: () => ({ ok: true, ...panels }), seatsOf: async () => [],
+      judge: Object.assign(async (bytes) => ({ verdict: true, held: byProof.get(toHex(taggedHash('ARENA/v1/SlashProof', bytes))).held }), { read: () => ({ ok: true, roundId: ROUND, contract: of }), ...(ready ? { ready } : {}) }), panelsOf: () => ({ ok: true, ...panels }), seatsOf: async () => [],
       lossesFor: async () => ({ ok: false, why: 'no table is built here' }), federations: async () => federations, federationsAt: async (h) => { if (h === unreadAt) throw new Error('the records of that height do not read'); return federationsAt ? federationsAt(h) : federations; }, chainTimeAt: async (h) => c.timeOf(h) * 1000,
-      lossesOn, roundRules: () => ({ committee: committee.map((s2) => s2.key), headToHead: true }), ownProofs: async () => own(p),
+      lossesOn, roundRules: rules || (() => ({ committee: committee.map((s2) => s2.key), headToHead: true })), ownProofs: async () => own(p),
       portFor: async (fid) => (live.ports ? { peginAddress: async () => `addr-${p.hex}-${fid}` } : null), scriptOf: scriptOfAddress, reserveKeyOf: async (fid) => reserveKey(fid), keepReserveRow: () => {}, urlOf,
       heldKey: (k, epoch) => sharesAt(p, k, epoch), thresholdOf: (k, h) => { keyReads.push(['threshold', h]); return (h === undefined ? gens.at(-1) : genAt(h)).threshold; },
       holdersOf: async (k, h) => { keyReads.push(['holders', h]); return holders.length ? genAt(h).holders.map(([x, xs]) => ({ key: x.hex, shares: xs.length })) : []; }, ...(generations ? { generationAt: (k, h) => genAt(h) } : {}), signer: () => s.signer, send: c.send, stepMs: 0, fetchFn, log: (x) => logs.push(x) });
@@ -1714,4 +1721,108 @@ test('A bitcoind (regtest) takes no closing before the block whose median time i
   assert.equal(await medianOf(await rpc('getblockcount')), closeSec, 'the close');
   const mined = await rpc('generateblock', empty, [hex]);
   assert.equal((await rpc('getblock', mined.hash)).tx.length, 2, 'the next block carries it');
+});
+
+// ---- A SEAT THAT DOES NOT HOST THE ROUND'S GAME (kanban #7760): whether a lock certificate proves an entry there turns on the game's kind, which its manifest says ----
+const HEADS = testHeadToHeadGame({ name: 'held-run-heads', core: [...ROCK_PAPER_SCISSORS.cores][0][1], requiredProtocolVersion: 40, roundFacts: { sharedWorld: [], seatsPerTable: 2 } });
+const HEADS_ID = toHex(HEADS.gameId);
+const SOLO = testGame({ name: 'held-run-solo', cores: ROCK_PAPER_SCISSORS.cores, runTicksMax: 100 });
+const certificateProof = (n = 1) => encodeSlashEntryProof({ kind: PROVEN_BY_LOCK_SET, entry: encodeEntryContract(entryOf(n)), certificate: setCertificate([1, 2]) });
+/** A served seat and a peer that hands the packages in `served`; `fetched`: each package asked for. `rules`: what the daemon gives the escrow desk, over that seat's own judge. */
+async function seatFor(served, { hosted = [] } = {}) {
+  for (const g of [HEADS, SOLO]) releaseManifest(toHex(g.gameId));
+  const fetched = [], asks = [];
+  const peer = httpServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    if (url.pathname !== '/plugin') { res.writeHead(404); return res.end(); }
+    fetched.push(url.searchParams.get('game'));
+    const g = served.get(url.searchParams.get('game'));
+    if (!g) { res.writeHead(404); return res.end(); }
+    return res.end(JSON.stringify(packageOf(g)));
+  });
+  await new Promise((r) => { peer.listen(0, '127.0.0.1', r); });
+  const d = await serve(openStore(':memory:'), { plugins: hosted, port: 0, pluginsDir: mkdtempSync(join(tmpdir(), 'arena-held-run-kind-')), peers: [`http://127.0.0.1:${peer.address().port}`] });
+  const real = roundRulesOf(d.judge.proofBytes, () => committee.map((x) => x.key));
+  const rules = (c, rid) => { const r = real(c, rid); return { ...r, ask: () => { asks.push(rid); return r.ask(); } }; };
+  const close = async () => { await d.close(); await new Promise((r) => { peer.close(r); }); releaseManifest(HEADS_ID); };
+  return { rules, ready: d.judge.proofBytes.ready, fetched, asks, close };
+}
+const seriesOf = (roundIndex) => ({ ...contract, gameId: HEADS.gameId, seriesId: b32(7), roundIndex });
+
+for (const [name, of] of [['the first round of a series', seriesOf(0)], ['a later round of a series', seriesOf(1)], ['a round of no series', { ...contract, gameId: HEADS.gameId }]]) {
+  test(`a seat without the two-player game keeps a true certificate of ${name}`, async () => {
+    const seat = await seatFor(new Map([[HEADS_ID, HEADS]]));
+    try {
+      const w = world({ of, rules: seat.rules, ready: seat.ready }), cert = certificateProof();
+      const got = await w.hand(A[0], cert);
+      assert.deepEqual([got.ok, got.kept], [true, true], got.why);
+      assert.deepEqual(await w.has(A[0]), [pid(cert)]);
+      assert.equal(seat.fetched.length, 1, 'the package is fetched once');
+    } finally { await seat.close(); }
+  });
+}
+
+test('a seat without the two-player game takes a certificate from the signer that held it at the close', async () => {
+  const seat = await seatFor(new Map([[HEADS_ID, HEADS]]));
+  try {
+    const w = world({ of: seriesOf(0), rules: seat.rules, ready: seat.ready }), cert = certificateProof();
+    w.db(A[0]).prepare('INSERT INTO slash_entry_proofs (round, id, bytes, seen_height, handed) VALUES (?, ?, ?, ?, 0)').run(RID, pid(cert), cert, CLOSE - 1);
+    for (const p of PANEL) w.doors.set(p.hex, (u, body, method) => (method === 'POST' && u.pathname === '/slash-entry-proofs' ? null : undefined));   // no other seat hears of it before the close
+    w.c.skip(CLOSE - 1);
+    await w.passAll();
+    assert.deepEqual([w.kept(B[0]), seat.fetched.length], [[], 0]);
+    w.doors.clear();
+    w.c.skip(CLOSE + 1);
+    await w.passAll(2);
+    for (const p of PANEL) assert.deepEqual(w.kept(p), [pid(cert)], 'every signer has it');
+    assert.equal(seat.fetched.length, 1, 'many signers\' doors, one fetch');
+  } finally { await seat.close(); }
+});
+
+test('while no seat serves the manifest a certificate is not refused but not said yet, a run by FINALs waits for nothing, and it is kept once the manifest is served', async (t) => {
+  const served = new Map(), seat = await seatFor(served);
+  try {
+    let own = [];
+    const w = world({ of: seriesOf(0), rules: seat.rules, ready: seat.ready, own: () => own }), cert = certificateProof();
+    const finals = await w.hand(A[0], proofOf(2));
+    assert.deepEqual([finals.ok, finals.kept, seat.asks.length, seat.fetched.length], [true, true, 0, 0], finals.why);
+    const early = await w.hand(A[0], cert);
+    assert.equal(early.status, 503, early.why);
+    assert.match(early.why, /manifest/);
+    assert.deepEqual(await w.has(A[0]), [pid(proofOf(2))]);
+    // many posts, and many proofs of the seats' own round stores: one fetch a minute, not one each
+    const more = await Promise.all([1, 2, 1, 2].map((n) => w.hand(A[1], certificateProof(n))));
+    assert.deepEqual(more.map((x) => x.status), [503, 503, 503, 503]);
+    own = [certificateProof(1), certificateProof(2)];
+    await w.passAll(2);
+    assert.ok(seat.asks.length > 8, `asked ${seat.asks.length} times`);
+    assert.equal(seat.fetched.length, 1);
+    own = [];
+    served.set(HEADS_ID, HEADS);
+    const now = Date.now.bind(Date);
+    t.mock.method(Date, 'now', () => now() + 61000);                 // past the minute a miss is kept
+    const later = await w.hand(A[0], cert);
+    assert.deepEqual([later.ok, later.kept], [true, true], later.why);
+    assert.deepEqual(await w.has(A[0]), [pid(cert), pid(proofOf(2))].sort());
+    assert.equal(seat.fetched.length, 2);
+  } finally { await seat.close(); }
+});
+
+test('a certificate in a single-player round is refused at a seat without the game', async () => {
+  const seat = await seatFor(new Map([[toHex(SOLO.gameId), SOLO]]));
+  try {
+    const w = world({ of: { ...contract, gameId: SOLO.gameId }, rules: seat.rules, ready: seat.ready });
+    for (const got of [await w.hand(A[0], certificateProof()), await w.hand(A[0], certificateProof())]) assert.deepEqual([got.status, got.why], [409, 'that round certifies no lock set']);
+    assert.deepEqual(await w.has(A[0]), []);
+    assert.equal(seat.fetched.length, 1);
+  } finally { await seat.close(); }
+});
+
+test('a seat that hosts the two-player game asks nobody for its kind', async () => {
+  const seat = await seatFor(new Map(), { hosted: [ROCK_PAPER_SCISSORS] });
+  try {
+    const w = world({ of: { ...contract, gameId: gameIdOf(ROCK_PAPER_SCISSORS.manifest) }, rules: seat.rules, ready: seat.ready });
+    const got = await w.hand(A[0], certificateProof());
+    assert.deepEqual([got.ok, got.kept, seat.asks.length, seat.fetched.length], [true, true, 0, 0], got.why);
+  } finally { await seat.close(); }
 });

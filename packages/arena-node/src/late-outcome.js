@@ -19,7 +19,15 @@ import { DEADLINE_VOID_GRACE_MS, claimOf } from './game-market.js';
 export const LATE_EXPIRY_MARGIN_BLOCKS = 6;
 const ANSWER_BYTES = 256 * 1024;
 const ASK_MS = 2000;   // as the hand-on across the deadline asks (server.js outcomeTakenByPeer)
+const CARRIED_MOST = 32;   // the carried words read of one answer, more than a round has settlement seats
 const AGAINST_MOST = 4;   // the contradicting attestations a seat hands on, and reads of one answer
+
+/**
+ * A SEAT'S SIGNED WORD BESIDE THE ATTESTATION IT HANDS ON (kanban #6118): a header of the hand-on's POST /outcome, { key, takenMs, sig } as JSON. The body and
+ * the word arrive as one, so there is a row to keep it on; a tree before this one does not read the header and takes the attestation as ever.
+ */
+export const HELD_WORD_HEADER = 'x-arena-outcome-held';
+const HELD_WORD_CHARS = 512;   // a word is about 250
 
 const read = (bytes) => {
   const valued = isValueAttestationBytes(bytes);
@@ -37,36 +45,91 @@ export function ownIntakeMs(row, deadlineMs) {
   return at < Number(deadlineMs) - DEADLINE_VOID_GRACE_MS ? at : null;
 }
 
+/** This seat's signed word on one body: that it took it at `takenMs` on its own clock, before the deadline. */
+const signWord = ({ roundId, body, takenMs, deadlineMs, key, sign }) => ({ key: toHex(key), takenMs,
+  sig: toHex(sign(outcomeHeldId({ roundId, bodyId: body, takenMs: BigInt(takenMs), deadlineMs: BigInt(deadlineMs) }))) });
+
+/**
+ * THE WORD SENT WITH A HAND-ON (kanban #6118), HELD_WORD_HEADER's value, or null: only where the market stands on this body's outcome here and this seat itself
+ * took this body before the deadline - what GET /outcome-held would say.
+ */
+export function wordToSend({ roundId, body, state, rows, deadlineMs, key, sign }) {
+  if (state.state !== 'ATTESTED' && state.state !== 'FINAL') return null;
+  const row = rows.find((r) => toHex(new Uint8Array(r.body_id)) === toHex(body));
+  if (!row || read(new Uint8Array(row.bytes)).claim !== claimOf(state)) return null;
+  const takenMs = ownIntakeMs(row, deadlineMs);
+  return takenMs === null || takenMs >= Number(deadlineMs) ? null : JSON.stringify(signWord({ roundId, body, takenMs, deadlineMs, key, sign }));
+}
+
+/** The word out of a HELD_WORD_HEADER, unchecked (wordsToKeep checks it), or null. */
+export function wordSent(header) {
+  if (typeof header !== 'string' || header.length > HELD_WORD_CHARS) return null;
+  try { const w = JSON.parse(header); return w && typeof w === 'object' ? { key: w.key, takenMs: w.takenMs, sig: w.sig } : null; } catch { return null; }
+}
+
 /**
  * GET /outcome-held's answer: this seat's word on the outcome the market stands on here, if this seat itself took it before the deadline, and
  * every attestation of another outcome it holds. With no word to give it says so, signed too (`none`), once the deadline has passed. `state` marketStateOf's
  * answer, `rows` round.outcomeAttestations.
  */
 export function outcomeHeldAnswer({ roundId, state, rows, deadlineMs, nowMs, key, sign }) {
-  let held = null;
+  let held = null, carried = null;
   const against = [];
   const stands = state.state === 'ATTESTED' || state.state === 'FINAL' ? claimOf(state) : null;
   for (const row of rows) {
     const x = read(new Uint8Array(row.bytes));
     if (x.claim !== stands) { if (against.length < AGAINST_MOST) against.push(toHex(x.raw)); continue; }
+    // THE OTHER SEATS' WORDS KEPT HERE (kanban #6118): handed on by a seat with no word of its own too
+    if (row.words && !carried) carried = { attestation: toHex(x.raw), words: keptWords(row.words) };
     const takenMs = ownIntakeMs(row, deadlineMs);
     if (takenMs === null || takenMs >= Number(deadlineMs) || (held && held.takenMs <= takenMs)) continue;
     held = { attestation: toHex(x.raw), takenMs, body: x.body };
   }
   if (held) {
-    const { body, ...rest } = held;
-    held = { ...rest, key: toHex(key), sig: toHex(sign(outcomeHeldId({ roundId, bodyId: body, takenMs: BigInt(rest.takenMs), deadlineMs: BigInt(deadlineMs) }))) };
+    held = { attestation: held.attestation, ...signWord({ roundId, body: held.body, takenMs: held.takenMs, deadlineMs, key, sign }) };
   }
   const saidMs = Math.floor(Number(nowMs));
   const none = held || saidMs < Number(deadlineMs) ? null
     : { saidMs, key: toHex(key), sig: toHex(sign(outcomeNotHeldId({ roundId, deadlineMs: BigInt(deadlineMs), saidMs: BigInt(saidMs) }))) };
-  return { round: toHex(roundId), deadlineMs: String(deadlineMs), held, none, against };
+  return { round: toHex(roundId), deadlineMs: String(deadlineMs), held, none, against, ...(carried ? { carried } : {}) };
+}
+
+/** The words of a row (outcome_attestations.words, JSON), [{ key, takenMs, sig }]; none where it cannot be read. */
+export function keptWords(json) {
+  try { const l = JSON.parse(json || '[]'); return Array.isArray(l) ? l : []; } catch { return []; }
+}
+
+/** Is it a word at all? An answer is whatever a peer sends: a key that is no text cannot even be read as one, and its error ended the whole ask (kanban #7765). */
+const isWord = (h) => typeof h.key === 'string' && typeof h.sig === 'string' && Number.isSafeInteger(h.takenMs);
+
+/** The words one answer shows, each with the attestation it is on: the seat's own, then those it carries. */
+const shown = (o) => [
+  ...(o.held && typeof o.held === 'object' ? [o.held] : []),
+  ...(o.carried && typeof o.carried === 'object' && Array.isArray(o.carried.words) ? o.carried.words.slice(0, CARRIED_MOST) : [])
+    .filter((x) => x && typeof x === 'object').map((x) => ({ key: x.key, takenMs: x.takenMs, sig: x.sig, attestation: o.carried.attestation })),
+].filter(isWord);
+
+/** Is `h` the signed word of one of `seatKeys` (hex) that it held the body before the deadline? The signature alone says it, whoever hands it on. */
+function wordStands(h, { roundId, body, deadline, seatKeys }) {
+  if (!seatKeys.has(String(h.key)) || !Number.isSafeInteger(h.takenMs) || h.takenMs < 0 || BigInt(h.takenMs) >= deadline) return false;
+  try { return schnorr.verify(fromHex(String(h.sig)), outcomeHeldId({ roundId, bodyId: body, takenMs: BigInt(h.takenMs), deadlineMs: deadline }), fromHex(String(h.key))); } catch { return false; }
+}
+
+/** The other settlement seats' standing words on the body this seat holds, out of their answers: what it keeps (kanban #6118). */
+export function wordsToKeep({ roundId, deadlineMs, answers, seats, own, body }) {
+  const ownHex = toHex(own), seatKeys = new Set(seats.map(toHex).filter((k) => k !== ownHex)), out = new Map();
+  for (const o of answers) {
+    if (!o || typeof o !== 'object') continue;
+    for (const h of shown(o)) if (!out.has(String(h.key)) && wordStands(h, { roundId, body, deadline: BigInt(deadlineMs), seatKeys })) out.set(String(h.key), { key: String(h.key), takenMs: h.takenMs, sig: String(h.sig) });
+  }
+  return [...out.values()];
 }
 
 /**
- * THE PROOF OUT OF THE PEERS' ANSWERS: { ok, raw, a, valued, takenAtMs } or { ok: false, why }. `seats` the round's settlement seats' keys, `own` this
+ * THE PROOF OUT OF THE PEERS' ANSWERS: { ok, raw, a, valued, takenAtMs, body, words } or { ok: false, why }. `seats` the round's settlement seats' keys, `own` this
  * seat's (its own word never counts), `need` the different keys asked for, `stands(raw)` whether an attestation stands for the round. The time
- * is the need-th earliest of the words, so no faulty seats alone pull it earlier.
+ * is the need-th earliest of the words, so no faulty seats alone pull it earlier. A seat whose signed word is shown counts, also when it denies it
+ * later (kanban #6118): of `need` signers one at least is honest, and that one held it in time. `gave` the keys whose words stood, where they were too few.
  */
 export function lateProof({ roundId, deadlineMs, answers, seats, own, need, stands }) {
   const D = BigInt(deadlineMs), ownHex = toHex(own);
@@ -81,23 +144,23 @@ export function lateProof({ roundId, deadlineMs, answers, seats, own, need, stan
   for (const o of answers) {
     if (!o || typeof o !== 'object') continue;
     for (const hex of (Array.isArray(o.against) ? o.against : []).slice(0, AGAINST_MOST)) { const x = standing(hex); if (x) claims.add(x.claim); }
-    const h = o.held, x = h ? standing(h.attestation) : null;
-    if (!x) continue;
-    claims.add(x.claim);
-    const key = String(h.key);
-    if (!seatKeys.has(key) || !Number.isSafeInteger(h.takenMs) || h.takenMs < 0 || BigInt(h.takenMs) >= D) continue;
-    let good = false;
-    try { good = schnorr.verify(fromHex(String(h.sig)), outcomeHeldId({ roundId, bodyId: x.body, takenMs: BigInt(h.takenMs), deadlineMs: D }), fromHex(key)); } catch { good = false; }
-    if (!good) continue;
-    const b = toHex(x.body);
-    if (!byBody.has(b)) byBody.set(b, { x, words: new Map() });
-    const { words } = byBody.get(b);
-    words.set(key, Math.max(h.takenMs, words.get(key) ?? 0));   // one key counts once, at the later time it named
+    for (const h of shown(o)) {
+      const x = standing(h.attestation);
+      if (!x) continue;
+      claims.add(x.claim);
+      const b = toHex(x.body), key = String(h.key), had = byBody.get(b)?.words.get(key);
+      if (had && had.takenMs >= h.takenMs) continue;   // one key counts once, at the later time it named
+      if (!wordStands(h, { roundId, body: x.body, deadline: D, seatKeys })) continue;
+      if (!byBody.has(b)) byBody.set(b, { x, words: new Map() });
+      byBody.get(b).words.set(key, { key, takenMs: h.takenMs, sig: String(h.sig) });
+    }
   }
-  if (claims.size > 1) return { ok: false, why: 'the seats hold standing attestations of different outcomes' };
+  const gave = [...new Set([...byBody.values()].flatMap((b) => [...b.words.keys()]))];
+  if (claims.size > 1) return { ok: false, gave, why: 'the seats hold standing attestations of different outcomes' };
   const got = [...byBody.values()].sort((p, q) => q.words.size - p.words.size)[0];
-  if (!got || got.words.size < need) return { ok: false, why: `${got ? got.words.size : 0} of the ${need} settlement seats' signed words needed that it was held before the deadline` };
-  return { ok: true, raw: got.x.raw, a: got.x.a, valued: got.x.valued, takenAtMs: [...got.words.values()].sort((p, q) => p - q)[need - 1] };
+  if (!got || got.words.size < need) return { ok: false, gave, why: `${got ? got.words.size : 0} of the ${need} settlement seats' signed words needed that it was held before the deadline` };
+  return { ok: true, raw: got.x.raw, a: got.x.a, valued: got.x.valued, body: got.x.body, words: [...got.words.values()],
+    takenAtMs: [...got.words.values()].map((x) => x.takenMs).sort((p, q) => p - q)[need - 1] };
 }
 
 /** Every seat's GET /outcome-held for a round, at once; null for one that does not answer. */
@@ -115,15 +178,15 @@ export async function askOutcomeHeld(peers, roundId, fetcher = (u, o) => fetch(u
  * HOW MANY SEATS SAID THAT THEY CAN GIVE NO WORD: different keys of the round's settlement seats (never this seat's own), each by its signature over this
  * round and deadline, said at or after that deadline. Counted by key, so one seat at two addresses is one and an outside node none. A seat that is
  * silent, late, or answers anything else (a tree before this one has no such door: 404) has said nothing - it may hold the outcome; nor has one that
- * also gave a word it held.
+ * also gave a word it held, in its own answer or kept by another seat: `gave`, the keys whose words lateProof found standing. A held word is never read
+ * here unchecked (kanban #7765): two seats of seven that only named honest seats in theirs kept a refund waiting until 6 blocks before the locks' expiry.
  */
-export function saidNotHeld(answers, { roundId, deadlineMs, seats, own }) {
+export function saidNotHeld(answers, { roundId, deadlineMs, seats, own, gave: shownWords = [] }) {
   const D = BigInt(deadlineMs), ownHex = toHex(own), seatKeys = new Set(seats.map(toHex).filter((k) => k !== ownHex));
-  const said = new Set(), gave = new Set();
+  const said = new Set(), gave = new Set(shownWords);
   for (const o of answers) {
     if (!o || typeof o !== 'object') continue;
-    if (o.held && typeof o.held === 'object') gave.add(String(o.held.key));
-    const n = o.none, key = n && typeof n === 'object' ? String(n.key) : null;
+    const n = o.none, key = n && typeof n === 'object' && typeof n.key === 'string' ? n.key : null;
     if (key === null || !seatKeys.has(key) || said.has(key) || !Number.isSafeInteger(n.saidMs) || BigInt(n.saidMs) < D) continue;
     try { if (schnorr.verify(fromHex(String(n.sig)), outcomeNotHeldId({ roundId, deadlineMs: D, saidMs: BigInt(n.saidMs) }), fromHex(key))) said.add(key); } catch { /* no answer */ }
   }

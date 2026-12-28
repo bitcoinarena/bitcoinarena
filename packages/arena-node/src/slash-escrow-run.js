@@ -61,6 +61,7 @@ const outpointOf = (s) => { const [txid, vout] = String(s).split(':'); return { 
 const spendsIn = (said, inName) => (said && said.escrow && Array.isArray(said.escrow.spends) ? said.escrow.spends : [])
   .flatMap((s) => { try { return s.escrow === inName && ['release', 'fallback'].includes(s.path) ? [{ path: s.path, bytes: fromHex(s.outputs), height: s.height }] : []; } catch { return []; } }).slice(0, 1);
 const nameOf = (txidDisplay, vout) => `${txidDisplay}:${vout}`;
+const NO_MANIFEST = 'this seat could not fetch that round\'s game manifest, and its committee is drawn by it: asked again at the next pass';
 
 /**
  * Made by slash-release-run.js with its own reads: `confirmedOf(start)` the release or fallback that confirmed, `peers()` the census' keys, `askPeers(name, start, read)` the first of them whose door gives `read` something, `fallbackRank`, and the run's deps.
@@ -81,6 +82,13 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
   // ---- WHAT AN ESCROW IS: the confirmed table's escrow output, rebuilt from the start, the round's panels and the census key ----
   const contexts = new Map();                     // start -> the escrow's context, once its release or fallback confirmed
   const deepContexts = new Set();                 // those whose table is 6 blocks deep: until then a reorg may put another in its place
+  // A TABLE'S LATER ROUND IS DRAWN BY ITS GAME'S MANIFEST (kanban #7759, proof-judge.js ready): held before the panels or the seats of a round are drawn
+  const unfetched = new Set();                    // the starts that was said of
+  async function drawable(start, contract) {
+    if (!judge.ready || await judge.ready(contract)) { unfetched.delete(start); return true; }
+    if (!unfetched.has(start)) { unfetched.add(start); log(`[slash] the escrow of ${start.slice(0, 16)}: ${NO_MANIFEST}`); }
+    return false;
+  }
   async function contextOf(start) {
     const h = db.prepare('SELECT * FROM slash_holds WHERE start = ?').get(start);
     if (!h) { contexts.delete(start); deepContexts.delete(start); return null; }
@@ -98,6 +106,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     if (!read || !read.ok) return null;
     // A SLASH WITH NO ROUND: its escrow pays a liquidation's claims (liquidation-escrow-run.js), not a round's entries
     if (!read.roundId) return keep(null);
+    if (!(await drawable(start, read.contract))) return null;
     const censusKey = fromHex(h.census_key);
     const panels = panelsOf(read.contract, read.roundId);
     const escrowOut = conf.table.outputs[at];
@@ -242,7 +251,10 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     for (const h of holdersRead(ctx)) keys.add(h.key);
     return [...keys];
   }
-  const neverCarries = async (ctx) => new Set([ctx.h.node, ...(await seatsOf(ctx.contract, ctx.roundId))]);
+  const neverCarries = async (ctx) => {
+    if (!(await drawable(ctx.start, ctx.contract))) throw new Error(NO_MANIFEST);
+    return new Set([ctx.h.node, ...(await seatsOf(ctx.contract, ctx.roundId))]);
+  };
   /** The keys that may carry a spend that names `loadHeight` by `path`, in carrying order: panel A in score order, or the holders in descending shares less the accused and the round's seats. */
   async function carrierKeys(ctx, path, loadHeight) {
     if (path === 'release') return ctx.panels.panelA.map(toHex);
@@ -293,6 +305,7 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     const name = String(rec.escrow).toLowerCase();
     const known = name === nameOf(ctx.first.txid, ctx.first.vout) || chainOf(tid).some((r) => { const o = decodeSlashEscrowOutputs(new Uint8Array(r.outputs)).outputs; const b = o.findIndex((x) => x.pays === 'escrow'); return b >= 0 && nameOf(r.txid, b + 1) === name; });
     if (!known) return { ok: false, status: 409, why: 'that is no escrow outpoint of this table here' };
+    if (!(await drawable(start, ctx.contract))) return { ok: false, status: 503, why: NO_MANIFEST };
     if (!(await anyCarrier(ctx)).has(String(rec.node))) return { ok: false, status: 409, why: 'that node carries no part of this escrow by the carrier rule' };
     if (!verifySig(signature, carrierEscrowPegInId({ tableId: fromHex(tid), outpoint: at, federationId: fromHex(fid), script }), fromHex(String(rec.node)))) return { ok: false, status: 409, why: 'that CarrierPegIn is not signed by its node' };
     const had = db.prepare('SELECT 1 FROM slash_carrier_pegins WHERE table_id = ? AND escrow = ? AND federation = ? AND node = ?').get(tid, name, fid, String(rec.node));
@@ -524,8 +537,10 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
    * escrow holds no part, or it is not its turn, they make no closing of it.
    */
   async function checkEscrow(request) {
-    const ctx = await contextOf(String(request.start || '').toLowerCase());
-    if (!ctx) return { ok: false, why: 'this seat reads no confirmed escrow for that start' };
+    const start = String(request.start || '').toLowerCase(), ctx = await contextOf(start);
+    const unready = { ok: false, why: NO_MANIFEST, wait: true };
+    if (!ctx) return unfetched.has(start) ? unready : { ok: false, why: 'this seat reads no confirmed escrow for that start' };
+    if (!(await drawable(ctx.start, ctx.contract))) return unready;
     if (ctx.tableId !== String(request.tableId).toLowerCase()) return { ok: false, why: 'that is not the table this seat reads confirmed' };
     const tip = await tipHeight();
     await holdersFor(ctx, tip);
@@ -561,10 +576,13 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
       const w = await walk(ctx);
       if (w.done) held.ended(ctx.start);
       if (!w.cur) continue;
+      if (!(await drawable(ctx.start, ctx.contract))) continue;
       const onPanel = !!ctx.panels && [...ctx.panels.panelA, ...ctx.panels.panelB].some((k) => toHex(k) === me);
       const holder = !!heldKey(ctx.censusKey);
       const fallbackOpen = tip >= w.cur.confHeight + clocks.fallbackBlocks - 1;
-      if ((await anyCarrier(ctx)).has(me)) await publish(ctx, w.cur);
+      // let go and not to be had again while the holders were read: this escrow waits, the others go on
+      const mayCarry = await anyCarrier(ctx).catch((e) => { if (e.message !== NO_MANIFEST) throw e; return new Set(); });
+      if (mayCarry.has(me)) await publish(ctx, w.cur);
       const fresh = checked.get(w.cur.name) !== win;
       checked.set(w.cur.name, win);
       if (holdsRest(ctx.table)) await held.tend(ctx, fresh).catch((e) => log(`[slash-escrow] the proofs of ${ctx.start.slice(0, 16)} wait: ${e.message}`));

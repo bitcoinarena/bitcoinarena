@@ -476,3 +476,18 @@ test('kanban #7530: four seats of this tree and three that sign a later bond\'s 
   for (const p of here) assert.equal(w.dbs.get(p.hex).prepare('SELECT count(*) AS n FROM slash_fallback_given WHERE start = ?').get(start2Hex).n, 0, 'no signature for the second bond');
   assert.equal(w.sent.filter((x) => toHex([...parseTransaction(fromHex(x.hex)).inputs[0].previousTxid].reverse()) === start2Hex).length, 0, 'no spend of the second hold goes out');
 });
+
+test('kanban #7530: the first bond is given up 6 blocks after its fallback opened and filed after that: the second pays the whole loss beside it, and the test shows what that costs', async () => {
+  const end = START_HEIGHT + clocks.fallbackBlocks + 6, c = chainOf(end - 1);
+  const w = world({ second: {}, tip: () => c.tip, txOut: c.txOut });
+  const tables = (start) => LAYOUT.map(([p]) => tableOf(w, p, start)), each = (x) => LAYOUT.map(() => x);
+  // no holder files in all that time (`built` asks nobody for a signature)
+  await w.built();
+  assert.deepEqual([tables(startHex), tables(start2Hex)], [each([LOSS]), each(null)], 'one block before the end the second bond still waits');
+  c.tip = end;
+  await w.built();
+  assert.deepEqual([tables(startHex), tables(start2Hex)], [each([LOSS]), each([LOSS])], 'given up: the first counts as nothing, and the second pays the whole loss');
+  const filed = await fallbacksOf(w, others[0]);
+  assert.deepEqual(filed.map((x) => [x.start, x.ok]), [[startHex, true], [start2Hex, true]], JSON.stringify(filed.map((x) => x.why)));
+  assert.equal(w.sent.length, 2, 'THE COST: both go out, 600,000 sat for a loss of 300,000, the second 300,000 out of the later bond');
+});

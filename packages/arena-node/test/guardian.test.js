@@ -11,9 +11,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import { openStore } from '../src/store.js';
-import { serve } from '../src/server.js';
+import { serve, guardianPipeDoor, GUARDIAN_PIPE_LIMITS } from '../src/server.js';
 import { guardianPorts, guardianNextPorts, guardianUnit, guardianEnv, fedimintNetwork, funnelBaseFor, guardianEndpoint, startGuardian } from '../src/guardian.js';
 import { HOSTED } from './plugins/hosted.js';
+import { connect } from 'node:net';
+import { createServer as createServer_a6861 } from 'node:net';
 
 // Tailscale's own answers, as `tailscale status --json` / `tailscale funnel status --json` give them on the test host
 const TS = {
@@ -195,4 +197,126 @@ test('the node carries /guardian and /guardian-next each to its own guardian API
     const r = await new Promise((resolve) => { const ws = new WebSocket(`ws://127.0.0.1:${one.port}/guardian-next`); ws.on('open', () => resolve('open')); ws.on('error', (e) => resolve(e.message)); });
     assert.match(r, /400/, 'no guardian-next: /guardian-next is refused as any other path');
   } finally { await one.close(); }
+});
+
+// kanban #6861: ONE ADDRESS DOES NOT HOLD THE GUARDIAN'S API.
+{
+const createServer = createServer_a6861;
+test('600 idle upgrades from one address on /guardian are not all carried to the guardian', async () => {
+  let carried = 0; const inside = new Set();
+  const api = createServer((s) => {
+    inside.add(s); s.on('error', () => {}); s.on('close', () => inside.delete(s));
+    let seen = false; s.on('data', (b) => { if (!seen && b.includes('X-Stranger: 1')) { seen = true; carried++; } });
+  });
+  await new Promise((r) => api.listen(0, '127.0.0.1', r));
+  const apiPort = api.address().port;
+  const d = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, guardian: { endpoint: `ws://127.0.0.1:${apiPort}`, apiPort } });
+  const mine = [];
+  try {
+    for (let k = 0; k < 12; k++) {
+      await Promise.all(Array.from({ length: 50 }, () => new Promise((done) => {
+        const s = connect({ host: '127.0.0.1', port: d.port }, () => {
+          s.write('GET /guardian HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nX-Stranger: 1\r\n\r\n'); done();
+        });
+        s.on('error', () => done()); mine.push(s);
+      })));
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+    const open = mine.filter((s) => !s.destroyed).length;
+    console.log('  MEASURED:', JSON.stringify({ asked: mine.length, carried, stillOpen: open }));
+    assert.ok(carried > 0, 'the pipe works at all');
+    assert.ok(carried < 600, `one address holds ${carried} idle connections of the guardian's API (${open} still open): no limit`);
+  } finally {
+    for (const s of mine) s.destroy();
+    for (const s of inside) s.destroy();
+    await new Promise((r) => api.close(r));
+    await d.close();
+  }
+});
+}
+
+// WHAT MUST STAY (kanban #6861): ten pages of 35 connections behind one address are carried, and a finished, used pipe stays
+const echoApi = async () => {
+  const api = createServer(); const wss = new WebSocketServer({ server: api });
+  wss.on('connection', (ws) => ws.on('message', (m) => ws.send(`heard ${m}`)));
+  await new Promise((r) => api.listen(0, '127.0.0.1', r));
+  return { api, wss, port: api.address().port, close: () => { for (const c of wss.clients) c.terminate(); wss.close(); api.closeAllConnections(); api.close(); } };
+};
+const dialed = (port, headers = {}) => new Promise((resolve) => {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/guardian`, { headers });
+  ws.on('open', () => resolve(ws)); ws.on('error', (e) => resolve(e));
+});
+const askOn = (ws, m) => new Promise((resolve) => { ws.once('message', (d) => resolve(String(d))); ws.send(m); });
+const closedWithin = (ws, ms) => new Promise((resolve) => { if (ws.readyState === ws.CLOSED) return resolve(true); const t = setTimeout(() => resolve(false), ms); ws.on('close', () => { clearTimeout(t); resolve(true); }); });
+/** a bare seat door: every upgrade carried by `door` to `port` */
+const doorOn = async (door, port) => {
+  const http = createServer();
+  http.on('upgrade', (req, socket, head) => { socket.on('error', () => {}); door.carry(req, socket, head, port); });
+  await new Promise((r) => http.listen(0, '127.0.0.1', r));
+  return { port: http.address().port, close: () => { door.destroyAll(); http.closeAllConnections(); http.close(); } };
+};
+
+test('ten pages behind one address hold their 35 connections each to the guardian, and every one answers', { timeout: 100000 }, async () => {
+  const g = await echoApi();
+  const node = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, guardian: { apiPort: g.port, endpoint: 'ws://x/guardian' } });
+  const mine = [];
+  try {
+    for (let k = 0; k < 10; k++) mine.push(...await Promise.all(Array.from({ length: 35 }, () => dialed(node.port))));
+    assert.deepEqual(mine.filter((x) => x instanceof Error).map((x) => x.message), []);
+    assert.equal(g.wss.clients.size, 350);
+    assert.deepEqual([...new Set(await Promise.all(mine.map((ws) => askOn(ws, 'status'))))], ['heard status']);
+    assert.ok(GUARDIAN_PIPE_LIMITS.perAddress >= 350 && GUARDIAN_PIPE_LIMITS.most >= GUARDIAN_PIPE_LIMITS.perAddress && GUARDIAN_PIPE_LIMITS.most < 1000);
+  } finally { for (const ws of mine) ws.terminate?.(); await node.close(); g.close(); }
+});
+
+test('past its number one address is refused, another still carried up to the number in all, and a closed pipe gives its place back', { timeout: 60000 }, async () => {
+  const g = await echoApi(), seat = await doorOn(guardianPipeDoor({ perAddress: 3, most: 5 }), g.port), mine = [];
+  const from = (ip) => dialed(seat.port, { 'x-forwarded-for': ip }).then((ws) => { mine.push(ws); return ws; });
+  try {
+    for (let i = 0; i < 3; i++) assert.ok((await from('203.0.113.1')) instanceof WebSocket);
+    assert.match((await from('203.0.113.1')).message, /503/);
+    for (let i = 0; i < 2; i++) assert.ok((await from('203.0.113.2')) instanceof WebSocket);
+    assert.match((await from('203.0.113.3')).message, /503/, 'the door is full');
+    mine[0].terminate();
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok((await from('203.0.113.1')) instanceof WebSocket);
+  } finally { for (const ws of mine) ws.terminate?.(); seat.close(); g.close(); }
+});
+
+test('a handshake not finished in time is closed; a finished pipe stays while bytes flow and is closed once none did', { timeout: 60000 }, async () => {
+  const g = await echoApi(), silent = createServer(); silent.on('upgrade', () => {});   // takes the upgrade and never answers it
+  await new Promise((r) => silent.listen(0, '127.0.0.1', r));
+  const door = guardianPipeDoor({ openMs: 400, idleMs: 1500 }), seat = await doorOn(door, g.port), stuck = await doorOn(guardianPipeDoor({ openMs: 400, idleMs: 60000 }), silent.address().port);
+  try {
+    const t0 = Date.now();
+    const never = await dialed(stuck.port);
+    assert.ok(never instanceof Error, 'no handshake');
+    assert.ok(Date.now() - t0 >= 350 && Date.now() - t0 < 5000, `closed after ${Date.now() - t0} ms`);
+    const ws = await dialed(seat.port);
+    for (let i = 0; i < 6; i++) { await new Promise((r) => setTimeout(r, 500)); assert.equal(await askOn(ws, i), `heard ${i}`); }
+    assert.equal(await closedWithin(ws, 6000), true, 'no byte either way for idleMs');
+  } finally { seat.close(); stuck.close(); silent.closeAllConnections(); silent.close(); g.close(); }
+});
+
+// kanban #6861: EACH GUARDIAN HAS ITS OWN COUNT. The guardian and the guardian-next take 1000 connections each, so what strangers hold on the
+// one takes no place of the other's, neither of the number in all nor of an address's own.
+test('900 pipes from three addresses on /guardian-next leave /guardian to a player, and to those addresses themselves', { timeout: 100000 }, async () => {
+  const first = await echoApi(), next = await echoApi();
+  const node = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0,
+    guardian: { apiPort: first.port, endpoint: 'ws://x/guardian' }, guardianNext: { apiPort: next.port, endpoint: 'ws://x/guardian-next' } });
+  const mine = [];
+  const dial = (path, ip) => new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${node.port}${path}`, { headers: { 'x-forwarded-for': ip } });
+    ws.on('open', () => { mine.push(ws); resolve(ws); }); ws.on('error', (e) => resolve(e));
+  });
+  try {
+    for (let k = 1; k <= 3; k++) for (let i = 0; i < 6; i++) await Promise.all(Array.from({ length: 50 }, () => dial('/guardian-next', `203.0.113.${k}`)));
+    assert.equal(next.wss.clients.size, GUARDIAN_PIPE_LIMITS.most, 'the second guardian is at its number');
+    assert.match((await dial('/guardian-next', '198.51.100.9')).message, /503/);
+    const player = await dial('/guardian', '198.51.100.9');
+    assert.ok(player instanceof WebSocket, `a player's pipe to the first guardian: ${player.message}`);
+    assert.equal(await askOn(player, 'status'), 'heard status');
+    assert.ok((await dial('/guardian', '203.0.113.1')) instanceof WebSocket, 'an address full on the one guardian still reaches the other');
+  } finally { for (const ws of mine) ws.terminate(); await node.close(); first.close(); next.close(); }
 });

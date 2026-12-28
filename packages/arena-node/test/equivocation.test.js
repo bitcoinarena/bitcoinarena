@@ -46,6 +46,25 @@ import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { BLOCK_TICKS as RUN_TICKS } from '../../nextblock/src/rules/gate.js';
 import { HOSTED } from './plugins/hosted.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
+import { createServer } from 'node:http';
+import { WebSocket } from 'ws';
+import { sha512 } from '@noble/hashes/sha2.js';
+import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
+import { assumeAssigned } from './assignment.js';
+import { assumeStakeSeen } from './assignment.js';
+import { Verifier } from '../src/verify.js';
+import { pruneTranscripts } from '../src/transcript-prune.js';
+import { batchId } from '../../arena-protocol/src/batch.js';
+import { decodePlayerResult } from '../../arena-protocol/src/result.js';
+import { splitSignedResult } from '../../arena-protocol/src/result.js';
+import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
+import { signedBatchOf } from '../../arena-protocol/src/batch.js';
+import { seat } from './play-seat-fixture.js';
+import { open } from './play-seat-fixture.js';
+import { ask } from './play-seat-fixture.js';
+import { spyPeer } from './play-seat-fixture.js';
+import { wait } from './play-seat-fixture.js';
+import { b32 as b32_b6445 } from './play-seat-fixture.js';
 const b32 = (n) => new Uint8Array(32).fill(n);
 const session = ed25519.utils.randomSecretKey();
 const sessionPubkey = ed25519.getPublicKey(session);
@@ -570,3 +589,117 @@ test('the first pair held is handed to onEquivocation once, with both signed mar
   assert.throws(() => round.checkpoint(other), /equivocation at tick 60/);
   assert.equal(handed.length, 1, 'the same pair again: nothing handed');
 });
+
+// kanban #6445: ONE PAIR PROVES THE FORK - THE ENTRY'S LATER PAIRS ARE STORED AND SERVED, NOT SENT.
+{
+const b32 = (n) => new Uint8Array(32).fill(n);
+const session = ed25519.utils.randomSecretKey();
+const sessionPubkey = ed25519.getPublicKey(session);
+const contract = (nodes) => ({
+  networkId: NETWORK_ID_REGTEST, configHash: TRUCK_V3_CONFIG_HASH, censusConfirmations: 6, gameVerifySlots: 7, settlementSlots: 7, gameId: NEXTBLOCK_GAME_ID, simCoreHash: TRUCK_CORE_HASH, startTimeMs: 60500n, entryCloseMs: 2000n, objectionWindowMs: 600000n, custody: 'FEDERATION', slashMinimumServed: 20, slashRemainder: 'SPLIT', federationId: TEST_FEDERATION_ID, stakeExpiryBlocks: 144, publicationRelays: ['wss://r.example'], donationSetId: idOfDonationSet(TEST_DONATION_SET_REGTEST.recipients),
+  censusHeight: 900000, censusRoot: b32(2), committeeTimeMs: 500n, randomnessRule: 'bitcoin-block-hash',
+  stakeMsat: 100000n, bondMinSats: 50000n, blockTicks: BLOCK_TICKS,
+  exposureReference: 1000, corridorHalfWidth: 40, spawnFreeRadius: 20,
+  timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4,
+  nodes,
+});
+const entryFor = (rid) => ({
+  roundId: rid, playerPubkey: b32(5), sessionPubkey,
+  stakeCommitment: b32(7), stakeMsat: 100000n, feeMsat: entryFeeMsat(100000n), donationMsat: 0n, joinTick: 0, worldSecret: b32(0x5e), vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32), stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32),
+});
+const signed = (c) => joinSigned(encodeCheckpoint(c), ed25519.sign(checkpointId(c), session));
+const beacon = () => ({ hash: b32(0x9b), height: 900001, timeMs: 900n });
+
+test('an entry that signs two worlds at every tick is told to the round\'s peers once; every pair is stored', () => {
+  const s = new Round(openStore(), () => 1234, { plugins: HOSTED });
+  const c = contract([b32(4)]);
+  const rid = s.open(c); const eid = s.enter(entryFor(rid));
+  const N = 300;
+  const batch = { roundId: rid, entryId: eid, firstTick: 0, previousHash: GENESIS, ticks: Array.from({ length: N }, (_, i) => [i, 0, 0, 0, 0]), liquidations: [] };
+  s.batch(encodeInputBatch(batch));
+  let sent = 0, refused = 0;
+  s.onEquivocation = () => { sent++; };                 // server.js: relayMarks to every publication relay and peer, unawaited, no limit
+  let prev = NO_PREVIOUS;
+  for (let t = 1; t <= N; t++) {
+    const m = { roundId: rid, entryId: eid, tick: t, stateHash: b32(1), inputChainHash: batchId(batch), previousHash: prev };
+    s.checkpoint(signed(m));
+    try { s.checkpoint(signed({ ...m, stateHash: b32(2) })); } catch (e) { if (/equivocation at tick/.test(e.message)) refused++; else throw e; }
+    prev = checkpointId(m);
+  }
+  const rows = s.db.prepare('SELECT COUNT(*) n, SUM(length(stored_bytes) + length(offered_bytes)) b FROM equivocations WHERE entry_id = ?').get(Buffer.from(eid));
+  s.close(rid);
+  pruneTranscripts({ db: s.db, nowMs: Date.now(), keptUntil: () => 0 });
+  const left = s.db.prepare('SELECT COUNT(*) n FROM equivocations WHERE entry_id = ?').get(Buffer.from(eid)).n;
+  console.log('  FACTS:', JSON.stringify({ secondMarks: N, refused, rows: rows.n, bytes: rows.b, fanOuts: sent, rowsAfterPrune: left }));
+  assert.equal(refused, N, 'every second mark is refused and kept as evidence');
+  assert.equal(rows.n, N, 'every later pair is stored as before, to be served');
+  assert.equal(sent, 1, `${sent} fan-outs to every seat for one entry`);
+});
+
+// a run of three ticks, its marks at 1 and 2 stored; `handed` is what goes to the round's peers
+const twoMarks = () => {
+  const s = new Round(openStore(), () => 1234, { plugins: HOSTED });
+  const rid = s.open(contract([b32(4)])); const eid = s.enter(entryFor(rid));
+  const batch = { roundId: rid, entryId: eid, firstTick: 0, previousHash: GENESIS, ticks: Array.from({ length: 4 }, (_, i) => [i, 0, 0, 0, 0]), liquidations: [] };
+  s.batch(encodeInputBatch(batch));
+  const handed = []; s.onEquivocation = (x) => handed.push(x.tick);
+  const mark = (tick, previousHash, world = 1) => ({ roundId: rid, entryId: eid, tick, stateHash: b32(world), inputChainHash: batchId(batch), previousHash });
+  const m1 = mark(1, NO_PREVIOUS), m2 = mark(2, checkpointId(m1));
+  s.checkpoint(signed(m1)); s.checkpoint(signed(m2));
+  return { s, rid, eid, m1, m2, mark, handed };
+};
+
+test('#6445 a pair that proves nothing (a refused mark of a stale head) does not stop the proving pair; after that one nothing is told', () => {
+  const { s, rid, eid, m1, m2, mark, handed } = twoMarks();
+  assert.throws(() => s.checkpoint(signed(mark(3, checkpointId(m1), 2))), /does not follow the chain head/);
+  assert.equal(s.equivocation(rid, eid).length, 1, 'setup: the pair is held and served');
+  assert.equal(s.provenEquivocation(rid, eid), false, 'setup: unreceipted, it proves nothing');
+  assert.throws(() => s.checkpoint(signed({ ...m2, stateHash: b32(2) })), /equivocation at tick 2/);
+  assert.equal(s.provenEquivocation(rid, eid), true);
+  assert.deepEqual(handed, [2], 'the proving pair is told');
+  assert.throws(() => s.checkpoint(signed({ ...m1, stateHash: b32(2) })), /equivocation at tick 1/);
+  assert.deepEqual(handed, [2], 'a third pair: nothing told');
+});
+
+// "the fork was proven before this pair" is not the same as "it was told": a proof made of a refused mark and a later stored one is never sent
+test('#6445 a fork proven by a refused mark and the mark stored after it was sent to nobody: the next pair of two marks at one tick is still told', () => {
+  const { s, rid, eid, m2, mark, handed } = twoMarks();
+  const m3 = mark(3, checkpointId(m2));
+  assert.throws(() => s.checkpoint(signed(mark(3, b32(0x77), 2))), /does not follow the chain head/);
+  s.checkpoint(signed(m3));
+  assert.equal(s.provenEquivocation(rid, eid), true, 'setup: two marks at tick 3, one of them refused');
+  assert.deepEqual(handed, [], 'setup: nothing was told of it');
+  assert.throws(() => s.checkpoint(signed({ ...m2, stateHash: b32(2) })), /equivocation at tick 2/);
+  assert.deepEqual(handed, [2]);
+});
+}
+
+// kanban #6445 on a whole seat: later forks of a proven entry open no further /play socket to a peer.
+{
+const b32 = b32_b6445;
+const N = 20;
+test('a22 n00-outsider-play-4: one entry\'s forks are published once, not a socket to every peer per forked tick', { timeout: 100000 }, async () => {
+  const s = await seat(); const spy = await spyPeer(); const ws = await open(s.node.port);
+  try {
+    const bt = { roundId: s.rid, entryId: s.eid, previousHash: GENESIS, firstTick: 0, ticks: Array.from({ length: N + 5 }, (_, t) => [1, t, 0, 0, 0]), liquidations: [], loads: [] };
+    assert.equal(await ask(ws, signedBatchOf(bt, s.sign)), String(N + 5), 'setup: the batch');
+    const head = batchId(bt); let prev = NO_PREVIOUS; const parents = [];
+    for (let t = 1; t <= N + 1; t++) {
+      const m = s.mark({ tick: t, stateHash: b32(3), inputChainHash: head, previousHash: prev });
+      const got = await ask(ws, m.bytes); assert.ok(got instanceof Uint8Array, `setup: mark ${t}: ${got}`);
+      parents[t] = prev; prev = m.id;
+    }
+    s.node.verifier.peers = [spy.url];
+    const fork = async (t) => { const got = await ask(ws, s.mark({ tick: t, stateHash: b32(4), inputChainHash: head, previousHash: parents[t] }).bytes); assert.match(String(got), /equivocation at tick/); };
+    await fork(2); await wait(1000);
+    const first = spy.hits.play;
+    assert.ok(s.node.round.provenEquivocation(s.rid, s.eid), 'setup: the first pair already proves the fork');
+    for (let t = 3; t <= N + 1; t++) await fork(t);
+    await wait(2000);
+    const more = spy.hits.play - first;
+    console.log('  FACTS:', JSON.stringify({ socketsForTheFirstFork: first, laterForks: N - 1, socketsForThem: more }));
+    assert.ok(first >= 1, 'setup: the first fork is published');
+    assert.equal(more, 0, `${N - 1} later forks of an entry already proven to fork opened ${more} more /play sockets to each round peer (first fork: ${first})`);
+  } finally { ws.terminate(); await spy.close(); await s.node.close(); }
+});
+}

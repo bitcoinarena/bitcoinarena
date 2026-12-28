@@ -10078,6 +10078,8 @@ function holdManifest(manifest) {
   return regHeld.get(e.id);
 }
 
+function releaseManifest(id) { regHeld.delete(String(id).toLowerCase()); }
+
 function heldGame(gameId) {
   const id = gameId instanceof Uint8Array ? (gameId.length === 32 ? toHex(gameId) : null) : String(gameId || '').toLowerCase();
   return id ? regHeld.get(id) || null : null;

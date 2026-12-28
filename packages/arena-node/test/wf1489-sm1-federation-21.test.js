@@ -80,9 +80,11 @@ function world({ statusX = 'DRAINING', gatewayFails = false, downY = [], noGatew
       const inc = w.incoming.get(paymentHash);
       if (w.payments.some((p) => p.hash === paymentHash)) return { sent: true, preimage: inc.preimage };
       const c = w.contracts.get(at); if (!c || c.spent || !inc) return { sent: false, why: 'no contract or no such invoice' };
-      c.spent = true; inc.funded = true; w.payments.push({ hash: paymentHash, msat: c.msat });
+      c.spent = true; c.preimage = inc.preimage; inc.funded = true; w.payments.push({ hash: paymentHash, msat: c.msat });
       return { sent: true, preimage: inc.preimage };
     },
+    // the tool's send-claimed: the preimage the guardians keep at an outpoint a gateway claimed
+    sendClaimed: async (at) => { const c = w.contracts.get(`${toHex(at.txid)}:${at.outIdx}`); return { claimed: !!(c && c.preimage), state: c && c.preimage ? 'claimed' : c && !c.spent ? 'stored' : 'gone', preimage: (c && c.preimage) || null }; },
     receiveToKey: async ({ claimPk, amountMsat, seed }) => {
       w.invoices++;
       const preimage = sha256(seed), hash = sha256(preimage);

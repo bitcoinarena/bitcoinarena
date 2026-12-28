@@ -22,7 +22,7 @@
 //   6. THE ESCROW SPENT (payOutSlash): one peg-in per federation, each loss a payout contract to its player, the rest a payout
 //      contract to that federation's reserve key (§27A.9.2); what does not fit stays in the escrow until a federation has room.
 import * as nodeFs from 'node:fs';
-import { readBody, BODY_MOST } from './body-read.js';
+import { readBody, BODY_MOST, jsonUpTo } from './body-read.js';
 // kanban #1592: the arbiter's MuSig doors take a few hundred bytes; 64 KiB is ample
 const ARBITER_DOOR_MOST = 64 * 1024;
 import { schnorr } from './schnorr.js';
@@ -102,6 +102,9 @@ export function arbitrationMembers(network) {
   return { members, keys: g.arbitrationKeys, k: g.arbitrationK, network };
 }
 
+/** This seat has no level of that day round yet (replay.js `notReady`): no verdict, neither slashed nor cleared - asked again (kanban #5219). */
+const cannotSay = (checked) => ({ slashed: undefined, why: `that run cannot be replayed here yet: ${checked.why}` });
+
 /**
  * THE JUDGEMENT. `evidence` is a seat's slash-proof record (proof || the accused's signed result); `bundle` the objection
  * that held against that result; `entry` its signed entry contract (decoded), `contract` the round's, `committee` its
@@ -130,6 +133,7 @@ export async function judgeProof({ evidence, bundle, entry, entryId, contract, c
     signedResultId: objected, core, roundRandomness,
     verify: (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } },
     ...(replayRun ? { replayRun } : {}) });
+  if (checked.notReady) return cannotSay(checked);
   if (!checked.holds) return no(`the replay does not contradict that result: ${checked.why}`);
   let canonical;
   try { canonical = transcriptHashFor(decodeTranscript(decodeObjectionBundle(bundle).transcript), contract && contract.protocolVersion); } catch { canonical = null; }
@@ -157,6 +161,7 @@ export async function judgeRerunProof({ evidence, bundle, entry, entryId, contra
   } catch (e) { return no(`that is not an objection bundle: ${e.message}`); }
   const checked = await checkObjectionBundle({ bundle, roundId: got.proof.roundId, entryId, entry, contract, committee, signedResultId: objected, core, roundRandomness, verify: verifySchnorr,
     ...(replayRun ? { replayRun } : {}) });
+  if (checked.notReady) return cannotSay(checked);
   if (!checked.holds) return no(`the replay does not contradict that re-run: ${checked.why}`);
   const held = slashHoldsOnRerun({ proof: got.proof, signedRerun: got.signedRerun, committee, canonicalTranscriptHash: canonical, agreedRunId: objected, replayDiffers: true, verify: verifySchnorr,
     advert: advert ? { ...advert, bondTxid: bondOutpoint.txid, bondVout: bondOutpoint.vout } : null });
@@ -202,6 +207,7 @@ export async function judgeAuditProof({ evidence, bundle, entry, contract, commi
     signedResultId: objected, core, roundRandomness,
     verify: (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } },
     ...(replayRun ? { replayRun } : {}) });
+  if (checked.notReady) return cannotSay(checked);
   if (!checked.holds) return no(`the replay does not contradict that run: ${checked.why}`);
   let closeMs;
   try { closeMs = windowsOf(contract).closeMs; } catch (e) { return no(`the round names no window: ${e.message}`); }
@@ -994,6 +1000,15 @@ export function verifyHaltRecord(bytes, { fid, keys, census, tip, networkId = nu
   return v;
 }
 
+// ONE SEAT'S GET /halt-observations IS READ UP TO A BOUND (kanban #6725): r.json() took any length. An honest answer is a row a census seat and a
+// guardian, about 1 KB a row and a little over 1 MB at 1024 seats (census_key_shares_max); 8 MiB holds that six times over
+export const HALT_ANSWER_MAX_BYTES = 8 * 1024 * 1024;
+/** Every seat's GET /halt-observations answer for federation `fid`; a seat that does not answer, or sends more than the bound, names nothing. */
+export async function haltAnswers(seats, fid, { fetch: get = fetch } = {}) {
+  const one = async (s) => { try { return await jsonUpTo(await get(`${s}/halt-observations?federation=${fid}`, { signal: AbortSignal.timeout(15000) }), HALT_ANSWER_MAX_BYTES); } catch { return null; } };
+  return (await Promise.all(seats.map(one))).filter(Boolean);
+}
+
 /**
  * A HALT PROOF, CHECKED HERE (RULED 2026-11-28 on kanban #3901 Q1). `said` every seat's GET /halt-observations answer ({ observations, guardianObservations } as hex
  * pairs), believed for nothing: each observation is decoded and its signature checked by haltProof itself; `record` the federation's newest record, verified here;
@@ -1004,26 +1019,32 @@ export function haltProofFromSeats({ said, record, censusSeats, abandonBlocks, v
   // SIGNED BEFORE CHOSEN (kanban #4624): each observation's signature is checked as it is decoded, before it may take a key or the widest span. One seat's
   // answer carried, for every other observer, an unsigned copy with a wider span (first_height 0): it displaced the honest signed observation, then failed
   // its check and was dropped, so the arbiter saw one seat and refused the halt every honest seat lists. Unsigned copies are now never kept; the first
-  // signed copy of a key stays; a seat answer counts at most MAX_HALT_ROWS rows of each kind (the per-observer choice: kanban #4809 below)
-  const MAX_HALT_ROWS = 4096;
+  // signed copy of a key stays (the per-observer choice: kanban #4809 below)
+  // AS MANY ROWS OF ONE ANSWER AS AN HONEST SEAT CAN HOLD, WITH ROOM (kanban #6725): a seat keeps one observation a census seat and one a guardian
+  // (halts.js keep, keepG); 2 x + 8 of each, for a census or record that differs a little from this arbiter's. Rows past that are dropped from THAT
+  // answer only. 4,096 rows of each kind were taken and each forged one checked, in one synchronous run (12 s); an exact copy is now checked once
+  const rowsMost = (n) => 2 * n + 8;
+  const mostSeatRows = rowsMost(new Set((censusSeats || []).map(toHex)).size), mostGuardianRows = rowsMost((record.guardians || []).length);
+  const checked = new Set();
+  const first = (k, o) => { const copy = `${k}:${toHex(o.signature)}`; if (checked.has(copy)) return false; checked.add(copy); return true; };
   const guardianKey = (o) => (record.guardians || []).find((g) => toHex(g.peerKey) === toHex(o.guardian))?.nodePubkey;
   const obs = new Map(), listedBy = new Map(), gobs = new Map(), gListedBy = new Map();
   for (const a of said || []) {
     const listed = new Set();
-    for (const x of (a && Array.isArray(a.observations) ? a.observations : []).slice(0, MAX_HALT_ROWS)) {
+    for (const x of (a && Array.isArray(a.observations) ? a.observations : []).slice(0, mostSeatRows)) {
       try {
         const o = { ...decodeHaltObservation(fromHex(String(x.observation))), signature: fromHex(String(x.signature)) };
         const id = haltObservationId(o), k = toHex(id);
-        if (!obs.has(k)) { if (!verify(o.signature, id, o.observer)) continue; obs.set(k, o); }
+        if (!obs.has(k)) { if (!first(k, o) || !verify(o.signature, id, o.observer)) continue; obs.set(k, o); }
         if (!listed.has(k)) { listed.add(k); listedBy.set(k, (listedBy.get(k) || 0) + 1); }   // each seat's answer counts once per observation
       } catch { /* not one */ }
     }
     const listedG = new Set();
-    for (const x of (a && Array.isArray(a.guardianObservations) ? a.guardianObservations : []).slice(0, MAX_HALT_ROWS)) {
+    for (const x of (a && Array.isArray(a.guardianObservations) ? a.guardianObservations : []).slice(0, mostGuardianRows)) {
       try {
         const o = { ...decodeGuardianHaltObservation(fromHex(String(x.observation))), signature: fromHex(String(x.signature)) };
         const id = guardianHaltObservationId(o), k = toHex(id), pk = guardianKey(o);
-        if (!gobs.has(k)) { if (!pk || !verify(o.signature, id, pk)) continue; gobs.set(k, o); }
+        if (!gobs.has(k)) { if (!pk || !first(k, o) || !verify(o.signature, id, pk)) continue; gobs.set(k, o); }
         if (!listedG.has(k)) { listedG.add(k); gListedBy.set(k, (gListedBy.get(k) || 0) + 1); }
       } catch { /* not one */ }
     }

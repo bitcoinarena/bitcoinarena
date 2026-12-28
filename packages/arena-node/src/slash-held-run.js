@@ -20,6 +20,7 @@ import { FORFEIT_OF_LOST_ENTRY, OFF_TABLE_CLAIM, SLASH_TABLE_HELD_VERSION, decod
 import { closingPaid } from '../../arena-protocol/src/slash-release.js';
 import { roundlessRoundId } from '../../arena-protocol/src/liquidation-escrow.js';
 import { ENTRY_PROOF_MAX_FINALS, PROVEN_BY_FINALS, PROVEN_BY_LOCK_SET, decodeSlashEntryProof, encodeSlashEntryProof, entryProofStands } from '../../arena-protocol/src/slash-entry-proof.js';
+import { certifiesLockSet } from '../../arena-protocol/src/lock-set.js';
 import { arbitrationCommitmentIn } from '../../arena-protocol/src/arbitration-tx.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { decodeFinalSig, splitSignedFinalSig } from '../../arena-protocol/src/final-sig.js';
@@ -120,7 +121,7 @@ export function entriesAsRead({ entries, rows, shown, contract, rid }) {
 
 /**
  * Made by slash-escrow-run.js with its own reads: `contextOf(start)` a confirmed escrow, `walk(ctx)` its spends on the chain, `spendsOf(rows)` them read, `signersOf(ctx)`, `cannotClose(ctx, w)` whether what is
- * left cannot pay a closing's fee. From the seat: `chainTimeAt(height)` a block's median time in ms; `roundRules(contract, rid)` -> { committee, headToHead }; `ownProofs(contract, rid)`
+ * left cannot pay a closing's fee. From the seat: `chainTimeAt(height)` a block's median time in ms; `roundRules(contract, rid)` -> { committee, headToHead } (null: not known here yet, `ask()` fetches it); `ownProofs(contract, rid)`
  * the entry proofs this seat's own round store makes; `startedAtTip()` the started bonds at the tip, whatever the census makes of their nodes; `lacksStart(from, to)` why a start of those blocks may be missing here, or null (slash-starts.js); `rawTx(txid, near height)`; `spenderOf(txid, vout, from, to)` -> { txid, height } of what spent it in those blocks, or null;
  * `lossesOn({ contract, rid, held, entries: [{ entryId, runId (hex or null), finalProven }], shown (decoded proofs, or kept bytes), settled })` ->
  * { ok, losses, entryIds } as lossesFor, { ok: false, unreadable: true } where the rule cannot say the loss of that whole set, { ok: false } where this seat lacks a record, with `missing`
@@ -164,6 +165,8 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
       if (h.ended) { if (first === null && holdsRest((await confirmedOf(h.start)).table)) first = h.height; continue; }
       const ctx = await contextOf(h.start);
       if (!ctx || !holdsRest(ctx.table)) continue;
+      // the round's seats are drawn by the game's manifest (kanban #7759, proof-judge.js ready); the escrow pass says it
+      if (judge.ready && !(await judge.ready(ctx.contract))) return null;
       const rules = roundRules(ctx.contract, ctx.roundId);
       return rules.committee.length ? { rid, ctx, rules, close: await closeOf(first ?? h.height) } : null;
     }
@@ -175,11 +178,19 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
   const heldAtClose = (row, close) => close.height === null || row.seen_height < close.height;
   const inTime = (row, close) => !!row.handed || heldAtClose(row, close);
   const hasProof = (rid, id) => !!db.prepare('SELECT 1 FROM slash_entry_proofs WHERE round = ? AND id = ?').get(rid, id);
+  /** Whether a lock certificate is a proof here turns on the game's kind: a seat that does not hold it asks before it reads one (kanban #7760). A proof by FINALs asks nothing. */
+  async function askKind(door, bytes) {
+    if (door.rules.headToHead !== null) return;
+    let p; try { p = decodeSlashEntryProof(bytes); } catch { return; }
+    if (p.kind === PROVEN_BY_LOCK_SET && certifiesLockSet(door.ctx.contract, true)) door.rules.headToHead = await door.rules.ask();
+  }
   /** A proof's bytes from outside, read once and checked; kept where it stands. `handed`: a signer says it held it at the close. Answers { ok, id, kept } or { ok: false, why }. */
   function keepProof(door, bytes, { handed = false } = {}) {
     let p; try { p = decodeSlashEntryProof(bytes); } catch (e) { return { ok: false, why: `that is no entry proof: ${e.message}` }; }
     const id = toHex(p.id), known = hasProof(door.rid, id);
     if (!known) {
+      // not known yet is no refusal: `unknown` answers as a door that cannot say, and its sender hands it again (handOn)
+      if (p.kind === PROVEN_BY_LOCK_SET && door.rules.headToHead === null && certifiesLockSet(door.ctx.contract, true)) return { ok: false, unknown: true, why: 'this seat cannot say yet: it holds no manifest of that round\'s game' };
       const stands = entryProofStands(p, { roundId: door.ctx.roundId, contract: door.ctx.contract, ...door.rules, verify: verifySig });
       if (!stands.ok) return stands;
       db.prepare('INSERT OR IGNORE INTO slash_entry_proofs (round, id, bytes, seen_height, handed) VALUES (?, ?, ?, ?, ?)').run(door.rid, id, bytes, door.close.tip, handed ? 1 : 0);
@@ -192,8 +203,9 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
     const door = await doorOf(rid).catch(() => null);
     if (!door) return { ok: false, status: 503, why: 'this seat reads no escrow of that round that waits for proofs' };
     if (door.close.height !== null) return { ok: false, status: 409, why: `the proofs of that round closed at block ${door.close.height}` };
+    await askKind(door, bytes);
     const got = keepProof(door, bytes);
-    if (!got.ok) return { ...got, status: 409 };
+    if (!got.ok) return { ok: false, why: got.why, status: got.unknown ? 503 : 409 };
     if (got.kept && !toAll) handOn(door);
     return { ok: true, kept: got.kept };
   }
@@ -225,6 +237,7 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
       const took = await Promise.all(ids.slice(i, i + PROOFS_AT_ONCE).map(async (id) => {
         try {
           const got = await getJson(`${doorAt(url, door.rid)}&id=${id}`, signal);
+          await askKind(door, fromHex(String(got.bytes)));
           if (handed && await tipHeight() >= door.close.height + DEEP_BLOCKS) return false;   // taken after the close + 6 it is no proof held in time
           const kept = keepProof(door, fromHex(String(got.bytes)), { handed });
           return kept.ok && kept.id === id;
@@ -256,7 +269,7 @@ export function createSlashHeld({ me, clocks, db, tipHeight, chainTimeAt, entrie
   }
   /** Every proof this seat's own round store makes, unasked, and what a signer has not answered for yet. */
   const handIn = (door) => inLane(door.rid, me, async () => {
-    for (const bytes of await ownProofs(door.ctx.contract, door.ctx.roundId)) { keepProof(door, bytes); await new Promise((next) => { setImmediate(next); }); }   // up to nine signatures a proof: the seat's other work goes between
+    for (const bytes of await ownProofs(door.ctx.contract, door.ctx.roundId)) { await askKind(door, bytes); keepProof(door, bytes); await new Promise((next) => { setImmediate(next); }); }   // up to nine signatures a proof: the seat's other work goes between
     handOn(door);
   });
   const pulled = new Set();                       // `${round}:${signer}` whose list was given after its own close and is read to the end: it held no more

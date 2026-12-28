@@ -25,6 +25,9 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { checkAddressAnnouncement, newerAnnouncement, endpointOf, dialEntryOf } from '../../arena-protocol/src/address-announcement.js';
 import { auditEligible } from '../../arena-protocol/src/auditor.js';
 import { parseRoutes, routed } from '../src/fetch-routes.js';
+import { payoutRuleOfRound } from '../src/plugins.js';
+import { gameIdOf, payoutRuleForRound, PAYOUT_RULE } from '../../arena-protocol/src/manifest.js';
+import { NEXTBLOCK_MANIFEST, NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const range = (n) => Array.from({ length: n }, (_, i) => i);
@@ -72,7 +75,7 @@ const toTheAnswer = () => {
   return async (round, asked, work) => { for (;;) { const got = await inItsTurn(round, asked, work, { ...at, take }); if (!/has its place/.test(got?.why)) return got; await ended.get(round); } };
 };
 /** One signer's slashLossesFor. `answer(i)` what drawn node i sends (null: no answer); nodes 7 and 8 are the reserves; `stored(outpoint)` a stake lock its federation still holds. */
-const signer = (answer, { drawn = { game: range(9), settlement: range(9) }, round = contract, stored = () => false, tip = null, capAt = null, spy = {}, turn = toTheAnswer(), pad = 0 } = {}) => {
+const signer = (answer, { drawn = { game: range(9), settlement: range(9) }, round = contract, stored = () => false, tip = null, capAt = null, spy = {}, turn = toTheAnswer(), pad = 0, more = {} } = {}) => {
   const urls = new Map(nodeHex.map((k, i) => [k, `http://node${i}`]));
   let also = null;
   const env = { ...arbiter, inItsTurn: turn, entriesAsRead, settledEntries: (x) => (spy.read = arbiter.settledEntries(x)), slashLosses: (x) => { spy.asked = x; return arbiter.slashLosses(x); }, toHex, fromHex, auditRunFetch, slotsForRole, decodeEntryContract, decodePlayerResult, splitSignedResult, entryFederation, withGoneStakes, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY, AUDIT_CONTRADICTED, refundKeyOf,
@@ -80,7 +83,8 @@ const signer = (answer, { drawn = { game: range(9), settlement: range(9) }, roun
     roster: { committeeFor: (rid, role) => ({ ok: true, drawn: drawn[role].map((i) => ({ pubkey: nodes[i] })), committee: drawn[role].slice(0, 7).map((i) => ({ pubkey: nodes[i] })) }) },
     round: { pubkey: b32(77), get: () => null }, auditEntries: () => [], windowsOf: () => ({ finalAfterMs: FINAL_AFTER }), payoutRuleOfRound: () => ({ ok: true, payoutShares: null }),
     lockActionsOf: lockActions, settlements: { portForFederation: async () => ({ arenaStatus: async (o) => (stored(o) ? { stored: { blocksLeft: 100 } } : {}) }) },
-    fetch: async (u) => { const said = answer(Number(/node(\d+)/.exec(u)[1])); return said ? new Response(JSON.stringify({ entries: said.length && also ? [...said, also] : said, ...(pad && u.startsWith('http://node6/') ? { pad: 'x'.repeat(pad) } : {}) })) : new Response('', { status: 503 }); } };
+    fetch: async (u) => { const said = answer(Number(/node(\d+)/.exec(u)[1])); return said ? new Response(JSON.stringify({ entries: said.length && also ? [...said, also] : said, ...(pad && u.startsWith('http://node6/') ? { pad: 'x'.repeat(pad) } : {}) })) : new Response('', { status: 503 }); },
+    judgeProofBytes: { waits: () => false }, heldGame: () => null, payoutRuleForRound, judgeGameOf: async () => null, ...more };
   const { slashLossesFor: lossesFor, slashLossesOver: over } = new Function(...Object.keys(env), `${cut}\nreturn { slashLossesFor, slashLossesOver };`)(...Object.values(env));
   spy.over = over;
   return async (held) => {
@@ -99,6 +103,40 @@ test('the honest reading: who is owed what, by offence', () => {
   const pays = { [REPLAY_CONTRADICTS]: [['01', 1000]], [AUDIT_CONTRADICTED]: [['01', 1000]], [OFF_TABLE_CLAIM]: [['01', 750], ['02', 750]],
     [`${OFF_TABLE_CLAIM} with the proof's FINAL rows`]: [['01', 1000], ['02', 1000]], [FORFEIT_OF_LOST_ENTRY]: [['03', 1000]] };
   for (const name of Object.keys(HELD)) assert.deepEqual(honest[name].losses && sat(honest[name]), pays[name] || [], name);
+});
+
+// A SIGNER THAT DOES NOT HOST THE GAME (kanban #7771) reads the same losses, by the rule of the game's own manifest: the one it holds, else the one a seat hands over
+const CURVE = NEXTBLOCK_MANIFEST, SPLIT = { ...CURVE, payoutRule: PAYOUT_RULE.TOP_SPLIT, payoutShares: [9000, 1000], requiredProtocolVersion: 4 };
+/** That signer for a round of `manifest`: `at` where it finds the manifest. `fetches` counts the packages it asked for, `logs` what it said. */
+const ruled = (manifest, at, spy = {}) => {
+  const round = { ...contract, gameId: gameIdOf(manifest) }, game = new Map([[toHex(round.gameId), { manifest }]]);
+  spy.fetches = 0; spy.logs = []; spy.served = at === 'served';
+  return signer(seats(0, 0), { round, spy, more: { payoutRuleOfRound, hosted: at === 'hosted' ? game : new Map(), heldGame: () => (at === 'held' ? { manifest } : null),
+    judgeGameOf: async () => { spy.fetches += 1; return spy.served ? game : null; }, console: { log: (l) => spy.logs.push(l) } } });
+};
+test('a slashed round\'s losses are the same on a seat that hosts the game, one that holds its manifest and one that has to fetch it', async () => {
+  const read = {};
+  for (const [rule, manifest] of [['curve', CURVE], ['split', SPLIT]]) for (const [name, held] of Object.entries(HELD)) {
+    const spy = {}, hosting = await ruled(manifest, 'hosted', spy)(held);
+    assert.ok(hosting.losses, `${rule} ${name}: ${hosting.why}`);
+    assert.equal(spy.fetches, 0, 'a hosted game asks for no package');
+    read[`${rule} ${name}`] = JSON.stringify(sat(hosting));
+    for (const at of ['held', 'served']) {
+      const got = {};
+      assert.deepEqual(await ruled(manifest, at, got)(held), hosting, `${rule} ${name}, ${at}`);
+      if (at === 'held') assert.equal(got.fetches, 0, 'a manifest held here is not asked for');
+    }
+  }
+  assert.ok(Object.keys(HELD).some((n) => read[`curve ${n}`] !== read[`split ${n}`]), 'the rule is read off the manifest, not guessed');
+});
+test('a slashed round whose game no seat hands over waits, says so once, and is read as soon as a seat does', async () => {
+  for (const name of [REPLAY_CONTRADICTS, FORFEIT_OF_LOST_ENTRY]) {
+    const spy = {}, read = ruled(SPLIT, 'none', spy);
+    for (let pass = 0; pass < 3; pass++) assert.match((await read(HELD[name])).why, /no manifest of game/);
+    assert.equal(spy.logs.filter((l) => /no seat hands its package over/.test(l)).length, 1, spy.logs.join('\n'));
+    spy.served = true;
+    assert.deepEqual(await read(HELD[name]), await ruled(SPLIT, 'hosted')(HELD[name]));
+  }
 });
 
 const madeUp = (player, stake, seed, parts, over = {}) => row({ ...entry(player, stake, seed), ...over }, parts);

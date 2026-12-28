@@ -68,6 +68,8 @@ export function world({ rows = [60000000n, 40000000n, 50000000n], amountSats = 7
       fed.submits.push({ txid, refunds: refunds.length, payouts: payouts.map((p) => p.msat) });
       return { txid, accepted: true, message: txid };
     },
+    // the tool's send-claimed: the preimage the guardians keep at an outpoint a gateway claimed
+    sendClaimed: async (at) => { const c = fed.contracts.get(`${toHex(at.txid)}:${at.outIdx}`); return { claimed: !!(c && c.preimage), state: c && c.preimage ? 'claimed' : c && !c.spent ? 'stored' : 'gone', preimage: (c && c.preimage) || null }; },
     send: async ({ outpoint, paymentHash, refundPk, auth = null }) => {
       const at = `${toHex(outpoint.txid)}:${outpoint.outIdx}`;
       const message = msgOf({ auth: at, h: paymentHash });
@@ -77,7 +79,7 @@ export function world({ rows = [60000000n, 40000000n, 50000000n], amountSats = 7
       const c = fed.contracts.get(at);
       if (fed.payments.some((p) => p.hash === paymentHash)) return { sent: true, preimage: fed.preimages.get(paymentHash) };   // paid already: the same preimage
       if (!c || c.spent) return { sent: false, why: 'no contract' };
-      c.spent = true; fed.payments.push({ hash: paymentHash, msat: c.msat });
+      c.spent = true; c.preimage = fed.preimages.get(paymentHash); fed.payments.push({ hash: paymentHash, msat: c.msat });
       return { sent: true, preimage: fed.preimages.get(paymentHash) };
     },
   };

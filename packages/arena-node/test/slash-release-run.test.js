@@ -861,6 +861,43 @@ test('kanban #7530: one order for every seat and offence: at one height the lowe
   }
 });
 
+test('kanban #7530: an earlier bond given up is filed later: both pay, and the test shows what that costs', async () => {
+  let tip = NEAR + clocks.fallbackBlocks + 5; const state = {};
+  const w = world({ tip: () => tip, txOut: earlierOut(state, REBUILT) });
+  for (const db of w.dbs.values()) putRebuilt(db, { height: NEAR });
+  const seat = w.runs.get(A[0].hex);
+  assert.match((await seat.pass()).map((r) => r.why).join(), WAITS);
+  tip++;
+  await seat.pass();
+  assert.deepEqual(paysThePlayer(seat), [LOSS], 'given up: the later bond pays the whole loss of 300,000 sat');
+  // the earlier bond's table goes into a block after all, with the 200,000 sat every seat built for it
+  Object.assign(state, { gone: true, mined: 1 }); tip++;
+  const earlier = (await seat.confirmedOf(EARLIER.start)).table.entries.map((e) => e.lossMsat);
+  assert.deepEqual([earlier, paysThePlayer(seat)], [[200_000_000n], [LOSS]], 'THE COST: 500,000 sat for a loss of 300,000, 200,000 too many, out of the later bond');
+});
+
+test('kanban #7530: a replaced tip names another table for the earlier bond: a later table not yet sent is built again from it; one that is sent stands', async () => {
+  const state = { gone: true, mined: 1 }; let tip = START_HEIGHT + 1, by = SENT;
+  const w = world({ tip: () => tip, txOut: (t, v) => earlierOut(state, by)(t, v) });
+  for (const db of w.dbs.values()) putRebuilt(db, { own: REBUILT, signed: SENT, height: NEAR });
+  const seat = w.runs.get(A[0].hex);
+  await seat.pass();
+  assert.deepEqual(paysThePlayer(seat), [LOSS], 'the block has the table that pays nothing');
+  // another tip, one block higher: the earlier hold was spent by the table that pays 200,000 sat
+  by = REBUILT; tip++;
+  await seat.pass();
+  assert.deepEqual(paysThePlayer(seat), [100_000_000n], 'built again from the block of the new tip');
+  assert.equal(w.dbs.get(A[0].hex).prepare('SELECT count(*) AS n FROM slash_confirmed').get().n, 0, 'less than six deep nothing is kept, so the next tip is read again');
+  // every member builds on the new tip and the release goes out; the tip is replaced once more, and nobody sends a second spend of the hold
+  for (let i = 0; i < 2; i++) for (const p of w.members) await w.runs.get(p.hex).pass();
+  const txids = () => [...new Set(w.sent.map((x) => toHex(parseTransaction(fromHex(x.hex)).txid)))];
+  const out = txids();
+  assert.equal(out.length, 1);
+  by = SENT; tip++;
+  for (const p of w.members) await w.runs.get(p.hex).pass();
+  assert.deepEqual(txids(), out, 'what is sent stands: 100,000 sat, where the new tip would ask for 300,000');
+});
+
 test('kanban #7530: an earlier hold that is gone by no table this seat can name is a wait, whatever this seat built for it; one that went back to its owner paid nothing', async () => {
   // gone, and neither its own table nor one it signed is what spent it: no table, where its own row used to count as paid
   for (const signed of [SENT, null]) {

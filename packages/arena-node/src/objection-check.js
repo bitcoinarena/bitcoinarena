@@ -153,6 +153,20 @@ export function inputsDifferFromStored(form, stored) {
 }
 
 /**
+ * A CHECK THIS SEAT CANNOT MAKE YET IS NO REFUSAL (kanban #5219): while it has no level of a day round, a replay answers `notReady` (replay.js).
+ * Then no step's word stands - `{ holds: false, notReady: true }`: the caller asks again, and takes it for no verdict on the objection.
+ */
+export async function checkObjectionBundle({ replayRun = async (form, e, options) => replay(form, e, options), ...given }) {
+  let missing = null;
+  const got = await checkBundle({ ...given, replayRun: async (...asked) => {
+    const answer = await replayRun(...asked);
+    if (answer && answer.notReady) missing = answer;
+    return answer;
+  } });
+  return missing ? { holds: false, notReady: true, step: 'replay', why: missing.why } : got;
+}
+
+/**
  * CHECK ONE OBJECTION BUNDLE. `bundle` the bytes posted; `roundId`, `entryId` the run it is filed against; `entry` that
  * entry's signed contract; `contract` the round's; `committee` its signer nodes' keys; `signedResultId` the run the
  * committee signed (the agreed re-run's, for a second objection); `core` the round's core as the seat resolves it
@@ -166,8 +180,8 @@ export function inputsDifferFromStored(form, stored) {
  * hand out (GET /replay/transcript); `keepRun(form, key)` told of a run that reproduced every mark; `admitReplay(key)`
  * asked before a live run's carried inputs are replayed - false refuses them by name, unreplayed.
  */
-export async function checkObjectionBundle({ bundle, roundId, entryId, entry, contract, committee, signedResultId,
-  core, roundRandomness, verify, replayRun = async (form, e, options) => replay(form, e, options), hashTicks = [], ownInputs = null, storedInputs = null,
+async function checkBundle({ bundle, roundId, entryId, entry, contract, committee, signedResultId,
+  core, roundRandomness, verify, replayRun, hashTicks = [], ownInputs = null, storedInputs = null,
   knownRun = null, referenceRuns = null, keepRun = null, admitReplay = null, heldThroughTick = null }) {
   // `hashTicks`: the run's state at each, handed back as replayed.hashes (an auditor's tick hash, kanban #1331/#1383)
   const ht = Array.isArray(hashTicks) && hashTicks.length ? { hashTicks } : {};
@@ -214,8 +228,18 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
   // THE RUN'S INPUTS: the transcript's own batches, or - a live run, whose ticks travel as play frames and whose canonical
   // transcript is its receipted marks over no batches - the bundle's fifth part, as GET /replay/transcript hands it out.
   // Either way the replay below must reproduce every receipted mark's state hash, which is what binds them to the run.
+  // MARKS THAT COMMIT TO NO INPUT DECIDE A RUN THAT NEVER STARTED (kanban #6607, #7199), as the close says (verify.js #atLastMark, #3762, and #genesisRun):
+  // from protocol 34 a transcript whose batches carry no tick - or that has none, its last mark naming GENESIS - is FORFEIT 0 at every seat, whatever ran
+  // beside it. Inputs carried here are ones no mark commits to, so they are neither replayed nor scored
+  const genesisRun = !t.batches.some((x) => x.ticks.length) && decidesGenesisRun(contract && contract.protocolVersion)
+    && (t.batches.length > 0 || hex(decodeCheckpoint(splitSigned(t.marks[t.marks.length - 1]).body).inputChainHash) === hex(GENESIS));
+  // NOTHING BESIDE IT EITHER: there is no input to check, and at a seat that stored ticks of the entry such a transcript is not the run it holds (#4746)
+  const nothing = genesisRun && (t.batches.length > 0 || !b.inputs);
+  if (nothing && storedInputs && Array.isArray(storedInputs.ticks) && storedInputs.ticks.length)
+    return no('inputs', 'that transcript carries no ticks, and this seat stored ticks for that entry (kanban #4746)');
   let form = null;
-  if (t.batches.length) form = replayFormOf(t);
+  if (nothing) form = { ticks: [], liquidations: [], loads: [], samples: [], tapes: [] };
+  else if (t.batches.length) form = replayFormOf(t);
   else if (b.inputs) {
     try { form = inputsFormOf(JSON.parse(Buffer.from(b.inputs).toString('utf8'))); }
     catch (e) { return no('chain', `the run's inputs do not read: ${e.message}`); }
@@ -225,7 +249,9 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
   //    inputs carried beside the transcript, none past the last receipted mark (inputs no committee stood behind).
   if (hex(t.entryId) !== hex(entryId)) return no('entry', 'that transcript is another entry\'s');
   const runTicks = core && Number.isInteger(core.runTicks) ? core.runTicks : null;
-  if (t.batches.length) {
+  if (nothing) {
+    if (hex(entryIdOf(entry)) !== hex(t.entryId) || hex(entry.roundId) !== hex(t.roundId)) return no('entry', 'that transcript is another entry\'s');
+  } else if (t.batches.length) {
     const belongs = transcriptBelongsToEntry(t, entry, runTicks, !!(core && core.ownClock === true));
     if (!belongs.ok) return no('entry', belongs.why);
     // AT A SEAT, THE BATCHES IT STORED (kanban #4746, audit wf20-d1-collusion-settle-1, a way around #4170): the player holds the session key,
@@ -266,7 +292,7 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
   }
   // PAST THE TICKS THIS SEAT HOLDS (kanban #2596): a tail no seat stored is taken only when a run this seat or a committee seat holds vouches for it
   const storedTicks = storedInputs && typeof storedInputs === 'object' && Array.isArray(storedInputs.ticks) ? storedInputs.ticks : null;
-  const pastStored = !t.batches.length && storedInputs !== null && typeof storedInputs === 'object'
+  const pastStored = !nothing && !t.batches.length && storedInputs !== null && typeof storedInputs === 'object'
     && (!storedTicks || !storedTicks.length || form.ticks[form.ticks.length - 1].tick > storedTicks[storedTicks.length - 1].tick);
 
   // 6. EVERY CHECKPOINT HAS A RECEIPT SIGNED BY A COMMITTEE MEMBER. A receipt from anyone else, or one whose signature
@@ -328,11 +354,6 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
   //     Each is one replay key, replayed at most once (the seat's cache). The first that reproduces every mark decides:
   //     it gives the signed result - the inputs carried are refused by name, unreplayed - or it does not (the committee
   //     may have signed wrong), and the inputs carried are replayed as before.
-  // MARKS THAT COMMIT TO NO INPUT DECIDE A RUN THAT NEVER STARTED (kanban #6607), as the close says (verify.js #atLastMark, #3762): from protocol 34 a
-  // transcript without batches whose last mark names GENESIS is FORFEIT 0 at every seat, whatever ran beside it. The inputs carried here are ones no
-  // mark commits to, so they are neither replayed nor scored
-  const genesisRun = !t.batches.length && decidesGenesisRun(contract && contract.protocolVersion)
-    && hex(decodeCheckpoint(splitSigned(t.marks[t.marks.length - 1]).body).inputChainHash) === hex(GENESIS);
   const live = !genesisRun && !t.batches.length && Number.isInteger(chain.throughTick) && !dissentsOn(entryId);
   const formKey = live ? replayKeyOf(form, marks) : null;
   const reproduces = (a) => !!(a && a.ok && (a.divergedAt === null || a.divergedAt === undefined) && !(a.unchecked > 0));
@@ -348,7 +369,7 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
     };
     const tried = new Set();
     let vouched = false;
-    // 'refuse', 'carried' (replay the inputs carried), or null (try the next run)
+    // 'refuse', 'carried' (replay the inputs carried), 'missing' (no level here yet), or null (try the next run)
     const tryRun = async (mine) => {
       if (!mine) return null;
       const key = replayKeyOf(mine, marks);
@@ -359,6 +380,7 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
       tried.add(key);
       let own;
       try { own = await replayRun(mine, entry, { core, roundRandomness, marks }); } catch (e) { own = { ok: false, why: e.message }; }
+      if (own && own.notReady) return 'missing';   // no other run is tried or fetched for it
       if (!reproduces(own)) return null;
       vouched = true;
       if (typeof keepRun === 'function') { try { keepRun(mine, key); } catch { /* remembering is a saving, never a verdict */ } }
@@ -373,6 +395,7 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
       try { refs = (await referenceRuns()) || []; } catch { refs = []; }
       for (const r of refs) { verdict = await tryRun(over(r)); if (verdict) break; }
     }
+    if (verdict === 'missing') return no('replay', 'not ready');
     if (verdict === 'refuse')
       return no('replay', 'those inputs are not the run this seat holds for that entry, and the run it holds reproduces every receipted '
         + 'checkpoint and gives the signed result - inputs that reach the same checkpoints give it too (kanban #1706, #1878)');
@@ -408,7 +431,7 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
   // when the full replay was LIVE let a player whose last mark (tick 100) names a batch running to 119 object to the FAILED every honest
   // seat signed with the DELIVERED ticks 100..119 give - the objection held, and judgeProof slashed the honest signers on it. Same rule,
   // every outcome: the run is replayed to that cut, and one whose cut leaves no tick is FORFEIT 0 from protocol 34, as the close says.
-  if (answer && answer.ok && t.batches.length && Number.isInteger(chain.throughTick)) {
+  if (!genesisRun && answer && answer.ok && t.batches.length && Number.isInteger(chain.throughTick)) {
     const inputs = form.ticks.length ? form.ticks[form.ticks.length - 1].tick + 1 : entry.joinTick;
     const last = Math.min(chain.throughTick, inputs);
     const cut = (rows) => (rows || []).filter((r) => r[0] < last);
@@ -419,7 +442,7 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
         try { answer = await replayRun(prefix, entry, { core, roundRandomness, ...ht }); } catch (e) { answer = { ok: false, why: e.message }; }
       } else if (decidesGenesisRun(contract && contract.protocolVersion)) answer = { ...answer, outcome: 'FORFEIT', score: 0 };
     }
-  } else if (answer && answer.ok && answer.outcome === null && Number.isInteger(chain.throughTick)) {
+  } else if (!genesisRun && answer && answer.ok && answer.outcome === null && Number.isInteger(chain.throughTick)) {
     const last = chain.throughTick;
     const cut = (rows) => rows.filter((r) => r[0] < last);
     const prefix = { ticks: form.ticks.filter((x) => x.tick < last), liquidations: cut(form.liquidations), loads: cut(form.loads),

@@ -105,6 +105,11 @@ test('kanban #5381: a level seed the core\'s own count refused is not asked agai
     r.dayGate = () => ({ ok: true });
     const asked = (rid) => said.filter((s) => s.includes(toHex(rid).slice(0, 16)) && s.includes('no level seed from its core')).length;
     const get = async (rid) => { const t0 = now0(); const res = await fetch(`http://127.0.0.1:${seat.port}/day-board?round=${toHex(rid)}`); const why = (await res.text()).slice(0, 160); return { status: res.status, ms: now0() - t0, why }; };
+    // RULED #5363 (kanban #5144): the seed is derived off the request thread - the first ask starts it and answers 503 "not ready"; wait until both
+    // cores have answered (the seat's own log line), then ask
+    const started = [await get(ridC), await get(ridF)];
+    for (const g of started) assert.equal(g.status, 503, JSON.stringify(started));
+    while (!(asked(ridC) && asked(ridF))) await new Promise((r2) => setTimeout(r2, 50));
     const first = [await get(ridC), await get(ridF)];
     assert.equal(asked(ridC), 1, JSON.stringify({ first, said }));
     assert.match(said.find((s) => s.includes(toHex(ridC).slice(0, 16))), /allocated more than \d+ objects/);
@@ -114,8 +119,10 @@ test('kanban #5381: a level seed the core\'s own count refused is not asked agai
     const again = [await get(ridC), await get(ridC), await get(ridF)];
     skew = 200000;
     again.push(await get(ridC));
+    while (asked(ridF) < 2) await new Promise((r2) => setTimeout(r2, 50));   // the flaky round's second derivation, started by its ask above
     console.log('  FACTS:', JSON.stringify({ first, again, askedCounted: asked(ridC), askedFlaky: asked(ridF) }));
-    for (const g of [...first, ...again]) assert.equal(g.status, 409, 'no level, no board');
+    for (const g of [...first, again[0], again[1], again[3]]) assert.equal(g.status, 409, 'no level, no board');
+    assert.equal(again[2].status, 503, 'the refusal that may pass is derived again: not ready while it is');
     assert.equal(asked(ridC), 1, 'the refusal by the core\'s own count is the same at every try: it is not asked again for this round');
     assert.ok(again[0].ms < 1000 && again[1].ms < 1000 && again[3].ms < 1000, `a kept refusal is answered at once: ${JSON.stringify(again)}`);
     assert.equal(asked(ridF), 2, 'a refusal that may pass on a later try is asked again once its minute is over');

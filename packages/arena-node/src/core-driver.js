@@ -9,7 +9,7 @@
 // It imports nothing else and names no global the sandbox lacks: JSON, Map and arrays are the language's own.
 import * as M from 'arena:core';
 // RULED #4481 (kanban #4453): the sandbox's per-tick reset of a version-40 core's allocation count (a no-op count below 40)
-import { tick, startBegins, mark } from 'arena:depth';
+import { tick, startBegins, mark, levelSeedBegins, counted } from 'arena:depth';
 const tickBegins = tick;   // (replay's loop names its tick number `tick`)
 
 const A = M.CORE || null;
@@ -60,6 +60,8 @@ function readMeta() {
     start: !!(A && typeof A.start === 'function'),
     // kanban #3990: a core that derives its round's level seed (Orange Pill Run, ruling 12050 Q2), and its bot hold line (Q1)
     levelSeed: !!(A && typeof A.levelSeed === 'function'),
+    // RULED #5219 4 / #5363 2: a version-40 core that derives its seed try by try (levelSeedTry); below 40 it is not read
+    levelSeedTry: !!(A && counted() && typeof A.levelSeedTry === 'function'),
     botHoldAbove: A && Number.isFinite(A.BOT_HOLD_ABOVE) ? A.BOT_HOLD_ABOVE : null,
   };
 }
@@ -146,11 +148,32 @@ const OPS = {
   drop: ({ id }) => states.delete(id),
   decide: ({ moves, config }) => D.decide(moves, config),
   // kanban #3990: the level seed of a round's attested candles, by the core itself (null for a core without one)
-  // kanban #5381: the seed is a run's start too - it builds the day's level and plays it (Orange Pill Run: up to 20 levels, 3 scripted bots
-  // each) - so it is held to the start's own bound (RULED #4483 Q1, CORE_START_ALLOCS), not to one tick's: under CORE_CALL_ALLOCS a day
-  // whose bots all fail the first level (12-18 67066f0d, k = 1) was refused on every seat and its round never got a level
-  levelSeed: ({ candles, roundId, config }) => { if (!(A && typeof A.levelSeed === 'function')) return null; startBegins(); return A.levelSeed(candles, roundId, config); },
+  levelSeed,
+  levelSeedTry,
 };
+
+// RULED #5219 (comment 15469, kanban #5144): THE LEVEL SEED IS A RUN START, REPEATED. At version 40 and later a core's levelSeed call is held
+// as a whole to CORE_LEVEL_SEED_ALLOCS (20 x the start's 4 M) and the start's string growth, and what it keeps is walked at the end of the
+// call (#4483 Q2). Below 40 levelSeed is asked exactly as before.
+// (kanban #5381 held the call to ONE start's bound before this ruling was built: a day that needs more than a few tries got no level.)
+function levelSeed({ candles, roundId, config }) {
+  if (!A || typeof A.levelSeed !== 'function') return null;
+  levelSeedBegins();
+  const got = A.levelSeed(candles, roundId, config);
+  mark(null, M);   // RULED #5219 2: what the core keeps, at the end of the call
+  return got;
+}
+// RULED #5219 4, #5363 2: ONE TRY of a version-40 core that exports levelSeedTry(candles, roundId, config, i), i = 0 .. 19, under the start's
+// own bound (CORE_START_ALLOCS, CORE_START_STRING_BYTES) and the state walk at its end. The node asks the tries one by one, each a call of its
+// own (level-seed.js deriveLevelSeed): the first answer that is not `none` is the seed, else try 0's.
+function levelSeedTry({ candles, roundId, config, i }) {
+  if (!A || !counted() || typeof A.levelSeedTry !== 'function') throw new Error('this core derives no level seed try by try');
+  if (!Number.isInteger(i) || i < 0 || i >= 20) throw new Error('a level seed try is 0 .. 19');
+  startBegins();
+  const got = A.levelSeedTry(candles, roundId, config, i);
+  mark(null, M);
+  return got;
+}
 
 /** kanban #3558: read by core-host.js right after the load - a binding the driver's body reaches only when the core's top level finished
  *  (one awaiting a promise that never settles left the module 'evaluated' and the driver's body never run) */
