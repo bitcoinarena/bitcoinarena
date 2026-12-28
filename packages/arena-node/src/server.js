@@ -11468,6 +11468,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }));
     return said.some(Boolean);
   };
+  // one check of a lock no entry here has staked, for POST /handout and POST /refused-lock and both lock forms (kanban #6252)
   const lockFormOf = (rid, contract, fields) => roundLockForm({ contract, roundId: rid, fields, claimKey: () => claimKeyOf(rid), keyChanged: () => roundKeyChangedWhy(rid, fields.claimPk) });
   // A STAKE LOCK ALREADY MADE FOR THIS HANDOUT (kanban #1596, after #1485): what a lock-first client (tools/rps-opponent.mjs before #1596, the
   // lock-round fixture) shows with its handout, as STAKE_LOCK_HEADER = JSON { outpoint: "txid:index", fields, federation? }. Checked as POST
@@ -11496,7 +11497,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!form.ok) return form.why;
     try {
       const held = await form.heldAt((fed ? await portOfFederation(fed) : await portOfRid(handout.roundId)) || stakeLocks, outpoint);
-      return held.ok ? null : held.why;
+      // a stock lock whose id is the federation's passes here whatever the height sum says: it is off by one when a block lands between two reads (#2377)
+      return held.ok || held.no === 'count' ? null : { none: 'the federation holds no lock at that outpoint (not accepted yet, spent, or never made)',
+        other: 'the lock at that outpoint is not the contract shown' }[held.no] || held.why;
     } catch (e) { return `the federation could not be asked: ${e.message}`; }
   };
   // `lockMade`: the STAKE_LOCK_HEADER a client sent with the handout, or null.
@@ -19738,9 +19741,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             return text(res, 409, `that lock is the ${kind} lock of an entry this signer node holds in another round (${toHex(e.roundId).slice(0, 16)}), and that round's lock doors still take it: it is settled with that round, never returned as refused for this one (kanban #2547, #3750)`);
           }
         }
-        const claimPk = claimKeyOf(rid);
-        if (!(claimPk instanceof Uint8Array) || toHex(claimPk) !== toHex(fields.claimPk))
-          return text(res, 409, roundKeyChangedWhy(rid, fields.claimPk) || 'that lock names another claim key than this round\'s');
+        const form = lockFormOf(rid, rc, fields);
+        if (!form.ok) return text(res, 409, form.why);
         const image = fields.paymentImage || {};
         const hex = image.bytes instanceof Uint8Array ? toHex(image.bytes) : '';
         // THE STAKE: its image is A0 of the handout. ITS NODE-FEE LOCK (image H(F), the same transaction, the same refund key -
@@ -19806,10 +19808,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (round.entriesOf(rid).some(({ entryId, entry }) => players.has(toHex(entry.playerPubkey)) && enteredWith(entryId)))
           return text(res, 409, 'that player entered the round at this signer node: the stake is settled with the round');
         const lport = (lockFed ? await portOfFederation(lockFed) : await portOfRid(rid)) || stakeLocks;
-        const [st, id] = await Promise.all([lport.status(outpoint), lport.contractId(fields)]);
-        if (!st || !st.stored) return text(res, 409, 'the federation holds no lock at that outpoint: spent, or never made');
-        if (String(id) !== String(st.stored.contractId)) return text(res, 409, 'the lock at that outpoint is not the contract handed over: its id is another');
-        if (fields.expiration !== st.blockCount + st.stored.blocksLeft) return text(res, 409, 'that contract\'s expiration is not the one the federation holds');
+        const there = await form.heldAt(lport, outpoint);
+        if (!there.ok) return text(res, 409, there.why);
+        const id = there.contractId;
         // read again after the federation's awaits (kanban #4079): a lock door or the close's repair may have staked it meanwhile
         if (round.stakeLockHolding(outpoint, rid, fields) || (round.feeLockAt && round.feeLockAt(outpoint)))   // kanban #4136: an unclaimed copy holds nothing
           return text(res, 409, 'that lock stakes an entry at this signer node: it is settled with its round, never returned as refused (kanban #4079)');
@@ -19855,7 +19856,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (asLarge >= REFUSED_LOCKS_PER_HANDOUT)
           return text(res, 409, `this signer node already keeps ${asLarge} locks for that handout at least as large (${amount} msat), all refunding to the same player: no more are kept`);
         const lockId = refusedLockOwnId(held.id, opHex);
-        const kept = { roundId: rid, outpoint, fields: lockFieldsToJson(fields), contractId: String(id) };
+        const kept = { roundId: rid, outpoint, fields: lockFieldsToJson(fields), contractId: id };
         round.putRefusedLock({ lockId, handoutId: held.id, ...kept });
         // AND UNDER EVERY OTHER HANDOUT THAT NAMES IT (kanban #2390): a forged handout copying A0 and the player's key, taken first at one seat, kept
         // the lock there under the forged handout's own id only - no other seat held that id and the forfeit gathered 1 of 2 commitments. The lock is

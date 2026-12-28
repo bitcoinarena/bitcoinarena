@@ -20,7 +20,14 @@ import { dealHandout, encodeHandout, handoutId } from '../../arena-protocol/src/
 import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
 import { refundKeyOf, lockFieldsToJson } from '../../arena-protocol/src/stake-lock.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { skipTo } from './test-clock.js';
+import { skipTo, testNow } from './test-clock.js';
+import { lockPort } from './lock-fixture.js';
+import { namedKey } from '../src/named-claim.js';
+import { decodeRoundContract, encodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { arenaLockContractId, namedClaims, namedClaimKeys, fallbackAfterFor, LOCK_STALL_BLOCKS } from '../../arena-protocol/src/arena-lock.js';
+import { lookOwed, redeemStake } from '../../arena-client/src/page-lock.js';
+import { playerFor } from '../../arena-client/src/join.js';
+import { pageCurve } from '../../arena-client/src/page-curve.js';
 
 test('a lock for a round the seats refuse, never entered, is kept by each seat on its own record and its forfeit signed at once; an entered stake never', { timeout: 120000 }, async () => {
   const refusing = { why: null };
@@ -134,5 +141,52 @@ test('a lock that entered nothing comes back once the round\'s entries closed, t
     for (const [s, why] of kept) assert.equal(s, 201, why);
     assert.equal(f.status, 200, fj.why); assert.equal(verifies, true, 'the forfeit does not verify under the round\'s claim key');
     assert.equal(r2.status, 409); assert.match(w2, /stakes an entry/);
+  } finally { await w.close(); }
+});
+
+// THE SAME WAY BACK FOR AN ARENA LOCK (kanban #6252): every seat answered such a lock 400 (it names claim keys, no claim key), so the stake lay until its
+// expiry. The page's own code against the seats' own doors; the federation is a stand-in that takes a Cancel by the guardians' rule: the round's
+// threshold of named signers, their joint signature over the contract id, the player's key.
+test('an Arena stake and its fee lock, never entered in a round the seats refuse, come back through the page at once', { timeout: 120000 }, async () => {
+  const refusing = { why: null }, held = new Map(), port = lockPort(), at = (o) => `${toHex(o.txid)}:${o.outIdx}`;
+  port.moduleVersion = async () => ({ major: 1, minor: 100 });
+  port.arenaStatus = async (o) => { const f = held.get(at(o)); return { blockCount: port.height, stored: f ? { contractId: toHex(arenaLockContractId(f)), blocksLeft: f.expiration - port.height, expiration: f.expiration, fallbackAfter: f.fallbackAfter } : null }; };
+  const w = await lockRound({ port, round: { protocolVersion: 40 }, endMs: testNow() + 600000, serveOpts: { refusedFor: () => refusing.why, unenteredGraceMs: 1e12 } });
+  try {
+    const c = decodeRoundContract(encodeRoundContract(w.c)), round = { ...c, id: w.rid }, seed = rand(32), curve = pageCurve;
+    assert.equal(namedClaims(c), true, 'the round locks to an Arena lock');
+    const { seatKeys, threshold } = namedClaimKeys(c), player = playerFor(round, { seed, curve }), e = rand(32);
+    const dealt = await dealHandout({ preimage: secretScalar(), signerNodes: w.c.nodes, roundId: w.rid, playerPubkey: player.pubkey, ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e),
+      coefficients: Array.from({ length: w.needed - 1 }, () => scalarFrom32(rand(32)) % FIELD), needed: w.needed, curve: feldmanGroup });
+    assert.equal(dealt.ok, true, dealt.why);
+    const nodes = w.nodes.map((d) => `http://127.0.0.1:${d.port}`), body = encodeHandout(dealt.handout), expiration = port.height + 144;
+    // the join was cut off: only the first seat has the handout, the second takes it back with the lock shown
+    assert.equal((await fetch(`${nodes[0]}/handout`, { method: 'POST', body })).status, 201);
+    const lockOf = (paymentImage, amountMsat) => ({ arena: true, paymentImage, amountMsat, expiration, fallbackAfter: fallbackAfterFor(expiration, LOCK_STALL_BLOCKS.regtest), roundId: w.rid, claimKeys: seatKeys, threshold, refundPk: refundKeyOf(player.pubkey) });
+    const txid = rand(32), stake = { outpoint: { txid, outIdx: 0n }, fields: lockOf({ kind: 'point', bytes: dealt.handout.commitments[0] }, 98000n) };
+    const fee = { outpoint: { txid, outIdx: 1n }, fields: lockOf({ kind: 'hash', bytes: rand(32) }, 2000n) };
+    for (const l of [stake, fee]) held.set(at(l.outpoint), l.fields);
+    const client = {
+      arenaLockStatus: async (t, i) => { const f = held.get(`${t}:${i}`); return JSON.stringify({ block_count: port.height, stored: f ? { contract_id: toHex(arenaLockContractId(f)), blocks_left: f.expiration - port.height } : null }); },
+      arenaRedeem: async (t, i, witness, key) => {
+        const f = held.get(`${t}:${i}`), x = JSON.parse(witness);
+        const good = f && x.kind === 'cancel' && x.signers.length === f.threshold && toHex(refundKeyOf(pageCurve.pointX(fromHex(key)))) === toHex(f.refundPk)
+          && schnorr.verify(fromHex(x.signature), arenaLockContractId(f), namedKey(f.claimKeys, f.threshold, x.signers));
+        if (good) held.delete(`${t}:${i}`);
+        return JSON.stringify({ accepted: !!good, txid: 'ee'.repeat(32) });
+      },
+    };
+    const doors = [];
+    const fetcher = async (url, init) => { const r = await fetch(url, init); if (/\/(refused-lock|handout)\?|\/handout$/.test(String(url))) doors.push([new URL(url).pathname, r.status, r.status === 201 ? '' : await r.clone().text()]); return r; };
+    const ask = { round, roundId: w.rid, seed, curve, nodes, fetcher, client };
+    const kept = { lock: { ...stake, feeLock: fee }, stake: { body } };
+    refusing.why = 'test: this signer node refuses the round';
+    const { stake: owed } = await lookOwed({ ...ask, kept });
+    assert.deepEqual(doors.filter(([p]) => p === '/refused-lock').map(([, s, why]) => [s, why]), [[201, ''], [201, ''], [201, ''], [201, '']], 'a seat kept no Arena lock');
+    assert.deepEqual(doors.filter(([p]) => p === '/handout').map(([, s]) => s), [201, 201], 'the second seat did not take the handout back');
+    assert.deepEqual([owed.state, owed.how, owed.msat], ['owed', 'forfeit', 100000n], owed.why);
+    const got = await redeemStake({ ...ask, invite: null, LockClient: null });
+    assert.deepEqual(got.redeems.map((r) => r.accepted), [true, true], 'the federation takes no Cancel');
+    assert.equal(held.size, 0, 'a lock is still in the federation');
   } finally { await w.close(); }
 });

@@ -32,7 +32,7 @@ import { STAKE_EXPIRY_BLOCKS } from '../../arena-protocol/src/constants.js';
 import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
 import { donationOutputsExpected } from '../../arena-protocol/src/donation.js';
 import { reservesEntryExpected, paysReserves, giftsInFeeLock, entryGiftsInFee, giftsFeeBps, ROUND_SPLIT_BPS, entryFeeBpsForRound } from '../../arena-protocol/src/reserves.js';
-import { namedClaims, namedClaimKeys, arenaLockContractId, arenaLockMatchesEntry, lockStallBlocks } from '../../arena-protocol/src/arena-lock.js';
+import { namedClaims, namedClaimKeys, arenaLockContractId, arenaLockMatchesEntry, arenaLockValid, lockStallBlocks } from '../../arena-protocol/src/arena-lock.js';
 import { networkOf } from '../../arena-protocol/src/constants.js';
 import { toHex as hexOf } from '../../arena-protocol/src/hash.js';
 import { claimReadInput } from '../../arena-protocol/src/named-claim-proof.js';
@@ -202,13 +202,17 @@ const lockNo = (no, why) => ({ ok: false, no, why });
 export function roundLockForm({ contract, roundId, fields, claimKey, keyChanged = () => null }) {
   const arena = !!fields.arena;
   let arenaId = null;
+  if (arena !== namedClaims(contract))
+    return lockNo('form', arena ? 'that lock is an Arena lock, and this round locks to the stock contract to one claim key'
+      : 'that lock is a stock contract to one claim key, and this round locks to an Arena lock');
   if (arena) {
-    if (!namedClaims(contract)) return lockNo('form', 'that lock is an Arena lock, and this round locks to the stock contract to one claim key');
     const { seatKeys, threshold } = namedClaimKeys(contract);
     if (hexOf(fields.roundId) !== hexOf(roundId)) return lockNo('round', 'that lock names another round than this one');
     if (fields.claimKeys.length !== seatKeys.length || fields.claimKeys.some((k, i) => hexOf(k) !== hexOf(seatKeys[i])))
       return lockNo('keys', 'that lock\'s claim keys are not this round\'s settlement seats in seat order');
     if (fields.threshold !== threshold) return lockNo('threshold', `that lock's threshold ${fields.threshold} is not the round's ${threshold}`);
+    const valid = arenaLockValid(fields);   // the federation takes no other
+    if (!valid.ok) return lockNo('fields', valid.why);
     try { arenaId = hexOf(arenaLockContractId(fields)); } catch (e) { return lockNo('fields', `that is not an Arena lock: ${e.message}`); }
   } else {
     const claimPk = claimKey();
@@ -217,8 +221,12 @@ export function roundLockForm({ contract, roundId, fields, claimKey, keyChanged 
   const heldAt = async (port, outpoint) => {
     if (arena && !port.arenaStatus) return lockNo('tool', 'this seat\'s federation tool reads no Arena lock');
     const [st, id] = arena ? [await port.arenaStatus(outpoint), arenaId] : await Promise.all([port.status(outpoint), port.contractId(fields)]);
-    if (!st || !st.stored) return lockNo('none', 'the federation holds no lock at that outpoint (not accepted yet, spent, or never made)');
-    if (String(id) !== String(st.stored.contractId)) return lockNo('other', 'the lock at that outpoint is not the contract shown');
+    if (!st || !st.stored) return lockNo('none', 'the federation holds no lock at that outpoint: spent, or never made');
+    if (String(id) !== String(st.stored.contractId)) return lockNo('other', 'the lock at that outpoint is not the contract handed over: its id is another');
+    // the id hashes both heights, so a stock lock's sum is off only when a block came between the tool's two reads (kanban #2377): named apart, 'count'
+    if (fields.expiration !== (arena ? st.stored.expiration : st.blockCount + st.stored.blocksLeft))
+      return lockNo(arena ? 'expiration' : 'count', 'that contract\'s expiration is not the one the federation holds');
+    if (arena && fields.fallbackAfter !== st.stored.fallbackAfter) return lockNo('fallback', 'that contract\'s fallback height is not the one the federation holds');
     return { ok: true, contractId: String(id) };
   };
   return { ok: true, heldAt };
