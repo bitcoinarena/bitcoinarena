@@ -75,7 +75,7 @@ export const feeBpsForRound = (round) => (round && Number.isInteger(round.feeBps
   : roundGiftsInFee(round) ? giftsFeeBps(round.feeSet ? roundSplitBps(round.feeSet) : undefined)
   : roundPaysReserves(round) ? (round.feeSet ? roundSplitBps(round.feeSet).nodes : RESERVES_NODE_FEE_BPS) : knownEntryBps(round && round.gameId));
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
-import { readWithOneRetry, bytesUpTo, reasonUpTo, lineUpTo } from './reread.js';   // reasonUpTo: kanban #3946; lineUpTo: #4017
+import { readWithOneRetry, READ_MS, bytesUpTo, reasonUpTo, lineUpTo } from './reread.js';   // reasonUpTo: kanban #3946; lineUpTo: #4017
 // ONE SEAT'S SHORT BINARY ANSWERS ARE READ UP TO A BOUND (kanban #4027, follow-up of #4017): GET /randomness (a 32-byte hash), GET
 // /claim-key (a 100-byte attestation and its 64-byte signature) and GET /identity (a 32-byte key) were read whole with r.arrayBuffer(),
 // so one seat's gzip answer inflating to ~100 MB was held by the tab. 1 KiB is over 6 times the largest; over it = that seat did not answer.
@@ -248,20 +248,40 @@ export const SERIES_LINE_BYTES_MAX = 256 * 1024;
  * A SILENT SEAT IS NOT WAITED FOR (kanban #6083): the seats were asked one after another and one that takes the connection and never answers held the read for
  * READ_MS, 30 s; a Rock Paper Scissors reveal has 10 s. A seat that answers is still the only one asked; one that has said nothing for SEAT_AHEAD_MS and
  * all the others are asked at once - with `calm` (the lobby's list, many rounds together, kanban #6024) one more after each SEAT_AHEAD_CALM_MS, for
- * on a slow line every seat is silent for a second. `ask(node)` -> what it holds, or null (never throws). -> the first that holds it, else null
+ * on a slow line every seat is silent for a second. A SLOW read keeps racing, up to its own limit; the reads that LOST the race are ended through `stop`.
+ * A LOST read (`ask` answers LOST: the fetch failed by itself, with no HTTP answer and before that limit) says nothing about its seat: when half the seats
+ * or more are lost it is the player's link (kanban #7766), and those are asked again after 1, 2, 4 and 8 s - never for a calm caller.
+ * `ask(node, stop)` -> what it holds, null, or LOST (never throws). -> the first that holds it, else null
  */
 export const SEAT_AHEAD_MS = 1000, SEAT_AHEAD_CALM_MS = 3000;
+const SEAT_AGAIN_MS = 1000, SEAT_AGAIN_MAX_MS = 8000, LOST = Symbol('lost');
+const lostRead = (e) => (e && (e.name === 'TimeoutError' || e.name === 'AbortError' || e.silent) ? null : LOST);
+const endedBy = (stop, ms) => (AbortSignal.any ? AbortSignal.any([stop, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
 function firstOfSeats(nodes, ask, calm = false) {
   return new Promise((done) => {
-    let at = 0, running = 0, all = false, over = false, timer = null;
-    const end = (x) => { over = true; clearTimeout(timer); done(x); };
+    const stop = new AbortController();
+    let queue = [...nodes], lost = [], running = 0, all = false, over = false, timer = null, again = null, pause = SEAT_AGAIN_MS;
+    const end = (x) => { over = true; clearTimeout(timer); clearTimeout(again); stop.abort(); done(x); };
     const next = () => {
       if (over) return;
       clearTimeout(timer);
-      if (at >= nodes.length) { if (!running) end(null); return; }
+      if (!queue.length) { emptied(); return; }
       running += 1;
-      if (!all) timer = setTimeout(calm ? next : () => { all = true; while (at < nodes.length) next(); }, calm ? SEAT_AHEAD_CALM_MS : SEAT_AHEAD_MS);
-      ask(nodes[at++]).then((x) => { running -= 1; if (over) return; if (x) end(x); else if (!all || !running) next(); });
+      if (!all) timer = setTimeout(calm ? next : () => { all = true; while (queue.length) next(); }, calm ? SEAT_AHEAD_CALM_MS : SEAT_AHEAD_MS);
+      const node = queue.shift();
+      ask(node, stop.signal).then((x) => {
+        running -= 1;
+        if (over) return;
+        if (x === LOST) lost.push(node);
+        if (x && x !== LOST) end(x); else if (!all || !queue.length) next();
+      });
+    };
+    const emptied = () => {
+      if (again) return;
+      if (!calm && lost.length && lost.length * 2 >= nodes.length && pause <= SEAT_AGAIN_MAX_MS) {
+        again = setTimeout(() => { again = null; queue = lost; lost = []; all = false; next(); }, pause);
+        pause *= 2;
+      } else if (!running) end(null);
     };
     next();
   });
@@ -304,9 +324,10 @@ const seriesIsSilent = (node) => Date.now() - (seriesSilent.get(node) ?? -Infini
 // `calm` the lobby's many reads; without it somebody waits (a reveal has 10 s, a join): that read takes no place in the line, and after SEAT_AHEAD_MS all the seats are asked
 async function seriesFromSeats(id, nodes, fetcher, calm) {
   const order = [...nodes].sort((a, b) => (seriesIsSilent(a) - seriesIsSilent(b)) || ((b === seriesSeat) - (a === seriesSeat)));
-  const read = async (node, signal = AbortSignal.timeout(SERIES_READ_MS)) => {
+  const read = async (node, signal, lost = () => null) => {
+    let r;
+    try { r = await readWithOneRetry(fetcher, node.replace(/\/+$/, '') + '/series-template?id=' + id, { signal }); } catch (e) { return lost(e); }
     try {
-      const r = await readWithOneRetry(fetcher, node.replace(/\/+$/, '') + '/series-template?id=' + id, { signal });
       if (!r.ok) return null;
       const line = await lineUpTo(r, SERIES_LINE_BYTES_MAX);   // kanban #4017: read to a bound
       const t = seriesParsed(id, line);
@@ -315,7 +336,7 @@ async function seriesFromSeats(id, nodes, fetcher, calm) {
       return t;
     } catch { return null; /* the next seat */ }
   };
-  if (!calm) return firstOfSeats(order, read);
+  if (!calm) return firstOfSeats(order, (node, stop) => read(node, endedBy(stop, SERIES_READ_MS), lostRead));
   return new Promise((done) => {
     const left = [...order], mine = new Set(); let running = 0, tries = 0, over = false;
     const end = (t) => { over = true; for (const x of mine) x.stop.abort(); done(t); };
@@ -394,20 +415,26 @@ export async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null, cal
   let done = false;
   const run = (async () => {
     try {
-      const refused = [];
-      const got1 = await firstOfSeats(nodes, async (node) => {
+      const refused = [], asked = new Set();
+      const got1 = await firstOfSeats(nodes, async (node, stop) => {
         const keptNow = ROUNDS_KEPT.get(id);
         if (keptNow) return { contract: keptNow.contract, from: keptNow.from, refused: [], kept: true };
         const sk = seatKey(node);
-        if (entry.tried.has(sk) || seenInFlight.has(sk)) return null;
+        if (asked.has(sk) || seenInFlight.has(sk)) return null;
+        asked.add(sk);
         entry.tried.add(sk);
         if (round404Until(id, node, clock())) {
           refused.push(`${node}: answered 404 (backing off)`);
           return null;
         }
         const at = node.replace(/\/+$/, '') + '/round?id=' + id;
+        let r;
+        try { r = await readWithOneRetry(fetcher, at, { signal: endedBy(stop, READ_MS) }); } catch (e) {
+          asked.delete(sk);
+          refused.push(`${node}: ${e.message}`);
+          return lostRead(e);
+        }
         try {
-          const r = await readWithOneRetry(fetcher, at);
           if (!r.ok) {
             if (r.status === 404) noteRound404(id, node, clock());
             refused.push(`${node}: answered ${r.status}`);
@@ -443,7 +470,7 @@ export async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null, cal
         }
       }, calm);
       if (got1) return got1;
-      throw new Error('no node holds the round this URL names: ' + refused.join('; '));
+      throw new Error('no node holds the round this URL names: ' + [...new Set(refused)].join('; '));
     } finally {
       done = true;
       if (ROUNDS_ASKING.get(mineKey) === entry) ROUNDS_ASKING.delete(mineKey);
