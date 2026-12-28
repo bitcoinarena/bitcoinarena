@@ -25,7 +25,7 @@ env:
   # THE WAY BACK IS THIS LINE (kanban #7569): `affected` lets a pull request run only the test files its change can reach (tools/pr-tests.mjs),
   # `all` lets it run every file again. A push to a branch above runs every file either way.
   PR_TESTS: affected
-  SHARDS: 8   # arena-node's test files are split into this many jobs (the matrix below names each one)
+  SHARDS: 16   # arena-node's test files are split into this many jobs (the matrix below names each one)
 
 jobs:
   # THE SAME TREE IS NOT TESTED TWICE (operator 12-25, tools/same-tree.mjs): a pull request's run records the tree it tests (in checks), and
@@ -172,7 +172,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
@@ -192,7 +192,7 @@ jobs:
         run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
       # npm test of arena-node, the run's test files (tools/pr-tests.mjs) cut by their measured time (test/perf-guards.mjs, test/timings.json),
       # the speed guards left out (the perf job runs them); the file list is printed for tools/shard-timings.mjs
-      - name: npm test (shard ${{ matrix.shard }} of 8)
+      - name: npm test (shard ${{ matrix.shard }} of ${{ env.SHARDS }})
         working-directory: packages/arena-node
         env:
           SHARD: ${{ matrix.shard }}
