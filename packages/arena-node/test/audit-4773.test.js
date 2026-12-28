@@ -24,6 +24,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { entryId, encodeEntryContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
 import { COPIED_RUN_RULE_HASH_40 } from '../../arena-protocol/src/copied-run.js';
+import { encodeTranscript } from '../../arena-protocol/src/transcript.js';
 import { isSignedBatchFrame, splitSignedBatch } from '../../arena-protocol/src/batch.js';
 import { splitSigned, decodeCheckpoint, checkpointId, provesEquivocation, SIGNED_CHECKPOINT_BYTES } from '../../arena-protocol/src/checkpoint.js';
 import { CORE } from '../../orange-pill-run/src/sim/core.js';
@@ -60,6 +61,19 @@ const E = { roundId: fromHex(rid), playerPubkey: b32(0x51), sessionPubkey: pub, 
 const EID = toHex(entryId(E));
 const SEATS = ['http://s1', 'http://s2', 'http://s3', 'http://s4', 'http://s5', 'http://s6', 'http://s7'];
 
+// what a seat holds of the run: the batches it answered, chained. A seat answers what it holds, so a load that reaches its ask after the round's start
+// goes on (kanban #7828: with a 404 here it stopped at "0 of 5" - the first load on a slow machine, the second load always, which then sent nothing)
+function heldBy(seat, inbox) {
+  const batches = [], sigs = []; let head = '00'.repeat(32);
+  for (const m of inbox) {
+    if (m.seat !== seat || !m.answered || !isSignedBatchFrame(m.b)) continue;
+    const s = splitSignedBatch(m.b);
+    if (toHex(s.batch.previousHash) !== head) continue;   // a seat does not take a second chain
+    batches.push(s.batch); sigs.push(...s.signature); head = toHex(s.id);
+  }
+  return { batches, sigs: Uint8Array.from(sigs) };
+}
+
 /** One page load of the built hosted script. `hang` a seat that opens the socket and never answers; `press` the player holds jump at the run's start. */
 function pageLoad({ tab, startMs, hang, press, inbox }) {
   const ctl = { dead: false, steps: [] };
@@ -78,11 +92,14 @@ function pageLoad({ tab, startMs, hang, press, inbox }) {
   const fetchStub = async (u) => { const s = String(u);
     if (s.includes('/entry?id=')) return new Response(encodeEntryContract(E));
     if (s.includes('/day-board?round=')) return new Response(JSON.stringify(board));
+    if (s.includes('/transcript?')) return new Response(encodeTranscript({ roundId: fromHex(rid), entryId: fromHex(EID), batches: heldBy(s.slice(7, 9), inbox).batches, marks: [] }));
+    if (s.includes('/batch-signatures?')) return new Response(heldBy(s.slice(7, 9), inbox).sigs);
     return new Response('no', { status: 404 }); };
   class FakeWS { constructor(u) { this.u = u; setTimeout(() => { if (!ctl.dead && this.onopen) this.onopen(); }, 1); }
     send(bytes) { if (ctl.dead) return; const seat = this.u.slice(5, 7), b = new Uint8Array(bytes);
-      inbox.push({ seat, b: Uint8Array.from(b), load: ctl.name });
-      if ([].concat(hang || []).includes(seat)) return;
+      const answered = ![].concat(hang || []).includes(seat);
+      inbox.push({ seat, b: Uint8Array.from(b), load: ctl.name, answered });
+      if (!answered) return;
       const reply = isSignedBatchFrame(b) ? '0' : new Uint8Array(SIGNED_RECEIPT_BYTES).fill(0x11).buffer;
       setTimeout(() => { if (!ctl.dead && this.onmessage) this.onmessage({ data: reply }); }, 1); }
     close() {} }
@@ -134,6 +151,9 @@ test('wf20-c2-longrun-opr-1: a reload while a cut is still being delivered makes
     if (marksOf(inbox.filter((m) => m.load === 'load2' && m.seat === 's2')).length >= 1) break;
     await sleep(10);
   }
+  // load 2 went on and sent: without this, "no second chain" is also true of a load that stopped
+  assert.equal(two.O().stopped, undefined, `load 2 stopped: ${two.O().stopped}`);
+  assert.ok(marksOf(inbox.filter((m) => m.load === 'load2' && m.seat === 's2')).length, 'load 2 sent the honest seat s2 a mark');
   const atS2 = inbox.filter((m) => m.seat === 's2');
   const bs = batchesOf(atS2), ms = marksOf(atS2);
   console.log('batches at honest seat s2:', JSON.stringify(bs.map((b) => [b.load, b.first, b.prev.slice(0, 8), b.id.slice(0, 8), 'jumps ' + b.jumps])));
