@@ -7,6 +7,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { secureTranscript } from '../src/transcript-upload.js';
 import { rig, drive, marksAt, cut, wait, HASH } from './marks-rig-6074.js';
+import { fastClock } from './fast-clock.js';
+
+fastClock({ stepMs: 25 });
 
 const STEP = 10;
 
