@@ -1,4 +1,4 @@
-sync cc60c91773
+sync 861ceb062e
 src/arena-ui/index.html     const otherKeptLocks = async (id, search) => {
 src/arena-ui/index.html       const nameIt = async (entry) =>
 src/arena-ui/index.html       const seatsSaid = (sent) => {
