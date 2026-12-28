@@ -16,6 +16,7 @@ import { createRequire } from 'node:module';
 import { ed25519 } from '@noble/curves/ed25519.js';
 const OPR_SCRIPT = 'tools/hosted-games/opr.js';   // tools/hosted-games/opr-build.mjs OPR_SCRIPT
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { encodeTranscript } from '../../arena-protocol/src/transcript.js';
 import { entryId, encodeEntryContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { COPIED_RUN_RULE_HASH_40 } from '../../arena-protocol/src/copied-run.js';
 import { CORE } from '../../orange-pill-run/src/sim/core.js';
@@ -61,6 +62,7 @@ async function runFinish(badBoard, padMb = 0, pulled = { bytes: 0 }) {
   const els = new Map(), doc = { getElementById: (id) => { if (!els.has(id)) els.set(id, el(id)); return els.get(id); }, createElement: () => el('new'), addEventListener() {}, documentElement: {}, body: el('body') };
   const lib = req(ROOT + 'tools/hosted-games/lib/arena-client.js');
   const fetchStub = async (u) => { const s = String(u);
+    if (s.includes('/transcript?')) return new Response(encodeTranscript({ roundId: fromHex(rid), entryId: fromHex(eid), batches: [], marks: [] }));   // a seat that holds nothing of the run yet (kanban #6084)
     if (s.includes('/entry?id=')) return new Response(encodeEntryContract(e));
     if (s.includes('/day-board?round=')) {
       if (!s.startsWith('http://s7') || !padMb) return new Response(JSON.stringify(s.startsWith('http://s7') ? badBoard(honest) : honest));

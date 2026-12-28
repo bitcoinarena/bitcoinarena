@@ -15,7 +15,7 @@ import { ArenaText, ArenaBits } from './arena-text.js';   // the page's React li
 const PAGE = new URL('../../../src/arena-ui/index.html', import.meta.url);
 const HTML = readFileSync(PAGE, 'utf8');
 const slice = (from, to) => { const a = HTML.indexOf(from); assert.ok(a > 0, `index.html holds ${from.slice(0, 50)}`); return HTML.slice(a, HTML.indexOf(to, a) + to.length); };
-const OPEN = slice('    function openMoney(which, say = ', '\n      })();\n    }\n');
+const OPEN = slice('    function openMoney(which, say = ', '\n      });\n    }\n');
 // the header balance the bar paints (kanban #564 playtest fix: its own function, painted at once from the last balance)
 const HDR = slice('    function paintHeaderBalance() {', '\n    }\n');
 const WIRED = slice("    for (const [id, which] of [['arena-deposit-go', 'deposit'], ['arena-move-go', 'move'],", '\n      setInterval(paintWalletBar, 1000);\n    }\n');
