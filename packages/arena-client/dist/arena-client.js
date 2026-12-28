@@ -26007,7 +26007,8 @@ async function joinFromQuery(search, { fetcher = fetch, kept = fetcher === fetch
   let k = JOIN_KEPT.get(key);
   if (!k) { k = read(); JOIN_KEPT.set(key, k); }
   else if (k.done && now - k.at > JOIN_FRESH_MS && !k.refreshing) { k.refreshing = true; read(); }   // the kept answer serves; a new one behind it
-  return { ...(await k.p) };
+  const got = await k.p;
+  return { ...got, round: { ...got.round }, keptRound: got.round };
 }
 const ADVERT_ANSWER_BYTES_MAX = 1024;
 async function readJoin(named, fetcher) {
@@ -26131,8 +26132,10 @@ function entryIdentityFor(round, { seed, curve, player }) {
   return { identityPubkey, identitySig };
 }
 
-function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stake, claimKey, stakeLock,
-  donationMsat = 0n, pick = undefined, confirmedGames = null, limitPrice = undefined, orderExpiryMs = 0n, playerOrder = 0, operatorId = null, frontendPk = null, items = null,
+function entryFor(round, how = {}) { return fillEntry(buildEntry(round, how), how); }
+
+function buildEntry(round, { seed, curve, playerPubkey, random, stake, claimKey,
+  donationMsat = 0n, pick = undefined, confirmedGames = null, limitPrice = undefined, playerOrder = 0, operatorId = null, frontendPk = null,
   bot = false, framed = null } = {}) {
   if (!round) throw new Error('there is no round to join');
   if (typeof donationMsat !== 'bigint' || donationMsat < 0n)
@@ -26148,7 +26151,6 @@ function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stak
   const order = limitPrice !== undefined && limitPrice !== null;
   if (order && (pick === undefined || pick === null)) throw new Error('an order backs an outcome: it needs a pick');
   if (order && (!Number.isInteger(limitPrice) || limitPrice < 1 || limitPrice > 0xffffffff)) throw new Error('a limit price is a whole number of the price scale, 1 or more');
-  if (order && typeof orderExpiryMs !== 'bigint') throw new Error('an order\'s expiry is BigInt ms (0n: until the market closes)');
   const isFramed = !!(framed && framed.framed === true && framed.pubkey instanceof Uint8Array && framed.pubkey.length === 32);
   if (isFramed && !runsPocketRule(round.protocolVersion)) throw new Error(`a round key held by the wallet frame is for a round of protocol ${POCKET_VERSION} or later`);
   const player = isFramed ? { pubkey: framed.pubkey, roundId: roundIdOf(round), order: playerOrder, framed: true } : playerFor(round, { seed, curve, order: playerOrder });
@@ -26163,42 +26165,28 @@ function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stak
     throw new Error('that stake publishes shares and names no stake point, so no seat could check them');
   if (roundPays(round) && !roundLocks(round))
     throw new Error('this round takes a stake and names no federation, so it is not a round of this network (§23.6)');
-  if (roundLocks(round) && !(claimKey && claimKey.ref instanceof Uint8Array && claimKey.ref.some((b) => b !== 0)))
+  const attested = roundLocks(round) && !namedClaims(round);
+  if (claimKey && roundLocks(round) && !attested)
+    throw new Error('this round\'s locks name its seats\' own keys, so it has no claim key, and one was handed in');
+  if (attested && !(claimKey && claimKey.ref instanceof Uint8Array && claimKey.ref.some((b) => b !== 0)))
     throw new Error('this round\'s stake goes into a federation lock, and no claim key has its seats\' '
       + 'attestation: a client must refuse to lock to a key without it (23.1 step 0)');
-  if (roundLocks(round) && !(stakeLock && stakeLock.outpoint && stakeLock.outpoint.txid instanceof Uint8Array
-    && stakeLock.outpoint.txid.length === 32 && stakeLock.outpoint.txid.some((b) => b !== 0)))
-    throw new Error('this round\'s stake goes into a federation lock, and no lock was made: an entry naming '
-      + 'no stake lock outpoint is one no seat can commit (23.1 step 5)');
-  if (!roundLocks(round) && stakeLock)
-    throw new Error('this round names no federation, so there is no lock for its entry to name');
-  if (stakeLock && stake && stake.stakePoint && !(stakeLock.fields && stakeLock.fields.paymentImage
-    && toHex(stakeLock.fields.paymentImage.bytes) === toHex(stake.stakePoint)))
-    throw new Error('that lock is not to this stake\'s point, so it is not this entry\'s lock');
-  return {
+  const entry = {
     playerPubkey: player.pubkey,
     stakeCommitment: stake ? stake.stakeCommitment : random(32),
     worldSecret: worldIsShared(round, sharedWorldOf(round.gameId)) ? new Uint8Array(32) : random(32),
     vssSharesRef: stake ? stake.vssSharesRef : NO_SHARES,
     stakePoint: stake && stake.stakePoint ? stake.stakePoint : new Uint8Array(33),
-    feePreimage: feeLockOf(stakeLock, round) ? stakeLock.feeLock.preimage : new Uint8Array(32),
-    stakeLockOutpoint: stakeLock ? { txid: stakeLock.outpoint.txid, outIdx: BigInt(stakeLock.outpoint.outIdx) }
-      : { txid: new Uint8Array(32), outIdx: 0n },
-    feeLockOutpoint: feeLockOf(stakeLock, round)
-      ? { txid: stakeLock.feeLock.outpoint.txid, outIdx: BigInt(stakeLock.feeLock.outpoint.outIdx) }
-      : { txid: new Uint8Array(32), outIdx: 0n },
-    claimKeyAttestationRef: roundLocks(round) ? claimKey.ref : new Uint8Array(32),
-    ...(stakeLock && Array.isArray(stakeLock.donations) && stakeLock.donations.filter((d) => !d.reserve).length
-      ? { donationOutpoints: stakeLock.donations.filter((d) => !d.reserve).map((d) => ({ txid: d.txid, outIdx: BigInt(d.outIdx) })) } : {}),
-    ...(stakeLock && Array.isArray(stakeLock.donations) && stakeLock.donations.some((d) => d.reserve)
-      ? { reserveOutpoint: (({ txid, outIdx }) => ({ txid, outIdx: BigInt(outIdx) }))(stakeLock.donations.find((d) => d.reserve)) } : {}),
+    feePreimage: new Uint8Array(32),
+    stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
+    feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
+    claimKeyAttestationRef: attested ? claimKey.ref : new Uint8Array(32),
     ...(round.anyFederation ? { federationId: round.federationId } : {}),
     ...(operatorId instanceof Uint8Array && operatorId.length === 32 && operatorId.some((b) => b !== 0) ? { operatorId } : {}),
     ...(isCompressedPoint(frontendPk)
       && Number(round.protocolVersion) >= FRONTEND_FEE_VERSION ? { frontendPk } : {}),
-    ...(Array.isArray(items) && items.length && Number(round.protocolVersion) >= ITEMS_VERSION ? { items } : {}),
     ...(pick !== undefined && pick !== null ? { pick } : {}),
-    ...(order ? { limitPrice, orderExpiryMs } : {}),
+    ...(order ? { limitPrice, orderExpiryMs: 0n } : {}),
     ...(copiedRunApplies(round, sharedWorldOf(round.gameId)) ? { copiedRunRule: copiedRunRuleHashFor(round) } : {}),
     ...(bot !== true ? (isFramed ? (framed.identityPubkey instanceof Uint8Array && framed.identitySig instanceof Uint8Array && Number(round.protocolVersion) >= TWO_ZERO_VERSION
       ? { identityPubkey: framed.identityPubkey, identitySig: framed.identitySig } : {}) : entryIdentityFor(round, { seed, curve, player })) : {}),
@@ -26206,6 +26194,32 @@ function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stak
     stakeMsat: stakeOf(round),
     feeMsat: entryFeeMsat(stakeOf(round), feeBpsForRound(round)),
     donationMsat,
+    joinTick: 0,
+  };
+  return { round, entry, stakePoint: (stake && stake.stakePoint) || null };
+}
+
+function fillEntry({ round, entry, stakePoint }, { stakeLock = null, joinTick = 0, items = null, orderExpiryMs = 0n } = {}) {
+  if (entry.limitPrice !== undefined && typeof orderExpiryMs !== 'bigint') throw new Error('an order\'s expiry is BigInt ms (0n: until the market closes)');
+  if (roundLocks(round) && !(stakeLock && stakeLock.outpoint && stakeLock.outpoint.txid instanceof Uint8Array
+    && stakeLock.outpoint.txid.length === 32 && stakeLock.outpoint.txid.some((b) => b !== 0)))
+    throw new Error('this round\'s stake goes into a federation lock, and no lock was made: an entry naming '
+      + 'no stake lock outpoint is one no seat can commit (23.1 step 5)');
+  if (!roundLocks(round) && stakeLock)
+    throw new Error('this round names no federation, so there is no lock for its entry to name');
+  if (stakeLock && stakePoint && !(stakeLock.fields && stakeLock.fields.paymentImage
+    && toHex(stakeLock.fields.paymentImage.bytes) === toHex(stakePoint)))
+    throw new Error('that lock is not to this stake\'s point, so it is not this entry\'s lock');
+  const feeLock = feeLockOf(stakeLock, round), at = (o) => ({ txid: o.txid, outIdx: BigInt(o.outIdx) });
+  const donations = (stakeLock && Array.isArray(stakeLock.donations) && stakeLock.donations) || [], reserve = donations.find((d) => d.reserve), given = donations.filter((d) => !d.reserve);
+  return {
+    ...entry,
+    ...(feeLock ? { feePreimage: feeLock.preimage, feeLockOutpoint: at(feeLock.outpoint) } : {}),
+    ...(stakeLock ? { stakeLockOutpoint: at(stakeLock.outpoint) } : {}),
+    ...(given.length ? { donationOutpoints: given.map(at) } : {}),
+    ...(reserve ? { reserveOutpoint: at(reserve) } : {}),
+    ...(Array.isArray(items) && items.length && Number(round.protocolVersion) >= ITEMS_VERSION ? { items } : {}),
+    ...(entry.limitPrice !== undefined ? { orderExpiryMs } : {}),
     joinTick,
   };
 }
@@ -33468,6 +33482,48 @@ function scrubLogLine(line) {
   return s;
 }
 
+// ---- arena-client/src/entry-before-lock.js
+
+
+function joinPress({ asked, hiding, chosen, at }, roundIdHex) {
+  const mine = (x) => (x && x.round === roundIdHex ? x : null);
+  const own = { asked: mine(asked), hiding: null, chosen: null, at: at || null };
+  if (!own.asked) own.hiding = mine(hiding);
+  if (!own.asked && !own.hiding && mine(chosen)) own.chosen = { ...chosen };
+  own.confirmedGames = own.chosen && own.chosen.confirmed ? new Set([own.chosen.gameId]) : null;
+  return own;
+}
+
+async function entryChoice(round, { asked = null, hiding = null, chosen = null, lockKept = false, random, newKey, orderKey }) {
+  if (asked) {
+    const commit = asked.commit !== undefined ? fromHex(asked.commit) : null, pick = asked.pick !== undefined ? asked.pick : null;
+    if (commit && commit.length !== 32) throw new Error('a commit is exactly 32 bytes (' + commit.length + ' asked)');
+    if (commit && pick !== null) throw new Error('a stake carries a commit or a pick, not both');
+    const stakeSats = Number(BigInt(round.stakeMsat || 0) / 1000n);
+    if (!Number.isSafeInteger(asked.stakeSats) || asked.stakeSats !== stakeSats)
+      throw new Error('the request named a stake of ' + asked.stakeSats + ' sat; this round stakes ' + stakeSats + ' sat' + (lockKept ? '' : ' - nothing was locked'));
+    return { way: 'asked', asked, commit, pick, sessionPubkey: fromHex(asked.session),
+      choice: 'asked:' + asked.session + ':' + (asked.commit !== undefined ? asked.commit : '') + ':' + (pick !== null ? pick : '') };
+  }
+  if (!hiding && !chosen) return { way: 'run', choice: '' };
+  const order = !hiding && !!chosen.limitPrice;
+  const spare = random(32), key = await Promise.resolve().then(order ? orderKey : newKey).catch(() => null);
+  if (order && !key) throw new Error('this browser cannot make the Ed25519 key an order is cancelled with');
+  const sessionPubkey = key ? key.pub : spare, keyPkcs8 = key ? key.pkcs8Hex : null;
+  if (hiding) {
+    const hidden = hiddenMove(hiding.move, random);
+    return { way: 'move', hiding, hidden, sessionPubkey, keyPkcs8, commit: moveCommitment({ roundId: round.id, sessionPubkey, move: hidden.move, salt: hidden.salt }), choice: 'move:' + hiding.move };
+  }
+  return { way: 'pick', chosen, pick: chosen.pick, ...(order ? { limitPrice: chosen.limitPrice, keyPkcs8 } : { keyPkcs8: null, priv: key && key.priv }), sessionPubkey,
+    choice: 'pick:' + chosen.pick + ':' + (chosen.limitPrice || '') };
+}
+
+function buildChosenEntry({ way, commit = null, pick = null, limitPrice, sessionPubkey }, round, how) {
+  const built = buildEntry(round, { ...how, ...(pick !== null ? { pick } : {}), ...(limitPrice ? { limitPrice } : {}) });
+  if (way !== 'run') Object.assign(built.entry, { roundId: round.id, sessionPubkey }, commit ? { commit } : {});
+  return built;
+}
+
 // ---- arena-client/src/seated-list.js
 
 
@@ -33479,14 +33535,15 @@ async function takeSeatedList(named, seated, { curve, localOk = false, fetcher =
   if (!namedClaims(round)) return;
   const names = (keys) => keys.map(toHex).sort().join();
   const want = names(seated);
-  if (names(round.nodes) !== want) {
+  const listed = () => names((named.keptRound || round).nodes) === want;
+  if (!listed()) {
     const asked = [...new Set(nodes.map((u) => String(u).replace(/\/+$/, '')))].map(async (u) => {
       try {
         const r = await fetcher(`${u}/round?id=${roundIdHex}`, { signal: AbortSignal.timeout(SEATED_COPY_ASK_MS) });
         return r.ok && names(decodeRoundContract(await bytesUpTo(r, SEATED_COPY_MAX)).nodes) === want;
       } catch { return false; }
     });
-    if ((await Promise.all(asked)).filter(Boolean).length < namedClaimKeys({ ...round, nodes: seated }).threshold) return;
+    if ((await Promise.all(asked)).filter(Boolean).length < namedClaimKeys({ ...round, nodes: seated }).threshold && !listed()) return;
   }
   const list = [...seated].sort(compareBytes);
   if (names(chain.seatsRead) !== want) {
@@ -33502,6 +33559,7 @@ async function takeSeatedList(named, seated, { curve, localOk = false, fetcher =
     chain.seatsRead = list;
   }
   round.nodes = list;
+  if (named.keptRound) named.keptRound.nodes = list;
 }
 
 // ---- arena-protocol/src/trusted-guardian-keys.js
@@ -35488,13 +35546,60 @@ const ZAPS_FLOOR_KEY = 'arena.zaps.floor';
 const ZAPS_SEAT_LIST_MAX = 5000;
 const ZAPS_REFUNDS_PER_PASS = 50;
 const ZAPS_SEEN_KEPT = 4000;
+const ZAPS_NOT_HELD_KEY = 'arena.zaps.notheld';
+const ZAPS_FILED_KEY = 'arena.zaps.filed';
+const ZAPS_MINUTE_MS = 60000, ZAPS_HOUR_MS = 60 * ZAPS_MINUTE_MS, ZAPS_DAY_MS = 24 * ZAPS_HOUR_MS;
+const ZAPS_NOT_HELD_FILED_MS = 14 * ZAPS_DAY_MS;
+const ZAPS_OLD_ROW_MS = 30 * ZAPS_DAY_MS;
+const ZAPS_NOT_HELD_KEPT = 4000;
+const ZAPS_AGAIN_PER_PASS = 10;
+const ZAPS_SILENT_MS = 5000;
+function zapOutpoints(keep, key) {
+  try { const l = JSON.parse((keep && keep.getItem(key)) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; }
+}
+function zapsNotHeld(keep) {
+  let o = null;
+  try { o = JSON.parse((keep && keep.getItem(ZAPS_NOT_HELD_KEY)) || '{}'); } catch { o = null; }
+  return new Map(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => /^[0-9a-f]{64}:\d+$/.test(k) && Array.isArray(v) && v.length >= 3 && v.length <= 5 && v.every(Number.isSafeInteger)));
+}
+const zapWaitMs = (e, old) => e[3] ? Math.min(ZAPS_HOUR_MS, Math.max(ZAPS_MINUTE_MS, (e[1] - e[0]) / 4)) : old ? ZAPS_DAY_MS : Math.min(ZAPS_DAY_MS, Math.max(ZAPS_HOUR_MS, (e[1] - e[0]) / 4));
+const zapDue = (e, now, old, open = 0) => open > (e[4] ?? open) || Math.abs(now - e[1]) >= zapWaitMs(e, old);
+function keepZapLists(keep, filed, missed) {
+  const now = Date.now(), held = zapsNotHeld(keep), known = new Set(zapOutpoints(keep, ZAPS_FILED_KEY)), all = new Set(zapOutpoints(keep, ZAPS_COLLECTED_KEY));
+  const file = (o) => { known.add(o); all.add(o); };
+  for (const o of filed) file(o);
+  for (const [o, [seats, silent, open]] of missed) {
+    if (known.has(o)) continue;   // another tab collected it meanwhile
+    const was = held.get(o);
+    if (was && !zapDue(was, now, false, open)) continue;   // another tab asked just now
+    const age = was && (silent || !was[3]) ? Math.max(0, was[1] - was[0]) + Math.min(ZAPS_DAY_MS, Math.max(0, now - was[1])) : 0;
+    if (age >= ZAPS_NOT_HELD_FILED_MS && !silent) file(o); else held.set(o, [now - age, now, seats, silent ? 1 : 0, Math.max(open, (was && was[4]) || 0)]);
+  }
+  for (const o of held.keys()) if (known.has(o)) held.delete(o);
+  const kept = [...held].sort((a, b) => b[1][2] - a[1][2] || a[1][0] - b[1][0]).slice(0, ZAPS_NOT_HELD_KEPT);
+  try { if (keep) keep.setItem(ZAPS_COLLECTED_KEY, JSON.stringify([...all].slice(-ZAPS_SEEN_KEPT))); } catch { /* not kept: asked again, then not held */ }
+  try { if (keep) keep.setItem(ZAPS_FILED_KEY, JSON.stringify([...known].slice(-ZAPS_SEEN_KEPT))); } catch { /* not kept: asked once more */ }
+  try { if (keep) keep.setItem(ZAPS_NOT_HELD_KEY, JSON.stringify(Object.fromEntries(kept))); } catch { /* not kept: asked on the next pass */ }
+}
 async function collectZaps({ storage, keep = storage, random, curve, clients, seats, fetcher = fetch } = {}) {
   if (!curve || typeof curve.pointX !== 'function') throw new Error('a zap is collected with the identity key, and no curve was injected');
   const secret = identitySecretFor(tabSeed({ storage, random }));
   const pk = toHex(refundKeyOf(curve.pointX(secret)));
-  let done = [];
-  try { done = JSON.parse((keep && keep.getItem(ZAPS_COLLECTED_KEY)) || '[]'); } catch { done = []; }
-  const seen = new Set(Array.isArray(done) ? done : []);
+  const startMs = Date.now();
+  const filedHere = new Set(zapOutpoints(keep, ZAPS_FILED_KEY)), done = new Set(zapOutpoints(keep, ZAPS_COLLECTED_KEY)), notHeld = zapsNotHeld(keep);
+  const listedMs = (d) => { const ms = Number(d.verifiedMs); return Number.isSafeInteger(ms) && ms > 0 ? ms : null; };
+  const youngest = new Map();
+  const isOld = (o) => { const ms = youngest.get(o); return Number.isSafeInteger(ms) && startMs - ms >= ZAPS_OLD_ROW_MS; };
+  const withWallet = new Map(), openOf = (o) => (withWallet.get(o) || { size: 0 }).size;
+  const walletIn = (fid) => { const c = clients && clients.get ? clients.get(fid) : null; return !!c && typeof c.refund === 'function'; };
+  const standing = (d) => {
+    if (filedHere.has(d.outpoint)) return 'filed';
+    const e = notHeld.get(d.outpoint);
+    if (e) return zapDue(e, startMs, isOld(d.outpoint), openOf(d.outpoint)) ? 'again' : 'later';
+    if (!done.has(d.outpoint)) return 'new';
+    return isOld(d.outpoint) ? 'filed' : 'again';
+  };
+  const filed = new Set(), missed = new Map();
   let cursors = {};
   try { cursors = JSON.parse((keep && keep.getItem(ZAPS_CURSOR_KEY)) || '{}') || {}; } catch { cursors = {}; }
   if (typeof cursors !== 'object' || Array.isArray(cursors)) cursors = {};
@@ -35513,18 +35618,27 @@ async function collectZaps({ storage, keep = storage, random, curve, clients, se
   try { floors = JSON.parse((keep && keep.getItem(ZAPS_FLOOR_KEY)) || '{}') || {}; } catch { floors = {}; }
   if (typeof floors !== 'object' || Array.isArray(floors)) floors = {};
   const floorOf = (s) => { const f = Number(floors[s]); return Number.isSafeInteger(f) && f > 0 ? f : 0; };
+  let answered = 0;
   const rowsOf = await Promise.all(seatList.map(async (s) => {
     try {
       const r = await fetcher(`${s}/donations?key=${pk}&since=${floorOf(s)}`, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
       if (!r.ok) return [];
-      return peerRows(peerAnswer(await readJsonUpTo(r, DONATIONS_BYTES_MAX))?.donations).filter((d) => /^[0-9a-f]{64}:\d+$/.test(String(d.outpoint))
+      const rows = peerRows(peerAnswer(await readJsonUpTo(r, DONATIONS_BYTES_MAX))?.donations).filter((d) => /^[0-9a-f]{64}:\d+$/.test(String(d.outpoint))
         && /^[0-9a-f]{64}$/i.test(String(d.federationId)) && /^[1-9]\d{0,20}$/.test(String(d.amountMsat)));
+      answered++;
+      return rows;
     } catch { return []; /* another seat answers for it */ }
   }));
+  for (const d of rowsOf.flat()) {
+    const ms = listedMs(d), was = youngest.get(d.outpoint);
+    youngest.set(d.outpoint, ms === null || was === null ? null : Math.max(ms, was || 0));
+    const fid = String(d.federationId).toLowerCase();
+    if (walletIn(fid)) withWallet.set(d.outpoint, (withWallet.get(d.outpoint) || new Set()).add(fid));
+  }
   const nextCursors = {};
   rowsOf.forEach((rows, si) => {
     for (const d of rows) note(found, d, si);
-    const unsettled = rows.filter((d) => !seen.has(d.outpoint));
+    const unsettled = rows.filter((d) => { const st = standing(d); return st === 'new' || st === 'again'; });
     let start = 0;
     if (unsettled.length > ZAPS_ROWS_PER_SEAT) {
       const c = Number(cursors[seatList[si]]);
@@ -35539,7 +35653,8 @@ async function collectZaps({ storage, keep = storage, random, curve, clients, se
     const s = seatList[si], was = floorOf(s);
     let f = was;
     if (rows.length >= ZAPS_SEAT_LIST_MAX) {
-      const at = rows.findIndex((d) => !seen.has(d.outpoint)), pickRow = at < 0 ? rows[rows.length - 1] : rows[at];
+      const at = rows.findIndex((d) => (notHeld.has(d.outpoint) && !filedHere.has(d.outpoint)
+        ? notHeld.get(d.outpoint)[3] || listedMs(d) === null || startMs - listedMs(d) < ZAPS_NOT_HELD_FILED_MS : standing(d) === 'new')), pickRow = at < 0 ? rows[rows.length - 1] : rows[at];
       const ms = Number(pickRow && pickRow.verifiedMs);
       if (Number.isSafeInteger(ms) && ms > f) f = ms;
     }
@@ -35550,45 +35665,63 @@ async function collectZaps({ storage, keep = storage, random, curve, clients, se
   const collected = [], spent = [], failed = [], waiting = [];
   const accepted = new Map(); // outpoint -> the version a refund accepted
   let asked = 0;
-  for (const [outpoint, byVersion] of fairOrder(open, seen)) {
-    const noWallet = (d) => { const c = clients && clients.get ? clients.get(String(d.federationId).toLowerCase()) : null; return !c || typeof c.refund !== 'function' ? 0 : 1; };
-    const versions = [...byVersion.values()].sort((a, b) => noWallet(a.d) - noWallet(b.d) || b.seats.size - a.seats.size).map((v) => v.d);
-    const tried = [], waits = [];
+  const down = new Set();
+  const askedBefore = (o) => notHeld.has(o) || done.has(o);
+  const again = [...open].filter(([o]) => askedBefore(o)).sort((a, b) => (notHeld.get(a[0]) || [0, 0])[1] - (notHeld.get(b[0]) || [0, 0])[1]);
+  const named = ([o]) => new Set([...found.get(o).values()].map((v) => String(v.d.federationId).toLowerCase())).size;
+  let budget = ZAPS_REFUNDS_PER_PASS - Math.min(ZAPS_AGAIN_PER_PASS, again.reduce((n, row) => n + named(row), 0));
+  const order = fairOrder([...open].filter(([o]) => !askedBefore(o)), filedHere);
+  for (const [i, [outpoint]] of [...order, ...again].entries()) {
+    if (i >= order.length) budget = ZAPS_REFUNDS_PER_PASS;
+    const noWallet = (d) => (walletIn(String(d.federationId).toLowerCase()) ? 1 : 0);
+    const said = [...found.get(outpoint).values()], versions = said.sort((a, b) => noWallet(a.d) - noWallet(b.d) || b.seats.size - a.seats.size).map((v) => v.d);
+    const tried = [], waits = [], none = new Set();
     let settled = false;
     for (const d of versions) {
-      if (waits.some((w) => String(w.federationId).toLowerCase() !== String(d.federationId).toLowerCase())) {
-        const r0 = await collectOne(d);
-        if (r0 === 'collected') { accepted.set(outpoint, d); seen.add(outpoint); settled = true; break; }
-        if (r0 === 'waiting') waits.push(d); else if (r0 && r0.why !== undefined) tried.push(r0);
-        continue;
-      }
+      const fid = String(d.federationId).toLowerCase();
+      if (none.has(fid)) continue;   // nothing at the outpoint there, whatever amount a version names
       const r = await collectOne(d);
-      if (r === 'waiting') { waits.push(d); continue; }
-      if (r === 'skip') continue;
-      if (r && r.why !== undefined) { tried.push(r); continue; }
-      if (r === 'collected') accepted.set(outpoint, d);
-      seen.add(outpoint);
-      settled = true;
-      break;
+      if (r === 'collected') { accepted.set(outpoint, d); filed.add(outpoint); settled = true; break; }
+      if (r === 'waiting') waits.push(d);
+      else if (r === 'spent') none.add(fid);
+      else if (r && r.why !== undefined) tried.push(r);
     }
-    if (!settled) { failed.push(...tried); if (waits.length) waiting.push(waits[0]); }
+    if (!settled && none.size && !waits.length) {
+      const seatsOf = new Set(said.flatMap((v) => [...v.seats])).size;
+      const sure = !tried.length && (seatsOf > 1 || answered === seatList.length);
+      if (sure && done.has(outpoint) && !notHeld.has(outpoint) && !said.some((v) => v.d.item === 'leaderboard payout')) filed.add(outpoint);
+      else missed.set(outpoint, [seatsOf, tried.length > 0, openOf(outpoint)]);
+      settled = true;
+    }
+    if (!settled) {
+      failed.push(...tried);
+      if ((tried.length || none.size) && waits.every((d) => noWallet(d) === 0)) missed.set(outpoint, [new Set(said.flatMap((v) => [...v.seats])).size, true, openOf(outpoint)]);
+      if (waits.length) waiting.push(waits[0]);
+    }
+    if (down.size) keepZapLists(keep, filed, missed);   // the page can close while a pass is slow: what it found so far is kept
   }
   async function collectOne(d) {
     const client = clients && clients.get ? clients.get(String(d.federationId).toLowerCase()) : null;
     if (!client || typeof client.refund !== 'function') return 'waiting';
-    if (asked >= ZAPS_REFUNDS_PER_PASS) return 'waiting';
+    const fid = String(d.federationId).toLowerCase();
+    if (down.has(fid)) return { ...d, why: 'the federation does not answer' };
+    if (asked >= budget) return 'waiting';
     asked++;
+    const askedMs = Date.now();
     const m = /^([0-9a-f]{64}):(\d+)$/.exec(String(d.outpoint));
     if (!m || !/^\d+$/.test(String(d.amountMsat))) return 'skip';
     const image = d.senderOnContract && /^[0-9a-f]{64}$/.test(String(d.playerKey || '')) ? d.playerKey : '00'.repeat(32);
     const fields = JSON.stringify({ paymentImage: { kind: 'hash', bytes: image }, amountMsat: String(d.amountMsat), claimPk: pk, refundPk: pk, expiration: 0 });
     let said;
-    try { said = JSON.parse(await client.refund(m[1], Number(m[2]), fields, toHex(secret))); } catch (e) { return { ...d, why: String(e && e.message || e) }; }
+    try { said = JSON.parse(await client.refund(m[1], Number(m[2]), fields, toHex(secret))); } catch (e) {
+      if (Date.now() - askedMs >= ZAPS_SILENT_MS) down.add(fid);
+      return { ...d, why: String(e && e.message || e) };
+    }
     if (said.accepted === true) { collected.push({ outpoint: d.outpoint, federationId: d.federationId, amountMsat: String(d.amountMsat), item: d.item || null, roundId: d.roundId || null }); return 'collected'; }
     if (said.stored_before === null || said.stored_before === undefined) { spent.push(d); return 'spent'; }
     return { ...d, why: said.error || 'the federation did not accept the collect' };
   }
-  try { if (keep) keep.setItem(ZAPS_COLLECTED_KEY, JSON.stringify([...seen].slice(-ZAPS_SEEN_KEPT))); } catch { /* not kept: asked again, then found spent */ }
+  keepZapLists(keep, filed, missed);
   let earned = {};
   try { const k = JSON.parse((keep && keep.getItem(ZAPS_REFERRAL_KEY)) || '{}'); if (k && typeof k === 'object' && !Array.isArray(k)) earned = k; } catch { earned = {}; }
   for (const c of collected) if (c.item === 'website' && /^\d{1,21}$/.test(String(c.amountMsat))) earned[c.outpoint] = String(c.amountMsat);
@@ -42264,7 +42397,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          seedWordForEntry: seedWordForEntry, worldSeedWord: worldSeedWord, worldIsShared: worldIsShared, sharedWorldOf: sharedWorldOf,
          worldSlot: worldSlot, keyOnFreeSlot: keyOnFreeSlot, slotsAhead: slotsAhead,
          tabSeed: tabSeed, importSeed: importSeed, restoreSeed: restoreSeed, seedOrigin: seedOrigin,
-         playerFor: playerFor, entryFor: entryFor,
+         playerFor: playerFor, entryFor: entryFor, joinPress: joinPress, entryChoice: entryChoice, buildChosenEntry: buildChosenEntry, fillEntry: fillEntry,
          chooseDonation: chooseDonation, donationChoice: donationChoice, DONATION_CONFIRM_BPS: DONATION_CONFIRM_BPS,
          DONATION_DEFAULT_BPS: DONATION_DEFAULT_BPS, DONATION_CHOICES_BPS: DONATION_CHOICES_BPS,
          keptDonation: keptDonation, depositDonationMsat: depositDonationMsat,

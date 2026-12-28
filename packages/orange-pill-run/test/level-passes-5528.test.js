@@ -30,7 +30,9 @@ test('#5528 4 seats in one pass, 4 others in the next: 5 equal levels in total a
 test('#5528 a node at two addresses counts once', async () => {
   const seats = [...SEATS.slice(0, 4), 'https://other-path.example'];
   const ask = async (some) => some.map((s) => (s === 'https://other-path.example' ? board(1) : board(SEATS.indexOf(s) + 1)));
-  const lv = await readAgreedLevel({ seats, ask, needed: 5, passes: 3, wait: noWait });
+  // the committee of the handoff names the same key at both addresses
+  const keyOf = (s) => board(s === 'https://other-path.example' ? 1 : SEATS.indexOf(s) + 1).node;
+  const lv = await readAgreedLevel({ seats, ask, needed: 5, passes: 3, wait: noWait, keyOf });
   assert.equal(lv.ok, false);
   assert.match(lv.why, /only 4 of the round's nodes/);
 });
@@ -45,6 +47,16 @@ test('#5528 a later pass without an answer does not drop a level kept; a differe
 });
 
 test('#5528 the hosted client reads the level with readAgreedLevel, not one pass at a time', () => {
-  assert.match(RUN, /readAgreedLevel\(\{ seats, ask: \(some\) => boards\(some, rid\)/);
+  assert.match(RUN, /readAgreedLevel\(\{ seats, ask: \(some, enough\) => boards\(some, rid, enough\)/);
   assert.doesNotMatch(RUN, /bs = await boards\(seats, rid\); lv = agreedLevel\(bs, needed\)/);
+});
+
+test('#6083 a seat that names a neighbour\'s key takes nothing from the neighbour: the handoff\'s committee says which key is at which address', async () => {
+  const other = { seed: 8, levelHash: 'bb', candles: [[0, 1, 2, 0, 2]] }, keyOf = (s) => board(SEATS.indexOf(s) + 1).node;
+  for (const [liars, silent] of [[{ 1: 2 }, [7]], [{ 1: 3, 2: 4 }, []]]) {
+    const ask = async (some) => some.map((s) => { const i = SEATS.indexOf(s) + 1; return silent.includes(i) ? null : liars[i] ? board(liars[i], other) : board(i); });
+    const lv = await readAgreedLevel({ seats: SEATS, ask, needed: 5, passes: 4, wait: noWait, keyOf });
+    assert.equal(lv.ok, true, `${JSON.stringify(liars)}: ${lv.why}`);
+    assert.equal(lv.seats, 5);
+  }
 });

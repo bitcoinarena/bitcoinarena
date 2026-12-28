@@ -236,6 +236,25 @@ test('#7803 the page: a free join given up while it waited for its items leaves 
   const paid = await join('run', { on: { items: (window) => { window.ARENA_JOIN.cancelled = true; } } }); assert.equal(toHex(paid.sent.stakeLockOutpoint.txid), 'd8'.repeat(32));
 });
 
+// WHAT A RUN TAKES FROM THE PAGE: its items and the website's key go into the entry, and its core is there before it is taken
+test('the page: a run\'s entry carries the player\'s items and the website\'s key, and the run starts with those items\' unlocks', async () => {
+  const items = [{ itemId: 'ab'.repeat(32) }], got = await join('run', { on: { items: () => items } });
+  assert.deepEqual([got.threw, got.refused, got.sent.items, toHex(got.sent.frontendPk)], [null, null, items, toHex(F.frontendPk)]);
+  assert.deepEqual(got.window.ARENA_ITEM_UNLOCKS, [items[0].itemId]);
+  // after a reload no item is asked for: the entry kept from before names them
+  const { round, built: b } = await built('run'), was = fillEntry(b, { stakeLock: F.lockOf(round), joinTick: 11, items });
+  const again = await join('run', { kept: keptLock(), session: { ['arena.entry.' + RID]: asKept(was) }, on: { items: () => [] } });
+  assert.deepEqual([again.refused, again.sent.items, again.window.ARENA_ITEM_UNLOCKS], [null, items, [items[0].itemId]]);
+});
+test('the page: an in-page run\'s core is loaded by the round\'s hash before it is taken, also for a run kept over a reload (kanban #5990)', async () => {
+  const running = { ...keptLock(), committedTo: '09'.repeat(32), as: { use: 'reuse', resumed: 'running' } };
+  for (const kept of [null, running]) {
+    const got = await join('run', { round: { ...F.roundOf('tally'), protocolVersion: 39 }, kept, on: { core: () => {} } }), taken = got.steps.indexOf('taken core');
+    assert.ok(taken > 0 && got.steps.slice(0, taken).includes('loaded core'), got.steps.join(', '));
+    assert.equal(!!got.window.ARENA_RESUME, !!kept);
+  }
+});
+
 // WHAT ONE STEP OF A JOIN LEAVES FOR A LATER ONE is that join's own: another round's join runs the same steps beside it
 test('#7803 the page: an order goes out by its own handout, whatever became of another round\'s', async () => {
   const got = await join('pick', { on: { last: (window) => { window.ARENA_HANDED_OUT = new Map(); window.ARENA_HANDOUT_DONE = Promise.resolve({ ok: false, why: 'too few seats of the other round' }); } } });

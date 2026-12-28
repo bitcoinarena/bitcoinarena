@@ -12,9 +12,10 @@
 // ticks 0..59 with a mark at 60, then batches of 600, and a last batch with the run's last mark at the tick the run ended. Each batch chains
 // to the one before (its previousHash the batch id before it, GENESIS first), each mark names the batch chain's head and the mark before it.
 import { msForTicks } from "../../../arena-protocol/src/tick.js";
-import { signBatch, batchId } from "../../../arena-protocol/src/batch.js";
+import { signBatch, batchId, SIGNED_BATCH_SIGNATURE_BYTES } from "../../../arena-protocol/src/batch.js";
 import { peerAnswer } from "../../../arena-protocol/src/peer-answer.js";
 import { encodeCheckpoint, checkpointId, joinSigned, NO_PREVIOUS } from "../../../arena-protocol/src/checkpoint.js";
+import { GENESIS } from "../../../arena-protocol/src/transcript.js";
 
 /** The first mark comes at run tick 60 (play-day's), the batches after it carry 600 ticks each. */
 export const FIRST_MARK = 60;
@@ -89,18 +90,19 @@ export function agreedLevel(boards, needed) {
  * THE LEVEL READ OVER PASSES, ANSWERS KEPT (kanban #5528, owner playtest 2026-12-18 ~14:45Z: "only 4 of the round's nodes name the same level, 5 are
  * needed - asking again" while 3 of 7 committee seats stalled 4-16 s under load): each pass asked every seat with a 6 s limit and counted only
  * that pass's answers, so a slow seat that answered in one pass and missed the next never added up with the others. Now each seat's last answer
- * with a level is kept across passes (a node - its board's `node` - counted once, whatever address it answered at), and a pass asks only the
+ * with a level is kept across passes (a node counted once, whatever address it answered at: `keyOf(seat)` is the key the handoff's committee names at that
+ * address - an answer's own `node` is the seat's unsigned word, and one that named a neighbour's key took the neighbour's answer away, kanban #6083), and a pass asks only the
  * seats that do not yet name the leading level. `ask(seats)` -> their answers in order (null: no answer); `wait(ms)`; `onShort(why)` per short
  * pass. -> agreedLevel's answer, with `boards` (one per seat, as kept)
  */
-export async function readAgreedLevel({ seats, ask, needed, passes = 24, pauseMs = 5000, wait = (ms) => new Promise((r) => setTimeout(r, ms)), onShort = () => {} }) {
+export async function readAgreedLevel({ seats, ask, needed, passes = 24, pauseMs = 5000, wait = (ms) => new Promise((r) => setTimeout(r, ms)), onShort = () => {}, giveUp = async () => false, keyOf = (s) => s }) {
   const kept = new Map();
   const levelKey = (b) => (b && b.level && Array.isArray(b.level.candles) && Number.isSafeInteger(b.level.seed) ? JSON.stringify([b.level.seed, String(b.level.levelHash || ""), b.level.candles]) : null);
-  const union = () => {
+  const union = (from = kept) => {
     const nodes = new Set(), out = [];
     for (const s of seats) {
-      const b = kept.get(s) || null, n = b && typeof b.node === "string" ? b.node.toLowerCase() : null;
-      if (b && n) { if (nodes.has(n)) { out.push(null); continue; } nodes.add(n); }
+      const b = from.get(s) || null, n = String(keyOf(s)).toLowerCase();
+      if (b) { if (nodes.has(n)) { out.push(null); continue; } nodes.add(n); }
       out.push(b);
     }
     return out;
@@ -109,11 +111,18 @@ export async function readAgreedLevel({ seats, ask, needed, passes = 24, pauseMs
   for (let n = 0; n < passes; n++) {
     const leader = (() => { const c = new Map(); for (const b of union()) { const k = levelKey(b); if (k) c.set(k, (c.get(k) || 0) + 1); } return [...c].sort((a, b) => b[1] - a[1])[0]; })();
     const left = seats.filter((s) => !leader || levelKey(kept.get(s)) !== leader[0]);
-    const got = left.length ? await ask(left) : [];
+    // THE PASS ENDS ONCE ENOUGH SEATS NAME ONE LEVEL (kanban #6084): it waited for every seat's answer, so ONE dead, silent seat cost its whole limit (6 s)
+    // out of the ~35 s between the entry and the last moment of the run's first mark. `enough(partial)`: the answers so far, in the order of `left`
+    const enough = (partial) => {
+      const by = new Map(kept); left.forEach((s, i) => { if (levelKey(partial[i])) by.set(s, partial[i]); });
+      return agreedLevel(union(by), needed).ok;
+    };
+    const got = left.length ? await ask(left, enough) : [];
     left.forEach((s, i) => { const b = peerAnswer(got[i]); if (b && (levelKey(b) || !kept.has(s))) kept.set(s, b); });
     bs = union();
     lv = agreedLevel(bs, needed);
     if (lv.ok) break;
+    if (await giveUp(lv)) break;   // kanban #6084: no use waiting for a level once the run can no longer begin
     if (n + 1 < passes) { onShort(lv.why); await wait(pauseMs); }
   }
   return { ...lv, boards: bs };
@@ -121,24 +130,36 @@ export async function readAgreedLevel({ seats, ask, needed, passes = 24, pauseMs
 /**
  * THE DAY'S BOARD THE SEATS AGREE ON (kanban #4597): the client painted the board, its `final` flag and the player's rank from the FIRST seat
  * whose unsigned GET /day-board carried `boards` (at the day's end the first that said `final`) - one seat of 7 answering the agreed level and
- * run with 98 invented rows ahead of the player and final: true showed every player a forged final board and rank 99. Now a board is shown
- * only when at least `needed` seats name it identically (its final flag and every row of both lists), as agreedLevel does for the level;
- * else nothing is shown and the reason is given. -> { ok, board, seats } | { ok: false, why }
+ * run with 98 invented rows ahead of the player and final: true showed every player a forged final board and rank 99. A row is shown only when
+ * at least `needed` seats name it, and the board `final` only when as many say so. ROW BY ROW, as the seats do it for a run (kanban #6083): a
+ * run held by 5 of 7 seats counts, and two such runs missing at different seats left no five equal boards, so nobody saw a board all day. The
+ * rank is the row's place among the agreed ones, in the seats' own order (day-round.js dayRanking), each player once.
+ * -> { ok, board: { final, boards: { players, automated } }, seats (those that name exactly this), whole (at least `needed` of them) } | { ok: false, why }
  */
 export function agreedBoard(boards, needed) {
-  const rowKey = (r) => (r && typeof r === "object" ? [r.rank, String(r.player || ""), Number(r.score) || 0, r.outcome || null, String(r.entryId || "")] : null);
-  const groups = new Map();
-  for (const b of boards || []) {
-    const bb = b && b.boards;
-    if (!bb || typeof bb !== "object" || !Array.isArray(bb.players || [])) continue;
-    const auto = Array.isArray(bb.automated) ? bb.automated : [];
-    const k = JSON.stringify([b.final === true, (bb.players || []).map(rowKey), auto.map(rowKey)]);
-    const g = groups.get(k) || { board: b, seats: 0 }; g.seats++; groups.set(k, g);
-  }
-  const best = [...groups.values()].sort((a, b) => b.seats - a.seats)[0];
-  if (!best) return { ok: false, why: "no node of the round holds today's board yet" };
-  if (best.seats < needed) return { ok: false, why: `only ${best.seats} of the round's nodes name the same board, ${needed} are needed` };
-  return { ok: true, board: best.board, seats: best.seats };
+  const rowKey = (r) => JSON.stringify([String(r.player || ""), String(r.entryId || ""), Number(r.score) || 0, r.outcome || null, Number(r.endTick) || 0]);
+  const lists = (l) => [Array.isArray(l.players) ? l.players : [], Array.isArray(l.automated) ? l.automated : []];
+  const said = (boards || []).filter((b) => b && b.boards && typeof b.boards === "object" && Array.isArray(b.boards.players || []))
+    .map((b) => ({ final: b.final === true, lists: lists(b.boards).map((l) => new Map(l.filter((r) => r && typeof r === "object").map((r) => [rowKey(r), r]))) }));
+  if (!said.length) return { ok: false, why: "no node of the round holds today's board yet" };
+  if (said.length < needed) return { ok: false, why: `only ${said.length} of the round's nodes hold today's board, ${needed} are needed` };
+  const agreed = [0, 1].map((i) => {
+    const count = new Map();
+    for (const b of said) for (const [k, r] of b.lists[i]) { const g = count.get(k) || { r, seats: 0 }; g.seats++; count.set(k, g); }
+    return [...count].filter(([, g]) => g.seats >= needed);
+  });
+  const final = said.filter((b) => b.final).length >= needed;
+  const seats = said.filter((b) => b.final === final && agreed.every((l, i) => b.lists[i].size === l.length && l.every(([k]) => b.lists[i].has(k)))).length;
+  // nothing agreed is an empty board only where enough seats say it is empty
+  if (!agreed[0].length && !agreed[1].length && said.filter((b) => !b.lists[0].size && !b.lists[1].size).length < needed && said.some((b) => b.lists[0].size || b.lists[1].size))
+    return { ok: false, why: "the round's nodes do not name the same runs yet" };
+  const ranked = (l) => {
+    const rows = l.map(([, g]) => g.r).map((r) => ({ player: String(r.player || ""), entryId: String(r.entryId || ""), score: Number(r.score) || 0, endTick: Number(r.endTick) || 0, outcome: r.outcome || null }))
+      .sort((a, b) => b.score - a.score || a.endTick - b.endTick || (a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0));
+    const players = new Set();
+    return rows.filter((r) => !players.has(r.player) && players.add(r.player)).map((r, i) => ({ rank: i + 1, ...r }));
+  };
+  return { ok: true, board: { final, boards: { players: ranked(agreed[0]), automated: ranked(agreed[1]) } }, seats, whole: seats >= needed };
 }
 /** The core's candles (dollars) from the board's (cents), as arena-protocol day-level.js coreCandles. */
 export const coreCandles = (cents) => cents.map(([t, ...p]) => [t, ...p.map((c) => c / 100)]);
@@ -202,4 +223,84 @@ export function readKept(k) {
     && p.msgs.every((m) => typeof m === "string" && m.length <= PENDING_MSG_HEX_MAX && m.length % 2 === 0 && /^[0-9a-f]+$/.test(m)))) return null;
   return { presses: k.presses, sentTo: k.sentTo, prev: hexBytes(k.prev), prevMark: hexBytes(k.prevMark), receipts: Number(k.receipts) || 0,
     pending: pending.map((p) => ({ from: p.from, to: p.to, mark: !!p.mark, msgs: p.msgs.map(hexBytes) })) };
+}
+
+// ------------------------------------------------------------ a seat of the round that dies (kanban #6084)
+/**
+ * MANY SEATS ASKED, NONE WAITED FOR TWICE: `asks` promises, one per seat. -> the answers in their order, null for a seat that failed or was not waited
+ * for. It ends when every seat answered, or `graceMs` after `enough(answers so far)` first said yes: a dead seat that says nothing costs nothing.
+ */
+export function gather(asks, { enough = () => false, graceMs = 0, setTimer = (f, ms) => setTimeout(f, ms) } = {}) {
+  return new Promise((ok) => {
+    const got = asks.map(() => null); let left = asks.length, over = false, soon = false;
+    const end = () => { if (!over) { over = true; ok(got.slice()); } };
+    if (!left) { end(); return; }
+    asks.forEach((a, i) => Promise.resolve(a).catch(() => null).then((x) => {
+      if (over) return;
+      got[i] = x === undefined ? null : x; left--;
+      if (!left) { end(); return; }
+      if (!soon && enough(got)) { soon = true; if (graceMs > 0) setTimer(end, graceMs); else end(); }
+    }));
+  });
+}
+/** How far behind the round's clock a seat still receipts a mark, less the start deadline (arena-node round.js MARK_LAG_TICKS). */
+export const MARK_LAG = 600;
+/** The ms after which no seat receipts a mark at run tick `t` any more (round.js: MARK_LAG_TICKS + the start deadline behind the round's clock). */
+export const markDeadMs = (startMs, joinTick, t, deadlineTicks) => dueMs(startMs, joinTick, t + MARK_LAG + deadlineTicks);
+
+/**
+ * HOW FAR A SEAT HOLDS THIS RUN (kanban #6084): the run ticks from the start that its copy says as `tape` says them, part on part. After a reload a seat is sent only what it
+ * lacks - the whole run, a new connection for every part, took 12 to 15 s on a slow line with one seat dead, and the last mark is taken for 25 s. It is that seat's own word,
+ * and decides only what that seat is sent
+ */
+export function heldUpTo(transcript, { joinTick, tape }) {
+  let at = 0, prev = GENESIS;
+  for (const b of (transcript && transcript.batches) || []) {
+    if (hexOf(b.previousHash) !== hexOf(prev) || b.firstTick !== joinTick + at || !b.ticks.length || at + b.ticks.length > tape.length || !b.ticks.every((w, i) => (w[0] ? 1 : 0) === tape[at + i])) break;
+    at += b.ticks.length; prev = batchId(b);
+  }
+  return at;
+}
+/**
+ * THE RUN AS THE SEATS HOLD IT (kanban #6084). The run was kept in this tab's storage at ONE address: a player whose hoster died in mid-run came to the
+ * next node's address with nothing kept, the client began at tick 0 again and signed a SECOND first batch under the same session key - refused by every
+ * seat ("does not follow the chain head"), and with the marks after it a §13B equivocation proof: FORFEIT. Now a client that has nothing kept, and whose
+ * run's first tick is already past, asks the seats first.
+ * `answers` [{ node, transcript (decodeTranscript's) | null, sigs (GET /batch-signatures' bytes) | null }], `needed` the round's receipt threshold,
+ * `nodes` the committee's size, `verify(signature, id)` (async) the session key's own check - a seat's word alone never becomes the player's input.
+ * -> { known, heard, need, batches: [{ from, to, jumps, id (hex) }] }; `known` false: too few seats answered to say whether it had begun, ask again.
+ */
+export async function heldRunOf({ answers, nodes, needed, roundId, entryId, joinTick, runTicks, verify }) {
+  const heard = new Set(), r = Math.max(1, Math.min(needed, nodes)), need = Math.max(r, nodes - r + 1);
+  const held = [];
+  for (const a of answers || []) {
+    if (!a || !a.transcript) continue;
+    const t = a.transcript;
+    if (hexOf(t.roundId) !== hexOf(roundId) || hexOf(t.entryId) !== hexOf(entryId) || !Array.isArray(t.batches)) continue;
+    heard.add(String(a.node).toLowerCase());
+    const own = []; let prev = GENESIS, at = 0;
+    for (const [i, b] of t.batches.entries()) {
+      const id = batchId(b), sig = (a.sigs || new Uint8Array(0)).subarray(i * SIGNED_BATCH_SIGNATURE_BYTES, (i + 1) * SIGNED_BATCH_SIGNATURE_BYTES);
+      if (hexOf(b.previousHash) !== hexOf(prev) || b.firstTick !== joinTick + at || !b.ticks.length || at + b.ticks.length > runTicks) break;
+      if (sig.length !== SIGNED_BATCH_SIGNATURE_BYTES) break;
+      let ok = false; try { ok = await verify(sig, id); } catch { ok = false; }
+      if (!ok) break;
+      own.push({ from: at, to: at + b.ticks.length, jumps: b.ticks.map((w) => (w[0] ? 1 : 0)), id: hexOf(id) });
+      at += b.ticks.length; prev = id;
+    }
+    if (own.length) held.push(own);
+  }
+  // WHERE THE SEATS HOLD TWO RUNS, THE ONE MOST OF THEM HOLD (found by the TLA+ model T4: the first cut had reached one seat, the player came back at another node and began again with
+  // six; back at the first node the one seat's run was followed, both being equally long, and the marks of two runs were signed). Batch by batch: the one most seats hold
+  // next, of equals the one whose run is longer
+  const batches = [];
+  for (let at = held; ;) {
+    const next = new Map();
+    for (const own of at) { const b = own[batches.length]; if (b) next.set(b.id, [...(next.get(b.id) || []), own]); }
+    if (!next.size) break;
+    const long = (g) => Math.max(...g.map((own) => own.length));
+    at = [...next.values()].sort((x, y) => y.length - x.length || long(y) - long(x))[0];
+    batches.push(at[0][batches.length]);
+  }
+  return { known: heard.size >= need, heard: heard.size, need, batches };
 }

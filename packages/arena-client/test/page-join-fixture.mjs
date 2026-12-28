@@ -24,6 +24,7 @@ const JOIN = slice('    async function joinTheRoundIfOneWasNamed(', '      windo
 // the page's one way to say what became of a round's stake (kanban #7814)
 const STAKE_WORDS = TEXT.includes('window.ARENA_STAKE_WORDS = ') ? slice('    window.ARENA_STAKE_WORDS = ', '\n    };') + '\n    };' : '';
 const EXPIRY_AT = slice('    window.ARENA_ORDER_EXPIRY_AT = ', '\n    };') + '\n    };';
+const SOLD = {};   // what the round's game sells (its manifest): the unlocks are looked up in it
 export const store = (o = {}) => { const m = new Map(Object.entries(o)); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), key: (i) => [...m.keys()][i] ?? null, get length() { return m.size; } }; };
 export const POSTS = new Map([['https://seat.example', Promise.resolve()]]), RID = '07'.repeat(32), beat = () => new Promise((go) => setImmediate(go));
 const pressOf = (c) => ({ asked: c.asked ? { ...c.asked, round: RID } : null, hiding: c.hiding ? { ...c.hiding, round: RID } : null, chosen: c.chosen ? { ...c.chosen, round: RID } : null });
@@ -38,7 +39,7 @@ export async function join(way, { round = null, claimKey = F.claimKey, kept = nu
   disk = null, address = false, closed = null, manifest = true, answers = null, closeMs = Date.now() + 600000 } = {}) {
   const w = F.WAYS[way], moved = [], sent = [], handed = [], collects = [], logs = [], locked = [], steps = [], c = { ...w.choice, ...choice }, press = address ? pressOf({}) : pressOf(c), t0 = performance.now();
   const named = { round: { ...(round || F.roundOf(w.game, { ...w.more, named: true })), entryCloseMs: BigInt(closeMs) }, roundIdHex: RID, nodes: ['https://seat.example'], federation: 'fed1', chain: {} };
-  const during = async (step) => { steps.push(step); if (on[step]) { const f = on[step]; delete on[step]; await f(window); } }, seats = (ms = slow && slow.seats) => (ms ? new Promise((go) => setTimeout(go, ms)) : beat());
+  const during = async (step) => { steps.push(step); if (on[step]) { const f = on[step]; delete on[step]; return f(window); } }, seats = (ms = slow && slow.seats) => (ms ? new Promise((go) => setTimeout(go, ms)) : beat());
   let open = null, leave = null; const gone = new Promise((go) => { leave = go; }), pageGone = () => { leave(); return new Promise(() => {}); };
   const wallet = { balanceMsat: async () => 0n, receiveEcash: async () => '{}' }, say = (...a) => { logs.push(a.join(' ')); };
   const window = {
@@ -48,8 +49,8 @@ export async function join(way, { round = null, claimKey = F.claimKey, kept = nu
     ARENA_FED_KEYS_OF: () => null, ARENA_LOBBY_ROWS: [], ARENA_GAMES_FULL: manifest ? [{ id: toHex(named.round.gameId), manifest: { gameName: w.game, version: 1, resultType: way === 'run' ? RESULT_TYPE.REPLAY : RESULT_TYPE.HEAD_TO_HEAD } }] : [], ARENA_ASKED_STAKE_PROOF: async () => null, ARENA_H2H_LEAD_MS: () => 0,
     ...(pocket ? { ARENA_POCKET: { framedKeys: async () => false, fund: async () => { moved.push('pocket'); return { ok: true, amountMsat: 1n }; }, spent: async () => ({}) } } : {}),
   };
-  if (on.core) Object.assign(window, { ARENA_LOAD_CORE: () => during('core'), ARENA_USE_CORE: () => ({ ok: true }) });
-  if (on.items) Object.assign(window, { ARENA_ITEMS_MANIFEST_OF: () => ({}), ARENA_ITEMS_FOR_ENTRY: async () => { await during('items'); return []; } });
+  if (on.core) Object.assign(window, { ARENA_LOAD_CORE: async (hash) => { await during('core'); await beat(); steps.push('loaded ' + hash); }, ARENA_USE_CORE: (hash) => { steps.push('taken ' + hash); return { ok: true }; } });
+  if (on.items) Object.assign(window, { ARENA_ITEMS_MANIFEST_OF: () => SOLD, ARENA_ITEMS_FOR_ENTRY: async () => (await during('items')) || [] });
   new Function('window', EXPIRY_AT)(window);
   const C = {
     toHex, fromHex, roundCoreHex: () => 'core', roundPays, roundLocks, namedClaims, joinPress, entryChoice, buildChosenEntry: build, fillEntry, entryFor, hiddenMove: H.hiddenMove, moveCommitment: H.moveCommitment,
@@ -66,7 +67,7 @@ export async function join(way, { round = null, claimKey = F.claimKey, kept = nu
     lockStake: async (x) => { moved.push('LOCK');
       if (disk) { const l = F.lockOf(x.round), more = { claimPk: F.fill(1), refundPk: F.fill(2), expiration: 900144 };
         saveLock(disk, { roundId: x.roundId, playerPubkey: x.playerPubkey, stake: { preimage: F.fill(3), body: F.fill(4) }, press: x.press, lock: { ...l, fields: { amountMsat: 1n, ...l.fields, ...more }, feeLock: { ...l.feeLock, fields: { ...l.feeLock.fields, ...more } }, donations: [] } }); }
-      if (closed === 'lock') return pageGone(); locked.push(x.round); steps.push(`lock after ${Math.round(performance.now() - t0)} ms`); return { ...F.lockOf(x.round), feeGate: {} }; }, lateJoinTick: () => ({ joinTick: 40, atMs: null }), entryUnlocks: () => [], pickRecord: () => ({}), orderPlacedSeats: () => 1,
+      if (closed === 'lock') return pageGone(); locked.push(x.round); steps.push(`lock after ${Math.round(performance.now() - t0)} ms`); return { ...F.lockOf(x.round), feeGate: {} }; }, lateJoinTick: () => ({ joinTick: 40, atMs: null }), entryUnlocks: (e, sold) => (sold === SOLD ? (e.items || []).map((x) => x.itemId) : []), pickRecord: () => ({}), orderPlacedSeats: () => 1,
     entryId: disk ? entryId : () => F.fill(9), submitPick: async (x) => { sent.push(x.entry); handed.push(x.handedOut);
       if (closed === 'post') return pageGone();
       if (answers) { if (x.onEntries) x.onEntries({ entryId: '09'.repeat(32), entries: answers }); return { ok: false, why: answers[0].why, entries: answers, entryId: '09'.repeat(32) }; }

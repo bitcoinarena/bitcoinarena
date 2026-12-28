@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE HOSTED UP OR DOWN CLIENT IN A BOOK ROUND (kanban #4414, #4410 ruling 12921 point 3, §0A.7b.4a, §25B.4): its Up/Down buttons go to the
 // login page as MARKET ORDERS - at most 10c over the price now, 60 s, the chosen stake as the amount - and its frozen library is the newer
-// bundle (the market kind), pinned beside the old one, which Rock Paper Scissors and Orange Pill Run keep.
+// bundle (the market kind). Rock Paper Scissors and Orange Pill Run have slim libraries of their own (kanban #6928).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { createRequire } from 'node:module';
-import { LIBS, LIBS_BOOK, LIB_KEY2, LIB_UPDOWN, LIB_P42, scriptsOf, clientHash } from '../../../tools/hosted-games/client.mjs';
+import { LIBS, LIBS_BOOK, LIB_KEY2, LIB_UPDOWN, LIB_RPS21, LIBS_OPR, LIBS_UPDOWN_V30, scriptsOf, clientHash } from '../../../tools/hosted-games/client.mjs';
 import { confirmCheck, confirmOrderMost, handoffMake, CONFIRM_REQUEST, CONFIRM_PRICE_SCALE } from '../../arena-client/src/handoff.js';
 
 const ROOT = new URL('../../../', import.meta.url).pathname;
@@ -23,20 +23,29 @@ function sandbox() {
   return W;
 }
 
-test('#4414 Up or Down loads the newer frozen library, pinned; Rock Paper Scissors and Orange Pill Run keep the old one', () => {
+test('#4414 Up or Down loads the newer frozen library, pinned; Rock Paper Scissors and Orange Pill Run pin their own', () => {
   // kanban #5132: Up or Down v31 and Rock Paper Scissors v19 take the library frozen with #5124's key-2 rule (LIB_KEY2); 182b1d4e stays
   // frozen for v28-v30 (their built clients on disk), Orange Pill Run keeps the old one
   const up = scriptsOf('btc-updown-15m').find((s) => s.key === 'client');
   // kanban #3666: Up or Down v33 took the same library built from the neutral comments (LIB_UPDOWN, its package on disk); kanban #5152: the
   // protocol 42 versions (Up or Down v34, RPS v20) take the candidate's page bundle (LIB_P42, protocol up to 42)
-  assert.equal(up.path, LIB_P42[1]);
-  assert.equal(up.hash, LIB_P42[2]);
+  // v35: its own pin in LIBS_UPDOWN_V30, held to be a new enough one by hosted-updown-library-v35.test.js
+  const pin = LIBS_UPDOWN_V30.find((l) => l[0] === 'client');
+  assert.equal(up.path, pin[1]);
+  assert.equal(up.hash, pin[2]);
   assert.equal(sha(readFileSync(join(ROOT, LIB_KEY2[1]))), LIB_KEY2[2]);
   assert.equal(sha(readFileSync(join(ROOT, LIB_UPDOWN[1]))), LIB_UPDOWN[2]);
   assert.equal(sha(readFileSync(join(ROOT, up.path))), up.hash);
   assert.equal(sha(readFileSync(join(ROOT, LIBS_BOOK.find((l) => l[0] === 'client')[1]))), '182b1d4e4787263eb1b42bc86f8852ed85aec534ef9ff18a2b769ca1ef1e168d');
-  assert.equal(scriptsOf('rock-paper-scissors').find((s) => s.key === 'client').path, LIB_P42[1]);
-  assert.equal(scriptsOf('orange-pill-run').find((s) => s.key === 'client').path, 'tools/hosted-games/lib/arena-client.js');
+  // Rock Paper Scissors 21 has its own slim library (kanban #6928); v20 keeps the page bundle (LIB_P42) on disk
+  const rps = scriptsOf('rock-paper-scissors').find((s) => s.key === 'client');
+  assert.equal(rps.path, LIB_RPS21[1]);
+  assert.equal(sha(readFileSync(join(ROOT, rps.path))), LIB_RPS21[2]);
+  // Orange Pill Run 4 has its own slim library too (kanban #6928); the old one stays on disk
+  const opr = scriptsOf('orange-pill-run').find((s) => s.key === 'client'), oprPin = LIBS_OPR.find((l) => l[0] === 'client');
+  assert.equal(opr.path, oprPin[1]);
+  assert.equal(opr.path, 'tools/hosted-games/lib/arena-client-d556903a.js');
+  assert.equal(sha(readFileSync(join(ROOT, opr.path))), oprPin[2]);
   assert.deepEqual(LIBS_BOOK.map((l) => l[0]), LIBS.map((l) => l[0]), 'the same libraries in the same order, only the client library newer');
   assert.match(clientHash('btc-updown-15m'), /^[0-9a-f]{64}$/);
   // the newer library reads the market kind (#1425 / #4410); the old one has no word for it

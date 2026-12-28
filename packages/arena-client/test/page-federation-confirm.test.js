@@ -18,7 +18,7 @@ const slice = (from, to) => { const a = HTML.indexOf(from); assert.ok(a > 0, fro
 const GATE = slice('    window.ARENA_FEDERATION_GATE = async', '\n    };\n');
 const ASK = slice('    window.ARENA_ASK_IN_REACT = (boxId, props) => {', '\n    };\n');
 const CONFIRMED = slice('    window.ARENA_PAINT_CONFIRMED = () => {', '\n    };\n');
-const OPEN = slice('    function openMoney(which, say = ', '\n      })();\n    }\n');
+const OPEN = slice('    function openMoney(which, say = ', '\n      });\n    }\n');
 
 const hex = (b) => Buffer.from(b).toString('hex');
 const UNKNOWN = new Uint8Array(32).fill(0x37);
@@ -165,7 +165,7 @@ test('with no status read by a join yet, the modal asks the seats for the signed
   await asking;
   assert.deepEqual(p.asked, ['status']);
   assert.deepEqual(p.dialog().rows[1], ['Status', 'OPEN \u00b7 6 of 7 guardians signed']);
-  const join = HTML.indexOf("          await federationTrusted();\n          // AND WHAT ITS RULES WARN OF, CONFIRMED");
+  const join = HTML.indexOf("          if (!back) await federationTrusted();\n          // AND WHAT ITS RULES WARN OF, CONFIRMED");
   const lock = HTML.indexOf("signerNodes = await joinStep('clientSettlementSignerNodes'");
   assert.ok(join > 0 && join < lock, 'the join asks before the signer nodes and the lock');
 });

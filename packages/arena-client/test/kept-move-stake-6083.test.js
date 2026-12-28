@@ -13,6 +13,9 @@ import { hostedEntryLead, handoffSignedResult, frameSpeaks, confirmCheck, CONFIR
 import { encodePlayerResult, resultId, joinSignedResult } from '../../arena-protocol/src/result.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { rpsTable, WAYS } from './rps-table-6083.js';
+import { fastClock } from './fast-clock.js';
+
+fastClock();
 
 // KEPT_MOVE=<file beside kept-move.js>: the same tests against a changed copy (the wait for the certificate taken out must turn the last one red)
 const K = await import(process.env.KEPT_MOVE || '../src/kept-move.js');

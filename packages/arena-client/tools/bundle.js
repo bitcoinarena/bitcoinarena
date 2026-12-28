@@ -141,6 +141,30 @@ walk(SRC + 'handoff.js');
 walk(SRC + 'day-entry.js');
 walk(SRC + 'pocket-lobby.js');   // kanban #4895: the lobby's pocket, the wallet frame mounted (wallet-frame.js)
 
+// A GAME'S OWN BUILD (kanban #6928): ARENA_BUNDLE_ENTRY names a file { module (under packages/): [names] } of what one hosted game's client calls. Of the modules above
+// only those stay that the named ones reach through their imports, in the same order, each whole and unchanged; only those names are handed out. Without the variable
+// the bundle is as ever
+const ENTRY = process.env.ARENA_BUNDLE_ENTRY ? JSON.parse(readFileSync(process.env.ARENA_BUNDLE_ENTRY, 'utf8')) : null;
+if (ENTRY) {
+  const need = new Set();
+  const take = (file) => {
+    if (need.has(file)) return;
+    if (!seen.has(file)) { console.error(`bundle: the entry names ${relative(ROOT, file)}, which is no module of the bundle`); process.exit(1); }
+    need.add(file);
+    for (const m of readFileSync(file, 'utf8').matchAll(/import\s[\s\S]*?from\s+'([^']+)';/g)) take(resolve(dirname(file), m[1]));
+  };
+  for (const file of Object.keys(ENTRY)) take(resolve(ROOT, file));
+  // A MODULE THAT STAYS MAY NOT HAND ON (`export ... from`) OR IMPORT FROM ONE THAT DOES NOT: the bundle drops those lines, and the page would fail with "not defined" only
+  // when that code runs. Such a module is named in the entry, with its names or with [] (critic of #6928)
+  for (const file of need) {
+    for (const m of readFileSync(file, 'utf8').matchAll(/^\s*(?:import|export)\b[^;'"]*?\bfrom\s+'([^']+)';/gm)) {
+      const target = resolve(dirname(file), m[1]);
+      if (!need.has(target)) { console.error(`bundle: ${relative(ROOT, file)} hands on or imports from ${relative(ROOT, target)}, which the entry does not reach: name that module in the entry, with its names or []`); process.exit(1); }
+    }
+  }
+  order.splice(0, order.length, ...order.filter((file) => need.has(file)));
+}
+
 // One scope, so a name declared twice would collide. EVERY top-level name is
 // checked, not only the exported ones: two files with a private helper of the
 // same name are the dangerous case, because nothing in either module says so.
@@ -235,6 +259,9 @@ for (const file of order) {
     .replace(/^export\s+(async\s+)?(const|function\*?|class|let|var)\s/gm, '$1$2 ');
   out += '\n// ---- ' + relative(ROOT, file) + '\n' + slim(body);
 }
+if (ENTRY) {
+  out += '\nreturn { ' + Object.values(ENTRY).flat().map((n) => `${n}: ${n}`).join(', ') + ' };\n})();\nif (typeof module !== "undefined") module.exports = ARENACLIENT;\n';
+} else {
 out += '\nreturn { Client: Client, markState: markState, catchUpCore: catchUpCore,\n';
 out += '         reach: reach, endpointFor: endpointFor, roundCoreHex: roundCoreHex,\n';
 out += '         discover: discover, agreedChain: agreedChain,\n';
@@ -419,6 +446,7 @@ out += '         framedRoundOf: framedRoundOf, framedSawFinal: framedSawFinal, f
 out += '         locksForRound: locksForRound, oneRoundNeedMsat: oneRoundNeedMsat, inviteFederationId: inviteFederationId,\n';   // kanban #4895: the pocket's need, the main wallet's federation   // kanban #3216: the page uses them (#3124, #3123, #3107)
 out += '         toHex: toHex, fromHex: fromHex };\n})();\n';
 out += 'if (typeof module !== "undefined") module.exports = ARENACLIENT;\n';
+}
 
 mkdirSync(OUT, { recursive: true });
 writeFileSync(OUT + 'arena-client.js', out);

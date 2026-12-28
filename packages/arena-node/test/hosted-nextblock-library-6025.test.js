@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { clientHtml, treeAssets } from '../../../tools/hosted-nextblock/client.mjs';
+import { clientHtml, treeAssets, libraryCheck, buildPackage } from '../../../tools/hosted-nextblock/client.mjs';
 
 const ROOT = new URL('../../../', import.meta.url).pathname;
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -56,4 +56,10 @@ test('#6025 a built package holds the same bytes (NB_HOSTED_DIR)', { skip: !proc
     assert.ok(existsSync(join(dir, a.file)) && sha(readFileSync(join(dir, a.file))) === a.hash, `${a.file} holds its hash`);
   }
   for (const a of hosted.assets) assert.ok(!STALE.some((s) => a.hash.startsWith(s)), `the package carries the stale library ${a.hash.slice(0, 8)}`);
+});
+
+test('#7561 the package is not built with a library that is older than its sources', () => {
+  const lib = readFileSync(join(ROOT, 'src/arena-ui/arena-client.js')); assert.equal(libraryCheck(), sha(lib));
+  assert.throws(() => libraryCheck(undefined, Buffer.concat([lib, Buffer.from('\n')])), /is not what its sources make/); assert.throws(() => libraryCheck(undefined, lib, ['a word of tomorrow']), /has not the words/);
+  assert.throws(() => buildPackage('/no/such/build', '/no/such/out', join(ROOT, 'no-such-tree')), /no-such-tree\/src\/arena-ui\/arena-client\.js/, 'and the package build asks first');
 });

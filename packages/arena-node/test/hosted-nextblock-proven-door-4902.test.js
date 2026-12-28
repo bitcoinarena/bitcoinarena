@@ -55,7 +55,7 @@ function page() {
   const sandbox = { window: W, globalThis: W, URL: SURL,
     btoa, atob, console: { log() {}, error() {}, warn() {} }, document: doc, location: { hash: '#h', href: PLAY, origin: 'https://seat5.example.org', host: 'seat5.example.org', pathname: new URL(PLAY).pathname },
     history: { replaceState() {} }, XMLHttpRequest: XHR, ProgressEvent: function () {}, navigator: {}, HTMLScriptElement: Script, AbortSignal: { timeout: () => undefined },
-    crypto: { subtle: { importKey: () => new Promise(() => {}) } }, sessionStorage: { setItem() {} }, setTimeout, setInterval, clearInterval, Promise,
+    crypto: { subtle: { importKey: () => new Promise(() => {}) } }, sessionStorage: { setItem() {} }, setTimeout: (f, ms) => setTimeout(f, ms).unref(), clearTimeout, setInterval: (f, ms) => setInterval(f, ms).unref(), clearInterval, Promise, performance,
     createUnityInstance: () => new Promise(() => {}), Response: function () {} };
   runInNewContext(SRC, sandbox);
   return { W, C, asked };

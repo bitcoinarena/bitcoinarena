@@ -7,6 +7,9 @@ import assert from 'node:assert/strict';
 import { SIGNED_CHECKPOINT_BYTES, checkpointId, decodeCheckpoint, splitSigned } from '../../arena-protocol/src/checkpoint.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { rig, drive, wait, HASH } from './marks-rig-6074.js';
+import { fastClock } from './fast-clock.js';
+
+fastClock({ stepMs: 25 });
 
 const held = async (s, rid, eid) => {
   const b = new Uint8Array(await (await fetch(`http://127.0.0.1:${s.port}/checkpoints?round=${toHex(rid)}&entry=${toHex(eid)}`)).arrayBuffer()), out = [];
