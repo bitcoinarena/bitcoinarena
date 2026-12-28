@@ -13,6 +13,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 // the LIVE hosted client: Orange Pill Run v2's game script (hosted-v2 package, the one manifest v2 names)
 const OPR_SCRIPT = 'tools/hosted-games/opr.js';   // the built game script (kanban #4597: the source hosted-v2's asset was built from, rebuilt)
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { encodeTranscript } from '../../arena-protocol/src/transcript.js';
 import { entryId, encodeEntryContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { COPIED_RUN_RULE_HASH_40 } from '../../arena-protocol/src/copied-run.js';
 import { CORE } from '../../orange-pill-run/src/sim/core.js';
@@ -21,6 +22,7 @@ import { gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { OPR_CORE_HASH, OPR_CONFIG_HASH } from '../../orange-pill-run/plugin/opr.js';
 import { agreedBoard } from '../../orange-pill-run/client/src/hosted-plan.js';
+import { dayRanking } from '../../arena-protocol/src/day-round.js';
 const DAY0 = 1796083200000n;
 const dayContract = () => ({ protocolVersion: 40, networkId: NETWORK_ID_REGTEST, gameId: gameIdOf(MANIFEST_V2), configHash: fromHex(OPR_CONFIG_HASH), simCoreHash: fromHex(OPR_CORE_HASH),
   startTimeMs: DAY0, entryCloseMs: DAY0 + 80000000n, objectionWindowMs: 600000n, custody: 'FEDERATION', federationId: new Uint8Array(32).fill(0xfe), stakeExpiryBlocks: 144,
@@ -59,6 +61,7 @@ test('audit-4597: one seat\'s unsigned /day-board decides the board, its final f
   const els = new Map(), doc = { getElementById: (id) => { if (!els.has(id)) els.set(id, el(id)); return els.get(id); }, createElement: () => el('new'), addEventListener() {}, documentElement: {}, body: el('body') };
   const lib = require(ROOT + 'tools/hosted-games/lib/arena-client.js');
   const fetchStub = async (u) => { const s = String(u);
+    if (s.includes('/transcript?')) return new Response(encodeTranscript({ roundId: fromHex(rid), entryId: fromHex(eid), batches: [], marks: [] }));   // a seat that holds nothing of the run yet (kanban #6084)
     if (s.includes('/entry?id=')) return new Response(encodeEntryContract(e));
     if (s.includes('/day-board?round=')) return new Response(JSON.stringify(s.startsWith('http://s1/') ? forged : honest));
     return new Response('no', { status: 404 }); };
@@ -70,7 +73,9 @@ test('audit-4597: one seat\'s unsigned /day-board decides the board, its final f
   const W = { document: doc, addEventListener() {}, getComputedStyle: () => ({ getPropertyValue: () => '' }), matchMedia: () => ({ matches: false }), devicePixelRatio: 1,
     requestAnimationFrame: (f) => later(() => f(performance.now()), 0), setTimeout: later, clearTimeout, console, fetch: fetchStub, Response, AbortSignal, TextEncoder, Uint8Array, Promise, Math, Date, JSON, BigInt,
     performance, WebSocket: WS, crypto: { subtle: { sign: async () => new Uint8Array(64).buffer } },
-    location: { host: 'x', pathname: '/play/' + rid, hash: '' }, localStorage: null, sessionStorage: null,
+    location: { host: 'x', pathname: '/play/' + rid, hash: '' }, localStorage: null,
+    // the round began long ago: the run was played, and this tab kept it (a run that never began is refused at once since kanban #6084)
+    sessionStorage: { getItem: (k) => (k === 'arena.hosted.opr.' + eid ? JSON.stringify({ v: 1, presses: [], sentTo: 10800, prev: '00'.repeat(32), prevMark: '00'.repeat(32), receipts: 5, pending: [] }) : null), setItem() {} },
     ARENACLIENT: lib,
     ARENA_HOSTED: { ready: Promise.resolve(), handoff: { round: rid, entry: eid, hoster: 'aa'.repeat(32), rank: 1, committee: seats.map((s) => ({ node: 'aa'.repeat(32), endpoint: s })) },
       seats, round: { ...contract, startTimeMs: contract.startTimeMs, gameVerifySlots: 7 }, sessionPub: pub, sessionPubHex: toHex(pub), sessionKey: {}, step: (s, x) => steps.push([s, x]), back() {} } };
@@ -97,8 +102,22 @@ test('audit-4597: the day-end board is final only when enough seats name the sam
   // five seats with the same final board: final
   r = agreedBoard([fin, fin, fin, fin, fin, prov, forged], 5);
   assert.equal(r.ok, true); assert.equal(r.board.final, true); assert.equal(r.seats, 5);
-  // split seats (or a board of another row order) name no board: nothing is shown
+  // five name both rows, three of them as final: the rows are shown, the board is not final, the one seat's own row is not on it
   r = agreedBoard([fin, fin, fin, prov, prov, forged, null], 5);
-  assert.equal(r.ok, false); assert.match(r.why, /3 of the round's nodes/);
+  assert.equal(r.ok, true); assert.equal(r.board.final, false); assert.deepEqual(r.board.boards.players.map((x) => [x.rank, x.player[0]]), [[1, 'a'], [2, 'b']]);
+  // split seats name no row at all: nothing is shown
+  const other = { final: false, boards: { players: [row(1, 'f'), row(2, 'e')], automated: [] } };
+  r = agreedBoard([fin, fin, fin, other, other, other, other], 5);
+  assert.equal(r.ok, false); assert.match(r.why, /do not name the same runs/);
   assert.equal(agreedBoard([null, {}, { boards: { players: 'x' } }], 1).ok, false);
+});
+
+test('#6083 two runs, each missing at two other seats: both count at five seats and both are on the board, ranked as a seat ranks them', () => {
+  const run = (p, score) => ({ entryId: p.repeat(64), player: p.repeat(64), score, endTick: 100, outcome: 'DELIVERED', bot: { score: 0 } });
+  const board = (missing) => ({ final: false, boards: dayRanking([run('a', 30), run('b', 20), run('c', 10)].filter((r) => !missing.includes(r.player[0])), {}) });
+  const five = [[], [], [], ['a'], ['a'], ['b'], ['b']].map(board), r = agreedBoard(five, 5);
+  assert.equal(r.ok, true, r.why);
+  assert.deepEqual(r.board.boards.players.map((x) => [x.rank, x.player[0], x.score]), [[1, 'a', 30], [2, 'b', 20], [3, 'c', 10]]);
+  assert.equal(r.whole, false, 'three seats name exactly this: the rest is waited for');
+  assert.equal(agreedBoard([[], [], [], [], [], ['a'], ['a']].map(board), 5).whole, true);
 });

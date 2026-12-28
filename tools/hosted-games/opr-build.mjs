@@ -49,6 +49,26 @@ async function exportNames(file, src) {
   return names;
 }
 
+// WHOLE-LINE COMMENTS STAY IN THE SOURCE (kanban #5989, as tools/bundle.js of the client; nodes send the scripts uncompressed and a game is to open in 2 s): a line that
+// is nothing but a comment is dropped - no line with code on it is touched, nothing is renamed or shortened
+function withoutCommentLines(text) {
+  const kept = [];
+  let block = false;
+  for (const line of text.split('\n')) {
+    const t = line.trim();
+    if (block) { if (t.endsWith('*/')) { block = false; continue; } if (!t.includes('*/')) continue; throw new Error(`opr-build: code after a comment's end: ${t.slice(0, 80)}`); }
+    if (t.startsWith('//')) continue;
+    if (t.startsWith('/*')) {
+      const end = t.indexOf('*/', 2);
+      if (end < 0) { block = true; continue; }
+      if (end === t.length - 2) continue;
+    }
+    kept.push(line);
+  }
+  if (block) throw new Error('opr-build: a comment without an end');
+  return kept.join('\n').replace(/\n{3,}/g, '\n\n');
+}
+
 /** THE SCRIPT'S BYTES, from the tree alone (the same tree gives the same bytes). */
 export async function oprScript(root = ROOT) {
   const mods = orderOf(root);
@@ -81,7 +101,7 @@ ${list}
 (() => {
 "use strict";
 const __m = Object.create(null);
-${body}})();
+${withoutCommentLines(body)}})();
 `, 'utf8');
 }
 

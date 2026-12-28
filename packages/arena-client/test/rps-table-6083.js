@@ -20,12 +20,12 @@ const secrets = Array.from({ length: 7 }, (_, i) => b32(0x31 + i)), keys = secre
 const edPub = (hex) => createPublicKey(createPrivateKey({ key: Buffer.from(hex, 'hex'), format: 'der', type: 'pkcs8' }));
 export const saltOf = (roundHex, SESSION = SESSION_OF_ALL) => new Uint8Array(createHash('sha256').update('ARENA/v1/HostedRpsSalt').update(Buffer.from(SESSION.slice(32), 'hex')).update(Buffer.from(roundHex, 'hex')).digest());
 
-export async function rpsTable({ dead = {}, lie = {}, move = 2, theirs = 1, closeInMs = -100, certifyMs = 200, opensMs = 5000, foreignSalt = false, inSet = true, certifies = true, required = true, seed = 1, sessionOf = null } = {}) {
+export async function rpsTable({ dead = {}, lie = {}, move = 2, theirs = 1, closeInMs = -100, certifyMs = 200, opensMs = 5000, foreignSalt = false, inSet = true, certifies = true, required = true, seed = 1, stakeMsat = 100000n, sessionOf = null } = {}) {
   const closeMs = Date.now() + closeInMs, close = BigInt(closeMs), certAt = closeMs + certifyMs;
   const ROUND = { protocolVersion: 40, networkId: b32(0x4e), configHash: b32(0x43), censusConfirmations: 6, gameVerifySlots: 7, settlementSlots: 7, gameId: b32(0x67), simCoreHash: b32(seed),
     startTimeMs: close, entryCloseMs: close, objectionWindowMs: 60000n, custody: 'FEDERATION', slashMinimumServed: 20, slashRemainder: 'SPLIT', federationId: TEST_FEDERATION_ID,
     stakeExpiryBlocks: 144, publicationRelays: ['wss://r.example'], donationSetId: b32(0xd0), censusHeight: 964900, censusRoot: b32(2), committeeTimeMs: close - 120000n,
-    randomnessRule: 'bitcoin-block-hash', stakeMsat: 100000n, bondMinSats: 100000n, blockTicks: 301, startDeadlineTicks: 150, exposureReference: 1000, corridorHalfWidth: 40,
+    randomnessRule: 'bitcoin-block-hash', stakeMsat, bondMinSats: 100000n, blockTicks: 301, startDeadlineTicks: 150, exposureReference: 1000, corridorHalfWidth: 40,
     spawnFreeRadius: 20, timeFloor: 30, timeCeil: 150, minScore: 0, rankNumerator: 3, rankDenominator: 4, nodes: keys };
   const contract = encodeRoundContract(ROUND), rid = roundId(ROUND), round = toHex(rid);
   const SESSION = sessionOf ? await sessionOf(round) : SESSION_OF_ALL;   // sessionOf(round): the round's own session key (kanban #6120)
@@ -40,7 +40,7 @@ export async function rpsTable({ dead = {}, lie = {}, move = 2, theirs = 1, clos
   const certOf = (by, at) => toHex(encodeLockSetCertificate({ set, sigs: by.map((sk) => ({ key: schnorr.getPublicKey(sk), atMs: at, sig: schnorr.sign(lockSetSignatureId({ setId: lockSetId(set), atMs: at }), sk) })).sort((a, b) => (toHex(a.key) < toHex(b.key) ? -1 : 1)) }));
   const certificate = certOf(secrets.slice(0, 6), close + 100n), forged = { otherKeys: certOf([1, 2, 3, 4, 5, 6].map((i) => b32(0x60 + i)), close + 100n), beforeClose: certOf(secrets, close - 1n), tooFew: certOf(secrets.slice(0, 4), close + 100n) };
   // an entry anybody can make with the player's public key, with another commitment or none
-  const fakes = Object.fromEntries([['fake', b32(5)], ['fakeNoMove', undefined]].map(([k, commit]) => { const e = entryOf(pub, 0x35, commit); if (!commit) delete e.commit; const id = toHex(entryId(e)); entries.set(id, encodeEntryContract(e)); return [k, id]; }));
+  const fakes = Object.fromEntries([['fake', b32(5)], ['fakeNoMove', undefined], ['copy', mineE.commit]].map(([k, commit]) => { const e = entryOf(pub, 0x35, commit); if (!commit) delete e.commit; const id = toHex(entryId(e)); entries.set(id, encodeEntryContract(e)); return [k, id]; }));
   // another entry of the player's own, with a move that opens, that never got its lock
   const secondE = entryOf(pub, 0x36, moveCommitment({ roundId: rid, sessionPubkey: pub, move: (move + 1) % 3, salt })), second = toHex(entryId(secondE)); entries.set(second, encodeEntryContract(secondE));
   const seats = keys.map((_, i) => `https://seat${i + 1}.example`), revealed = new Map(), asked = [], bodies = [], sent = [], locks = []; let shut = false;
