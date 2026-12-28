@@ -119,7 +119,7 @@ async function join(way, { round = null, claimKey = F.claimKey, kept = null, cho
   const C = {
     toHex, fromHex, roundCoreHex: () => 'core', roundPays, roundLocks, namedClaims, joinPress, entryChoice, buildChosenEntry: build, fillEntry, entryFor, hiddenMove: H.hiddenMove, moveCommitment: H.moveCommitment,
     joinFromQuery: async (q) => { const n = read ? await read(q) : named; n.nodes = named.nodes; n.federation = 'fed1'; await during('read'); return n; }, inviteNamesFederation: () => true, tabSeed: () => F.seed, seedOrigin: () => 'minted', playerFor, donationNotedState: () => null,
-    savedLock: () => kept, keptLockUse: (k) => (k ? { use: 'reuse', kept: k } : { use: 'new' }), joinFundingPlan: () => ({ coveredBy: 'merge', mergeFirst: ['ab'], askEarly: false }),
+    savedLock: () => kept, keptLockUse: (k) => (k ? { use: 'reuse', kept: k, ...k.as } : { use: 'new' }), joinFundingPlan: () => ({ coveredBy: 'merge', mergeFirst: ['ab'], askEarly: false }),
     checkedCensusFor: () => [], ledgerFederations: () => ['cd'.repeat(32)], federationStatus: async ({ federationIdHex: f }) => (f.startsWith('cd') ? { status: 'DRAINING', successorId: toHex(F.roundOf(w.game).federationId), invite: 'x' } : { status: 'ok' }),
     migratePlayerWallet: async () => { moved.push('succession'); return { moved: 0n, state: 'moved' }; }, locksForRound: async () => ({}), oneRoundNeedMsat: () => 1n, encodeRoundContract: () => new Uint8Array(1),
     playerWallet: () => open || (steps.push('open'), open = (slow ? seats(slow.open) : beat()).then(() => wallet)),   // one client per wallet, as page-lock.js keeps it
@@ -134,7 +134,7 @@ async function join(way, { round = null, claimKey = F.claimKey, kept = null, cho
     donationBps: () => 200, pageFrontendPk: () => F.frontendPk, clockWrong: nothing, noHomeFor: nothing, hosterWord: async () => {}, askHosters: nothing, moreSeatsBeforeStake: async () => false,
     prepRound: () => ({ signer: seats().then(() => ({ signerNodes: [F.fill(1)], agreed: 1 })) }), ROUND_PREP: new Map(), takeStake: async () => null, prepStake: nothing, pocketKept, pocketProof: async (a, b, e, p) => p,
     readPicks: () => [], rememberPick: nothing, rememberHidden: nothing, forgetHidden: nothing, document: { getElementById: nothing, createElement: () => ({ style: {}, setAttribute() {} }), body: { appendChild() {} } },
-    location: { search: '?round=' + RID, hostname: 'localhost' }, marketNotOpen: nothing, marketClosing: nothing, clockSaid: nothing, seatsAheadMs: async () => 7000, pageEd25519Verify: nothing, showDepositOffer: nothing, lockBeforeEntry: async () => ({ ok: true }),
+    location: { search: '?round=' + RID, hostname: 'localhost', pathname: '/' }, history: { replaceState: () => steps.push('address') }, marketNotOpen: nothing, marketClosing: nothing, clockSaid: nothing, seatsAheadMs: async () => 7000, pageEd25519Verify: nothing, showDepositOffer: nothing, lockBeforeEntry: async () => ({ ok: true }),
     // the browser's: the first bytes a join draws are drawn as its choice is settled
     crypto: { subtle: crypto.subtle, getRandomValues: (a) => { if (on.choice) { const f = on.choice; delete on.choice; f(window); } return crypto.getRandomValues(a); } },
     pickFor: (id) => { const x = window.ARENA_PICK_CHOSEN; return x && x.round === id ? x : null; }, hiddenFor: (id) => { const x = window.ARENA_HIDDEN_CHOSEN; return x && x.round === id ? x : null; }, confirmedMarkets: nothing,   // read by the page before kanban #7803
@@ -286,6 +286,11 @@ test('#7803 the page: a join given up while its round or its core was read leave
   for (const way of Object.keys(F.WAYS)) assert.deepEqual(nextOnes((await join(way, { on: { read: giveUp } })).window), NEXT, way);
   const old = () => ({ ...F.roundOf('tally'), protocolVersion: 39 }), again = { core: () => { again.core = giveUp; } };   // an in-page run waits for its core twice
   for (const on of [{ core: giveUp }, again]) { const got = await join('run', { round: old(), on }); assert.equal(on.core, undefined); assert.deepEqual(nextOnes(got.window), NEXT); }
+});
+test('#7803 the page: a join of a round already staked, given up meanwhile, leaves the next join\'s round and address alone', async () => {
+  const kept = { ...keptLock(), as: { use: 'staked', why: 'its stake is in' } };
+  const got = await join('run', { kept, on: { seats: giveUp } }); assert.deepEqual([nextOnes(got.window), got.refused, got.steps.includes('address')], [NEXT, null, false]);
+  const stays = await join('run', { kept }); assert.deepEqual([stays.window.ARENA_ROUND, stays.steps.includes('address')], [undefined, true]);
 });
 test('#7803 the page: a free join given up while it waited for its items leaves the next join\'s entry alone; one that holds a lock goes on', async () => {
   const free = await join('run', { round: F.roundOf('tally', { stakeMsat: 0n }), on: { items: giveUp } }); assert.deepEqual([free.threw, free.moved], [null, []]); assert.deepEqual(nextOnes(free.window), NEXT);

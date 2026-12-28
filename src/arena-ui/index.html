@@ -6922,6 +6922,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // 980000 + 20000 msat. The join stops and says why; the collect runs from the
         // record the first join kept.
         const use = keptUseOf(kept);
+        if (givenUp()) return;   // before what a kept lock says is written: the round and the address are the next join's
         // a submitted lock not read in the federation above (kanban #1162) is neither reused nor locked over
         if (use.use === 'check') {
           window.ARENA_JOIN_REFUSED = 'the stake lock kept from before is not confirmed by the guardians yet. Try PLAY again.';
