@@ -152,7 +152,7 @@ function el(tag = 'div') {
   return e;
 }
 /** The games screen and the page's own lobby behind the first tile, with arena-client's own load and screen. */
-function lobby({ kept = {}, open = true, price = '100', version = 15, gameName = 'nextblock', server = seat(), loads = new Map(), round = null, listed = null, client = {}, win = {} } = {}) {
+function lobby({ kept = {}, open = true, price = '100', version = 15, gameName = 'nextblock', server = seat(), loads = new Map(), round = null, listed = null, client = {}, win = {}, by = null } = {}) {
   const games = el(), list = el(); games.append(el('h2'), list); list.className = 'list'; const why = el(); why.className = 'why'; games.append(why);
   const tile = (id) => { const t = el('button'); t.className = 'tile game'; t.dataset.game = id; list.append(t); return t; }; const mine = tile(G), other = tile(RPS); if (price) mine.dataset.stake = price;
   const logo = el(); logo.className = 'logo'; const pic = el('img'); pic.src = 'https://s/icon.png'; logo.append(pic); mine.append(logo);
@@ -171,7 +171,7 @@ function lobby({ kept = {}, open = true, price = '100', version = 15, gameName =
   box.globalThis = box; vm.createContext(box);
   vm.runInContext(cut('    function tileOf(game) {', '    function hostedGameLobby(game) {') + cut('    function hostedGameLobby(game) {', '    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;') + '\nthis.go = hostedGameLobby;', box);
   const set = () => { if (!open) return; if (listed) { window.ARENA_LOBBY_ROWS = listed(); return; } window.ARENA_LOBBY_ROWS = [{ id: R, joinable: true, free: false, stakeMsat: '100000', entryCloseMs: w.now + 90000, startTimeMs: w.now + 95000, contract: { gameId: Uint8Array.from(Buffer.from(G, 'hex')), protocolVersion: 42 }, raw: {} }]; };
-  set(); box.go({ id: G, name: gameName, title: 'Tick Tock, Next Block', versions: [G], manifest: { gameName, version, requiredProtocolVersion: 40, resultType: 1 } });
+  set(); const go = () => box.go({ id: G, name: gameName, title: 'Tick Tock, Next Block', versions: [G], manifest: { gameName, version, requiredProtocolVersion: 40, resultType: 1 } }); if (by) by(box, go); else go();
   const layer = () => document.body.children.find((x) => x.classes.has('arena-load')) || null;
   const one = (cls) => layer().all().find((x) => x.classes.has(cls));
   /** `ms` of the page's time: the screen's timer every 200 ms, the lobby's paint every second. */
@@ -352,6 +352,76 @@ test('#7557 no round known, another wait, or a refusal: no time on the screen', 
   await s.run(3000); assert.equal(line(s), ''); assert.deepEqual(s.w.joined, []);
   s = timed([nb(A, 80000)]); await s.run(1000); assert.notEqual(line(s), '');
   Object.assign(s.window.ARENA_JOIN, { state: 'refused', why: 'the round is closed for entry', locked: true, entry: 'no' }); await s.run(1000); assert.equal(line(s), '');
+});
+
+// ---- kanban #7779: a round picked in the list "Open rounds" goes the tile's way: its files, then its time, then its stake, and no other round beside it
+
+const NOT_YET = () => ({ ready: false, load: { rows: [{ path: 'a', size: 5, got: 1 }], came: 1 }, big: null, why: '' });
+/** The page with the list open and its row of round `id` clicked: the page's own list code, its lobby behind it. */
+async function picked(rounds, id, more = {}) {
+  let box, go; const s = timed(rounds, { ...more, by: (b, g) => { box = b; go = g; } }), on = {}, body = { children: [], addEventListener: (k, f) => { on[k] = f; } };
+  const any = () => ({ querySelector: any, addEventListener() {}, classList: { add() {}, remove() {}, contains: () => false } }), pop = { ...any(), querySelector: (q) => (q === '.body' ? body : any()) }, games = box.document.getElementById;
+  const page = Date; class At extends page { constructor(...a) { super(...(a.length ? a : [s.w.now])); } static now() { return s.w.now; } }
+  box.document.getElementById = (x) => (x === 'arena-pop' ? pop : games(x)); box.document.addEventListener = () => {};
+  Object.assign(box, { Date: At, URL, AbortSignal, fetch: async (u) => ({ ok: true, json: async () => (String(u).includes('/rounds') ? { nowMs: s.w.now, rounds: rounds.map((x) => ({ id: x.id, game: { id: G },
+    startTime: new page(x.startTimeMs).toISOString(), endTime: new page(x.startTimeMs + 90000).toISOString(), stakeMsat: x.stakeMsat, joined: 0 })) } : { nodes: [] }) }) });
+  box.window.ArenaChips = { draw: (host, { blocks }) => { host.children = blocks.map((b) => ({ parentNode: host, block: b })); } };
+  vm.runInContext(cut("    (function () {\n      const pop = document.getElementById('arena-pop');", '    })();') + '    })();', box);
+  await s.window.ARENA_CHIP_LIST({ nodes: [SEAT], id: G, name: 'nextblock' }, 'rounds', go);
+  const row = body.children.filter((x) => x.block.row).find((x) => JSON.stringify(x.block).includes(id.slice(0, 8))) || body.children.filter((x) => x.block.row)[rounds.findIndex((x) => x.id === id)];
+  assert.ok(row, 'the round is a row'); on.click({ target: { closest: (q) => (q === '.row' ? row : null) } }); await flush(); return s;
+}
+for (const free of [false, true]) {
+  const kind = free ? 'free' : 'paid', of = (id, startIn) => nb(id, startIn, free ? { free: true, stakeMsat: '0' } : {});
+  test(`#7779 ${kind}: a row whose game is not loaded: no join, the loading screen; loaded, that round once and no other`, async () => {
+    let st = NOT_YET(); const s = await picked([of(A, 80000), of(B, 140000)], B, { round: () => st }); await s.run(3000);
+    assert.deepEqual(s.w.joined, []); assert.ok(s.layer(), 'the loading screen');
+    st = { ...NOT_YET(), ready: true }; await s.run(3000); assert.deepEqual(s.w.joined, [B]);
+  });
+  test(`#7779 ${kind}: loaded and 60 s left: joined once; 20 s left: not joined, and it says nothing was paid`, async () => {
+    let s = await picked([of(B, 30000), of(A, 80000)], B); await s.run(3000); assert.deepEqual(s.w.joined, [B]);
+    s = await picked([of(B, -12000), of(A, 80000)], B); await s.run(3000); assert.deepEqual(s.w.joined, []); assert.match(s.text() + s.mine.textContent, /closes too soon to start in it\. Nothing was paid/);
+  });
+  test(`#7779 ${kind}: the time ran out while the game loaded: not joined, nor another round`, async () => {
+    let st = NOT_YET(); const s = await picked([of(B, 30000), of(A, 140000)], B, { round: () => st }); await s.run(40000);
+    st = { ...NOT_YET(), ready: true }; await s.run(3000); assert.deepEqual(s.w.joined, []); assert.match(s.text() + s.mine.textContent, /Nothing was paid/);
+  });
+}
+test('#7779 the picked round is out of the list for one paint: it is waited for, then joined', async () => {
+  let st = NOT_YET(); const rounds = [nb(A, 80000), nb(B, 140000)], s = await picked(rounds, B, { round: () => st }); await s.run(1000);
+  const b = rounds.pop(); st = { ...NOT_YET(), ready: true }; await s.run(2000); assert.deepEqual(s.w.joined, []); assert.doesNotMatch(s.text() + s.mine.textContent, /Nothing was paid/);
+  rounds.push(b); await s.run(2000); assert.deepEqual(s.w.joined, [B]);
+});
+
+/** The page's own gate of a join, for a round of Next Block `version`. */
+function gate({ version = 15, begun = false, asked = null, game = 'nextblock', opts = {} } = {}) {
+  const went = [], window = { ARENA_GAMES_FULL: [{ id: G, manifest: { gameName: game, version } }], ARENA_STAKE_ASKED: asked && { round: asked }, ARENA_ROUND_BEGUN: () => begun, ARENA_HOSTED_ROUND: (id) => { went.push(id); return true; } };
+  const f = vm.runInNewContext(`(function (id, r, { checked, link }, answer) {${cut('          const loadsFirst = () => {', '          { const closeAt =')} return 'joins'; })`, { window, ARENACLIENT: { loadsFirst, toHex: (u) => Buffer.from(u).toString('hex') } });
+  return { did: f(A, nb(A, 60000), { checked: false, link: false, ...opts }, (ok, why) => why), went };
+}
+test('#7779 every other caller of a join is sent to the tile; a reload with a lock or an entry out, a loaded game\'s own ask and other games go on', () => {
+  assert.deepEqual(gate(), { did: 'by-its-tile', went: [A] });
+  assert.deepEqual(gate({ opts: { link: true } }), { did: 'by-its-tile', went: [A] }, 'reloaded before the lock');
+  assert.equal(gate({ asked: B }).did, 'by-its-tile', 'an ask for another round');
+  for (const o of [{ opts: { link: true }, begun: true }, { opts: { checked: true } }, { asked: A }, { version: 14 }, { game: 'rock-paper-scissors', version: 40 }, { game: 'up-or-down', version: 40 }, { game: 'orange-pill-run', version: 40 }]) assert.deepEqual(gate(o), { did: 'joins', went: [] }, JSON.stringify(o));
+});
+test('#7779 what counts as out: a lock, one about to be made, an entry; the round\'s address alone does not', () => {
+  const run = (locks, entry) => { const keys = Object.keys(locks), window = { sessionStorage: { getItem: (k) => (k === entry ? '{}' : null) } };
+    vm.runInNewContext(cut('    window.ARENA_ROUND_BEGUN = (round) => {', '    async function heldRoundLink() {'), { window, console, vault: () => ({ length: keys.length, key: (i) => keys[i] }) }); return window.ARENA_ROUND_BEGUN(A); };
+  assert.equal(run({}), false); assert.equal(run({ [`arena.lock.saved.${B}.k`]: 1 }), false);
+  for (const x of [run({ [`arena.lock.saved.${A}.k`]: 1 }), run({ [`arena.lock.intent.${A}.k`]: 1 }), run({}, `arena.entry.${A}`)]) assert.equal(x, true);
+});
+test('#7779 a round\'s own address: with nothing out it is not joined; with a lock out, or an older version, it goes on', async () => {
+  const go = async ({ begun = false, version = 15 } = {}) => { const window = { ARENA_JOIN: null, ARENA_GAMES_FULL: [{ id: G, manifest: { gameName: 'nextblock', version } }], ARENA_ROUND_BEGUN: () => begun };
+    const box = { window, location: { search: '' }, performance, console: { log() {} }, ARENACLIENT: { loadsFirst, toHex: (u) => Buffer.from(u).toString('hex'), joinFromQuery: async () => ({ roundIdHex: A, round: nb(A, 1).contract }) } };
+    vm.runInNewContext(cut('    window.ARENA_LOADS_FIRST = (round) => {', '      // A ROUND OF ANOTHER FEDERATION IS JOINED') + " return 'goes on'; } this.go = joinTheRoundIfOneWasNamed;", box); return [await box.go(), window.ARENA_JOIN_REFUSED]; };
+  const no = await go(); assert.equal(no[0], undefined); assert.match(no[1], /Nothing was paid/);
+  assert.equal((await go({ begun: true }))[0], 'goes on'); assert.equal((await go({ version: 14 }))[0], 'goes on');
+});
+test('#7779 the stake the loaded game asks for: not with too little time left', () => {
+  const ask = (left, version = 15) => { const window = { ARENA_LOBBY_ROWS: [{ ...nb(A, 0), entryCloseMs: T + left }], ARENA_WALLET_BALANCE: {}, ARENA_LOADS_FIRST: () => version >= 15 };
+    return vm.runInNewContext(`(${cut('        () => { const sats = confirmRoundStakeSats(req.round); if (sats === null)', ',\n        () => (window.ARENA_STAKE_MADE')})()`, { window, req: { round: A, stake: 100 }, confirmRoundStakeSats: () => 100, Date: { now: () => T }, ARENACLIENT: { hostedEntryLead: H.hostedEntryLead } }); };
+  assert.match(ask(20000), /closes too soon.*Nothing was paid/); assert.equal(ask(60000), null); assert.equal(ask(20000, 14), null);
 });
 
 // ---- kanban #7566: WebKit drops the stored copy of an address when a HEAD goes to it
