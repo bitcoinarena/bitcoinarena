@@ -1500,16 +1500,26 @@ export class Client {
 
   /** What a seat said to `mark`: nothing (it may hold it), that it will not take it, or its receipt. */
   #heard(base, mark, a) {
-    if (unheard(a)) { mark.unheard.add(base); return; }
+    if (unheard(a)) { mark.unheard.add(base); mark.left = true; return; }
     if (typeof a === 'string' && a.startsWith(CLOSED)) return;   // not asked: what is known of it stands
-    mark.unheard.delete(base);
+    mark.unheard.delete(base); mark.left = true;
   }
 
   /**
    * MAY A SEAT HOLD `mark` UNHEARD? THEN NO OTHER MARK EVER TAKES ITS PLACE (kanban #6074, #6126): two on one parent are the player's own fork, signed FORFEIT. Not even
    * when too few seats are left to carry it: until each such seat has answered, the run goes on without a new mark and counts up to its last carried one.
    */
-  #mayBeHeld(mark) { return mark.unheard.size > 0; }
+  #mayBeHeld(mark) { return mark.unheard.size > 0 || this.#onlyFirst(mark); }
+  /**
+   * A FIRST MARK THAT HAS LEFT THIS PAGE STAYS THE ONLY ONE (kanban #7611, live round 0d4e8102: the line was gone for 24 s at the start, every seat refused the first mark as too late, the next one was signed
+   * with no parent too, and all seven seats kept the two as the player's own fork). A seat that refuses a first mark keeps it all the same, so it is only ever offered again as it is.
+   */
+  #onlyFirst(mark) { return !!mark.left && mark.prev === toHex(NO_PREVIOUS); }
+  /** Has this run's first mark been refused for good by so many seats that it can not be carried any more? The run then does not count, whatever is sent. */
+  firstMarkTooLate() {
+    const link = this.pendingLink, mark = link && this.marks.get(toHex(link.id)), all = [this.base, ...this.peers];
+    return !!mark && this.#onlyFirst(mark) && all.filter((b) => !this.markFeed(b).out).length < receiptsForLive({ gameVerifySlots: this.gameVerifySlots, nodes: this.nodes });
+  }
 
   /** That seat holds `mark` now, and with it every mark before it: a seat takes a mark only on top of the one before. */
   #tookMark(base, mark) {
@@ -1591,8 +1601,8 @@ export class Client {
   #markRefused(f, mark, answer) {
     f.why = answer;
     if (answer.startsWith(CLOSED)) return false;
-    // FOR GOOD ONLY WHEN THE RUN CANNOT GO ON WITHOUT THAT MARK: some seat holds it. One no seat took is not of the chain, the next has another tick.
-    if (MARK_NEVER.test(answer) && this.witnessed(mark.id) > 0) { this.#neverAgain(f, mark, answer); return false; }
+    // FOR GOOD ONLY WHEN THE RUN CANNOT GO ON WITHOUT THAT MARK: some seat holds it. One no seat took is not of the chain, the next has another tick - but a first mark has no next (#onlyFirst).
+    if (MARK_NEVER.test(answer) && (this.witnessed(mark.id) > 0 || this.#onlyFirst(mark))) { this.#neverAgain(f, mark, answer); return false; }
     if (!MARK_OFF_CHAIN.test(answer)) { if (++f.strikes > 1) this.#askLater(f); return false; }
     f.at = undefined;                               // it stands elsewhere than this client thought: its own list says where
     if (++f.strikes > 2) { this.#askLater(f); return false; }
@@ -1630,7 +1640,7 @@ export class Client {
       const f = this.markFeed(b);
       f.why = a;
       if (a.startsWith(CLOSED)) return;
-      if (MARK_NEVER.test(a) && this.witnessed(mark.id) > 0) this.#neverAgain(f, mark, a);
+      if (MARK_NEVER.test(a) && (this.witnessed(mark.id) > 0 || this.#onlyFirst(mark))) this.#neverAgain(f, mark, a);
       else if (MARK_OFF_CHAIN.test(a) && this.witnessed(mark.id) > 0) { f.at = undefined; f.strikes++; this.#feedMarks(b, mark); }
     });
   }
@@ -2051,7 +2061,7 @@ export class Client {
     if (live) { this.#headTo(built.id); this.pendingLink = null; }
     else if (this.witnessed(built.id) > 0) this.pendingLink = { id: built.id, bytes: built.bytes, tick, final };
     else if (onItsWay.length) this.pendingLink = { id: built.id, bytes: built.bytes, tick, final, onItsWay };
-    else if (this.#mayBeHeld(kept)) this.pendingLink = { id: built.id, bytes: built.bytes, tick, final, unheard: true };
+    else if (this.#mayBeHeld(kept)) this.pendingLink = { id: built.id, bytes: built.bytes, tick, final, unheard: true, first: this.#onlyFirst(kept) };
     // THE FINAL MARK IS RE-OFFERED UNTIL EVERY SIGNER NODE HAS RECEIPTED IT - five of seven ends the ask, not the
     // catch-up of a signer node still behind on its inputs - or the page leaves, or the settlement is combined.
     // NOR IS IT LOST WHEN NOBODY WAS ASKED (kanban #6074): the home seat has the last ticks first, the others' answers are on their way, so it alone is asked - and one
@@ -3334,7 +3344,7 @@ export class Client {
           let c = null; try { const { body, signature } = splitSigned(bytes); c = decodeCheckpoint(body); if (!entry || !(await this.verifySession(signature, checkpointId(c), entry.sessionPubkey))) c = null; } catch { c = null; }   // damaged, or not this player's
           if (c && toHex(c.roundId) === toHex(roundId) && toHex(c.entryId) === toHex(entryId) && !ticks.has(toHex(checkpointId(c))) && [...ticks.values()].every((t) => t === null || t < c.tick)) {
             const own = this.#keepMark(bytes);
-            for (const base of [this.base, ...(this.peers || [])]) own.unheard.add(base);
+            for (const base of [this.base, ...(this.peers || [])]) own.unheard.add(base); own.left = true;
             this.pendingLink = { id: own.id, bytes, tick: own.tick, final: false, unheard: true };
             adopted = c.previousHash;
           }
@@ -4086,10 +4096,10 @@ export class Client {
         // head, and every later mark named that old parent - refused at every seat "does not follow the chain head", and
         // the rest of the run (63 s in the control) was never carried. So the head is read back from the nodes, as after a
         // drop: the newest mark five committee keys receipted (`carriedHead`) - the next mark chains onto it.
-        if (!r.live && !this.pendingLink && r.refused && r.refused.length && !final) {
+        if (!r.live && (!this.pendingLink || this.pendingLink.first) && r.refused && r.refused.length && !final) {
           try {
             const { adopted } = await this.carriedHead(where);
-            if (adopted && toHex(adopted) !== toHex(this.head)) { this.head = adopted; this.marksHeadRecovered++; r.headRecovered = toHex(adopted); }
+            if (adopted && toHex(adopted) !== toHex(this.head)) { if (this.pendingLink && this.pendingLink.first && this.live(adopted)) this.pendingLink = null; this.head = adopted; this.marksHeadRecovered++; r.headRecovered = toHex(adopted); }
           } catch (e) { r.headRecoverFailed = e.message; }
         }
         return r;
