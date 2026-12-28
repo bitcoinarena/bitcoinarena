@@ -60,8 +60,8 @@ test('#5374 submitPick tells how many seats hold the stake lock (onHeld): entrie
 });
 
 test('#5374 the page answers the hosted client by askedEntryVerdict after submitPick, not on the seats\' first word; a full round is said in plain words', () => {
-  const at = PAGE.indexOf('const askedStake = window.ARENA_STAKE_ASKED');
-  const branch = PAGE.slice(at, PAGE.indexOf('const hiding = hiddenFor(', at));
+  const at = PAGE.indexOf("      if (joinAs.way === 'asked') {");
+  const branch = PAGE.slice(at, PAGE.indexOf("      if (joinAs.way === 'move') {", at));
   assert.ok(at > 0 && branch.length > 0);
   assert.doesNotMatch(branch, /status === 200/, 'a 200 still counts as entered');
   assert.doesNotMatch(branch, /onEntries: \(x\) => res\(x\)/, 'still answered on the seats\' first word');

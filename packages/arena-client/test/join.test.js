@@ -301,12 +301,12 @@ test('the page joins a named round and still invents none', () => {
   const parts = readdirSync(games).flatMap((g) => { try { return readdirSync(new URL(`${g}/page/`, games)).filter((n) => /-page\.js$/.test(n)).map((n) => new URL(`${g}/page/${n}`, games)); } catch { return []; } });
   const page = [new URL('../../../src/arena-ui/index.html', import.meta.url), ...parts].map((u) => readFileSync(u.pathname, 'utf8')).join('\n');
 
-  for (const call of ['joinFromQuery', 'entryFor', 'tabSeed', 'playerFor'])
+  for (const call of ['joinFromQuery', 'buildChosenEntry', 'fillEntry', 'tabSeed', 'playerFor'])
     assert.ok(new RegExp('ARENACLIENT\\.' + call + '\\s*\\(').test(page),
       'the page never calls ' + call + ', so the round in the URL reaches nothing');
 
   for (const global of ['ARENA_ROUND', 'ARENA_CHAIN', 'ARENA_ADVERT', 'ARENA_ENTRY'])
-    assert.ok(new RegExp('window\\.' + global + '\\s*=\\s*(named|ARENACLIENT)').test(page),
+    assert.ok(new RegExp('window\\.' + global + '\\s*=\\s*(named|ARENACLIENT|keptEntry \\|\\| newEntry)').test(page),
       global + ' is not filled from what the URL named');
 
   // AND IT WRITES NO CONTRACT. A page that carried its own fields could name

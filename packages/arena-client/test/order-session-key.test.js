@@ -29,7 +29,7 @@ test('one key per seed, round and order, the same in every tab; its signature ve
   const msg = new TextEncoder().encode('cancelId');
   assert.equal(ed25519.verify(new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, key, msg)), msg, a.pub), true);
   // the join takes it for an order; cancel and sell make it again from the tab's seed when the order kept none
-  assert.match(PAGE, /const k = await window\.ARENA_ORDER_SESSION_KEY\(seed, named\.roundIdHex, Number\(chosen\.orderIndex\) \|\| 0\);/);
+  assert.match(PAGE, /orderKey: \(\) => window\.ARENA_ORDER_SESSION_KEY\(seed, named\.roundIdHex, Number\(press\.chosen\.orderIndex\) \|\| 0\)/);
   assert.match(PAGE, /if \(x\.order\.sessionKeyPkcs8\) return x\.order\.sessionKeyPkcs8;[\s\S]{0,400}ARENA_ORDER_SESSION_KEY\(seed, x\.roundIdHex, Number\(x\.order\.index\) \|\| 0\)/);
   assert.doesNotMatch(PAGE, /can be cancelled only in the tab that placed it|can be sold only in the tab that bought them/);
 });

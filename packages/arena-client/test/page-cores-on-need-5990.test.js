@@ -57,16 +57,13 @@ test('Unity\'s start - practice and the menu\'s world - waits for the default co
   assert.deepEqual(none, [], 'no core, no start');
 });
 
-test('a join of an in-page run, and a run kept over a reload, fetch the round\'s core by its hash before taking it', async () => {
+// (that a join, and a run kept over a reload, load the core before they take it: entry-before-lock-7803.test.js runs the join)
+test('a round\'s core is fetched by its hash, and only then can be taken', async () => {
   const p = page(), old = '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e';
   assert.equal(p.window.ARENA_USE_CORE(old).ok, false, 'not there before it is asked');
   assert.equal((await p.window.ARENA_LOAD_CORE(old)).ok, true);
   assert.deepEqual(p.asked, ['legacy/blwp-core-2069b4c2.js']);
   assert.equal(p.window.ARENA_USE_CORE(old).ok, true);
-  // the join: the load stands right before the core is taken, under the same conditions; a kept run (ARENA_RESUME) is set further down the same join
-  const load = HTML.indexOf('await window.ARENA_LOAD_CORE(ARENACLIENT.roundCoreHex(named.round));\n        const core = window.ARENA_USE_CORE');
-  assert.ok(load > 0);
-  assert.ok(HTML.indexOf('window.ARENA_RESUME = { roundIdHex: named.roundIdHex', load) > load);
 });
 
 test('a replay opens the node\'s own replay page: no core of this page', () => {

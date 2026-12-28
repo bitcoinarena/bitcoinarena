@@ -48,7 +48,7 @@ test('a join that is no longer the page\'s join, or cancelled by time, does not 
 test('the hold\'s release asks ARENA_JOIN_GOES_ON before it sets "joined"; the join\'s answer drops a cancelled join', () => {
   const release = PAGE.slice(PAGE.indexOf('                const release = () => {'), PAGE.indexOf('                release();'));
   assert.match(release, /if \(!window\.ARENA_JOIN_GOES_ON\(join\)\) return;/, 'release() does not ask ARENA_JOIN_GOES_ON');
-  const answer = PAGE.slice(PAGE.indexOf('          joinTheRoundIfOneWasNamed()\n            .then(() => {'), PAGE.indexOf('              // A LATE ENTRY IS HELD TO ITS JOIN TICK'));
+  const answer = PAGE.slice(PAGE.indexOf('          joinTheRoundIfOneWasNamed()\n            .then((done) => {'), PAGE.indexOf('              // A LATE ENTRY IS HELD TO ITS JOIN TICK'));
   assert.match(answer, /if \(join\.cancelled\) \{[^]*: dropped'\);\s*return;/, 'the join\'s answer does not drop a cancelled join');
 });
 
