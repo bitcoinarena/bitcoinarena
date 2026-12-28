@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { lockRound, lockAndPlay, proposalsFor } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { holdClock, releaseClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { testAttestedGame } from './plugins/sign.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
@@ -39,6 +39,7 @@ test('#3384 honest void: k\'s set never reached anyone, the threshold of seats t
   try {
     // kanban #4123 (ruling #4356 1): a seat that holds a set's record signs it unless it cannot - here the set names an order whose locks
     // only its leader verified (X), so the six others cannot sign it and decline the leader's void ask
+    holdClock();   // k's cutoff does not come while the orders are handed out, however slow the machine (kanban #7750)
     const k = Math.floor(testNow() / B) + 12;
     const L = w.nodes.find((d) => d.orderBook.leads(w.rid, k));
     const others = w.nodes.filter((d) => d !== L);
@@ -46,6 +47,7 @@ test('#3384 honest void: k\'s set never reached anyone, the threshold of seats t
     const S = await lockAndPlay(w, player(4), { noMarks: true, pick: NO, order: { price: 35000n } });
     const X = await lockAndPlay(w, player(5), { noMarks: true, pick: NO, order: { price: 30000n }, only: [w.nodes.indexOf(L)] });
     assert.ok(testNow() < (k + 1) * B, 'the orders came after k\'s cutoff');
+    releaseClock();
     await untilCutoff(k + 1);
     const ids = [toHex(R.eid), toHex(S.eid), toHex(X.eid)].sort();
     const id = bookBatchId({ roundId: w.rid, k: BigInt(k), orderIds: ids });
@@ -70,6 +72,7 @@ test('#3384 a signer\'s decline is equivocation: refused, kept as evidence (sign
   const rid = toHex(w.rid);
   try {
     // kanban #4123 (ruling #4356 1): the set names an order X whose locks only its leader and F verified - the others cannot sign it and decline
+    holdClock();   // k's cutoff does not come while the orders are handed out, however slow the machine (kanban #7750)
     const k = Math.floor(testNow() / B) + 12;
     const L = w.nodes.find((d) => d.orderBook.leads(w.rid, k));
     const others = w.nodes.filter((d) => d !== L);
@@ -78,6 +81,7 @@ test('#3384 a signer\'s decline is equivocation: refused, kept as evidence (sign
     const S = await lockAndPlay(w, player(3), { noMarks: true, pick: NO, order: { price: 35000n } });
     const X = await lockAndPlay(w, player(6), { noMarks: true, pick: NO, order: { price: 30000n }, only: [w.nodes.indexOf(L), w.nodes.indexOf(F)] });
     assert.ok(testNow() < (k + 1) * B, 'the orders came after k\'s cutoff');
+    releaseClock();
     await untilCutoff(k);
     const ids = [toHex(R.eid), toHex(S.eid), toHex(X.eid)].sort();
     const id = bookBatchId({ roundId: w.rid, k: BigInt(k), orderIds: ids });

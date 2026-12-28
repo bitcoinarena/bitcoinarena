@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { clientHtml, clientHash, buildOf, treeAssets, buildPackage, registrationOf, CORE_HASH } from '../../../tools/hosted-nextblock/client.mjs';
+import { clientHtml, clientHash, buildOf, treeAssets, buildPackage, registrationOf, CORE_HASH, PARTS } from '../../../tools/hosted-nextblock/client.mjs';
 import { bodyOf } from '../../../tools/manifest-v40.mjs';
 import { playCsp, inlineHashes } from '../src/hosted-client.js';
 import { assetRefsOf } from '../src/plugin-check.js';
@@ -35,24 +35,24 @@ test('#3980 the hosted client names every file it loads by hash, with its integr
   assert.deepEqual(html, again, 'the same tree and pin give the same bytes');
   assert.equal(clientHash(), sha(html));
   const b = buildOf(), t = treeAssets();
-  const want = new Set([t.client.hash, t.curve.hash, t.core.hash, t.prices.hash, t.shell.hash, b.loader.hash, b.framework.hash, b.code.hash, b.data.hash, b.dataAstc.hash,
+  const want = new Set([t.client.hash, t.curve.hash, t.core.hash, t.prices.hash, t.shell.hash, b.loader.hash, b.framework.hash, ...Object.values(PARTS[b.code.hash].parts).map((x) => x.hash),
     ...b.streamed.map((f) => f.hash)]);
-  assert.deepEqual(assetRefsOf(html), want, 'the references (#3975 ruling: "/asset/" and 64 hex) are exactly the build\'s files and the tree\'s five (prices.js since #4009)');
+  assert.deepEqual(assetRefsOf(html), want, 'the references (#3975 ruling: "/asset/" and 64 hex) are exactly the build\'s files, code and data in their parts (#7566), and the tree\'s five (prices.js since #4009)');
   const s = html.toString('utf8');
   // every script tag that loads a file carries the sha256 its name is (subresource integrity: a hoster that serves other bytes runs nothing)
   const tags = [...s.matchAll(/<script src="\/asset\/([0-9a-f]{64})" integrity="sha256-([A-Za-z0-9+/=]+)"><\/script>/g)];
   assert.equal(tags.length, 6);
   for (const [, hex, b64] of tags) assert.equal(Buffer.from(b64, 'base64').toString('hex'), hex);
   assert.deepEqual(tags.map((x) => x[1]), [t.curve.hash, t.client.hash, t.core.hash, t.prices.hash, b.loader.hash, t.shell.hash], 'curve, bundle, core, the committee\'s price, loader, then the shell');
-  // no inline code: the one script without src is the JSON block of the build's paths (not run), so the play policy names one hash
-  assert.equal(inlineHashes(html, 'script').length, 1);
+  // two scripts without src: the JSON block of the build's paths (not run), and the last line that tells the lobby framing the page whether all came (#7561); the play policy names their hashes
+  assert.equal(inlineHashes(html, 'script').length, 2);
   assert.match(s, /<script id="nb-files" type="application\/json">\{/);
   const csp = playCsp({ origin: 'http://127.0.0.1:9', client: html, peers: ['ws://127.0.0.1:10'] });
   assert.doesNotMatch(csp, /'unsafe-inline'|'unsafe-eval'|'unsafe-hashes'|'self'|script-src[^;]*blob:/);
-  assert.match(csp, /^default-src 'none'; script-src http:\/\/127\.0\.0\.1:9\/asset\/ 'sha256-[A-Za-z0-9+/]{43}=' 'wasm-unsafe-eval'; style-src http:\/\/127\.0\.0\.1:9\/asset\/ 'sha256-/);
+  assert.match(csp, /^default-src 'none'; script-src http:\/\/127\.0\.0\.1:9\/asset\/ 'sha256-[A-Za-z0-9+/]{43}=' 'sha256-[A-Za-z0-9+/]{43}=' 'wasm-unsafe-eval'; style-src http:\/\/127\.0\.0\.1:9\/asset\/ 'sha256-/);
   const files = JSON.parse(/<script id="nb-files" type="application\/json">([^<]*)<\/script>/.exec(s)[1]);
   assert.equal(files.core, CORE_HASH);
-  assert.equal(files.build.framework, `/asset/${b.framework.hash}`, 'the framework unpacked: it runs from a script tag, never a blob');
+  assert.equal(files.framework, `/asset/${b.framework.hash}`, 'the framework unpacked: it runs from a script tag, never a blob');
   assert.equal(files.paths['StreamingAssets/aa/settings.json'], `/asset/${JSON.parse(readFileSync(join(ROOT, 'src/arena-ui/apps/nextblock.webgl-pin.json'), 'utf8')).files['StreamingAssets/aa/settings.json'].sha256}`);
 });
 

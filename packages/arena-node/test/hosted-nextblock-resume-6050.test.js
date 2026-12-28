@@ -72,8 +72,8 @@ async function load({ rank, gone = [], hash, tab, page = browser().page(), ticks
   const W = { ARENACLIENT: C, ARENA_CURVE: { verify: () => true }, location, history, sessionStorage: tab, addEventListener() {}, innerWidth: 1, innerHeight: 1, fetch: fetchFake, WebSocket: WS, crypto: webcrypto, ...(prices ? { ARENA_PRICES: prices } : {}) };
   const every = (f, ms) => { const t = setInterval(f, ms); t.unref(); timers.add(t); return t; };
   runInNewContext(SHELL, { window: W, globalThis: W, document: { getElementById: el, createElement: () => ({ getContext: () => null }), referrer: '' }, location, history, sessionStorage: tab, navigator: page ? { locks: page.locks } : {},
-    XMLHttpRequest: XHR, HTMLScriptElement: Script, ProgressEvent: class {}, Response, URL: Url, AbortSignal, AbortController, crypto: webcrypto, atob, btoa, Uint8Array, TextEncoder, console: { log() {}, error() {}, warn() {} },
-    createUnityInstance: () => new Promise(() => {}), setInterval: every, clearInterval, setTimeout, clearTimeout });
+    XMLHttpRequest: XHR, HTMLScriptElement: Script, ProgressEvent: class {}, Response, URL: Url, AbortSignal, AbortController, crypto: webcrypto, atob, btoa, Uint8Array, TextEncoder, TextDecoder, console: { log() {}, error() {}, warn() {} },
+    createUnityInstance: () => new Promise(() => {}), performance, setInterval: every, clearInterval, setTimeout, clearTimeout });
   for (const until = Date.now() + waitMs; Date.now() < until && !['handed', 'stopped'].includes(W.NB_HOSTED.state.step);) await new Promise((r) => setTimeout(r, 10));
   for (const t of timers) clearInterval(t);
   return { W, step: W.NB_HOSTED.state, asked, hash: location.hash, page };
@@ -92,7 +92,7 @@ test('#6050 (TLC C2): the hoster of rank 1 is gone mid-run, the tab is at rank 2
   assert.ok(got.W.ARENA_RESUME, 'the shell read one dead seat\'s silence as "no run yet": ARENA_RESUME is not set, so the bridge starts this entry\'s run again from its join tick');
   assert.equal(got.step.ticks, TICKS_HELD + 6, 'the furthest run any seat holds');
   assert.equal(got.W.ARENA_NODES[0], seat(5), 'the seat that holds the most is read first'); assert.equal(got.W.ARENA_NODES[6], seat(1), 'the seat that is gone last');
-  assert.equal(got.W.ARENA_CHAIN.bonds.length, 3); assert.ok(!got.W.ARENA_CHAIN.bonds.some((b) => b.tag.startsWith(seat(1))), 'the seat that is gone is not the session\'s home seat');
+  assert.equal(got.W.ARENA_CHAIN.bonds.length, 5, 'five seats to go on with when some are gone (kanban #6074)'); assert.ok(!got.W.ARENA_CHAIN.bonds.some((b) => b.tag.startsWith(seat(1))), 'the seat that is gone is not the session\'s home seat');
 });
 
 test('#6050: too few seats answer - nothing begins; once enough do, the run they hold is resumed', async () => {

@@ -17,7 +17,8 @@
  * failing, or the row is older than REFRESH_DAYS. A product that fails gets its failing row (result "problems") at once, so the page
  * never says "works" for a product whose check fails (owner 11-18, kanban #2971: the page follows the checks by itself); the failure
  * is also reported (report.json, report.md in --out) for triage (a bug on our side: our ticket; in the product: the team is told
- * before anything goes on its GitHub). .github/workflows/compatibility.yml commits results.json to main and opens the issues.
+ * before anything goes on its GitHub). .github/workflows/compatibility.yml puts results.json on the branch
+ * compatibility-results, starts the next run from that file and opens the issues.
  * No secret is ever printed or written.
  */
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';

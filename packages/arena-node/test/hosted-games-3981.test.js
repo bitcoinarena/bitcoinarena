@@ -46,20 +46,25 @@ for (const game of Object.keys(GAMES)) {
     // kanban #5122: Rock Paper Scissors loads three.js and its 3D table (v14's stage) between the hosted part and its game script
     // kanban #5126: Up or Down v30 loads 1.9's React view (v26, frozen) and its market screen between the hosted part and its game script
     assert.deepEqual(s.map((x) => x.key), game === 'rock-paper-scissors' ? ['curve', 'client', 'hosted', 'three', 'stage', 'game']
-      : game === 'btc-updown-15m' ? ['curve', 'client', 'hosted', 'view', 'market', 'game'] : ['curve', 'client', 'hosted', 'game']);
+      : game === 'btc-updown-15m' ? ['curve', 'client', 'hosted', 'view', 'market', 'game'] : ['guard', 'curve', 'client', 'hosted', 'game']);
+    // kanban #6084: Orange Pill Run's guard stands in the HTML itself (it moves the tab on when its node dies while the scripts load), allowed by its hash
+    const loaded = s.filter((x) => !x.inline), inline = s.length - loaded.length;
+    assert.equal(inline, game === 'orange-pill-run' ? 1 : 0);
     // FROZEN (ruling 12099 (4)): the client library and the curve are the game's own copies, held to their pinned hashes - not the page's bundle
     // each game's own frozen libraries (GAMES[game].libs): Up or Down's newer one since #4414 (812f62f50, ruling 12921 point 3), LIBS for the others
     for (const [key, path, pinned] of (GAMES[game].libs || LIBS).filter((l) => l[2])) {
       assert.match(path, /^tools\/hosted-games\/lib\//, `${key} is a copy of the game's own`);
       assert.equal(s.find((x) => x.key === key).hash, pinned);
     }
-    assert.deepEqual(assetRefsOf(html), new Set(s.map((x) => x.hash)), 'it references exactly its scripts');
+    assert.deepEqual(assetRefsOf(html), new Set(loaded.map((x) => x.hash)), 'it references exactly its scripts');
     const t = html.toString('utf8');
     const tags = [...t.matchAll(/<script src="\/asset\/([0-9a-f]{64})" integrity="sha256-([A-Za-z0-9+/=]+)"><\/script>/g)];
-    assert.deepEqual(tags.map((x) => x[1]), s.map((x) => x.hash), 'curve, library, the hosted part, then the game');
+    assert.deepEqual(tags.map((x) => x[1]), loaded.map((x) => x.hash), 'curve, library, the hosted part, then the game');
     for (const [, hex, b64] of tags) assert.equal(Buffer.from(b64, 'base64').toString('hex'), hex);
-    // no inline code at all; its look one inline style, allowed by its hash
-    assert.equal(inlineHashes(html, 'script').length, 0);
+    // no other inline code but Up or Down's and Rock Paper Scissors' loading bar (kanban #6259), Up or Down's last line for the lobby (kanban #6074) and Orange
+    // Pill Run's guard, allowed by their hashes; its look one inline style, allowed by its hash. Rock Paper Scissors' data block (#6934) is no code, and is hashed like any
+    // element of that name
+    assert.equal(inlineHashes(html, 'script').length, game === 'orange-pill-run' ? inline : 2);
     // kanban #5126: Up or Down v30 carries the exchange's look as its own second inline style (#xv-style), so the library injects none
     assert.equal(inlineHashes(html, 'style').length, game === 'btc-updown-15m' ? 2 : 1);
     const csp = playCsp({ origin: 'http://127.0.0.1:9', client: html, peers: ['ws://127.0.0.1:10'] });

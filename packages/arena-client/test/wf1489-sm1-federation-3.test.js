@@ -32,7 +32,7 @@ import { ArenaText, ArenaBits } from './arena-text.js';
 const PAGE = new URL('../../../src/arena-ui/index.html', import.meta.url);
 const HTML = readFileSync(PAGE, 'utf8');
 const slice = (from, to) => { const a = HTML.indexOf(from); assert.ok(a > 0, from.slice(0, 40)); return HTML.slice(a, HTML.indexOf(to, a) + to.length); };
-const OPEN = slice('    function openMoney(which, say = ', '\n      })();\n    }\n');
+const OPEN = slice('    function openMoney(which, say = ', '\n      });\n    }\n');
 function openMoneyWith(lobbyStatus, withdrawFrom) {
   const els = {}; const el = (id) => (els[id] = els[id] || { id, textContent: '', style: {} });
   for (const id of ['arena-fed-note', 'arena-money-why', 'arena-settings']) el(id);

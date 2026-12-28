@@ -1,0 +1,11 @@
+{
+  "arena-client/src/games.js": ["fetchGames"],
+  "arena-client/src/handoff.js": ["CONFIRM_ANSWER", "CONFIRM_PRICE_SCALE", "CONFIRM_READY", "CONFIRM_REQUEST", "confirmUrl", "handoffCheck", "handoffDecode", "handoffReturnUrl", "handoffSignedResult"],
+  "arena-client/src/head-to-head.js": ["moveCommitment", "revealSignerOfPkcs8", "revealsOfRound", "revealWhenCertified"],
+  "arena-client/src/join.js": ["joinFromQuery"],
+  "arena-client/src/kept-move.js": ["keptMoveFind", "keptMoveOver", "keptMoveReveal", "keptMoveSeatsPast"],
+  "arena-protocol/src/bytes.js": ["fromHex", "toHex"],
+  "arena-protocol/src/contracts.js": ["roundId"],
+  "arena-protocol/src/donation-keys.js": [],
+  "arena-protocol/src/identity-proof.js": ["verifyIdentityAt"]
+}
