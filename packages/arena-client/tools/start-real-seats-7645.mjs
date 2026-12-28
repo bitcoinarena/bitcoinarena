@@ -2,9 +2,9 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #7645: the start of a run with seven real seats and the real client in real time, through the close: seats that stand still around the start, a player who begins late, his line cut, one lying seat. What does each
 // seat sign? The door sweep passes over a round without a stake, so its look is made here as server.js doorSweep makes it: every 5 s from the door's time on (20 s after the start; from kanban #7651 on 5 s after round.js lastFirstMarkMs), the same seat again after 15 s, unless it holds a result or a
-// first mark. NB_CLIENT: another client; NB_CASE: only the cases whose name has these words; NB_TABLE: they are printed and nothing is asked of them.
+// first mark. A probe run by hand, never by CI: node --test tools/start-real-seats-7645.mjs with NB_REAL=1 or NB_CASE. NB_CLIENT: another client; NB_CASE: only the cases whose name has these words; NB_TABLE: they are printed and nothing is asked of them.
 import { test } from 'node:test'; import { readFileSync } from 'node:fs'; import assert from 'node:assert/strict'; import { WebSocket } from 'ws';
-import { rig, START, cut, wait } from './marks-rig-6074.js';
+import { rig, START, cut, wait } from '../test/marks-rig-6074.js';
 import { CORE } from '../../arena-node/test/cores/counter-core.js'; import { assumeAssigned } from '../../arena-node/test/assignment.js';
 import { seedWordForEntry } from '../../arena-protocol/src/seed.js'; import { toHex } from '../../arena-protocol/src/hash.js';
 import * as roundJs from '../../arena-node/src/round.js';
