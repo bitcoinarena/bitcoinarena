@@ -246,7 +246,7 @@ function worldFor(base, lastTick, roundRandomness) {
   }
   throw new Error(`no world in 600 where the drive is DELIVERED by tick ${lastTick}`);
 }
-const tabView = (b) => b.evaluate(`JSON.stringify({ lockJoin: !!window.ARENA_LOCK_JOIN, stakeLock: !!window.ARENA_STAKE_LOCK,
+const tabView = (b) => b.evaluate(`JSON.stringify({ stakeLock: !!window.ARENA_STAKE_LOCK,
   refused: window.ARENA_JOIN_REFUSED || null, join: window.ARENA_JOIN || null,
   // WHAT THE PAGE LOOKED AT (W4 / 6d): its lookOwed - nothing spent until the player's Withdraw.
   owed: window.ARENA_OWED || null,

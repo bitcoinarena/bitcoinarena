@@ -6576,6 +6576,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       let stake = null;
       let claimKey = null;
       let stakeLock = null;
+      // THE HANDOUT, THIS JOIN'S OWN: its answer, and in `handedOut.posted` the posts that counted (kanban #7591), as each seat still answering gets the entry after its handout
+      const handedOut = {};
+      let putP = Promise.resolve({ ok: true });
       // THE DEPOSIT FIRST, BESIDE THE REST (2026-09-30 15:23, INSTANT-1527 item 1: "PLAY to the deposit invoice is a
       // Lightning payment, not a 7 minute join. The slow steps ... do not sit in front of the user"). The deposit goes into
       // the PLAYER WALLET - one per seed and federation (§24A.1) - not into this round, so its invoice needs only the lock
@@ -6974,8 +6977,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // EVERY LOCK WAITS FOR THE HANDOUT, A MARKET ORDER'S TOO (kanban #6891; before, for speed, #601): its lock went out beside the handout, so with three of a
         // round's seven seats gone the stake was locked, every entry refused after it, and the sats came back only as an unused lock does. An order counts on
         // the round's threshold of seats like every other stake: fewer take the handout, and nothing is locked
-        const handedOut = {};
-        const putP = reuse ? Promise.resolve({ ok: true, accepted: signerNodes.signerNodes.length, refused: [] })
+        putP = reuse ? Promise.resolve({ ok: true, accepted: signerNodes.signerNodes.length, refused: [] })
           : joinStep('postHandout', async () => {
               const post = () => ARENACLIENT.postHandout(stake, named.nodes, { needed: ARENACLIENT.sharesNeededFor(named.round), out: handedOut, bound: ARENACLIENT.bindsIdentity(named.round.protocolVersion) /* kanban #3800 */ });
               const first = await post();
@@ -6985,10 +6987,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               return post();
             })
             .catch((e) => ({ ok: false, accepted: 0, refused: [], why: 'the handout: ' + (e && e.message ? e.message : e) }));
-        window.ARENA_HANDED_OUT = handedOut.posted || null;   // the seats still answering: each gets its entry after its handout
-        window.ARENA_HANDOUT_DONE = putP;
         const put = await putP;
-        if (handedOut.posted) window.ARENA_HANDED_OUT = handedOut.posted;   // kanban #7591: the posts of the handout that counted
         if (!put.ok) {
           window.ARENA_JOIN_REFUSED_SAID = (put.refused || []).join('; ');   // kanban #5858: each seat's reason ("already seats ... 2 players") for the confirmation
           window.ARENA_JOIN_REFUSED = ARENACLIENT.handoutRefusalWords(put, { entryCloseMs: Number(named.round.entryCloseMs) });   // kanban #6891: in a player's words; the seats' own in the console
@@ -7013,7 +7012,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const whose = { roundId: ARENACLIENT.fromHex(named.roundIdHex), playerPubkey: player.pubkey };
           // WHAT THE PAYOUT IS COLLECTED WITH after the window (6d): the same seed,
           // round and federation the lock was made with.
-          window.ARENA_LOCK_JOIN = { invite: named.federation, roundIdHex: named.roundIdHex, seed, nodes: named.nodes, order: player.order || 0, framed: !!player.framed };
+          const lockJoin = { invite: named.federation, roundIdHex: named.roundIdHex, seed, nodes: named.nodes, order: player.order || 0, framed: !!player.framed };
           const committedTo = (eid) => {
             // THE PENDING LINE ASKS ABOUT THIS ENTRY from now on (WINDOW-10-SPEC, §24)
             // ONE NOTE PER ENTRY, AND THIS TAB READS ITS OWN (ORDER-2116, measured 2026-10-02 01:56Z): keyed by round alone,
@@ -7199,7 +7198,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // onto the round link or anywhere - collects from this, not from the join.
           // A RECORD THE BROWSER REFUSED IS SAID (kanban #2106): the 24 h scan brings it back (it now looks per order), and the log says why it must
           // AND TO THE PLAYER (kanban #4198, ruling #4444 item 5): a write still refused after the storage-full tidy is said plainly, not only logged
-          if (ARENACLIENT.saveCollect(vault(), Object.assign({}, window.ARENA_LOCK_JOIN, { round: named.round, stakeLock })) === false) {
+          if (ARENACLIENT.saveCollect(vault(), Object.assign({}, lockJoin, { round: named.round, stakeLock })) === false) {
             console.error('[arena] the collect record of this order was not kept (the browser refused it) - the 24 h scan looks for it at the next load');
             if (window.ARENA_SHOW_NOTICE) window.ARENA_SHOW_NOTICE('Browser storage full', 'Your browser\'s storage is full - your payout for this round will need a manual collect (Rescan in the wallet, after the round).');
           }
@@ -7484,7 +7483,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           placing.placedSeats = ARENACLIENT.orderPlacedSeats(known * 2 > S.n ? S.n : named.nodes.length); if (known * 2 > S.n) placing.seatKey = S.of;
           const m = (window.ARENA_ORDER_MADE || {})[named.roundIdHex + ':' + (Number(chosen.orderIndex) || 0)]; if (m) m.need = placing.placedSeats;
         }
-        try { sent = await ARENACLIENT.submitPick({ entry, stakeLock, nodes: named.nodes, handedOut: window.ARENA_HANDED_OUT, proof, ...placing, onHolding: (n) => { const m = chosen.limitPrice && window.ARENA_ORDER_MADE && window.ARENA_ORDER_MADE[named.roundIdHex + ':' + (Number(chosen.orderIndex) || 0)]; if (m) m.holding = n; }, onSubmitted: (x) => {
+        try { sent = await ARENACLIENT.submitPick({ entry, stakeLock, nodes: named.nodes, handedOut: handedOut.posted || null, proof, ...placing, onHolding: (n) => { const m = chosen.limitPrice && window.ARENA_ORDER_MADE && window.ARENA_ORDER_MADE[named.roundIdHex + ':' + (Number(chosen.orderIndex) || 0)]; if (m) m.holding = n; }, onSubmitted: (x) => {
           early = x.entryId;
           // AN ORDER STILL PLACING AFTER 10 s KEEPS ITS LOG TOO (playtest 2026-10-24 21:26Z: "It's stuck at placing" - 0f975760's entry at six
           // seats, no lock at any, and no log kept: only a placed order kept one): the slow tx row and its Copy log, without waiting for the end
@@ -7500,7 +7499,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         console.log('[arena] pick ' + chosen.pick + ' in ' + named.roundIdHex.slice(0, 16) + ': ' + JSON.stringify(sent.entries.map((x) => x.status))
           + (sent.ok ? ' - placed in ' + Math.round(performance.now() - t0) + ' ms' : ''));
         // THE HANDOUT'S WORD, NOW (a market order sent beside it): fewer seats than needed hold the stake - the order is refused
-        { const put = await (window.ARENA_HANDOUT_DONE || Promise.resolve({ ok: true }));
+        { const put = await putP;
           if (!put.ok && sent.ok) { sent.ok = false; sent.why = 'not accepted: ' + put.why; sent.entries = sent.entries.map((x) => ({ ...x, status: x.status === 201 ? 0 : x.status })); } }
         if (stakeLock && window.ARENA_LOCK_ENTRY) window.ARENA_LOCK_ENTRY(named.roundIdHex, sent.ok ? 'in' : !ARENACLIENT.keptStakeMaybe || ARENACLIENT.keptStakeMaybe({ entries: sent.entries || [], lockSaid: (sent.lock && sent.lock.said) || [] }) ? 'maybe' : 'no',
           { order: player.order || 0, closeMs: Number(named.round.entryCloseMs) });

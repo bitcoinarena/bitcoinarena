@@ -14,7 +14,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const part = (from, to) => { const a = PAGE.indexOf(from), b = PAGE.indexOf(to, a); assert.ok(a > 0 && b > a, `index.html has no "${from.trim()}"`); return PAGE.slice(a, b); };
-const HANDOUT = part('        const handedOut = {};\n', '        // AND A ROUND WHOSE STAKE GOES INTO A FEDERATION LOCK GETS ITS LOCK');
+const HANDOUT = part('        putP = reuse ? ', '        // AND A ROUND WHOSE STAKE GOES INTO A FEDERATION LOCK GETS ITS LOCK');
 const GIVEN_UP = part('      const givenUp = ', '\n'), REPLACED = part("if (givenUp()) throw new Error('this join was replaced", '\n');
 const GOING = part('          const going = window.ARENA_JOIN;\n          if (going && going.state', "          // A MARKET'S ROW: joined by its pick sheet");
 const Async = Object.getPrototypeOf(async () => {}).constructor;
@@ -40,7 +40,7 @@ function order(fetcher, { join = { state: 'joining', round: R }, w = { ARENA_JOI
   const C = { handoutRefusalWords, sharesNeededFor: () => 5, bindsIdentity: () => true,
     postHandout: (s, n, o) => postHandout(s, n, { ...o, fetcher, waitMs, keys: keys.slice(0, 7), verify: (sig, m, k) => schnorr.verify(sig, m, k) }) };
   const locks = w.locks = w.locks || [], t0 = Date.now();
-  const run = new Async('window', 'ARENACLIENT', 'named', 'stake', 'reuse', 'signerNodes', 'press', 'joinStep', 'thisJoin', 'console', 'lock', 'moreSeatsBeforeStake', `${GIVEN_UP}\n${HANDOUT}\n${REPLACED}\nlock();`);
+  const run = new Async('window', 'ARENACLIENT', 'named', 'stake', 'reuse', 'signerNodes', 'press', 'joinStep', 'thisJoin', 'console', 'lock', 'moreSeatsBeforeStake', `${GIVEN_UP}\nconst handedOut = {}; let putP;\n${HANDOUT}\n${REPLACED}\nlock();`);
   const done = run(w, C, { roundIdHex: R, nodes, round: { protocolVersion: 41 } }, { body: new Uint8Array([1]) }, null, { signerNodes: keys.slice(0, 7) }, { chosen: { limitPrice } },
     (name, f) => f(), join, { log() {}, error() {} }, () => locks.push({ round: R, ms: Date.now() - t0 }),
     async () => false /* kanban #7591: no further address to learn */);

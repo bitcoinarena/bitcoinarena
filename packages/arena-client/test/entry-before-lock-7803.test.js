@@ -88,7 +88,7 @@ const slice = (from, to) => { const a = TEXT.indexOf(from), b = TEXT.indexOf(to,
 const JOIN = slice('    async function joinTheRoundIfOneWasNamed() {', '      window.ARENA_CHAIN = named.chain;');
 const EXPIRY_AT = slice('    window.ARENA_ORDER_EXPIRY_AT = ', '\n    };') + '\n    };';
 const store = (o = {}) => { const m = new Map(Object.entries(o)); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
-const RID = '07'.repeat(32), beat = () => new Promise((go) => setImmediate(go));
+const POSTS = new Map([['https://seat.example', Promise.resolve()]]), RID = '07'.repeat(32), beat = () => new Promise((go) => setImmediate(go));
 const pressOf = (c) => ({ asked: c.asked ? { ...c.asked, round: RID } : null, hiding: c.hiding ? { ...c.hiding, round: RID } : null, chosen: c.chosen ? { ...c.chosen, round: RID } : null });
 
 /**
@@ -96,7 +96,7 @@ const pressOf = (c) => ({ asked: c.asked ? { ...c.asked, round: RID } : null, hi
  * `read`: the join's own joinFromQuery, else a round of its own. `slow`: ms the wallet's opening and each question to the seats take.
  */
 async function join(way, { round = null, claimKey = F.claimKey, kept = null, choice = {}, pocket = false, on = {}, read = null, session = {}, build = buildChosenEntry, pocketKept = async () => null, slow = null } = {}) {
-  const w = F.WAYS[way], moved = [], sent = [], logs = [], locked = [], steps = [], c = { ...w.choice, ...choice }, press = pressOf(c), t0 = performance.now();
+  const w = F.WAYS[way], moved = [], sent = [], handed = [], collects = [], logs = [], locked = [], steps = [], c = { ...w.choice, ...choice }, press = pressOf(c), t0 = performance.now();
   const named = { round: { ...(round || F.roundOf(w.game, { ...w.more, named: true })), entryCloseMs: BigInt(Date.now() + 600000) }, roundIdHex: RID, nodes: ['https://seat.example'], federation: 'fed1', chain: {} };
   const during = async (step) => { steps.push(step); if (on[step]) { const f = on[step]; delete on[step]; await f(window); } }, seats = (ms = slow && slow.seats) => (ms ? new Promise((go) => setTimeout(go, ms)) : beat());
   let open = null;
@@ -119,10 +119,10 @@ async function join(way, { round = null, claimKey = F.claimKey, kept = null, cho
     migratePlayerWallet: async () => { moved.push('succession'); return { moved: 0n, state: 'moved' }; }, locksForRound: async () => ({}), oneRoundNeedMsat: () => 1n, encodeRoundContract: () => new Uint8Array(1),
     playerWallet: () => open || (steps.push('open'), open = (slow ? seats(slow.open) : beat()).then(() => wallet)),   // one client per wallet, as page-lock.js keeps it
     fundPlayerWallet: async () => { await C.playerWallet(); moved.push('deposit'); }, notSpendableYet: () => false, takeSeatedList: async () => {}, roundEndMs: () => Date.now() + 60000,
-    awaitAttestedClaimKey: async () => { await seats(); return claimKey; }, stakeFor: async () => F.stake, sharesNeededFor: () => 1, postHandout: async () => { await during('handout'); await seats(); return { ok: true, accepted: 7, refused: [] }; }, bindsIdentity: () => true,
-    marketForRound: () => null, chooseDonation: () => ({ bps: 0, donationMsat: 0n }), isLateJoinRound: () => false, lockLine: () => '', saveCollect: () => true, askedEntryVerdict: () => ({ ok: true, held: 1, needed: 1 }),
+    awaitAttestedClaimKey: async () => { await seats(); return claimKey; }, stakeFor: async () => F.stake, sharesNeededFor: () => 1, postHandout: async (s, n, { out }) => { out.posted = POSTS; await during('handout'); await seats(); return { ok: true, accepted: 7, refused: [] }; }, bindsIdentity: () => true,
+    marketForRound: () => null, chooseDonation: () => ({ bps: 0, donationMsat: 0n }), isLateJoinRound: () => false, lockLine: () => '', saveCollect: (s, x) => { collects.push(x); return true; }, askedEntryVerdict: () => ({ ok: true, held: 1, needed: 1 }),
     lockStake: async (x) => { moved.push('LOCK'); locked.push(x.round); steps.push(`lock after ${Math.round(performance.now() - t0)} ms`); return { ...F.lockOf(x.round), feeGate: {} }; }, lateJoinTick: () => ({ joinTick: 40, atMs: null }), entryUnlocks: () => [], pickRecord: () => ({}), orderPlacedSeats: () => 1,
-    entryId: () => F.fill(9), submitPick: async (x) => { sent.push(x.entry); if (x.stakeLock.onHeld) { x.stakeLock.onHeld(1); x.stakeLock.onCommitted('09'.repeat(32)); } return { ok: true, entries: [{ status: 201 }], entryId: '09'.repeat(32) }; }, markLockCommitted: () => {}, seatClockAheadMs: () => 0, h2hLockRecheck: async () => null, fetchDonationSet: async () => { await during('seats'); return { ok: false, why: 'none' }; },
+    entryId: () => F.fill(9), submitPick: async (x) => { sent.push(x.entry); handed.push(x.handedOut); if (x.stakeLock.onHeld) { x.stakeLock.onHeld(1); x.stakeLock.onCommitted('09'.repeat(32)); } return { ok: true, entries: [{ status: 201 }], entryId: '09'.repeat(32) }; }, markLockCommitted: () => {}, seatClockAheadMs: () => 0, h2hLockRecheck: async () => null, fetchDonationSet: async () => { await during('seats'); return { ok: false, why: 'none' }; },
   };
   const nothing = () => null, params = {
     window, ARENACLIENT: C, console: { log: say, warn: say, error: say }, vault: store, askClock: (n) => { n.clockAsked = true; }, clockWord: () => during('last'), warmTheSession: nothing,
@@ -138,7 +138,7 @@ async function join(way, { round = null, claimKey = F.claimKey, kept = null, cho
   const run = pageFunction(PAGE, Object.keys(params), [JOIN], '\n    }\n    return joinTheRoundIfOneWasNamed();');
   let threw = null, done; try { done = await run(...Object.values(params)); } catch (e) { threw = e; }
   await beat();
-  return { moved, threw, done, logs, locked, steps, press, sent: window.ARENA_ENTRY || sent[0] || null, refused: window.ARENA_JOIN_REFUSED || null, window };
+  return { moved, handed, collects, threw, done, logs, locked, steps, press, sent: window.ARENA_ENTRY || sent[0] || null, refused: window.ARENA_JOIN_REFUSED || null, window };
 }
 
 /** The lobby's end of that join: its own lines, from the join's answer to the state its tile shows. */
@@ -282,4 +282,16 @@ test('#7803 the page: a join given up while its round or its core was read leave
 test('#7803 the page: a free join given up while it waited for its items leaves the next join\'s entry alone; one that holds a lock goes on', async () => {
   const free = await join('run', { round: F.roundOf('tally', { stakeMsat: 0n }), on: { items: giveUp } }); assert.deepEqual([free.threw, free.moved], [null, []]); assert.deepEqual(nextOnes(free.window), NEXT);
   const paid = await join('run', { on: { items: (window) => { window.ARENA_JOIN.cancelled = true; } } }); assert.equal(toHex(paid.sent.stakeLockOutpoint.txid), 'd8'.repeat(32));
+});
+
+// WHAT ONE STEP OF A JOIN LEAVES FOR A LATER ONE is that join's own: another round's join runs the same steps beside it
+test('#7803 the page: an order goes out by its own handout, whatever became of another round\'s', async () => {
+  const got = await join('pick', { on: { last: (window) => { window.ARENA_HANDED_OUT = new Map(); window.ARENA_HANDOUT_DONE = Promise.resolve({ ok: false, why: 'too few seats of the other round' }); } } });
+  assert.deepEqual([got.refused, got.done.way], [null, 'pick']); assert.equal(got.handed[0], POSTS);
+});
+test('#7803 the page: the collect record names the round, the seats and the order number of the join that locked', async () => {
+  const other = { invite: 'fed2', roundIdHex: 'aa'.repeat(32), seed: F.fill(6), nodes: ['https://other.example'], order: 9, framed: true };
+  const { collects: [record, ...more], locked } = await join('pick', { on: { last: (window) => { window.ARENA_LOCK_JOIN = other; } } });
+  assert.deepEqual(more, []); assert.equal(record.round, locked[0]); assert.equal(toHex(record.stakeLock.outpoint.txid), 'd8'.repeat(32));
+  assert.deepEqual([record.invite, record.roundIdHex, record.seed, record.nodes, record.order, record.framed], ['fed1', RID, F.seed, ['https://seat.example'], F.WAYS.pick.playerOrder, false]);
 });
