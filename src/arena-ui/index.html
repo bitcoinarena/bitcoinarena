@@ -6073,6 +6073,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (j && (j.step === undefined ? j.stage : j.step) === said) j.stage = '';
       return learned > 0;
     }
+    // VERSIONS THAT CANNOT BE PLAYED, LEFT OUT (kanban #5131, 2026-12-16 ~03:00Z): RPS v18 and Up or Down v30 went on chain with a frozen client
+    // library that lacks the #5124 testnet key-2 rule - their hosted client drops its own game ("no seat of the round serves the game the handoff
+    // names"). No tile, count, round or frame for them; RPS plays v17 and Up or Down v29. Dropped once v19 / v31 are live.
+    window.ARENA_DENIED_GAMES = new Set(['94b9c7751333c2e5642d3602dac82d147934e5cf1e1d61a4c944c2f33e13c6cd', '39c0c47a5b4ae803c4316d1199ffde6ca529fc813aa97f93897c4b7b4951053b', 'bf570d520ac0258143365f71c16be0ae4e15083c30584004d67175c731a38dc6']);
+    // bf570d52 (kanban #6051): Next Block v14 never finished a round at protocol 42; a seat's duty posted a grid of it by itself on 2026-12-21. v12 and v15 are played
+    window.ARENA_KEEP_GAMES = (p) => Promise.resolve(p).then((got) => (got && Array.isArray(got.games) ? Object.assign({}, got, { games: got.games.filter((g) => !window.ARENA_DENIED_GAMES.has(String(g && g.id).toLowerCase())) }) : got));
+    window.ARENA_ROW_ALLOWED = (r) => { const c = r && (r.contract || (r.raw && r.raw.contract)); const id = c && c.gameId != null ? String(typeof c.gameId === 'string' ? c.gameId : ARENACLIENT.toHex(c.gameId)).toLowerCase() : '';
+      // a wallet that stays at the login page pays only rounds of the pocket rule (kanban #5414): an older paid round beside them is not offered
+      if (window.ARENA_POCKET && c && ARENACLIENT.roundPays(c) && !(Number(c.protocolVersion) >= 42)) return false;
+      return !window.ARENA_DENIED_GAMES.has(id); };
+    // end kanban #5131
     // Does the game of this round load before its stake? A hosted round whose game this page does not know (yet) counts as one: nothing is staked on a guess
     window.ARENA_LOADS_FIRST = (round) => {
       if (!round || !round.gameId || !ARENACLIENT.loadsFirst) return false;
@@ -6086,7 +6097,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       let g = of(window.ARENA_GAMES_FULL);
       for (let i = 0; !g && i < 3 && ARENACLIENT.fetchGames; i++) {
         const st = document.getElementById('stage'); if (!i && st && window.ArenaText) window.ArenaText.say(st, 'Found the game\'s nodes \u2026 loading the game');
-        try { const got = await ARENACLIENT.fetchGames({ nodes: named.nodes, answerMs: 5000 }); g = of(got && got.games); } catch (e) { console.warn('[arena] #7779 the games of the round\'s seats: ' + (e && e.message ? e.message : e)); }
+        try { const got = await window.ARENA_KEEP_GAMES(ARENACLIENT.fetchGames({ nodes: named.nodes, answerMs: 5000 })); g = of(got && got.games); } catch (e) { console.warn('[arena] #7779 the games of the round\'s seats: ' + (e && e.message ? e.message : e)); }
         g = g || of(window.ARENA_GAMES_FULL); if (!g && i < 2) await new Promise((go) => setTimeout(go, 1000));
       }
       return g ? !!ARENACLIENT.loadsFirst({ name: g.manifest.gameName, version: Number(g.manifest.version) }) : null;
@@ -12142,17 +12153,6 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // THE ROOT ASKS AS LONG AS A NAMED GAME (kanban #2957, feedback #296): two tries left the bare root on "try 2 of 2" for good when the
       // seats were slow; every page now asks for about a minute, and after the last try the stage says so with a Try again button
       void named0;
-      // VERSIONS THAT CANNOT BE PLAYED, LEFT OUT (kanban #5131, 2026-12-16 ~03:00Z): RPS v18 and Up or Down v30 went on chain with a frozen client
-      // library that lacks the #5124 testnet key-2 rule - their hosted client drops its own game ("no seat of the round serves the game the handoff
-      // names"). No tile, count, round or frame for them; RPS plays v17 and Up or Down v29. Dropped once v19 / v31 are live.
-      window.ARENA_DENIED_GAMES = new Set(['94b9c7751333c2e5642d3602dac82d147934e5cf1e1d61a4c944c2f33e13c6cd', '39c0c47a5b4ae803c4316d1199ffde6ca529fc813aa97f93897c4b7b4951053b', 'bf570d520ac0258143365f71c16be0ae4e15083c30584004d67175c731a38dc6']);
-      // bf570d52 (kanban #6051): Next Block v14 never finished a round at protocol 42; a seat's duty posted a grid of it by itself on 2026-12-21. v12 and v15 are played
-      window.ARENA_KEEP_GAMES = (p) => Promise.resolve(p).then((got) => (got && Array.isArray(got.games) ? Object.assign({}, got, { games: got.games.filter((g) => !window.ARENA_DENIED_GAMES.has(String(g && g.id).toLowerCase())) }) : got));
-      window.ARENA_ROW_ALLOWED = (r) => { const c = r && (r.contract || (r.raw && r.raw.contract)); const id = c && c.gameId != null ? String(typeof c.gameId === 'string' ? c.gameId : ARENACLIENT.toHex(c.gameId)).toLowerCase() : '';
-        // a wallet that stays at the login page pays only rounds of the pocket rule (kanban #5414): an older paid round beside them is not offered
-        if (window.ARENA_POCKET && c && ARENACLIENT.roundPays(c) && !(Number(c.protocolVersion) >= 42)) return false;
-        return !window.ARENA_DENIED_GAMES.has(id); };
-      // end kanban #5131
       const waits = [2000, 4000, 6000, 8000, 8000, 8000, 8000, 8000];   // kanban #5121: 2 s a seat on the first try (half in + 1 s ends it sooner)
       for (let i = 0; i < waits.length; i++) {
         try { got = await window.ARENA_KEEP_GAMES(ARENACLIENT.fetchGames({ nodes, answerMs: waits[i] })); } catch (e) { console.warn('[arena] games: ' + e.message); got = null; }

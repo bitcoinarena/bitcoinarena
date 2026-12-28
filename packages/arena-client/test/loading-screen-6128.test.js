@@ -421,13 +421,15 @@ test('#7779 a reload pays no new stake: it goes on with the lock that is out, or
   assert.deepEqual(await pay('new', { onlyKept: false }), [true, undefined]); assert.deepEqual(await pay('new', null, false), [true, undefined], 'a game that does not load first');
 });
 test('#7779 a link opened before the list of games: its game is asked for first; not known, no stake and not "not in this round"', async () => {
-  const go = async (name, version, { late = 0 } = {}) => { let asks = 0; const window = { ARENA_JOIN: null, ARENA_ROUND_BEGUN: () => false }, m = { id: G, manifest: { gameName: name, version } };
+  const go = async (name, version, { late = 0, id = G } = {}) => { let asks = 0; const window = { ARENA_JOIN: null, ARENA_ROUND_BEGUN: () => false }, m = { id, manifest: { gameName: name, version } };
     const box = { window, location: { search: '' }, performance, console: { log() {}, warn() {} }, setTimeout: (f) => f(), document: { getElementById: () => null }, ARENACLIENT: { loadsFirst, handoffHostedRound: () => true, toHex: (u) => Buffer.from(u).toString('hex'),
-      fetchGames: async () => ({ games: asks++ >= late && name ? [m] : [] }), joinFromQuery: async () => ({ roundIdHex: A, nodes: [SEAT], round: nb(A, 1).contract }) } };
-    vm.runInNewContext(cut('    window.ARENA_LOADS_FIRST = (round) => {', '      // A ROUND OF ANOTHER FEDERATION IS JOINED') + " return 'goes on'; } this.go = joinTheRoundIfOneWasNamed;", box); return [await box.go(), window.ARENA_JOIN_REFUSED]; };
+      fetchGames: async () => ({ games: asks++ >= late && name ? [m] : [] }), joinFromQuery: async () => ({ roundIdHex: A, nodes: [SEAT], round: { ...nb(A, 1).contract, gameId: Uint8Array.from(Buffer.from(id, 'hex')) } }) } };
+    vm.runInNewContext(cut('    window.ARENA_DENIED_GAMES = new Set([', '      // A ROUND OF ANOTHER FEDERATION IS JOINED') + " return 'goes on'; } this.go = joinTheRoundIfOneWasNamed;", box); return [await box.go(), window.ARENA_JOIN_REFUSED]; };
   for (const [name, version] of [['rock-paper-scissors', 40], ['up-or-down', 40], ['orange-pill-run', 40], ['nextblock', 14]]) assert.deepEqual(await go(name, version), ['goes on', undefined], name);
   assert.deepEqual(await go('up-or-down', 40, { late: 2 }), ['goes on', undefined], 'the seats answered late');
   assert.match((await go('nextblock', 15))[1], /Nothing was paid/);
+  const refused = /ARENA_DENIED_GAMES = new Set\(\['([0-9a-f]{64})'/.exec(PAGE)[1];
+  assert.match((await go('rock-paper-scissors', 18, { id: refused }))[1], /could not be loaded. Nothing was paid/, 'a version this page leaves out (#5131)');
   const no = await go(null, 0); assert.equal(no[0], undefined); assert.match(no[1], new RegExp(A.slice(0, 8) + '.*Nothing was paid')); assert.doesNotMatch(no[1], /not in this round/);
 });
 test('#7779 "Leave now" keeps the tile\'s word that it has looked', () => {
