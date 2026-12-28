@@ -79,7 +79,7 @@ async function play({ bonds, rest = no, named: at0 = 0, pocket = false, headersH
   const src = `${PAGE.includes('const noHomeFor = ') ? cut('    const noHomeFor = ', '    window.ARENA_WARM_SESSION = ') : ''}
     ${cut('    function warmTheSession(named) {', '    // ---------------------------------------------------------------- head-to-head moves')}
     return (async () => { const pays = true, thisJoin = null, earlyDeposit = null, depositEl = null, stageEl = null, donation = { donationMsat: 0n }, donationTarget = null, marketHere = null, signerNodes = null, stake = {}, claimKey = null, seed = null;
-      let stakeLock = null; const player = { pubkey: new Uint8Array(32), order: 0 }, keptUseOf = () => ({ use: 'new' }), committedTo = null, namedIn = null, reuse = null;
+      let stakeLock = null; const player = { pubkey: new Uint8Array(32), order: 0 }, keptUseOf = () => ({ use: 'new' }), committedTo = null, namedIn = null, reuse = null, entryBuilt = Promise.resolve();   // the entry is built (kanban #7803)
       const prepRound = () => ({ signer: window.PREP_SIGNER() }), pickFor = () => null, vault = () => null, txStep = () => {}, federationTrusted = async () => {};   // the federation question (kanban #6937): page-federation-confirm.test.js
       warmTheSession(named);
       ${cut('      let funding = null;', '      if (pays) {\n        let signerNodes = null;')}

@@ -30,7 +30,7 @@ async function join({ nowMs, lockAt, says = null, round = roundOf(), window: ext
   const w = { ARENA_JOIN: J, ArenaText: { say() {} }, sessionStorage: { getItem: () => null }, ...extra };
   const src = `${PAGE.includes('async function lockBeforeEntry(') ? cut('    async function lockBeforeEntry(', '    function hiddenFor(roundIdHex)') : ''}
     ${cut('    function hiddenFor(roundIdHex)', '\n')}
-    return (async () => { const stageEl = null; { ${cut("window.ARENA_SHOW_NOTICE('Browser storage full', 'Your browser\\'s storage is full - your payout for this round", '      const entrySlot =').split('\n').slice(3).join('\n').replace(/\n {6}\} else \{\n[\s\S]*?\n {6}\}\n/, '\n      }\n')}
+    return (async () => { const stageEl = null, thisJoin = null; { ${cut("window.ARENA_SHOW_NOTICE('Browser storage full', 'Your browser\\'s storage is full - your payout for this round", '      const entrySlot =').split('\n').slice(3).join('\n').replace(/\n {6}\} else \{\n[\s\S]*?\n {6}\}\n/, '\n      }\n')}
       const keptEntry = null;
       ${cut('      const HOSTED_JOIN_LEAD_MS', "      window.ARENA_LATE_AT_MS = late.atMs;")}
       return late; })();`;

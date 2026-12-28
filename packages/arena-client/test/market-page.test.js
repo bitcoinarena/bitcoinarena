@@ -263,7 +263,7 @@ test('picked: the join of a pick ends \'picked\' before the session\'s globals -
   assert.match(branch, /join\.state = 'picked'/);
   assert.doesNotMatch(branch, /ARENA_ENTRY =|ARENA_CHAIN =|ARENA_ADVERT =/);
   // the join of a pick never sets the session's globals: it returns before window.ARENA_ENTRY is written
-  const pickJoin = PAGE.indexOf('const chosen = pickFor(named.roundIdHex);');
+  const pickJoin = PAGE.indexOf("if (joinAs.way === 'pick') {");
   // the pick's own return closes its branch, and the session's entry is written only after it (the run's items, added later, came
   // between the two lines, so the order is checked, not that they touch)
   const pickReturn = PAGE.indexOf('\n        return;\n      }\n', pickJoin);
