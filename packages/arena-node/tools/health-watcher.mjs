@@ -18,6 +18,7 @@
  *           e. the the test host's 15-min load above HW_LOAD_MAX (12)
  *           h. each federation's guardians (HW_FEDERATIONS, kanban #6960): no session completed for 15 min, or fewer than 5 run
  *           i. once an hour each host's swap and largest processes (HW_MEM_HOSTS, kanban #6949)
+ *           m. a fault a seat's timer meets at every pass, from the seats' logs (HW_SEAT_LOGS, kanban #7620)
  *           k. our timed jobs: one whose last three runs failed (live timers only, HW_TIMERS_SKIP leaves some out, kanban #6973)
  *           l. the explorer (HW_EXPLORER_URL, kanban #6980): no entry stored while the seats hold newer ones, or its list not answering
  *           j. once an hour each seated gateway claim at its seat: proof, e-cash, renewal (HW_CLAIMS, kanban #6969)
@@ -49,6 +50,7 @@
  * Each pass is one JSON line on stdout (the journal: journalctl --user -u arena-health-watcher -o cat) and, with HW_LOG=<file>, in that
  * file too (kanban #4039: ops/health-watcher.log).
  */
+import { uptime } from 'node:os';
 import { readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, statSync, appendFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -58,6 +60,8 @@ import { readGateway } from '../src/hosts.js';
 import { netMoves } from '../src/gateway-loss.js';
 import { federationsConfig, readFederations, assessFederations, federationsLine } from './health-watcher-federations.mjs';   // kanban #6960
 import { hostMemConfig, readHostMem, hostMemDue, assessHostMem, hostMemLine } from './health-watcher-hostmem.mjs';   // kanban #6949
+import { faultsConfig, faultsDue, readFaults, assessFaults, faultsLine } from './health-watcher-faults.mjs';   // kanban #7620
+import { faucetsConfig, faucetsDue, readFaucets, assessFaucets, faucetsLine } from './health-watcher-faucets.mjs';   // kanban #5974, #5940
 import { timersConfig, readTimerJobs, assessTimerJobs, timerJobsLine } from './health-watcher-timers.mjs';   // kanban #6973
 import { explorerConfig, readExplorer, assessExplorer, explorerLine } from './health-watcher-explorer.mjs';   // kanban #6980
 import { claimsConfig, readClaims, claimsDue, assessClaims, claimsLine } from './health-watcher-claims.mjs';   // kanban #6969
@@ -108,6 +112,7 @@ export function config(env = process.env, argv = []) {
     repeatMs: n('HW_REPEAT_MIN', 60) * 60000,           // the same alert again at most this often
     seatDownAlertMs: n('HW_SEAT_DOWN_ALERT_MIN', 5) * 60000,    // kanban #2773: and a 30 s check fails too (pass); #6007: 5 min (was 10), also in a planned window
     seatRecheckMs: n('HW_SEAT_RECHECK_S', 30) * 1000,
+    seatStartMs: n('HW_SEAT_START_MIN', 12) * 60000,     // kanban #7594: a seat this young is still starting (400 to 470 s with warm data, measured)
     restartGapMs: n('HW_RESTART_GAP_MIN', 10) * 60000,  // one seat restart in this long, any seat
     restartSameMs: n('HW_RESTART_SAME_MIN', 60) * 60000,// the same seat at most once in this long
     flapRestarts: n('HW_FLAP_RESTARTS', 3),             // NRestarts climbing by this much in an hour
@@ -127,6 +132,8 @@ export function config(env = process.env, argv = []) {
     wallet: walletConfig(env),                          // the posting wallet's days of postings (./health-watcher-wallet.mjs, #4475)
     federations: federationsConfig(env),                // h. the federations' guardians (./health-watcher-federations.mjs, #6960)
     hostMem: hostMemConfig(env),                        // i. the hosts' swap and largest processes (./health-watcher-hostmem.mjs, #6949)
+    faults: faultsConfig(env),                          // m. the lasting faults in the seats' logs (./health-watcher-faults.mjs, #7620)
+    faucets: faucetsConfig(env),                        // n. the welcome pools and the gateways' funds (./health-watcher-faucets.mjs, #5974, #5940)
     timers: timersConfig(env),                          // k. our timed jobs (./health-watcher-timers.mjs, #6973)
     explorer: explorerConfig(env),                      // l. the explorer (./health-watcher-explorer.mjs, #6980)
     claims: claimsConfig(env),                          // j. the seated gateway claims (./health-watcher-claims.mjs, #6969)
@@ -235,6 +242,12 @@ export async function gather(io, cfg, state, nowMs) {
   // i. swap and process memory (kanban #6949), read only: the hosts due this pass
   const due = io.hostMem ? hostMemDue(cfg.hostMem, state.hostMem, nowMs) : [];
   f.hostMem = due.length ? await io.hostMem(due).catch((e) => due.map((h) => ({ ...h, error: e.message }))) : null;
+  // m. the seats' logs (kanban #7620), read only
+  const logsDue = io.faults ? faultsDue(cfg.faults, state.seatFaults, nowMs) : [];
+  f.faults = logsDue.length ? await io.faults(logsDue, state.seatFaults).catch((e) => logsDue.map((l) => ({ label: l.label, error: e.message }))) : null;
+  // n. the welcome pools' ready notes and the gateways' journals (kanban #5974, #5940), read only
+  const faucetDue = io.faucets ? faucetsDue(cfg.faucets, state.faucets, nowMs) : null;
+  f.faucets = faucetDue ? await io.faucets(faucetDue, state.faucets, nowMs).catch(() => null) : null;
   // k. the units of our live timers (kanban #6973), read only
   f.timerJobs = io.timerJobs && cfg.timers.on ? await io.timerJobs(cfg.timers).catch((e) => ({ error: e.message })) : null;
   // l. the explorer's newest order and what the seats hold after it (kanban #6980), read only
@@ -334,6 +347,8 @@ export function assess(f, prev, cfg) {
       if (st.lastSeatRestartMs && nowMs - st.lastSeatRestartMs < cfg.restartGapMs) { blocked.push(`a seat was restarted ${mins(nowMs - st.lastSeatRestartMs)} min ago (one at a time, ${mins(cfg.restartGapMs)} min apart)`); held.push('another seat just restarted'); }
       if (fx && nowMs - fx.atMs < cfg.restartSameMs) { blocked.push(`${s.unit} was restarted ${mins(nowMs - fx.atMs)} min ago (once per ${mins(cfg.restartSameMs)} min)`); held.push('once per hour'); }
       if (u && u.active === 'activating') { blocked.push('systemd is restarting it already (activating)'); held.push('systemd restarting it'); }
+      // STILL STARTING (kanban #7594): a restart throws the start away, and the next one takes as long. A start that hangs is restarted once it is past this
+      if (u && u.active === 'active' && u.upMs != null && u.upMs < cfg.seatStartMs) { blocked.push(`${s.unit} started ${mins(u.upMs)} min ago (a start gets ${mins(cfg.seatStartMs)})`); held.push('still starting'); }
       if (restartPlanned) { blocked.push('another seat restarts this pass'); held.push('one per pass'); }
       const allowed = !blocked.length;
       fixes.push({ key: fixKey, kind: 'restart-seat', unit: s.unit, base: k, allowed, blocked });
@@ -476,6 +491,12 @@ export function assess(f, prev, cfg) {
   // i. THE HOSTS' MEMORY (kanban #6949)
   assessHostMem(f.hostMem, cfg.hostMem, problems, streak, st, nowMs, cfg.confirm);
 
+  // m. A FAULT THAT LASTS (kanban #7620)
+  assessFaults(f.faults, cfg.faults, problems, st, nowMs);
+
+  // n. THE FAUCET POOLS AND THE GATEWAYS' FUNDS (kanban #5974, #5940)
+  assessFaucets(f.faucets, cfg.faucets, f.gateways, problems, st, nowMs, cfg.confirm);
+
   // k. OUR TIMED JOBS (kanban #6973)
   assessTimerJobs(f.timerJobs, cfg.timers, problems, streak, st, nowMs, cfg.confirm);
 
@@ -562,7 +583,7 @@ export function alertsDue(problems, st, cfg, nowMs) {
     const a = st.alerts[p.key];
     if (!a) { out.push({ key: p.key, kind: 'new', text: alertText(p, cfg, null) }); continue; }
     a.absent = 0;
-    if (nowMs - a.lastMs >= cfg.repeatMs) out.push({ key: p.key, kind: 'again', text: alertText(p, cfg, a) });
+    if (!p.noRepeat && nowMs - a.lastMs >= cfg.repeatMs) out.push({ key: p.key, kind: 'again', text: alertText(p, cfg, a) });
   }
   // resolved once the problem is gone two passes in a row (no flapping)
   for (const [key, a] of Object.entries(st.alerts)) {
@@ -730,10 +751,12 @@ export function realIo(cfg) {
     units: async (units) => {
       const out = {};
       try {
-        const txt = await run('systemctl', ['--user', 'show', ...units, '-p', 'Id', '-p', 'ActiveState', '-p', 'SubState', '-p', 'NRestarts']);
+        const txt = await run('systemctl', ['--user', 'show', ...units, '-p', 'Id', '-p', 'ActiveState', '-p', 'SubState', '-p', 'NRestarts', '-p', 'ActiveEnterTimestampMonotonic']);
+        const upMs = uptime() * 1000;   // both count from the boot (systemd's in microseconds)
         for (const block of txt.split(/\n\n+/)) {
           const m = Object.fromEntries(block.split('\n').filter(Boolean).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
-          if (m.Id) out[m.Id] = { active: m.ActiveState, sub: m.SubState, nRestarts: m.NRestarts != null ? Number(m.NRestarts) : null };
+          if (m.Id) out[m.Id] = { active: m.ActiveState, sub: m.SubState, nRestarts: m.NRestarts != null ? Number(m.NRestarts) : null,
+            upMs: Number(m.ActiveEnterTimestampMonotonic) > 0 ? Math.max(0, upMs - Number(m.ActiveEnterTimestampMonotonic) / 1000) : null };
         }
       } catch { /* not known this pass */ }
       return out;
@@ -754,6 +777,8 @@ export function realIo(cfg) {
     wallet: (c, nowMs) => readWallet((cmd, args, timeout) => run(cmd, args, { timeout }), c, nowMs),
     federations: (c) => readFederations(run, c),   // kanban #6960
     hostMem: (hosts) => readHostMem(run, hosts),   // kanban #6949
+    faults: (logs, prev) => readFaults(run, logs, prev),   // kanban #7620
+    faucets: (due, prev, nowMs) => readFaucets(run, due, prev, nowMs),   // kanban #5974, #5940
     timerJobs: (c) => readTimerJobs(run, c),   // kanban #6973
     claims: (seats) => readClaims(globalThis.fetch, seats),   // kanban #6969
     mirrors: (c) => readMirrors(run, c),   // kanban #6966
@@ -838,6 +863,8 @@ export function report(r, cfg) {
     ...(r.facts.wallet ? { wallet: walletLine(r.facts.wallet, cfg.wallet) } : {}),
     ...(r.facts.federations ? { federations: federationsLine(r.facts.federations) } : {}),
     ...(r.facts.hostMem ? { hostMem: hostMemLine(r.facts.hostMem) } : {}),
+    ...(r.facts.faults ? { faults: faultsLine(r.facts.faults) } : {}),
+    ...(r.facts.faucets ? { faucets: faucetsLine(r.facts.faucets) } : {}),
     ...(r.facts.timerJobs ? { timerJobs: timerJobsLine(r.facts.timerJobs) } : {}),
     ...(r.facts.explorer ? { explorer: explorerLine(r.facts.explorer, cfg.explorer, r.facts.nowMs) } : {}),
     ...(r.facts.claims ? { claims: claimsLine(r.facts.claims, cfg.claims) } : {}),
