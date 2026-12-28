@@ -427,6 +427,22 @@ test('#7758 a federation that takes 16 s to say nothing is asked once a pass, an
   assert.equal((await f.pass(T0)).collected.length, 1);
 });
 
+test('#7758 the player opens the federation of a waiting prize: it is collected in the next pass, whatever one seat says about it', async () => {
+  // one seat names the prize under a federation whose wallet is open; the prize lies in the other one, opened five hours later
+  const d = device({ rows: (u) => [u.startsWith('https://b') ? prize({ federationId: OTHER7758 }) : prize()] });
+  for (let m = 0; m <= 300; m++) await d.pass(T0 + m * 60e3);
+  let got = 0;
+  d.clients.set(OTHER7758, { refund: async () => { got++; return JSON.stringify({ accepted: true, stored_before: {} }); } });
+  const p = await d.pass(T0 + 301 * 60e3);
+  assert.deepEqual([p.collected.length, got], [1, 1], 'collected in the pass after the wallet opened');
+  // a seat that changes the federations it names from pass to pass gains one more ask, not one a pass
+  let n = 0;
+  const e = device({ rows: () => [prize(), ...(n++ % 4 < 2 ? [prize({ federationId: OTHER7758 })] : [])] });
+  const asks = []; e.clients.set(OTHER7758, { refund: async (x) => { asks.push(x); return JSON.stringify({ accepted: false, stored_before: null }); } });
+  for (let m = 0; m < 50; m++) await e.pass(T0 + m * 60e3);
+  assert.ok(e.asks.length >= 1 && e.asks.length <= 2 && asks.length <= 2, `${e.asks.length} and ${asks.length} asks in 50 minutes`);
+});
+
 test('#7758 the page runs one pass at a time, and one that hangs holds the next for 10 minutes only', async () => {
   const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   const a = html.indexOf('      const collect = async () => {\n        if (!ARENACLIENT.collectZaps'), b = html.indexOf('    })();\n    (function seasonBoard', a);

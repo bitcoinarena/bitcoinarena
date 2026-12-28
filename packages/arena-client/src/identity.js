@@ -344,30 +344,33 @@ function zapOutpoints(keep, key) {
 function zapsNotHeld(keep) {
   let o = null;
   try { o = JSON.parse((keep && keep.getItem(ZAPS_NOT_HELD_KEY)) || '{}'); } catch { o = null; }
-  return new Map(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => /^[0-9a-f]{64}:\d+$/.test(k) && Array.isArray(v) && (v.length === 3 || v.length === 4) && v.every(Number.isSafeInteger)));
+  return new Map(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => /^[0-9a-f]{64}:\d+$/.test(k) && Array.isArray(v) && v.length >= 3 && v.length <= 5 && v.every(Number.isSafeInteger)));
 }
 // the wait after an ask: a quarter of the age counted so far, never under an hour or over a day, and a day for a row listed long ago. When a
 // federation named gave no answer in it (a fourth value, 1: the prize may lie there) from a minute up to an hour, whatever the row's age
 const zapWaitMs = (e, old) => e[3] ? Math.min(ZAPS_HOUR_MS, Math.max(ZAPS_MINUTE_MS, (e[1] - e[0]) / 4)) : old ? ZAPS_DAY_MS : Math.min(ZAPS_DAY_MS, Math.max(ZAPS_HOUR_MS, (e[1] - e[0]) / 4));
 // a last ask in the future is a clock that was set back: the wait off either way is due
-const zapDue = (e, now, old) => Math.abs(now - e[1]) >= zapWaitMs(e, old);
+// and so is one that now names more federations with a wallet here than it ever did when it was asked (the fifth value): the player opened the
+// payout's own federation, or a seat names it for the first time. The most ever, so a seat that changes its rows gains no ask a pass
+const zapDue = (e, now, old, open = 0) => open > (e[4] ?? open) || Math.abs(now - e[1]) >= zapWaitMs(e, old);
 /**
  * A pass's own changes put into the lists as they stand now (no await between read and write), so a tab loses nothing another one wrote.
- * `filed`: outpoints settled; `missed`: outpoint -> [seats, whether a federation named did not answer], not held in this pass.
+ * `filed`: outpoints settled; `missed`: outpoint -> [seats, whether a federation named did not answer, federations named with a wallet here], not
+ * held in this pass.
  * One a federation gave no answer for is never filed: it is asked until every federation named has answered.
  */
 function keepZapLists(keep, filed, missed) {
   const now = Date.now(), held = zapsNotHeld(keep), known = new Set(zapOutpoints(keep, ZAPS_FILED_KEY)), all = new Set(zapOutpoints(keep, ZAPS_COLLECTED_KEY));
   const file = (o) => { known.add(o); all.add(o); };
   for (const o of filed) file(o);
-  for (const [o, [seats, silent]] of missed) {
+  for (const [o, [seats, silent, open]] of missed) {
     if (known.has(o)) continue;   // another tab collected it meanwhile
     const was = held.get(o);
-    if (was && !zapDue(was, now)) continue;   // another tab asked just now
+    if (was && !zapDue(was, now, false, open)) continue;   // another tab asked just now
     // the time between two asks counts as a day at most, and never backwards: a clock that jumped files nothing early
     // and the first full answer after a silence counts from zero: the federation is just back, the payout may still be queued there
     const age = was && (silent || !was[3]) ? Math.max(0, was[1] - was[0]) + Math.min(ZAPS_DAY_MS, Math.max(0, now - was[1])) : 0;
-    if (age >= ZAPS_NOT_HELD_FILED_MS && !silent) file(o); else held.set(o, silent ? [now - age, now, seats, 1] : [now - age, now, seats]);
+    if (age >= ZAPS_NOT_HELD_FILED_MS && !silent) file(o); else held.set(o, [now - age, now, seats, silent ? 1 : 0, Math.max(open, (was && was[4]) || 0)]);
   }
   for (const o of held.keys()) if (known.has(o)) held.delete(o);
   // over the limit the rows fewest seats list go first, then the newest: one dropped is only asked as a new row again
@@ -388,10 +391,13 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
   // outpoint -> the youngest listing of all seats, null when one gives no valid time: one seat's word makes no row old
   const youngest = new Map();
   const isOld = (o) => { const ms = youngest.get(o); return Number.isSafeInteger(ms) && startMs - ms >= ZAPS_OLD_ROW_MS; };
+  // outpoint -> the federations its rows name that have a wallet here
+  const withWallet = new Map(), openOf = (o) => (withWallet.get(o) || { size: 0 }).size;
+  const walletIn = (fid) => { const c = clients && clients.get ? clients.get(fid) : null; return !!c && typeof c.refund === 'function'; };
   const standing = (d) => {
     if (filedHere.has(d.outpoint)) return 'filed';
     const e = notHeld.get(d.outpoint);
-    if (e) return zapDue(e, startMs, isOld(d.outpoint)) ? 'again' : 'later';
+    if (e) return zapDue(e, startMs, isOld(d.outpoint), openOf(d.outpoint)) ? 'again' : 'later';
     if (!done.has(d.outpoint)) return 'new';
     return isOld(d.outpoint) ? 'filed' : 'again';
   };
@@ -435,6 +441,8 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
   for (const d of rowsOf.flat()) {
     const ms = listedMs(d), was = youngest.get(d.outpoint);
     youngest.set(d.outpoint, ms === null || was === null ? null : Math.max(ms, was || 0));
+    const fid = String(d.federationId).toLowerCase();
+    if (walletIn(fid)) withWallet.set(d.outpoint, (withWallet.get(d.outpoint) || new Set()).add(fid));
   }
   const nextCursors = {};
   rowsOf.forEach((rows, si) => {
@@ -494,7 +502,7 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
     if (i >= order.length) budget = ZAPS_REFUNDS_PER_PASS;
     // a version in a federation this tab holds no wallet in is looked at first (it waits, asking nothing), so a spent answer elsewhere never files
     // the outpoint ahead of it (kanban #2833)
-    const noWallet = (d) => { const c = clients && clients.get ? clients.get(String(d.federationId).toLowerCase()) : null; return !c || typeof c.refund !== 'function' ? 0 : 1; };
+    const noWallet = (d) => (walletIn(String(d.federationId).toLowerCase()) ? 1 : 0);
     // every version the seats list, also one outside its seat's window this pass (kanban #7758)
     const said = [...found.get(outpoint).values()], versions = said.sort((a, b) => noWallet(a.d) - noWallet(b.d) || b.seats.size - a.seats.size).map((v) => v.d);
     const tried = [], waits = [], none = new Set();
@@ -516,14 +524,14 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
       // One ask is enough only when every federation named gave its answer, and the rows are not one seat's word while another seat was silent
       const sure = !tried.length && (seatsOf > 1 || answered === seatList.length);
       if (sure && done.has(outpoint) && !notHeld.has(outpoint) && !said.some((v) => v.d.item === 'leaderboard payout')) filed.add(outpoint);
-      else missed.set(outpoint, [seatsOf, tried.length > 0]);
+      else missed.set(outpoint, [seatsOf, tried.length > 0, openOf(outpoint)]);
       settled = true;
     }
     if (!settled) {
       failed.push(...tried);
       // asked, and not settled: kept too (as silent, so never filed), or such rows stay new, go first every pass and use every call. A version in
       // a federation with no wallet here counts as silent; one not asked for lack of a call is asked first
-      if ((tried.length || none.size) && waits.every((d) => noWallet(d) === 0)) missed.set(outpoint, [new Set(said.flatMap((v) => [...v.seats])).size, true]);
+      if ((tried.length || none.size) && waits.every((d) => noWallet(d) === 0)) missed.set(outpoint, [new Set(said.flatMap((v) => [...v.seats])).size, true, openOf(outpoint)]);
       if (waits.length) waiting.push(waits[0]);
     }
     if (down.size) keepZapLists(keep, filed, missed);   // the page can close while a pass is slow: what it found so far is kept
