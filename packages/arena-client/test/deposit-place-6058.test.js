@@ -34,7 +34,7 @@ const OPEN = part('    function openMoney(which, say', '\n    }\n') + '\n    }\n
 function tapped() {
   const p = page({ placed: true }), offers = [], said = [], c = p.ctx;
   c.vault = () => ({}); c.donationBps = () => 0; c.paintHistory = () => {}; c.openWithdraw = () => {};
-  c.moneyContext = () => ({ round: {}, invite: 'fed1', seed: new Uint8Array(32), roundIdHex: 'aa', roundStake: 1n, gateways: [] });
+  c.moneyContext = () => ({ ok: true, round: {}, invite: 'fed1', seed: new Uint8Array(32), roundIdHex: 'aa', roundStake: 1n, gateways: [] });
   Object.assign(c.window, { ArenaText: { say() {} }, ARENA_TRACK() {}, ARENA_MONEY_ALERT: { room: () => true, needRoom() {} }, sessionStorage: {}, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: 'LC' }) });
   c.ARENACLIENT = { depositDonationMsat: () => 0n, settingsDepositOffer: () => new Promise((ok, no) => offers.push({ ok: () => ok({ restMsat: null }), no })) };
   vm.runInContext(OPEN + ';this.openMoney = openMoney;', c);
