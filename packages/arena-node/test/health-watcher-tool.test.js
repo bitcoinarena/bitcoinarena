@@ -33,7 +33,7 @@ const DUTY = { days: [{ period: 'today', covers: '2026-10-28', order: [], apps: 
 
 // a fake world: what each door answers, the load, the units; it records restarts, miner C appends and chat posts
 function world({ rounds = OUTAGE, load = [3, 3, 3], down = [], at = NOW, duty = DUTY, pending = { tip: 157830, txs: [] }, minerList = [] } = {}) {
-  const w = { now: at, load, down: new Set(down), rounds, duty, pending, minerList: new Set(minerList), restarts: [], adds: [], posts: [], nRestarts: {} };
+  const w = { now: at, load, down: new Set(down), rounds, duty, pending, minerList: new Set(minerList), restarts: [], adds: [], posts: [], nRestarts: {}, upMs: {} };
   w.io = {
     now: () => w.now,
     loadavg: async () => w.load,
@@ -48,7 +48,7 @@ function world({ rounds = OUTAGE, load = [3, 3, 3], down = [], at = NOW, duty = 
       if (path === '/roles') return { ok: true, body: { nodes: [] } };
       return { ok: false, why: 'HTTP 404' };
     },
-    units: async (units) => Object.fromEntries(units.map((u) => [u, { active: 'active', sub: 'running', nRestarts: w.nRestarts[u] || 0 }])),
+    units: async (units) => Object.fromEntries(units.map((u) => [u, { active: 'active', sub: 'running', nRestarts: w.nRestarts[u] || 0, upMs: w.upMs[u] ?? null }])),
     restartUnit: async (u) => { w.restarts.push(u); },
     minercCheck: async (txids) => ({ listed: txids.filter((t) => w.minerList.has(t)), missing: txids.filter((t) => !w.minerList.has(t)) }),
     minercAdd: async (txids) => { w.adds.push(txids); for (const t of txids) w.minerList.add(t); },
@@ -84,6 +84,18 @@ test('#757: rounds listed, none seated, 2 of 9 drawn live - a seating alert on t
   assert.equal(w.restarts.length + w.adds.length, 0, 'nothing "fixed"');
   assert.deepEqual(second.fixes, []);
   await assert.rejects(emergencyGrid(), /not posted automatically/);
+});
+
+test('#7594 a seat that is still starting is left alone; one that hangs past the time of a start is restarted', async () => {
+  const down = TEST_HOST[2], unit = 'blwp-tn4-node@3.service';
+  const w = world({ rounds: HEALTHY, down: [down] });
+  w.upMs[unit] = 6 * 60000;
+  let r = await pass(w.io, CFG, {}); w.now += 60000; w.upMs[unit] += 60000; r = await pass(w.io, CFG, r.state);
+  assert.equal(w.restarts.length, 0, 'the start was thrown away');
+  assert.match(r.fixes.find((x) => x.kind === 'restart-seat').blocked.join(), /started 7 min ago \(a start gets 12\)/);
+  w.now += 15 * 60000; w.upMs[unit] = 22 * 60000;   // the next :03-:08 of a quarter
+  r = await pass(w.io, CFG, r.state);
+  assert.deepEqual(w.restarts, [unit]);
 });
 
 test('a test host seat down: restarted after two passes, one seat at a time; held at load >= 12 and in the seating minutes (kanban #2773: no alert before 10 min)', async () => {

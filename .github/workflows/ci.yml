@@ -111,6 +111,12 @@ jobs:
         if: ${{ !cancelled() }}   # each check reports on its own, whatever the one before said
         working-directory: packages/arena-client
         run: node --test --test-timeout=120000 test/bundle-fresh.test.js
+      # notes for the author and the reviewer, in the log and the job summary: whatever becomes of the script, this step fails nothing
+      - name: notes on new tests
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        run: |
+          timeout 60 python3 tools/test-rules.py HEAD^1 HEAD || echo "notes on new tests: the script broke off (exit $?), they are not complete" | tee -a "$GITHUB_STEP_SUMMARY"
 
   suite:
     needs: [tree]
