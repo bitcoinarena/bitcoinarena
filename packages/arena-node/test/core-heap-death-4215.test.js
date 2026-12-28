@@ -27,7 +27,7 @@ test('#4215 a heap death while the core loads is not kept as its refusal: the ne
 });
 
 test('#4215 a decide that dies of its heap gives the close no verdict (nothing signed, not VOID), and is not run past DECIDE_TRIES', async () => {
-  const box = loadCore({ files: new Map([['core.mjs', 'export const DECIDE = { name: "grow", decide(moves) { let o = null; for (;;) o = { n: o, a: 1, b: 2 }; } };\n']]), entry: 'core.mjs' });
+  const box = loadCore({ files: new Map([['core.mjs', 'export const DECIDE = { name: "grow", decide(moves) { let o = null; for (;;) o = { n: o, a: 1, b: 2 }; } };\n']]), entry: 'core.mjs' }, { askMs: 60000 });   // the death is what is asked here: a slow machine fills the heap past the 2 s an ask has, and the time limit answers first (kanban #7750)
   const moves = [{ key: 'aa'.repeat(32), move: 0 }, { key: 'bb'.repeat(32), move: 1 }];
   const failed = new Map();
   let runs = 0;
