@@ -436,11 +436,18 @@ test('#7779 "Leave now" keeps the tile\'s word that it has looked', () => {
   assert.equal(said[0].checked, true); assert.equal(said[0].leave, true);
 });
 test('#7779 a round\'s own address: with nothing out it is not joined; with a lock out, or an older version, it goes on', async () => {
-  const go = async ({ begun = false, version = 15 } = {}) => { const window = { ARENA_JOIN: null, ARENA_GAMES_FULL: [{ id: G, manifest: { gameName: 'nextblock', version } }], ARENA_ROUND_BEGUN: () => begun };
+  const go = async ({ begun = false, tried = false, version = 15 } = {}) => { const window = { ARENA_JOIN: null, ARENA_ROUND_TRIED: () => tried, ARENA_GAMES_FULL: [{ id: G, manifest: { gameName: 'nextblock', version } }], ARENA_ROUND_BEGUN: () => begun };
     const box = { window, location: { search: '' }, performance, console: { log() {} }, ARENACLIENT: { loadsFirst, toHex: (u) => Buffer.from(u).toString('hex'), joinFromQuery: async () => ({ roundIdHex: A, round: nb(A, 1).contract }) } };
     vm.runInNewContext(cut('    window.ARENA_LOADS_FIRST = (round) => {', '      // A ROUND OF ANOTHER FEDERATION IS JOINED') + " return 'goes on'; } this.go = joinTheRoundIfOneWasNamed;", box); return [await box.go(), window.ARENA_JOIN_REFUSED]; };
   const no = await go(); assert.equal(no[0], undefined); assert.match(no[1], /Nothing was paid/);
+  const old = await go({ tried: true }); assert.equal(old[0], undefined, 'not joined'); assert.match(old[1], /earlier try to pay/); assert.doesNotMatch(old[1], /Nothing was paid/, 'a kept try may have gone out');
   assert.equal((await go({ begun: true }))[0], 'goes on'); assert.equal((await go({ version: 14 }))[0], 'goes on');
+});
+test('#7779 a kept try of a round is seen, whatever became of it, and only of that round', () => {
+  const at = (kept) => { const window = {}, keys = Object.keys(kept), S = { length: keys.length, key: (i) => keys[i], getItem: (k) => kept[k] };
+    vm.runInNewContext(cut('    window.ARENA_ROUND_TRIED = (round) => {', '    window.ARENA_ROUND_BEGUN = (round) => {'), { window, vault: () => S }); return window.ARENA_ROUND_TRIED(A); };
+  assert.equal(at({}), false); assert.equal(at({ ['arena.lock.saved.' + B + '.k']: '{}' }), false);
+  assert.equal(at({ ['arena.lock.saved.' + A + '.k']: '{"state":"refused"}' }), true); assert.equal(at({ ['arena.lock.intent.' + A + '.k']: '{"atMs":1}' }), true);
 });
 test('#7779 the stake the loaded game asks for: not with too little time left', () => {
   const ask = (left, version = 15, more = {}) => { const window = { ...more, ARENA_LOBBY_ROWS: [{ ...nb(A, 0), entryCloseMs: T + left }], ARENA_WALLET_BALANCE: {}, ARENA_LOADS_FIRST: () => version >= 15 };

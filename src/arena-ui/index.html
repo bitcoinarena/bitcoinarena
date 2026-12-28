@@ -6105,7 +6105,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (!thisJoin && named.round && !window.ARENA_ROUND_BEGUN(named.roundIdHex)) {
         const first = await window.ARENA_LINK_LOADS_FIRST(named);
         if (first !== false) {
-          window.ARENA_JOIN_REFUSED = first ? 'You are not in this round. Nothing was paid. Tap the game to play the next one' : 'The game of round ' + named.roundIdHex.slice(0, 8) + ' could not be loaded. Nothing was paid. Tap the game to try again';
+          const tried = !!window.ARENA_ROUND_TRIED && window.ARENA_ROUND_TRIED(named.roundIdHex);   // an old try or a refused lock is kept: its stake may have gone out
+          window.ARENA_JOIN_REFUSED = tried ? 'You are not in this round, and nothing new was paid. An earlier try to pay for it is still kept in this browser' : first ? 'You are not in this round. Nothing was paid. Tap the game to play the next one' : 'The game of round ' + named.roundIdHex.slice(0, 8) + ' could not be loaded. Nothing was paid. Tap the game to try again';
           console.log('[arena] #7779 round ' + named.roundIdHex.slice(0, 8) + ' is not joined by its address: ' + (first ? 'nothing of it is out yet' : 'its game is not known')); return;
         }
       }
@@ -16273,6 +16274,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // starting the run at the start. The join takes the kept lock as before. A round already started goes on as ever.
     // IS A STAKE OF THIS ROUND OUT ALREADY (kanban #7779): the entry this tab sent, a lock that was submitted, accepted or committed and neither refused nor given back, or one asked for so
     // lately that it may still be under way (LOCK_INTENT_LIVE_MS, the time the lock itself gives another tab)
+    window.ARENA_ROUND_TRIED = (round) => {   // any record of a stake for it, whatever became of it: "Nothing was paid" is not said beside one
+      try { const S = vault(); for (let i = 0; i < S.length; i++) if (/^arena\.lock\.(saved|intent)\./.test(String(S.key(i) || '')) && String(S.key(i)).includes('.' + round + '.')) return true; } catch { return true; }
+      return false;
+    };
     window.ARENA_ROUND_BEGUN = (round) => {
       try { if (window.sessionStorage.getItem('arena.entry.' + round)) return true; } catch { /* no session storage */ }
       try {
