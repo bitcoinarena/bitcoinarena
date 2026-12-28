@@ -19695,52 +19695,56 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               return text(res, 503, `that lock is the ${kind} lock of an entry this signer node holds, and ${reached.asked - reached.answered} of the round's ${reached.asked} other seats could not be asked whether they took it in time: try again (kanban #4116)`);
           }
         }
-        // A HELD ENTRY'S OWN LOCK IS NOT RETURNED WHILE THE LOCK DOORS STILL TAKE IT (kanban #2547, state audit 2026-11-12): during a drain
-        // POST /lock and POST /fee-lock take the lock of an entry held here (offerRefusalOfRound with held: true, #1848), but this door read
-        // the drain as a refusal. With the page's hand-over in flight (it reached one seat, not yet this one) anyone handed that very lock
-        // here first - every field is public - and it was kept as refused: returnedHere (#1639) then refused it at /lock and at every
-        // repair, one seat staked the entry and this one never could, and the round's settlement and the lock's forfeit both stalled.
-        // So while the round is refused only for new entries (the drain), a lock an entry held here names as its stake or fee lock, and that
-        // the lock doors would still take for it (no lock close refusal), is settled with the round; once the lock doors close it is kept.
-        if (offerRefusalOfRound(rid) && !offerRefusalOfRound(rid, { held: true })) {
-          for (const kind of ['stake', 'fee']) {
-            const eid = round.firstEntryNamingLock(rid, kind, outpoint);
-            const stored = eid && round.entry(eid);
-            if (stored && !lockAfterCloseRefusal(stored, eid, kind) && !orderLockAfterClose(stored))
-              return text(res, 409, `that lock is the ${kind} lock of an entry this signer node holds, and its lock doors still take it: it is settled with the round, never returned as refused (kanban #1848, #2547)`);
+        const lockDoorsStillTake = () => {
+          // A HELD ENTRY'S OWN LOCK IS NOT RETURNED WHILE THE LOCK DOORS STILL TAKE IT (kanban #2547, state audit 2026-11-12): during a drain
+          // POST /lock and POST /fee-lock take the lock of an entry held here (offerRefusalOfRound with held: true, #1848), but this door read
+          // the drain as a refusal. With the page's hand-over in flight (it reached one seat, not yet this one) anyone handed that very lock
+          // here first - every field is public - and it was kept as refused: returnedHere (#1639) then refused it at /lock and at every
+          // repair, one seat staked the entry and this one never could, and the round's settlement and the lock's forfeit both stalled.
+          // So while the round is refused only for new entries (the drain), a lock an entry held here names as its stake or fee lock, and that
+          // the lock doors would still take for it (no lock close refusal), is settled with the round; once the lock doors close it is kept.
+          if (offerRefusalOfRound(rid) && !offerRefusalOfRound(rid, { held: true })) {
+            for (const kind of ['stake', 'fee']) {
+              const eid = round.firstEntryNamingLock(rid, kind, outpoint);
+              const stored = eid && round.entry(eid);
+              if (stored && !lockAfterCloseRefusal(stored, eid, kind) && !orderLockAfterClose(stored))
+                return `that lock is the ${kind} lock of an entry this signer node holds, and its lock doors still take it: it is settled with the round, never returned as refused (kanban #1848, #2547)`;
+            }
           }
-        }
-        // NOR THE LOCK OF AN ENTRY OF ANOTHER ROUND WHOSE LOCK DOORS STILL TAKE IT (kanban #3750, audit entry a8-3-1, gap in #2547/#1639): the
-        // claim key is the committee's DKG key (claimKeyOf), shared by every round of the same seats, and a non-h2h round takes a handout after
-        // its close - so a stranger forged a handout of an older closed round R2 with a live R1 player's public A0 and key, and handed that
-        // player's in-flight R1 stake lock to this seat's R2 return door first. It was kept as R2's refused lock, returnedHere (#1639) refused it
-        // at POST /lock for R1 for good, one seat staked the R1 entry and this one never could. The guard above reads only the asked round's
-        // entries. So an entry this seat holds in any other round that names this outpoint as its stake or fee lock, that the lock fits (the
-        // entry player's refund key; for a stake, the entry's stake point as its image), and whose round's lock doors still take it, keeps the
-        // lock for that round: refused here. Once those doors close it is no stake there and comes back here (or by its own round's door).
-        {
-          const ridHex = toHex(rid);
-          const img = fields.paymentImage || {};
-          for (const kind of ['stake', 'fee']) {
-            // AN UNCLAIMED STAKE COPY IN THE OTHER ROUND HOLDS NOTHING BACK (kanban #4136, round.js stakeLockHolding): a stranger's lockless copy of
-            // this round's player's A0 and key in a live round fits too; only an entry carrying its lock claim (#1897, the page always sends it) is the player's
-            const fits = (bytes, eid) => {
-              let e; try { e = decodeEntryContract(bytes); } catch { return false; }
-              if (toHex(e.roundId) === ridHex) return false;
-              if (kind === 'stake' && eid && !round.lockClaim(new Uint8Array(eid))) return false;
-              if (toHex(refundKeyOf(e.playerPubkey)) !== toHex(fields.refundPk)) return false;
-              if (kind === 'stake' && !(img.kind === 'point' && img.bytes instanceof Uint8Array && e.stakePoint && toHex(e.stakePoint) === toHex(img.bytes))) return false;
-              return true;
-            };
-            const f = typeof round.firstNamingOfLock === 'function' ? round.firstNamingOfLock(null, kind, outpoint, null, fits) : null;
-            if (!f) continue;
-            let e; try { e = decodeEntryContract(f.bytes); } catch { continue; }
-            const stored = round.entry(f.entryId);
-            if (!stored || offerRefusalOfRound(e.roundId, { held: true })) continue;
-            if (lockAfterCloseRefusal(stored, f.entryId, kind) || orderLockAfterClose(stored)) continue;
-            return text(res, 409, `that lock is the ${kind} lock of an entry this signer node holds in another round (${toHex(e.roundId).slice(0, 16)}), and that round's lock doors still take it: it is settled with that round, never returned as refused for this one (kanban #2547, #3750)`);
+          // NOR THE LOCK OF AN ENTRY OF ANOTHER ROUND WHOSE LOCK DOORS STILL TAKE IT (kanban #3750, audit entry a8-3-1, gap in #2547/#1639): the
+          // claim key is the committee's DKG key (claimKeyOf), shared by every round of the same seats, and a non-h2h round takes a handout after
+          // its close - so a stranger forged a handout of an older closed round R2 with a live R1 player's public A0 and key, and handed that
+          // player's in-flight R1 stake lock to this seat's R2 return door first. It was kept as R2's refused lock, returnedHere (#1639) refused it
+          // at POST /lock for R1 for good, one seat staked the R1 entry and this one never could. The guard above reads only the asked round's
+          // entries. So an entry this seat holds in any other round that names this outpoint as its stake or fee lock, that the lock fits (the
+          // entry player's refund key; for a stake, the entry's stake point as its image), and whose round's lock doors still take it, keeps the
+          // lock for that round: refused here. Once those doors close it is no stake there and comes back here (or by its own round's door).
+          {
+            const ridHex = toHex(rid);
+            const img = fields.paymentImage || {};
+            for (const kind of ['stake', 'fee']) {
+              // AN UNCLAIMED STAKE COPY IN THE OTHER ROUND HOLDS NOTHING BACK (kanban #4136, round.js stakeLockHolding): a stranger's lockless copy of
+              // this round's player's A0 and key in a live round fits too; only an entry carrying its lock claim (#1897, the page always sends it) is the player's
+              const fits = (bytes, eid) => {
+                let e; try { e = decodeEntryContract(bytes); } catch { return false; }
+                if (toHex(e.roundId) === ridHex) return false;
+                if (kind === 'stake' && eid && !round.lockClaim(new Uint8Array(eid))) return false;
+                if (toHex(refundKeyOf(e.playerPubkey)) !== toHex(fields.refundPk)) return false;
+                if (kind === 'stake' && !(img.kind === 'point' && img.bytes instanceof Uint8Array && e.stakePoint && toHex(e.stakePoint) === toHex(img.bytes))) return false;
+                return true;
+              };
+              const f = typeof round.firstNamingOfLock === 'function' ? round.firstNamingOfLock(null, kind, outpoint, null, fits) : null;
+              if (!f) continue;
+              let e; try { e = decodeEntryContract(f.bytes); } catch { continue; }
+              const stored = round.entry(f.entryId);
+              if (!stored || offerRefusalOfRound(e.roundId, { held: true })) continue;
+              if (lockAfterCloseRefusal(stored, f.entryId, kind) || orderLockAfterClose(stored)) continue;
+              return `that lock is the ${kind} lock of an entry this signer node holds in another round (${toHex(e.roundId).slice(0, 16)}), and that round's lock doors still take it: it is settled with that round, never returned as refused for this one (kanban #2547, #3750)`;
+            }
           }
-        }
+          return null;
+        };
+        { const why = lockDoorsStillTake(); if (why) return text(res, 409, why); }
         const form = lockFormOf(rid, rc, fields);
         if (!form.ok) return text(res, 409, form.why);
         const image = fields.paymentImage || {};
@@ -19814,6 +19818,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // read again after the federation's awaits (kanban #4079): a lock door or the close's repair may have staked it meanwhile
         if (round.stakeLockHolding(outpoint, rid, fields) || (round.feeLockAt && round.feeLockAt(outpoint)))   // kanban #4136: an unclaimed copy holds nothing
           return text(res, 409, 'that lock stakes an entry at this signer node: it is settled with its round, never returned as refused (kanban #4079)');
+        // and an entry admitted before the refusal may have been stored meanwhile (kanban #6252); no await from here to putRefusedLock
+        { const why = lockDoorsStillTake(); if (why) return text(res, 409, why); }
         // NOR A LOCK MADE FOR A LIVE ROUND WHOSE ENTRY IS STILL ON ITS WAY (kanban #7453, the way around #3750): a page deals its handout, locks, and posts the
         // entry last, so in that gap no entry named the lock here - a stranger forged a handout of this older round from the lock's public fields, had it
         // kept here as refused, and the player was staked nowhere. A handout of an open round this seat took BEFORE any of this round's for that key (a

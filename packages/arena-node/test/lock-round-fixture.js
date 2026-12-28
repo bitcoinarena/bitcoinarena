@@ -493,7 +493,7 @@ export async function lockAndPlay(w, who, { session: fixedSession = null, feeLoc
     }
   }
   // `late`: the run's batch and first mark, for a test that sends them after the start deadline (§15's same door)
-  const played = { eid, entry, fields, outpoint, feeOutpoint, session, late: [signedBatchOf(input, (id) => ed25519.sign(id, session)), signedMark], forked, donated, reserved };
+  const played = { eid, entry, handout: encodeHandout(dealt.handout), fields, outpoint, feeOutpoint, session, late: [signedBatchOf(input, (id) => ed25519.sign(id, session)), signedMark], forked, donated, reserved };
   if (address) await nameAddress((w.nodes || [w.a, w.b]).filter((_, i) => !unreached.includes(i)), played, address === true ? ADDRESS : address);
   return played;
 }
