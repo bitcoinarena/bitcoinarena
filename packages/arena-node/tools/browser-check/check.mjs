@@ -88,6 +88,11 @@ const FLOWS = [
     await payWindow(page);
   }],
   ['b. a whole round', {}, round],
+  ['b. a whole round, locks to named seats', { namedLocks: true }, async (stage) => {
+    await round(stage);
+    const [lock] = stage.wallet.made, [entry] = stage.doors.entries.values();
+    holds('the lock is one to the seats\' own keys, and the entry names no claim key', lock.arena === true && entry.claimKeyAttestationRef.every((b) => b === 0), [lock.arena, entry.claimKeyAttestationRef]);
+  }],
   ['b. Deposit with 0 sat in the game\'s lobby', { balanceSats: 0 }, async ({ page }) => {
     await balance(page, 0);
     await press(page.locator('#arena-wb-deposit'), 'Deposit');

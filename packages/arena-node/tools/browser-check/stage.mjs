@@ -17,15 +17,16 @@ const asPlayersLock = (client) => { if (!client.includes(NAMED)) throw new Error
 /** CHROMIUM: a path, or empty for the one Playwright installed. The check ends the browser itself on a stop signal (check.mjs). */
 export const openBrowser = () => chromium.launch({ executablePath: (process.env.CHROMIUM ?? '/usr/bin/chromium') || undefined, handleSIGTERM: false, handleSIGINT: false, handleSIGHUP: false });
 
-/** `rounds` as makeWorld takes them; `silent` seats never answer; `walletOpens` false: the wallet opens on `wallet.open()`. */
-export async function setStage({ browser, width = 390, height = 800, rounds = [], silent = [], balanceSats = 5000, walletOpens = true, html, slowdown = 1 }) {
+/** `rounds` as makeWorld takes them; `silent` seats never answer; `walletOpens` false: the wallet opens on `wallet.open()`;
+ * `namedLocks`: rounds lock to the keys of their seats, as no network of players does yet. */
+export async function setStage({ browser, width = 390, height = 800, rounds = [], silent = [], balanceSats = 5000, walletOpens = true, namedLocks = false, html, slowdown = 1 }) {
   const world = { games: [], rounds: [], answers: {} };
   const seats = await standUpSeats({ count: COUNT, world, silent });
   const made = makeWorld({ keys: Array.from({ length: COUNT }, (_, i) => seatKey(i)), endpoints: seats.seats.map((s) => s.replace('http', 'ws')), rounds });
   const doors = doorsOf(made);
   Object.assign(world, { games: made.games, rounds: made.rounds, answers: doors.answers });
   const wallet = await standUpWallet({ balanceSats, federation: made.federation.id, opens: walletOpens });
-  const site = await servePage({ html, stand: { 'blwp_lock_client.js': wallet.source, 'arena-client.js': asPlayersLock } });
+  const site = await servePage({ html, stand: { 'blwp_lock_client.js': wallet.source, ...(namedLocks ? {} : { 'arena-client.js': asPlayersLock }) } });
   const context = await browser.newContext({ viewport: { width, height }, permissions: ['clipboard-write'] });
   const errors = [], said = [];
   await context.route((u) => !/^127\./.test(u.hostname), (r) => r.abort());
