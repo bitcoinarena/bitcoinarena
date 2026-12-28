@@ -38,6 +38,9 @@ jobs:
       - name: Chromium with extension support
         working-directory: packages/arena-node
         run: npx playwright install --with-deps chromium
+      - name: Start from the results of the last run
+        # kanban #7801: the results live on the branch compatibility-results; without this each night forgets the night before
+        run: node packages/arena-node/tools/compat-results.mjs start
       - name: Check newly released product versions
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -64,14 +67,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node packages/arena-node/tools/compat-publish.mjs compat-report/report.json
-      - name: Put the measured results on main
-        # #2971 (owner 11-18): the page follows the checks by itself - no PR, no manual merge. The test host deploys main's
-        # results.json to bitcoinarena.io within the hour (arena-compat-deploy timer).
-        run: |
-          if git diff --quiet -- src/website/www/compatibility/results.json; then exit 0; fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add src/website/www/compatibility/results.json
-          git commit -m 'Compatibility results from the nightly check'
-          for i in 1 2 3; do git pull --rebase --autostash origin main && git push origin HEAD:main && exit 0; sleep 5; done
-          exit 1
+      - name: Put the measured results on their branch
+        # #2971 (owner 11-18): the page follows the checks by itself - no PR, no manual merge. kanban #7801: main takes changes only
+        # by pull request, so the results go to the branch compatibility-results, which holds only results.json. The test host's
+        # timer (arena-compat-deploy) brings that file to bitcoinarena.io within the hour.
+        run: node packages/arena-node/tools/compat-results.mjs publish
