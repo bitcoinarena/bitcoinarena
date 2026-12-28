@@ -330,7 +330,7 @@ export const ZAPS_SEEN_KEPT = 4000;
 // arena.zaps.collected was filed by an older page (perhaps still open in another tab), and is asked once more while it is young.
 export const ZAPS_NOT_HELD_KEY = 'arena.zaps.notheld';
 export const ZAPS_FILED_KEY = 'arena.zaps.filed';
-const ZAPS_HOUR_MS = 3600000, ZAPS_DAY_MS = 24 * ZAPS_HOUR_MS;
+const ZAPS_MINUTE_MS = 60000, ZAPS_HOUR_MS = 60 * ZAPS_MINUTE_MS, ZAPS_DAY_MS = 24 * ZAPS_HOUR_MS;
 export const ZAPS_NOT_HELD_FILED_MS = 14 * ZAPS_DAY_MS;
 export const ZAPS_OLD_ROW_MS = 30 * ZAPS_DAY_MS;
 export const ZAPS_NOT_HELD_KEPT = 4000;
@@ -344,14 +344,15 @@ function zapsNotHeld(keep) {
   try { o = JSON.parse((keep && keep.getItem(ZAPS_NOT_HELD_KEY)) || '{}'); } catch { o = null; }
   return new Map(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => /^[0-9a-f]{64}:\d+$/.test(k) && Array.isArray(v) && (v.length === 3 || v.length === 4) && v.every(Number.isSafeInteger)));
 }
-// the wait after an ask: an hour when a federation named did not answer in it (a fourth value, 1: the prize may lie there), a day for a row listed long
-// ago, else a quarter of the age counted so far, never under an hour or over a day
-const zapWaitMs = (e, old) => e[3] ? ZAPS_HOUR_MS : old ? ZAPS_DAY_MS : Math.min(ZAPS_DAY_MS, Math.max(ZAPS_HOUR_MS, (e[1] - e[0]) / 4));
+// the wait after an ask: a quarter of the age counted so far, never under an hour or over a day, and a day for a row listed long ago. When a
+// federation named gave no answer in it (a fourth value, 1: the prize may lie there) from a minute up to an hour, whatever the row's age
+const zapWaitMs = (e, old) => e[3] ? Math.min(ZAPS_HOUR_MS, Math.max(ZAPS_MINUTE_MS, (e[1] - e[0]) / 4)) : old ? ZAPS_DAY_MS : Math.min(ZAPS_DAY_MS, Math.max(ZAPS_HOUR_MS, (e[1] - e[0]) / 4));
 // a last ask in the future is a clock that was set back: the wait off either way is due
 const zapDue = (e, now, old) => Math.abs(now - e[1]) >= zapWaitMs(e, old);
 /**
  * A pass's own changes put into the lists as they stand now (no await between read and write), so a tab loses nothing another one wrote.
  * `filed`: outpoints settled; `missed`: outpoint -> [seats, whether a federation named did not answer], not held in this pass.
+ * One a federation gave no answer for is never filed: it is asked until every federation named has answered.
  */
 function keepZapLists(keep, filed, missed) {
   const now = Date.now(), held = zapsNotHeld(keep), known = new Set(zapOutpoints(keep, ZAPS_FILED_KEY)), all = new Set(zapOutpoints(keep, ZAPS_COLLECTED_KEY));
@@ -362,8 +363,9 @@ function keepZapLists(keep, filed, missed) {
     const was = held.get(o);
     if (was && !zapDue(was, now)) continue;   // another tab asked just now
     // the time between two asks counts as a day at most, and never backwards: a clock that jumped files nothing early
-    const age = was ? Math.max(0, was[1] - was[0]) + Math.min(ZAPS_DAY_MS, Math.max(0, now - was[1])) : 0;
-    if (age >= ZAPS_NOT_HELD_FILED_MS) file(o); else held.set(o, silent ? [now - age, now, seats, 1] : [now - age, now, seats]);
+    // and the first full answer after a silence counts from zero: the federation is just back, the payout may still be queued there
+    const age = was && (silent || !was[3]) ? Math.max(0, was[1] - was[0]) + Math.min(ZAPS_DAY_MS, Math.max(0, now - was[1])) : 0;
+    if (age >= ZAPS_NOT_HELD_FILED_MS && !silent) file(o); else held.set(o, silent ? [now - age, now, seats, 1] : [now - age, now, seats]);
   }
   for (const o of held.keys()) if (known.has(o)) held.delete(o);
   // over the limit the rows fewest seats list go first, then the newest: one dropped is only asked as a new row again
@@ -461,7 +463,7 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
       // kanban #7758: a row not held stays in sight for the 14 days it is asked again; one listed longer ago does not hold later rows back.
       // This seat's own time, not the youngest: the floor is asked of this seat alone, and another seat's word must not hold it still
       const at = rows.findIndex((d) => (notHeld.has(d.outpoint) && !filedHere.has(d.outpoint)
-        ? listedMs(d) === null || startMs - listedMs(d) < ZAPS_NOT_HELD_FILED_MS : standing(d) === 'new')), pickRow = at < 0 ? rows[rows.length - 1] : rows[at];
+        ? notHeld.get(d.outpoint)[3] || listedMs(d) === null || startMs - listedMs(d) < ZAPS_NOT_HELD_FILED_MS : standing(d) === 'new')), pickRow = at < 0 ? rows[rows.length - 1] : rows[at];
       const ms = Number(pickRow && pickRow.verifiedMs);
       if (Number.isSafeInteger(ms) && ms > f) f = ms;
     }
@@ -479,7 +481,9 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
   // kanban #7758: rows never asked go first and leave a few calls to those asked again, which go longest-not-asked first.
   const askedBefore = (o) => notHeld.has(o) || done.has(o);
   const again = [...open].filter(([o]) => askedBefore(o)).sort((a, b) => (notHeld.get(a[0]) || [0, 0])[1] - (notHeld.get(b[0]) || [0, 0])[1]);
-  let budget = ZAPS_REFUNDS_PER_PASS - Math.min(ZAPS_AGAIN_PER_PASS, again.length);
+  // calls are kept by the federations a row names, not by rows: with one call for a row naming two the second was never asked
+  const named = ([o]) => new Set([...found.get(o).values()].map((v) => String(v.d.federationId).toLowerCase())).size;
+  let budget = ZAPS_REFUNDS_PER_PASS - Math.min(ZAPS_AGAIN_PER_PASS, again.reduce((n, row) => n + named(row), 0));
   const order = fairOrder([...open].filter(([o]) => !askedBefore(o)), filedHere);
   for (const [i, [outpoint]] of [...order, ...again].entries()) {
     if (i >= order.length) budget = ZAPS_REFUNDS_PER_PASS;
@@ -510,7 +514,12 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
       else missed.set(outpoint, [seatsOf, tried.length > 0]);
       settled = true;
     }
-    if (!settled) { failed.push(...tried); if (waits.length) waiting.push(waits[0]); }
+    if (!settled) {
+      failed.push(...tried);
+      // no federation named gave an answer: kept too, or rows of one that is down stay new, go first every pass and use every call
+      if (tried.length && !waits.length) missed.set(outpoint, [new Set(said.flatMap((v) => [...v.seats])).size, true]);
+      if (waits.length) waiting.push(waits[0]);
+    }
   }
   async function collectOne(d) {
     const client = clients && clients.get ? clients.get(String(d.federationId).toLowerCase()) : null;

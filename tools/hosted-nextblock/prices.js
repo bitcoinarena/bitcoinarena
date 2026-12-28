@@ -75,6 +75,9 @@
     // yet is asked again from it, as long as the player's core has not passed it (a sample plays only at its own tick)
     var cl = netClient(), at = cl ? (cl.offered | 0) : 0;
     (P.open || new Set()).forEach(function (k) { if (k >= at && k < since && !P.samples.has(k)) since = k; });
+    // AND A PRICE HELD BUT NOT PLAYED YET IS ASKED FOR AGAIN (kanban #6655): a seat that holds a larger set of readings of it by then refuses the smaller one (spec ruling #5228 point 3),
+    // and a batch that was refused is refused again. Only once the run is on: before (a reload that is still taking its run back) every price since the start is unplayed
+    if (cl) P.samples.forEach(function (v, k) { if (!v.applied && k >= at && k < since) since = k; });
     var need = Math.min(2, P.nodes.length);
     var said = await Promise.all(P.nodes.map(async function (n) {
       try {
@@ -111,7 +114,7 @@
     function isHex(h, n) { return typeof h === 'string' && h.length === n && /^[0-9a-fA-F]+$/.test(h); }
     function median(vs) { var s = vs.slice().sort(function (a, b) { return a - b; }); return s[Math.floor((s.length - 1) / 2)]; }
     // the legacy sigs the agreeing seats serve, merged key by key (no median to hold them to; the readings are kept whole, setOf); null when no sig of a key wins its vote
-    function mergeOf(list, field, tape) {
+    function mergeOf(list, field, tape, least) {
       var byKey = new Map(), order = [];
       list.forEach(function (x) {
         var mine = new Set();
@@ -128,7 +131,7 @@
       var kept = [];
       order.forEach(function (k) {
         var r = Array.from(byKey.get(k).values()).sort(function (a, b) { return b.n - a.n; });
-        if (r[0].n >= need && (r.length === 1 || r[0].n > r[1].n)) kept.push(r[0]);
+        if (r[0].n >= (least || need) && (r.length === 1 || r[0].n > r[1].n)) kept.push(r[0]);
       });
       kept.sort(function (a, b) { return b.n - a.n || (a.r.key < b.r.key ? -1 : 1); });
       kept = kept.slice(0, MAX_SIGS).map(function (v) { return v.r; }).sort(function (a, b) { return a.key < b.key ? -1 : 1; });
@@ -164,14 +167,58 @@
         v.w = v.rs.reduce(function (a, c) { return a + (seen.get(JSON.stringify(c)) || 0); }, 0);
         if (!best || v.n > best.n || (v.n === best.n && (v.w > best.w || (v.w === best.w && v.sk < best.sk)))) best = v;
       });
+      if (best) best.rs.served = best.n;   // by how many seats, byte for byte
       return best ? best.rs : null;
+    }
+    // A CERTIFICATE THAT STANDS (kanban #6655): two seats that certify the same readings at once put out two certificates, each whole, with other signers
+    // and other signatures of the same signer (a signature is new each time). Merged key by key, as many seats on the one as on the other dropped every key of both, 2 to 4
+    // signatures were left, every seat refused the batch and the run was over. All of them sign the same set, so a merge that leaves enough (`ENOUGH`, each signature served
+    // by three seats, which two lying ones are not, and by more than any other of that signer) stands. Else every signature served is checked, as the seats check it, and one good one of each member of the round is
+    // taken: a lying seat that led the price can hand each seat another of its own and serve made-up ones itself. Where the page cannot check: one seat's whole certificate, the one most of the agreeing seats serve byte for byte, then the one whose
+    // signatures they serve most often, then the one with more signatures, then the lowest bytes
+    var ENOUGH = 5; try { ENOUGH = ARENACLIENT.sharesNeededFor(window.ARENA_ROUND) || 5; } catch (e) { /* the round is not there yet: five of seven */ }
+    function checkedOf(list, readings, tick, tape) {
+      try {
+        var L = ARENACLIENT, curve = window.ARENA_CURVE, members = new Set((window.ARENA_ROUND.nodes || []).map(L.toHex)), got = new Map(), tried = new Set();
+        var raw = readingsOf(readings).map(function (r) { return tape ? { key: r[0], prices: r[1], signature: r[2] } : { key: r[0], priceCents: r[1], signature: r[2] }; });
+        var id = tape ? L.certifiedPriceTapeId({ roundId: hex2u8(P.round), tick: tick, tapes: raw }) : L.certifiedPriceSampleId({ roundId: hex2u8(P.round), tick: tick, readings: raw });
+        list.forEach(function (x) { var mine = new Set(); x.certSigs.slice(0, 2 * MAX_SIGS).forEach(function (r) {
+          if (!r || !isHex(r.key, 64) || !isHex(r.signature, 128)) return;
+          var k = r.key.toLowerCase(), s = r.signature.toLowerCase(); if (mine.has(k)) return; mine.add(k);   // one a signer in a list, as an honest one has them
+          if (got.has(k) || !members.has(k) || tried.has(k + s)) return;
+          tried.add(k + s); if (curve.verify(hex2u8(s), id, hex2u8(k))) got.set(k, { key: k, signature: s });
+        }); });
+        return Array.from(got.values()).sort(function (a, b) { return a.key < b.key ? -1 : 1; }).slice(0, MAX_SIGS);
+      } catch (e) { return []; }
+    }
+    function certOf(list, readings, tick, tape) {
+      var merged = mergeOf(list, 'certSigs', tape, 3); if (merged && merged.length >= ENOUGH) return merged;
+      var good = checkedOf(list, readings, tick, tape); if (good.length >= ENOUGH) return good;
+      var cands = new Map(), seen = new Map();
+      list.forEach(function (x) {
+        var mine = new Map();
+        x.certSigs.forEach(function (r) {
+          if (!r || !isHex(r.key, 64) || !isHex(r.signature, 128)) return;
+          var k = r.key.toLowerCase(); if (!mine.has(k)) mine.set(k, { key: k, signature: r.signature.toLowerCase() });
+        });
+        var ss = Array.from(mine.values()).sort(function (a, b) { return a.key < b.key ? -1 : 1; }).slice(0, MAX_SIGS);
+        if (!ss.length) return;
+        ss.forEach(function (c) { var ck = c.key + c.signature; seen.set(ck, (seen.get(ck) || 0) + 1); });
+        var sk = JSON.stringify(ss), v = cands.get(sk) || { n: 0, ss: ss, sk: sk }; v.n++; cands.set(sk, v);
+      });
+      var best = null;
+      cands.forEach(function (v) {
+        v.w = v.ss.reduce(function (a, c) { return a + seen.get(c.key + c.signature); }, 0);
+        if (!best || v.n > best.n || (v.n === best.n && (v.w > best.w || (v.w === best.w && (v.ss.length > best.ss.length || (v.ss.length === best.ss.length && v.sk < best.sk)))))) best = v;
+      });
+      return best ? best.ss : null;
     }
     // the sample (tape) built from the voted price and the merged readings, or null when it cannot stand
     // protocol 5 plays the readings (the client takes them over the sigs); a seat serving the legacy sigs has them merged the same way
     // THE CERTIFIED SAMPLE (kanban #6027; the page's #3864 / #5109 path, which this copy of #4009 never got): a round of protocol 42
     // (and 1.9's 39) refuses a player-assembled reading set - seats serving a certified set (readings + certSigs) are taken first:
     // the readings set they agree on and the committee's certification signatures over exactly that set
-    function built(list, price, tape) {
+    function built(list, price, tape, tick) {
       var out = tape ? { prices: price.slice() } : { priceCents: price };
       var withC = list.filter(function (x) { return Array.isArray(x.readings) && Array.isArray(x.certSigs); });
       if (withC.length) {
@@ -188,16 +235,8 @@
             });
             return JSON.stringify(Array.from(mine.values()).sort(function (a, b) { return a.key < b.key ? -1 : 1; })) === ckey;
           });
-          var cs = mergeOf(matching, 'certSigs', tape);
-          if (!cs && matching.length) {
-            var first = new Map();
-            (matching[0].certSigs || []).forEach(function (s) {
-              if (s && isHex(s.key, 64) && isHex(s.signature, 128)) { var k = s.key.toLowerCase(); if (!first.has(k)) first.set(k, { key: k, signature: s.signature.toLowerCase() }); }
-            });
-            var arr = Array.from(first.values()).sort(function (a, b) { return a.key < b.key ? -1 : 1; }).slice(0, MAX_SIGS);
-            if (arr.length) cs = arr;
-          }
-          if (cs) { out.readings = crs; out.certSigs = cs; return out; }
+          var cs = certOf(matching, crs, tick, tape);
+          if (cs) { out.readings = crs; out.certSigs = cs; out.served = crs.served; return out; }
         }
         return null;
       }
@@ -217,9 +256,9 @@
       });
     });
     votes.forEach(function (m, tick) {
-      if (P.samples.has(tick)) return;
+      var had = P.samples.get(tick); if (had && (had.applied || !had.certSigs)) return;
       var ranked = Array.from(m.values()).sort(function (a, b) { return b.n - a.n; });
-      if (ranked[0].n >= need && (ranked.length === 1 || ranked[0].n > ranked[1].n)) { var x = built(ranked[0].as, ranked[0].price, false); if (x) P.samples.set(tick, x); }
+      if (ranked[0].n >= need && (ranked.length === 1 || ranked[0].n > ranked[1].n)) { var x = built(ranked[0].as, ranked[0].price, false, tick); if (x && (!had || (x.certSigs && x.served >= need && x.readings.length > had.readings.length))) P.samples.set(tick, x); }
       if (P.samples.has(tick)) P.open.delete(tick); else P.open.add(tick);
     });
     if (!P.tape) {
@@ -227,7 +266,7 @@
       answered.forEach(function (j) { if (j.tape && typeof j.tape === 'object' && isPrices(j.tape.prices)) { var k = JSON.stringify(j.tape.prices);
         var v = tapes.get(k) || { n: 0, prices: j.tape.prices.slice(), as: [] }; v.n++; v.as.push(j.tape); tapes.set(k, v); } });
       var tr = Array.from(tapes.values()).sort(function (a, b) { return b.n - a.n; });
-      if (tr.length && tr[0].n >= need && (tr.length === 1 || tr[0].n > tr[1].n)) { var tt = built(tr[0].as, tr[0].prices, true); if (tt) P.tape = tt; }
+      if (tr.length && tr[0].n >= need && (tr.length === 1 || tr[0].n > tr[1].n)) { var tt = built(tr[0].as, tr[0].prices, true, 0); if (tt) P.tape = tt; }
     }
     if (!P.active && (P.samples.size || P.tape)) { P.active = true; console.log('[arena] the committee\'s price is on: this run plays the attested samples only'); }
   }

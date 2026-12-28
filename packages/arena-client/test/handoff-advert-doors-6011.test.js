@@ -60,9 +60,20 @@ test('#6011 with every member announced at its public address the handoff still 
   assert.equal(handed.length <= 16, true);
   const play = 'https://seat3.testnet.bitcoinarena.io/play/' + 'ab'.repeat(32);
   const inside = ['https://seat3.testnet.bitcoinarena.io'].concat(N.seatsOf({ committee: handed }));
-  for (const u of [FUNNEL(5) + '/ws', FUNNEL(1).replace(/^wss:/, 'https:') + '/round', FUNNEL(3).replace(/^wss:/, 'https:') + '/entry']) {
-    assert.equal(N.outsideOf(u, play, inside), null, 'tree shell: ' + u + ' is inside the round');
-    assert.equal(v12Inside(u, inside), true, 'pinned v12 rule: ' + u + ' is inside the round');
+  // the pinned v12 shell reduces each handed endpoint to its origin itself
+  const originOf = (u) => new URL(u.replace(/^ws(s?):/, 'http$1:')).origin;
+  const insideV12 = ['https://seat3.testnet.bitcoinarena.io'].concat(handed.map((c) => originOf(c.endpoint)));
+  for (const u of [FUNNEL(5) + '/ws', FUNNEL(1).replace(/^wss:/, 'https:') + '/round', FUNNEL(3).replace(/^wss:/, 'https:') + '/entry'])
+    assert.equal(v12Inside(u, insideV12), true, 'pinned v12 rule: ' + u + ' is inside the round');
+  assert.equal(v12Inside('https://other.tail0000aa.ts.net/x', insideV12), false, 'pinned v12 rule: another host stays outside');
+  // the tree shell keeps the path (#6074): the handed door is inside from the start; another seat's door behind the same host once the session has
+  // proved it, before it is asked (#4902), and not before
+  assert.equal(N.outsideOf(FUNNEL(5) + '/ws', play, inside), null, 'tree shell: the handed door is inside the round');
+  for (const [n, path] of [[1, '/round'], [3, '/entry']]) {
+    const door = FUNNEL(n).replace(/^wss:/, 'https:');
+    assert.notEqual(N.outsideOf(door + path, play, inside), null, 'tree shell: ' + door + ' is outside before its proof');
+    assert.equal(N.admitProven(inside, FUNNEL(n)), door, 'tree shell: the proven door is admitted');
+    assert.equal(N.outsideOf(door + path, play, inside), null, 'tree shell: ' + door + path + ' is inside the round');
   }
   assert.notEqual(N.outsideOf('https://mempool.space/api/v1/fees/recommended', play, inside), null, 'a third party stays outside');
   assert.notEqual(N.outsideOf('https://other.tail0000aa.ts.net/x', play, inside), null, 'another tailnet host stays outside');

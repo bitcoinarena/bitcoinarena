@@ -177,13 +177,16 @@ test('#7758 storage that is full, missing or holds nonsense: the pass goes on an
   }
 });
 
-test('#7758 a federation that does not answer is not "not held": asked on the next pass, never filed', async () => {
+test('#7758 a federation that does not answer is not "not held": asked again and again, never filed', async () => {
   const d = device({ rows: [prize()] });
   d.refund = async () => { throw new Error('no guardian answered'); };
   for (let i = 0; i < 20; i++) assert.equal((await d.pass(T0 + i * DAY)).failed.length, 1);
-  assert.deepEqual([listOf(d.keep, ZAPS_COLLECTED_KEY), listOf(d.keep, 'arena.zaps.notheld')], [[], {}]);
-  d.refund = null; d.held.add(opAt(0));
-  assert.equal((await d.pass(d.at + 60e3)).collected.length, 1);
+  assert.deepEqual([listOf(d.keep, ZAPS_COLLECTED_KEY), Object.keys(listOf(d.keep, 'arena.zaps.notheld'))], [[], [opAt(0)]]);
+  // it is back, and the payout is still queued: the days it was silent are not days the payout was not held
+  d.refund = null; await d.pass(d.at + HOUR);
+  assert.deepEqual(listOf(d.keep, ZAPS_COLLECTED_KEY), []);
+  d.held.add(opAt(0));
+  assert.equal((await d.pass(d.at + HOUR)).collected.length, 1);
 });
 
 test('#7758 a collect that was sent and whose answer was lost is not booked a second time', async () => {
@@ -347,9 +350,47 @@ test('#7758 the right federation\'s wallet not open yet, or silent: the prize wa
   const e = withOther(device({ held: new Set([opAt(0)]), rows }));
   e.refund = async () => { throw new Error('no guardian answered'); };
   assert.equal((await e.pass(T0)).collected.length, 0);
-  const n = e.asks.length; await e.pass(T0 + HOUR / 2); assert.equal(e.asks.length, n, 'a federation that is silent is not asked every minute');
+  for (let m = 1; m < 120; m++) await e.pass(T0 + m * 60e3);
+  assert.ok(e.asks.length > 5 && e.asks.length < 40, `asked again within minutes, then more and more seldom: ${e.asks.length} of 120`);
   e.refund = null;
-  assert.equal((await e.pass(T0 + HOUR)).collected.length, 1);
+  assert.equal((await e.pass(T0 + 3 * HOUR)).collected.length, 1);
+});
+
+test('#7758 one seat names a second federation that answers "not held", the right one is silent for 20 days: not filed, collected once it answers', async () => {
+  const d = withOther(device({ held: new Set([opAt(0)]), rows: seatRows({ a: [prize({ federationId: OTHER7758 })], b: [prize()] }) }));
+  d.refund = async () => { throw new Error('no guardian answered'); };
+  for (let h = 0; h < 20 * 24; h++) await d.pass(T0 + h * HOUR);
+  assert.ok(d.otherAsks > 14 && d.asks.length > 14, 'both were asked all the time');
+  assert.deepEqual(listOf(d.keep, ZAPS_COLLECTED_KEY), [], 'a silent federation settles nothing');
+  d.refund = null;
+  assert.equal((await d.pass(T0 + 20 * DAY)).collected.length, 1);
+});
+
+test('#7758 60 rows of a federation that is down: a new prize in another one is collected at once, and theirs when it is back', async () => {
+  const dead = Array.from({ length: 60 }, (_, i) => zapOf(i + 1, T0 - 60e3 - i, { federationId: OTHER7758 }));
+  const d = device({ rows: dead }); let down = true; const paid = new Set();
+  d.clients.set(OTHER7758, { refund: async (t, v) => { if (down) throw new Error('no guardian answered');
+    if (paid.has(t)) return JSON.stringify({ accepted: false, stored_before: null });
+    paid.add(t); return JSON.stringify({ accepted: true, stored_before: { contract_id: 'c', blocks_left: 0 } }); } });
+  for (let m = 0; m < 3; m++) await d.pass(T0 + m * 60e3);
+  d.rows = [...dead, prize()]; d.held.add(opAt(0));
+  assert.equal((await d.pass(T0 + 3 * 60e3)).collected.length, 1, 'the dead rows do not use every call');
+  down = false;
+  for (let m = 60; m < 75; m++) await d.pass(T0 + m * 60e3);
+  assert.equal(paid.size, 60);
+});
+
+test('#7758 a row asked again that names two federations: both are asked, also beside 200 fresh rows a pass', async () => {
+  const pair = { a: prize({ federationId: OTHER7758 }), b: prize() }; let pass = 0;
+  const fresh = (n) => Array.from({ length: 200 }, (_, i) => zapOf(1000 + n * 200 + i, T0 - i));
+  const d = withOther(device({ rows: seatRows({ a: [pair.a], b: [pair.b] }) }));
+  await d.pass(T0);
+  assert.deepEqual([d.asks.length, d.otherAsks], [1, 1]);
+  d.held.add(opAt(0));
+  d.rows = (u) => seatRows({ a: [pair.a, ...fresh(pass)], b: [pair.b] })(u);
+  let got = 0;
+  for (pass = 1; pass <= 5; pass++) got += (await d.pass(T0 + HOUR + pass * 60e3)).collected.length;
+  assert.equal(got, 1);
 });
 
 test('#7758 one federation named with three amounts, nothing held: asked once in a pass', async () => {
