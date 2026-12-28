@@ -27,6 +27,7 @@ import { stakeLockPort } from '../src/stake-lock-port.js';
 import { lockFieldsToJson } from '../src/stake-lock-signer-node.js';
 import { assumeAssigned } from '../test/assignment.js';
 import { attestedClaimKey } from '../../arena-client/src/join.js';
+import { claimKeyRefFor } from './entry-locks.mjs';
 import { lockFromClient } from '../../arena-client/src/lock-result.js';
 import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
 import { pageCurve } from '../../arena-client/src/page-curve.js';
@@ -145,7 +146,7 @@ try {
       worldSecret: rand(32), vssSharesRef: handoutId(dealt.handout), stakePoint: dealt.handout.commitments[0],
       feePreimage: fee ? fee.preimage : new Uint8Array(32), stakeLockOutpoint: outpoint,
       feeLockOutpoint: fee ? fee.outpoint : { txid: new Uint8Array(32), outIdx: 0n },
-      claimKeyAttestationRef: claimKey.ref,
+      claimKeyAttestationRef: claimKeyRefFor(c, claimKey.ref),
     };
     const eid = entryId(entry);
     for (const d of signerNodes) {

@@ -61,6 +61,9 @@ export async function entrySplit({ c, roundHex, nodes, needed = 5, fetcher = fet
   return { feeMsat: split.nodesMsat, donationMsat, netMsat: netStakeMsat({ stakeMsat: stake, feeMsat: split.nodesMsat, donationMsat }), shares, reserveKey };
 }
 
+/** An entry's claimKeyAttestationRef in round `c`: zeros where its locks name the seats (kanban #7803), else the attestation's `ref`. */
+export const claimKeyRefFor = (c, ref) => (namedClaims(c) ? new Uint8Array(32) : ref);
+
 /**
  * The entry's locks, made by the lock client `lc`: { stake: { outpoint, fields }, fee: { outpoint, fields, preimage } | null, entryFields }.
  * `entryFields` are what the entry names of them (stakeLockOutpoint, feeLockOutpoint, feePreimage, and from 11 donationOutpoints and
