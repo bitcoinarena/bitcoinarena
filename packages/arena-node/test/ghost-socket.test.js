@@ -16,7 +16,8 @@
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH } from '../../nextblock/plugin/nextblock.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
+import { sandboxFor } from '../src/core-sandbox.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donation.js';
 import assert from 'node:assert/strict';
@@ -39,7 +40,13 @@ import { O_TRUCK, T_X, T_Z, T_HEADING } from '../../nextblock/src/state.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { assumeStakeSeen } from './assignment.js';
 import { HOSTED } from './plugins/hosted.js';
-import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
+import { NEXTBLOCK_GAME_ID, NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
+// WHAT THE SOCKET IS SENT IS MEASURED HERE, NOT THE SEAT'S LIMITS FOR A SLOW GHOST, as in warm-ghost-matches-replay (kanban #7692): on a busy
+// runner one warm step took longer than STEP_MS and the watcher was told `watching 0`. The clock the sandbox counts slow asks by stands still,
+// and the truck is loaded before a seat loads it, with a longer step limit. The limits have their own tests: ghost-catchup-slow-5377,
+// wf1489-r20-hosting-3-3883, core-main-thread-3556.
+mock.method(performance, 'now', () => 0);
+sandboxFor(NEXTBLOCK.cores.get(toHex(TRUCK_CORE_HASH)), { stepMs: 60000 });
 const b32 = (n) => new Uint8Array(32).fill(n);
 const contract = (stakeMsat = 0n) => ({
   networkId: b32(0x4e), configHash: TRUCK_V3_CONFIG_HASH, censusConfirmations: 6, gameVerifySlots: 7,
