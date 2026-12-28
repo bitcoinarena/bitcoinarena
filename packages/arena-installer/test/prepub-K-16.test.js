@@ -2,8 +2,8 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // Prepub K-16 (kanban #4872): a release key holder no longer signs whatever CI drafted - sign-part.mjs signs a SHA256SUMS only
 // against his own rebuild (--rebuilt <dir>), every archive line equal; with a threshold of 2 keys every release has 2 independent
-// rebuilds. And the nightly compatibility job that holds the products' secrets cannot write to the repository: the results go to
-// main from a separate job that holds no secret. The keys here are made by the test (never a real release key).
+// rebuilds. And the nightly compatibility job that holds the products' secrets cannot write to the repository: the results are
+// published from a separate job that holds no secret. The keys here are made by the test (never a real release key).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
@@ -93,5 +93,5 @@ test('compatibility.yml: no job both holds a secret and may write to the reposit
     const write = /:\s*write\b/.test(j.text) || /write-all/.test(j.text);
     assert.ok(!(secret && write), `job ${j.name} holds secrets and write permission`);
   }
-  assert.ok(js.some((j) => /push origin HEAD:main/.test(j.text) && !/\$\{\{\s*secrets\./.test(j.text)), 'the results go to main from a job without secrets');
+  assert.ok(js.some((j) => /compat-results\.mjs publish/.test(j.text) && !/\$\{\{\s*secrets\./.test(j.text)), 'the results are published from a job without secrets');
 });

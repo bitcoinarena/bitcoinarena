@@ -19,7 +19,9 @@ const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const tmp = (p) => mkdtempSync(join(tmpdir(), `rel1214-${p}-`));
 const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', ...opts, env: { ...process.env, ...(opts.env || {}) } });
 
-test('#5039 build-release.sh refuses an out dir without the page before it builds anything; ARENA_RELEASE_NO_PAGE=1 is the explicit way past', () => {
+// the Mac's own bash is 3.2, which the script refuses (kanban #7750)
+const oldBash = Number(run('bash', ['-c', 'echo ${BASH_VERSINFO[0]}']).stdout) < 4;
+test('#5039 build-release.sh refuses an out dir without the page before it builds anything; ARENA_RELEASE_NO_PAGE=1 is the explicit way past', { skip: oldBash && 'build-release.sh needs bash 4 or newer' }, () => {
   const out = tmp('nopage');
   const r = run('bash', [join(repo, 'tools/release/build-release.sh'), '2026.9.9', 'linux', 'x64', out], { cwd: out, env: { ARENA_RELEASE_NO_PAGE: '' } });
   assert.equal(r.status, 1, r.stderr);
