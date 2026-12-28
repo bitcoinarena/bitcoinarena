@@ -34,8 +34,8 @@ function signedEnd({ skew, seatsNow, named, life = 60000, asked = true }) {
   const window = {}; new Function('window', cut('    window.ARENA_ORDER_EXPIRY_AT = ', '\n    };') + '\n    };')(window);
   const device = seatsNow + skew, chosen = { limitPrice: 60000, orderExpiryMs: asked ? device + life : 0, orderLifeMs: asked ? life : 0 };
   chosen.orderExpiryMs = window.ARENA_ORDER_EXPIRY_AT(chosen, device);
-  const from = '            ...(chosen.limitPrice ? { limitPrice: chosen.limitPrice', line = cut(from, '\n');
-  return new Function('chosen', 'named', `return { ${line} };`)(chosen, named).orderExpiryMs;
+  const line = cut('        const orderExpiryMs = BigInt(chosen.orderExpiryMs || 0)', '\n');   // kanban #7803: the end is filled in after the lock, a line of its own
+  return new Function('chosen', 'named', `${line}\nreturn orderExpiryMs;`)(chosen, named);
 }
 
 const CLOCKS = [['30 s', 'ahead', 30000], ['30 s', 'behind', -30000], ['2 min', 'ahead', 120000], ['2 min', 'behind', -120000], ['10 min', 'ahead', 600000], ['10 min', 'behind', -600000]];
