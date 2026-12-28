@@ -35495,6 +35495,7 @@ const ZAPS_NOT_HELD_FILED_MS = 14 * ZAPS_DAY_MS;
 const ZAPS_OLD_ROW_MS = 30 * ZAPS_DAY_MS;
 const ZAPS_NOT_HELD_KEPT = 4000;
 const ZAPS_AGAIN_PER_PASS = 10;
+const ZAPS_SILENT_MS = 5000;
 function zapOutpoints(keep, key) {
   try { const l = JSON.parse((keep && keep.getItem(key)) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; }
 }
@@ -35602,6 +35603,7 @@ async function collectZaps({ storage, keep = storage, random, curve, clients, se
   const collected = [], spent = [], failed = [], waiting = [];
   const accepted = new Map(); // outpoint -> the version a refund accepted
   let asked = 0;
+  const down = new Set();
   const askedBefore = (o) => notHeld.has(o) || done.has(o);
   const again = [...open].filter(([o]) => askedBefore(o)).sort((a, b) => (notHeld.get(a[0]) || [0, 0])[1] - (notHeld.get(b[0]) || [0, 0])[1]);
   const named = ([o]) => new Set([...found.get(o).values()].map((v) => String(v.d.federationId).toLowerCase())).size;
@@ -35631,21 +35633,28 @@ async function collectZaps({ storage, keep = storage, random, curve, clients, se
     }
     if (!settled) {
       failed.push(...tried);
-      if (tried.length && !waits.length) missed.set(outpoint, [new Set(said.flatMap((v) => [...v.seats])).size, true]);
+      if ((tried.length || none.size) && waits.every((d) => noWallet(d) === 0)) missed.set(outpoint, [new Set(said.flatMap((v) => [...v.seats])).size, true]);
       if (waits.length) waiting.push(waits[0]);
     }
+    if (down.size) keepZapLists(keep, filed, missed);   // the page can close while a pass is slow: what it found so far is kept
   }
   async function collectOne(d) {
     const client = clients && clients.get ? clients.get(String(d.federationId).toLowerCase()) : null;
     if (!client || typeof client.refund !== 'function') return 'waiting';
+    const fid = String(d.federationId).toLowerCase();
+    if (down.has(fid)) return { ...d, why: 'the federation does not answer' };
     if (asked >= budget) return 'waiting';
     asked++;
+    const askedMs = Date.now();
     const m = /^([0-9a-f]{64}):(\d+)$/.exec(String(d.outpoint));
     if (!m || !/^\d+$/.test(String(d.amountMsat))) return 'skip';
     const image = d.senderOnContract && /^[0-9a-f]{64}$/.test(String(d.playerKey || '')) ? d.playerKey : '00'.repeat(32);
     const fields = JSON.stringify({ paymentImage: { kind: 'hash', bytes: image }, amountMsat: String(d.amountMsat), claimPk: pk, refundPk: pk, expiration: 0 });
     let said;
-    try { said = JSON.parse(await client.refund(m[1], Number(m[2]), fields, toHex(secret))); } catch (e) { return { ...d, why: String(e && e.message || e) }; }
+    try { said = JSON.parse(await client.refund(m[1], Number(m[2]), fields, toHex(secret))); } catch (e) {
+      if (Date.now() - askedMs >= ZAPS_SILENT_MS) down.add(fid);
+      return { ...d, why: String(e && e.message || e) };
+    }
     if (said.accepted === true) { collected.push({ outpoint: d.outpoint, federationId: d.federationId, amountMsat: String(d.amountMsat), item: d.item || null, roundId: d.roundId || null }); return 'collected'; }
     if (said.stored_before === null || said.stored_before === undefined) { spent.push(d); return 'spent'; }
     return { ...d, why: said.error || 'the federation did not accept the collect' };
