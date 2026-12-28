@@ -124,7 +124,9 @@ const jobs = Object.fromEntries(ci.slice(ci.indexOf('\njobs:\n') + 7).split(/\n(
   .map((b) => [/^\s*([\w-]+):/.exec(b)?.[1], b]).filter(([name]) => name));
 
 test('ci.yml: each test job waits for the lookup and runs unless it named a run, so a failed lookup runs them all', () => {
-  assert.deepEqual(Object.keys(jobs).filter((n) => n !== 'tree' && n !== 'new-reds'), TEST_JOBS);
+  // browser blocks nothing yet (kanban #7799), so a push carries no result of it over; the day it blocks it belongs in TEST_JOBS
+  assert.deepEqual(Object.keys(jobs).filter((n) => !['tree', 'new-reds', 'browser'].includes(n)), TEST_JOBS);
+  assert.match(jobs.browser, /- name: the page in a real browser\n(?: {8}.*\n)*? {8}continue-on-error: true *\n/);
   for (const name of TEST_JOBS) {
     assert.match(jobs[name], /\n {4}needs: \[tree\] *\n/, name);
     const cond = /\n {4}if: \$\{\{ (.+) \}\} *\n/.exec(jobs[name])?.[1];

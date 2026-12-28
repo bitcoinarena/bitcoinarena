@@ -6,11 +6,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { existsSync, readFileSync } from 'node:fs';
 
 import { blockHashOf, HEADER_BYTES } from '../../arena-protocol/src/chain.js';
 import { hash256 } from '../../arena-protocol/src/tx.js';
 import { sha256, toHex } from '../../arena-protocol/src/hash.js';
 import { blockOf } from '../../arena-protocol/tools/bond.js';
+import { NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
+import { chainAnchorsFor } from '../src/directory.js';
+import { CHAIN_BASES } from '../src/chain-base-compiled.js';
 import * as H from '../src/headers.js';
 
 const KEY = 'net-shipped-6017';
@@ -31,19 +35,19 @@ async function seat(chain) {
   await new Promise((ok) => s.listen(0, '127.0.0.1', ok));
   return { get: H.httpProvider(`http://127.0.0.1:${s.address().port}/headers`), seen, close: () => { s.closeAllConnections(); return new Promise((ok) => s.close(ok)); } };
 }
-/** One page load with nothing kept: `chains` the seats' own, `file` what is served for the shipped file, `pinned` the chain the page's code names. */
-async function load(chains, { pinned, file, anchor, reads = 1, pin } = {}) {
+/** One page load with nothing kept: `chains` the seats' own, `file` what is served for the shipped file, `pinned` the chain the page's code names; without it the pins are the compiled ones. */
+async function load(chains, { pinned, file, anchor, reads = 1, key = KEY, timeoutMs = 2000 } = {}) {
   assert.equal(typeof H.setChainBases, 'function', 'headers.js ships no chain: every fresh read is a whole one');
   H.forgetAgreedChains(); H.setChainStore(null);
-  const bytes = H.packChain(pinned), asked = [];
-  H.setChainBases({ [KEY]: pin || { sha256: toHex(sha256(bytes)), headers: pinned.length } }, async (url, init) => {
-    asked.push(url); if (init.signal.aborted) throw new Error('aborted');
+  const bytes = pinned && H.packChain(pinned), asked = [];
+  H.setChainBases(pinned ? { [KEY]: { sha256: toHex(sha256(bytes)), headers: pinned.length } } : null, async (url, init) => {
+    asked.push(String(url)); if (init.signal.aborted) throw new Error('aborted');
     return file === undefined ? new Response(bytes) : file();
   });
   const seats = await Promise.all(chains.map(seat));
   try {
     let got;
-    for (let i = 0; i < reads; i++) got = await H.agreedChain(seats.map((s) => s.get), { anchor, keep: KEY, timeoutMs: 2000 });
+    for (let i = 0; i < reads; i++) got = await H.agreedChain(seats.map((s) => s.get), { anchor, keep: key, timeoutMs });
     return { got, asked, asks: seats.map((s) => s.seen.asks), bytes: seats.reduce((n, s) => n + s.seen.bytes, 0) };
   } finally { await Promise.all(seats.map((s) => s.close())); H.setChainBases(null); H.forgetAgreedChains(); }
 }
@@ -147,4 +151,43 @@ test('#6017 where the file is: beside the script, beside the document of a page 
   assert.equal(H.chainBaseUrl(s, '', 'https://login.example/verify.html#x'), `https://login.example/chain-${s}.bin`);
   assert.equal(H.chainBaseUrl(s, `https://n.example/asset/${a}`, 'https://n.example/play/1'), `https://n.example/asset/${s}`);
   assert.equal(H.chainBaseUrl(s, '', ''), null);
+});
+
+// THE FILE THIS TREE SHIPS, not a stand-in: testnet4's pin and chain-<sha256>.bin as committed (tools/chain-base.mjs), against seats that hold exactly that chain
+const REAL_KEY = H.agreedChainKey(NETWORK_ID_TESTNET4), PIN = CHAIN_BASES[REAL_KEY];
+const fileAt = PIN && new URL(`../../../src/arena-ui/chain-${PIN.sha256}.bin`, import.meta.url);
+const file = fileAt && existsSync(fileAt) ? new Uint8Array(readFileSync(fileAt)) : null;
+const real = file ? H.unpackChain(file) : [];
+const fresh = (c, { seats = 4, served = file } = {}) => load(Array(seats).fill(c), { key: REAL_KEY, anchor: chainAnchorsFor(NETWORK_ID_TESTNET4), file: () => new Response(served), timeoutMs: 20000 });
+const tipOf = (hs) => toHex(blockHashOf(hs[hs.length - 1]));
+
+test('testnet4\'s chain is shipped: the pin, and the file it names, holding the anchor', () => {
+  assert.ok(PIN, 'no chain is pinned for testnet4: every new browser reads it whole from the seats');
+  assert.ok(file, 'the pinned file is in src/arena-ui');
+  assert.equal(real.length, PIN.headers); assert.equal(file.length, 32 + PIN.headers * 48);
+});
+
+test('a new browser reads no seat whole: the file, and from each seat only what lies past it - on the login page\'s two seats and the lobby\'s four', async () => {
+  for (const seats of [2, 4]) {
+    const r = await fresh(real, { seats });
+    assert.equal(r.got.ok, true, r.got.why); assert.equal(r.got.shippedBase, true); assert.equal(tipOf(r.got.headers), tipOf(real));
+    assert.equal(wholes(r), 0, `${seats} seats`); assert.equal(r.bytes, seats * H.DELTA_BACK_BLOCKS * HEADER_BYTES);
+    assert.match(r.asked[0], new RegExp(`chain-${PIN && PIN.sha256}\\.bin$`));
+  }
+});
+
+test('the shipped file damaged by one byte, cut short, or the file of another chain under its name: no base, the seats are read as without it', async () => {
+  const flipped = file && file.slice(); if (flipped) flipped[file.length >> 1] ^= 1;
+  for (const [what, served] of [['one wrong byte', flipped], ['cut short', file && file.slice(0, file.length - 48)], ['another chain', H.packChain(run(200, { seed: 7 }))]]) {
+    const r = await fresh(real, { served });
+    assert.equal(r.got.ok, true, `${what}: ${r.got.why}`); assert.equal(r.got.shippedBase, undefined, what);
+    assert.equal(tipOf(r.got.headers), tipOf(real), what); assert.equal(wholes(r), 1, what);
+  }
+});
+
+test('a reorganisation below the shipped file\'s end: the seats\' own chain is taken, at the price of reading it whole from one seat (kanban #7601)', async () => {
+  const now = real.slice(0, real.length - 40).concat(run(60, { previous: blockHashOf(real[real.length - 41]), seed: 7 }));
+  const r = await fresh(now);
+  assert.equal(r.got.ok, true, r.got.why); assert.equal(tipOf(r.got.headers), tipOf(now), 'the file does not decide the tip');
+  assert.equal(r.got.headers.length, now.length); assert.equal(r.got.deltaReads, 0); assert.equal(wholes(r), 1); assert.equal(r.got.agreed, 4);
 });

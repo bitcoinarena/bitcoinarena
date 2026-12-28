@@ -1073,11 +1073,11 @@ Every inflow has to leave one of two marks, or its federation's wallet is never 
 - `found`: one listing per outpoint, from the first seat that answers (262-268). Each later seat's version is ignored.
 - Per pass, each outpoint not yet seen moves to one of four states:
   - `waiting`: no open wallet client for `d.federationId` (272-273). Retried; no wallet is ever opened for it.
-  - `failed`: the refund threw, or the federation refused (279, 282). Retried.
+  - `failed`: the refund threw, or the federation refused (279, 282). Kept in `arena.zaps.notheld` as silent (kanban #7758), also when another federation named answered: asked again after a quarter of its counted age, from a minute up to an hour, and never filed. The first pass in which every federation named answers counts its age from zero. A row not held whose other version names a federation with no wallet here is kept the same way. A call that fails after 5 s or more closes its federation for the rest of the pass, and the lists are then written after each row.
   - `collected`: `accepted` (280). Added to seen.
-  - `spent`: `stored_before` null in the named federation (281). Added to seen and final.
+  - `spent`: `stored_before` null in the named federation: spent, or not there yet (kanban #7758). Settled for the pass only when every other version naming another federation was asked too; one that waits settles nothing. Kept in `arena.zaps.notheld` and asked again after a quarter of its counted age (at least 1 hour, at most 1 day), filed after 14 counted days. A row that every seat listing it dates 30 days back or more is kept the same way and asked once a day: a row's age, and with it the device's clock, sets only the wait. A row only an older page filed is asked once more while it is young, and then filed when two seats list it or every seat answered and every federation named gave its answer; a leaderboard payout among them goes on the 14 days. It is due at once when its rows name more federations with a wallet here than at any ask before (the player opened the payout's own federation).
 - Persisted: `arena.zaps.collected` (the last 500 seen outpoints, in browser storage, not per phrase), 285. Memory: ARENA_ZAPS_IN.
-- Driver: index.html 6698-6716 (20 s after load, then every 60 s; `clients` = ARENA_WALLETS only, 6701).
+- Driver: index.html 6698-6716 (20 s after load, then every 60 s, no new pass while one runs, a hanging one holds the next for 10 minutes at most (kanban #7758); `clients` = ARENA_WALLETS only, 6701).
 
 ##### SM-MA3 Withdraw (page-lock.js withdrawCollected 2758-2789, withdrawPlayerWallet 2791-2801; lock client lib.rs withdraw 583-640)
 - States: asked -> invoice (pasted, or made by NWC) -> `ln.send` (fedimint persists the send state machine) -> Success | Refunded | Failure.
