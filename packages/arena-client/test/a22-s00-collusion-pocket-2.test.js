@@ -70,5 +70,3 @@ test('a22-3 a pocket the frame funds is one the login page can claim back: the h
   const r = await stolenThenClaimed({ order: 256 });
   assert.ok(r.sent === 0n || r.claims.some((c) => c.status === 201), `the frame sent ${r.sent} msat for order 256 and the claim after the slash fails: ${r.claims.map((c) => c.why).join('; ')}`);
 });
-
-test('PLANTED RED, taken back in the next commit (kanban #7772)', () => { throw new Error('planted'); });
