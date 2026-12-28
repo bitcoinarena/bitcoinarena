@@ -38,8 +38,9 @@ export function perfFiles(files = testFiles(), guards = PERF_GUARDS) {
   return [...guards];
 }
 
-/** Each test file's milliseconds in CI, as tools/shard-timings.mjs measured them. */
-export const TIMINGS = new Map(Object.entries(JSON.parse(readFileSync(new URL('timings.json', import.meta.url), 'utf8')).files));
+/** Each test file's milliseconds in CI, as tools/shard-timings.mjs measured them into the timings.json of the test folder dir. */
+export const readTimings = (dir) => new Map(Object.entries(JSON.parse(readFileSync(`${dir}/timings.json`, 'utf8')).files));
+export const TIMINGS = readTimings(TEST_DIR);
 
 /** What a test file costs on GitHub beside its tests: its process, and the loading of what it imports (kanban #7671: 43 minutes over 2,874 files). */
 export const START_MS = 900;

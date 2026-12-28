@@ -47,7 +47,7 @@ test('ci.yml runs npm test in every package that has one, arena-node in shards t
   const total = Number(/SHARDS:\s*(\d+)/.exec(t)[1]);
   assert.deepEqual(shards, Array.from({ length: total }, (_, i) => i), 'every shard of arena-node runs');
   // tools/pr-tests.mjs answers `npm test` for a run of every file
-  assert.match(t, /command=\$\(node \.\.\/\.\.\/tools\/pr-tests\.mjs suite "\$PKG"\)\n(.*\n)? *sh -c "\$command"\n/);
+  assert.match(t, /command=\$\(node \.\.\/\.\.\/tools\/pr-tests\.mjs suite "\$PKG" \$PART\)\n(.*\n)? *sh -c "\$command"\n/);
 });
 
 test('ci.yml and the release\'s test-checks job run the money guard, the licence check and the client bundle freshness test', () => {

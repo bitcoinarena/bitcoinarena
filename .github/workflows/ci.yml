@@ -125,7 +125,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [arena-protocol, arena-client, arena-installer, arena-web, orange-pill-run]
+        package: [arena-protocol, arena-installer, arena-web, orange-pill-run]
+        include:   # arena-client's test files are cut into two jobs by their measured time, test/timings.json (kanban #7772)
+          - { package: arena-client, part: 1/2 }
+          - { package: arena-client, part: 2/2 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
@@ -155,8 +158,9 @@ jobs:
         working-directory: packages/${{ matrix.package }}
         env:
           PKG: ${{ matrix.package }}
+          PART: ${{ matrix.part }}   # empty for a package that is not cut
         run: |
-          command=$(node ../../tools/pr-tests.mjs suite "$PKG")
+          command=$(node ../../tools/pr-tests.mjs suite "$PKG" $PART)
           echo "$command"
           sh -c "$command"
 
