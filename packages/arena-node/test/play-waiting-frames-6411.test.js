@@ -107,7 +107,8 @@ test('#6411: frames behind a waiting first mark pause the socket, and every one 
     answering = false;
     player.send(mark(b32(hash)));
     for (let i = 0; i < SMALL; i++) player.send(i === SMALL - 1 ? 'hello' : 'nonce');
-    await wait(700);
+    await settled(() => player.bufferedAmount, () => asks === 3);
+    assert.equal(got.length, 0, 'setup: the mark is still waiting');
     answer();
     for (const stop = Date.now() + 30000; got.length < SMALL + 1 && Date.now() < stop; await wait(20));
     assert.equal(asks, 3, 'setup: this mark waited at the peer too');
