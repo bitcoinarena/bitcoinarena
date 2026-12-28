@@ -49,7 +49,8 @@ test('audit-4597: one seat\'s unsigned /day-board decides the board, its final f
   const level = { seed, levelHash: 'ab', candles: cents };
   // the run as every seat replayed it (all agree) - the honest board: this player first of two, provisional
   const runs = [{ entryId: eid, outcome: 'FAILED', score: 0 }];
-  const honest = { day, level, runs, final: false, boards: { players: [{ rank: 1, player: me, score: 0, outcome: 'FAILED', entryId: eid }, { rank: 2, player: 'cd'.repeat(32), score: 0, outcome: 'FAILED', entryId: 'ee'.repeat(32) }], automated: [] } };
+  // the other player's row ties on score and ticks, so the lower entry id ranks first: this player's is random, the other's sorts last (kanban #7828)
+  const honest = { day, level, runs, final: false, boards: { players: [{ rank: 1, player: me, score: 0, outcome: 'FAILED', entryId: eid }, { rank: 2, player: 'cd'.repeat(32), score: 0, outcome: 'FAILED', entryId: 'ff'.repeat(32) }], automated: [] } };
   // seat 1 (one of 7): the same level, the same run row, but a forged board marked FINAL with the player pushed to rank 99
   const forged = { ...honest, final: true, boards: { players: [...Array.from({ length: 98 }, (_, i) => ({ rank: i + 1, player: 'ff'.repeat(32), score: 9999, outcome: 'DELIVERED', entryId: 'f' + String(i).padStart(63, '0') })),
     { rank: 99, player: me, score: 0, outcome: 'FAILED', entryId: eid }], automated: [] } };
@@ -82,7 +83,7 @@ test('audit-4597: one seat\'s unsigned /day-board decides the board, its final f
   W.window = W; W.globalThis = W;
   runInNewContext(readFileSync(ROOT + OPR_SCRIPT, 'utf8'), W);
   const O = () => W.ARENA_OPR_HOSTED;
-  for (let i = 0; i < 400 && !O().stopped && !steps.some(([s]) => s === 'shown'); i++) await new Promise((r) => setTimeout(r, 50));
+  for (let i = 0; i < 400 && !O().stopped && !steps.some(([s]) => s === 'replayed'); i++) await new Promise((r) => setTimeout(r, 50));
   assert.equal(O().stopped, undefined, `stopped: ${O().stopped}`);
   assert.ok(steps.some(([s]) => s === 'replayed'), 'the run was played and replayed: ' + JSON.stringify(steps.map(([s]) => s)));
   assert.equal(O().result.seats.agreeing, 7, 'all seven seats agree on the run itself');

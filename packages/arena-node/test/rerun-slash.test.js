@@ -43,7 +43,8 @@ import { createProofJudge } from '../src/proof-judge.js';
 import { coreForRound } from '../src/arbiter.js';
 
 /** Wait until the holder has signed its own re-run of `eid`, and return it. */
-async function holdersRerun(w, eid, ms = 8000) {
+// 45 s: the re-run comes late on a loaded machine, not never (kanban #7828: a GitHub runner's replay worker took 20 s).
+async function holdersRerun(w, eid, ms = 45000) {
   const stop = Date.now() + ms;
   while (Date.now() < stop) {
     const own = w.holder.round.reruns(w.rid, eid).find((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey));
