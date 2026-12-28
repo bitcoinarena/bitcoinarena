@@ -8,6 +8,9 @@ import assert from 'node:assert/strict';
 import { keptMoveOpen, keptMoveReveal } from '../src/kept-move.js';
 import { forgetRounds } from '../src/join.js';
 import { rpsTable } from './rps-table-6083.js';
+import { fastClock } from './fast-clock.js';
+
+fastClock();
 
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const open = [];
