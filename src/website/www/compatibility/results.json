@@ -1,0 +1,76 @@
+[
+ {
+  "name": "Alby",
+  "version": "3.15.1",
+  "kind": "Browser extension",
+  "date": "2026-12-28",
+  "testedBy": null,
+  "how": "automatic",
+  "url": "https://getalby.com/",
+  "platform": "Chrome, Firefox",
+  "checks": {
+   "browser": "open login: locator.click: Timeout 90000ms exceeded."
+  },
+  "result": "problems"
+ },
+ {
+  "name": "nos2x",
+  "version": "2.5.2",
+  "kind": "Browser extension",
+  "date": "2026-12-28",
+  "testedBy": null,
+  "how": "automatic",
+  "url": "https://github.com/fiatjaf/nos2x",
+  "platform": "Chrome",
+  "checks": {
+   "browser": "open login: locator.click: Timeout 90000ms exceeded."
+  },
+  "result": "problems"
+ },
+ {
+  "name": "Sidecar",
+  "version": "1.22.1",
+  "kind": "Browser extension",
+  "date": "2026-12-28",
+  "testedBy": null,
+  "how": "automatic",
+  "url": "https://sidecar.top/",
+  "platform": "Chrome, Firefox",
+  "checks": {
+   "browser": "open login: locator.click: Timeout 90000ms exceeded."
+  },
+  "result": "problems"
+ },
+ {
+  "name": "Amber",
+  "version": "6.6.9",
+  "kind": "Remote signer",
+  "date": "2026-11-20",
+  "testedBy": null,
+  "how": "automatic",
+  "url": "https://github.com/greenart7c3/Amber",
+  "platform": "Android",
+  "checks": {
+   "connect": "ok",
+   "get_public_key": "ok",
+   "sign_event 27235": "ok",
+   "sign_event 30078": "ok",
+   "nip44 to self": "ok"
+  },
+  "result": "works"
+ },
+ {
+  "name": "Clave",
+  "version": "1.0",
+  "kind": "Remote signer",
+  "date": "2026-11-17",
+  "testedBy": null,
+  "how": "manual",
+  "url": "https://github.com/dmnyc/clave",
+  "platform": "iOS",
+  "checks": {
+   "login": "ok"
+  },
+  "result": "works"
+ }
+]
