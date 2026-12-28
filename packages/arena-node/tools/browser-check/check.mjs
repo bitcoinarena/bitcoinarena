@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// The page in a real browser against made-up seats, kanban #7799.   node packages/arena-node/tools/browser-check/check.mjs [--only a,b] [--fault 703] [--slow 4]
+import { FAULTS } from './faults.mjs';
+import { openBrowser, setStage } from './stage.mjs';
+
+const option = (name) => { const at = process.argv.indexOf(`--${name}`); return at < 0 ? null : process.argv[at + 1]; };
+const fault = option('fault'), only = option('only'), slowdown = Number(option('slow') || 1);
+if (fault && !FAULTS[fault]) throw new Error(`no fault ${fault}: ${Object.keys(FAULTS).join(', ')}`);
+const LIMIT_MS = 30000, AT_ONCE = 3, PHONE = 390;
+const TWO_TABLES = [{ stakeSats: 100, closesInS: 600 }, { stakeSats: 100, closesInS: 1200 }], SILENT = [3, 7, 11];
+
+const holds = (what, ok, seen) => { if (!ok) throw new Error(`${what}${seen === undefined ? '' : `: ${JSON.stringify(seen)}`}`); };
+const shown = (where, what) => where.first().waitFor({ timeout: LIMIT_MS }).catch(() => { throw new Error(`never shown: ${what}`); });
+const press = (where, what) => where.first().click({ timeout: LIMIT_MS }).catch((e) => { throw new Error(`could not be pressed: ${what} (${e.message.split('\n')[0]})`); });
+const playButton = (page) => page.locator('.arena-hosted-join-btn', { hasText: 'Play' });
+const balance = (page, sats) => shown(page.locator('#arena-wallet-bar').getByText(`${sats.toLocaleString('en-US')} sat`), `a balance of ${sats} sat`);
+const depositWindow = (page, words) => shown(page.locator('#arena-deposit.deposit-modal', { hasText: words }), `the deposit window "${words}"`);
+
+/** Every control on the screen that is cut off at a side, hides its own words, or lies over another one. */
+const misplaced = (page) => page.evaluate(() => {
+  const name = (e) => `${e.id || e.className || e.tagName} "${(e.innerText || '').trim().slice(0, 30)}"`;
+  const controls = [...document.querySelectorAll('button, a[href], h1, h2')].filter((e) => e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && e.getBoundingClientRect().width > 0);
+  const boxOf = (e) => { if (!/^H/.test(e.tagName)) return e.getBoundingClientRect(); const words = document.createRange(); words.selectNodeContents(e); return words.getBoundingClientRect(); };
+  // the wallet bar lies over the page's older header on purpose: what is wholly under something else is not on the screen
+  const onTop = (e, b) => { const spots = [0.1, 0.5, 0.9].flatMap((x) => [0.2, 0.5, 0.8].map((y) => document.elementFromPoint(b.left + x * b.width, b.top + y * b.height))).filter(Boolean);
+    return !spots.length || spots.some((x) => e.contains(x)); };
+  const boxes = controls.map((e) => [e, boxOf(e)]).filter(([e, b]) => onTop(e, b)), wrong = [];
+  for (const [e, b] of boxes) {
+    if (b.left < -1 || b.right > innerWidth + 1) wrong.push(`${name(e)} is cut off: ${Math.round(b.left)} to ${Math.round(b.right)} of ${innerWidth}`);
+    if (e.innerText.trim() && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible') wrong.push(`${name(e)} hides its own words`);
+  }
+  boxes.forEach(([e, b], i) => boxes.slice(i + 1).forEach(([o, c]) => {
+    const wide = Math.min(b.right, c.right) - Math.max(b.left, c.left), high = Math.min(b.bottom, c.bottom) - Math.max(b.top, c.top);
+    if (wide > 2 && high > 2 && !e.contains(o) && !o.contains(e)) wrong.push(`${name(e)} and ${name(o)} lie over each other`);
+  }));
+  if (document.documentElement.scrollWidth > innerWidth + 1) wrong.push(`the page is ${document.documentElement.scrollWidth} wide on a screen of ${innerWidth}`);
+  return wrong;
+});
+
+const lobby = async ({ page }) => {
+  await shown(playButton(page), 'a round to play');
+  await balance(page, 5000);
+  const wrong = await misplaced(page);
+  holds('on the screen', wrong.length === 0, wrong);
+};
+const enter = async ({ page }) => {
+  await press(playButton(page), 'Play');
+  const game = page.frameLocator('#arena-play-frame');
+  await press(game.locator('#rock'), 'the move in the game');
+  return game;
+};
+const round = async (stage) => {
+  const { page, wallet, doors } = stage, game = await enter(stage);
+  await shown(game.getByText('You win'), 'the result in the game');
+  holds('one stake is locked and one entry is out', wallet.made.length === 1 && doors.entries.size === 1, [wallet.made.length, doors.entries.size]);
+  await press(game.locator('#back'), 'the way back');
+  await page.locator('#arena-play-frame').waitFor({ state: 'detached', timeout: LIMIT_MS });
+  await shown(page.getByRole('heading', { name: 'Rock Paper Scissors' }), 'the lobby after the game');
+  await balance(page, 4900);
+};
+
+const FLOWS = [
+  ['a. the lobby at 320', { width: 320 }, lobby],
+  ['a. the lobby at 390', { width: PHONE }, lobby],
+  ['a. the lobby on a desktop', { width: 1280 }, lobby],
+  ['a. no round is open', { rounds: [] }, ({ page }) => shown(page.getByText('No round of this game is open right now'), 'that no round is open')],
+  ['a. Deposit while the wallet still opens', { walletOpens: false }, async ({ page, wallet }) => {
+    await shown(playButton(page), 'a round to play');
+    await press(page.locator('#arena-wb-deposit'), 'Deposit');
+    await depositWindow(page, 'Opening your wallet');
+    wallet.open();
+    await depositWindow(page, 'from any Lightning wallet');
+  }],
+  ['b. a whole round', {}, round],
+  ['b. Deposit with 0 sat in the game\'s lobby', { balanceSats: 0 }, async ({ page }) => {
+    await balance(page, 0);
+    await press(page.locator('#arena-wb-deposit'), 'Deposit');
+    await depositWindow(page, 'from any Lightning wallet');
+  }],
+  ['c. a reload in the middle of the round', {}, async (stage) => {
+    const { page, wallet } = stage, game = await enter(stage);
+    await shown(game.getByText('You win'), 'the entry in the game');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await shown(playButton(page), 'the lobby after the reload');
+    await balance(page, 4900);
+    holds('the stake is locked once', wallet.made.length === 1, wallet.made.length);
+  }],
+  ['d. the lobby with 3 silent seats', { silent: SILENT }, lobby],
+  ['d. a whole round with 3 silent seats', { silent: SILENT }, round],
+  ['d. a wallet short of the stake, 3 silent seats', { silent: SILENT, balanceSats: 10 }, async (stage) => {
+    await enter(stage);
+    await depositWindow(stage.page, 'Not enough sats');
+  }],
+].filter(([name]) => !only || only.split(',').some((x) => name.startsWith(x)));
+
+const began = Date.now(), browser = await openBrowser(), waiting = [...FLOWS];
+let red = 0;
+const worker = async () => {
+  for (let flow = waiting.shift(); flow; flow = waiting.shift()) {
+    const [name, on, run] = flow, from = Date.now();
+    let stage = null, why = null;
+    try {
+      stage = await setStage({ browser, width: PHONE, rounds: TWO_TABLES, slowdown, html: fault ? FAULTS[fault].plant : undefined, ...on });
+      await stage.open();
+      await run(stage);
+      const errors = stage.errors.filter((e) => !/^(Failed to load resource|WebSocket connection to 'ws:\/\/127\.)/.test(e));   // a door the made-up seats do not have
+      holds('errors in the console', errors.length === 0, errors);
+    } catch (e) { why = e.message; red++; }
+    if (stage) await stage.close();
+    console.log(`${why ? 'RED  ' : 'green'} ${((Date.now() - from) / 1000).toFixed(1).padStart(5)} s  ${name}${why ? `\n      ${why.slice(0, 700)}` : ''}`);
+  }
+};
+await Promise.all(Array.from({ length: AT_ONCE }, worker));
+await browser.close();
+console.log(`${fault ? `fault #${fault} (${FAULTS[fault].was}): ` : ''}${FLOWS.length - red} of ${FLOWS.length} green in ${((Date.now() - began) / 1000).toFixed(1)} s`);
+process.exit(red ? 1 : 0);
