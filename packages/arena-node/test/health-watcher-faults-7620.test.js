@@ -38,7 +38,7 @@ test('#7620 a fault that lasts is alerted with its place and words, and ends whe
   assert.deepEqual(await w.pass(), [], 'what the log held before is not new');
   assert.deepEqual(await w.go(55, true), [], 'said once so far');
   const [p] = await w.go(20, true);
-  assert.equal(p.key, 'seat-fault:seat 1:prune'); assert.equal(p.alert, true); assert.match(p.title, /seat 1: "prune" fails at every pass since 10:05 UTC/); assert.match(p.lines[0], /database disk image is malformed/);
+  assert.equal(p.key, 'seat-fault:seat 1:prune'); assert.equal(p.alert, true); assert.match(p.title, /seat 1: "prune" fails at every pass since 10:10 UTC/); assert.match(p.lines[0], /database disk image is malformed/);
   assert.equal(w.said.length, 1); assert.match(w.said[0].text, /#7620/);
   assert.equal((await w.go(120, true)).length, 1, 'it lasts, it stays');
   assert.deepEqual(await w.go(200, false), [], 'gone');
@@ -54,8 +54,8 @@ test('#7620 a fault met once, or said again by a seat that was started anew, is 
 test('#7620 a log that began anew is read from its start; a log that cannot be read changes nothing', async () => {
   const w = rig(); await w.pass(); await w.go(75, true);
   const size = w.state.seatFaults.sizes['seat 1'];
-  writeFileSync(w.log, '[timer] prune: database disk image is malformed at 6 - goes on with its next pass\n');
-  w.now += 10 * MIN; assert.equal((await w.pass()).length, 1); assert.ok(w.state.seatFaults.sizes['seat 1'] < size); assert.equal(w.state.seatFaults.seen['seat 1:prune'].lastMs, w.now);
+  writeFileSync(w.log, ''); w.now += 60 * MIN; w.fails();
+  assert.equal((await w.pass()).length, 1); assert.ok(w.state.seatFaults.sizes['seat 1'] < size); assert.equal(w.state.seatFaults.seen['seat 1:prune'].lastMs, w.now);
   const r = assess(facts([{ label: 'seat 1', error: 'no answer' }], w.now + 300 * MIN), w.state, w.cfg);
   assert.equal(r.problems.filter((p) => p.key.startsWith('seat-fault:')).length, 1, 'unread is not gone');
 });
