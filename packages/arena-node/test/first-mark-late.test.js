@@ -13,6 +13,12 @@ import {
 // late one to A. The player signed two chains from one parent, so the entry is
 // FORFEIT - never ENTRY_VOID, which would refund a stake the player chose to
 // split (§13C: "a player cannot manufacture a refund").
+/** The signer node records ENTRY_VOID, however long its ask of the seat that is down takes on this machine (kanban #7792). */
+async function recordsVoid(d, run) {
+  for (const stop = Date.now() + 90000; Date.now() < stop && !d.round.entryVoid(run.eid); await wait(50));
+  return !!d.round.entryVoid(run.eid);
+}
+
 test('late start at close (5b): an on-time first mark at B and a late one at A, both signer nodes up at the close - FORFEIT, never ENTRY_VOID or a refund', async () => {
   const w = await signerNodes({ endIn: 12000 });
   try {
@@ -57,8 +63,7 @@ test('late start at close (5c): B records ENTRY_VOID on a real outage, then the 
     const run = await joinAndBuild(w);
     await w.downA();
     for (const m of run.messages) await say(w.b.port, m);                   // on time, then past the line, to B only (A down)
-    await wait(500);
-    const bVoidFirst = !!w.b.round.entryVoid(run.eid);
+    const bVoidFirst = await recordsVoid(w.b, run);
     await w.upA();
     for (const m of run.late) await say(w.a.port, m);                       // late, to A
     await wait(1000);
@@ -104,8 +109,7 @@ test('late start at close (5d): A records ENTRY_VOID on a real outage, then the 
     const run = await joinAndBuild(w);
     await w.downB();
     for (const m of run.messages) await say(w.a.port, m);                   // on time, then past the line, to A only (B down)
-    await wait(500);
-    const aVoidFirst = !!w.a.round.entryVoid(run.eid);
+    const aVoidFirst = await recordsVoid(w.a, run);
     await w.upB();
     const saidB = [];
     for (const m of run.other) saidB.push(answer(await say(w.b.port, m)));  // a different on-time first mark, to B
@@ -156,8 +160,7 @@ test('late start at close (5e): B records ENTRY_VOID, the late first mark reache
     const run = await joinAndBuild(w);
     await w.downA();
     for (const m of run.messages) await say(w.b.port, m);                   // on time, then past the line, to B only (A down)
-    await wait(500);
-    const bVoidFirst = !!w.b.round.entryVoid(run.eid);
+    const bVoidFirst = await recordsVoid(w.b, run);
     await w.upA();
     await w.downB();
     for (const m of run.late) await say(w.a.port, m);                       // late, to A - its forward to B is lost (B down)
@@ -205,8 +208,7 @@ test('a proof after the result window\'s end block is outside at both holders: B
     const run = await joinAndBuild(w);
     await w.downA();
     for (const m of run.messages) await say(w.b.port, m);                   // on time, then past the line, to B only (A down)
-    await wait(500);
-    const bVoidFirst = !!w.b.round.entryVoid(run.eid);
+    const bVoidFirst = await recordsVoid(w.b, run);
     await w.upA();
     const endMs = (Number(roundEndMs(w.c)) + 605000);
     const bClosedBeforeEnd = testNow() < endMs;

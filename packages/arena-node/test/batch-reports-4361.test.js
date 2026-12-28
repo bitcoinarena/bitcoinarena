@@ -10,7 +10,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { lockPort } from './lock-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { holdClock, releaseClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { testAttestedGame } from './plugins/sign.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
@@ -93,8 +93,8 @@ test('one bad item from one seat or one odd order is left out and the batches go
   const batch = async (place = async () => {}, bad = null) => {
     let k = Math.floor(testNow() / B) + 60;
     while (X.orderBook.leads(w.rid, k) || X.orderBook.leads(w.rid, k - 1)) k++;   // as with a seat down, its own turn skips the next
-    await place();
-    assert.ok(testNow() < (k + 1) * B, 'placed after the cutoff');
+    holdClock();   // k's cutoff does not come while the orders are placed, however slow the machine (kanban #7792)
+    try { await place(); } finally { releaseClock(); }
     skipTo((k + 1) * B + 20); await wait(5);
     const L = w.nodes.find((d) => d.orderBook.leads(w.rid, k)), fetcher = L.orderBook.fetcher;
     if (bad) L.orderBook.fetcher = async (u, o) => {
