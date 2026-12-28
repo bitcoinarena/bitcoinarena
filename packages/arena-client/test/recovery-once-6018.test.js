@@ -124,9 +124,11 @@ function federations(plan) {
     const name = fedHex.slice(0, 2), p = plan[name], total = p.slices, rows = new Map(JSON.parse(st.entries()));
     let at = rows.has('ff0021') ? parseInt(rows.get('ff0021').slice(0, 2), 16) : 0;
     events.push({ name, how, from: at, s: Math.round(Date.now() / 1000) });
+    if (at >= total) { return Promise.resolve({ balanceMsat: async () => 5000n }); }   // read back already: nothing to read
     live.set(name, (live.get(name) || 0) + 1); most.n = Math.max(most.n, [...live.values()].reduce((a, b) => a + b, 0)); most[name] = Math.max(most[name] || 0, live.get(name));
     st.put('2f', '01'); st.put('31', '0003010100'); st.put('ff0021', two(at) + two(total));
-    return new Promise((ok) => {
+    return new Promise((ok, no) => {
+      p.fail = () => { live.set(name, live.get(name) - 1); no(new Error('the guardians refused it')); };
       const slice = () => { at += 1; st.put('ff0021', two(at) + two(total)); if (at < total) { setTimeout(slice, p.everyS * 1000); return; } live.set(name, live.get(name) - 1); events.push({ name, how: 'done', s: Math.round(Date.now() / 1000) }); ok({ balanceMsat: async () => 5000n }); };
       p.wake = (everyS) => { p.everyS = everyS; setTimeout(slice, everyS * 1000); };
       if (p.everyS) setTimeout(slice, p.everyS * 1000); else st.put('aa01', 'a guardian\'s address');
@@ -268,6 +270,67 @@ test('kanban #7016: a page that slept gives the running restore its time again b
   assert.deepEqual(W.start(Y), [], 'the turn passed the moment the page woke');
   await W.pass(LIMIT + 2);
   assert.equal(W.start(Y).length, 1);
+});
+
+// ---- A READ THAT WAS GIVEN UP: the page's merge waits some seconds for a kept phrase's wallet, then lets its phrase go (forgetPhraseWallets) while the read runs on, and asks again minutes later
+const giveUp = async (W, fed) => { const o = W.open(W.M, fed); await W.pass(10); W.M.forgetPhraseWallets(toHex(SEED)); await W.pass(1); return o; };
+
+test('kanban #7016: a read that was given up is never joined by a second one, however long it is silent; another wallet has its turn meanwhile', async (t) => {
+  const W = await world(t, { 81: { slices: 3, everyS: null }, 82: { slices: 3, everyS: 10 } });
+  await giveUp(W, X); const y = W.open(W.M, Y), asked = [];
+  for (let i = 0; i < 6; i++) { await W.pass(109); asked.push(await giveUp(W, X)); }     // 6 more merges, 720 s
+  assert.equal(y.state, 'open'); assert.deepEqual(W.start(Y), [LIMIT]);
+  assert.deepEqual([W.F.most['81'], W.F.began(X).length], [1, 1], 'two readers over one store');
+  for (const o of asked) { assert.equal(o.state, 'refused', 'an ask whose phrase was let go waits on'); assert.equal(o.error.recoveryRunning, true); }
+  const a = W.open(W.M, X), b = W.open(W.M, X); W.F.plan['81'].wake(5); await W.pass(17);
+  assert.deepEqual([a.state, b.state], ['open', 'open'], `${a.error} ${b.error}`);
+  assert.deepEqual(W.F.events.filter((e) => e.name === '81' && e.how !== 'done').map((e) => [e.how, e.from]), [['recover', 0], ['join', 3]], 'it is joined once, from the store that was read back');
+  assert.equal(W.F.most['81'], 1); assert.equal(W.M.walletRestoring(W.L, SEED, X), null);
+});
+
+test('kanban #7016: the read that was given up fails: one of those that wait goes on from where it stood, the others wait for that one', async (t) => {
+  const W = await world(t, { 81: { slices: 5, everyS: 10 } });
+  await giveUp(W, X); const a = W.open(W.M, X), b = W.open(W.M, X); await W.pass(12);
+  W.F.plan['81'].fail(); W.F.plan['81'].everyS = 10; await W.pass(60);
+  assert.deepEqual([a.state, b.state], ['open', 'open'], `${a.error} ${b.error}`);
+  assert.equal(W.F.most['81'], 1); assert.deepEqual(W.F.began(X).map((e) => [e.how, e.from]), [['recover', 0], ['join', 2]]);
+});
+
+test('kanban #7016: given up before its turn: it is queued once, and its place holds nobody up', async (t) => {
+  const W = await world(t, { 81: { slices: 3, everyS: 100 }, 82: { slices: 2, everyS: 10 }, 83: { slices: 2, everyS: 10 } });
+  W.open(W.M, X); await W.pass(1); await giveUp(W, Y); await giveUp(W, Y);
+  const y = W.open(W.M, Y), z = W.open(W.M, Z); await W.pass(400);
+  assert.deepEqual([y.state, z.state], ['open', 'open']); assert.equal(W.F.most.n, 1);
+  assert.deepEqual(W.F.began(Y).map((e) => e.how), ['recover', 'join']); assert.deepEqual(W.start(Z), [320]);
+});
+
+test('kanban #7016: the wallet is read afresh by a client that is held: an open after its phrase was let go waits for that read', async (t) => {
+  const W = await world(t, { 82: { slices: 3, everyS: 10 } });
+  const y = W.open(W.M, Y); await W.pass(31); W.M.forgetPhraseWallets(toHex(SEED));
+  let read = null; y.wallet.recoverAfresh().then(() => { read = 'done'; }, (e) => { read = e.message; }); await W.pass(5);
+  assert.equal(W.F.began(Y).length, 2);
+  const again = W.open(W.M, Y); await W.pass(60);
+  assert.equal(again.state, 'open'); assert.equal(read, 'done'); assert.equal(W.F.most['82'], 1);
+});
+
+for (const [name, before, asleep] of [['60 s', 100, 60], ['60 s, ending just after the limit', 130, 60], ['90 s, ending just after the limit', 95, 90], ['10 minutes', 100, 600], ['a minute, just before its limit', 178, 60]])
+  test(`kanban #7016: a page that slept ${name}: the healthy read keeps its turn, and nobody says its federation does not answer`, async (t) => {
+    const W = await world(t, { 81: { slices: 3, everyS: null }, 82: { slices: 3, everyS: 10 } });
+    const x = W.open(W.M, X); W.open(W.M, Y); await W.pass(before);
+    const says = () => { const words = W.M.restoringWords(W.M.walletRestoring(W.L, SEED, X)); assert.doesNotMatch(words, /does not answer/, `at ${W.now()} s`); assert.equal(W.M.recoveryNow().still, false); };
+    t.mock.timers.tick(asleep * 1000); says(); await settle(); says();
+    await W.pass(LIMIT - 5); says();
+    assert.deepEqual([W.start(Y), x.state], [[], 'waiting'], 'the sleep was counted as silence');
+    await W.pass(10);
+    assert.match(W.M.restoringWords(W.M.walletRestoring(W.L, SEED, X)), /does not answer/);
+    assert.deepEqual([W.start(Y).length, x.state], [1, 'refused']);
+  });
+
+test('kanban #7016: a hidden tab, its timers a minute late one after the other, is awake: a silent federation loses its turn there too', async (t) => {
+  const W = await world(t, { 81: { slices: 3, everyS: null }, 82: { slices: 3, everyS: 10 } });
+  W.open(W.M, X); W.open(W.M, Y); await W.pass(20);
+  for (let i = 0; i < 5; i++) { t.mock.timers.tick(60_000); await settle(); }
+  assert.equal(W.start(Y).length, 1); assert.ok(W.start(Y)[0] <= 20 + 60 + LIMIT + 60, `it began at ${W.start(Y)} s`);
 });
 
 test('kanban #7016: one wallet that moves is opened as before', async (t) => {
