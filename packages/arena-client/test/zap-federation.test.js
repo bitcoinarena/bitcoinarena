@@ -6,6 +6,7 @@
 // own page finds it on the seats and spends it into its wallet with the identity secret - once.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { zapPlayer } from '../src/donation-gift-page.js';
 import { collectZaps, tabIdentity, ZAPS_COLLECTED_KEY } from '../src/identity.js';
@@ -72,22 +73,23 @@ test('the player\'s page collects what was sent to its identity key into its wal
 // queued; the refund then answers "nothing held there" (stored_before null), which is also what a spent one answers. It was filed as
 // collected at once and never asked again. Each test drives collectZaps as the page does: same storage, one pass at a time, the clock read
 // by the module itself.
-const FED7758 = 'fe'.repeat(32), HOUR = 3600e3, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 28, 12);
+const FED7758 = 'fe'.repeat(32), OTHER7758 = 'fd'.repeat(32), HOUR = 3600e3, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 28, 12);
 const listOf = (keep, key) => JSON.parse(keep.getItem(key) || (key === 'arena.zaps.notheld' ? '{}' : '[]'));
 const opAt = (i) => `${(i + 1).toString(16).padStart(64, '0')}:0`;
 function device({ rows, held = new Set(), keep = mem(), seats = ['https://a.example', 'https://b.example'] } = {}) {
   const storage = mem(); storage.setItem('arena.player.seed', 'ab'.repeat(32));
-  const d = { held, keep, asks: [], rows, at: T0, refund: null };
+  const d = { held, keep, asks: [], rows, at: T0, refund: null, clients: null };
   const client = { refund: async (txid, vout) => {
     const o = `${txid}:${vout}`; d.asks.push(o);
     if (d.refund) return d.refund(o);
     if (!held.has(o)) return JSON.stringify({ accepted: false, stored_before: null });
     held.delete(o); return JSON.stringify({ accepted: true, stored_before: { contract_id: 'c', blocks_left: 0 } });
   } };
+  d.clients = new Map([[FED7758, client]]);
   const fetcher = async (u) => new Response(JSON.stringify({ donations: typeof d.rows === 'function' ? d.rows(u) : d.rows }), { status: 200 });
   d.pass = async (at = d.at) => {
     d.at = at; const real = Date.now; Date.now = () => d.at;
-    try { return await collectZaps({ storage, keep: d.keep, random: () => { throw new Error('no seed'); }, curve, clients: new Map([[FED7758, client]]), seats, fetcher }); } finally { Date.now = real; }
+    try { return await collectZaps({ storage, keep: d.keep, random: () => { throw new Error('no seed'); }, curve, clients: d.clients, seats, fetcher }); } finally { Date.now = real; }
   };
   return d;
 }
@@ -118,27 +120,29 @@ test('#7758 a payout held at the first ask is collected and filed at once, as be
   assert.equal(d.asks.length, 1);
 });
 
-test('#7758 a prize the player\'s other device took is never booked here, asked at most once an hour, and filed after 14 days', async () => {
+test('#7758 a prize the player\'s other device took is never booked here, asked more and more seldom, and filed after 14 days', async () => {
   const d = device({ rows: [prize()] });
   let filedAt = null;
   for (let q = 0; q <= 15 * 24 * 2; q++) {   // a pass every half hour for 15 days
     assert.equal((await d.pass(T0 + q * HOUR / 2)).collected.length, 0);
     if (filedAt === null && listOf(d.keep, ZAPS_COLLECTED_KEY).length) filedAt = d.at - T0;
   }
-  assert.equal(filedAt, 14 * DAY);
-  assert.deepEqual([d.asks.length, listOf(d.keep, 'arena.zaps.notheld')], [14 * 24 + 1, {}]);
+  // the wait is a quarter of the counted age, an hour at least and a day at most: about 30 asks in all (337 with one an hour)
+  assert.ok(filedAt >= 14 * DAY && filedAt <= 15 * DAY, `filed after ${filedAt / DAY} days`);
+  assert.ok(d.asks.length >= 20 && d.asks.length <= 32, `${d.asks.length} asks`);
+  assert.deepEqual(listOf(d.keep, 'arena.zaps.notheld'), {});
 });
 
 test('#7758 a device clock that jumps ahead or is set back neither files a queued prize early nor stops asking for it', async () => {
   const d = device({ rows: [prize()] });
   await d.pass(T0);
   await d.pass(T0 + 365 * DAY);   // a jump counts as one day at most
-  await d.pass(T0 + 365 * DAY + HOUR);
+  await d.pass(T0 + 365 * DAY + 7 * HOUR);   // a day counted: the wait is six hours
   assert.deepEqual([d.asks.length, listOf(d.keep, ZAPS_COLLECTED_KEY)], [3, []]);
   await d.pass(T0 - 365 * DAY);   // set back: the last ask lies in the future
   assert.deepEqual([d.asks.length, listOf(d.keep, ZAPS_COLLECTED_KEY)], [4, []]);
   d.held.add(opAt(0));
-  assert.equal((await d.pass(T0 - 365 * DAY + HOUR)).collected.length, 1);
+  assert.equal((await d.pass(T0 - 365 * DAY + 9 * HOUR)).collected.length, 1);
 });
 
 test('#7758 two tabs at once: neither loses what the other filed, and one prize is booked once', async () => {
@@ -235,4 +239,107 @@ test('#7758 a full answer of a seat: a young row not held is kept in sight, one 
     await d.pass(T0);
     assert.equal(JSON.parse(keep.getItem('arena.zaps.floor'))['https://a.example'], stays ? T0 - age : old + 4999);
   }
+});
+
+const seatRows = (by) => (u) => by[new URL(u).hostname[0]] || [];
+const zapOf = (i, verifiedMs, o = {}) => ({ outpoint: opAt(i), federationId: FED7758, amountMsat: '1000', item: 'zap', verifiedMs, ...o });
+// a second federation whose wallet is open too and that holds nothing
+const withOther = (d) => { d.otherAsks = 0; d.clients.set(OTHER7758, { refund: async () => { d.otherAsks++; return JSON.stringify({ accepted: false, stored_before: null }); } }); return d; };
+
+test('#7758 a new device: 300 rows settled 60 days ago are asked once each, not every hour', async () => {
+  const d = device({ rows: Array.from({ length: 300 }, (_, i) => zapOf(i, T0 - 60 * DAY)) });
+  for (let m = 0; m < 48 * 60; m += 10) await d.pass(T0 + m * 60e3);
+  assert.deepEqual([d.asks.length, new Set(d.asks).size], [300, 300]);
+});
+
+test('#7758 one seat that dates a row back does not end the asking: every seat that lists it must say it is old', async () => {
+  for (const b of [T0 - 60e3, undefined, 'x', 0]) {
+    const d = device({ rows: seatRows({ a: [prize({ verifiedMs: T0 - 60 * DAY })], b: [prize({ verifiedMs: b })] }) });
+    assert.equal((await d.pass(T0)).collected.length, 0);
+    d.held.add(opAt(0));
+    assert.equal((await d.pass(T0 + HOUR)).collected.length, 1, `the other seat says ${b}`);
+  }
+  // listed by the one seat alone first, by the other one a few minutes later
+  const by = { a: [prize({ verifiedMs: T0 - 60 * DAY })], b: [] }, d = device({ rows: seatRows(by) });
+  await d.pass(T0);
+  by.b = [prize()];
+  await d.pass(T0 + 5 * 60e3);
+  d.held.add(opAt(0));
+  assert.equal((await d.pass(T0 + 5 * 60e3 + HOUR)).collected.length, 1);
+});
+
+test('#7758 an old row that one seat lists while another seat does not answer is asked again', async () => {
+  let silent = true;
+  const d = withOther(device({ held: new Set([opAt(0)]), rows: (u) => { if (u.startsWith('https://b')) { if (silent) throw new Error('no answer'); return [zapOf(0, T0 - 60 * DAY)]; }
+    return [zapOf(0, T0 - 60 * DAY, { federationId: OTHER7758 })]; } }));
+  assert.deepEqual([(await d.pass(T0)).collected.length, d.otherAsks], [0, 1]);
+  silent = false;
+  assert.equal((await d.pass(T0 + HOUR)).collected.length, 1);
+});
+
+test('#7758 a prize queued for three hours is collected within about an hour after', async () => {
+  const d = device({ rows: [prize()] });
+  let at = null;
+  for (let m = 0; m <= 5 * 60 && at === null; m++) { if (m === 185) d.held.add(opAt(0)); if ((await d.pass(T0 + m * 60e3)).collected.length) at = m; }
+  assert.ok(at !== null && at <= 185 + 65, `collected at minute ${at}`);
+});
+
+test('#7758 two federations named for one outpoint, both wallets open: the right one is asked in the first pass, whatever the order', async () => {
+  for (const seats of [['https://a.example', 'https://b.example'], ['https://b.example', 'https://a.example']]) {
+    for (const verifiedMs of [T0 - 60e3, T0 - 60 * DAY]) {
+      const d = withOther(device({ seats, held: new Set([opAt(0)]), rows: seatRows({ a: [prize({ federationId: OTHER7758, verifiedMs })], b: [prize({ verifiedMs })] }) }));
+      const p = await d.pass(T0);
+      assert.deepEqual([p.collected.length, p.collected[0]?.federationId], [1, FED7758]);
+      for (let h = 1; h < 5; h++) assert.equal((await d.pass(T0 + h * HOUR)).collected.length, 0);
+      assert.equal(d.asks.length, 1, 'booked once, not asked again');
+      assert.ok(d.otherAsks <= 1);
+    }
+  }
+});
+
+test('#7758 the right federation\'s wallet not open yet, or silent: the prize waits, and is collected once it answers', async () => {
+  const rows = seatRows({ a: [prize({ federationId: OTHER7758, verifiedMs: T0 - 60 * DAY })], b: [prize({ verifiedMs: T0 - 60 * DAY })] });
+  const d = withOther(device({ held: new Set([opAt(0)]), rows })), right = d.clients.get(FED7758);
+  d.clients.delete(FED7758);
+  for (let m = 0; m < 5; m++) assert.equal((await d.pass(T0 + m * 60e3)).waiting.length, 1);
+  assert.deepEqual([listOf(d.keep, ZAPS_COLLECTED_KEY), listOf(d.keep, 'arena.zaps.notheld')], [[], {}]);
+  d.clients.set(FED7758, right);
+  assert.equal((await d.pass(T0 + 6 * 60e3)).collected.length, 1);
+  const e = withOther(device({ held: new Set([opAt(0)]), rows }));
+  e.refund = async () => { throw new Error('no guardian answered'); };
+  assert.equal((await e.pass(T0)).collected.length, 0);
+  e.refund = null;
+  assert.equal((await e.pass(T0 + HOUR)).collected.length, 1);
+});
+
+test('#7758 one federation named with three amounts, nothing held: asked once in a pass', async () => {
+  const d = device({ seats: ['https://a.example', 'https://b.example', 'https://c.example'],
+    rows: seatRows({ a: [prize({ amountMsat: '1' })], b: [prize()], c: [prize({ amountMsat: '2' })] }) });
+  await d.pass(T0);
+  assert.equal(d.asks.length, 1);
+});
+
+test('#7758 the page runs one pass at a time, and one that hangs holds the next for 10 minutes only', async () => {
+  const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+  const a = html.indexOf('      const collect = async () => {\n        if (!ARENACLIENT.collectZaps'), b = html.indexOf('    })();\n    (function seasonBoard', a);
+  assert.ok(a > 0 && b > a, 'the page\'s collect code was not found');
+  let clock = 0, first, every; const ends = [];
+  const page = { ARENA_WALLETS: new Map([[FED7758, {}]]), ARENA_BROWSER_STORE: mem };
+  const client = { collectZaps: () => new Promise((resolve, reject) => ends.push({ resolve: () => resolve({ collected: [] }), reject })) };
+  new Function('window', 'ARENACLIENT', 'store', 'noSeed', 'zapSeats', 'setTimeout', 'setInterval', 'performance', 'console', html.slice(a, b))(
+    page, client, () => ({ getItem: () => 'seed' }), null, () => [], (f, ms) => { first = { f, ms }; }, (f, ms) => { every = { f, ms }; }, { now: () => clock }, { log() {}, warn() {} });
+  const turn = () => new Promise((r) => setImmediate(r)), tick = async (ms) => { clock = ms; every.f(); await turn(); };
+  assert.deepEqual([first.ms, every.ms], [20000, 60000]);
+  clock = 20e3; first.f(); await turn();
+  assert.equal(ends.length, 1);
+  await tick(60e3); await tick(120e3);
+  assert.equal(ends.length, 1, 'a second pass started while the first one ran');
+  ends[0].resolve(); await turn(); await tick(180e3);
+  assert.equal(ends.length, 2, 'the next pass starts once the first one ended');
+  ends[1].reject(new Error('x')); await turn(); await tick(240e3);
+  assert.equal(ends.length, 3, 'a pass that failed holds nothing');
+  await tick(240e3 + 599e3); assert.equal(ends.length, 3);
+  await tick(240e3 + 600e3); assert.equal(ends.length, 4, 'a pass that hangs holds the next one for 10 minutes only');
+  ends[2].resolve(); await turn(); await tick(900e3);
+  assert.equal(ends.length, 4, 'the late end of the hanging pass does not free the running one');
 });
