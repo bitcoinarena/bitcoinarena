@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { openStore } from '../src/store.js';
+import { threadMs } from './thread-ms.js';
 import { serve } from '../src/server.js';
 import { assumeAssigned } from './assignment.js';
 import { rand, WINDOW_MS, GENESIS_HASH, contractFor, opts, presentDay } from './window-fixture.js';
@@ -80,18 +81,20 @@ test('audit-play-a10-1-1: GET /equivocation rotated over 9 many-mark entries reb
 
     const burst = async (over) => {
       const h = monitorEventLoopDelay({ resolution: 5 }); h.enable();
-      const t0 = Date.now();
+      const t0 = threadMs();
       // one after another, rotating over `over` entries - the order a cache of 8 cannot hold 9 in
       for (let i = 0; i < 40; i++) { const r = await fetch(q(eids[i % over])); assert.equal(r.status, 204); await r.arrayBuffer(); }
-      const ms = Date.now() - t0; h.disable();
+      const ms = threadMs() - t0; h.disable();
       return { ms, stall: (h.max / 1e6).toFixed(0) };
     };
     await burst(8);   // the first pass over 8 fills whatever a cache of 8 holds; the second is the same 40 asks with nothing left to build
-    const eight = await burst(8);
-    const nine = await burst(ENTRIES);
+    // the thread's own work, the least of three turns each: 33 ms against 68 ms of a busy machine's clock was one hiccup, not a chain (kanban #7793)
+    const eights = [], nines = [];
+    for (let turn = 0; turn < 3; turn++) { eights.push(await burst(8)); nines.push(await burst(ENTRIES)); }
+    const least = (all) => all.reduce((a, b) => (b.ms < a.ms ? b : a)), eight = least(eights), nine = least(nines);
     console.log(`  FACTS: ${ENTRIES} entries x ${ticks} marks, 1 offered each (setup ${setupMs} ms); 40 GET /equivocation rotating over 8 entries `
-      + `${eight.ms} ms (longest stall ${eight.stall} ms), over 9 entries ${nine.ms} ms (longest stall ${nine.stall} ms)`);
-    assert.ok(nine.ms < 2 * eight.ms, `40 strangers' GET /equivocation rotating over ${ENTRIES} unchanged runs held the seat for ${nine.ms} ms `
-      + `(over 8: ${eight.ms} ms) - the #3741 chain cache keeps ${8} and every ask past it decodes a whole chain again`);
+      + `${eight.ms.toFixed(1)} ms (longest stall ${eight.stall} ms), over 9 entries ${nine.ms.toFixed(1)} ms (longest stall ${nine.stall} ms)`);
+    assert.ok(nine.ms < 2 * eight.ms, `40 strangers' GET /equivocation rotating over ${ENTRIES} unchanged runs held the seat for ${nine.ms.toFixed(1)} ms `
+      + `(over 8: ${eight.ms.toFixed(1)} ms) - the #3741 chain cache keeps ${8} and every ask past it decodes a whole chain again`);
   } finally { await a.close(); await b.close(); }
 });
