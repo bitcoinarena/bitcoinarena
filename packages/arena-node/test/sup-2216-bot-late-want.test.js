@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { lockRound } from './lock-round-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { holdClock, releaseClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { RPS, RPS_CORE_HASH, RPS_CONFIG_HASH, RPS_GAME_ID } from './plugins/rps/index.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
@@ -70,16 +70,22 @@ const run = async ({ from, to, endPad = 12000, seatLeadMs = 2000, botEnv = {} },
     // the template's entry window, 1.48 s before the close: since kanban #3919 the fixture opens a fresh committee's entries 30 s before it (the
     // claim key's room, ruling #4055), and this test waits for the close in real time
     skipTo(Math.max(Number(w.c.committeeTimeMs) + 20, Number(w.c.entryCloseMs) - 1480));
-    // THE BOT'S CLOCK IS THE SEATS' (the fixtures' clock runs ahead of the wall clock by the skip)
-    const offset = testNow() - Date.now();
+    // THE BOT'S CLOCK IS THE SEATS' (the fixtures' clock runs ahead of the wall clock by the skip). Both stand until the bot first asks for the want list: what
+    // a process takes to start on a busy machine is not taken from the 1.48 s this test is about (kanban #7792)
+    holdClock();
     const clock = join(dir, 'clock.mjs');
-    writeFileSync(clock, `const real = Date.now.bind(Date); Date.now = () => real() + ${offset};\n`);
+    writeFileSync(clock, `const real = Date.now.bind(Date), ask = globalThis.fetch; let from = null;
+Date.now = () => ${testNow()} + (from === null ? 0 : real() - from);
+globalThis.fetch = (u, o) => { if (from === null && String(u) === process.env.WANTS) from = real(); return ask(u, o); };\n`);
     const ridHex = toHex(w.rid), closeMs = Number(w.c.entryCloseMs);
     const startLeftMs = closeMs - testNow();
     // THE PAGE'S WANT LIST (faucet /opponent): a player tapped at this table - said once the round has 1.7 s left, as a want read
     // late (or "a player paid", read off /api/round-result ~4 s after the tap) reaches the bot
     let toldAt = null;
+    let asked;
+    const firstAsk = new Promise((go) => { asked = go; });
     wants = http.createServer((req, res) => {
+      if (asked) { releaseClock(); asked(true); asked = null; }
       const left = closeMs - testNow();
       const list = left < from && left > to ? [{ round: ridHex, agoMs: 0, tapped: true }] : [];
       if (list.length && toldAt === null) toldAt = left;
@@ -94,6 +100,7 @@ const run = async ({ from, to, endPad = 12000, seatLeadMs = 2000, botEnv = {} },
       stdio: ['ignore', 'pipe', 'pipe'] });
     bot.stdout.on('data', (b) => out.push(String(b)));
     bot.stderr.on('data', (b) => out.push(String(b)));
+    assert.ok(await Promise.race([firstAsk, new Promise((go) => setTimeout(go, 60000, false).unref())]), `the bot never asked for the want list: ${out.join('').slice(-600)}`);
     // until the round's entries are closed and the bot's posts had their time
     for (let i = 0; i < 200 && testNow() < closeMs + 2500; i++) await new Promise((r) => setTimeout(r, 100));
     await new Promise((r) => setTimeout(r, 1500));
@@ -108,6 +115,7 @@ const run = async ({ from, to, endPad = 12000, seatLeadMs = 2000, botEnv = {} },
     // 1.9 (#2043): the bot does not even start an entry with less than the seats' 1.5x handout lead left - it may decline the want outright
     check({ entries, locksHeld, lockedRows, closeMs, steps });
   } finally {
+    releaseClock();
     if (bot) bot.kill('SIGKILL');
     if (wants) wants.close();
     await w.close();

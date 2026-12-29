@@ -9,7 +9,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { lockPort } from './lock-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { holdClock, releaseClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { testAttestedGame } from './plugins/sign.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
@@ -64,12 +64,13 @@ test('#5533 late signing on the carried proposals: served with the record, pulle
   const { w, rid, base, seatOf, leaderOf, proposalsAt, signed, postBatch, askLate, pastCutoff } = await sevenSeats();
   try {
     // k: led by a seat not holding X; X's locks verified at three other seats, the ones partitioned from k's set
+    holdClock();   // k's cutoff does not come while the orders are placed, however slow the machine (kanban #7792)
     const k = Math.floor(testNow() / B) + 30;
     const L = leaderOf(k);
     const xIdx = w.nodes.map((d, i) => i).filter((i) => w.nodes[i] !== L).slice(0, 3);
     const A = await lockAndPlay(w, player(0), { noMarks: true, pick: YES, order: { price: 60000n } });
     await lockAndPlay(w, player(1), { noMarks: true, pick: NO, order: { price: 70000n }, only: xIdx });
-    assert.ok(testNow() < (k + 1) * B, 'the orders were placed after k\'s cutoff');
+    releaseClock();
     await pastCutoff(k, 20);
     const pk = await proposalsAt(k);
     const record = signed(k, [toHex(A.eid)], pk);
@@ -108,9 +109,10 @@ test('#5533 late signing on the carried proposals: served with the record, pulle
     assert.equal((reply.record.reports || []).length, 7, 'the void-ask reply handed out k\'s record without its proposals');
 
     // 4. THE OMISSION CHECK STANDS: a late set leaving out an order the proposals name is not signed, and the seat declines it
+    holdClock();
     const k2 = Math.floor(testNow() / B) + 6;
     const C = await lockAndPlay(w, player(2), { noMarks: true, pick: YES, order: { price: 55000n } });
-    assert.ok(testNow() < (k2 + 1) * B, 'C was placed after k2\'s cutoff');
+    releaseClock();
     await pastCutoff(k2, B + 20);
     const pk2 = await proposalsAt(k2);
     const omitting = signed(k2, [], pk2);
