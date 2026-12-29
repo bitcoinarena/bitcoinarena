@@ -29,9 +29,9 @@ export function frameDues({ storage, player, now = () => Date.now() }) {
   };
   const self = {
     /** { key, order, contract, nothing, lookedMs }. `nothing`: over as far as anybody knows - 'back' its lock was known and is no longer held, 'none' nobody ever knew one. */
-    rows: () => keys().filter((k) => k.startsWith(mine)).map((key) => { try { const r = JSON.parse(storage.getItem(key)); return { key, order: Number(r.order), contract: decodeRoundContract(fromHex(r.contract)), nothing: r.nothing || null, lookedMs: Number(r.lookedMs) || 0 }; } catch { return null; } }).filter(Boolean),
+    rows: () => keys().filter((k) => k.startsWith(mine)).map((key) => { try { const r = JSON.parse(storage.getItem(key)); return { key, order: Number(r.order), found: r.found === true, contract: decodeRoundContract(fromHex(r.contract)), nothing: r.nothing || null, lookedMs: Number(r.lookedMs) || 0 }; } catch { return null; } }).filter(Boolean),
     /** Kept before any money of the entry leaves; false: this browser cannot keep it (full, or DUE_ROWS_MAX with nothing to give way). */
-    keep(ridHex, order, contractHex) {
+    keep(ridHex, order, contractHex, found = false) {   // `found`: entered in another browser, found by the scan (frame-earlier.js, kanban #6892); one this browser made itself stays its own
       const key = `${mine}${ridHex}.${order}`;
       try {
         if (storage.getItem(key) === null) {
@@ -40,7 +40,7 @@ export function frameDues({ storage, player, now = () => Date.now() }) {
             const over = self.rows().filter((r) => r.nothing === 'back' || (r.nothing === 'none' && !hasLock(ridOf(r.key)))).sort((a, b) => Number(a.contract.entryCloseMs) - Number(b.contract.entryCloseMs))[0];
             if (!over) return false; drop(over.key);
           }
-          storage.setItem(key, JSON.stringify({ contract: String(contractHex), order }));
+          storage.setItem(key, JSON.stringify({ contract: String(contractHex), order, ...(found ? { found: true } : {}) }));
         }
         return storage.getItem(key) !== null;
       } catch { return false; }
@@ -50,12 +50,13 @@ export function frameDues({ storage, player, now = () => Date.now() }) {
      * `nothing` no lock held and no payout known, and the seats say the round has no settlement; `lock` a lock of it was named or kept; `asked` its seats really answered where a lock is.
      * A row goes only on such a word; one that could not be looked at stays, however old. One that is over is looked at every six hours only.
      */
-    async run(collect) {
-      for (const { key, contract, order, nothing, lookedMs } of self.rows()) {
+    async run(collect, looked = null) {
+      for (const { key, contract, order, nothing, lookedMs, found } of self.rows()) {
         const close = Number(contract.entryCloseMs), p = next.get(key) || { atMs: 0, tries: 0 }, known = hasLock(ridOf(key));
         if (now() < close || now() < p.atMs || (nothing && !(nothing === 'none' && known) && now() - lookedMs < DUE_OVER_AGAIN_MS)) continue;
         next.set(key, { tries: p.tries + 1, atMs: now() + Math.min(DUE_AGAIN_MOST_MS, DUE_AGAIN_MS * (p.tries + 1)) });
         let got; try { got = await collect({ contract, roundId: roundId(contract), order }); } catch { continue; }
+        if (found && looked && looked(ridOf(key), order, got)) { drop(key); continue; }
         if (got.collected) next.delete(key);   // what is left is looked at on the next pass
         // said a day after the close at the earliest: a settlement may still be on its way
         const is = !got.nothing || !(now() > close + DUE_DAY_MS) ? null : got.lock || known || nothing === 'back' ? 'back' : got.asked ? 'none' : null;

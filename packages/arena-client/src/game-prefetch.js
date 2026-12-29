@@ -145,13 +145,13 @@ const LOAD_GAP_MS = 2000;
  * { path, size, got, done }), after (the { path, size } of the seat's scripts that follow this load), came (bytes read so far) and asking.
  * @param {{ seat: string, gameId: string, listFrom?: string, scriptsOnly?: boolean, astc?: boolean, fetcher?: typeof fetch, loads?: Map, stallMs?: number, retryMs?: number, giveUp?: number, sizes?: boolean, sizeMs?: number }} o
  */
-export function loadGame({ seat, gameId, listFrom = seat, fetcher = globalThis.fetch, astc = false, scriptsOnly = false, loads = LOADS, stallMs = LOAD_STALL_MS, retryMs = RETRY_MS, giveUp = Infinity, sizes = true, sizeMs = LOAD_SIZE_MS, ended = null, page = null, known = SIZES, now = () => Date.now(), right = rightBytes, clients = [], others = [], besideMs = BESIDE_MS,
+export function loadGame({ seat, gameId, listFrom = seat, fetcher = globalThis.fetch, astc = false, scriptsOnly = false, loads = LOADS, stallMs = LOAD_STALL_MS, retryMs = RETRY_MS, giveUp = Infinity, sizes = true, sizeMs = LOAD_SIZE_MS, ended = null, page = null, node = '', known = SIZES, now = () => Date.now(), right = rightBytes, clients = [], others = [], besideMs = BESIDE_MS,
   pause = (ms) => new Promise((ok) => setTimeout(ok, ms)), doors = loads === LOADS ? LIST_DOORS : (loads.doors || (loads.doors = new Map())) }) {
   const clean = (x) => String(x || '').replace(/\/+$/, ''), origin = clean(seat), list0 = clean(listFrom), id = String(gameId || '').toLowerCase();
   if (!/^https?:\/\//.test(origin) || !/^https?:\/\//.test(list0) || !/^[0-9a-f]{64}$/.test(id)) return null;
   const held = `${id}@${origin}${scriptsOnly ? '#scripts' : ''}`;
   if (loads.has(held)) return loads.get(held);
-  const load = { gameId: id, seat: origin, bytes: 0, total: 0, files: 0, count: 0, ready: false, dead: false, tries: 0, promise: null, rows: [], after: [], came: 0, asking: false, movedMs: 0, dry: 0, firstMs: 0, gone: '' };
+  const load = { gameId: id, seat: origin, node, scriptsOnly, bytes: 0, total: 0, files: 0, count: 0, ready: false, dead: false, tries: 0, promise: null, rows: [], after: [], came: 0, asking: false, movedMs: 0, dry: 0, firstMs: 0, gone: '' };
   const cut = new AbortController(); let heard = 0, asked = 0;   // when a byte came last, when this file was asked for
   if (ended) { if (ended.aborted) cut.abort(); else ended.addEventListener('abort', () => cut.abort(), { once: true }); }
   load.end = () => { if (load.ready) return; load.dead = true; if (loads.get(held) === load) loads.delete(held); cut.abort(); };
@@ -300,6 +300,15 @@ export function sameSite(here, origin) {
 /** Bytes a ms (12.5 MB/s) from which on a load is not taken for one over the line: it may have come out of the browser's store. */
 const LINE_FASTEST = 12500;
 const ROUNDS = new Map();
+/** How many of the next rounds a seat is chosen for, and a round without the files' seat is left out for: these cover the 4 minutes a slow line needs. */
+const NEXT_ROUNDS = 3;
+/** The files are here, and the round open now has not got their seat. Begins as the tile's words for a tap that does not run out while it waits. */
+const LOADED_WORDS = 'Your game is ready. You join the next round by yourself.';
+/** The seat this browser got a game's files from last, else those of the last game: another version has most of them. `old`: it loaded some before seats were remembered: from the lobby's own, wherever that was in the round. */
+const SEATS_KEY = 'arena.load.seats.v1';
+const seatsRead = () => { try { return JSON.parse(sizesStore().getItem(SEATS_KEY) || 'null'); } catch { return null; } };
+const SEATS = { get: (id) => { const m = seatsRead() || {}; return m[id] || Object.values(m).at(-1) || ''; }, old: () => { sizesRead(SIZES); return !seatsRead() && SIZES.size > 0; },
+  set: (id, seat) => { try { const { [id]: _, ...rest } = seatsRead() || {}; sizesStore().setItem(SEATS_KEY, JSON.stringify(Object.fromEntries([...Object.entries(rest).slice(-7), [id, seat]]))); } catch { /* this page only */ } } };
 const UNKEPT = new Map();   // game -> { why, seat, path }: this browser was shown not to keep its files (kanban #6910)
 /**
  * Whether what was shown still holds, without a byte over the line (kanban #6910: in a private window each tap loaded the whole game again, 140 MB in five minutes, to be refused again).
@@ -338,22 +347,35 @@ async function lacks(checks, lookMs) {
  * One round is asked for at a time: asking for another of the same game leaves the earlier one that is not ready. On a slow line several rounds pass while the
  * big files come; each went on to its own hoster's scripts and its own check, all at once (300 KB/s, 2026-12-23: 6.7 MB from five seats) before the one
  * still open. A left round stops after what all share; asked for again, it starts anew and finds that there.
+ * THE FILES ARE LOADED ONCE (kanban #7667, live 2026-12-26, two players on one line of 500 KB/s, 5.7 minutes to the game): the next round is drawn from other seats and its game's page can ask those
+ * only, so without the seat the files were coming from it began them anew at another, and the load of the round before went on beside it. `later()`: the node keys of the next rounds' seats, soonest
+ * first, as the lobby's list names them. The files come from the seat that is in most of them; a round without that seat is left out (`out`: nothing is loaded for it) while one of the
+ * next has it. Else, or when they have taken no longer than `againMs`, they come from a seat of the new round, and the load no round asks for any more ends: never two at once. The seat a
+ * browser got them from is remembered and asked first the next time (`seats`), so he who comes back finds them there.
  */
-export function loadRound({ roundId, gameId, here, hosters, astc = false, rounds = ROUNDS, loads = LOADS, unkept = UNKEPT, now = () => Date.now(), giveUp = SEAT_TRIES, againMs = AGAIN_MS, top = here, besideMs = BESIDE_MS, ...rest }) {
+export function loadRound({ roundId, gameId, here, hosters, astc = false, rounds = ROUNDS, loads = LOADS, unkept = UNKEPT, now = () => Date.now(), giveUp = SEAT_TRIES, againMs = AGAIN_MS, top = here, besideMs = BESIDE_MS, later = () => [], seats = SEATS, ...rest }) {
   const held = rounds.get(roundId), game = String(gameId).toLowerCase();
   for (const x of rounds.values()) if (x.game === game) x.left = x !== held;
-  if (held && !(held.why && now() - held.whyAt > KEPT_AGAIN_MS)) return held;
-  const st = { game, left: false, ready: false, load: null, big: null, filesFrom: null, host: null, why: '' }, stay = () => { if (st.left) throw new Error('another round is asked for'); };
+  if (held && !(held.why && now() - held.whyAt > KEPT_AGAIN_MS) && !(held.out && held.load.dead)) return held;
+  const st = { game, left: false, out: false, get words() { return this.out && this.load.ready ? LOADED_WORDS : ''; }, ready: false, load: null, big: null, filesFrom: null, host: null, why: '' }, stay = () => { if (st.left) throw new Error('another round is asked for'); };
   rounds.set(roundId, st);
   st.promise = (async () => {
     try {
       const no = unkept.get(String(gameId).toLowerCase());
       if (no && await stillUnkept(no, String(here || '').replace(/\/+$/, ''), rest.fetcher || globalThis.fetch)) { st.whyAt = now(); st.why = no.why; return st; }
-      const at = [...new Set(((await hosters()) || []).map((h) => h && h.origin).filter(Boolean))];
-      const id = String(gameId).toLowerCase(), have = (o) => { const l = loads.get(`${id}@${o}`); return !!(l && l.ready); };
+      const drawn = ((await hosters()) || []).filter((h) => h && h.origin), at = [...new Set(drawn.map((h) => h.origin))], nodeOf = new Map(drawn.map((h) => [h.origin, h.node || '']));
+      stay();   // its seats were drawn after another round was asked for: it would end that one's load
+      const id = String(gameId).toLowerCase(), have = (o) => { const l = loads.get(`${id}@${o}`); return !!(l && l.ready); }, hasJs = (o) => have(`${o}#scripts`);
       // a new round opens every 90 s, a slow line needs longer: the seat the files are coming from now goes on before one that would start them anew (critic 12-22)
       const came = (o) => { const l = loads.get(`${id}@${o}`); return l && !l.ready && !l.dead ? l.came || 0 : 0; };
-      const order = [...at.filter(have), ...at.filter((o) => came(o) > 0).sort((x, y) => came(y) - came(x)), ...(at.includes(here) ? [here] : []), ...at].filter((o, i, a) => a.indexOf(o) === i);
+      let next = []; try { next = (later() || []).slice(0, NEXT_ROUNDS); } catch { /* a wish, no need */ }
+      const isIn = (node) => (node ? next.filter((keys) => keys.includes(node)).length : 0), once = (list) => list.filter((o, i, a) => a.indexOf(o) === i);
+      const going = at.filter((o) => have(o) || came(o) > 0), away = at.length ? [...loads.values()].filter((l) => l.gameId === id && !l.scriptsOnly && !l.dead && !at.includes(l.seat)) : [];
+      const kept = going.length ? null : away.filter((l) => l.came > 0 && l.movedMs > againMs && isIn(l.node)).sort((x, y) => y.ready - x.ready || y.came - x.came)[0];
+      if (kept) { st.load = kept; st.out = true; return st; }
+      for (const l of away) if (!l.ready) { l.over = true; l.end(); }
+      const was = seats.get(id) || (seats.old() ? here : ''), others = once([...(at.includes(here) ? [here] : []), ...at]).sort((x, y) => isIn(nodeOf.get(y)) - isIn(nodeOf.get(x)));
+      const order = once([...at.filter(have), ...going.sort((x, y) => came(y) - came(x)), ...at.filter((o) => o === was), ...others]);
       const bad = loads.bad || (loads.bad = new Map()), isBad = (o) => bad.get(`${id}@${o}`) > Date.now(), setBad = (o) => bad.set(`${id}@${o}`, Date.now() + BAD_MS);
       const from = async (list, scriptsOnly, page = null) => {
         let queue = [...list.filter((o) => !isBad(o)), ...list.filter(isBad)], open = [], wake = () => {}; st.load = null;
@@ -361,13 +383,14 @@ export function loadRound({ roundId, gameId, here, hosters, astc = false, rounds
         const drop = (l) => { if (!l.came) setBad(l.seat); l.users -= 1; if (!l.users) l.end(); };
         const ask = () => {
           const at0 = Math.max(0, queue.findIndex((o) => { const l = loads.get(`${id}@${o}${scriptsOnly ? '#scripts' : ''}`); return l && l.came > 0; })), [seat] = queue.splice(open.length ? at0 : 0, 1);
-          const t0 = now(), l = loadGame({ seat, gameId, listFrom: here, scriptsOnly, astc, loads, giveUp, now, besideMs, others: at.filter((o) => o !== here), ...rest, ...(page ? { page } : {}) });
+          const t0 = now(), l = loadGame({ seat, node: nodeOf.get(seat), gameId, listFrom: here, scriptsOnly, astc, loads, giveUp, now, besideMs, others: at.filter((o) => o !== here), ...rest, ...(page ? { page } : {}) });
           if (!l) return;
           if (!l.ready && l.began === undefined) l.began = t0;
           l.users = (l.users || 0) + 1; open.push(l); if (!st.load) st.load = l;
           l.promise.then(() => wake(), (e) => { l.dead = true; l.failed = e; wake(); });
         };
         for (;;) {
+          if (open.some((l) => l.over)) { for (const x of open) { x.users -= 1; if (!x.users) x.end(); } throw new Error('the round asked for now loads from its own seats'); }
           for (const l of open) { if (l.dead) { if (l.failed) throw l.failed; setBad(l.seat); } else if (l.page) page = l.page; }
           open = open.filter((l) => !l.dead);
           const l = open.find((x) => x.ready) || (open.length > 1 ? open.find((x) => x.came > 0 && !silent(x)) : null);
@@ -384,9 +407,9 @@ export function loadRound({ roundId, gameId, here, hosters, astc = false, rounds
         }
       };
       const big = await from(order, false);
-      st.big = st.load; stay();
-      // the first hoster by rank; where that one is silent, one that has just given the big files is known to answer
-      const js = await from([...at.slice(0, 1), ...at.slice(1).filter(have), ...at.slice(1).filter((o) => !have(o))], true, st.big.page), jsLoad = st.load; stay();
+      st.big = st.load; seats.set(id, big.seat); stay();
+      // one whose scripts are here already (kanban #7667: 1.4 MB came again after a missed round), else the first hoster by rank; where that one is silent, one that has just given the big files is known to answer
+      const js = await from(once([...at.filter(hasJs), ...at.slice(0, 1), ...at.filter(have), ...at]), true, st.big.page), jsLoad = st.load; stay();
       // another round's check of the same files is under way or done: its answer is this one's too, they are not read once more
       if (st.big.check) { await st.big.check; stay(); const said = unkept.get(id); if (said) { st.whyAt = now(); st.why = said.why; return st; } }
       if (st.big.unkept === 0) big.ms = 0;
@@ -408,7 +431,8 @@ export function loadRound({ roundId, gameId, here, hosters, astc = false, rounds
             end.abort(); st.big.unkept = big.ms; jsLoad.unkept = js.ms;
             its.late = no && no.late ? (its.late || 0) + 1 : 0;
             if (!no || its.late === 1) throw new Error('the files could not be checked');
-            st.whyAt = now(); st.why = 'This browser does not keep the game\'s files (a private window, or its storage is full), and your connection is too slow to load them again in time. Open the game in a normal window, or free some storage and reload this page.';
+            // WebKit keeps no file over 8 MB, in any window (kanban #7777, measured): the words named only the two other reasons
+            st.whyAt = now(); st.why = 'This browser does not keep the game\'s files, and your connection is too slow to load them again in time. Safari and every iPhone browser keep no file this big: there only a faster connection helps, or Chrome on a computer. In any other browser open the game in a normal window, or free some storage and reload this page.';
             unkept.set(id, { why: st.why, seat: no.seat, path: no.path }); return st;
           }
           st.big.unkept = 0; jsLoad.unkept = 0; [st.big.tookMs, jsLoad.tookMs] = took2; its.late = 0; unkept.delete(id);
@@ -527,7 +551,7 @@ export function loadScreen({ name, icon = () => null, waiting, there, back, star
       say(ui.speed, `${n.mbPerS.toFixed(n.mbPerS > 0 && n.mbPerS < 0.1 ? 2 : 1)} MB/s`);
       say(ui.left, n.secondsLeft === null ? '' : `about ${n.secondsLeft} s left`);
       say(ui.stake, w.stakeSats > 0 ? `You join and pay ${Number(w.stakeSats).toLocaleString('en-US')} sat when it is loaded.` : 'You join when it is loaded.');
-      say(ui.said, percent >= 100 ? 'Checking the game\u2019s files \u2026' : n.mbPerS === 0 && t - samples[0][0] >= LOAD_SPEED_MS ? 'No data is coming at the moment, still trying.' : '');
+      say(ui.said, w.files.words ? w.files.words : percent >= 100 ? 'Checking the game\u2019s files \u2026' : n.mbPerS === 0 && t - samples[0][0] >= LOAD_SPEED_MS ? 'No data is coming at the moment, still trying.' : '');
     };
   };
   const barAt = (at) => { ui.bar.setAttribute('aria-valuenow', String(Math.floor(at))); ui.bar.firstChild.style.width = at.toFixed(1) + '%'; };

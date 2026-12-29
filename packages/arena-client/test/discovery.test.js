@@ -738,6 +738,8 @@ test('no file in the client reads an address off the page', () => {
       if (file === 'game-prefetch.js' && (r === 'globalThis.fetch' || r === 'globalThis.document')) continue;
       if (file === 'game-scripts.js' && r === 'globalThis.fetch') continue;   // the scripts asked for at the tap (#5990): as above
       if (file === 'wallet-point.js' && r === 'globalThis.WebSocket') continue;   // the restore points' relay (#6019): an injectable default, the relay's address is the module's own constant or the caller's
+      // the marks and batches this tab signed, kept for its own reload (kanban #6126): this run's bytes, no address
+      if (file === 'client.js' && r === 'globalThis.sessionStorage') continue;
       guilty.push(`${file}: ${r}`);
     }
     for (const m of text.matchAll(/(?<![\w$.])location\s*\.\s*([\w$]+)/g)) guilty.push(`${file}: location.${m[1]}`);

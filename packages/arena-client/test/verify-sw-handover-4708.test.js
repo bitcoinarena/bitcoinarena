@@ -94,7 +94,7 @@ test('#4708 the app on /site/ takes the routes the login page handed over', () =
   const INDEX = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   // kanban #5121: through the page's one store door (join.test.js)
   assert.match(INDEX, /JSON\.parse\(window\.ARENA_BROWSER_STORE\(\)\.getItem\('arena\.routes\.alt'\) \|\| 'null'\)/);
-  assert.match(VP, /const handover = \{ alt, \.\.\.\(federation \? \{ federation \} : \{\}\),[^}]*\}[^]*?list: c\.listText/);
+  assert.match(VP, /const handover = \{ alt, \.\.\.\(walletFed \? \{ federation: walletFed \} : \{\}\),[^}]*\}[^]*?list: c\.listText/);
 });
 
 // kanban #4708 (live on seat 6's /site/ 2026-12-12 10:2xZ): the hosted join found "no node of this round's committee proves its key at an

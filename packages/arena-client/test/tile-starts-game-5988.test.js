@@ -299,6 +299,14 @@ test('#5986 each game\'s rounds are read by themselves before the tap, the game 
   await s.box.tileRounds(tiles); assert.equal(s.window.ARENA_TILE_ROWS.length, 3, 'a second read replaces a game\'s rows');
   let n = 0; C.fetchLobby = async (o) => { n += 1; s.window.ARENA_LOBBY_ROWS = []; return { rows: [of(o.preferGames[0])] }; }; await s.box.tileRounds(tiles); assert.equal(n, 2, 'the two small ones were asked together, the third no more');
 });
+test('#6941 the lists read before a tap hold the paid rounds of a federation this page knows only, as the lobby\'s own list does', async () => {
+  const s = screen({ price: null }), K = 'aa'.repeat(32), X = 'bb'.repeat(32), of = (id, fed, free, stake) => ({ ...row(id)(s.w)[0], free, stakeMsat: stake, contract: { ...row()(s.w)[0].contract, ...(fed ? { federationId: U8(fed) } : {}) } });
+  s.window.ARENA_LOBBY_ROWS = undefined; s.window.ARENA_HOSTED_QUIET = null; s.window.ARENA_CURVE = { verify: () => true }; const C = s.box.ARENACLIENT; C.knownFederation = (f) => (f === K ? {} : null);
+  const g = { ...s.game, nodes: ['https://a'] }, read = async (rows) => { C.fetchLobby = async () => ({ rows }); await s.box.tileRounds([g]); return (s.window.ARENA_TILE_ROWS || []).map((r) => r.id.slice(0, 2)).join(); }, id = (c) => c.repeat(32);
+  assert.equal(await read([of(id('01'), X, false, '50000')]), '', 'nothing of an unknown one'); assert.ok(!s.mine.dataset.stake, 'nor its price on the tile');
+  assert.equal(await read([of(id('01'), X, false, '50000'), of(id('02'), K, false, '100000'), of(id('03'), X, true, '0'), of(id('04'), '00'.repeat(32), false, '100000')]), '02,03,04'); assert.equal(s.mine.dataset.stake, '100');
+  assert.equal((readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8').match(/knownFederation\(f\)/g) || []).length, 1, 'one rule for both lists');
+});
 test('a day game whose tile runs in the frame (Orange Pill Run v4) still joins today\'s round of version 3; a staked game does not', () => {
   const OLD = '44'.repeat(32), listed = [{ id: G, manifest: { gameName: 'orange-pill-run', version: 4 } }, { id: OLD, manifest: { gameName: 'orange-pill-run', version: 3 } }];
   const v3 = (free) => (w) => [{ ...row()(w)[0], free, stakeMsat: free ? '0' : '100000', contract: { gameId: U8(OLD), protocolVersion: 42 } }];

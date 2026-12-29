@@ -14,11 +14,14 @@
 //
 // A bad node therefore holds at most the open pockets of its players, and the seats sign those only up to its bond (ruling point 2).
 import { toHex, fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
-import { pocketScopeStands, pocketTicketFromJson, pocketTicketId } from '../../arena-protocol/src/pocket.js';
-import { walletOriginOf, ourLogin, mountWalletFrame, WALLET_FRAME_KEY, WALLET_LOGIN_KEY } from './wallet-frame.js';
+import { pocketCapMsat, pocketScopeStands, pocketTicketFromJson, pocketTicketId } from '../../arena-protocol/src/pocket.js';
+import { walletOriginOf, ourLogin, mountWalletFrame, WALLET_FRAME_KEY, WALLET_LOGIN_KEY, POCKET_TAKE_BACK_MS } from './wallet-frame.js';
+import { backWhen } from './stake-back-words.js';
 import { decodeRoundContract, decodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
-import { sendKeptEcash, receiveKeptEcash, recoverEcashIntent, readEcashTransfer, ecashTransferMsatInFlight, ecashTransferLanded } from './ecash-transfer.js';
+import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
+import { sendKeptEcash, receiveKeptEcash, recoverEcashIntent, readEcashTransfer, ecashFaceValue, ecashTransferMsatInFlight, ecashTransferLanded } from './ecash-transfer.js';
+import { POCKET_USED_KEY, readOnAgain } from './page-lock.js';
 import { runsPocketRule, POCKET_VERSION } from '../../arena-protocol/src/constants.js';
 
 /**
@@ -32,6 +35,8 @@ export const SPENT_FIRST_WAIT_MS = 2000;
 export const SPENT_MOST_WAIT_MS = 60000;
 export const SPENT_FALLBACK_MS = 2 * 3600 * 1000;
 export const SPENT_MOST_ASKS = 120;
+/** The pauses before each "I have the notes" (kanban #6972): at once, then again while the frame has not answered. */
+export const POCKET_TAKEN_PAUSES_MS = Object.freeze([0, 2000, 5000, 10000, 20000, 30000]);
 
 /** How the tab's seed is marked when it is a pocket's session seed (sessionStorage arena.player.seed.from). */
 export const POCKET_SEED_FROM = 'pocket';
@@ -44,6 +49,32 @@ const HEX64P = /^[0-9a-f]{64}$/;
  */
 export const POCKET_BACK_PREFIX = 'arena.pocket.back.';
 const pocketBackKeys = (storage, player) => Array.from({ length: Number(storage && storage.length) || 0 }, (_, i) => storage.key(i)).filter((k) => k && k.startsWith(`${POCKET_BACK_PREFIX}${String(player).slice(0, 16)}.`));
+
+/** A pocket that stakes nothing (verify-pocket.js POCKET_FREE; the hand-over page keeps the word for this tab), as the player reads it on a tile. */
+export const POCKET_FREE_WORDS = Object.freeze({ norounds: 'No node has a game for sats right now. Your sats are safe in your wallet, and the free games are open.',
+  paused: 'Games for sats are paused. Your sats are safe in your wallet, and the free games are open.' });
+const contractOf = (hex) => { try { return decodeRoundContract(fromHex(String(hex))); } catch { return null; } };
+/** `round` (a decoded contract) one he wants to pay: a round a pocket can pay ends the word that there was none (`norounds` is of the moment he signed in). */
+const freeWords = (session, round = null) => {
+  if (round && runsPocketRule(round.protocolVersion)) { try { if (session.getItem('arena.pocket.free') === 'norounds') session.removeItem('arena.pocket.free'); } catch { /* no storage */ } }
+  let w = null; try { w = session.getItem('arena.pocket.free'); } catch { w = null; } return w && Object.hasOwn(POCKET_FREE_WORDS, w) ? POCKET_FREE_WORDS[w] : null; };
+/**
+ * THE SAME NOTES TAKEN BY THE LOBBY ITSELF (kanban #7593): only a pocket's lobby handed them to the frame, so with the pocket off nobody took them. This tab holds the main wallet's seed: the notes
+ * kept for its player, of the federation `wallet` is in, go into it - each record claimed, and gone only once they are in (receiveKeptEcash). Another player's stay. Refused as spent, the frame had taken them, or a page of ours that ended before it knew:
+ * the record stays, and the wallet is read on from its own point at its next open, which finds them. -> the answers, one per record
+ */
+export async function takePocketBacks({ storage, seed, curve, federation, wallet, nowMs = () => Date.now() }) {
+  const said = [], fed = String(federation).toLowerCase(); if (!storage || !(seed instanceof Uint8Array) || !curve || typeof curve.pointX !== 'function' || !wallet || typeof wallet.receiveEcash !== 'function') return said;
+  for (const key of pocketBackKeys(storage, toHex(curve.pointX(identitySecretFor(seed))))) {
+    const rec = readEcashTransfer(storage, key); if (!rec || rec.state !== 'kept') continue;
+    let face = null; try { face = ecashFaceValue(rec.ecash); } catch { face = null; }
+    if (!face || face.federation !== fed) continue;   // of another federation, or it does not say: left as it is
+    const r = await receiveKeptEcash({ storage, key, rec, federation: fed, nowMs, receive: (e) => wallet.receiveEcash(e) });
+    if (r.refused) readOnAgain(storage, seed, fromHex(fed));
+    said.push({ key, msat: String(rec.msat), ...r });
+  }
+  return said;
+}
 
 /** Is this tab in pocket mode? Its seed is a session seed of its own and a wallet frame of one http(s) origin was handed over. */
 export function pocketMode({ session, local }) {
@@ -108,10 +139,28 @@ export function pocketPaysRound(contractHex) {
 }
 
 /**
+ * AN ORDER ABOVE THE ROUND'S POCKET AMOUNT, SAID BEFORE ANYTHING IS PAID (kanban #7307): a pocket holds its round's stake and fees and no
+ * more, so the whole need of an order - `needOf(stakeMsat)`, its stake and fees in msat - is held against that amount. The words name the
+ * highest whole-sat stake that still fits. null: the order fits, the round's stake is fixed (no `stakeMsat` of the order's own), the round is
+ * free or older than the pocket.
+ */
+export async function pocketOrderTooHigh(contract, stakeMsat, needOf) {
+  const cap = pocketCapMsat(contract);
+  if (stakeMsat === undefined || stakeMsat === null || cap <= 0n || !runsPocketRule(contract.protocolVersion)) return null;   // nor a round the frame pays nothing of
+  const fits = async (s) => s <= cap && BigInt(await needOf(s)) <= cap;   // the frame takes no stake above the amount either
+  if (await fits(BigInt(stakeMsat))) return null;
+  let sat = 0n, most = cap / 1000n;
+  while (sat < most) { const mid = (sat + most + 1n) / 2n; if (await fits(mid * 1000n)) sat = mid; else most = mid - 1n; }
+  return `The highest stake for one order in this round is ${sat} sat. Nothing was paid.`;
+}
+
+/** Notes the main wallet took are counted as on their way this long at most. */
+export const LANDING_MS = 60000;
+/**
  * THE LOBBY'S POCKET: `client` a walletFrameClient (or the mount's), `sessionSeedHex` this tab's session seed, `curve` { pointX }, `verify`
  * BIP-340. fund({ contractHex, needMsat, receive(ecash) }), spent(round), sweep({ haveMsat, send(msat) -> ecash }), balance().
  */
-export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () => Date.now(), storage = null }) {
+export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () => Date.now(), storage = null, sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)) }) {
   const session = sessionKeyOf(sessionSeedHex, curve);
   let hello = null;
   const endOf = new Map();   // round hex -> the round's end (ms), from the contract its pocket was funded for
@@ -122,47 +171,72 @@ export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () =>
     return hello;
   };
   // the kept notes handed to the frame, one after another: taken twice they are paid once (the wallet knows its own receive); refused as spent they are kept aside, never said as a loss
+  // TAKEN, AND NOT YET IN THE BALANCE (kanban #6892, four wallets on the test network: 9,900 sat, for 3 to 12 s 9,880, 9,900 again): the main wallet says Success once the federation has
+  // the notes, and counts them only when its own are made. Until its balance has risen above what it held before - or LANDING_MS - they are still on their way
+  let landing = [];
   const handBack = async (player) => {
     let last = null;
     for (const key of pocketBackKeys(storage, player)) {
       const rec = readEcashTransfer(storage, key); if (!rec || rec.state !== 'kept') continue;
-      last = await receiveKeptEcash({ storage, key, rec, nowMs: now, holds: async () => { const b = await client.balance(); return b && b.ok ? BigInt(b.mainMsat) : null; },
-        receive: async (ecash) => { const r = await client.receive(ecash, null); if (r && r.ok) return JSON.stringify({ state: 'Success', msat: rec.msat });
+      let held = null, again = false;   // `again`: taken at an earlier hand-over, so its balance has them already
+      last = await receiveKeptEcash({ storage, key, rec, nowMs: now, holds: async () => { const b = await client.balance(); held = b && b.ok ? BigInt(b.mainMsat) : null; return held; },
+        receive: async (ecash) => { const r = await client.receive(ecash, null); if (r && r.ok) { again = r.state === 'AlreadyReceived'; return JSON.stringify({ state: 'Success', msat: rec.msat }); }
           if (r && (r.state === 'Rejected' || /: Rejected$/.test(String(r.why)))) return '{"state":"Rejected"}'; throw new Error((r && r.why) || 'the wallet did not take the notes'); } });
+      if (last.ok && !last.short && !again && held !== null && /^\d+$/.test(String(rec.msat))) landing.push({ msat: BigInt(rec.msat), held, atMs: now() });
       if (last.retry && !last.busy) break;   // the frame is away or restoring: later
     }
     return last;
+  };
+  // "I HAVE THE NOTES", SAID UNTIL THE FRAME HAS ANSWERED (kanban #6972): lost once, the frame took a stake that was in for notes nobody took, heard that they were spent, and read the whole
+  // wallet back - minutes without a paid round. Said before its own two minutes (POCKET_TAKE_BACK_MS) are over; a second time changes nothing. Any answer ends it, also an older frame's "no such ask"
+  const confirmTaken = async (round, order) => {
+    const t0 = now();
+    for (const pause of POCKET_TAKEN_PAUSES_MS) {
+      if (pause) await sleep(pause);
+      if (now() - t0 > POCKET_TAKE_BACK_MS) return;
+      const r = await client.taken(round, session, order).catch(() => null);
+      if (r && !/^the wallet did not answer/.test(String(r.why || ''))) return;
+    }
   };
   let sweeping = null;
   return {
     session,
     who,
+    /** What the main wallet took and does not count yet, by its balance now (msat, or null: not known). */
+    landing(mainMsat) {
+      const main = mainMsat === null || mainMsat === undefined ? null : BigInt(mainMsat);
+      landing = landing.filter((x) => now() - x.atMs < LANDING_MS && !(main !== null && main > x.held));
+      return landing.reduce((t, x) => t + x.msat, 0n);
+    },
     /** What is kept from an earlier hand-over, handed over again (at each connect and with each sweep). */
     async handBack() { if (!storage) return null; const h = await client.hello(); return h && h.ok && !h.restoring ? handBack(h.player) : null; },
-    async fund({ contractHex, needMsat, receive, order = 0 }) {
+    async fund({ contractHex, needMsat, receive, order = 0, full = null }) {
       const pays = pocketPaysRound(contractHex);   // kanban #5412: an older round is not asked of the frame
       if (!pays.ok) return { ok: false, why: pays.why };
+      // kanban #7307: `needMsat` is what the tab's wallet lacks; `full` { contract, stakeMsat, needOf } is the order as a whole
+      const above = full ? await pocketOrderTooHigh(full.contract, full.stakeMsat, full.needOf) : null;
+      if (above) return { ok: false, why: above };
       const h = await who();
       if (!h || !h.ok || !HEX64P.test(String(h.player || ''))) return { ok: false, why: `the wallet is not ready: ${(h && h.why) || 'no answer'}` };
       const r = await client.fund({ contract: String(contractHex), needMsat: String(needMsat), session, order });
-      if (!r || !r.ok) return { ok: false, why: (r && r.why) || 'the wallet did not answer', full: !!(r && r.full) };
+      if (!r || !r.ok) return { ok: false, why: (r && r.why) || 'the wallet did not answer', full: !!(r && r.full), ...(r && r.funded ? { funded: true } : {}), ...(r && r.next ? { next: true } : {}) };
       const st = pocketStands(r, { player: h.player, session, verify, nowMs: now() });
       if (!st.ok) {
         // NOT TAKEN: the notes go straight back to the main wallet
-        let back = null; try { back = await client.giveBack(r.round, r.ecash, session); } catch { back = null; }
+        let back = null; try { back = await client.giveBack(r.round, r.ecash, session, r.order); } catch { back = null; }
         return { ok: false, why: `the pocket was not taken: ${st.why}`, returned: !!(back && back.ok) };
       }
       let got; try { got = await receive(r.ecash); } catch (e) {
-        let back = null; try { back = await client.giveBack(r.round, r.ecash, session); } catch { back = null; }
+        let back = null; try { back = await client.giveBack(r.round, r.ecash, session, r.order); } catch { back = null; }
         return { ok: false, why: `the pocket's notes were not taken here: ${(e && e.message) || e}`, returned: !!(back && back.ok) };
       }
       // REFUSED BY THE FEDERATION IS NOT FUNDED (kanban #5414: a "Rejected" went on as a stake): the frame gets them back and says why
       const state = (typeof got === 'string' ? (() => { try { return JSON.parse(got); } catch { return {}; } })() : got || {}).state;
       if (state !== undefined && state !== 'Success' && state !== 'AlreadyReceived') {
-        let back = null; try { back = await client.giveBack(r.round, r.ecash, session); } catch { back = null; }
+        let back = null; try { back = await client.giveBack(r.round, r.ecash, session, r.order); } catch { back = null; }
         return { ok: false, why: (back && !back.ok && back.stale && back.why) || `your wallet's notes were not accepted (${state}): nothing was staked. Try again`, returned: !!(back && back.ok) };
       }
-      if (client.taken) client.taken(r.round, session).catch(() => {});   // kanban #5414: the frame need not take them back; lost or unknown to an older frame, that is harmless
+      if (client.taken) confirmTaken(r.round, r.order).catch(() => {});   // kanban #5414: the frame need not take them back; beside the join, which does not wait for it
       try { endOf.set(String(r.round).toLowerCase(), Number(roundEndMs(decodeRoundContract(fromHex(String(contractHex)))))); } catch { /* no end read: the fallback bound */ }
       return { ok: true, round: r.round, amountMsat: BigInt(String(r.amountMsat)), received: got, balance: r.balance || null, player: r.player || null, order: r.order ?? order };
     },
@@ -170,14 +244,14 @@ export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () =>
      * The entry's lock took the pocket: the frame no longer shows it in play once the round's seats have verified the lock - asked again
      * until then (kanban #5086, bounded; see SPENT_FIRST_WAIT_MS). -> the frame's last answer, with `asks` and, when it gave up, `gaveUp`.
      */
-    spent(round, { sleep = (ms) => new Promise((res) => setTimeout(res, ms)), untilMs = null } = {}) {
-      const rh = String(round).toLowerCase();
+    spent(round, { sleep = (ms) => new Promise((res) => setTimeout(res, ms)), untilMs = null, order = undefined } = {}) {
+      const rh = `${String(round).toLowerCase()}${order ? `:${order}` : ''}`;
       if (asking.has(rh)) return asking.get(rh);
-      const until = Number.isFinite(untilMs) ? untilMs : endOf.has(rh) ? endOf.get(rh) : now() + SPENT_FALLBACK_MS;
+      const end = endOf.get(String(round).toLowerCase()), until = Number.isFinite(untilMs) ? untilMs : end !== undefined ? end : now() + SPENT_FALLBACK_MS;
       const run = (async () => {
         let wait = SPENT_FIRST_WAIT_MS, last = null;
         for (let asks = 1; ; asks++) {
-          try { last = await client.spent(String(round), session); } catch (e) { last = { ok: false, why: `the wallet did not answer: ${(e && e.message) || e}` }; }   // kanban #5086: an ask that moves a pocket names its session key
+          try { last = await client.spent(String(round), session, order); } catch (e) { last = { ok: false, why: `the wallet did not answer: ${(e && e.message) || e}` }; }   // kanban #5086: an ask that moves a pocket names its session key
           if (last && last.ok) return { ...last, asks };
           // a pocket the frame does not hold (never, or gone) is no "not yet"
           if (last && /no pocket of that round/.test(String(last.why || ''))) return { ...last, asks, gaveUp: 'the frame holds no pocket of that round' };
@@ -191,7 +265,7 @@ export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () =>
       return run;
     },
     /** WHAT THE SESSION WALLET HOLDS, BACK TO THE MAIN WALLET (the rest of a pocket, a payout, a refund). */
-    async sweep({ haveMsat, send, round = null, wallet = null }) {
+    async sweep({ haveMsat, send, round = null, order = undefined, wallet = null }) {
       const have = BigInt(haveMsat || 0n);
       if (storage && wallet) {
         if (sweeping) return { ok: false, why: 'the notes before are still on their way' };
@@ -214,7 +288,7 @@ export function pocketLobby({ client, sessionSeedHex, curve, verify, now = () =>
       }
       if (have <= 0n) return { ok: true, sentMsat: 0n };
       let ecash; try { ecash = await send(have); } catch (e) { return { ok: false, why: `the pocket could not send its notes: ${(e && e.message) || e}` }; }
-      const r = await client.receive(ecash, round);
+      const r = await client.receive(ecash, round, order);
       if (!r || !r.ok) return { ok: false, why: (r && r.why) || 'the wallet did not take the notes', ecash };
       return { ok: true, sentMsat: have, balance: r.balance || null };
     },
@@ -250,6 +324,12 @@ export function framedPlayer(got, roundId) {
  * `framed` is index.html's ARENA_POCKET_FRAMED ({ '<round hex>:<order>': { contractHex, order, ... } }); each entry is kept in place.
  */
 export const FRAMED_AFTER_FINAL_ASKS = 5;   // an older frame never says final: its "not collected" this many times past the final releases the round
+/** A STAKE THAT COMES BACK BY ITSELF, SAID WITH ITS TIME (kanban #6892): `back` as the frame answers it, `calledOff` more than half the round's seats say that every stake of it goes back. */
+export function backByItselfLine(back, calledOff, settled = false) {   // `settled`: its payout is decided, the stake alone is still in its lock
+  if (!back) return '';
+  return `${settled ? 'Your' : calledOff ? 'This round was called off. Your' : 'This round has no result yet. If it stays without one, your'} stake of ${(BigInt(back.msat) / 1000n).toLocaleString('en-US')} sat comes back by itself ${backWhen(back)}`;
+}
+const backOf = (b) => (b && /^[1-9]\d*$/.test(String(b.msat)) && [b.block, b.now, b.blockSecs].every((x) => Number.isInteger(x) && x > 0) ? { msat: String(b.msat), block: b.block, now: b.now, blockSecs: b.blockSecs } : null);
 export const FRAMED_BACK_MS = 600000;   // a stake that came back with the payout still undecided: this long the winnings may follow it (kanban #6050, #6823)
 const FRAMED_ASKING = new WeakSet();
 export function framedRoundOf(framed, roundIdHex, order = 0) {
@@ -257,6 +337,14 @@ export function framedRoundOf(framed, roundIdHex, order = 0) {
   const r = framed[`${String(roundIdHex).toLowerCase()}:${Number(order) || 0}`];
   return r && typeof r === 'object' && typeof r.contractHex === 'string' ? r : null;
 }
+/** THE ORDER A ROUND'S NEXT ENTRY TAKES AFTER ONE THE WALLET HAD PAID ALREADY: a browser that forgot the frame's store does not say what became of that one, so the player is asked by the
+ *  words before anything is paid a second time, and his next tap enters under the next order (another round key, another ticket). */
+export const POCKET_PAID_BEFORE = 'Your wallet already paid an entry in this round, before this browser was restarted. Nothing was paid now. Tap again only if you want one more entry';
+const POCKET_NEXT = 'arena.pocket.next.';
+export function pocketPaidBefore(storage, roundIdHex, order = 0) { try { storage.setItem(POCKET_NEXT + roundIdHex, String((Number(order) || 0) + 1)); } catch { /* the next tap is told the same */ } return POCKET_PAID_BEFORE; }
+/** Nothing was paid, and only the next order's ticket can still find enough seats (wallet-frame.js POCKET_TRY_NEXT, kanban #6409, #7020): his next tap enters under it. -> the words to say */
+export function pocketNext(storage, roundIdHex, order, why) { pocketPaidBefore(storage, roundIdHex, order); return why; }
+export function pocketOrder(storage, roundIdHex, order = 0) { let n = 0; try { n = Number(storage.getItem(POCKET_NEXT + roundIdHex)) || 0; } catch { n = 0; } return Math.max(Number(order) || 0, n); }
 /** A framed round noted, in place: a join tried again keeps what the row knows (`funded`, how far its collect is). -> the map with it. */
 export function noteFramedRound(framed, roundIdHex, order, contractHex) {
   const all = framed && typeof framed === 'object' ? framed : {}, n = Number(order) || 0;
@@ -287,6 +375,11 @@ export async function collectFramedRound(pocket, r, { nowMs = Date.now() } = {})
   let got;
   try { got = await pocket.collect(r.contractHex, r.order || 0); } catch (e) { got = { ok: false, why: (e && e.message) || String(e) }; }
   finally { FRAMED_ASKING.delete(r); }
+  if (got && got.ok) { if (backOf(got.back)) r.back = backOf(got.back); else delete r.back; }
+  // his other device had the payout, the stake is still in its lock (kanban #6892): not over - said, and asked on
+  if (got && got.ok) { r.settled = got.settled === true; if (got.elsewhere && got.stakeOpen === true) { r.tries = (r.tries || 0) + 1; r.nextMs = nowMs + Math.min(600000, 30000 * r.tries); return got; } }
+  // his other device was first (kanban #6892): over, and said as that
+  if (got && got.ok && got.elsewhere && ['payout', 'stake'].includes(got.elsewhere.what) && /^[1-9]\d*$/.test(String(got.elsewhere.msat))) { r.done = true; r.elsewhere = { what: got.elsewhere.what, msat: String(got.elsewhere.msat) }; return got; }
   // THE FRAME MAY HAVE TAKEN IT BEFORE ANYBODY ASKED (kanban #6823: its own pass each minute): `paid` names what came to its key, so a winner is never told "No payout" because the money was
   // already there. The stake back some seconds before the winnings (`open`) ends nothing yet
   const paid = got && got.ok && got.paid && ['payoutMsat', 'stakeMsat', 'refundMsat'].every((k) => /^\d+$/.test(String(got.paid[k]))) ? got.paid : null;
@@ -308,6 +401,7 @@ export async function collectFramedRound(pocket, r, { nowMs = Date.now() } = {})
 /** What the tab does with its own look of a framed round: hold (keep it open and its pending line), collected (creditedMsat), or released. */
 export function framedHold(r) {
   if (r && r.collectedMsat !== undefined) return { state: 'collected', creditedMsat: BigInt(/^\d+$/.test(String(r.collectedMsat)) ? r.collectedMsat : 0), ...(r.paid ? { payoutMsat: BigInt(r.paid.payoutMsat), stakeMsat: BigInt(r.paid.stakeMsat), refundMsat: BigInt(r.paid.refundMsat) } : {}) };
+  if (r && r.elsewhere) return { state: 'elsewhere', ...r.elsewhere };
   if (r && r.lost) return { state: 'lost' };
   if (!r || r.nothingOwed || r.done || (r.afterFinal || 0) >= FRAMED_AFTER_FINAL_ASKS) return { state: 'released' };
   return { state: 'hold' };
@@ -338,7 +432,9 @@ export function pocketEntries({ pocket, framed, session, now = () => Date.now(),
   };
   return {
     /** Why no lock may be made for this entry, or null: asked before the lock, as a lock the frame signs no entry for is stuck until it runs out. */
-    async refusal(roundIdHex, order = 0) {
+    async refusal(roundIdHex, order = 0, full = null) {
+      const above = full ? await pocketOrderTooHigh(full.contract, full.stakeMsat, full.needOf) : null;   // kanban #7307: with no pocket funded too
+      if (above) return above;
       const f = framedRoundOf(framed(), roundIdHex, order); if (!f) return null;
       const r = await ask(roundIdHex, order);
       if (r.ok) return r.signed ? 'your wallet signed an entry for this round already, and it signs one a round. Nothing was locked: join another round' : null;
@@ -378,23 +474,33 @@ export function pocketEntries({ pocket, framed, session, now = () => Date.now(),
  * popup itself.
  */
 export function startPocketLobby({ win = globalThis.window, doc = globalThis.document, session = globalThis.sessionStorage, local = globalThis.localStorage,
-  curveOf = () => (globalThis.window ? globalThis.window.ARENA_CURVE : null), onBalance = () => {}, onState = () => {}, everyMs = 15000, mount = mountWalletFrame, quiet = null,
+  curveOf = () => (globalThis.window ? globalThis.window.ARENA_CURVE : null), onBalance = () => {}, onState = () => {}, onEarlier = () => {}, idle = () => false, everyMs = 15000, quietMs = 1000, mount = mountWalletFrame, quiet = null, holds = () => [],
   // another player signed in on this tab (kanban #6938): a pocket of his own, and the page again
   onOtherPlayer = () => { session.removeItem(SEED_KEY); keepPocketSeed(session); if (win.location) win.location.reload(); } } = {}) {
   if (!pocketMode({ session, local })) return null;
   let m = null;
+  // the federations this tab's own wallet still holds sats of a pocket in (kanban #7202): the main wallet does not leave one of them while they are on their way back to it
+  const holding = () => { try { return holds().filter((f) => HEX64P.test(String(f))).slice(0, 8); } catch { return []; } };
+  // THE COPY OF THE MAIN WALLET THIS NODE MAY KEEP FROM BEFORE IS OLD FROM HERE ON (kanban #7593): noted at the start, and each time the main balance is another one; the next sign-in without a
+  // pocket reads that copy back (page-lock.js openPlayerWallet)
+  const used = () => { try { local.setItem(POCKET_USED_KEY, String(Date.now())); } catch { /* no room: the frame's address says it once */ } };
+  let mainWas = null;
+  const seen = (b) => { if (!b || !b.ok || b.mainMsat === undefined) return; if (mainWas !== null && mainWas !== String(b.mainMsat)) used(); mainWas = String(b.mainMsat); };
   const read = async () => {
     if (!m || !m.state.paired) return last;
-    const b = await m.client.balance(quiet ? !!quiet() : undefined); last = b;
+    const b = await m.client.balance(quiet ? !!quiet() : undefined, holding()); last = b; seen(b);
     try { onBalance(b); } catch { /* the page's own fault */ }
     return b;
   };
   let last = null;
   // the frame's wallet stopped (kanban #6823): the balance read before is no balance now - the words instead, and read again as soon as it is back
-  m = mount({ doc, win, store: local, onState: (st) => { try { onState(st); } catch { /* the page's own fault */ }
+  // notes that came after the join had given up are back in the main wallet, or the frame takes them back itself (kanban #5841): the balance says so at once
+  const onLateReturn = (round, r) => { console.log(`[arena] #5841 round ${String(round).slice(0, 8)}: its stake came after the join had given up: ${r && r.ok ? 'back in the main wallet' : `the wallet takes it back itself within three minutes (${(r && r.why) || 'no answer'})`}`); after(r); };
+  m = mount({ doc, win, store: local, onLateReturn, onState: (st) => { try { onState(st); } catch { /* the page's own fault */ }
     if (!st.paired && st.stopped) { last = { ok: false, why: st.stopped, stopped: true }; try { onBalance(last); } catch { /* the page's own fault */ } }
     if (st.paired && (!last || last.stopped)) read(); } });
   if (!m) return null;
+  used();
   let inner = null;
   const pocket = () => {
     if (inner) return inner;
@@ -438,22 +544,39 @@ export function startPocketLobby({ win = globalThis.window, doc = globalThis.doc
       }
     } finally { handing = false; }
   };
+  // THE ROUNDS OF HIS OTHER BROWSERS (kanban #6892): the frame looks for them only while this is asked, and it is asked only while `idle()` - no game, nothing tapped. Each second while the
+  // look goes on, then each minute as long as something found is on its way
+  let earlierAtMs = 0, earlierRuns = false, noEarlier = false;
+  const earlier = async () => {
+    if (earlierRuns || noEarlier || Date.now() < earlierAtMs || !m.state.paired || !m.client.earlier || !idle()) return;
+    earlierRuns = true;
+    try {
+      const r = await m.client.earlier();
+      if (r && !r.ok && /^no such ask|does not look/.test(String(r.why))) { noEarlier = true; return; }
+      const found = (r && r.ok && Array.isArray(r.found) ? r.found : []).slice(0, 40).filter((f) => f && HEX64P.test(String(f.round)) && /^[1-9]\d{0,18}$/.test(String(f.msat)) && (f.state === 'coming' || (f.state === 'waiting' && backOf(f.back))));
+      earlierAtMs = Date.now() + (!r || !r.ok ? 30000 : !r.done ? 0 : 60000);
+      if (r && r.ok) onEarlier(found);
+    } finally { earlierRuns = false; }
+  };
+  const idleTimer = setInterval(() => { earlier().catch(() => {}); }, quietMs);
   if (m.ready) m.ready.then(() => { hand().catch(() => {}); return handBack(); }).catch(() => {});
-  const after = (r) => { if (r && r.balance && r.balance.ok) { last = r.balance; try { onBalance(last); } catch { /* the page's own fault */ } } else read().catch(() => {}); return r; };
+  const after = (r) => { if (r && r.balance && r.balance.ok) { last = r.balance; seen(last); try { onBalance(last); } catch { /* the page's own fault */ } } else read().catch(() => {}); return r; };
   const notPaired = () => ({ ok: false, why: m.state.stopped && !m.state.needsTap ? m.state.stopped : m.state.needsTap ? 'tap "Connect your wallet" first: your wallet stays at your login page and this node asks it for each stake'
     : 'your wallet at the login page is not connected yet - try again in a moment' });
   return {
     mount: m, state: m.state, balance: () => last, read,
-    fund: async (o) => (m.state.paired ? await sameRefusal() || after(await pocket().fund(o)) : notPaired()),
-    spent: async (round) => (m.state.paired ? after(await pocket().spent(round)) : notPaired()),
+    /** Why nothing is staked from this pocket, or null. */
+    free: (round = null) => freeWords(session, round),
+    fund: async (o) => (freeWords(session, contractOf(o && o.contractHex)) ? { ok: false, why: freeWords(session) } : m.state.paired ? await sameRefusal() || after(await pocket().fund(o)) : notPaired()),
+    spent: async (round, order) => (m.state.paired ? after(await pocket().spent(round, { order })) : notPaired()),
     sweep: async (o) => (m.state.paired ? await sameRefusal() || after(await pocket().sweep(o)) : notPaired()),
     /** Sats out of this tab's wallet that the main wallet does not hold yet (msat): shown until they are there, and once. */
-    onWay: () => { let t = 0n; for (const rec of kept()) if (!ecashTransferLanded(rec, last && last.ok ? last.mainMsat : null)) t += ecashTransferMsatInFlight(rec); return t; },
+    onWay: () => { let t = 0n; for (const rec of kept()) if (!ecashTransferLanded(rec, last && last.ok ? last.mainMsat : null)) t += ecashTransferMsatInFlight(rec); return t + (inner ? inner.landing(last && last.ok ? last.mainMsat : null) : 0n); },
     kept: () => kept().length > 0,
     owns,
     deposit: (msat) => (m.state.paired ? m.client.deposit(msat) : Promise.resolve(notPaired())),
     // no entry of a player begins on the pocket of the one before (kanban #6938): asked here too, as a pocket that still holds enough is not funded
-    key: async (contractHex, order = 0) => (m.state.paired ? await sameRefusal() || m.client.key(String(contractHex), order) : notPaired()),
+    key: async (contractHex, order = 0) => (freeWords(session, contractOf(contractHex)) ? { ok: false, why: freeWords(session) } : m.state.paired ? await sameRefusal() || m.client.key(String(contractHex), order) : notPaired()),
     collect: async (contractHex, order = 0) => (m.state.paired ? after(await m.client.collect(String(contractHex), order)) : notPaired()),
     dayConsent: async (contractHex, order, entryId) => (m.state.paired ? m.client.dayConsent(String(contractHex), order, String(entryId)) : notPaired()),
     /** Connected? Waits for it `ms` at most (no `ms`: until it is), and not at all where it needs the player's tap first. { ok, why } */
@@ -478,8 +601,9 @@ export function startPocketLobby({ win = globalThis.window, doc = globalThis.doc
     lock: async (contractHex, order, raw) => (m.state.paired ? m.client.lock(String(contractHex), order, raw) : notPaired()),
     entrySig: async (round, order, entry) => (m.state.paired ? pocket().entrySig(round, order, entry) : { ...notPaired(), wait: true }),
     framedKeys: async () => { if (!m.state.paired) { if (m.state.stopped) throw new Error(m.state.stopped); return false; } const h = await m.client.hello(); return !!(h && h.ok && h.framedKeys); },
+    entrySig: async (round, order, entry) => (m.state.paired ? pocket().entrySig(round, order, entry) : { ...notPaired(), wait: true }),
     connect: (el) => m.overlay(el),
-    stop: () => clearInterval(timer),
+    stop: () => { clearInterval(timer); clearInterval(idleTimer); },
   };
 }
 

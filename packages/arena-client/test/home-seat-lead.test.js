@@ -15,8 +15,8 @@ import { openStore } from '../../arena-node/src/store.js';
 import { serve } from '../../arena-node/src/server.js';
 import { Client } from '../src/client.js';
 import { encodeRoundContract } from '../../arena-protocol/src/contracts.js';
-import { isSignedBatchFrame } from '../../arena-protocol/src/batch.js';
-import { MIN_ENTRY_WINDOW_MS } from '../../arena-protocol/src/constants.js';
+import { isSignedBatchFrame, splitSignedBatch } from '../../arena-protocol/src/batch.js';
+import { MIN_ENTRY_WINDOW_MS, STAKE_NOT_SEEN } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
@@ -32,7 +32,7 @@ const FUNDED = { funded: () => true, randomnessFor: () => ({ hash: b32(0xbe), he
 const [LOW] = CONFIGS;
 
 async function front(a) {
-  const f = { said: null, http: null, answerMs: 0 };
+  const f = { said: null, http: null, answerMs: 0, dropAfter: 0 };
   const server = http.createServer(async (req, res) => {
     if (f.http && await f.http(req, res)) return;
     const chunks = [];
@@ -63,6 +63,7 @@ async function front(a) {
           if (own === null) return;
           if (own !== undefined) { down.send(own); return; }
           const answer = await new Promise((ok) => { waiting.push(ok); up.send(data, { binary: isBinary }); });
+          if (isBinary && f.dropAfter > 0) { f.dropAfter--; down.close(); return; }   // taken, and the answer lost with the socket
           if (isBinary && f.answerMs) await wait(f.answerMs);
           down.send(answer.data, { binary: answer.isBinary });
         }).catch(() => {});
@@ -109,7 +110,7 @@ async function rig(peers = 1) {
   client.sleep = (ms) => wait(Math.min(ms, 50));
   client.onDrop = () => { const p = client.reconnect(); if (p && p.catch) p.catch(() => {}); };   // what the page does on a drop
   const words = [];
-  const x = { seats, fronts, home: fronts[0], client, rid, eid, words };
+  const x = { seats, fronts, home: fronts[0], client, rid, eid, words, session };
   x.record = (n) => { for (let i = 0; i < n; i++) { const w = [65536, words.length % 4096, 0, 0, 0]; if (client.record(w)) words.push(w); } };
   x.drain = () => { const p = client.drain(); if (p && p.catch) p.catch(() => {}); };
   x.held = (i) => seats[i].round.transcript(rid, eid).ticks;
@@ -217,6 +218,23 @@ test('a resume that ends while a batch is on its way to a peer counts that batch
   } finally { await x.close(); }
 });
 
+test('a batch the home seat took and answered late, then the socket went: the resume finds it there and takes nothing else out of the hold (#7465)', { timeout: 60000 }, async () => {
+  const x = await rig();
+  try {
+    x.record(30); assert.notEqual(await x.goOn(() => x.has(0, 30) && x.has(1, 30) && !x.client.publishing, 5000), null);
+    x.home.answerMs = 60000; x.fronts[1].answerMs = 2500;                        // both hold the batch at once and say so late
+    x.record(15); x.drain();
+    await wait(1300);                                                            // past the lead: the batch is with the peer too
+    x.record(45);                                                                // and the player plays on
+    x.home.drop();
+    for (let i = 0; i < 400 && !x.client.resumedAt; i++) await wait(5);
+    x.home.answerMs = 0; x.fronts[1].answerMs = 0;
+    assert.notEqual(await x.goOn(() => x.client.ended || (x.has(0, 90) && x.has(1, 90)), 15000), null, `the seats hold ${x.held(0).length} and ${x.held(1).length} of 90`);
+    assert.equal(x.client.ended, false, x.client.endingReason);
+    x.right(0); x.right(1);
+  } finally { await x.close(); }
+});
+
 test('a home seat that answers "0" to a batch holds it: the words go out once, each at its tick (#7602)', { timeout: 60000 }, async () => {
   const x = await rig();
   try {
@@ -231,3 +249,227 @@ test('a home seat that answers "0" to a batch holds it: the words go out once, e
     assert.equal(x.client.offered, 90);
   } finally { await x.close(); }
 });
+
+// THE SOCKET CLOSES ON A BATCH (kanban #6135, #7690): seven seats, the batch is out to the home seat and its answer never comes. Every other seat has every tick once and
+// the mark at once, whether the home seat had stored the batch or not - and the same for the run's last ticks, where nobody plays on and nobody drains but `finish`.
+const others = [1, 2, 3, 4, 5, 6];
+/** Counts the batch frames each other seat is sent, by their bytes. */
+const count = (x) => { const sent = new Map(); others.forEach((i) => { x.fronts[i].said = (m) => { if (isSignedBatchFrame(m)) { const k = `${i}:${toHex(m)}`; sent.set(k, (sent.get(k) || 0) + 1); } return undefined; }; }); return sent; };
+for (const stored of [true, false])
+  for (const last of [false, true])
+    test(`the home seat's socket closes on a batch it ${stored ? 'stored' : 'never got'}, ${last ? "in the run's last second" : 'in mid-run'}: every other seat has every tick once and the mark in under 3 s`, { timeout: 60000 }, async () => {
+      const x = await rig(6);
+      try {
+        x.record(30); assert.notEqual(await x.goOn(() => others.every((i) => x.has(i, 30)) && x.has(0, 30) && !x.client.publishing, 5000), null);
+        let out = 0; const signed = new Set();
+        const real = x.client.sign; x.client.sign = (id) => { signed.add(toHex(id)); return real(id); };
+        x.home.said = (m) => { if (!isSignedBatchFrame(m)) return undefined; if (stored) x.seats[0].round.signedBatch(m); out++; return null; };   // taken, never answered
+        const sent = count(x);
+        x.record(15); x.drain();
+        for (let i = 0; i < 400 && !out; i++) await wait(5);
+        assert.equal(out, 1, 'the batch is out to the home seat');
+        // the game asks for the mark or ends, and nothing drains from here on
+        const done = last ? x.client.finish({ stateHash: toHex(b32(2)), tick: 45 }) : x.client.markNow(toHex(b32(1)), 45);
+        done.catch(() => {});
+        await x.fronts[0].close();
+        const t0 = Date.now(), all = () => others.every((i) => x.has(i, 45) && x.marks(i).includes(45));
+        while (Date.now() - t0 < 12000 && !all()) await wait(20);
+        const ms = Date.now() - t0;
+        console.log(`  FACTS closed/${stored ? 'stored' : 'never got'}/${last ? 'last' : 'mid'}: ticks ${others.map((i) => x.held(i).length)}, marks at 45 ${others.filter((i) => x.marks(i).includes(45)).length} of 6 after ${ms} ms, twice ${[...sent.values()].filter((n) => n > 1).length}`);
+        assert.ok(all() && ms < 3000, `${others.map((i) => x.held(i).length)} ticks and ${others.filter((i) => x.marks(i).includes(45)).length} marks after ${ms} ms`);
+        for (const i of others) x.right(i);
+        assert.ok([...sent.values()].every((n) => n === 1), 'no seat was sent a frame twice');
+        assert.ok(signed.size <= 2, `the batch and the mark were signed, nothing beside them (${signed.size})`);
+        assert.notEqual(x.client.ending, 'VOID', x.client.endingReason);
+      } finally { x.fronts[0].close = async () => {}; await x.close(); }
+    });
+
+test('a home seat that comes back holding the batch its socket closed on, while the others are asked for it: counted once, the run goes on at every seat', { timeout: 60000 }, async () => {
+  for (const stored of [true, false]) {
+    const x = await rig(6);
+    try {
+      x.record(30); assert.notEqual(await x.goOn(() => [0, ...others].every((i) => x.has(i, 30)) && !x.client.publishing, 5000), null);
+      others.forEach((i) => { x.fronts[i].answerMs = 400; });                    // the reconnect resumes while the others have not answered yet
+      let once = 0;
+      x.home.said = (m) => { if (!isSignedBatchFrame(m) || once) return undefined; once++; if (stored) x.seats[0].round.signedBatch(m); setTimeout(x.home.drop, 20); return null; };
+      x.record(15); x.drain(); await wait(100);
+      x.record(45);
+      assert.notEqual(await x.goOn(() => x.client.ended || [0, ...others].every((i) => x.has(i, 90)), 15000), null, `the seats hold ${[0, ...others].map((i) => x.held(i).length)} of 90`);
+      assert.equal(once, 1); assert.equal(x.client.ended, false, x.client.endingReason);
+      assert.equal(x.client.offered, 90); assert.equal(x.client.nextTick, 90);
+      for (const i of [0, ...others]) x.right(i);
+    } finally { await x.close(); }
+  }
+});
+
+test('an ordinary run with every seat well: each seat is sent each batch once, and no list is read', { timeout: 60000 }, async () => {
+  const x = await rig(6);
+  try {
+    const sent = count(x); let home = 0, reads = 0;
+    x.home.said = (m) => { if (isSignedBatchFrame(m)) home++; return undefined; };
+    for (const f of x.fronts) f.http = (req) => { if (req.url.startsWith('/transcript')) reads++; return false; };
+    for (let n = 15; n <= 120; n += 15) { x.record(15); assert.notEqual(await x.goOn(() => [0, ...others].every((i) => x.has(i, n)) && !x.client.publishing, 5000), null); }
+    console.log(`  FACTS ordinary: ${home} batches to the home seat, ${[...sent.values()].reduce((a, n) => a + n, 0)} to the six others, ${reads} transcript reads`);
+    assert.equal(home, 8); assert.equal([...sent.values()].reduce((a, n) => a + n, 0), 48); assert.equal(sent.size, 48);
+    assert.equal(reads, 0);
+    for (const i of [0, ...others]) x.right(i);
+  } finally { await x.close(); }
+});
+
+// THE HOME SEAT DIES ON THE VERY FIRST TICKS (kanban #7690)
+const NOT_YET = `error ${STAKE_NOT_SEEN}: test`;
+const holds = (x, n) => others.every((i) => x.has(i, n));
+/** No two signed batches on one head, no two marks on one parent among the stored ones. */
+function noForks(x) {
+  const twice = (keys) => keys.length - new Set(keys).size, stored = new Set(x.seats.flatMap((_, i) => x.marks(i)));
+  assert.equal(twice([...x.client.signedFrames.values()].map((b) => toHex(splitSignedBatch(b).batch.previousHash))), 0, 'one signed batch on a head');
+  assert.equal(twice([...x.client.marks.values()].filter((m) => stored.has(m.tick)).map((m) => m.prev)), 0, 'one mark on a parent');
+}
+
+test('the socket closes on the first batch, the others still wait for the stake, the home seat is back and leaves its list open: the run goes on at the others', { timeout: 60000 }, async () => {
+  const x = await rig(6);
+  try {
+    let stake = false;
+    x.home.said = (m) => { if (!isSignedBatchFrame(m)) return undefined; x.home.said = null; x.home.http = (req) => req.url.startsWith('/transcript'); x.home.drop(); return null; };
+    for (const f of x.fronts.slice(1)) f.said = (m) => (isSignedBatchFrame(m) && !stake ? NOT_YET : undefined);
+    setTimeout(() => { stake = true; }, 1500);
+    const send = x.client.sendPeer.bind(x.client); x.client.sendPeer = async (...a) => { await wait(100); return send(...a); };
+    x.record(30);
+    const took = await x.goOn(() => holds(x, 30), 20000);
+    console.log(`  FACTS first batch closed: the others hold it after ${took} ms`);
+    assert.ok(took !== null && took < 3500, `the others hold it after ${took} ms`);
+    assert.equal(x.client.ended, false); noForks(x); for (const i of others) x.right(i);
+  } finally { await x.close(); }
+});
+
+for (const [what, open] of [['every read', ['/']], ['its marks', ['/checkpoints', '/receipts']], ['the entry', ['/entry']]])
+  test(`the socket closes before the first batch and the home seat, back, leaves ${what} open: the others get the first ticks in time`, { timeout: 60000 }, async () => {
+    const x = await rig(6);
+    try {
+      x.home.http = (req) => req.method === 'GET' && open.some((u) => req.url.startsWith(u));
+      x.home.drop(); await wait(300);
+      x.record(30);
+      const took = await x.goOn(() => holds(x, 30), 30000);
+      console.log(`  FACTS closed before the first batch, ${what} open: ${took} ms`);
+      assert.ok(took !== null && took < 8000, `the others hold it after ${took} ms`);
+      noForks(x); for (const i of others) x.right(i);
+    } finally { await x.close(); }
+  });
+
+test('every seat waits for the stake for 8 s and the home seat leaves its list open: one read at a time, none left after the run', { timeout: 60000 }, async () => {
+  const x = await rig(6);
+  try {
+    let reads = 0, open = 0, most = 0, stake = false;
+    x.home.http = (req, res) => { if (!req.url.startsWith('/transcript')) return false; reads++; open++; most = Math.max(most, open); res.on('close', () => { open--; }); return true; };
+    for (const f of x.fronts) f.said = (m) => (isSignedBatchFrame(m) && !stake ? NOT_YET : undefined);
+    x.record(30);
+    await x.goOn(() => false, 8000);
+    console.log(`  FACTS stake wait of 8 s: ${reads} reads, at most ${most} open`);
+    assert.ok(reads >= 1 && reads <= 3, `${reads} reads`); assert.equal(most, 1); assert.equal(open, 1, 'one is open when the run ends');
+    x.client.endRun('test'); await wait(300);
+    assert.equal(open, 0, 'and is ended with it');
+  } finally { await x.close(); }
+});
+
+test('a home seat silent from the first batch on: the first mark is carried inside the 15 s the seats take it', { timeout: 60000 }, async () => {
+  const x = await rig(6);
+  try {
+    x.home.said = () => null; x.home.http = () => true;
+    const t0 = Date.now(); let live = null, n = 0;
+    while (Date.now() - t0 < 20000 && live === null) {
+      if (n < 120) { x.record(6); n += 6; }
+      x.drain();
+      if (n >= 60 && !x.client.marking) { const p = x.client.markNow(toHex(b32(1)), n); if (p) p.then((r) => { if (r.live && live === null) live = Date.now() - t0; }, () => {}); }
+      await wait(100);
+    }
+    console.log(`  FACTS silent home seat: first mark carried after ${live} ms`);
+    assert.ok(live !== null && live < 15000, `after ${live} ms`); noForks(x);
+  } finally { await x.close(); }
+});
+
+for (const ms of [5000, 20000])
+  test(`every line dead for ${ms / 1000} s in mid-run: the run goes on by itself, every word once at its tick`, { timeout: 90000 }, async () => {
+    const x = await rig(6);
+    try {
+      x.record(30); assert.notEqual(await x.goOn(() => x.has(0, 30) && holds(x, 30), 5000), null);
+      for (const f of x.fronts) { f.said = () => null; f.http = (req) => { req.socket.destroy(); return true; }; f.drop(); }
+      const t0 = Date.now(); while (Date.now() - t0 < ms) { if (x.words.length < 90) x.record(3); x.drain(); await wait(100); }
+      for (const f of x.fronts) { f.said = null; f.http = null; f.drop(); }
+      const took = await x.goOn(() => x.client.ended || (x.has(0, x.words.length) && holds(x, x.words.length)), 25000);
+      console.log(`  FACTS all lines dead ${ms} ms: all seven hold ${x.words.length} ticks ${took} ms after`);
+      assert.equal(x.client.ended, false, x.client.endingReason); assert.notEqual(took, null, `${x.seats.map((_, i) => x.held(i).length)}`);
+      noForks(x); for (const i of [0, ...others]) x.right(i);
+    } finally { await x.close(); }
+  });
+
+const rng = (a) => () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+for (const seed of [1, 2, 3])
+  test(`random faults at every seat, seed ${seed}: no fork, and after the run's end every seat holds the whole run`, { timeout: 60000 }, async () => {
+    const x = await rig(6), r = rng(seed * 7919), c = x.client;
+    try {
+      c.batchAnswerMs = 700; c.peerAnswerMs = 700;
+      for (let i = 0; i < 60; i++) {
+        x.record(2); x.drain();
+        const n = x.words.length;
+        if (n % 10 === 0) { const p = c.markNow(toHex(b32(n % 251)), n); if (p) p.catch(() => {}); }
+        if (r() < 0.25) {
+          const f = r() < 0.6 ? x.home : x.fronts[1 + Math.floor(r() * 6)], k = Math.floor(r() * 5), long = 200 + r() * 1800;
+          if (k === 0) f.drop();
+          if (k === 1) f.dropAfter = 1;
+          if (k === 2) { f.said = () => null; setTimeout(() => { f.said = null; f.drop(); }, long); }
+          if (k === 3) { f.answerMs = Math.floor(r() * 1200); setTimeout(() => { f.answerMs = 0; }, long); }
+          if (k === 4) for (const g of x.fronts) if (r() < 0.8) g.dropAfter = 1;
+        }
+        await wait(100);
+      }
+      for (const f of x.fronts) { f.said = null; f.dropAfter = 0; f.answerMs = 0; }
+      const before = x.seats.map((_, i) => x.held(i).length), t0 = Date.now();
+      assert.equal(c.ended, false, c.endingReason);
+      const done = c.finish({ stateHash: toHex(b32(251)), tick: 120 });
+      while (Date.now() - t0 < 15000 && !x.seats.every((_, i) => x.has(i, 120))) await wait(50);
+      await done;
+      console.log(`  FACTS seed ${seed}: held ${before} at the end, all after ${Date.now() - t0} ms: ${x.seats.map((_, i) => x.held(i).length)}, final mark ${c.finalMarkSeats()} seats`);
+      noForks(x); for (const i of [0, ...others]) { x.right(i); assert.equal(x.held(i).length, 120, `seat ${i}`); }
+      assert.equal(c.ending, 'FINISHED');
+    } finally { await x.close(); }
+  });
+
+test('the page is loaded again in mid-run at another seat while the home seat is dead: the run goes on from the last tick out, no place signed twice', { timeout: 60000 }, async () => {
+  const x = await rig(6); let c = null;
+  try {
+    x.record(30); assert.notEqual(await x.goOn(() => x.has(0, 30) && holds(x, 30), 5000), null);
+    x.home.said = () => null; x.home.http = (req) => { req.socket.destroy(); return true; }; x.home.drop();
+    x.record(30); assert.notEqual(await x.goOn(() => holds(x, 60) && !x.client.publishing, 8000), null);
+    x.client.gone = true; x.client.close();
+    c = new Client({ base: `http://127.0.0.1:${x.fronts[1].port}`, core: COUNTER.adapter, sign: (id) => ed25519.sign(id, x.session), verify });
+    c.deliverTo([0, 2, 3, 4, 5, 6].map((i) => `http://127.0.0.1:${x.fronts[i].port}`));
+    const t0 = Date.now(); await c.connect();
+    const back = await c.resumeAfterReload({ roundId: x.rid, entryId: x.eid, blockTicks: 120 });
+    const took = Date.now() - t0;
+    assert.equal(back.nextTick, 60);
+    for (let i = 60; i < 120; i++) { const w = [65536, i, 0, 0, 0]; assert.ok(c.record(w)); x.words.push(w); }
+    for (const t1 = Date.now(); Date.now() - t1 < 10000 && !holds(x, 120);) { const p = c.drain(); if (p && p.catch) p.catch(() => {}); await wait(50); }
+    console.log(`  FACTS loaded again beside a dead home seat: the run is back after ${took} ms, the others hold ${others.map((i) => x.held(i).length)}`);
+    assert.ok(took < 8000, `back after ${took} ms`); assert.equal(c.ended, false, c.endingReason);
+    for (const i of others) { assert.equal(x.held(i).length, 120, `seat ${i}`); x.right(i); }
+  } finally { if (c) { c.ended = true; c.close(); } await x.close(); }
+});
+
+for (const part of ['transcript', 'entry', 'round'])
+  test(`every seat refuses the first batch for 2 s and the home seat begins to answer its ${part} and stops: the run is not over, the others get the ticks`, { timeout: 60000 }, async () => {
+    const x = await rig(6), others = [1, 2, 3, 4, 5, 6];
+    try {
+      let begun = 0;
+      for (const f of x.fronts) f.said = REFUSES;
+      x.home.http = (req, res) => { if (!req.url.startsWith(`/${part}`)) return false; begun++; res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.write(Buffer.from([1])); return true; };
+      const t0 = Date.now(); let took = null; x.record(6);
+      // looked at past the 5 s limit of that read: a run ended by it ends there
+      while (Date.now() - t0 < 12000 && !x.client.ended) {
+        x.drain(); await wait(50);
+        if (Date.now() - t0 > 2000) for (const f of x.fronts) f.said = null;
+        if (took === null && others.every((i) => x.held(i).length === 6)) took = Date.now() - t0;
+      }
+      assert.ok(begun > 0, `the ${part} was asked for`); assert.equal(x.client.ended, false, x.client.endingReason);
+      assert.ok(took !== null && took < 9000, `the others hold them after ${took} ms`); for (const i of others) x.right(i);
+    } finally { await x.close(); }
+  });

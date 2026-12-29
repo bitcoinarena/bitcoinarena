@@ -129,3 +129,10 @@ test('#6288/#6937 a log out: from the login page at once and back to it; from an
 test('#6937 the login page tells other sites nothing of itself (no-referrer)', () => {
   assert.match(readFileSync(new URL('../src/verify-page.html', import.meta.url), 'utf8'), /<meta name="referrer" content="no-referrer">/);   // verify.html is built from it
 });
+
+test('#6586 the word for a pocket that stakes nothing is kept for this tab, one of two, and goes with the next hand-over', async () => {
+  const base = JSON.parse(decodeURIComponent(pocketHandover.slice('#arena-handover='.length)));
+  for (const [free, kept] of [['norounds', 'norounds'], ['paused', 'paused'], ['<b>x</b>', undefined], [undefined, undefined]]) {
+    const r = registrar('#arena-handover=' + encodeURIComponent(JSON.stringify({ ...base, free }))); await new Promise((res) => setTimeout(res, 50)); assert.equal(r.session.get('arena.pocket.free'), kept); assert.deepEqual(r.replaced, ['./']);
+  }
+});

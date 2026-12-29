@@ -95,6 +95,8 @@ test('#4506 (2) the stake a hosted round asked for goes out with its entry proof
   // kanban #5374: the stake lock goes out as lockFor (the same lock, with onCommitted/onHeld counting the seats that hold it)
   // behind it the wallet frame's signature, asked before the stake is marked as one that may stand (kanban #6083)
   assert.match(asked, /const signed = await pocketProof\(named\.roundIdHex, player\.order \|\| 0, entry, proof, \{ choice: askedChoice \}\);[\s\S]*?maybe: true[\s\S]*?ARENACLIENT\.submitPick\(\{ entry, stakeLock: lockFor, nodes: named\.nodes, proof: signed \}\)/);
+  // signed before the round's row says that the entry may stand: not signed, it did not go out
+  const signs = asked.indexOf('const signed = await pocketProof(named.roundIdHex, player.order || 0, entry, proof, { choice: askedChoice });'); assert.ok(signs > 0 && signs < asked.indexOf('maybe: true'));
   assert.match(PAGE, /window\.ARENA_STAKE_ASKED = \{ round: req\.round, session: req\.session, index: \(rec && rec\.index\) \|\| 0,/);
 });
 

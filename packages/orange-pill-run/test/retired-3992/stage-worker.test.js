@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 test('#3265 the stage Worker passes /api/opr/* on, and /orange-pill-run opens the game', async () => {
-  const worker = (await import('../../../src/website-stage/worker.js')).default;
+  const worker = (await import('../../../../src/website-stage/worker.js')).default;
   const realFetch = globalThis.fetch, seen = [];
   globalThis.fetch = async (u, init = {}) => { const req = u instanceof Request ? u : null;
     seen.push({ u: String(req ? req.url : u), method: (req || init).method, h: Object.fromEntries(new Headers((req || init).headers)), body: init.body }); return new Response('{"ok":true}', { status: 200 }); };

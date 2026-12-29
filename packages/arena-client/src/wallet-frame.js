@@ -29,7 +29,7 @@ import { decodeRoundContract, decodeEntryContract, entryId, roundId } from '../.
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
 import { dayEntryPlayerDigest, pocketEntryDigest } from '../../arena-protocol/src/entry-proof.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
-import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketFromJson, pocketTicketStands, pocketThreshold, pocketScopeDigest, pocketScopeStands, wholeBalance, POCKET_HOST_FULL, POCKET_ORDERS } from '../../arena-protocol/src/pocket.js';
+import { pocketAmountFor, pocketTicketId, pocketTicketToJson, pocketTicketFromJson, pocketTicketStands, pocketThreshold, POCKET_ISSUE_SKEW_MS, pocketScopeDigest, pocketScopeStands, wholeBalance, POCKET_HOST_FULL, POCKET_ORDERS } from '../../arena-protocol/src/pocket.js';
 
 export const WALLET_FRAME_PROTO = 'arena-wallet/1';
 // THE PAIRING MESSAGES BY NAME (kanban #5088): their kinds and the one builder of a 'paired' message, used by the login page and its popup alike
@@ -37,7 +37,7 @@ export const WALLET_MSG = Object.freeze({ state: 'state', sealed: 'sealed', pair
 /** THE ONE PAIRING MESSAGE (kanban #5088, review #4916 F3): the seed, the wallet connection, the verified nodes and the federation (and the
  *  popup's wallet key, kanban #4895), to a frame of our origin only. */
 export const pairedMessage = (p, nonce = null) => ({ proto: WALLET_FRAME_PROTO, t: WALLET_MSG.paired, ...(nonce === null ? {} : { nonce: String(nonce || '') }),
-  seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [], federation: p.federation || null,
+  seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [], federation: p.federation || null, ...(p.before ? { before: p.before } : {}),
   ...(/^[0-9a-f]{64}$/.test(String(p.walletKey || '')) ? { walletKey: p.walletKey } : {}) });
 /** How long the lobby waits for one answer of the frame (a pocket's tickets ask every seat). */
 export const WALLET_CALL_MS = 20000;
@@ -78,13 +78,14 @@ export function trustedFile(trusted, file) {
 
 /**
  * ASK THE ROUND'S SEATS FOR A POCKET TICKET (each seat's POST /pocket-ticket, all at once). `seats` [{ pubkey hex, endpoint }]; `signTicket(id)`
- * the player's BIP-340 signature (hex). Resolves once `need` seats signed or every seat answered: { sigs: [{ seat, sig }], full, refusals }.
+ * the player's BIP-340 signature (hex). Resolves once `need` seats signed or every seat answered: { sigs: [{ seat, sig }], full, refusals, held, issueOff }
+ * (`held` the tickets named by seats that hold another one of this round key, `issueOff` how many take its issue time no more).
  */
 export async function askPocketTicket({ ticket, seats, need, signTicket, verify = null, fetcher = fetch, ms = POCKET_TICKET_ASK_MS }) {
   // A SIGNATURE COUNTS ONCE IT VERIFIES (kanban #6160): one seat's junk made up the number, the last honest seat was not waited for, and every pocket was refused
   const signs = (s, j) => { if (!verify) return true; try { return verify(fromHex(String(j.sig)), id, fromHex(String(s.pubkey))) === true; } catch { return false; } };
   const id = pocketTicketId(ticket), body = JSON.stringify({ ticket: pocketTicketToJson(ticket), playerSig: await signTicket(id) });
-  const sigs = [], refusals = [], held = []; let full = false, belowVersion = false;
+  const sigs = [], refusals = [], held = []; let full = false, belowVersion = false, issueOff = 0;
   await new Promise((resolve) => {
     let left = seats.length; if (!left) resolve();
     const done = () => { if (--left <= 0 || sigs.length >= need) resolve(); };
@@ -94,12 +95,12 @@ export async function askPocketTicket({ ticket, seats, need, signTicket, verify 
       Promise.resolve().then(() => fetcher(`${String(s.endpoint).replace(/\/+$/, '')}/pocket-ticket`, { method: 'POST', headers: { 'content-type': 'application/json' }, body, ...(ctl ? { signal: ctl.signal } : {}) }))
         .then(async (r) => { let j = null; try { j = await r.json(); } catch { j = null; }
           if (j && j.ok && String(j.seat).toLowerCase() === String(s.pubkey).toLowerCase() && j.id === toHex(id) && signs(s, j)) sigs.push({ seat: String(j.seat).toLowerCase(), sig: String(j.sig) });
-          else { if (j && j.full) full = true; if (j && j.belowVersion) belowVersion = true; if (j && j.held && typeof j.held === 'object') held.push(j.held); refusals.push(`${s.pubkey.slice(0, 8)}: ${(j && j.why) || `HTTP ${r.status}`}`); } })
+          else { if (j && j.full) full = true; if (j && j.belowVersion) belowVersion = true; if (j && j.issueOff) issueOff += 1; if (j && j.held && typeof j.held === 'object') held.push(j.held); refusals.push(`${s.pubkey.slice(0, 8)}: ${(j && j.why) || `HTTP ${r.status}`}`); } })
         .catch((e) => refusals.push(`${String(s.pubkey).slice(0, 8)}: ${e && e.name === 'AbortError' ? 'no answer' : (e && e.message) || e}`))
         .finally(() => { clearTimeout(t); done(); });
     }
   });
-  return { id, sigs, full, belowVersion, refusals, held };
+  return { id, sigs, full, belowVersion, refusals, held, issueOff };
 }
 
 /** The refusal when a ticket was funded already (#5152 F3): the page asks again with another order (another round key, another ticket). */
@@ -129,6 +130,9 @@ export async function seatsSawLock({ seats, roundHex, refundHex, fetcher = fetch
 
 /** Said when a pocket's notes were already spent (kanban #5414): this copy of the main wallet was behind another node's. Short: the page cuts at 140 characters. */
 export const NOTES_STALE = 'your wallet was used elsewhere and is being restored here now: nothing was staked. Play the next round once it is done';
+export const POCKET_TRY_NEXT = 'Your first try in this round did not reach enough nodes. Nothing was paid: tap again';
+/** Only a round whose entry stays open this much longer is tried again under the next order. */
+export const POCKET_NEXT_ORDER_MS = 15 * 60 * 1000;
 export const TICKET_FUNDED = 'this pocket ticket was funded already - the seats count it once; ask with another order';
 // HOW MANY SEATS MUST SPEAK (kanban #6157): the number the checked committee brings, never one read off the contract the page handed in. Where a checked
 // seating holds fewer seats than slots, the hoster among them, all the others: with the hoster still as many as the threshold
@@ -151,11 +155,14 @@ export function pocketLedger(store = null, { key = 'arena.wallet.tickets', now =
   const write = (m) => {
     if (!store) return;
     let e = [...m.entries()];
+    if (e.length > 500) { const asked = e.filter(([, r]) => r.state === 'asked').slice(0, -50).map(([id]) => id); e = e.filter(([id]) => !asked.includes(id)); }   // the ones only asked for go first
     if (e.length > 500) e = e.filter(([, r]) => fundedOnce(r) || !(Number(r.at) < now() - 7 * 86_400_000)).slice(-500);
     store.setItem(key, JSON.stringify(Object.fromEntries(e)));
   };
   return {
     get: (id) => { const r = read().get(String(id)); return r ? { ...r } : null; },
+    /** Did notes leave for this round, or may they have? (written before they do) */
+    paidRound: (ridHex, order = null) => [...read().values()].some((r) => r && fundedOnce(r) && r.round === ridHex && (order === null || !Number.isInteger(r.order) || r.order === order)),
     set: (id, rec) => { const m = read(); m.set(String(id), { ...rec }); write(m); },
   };
 }
@@ -195,7 +202,7 @@ export function sharedLock(nav = globalThis.navigator) {
 // main wallet. `onPockets(map)` is told after every change, so the pockets outlive a reload (review #4916 F2).
 export function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf, verify, nwc = null, playerMostMsat = null, fetcher = fetch, now = () => Date.now(),
   askTicket = askPocketTicket, pockets: keptPockets = undefined, keys = null, collect = null, onPockets = () => {}, ledger = pocketLedger(), lock = inRealmLock(),
-  parentWindow = null, persist = () => {}, dues = null, takeLock = null, sent = null }) {
+  parentWindow = null, persist = () => {}, dues = null, takeLock = null, sent = null, earlier = null }) {
   const parent = walletOriginOf(parentOrigin);
   const hosterOf = new Map((nodes || []).map((n) => [walletOriginOf(n.endpoint), String(n.node).toLowerCase()]).filter(([o, k]) => o && /^[0-9a-f]{64}$/.test(k)));
   const hoster = parent ? hosterOf.get(parent) || null : null;
@@ -204,12 +211,14 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
   const pockets = keptPockets instanceof Map ? keptPockets : new Map();
   // A WALLET THAT CANNOT BE READ IS SAID SO (kanban #5095, review #4916 F10): it answered main 0 before, and the player saw a balance of 0 for a wallet that failed to open
   const balance = async () => {
+    const now0 = wallet.restoring ? wallet.restoring() : null; if (now0) return { ok: false, why: now0, restoring: true };
+    if (wallet.checked) await wallet.checked();   // kanban #7593: whether another copy of the wallet was used since
     const busy = wallet.restoring ? wallet.restoring() : null; if (busy) return { ok: false, why: busy, restoring: true };   // said at once, not after the restore (kanban #5414)
     let main;
     try { main = BigInt(await wallet.balanceMsat()); } catch (e) { return { ok: false, why: `the wallet could not be read: ${(e && e.message) || e}` }; }
     const b = wholeBalance({ mainMsat: main, pockets: [...pockets.values()] });
     const note = wallet.note ? wallet.note() : null;   // kanban #6824
-    return { ok: true, mainMsat: String(b.mainMsat), pocketMsat: String(b.pocketMsat), totalMsat: String(b.totalMsat), line: b.line, ...(note ? { note } : {}) };
+    return { ok: true, mainMsat: String(b.mainMsat), pocketMsat: String(b.pocketMsat), totalMsat: String(b.totalMsat), line: b.line, ...(note ? { note } : {}), ...(wallet.federation && wallet.federation() ? { federation: wallet.federation() } : {}) };   // kanban #7202: where the lobby's rest belongs
   };
   // kanban #5087 / review #4916 F2: the pockets kept over a reload after every change (the caller's hooks: onPockets(map) and persist())
   const saved = () => { try { onPockets(pockets); } catch { /* kept for this visit only */ } try { persist(); } catch { /* kept for this visit only */ } };
@@ -223,6 +232,13 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
   const roundKeyOf = (rid, order) => (keys ? keys.roundKey(rid, order) : identity);
   const consentOf = (rid, k) => (keys && typeof keys.consent === 'function' ? keys.consent(rid, k.pubkey) : null);
   const refuse = (why, extra = {}) => ({ ok: false, why, ...extra });
+  // ONE POCKET AN ENTRY (kanban #7307; one a round until then, so a second order in one market window had none): held under pocketKey, the round and its order. An ask of an older lobby names the
+  // round alone: the newest pocket of it that is funded, else the newest. Notes given back go by the notes themselves (pocketOfNotes)
+  const pocketsOf = (round) => { const r = String(round || '').toLowerCase(); return [...pockets.values()].filter((p) => p.round === r); };
+  const pocketAt = (round, order) => { if (order !== undefined && order !== null) return pockets.get(pocketKey(String(round || ''), order)); const all = pocketsOf(round); return all.filter((p) => p.state === 'funded').pop() || all.pop(); };
+  const pocketOfNotes = (round, ecash) => { const h = typeof ecash === 'string' && ecash ? notesHash(ecash) : null; return h ? pocketsOf(round).find((p) => p.ticketId && (ledger.get(p.ticketId) || {}).notes === h) : undefined; };
+  const onlyOne = (round) => { const all = pocketsOf(round); return all.length === 1 ? all[0] : undefined; };   // which of two is never guessed
+  const pocketBack = (round, order, ecash) => (order !== undefined && order !== null ? pocketAt(round, order) : pocketOfNotes(round, ecash) || onlyOne(round));
   async function fundPocket(c, rid, ridHex, amount, session, n, hexContract, confirms) {   // kanban #5382: the body of pocket.fund once its place is taken
       const askedMs = now();
       const cm = await committeeOf(c, ridHex);
@@ -234,11 +250,17 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       const claimKey = keys && typeof keys.claimKey === 'function' ? keys.claimKey(fromHex(hoster)).pubkey : identity.pubkey;
       // THE TICKET SIGNS ITS ISSUE TIME (spec ruling #5226 comment 15743, kanban #5247): the time this frame asks at; each seat signs it only within
       // 2 minutes of its own clock
-      let ticket = { hoster: fromHex(hoster), round: rid, player: rk.pubkey, claimKey, amountMsat: amount.amountMsat, expiryMs: BigInt(c.entryCloseMs), issuedMs: BigInt(now()) };
+      // THE SAME TICKET IS ASKED FOR AGAIN WHILE A SEAT STILL TAKES ITS ISSUE TIME (kanban #6409, #7020): with too few seats there the first time (a roll), a second try with a time of its own was
+      // signed by the seat that had come back alone, while the others held the first one: 4 against 1, until the round's entry closed
+      const askRow = `ask:${ridHex}:${n}`, askedAt = Number((ledger.get(askRow) || {}).issuedMs) || 0, again = askedAt > 0 && now() >= askedAt && now() - askedAt < POCKET_ISSUE_SKEW_MS - 15000;
+      let ticket = { hoster: fromHex(hoster), round: rid, player: rk.pubkey, claimKey, amountMsat: amount.amountMsat, expiryMs: BigInt(c.entryCloseMs), issuedMs: BigInt(again ? askedAt : now()) };
+      if (!again) { try { ledger.set(askRow, { state: 'asked', issuedMs: Number(ticket.issuedMs), at: now() }); } catch { /* asked anew the next time */ } }
       // ONE TICKET IS FUNDED ONCE (state machine audit #5152 F3): the seats count a ticket id once, so the frame never sends a second pocket on it
       // - unless the first came back whole (the very notes it sent, taken as new: pocket.return). Kept in storage every tab of this origin shares.
       let tid = toHex(pocketTicketId(ticket));
-      if (fundedOnce(ledger.get(tid))) return refuse(TICKET_FUNDED);
+      if (fundedOnce(ledger.get(tid))) return refuse(TICKET_FUNDED, { funded: true });
+      // kept before a seat is asked: a ticket the seats hold and this ledger does not know was asked for before the ledger was lost, and may have been paid
+      try { ledger.set(tid, { ...ledger.get(tid), state: (ledger.get(tid) || {}).state || 'asked', at: now() }); } catch { /* not kept: a second ask of it then counts as paid */ }
       const need = needOf(cm, hoster), seats = cm.seats.filter((s) => s.pubkey.toLowerCase() !== hoster);
       let asked = await askTicket({ ticket, seats, need, signTicket: async (id) => toHex(await rk.sign(id)), verify, fetcher });
       // THIS ROUND KEY'S TICKET, SIGNED BEFORE (a retry, a reload, another tab): a seat answers the one it holds; the same ticket in every field but
@@ -250,12 +272,24 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       const earlier = named.sort((a, b) => told(b) - told(a))[0] || null;
       if (earlier && earlier.issuedMs !== ticket.issuedMs) {
         ticket = earlier; tid = toHex(pocketTicketId(ticket));
-        if (fundedOnce(ledger.get(tid))) return refuse(TICKET_FUNDED);
+        if (fundedOnce(ledger.get(tid))) return refuse(TICKET_FUNDED, { funded: true });
         asked = await askTicket({ ticket, seats, need, signTicket: async (id) => toHex(await rk.sign(id)), verify, fetcher });
+        // A TICKET THE SEATS HOLD AND THIS FRAME DOES NOT KNOW COUNTS AS PAID: a browser may forget the ledger, and the seats count a ticket once. On the signatures of as many seats as
+        // a ticket needs, never on fewer: a time one seat makes up uses up no order
+        if (!ledger.get(tid) && pocketTicketStands(ticket, asked.sigs, { seats: cm.seats.map((s) => s.pubkey), need, verify }).ok) return refuse(TICKET_FUNDED, { funded: true });
       }
       if (asked.sigs.length === 0 && asked.belowVersion) return refuse('that round is below protocol 42: no pocket ticket is signed for it', { belowVersion: true });
       const st = pocketTicketStands(ticket, asked.sigs, { seats: cm.seats.map((s) => s.pubkey), need, verify });
-      if (!st.ok) return refuse(asked.full ? POCKET_HOST_FULL : st.why, { full: asked.full, refusals: asked.refusals.slice(0, 7) });
+      if (!st.ok) {
+        // NO TRY AFTER THIS ONE CAN REACH ENOUGH SEATS (kanban #6409, #7020): those that did not sign take its issue time no more, or hold another ticket of this round key. A ticket of the next
+        // order can (another round key) - when enough seats are there, and only in a round that stays open: in a short one the next round is nearer, and its few places are not used up
+        if (!asked.sigs.length && !asked.held.length) { try { ledger.set(askRow, { state: 'asked', issuedMs: 0, at: now() }); } catch { /* the same time once more */ } }   // no seat has it: the next try names a time of its own
+        const never = asked.held.length + (Number(asked.issueOff) || 0);
+        const next = !asked.full && asked.sigs.length > 0 && seats.length - never < need && asked.sigs.length + never >= need && Number(c.entryCloseMs) - now() > POCKET_NEXT_ORDER_MS && n + 1 < POCKET_ORDERS;
+        // a ticket the seats hold and this browser knows nothing of may have been paid before it forgot: said as that, not as "nothing was paid"
+        if (next && !ledger.get(tid)) return refuse(TICKET_FUNDED, { funded: true });
+        return refuse(asked.full ? POCKET_HOST_FULL : next ? POCKET_TRY_NEXT : st.why, { full: asked.full, refusals: asked.refusals.slice(0, 7), ...(next ? { next: true } : {}) });
+      }
       // NOTHING LEAVES FOR A LOBBY THAT NO LONGER WAITS (kanban #5414): the wallet open first, then the time
       if (wallet.ready) { try { await wallet.ready(); } catch (e) { return refuse(`your wallet did not open: ${(e && e.message) || e}. Nothing was paid`); } }
       if (now() - askedMs > POCKET_SEND_MS || !(BigInt(now()) < BigInt(c.entryCloseMs))) return refuse('your wallet took too long for this round: nothing was paid. Try again');
@@ -263,10 +297,10 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       const took = await lock(`arena-pocket-ticket-${tid}`, async () => {
         if (fundedOnce(ledger.get(tid))) return { ok: false };
         const signed = ledger.get(tid)?.entryId;   // a ticket funded again after its notes came back still has its one entry
-        ledger.set(tid, { state: 'funding', round: ridHex, amountMsat: String(amount.amountMsat), paidMsat: '0', at: now(), ...(signed && { entryId: signed }) });
+        ledger.set(tid, { state: 'funding', round: ridHex, order: n, amountMsat: String(amount.amountMsat), paidMsat: '0', at: now(), ...(signed && { entryId: signed }) });
         return { ok: true };
       });
-      if (!took.ok) return refuse(TICKET_FUNDED);
+      if (!took.ok) return refuse(TICKET_FUNDED, { funded: true });
       // THE ROW THE FRAME COLLECTS BY, BEFORE THE NOTES LEAVE (frame-dues.js): the payout goes to a key only this frame makes, and the lobby's list ends with its tab
       if (dues && !dues.keep(ridHex, n, hexContract)) {
         ledger.set(tid, { ...ledger.get(tid), state: 'unsent' });
@@ -287,7 +321,7 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       const scope = { session: String(session).toLowerCase(), ticketId: toHex(st.id), mostMsat: String(amount.amountMsat), expiryMs: String(c.entryCloseMs), origin: parent };
       const scopeSig = toHex(await identity.sign(pocketScopeDigest({ ...scope, session: fromHex(scope.session), ticketId: st.id })));
       // kanban #5086 ruling point 4: the threshold-signed ticket is held with the pocket (and kept over a reload), checked again at every ask
-      pockets.set(ridHex, { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs),
+      pockets.set(pocketKey(ridHex, n), { round: ridHex, amountMsat: amount.amountMsat, state: 'funded', ticketId: toHex(st.id), paidMsat: 0n, closeMs: Number(c.entryCloseMs),
         scope: { ...scope, sig: scopeSig }, order: n, contract: String(hexContract),
         ticket: { ticket: pocketTicketToJson(ticket), sigs: asked.sigs, seats: cm.seats.map((x) => String(x.pubkey).toLowerCase()), need } });
       const cs = consentOf(rid, rk);
@@ -308,7 +342,7 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
         got = JSON.parse(await wallet.receiveEcash(ecash)); } catch { return; }
       if (!got || !['Success', 'AlreadyReceived', 'Rejected'].includes(got.state)) return;
       sent.drop(tid);
-      const rec = ledger.get(tid), p = pockets.get(r.round);
+      const rec = ledger.get(tid), p = [...pockets.values()].find((x) => x.ticketId === tid);
       if (got.state === 'Rejected' && r.confirms && wallet.recheck) wallet.recheck();   // a lobby confirms what it takes: these were spent before (kanban #5414)
       if (got.state !== 'Success') return;
       if (rec) ledger.set(tid, { ...rec, state: 'returned' });   // the very notes it sent, taken as new: the ticket is free again (as pocket.return)
@@ -370,6 +404,14 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       const k = roundKeyOf(roundId(c), n);
       return { ok: true, sig: toHex(await k.sign(dayEntryPlayerDigest(fromHex(String(entryId))))) };
     },
+    // A HOSTED ROUND'S SESSION KEY (kanban #6120): the same for the same round after the lobby's tab was closed. The one secret handed to the node
+    // page, which made this key itself before: bound to the parent's own node (pocket.js pocketSessionSecret), it signs play frames and no money
+    'pocket.session': async ({ round, index, draw }) => {
+      if (!keys || typeof keys.sessionSecret !== 'function') return refuse('this wallet makes no session keys');
+      const i = orderOf(index), d = orderOf(draw), rid = String(round || '').toLowerCase();
+      if (!HEX64F.test(rid) || i === null || d === null) return refuse('a session key names its round (32 bytes hex), an index and a draw');
+      return { ok: true, round: rid, secret: toHex(keys.sessionSecret(fromHex(hoster), fromHex(rid), i, d)) };
+    },
     /**
      * THE PLAYER'S SIGNATURE UNDER THE ENTRY HIS POCKET PAYS FOR (kanban #6149, spec ruling 19760): { round, session, order (of its round key), entry (its bytes, hex) }, asked once
      * the lock is made and before the entry goes out. There is no tap, so the frame signs only its own: an entry of a round and round key it holds a
@@ -377,7 +419,7 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
      * same entry is signed again however often, also after a reload. Without `entry` it only says which one is signed: the page asks before it locks.
      */
     'pocket.entry': async ({ round, session, order = 0, entry }) => {
-      const p = pockets.get(String(round || '').toLowerCase());
+      const p = pocketAt(round, order);
       if (!p || !p.ticketId || !p.ticket || (Number(p.order) || 0) !== Number(order)) return refuse('this wallet holds no ticket for that entry', { noTicket: true });
       const no = scopeHolds(p, session, { live: false }); if (no) return no;
       const signedOne = () => ledger.get(p.ticketId)?.entryId || p.entryId || null;
@@ -399,14 +441,6 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       p.entryId = idHex; saved();
       return { ok: true, sig: toHex(await rk.sign(pocketEntryDigest(id))) };
     },
-    // A HOSTED ROUND'S SESSION KEY (kanban #6120): the same for the same round after the lobby's tab was closed. The one secret handed to the node
-    // page, which made this key itself before: bound to the parent's own node (pocket.js pocketSessionSecret), it signs play frames and no money
-    'pocket.session': async ({ round, index, draw }) => {
-      if (!keys || typeof keys.sessionSecret !== 'function') return refuse('this wallet makes no session keys');
-      const i = orderOf(index), d = orderOf(draw), rid = String(round || '').toLowerCase();
-      if (!HEX64F.test(rid) || i === null || d === null) return refuse('a session key names its round (32 bytes hex), an index and a draw');
-      return { ok: true, round: rid, secret: toHex(keys.sessionSecret(fromHex(hoster), fromHex(rid), i, d)) };
-    },
     // WHAT A ROUND OWES THIS FRAME'S ROUND KEY, INTO THE MAIN WALLET (its payout, its stake back, its refund): only this frame holds the key
     collect: async ({ contract: hexContract, order }) => {
       if (!collect) return refuse('this wallet collects nothing');
@@ -414,9 +448,9 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
       const rid = roundId(c);
       let got; try { got = await collect({ contract: c, roundId: rid, order: n }); } catch (e) { return refuse(`not collected: ${(e && e.message) || e}`); }
-      const p = pockets.get(toHex(rid)); if (p && got && got.collected) p.collected = true;
+      const p = pocketAt(toHex(rid), n); if (p && got && got.collected) p.collected = true;
       return withBalance({ ok: true, collected: !!(got && got.collected), creditedMsat: String((got && got.creditedMsat) || 0n), why: (got && got.why) || null,
-        final: !!(got && got.final), ...(got && got.paid ? { paid: got.paid, open: !!got.open, lost: !!got.lost } : {}) });   // kanban #5845, #6823: the lobby judges no payout of this key, it says what is answered here
+        final: !!(got && got.final), ...(got && got.paid ? { paid: got.paid, open: !!got.open, lost: !!got.lost, back: got.back || null, elsewhere: got.elsewhere || null, stakeOpen: !!got.stakeOpen, settled: !!got.settled } : {}) });   // kanban #5845, #6823: the lobby judges no payout of this key, it says what is answered here
     },
     // THE ENTRY'S LOCK AS THE LOBBY MADE IT (its stored record): it comes back to this frame's round key, also when no seat ever named it. Kept for the collect; a
     // record that does not read, or whose lock comes back to another key, is not. An entry paid from notes the pocket still held gets its row here
@@ -433,7 +467,9 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       if (!dues.keep(toHex(rid), n, hexContract) || !takeLock({ roundId: rid, playerPubkey: roundKeyOf(rid, n).pubkey, raw })) return refuse('that lock is not kept');
       return { ok: true };
     },
-    balance: async ({ quiet } = {}) => { if (wallet.sayQuiet && typeof quiet === 'boolean') wallet.sayQuiet(quiet); return balance(); },
+    balance: async ({ quiet, holds } = {}) => { if (wallet.sayQuiet && typeof quiet === 'boolean') wallet.sayQuiet(quiet); if (wallet.lobbyHolds && Array.isArray(holds)) wallet.lobbyHolds(holds.slice(0, 8).map(String)); return balance(); },
+    // THE LOBBY IS IDLE (kanban #6892): the look for rounds of his other browsers may go on a moment; what it found so far. Amounts and round ids, as the lobby shows them
+    earlier: async () => (earlier ? { ok: true, ...earlier() } : refuse('this wallet does not look for earlier rounds')),
     // ONE ENTRY'S POCKET: { contract (hex), needMsat, session (hex, the node page's session key), order }
     'pocket.fund': async ({ contract: hexContract, needMsat, session, order, confirms }) => {
       // kanban #5086 (review #4916 F1d): no pocket without the node page's session key - the scope the player signs names it
@@ -445,51 +481,59 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       if (!amount.ok) return refuse(amount.why);
       if (!(BigInt(now()) < BigInt(c.entryCloseMs))) return refuse('that round\'s entry is closed');
       // kanban #5414: a wallet still being restored here pays nothing for minutes - said at once, as the lobby says it of its own
+      if (wallet.checked && !(wallet.restoring && wallet.restoring())) await wallet.checked();   // kanban #7593
       const restoring = wallet.restoring ? wallet.restoring() : null; if (restoring) return refuse(restoring, { restoring: true });
-      // ONE POCKET A ROUND FOR THE FRAME'S LIFE (kanban #5382): a round that has one in any state - being funded, funded, spent or given
+      // ONE POCKET AN ENTRY FOR THE FRAME'S LIFE (kanban #5382, #7307): an entry (round and order) that has one in any state - being funded, funded, spent or given
       // back - gets no second; a re-fund (after a spent/return without notes, or several asks in the same tick) took the player's money
       // past the bond. The place is taken before the first await. Across tabs and reloads the funded-once ledger (#5152 F3) holds per ticket.
       // The one way back (#5152 F3, the honest retry): a pocket that came back WHOLE - returned with the very notes it sent, taken as new, so
       // its ticket is 'returned' in the ledger - may be funded again; a spent pocket, a return without those notes, or one being funded never.
-      const was = pockets.get(ridHex);
+      const at = pocketKey(ridHex, n), was = pockets.get(at);
       if (was) {
         const rec = was.ticketId ? ledger.get(was.ticketId) : null;
         if (!(was.state === 'returned' && rec && rec.state === 'returned')) return refuse('this round\'s pocket is already funded');
       }
-      pockets.set(ridHex, { round: ridHex, amountMsat: 0n, state: 'funding', paidMsat: 0n, closeMs: Number(c.entryCloseMs) });
+      pockets.delete(at);   // funded again it is the newest
+      pockets.set(at, { round: ridHex, order: n, amountMsat: 0n, state: 'funding', paidMsat: 0n, closeMs: Number(c.entryCloseMs) });
       let r;
       try { r = await fundPocket(c, rid, ridHex, amount, session, n, hexContract, confirms); }
       finally {
-        if (!(r && r.ok) && pockets.get(ridHex) && pockets.get(ridHex).state === 'funding') { if (was) pockets.set(ridHex, was); else pockets.delete(ridHex); saved(); }
+        if (!(r && r.ok) && pockets.get(at) && pockets.get(at).state === 'funding') { if (was) pockets.set(at, was); else pockets.delete(at); saved(); }
       }
       return r;
     },
     // THE LOBBY HAS THE NOTES (kanban #5414): they are not taken back
-    'pocket.taken': async ({ round, session }) => {
-      const p = pockets.get(String(round || '').toLowerCase()); if (!p) return refuse('no pocket of that round');
+    'pocket.taken': async ({ round, session, order }) => {
+      const p = pocketAt(round, order); if (!p) return refuse('no pocket of that round');
       const no = scopeHolds(p, session, { live: false }); if (no) return no;
       if (sent) sent.drop(p.ticketId);
       return { ok: true };
     },
     // WHAT THE POCKET STILL HOLDS, BACK AT ONCE (ruling point 1): the notes received into the main wallet
-    'pocket.return': async ({ round, ecash, session }) => {
-      const p = pockets.get(String(round || '').toLowerCase());
-      if (!p) return refuse('no pocket of that round');
+    'pocket.return': async ({ round, ecash, session, order }) => {
+      const p = pocketBack(round, order, ecash);
+      if (!p) return refuse(pocketsOf(round).length ? 'those notes are of no pocket your wallet paid in this round: nothing was moved' : 'no pocket of that round');
       const no = scopeHolds(p, session, { live: false }); if (no) return no;
+      // UNDER THE LOCK takeBack AND A NEW FUNDING HOLD (kanban #5841, critic): another tab may have taken these very notes back and funded the ticket again meanwhile. The ledger is read
+      // inside it, and what is kept of a payment (`sent`) goes only with its own notes: a new stake keeps its way back
       if (typeof ecash === 'string' && ecash) {
-        const own = p.ticketId ? ledger.get(p.ticketId) : null;
-        if (own && own.state === 'returned' && own.notes === notesHash(ecash)) return withBalance({ ok: true });   // taken back already (takeBack)
-        let got; try { got = JSON.parse(await wallet.receiveEcash(ecash)); } catch (e) { return refuse(`the notes were not taken: ${(e && e.message) || e}`); }
-        // THE VERY NOTES IT SENT, SPENT BEFORE (kanban #5414): the wallet is read back from the federation, which finds the good notes among them again. The ticket stays funded once:
-        // the frame cannot tell notes spent at another node from notes this page took and handed back, so no second pocket goes out for this round
-        if (got && got.state === 'Rejected' && own && own.notes === notesHash(ecash)) {
-          p.state = 'returned'; if (sent) sent.drop(p.ticketId); if (wallet.recheck) wallet.recheck();
-          saved(); return refuse(NOTES_STALE, { stale: true });
-        }
-        if (!got || (got.state !== 'Success' && got.state !== 'AlreadyReceived')) return refuse(`the notes were not taken: ${got && got.state}`);
-        // THE TICKET IS FREE AGAIN ONLY FOR THE VERY NOTES IT SENT, TAKEN AS NEW (#5152 F3): a part, other notes or notes taken before free nothing
-        const rec = p.ticketId ? ledger.get(p.ticketId) : null;
-        if (rec && rec.state === 'funded' && got.state === 'Success' && rec.notes === notesHash(ecash)) { ledger.set(p.ticketId, { ...rec, state: 'returned' }); if (sent) sent.drop(p.ticketId); }
+        const no = await lock(`arena-pocket-ticket-${p.ticketId}`, async () => {
+          const own = p.ticketId ? ledger.get(p.ticketId) : null, same = !!own && own.notes === notesHash(ecash);
+          if (same && own.state === 'returned') { p.state = 'returned'; return { ok: true }; }   // taken back already (takeBack, or another tab)
+          let got; try { got = JSON.parse(await wallet.receiveEcash(ecash)); } catch (e) { return refuse(`the notes were not taken: ${(e && e.message) || e}`); }
+          // THE VERY NOTES IT SENT, SPENT BEFORE (kanban #5414): the wallet is read back from the federation, which finds the good notes among them again. The ticket stays funded once:
+          // the frame cannot tell notes spent at another node from notes this page took and handed back, so no second pocket goes out for this round
+          if (got && got.state === 'Rejected' && same) {
+            p.state = 'returned'; if (sent) sent.drop(p.ticketId); if (wallet.recheck) wallet.recheck();
+            saved(); return refuse(NOTES_STALE, { stale: true });
+          }
+          if (!got || (got.state !== 'Success' && got.state !== 'AlreadyReceived')) return refuse(`the notes were not taken: ${got && got.state}`);
+          // THE TICKET IS FREE AGAIN ONLY FOR THE VERY NOTES IT SENT, TAKEN AS NEW (#5152 F3): a part, other notes or notes taken before free nothing
+          if (same && own.state === 'funded' && got.state === 'Success') { ledger.set(p.ticketId, { ...own, state: 'returned' }); if (sent) sent.drop(p.ticketId); }
+          // other notes, taken before: nothing came of them now, and the pocket the ticket was funded for since is in play as it was
+          return got.state === 'AlreadyReceived' && !same && own && own.state === 'funded' ? { ok: true } : null;
+        });
+        if (no) return no.ok ? withBalance({ ok: true }) : no;
       }
       p.state = 'returned';
       return withBalance({ ok: true });
@@ -499,8 +543,8 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
     // spent only when a threshold of the round's seats - asked here, the committee this frame checked, never the hoster - name the player's
     // lock under the pocket's round key. A "spent" with no such lock (early, late, or made up) changes nothing: the pocket stays funded and
     // its ticket claimable after a slash (#4894/#5226). Allowed after the scope's expiry: it moves no money.
-    'pocket.spent': async ({ round, session }) => {
-      const p = pockets.get(String(round || '').toLowerCase());
+    'pocket.spent': async ({ round, session, order }) => {
+      const p = pocketAt(round, order);
       if (!p) return refuse('no pocket of that round');
       const no = scopeHolds(p, session, { live: false }); if (no) return no;
       if (p.state !== 'funded') return withBalance({ ok: true, state: p.state });
@@ -521,19 +565,19 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
     },
     // WHAT THE NODE PAGE HANDS BACK (the rest of a pocket after its lock, a round's payout or refund collected into the session wallet): notes
     // into the main wallet. Giving money is no risk, so no pocket is needed; a round named marks its pocket returned.
-    receive: async ({ ecash, round }) => {
+    receive: async ({ ecash, round, order }) => {
       if (typeof ecash !== 'string' || !ecash) return refuse('no notes to take');
       const restoring = wallet.restoring ? wallet.restoring() : null; if (restoring) return refuse(restoring, { restoring: true });   // the lobby keeps them meanwhile (kanban #5414)
       let got; try { got = JSON.parse(await wallet.receiveEcash(ecash)); } catch (e) { return refuse(`the notes were not taken: ${(e && e.message) || e}`); }
       if (!got || (got.state !== 'Success' && got.state !== 'AlreadyReceived')) return refuse(`the notes were not taken: ${got && got.state}`, { state: (got && got.state) || null });
-      const p = round ? pockets.get(String(round).toLowerCase()) : null;
+      const p = round ? pocketBack(round, order, ecash) : null;
       if (p && p.state === 'funded') p.state = 'returned';
-      return withBalance({ ok: true });
+      return withBalance({ ok: true, state: got.state });
     },
     // THE POCKETS THIS FRAME FUNDED (a lobby that missed an answer learns what exists: review #4916 F10)
     // kanban #5095: a pocket.fund reply that came after the node page stopped waiting is found here - the notes may have moved - so the page
     // reconciles instead of funding blind. Round, amount, state, ticket, close; never notes or keys
-    pockets: async () => ({ ok: true, pockets: [...pockets.values()].map((p) => ({ round: p.round, amountMsat: String(p.amountMsat), state: p.state, ticketId: p.ticketId || null, closeMs: p.closeMs })) }),
+    pockets: async () => ({ ok: true, pockets: [...pockets.values()].map((p) => ({ round: p.round, amountMsat: String(p.amountMsat), state: p.state, ticketId: p.ticketId || null, closeMs: p.closeMs, order: Number(p.order) || 0 })) }),
     // A DEPOSIT INTO THE MAIN WALLET: an invoice of the main wallet (money in; the lobby shows it)
     deposit: async ({ msat }) => {
       if (typeof wallet.depositInvoice !== 'function') return refuse('this wallet makes no deposit invoices');
@@ -548,9 +592,9 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       catch (e) { return refuse(`no deposit invoice: ${(e && e.message) || e}`); }
     },
     // NWC STAYS HERE (ruling point 4): the node page asks per payment; paid only within a live pocket's amount
-    pay: async ({ round, bolt11, session }) => {
+    pay: async ({ round, bolt11, session, order }) => {
       if (!nwc) return refuse('no wallet connection');
-      const p = pockets.get(String(round || '').toLowerCase());
+      const p = pocketAt(round, order);
       if (!p || p.state !== 'funded' || !(now() < p.closeMs)) return refuse('no live pocket of that round to pay from');
       const no = scopeHolds(p, session, { live: true }); if (no) return no;
       let inv; try { inv = decodeBolt11(String(bolt11)); } catch { inv = null; }
@@ -614,7 +658,7 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       if (!f) return reply(refuse(`no such ask: ${data.ask}`));
       const args = data.args && typeof data.args === 'object' ? data.args : {};
       if (!MOVES.has(data.ask)) return reply(await run(f, args));
-      const p = pockets.get(String(args.round || '').toLowerCase());
+      const p = data.ask === 'pocket.return' ? pocketBack(args.round, args.order, args.ecash) : pocketAt(args.round, args.order);
       if (p && p.scope && p.scope.origin && p.scope.origin !== walletOriginOf(origin)) return null;   // ruling point 1: another origin is dropped
       const aid = typeof data.id === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(data.id) ? data.id : null;
       if (!aid) return reply(refuse('an ask that moves a pocket carries its own id'));
@@ -637,15 +681,18 @@ export function walletFrameClient(frame, trustedOrigin, { listen = (f) => global
   const origin = walletOriginOf(trustedOrigin);
   if (!origin) throw new Error('the wallet frame\'s origin is the login page\'s own, and none was handed over');
   const waiting = new Map(); let n = 0;
-  // A POCKET FUNDED AFTER THE LOBBY GAVE UP (kanban #5841): the lobby had already told the player the join failed, so a late pocket.fund
-  // answer with notes is handed straight back (pocket.return with the very notes) - never left in a pocket nobody plays (devnet 12-18: 1,020 sat)
-  const late = new Map();   // ask id -> the session key of a pocket.fund that timed out
+  const named = (order) => (order === undefined || order === null ? {} : { order });   // kanban #7307
+  // A POCKET FUNDED AFTER THE LOBBY GAVE UP (kanban #5841, devnet 12-18: 1,020 sat): the join is over, nobody takes these notes. They are handed back at once, the very notes, which also
+  // frees their ticket for the next try. Should that fail, or no answer ever come, the frame takes them back by itself after POCKET_TAKE_BACK_MS (takeBack): a note is spent once,
+  // so whoever is second moves nothing. Ask id -> the session key the pocket was asked for; the newest are kept
+  const late = new Map(), LATE_MOST = 32;
+  const gaveUp = (id, w) => { if (w.fund === undefined) return; late.set(id, w.fund); if (late.size > LATE_MOST) late.delete(late.keys().next().value); };
   listen((ev) => {
     if (!ev || ev.source !== frame || walletOriginOf(ev.origin) !== origin) return;
     const d = ev.data; if (!d || d.proto !== WALLET_FRAME_PROTO) return;
     if (late.has(d.id)) {
       const session = late.get(d.id); late.delete(d.id);
-      if (d.ok && d.round && typeof d.ecash === 'string' && d.ecash) ask('pocket.return', { round: d.round, ecash: d.ecash, session }).then((r) => onLateReturn(d.round, r), (e) => onLateReturn(d.round, { ok: false, why: String(e) }));
+      if (d.ok && d.round && typeof d.ecash === 'string' && d.ecash) ask('pocket.return', { round: d.round, ecash: d.ecash, session, ...named(d.order) }).then((r) => onLateReturn(d.round, r), (e) => onLateReturn(d.round, { ok: false, why: String(e) })).catch(() => { /* the page's own fault */ });
       return;
     }
     if (!waiting.has(d.id)) return;
@@ -654,17 +701,18 @@ export function walletFrameClient(frame, trustedOrigin, { listen = (f) => global
   // THE FRAME IS LOADING AGAIN (kanban #6823): an ask of the document before gets no answer any more, one made now reaches nobody - both are told so at once, as a frame that did not answer
   let away = null;
   const lost = () => ({ ok: false, why: `${NO_ANSWER}: ${away}` });
-  const gone = (why, { drop = false } = {}) => { away = why || null; if (away && drop) for (const [id, w] of [...waiting]) { waiting.delete(id); clearTimeout(w.t); w.resolve(lost()); } };
+  const gone = (why, { drop = false } = {}) => { away = why || null; if (away && drop) for (const [id, w] of [...waiting]) { waiting.delete(id); clearTimeout(w.t); gaveUp(id, w); w.resolve(lost()); } };
   const ask = (name, args = {}) => away ? Promise.resolve(lost()) : new Promise((resolve) => {
     const id = `${Date.now().toString(36)}-${++n}`;
-    const t = setTimeout(() => { waiting.delete(id); if (name === 'pocket.fund') late.set(id, args && args.session); resolve({ ok: false, why: NO_ANSWER }); }, WALLET_LONG_ASKS.includes(name) ? Math.max(ms, longMs) : ms);
-    waiting.set(id, { resolve, t });
+    const w = { resolve, t: null, ...(name === 'pocket.fund' ? { fund: args.session || null } : {}) };
+    w.t = setTimeout(() => { waiting.delete(id); gaveUp(id, w); resolve({ ok: false, why: NO_ANSWER }); }, WALLET_LONG_ASKS.includes(name) ? Math.max(ms, longMs) : ms);
+    waiting.set(id, w);
     frame.postMessage({ proto: WALLET_FRAME_PROTO, id, ask: name, args }, origin);
   });
-  return { origin, ask, gone, balance: (quiet) => ask('balance', typeof quiet === 'boolean' ? { quiet } : {}), hello: () => ask('hello'), pockets: () => ask('pockets'),
-    fund: (o) => ask('pocket.fund', { ...o, confirms: true }), taken: (round, session) => ask('pocket.taken', { round, session }), giveBack: (round, ecash, session) => ask('pocket.return', { round, ecash, session }), spent: (round, session) => ask('pocket.spent', { round, session }),
-    pay: (round, bolt11, session) => ask('pay', { round, bolt11, session }),
-    receive: (ecash, round = null) => ask('receive', { ecash, round }), deposit: (msat) => ask('deposit', { msat: String(msat) }),
+  return { origin, ask, gone, balance: (quiet, holds = []) => ask('balance', { ...(typeof quiet === 'boolean' ? { quiet } : {}), ...(holds.length ? { holds } : {}) }), earlier: () => ask('earlier'), hello: () => ask('hello'), pockets: () => ask('pockets'),
+    fund: (o) => ask('pocket.fund', { ...o, confirms: true }), taken: (round, session, order) => ask('pocket.taken', { round, session, ...named(order) }), giveBack: (round, ecash, session, order) => ask('pocket.return', { round, ecash, session, ...named(order) }), spent: (round, session, order) => ask('pocket.spent', { round, session, ...named(order) }),
+    pay: (round, bolt11, session, order) => ask('pay', { round, bolt11, session, ...named(order) }),
+    receive: (ecash, round = null, order = undefined) => ask('receive', { ecash, round, ...named(order) }), deposit: (msat) => ask('deposit', { msat: String(msat) }),
     key: (contract, order = 0) => ask('pocket.key', { contract, order }), collect: (contract, order = 0) => ask('collect', { contract, order }),
     entrySig: (o) => ask('pocket.entry', o),
     dayConsent: (contract, order, entryId) => ask('pocket.dayconsent', { contract, order, entryId }), session: (round, index = 0, draw = 0) => ask('pocket.session', { round, index, draw }),
@@ -685,6 +733,8 @@ export function pairingAnswer(ev, { selfOrigin, pairing }) {
 /** THE POCKETS KEPT OVER A RELOAD (kanban #5087): round, amount, state, ticket, paid and close in the frame's own storage - never notes or keys -
  *  so a reloaded frame still shows a pocket in play, holds its paid cap and refuses a second pocket for the round (#5382). A day past its
  *  round's entry close a pocket is dropped. */
+/** Where an entry's pocket is held: the round, and its order when that is not the first. */
+export const pocketKey = (round, order = 0) => { const n = Number(order) || 0; return n ? `${String(round).toLowerCase()}:${n}` : String(round).toLowerCase(); };
 export const WALLET_POCKETS_KEY = 'arena.wallet.pockets';
 const POCKET_STATES = ['funding', 'funded', 'spent', 'returned'];
 // the scope kept beside a pocket (kanban #5086: public - a session public key, a ticket id, two numbers and the player's signature), so a reloaded
@@ -712,20 +762,29 @@ export function savePockets(storage, pockets) {
     ...(p.collected ? { collected: true } : {}), ...(p.entryId ? { entryId: p.entryId } : {}) }));
   try { storage.setItem(WALLET_POCKETS_KEY, JSON.stringify(rows)); return true; } catch { return false; }
 }
-export function loadPockets(storage, nowMs = Date.now()) {
-  const out = new Map();
+export const POCKETS_KEPT = 256;
+export function loadPockets(storage, nowMs = Date.now(), ledger = null) {
+  let out = new Map();
   let rows = []; try { rows = JSON.parse(storage.getItem(WALLET_POCKETS_KEY) || '[]'); } catch { rows = []; }
-  for (const r of Array.isArray(rows) ? rows.slice(0, 256) : []) {
+  for (const r of Array.isArray(rows) ? rows : []) {
     if (!r || !/^[0-9a-f]{64}$/.test(String(r.round)) || !POCKET_STATES.includes(r.state) || !/^\d+$/.test(String(r.amountMsat)) || !/^\d+$/.test(String(r.paidMsat))) continue;
     if (!(Number(r.closeMs) + 86400000 > nowMs)) continue;
+    // CUT SHORT BEFORE ANY NOTES LEFT (kanban #7126): the seats were still being asked. The ledger is written before the notes go; it knows none of this round, so nothing was paid and the
+    // round is free. Left standing, the player read "already funded" until a day after its close
+    if (r.state === 'funding' && ledger && !ledger.paidRound(r.round, Number.isInteger(r.order) ? r.order : null)) continue;
     // a funding the reload cut short is kept as funded: its notes may have moved, so the round gets no second pocket and the line shows it
-    out.set(r.round, { round: r.round, amountMsat: BigInt(r.amountMsat), state: r.state === 'funding' ? 'funded' : r.state, ticketId: r.ticketId || null,
+    out.set(pocketKey(r.round, r.order), { round: r.round, amountMsat: BigInt(r.amountMsat), state: r.state === 'funding' ? 'funded' : r.state, ticketId: r.ticketId || null,
       paidMsat: BigInt(r.paidMsat), closeMs: Number(r.closeMs), ...(scopeRow(r.scope) ? { scope: scopeRow(r.scope) } : {}),
       ...(ticketRow(r.ticket) ? { ticket: ticketRow(r.ticket) } : {}), ...(answersRow(r.answers) ? { answers: answersRow(r.answers) } : {}),
       // protocol 42 (kanban #4895): the order of the entry's round key and the round's contract, so a reloaded frame still knows the pocket's key
       ...(Number.isInteger(r.order) && r.order >= 0 && r.order <= 0xffffffff ? { order: r.order } : {}),
       ...(typeof r.contract === 'string' && /^[0-9a-f]{2,20000}$/.test(r.contract) ? { contract: r.contract } : {}), ...(r.collected === true ? { collected: true } : {}),
       ...(/^[0-9a-f]{64}$/.test(String(r.entryId)) ? { entryId: String(r.entryId) } : {}) });   // the one entry signed for its ticket (pocket.entry)
+  }
+  // OVER THE LIMIT THE OLDEST ROUNDS THAT ARE OVER GO (kanban #7622): the rows stand oldest first, so a cut at the end took the pocket in play. One whose round is still open always stays
+  if (out.size > POCKETS_KEPT) {
+    const over = [...out].filter(([, p]) => p.closeMs <= nowMs).sort(([, a], [, b]) => a.closeMs - b.closeMs).slice(0, out.size - POCKETS_KEPT), gone = new Set(over.map(([k]) => k));
+    out = new Map([...out].filter(([k]) => !gone.has(k)));
   }
   return out;
 }
@@ -763,10 +822,19 @@ const aesKey = (hex, use, subtle) => subtle.importKey('raw', fromHex(hex), { nam
  */
 export const MADE_NEW_MS = 120000;
 export const madeJustNow = (made, nowMs = Date.now()) => Number.isSafeInteger(made) && made <= nowMs && nowMs - made < MADE_NEW_MS;
-/** THE WALLET SEALED FOR THE HAND-OVER: { seed, nwc, nodes, federation, made? } under the wallet key (AES-GCM), "v1.<base64 iv || ciphertext>". */
+/** The longest sealed wallet the frame opens, and the longest address of a node sealed with it (kanban #6714). */
+const SEALED_MOST = 16000, NODE_ADDRESS_MOST = 512;
+/** THE WALLET SEALED FOR THE HAND-OVER: { seed, nwc, nodes, federation, before?, made? } (`before`: where the login page knows this wallet was; `elsewhere`: it does not know, and there is more than one place, kanban #7202) under the wallet key (AES-GCM), "v1.<base64 iv || ciphertext>". */
 export async function sealWallet(keyHex, w, { subtle = globalThis.crypto.subtle, random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) } = {}) {
   if (!/^[0-9a-f]{64}$/.test(String(keyHex)) || !/^[0-9a-f]{64}$/.test(String(w && w.seed))) throw new Error('a wallet is sealed by a 32-byte key and names a 32-byte seed');
-  const iv = random(12), plain = new TextEncoder().encode(JSON.stringify({ seed: w.seed, nwc: w.nwc || null, nodes: w.nodes || [], federation: w.federation || null, ...(Number.isSafeInteger(w.made) ? { made: w.made } : {}) }));
+  // ONE NODE'S ADDRESS DOES NOT KEEP THE WALLET SHUT (kanban #6714): the frame opens at most SEALED_MOST characters. A node with an address longer than any real one is left out, and where
+  // it is still too much the longest ones go first: the wallet opens at every other node
+  let nodes = (w.nodes || []).filter((n) => n && String(n.endpoint || '').length <= NODE_ADDRESS_MOST);
+  const textOf = () => new TextEncoder().encode(JSON.stringify({ seed: w.seed, nwc: w.nwc || null, nodes, federation: w.federation || null, ...(typeof w.before === 'string' ? { before: w.before } : {}), ...(w.elsewhere === true ? { elsewhere: true } : {}), ...(Number.isSafeInteger(w.made) ? { made: w.made } : {}) }));
+  let plain = textOf(); const most = Math.floor(SEALED_MOST * 3 / 4) - 32;   // base64 of iv, text and the cipher's tag
+  while (plain.length > most && nodes.length) { const longest = nodes.reduce((a, n) => (String(n.endpoint).length >= String(a.endpoint).length ? n : a)); nodes = nodes.filter((n) => n !== longest); plain = textOf(); }
+  if (plain.length > most) throw new Error('its wallet connection is too long');
+  const iv = random(12);
   const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(keyHex, 'encrypt', subtle), plain));
   const out = new Uint8Array(12 + ct.length); out.set(iv, 0); out.set(ct, 12);
   return `v1.${b64P(out)}`;
@@ -778,7 +846,7 @@ export async function openSealedWallet(keyHex, sealed, { subtle = globalThis.cry
     const b = unb64P(String(sealed).slice(3));
     const plain = await subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12) }, await aesKey(keyHex, 'decrypt', subtle), b.subarray(12));
     const j = JSON.parse(new TextDecoder().decode(plain));
-    return /^[0-9a-f]{64}$/.test(String(j.seed)) ? { seed: j.seed, nwc: j.nwc || null, nodes: Array.isArray(j.nodes) ? j.nodes : [], federation: typeof j.federation === 'string' ? j.federation : null, ...(Number.isSafeInteger(j.made) ? { made: j.made } : {}) } : null;
+    return /^[0-9a-f]{64}$/.test(String(j.seed)) ? { seed: j.seed, nwc: j.nwc || null, nodes: Array.isArray(j.nodes) ? j.nodes : [], federation: typeof j.federation === 'string' ? j.federation : null, ...(typeof j.before === 'string' ? { before: j.before } : {}), ...(j.elsewhere === true ? { elsewhere: true } : {}), ...(Number.isSafeInteger(j.made) ? { made: j.made } : {}) } : null;
   } catch { return null; }
 }
 /** The wallet key from a cookie string, or null. */
@@ -795,7 +863,7 @@ export function balanceLabel(b) {
  * a client that talks to it only, and its state ({ paired, hoster, ms }) as it reports it; `overlay(el)` lays the frame over a button for the
  * player's first paid tap (the frame asks storage access or opens the pairing popup itself). { client, frame, state, ready, overlay }.
  */
-export function mountWalletFrame({ doc = globalThis.document, win = globalThis.window, store = globalThis.localStorage, onState = () => {} } = {}) {
+export function mountWalletFrame({ doc = globalThis.document, win = globalThis.window, store = globalThis.localStorage, onState = () => {}, onLateReturn = () => {} } = {}) {
   let src = null, login = null, sealed = null;
   try { src = store.getItem(WALLET_FRAME_KEY); login = store.getItem(WALLET_LOGIN_KEY); sealed = store.getItem(WALLET_SEALED_KEY); } catch { src = null; }
   const origin = walletOriginOf(src);
@@ -820,7 +888,7 @@ export function mountWalletFrame({ doc = globalThis.document, win = globalThis.w
     onState({ ...state });
     if (state.paired) { paired({ ...state }); if (tapped) { const t = tapped; tapped = null; unlay(); t({ ...state }); } }
   });
-  const client = walletFrameClient(frame.contentWindow, origin, { listen: (f) => win.addEventListener('message', f) });
+  const client = walletFrameClient(frame.contentWindow, origin, { listen: (f) => win.addEventListener('message', f), onLateReturn });
   // THE FIRST PAID TAP LANDS IN THE FRAME (the Storage Access API takes a tap in the frame's own document): the frame is laid over the
   // button for that one tap, nearly invisible; the frame then reaches its own origin's cookie (or opens the pairing popup itself) and says paired
   const unlay = () => { frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden'; };

@@ -66,7 +66,8 @@ import { decodeGhost } from '../../arena-protocol/src/ghost.js';
 import { TYPE_GHOST } from '../../arena-protocol/src/constants.js';
 import { playOwnerDigest } from '../../arena-protocol/src/play-owner.js';   // kanban #3764, #3799
 import { discover } from './directory.js';
-import { EntryVotes, TOOK } from './entry-elsewhere.js';   // kanban #7028
+import { EntryVotes, TOOK, ENTRY_HOME_HEAD_MS } from './entry-elsewhere.js';   // kanban #7028
+import { seatsOf } from './seat-identity.js';   // kanban #7630
 import { bindsIdentity } from '../../arena-protocol/src/identity-proof.js';
 import { READ_MS, readWithOneRetry, reasonUpTo } from './reread.js';   // reasonUpTo: kanban #4017
 import { readJsonUpTo } from './item-buy.js';   // kanban #4017
@@ -387,7 +388,9 @@ const MARK_BACKOFF_MAX_MS = 4000;
 const MARK_NEVER = /ticks behind (?:the round's|this seat's) clock|refused that mark for lag|^error (?:that first mark is refused: )?FORFEIT|ENTRY_VOID|^error equivocation at tick/;
 const MARK_OFF_CHAIN = /does not follow the chain head/;
 /** THE FRAME WENT OUT AND NO ANSWER CAME (kanban #6074): that seat may hold it. A link that was down before is no such case. */
-const notReached = (e) => !!e && (e instanceof TypeError || e.name === 'TimeoutError' || e.name === 'AbortError');
+// An answer that began and broke off is no word either: the reads say it in their own words and keep the break as the cause (kanban #7690)
+const brokeOff = (e) => !!e && (e instanceof TypeError || e.name === 'TimeoutError' || e.name === 'AbortError');
+const notReached = (e) => brokeOff(e) || (!!e && brokeOff(e.cause));
 const unheard = (a) => typeof a === 'string' && (a.startsWith(CLOSED) ? !/^closed: (?:there is )?no socket/.test(a) : a.startsWith('error the node did not answer'));
 /** The core's own words for a run that is over (core rules/gate.js RUN_DELIVERED 1, RUN_WRECKED 2, RUN_MISSED 3), as they read off the state. */
 const RUN_ENDING_WORDS = Object.freeze({ 1: 'DELIVERED', 2: 'WRECKED', 3: 'MISSED' });
@@ -468,7 +471,29 @@ async function entryHeldAnywhere(mine, seats, { until, enough, fetcher = (...a) 
 const HOME_SOCKET_WAIT_MS = 3000;
 const ENTRY_RELAYED_WAIT_MS = 3000;
 
-const OPENED_ROUNDS = new Map();
+// A SILENT HOME SEAT DOES NOT HOLD THE ROUND'S OPENING (kanban #7630: POST /round had no time limit, so a seat that took the connection and never answered held the player
+// for ever, every later tap on the same request). An answer takes 1.4 s; after ROUND_HOME_HEAD_MS the round's other seats are asked beside it, and no seat has longer than
+// ROUND_ANSWER_MS, its answer's body included.
+export const ROUND_HOME_HEAD_MS = 5000, ROUND_ANSWER_MS = 10000;
+const ROUND_SEAT_PROOF_MS = 3000;
+const OPENED_ROUNDS = new Map();   // node and round -> { asked, atMs }
+function roundOpenedAt(base, contract, mine) {
+  const key = `${base}|${toHex(mine)}`;
+  if (!OPENED_ROUNDS.has(key)) {
+    const stop = new AbortController(); let timer;
+    const late = new Promise((_, no) => { timer = setTimeout(() => { no(new Error(`the node did not take the round: no answer within ${ROUND_ANSWER_MS} ms`)); stop.abort(); }, ROUND_ANSWER_MS); });
+    const asked = Promise.race([(async () => {
+      // A SEAT THAT IS GONE IS NO REFUSAL (kanban #6074): the proxy or tunnel in front of a dead seat answers 5xx for it, or nothing comes back at all
+      let r; try { r = await fetch(`${base}/round`, { method: 'POST', body: encodeRoundContract(contract), signal: stop.signal }); } catch (e) { throw new Error(`the node did not take the round: no answer (${(e && e.message) || e})`); }
+      if (r.status >= 500) { try { await r.body?.cancel(); } catch { /* gone */ } throw new Error(`the node did not take the round: its address answered ${r.status}`); }
+      if (r.status !== 201) throw new Error(`the node refused the round: ${(await reasonUpTo(r)).trim()}`);   // kanban #4017: read to a bound
+      return agrees(mine, await bytesCapped(r, ID_ANSWER_BYTES_MAX), 'round');   // kanban #4027: read to a bound
+    })(), late]).finally(() => clearTimeout(timer));
+    OPENED_ROUNDS.set(key, { asked, atMs: Date.now() });
+    asked.catch(() => OPENED_ROUNDS.delete(key));
+  }
+  return OPENED_ROUNDS.get(key);
+}
 
 /**
  * IS THIS THE SESSION KEY'S SIGNATURE (kanban #1567): Ed25519 through the platform's own WebCrypto - the browser's, the
@@ -521,6 +546,8 @@ export function roundSeatsOf(rows, committees) {
 
 /** A round's result needs this many of its seven seats; a free entry held by as many is not kept waiting for a silent one longer than JOIN_GRACE_MS. */
 export const JOINED_ENOUGH = 5, JOIN_GRACE_MS = 1500;
+/** How long the first seat of a free entry is waited for alone (kanban #7690); a seat answers in 0.1 s. */
+export const HOME_QUIET_MS = 400;
 /**
  * THE ENTRY AT THE OTHER SEATS: every one is asked at once. Done when all answered, or `needed` took it. A free entry has no such number (Infinity) and waited for the last seat
  * of all: measured on the live seats 2026-12-22 13:24Z, one silent seat held an Orange Pill Run start for 15 s (kanban #5986). It is done JOIN_GRACE_MS after JOINED_ENOUGH took
@@ -528,8 +555,10 @@ export const JOINED_ENOUGH = 5, JOIN_GRACE_MS = 1500;
  * AND AT ONCE WHEN THE ROUND'S OWN SEATS HOLD IT (kanban #5990, measured 2026-12-22 15:30Z: 13 of 14 nodes had taken an Orange Pill Run entry after 0.1 s, the start waited 0.7 s
  * more for the last): `seats`, the round's drawn committees as [{ need, of: [{ node, bases }] }]. Once `need` different seats of every one of them took it - the number their
  * signatures need, counted by key, so neither a node outside the round nor one seat's second address counts - nobody else is waited for. The count above stays for the rest.
+ * `seatsLater`: a promise of `seats` where the committee is still being drawn as the entry goes out (kanban #7690, measured on a new device: all had it after 0.2 s, the start then
+ * stood the whole JOIN_GRACE_MS); what was taken by then counts the same way.
  */
-export function joinsOf({ peers, joinOn, needed = Infinity, homeTook = 1, keep = () => {}, graceMs = JOIN_GRACE_MS, enough = JOINED_ENOUGH, seats = null, homeSeat = null, takers = null, ceilingMs = 0 }) {
+export function joinsOf({ peers, joinOn, needed = Infinity, homeTook = 1, keep = () => {}, graceMs = JOIN_GRACE_MS, enough = JOINED_ENOUGH, seats = null, seatsLater = null, homeSeat = null, takers = null, ceilingMs = 0 }) {
   const joins = peers.map((base) => ({ base, ok: false, why: 'no answer yet', pending: true }));
   keep(joins);
   if (!peers.length) return Promise.resolve(joins);
@@ -537,8 +566,9 @@ export function joinsOf({ peers, joinOn, needed = Infinity, homeTook = 1, keep =
     let answered = 0, took = homeTook, timer = null;   // the home seat took it (0: an unseated home seat refused it, kanban #5956)
     let ceiling = null;
     const end = () => { clearTimeout(timer); clearTimeout(ceiling); joins.roundHolds = roundHolds(); done(joins); };
-    const held = new Set(homeTook && homeSeat ? [homeSeat] : []), keyAt = new Map((seats || []).flatMap((c) => c.of.flatMap((x) => x.bases.map((b) => [b, x.node]))));
+    let keyAt; const held = new Set(homeTook && homeSeat ? [homeSeat] : []), known = () => { keyAt = new Map((seats || []).flatMap((c) => c.of.flatMap((x) => x.bases.map((b) => [b, x.node])))); }; known();
     const roundHolds = () => needed === Infinity && !!seats && seats.length > 0 && seats.every((c) => c.need > 0 && c.of.filter((x) => held.has(x.node)).length >= c.need);
+    if (!seats && seatsLater) seatsLater.then((s) => { if (!s) return; seats = s; known(); for (const j of joins) if (j.ok && keyAt.has(j.base)) held.add(keyAt.get(j.base)); if (roundHolds()) end(); }, () => {});
     peers.forEach((base, i) => joinOn(base).then((j) => {
       joins[i] = j; answered++; if (j.ok) { took++; if (keyAt.has(base)) held.add(keyAt.get(base)); }
       if (answered === peers.length || (takers?.() ?? took) >= needed || roundHolds()) end();
@@ -659,6 +689,7 @@ export class Client {
     });
     // kanban #5956: whether the home seat is one of the seated keys handed (null: none handed, nothing known)
     client.homeKey = toHex(seen.nodePubkey);
+    client.seatedKeys = seatedHex ? [...seatedHex] : null;   // kanban #7630
     client.homeSeated = seatedHex ? seatedHex.has(toHex(seen.nodePubkey)) : null;
     if (typeof signPlayer === 'function') client.signPlayer = signPlayer;   // kanban #4601: a day round's entry carries its round key's consent
     // THE CHAIN THIS CALL PROVED, carried on the client so the page can open its NEXT round from it rather than
@@ -781,7 +812,10 @@ export class Client {
     this.peerJoins = [];
     this.homeKey = null;           // the home seat's key, once Client.at proved it
     this.lockSeats = null;         // kanban #7627: the round's drawn committees at every address known, [[{ node, at }]] (setLockSeats)
+    this.roundSeatsLater = null;   // kanban #7690: the same, where they are still being drawn as the entry goes out
     this.roundSeats = null;        // kanban #5990: a free round's drawn committees (roundSeatsOf), so its entry waits for them alone
+    this.seatedKeys = null;        // kanban #7630: the seated keys Client.at was handed (hex)
+    this.entryOut = false;         // kanban #7630: an entry has gone out from here: from then on only the join moves the home seat (#7028)
     this.homeSeated = null;        // kanban #5956: whether the home seat is one of the seated keys Client.at was handed (null: not known)
     // THE RUN'S INPUTS, FOR THE OTHER COMMITTEE NODES. Measured 2026-09-10 on
     // the Daily: with checkpoints reaching both daemons, B held 0 ticks of
@@ -898,19 +932,38 @@ export class Client {
     // THE NODE'S ANSWER FOR THIS ROUND IS KEPT FOR THE PAGE (2026-10-02, the join's 2-3 s): POST /round took 1.4 s
     // of a paid join after the stake was locked, and the page can ask it at the click, beside the lock. Kept per node
     // and round, the promise itself; a refusal is not kept, so the session then asks afresh and is told why.
-    const key = `${this.base}|${toHex(mine)}`;
-    if (!OPENED_ROUNDS.has(key)) {
-      const asked = (async () => {
-        // A SEAT THAT IS GONE IS NO REFUSAL (kanban #6074): the proxy or tunnel in front of a dead seat answers 5xx for it, or nothing comes back at all
-        let r; try { r = await fetch(`${this.base}/round`, { method: 'POST', body: encodeRoundContract(contract) }); } catch (e) { throw new Error(`the node did not take the round: no answer (${(e && e.message) || e})`); }
-        if (r.status >= 500) { try { await r.body?.cancel(); } catch { /* gone */ } throw new Error(`the node did not take the round: its address answered ${r.status}`); }
-        if (r.status !== 201) throw new Error(`the node refused the round: ${(await reasonUpTo(r)).trim()}`);   // kanban #4017: read to a bound
-        return agrees(mine, await bytesCapped(r, ID_ANSWER_BYTES_MAX), 'round');   // kanban #4027: read to a bound
-      })();
-      OPENED_ROUNDS.set(key, asked);
-      asked.catch(() => OPENED_ROUNDS.delete(key));
+    const { asked, atMs } = roundOpenedAt(this.base, contract, mine);
+    if (this.entryOut || !this.peers.length || typeof this.verify !== 'function') return asked;
+    let timer;
+    const quiet = await Promise.race([asked.then(() => false, () => false), new Promise((res) => { timer = setTimeout(res, Math.max(0, atMs + ROUND_HOME_HEAD_MS - Date.now()), true); })]);
+    clearTimeout(timer);
+    if (!quiet) return asked;
+    // THE NEXT SEAT IN THE SAME TAP (kanban #7630), also with the stake locked: no entry has gone out from here yet, the lock names an entry and no seat, and an entry sent again is
+    // the same bytes. The first word that opens the round decides; the silent seat stays among those everything is handed to. Its refusal in words stands
+    const next = this.#roundAtNextSeat(contract, mine);
+    const first = await Promise.race([asked.then(() => null), next.then((seat) => seat || asked.then(() => null))].map((p) => p.catch(async (e) => {
+      if (/^the node refused the round/.test(String(e && e.message))) throw e;
+      const seat = await next; if (!seat) throw e; return seat;
+    })));
+    if (first && !this.entryOut) {
+      const was = this.base;
+      this.base = first.url; this.homeKey = first.key; this.homeSeated = this.seatedKeys ? true : null;
+      this.deliverTo([was, ...this.peers]);
+      this.#socketFollowsHome();   // not waited for: the run is not set yet, and join() comes first
     }
-    return OPENED_ROUNDS.get(key);
+    return mine;
+  }
+
+  // The first other seat of the round that proved its key (GET /identity) and opened the round, { url, key }, or null. Of the seated keys where Client.at was handed them. A round
+  // whose proofs name the host asked (34+) is posted to each as its proof comes; below it a relayed key shows only once all have answered (seatsOf)
+  #roundAtNextSeat(contract, mine) {
+    const keys = this.seatedKeys || this.nodes, bound = this.boundIdentity, posted = new Set();
+    return new Promise((ok) => {
+      let open = 1; const end = () => { if (!--open) ok(null); };
+      const ask = (url, key) => { if (key === this.homeKey || posted.has(url)) return; posted.add(url); open++; roundOpenedAt(url, contract, mine).asked.then(() => ok({ url, key }), end); };
+      seatsOf(this.peers, { keys, verify: this.verify, fetcher: (...a) => fetch(...a), bound, ms: ROUND_SEAT_PROOF_MS, ask: true, onProven: bound ? ask : null })
+        .then((seats) => { for (const s of seats) if (s.key) for (const u of s.urls) ask(u, s.key); }).catch(() => {}).then(end);
+    });
   }
 
   /**
@@ -926,10 +979,25 @@ export class Client {
     // THE ENTRY THE STAKE LOCK IS NAMED IN, KEPT BEFORE THE ENTRY GOES OUT (kanban #1162): a lock already named in another entry throws here,
     // and this entry is not sent - the seats that took the first refuse the lock under any other
     if (this.stakeLock && typeof this.stakeLock.onNamed === 'function') this.stakeLock.onNamed(mine);
+    this.entryOut = true;   // kanban #7630
     const votes = new EntryVotes((seat, tries) => this.#postTo(seat, entry, tries));
     let socket = null;
+    // A SILENT FIRST SEAT DOES NOT HOLD A FREE ENTRY (kanban #7690, measured in starts of 3.4 and 7.1 s of Orange Pill Run: 1.9 and 3.7 s were this one seat's answer, then all others
+    // took the entry within 0.1 s): after HOME_QUIET_MS the same bytes go to the others too, and it is joined once the round's own drawn seats hold it as its result needs (joinsOf).
+    // Only for a round whose seats the page drew and that stakes nothing (`roundSeats`, no lock); with too few of them the votes below decide, as for any entry: each seat's post is the one
+    // made here, and the time the home seat was waited for counts
+    let waitedMs = 0;
+    if (this.roundSeats && !this.stakeLock && this.homeSeated !== false && Array.isArray(this.peers) && this.peers.length) {
+      const home = votes.ask(this.base), answered = home.then(() => null, () => null);   // `answered`: read below, or not needed any more
+      if (await Promise.race([answered.then(() => false), this.sleep(HOME_QUIET_MS).then(() => true)])) {
+        this.joinedEntry = entry;
+        const began = Date.now(), first = await Promise.race([this.#joinPeers(Infinity, votes, 0), answered, this.sleep(ENTRY_HOME_HEAD_MS - HOME_QUIET_MS).then(() => null)]);
+        if (first && first.roundHolds) { this.playerPubkey = entry.playerPubkey; this.lockClaimed = []; return mine; }
+        waitedMs = HOME_QUIET_MS + Date.now() - began;
+      }
+    }
     try {
-      const seat = await votes.take({ home: this.base, homeTries: this.homeSeated === false ? 1 : undefined, others: this.peers, keys: this.nodes, verify: this.verify, bound: this.boundIdentity, fetcher: (...a) => fetch(...a) });
+      const seat = await votes.take({ waitedMs, home: this.base, homeTries: this.homeSeated === false ? 1 : undefined, others: this.peers, keys: this.nodes, verify: this.verify, bound: this.boundIdentity, fetcher: (...a) => fetch(...a) });
       // A SEAT THAT TOOK IT WHEN THE HOME SEAT DID NOT IS THE HOME SEAT FROM HERE (kanban #7028)
       if (seat !== this.base) {
         const was = this.base;
@@ -1007,7 +1075,7 @@ export class Client {
   // every other seat at once (joinsOf), its post the one EntryVotes has made or makes now; with a full table the takers are counted by seat (kanban #7028),
   // and a seat that keeps saying it is not ready is asked again for longer than ENTRY_ANSWER_MS: the join does not wait for that
   #joinPeers(needed, votes, homeTook = 1) {
-    return joinsOf({ peers: this.peers, joinOn: (base) => this.joinOn(base, votes.ask(base, 1)), needed, homeTook, keep: (joins) => { this.peerJoins = joins; }, seats: this.roundSeats, homeSeat: this.homeKey,
+    return joinsOf({ peers: this.peers, joinOn: (base) => this.joinOn(base, votes.ask(base, 1)), needed, homeTook, keep: (joins) => { this.peerJoins = joins; }, seats: this.roundSeats, seatsLater: this.roundSeatsLater, homeSeat: this.homeKey,
       takers: () => (votes.full ? votes.of(TOOK).length : null), ceilingMs: ENTRY_ANSWER_MS });
   }
 
@@ -1937,6 +2005,7 @@ export class Client {
         this.tries++;
         try {
           await this.connect();
+          this.counted = false;
           this.resuming = true;
           const r = await this.resume(where);
           // AND ASK TO BE SHOWN THE OTHERS AGAIN. Third of the three things a
@@ -2381,21 +2450,30 @@ export class Client {
       // too and it stays the wait it was.
       // AND IT IS THEIR WAIT THAT COUNTS THEN, NOT THE HOME SEAT'S OTHER WORDS (kanban #6676): a peer that waits for the stake has
       // not judged the batch, so the home seat's refusal alone ends no run - the frame is held and asked again, as for any stake wait
-      const carried = (typeof answer !== 'string' || !answer.startsWith(CLOSED))
-          // A HOME SEAT THAT IS GONE IS NOT READ FIRST (kanban #6074, devnet 2026-12-22, round 1dc7670a: the hosting seat was killed, its address took the
-          // connection and never answered; this read waited READ_MS twice before the first batch went to the others, and nothing of the run left for a
-          // minute). It refused nothing, so there is nothing to find in its store. Nor is one that is there waited for (kanban #6815): the read only names a fault, beside the run.
-          // ONE THAT GAVE NO ANSWER AT ALL (the player's own line may be gone, kanban #7611, #7726) is waited for once more: sent at once on a dead line, the batch was lost at every seat and the first mark came after the start door
-          && this.peers.length && (resuming || aside || this.#homeDown() || (unheard(answer) ? await this.#within(this.#homeForged(roundId, entryId), this.batchAnswerMs) : this.#homeForged(roundId, entryId).catch(() => {}), true))
+      // A SOCKET THAT CLOSED ON THE BATCH IS NO REASON TO HOLD IT (kanban #6135, #7690): it went back into the hold until somebody drained again, and by then the
+      // first mark was late. The peers get it at once, the same signed frame: a seat that holds it already answers "0" and stores nothing, and a resume that finds it
+      // in the home seat's store waits for this answer before it counts (#settled), so it is counted once
+      const closed = typeof answer === 'string' && answer.startsWith(CLOSED);
+      // WHY THE HOME SEAT REFUSED IS READ BESIDE THE RUN (kanban #6815): the read only names a fault, and a seat that leaves it open held the batch for as long. A seat that is gone,
+      // resuming or behind refused nothing, so there is nothing to find in its store (kanban #6074, devnet 2026-12-22, round 1dc7670a: this read waited READ_MS twice for a killed seat).
+      // ONE THAT GAVE NO ANSWER AT ALL (the player's own line may be gone, kanban #7611, #7726) is waited for once more: sent at once on a dead line, the batch was lost at every seat and the first mark came after the start door
+      if (this.peers.length && !closed && !resuming && !aside && !this.#homeDown()) {
+        const read = this.#homeForged(roundId, entryId).catch(() => { /* it names a fault, no more */ });
+        if (unheard(answer)) await this.#within(read, this.batchAnswerMs);
+      }
+      const carried = this.peers.length > 0
           && await this.#carriedByPeers(bytes, b.firstTick + ticks.length);
       if (carried === true) {
         this.batchHead = batchId(b);
         this.nextTick = b.firstTick + ticks.length;
         this.inputHeads.push({ through: this.nextTick, id: this.batchHead });
-        this.homeRefusals = (this.homeRefusals || 0) + 1;
+        if (!closed) this.homeRefusals = (this.homeRefusals || 0) + 1;
         const why = typeof answer === 'string' ? answer : 'the node answered the batch with a binary frame, not a tick count';
-        this.homeRefusedWhy = why;
+        if (!closed) this.homeRefusedWhy = why;   // a closed link is no refusal: the reason of one that follows is still read
         this.#wakeMarks();
+        // A FEED THAT RAN WHILE THIS BATCH WAS WITH THE PEERS STOPPED BEFORE IT (`carrying`, kanban #3919): a reconnect's resume, mostly. Without a later batch
+        // nothing fed the home seat again, and it lacked the run's last ticks. A resume that has not counted yet feeds it itself
+        if ((closed || resuming || aside) && (!this.resuming || this.counted)) this.#homeCatchUp().catch(() => { /* the next batch asks again */ });
         return { batch: b, bytes, answer: why, accepted: ticks.length, homeRefused: why };
       }
       // NOBODY REACHED IS NOBODY'S REFUSAL (kanban #6126, seven healthy seats, the player's own line cut for 0.5 s: "error there is no socket" was counted as a
@@ -2566,15 +2644,24 @@ export class Client {
    * honest peer kept 60 of 180 signed ticks, the #2515 effect at the seat's chosen tick). The forgery is that one seat's; the peers
    * are offered only frames this client signed itself, and they decide whether the run goes on. Answers true when it named one.
    */
-  async #homeForged(roundId, entryId) {
-    if (this.homeRefusedWhy) return false;
+  #homeForged(roundId, entryId) {
+    // ONE READ AT A TIME, ENDED AFTER batchAnswerMs AND WITH THE RUN (kanban #6815): hardly anybody waits for it, so every drain of a stake wait started one more
+    // (measured: 158 in 8 s, 157 of them left open by the seat). A second caller gets the read under way
+    if (this.homeRefusedWhy || this.ended) return Promise.resolve(false);
+    if (this.forgedRead) return this.forgedRead.done;
+    const read = this.forgedRead = new AbortController(), timer = setTimeout(() => read.abort(), this.batchAnswerMs);
+    read.done = this.#readForged(roundId, entryId, read.signal).finally(() => { clearTimeout(timer); this.forgedRead = null; });
+    return read.done;
+  }
+
+  async #readForged(roundId, entryId, signal) {
     try {
-      const r = await this.readInputs(`${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, roundId, entryId);
+      const r = await this.readInputs(`${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, roundId, entryId, signal);
       if (!r.ok) return false;
       const t = decodeTranscript(await bytesCapped(r, TRANSCRIPT_MAX_BYTES));   // kanban #4831: bounded
       if (toHex(t.roundId) !== toHex(roundId) || toHex(t.entryId) !== toHex(entryId)) return false;
-      if (t.batches.every((x) => this.signedFrames.has(toHex(batchId(x))))) return false;
-      await this.#ownFrames(t, await this.entryFor(entryId), roundId, entryId, { end: false });
+      if (signal.aborted || t.batches.every((x) => this.signedFrames.has(toHex(batchId(x))))) return false;
+      await this.#ownFrames(t, await this.entryFor(entryId, signal), roundId, entryId, { end: false });
       return false;
     } catch (e) { return e.nodeFault === true; }
   }
@@ -2840,11 +2927,11 @@ export class Client {
    * inputs (GET /transcript) only to a request signed by that entry's session key. The key is the entry's (entryFor, kept per entry); a read
    * that cannot be signed goes unsigned, as before.
    */
-  async inputsReadInit(roundId, entryId) {
+  async inputsReadInit(roundId, entryId, signal = null) {
     try {
       if (!this.sessionKeyOf) this.sessionKeyOf = new Map();
       const k = toHex(entryId);
-      if (!this.sessionKeyOf.has(k)) this.sessionKeyOf.set(k, (await this.entryFor(entryId)).sessionPubkey);
+      if (!this.sessionKeyOf.has(k)) this.sessionKeyOf.set(k, (await this.entryFor(entryId, signal)).sessionPubkey);
       const value = await inputsReadHeader({ roundId, entryId, signer: this.sessionKeyOf.get(k), sign: this.sign });
       return { headers: { [INPUTS_READ_HEADER]: value } };
     } catch { return undefined; }
@@ -2857,17 +2944,17 @@ export class Client {
    * transcript reads failed and its round timed out). A seat that answers (any status) is taken at its word.
    */
   async readInputs(url, roundId, entryId, signal = null) {
-    const init = await this.inputsReadInit(roundId, entryId), stop = signal ? { signal } : undefined;
+    const init = await this.inputsReadInit(roundId, entryId, signal), stop = signal ? { signal } : undefined;
     if (!init) return readWithOneRetry(fetch, url, stop);
     try { return await readWithOneRetry(fetch, url, { ...init, ...stop }); }
     catch (e) { if (signal && signal.aborted) throw e; return readWithOneRetry(fetch, url, stop); }
   }
 
-  async entryFor(id) {
-    const r = await readWithOneRetry(fetch, `${this.base}/entry?id=${toHex(id)}`);
+  async entryFor(id, signal = null) {
+    const r = await readWithOneRetry(fetch, `${this.base}/entry?id=${toHex(id)}`, signal ? { signal } : undefined);
     if (!r.ok) throw new Error(`the node has no entry ${toHex(id)}: ${(await reasonUpTo(r)).trim()}`);   // kanban #4017: read to a bound
 
-    const bytes = await bytesCapped(r, ENTRY_ANSWER_BYTES_MAX).catch((e) => { throw new Error(`the node's answer for entry ${toHex(id)}: ${e.message}`); });   // kanban #4027
+    const bytes = await bytesCapped(r, ENTRY_ANSWER_BYTES_MAX).catch((e) => { throw new Error(`the node's answer for entry ${toHex(id)}: ${e.message}`, { cause: e }); });   // kanban #4027
     let entry;
     try { entry = decodeEntryContract(bytes); }
     catch (e) { throw new Error(`that entry will not decode: ${e.message}`); }
@@ -2885,10 +2972,10 @@ export class Client {
    * What it answers is read, not trusted. (M3 R1 R3: a run's length is its round's, and a client that
    * reconnects before it was told the round still has to know it.)
    */
-  async roundFor(id) {
-    const r = await readWithOneRetry(fetch, `${this.base}/round?id=${toHex(id)}`);
+  async roundFor(id, signal = null) {
+    const r = await readWithOneRetry(fetch, `${this.base}/round?id=${toHex(id)}`, signal ? { signal } : undefined);
     if (!r.ok) throw new Error(`the node has no round ${toHex(id)}: ${(await reasonUpTo(r)).trim()}`);   // kanban #4017: read to a bound
-    const bytes = await bytesCapped(r, ROUND_CONTRACT_BYTES_MAX).catch((e) => { throw new Error(`the node's answer for round ${toHex(id)}: ${e.message}`); });   // kanban #4027
+    const bytes = await bytesCapped(r, ROUND_CONTRACT_BYTES_MAX).catch((e) => { throw new Error(`the node's answer for round ${toHex(id)}: ${e.message}`, { cause: e }); });   // kanban #4027
     let round;
     try { round = decodeRoundContract(bytes); }
     catch (e) { throw new Error(`that round will not decode: ${e.message}`); }
@@ -2924,11 +3011,16 @@ export class Client {
         `this run ended ${this.ending}: ${this.endingReason} - a socket coming `
         + 'back does not resume it');
 
+    // BEFORE THE FIRST BATCH IS OUT NOTHING ELSE CARRIES THE RUN (kanban #6103): `drain` waits for this read, and a home seat that opened the socket and left it unanswered held the first mark of the run past its
+    // time for up to a minute. As long as for a batch, then the read is ended, the socket let go, and the other seats take the run. Not for a page loaded again: its numbers come from here alone
+    // A batch that is only on offer (`carrying`) is not out yet (kanban #7690): counted as one, it took the limit away, the peers waited for the stake, and no seat got a tick for 40 s
+    const out = this.carrying === null ? this.published.length : this.carrying;
+    const limit = !this.reloading && !out && this.peers.length ? AbortSignal.timeout(this.batchAnswerMs) : null;
     const r = await this.readInputs(
-      `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, roundId, entryId);
+      `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, roundId, entryId, limit);
     if (!r.ok) throw new Error(`the node refused the transcript: ${(await reasonUpTo(r)).trim()}`);   // kanban #4017: read to a bound
 
-    const bytes = await bytesCapped(r, TRANSCRIPT_MAX_BYTES).catch((e) => { throw new Error(`the node's transcript: ${e.message}`); });   // kanban #4027
+    const bytes = await bytesCapped(r, TRANSCRIPT_MAX_BYTES).catch((e) => { throw new Error(`the node's transcript: ${e.message}`, { cause: e }); });   // kanban #4027
     let t;
     try { t = decodeTranscript(bytes); }
     catch (e) { throw new Error(`the transcript will not decode: ${e.message}`); }
@@ -2956,10 +3048,10 @@ export class Client {
     // id is the hash of its bytes, so a node that returned somebody else's
     // entry - or an edited one with a friendlier join tick - fails the
     // comparison. Nothing here trusts the answer; it checks it.
-    const entry = await this.entryFor(entryId);
+    const entry = await this.entryFor(entryId, limit);
     // AND IT ENDS WHERE ITS ROUND'S RUN ENDS: the run length off the round, fetched and hashed like the
     // entry (M3 R1 R3) - a reconnect may come before the page was told the round (setRound).
-    const round = await this.roundFor(roundId);
+    const round = await this.roundFor(roundId, limit);
     const belongs = transcriptBelongsToEntry(t, entry, round.blockTicks);
     if (!belongs.ok && t.batches.length)
       throw new Error(`the transcript is not this entry's run: ${belongs.why}`);
@@ -3089,6 +3181,7 @@ export class Client {
     // read as a client that had lost a tick and would end the run for it.
     this.offered = this.nextTick + this.hold.length;
     this.counting = false;
+    this.counted = true;    // the numbers stand: `drain` waits for none of the reads below (kanban #7690)
     // the home seat is fed from here on, not after the reads below (kanban #6126): its marks may be 25 s late at most
     if (this.peers.length) this.#homeCatchUp().catch(() => { /* the next batch asks again */ });
 
@@ -3553,6 +3646,7 @@ export class Client {
     this.ended = true;
     this.ending = 'VOID';
     this.endingReason = reason;
+    if (this.forgedRead) this.forgedRead.abort();
 
     // SAID BEFORE THE SOCKET IS CLOSED, and that ordering is the whole point.
     // The `close` listener returns at its first line once `ended` is set - the
@@ -3604,6 +3698,7 @@ export class Client {
       const unsent = this.hold.length;
       if (!this.ended) {
         this.ended = true;
+        if (this.forgedRead) this.forgedRead.abort();
         this.ending = 'FINISHED';
         this.endingReason = unsent ? `${why}; ${unsent} tick(s) could not be sent` : why;
         this.state = 'ended';
@@ -3863,7 +3958,8 @@ export class Client {
     // batches go on this tab's own nextTick/batchHead to the peers only (#batchFrame answers for the home seat), and the resume does not
     // rewind onto what it read before they went (it re-checks `published` after its last read). Without peers or with nothing published
     // yet (a reload's numbers come from the resume), this client waits for the resume as before.
-    const resumeFree = this.resuming && this.peers.length && this.published.length;
+    // OR WITH A FIRST BATCH THIS TAB HAS SIGNED (`unanswered`, kanban #7690): its place is taken, and what goes out is the same frame again
+    const resumeFree = this.resuming && this.peers.length && (this.published.length || this.unanswered || this.counted);
     if (this.reconnecting && (!homeDown || !this.peers.length) && !resumeFree) return this.reconnecting;
 
     // AND NOTHING GOES OUT WHILE THERE IS NO SOCKET. Without this the words
@@ -4256,6 +4352,7 @@ export class Client {
   close() {
     this.stakeWatchStopped = true;
     this.leftPage = true;              // the page left: the final mark is not re-offered any more
+    if (this.forgedRead) this.forgedRead.abort();
     if (this.sock) this.sock.close();
     if (this.connectingSock) { const s = this.connectingSock; this.connectingSock = null; s.close(); }
     for (const link of this.peerLinks.values()) if (link.sock) link.sock.close();

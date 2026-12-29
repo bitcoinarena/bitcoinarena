@@ -98,8 +98,15 @@ test('wf1489-sm4-page-1: an intent a dead tab left under a REFUSED record is kep
   const deadTx = '77'.repeat(32);
   storage.setItem(iKey, JSON.stringify({ v: 2, state: 'intent', atMs: Date.now() - 300000, preimage: toHex(stake.preimage), body: toHex(stake.body),
     amountMsat: '1000000', refundPk: '00', txid: deadTx, operation: 'op-dead', room: '' }));
-  // PLAY 3 after the reload
+  // PLAY 3 after the reload (kanban #7782): nobody can say where that transaction is - no second stake, and it stays named
   const c = lockClient();
+  await assert.rejects(play(storage, c.LockClient, stake), /still being checked: no second stake/);
+  assert.equal(c.log.length, 0);
+  assert.equal(JSON.parse(storage.getItem(iKey)).txid, deadTx);
+  // the guardians' final refusal of it: PLAY locks anew
+  const submitted = { operation: 'op-dead', txid: deadTx, with_fee: false, outputs: [{ out_idx: 0, role: 'stake', computed_contract_id: 's0', computed_expiration: 1144, amount_msat: 1000000 }] };
+  storage.setItem(iKey, JSON.stringify({ ...JSON.parse(storage.getItem(iKey)), submitted }));
+  c.fed.set(deadTx, 'refused');
   const m3 = await play(storage, c.LockClient, stake);
   await m3.accepted;
   const orphan = [...storage.m].filter(([k]) => k.startsWith('arena.lock.orphan.'));

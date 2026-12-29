@@ -119,8 +119,7 @@ test('#5134 a rejection that arrives only after the reload books the stake back,
   assert.equal(PL.savedLock(S, who).state, 'submitted');
   assert.equal(JSON.parse(S.getItem([...S.m.keys()].find((k) => k.startsWith('arena.lock.saved.')))).submitted.operation, 'op1', 'the record keeps its submission');
   const kept = await PL.reconcileKeptLock(S, { ...who, client: new F.LockClient(), waitMs: 1 });
-  assert.equal(kept.state, 'refused', 'read refused by the 3 reads (#1584)');
-  assert.equal(rowsOf(S, 'returned').length, 0, 'the reads alone book nothing');
+  assert.equal(kept.state, 'refused', 'refused by the guardians\' own word, waited for (#7789)');
   await pause(150);
   const back = rowsOf(S, 'returned'), stake = rowsOf(S, 'stake');
   console.log(`  MEASURED #5134: asked ${F.asked()}x; rows ${JSON.stringify(PL.ledgerRows(S, fed).map((r) => [r.kind, r.msat, r.refusedTx ? r.refusedTx.slice(0, 8) : '']))}`);
@@ -134,12 +133,12 @@ test('#5134 a rejection that arrives only after the reload books the stake back,
   assert.equal(PL.ledgerNetMsat(S, fed), 4000000n, 'the history is whole again');
 });
 
-test('#5134 a slow lock accepted after the reads (the #1584 "refused") gets no row', async () => {
+test('#5134 a slow lock accepted after the first reads is accepted (#7789) and gets no row', async () => {
   const S = fresh();
   const F = federation((i) => (i === 1 ? { how: 'hang' } : { how: 'accept', ms: 60 }));
   await pageLocks(S, F.LockClient);
   const kept = await PL.reconcileKeptLock(S, { ...who, client: new F.LockClient(), waitMs: 1 });
-  assert.equal(kept.state, 'refused');
+  assert.equal(kept.state, 'accepted');
   await pause(150);
   assert.equal(F.asked(), 2, 'the reload asked the lock client');
   assert.equal(rowsOf(S, 'returned').length, 0, 'accepted: the stake is locked, nothing came back');

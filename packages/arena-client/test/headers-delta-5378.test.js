@@ -141,3 +141,21 @@ test('kanban #5378: headersOverHttp takes an empty delta, refuses a height other
   await assert.rejects(headersOverHttp('http://seat/headers', { fetcher: async () => new Response('no', { status: 400 }), from: 7 }),
     (e) => e.status === 400);
 });
+
+// THE BASE IS CHECKED ONCE FOR ALL SEATS (kanban #6993): what the four answers share is linked, held to its work and named once; nothing passes that did not pass before
+const answering = (headers) => Object.assign(async (ask, { from }) => { const out = headers.slice(from || 0); out.fromHeight = from; return out; }, { delta: true });
+test('#6993 four delta answers on one base: the same chain and the same work as four whole reads', async () => {
+  const chain = run(60), proven = chain.slice(0, 40), anchor = blockHashOf(chain[0]), whole = await agreedChain([1, 2, 3, 4].map(() => async () => chain.slice()), { anchor }), delta = await agreedChain([1, 2, 3, 4].map(() => answering(chain)), { anchor, proven });
+  assert.equal(delta.ok, true, delta.why); assert.equal(delta.deltaReads, 4); assert.deepEqual(hashes(delta.headers), hashes(whole.headers)); assert.equal(delta.work, whole.work); assert.equal(delta.agreed, whole.agreed);
+});
+test('#6993 a base that is no chain is refused by the same words as before, for every answer built on it', async () => {
+  const chain = run(60), broken = chain.slice(0, 40); [broken[10], broken[11]] = [broken[11], broken[10]];
+  const got = await agreedChain([1, 2, 3].map(() => answering(chain)), { anchor: blockHashOf(chain[0]), proven: broken }); assert.equal(got.ok, false); assert.equal((got.refused.match(/this header does not follow the one before it/g) || []).length, 3, got.refused);
+});
+test('#6993 the new headers are held to every check of a whole read: a gap, a header nobody mined, and an anchor the base does not hold', async () => {
+  const chain = run(60), proven = chain.slice(0, 40), anchor = blockHashOf(chain[0]), gap = chain.filter((_, i) => i !== 50), good = answering(chain);
+  const poor = chain.slice(), last = poor[59].slice(); last.set([1, 0, 0, 3], 72); poor[59] = last;   // a target of 1: no hash is under it
+  const a = await agreedChain([good, good, answering(gap)], { anchor, proven }); assert.equal(a.ok, true, a.why); assert.match(a.refused.join(), /provider 2: this header does not follow the one before it/);
+  const b = await agreedChain([good, good, answering(poor)], { anchor, proven }); assert.equal(b.ok, true, b.why); assert.match(b.refused.join(), /provider 2: this header was not mined/);
+  const c = await agreedChain([good, good], { anchor: new Uint8Array(32).fill(7), proven }); assert.equal(c.ok, false); assert.match(c.refused, /this chain does not contain 0707/);
+});

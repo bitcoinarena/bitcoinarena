@@ -8,7 +8,7 @@
 // Proposals, Health, the Referral Program and its demo (this site), the docs (docs.bitcoinarena.io, bitcoinarena.io/docs) and the
 // explorer (explorer.bitcoinarena.io), each page with one line right after <body>:
 //
-//     <script src="https://testnet.bitcoinarena.io/site-chrome.js"></script>          (on this site: src="/site-chrome.js")
+//     <script src="https://testnet.bitcoinarena.io/site-chrome.js"></script>          (on this site: src=/site-chrome.js)
 //
 // The pages on other domains load it from this site, not a copy: the menu, the look and the build line stay one, and a page of this site
 // that changes them changes them everywhere at its next deploy. The header is the games screen's bar (index.html, #arena-wallet-bar): the

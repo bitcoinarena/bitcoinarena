@@ -36,7 +36,9 @@ test('#3998 verify.html is in the page, at its own path, and builds under the st
 });
 
 test('#3998 verify.html loads nothing from anywhere and says what it is', () => {
-  assert.doesNotMatch(html, /<(script|img|iframe|link|object|embed|audio|video|source)\b[^>]*\s(src|href|data)\s*=/i, 'no file loaded');
+  // kanban #7855: the QR library's own createImgTag, never called here, holds '<img' and ' src=' as two strings: that one place is taken out, once
+  const noQr = html.replace(/"<img",(\w+)\+=' src="'/, '');
+  assert.doesNotMatch(noQr, /<(script|img|iframe|link|object|embed|audio|video|source)\b[^>]*\s(src|href|data)\s*=/i, 'no file loaded');
   const style = (/<style>([\s\S]*?)<\/style>/.exec(html) || [])[1];
   assert.ok(style); assert.doesNotMatch(style, /@import|url\(/i, 'no style loaded');
   assert.doesNotMatch(outside, /\son[a-z]+\s*=/i, 'no handler attribute');

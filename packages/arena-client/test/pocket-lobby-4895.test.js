@@ -10,7 +10,9 @@ import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { walletFrameServer, walletFrameClient, WALLET_FRAME_PROTO, WALLET_FRAME_KEY, WALLET_LOGIN_KEY, sealWallet, openSealedWallet } from '../src/wallet-frame.js';
 import { handoverWallet, installPocket } from '../src/verify-pocket.js';
-import { pocketMode, pocketLobby, pocketStands, sessionKeyOf, keepPocketSeed, POCKET_SEED_FROM } from '../src/pocket-lobby.js';
+import { pocketMode, pocketLobby, pocketStands, sessionKeyOf, keepPocketSeed, POCKET_SEED_FROM, pocketOrderTooHigh, pocketEntries } from '../src/pocket-lobby.js';
+import { pocketCapMsat } from '../../arena-protocol/src/pocket.js';
+import { locksForRound, oneRoundNeedMsat } from '../src/page-lock.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
@@ -192,4 +194,91 @@ test('#4895 the lobby is wired: the frame mounted in pocket mode, each paid entr
   assert.match(src, /ARENA_POCKET\.fund\(/);
   assert.match(src, /ARENA_POCKET_SWEEP\(/);
   assert.match(src, /ARENA_POCKET_BALANCE/);
+});
+
+test('#7307 an order above the pocket amount of the round is named with the highest stake; that stake goes through, one sat more does not', async () => {
+  const cap = pocketCapMsat(contract), needOf = async (s) => s + 6000n + s / 100n;   // the stake, a fixed fee and one that grows with it
+  let n = 0n; while ((n + 1n) * 1000n + 6000n + (n + 1n) * 10n <= cap) n++;
+  assert.ok(n > 0n && n * 1000n < cap, 'the fees take part of the amount');
+  const words = `The highest stake for one order in this round is ${n} sat. Nothing was paid.`;
+  assert.equal(await pocketOrderTooHigh(contract, n * 1000n, needOf), null);
+  assert.equal(await pocketOrderTooHigh(contract, (n + 1n) * 1000n, needOf), words);
+  assert.equal(await pocketOrderTooHigh(contract, cap * 50n, needOf), words);
+  // a round of a fixed stake (no order's own amount) and a free round: nothing is said
+  assert.equal(await pocketOrderTooHigh(contract, undefined, () => cap * 2n), null);
+  assert.equal(await pocketOrderTooHigh({ ...contract, stakeMsat: 0n }, 500_000n, needOf), null);
+  assert.equal(await pocketOrderTooHigh({ ...contract, protocolVersion: 41 }, cap * 50n, needOf), null);   // a round the wallet frame pays nothing of
+});
+
+// THE PAGE'S OWN LINES (kanban #7307): the funding from the wallet's open to the pocket, then the last guard before the lock
+const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+const cutPage = (from, to) => { const a = PAGE.indexOf(from), b = PAGE.indexOf(to, a); assert.ok(a > 0 && b > a, `the page's lines ${from}`); return PAGE.slice(a, b); };
+const AsyncFn = Object.getPrototypeOf(async () => {}).constructor;
+const FUNDING = cutPage('          ARENACLIENT.playerWallet(wallet).catch(() => {});', '          if (named.hostersAsked) askHosters(named);');
+const GUARD = cutPage('            if (window.ARENA_POCKET_ENTRIES) {', '            const h2hHere = !!press.hiding;');
+const LockClient = { lockAllowanceMsat: (f) => String(BigInt(f) / 10n + 1000n) };
+const feeRule = async () => JSON.stringify({ fee_ppm: 3000, fee_base_msat: 0 });
+const needFor = async (s) => oneRoundNeedMsat(await locksForRound({ ...contract, orderStakeMsat: s }, { feeRule }, 0n, null), LockClient);
+async function highest() { let n = pocketCapMsat(contract) / 1000n; while (await needFor(n * 1000n) > pocketCapMsat(contract)) n--; return n; }
+
+async function order({ stake, have = 0n, pocket = true }) {
+  const funded = [], entries = [], round = { ...contract, federationId: new Uint8Array(32).fill(7), ...(stake === undefined ? {} : { orderStakeMsat: stake }) };
+  const w = { balanceMsat: async () => String(have), feeRule };
+  const window = pocket ? { ARENA_POCKET: { fund: async (o) => { funded.push(o); return { ok: true, round: ridHex, amountMsat: o.needMsat }; } },
+    ARENA_POCKET_ENTRIES: { refusal: async (...a) => { entries.push(a); return null; } } } : {};
+  const ARENACLIENT = { playerWallet: async () => w, locksForRound, oneRoundNeedMsat, pocketOrderTooHigh, toHex, encodeRoundContract, takeSeatedList: async () => {}, framedRoundOf: () => null,
+    checkedCensusFor: () => null, ledgerFederations: () => [], joinFundingPlan: () => ({ coveredBy: 'deposit', mergeFirst: [] }) };
+  const named = { round, roundIdHex: ridHex, nodes: NODES, federation: 'invite' }, quiet = { log() {}, warn() {} };
+  const scope = { window, ARENACLIENT, named, wallet: {}, wasm: { LockClient }, seed: new Uint8Array(32), vault: () => null, donation: { donationMsat: 0n }, donationTarget: null, player: { order: 0 }, press: {},
+    thisJoin: null, stageEl: null, onStep() {}, txStep() {}, entryBuilt: null, noHomeFor: () => null, clockWrong: () => null, hosterWord: async () => {}, prepRound: () => ({ signer: { signerNodes: [] } }),
+    location: { search: '', hostname: 'localhost' }, sessionStorage: null, console: quiet, performance, pocketFull: null };
+  const run = new AsyncFn(...Object.keys(scope), `${FUNDING}\n${GUARD}\nreturn 'lock';`);
+  try { return { end: await run(...Object.values(scope)), why: null, funded, entries }; } catch (e) { return { end: 'refused', why: e.message, said: e.said, funded, entries }; }
+}
+
+test('#7307 the page: an order above the pocket amount is refused before the pocket is asked and before the lock, with leftovers and without', async () => {
+  const n = await highest(), words = `The highest stake for one order in this round is ${n} sat. Nothing was paid.`;
+  for (const have of [50_000n, 0n, 10_000_000n]) {   // leftovers that make the difference fit, nothing left, the tab wallet holding it all
+    const r = await order({ stake: (n + 1n) * 1000n, have });
+    assert.deepEqual([r.end, r.why, r.said, r.funded.length, r.entries.length], ['refused', words, true, 0, 0], `have ${have}`);
+  }
+});
+test('#7307 the page: an order within the amount, a fixed stake and a page without a pocket go on as before', async () => {
+  const n = await highest();
+  for (const have of [0n, 50_000n]) {
+    const r = await order({ stake: n * 1000n, have });
+    assert.deepEqual([r.end, r.funded.length, r.funded[0].needMsat], ['lock', 1, (await needFor(n * 1000n)) - have], `have ${have}`);
+  }
+  const held = await order({ stake: n * 1000n, have: 10_000_000n });
+  assert.deepEqual([held.end, held.funded.length], ['lock', 0]);
+  const fixed = await order({ stake: undefined, have: 50_000n });
+  assert.deepEqual([fixed.end, fixed.funded[0].needMsat, fixed.funded[0].full ?? null, fixed.entries[0][2] ?? null], ['lock', (await needFor(undefined)) - 50_000n, null, null]);
+  const none = await order({ stake: (n + 1000n) * 1000n, pocket: false });
+  assert.deepEqual([none.end, none.why], ['lock', null]);
+});
+test('#7307 the page: the refusal is shown in its own words, any other failed lock as before', async () => {
+  const code = cutPage('            const noHome = noHomeFor(named) || clockWrong(named);', "            console.error('[arena] join refused: ' + window.ARENA_JOIN_REFUSED);");
+  const shown = async (e) => { const window = {}; await new AsyncFn('window', 'e', 'named', 'unreached', 'noHomeFor', 'clockWrong', code)(window, e, {}, [], () => null, () => null); return window.ARENA_JOIN_REFUSED; };
+  assert.equal(await shown(Object.assign(new Error('The highest stake for one order in this round is 5 sat. Nothing was paid.'), { said: true })), 'The highest stake for one order in this round is 5 sat. Nothing was paid.');
+  assert.match(await shown(new Error('no')), /it was not made: no\. Tap PLAY again\.$/);
+});
+
+
+test('#7307 the lobby\'s fund and the guard before the lock hold the same line for a caller that asked nothing before', async () => {
+  const n = await highest(), words = `The highest stake for one order in this round is ${n} sat. Nothing was paid.`;
+  const full = (sat) => ({ contract, stakeMsat: sat * 1000n, needOf: needFor });
+  const { client, main } = framed(), pocket = wallet(0n);
+  const lobby = pocketLobby({ client, sessionSeedHex: SESSION_SEED, curve, verify, now: () => NOW });
+  const receive = (e) => pocket.receiveEcash(e);
+  // the difference (the leftovers cover the rest) would fit the pocket; the order does not
+  assert.deepEqual(await lobby.fund({ contractHex: hexContract, needMsat: 20_000n, receive, full: full(n + 1n) }), { ok: false, why: words });
+  assert.deepEqual([main.msat, pocket.received.length], [3_000_000n, 0]);
+  const f = await lobby.fund({ contractHex: hexContract, needMsat: 20_000n, receive, full: full(n) });
+  assert.equal(f.ok, true, f.why); assert.equal(pocket.received.length, 1);
+  // no pocket was funded for this entry (the tab's wallet held it all), so no record of one
+  const entries = pocketEntries({ pocket: () => ({ entrySig: async () => { throw new Error('not asked'); } }), framed: () => ({}), session: { getItem: () => null, setItem() {} } });
+  assert.equal(await entries.refusal(ridHex, 0, full(n + 1n)), words);
+  assert.equal(await entries.refusal(ridHex, 0, full(n)), null);
+  assert.equal(await entries.refusal(ridHex, 0, null), null);
+  assert.equal(await entries.refusal(ridHex, 0), null);
 });

@@ -21,15 +21,78 @@ export const POCKET_FLAG_KEY = 'arena.pocket';
  * THE WALLET PART OF THE HAND-OVER (kanban #4895 part 4, review #4916 F1b): with the pocket flag on the node's page gets NO seed and NO wallet
  * connection - only the mark that it runs on a pocket (its own session seed, the wallet frame of this origin holding the rest); off, as before.
  */
-export function handoverWallet({ on, seedHex, nwc = null }) {
-  if (on) return { pocket: 1 };
+export function handoverWallet({ on, seedHex, nwc = null, free = null }) {
+  if (on) return { pocket: 1, ...(POCKET_FREE.includes(free) ? { free } : {}) };
   return { seed: String(seedHex), ...(nwc ? { nwc } : {}) };
+}
+
+/**
+ * NO GAME FOR SATS, AND NO SEED EITHER (kanban #6586, #6144; the owner 2026-12-25: the seed is never handed to a node again). With the pocket on, a node whose rounds no pocket can pay was
+ * handed the seed, so a node got the whole wallet by the list it showed. Now the hand-over stays the pocket's, with one word: `norounds` - no node has such a round now; `paused` - games for
+ * sats are switched off. The wallet stays at the login page's origin, collects and pays out as ever; only a stake is refused, in the lobby's words (pocket-lobby.js POCKET_FREE_WORDS).
+ */
+export const POCKET_FREE = Object.freeze(['norounds', 'paused']);
+/** So many other nodes are asked for rounds a pocket can pay before the player is told that there are none. */
+export const POCKET_OTHER_NODES = 3;
+/**
+ * ANOTHER NODE WHOSE ROUNDS A POCKET CAN PAY: `nodes` the verified ones [{ node, endpoint }] besides the one chosen; `check(n)` the check a click runs -> { ok, base, ... }; `fits(base)`
+ * pocketForNode's answer. POCKET_OTHER_NODES are asked at once, the first in the list's order that passes both is taken. -> { n, c, pf } or null
+ */
+export async function pocketNodeElsewhere({ nodes, check, fits }) {
+  const got = await Promise.all(nodes.slice(0, POCKET_OTHER_NODES).map(async (n) => { try { const c = await check(n); if (!c || !c.ok) return null; const pf = await fits(c.base); return pf && pf.on ? { n, c, pf } : null; } catch { return null; } }));
+  return got.find(Boolean) || null;
+}
+
+/**
+ * THE SWITCH (kanban #5414), one word for each network; a network without one has no pocket, whatever is asked - mainnet has none (kanban #7234, #5240). `asked`: only by ?pocket=1, for that
+ * visit alone. `new-chrome`: for wallets made from then on in Chrome, which have no older copy at a node, and for those that run on one already. `on`: for every sign-in. `paused`: the way back - the wallet stays where it is, there are free games only; never the seed to a node.
+ */
+export const POCKET_SWITCH = Object.freeze({ testnet4: 'asked' });
+export const POCKET_WORDS = Object.freeze(['asked', 'new-chrome', 'on', 'paused', 'all-paused']);
+/** The words under which a wallet that runs on a pocket has only free games. */
+// NOT TO BE USED YET (kanban #5414): under 'paused' a wallet this browser has no note of is asked for at one relay, and that relay's "nothing there" hands its seed to the node's page, in Chrome too
+export const POCKET_PAUSED = Object.freeze(['paused', 'all-paused']);
+/** Where the login page notes that a wallet runs on a pocket: from then on it does in this browser, whatever the switch says to others - it never goes back to a second copy at a node. */
+export const POCKET_RUNS_KEY = 'arena.login.pocket.';
+/** Chrome and the browsers built on it, by what they say of themselves; not on an iPhone or iPad, where every browser is Safari's engine. */
+export const isChromium = (nav = globalThis.navigator) => !!(nav && nav.userAgentData && Array.isArray(nav.userAgentData.brands) && nav.userAgentData.brands.some((b) => b && b.brand === 'Chromium'));
+/**
+ * Does THIS wallet run on a pocket? `made` it was made on this page just now, `runs` it was on one here before, `asked` ?pocket=1 on this visit, `relay` what the relay says of it (wallet-point.js
+ * pocketWord). `on` and `all-paused`: every wallet does. `new-chrome` and `paused`, its way back: those that run on one and the ones made in Chrome from now on. The others still hand their
+ * seed over until the word is `on`: only a wallet the relay SAYS has never been on a pocket ('none'), or one made just now in another browser. `relay` null: it did not answer, and that moves
+ * nothing - neither to a pocket nor to a node; walletSays below decides. Not asked at all: a pocket. `all-paused` is for after `on` only: before it, it would move every wallet.
+ */
+export function pocketForWallet({ word = POCKET_SWITCH.testnet4, asked = false, made = false, runs = false, chromium = false, relay = undefined }) {
+  if (asked || word === 'on' || word === 'all-paused') return true;
+  if (word !== 'new-chrome' && word !== 'paused') return false;
+  return runs || (made ? chromium : relay === 'runs' || relay === undefined);
+}
+/** What this browser notes of a wallet under POCKET_RUNS_KEY: '1' it runs on a pocket; 'new' it was made for one, and the relay does not know yet; 'old' the relay said once that it runs on none. */
+export const runsOf = (note) => note === '1' || note === 'new';
+/**
+ * MAY THIS WALLET GO TO A NODE NOW, AND HOW (kanban #5414)? `note` this browser's (above), `says(ms)` and `tell(ms)` the relay (wallet-point.js pocketWord). A wallet not known here is asked for
+ * at the relay; one it called old before stays that when it is silent for once. A wallet made for a pocket goes only when the relay keeps that word: else his next browser would hand its seed
+ * over. -> { on, note: what to note, or null } or { stop: the player's words }: then no seed goes, no pocket is made and nothing is noted but `new`
+ */
+export async function walletSays({ word = POCKET_SWITCH.testnet4, asked = false, made = false, note = null, chromium = false, says, tell }) {
+  const who = { word, asked, made, runs: runsOf(note), chromium }, staged = !asked && (word === 'new-chrome' || word === 'paused');
+  
+  // NOT ON THE WORD OF ONE RELAY (kanban #5414): "nothing there" may be a relay that lost its data or keeps it back. A browser that can run a pocket takes one for a wallet it does not know,
+  // which loses nothing, and asks nobody; any other hands the seed over only when the relay really answered
+  const unknown = staged && word === 'new-chrome' && chromium && note !== 'old';
+  let relay; if (staged && !unknown && !who.made && !who.runs) { relay = await says(note === 'old' ? 3000 : undefined).catch(() => null); if (relay === null && note === 'old') relay = 'none'; if (relay === null) return { stop: 'Your wallet cannot be checked right now. Your sats are safe. Try again in a moment.' }; }
+  const on = pocketForWallet({ ...who, relay });
+  if (!on) return { on, note: relay === 'none' ? 'old' : null };
+  const isNew = staged && (made || note === 'new');
+  const told = tell().catch(() => false);   // at every hand-over: it writes only where the word is not there
+  if (isNew && !(await told)) return { stop: 'We could not set up your wallet just now. Try again in a moment.', note: 'new' };
+  return { on, note: word === 'asked' ? null : '1' };
 }
 
 /** How far ahead, and how many of the chosen node's rounds, the login page reads to decide the pocket (kanban #5412). */
 export const POCKET_LOOK_AHEAD_MS = 36 * 3600 * 1000;
 export const POCKET_ROUNDS_READ = 8;
-/** At most this many listed rounds decide the pocket; a node that lists more keeps the seed hand-over (kanban #6065). */
+/** At most this many of a node's listed rounds are read for one a pocket can pay. */
 export const POCKET_ROUNDS_MOST = 64;
 /** A paid game counts as playable from a pocket when a round of the pocket rule starts this soon (Up or Down: every 15 minutes). */
 export const POCKET_SOON_MS = 60 * 60 * 1000;
@@ -40,40 +103,32 @@ export const POCKET_CLOCK_MS = 2 * 60 * 1000;
  * THE POCKET ONLY WHERE ITS ROUNDS ARE (kanban #5412, decision (a1) 2026-12-18): the seats sign a pocket ticket only on rounds of protocol 42
  * or later, and a day's rounds keep the protocol of their grid - so during a roll, and on the day after it, a node offers 41 rounds only. With
  * the pocket on, such a node's tab holds no seed and no money of its own, and no paid entry could be made there. So the flag alone does not
- * decide: the pocket goes to the node only when each of its paid games has a round of the pocket rule soon (#5414; within POCKET_LOOK_AHEAD_MS, read POCKET_ROUNDS_READ at a time, #6065);
- * else the seed is handed over as before the pocket. A round counts only by its contract read from the node, whose bytes
+ * decide: the node must have a paid round of the pocket rule soon (within POCKET_LOOK_AHEAD_MS, read POCKET_ROUNDS_READ at a time);
+ * else another node is asked, and no seed is handed over (POCKET_FREE). A round counts only by its contract read from the node, whose bytes
  * must hash to the id it is listed under. `readJson(url)`, `readBytes(url)` the page's bounded readers. -> { on, why, round?, protocol? }
  */
 export async function pocketForNode({ base, readJson, readBytes, decode = decodeRoundContract, idOf = roundIdOf, most = POCKET_ROUNDS_READ, nowMs = Date.now() }) {
   let listed = null; try { listed = await readJson(`${base}/rounds?next=1&ahead=${POCKET_LOOK_AHEAD_MS}`); } catch { listed = null; }
   const rows = ((listed && Array.isArray(listed.rounds)) ? listed.rounds : []).filter((r) => r && /^[0-9a-f]{64}$/.test(String(r.id)));
   if (!rows.length) return { on: false, why: 'the node lists no round' };
-  if (rows.length > POCKET_ROUNDS_MOST) return { on: false, why: `the node lists ${rows.length} rounds, more than are read` };
-  // asked twice: one read of some thirty that does not come would hand the seed over (critic 12-22)
+  // asked twice: one read that does not come is no word about the node
   const readOne = async (r) => {
     let b = null; for (let i = 0; i < 2 && !b; i++) { try { b = await readBytes(`${base}/round?id=${r.id}`); } catch { b = null; } }
     let c = null; try { c = b ? decode(b) : null; } catch { c = null; }
     return c && toHex(idOf(c)) === r.id ? { id: r.id, protocol: Number(c.protocolVersion), pays: BigInt(c.stakeMsat || 0) > 0n, name: String((r.game && r.game.name) || toHex(c.gameId)), startMs: Number(c.startTimeMs), closeMs: Number(c.entryCloseMs) } : null;
   };
-  // kanban #6065: EVERY LISTED ROUND, not the first `most`: `most` at a time. One that does not read keeps the seed, and nothing more is read
+  // ONE GAME FOR SATS IS ENOUGH (kanban #6586, critic 2026-12-25). While the way out was the seed, every paid game had to have a round (#6065, #5414), as one without could not have been
+  // paid; with no seed for anybody that refused every node because of a single game with its next round in five hours. A round fits that takes a stake by the pocket rule, can still be entered
+  // and starts within POCKET_SOON_MS - by its entry close, not its start: a node lists a round as its next one until the entry closes, 45 to 80 s after the start (measured 2026-12-22); and
+  // POCKET_CLOCK_MS more, for a device clock that is fast. A game without one is refused by the lobby alone, which looks again all the time (pocketOffers). Read until one fits
   const read = [];
-  for (let i = 0; i < rows.length; i += most) {
-    read.push(...await Promise.all(rows.slice(i, i + most).map(readOne)));
-    if (!read.every(Boolean)) break;
+  for (let i = 0; i < Math.min(rows.length, POCKET_ROUNDS_MOST); i += most) {
+    read.push(...await Promise.all(rows.slice(i, Math.min(i + most, POCKET_ROUNDS_MOST)).map(readOne)));
+    const fit = read.find((x) => x && runsPocketRule(x.protocol) && x.pays && x.closeMs > nowMs - POCKET_CLOCK_MS && x.startMs <= nowMs + POCKET_SOON_MS);
+    if (fit) return { on: true, why: null, round: fit.id, protocol: fit.protocol };
   }
-  const seen = read.filter(Boolean), pocket = seen.filter((x) => runsPocketRule(x.protocol));
-  if (!seen.length) return { on: false, why: 'no round of the node read' };
-  if (seen.length < read.length) return { on: false, why: `the node's rounds run protocol ${protocolsOf(seen)}, and one did not read` };
-  // EVERY PAID GAME CAN BE PLAYED FROM A POCKET, NOW (kanban #5414, the owner 2026-12-22 "Heute nacht muss pocket aktiviert werden"; before: every listed round had to run
-  // the pocket rule, #6026, so one day grid posted at 41 kept the pocket off for its whole day although a grid at 42 stood beside it): each game with paid rounds has a paid
-  // one of the pocket rule that can still be entered and starts within POCKET_SOON_MS - by its entry close, not its start: a node lists a round as its next one until the entry closes, 45 to 80 s
-  // after the start, and a sign-in in that time handed the seed over (measured 2026-12-22 22:21:40Z: the round of 22:21:00 listed alone); and POCKET_CLOCK_MS more, for a device clock that is fast. The lobby then offers paid rounds of that rule only (pocketOffers). A free round is entered with the tab's own
-  // key and needs no pocket: it does not decide
-  if (!pocket.length) return { on: false, why: `the node's rounds run protocol ${protocolsOf(seen)}` };
-  const soon = new Set(pocket.filter((x) => x.pays && x.closeMs > nowMs - POCKET_CLOCK_MS && x.startMs <= nowMs + POCKET_SOON_MS).map((x) => x.name));
-  const without = [...new Set(seen.filter((x) => x.pays && !soon.has(x.name)).map((x) => x.name))];
-  if (without.length) return { on: false, why: `the node's rounds run protocol ${protocolsOf(seen)}: no paid round for a pocket soon in ${without.length} game(s)` };
-  return { on: true, why: null, round: pocket[0].id, protocol: pocket[0].protocol };
+  const seen = read.filter(Boolean); if (!seen.length) return { on: false, why: 'no round of the node read' };
+  return { on: false, why: `the node's rounds run protocol ${protocolsOf(seen)}: no paid round for a pocket soon${seen.length < read.length ? ', and one did not read' : ''}` };
 }
 const protocolsOf = (rows) => [...new Set(rows.map((x) => x.protocol))].join(', ');
 
@@ -82,14 +137,43 @@ const protocolsOf = (rows) => [...new Set(rows.map((x) => x.protocol))].join(', 
  * the fast games; kanban #7592). On by default (2026-12-17, kanban #5152) it went on by itself as soon as every paid game had a round of protocol 42, and in WebKit no game
  * opened by a tap on its tile: the wallet frame wants a tap of its own there. Nothing is kept in the browser (kanban #6937). Mainnet: off, whatever is asked (unchanged).
  */
-export function pocketFlag({ search, store, testnet }) {
-  if (!testnet) return false;
+export function pocketFlag({ search, store, testnet, word = POCKET_SWITCH.testnet4 }) {
+  if (!testnet || !POCKET_WORDS.includes(word)) return false;
   const q = new URLSearchParams(search || '').get('pocket');
   try { if (store.get(POCKET_FLAG_KEY)) store.set(POCKET_FLAG_KEY, ''); } catch { /* no storage: nothing kept */ }
-  return q === '1';
+  return word !== 'asked' || q === '1';
 }
 /** An address's search without the pocket word: what the page goes on with, so the way back and the log out do not carry it into another visit. */
 export function withoutPocket(search) { const q = new URLSearchParams(search || ''); q.delete('pocket'); const s = q.toString(); return s ? `?${s}` : ''; }
+
+/** Where the login page keeps, for each wallet (its print), the federation it was first handed to a wallet frame with. */
+export const MAIN_FEDERATION_KEY = 'arena.login.federation.', FEDERATION_GONE_MS = 7 * 86_400_000;
+/** ... and the one it was last handed over with, a pocket or not: named again when no reading names one (kanban #7094). */
+export const LAST_FEDERATION_KEY = 'arena.login.federation.last.';
+/** The same over the login page's `store`: what is kept for the wallet `print` is read, and written again. */
+export function keptFederation({ store, print, pick, open, idOf, takes, nowMs = Date.now() }) {
+  const key = MAIN_FEDERATION_KEY + print, since = Number(store.get(`${key}.missed`)) || 0, r = mainFederation({ kept: store.get(key) || null, pick, open, idOf, takes, missedMs: since ? nowMs - since : 0 });
+  // a wallet this browser has never handed over: which of several federations its sats are in is not known here
+  if (!store.get(key) && open.filter((f) => f && f.status === 'OPEN' && (takes || (() => true))(String(f.federation).toLowerCase())).length > 1) r.elsewhere = true;
+  if (r.keep) store.set(key, r.keep);
+  if (r.missed) { if (!since) store.set(`${key}.missed`, String(nowMs)); } else if (since) store.set(`${key}.missed`, '');
+  return r;
+}
+/**
+ * THE FEDERATION A WALLET IS HANDED OVER WITH (kanban #7202). `pick` the one new money goes to now: another one from day to day, while the sats of a wallet lie in ONE. So the wallet keeps the
+ * one it began with (`kept`) while that takes deposits; once it takes none the pick is named, with the kept one beside it as `before`: the frame goes on there until it is empty.
+ * `open` the federations read just now { federation id hex, invite, status }, on the reviewed list; `missedMs` for how long none of them has named the kept one. -> { federation, before, keep,
+ * missed? }, invites
+ */
+export function mainFederation({ kept = null, pick = null, open = [], idOf, takes = () => true, missedMs = 0 }) {
+  const id = (i) => { try { return i ? toHex(idOf(i)) : null; } catch { return null; } }, was = id(kept);
+  if (!was || was === id(pick)) return { federation: pick, before: null, keep: pick || kept };
+  const now = open.find((f) => f && f.invite && String(f.federation).toLowerCase() === was);
+  if (!pick) return { federation: kept, before: null, keep: kept };   // nothing read just now: where it was
+  // not named this once is no word that it is gone: the frame is told where he was, and this page goes on remembering it for a week
+  if (!now) return missedMs > FEDERATION_GONE_MS ? { federation: pick, before: null, keep: pick } : { federation: pick, before: kept, keep: kept, missed: true };
+  return now.status === 'OPEN' && takes(was) ? { federation: now.invite, before: null, keep: now.invite } : { federation: pick, before: now.invite, keep: now.invite };
+}
 
 /** The login page's own address without its fragment and pair/logout words: what the node page opens as the pairing popup. */
 export function loginAddress(loc) {
@@ -141,7 +225,7 @@ export function installPocket({ win = globalThis.window, pairing, on }) {
     const { made = null, ...keep } = more;   // the mark of a new wallet is for this one sealing (kanban #6019)
     extra = { ...extra, ...keep }; const p = { ...p0, ...extra };
     try { sealed = await sealWallet(walletKeyCookie(win.document, { secure: win.location.protocol === 'https:' || win.location.hostname === 'localhost' || win.location.hostname.endsWith('.localhost') }),
-      { seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [], federation: p.federation || null, made }); } catch (e) { sealed = null; return { ok: false, why: `the wallet could not be sealed for the node: ${(e && e.message) || e}` }; }
+      { seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [], federation: p.federation || null, before: p.before || null, elsewhere: !!p.elsewhere, made }); } catch (e) { sealed = null; return { ok: false, why: `the wallet could not be sealed for the node: ${(e && e.message) || e}` }; }
     return sealed ? { ok: true, why: null } : { ok: false, why: 'the wallet could not be sealed for the node' };
   };
   const handover = () => ({ wallet: new URL('wallet.html', win.location.href).href, login: loginAddress(win.location), ...(sealed ? { walletSealed: sealed } : {}) });

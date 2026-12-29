@@ -72,3 +72,45 @@ test('ahead: one seat after the other, four of seven, a silent or levelless one 
   assert.equal((await D.dayBoardsAhead(of((i) => (i === 1 ? null : i === 2 ? ok(2, { level: null }) : i === 4 ? ok(3) : ok(i))))).boards.length, 4); assert.equal(asked.length, 7);
   assert.equal(await D.dayBoardsAhead(of((i) => (i < 5 ? null : ok(i)))), null);
 });
+
+test('#7690 a silent first seat does not hold a free entry: the round\'s other seats take it, the same bytes, each asked once; a staked one waits as before', { timeout: 60000 }, async () => {
+  const { Client } = await import('../src/client.js'), { entryId, encodeEntryContract } = await import('../../arena-protocol/src/contracts.js');
+  const b32 = (n) => new Uint8Array(32).fill(n), out = () => ({ txid: b32(0), outIdx: 0n });
+  const ENTRY = { roundId: b32(0x41), playerPubkey: b32(0x42), sessionPubkey: b32(0x43), stakeCommitment: b32(0), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: 0, worldSecret: b32(0), vssSharesRef: b32(0),
+    stakePoint: new Uint8Array(33).fill(2), feePreimage: b32(0), stakeLockOutpoint: out(), feeLockOutpoint: out(), claimKeyAttestationRef: b32(0) };
+  const id = entryId(ENTRY), bytes = toHex(encodeEntryContract(ENTRY)), real = globalThis.fetch;
+  const go = async ({ lock = false, seats = true, homeMs = 5000, peersOk = 6, homeSays = null } = {}) => {
+    const posts = [], t = Date.now();
+    globalThis.fetch = async (u, o = {}) => {
+      const url = String(u), n = Number(/^https:\/\/s(\d+)\//.exec(url)[1]);
+      if (o.method !== 'POST' || !url.endsWith('/entry')) return new Response('no', { status: 404 });
+      posts.push({ n, ms: Date.now() - t, body: toHex(new Uint8Array(o.body)) });
+      if (n === 1) { await later(homeMs); return homeSays ? new Response(homeSays, { status: 409 }) : new Response(id, { status: 201 }); }
+      return n - 2 < peersOk ? new Response(id, { status: 201 }) : new Response('busy', { status: 503 });
+    };
+    try {
+      const c = new Client({ base: at(1), core: {}, sign: async () => new Uint8Array(64), verify: () => false });
+      c.peers = [2, 3, 4, 5, 6, 7].map(at); c.homeKey = key(1); c.roundSeats = seats ? roundSeatsOf(rows, [seven.map(key)]) : null;
+      if (lock) {   // the lock itself is handed to nobody here: it is refused. As in the page, somebody listens to the refusal from the start - the join reads it only after the entry
+        c.stakeLock = { needed: 5, fields: {}, accepted: Promise.reject(new Error('test')) };
+        c.stakeLock.accepted.catch(() => {});
+      }
+      const r = await c.join(ENTRY).then(() => 'in', (e) => e.message);
+      return { r, ms: Date.now() - t, posts, base: c.base };
+    } finally { globalThis.fetch = real; }
+  };
+  const once = (x) => { assert.deepEqual(x.posts.map((p) => p.n).sort(), seven, 'every seat is asked once'); assert.ok(x.posts.every((p) => p.body === bytes), 'the same bytes'); };
+  const x = await go(); assert.equal(x.r, 'in'); assert.ok(x.ms < 2000, `${x.ms} ms`); assert.equal(x.base, at(1), 'the home seat stays'); once(x);
+  const few = await go({ homeMs: 1500, peersOk: 4 }); assert.equal(few.r, 'in'); assert.ok(few.ms >= 1495, `four of seven are too few: the first seat is waited for (${few.ms} ms)`); once(few);
+  assert.match((await go({ homeMs: 150, peersOk: 0, homeSays: 'no' })).r, /refused the entry: no/, 'a refusal nobody bears against stands');
+  const beside = (o) => o.posts.filter((p) => p.n !== 1).every((p) => p.ms >= 995);
+  const paid = await go({ homeMs: 1000, lock: true }); assert.equal(paid.r, 'in'); assert.ok(beside(paid), 'a staked entry: nobody else before the home seat answered'); once(paid);
+  const unknown = await go({ homeMs: 1000, seats: false }); assert.equal(unknown.r, 'in'); assert.ok(beside(unknown), 'seats not known: as before'); once(unknown);
+});
+test('#7690 a committee drawn after the entry went out: its seats count from then on, the grace is not waited out', async () => {
+  const peers = [2, 3, 4, 5, 6, 7, 8].map(at); let draw; const later5 = new Promise((r) => { draw = r; }); let out = null;
+  const p = joinsOf({ peers, graceMs: 60000, homeSeat: key(1), seatsLater: later5, joinOn: async (b) => (b === at(8) ? new Promise(() => {}) : { base: b, ok: true }) }).then((x) => { out = x; });
+  await later(10); assert.equal(out, null, 'no seats known: the grace runs'); draw(roundSeatsOf(rows, [seven.map(key)])); await p; assert.equal(out.roundHolds, true);
+  let few = null; joinsOf({ peers, graceMs: 60000, homeSeat: key(1), seatsLater: Promise.resolve(roundSeatsOf(rows, [seven.map(key)])), joinOn: async (b) => (b === at(8) || b === at(7) ? new Promise(() => {}) : { base: b, ok: [2, 3, 4].map(at).includes(b) }) }).then((x) => { few = x; });
+  await later(20); assert.equal(few, null, 'four of seven are too few');
+});
