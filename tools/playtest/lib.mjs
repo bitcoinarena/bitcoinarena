@@ -20,7 +20,7 @@ export async function player(b, tag, seat, OUT) {
   const p = await ctx.newPage();
   ctx.on('page', (np) => { log(tag, 'NEW PAGE', np.url().slice(0, 120)); np.on('console', (m) => { if (/\[hosted\]|refus|error/i.test(m.text())) log(tag, 'popup console', m.text().slice(0, 220)); }); });
   // kanban #4901: the welcome's fate ([faucet]) and the wallet's federation logged too - a paid step that waits for a deposit says why
-  p.on('console', (m) => { if (/\[hosted\]|\[faucet\]|refus|census|#4892|forfeit|void|federation for the handover|player wallet not opened/i.test(m.text())) log(tag, 'console', m.text().slice(0, 220)); });
+  p.on('console', (m) => { if (/\[hosted\]|\[faucet\]|refus|census|#4892|forfeit|void|federation for the handover|player wallet not opened|player wallet:|join step|exchange into|#5118/i.test(m.text())) log(tag, 'console', m.text().slice(0, 220)); });
   await p.goto('https://arena-verify.github.io/login.html?net=testnet', { waitUntil: 'load' });
   await p.locator('#trust-yes').click({ timeout: 60000 });
   await p.locator('li.pickrow').nth(2).waitFor({ timeout: 60000 }); await p.waitForTimeout(3000);
