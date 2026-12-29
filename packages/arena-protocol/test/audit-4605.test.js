@@ -49,3 +49,18 @@ test('kanban #4605: a checker that holds no guardian observations of its own sti
   // the gone guardians stay slashable when the checker merges its own observations in
   assert.deepEqual([4, 5, 6].map((i) => judge(proofFor(i, [])).verdict), [true, true, true]);
 });
+
+// kanban #6725: the checker's own observations are read with a count of their own, and the proof's list is bounded before any signature
+test('#6725 two junk copies per guardian in the filer\'s proof do not use up the checker\'s own observations: the live guardians are still spared', () => {
+  const junk = guardianObservations.flatMap((o) => [0, 1].map(() => ({ ...o, signature: new Uint8Array(64) })));
+  assert.deepEqual(live.map((i) => judge(proofFor(i, junk)).verdict), [false, false, false, false]);
+});
+
+test('#6725 an abandonment proof with more observations than the seats and guardians sign is refused before any signature is checked', () => {
+  let checks = 0;
+  const counted = (p) => haltAbandonedSlashStands({ record, proof: p, verify: (s, m, k) => { checks++; return verify(s, m, k); }, censusSeats: seats.map((s) => s.pub), abandonBlocks: 10, bonds, from: 0, guardianObservations });
+  for (const more of [{ observations: Array.from({ length: 2 * seats.length + 9 }, () => observations[0]) }, { guardianObservations: Array.from({ length: 2 * guardians.length + 9 }, () => guardianObservations[0]) }]) {
+    const v = counted({ ...decodeHaltAbandonedProof(proofFor(5, guardianObservations)), ...more });
+    assert.deepEqual([v.verdict, v.why, checks], [false, 'more halt observations than the census seats and the guardians sign', 0]);
+  }
+});

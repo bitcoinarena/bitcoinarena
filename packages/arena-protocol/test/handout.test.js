@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { dealHandout, acceptHandout, openMyShare, encodeHandout, decodeHandout, handoutId, NO_SHARES, COMMITMENT_BYTES } from '../src/handout.js';
 import { reconstruct } from '../src/shares.js';
+import { bindsHandout, SUPPORTED_PROTOCOL_VERSIONS } from '../src/constants.js';
 import * as curve from '../../arena-node/src/curve.js';
 
 const KEYS = Array.from({ length: 7 }, (_, i) => new Uint8Array(32).fill(i + 11));   // signer nodes 1..7: 0x0b.. to 0x11..
@@ -129,4 +130,24 @@ test('openMyShare refuses by name: a node not dealt to, a 31-byte key, a wrong s
 test('dealHandout refuses an empty committee', async () => {
   assert.deepEqual(await deal({ signerNodes: [] }), { ok: false, why: 'a handout is dealt to a committee, and that is an empty one' });
   assert.deepEqual(await deal({ signerNodes: undefined }), { ok: false, why: 'a handout is dealt to a committee, and that is an empty one' });
+});
+
+// EACH ENVELOPE BELONGS TO ITS HANDOUT (kanban #7315), from HANDOUT_BOUND_VERSION on; below it every byte is as before (the pinned id above)
+test('a bound handout opens as dealt and rebuilds the preimage; its envelopes open in no handout of another player, round or polynomial', async () => {
+  const { handout } = await deal({ bound: true });
+  const shares = [];
+  for (let i = 0; i < 7; i++) { const r = await openMyShare(handout, { ...opener(i), bound: true }); assert.equal(r.ok, true, r.why); shares.push(r.share); }
+  assert.equal(hex(reconstruct(shares.slice(2), { stakeCommitment: createHash('sha256').update(PREIMAGE).digest() })), hex(PREIMAGE));
+  const b = new Uint8Array(32).fill(0x32);
+  for (const o of [{ playerPubkey: b }, { roundId: b }]) {
+    const r = await openMyShare({ ...handout, ...o }, { ...opener(0), bound: true });
+    assert.equal(r.ok, false); assert.match(r.why, /does not open/);
+  }
+  assert.equal((await openMyShare(handout, opener(0))).ok, false, 'a bound envelope is not read as an unbound one');
+  assert.equal((await openMyShare((await deal()).handout, { ...opener(0), bound: true })).ok, false, 'nor an unbound one as bound');
+});
+
+test('no round of a version this build speaks binds its handouts', () => {
+  assert.deepEqual([42, 43, 44].map(bindsHandout), [false, true, true]);
+  assert.equal(SUPPORTED_PROTOCOL_VERSIONS.some(bindsHandout), false);
 });

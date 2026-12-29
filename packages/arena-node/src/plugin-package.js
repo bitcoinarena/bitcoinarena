@@ -19,7 +19,7 @@ import { coreTree, coreRelPath } from './core-hash.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeManifest, encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { gameInfoJson } from '../../arena-protocol/src/game-info.js';
-import { checkPackage, packageWindow, TREE_ENTRY, PACKAGE_FORMAT_V1, PACKAGE_FORMAT_V2 } from './plugin-check.js';
+import { checkPackage, packageWindow, treeEntryOf, PACKAGE_FORMAT_V1, PACKAGE_FORMAT_V2 } from './plugin-check.js';
 import { trialRun, TRIAL_MS, trialThreadsLingering, coreRulesOf } from './plugin-trial.js';
 /** THE FIRST LOAD OF EACH OF AN ADOPTED PACKAGE'S CORES (kanban #2058, #2078): no longer than the trial that passed it, load and meta ask together. */
 export const REGISTER_MS = TRIAL_MS;
@@ -63,9 +63,9 @@ export function packageOf(game, { ancestors = [], cut = null, v2 = false, bodies
       // A TREE CORE (kanban #3085, feedback #367): every file below its root and its entry, so a peer checks it by its tree hash
       const root = String(core.root).startsWith('file:') ? fileURLToPath(core.root) : String(core.root);
       const { files } = coreTree(root);
-      // kanban #3097, #3099: a tree core is packaged only when it runs from TREE_ENTRY (the one entry checkPackage takes, so the tree hash signs it)
+      // kanban #3097, #3099, #7771: a tree core is packaged only when it runs from the entry its paths name (the one checkPackage takes, so the tree hash signs it)
       const entry = coreRelPath(root, fileURLToPath(core.url));
-      if (entry !== TREE_ENTRY) return null;
+      if (entry !== treeEntryOf(files.keys())) return null;
       cores.push({ hash, name: core.name || '', configs: [...(core.configs ? core.configs.keys() : [])], entry,
         files: [...files].map(([path, bytes]) => ({ path, body: b64(bytes) })) });
       continue;
@@ -138,10 +138,11 @@ export function markTrialPassed(at, pkg) {
 // `assets` (kanban #3975): plugin-check.js checkPackage's mode - 'all' for a package taken in to host, 'listed' at a start, 'none' to judge
 // `accept` (kanban #4019): the caller's own verdict on the checked package (an update's), asked before any core is trialed - a version that is
 // no update of what it would replace costs no trial run
-export function verifyPackage(pkg, { verify, want = null, parentOf, trialedAt = null, assets = 'listed', hosting = false, accept = null, trial = trialRun } = {}) {
+// `installed` (kanban #7771): read back from this seat's own disk at a start, never a peer's (plugin-check.js treeEntryOf)
+export function verifyPackage(pkg, { verify, want = null, parentOf, trialedAt = null, assets = 'listed', hosting = false, accept = null, installed = false, trial = trialRun } = {}) {
   // kanban #3872: an installed package.json keeps no bodies; with its directory named, they are read back from its files (then checked by hash)
   if (trialedAt) { try { pkg = withBodiesFromDisk(trialedAt, pkg); } catch (e) { return { ok: false, why: `its files on disk: ${e.message}`, checks: [] }; } }
-  const r = checkPackage(pkg, { verify, want, parentOf, assets, hosting });   // kanban #4019: `hosting` - taken in to host
+  const r = checkPackage(pkg, { verify, want, parentOf, assets, hosting, installed });   // kanban #4019: `hosting` - taken in to host
   if (!r.ok) return r;
   if (typeof accept === 'function') { const why = accept(r); if (why) return { ...r, ok: false, why, checked: true }; }
   const manifest = decodeManifest(fromHex(String(pkg.manifest)));
@@ -247,16 +248,18 @@ export function installPackage(dir, pkg, gameId, { title = null } = {}) {
 // not loaded by then is refused. The trial now shows the core the same module name, so a core honest in the trial loads the same way here.
 // `load: false` (kanban #3679, #3706): a superseded version a start leaves unloaded - every file still checked against its hash, its cores
 // not loaded here (plugins.js loadKept loads them when a round, replay, re-run or re-verify first reaches it)
-export async function registrationFromPackage(at, pkg, { title = null, within = REGISTER_MS, load = true } = {}) {
+export async function registrationFromPackage(at, pkg, { title = null, within = REGISTER_MS, load = true, installed = false } = {}) {
   const manifest = decodeManifest(fromHex(pkg.manifest));
   const cores = new Map();
   for (const c of pkg.cores) {
     const tree = Array.isArray(c.files);
-    // kanban #3097, #3099: a tree core loads from TREE_ENTRY only (checkPackage refused any other entry; a package.json kept on disk is not trusted)
-    if (tree && c.entry !== TREE_ENTRY) throw new Error(`core ${c.hash.slice(0, 16)} runs from its ${TREE_ENTRY}, not ${String(c.entry).slice(0, 64)}`);
-    const file = tree ? join(at, coreDirOf(c.hash), TREE_ENTRY) : join(at, coreFileOf(c.hash));
-    if (tree) { if (coreTree(join(at, coreDirOf(c.hash))).hash !== c.hash) throw new Error(`core ${c.hash.slice(0, 16)} changed on disk`); }
-    else if (sha(readFileSync(file)) !== c.hash) throw new Error(`core ${c.hash.slice(0, 16)} changed on disk`);
+    // kanban #3097, #3099, #7771: a tree core loads only from the entry its files on disk name, once they hash to the signed tree (checkPackage
+    // refused any other entry; a package.json kept on disk is not trusted)
+    const onDisk = tree ? coreTree(join(at, coreDirOf(c.hash))) : null, entry = tree ? treeEntryOf(onDisk.files.keys(), { installed }) : null;
+    if (tree && onDisk.hash !== c.hash) throw new Error(`core ${c.hash.slice(0, 16)} changed on disk`);
+    if (tree && (entry === null || c.entry !== entry)) throw new Error(`core ${c.hash.slice(0, 16)} runs from its ${entry || 'adapter.js or core.js, and holds not exactly one of them'}, not ${String(c.entry).slice(0, 64)}`);
+    const file = tree ? join(at, coreDirOf(c.hash), entry) : join(at, coreFileOf(c.hash));
+    if (!tree && sha(readFileSync(file)) !== c.hash) throw new Error(`core ${c.hash.slice(0, 16)} changed on disk`);
     // NEVER IMPORTED INTO THIS THREAD (§0A.6): loaded into its sandbox from the bytes just checked
     // THE CONFIGS ARE THE SIGNED MANIFEST'S (kanban #1814): a package's cores[].configs are signed by nobody, so a relaying seat
     // could empty them (every round of the version refused) or add one the manifest does not list (hostedPlugins throws)
@@ -306,21 +309,21 @@ const lingerGone = async () => {
 const gameNameOf = (pkg) => { try { return decodeManifest(fromHex(String(pkg.manifest))).gameName; } catch { return 'a game'; } };
 // ONE INSTALLED PACKAGE, CHECKED AND REGISTERED AS A START DOES IT: { registration, load } or { why }
 async function loadOne(id, at, pkg, { verify, parentOf, trial, retries, unloadable = () => false, keep = () => {} }) {
-  let v = verifyPackage(pkg, { verify, want: id, trialedAt: at, parentOf, trial });   // kanban #3679: a kept verdict on the same bytes, same trial
+  let v = verifyPackage(pkg, { verify, want: id, trialedAt: at, parentOf, trial, installed: true });   // kanban #3679: a kept verdict on the same bytes, same trial
   // "NO VERDICT YET" IS NOT A REFUSAL (kanban #2711, #1489 r4-hosting-7): one package's trial that overran inside an uninterruptible
   // builtin leaves its thread lingering, and every package checked after it got { retry } - refused for the life of the process, so one
   // slow (or ground-to-sort-first) package dropped every installed game after it at each start. Now the start waits for the lingering
   // trial thread to end (bounded) and checks that package again.
   for (let tries = 0; !v.ok && v.retry && tries < retries; tries++) {
     await lingerGone();
-    v = verifyPackage(pkg, { verify, want: id, parentOf, trial });
+    v = verifyPackage(pkg, { verify, want: id, parentOf, trial, installed: true });
   }
   if (!v.ok) return { why: v.why, outOfTime: v.outOfTime === true, lingering: v.lingering === true };
   keep(pkg);
   if (!v.trialKept) markTrialPassed(at, pkg);   // kanban #3679: this version's trial passed here; the next start does not run it again
   // the title this seat wrote itself (kanban #1541, #1716, #1780): never package.json's, which an older build kept as a seat relayed it
   const load = !(unloadable() && v.trialKept);   // kanban #3679: only a version whose trial result was kept is left unloaded (#4626)
-  try { return { registration: await registrationFromPackage(at, pkg, { title: seatTitleAt(at), load }), load }; } catch (e) { return { why: e.message, outOfTime: e.outOfTime === true }; }
+  try { return { registration: await registrationFromPackage(at, pkg, { title: seatTitleAt(at), load, installed: true }), load }; } catch (e) { return { why: e.message, outOfTime: e.outOfTime === true }; }
 }
 const packageAt = (at) => withBodiesFromDisk(at, JSON.parse(readFileSync(join(at, 'package.json'), 'utf8')));
 /** An installed version a start refused for time, asked once more (kanban #7586, late-games.js): { registration } or { why }. */

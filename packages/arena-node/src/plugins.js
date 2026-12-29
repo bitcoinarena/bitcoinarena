@@ -525,7 +525,8 @@ export function coreOfGame(contract, plugin) {
   // (the attested candles in dollars and the level seed its core derived; null while none is held - no entry is taken before, day-level.js)
   const day = plugin.manifest ? dayRoundOf(contract, plugin.manifest) : null;
   if (day && !day.ok) return { ok: false, why: `${plugin.manifest.gameName}: ${day.why}` };
-  if (day) return { ok: true, core: { ...core, ownClock: true, level: dayLevelOf(contract, core) }, config, runTicks: contract.blockTicks, day: day.day };
+  // (`dayRound`: replay.js replays no run of it without that level when its core derives a level seed, kanban #5363)
+  if (day) return { ok: true, core: { ...core, ownClock: true, dayRound: true, level: dayLevelOf(contract, core) }, config, runTicks: contract.blockTicks, day: day.day };
   // AND THE ROUND'S RUN LENGTH (the 82/90 fork): its contract's blockTicks, carried with the core to every replay of it.
   return { ok: true, core, config, runTicks: contract.blockTicks };
 }

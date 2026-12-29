@@ -88,7 +88,7 @@ export function testAttestedGame({ name, outcomes, attestors = ['attestor a', 'a
  * and a reveal window - no run, the rank curve, min_score 2 - signed by a test developer key derived from `dev`.
  */
 export function testHeadToHeadGame({ name, core, players = 2, moveCount = 3, revealWindowMs = 60000n, dev = name,
-  donationSet = testDonationSet(dev), clients = [] }) {
+  donationSet = testDonationSet(dev), clients = [], requiredProtocolVersion = null, roundFacts = null }) {
   const devKey = testDevKey(dev);
   const body = {
     gameName: name, gameDevPubkey: devKey.pubkey, version: 1, parentManifestId: NO_PARENT, resultType: RESULT_TYPE.HEAD_TO_HEAD,
@@ -96,6 +96,7 @@ export function testHeadToHeadGame({ name, core, players = 2, moveCount = 3, rev
     payoutRule: PAYOUT_RULE.RANK_CURVE, rankNumerator: 3, rankDenominator: 4, minScore: 2,
     clients: [...clients].sort((x, y) => Buffer.compare(Buffer.from(x), Buffer.from(y))), gameDonationSetId: donationSetId(donationSet),
     players, moveCount, revealWindowMs,
+    ...(requiredProtocolVersion ? { requiredProtocolVersion } : {}), ...(roundFacts ? { roundFacts } : {}),   // a 2.0 manifest states its round facts
   };
   const manifest = signManifest(body, devKey);
   return Object.freeze({ name, manifest, gameId: gameIdOf(manifest), cores: new Map([[core.hash, core]]), donationSet });

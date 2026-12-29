@@ -110,6 +110,19 @@ export class DayLevel {
     map.set(rh, v);
   }
 
+  // RULED #5363 (kanban #5144): THE LEVEL SEED A SEAT DERIVED (level-seed.js), kept on its disk beside the level - slot `seed:<core and
+  // config>` - so a restart reads it and does not derive it again. Only a seed is kept: never "no seed".
+  seedKept(rh, slot) {
+    if (!/^seed:[0-9a-f]{64}$/.test(slot)) return null;
+    return this.#slot(rh, slot, this.#seeds(slot));
+  }
+  keepSeed(rh, slot, v) {
+    if (!/^seed:[0-9a-f]{64}$/.test(slot) || !v || !Number.isSafeInteger(v.seed)) throw new Error('a kept level seed is a safe integer');
+    this.#keep(rh, slot, this.#seeds(slot), v);
+  }
+  #seedMaps = new Map();
+  #seeds(slot) { let m = this.#seedMaps.get(slot); if (!m) { m = new Map(); this.#seedMaps.set(slot, m); } return m; }
+
   #contract(rid) {
     const row = this.round.get(rid);
     if (!row) return refuse('this seat holds no such round', 404);
@@ -323,7 +336,13 @@ export class DayLevel {
     // kanban #5529: beat() reads no level outside the committee, so a seat there without one must not call the round VOID
     if (!c.keys.includes(this.#me()) && !this.levelHeld(rid)) return refuse('this seat is not in that day round\'s committee, so it takes no entry of it');
     if (now < c.startMs + ENTRY_OPEN_AFTER_MS) return refuse('the day round takes entries from start_time + 600 s');
-    if (!this.levelHeld(rid)) return refuse(this.voided(rid, now) ? 'the day round is VOID: no attested level by start_time + 3,600 s' : 'this seat does not hold the day\'s attested level yet', 503);
+    // kanban #5219, #5363: no entry, so no attempt, while the level or its seed is not here (`door`: POST /entry answers with this status)
+    if (!this.levelHeld(rid)) {
+      if (this.voided(rid, now)) return refuse('the day round is VOID: no attested level by start_time + 3,600 s', 503);
+      return { ...refuse('this seat does not hold the day\'s attested level yet: it is being prepared', 503), door: true };
+    }
+    const seed = this.seedState?.(rid);   // unset (a bare DayLevel): no seed is asked of anybody
+    if (seed && !seed.ready) return { ...refuse(`the day's level is ${seed.refused ? 'not there' : 'being prepared'}: ${seed.why}`, seed.refused ? 409 : 503), door: true };
     return { ok: true };
   }
 

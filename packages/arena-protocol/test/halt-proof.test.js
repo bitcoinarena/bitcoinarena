@@ -57,3 +57,41 @@ test('an observation round-trips its bytes, its answering peers sorted', () => {
   assert.deepEqual(back.answering.map((k) => k[1]), [...o.answering].map((k) => k[1]));
   assert.throws(() => encodeHaltObservation({ ...o, firstHeight: 400 }), /first seen after/);
 });
+
+// kanban #6725: ONLY A VERIFIED OBSERVATION COUNTS AGAINST ITS SIGNER - the name in an unverified one is anybody's to write.
+{
+const honest = seats.slice(0, 7), dishonest = seats[7];
+const eight = { ...opts, censusSeats: census.slice(0, 8) };
+// what the dishonest seat writes: an honest signer's observation (the true one's bytes, or another height) under a signature that is none
+const junk = (o, n, later) => Array.from({ length: n }, (_, k) => ({ ...o, height: o.height + (later ? k + 1 : 0), signature: new Uint8Array(64).fill(k + 1) }));
+
+test('#6725 forged observations naming honest seats before their true ones take no seat\'s word away', () => {
+  const trueOnes = [...honest, dishonest].map((s) => observe(s));
+  const plain = haltProof(trueOnes, eight);
+  assert.equal(plain.ok, true, plain.why);
+  for (const [n, later] of [[2, false], [2, true], [20, false], [20, true]]) {
+    const p = haltProof([...trueOnes.slice(0, 7).flatMap((o) => junk(o, n, later)), ...trueOnes], eight);
+    assert.equal(p.ok, true, `${n} forged per honest seat: ${p.why}`);
+    assert.deepEqual([p.observers, p.observerKeys, p.abandoned, p.id], [plain.observers, plain.observerKeys, plain.abandoned, plain.id]);
+  }
+});
+
+test('#6725 forged guardian observations before a guardian\'s true one do not have it abandoned', () => {
+  const trueViews = [gview(0, [1]), gview(1, [0])], list = honest.map((s) => observe(s));
+  for (const [n, later] of [[2, false], [2, true], [20, false], [20, true]]) {
+    const views = [...trueViews.flatMap((o) => junk(o, n, later)), ...trueViews];
+    for (const given of [{ guardianObservations: views }, { guardianObservations: [], ownGuardianObservations: views }]) {
+      const p = haltProof(list, { ...eight, ...given });
+      assert.deepEqual([p.ok, p.signers, p.answered.length, p.abandoned.length], [true, 2, 2, 2], `${n} forged per guardian`);
+    }
+  }
+});
+
+test('#6725 an exact copy of an observation is checked once, true or forged', () => {
+  for (const one of [observe(honest[0]), junk(observe(honest[0]), 1, false)[0]]) {
+    let checks = 0;
+    haltProof(Array(2001).fill(one), { ...eight, guardianObservations: [], verify: (s, m, k) => { checks++; return verify(s, m, k); } });
+    assert.equal(checks, 1);
+  }
+});
+}

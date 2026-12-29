@@ -599,7 +599,9 @@ export class Roster {
     const beacon = this.randomnessFor({ contract, roundIdBytes });
     const beaconHash = beacon instanceof Uint8Array ? beacon : beacon && beacon.hash;
     const kept = view && Array.isArray(view.blocks)
-      ? `${toHex(roundIdBytes)}:${contractName(contract)}:${view.firstHeight}:${view.blocks.length}:${beaconHash ? toHex(beaconHash) : '-'}` : null;
+      ? `${toHex(roundIdBytes)}:${contractName(contract)}:${view.firstHeight}:${view.blocks.length}:${beaconHash ? toHex(beaconHash) : '-'}`
+        // whether it is a table's draw (kanban #7746): a seed drawn while the game's manifest was not held here is not the one drawn with it
+        + `:${tableAnchorOf(contract) ? 't' : '-'}` : null;
     if (kept && this.seeds.has(kept)) return this.seeds.get(kept);
     // TIMED WHERE THE PROFILE POINTED: this is the chain check - every header hashed, its proof of work read - and it
     // runs when the view is new or a header has arrived, never twice for the same one.

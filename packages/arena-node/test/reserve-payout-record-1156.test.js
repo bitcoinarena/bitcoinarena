@@ -142,3 +142,19 @@ test('#1221 a PLANNED of one federation naming another federation\'s reserve out
   const [r] = await w.seats[0].api.round({ height: 500 });
   assert.equal(r.state, PAYOUT.PAID, r.why);
 });
+
+test('#7605 a seat that signed an earlier attempt over other inputs keeps the SENT of the one the federation shows landed, and refuses it before', async () => {
+  const dbs = [];
+  const w = world({ create: (o) => { dbs.push(o.db); return rp.createReservePayouts(o); } });
+  await w.seats[0].api.round({ height: 500 });
+  const rec = w.seats[6].inbox.filter((r) => r.state === PAYOUT.SENT || r.state === PAYOUT.PAID).pop(), late = w.seats[6];
+  assert.ok(rec, 'the coordinator said it');
+  dbs[6].prepare('DELETE FROM reserve_payouts').run(); dbs[6].prepare('DELETE FROM reserve_payout_inputs').run(); dbs[6].prepare('DELETE FROM reserve_payout_signed').run();
+  dbs[6].prepare('INSERT INTO reserve_payout_signed (proposal, plan_id, federation, attempt, refunds) VALUES (?, ?, ?, ?, ?)').run(rec.proposal, '77'.repeat(32), rec.federation, -1, JSON.stringify([{ outpoint: `${'78'.repeat(32)}:0`, amountMsat: '1' }]));
+  const held = [...w.fed.contracts].filter(([k]) => k.startsWith(rec.txid)), sentBefore = held.map(([, c]) => c.spent);
+  const input = w.fed.contracts.get(rec.plan.refunds[0].outpoint); input.spent = false;
+  assert.equal((await late.api.learn(rec)).ok, false, 'not seen landed: the signed attempt binds');
+  input.spent = true; held.forEach(([, c], i) => { c.spent = sentBefore[i]; });
+  const r = await late.api.learn(rec);
+  assert.deepEqual([r.ok, late.api.stateOf(rec.proposal).state], [true, rec.state], r.why);
+});

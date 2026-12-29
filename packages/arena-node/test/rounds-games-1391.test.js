@@ -30,6 +30,9 @@ test('compact=1 says a drawn committee as drawn: true and keeps both committees;
     assert.equal(compact.committee.drawn, true, 'compact: drawn, without the keys');
     assert.deepEqual(compact.committee.game, full.committee.game); assert.deepEqual(compact.committee.settlement, full.committee.settlement);
     assert.equal(compact.sig, full.sig, 'the signed facts are the same');
+    // every field the fixed attestor reads (kanban #7264: arena-attestor.mjs roundsOfGame) is in the compact form, as in the full one
+    const read = (x) => [x.id, x.game.id, x.game.name, x.entryCloseMs, x.startTime];
+    assert.deepEqual(read(compact), read(full)); assert.ok(read(compact).every(Boolean), JSON.stringify(read(compact)));
     assert.deepEqual((await row('?next=8')).committee.drawn, full.committee.drawn, 'the kept committee was not changed by the compact answer');
   } finally { await w.close(); }
 });

@@ -13,11 +13,11 @@ import { decodePeerCommitment, encodeCommitments } from '../src/pool-wire.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
 test('#7117 two words take nothing; a signed refund share and a late outcome exclude each other at one seat, in either order', { timeout: 165000 }, async () => {
-  const w = await late7({ askerOut: true });   // seat 6, which stays VOID here, is the first to combine: another seat takes its turn
+  const w = await late7({ askerOut: true, mute: 2 });   // seat 6, which stays VOID here, is the first to combine: another seat takes its turn
   try {
-    await w.markets();
-    // TWO OF THE FOUR LIE: two words, and the three seats stay VOID
-    for (const d of w.nodes.slice(0, 2)) w.denies.add(String(d.port));
+    // TWO OF THE FOUR GAVE NO WORD (a word once given is kept by the others and counts, kanban #6118): two words, and the three seats stay VOID
+    const shown = await Promise.all(w.nodes.slice(2, 4).map(async (d) => (await (await w.fetch(`http://127.0.0.1:${d.port}/outcome-held?round=${toHex(w.rid)}`)).json())));
+    assert.deepEqual([...new Set(shown.flatMap((o) => [o.held.key, ...((o.carried || {}).words || []).map((x) => x.key)]))].sort(), w.nodes.slice(2, 4).map((d) => toHex(d.round.pubkey)).sort(), 'not two words');
     w.back();
     await wait(3000);
     assert.deepEqual((await w.markets()).slice(4), ['VOID', 'VOID', 'VOID'], 'an outcome was taken on two words');

@@ -85,3 +85,98 @@ test('kanban #6200: one guardian\'s newer view, or a second one of the same heig
     assert.equal(toHex(mine.proof.id), toHex(seatProof.id));
   }
 });
+
+// kanban #6725, THROUGH THE ARBITER'S GATHERING: the lists of all seats are joined here. A dishonest seat that writes observations naming honest
+// seats and guardians, listed first, takes no seat's word away: each row is verified before it is kept.
+test('#6725 one seat\'s forged observations naming seven honest seats and the guardians, listed first, leave the arbiter\'s halt proof as it was', () => {
+  const eight = [...nodes.slice(0, 7), M], rows = [...honest.slice(0, 7), A];
+  const given = { record, censusSeats: eight.map((n) => n.pubkey), abandonBlocks: AB };
+  const list = { observations: rows.map(asHex), guardianObservations: gObs.map(asHexG) };
+  const plain = haltProofFromSeats({ said: eight.map(() => list), ...given });
+  assert.equal(plain.ok, true, plain.why);
+  for (const n of [2, 20]) {
+    const junk = (x) => Array.from({ length: n }, (_, k) => ({ observation: x.observation, signature: toHex(new Uint8Array(64).fill(k + 1)) }));
+    const theirs = { observations: [...list.observations.slice(0, 7).flatMap(junk), ...list.observations], guardianObservations: [...list.guardianObservations.flatMap(junk), ...list.guardianObservations] };
+    const got = haltProofFromSeats({ said: [theirs, ...eight.slice(0, 7).map(() => list)], ...given });
+    assert.equal(got.ok, true, got.why);
+    assert.deepEqual([got.proof.observers, got.proof.signers, got.proof.abandoned, got.proof.id], [plain.proof.observers, plain.proof.signers, plain.proof.abandoned, plain.proof.id]);
+  }
+});
+
+// ONE SEAT'S JUNK DOES NOT STOP THE ARBITER (kanban #6725): 4,096 rows of each kind of one answer were taken, each forged one checked in one
+// synchronous run. An answer counts as many rows as an honest seat can hold, with room (2 x seats + 8, guardians 2 x guardians + 8), and an exact
+// copy is checked once.
+const censusSeats = nodes.map((n) => n.pubkey);
+const whole = { observations: [...honest, A].map(asHex), guardianObservations: gObs.map(asHexG) };
+const counted = (said) => {
+  let checks = 0;
+  const got = haltProofFromSeats({ said, record, censusSeats, abandonBlocks: AB, verify: (s, m, k) => { checks += 1; return verify(s, m, k); } });
+  return { got, checks };
+};
+const forged = (n, step) => ({ observations: Array.from({ length: n }, (_, k) => asHex({ ...A, height: A.height + step * (k + 1) })),
+  guardianObservations: Array.from({ length: n }, (_, k) => asHexG({ ...gObs[0], height: gObs[0].height + step * (k + 1) })) });
+
+test('kanban #6725: of one answer\'s 4,096 forged rows of each kind at most 2 x seats + 8 (guardians: 2 x guardians + 8) are checked', () => {
+  const plain = counted(Array(9).fill(whole));
+  const junk = counted([forged(4096, 1), ...Array(9).fill(whole)]);
+  assert.equal(junk.got.ok, true, junk.got.why);
+  assert.equal(toHex(junk.got.proof.id), toHex(plain.got.proof.id));
+  assert.equal(junk.checks - plain.checks, (2 * 10 + 8) + (2 * 7 + 8));
+});
+
+test('kanban #6725: an exact forged copy is checked once, however often and by however many seats it is listed', () => {
+  const plain = counted(Array(9).fill(whole));
+  const one = forged(1, 1);
+  const copies = { observations: Array(20).fill(one.observations[0]), guardianObservations: Array(20).fill(one.guardianObservations[0]) };
+  const junk = counted([copies, copies, ...Array(9).fill(whole)]);
+  assert.equal(junk.got.ok, true, junk.got.why);
+  assert.equal(junk.checks - plain.checks, 2);
+});
+
+test('kanban #6725: honest answers give one verdict and id in every order, wherever a junk answer stands; its rows are cut from it alone', () => {
+  const want = counted(Array(9).fill(whole)).got;
+  const rows = [...honest, A];
+  const answers = rows.slice(0, 9).map((_, i) => ({ observations: [...rows.slice(i), ...rows.slice(0, i)].map(asHex), guardianObservations: [...gObs.slice(i % 4), ...gObs.slice(0, i % 4)].map(asHexG) }));
+  const bad = forged(100, 1);
+  const junk = { observations: [...bad.observations, ...rows.map(asHex)], guardianObservations: [...bad.guardianObservations, ...gObs.map(asHexG)] };
+  for (let at = 0; at <= answers.length; at++) {
+    const said = [...answers.slice(at), ...answers.slice(0, at)];
+    said.splice(at, 0, junk);
+    const got = counted(said).got;
+    assert.equal(got.ok, true, got.why);
+    assert.equal(got.haltHeight, want.haltHeight);
+    assert.equal(toHex(got.proof.id), toHex(want.proof.id));
+  }
+});
+
+test('kanban #6725: one honest answer, a row for every census seat and guardian, is read whole', () => {
+  const got = counted([whole]).got;
+  assert.equal(got.ok, true, got.why);
+  assert.equal(got.proof.observers, 10);
+  assert.equal(toHex(got.proof.id), toHex(counted(Array(9).fill(whole)).got.proof.id));
+});
+
+test('kanban #6725: a seat\'s answer past the byte bound names nothing, the other seats\' answers are read', async () => {
+  const { haltAnswers, HALT_ANSWER_MAX_BYTES } = await import('../src/arbiter.js');
+  const asked = [];
+  const got = await haltAnswers(['http://long', 'http://honest', 'http://silent'], FID, { fetch: async (url) => {
+    asked.push(url);
+    if (url.startsWith('http://silent')) throw new Error('no answer');
+    return new Response(url.startsWith('http://long') ? JSON.stringify({ ...whole, more: 'x'.repeat(HALT_ANSWER_MAX_BYTES) }) : JSON.stringify(whole));
+  } });
+  assert.deepEqual(asked, ['long', 'honest', 'silent'].map((s) => `http://${s}/halt-observations?federation=${FID}`));
+  assert.deepEqual(got, [whole]);
+});
+
+test('kanban #6725: the answer of the largest honest census (1024 seats) passes the byte bound four times', async () => {
+  const { haltAnswers, HALT_ANSWER_MAX_BYTES } = await import('../src/arbiter.js');
+  const answering = guardians.map((g) => g.guardianKey), signature = 'ab'.repeat(64);
+  const seats = Array.from({ length: 1024 }, (_, i) => { const k = new Uint8Array(32); k[0] = i >> 8; k[1] = i & 255; return k; });
+  const big = JSON.stringify({ node: toHex(seats[0]), federation: FID, seen: { session: 28, firstHeight: 900, heard: true },
+    observations: seats.map((observer) => ({ observation: toHex(encodeHaltObservation({ federationId: FED, session: 28, firstHeight: 900, height: 1200, answering, observer })), signature })),
+    guardianObservations: answering.map((guardian) => ({ observation: toHex(encodeGuardianHaltObservation({ federationId: FED, session: 28, firstHeight: 900, height: 1200, peersSeen: answering, guardian })), signature })),
+    proof: { session: 28, observers: seats.map(toHex) } });
+  assert.ok(4 * big.length <= HALT_ANSWER_MAX_BYTES, `${big.length} bytes, bound ${HALT_ANSWER_MAX_BYTES}`);
+  const got = await haltAnswers(['http://big'], FID, { fetch: async () => new Response(big) });
+  assert.equal(got[0].observations.length, 1024);
+});

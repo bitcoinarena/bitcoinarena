@@ -26,8 +26,20 @@ const shaHex = (b) => toHex(sha256(b));
 // exact rule recomputed from the bytes in memory (isomorphic: the owner page runs this too).
 export const TREE_LIMITS = Object.freeze({ files: 256, pathBytes: 256, fileBytes: 2 * 1024 * 1024, treeBytes: 8 * 1024 * 1024 });
 const TREE_PATH = /^[A-Za-z0-9._/-]+$/;
-/** The one file a tree core runs from (kanban #3097, #3099): Next Block's frozen/<hash>/adapter.js; fixed, so the tree hash signs it. */
+/** The file a tree core runs from (kanban #3097, #3099): Next Block's frozen/<hash>/adapter.js. */
 export const TREE_ENTRY = 'adapter.js';
+// THE ENTRY IS READ OFF THE HASHED TREE, NEVER TAKEN FROM THE SENDER (kanban #7771): Orange Pill Run's core runs from its core.js, so no seat
+// could hand it out, and a seat that did not host it could neither judge its rounds nor pay after a slash. A tree core runs from the one of
+// these two names that lies at its root. The tree hash covers every path, so nobody can add, drop or rename one; a tree holding both, or
+// neither, says nothing about which one is meant and is refused.
+// ONE INSTALLED BEFORE THIS RULE GOES ON RUNNING: a tree with both names, read back from this seat's own disk (`installed`), runs from its
+// adapter.js as it did when it was taken, so no seat that advertises such a game fails its start. It is never handed out nor taken from a peer.
+export const TREE_ENTRIES = Object.freeze([TREE_ENTRY, 'core.js']);
+/** The entry of a tree, from its files' paths alone, or null when it is not exactly one of TREE_ENTRIES. */
+export function treeEntryOf(paths, { installed = false } = {}) {
+  const all = new Set(paths), here = TREE_ENTRIES.filter((name) => all.has(name));
+  return here.length === 1 || (installed && here.length) ? here[0] : null;
+}
 /** Why a tree file's path is refused, or null: relative with "/", only [A-Za-z0-9._/-], ends in .js, no "", "." or ".." segment. */
 export function treePathRefusal(path) {
   const p = String(path);
@@ -244,7 +256,7 @@ export function scanTree(files, budget = { left: LEX_TREE_EXTRA_MOST }) {
 }
 
 /** A tree core entry's files decoded and checked against TREE_LIMITS and the path rule: { ok, files } or { ok: false, why }. */
-export function treeFilesOf(c) {
+export function treeFilesOf(c, { installed = false } = {}) {
   if (!Array.isArray(c.files) || !c.files.length || c.files.length > TREE_LIMITS.files) return { ok: false, why: `a tree of 1 to ${TREE_LIMITS.files} files` };
   const seen = new Set(), folded = new Map(), dirs = new Map(), files = []; let total = 0;
   for (const f of c.files) {
@@ -285,8 +297,10 @@ export function treeFilesOf(c) {
   // ITS ENTRY IS SIGNED BECAUSE IT IS FIXED (kanban #3097, #3099, #1489 r1120-refute-5): the manifest names only the tree hash, which covers
   // each file's path and bytes but not which file is the entry - a relaying seat could hand the genuine signed tree with a helper file as
   // its entry (the trial refused, and autoUpdate kept that verdict on the game id 24 h) or another DECIDE file of the tree (other code run
-  // under the same game id). A tree core runs from TREE_ENTRY, a path the tree hash covers, and nothing else.
-  if (c.entry !== TREE_ENTRY) return { ok: false, why: `a tree core runs from its ${TREE_ENTRY}, not from ${String(c.entry).slice(0, 64)}` };
+  // under the same game id). A tree core runs from the entry its own paths name (treeEntryOf), which the tree hash covers, and nothing else.
+  const entry = treeEntryOf(seen, { installed });
+  if (entry === null) return { ok: false, why: `a tree core holds exactly one of ${TREE_ENTRIES.join(' and ')} at its root, the file it runs from` };
+  if (c.entry !== entry) return { ok: false, why: `a tree core runs from its ${entry}, not from ${String(c.entry).slice(0, 64)}` };
   return { ok: true, files };
 }
 
@@ -462,7 +476,7 @@ const SCAN_REFUSES = 'the code lint refuses it (patterns only, not a security bo
 // `hosting` (kanban #4019, ruling 12447 (1)): the package is taken in to host. For a manifest that requires protocol 40 or later it must then
 // hold EVERY client the manifest lists and every asset those clients reference (the closure of #3975) - none missing, none more, each hashing
 // to its name - since from 40 a seat that hosts a game serves its client to players (§25B.3). A manifest below 40 is checked as before.
-export function checkPackage(pkg, { verify, want = null, parentOf = () => null, assets = 'listed', hosting = false } = {}) {
+export function checkPackage(pkg, { verify, want = null, parentOf = () => null, assets = 'listed', hosting = false, installed = false } = {}) {
   const checks = [], findings = [];
   const add = (check, ok, detail = '') => { checks.push({ check, ok, detail }); return ok; };
   const out = (why, extra = {}) => ({ ok: !why, why: why || null, checks, findings, ...extra });
@@ -575,7 +589,7 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
   for (const c of pkg.cores || []) {
     if (Array.isArray(c.files)) {
       // A TREE CORE (kanban #3085): its files within the limits, its hash by core-hash.js's rule, every file scanned
-      const t = treeFilesOf(c);
+      const t = treeFilesOf(c, { installed });
       if (!add(`core ${String(c.hash).slice(0, 12)}… is a well-formed tree`, t.ok, t.ok ? `${t.files.length} files` : t.why)) return out(`core ${String(c.hash).slice(0, 16)}: ${t.why}`, who);
       const th = treeHashHex(t.files);
       if (!add(`core ${String(c.hash).slice(0, 12)}… is the tree its manifest names`, th === c.hash && named.has(c.hash), `tree hash ${th.slice(0, 16)}…`))

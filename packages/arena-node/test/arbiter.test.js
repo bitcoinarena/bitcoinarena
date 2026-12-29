@@ -210,6 +210,12 @@ test('a filed proof, re-judged by the arbiter from the seat\'s doors, is signed 
     const once = replays;
     assert.equal((await seat(complete)).verdict, true);
     assert.equal(replays, once, 'one hash, one verdict: the bytes do not change');
+    // kanban #5219: a seat with no level of that day round yet says neither slashed nor cleared, keeps nothing, and judges once it has it
+    let level = false;
+    const late = judgeOf({ replayRunOf: () => async (form, e, options) => (level ? replay(form, e, options) : { ok: false, notReady: true, why: 'not ready: no level' }) });
+    assert.equal((await late(complete)).verdict, undefined, 'no level yet: this seat cannot say');
+    level = true;
+    assert.equal((await late(complete)).verdict, true);
     const read = seat.read(complete);
     assert.deepEqual([read.ok, read.kind, toHex(read.bond.txid), toHex(read.nodePubkey)], [true, 'result', toHex(proof.bondTxid), x.s.node]);
     const rebuilt = (over) => encodeFraudProof({ ...parts, ...over });

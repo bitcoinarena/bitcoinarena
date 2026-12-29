@@ -63,6 +63,8 @@ export function boundSlashStands({ record, proof, verify, censusSeats, abandonBl
   if (!same(record.federationId, proof.federationId) || !same(proof.copy.federationId, proof.federationId)) return { verdict: false, why: 'that record or copy is another federation\'s' };
   if (!same(proof.copy.signer, proof.nodePubkey)) return { verdict: false, why: 'the copy is not signed by the guardian the proof accuses' };
   if (!theftTakes(record).some((k) => same(k, proof.nodePubkey))) return { verdict: false, why: 'that record does not seat that node as a guardian' };
+  // BEFORE THE FIRST SIGNATURE (kanban #6725): a proof carries at most what the census seats sign, as the door that takes one holds it to (#4827)
+  if (proof.observations.length > 2 * (censusSeats || []).length + 8) return { verdict: false, why: 'more halt observations than the census seats sign' };
   const st = spentSetStands(proof.copy, { record, verify });
   if (!st.ok) return { verdict: false, why: st.why };
   const halt = haltProof(proof.observations, { record, censusSeats, abandonBlocks, verify, laterSession });

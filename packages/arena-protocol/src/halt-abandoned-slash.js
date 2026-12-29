@@ -87,11 +87,14 @@ export function recordOfAccused({ records, nodePubkey, windowStart }) {
  */
 export function haltAbandonedSlashStands({ record, proof, verify, censusSeats, abandonBlocks, laterSession = null, bonds, from, guardianObservations = [], held = [] }) {
   if (!same(record.federationId, proof.federationId)) return { verdict: false, why: 'that record is another federation\'s' };
+  // BEFORE THE FIRST SIGNATURE (kanban #6725): a proof carries at most what the census seats and the guardians sign, as the door that takes one does (#4827)
+  if (proof.observations.length > 2 * (censusSeats || []).length + 8 || (proof.guardianObservations || []).length > 2 * (record.guardians || []).length + 8)
+    return { verdict: false, why: 'more halt observations than the census seats and the guardians sign' };
   // THE FILER DOES NOT CHOOSE WHOSE SIGNATURES COUNT (kanban #4605, audit wf20 d0-collusion-halt 1): who is slashed was read from the proof's guardian
   // observations alone, so a filer that left the live guardians' out got the whole federation named ABANDONED. The checker's own verified ones count too:
   // countedGuardianObservations verifies each and keeps the newest per guardian, so adding more can only spare a guardian that really signed.
   const mine = Array.isArray(guardianObservations) ? guardianObservations : [];
-  const read = (of) => haltProof(proof.observations, { record: of, censusSeats, abandonBlocks, verify, laterSession, guardianObservations: [...(proof.guardianObservations || []), ...mine] });
+  const read = (of) => haltProof(proof.observations, { record: of, censusSeats, abandonBlocks, verify, laterSession, guardianObservations: proof.guardianObservations || [], ownGuardianObservations: mine });
   // the halt's height is the observers', whichever record names the guardians
   let halt = read(record);
   if (!halt.ok) return { verdict: false, why: `no halt proven: ${halt.why}` };

@@ -1268,16 +1268,9 @@ export class PriceFeed {
    * readings that each verify (taken here as they come, so a second reading in it is known here too), and its id the result those
    * readings make at this round's own ends. Answers { signer, id, got, open, close } or null.
    */
-  /** #peerResult once per answer object (kanban #4223): an answer kept in peerResults is checked when it comes, not again on every GET
-   *  /round-result - its signature, readings and id do not change, and its readings were taken here the first time. */
-  #peerChecked(x, rid, rh, c, endTick, kClose) {
-    if (!x || typeof x !== 'object') return null;
-    if (!this.peerChecks) this.peerChecks = new WeakMap();
-    const had = this.peerChecks.get(x);
-    if (had && had.rh === rh) return had.p;
-    const p = this.#peerResult(x, rid, rh, c, endTick, kClose);
-    this.peerChecks.set(x, { rh, p });
-    return p;
+  /** The readings a checked result counted, taken here too (kanban #1693): `open` and `close` its two ends. */
+  #takeCounted(rh, kClose, { open, close }) {
+    [open, close].forEach((list, i) => { for (const y of list) this.reading({ round: rh, kind: 'sample', k: i ? kClose : 0, priceCents: y.priceCents, key: y.key, signature: y.signature }); });
   }
 
   #peerResult(x, rid, rh, c, endTick, kClose) {
@@ -1301,8 +1294,9 @@ export class PriceFeed {
       const got = roundResultFromReadings({ roundId: rid, open: { tick: sampleTick(0), readings: ends[0] }, close: { tick: sampleTick(kClose), readings: ends[1] },
         endTick, committee: c.committee, threshold: c.needed, verify });
       if (!got.ok || toHex(roundResultId(got.result)) !== x.resultId) return null;
-      ends.forEach((list, i) => { for (const y of list) this.reading({ round: rh, kind: 'sample', k: i ? kClose : 0, priceCents: y.priceCents, key: y.key, signature: y.signature }); });
-      return { signer, id: x.resultId, got, open: ends[0], close: ends[1] };
+      const checked = { signer, id: x.resultId, got, open: ends[0], close: ends[1] };
+      this.#takeCounted(rh, kClose, checked);
+      return checked;
     } catch { return null; }
   }
 
@@ -1391,17 +1385,15 @@ export class PriceFeed {
         this.endsAsked.set(rh, this.now());
         const served = await this.#fetchReadings(rid, [0, kClose], c, true);
         const m = this.peerResults.get(rh) || new Map();
-        // A RESULT THAT DOES NOT CHECK NEVER REPLACES ONE THAT DOES (kanban #4268, audit #4138): served results are kept by the key they name,
-        // so one seat that added a junk result under another seat's key to its answer replaced that seat's real signed result here - the
-        // result showed one signer fewer, #fits refused it and the honest seats split 2/4. The first result that checks stays
+        // ONLY WHAT CHECKS IS KEPT, AS IT CHECKED (kanban #7105): a served result was kept under whatever key it named, as large as it came, before any
+        // check - one seat naming a new key in every answer filled this seat's memory. Now it is kept under its committee signer and only as
+        // #peerResult gives it back, so a round holds at most one per committee key; one that does not check never replaces one that does (kanban #4268).
         for (const x of served) {
-          if (!x || typeof x.key !== 'string') continue;
-          const k = x.key.toLowerCase(), had = m.get(k);
-          if (had && had !== x && this.#peerResult(had, rid, rh, c, endTick, kClose) && !this.#peerResult(x, rid, rh, c, endTick, kClose)) continue;
-          m.set(k, x);
+          const p = this.#peerResult(x, rid, rh, c, endTick, kClose);   // takes its counted readings here too
+          if (p) m.set(p.signer, p);
         }
         this.peerResults.set(rh, m);
-        for (const x of m.values()) this.#peerResult(x, rid, rh, c, endTick, kClose);   // takes their counted readings here too
+        for (const p of m.values()) this.#takeCounted(rh, kClose, p);   // and those of the ones kept from an earlier pass
         this.endsSeen.set(rh, before);
         if ((this.endsSeq.get(rh) || 0) === before) break;
       }
@@ -1410,9 +1402,8 @@ export class PriceFeed {
       try { await exchange; } finally { if (this.endsRunning.get(rh) === exchange) this.endsRunning.delete(rh); }
     }
     const me = toHex(this.round.identity.pubkey || this.round.pubkey);
-    // each checked first: its readings are taken here as they verify, so what fits is judged against everything held
-    const peers = [...((this.peerResults && this.peerResults.get(rh)) || new Map()).values()]
-      .map((x) => this.#peerChecked(x, rid, rh, c, endTick, kClose)).filter((p) => p && p.signer !== me);
+    // each was checked when it came (kanban #4223) and its readings were taken here then, so what fits is judged against everything held
+    const peers = [...((this.peerResults && this.peerResults.get(rh)) || new Map()).values()].filter((p) => p.signer !== me);
     const open = this.#sample5(rh, rid, 0, c), close = this.#sample5(rh, rid, kClose, c);
     let mine = null, why = null;
     // kanban #4223: this seat's own result is made again only when an end's sample changed (#sample5 keeps one until a reading comes in)

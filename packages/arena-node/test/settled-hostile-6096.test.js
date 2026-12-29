@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #6096: one or two seats that answer GET /audit-run wrongly, taken first, must not change or stop the arbiter's reading of a settled round
-// (settledRunOf cut from server.js, then settledEntries).
+// (settledRunOf cut from server.js with its manifest guard, then settledEntries).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -40,7 +40,7 @@ const rowB = row(B, { results: [0, 1, 2, 3, 4, 5, 6].map((i) => result(B, 'FAILE
 const HONEST = { round: toHex(ROUND), entries: [rowA, rowB] };
 
 const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
-const cut = src.slice(src.indexOf('const settledRunOf = async'), src.indexOf("  // OFFENCE (b)'S ROUND"));
+const cut = src.slice(src.indexOf('const notHeld = (contract)'), src.indexOf("  // OFFENCE (b)'S ROUND"));
 /** The first `liars` seats answer `answer` and are taken first; the rest answer honestly. */
 async function read(answer, liars) {
   let asked = 0;
@@ -51,8 +51,8 @@ async function read(answer, liars) {
     return new Response(JSON.stringify(HONEST));
   };
   const urlOfKey = new Map(keysHex.map((k, i) => [k, `http://seat${i}`]));
-  const settledRunOf = new Function('toHex', 'readAuditRun', 'joinAuditRuns', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfSeat', 'auditEntries', `${cut}\nreturn settledRunOf;`)(
-    toHex, arbiter.readAuditRun, arbiter.joinAuditRuns, () => keysHex, auditRunFetch, fetcher, { pubkey: b32(77), get: () => null }, (k) => urlOfKey.get(k), () => []);
+  const settledRunOf = new Function('toHex', 'readAuditRun', 'joinAuditRuns', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfSeat', 'auditEntries', 'judgeProofBytes', `${cut}\nreturn settledRunOf;`)(
+    toHex, arbiter.readAuditRun, arbiter.joinAuditRuns, () => keysHex, auditRunFetch, fetcher, { pubkey: b32(77), get: () => null }, (k) => urlOfKey.get(k), () => [], { waits: () => false });
   const run = await settledRunOf(contract, ROUND);
   assert.equal(asked, liars, 'the dishonest seats were asked');
   return count(run);

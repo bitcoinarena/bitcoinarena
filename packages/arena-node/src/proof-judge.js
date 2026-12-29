@@ -14,6 +14,9 @@ import { decodeHaltAbandonedProof, isHaltAbandonedProof } from '../../arena-prot
 import { splitSignedRecord } from '../../arena-protocol/src/federation-record.js';
 import { decodeEntryContract, decodeRoundContract, entryId as entryIdOf, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { heldGame } from '../../arena-protocol/src/game-registry.js';
+import { isHeadToHead } from '../../arena-protocol/src/manifest.js';
+import { LEGACY_GAME_FACTS } from '../../arena-protocol/src/legacy-game-facts.js';
 import { judgeAuditProof, judgeDoubleProof, judgeNamedClaimProof, judgeProof, judgeReleaseProof, judgeRerunProof, judgeTableProof } from './arbiter.js';
 import { NAMED_ROW_OFF_TABLE, NAMED_ROW_PAYEE, NAMED_ROW_FORFEIT } from '../../arena-protocol/src/named-claim-proof.js';
 import { decodeSettlementTable } from '../../arena-protocol/src/settlement-ack.js';
@@ -95,6 +98,19 @@ export function createProofJudge({ contractIs = noSeriesHere, runResultOf = asyn
     if (its.ok === undefined) return { verdict: undefined, why: its.why };
     return its.ok ? null : { verdict: false, why: `the contract in that proof is not the round's: ${its.why}` };
   }
+  // whether this seat knows how that game seats its rounds: a held manifest, or the frozen table (known-game.js factsOf)
+  const factsKnown = (gameId) => !!(heldGame(gameId) || LEGACY_GAME_FACTS[toHex(gameId)]);
+  // Whether a round's committee and panels can be drawn here: a table's later round needs its game's manifest, fetched first where this seat has none.
+  // The registry is asked, not the answer: a fetched manifest the round does not fit is held too
+  const waits = (contract) => !!contract.seriesId && contract.roundIndex > 0 && !factsKnown(contract.gameId);
+  const ready = async (contract) => {
+    if (waits(contract)) await manifestFor(contract);
+    return !waits(contract);
+  };
+  const UNFETCHED = 'this seat could not fetch that round\'s game manifest from any seat that hosts it, and its committee is drawn by it';
+  // WHETHER THAT ROUND'S GAME IS HEAD-TO-HEAD (kanban #7760): its manifest's result type, hosted or held; null where this seat holds none (the frozen table of
+  // the games of before 2.0 does not say it). `ready` is not enough: a first round, and a round of no series, is drawn with no manifest
+  const headToHead = (contract) => { const m = manifestOf(contract) || heldGame(contract.gameId)?.manifest; return m ? isHeadToHead(m) : null; };
   async function fresh(bytes, depth = 0) {
     const r = read(bytes);
     if (!r.ok) return { verdict: false, why: r.why };
@@ -102,6 +118,9 @@ export function createProofJudge({ contractIs = noSeriesHere, runResultOf = asyn
     // is H(series_id || index). Every kind below reads it - the score floor, the clocks, the slots, the core's config - or draws its committee on it
     const its = await ofItsRound(r);
     if (its) return its;
+    // A TABLE'S LATER ROUNDS DRAW ON ITS FIRST (kanban #7746, known-game.js tableAnchorOf), and only the manifest says that a game seats tables: a seat
+    // that does not host the game holds it before anything is drawn
+    if (!(await ready(r.contract))) return { verdict: undefined, why: UNFETCHED };
     const seats = committeeOf(r.contract, r.roundId);
     if (!seats.ok) return { verdict: undefined, why: `that round's committee cannot be read yet: ${seats.why}` };
     const census = censusOf(r.contract, r.roundId);
@@ -119,11 +138,14 @@ export function createProofJudge({ contractIs = noSeriesHere, runResultOf = asyn
       if (inputs.verdict !== undefined || !inputs.entry) return inputs;
       const given = { evidence, bundle, entry: inputs.entry, entryId: inputs.eid, contract: r.contract, core: inputs.core, roundRandomness: inputs.roundRandomness, replayRun: inputs.replayRun, ...on };
       held = await (r.kind === 'rerun' ? judgeRerunProof(given) : judgeProof(given));
+      if (held.slashed === undefined) return { verdict: undefined, why: held.why };
       onForfeit(held, inputs);
     } else if (r.kind === 'audit') {
       const inputs = await replayInputs(r);
       if (inputs.verdict !== undefined || !inputs.entry) return inputs;
       if (toHex(inputs.eid) !== toHex(r.got.proof.entryId)) return { verdict: false, why: 'the entry in that proof is not the one it names' };
+      // THE DRAW BELOW COMES AFTER A WAIT (kanban #7759): the manifest `ready` held may have been let go while the core was fetched
+      if (waits(r.contract)) return { verdict: undefined, why: UNFETCHED };
       const set = auditSetOf(r.contract, r.roundId);
       if (!set) return { verdict: undefined, why: 'this seat cannot read who could audit that round yet' };
       held = await judgeAuditProof({ evidence, bundle, entry: inputs.entry, contract: r.contract, core: inputs.core, roundRandomness: inputs.roundRandomness, replayRun: inputs.replayRun, eligible: set.eligible, total: set.total, vrf,
@@ -166,7 +188,10 @@ export function createProofJudge({ contractIs = noSeriesHere, runResultOf = asyn
       }
       // LEVEL 2 (rulings #1138 2, #1140): who the round may pay, from this seat's own bytes, and the entries it holds of the round
       // (row (a) at level 1 too, kanban #6225: what the FINALs do not decide of that transaction is read against the same payees)
-      const level2 = r.got.row === NAMED_ROW_PAYEE || r.got.row === NAMED_ROW_OFF_TABLE ? { payees: await payeesOf(r.contract, r.roundId), ownEntries: entriesOf(r.roundId) } : {};
+      const readsPayees = r.got.row === NAMED_ROW_PAYEE || r.got.row === NAMED_ROW_OFF_TABLE;
+      // THE PAYEES ARE DRAWN AFTER A WAIT TOO (kanban #7759): with the manifest let go meanwhile another committee is drawn, and an honest payout reads as one the round may not pay
+      if (readsPayees && waits(r.contract)) return { verdict: undefined, why: UNFETCHED };
+      const level2 = readsPayees ? { payees: await payeesOf(r.contract, r.roundId), ownEntries: entriesOf(r.roundId) } : {};
       // ROW (b): this seat's own reading of whether that forfeit is one the protocol allows (forfeit.js lostForfeitAllowed) - an allowed one is false, never a slash
       if (r.got.row === NAMED_ROW_FORFEIT) { try { level2.forfeitAllowed = lostForfeitOf(r.contract, r.roundId, entryIdOf(r.got.entry)); } catch (e) { return { verdict: false, why: `the entry does not encode: ${e.message}` }; } }
       const named = await judgeNamedClaimProof({ evidence, roundIdBytes: r.roundId, contract: r.contract, manifest, claimRead, feesOf: (fid) => fees.get(fid) || null, ...level2,
@@ -239,7 +264,9 @@ export function createProofJudge({ contractIs = noSeriesHere, runResultOf = asyn
     // THE SEATS ARE ASKED ABOUT A SERIES BEFORE THE QUEUE (kanban #7216): one proof is judged at a time, and one that names a series nobody knows held the
     // others for the whole ask. What the ask found is kept, so the check in `fresh` costs nothing
     const r = read(bytes), asks = r.ok && r.contract && r.contract.seriesId;
-    const answer = asks ? ofItsRound(r).then((its) => (its ? keep(its) : enter())).catch((e) => ({ verdict: undefined, why: e.message })) : enter();
+    // AND FOR THE GAME'S MANIFEST (kanban #7759): asked before the queue too; `fresh` looks again right before the draw
+    const inTurn = () => (waits(r.contract) ? ready(r.contract).then((ok) => (ok ? enter() : { verdict: undefined, why: UNFETCHED })) : enter());
+    const answer = asks ? ofItsRound(r).then((its) => (its ? keep(its) : inTurn())).catch((e) => ({ verdict: undefined, why: e.message })) : enter();
     if (typeof answer.then !== 'function') return answer;
     const done = answer.then(settle).finally(() => judging.delete(id));
     judging.set(id, done);
@@ -248,5 +275,13 @@ export function createProofJudge({ contractIs = noSeriesHere, runResultOf = asyn
   judge.queued = () => queued;
   judge.forfeitAsked = (roundHex, entryHex) => forfeits.get(`${roundHex}:${entryHex}`) || null;
   judge.read = read;
+  judge.ready = ready;   // what a desk awaits before it draws a round's panels or seats itself (slash-release-run.js)
+  judge.waits = waits;   // whether `ready` would still have to fetch for that round
+  judge.ofItsRound = ofItsRound;   // asked by a desk before it lets a stranger's request cause that fetch (slash-start-run.js)
+  judge.headToHead = headToHead;
+  judge.askHeadToHead = async (contract) => { await manifestFor(contract); return headToHead(contract); };
   return judge;
 }
+
+/** `roundRules` of a round's proofs of entry (slash-held-run.js): the keys drawn for it, `judge`'s word on whether its game is head-to-head, and `ask` to fetch what it lacks for that. */
+export const roundRulesOf = (judge, committeeOf) => (contract, rid) => ({ committee: committeeOf(contract, rid), headToHead: judge.headToHead(contract), ask: () => judge.askHeadToHead(contract) });

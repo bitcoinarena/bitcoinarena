@@ -33,3 +33,16 @@ test('#7117 three seats down: "ask again", and from 6 blocks before the locks\' 
     assert.deepEqual(await ask(), [200, 200, 200, 200]);
   } finally { await w.close(); }
 });
+
+// TWO DISHONEST SEATS HOLD NO REFUND UP (kanban #7765): five honest seats say, signed, that they held nothing; the two others answer with a held word nobody signed
+for (const [what, held] of [["naming honest seats' keys", (w, i) => ({ attestation: toHex(w.bytes), takenMs: w.deadlineMs - 1000, key: toHex(w.nodes[i].round.pubkey), sig: '00'.repeat(64) })],
+  ['with a key that is no text', () => ({ attestation: '00', takenMs: 1, key: { toString: 1 }, sig: '' })]])
+  test(`#7765 two dishonest seats answer with a held word ${what}: the five others sign the refund at the first ask`, { timeout: 165000 }, async () => {
+    const w = await late7({ attested: false });
+    try {
+      for (const [i, d] of w.nodes.slice(5).entries()) w.answers.set(String(d.port), { round: toHex(w.rid), deadlineMs: String(w.deadlineMs), held: held(w, i), none: null, against: [] });
+      w.back();
+      const [e] = w.played;
+      assert.deepEqual(await Promise.all(w.nodes.slice(0, 5).map(async (d) => (await w.fetch(url(w, d, 'forfeit-commit', e), { method: 'POST' })).status)), [200, 200, 200, 200, 200]);
+    } finally { await w.close(); }
+  });

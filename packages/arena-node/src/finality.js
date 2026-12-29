@@ -215,6 +215,21 @@ function pendingObjectionAt(round, roundIdBytes, entryIdBytes, now, heldUntilMs 
   return round.pendingObjectionAt(roundIdBytes, entryIdBytes, checking || young ? 0 : Number(now) - PENDING_OBJECTION_MS);
 }
 
+/**
+ * UNTIL WHEN AN OBJECTION THIS SEAT CANNOT CHECK YET MAY HOLD ITS ENTRY (kanban #5219), or null: it holds nothing. An objection to the signed run, half way
+ * from final_after to the re-run deadline (the end + 905 s): there the seats that signed FINAL short of the threshold write VOID for good, and an honest
+ * winner lost the prize to seats still waiting for the day's level. Later ones hold an agreed re-run: half way into the time a round waits for its FINAL.
+ */
+export function objectionWaitEndsMs(round, roundIdBytes, arrivedMs) {
+  const row = typeof round.get === 'function' ? round.get(roundIdBytes) : null;
+  if (!row) return null;
+  const contract = decodeRoundContract(new Uint8Array(row.contract));
+  let w = null; try { w = round.h2hWindowMs?.(roundIdBytes, contract) ?? null; } catch { w = null; }
+  const win = windowsOf(w === null ? contract : { ...contract, objectionWindowMs: BigInt(w) });
+  if (BigInt(arrivedMs) < win.finalAfterMs) return Number((win.finalAfterMs + win.rerunDeadlineMs) / 2n);
+  return BigInt(arrivedMs) < win.ownFinalAfterMs ? Number(win.ownFinalAfterMs + NO_QUORUM_FINAL_GRACE_MS / 2n) : null;
+}
+
 /** A kept FINAL, as the readers read one: its run, its final_after, its re-run's result when it is FINAL on one - whatever the evidence says now. */
 function keptFinal(round, roundIdBytes, entryIdBytes, kept, computed) {
   let rerunResult = null;

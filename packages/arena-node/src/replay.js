@@ -107,6 +107,13 @@ function slotOf(entry, core) {
  * against the inputs that cover it. The same state is mark N+1 and ghost N.
  */
 /** The core's sandbox (core-sandbox.js), or why it has none: a core that cannot run in the sandbox is not run. */
+// A DAY ROUND IS NOT REPLAYED WITHOUT ITS LEVEL (kanban #5219, #5363): while the seat derives the level's seed there is no level, and a core
+// that played on without one would hand back a score that is not the run's, to be signed. A core that derives no level seed needs none
+export const NO_LEVEL_SAID = 'not ready: this seat holds no level of that day round with its seed yet, so no run of it is replayed';
+// `notReady`: the seat cannot say yet and is asked again - never a run that does not replay, so no caller reads it as a refusal or a verdict
+const NO_LEVEL = Object.freeze({ ok: false, notReady: true, why: NO_LEVEL_SAID });
+const levelMissing = (core, s, level) => core.dayRound === true && (s.meta.levelSeed || s.meta.levelSeedTry) && level == null;
+
 function sandboxOf(core) {
   if (!core || typeof core.url !== 'string') return { ok: false, why: NO_CORE_RULE };
   let s;
@@ -142,6 +149,7 @@ export function replay(transcript, entry, { core, seedWord, roundRandomness, mar
   const box = sandboxOf(core);
   if (!box.ok) return { ok: false, why: box.why };
   const s = box.s;
+  if (levelMissing(core, s, level ?? core.level)) return { ...NO_LEVEL };
   if (!Number.isInteger(seedWord)) {
     if (!(entry?.worldSecret instanceof Uint8Array) || entry.worldSecret.length !== 32)
       return { ok: false, why: NO_SEED_RULE };
@@ -296,7 +304,7 @@ export function replayInWorker(transcript, entry, options = {}) {
     const worker = new Worker(new URL(import.meta.url), {
       workerData: { blwpReplay: true, transcript, entry, source: source || null, options: rest,
         core: { hash: core.hash, url: core.url, root: core.root ? String(core.root) : undefined, sourceHash: core.sourceHash, ...(core.v40 === true ? { v40: true } : {}),   // kanban #4453
-          name: core.name, config: core.config, runTicks: core.runTicks, world: core.world || null, ...(core.level != null ? { level: core.level } : {}), ...(core.ownClock === true ? { ownClock: true } : {}),
+          name: core.name, config: core.config, runTicks: core.runTicks, world: core.world || null, ...(core.level != null ? { level: core.level } : {}), ...(core.ownClock === true ? { ownClock: true } : {}), ...(core.dayRound === true ? { dayRound: true } : {}),
           // AND THE GAME'S ITEM CATALOGUE (measured live 2026-10-16 05:50Z: every committee seat held the truck entry
           // 3de8e94c "plays with item "large-truck", which the round's game does not sell" - the worker's core lost `items` here)
           ...(core.items ? { items: { ...core.items } } : {}) } },
@@ -380,6 +388,7 @@ export class RunInProgress {
     if (!box.ok) return Object.assign(this, { ok: false, why: box.why });
     this.core = core;
     this.s = box.s;
+    if (levelMissing(core, box.s, core.level)) return Object.assign(this, NO_LEVEL);
     if (!Number.isInteger(seedWord)) {
       if (!(entry?.worldSecret instanceof Uint8Array) || entry.worldSecret.length !== 32)
         return Object.assign(this, { ok: false, why: NO_SEED_RULE });
