@@ -63,17 +63,20 @@ test('what the round\'s own seats would do now: three that refuse are enough, tw
 const join = async ({ words = () => true, door = words, late = 0, reuse = null, backup = false }) => {
   forgetProofs(); const at = Date.now(), log = [], window = { ARENA_CURVE: { verify }, ARENA_LOBBY_ROWS: [{ id: BACKUP, said: [{ counts: true, ...(backup ? { backup: true } : {}) }] }] }, C = { ...P, lobbyAskNow: () => { window.asked = true; } }, fetcher = seats({ at, words, door, late });
   const src = `${cut('    window.ARENA_MARK_NOT_PLAYED = ', '    function hostedGameLobby(game) {')}${cut('      let playedAsk = null;', '      // PLAY IS NEVER REFUSED FOR WANT')}\nawait taken();\n${cut('        if (!reuse) { const no = await notPlayed();', '        if (ARENACLIENT.roundLocks(named.round)) {')}\nlock();`;
-  let locks = 0; const t = Date.now(); await new (Object.getPrototypeOf(async () => {}).constructor)('window', 'ARENACLIENT', 'named', 'pays', 'reuse', 'fetch', 'console', 'taken', 'lock', src)(window, C, { roundIdHex: BACKUP, round: contract(at), nodes: listed }, true, reuse, fetcher, { log: (s) => log.push(s) }, () => new Promise((go) => setTimeout(go, 100)), () => { locks += 1; });
-  return { locks, why: window.ARENA_JOIN_REFUSED, marked: !!(window.ARENA_NOT_PLAYED && window.ARENA_NOT_PLAYED.has(BACKUP)), ms: Date.now() - t };
+  // the page's own timers, noted: how long it says it waits for the answer, and whether that time ran out. A measured time says more about the machine's load than about the page (kanban #7937)
+  const waits = [], timer = (f, ms) => { const w = { ms, fired: false }; waits.push(w); return setTimeout(() => { w.fired = true; f(); }, ms); };
+  let locks = 0; await new (Object.getPrototypeOf(async () => {}).constructor)('window', 'ARENACLIENT', 'named', 'pays', 'reuse', 'fetch', 'console', 'taken', 'lock', 'setTimeout', src)(window, C, { roundIdHex: BACKUP, round: contract(at), nodes: listed }, true, reuse, fetcher, { log: (s) => log.push(s) }, () => new Promise((go) => setTimeout(go, 100)), () => { locks += 1; }, timer);
+  return { locks, why: window.ARENA_JOIN_REFUSED, marked: !!(window.ARENA_NOT_PLAYED && window.ARENA_NOT_PLAYED.has(BACKUP)), waits: waits.map((w) => ({ ...w })) };
 };
 test('the seats\' lists keep the old word 30 s, their doors do not: nothing is locked; a round that is played is not held up', async () => {
   const no = await join({ words: () => true, door: () => false, backup: true }); assert.equal(no.locks, 0, 'the stake was locked'); assert.match(no.why, /^this round takes no stake right now\. Nothing was locked, your sats stay in your wallet$/); assert.equal(no.marked, true);
-  const yes = await join({}); assert.equal(yes.locks, 1); assert.ok(yes.ms < 400, `${yes.ms} ms`); assert.equal(yes.marked, false);
+  const yes = await join({}); assert.equal(yes.locks, 1); assert.deepEqual(yes.waits, [{ ms: P.PLAYED_WAIT_MS, fired: false }], 'a round that is played was held up'); assert.equal(yes.marked, false);
   assert.equal((await join({ door: () => false, reuse: {} })).locks, 1, 'a stake already locked goes on');
 });
 test('the answer is waited for: up to 4 s for a round listed as a backup, 1.5 s for any other; seats that do not say it are no reason', async () => {
-  const slow = await join({ door: () => false, late: 2500, backup: true }); assert.equal(slow.locks, 0, 'a backup was staked in before its seats had answered'); assert.ok(slow.ms < 3000);
-  for (const [backup, most] of [[false, 1900], [true, 4400]]) { const mute = await join({ late: 9000, backup }); assert.equal(mute.locks, 1); assert.ok(mute.ms < most && mute.ms > most - 700, `${mute.ms} ms`); }
+  assert.deepEqual([P.PLAYED_WAIT_MS, P.PLAYED_WAIT_BACKUP_MS], [1500, 4000]);
+  const slow = await join({ door: () => false, late: 2500, backup: true }); assert.equal(slow.locks, 0, 'a backup was staked in before its seats had answered'); assert.deepEqual(slow.waits, [{ ms: P.PLAYED_WAIT_BACKUP_MS, fired: false }]);
+  for (const [backup, ms] of [[false, P.PLAYED_WAIT_MS], [true, P.PLAYED_WAIT_BACKUP_MS]]) { const mute = await join({ late: 9000, backup }); assert.equal(mute.locks, 1); assert.deepEqual(mute.waits, [{ ms, fired: true }]); }
 });
 test('Rock Paper Scissors: the wait comes before the last look at the table and the close, not between it and the lock', () => {
   const ask = PAGE.lastIndexOf('await notPlayed()'), recheck = PAGE.indexOf('await ARENACLIENT.h2hLockRecheck({ stake,'), lock = PAGE.indexOf('const made = await ARENACLIENT.lockStake('); assert.ok(ask > 0 && ask < recheck && recheck < lock);
