@@ -188,6 +188,11 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     return info;
   }
 
+  // A TABLE'S LATER ROUND IS DRAWN BY ITS GAME'S MANIFEST (kanban #7746, proof-judge.js ready): held before the panels or the seats of a round are drawn
+  const drawable = async (info) => !info.read.roundId || !judge.ready || judge.ready(info.read.contract);
+  const NO_MANIFEST = 'this seat could not fetch that round\'s game manifest, and its panels are drawn by it: asked again at the next pass';
+  const unfetched = new Set();                    // the starts that was said of
+
   /** The hold the start paid: the round's, with its panels, or the bond's own, with none. Null for a hold this seat cannot rebuild. */
   function holdOf(e, info) {
     const base = { ownerKey: e.advert.ownerPubkey, censusKey: e.advert.censusKey, bondMaturity: e.advert.bondMaturityHeight, ...clocks };
@@ -592,6 +597,8 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     const holders = await holdersOf(keyHex, info.height);
     if (!holders.length) return { ok: false, why: `no holders of key ${keyHex.slice(0, 16)} are read here`, wait: true };
     const bonds = bondsOf(entries);
+    // again here: the manifest of a game not hosted may be let go while the holders are read
+    if (!(await drawable(info))) return { ok: false, why: NO_MANIFEST, wait: true };
     const excluded = [toHex(e.pubkey), ...(await seatsOf(info.read.contract, info.read.roundId))];
     const playersFed = toHex(info.read.contract.federationId);
     // A FALLBACK'S HOLDERS STILL READ THEIR CARRIERS THEMSELVES (#1130 rules the panels' proposals; a fallback is asked for by its table id)
@@ -919,6 +926,12 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
       for (const e of started) { const info = await readStart(e).catch((x) => { log(`[slash] start ${display(e.hold.txid).slice(0, 16)} not read: ${x.message}`); return null; }); if (whole(info)) read.push({ e, info }); }
       read.sort((x, y) => x.info.height - y.info.height || (toHex(x.info.proofId) < toHex(y.info.proofId) ? -1 : 1));
       for (const { e, info } of read) {
+        if (!(await drawable(info))) {
+          ownFallback.set(info.start, { pass: passes, why: NO_MANIFEST });
+          if (!unfetched.has(info.start)) { unfetched.add(info.start); log(`[slash] start ${info.start.slice(0, 16)}: ${NO_MANIFEST}`); }
+          continue;
+        }
+        unfetched.delete(info.start);
         const got = holdOf(e, info);
         // A HOLD THIS SEAT CANNOT REBUILD GETS NO RELEASE AND NO FALLBACK FROM IT, AND IT SAYS SO (kanban #6134, #7429): once for a start, and again only if it could rebuild it in between
         if (!got) { ownFallback.set(info.start, { pass: passes, why: 'that start pays no hold this seat can rebuild' }); if (!unbuilt.has(info.start)) { unbuilt.add(info.start); log(`[slash] start ${info.start.slice(0, 16)}: this seat cannot rebuild the hold it pays from the bond's own owner key, census key and maturity${info.read.roundId ? ' and the round\'s panels' : ''}. It builds no release and no fallback for it`); } continue; }

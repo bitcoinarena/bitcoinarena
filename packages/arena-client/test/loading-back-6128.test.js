@@ -63,14 +63,14 @@ function el(tag = 'div') {
   return e;
 }
 /** The games screen and the page's own lobby behind the first tile, with arena-client's own load and screen. */
-function lobby({ version = 15, gameName = 'nextblock', server = seat(), loads = new Map(), round = null } = {}) {
+function lobby({ version = 15, gameName = 'nextblock', server = seat(), loads = new Map(), round = null, pick = (rs) => rs[0] || null } = {}) {
   const games = el(), list = el(); games.append(el('h2'), list); list.className = 'list'; const why = el(); why.className = 'why'; games.append(why);
   const tile = (id) => { const t = el('button'); t.className = 'tile game'; t.dataset.game = id; list.append(t); return t; }; const mine = tile(G), other = tile(RPS); mine.dataset.stake = '100';
   const logo = el(); logo.className = 'logo'; const pic = el('img'); pic.src = 'https://s/icon.png'; logo.append(pic); mine.append(logo);
   const w = { now: 1800000000000, joined: [], ticks: [], screen: new Set(), reloads: 0 };
   const document = { getElementById: (id) => (id === 'arena-games' ? games : null), createElement: el, querySelectorAll: () => [mine, other], body: el() };
   const rounds = new Map();
-  const C = { ...H, toHex: (u) => Buffer.from(u).toString('hex'), handoffEntersInGame: () => false, roundTakesStake: null, hostedEntryLead: null, hostedPick: (rs) => rs[0] || null, handoffReturned: () => false,
+  const C = { ...H, toHex: (u) => Buffer.from(u).toString('hex'), handoffEntersInGame: () => false, roundTakesStake: null, hostedEntryLead: null, hostedPick: pick, lobbyStakeSats: (r) => (r.free ? 0 : Number(r.stakeMsat) / 1000), handoffReturned: () => false,
     loadsFirst, loadWords, takesAstc: () => false,
     loadRound: round || ((o) => loadRound({ right: null, ...o, fetcher: server.fetcher, rounds, loads })),
     loadScreen: (o) => loadScreen({ ...o, doc: document, now: () => w.now, every: (f) => { w.screen.add(f); return f; }, stop: (f) => w.screen.delete(f) }) };
@@ -110,4 +110,13 @@ test('#7557 no Back between the stake\'s start and the first word of its join, w
 test('critic: a tap on the tile while the stake is on its way joins no second time', async () => {
   const s = lobby(); await s.run(1000); await s.server.send(30 * MB);
   s.w.now += 100; s.set(); s.paint(); s.tap(s.mine); await s.run(200); assert.equal(s.w.joined.length, 1);
+});
+test('#7667 a round without the seat the files come from is left for the next one, whose start is told, and the loader hears which seats the next rounds have', async () => {
+  const asked = [], files = { ready: false, out: true, words: '', load: { ready: false, count: 4, files: 1, bytes: 8e6 } }, good = { ready: true, filesFrom: SEAT, host: SEAT, againMs: 1 }, B = 'bb'.repeat(32), C = 'cc'.repeat(32), A = 'ab'.repeat(32);
+  let there = false; const s = lobby({ pick: H.hostedPick, round: (o) => { asked.push([o.roundId, o.later()]); return o.roundId !== B ? files : there ? good : { ready: false, load: files.load, words: '' }; } });
+  const row = (id, ms, keys, more = {}) => ({ ...s.window.ARENA_LOBBY_ROWS[0], id, joinable: true, entryCloseMs: s.w.now + ms, startTimeMs: s.w.now + ms + 5000, said: [{ counts: false, committee: { game: ['EVIL'] } }, { counts: true, committee: { game: keys } }], ...more });
+  const rows = [row(A, 90000, ['A1']), row(B, 180000, ['A2', 'A3'])]; s.window.ARENA_LOBBY_UNOFFERED = [{ id: C, why: 'not seated', row: row(C, 270000, ['A3'], { joinable: false }) }];
+  asked.length = 0; for (let i = 0; i < 3; i++) { s.window.ARENA_LOBBY_ROWS = rows; s.paint(); await flush(); }
+  assert.deepEqual(JSON.parse(JSON.stringify(asked[0])), [A, [['a2', 'a3'], ['a3']]]); assert.deepEqual(asked.slice(1).map((x) => x[0]), [B, B]); assert.deepEqual(s.w.joined, []);
+  there = true; s.window.ARENA_LOBBY_ROWS = rows; s.paint(); assert.deepEqual(s.w.joined, [B]);
 });

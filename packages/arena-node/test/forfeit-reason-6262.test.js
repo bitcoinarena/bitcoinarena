@@ -71,6 +71,23 @@ test('a FORFEIT no rule demands: guilty on four seats\' signed word, undefined o
     assert.equal((await judge(w, player, { answers })(proof)).verdict, undefined);
 });
 
+// kanban #7621: the two chains part at a later parent, which demands FORFEIT only of a seat that holds receipts of both; two dishonest seats show the other chain to
+// three honest seats and sign `none` themselves. Whether the two others hold the pair or never saw it, they do not convict the three
+for (const held of [true, false]) test(`two chains from one later parent, shown to three seats: the two honest others ${held ? 'hold the pair unreceipted' : 'never saw it'}, and sign no "none"`, async () => {
+  const w = playedRound(), { player } = w, [a, b] = player.laterFork();
+  for (const s of w.seats.slice(0, 3)) { assert.ok(s.putForkPair({ a, b, receipted: true })); assert.ok(s.provenFork(w.rid, player.eid), 'the close signs FORFEIT on it'); }
+  if (held) for (const s of w.seats.slice(3, 5)) assert.ok(s.putForkPair({ a, b, peer: 'http://s0' }));
+  // server.js forfeitHere: the seat's own record, then the pairs the others hold; the dishonest seats 5 and 6 hang
+  const asked = [], fetchFn = async (url, { signal }) => { const u = new URL(url), n = Number(u.hostname.slice(1)); asked.push(n);
+    if (n > 4) return new Promise((_, no) => { signal.addEventListener('abort', () => no(signal.reason)); });
+    const f = w.seats[n].equivocation(w.rid, player.eid); return f.length ? new Response(Buffer.concat(f.flatMap((x) => [Buffer.from(x.stored), Buffer.from(x.offered)]))) : new Response(null, { status: 204 }); };
+  const door = (n) => async () => { const said = await doorOf(w, player, w.seats[n], n < 3);
+    return said.none && await forkAtSeats({ round: w.seats[n], roundId: w.rid, entryId: player.eid, urls: w.seats.map((_, i) => `http://s${i}`).filter((_, i) => i !== n), fetchFn, totalMs: 300 }) ? { why: 'a pair' } : said; };
+  const answers = [0, 1, 2, 3, 4].map(door).concat(none, none);
+  for (const accused of w.seats.slice(0, 3)) { const v = await judge(w, player, { answers })(accuse(w, accused, player)); assert.equal(v.verdict, undefined, v.why); }
+  assert.equal(asked.length > 0, !held);
+  if (!held) for (const s of w.seats.slice(3, 5)) assert.equal(s.equivocation(w.rid, player.eid).length, 1, 'kept');
+});
 test('a seat\'s word that it holds a fork counts only with the player\'s signatures on two marks: a false FORFEIT is still convicted', async () => {
   const w = playedRound(), { player } = w, [a, b] = player.laterFork(), forged = b.slice(); forged[forged.length - 1] ^= 1;
   const serve = (bytes) => async () => new Response(Buffer.from(bytes)), at = (fetchFn) => forkAtSeats({ round: w.seats[3], roundId: w.rid, entryId: player.eid, urls: ['http://s0', 'http://s1'], fetchFn, totalMs: 300 });

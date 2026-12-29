@@ -12,8 +12,10 @@ const HTML = readFileSync(new URL('../../../src/arena-ui/index.html', import.met
 const whatAt = HTML.indexOf('      const WHAT = (r, sat) => ');
 // WHAT spans many lines since the refund names stake and fee (kanban #1481), with statements of its own inside - it ends at its own last branch;
 // the page's gameTitleOf and stakeEntered are stubbed (a game is named as itself, no lock record says a stake was entered)
-const WHAT = new Function('gameTitleOf', 'stakeEntered', 'return ' + HTML.slice(whatAt + '      const WHAT = '.length,
-  HTML.indexOf("          : String(r.kind || 'entry');\n", whatAt) + "          : String(r.kind || 'entry')".length))((n) => n, () => false);
+// (window: WHAT asks window.ARENA_LOST_ENTRY for a stake's words; the stand-in has none of it until a test sets it)
+const win = {};
+const WHAT = new Function('gameTitleOf', 'stakeEntered', 'window', 'return ' + HTML.slice(whatAt + '      const WHAT = '.length,
+  HTML.indexOf("          : String(r.kind || 'entry');\n", whatAt) + "          : String(r.kind || 'entry')".length))((n) => n, () => false, win);
 const plusAt = HTML.indexOf('        const plus = r.kind === ');
 const PLUS = new Function('r', HTML.slice(plusAt, HTML.indexOf(';\n', plusAt) + 1) + ' return plus;');
 const row = (r) => ({ plus: PLUS(r), what: WHAT(r, (m) => `${Number(BigInt(m || 0) / 1000n)} sat`) });
@@ -25,6 +27,10 @@ test('moves and swaps are named, with their sign; a stake stays a stake; nothing
   assert.equal(row({ kind: 'swapped-out', msat: '100000', feeMsat: '2000', to: '337ae01a' }).what, 'Swapped to federation 337ae01a (fee 2 sat)');
   assert.equal(row({ kind: 'stake', round: 'abcdef0123', entry: null }).what, 'Stake · round abcdef01 · not entered');
   assert.equal(row({ kind: 'something-new' }).what, 'something-new');
+  win.ARENA_LOST_ENTRY = () => 'Entry lost';
+  assert.equal(row({ kind: 'stake', round: 'abcdef0123' }).what, 'Entry lost \u00b7 round abcdef01', 'a stake the page knows as lost says so');
+  assert.equal(row({ kind: 'moved-out', msat: '1000000', to: '337ae01ad1e9' }).what, 'Moved to federation 337ae01a', 'and no other row does');
+  delete win.ARENA_LOST_ENTRY;
 });
 
 test('every federation\'s rows are listed, each tagged with its federation when there is more than one', () => {

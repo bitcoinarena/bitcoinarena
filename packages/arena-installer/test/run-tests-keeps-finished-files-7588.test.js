@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 appendFileSync(process.env.OUT + '/ran', '${name} ');
 ${body}`;
-const GREEN = (name) => counted(name, `test('adds', () => assert.equal(1 + 1, 2));\ntest('later', { skip: true }, () => {});`);
+const GREEN = (name) => counted(name, `test('adds', () => assert.equal(1 + 1, 2));`);
 const RED = (name) => counted(name, `test('adds up', () => assert.equal(1 + 1, 3, 'one and one is not three'));`);
 /** Ends once OUT/go is there; until then it waits, having noted its process group. */
 const WAITS = (name) => counted(name, `test('ends when told', async () => {
@@ -57,7 +57,7 @@ test('each result is kept; the next call runs nothing twice until the tree chang
   let got = call();
   assert.equal(got.code, 1, got.text);
   assert.deepEqual(r.ran(), ['green', 'red']);
-  assert.match(got.text, /\n +1 +0 +1 +[\d.]+ +packages\/p\/test\/green\.test\.js\n/);
+  assert.match(got.text, /\n +1 +0 +0 +[\d.]+ +packages\/p\/test\/green\.test\.js\n/);
   assert.match(got.text, /\n +0 +1 +0 +[\d.]+ +packages\/p\/test\/red\.test\.js\n +first: adds up: one and one is not three/);
   assert.match(got.text, /1 green, 1 red, 0 left/);
 
@@ -209,4 +209,32 @@ test('a state folder that holds the worktree is refused; one that holds sources 
   r.write('kept/src.js', 'export const a = 2;\n');
   call();
   assert.deepEqual(r.ran(), ['a']);
+});
+
+// kanban #7553: a skipped test leaves its file unproven, so the run says which one and why, and does not end as green
+test('a skipped or todo test is named with its reason, and such a run is not complete', (t) => {
+  const r = repository(t, { 'package.json': PACKAGE(), 'test/b.test.js': GREEN('b'), 'test/a.test.js': counted('a', `import { describe } from 'node:test';
+test('adds', () => assert.equal(1 + 1, 2));
+test('needs a browser', { skip: 'PLAYWRIGHT_CORE is not set' }, () => {});
+test('gives no reason', (t) => t.skip());
+test('is still open', { todo: 'written later' }, () => assert.fail('not yet'));
+describe('a whole group', { skip: 'no seat copy' }, () => { test('inside', () => {}); });`) });
+  const call = () => r.run(['test/*.test.js', '--state', r.state]);
+  for (const [what, ran] of [['the run itself', ['a', 'b']], ['the kept results', []]]) {
+    const got = call();
+    assert.equal(got.code, 4, `${what}: ${got.text}`);
+    assert.deepEqual(r.ran(), ran, what);
+    for (const line of ['skipped: needs a browser: PLAYWRIGHT_CORE is not set', 'skipped: gives no reason: no reason given', 'todo: is still open: written later', 'skipped: a whole group: no seat copy']) {
+      assert.ok(got.text.includes(`\n  test/a.test.js: ${line}\n`), `${what}: ${line}\n${got.text}`);
+    }
+    assert.match(got.text, /\n1 green, 0 red, 0 left, 1 file not complete\n/, what);
+    assert.doesNotMatch(got.text, /RED/, `${what}: a skip is not red`);
+  }
+  // a group alone counts no skipped test, and still was not run
+  r.write('test/a.test.js', counted('a', `import { describe } from 'node:test';\ndescribe('a whole group', { skip: 'no seat copy' }, () => { test('inside', () => {}); });`));
+  assert.equal(call().code, 4, 'a skipped group');
+  r.write('test/c.test.js', RED('c'));
+  const got = call();
+  assert.equal(got.code, 1, `a red file wins: ${got.text}`);
+  assert.match(got.text, /1 green, 1 red, 0 left, 1 file not complete/);
 });

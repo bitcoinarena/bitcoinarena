@@ -188,9 +188,9 @@ const entryRow = (over) => {
 const row = (player) => { const playerPubkey = b32(player & 0xff); playerPubkey[0] = player >> 8; return entryRow({ playerPubkey }); };
 const settledRunOver = (fetcher, logs, reading = smallRead()) => {
   const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
-  const cut = src.slice(src.indexOf('const settledRunOf = async'), src.indexOf("  // OFFENCE (b)'S ROUND"));
-  const settledRunOf = new Function('toHex', 'readAuditRun', 'joinAuditRuns', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfSeat', 'auditEntries', 'console', `${cut}\nreturn settledRunOf;`)(
-    toHex, arbiter.readAuditRun, arbiter.joinAuditRuns, () => keys, auditRunFetch, fetcher, { pubkey: b32(77), get: () => null }, (k) => `http://seat${keys.indexOf(k)}`, () => [], { log: (m) => logs.push(m) });
+  const cut = src.slice(src.indexOf('const notHeld = (contract)'), src.indexOf("  // OFFENCE (b)'S ROUND"));
+  const settledRunOf = new Function('toHex', 'readAuditRun', 'joinAuditRuns', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfSeat', 'auditEntries', 'console', 'judgeProofBytes', `${cut}\nreturn settledRunOf;`)(
+    toHex, arbiter.readAuditRun, arbiter.joinAuditRuns, () => keys, auditRunFetch, fetcher, { pubkey: b32(77), get: () => null }, (k) => `http://seat${keys.indexOf(k)}`, () => [], { log: (m) => logs.push(m) }, { waits: () => false });
   return (contract, rid) => settledRunOf(contract, rid, reading);
 };
 
@@ -316,7 +316,7 @@ const slashOver = (answerOf, tables, held = VERDICT_C, over = {}, closing = null
   const env = { ...arbiter, inItsTurn: toTheAnswer(), entriesAsRead, slashLosses: (...x) => { const owed = arbiter.slashLosses(...x); assert.ok(owed instanceof Promise, 'in pieces'); tables.push(x[0].entries.length); return owed; }, toHex, fromHex, auditRunFetch, slotsForRole, decodeEntryContract, decodePlayerResult, splitSignedResult, entryFederation,
     AUDIT_CONTRADICTED, FORFEIT_OF_LOST_ENTRY, OFF_TABLE_CLAIM, runIdOf: runId, hosted: new Map(), urlOfSeat: (k) => `http://seat${seatKeys.indexOf(k)}`, console: { log() {} },
     roster: { committeeFor: () => ({ ok: true, drawn: seated, committee: seated.slice(0, 7) }) }, round: { pubkey: b32(77), get: () => null }, auditEntries: () => [], windowsOf: () => ({ finalAfterMs: 1000n }),
-    payoutRuleOfRound: () => ({ ok: true, payoutShares: null }), fetch: async (u) => new Response(JSON.stringify({ entries: answerOf(Number(/seat(\d)/.exec(u)[1])) })), ...over };
+    judgeProofBytes: { waits: () => false }, payoutRuleOfRound: () => ({ ok: true, payoutShares: null }), fetch: async (u) => new Response(JSON.stringify({ entries: answerOf(Number(/seat(\d)/.exec(u)[1])) })), ...over };
   const cut = src.slice(src.indexOf('  const roundSeatKeys = ('), src.indexOf('  // A FEDERATION WHOSE GUARDIAN SEATS STAND HAS A RESERVE KEY'));
   const lossesOf = new Function(...Object.keys(env), `${cut}\nreturn ${closing ? 'slashLossesOver' : 'slashLossesFor'};`)(...Object.values(env));
   return async (at = {}) => { const r = await lossesOf({ contract: CONTRACT, rid, held, ...(closing && { entries: closing, shown: [], settled: true, atDoor: true }), ...at }); return r.ok ? { losses: [...r.losses], ids: [...r.entryIds].map(([k, v]) => [k, toHex(v)]) } : { why: r.why }; };

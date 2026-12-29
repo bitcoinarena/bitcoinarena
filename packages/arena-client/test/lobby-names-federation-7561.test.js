@@ -72,7 +72,7 @@ test('the invite this browser kept, or was handed, is used only for a federation
 test('a round\'s own read of the records names it as well, and one that is named stays', async () => {
   const p = lobby([none()]); await p.check(); assert.equal(p.window.ARENA_NAME_FEDERATION(new Map([[A, row()]])), true); assert.equal(p.lob.federation, 'fed1aaa');
   assert.equal(p.window.ARENA_NAME_FEDERATION(new Map([[OTHER, row({ federation: OTHER, invite: 'fed1bbb' })]])), false); assert.equal(p.lob.federation, 'fed1aaa');
-  assert.match(cut('            const readFed = async () => {', '            if (fresh) readFed()'), /ARENA_NAME_FEDERATION\(all\)/);
+  assert.match(cut('            const readFed = async () => {', '            else if (fresh) readFed()'), /ARENA_NAME_FEDERATION\(all\)/);
 });
 test('while it is looked for the balance and the deposit box say so', () => {
   const words = (lob, seed, pocket) => { const window = { ARENA_LEDGER_LOBBY: lob, ...(pocket ? { ARENA_POCKET: {} } : {}) }; new Function('window', 'sessionStorage', cut('    window.ARENA_FINDING_FEDERATION = ', '    function paintHeaderBalance() {'))(window, { getItem: () => seed }); return window.ARENA_FINDING_FEDERATION(); };

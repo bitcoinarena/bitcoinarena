@@ -12,6 +12,8 @@ import { PERF_GUARDS, TIMINGS, shardFiles, testFiles } from '../../arena-node/te
 import { timesOf, placeTests, testsOf } from '../../../tools/shard-timings.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
+const ci = readFileSync(join(repo, '.github/workflows/ci.yml'), 'utf8');
+const SHARDS = Number(/SHARDS:\s*(\d+)/.exec(ci)[1]);
 
 test('the cut takes the longest file first, each to the shard with the least time, and a file the table lacks counts the median', () => {
   const files = ['a.test.js', 'b.test.js', 'c.test.js', 'd.test.js', 'e.test.js', 'new.test.js', 'slow.test.js'];
@@ -25,7 +27,7 @@ test('the cut takes the longest file first, each to the shard with the least tim
 });
 
 test('the real cut: every file in exactly one shard, no speed guard, by name as node --test runs them, the same twice, no shard over the mean plus the longest file', () => {
-  const n = 8;
+  const n = SHARDS;
   const shards = Array.from({ length: n }, (_, k) => shardFiles(k, n));
   assert.deepEqual(shards, Array.from({ length: n }, (_, k) => shardFiles(k, n)), 'the cut is deterministic');
   const ran = shards.flat();
@@ -38,12 +40,11 @@ test('the real cut: every file in exactly one shard, no speed guard, by name as 
 });
 
 test('ci.yml prints each shard\'s files in the form tools/shard-timings.mjs reads back', () => {
-  const ci = readFileSync(join(repo, '.github/workflows/ci.yml'), 'utf8');
   const lines = ci.split('\n').map((l) => l.trim());
   const pick = lines.find((l) => /^files=\$\(node \.\.\/\.\.\/tools\/pr-tests\.mjs node /.test(l)), print = lines.find((l) => /^echo "shard files:"/.test(l));
   assert.ok(pick && print, 'the node job picks its files and prints them');
-  const out = execFileSync('bash', ['-ec', `${pick}\n${print}`], { cwd: join(repo, 'packages/arena-node'), encoding: 'utf8', env: { ...process.env, SHARD: '3', SHARDS: '8', PR_TESTS: 'all' } });
-  assert.deepEqual(testsOf(`2026-12-18T07:52:04.1699639Z ${out}`).listed, shardFiles(3, 8));
+  const out = execFileSync('bash', ['-ec', `${pick}\n${print}`], { cwd: join(repo, 'packages/arena-node'), encoding: 'utf8', env: { ...process.env, SHARD: '3', SHARDS: String(SHARDS), PR_TESTS: 'all' } });
+  assert.deepEqual(testsOf(`2026-12-18T07:52:04.1699639Z ${out}`).listed, shardFiles(3, SHARDS));
 });
 
 test('a file\'s time is the median over the runs that had it as the newest run has it; a file that run lacks has none', () => {

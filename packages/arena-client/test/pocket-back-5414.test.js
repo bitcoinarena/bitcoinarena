@@ -65,3 +65,15 @@ test('another account at the same node neither gets nor sees them', async () => 
   const s = scene(), t = s.tab(WELCOME); s.main.receiveEcash = ((f) => async (e) => { if (s.main.away) throw new Error('away'); return f(e); })(s.main.receiveEcash); s.main.away = true; await t.sweep(); t.p.stop(); s.main.away = false; shift += 400_000;
   const other = s.tab(0n, { account: 8 }); await wait(300); assert.equal(s.kept().length, 1); assert.equal(other.p.onWay(), 0n); other.p.stop();
 });
+test('#6892 the federation has the notes, the main wallet still makes its own of them: the balance shown never drops, and never rises above what he has', async () => {
+  const s = scene(), t = s.tab(20_000n); s.main.msat = 9_880_000n; await wait(100); const seen = new Set([shown(t)]), take = s.main.receiveEcash; let landed = false;
+  s.main.receiveEcash = async (e) => { const before = s.main.msat, r = await take(e), came = s.main.msat - before; if (came > 0n) { s.main.msat = before; setTimeout(() => { landed = true; s.main.msat += came; }, 250); } return r; };   // Success at once, counted a while later
+  assert.equal((await t.sweep()).ok, true); assert.equal(s.kept().length, 0); for (let i = 0; i < 50; i++) { seen.add(shown(t)); await wait(10); }
+  assert.ok(landed); assert.deepEqual([...seen], [9_900_000n]); assert.equal(t.p.onWay(), 0n, 'in the wallet: no longer on its way'); t.p.stop();
+});
+test('#6892 notes the wallet had taken at an earlier hand-over are not counted beside its balance, and none is on its way for ever', async () => {
+  const s = scene(); let lost = true; const t = s.tab(20_000n, { lose: () => lost }); s.main.msat = 9_880_000n; assert.equal((await t.sweep()).ok, false); assert.equal(s.main.msat, 9_900_000n); lost = false; const seen = new Set();
+  for (let i = 0; i < 60; i++) { if (!s.kept().length) seen.add(shown(t)); await wait(10); } assert.deepEqual([...seen], [9_900_000n]); t.p.stop();
+  const u = scene(), v = u.tab(20_000n); u.main.msat = 9_880_000n; const take = u.main.receiveEcash; u.main.receiveEcash = async (e) => { const was = u.main.msat, r = await take(e); u.main.msat = was; return r; };   // it never arrives
+  await wait(100); await v.sweep(); await wait(60); assert.equal(shown(v), 9_900_000n); shift += 61_000; assert.equal(shown(v), 9_880_000n, 'the balance as the wallet says it after a minute'); v.p.stop();
+});

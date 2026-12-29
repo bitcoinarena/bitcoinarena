@@ -130,10 +130,12 @@ const seats = async (url) => {
 test('wf1489-sm1-page-4: the collect is never done while the orphaned first lock (accepted late) still holds the stake', async () => {
   const fed = new Map();
   const storage = browser();
-  // PLAY: submitted, the guardians slow; the reload reads it not stored three times -> refused
+  // PLAY: submitted, the guardians slow; kept as `refused` all the same, as pages before #1162's check was made strict (#7789) left it in a browser
   const a = lockClient(fed, { slow: true, first: 1 });
   const first = await pageLocks(storage, a.LockClient, await dealt());
   const tx1 = toHex(first.outpoint.txid);
+  const kKey = [...storage.m.keys()].find((k) => k.startsWith('arena.lock.saved.'));
+  storage.setItem(kKey, JSON.stringify({ ...JSON.parse(storage.getItem(kKey)), state: 'refused', refusedMs: Date.now() }));
   const use = await pageReloads(storage, new a.LockClient());
   // THE NEXT PLAY: a new lock, accepted; the page keeps its collect record (index.html saveCollect after the lock)
   const b = lockClient(fed, { first: 2 });

@@ -13,7 +13,9 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../../arena-node/src/store.js';
 import { serve } from '../../arena-node/src/server.js';
 import { Client } from '../src/client.js';
-import { entryId as entryIdOf, encodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { entryId as entryIdOf, encodeRoundContract, decodeRoundContract, decodeEntryContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
+import { identityBoundDigest, identityHostKey } from '../../arena-protocol/src/identity-proof.js';
+import { identityProofDigest } from '../src/seat-identity.js';
 import { MIN_ENTRY_WINDOW_MS } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
@@ -243,3 +245,103 @@ test('#6090 a hosting seat that comes back in two steps: no answer goes to the w
     assert.equal(ticksAt(b, rid, eid), 120); assert.equal(ticksAt(a, rid, eid), 120); assert.equal(client.batchesUnanswered, 0);
   } finally { client.ended = true; client.close(); await fr.close(); await b.close(); try { await a.close(); } catch { /* down */ } }
 });
+
+// kanban #7630: THE HOME SEAT TAKES THE CONNECTION FOR POST /round AND NEVER ANSWERS. Small seats over real HTTP: each proves its key at GET /identity (bound to its host, as
+// a round of 34+ asks), takes a round and an entry. `silent`: nothing is answered at all; `body`: the answer's head comes, its body never; `delayMs`: a slow one.
+let seatSecrets = 0x60;
+async function smallSeat(how = {}) {
+  const secret = b32(++seatSecrets), key = schnorr.getPublicKey(secret), s = { key, rounds: 0, entries: [], ...how };
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x'), chunks = []; for await (const c of req) chunks.push(c);
+    const body = new Uint8Array(Buffer.concat(chunks)), isRound = req.method === 'POST' && url.pathname === '/round';
+    if (isRound) s.rounds++;
+    if (s.silent) return;
+    if (url.pathname === '/identity') {
+      const nonce = fromHex(url.searchParams.get('nonce')), at = identityHostKey(req.headers.host), by = s.provesAs || secret;
+      res.end(JSON.stringify({ node: toHex(schnorr.getPublicKey(by)), sig: toHex(schnorr.sign(identityProofDigest(nonce), by)), at, atSig: toHex(schnorr.sign(identityBoundDigest(nonce, at), by)) })); return;
+    }
+    if (s.delayMs) await wait(s.delayMs);
+    if (isRound && s.status) { res.writeHead(s.status); res.end('no'); return; }
+    if (isRound) { res.writeHead(201); if (s.body) { res.write(Buffer.from([1, 2, 3])); return; } res.end(Buffer.from(roundIdOf(decodeRoundContract(body)))); return; }
+    if (req.method === 'POST' && url.pathname === '/entry') { const id = entryIdOf(decodeEntryContract(body)); s.entries.push(toHex(id)); res.writeHead(201); res.end(Buffer.from(id)); return; }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  s.secret = secret; s.url = `http://127.0.0.1:${server.address().port}`;
+  s.close = () => new Promise((ok) => { server.close(() => ok()); server.closeAllConnections(); });
+  return s;
+}
+let roundsMade = 0;
+const contractOf = (keys, more = {}) => ({
+  networkId: NETWORK_ID_REGTEST, configHash: LOW.hash, censusConfirmations: 6, gameVerifySlots: 2, settlementSlots: 2, gameId: COUNTER_GAME_ID, simCoreHash: fromHex(COUNTER.hash),
+  committeeTimeMs: 500n, randomnessRule: 'bitcoin-block-hash', startTimeMs: 500n + MIN_ENTRY_WINDOW_MS, entryCloseMs: 200000n + BigInt(++roundsMade), objectionWindowMs: 600000n, custody: 'FEDERATION', slashMinimumServed: 20,
+  slashRemainder: 'SPLIT', federationId: TEST_FEDERATION_ID, stakeExpiryBlocks: 144, publicationRelays: ['wss://r.example'], donationSetId: idOfDonationSet(TEST_DONATION_SET_REGTEST.recipients), censusHeight: 900000,
+  censusRoot: b32(2), stakeMsat: 0n, bondMinSats: 50000n, blockTicks: LOW.config.ticks, exposureReference: 1000, corridorHalfWidth: 40, spawnFreeRadius: 20, timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4,
+  nodes: keys, protocolVersion: 42, ...more });
+const session7630 = ed25519.utils.randomSecretKey();
+function playerAt(home, others) {
+  const c = new Client({ base: home.url, core: COUNTER.adapter, sign: (id) => ed25519.sign(id, session7630), verify });
+  c.homeKey = toHex(home.key); c.deliverTo(others.map((x) => x.url)); return c;
+}
+/** { ok } | { why } | { held: true }, and the time it took: a join that is held must not hold the test. */
+async function opened(client, contract, atMost = 19000) {
+  const t0 = Date.now(); let timer;
+  const got = await Promise.race([client.openRound(contract).then((id) => ({ id }), (e) => ({ why: e.message })), new Promise((r) => { timer = setTimeout(r, atMost, { held: true }); })]);
+  clearTimeout(timer); return { ...got, ms: Date.now() - t0 };
+}
+const table = async (hows, run) => { const seats = []; try { for (const h of hows) seats.push(await smallSeat(h)); await run(seats); } finally { for (const s of seats) await s.close(); } };
+
+for (const [what, how] of [['never answers', { silent: true }], ['begins its answer and stops', { body: true }]])
+  test(`#7630 the home seat ${what}: the round is opened at the next seat in the same tap, with one lock and one entry`, async () => table([how, {}, {}], async (seats) => {
+    const [home, ...others] = seats, contract = contractOf(seats.map((x) => x.key)), client = playerAt(home, others);
+    let named = 0; const lock = Object.freeze({ onNamed: () => { named++; } }); client.stakeLock = lock;
+    const got = await opened(client, contract);
+    assert.ok(got.id, `not opened: ${JSON.stringify(got)}`); assert.ok(got.ms < 9000, `${got.ms} ms`);
+    const at = others.find((x) => x.url === client.base);
+    assert.ok(at, 'the new home seat is one of the others'); assert.equal(client.homeKey, toHex(at.key)); assert.ok(client.peers.includes(home.url), 'the silent seat is still handed everything');
+    assert.equal(client.stakeLock, lock); assert.equal(named, 0, 'opening a round names no lock');
+    client.stakeLock = null; home.silent = home.body = false;   // the entry itself: the same bytes at every seat, the late one included
+    const entry = { roundId: got.id, playerPubkey: b32(5), sessionPubkey: ed25519.getPublicKey(session7630), stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: 0, worldSecret: b32(0x5e),
+      vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32), stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32) };
+    const id = toHex(await client.join(entry));
+    for (const s of seats) assert.deepEqual([...new Set(s.entries)], [id]);
+  }));
+for (const protocolVersion of [42, 1]) test(`#7630 all seats but one are silent: that one opens the round (protocol ${protocolVersion})`, async () => table([{ silent: true }, { silent: true }, { silent: true }, {}], async (seats) => {
+  const client = playerAt(seats[0], seats.slice(1)), got = await opened(client, contractOf(seats.map((x) => x.key), { protocolVersion }));
+  assert.ok(got.id, JSON.stringify(got)); assert.equal(client.base, seats[3].url); assert.ok(got.ms < 9000, `${got.ms} ms`);
+}));
+test('#7630 every seat is silent: told no within seconds, and the next tap asks afresh', async () => table([{ silent: true }, { silent: true }], async (seats) => {
+  const contract = contractOf(seats.map((x) => x.key)), client = playerAt(seats[0], [seats[1]]), got = await opened(client, contract);
+  assert.match(String(got.why), /^the node did not take the round: no answer/); assert.ok(got.ms < 16000, `${got.ms} ms`); assert.equal(client.base, seats[0].url);
+  seats[0].silent = false; const again = await opened(playerAt(seats[0], [seats[1]]), contract);
+  assert.ok(again.id, JSON.stringify(again)); assert.equal(seats[0].rounds, 2);
+}));
+test('#7630 two taps: both go on at the next seat, the silent one is asked once', async () => table([{ silent: true }, {}], async (seats) => {
+  const contract = contractOf(seats.map((x) => x.key)), one = playerAt(seats[0], [seats[1]]), two = playerAt(seats[0], [seats[1]]);
+  const first = opened(one, contract); await wait(2000); const second = await opened(two, contract);
+  assert.ok((await first).id && second.id); assert.equal(one.base, seats[1].url); assert.equal(two.base, seats[1].url);
+  assert.ok(second.ms < 7000, `the second tap waits only what is left: ${second.ms} ms`); assert.equal(seats[0].rounds, 1); assert.equal(seats[1].rounds, 1);
+}));
+test('#7630 a slow line, nothing broken: the home seat stays and nobody else is asked', async () => table([{ delayMs: 3500 }, { delayMs: 3500 }, { delayMs: 3500 }], async (seats) => {
+  const client = playerAt(seats[0], seats.slice(1)), got = await opened(client, contractOf(seats.map((x) => x.key)));
+  assert.ok(got.id); assert.equal(client.base, seats[0].url); assert.deepEqual(seats.map((x) => x.rounds), [1, 0, 0]);
+}));
+test('#7630 a busy home seat that answers after the others were asked, before any of them, stays the home seat', async () => table([{ delayMs: 6500 }, { delayMs: 6500 }], async (seats) => {
+  const client = playerAt(seats[0], [seats[1]]), got = await opened(client, contractOf(seats.map((x) => x.key)));
+  assert.ok(got.id); assert.equal(client.base, seats[0].url); assert.equal(seats[1].rounds, 1, 'the other was asked beside it');
+}));
+test('#7630 only a seat of the round is the next one: no stranger, no seat left out of the seating, not the silent seat under a second address', async () => table([{ silent: true }, {}, {}, {}], async (seats) => {
+  const [home, stranger, leftOut, second] = seats; second.provesAs = home.secret;
+  const client = playerAt(home, [stranger, leftOut, second]); client.seatedKeys = [toHex(home.key)];
+  const got = await opened(client, contractOf([home.key, leftOut.key]));
+  assert.match(String(got.why), /no answer/); assert.equal(client.base, home.url); assert.deepEqual(seats.slice(1).map((x) => x.rounds), [0, 0, 0]);
+}));
+test('#7630 a home seat that is gone (503) or refuses (409) ends it at once, as before', async () => {
+  for (const [status, words] of [[503, /its address answered 503/], [409, /^the node refused the round: no/]]) await table([{ status }, {}], async (seats) => {
+    const got = await opened(playerAt(seats[0], [seats[1]]), contractOf(seats.map((x) => x.key))); assert.match(String(got.why), words); assert.ok(got.ms < 3000); assert.equal(seats[1].rounds, 0); });
+});
+test('#7630 #7028 an entry has gone out: opening the round again does not move the home seat, only the join does', async () => table([{ silent: true }, {}], async (seats) => {
+  const client = playerAt(seats[0], [seats[1]]); client.entryOut = true;
+  const got = await opened(client, contractOf(seats.map((x) => x.key)));
+  assert.match(String(got.why), /no answer/); assert.equal(client.base, seats[0].url); assert.equal(seats[1].rounds, 0);
+}));

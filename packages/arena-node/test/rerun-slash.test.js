@@ -124,11 +124,13 @@ test('the second objection\'s 201 files one slash proof per agreeing re-run sign
     const view = w.holder.roster.chainFor({ contract, roundIdBytes: w.rid });
     const beacon = beaconFromChain(contract, { headers: view.blocks.map((b) => b.header), firstHeight: view.firstHeight });
     const entries = [...w.adverts.values()].map((a) => ({ pubkey: a.nodePubkey, txid: a.bondTxid, vout: a.bondVout, advert: a }));
-    const seat = createProofJudge({ committeeOf: () => ({ ok: true, committee }), censusOf: () => ({ ok: true, entries }), coreOf: (c, r) => coreForRound(c, r, HOSTED), beaconOf: () => ({ ok: true, hash: beacon.hash }), replayRunOf: () => undefined });
+    const seatOf = (replayRun) => createProofJudge({ committeeOf: () => ({ ok: true, committee }), censusOf: () => ({ ok: true, entries }), coreOf: (c, r) => coreForRound(c, r, HOSTED), beaconOf: () => ({ ok: true, hash: beacon.hash }), replayRunOf: () => replayRun });
+    const seat = seatOf(undefined);
     const complete = new Uint8Array(await (await fetch(`http://127.0.0.1:${w.holder.port}/slash/${toHex(filed[0].proofId)}`)).arrayBuffer());
     const said = await seat(complete);
     assert.equal(said.verdict, true, said.why);
     assert.equal(seat.read(complete).kind, 'rerun');
+    assert.equal((await seatOf(async () => ({ ok: false, notReady: true, why: 'not ready: no level' }))(complete)).verdict, undefined, 'no level of that day round yet (kanban #5219): this seat cannot say');
     const noObjection = decodeFraudProof(complete);
     assert.equal((await seat(encodeFraudProof({ ...noObjection, bundle: w.holder.round.objectionBundle(w.rid, s.eid) }))).verdict, false, 'the first objection contradicts another run than the re-run its signer signed');
     const facts = {

@@ -9,7 +9,8 @@
 // tools/objection-bundle.mjs is its command line; an auditor builds its objections with it too (round-auditor.js, §13A.1, kanban #725).
 import { schnorr } from './schnorr.js';
 import { encodeObjection, objectionId, encodeObjectionBundle } from '../../arena-protocol/src/objection.js';
-import { decodeTranscript, transcriptHash, transcriptHashFor } from '../../arena-protocol/src/transcript.js';
+import { decodeTranscript, transcriptHash, transcriptHashFor, GENESIS } from '../../arena-protocol/src/transcript.js';
+import { decodeCheckpoint, splitSigned } from '../../arena-protocol/src/checkpoint.js';
 import { textHead } from './peer-read.js';
 
 const bytesOf = (h) => (h instanceof Uint8Array ? h : new Uint8Array(Buffer.from(String(h), 'hex')));
@@ -39,10 +40,15 @@ export async function buildObjectionBundle({ base, roundId, entryId, signedRunId
   // bundle's fifth part, as GET /replay/transcript hands them out
   if (inputs === null && decoded && !decoded.batches.length) {
     const r = await fetcher(`${base}/replay/transcript?${q}`);
-    if (r.status !== 200) throw new Error(`GET /replay/transcript ${r.status}: ${await textHead(r)}`);
-    const j = await r.json();
-    delete j.clock;                                                   // when the node saw it, not part of the run
-    inputs = new TextEncoder().encode(JSON.stringify(j));
+    // NO TICKS HELD OF A RUN WHOSE LAST MARK NAMES GENESIS (kanban #7199): there is nothing to carry, and the check judges it by its marks
+    const nothing = r.status === 404 && decoded.marks.length > 0
+      && hex(decodeCheckpoint(splitSigned(decoded.marks[decoded.marks.length - 1]).body).inputChainHash) === hex(GENESIS);
+    if (r.status !== 200 && !nothing) throw new Error(`GET /replay/transcript ${r.status}: ${await textHead(r)}`);
+    if (!nothing) {
+      const j = await r.json();
+      delete j.clock;                                                 // when the node saw it, not part of the run
+      inputs = new TextEncoder().encode(JSON.stringify(j));
+    }
   }
   const objectorPubkey = schnorr.getPublicKey(objectorSecret);
   const objection = {

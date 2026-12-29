@@ -62,3 +62,15 @@ test('sm1-page-1: a home seat that takes the entry 16 s after the post is a join
     await new Promise((r) => srv.close(r));
   }
 });
+
+test('#6097 a home seat that is silent for the entry holds the join for 3 s, not 15, once another seat holds it; one that refuses it ends no join the others took (#7028), and one nobody holds is waited for', async () => {
+  const run = async ({ home, held }) => {
+    const srv = createServer((req, res) => { const n = Number(/n(\d)/.exec(req.url)[1]); req.resume(); req.on('end', () => {
+      if (n === 0) { if (home === 'silent') return; if (home === 'late') { setTimeout(() => { res.writeHead(201); res.end(Buffer.from(EID)); }, 5000); return; } res.writeHead(409); res.end('the entry is not good'); return; }
+      if (req.method === 'GET') { if (!held) { res.writeHead(404); res.end('no such entry'); return; } res.writeHead(200); res.end(Buffer.from(encodeEntryContract(ENTRY))); return; } if (!held) { res.writeHead(503); res.end('busy'); return; } res.writeHead(201); res.end(Buffer.from(EID)); }); });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const base = (i) => `http://127.0.0.1:${srv.address().port}/n${i}`, c = new Client({ base: base(0), core: {}, sign: async () => new Uint8Array(64), verify: () => true }), t = Date.now(); c.peers = [1, 2].map(base);
+    try { await c.join(ENTRY); return ['in', Date.now() - t]; } catch (e) { return [e.message, Date.now() - t]; } finally { srv.closeAllConnections?.(); await new Promise((r) => srv.close(r)); }
+  };
+  const [a, b, c] = await Promise.all([run({ home: 'silent', held: true }), run({ home: 'refuses', held: true }), run({ home: 'late', held: false })]); console.log(`  FACTS ${JSON.stringify([a, b, c])}`);
+  assert.equal(a[0], 'in'); assert.ok(a[1] >= 2900 && a[1] < 8000, `${a[1]} ms`); assert.equal(b[0], 'in'); assert.equal(c[0], 'in'); assert.ok(c[1] >= 5000);
+});

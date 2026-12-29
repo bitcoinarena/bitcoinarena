@@ -42,7 +42,8 @@ test('the lobby\'s seat in the round gives the big files; a seat they were loade
   const b = browser(), loads = new Map(), rounds = new Map();
   const one = round(b, { roundId: 'r1', hosters: at(5, 3), loads, rounds }); await one.promise; assert.equal(one.filesFrom, HERE);
   const n = b.seen.length; const two = round(b, { roundId: 'r2', hosters: at(7, 5, 3), loads, rounds }); await two.promise;
-  assert.equal(two.filesFrom, HERE); assert.deepEqual(b.seen.slice(n).sort(), ['seat7:a', 'seat7:d'], 'only the new hoster\'s scripts');
+  assert.equal(two.filesFrom, HERE); assert.equal(two.host, 'https://seat5.example'); assert.deepEqual(b.seen.slice(n), [], 'its scripts are here too (kanban #7667)');
+  const three = round(b, { roundId: 'r3', hosters: at(7, 3), loads, rounds }); await three.promise; assert.deepEqual(b.seen.slice(n).sort(), ['seat7:a', 'seat7:d'], 'only the new hoster\'s scripts');
 });
 test('a new round while the files still come: the seat they come from goes on, nothing starts anew', async () => {
   const b = browser({ ms: 25 }), o = { rounds: new Map(), loads: new Map() };
@@ -64,7 +65,7 @@ test('no committee yet, or every seat down: never ready, asked again by the next
 test('a browser that keeps nothing on a slow link is told, and does not pay', async () => {
   // the load takes 3 x 100 ms, 150 ms are the limit: the read again is still coming when the check's time is over
   const st = round(browser({ keeps: false, ms: 100 }), { roundId: 'q', hosters: at(5), againMs: 150 }); await st.promise;
-  assert.equal(st.ready, false); assert.match(st.why, /does not keep the game's files/); assert.match(st.why, /normal window, or free some storage and reload this page\.$/);
+  assert.equal(st.ready, false); assert.match(st.why, /does not keep the game's files/); assert.match(st.why, /Safari and every iPhone browser keep no file this big/); assert.match(st.why, /normal window, or free some storage and reload this page\.$/);
 });
 test('a browser that keeps nothing, but loads it all again in time, is let in', async () => {
   const slowly = browser({ keeps: false, ms: 100 }), quickly = browser({ keeps: false, ms: 10 }), asked = new Set();
@@ -103,7 +104,7 @@ test('only versions whose client reads these files wait; the words; no WebGL is 
 test('the lobby loads for the round it really joins, and joins only behind the load', () => {
   const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   const go = html.slice(html.search(/const go = \(\) => \{(?:(?!const go = )[\s\S]){0,700}?const fit = window\.ARENA_PAID_PICK/));
-  assert.ok(go.startsWith('const go = '), 'the join is found'); const fit = go.indexOf('const fitRow ='), load = go.indexOf('ARENACLIENT.loadRound({ roundId: fitRow.id'), held = go.indexOf('if (!files.ready)'), forced = go.indexOf('!force && Number(stakeSats)');
+  assert.ok(go.startsWith('const go = '), 'the join is found'); const fit = go.indexOf('const fitRow ='), load = go.indexOf('const files = filesOf(fitRow,'), held = go.indexOf('if (!files.ready)'), forced = go.indexOf('!force && Number(stakeSats)');
   assert.ok(fit > 0 && fit < load && load < held && held < forced);
 });
 test('#6050 a refusal the browser keeps is not asked of the browser again: the seat is asked, for the list and for a file', async () => {
@@ -300,4 +301,69 @@ test('#7655 the own seat\'s list comes late, on a slow line: the other seat\'s b
   const one = loadGame({ ...o, seat: S(5) }), two = loadGame({ ...o, seat: S(6) }); one.promise.catch(() => {}); await till(() => v.pack);
   one.end(); await sleep7(30); assert.equal(v.cut, 0); await two.promise; assert.equal(two.ready, true); assert.equal(v.plug, 1);
   const u = world(60000), alone = loadGame({ ...o, loads: new Map(), fetcher: u.fetcher, seat: S(5) }); alone.promise.catch(() => {}); await till(() => u.pack); alone.end(); await sleep7(5); assert.equal(u.cut, 1, 'nobody waits for it any more');
+});
+
+// ---- kanban #7667, live 2026-12-26, two players on one line of 500 KB/s: 'file 1 of 4' again after each missed round, 5.7 minutes from the tap, 59 MB each. A new round every 90 s, drawn from
+// other seats, was loaded for at a seat of its own, and the load of the round before went on beside it
+const SIZE8 = { a: 3.7e5, d: 1.03e6, c: 7.9e6, e: 6.33e6, f: 8.4e6 }, ALL8 = Object.values(SIZE8).reduce((n, x) => n + x, 0), HTML8 = HTML.replace('<script src="https:', `<script src="/asset/${H('d')}"></script><script src="https:`);   // the framework is a script of the page, as in the built game
+/**
+ * Players on one line of `rate` bytes a second, shared evenly by all that is under way, on a clock of its own. Each has his browser's store and a lobby that asks once a second for the round it would join: the
+ * soonest listed one (122 s before its close) with 45 s left, not one that was left out while there is another. `drawn(i)`: the seats of round i. `hang(seat, t)`: that seat is silent then.
+ */
+const evening = async (t, { rate, players = 1, drawn, every = 90e3, most = 900, mod = { loadRound }, hang = () => false, here = HERE }) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1e12 }); const t0 = Date.now(), open = new Set(), at0 = () => (Date.now() - t0) / 1000;
+  const all = Array.from({ length: players }, () => { const p = { in: null, bytes: {}, twice: 0, stored: new Set(), rounds: new Map(), loads: new Map(), unkept: new Map(), known: new Map(), skip: new Set(), seats: (() => { let was = ''; return { get: () => was, set: (_, x) => { was = x; }, old: () => false }; })(), words: new Set(), asked: [] };
+    p.fetcher = async (url, o = {}) => {
+      if (url.includes('/hosting/client')) return new Response(HTML8);
+      const size = SIZE8[url.at(-1)], headers = { get: (k) => (k === 'content-length' ? String(size) : null) }; if (o.method === 'HEAD') return { ok: true, headers };
+      const seat = /seat(\d+)/.exec(url)[1]; let left = p.stored.has(url) ? 0 : size, whole = p.stored.has(url); if (left) p.asked.push(`${seat}:${url.at(-1)}`);
+      const x = { p, seat, here: 0, wake: null, get left() { return left; }, give: (n) => { n = Math.min(n, left); left -= n; x.here += n; p.bytes[seat] = (p.bytes[seat] || 0) + n; if (!left) { open.delete(x); p.stored.add(url); } if (x.wake) x.wake(); } }; if (left) open.add(x);
+      const cut = () => { if (o.signal && o.signal.aborted) { open.delete(x); throw new DOMException('cut', 'AbortError'); } }; if (o.signal) o.signal.addEventListener('abort', () => { open.delete(x); if (x.wake) x.wake(); });
+      return { ok: true, status: 200, headers, body: { getReader: () => ({ read: async () => { cut(); if (whole) { whole = false; return { done: false, value: { byteLength: size } }; } while (!x.here && left) { await new Promise((ok) => { x.wake = ok; }); cut(); } if (!x.here) return { done: true }; const n = x.here; x.here = 0; return { done: false, value: { byteLength: n } }; } }) } };
+    }; return p; });
+  const step = 100; let beat = 0;
+  while (all.some((p) => !p.in) && at0() < most) {
+    if (beat++ % 10 === 0) for (const p of all) if (!p.in) {
+      const listed = []; for (let i = 0; i * every + 60e3 - (Date.now() - t0) <= 122e3; i++) if (i * every + 60e3 - (Date.now() - t0) >= 45e3) listed.push(i);
+      const i = listed.find((x) => !p.skip.has(x)) ?? listed[0]; if (i === undefined) continue;
+      const st = mod.loadRound({ right: null, roundId: `r${i}`, gameId: G, here, hosters: async () => drawn(i).map((n) => ({ node: `n${n}`, origin: `https://seat${n}.example` })), later: () => [i + 1, i + 2, i + 3].map((k) => drawn(k).map((n) => `n${n}`)), seats: p.seats, fetcher: p.fetcher, rounds: p.rounds, loads: p.loads, unkept: p.unkept, known: p.known });
+      if (st.ready) { p.in = at0(); p.round = i; p.from = st.filesFrom; p.st = st; } else if (st.out) { p.skip.add(i); if (st.words) p.words.add(st.words); }
+    }
+    const live = [...open].filter((x) => !hang(x.seat, at0())); p2: for (const p of all) { const seats = new Set(live.filter((x) => x.p === p).map((x) => x.seat)); if (seats.size > 1) { p.twice += step; continue p2; } }
+    for (const x of live) x.give(rate * step / 1000 / live.length);
+    t.mock.timers.tick(step); for (let k = 0; k < 3; k++) await new Promise((ok) => setImmediate(ok));
+  }
+  for (const p of all) p.all = Object.values(p.bytes).reduce((n, x) => n + x, 0); t.mock.timers.reset(); return all;
+};
+const LIVE8 = [[9, 10, 4, 1, 11, 3, 2], [9, 11, 4, 1, 3, 10, 2], [10, 1, 2, 9, 3, 4, 11], [11, 3, 4, 10, 2, 9, 1], [4, 3, 2, 11, 9, 1, 10], [13, 1, 4, 10, 11, 8, 3]], live8 = (i) => LIVE8[(i + 4) % 6];   // as the seats listed them that day; the second one here has not got the lobby's own seat (2)
+const APART = [[1, 2, 3], [4, 5, 2], [6, 5, 2], [1, 7, 2]], apart = (i) => APART[i % 4];   // the lobby's own seat (3) is in the first only, seat 2 in all
+const once8 = (p, what) => { assert.ok(p.in, `${what}: never in`); assert.ok(p.all <= ALL8 + 1, `${what}: ${(p.all / 1e6).toFixed(1)} MB for ${(ALL8 / 1e6).toFixed(1)}: ${p.asked.join(' ')}`); assert.equal(p.twice, 0, `${what}: from two seats at once for ${p.twice} ms`); };
+for (const [name, drawn] of [['rounds as drawn live', live8], ['rounds with one seat in common', apart]]) for (const [rate, players, most] of [[3e5, 1, 90], [5e5, 2, 110]]) test(`#7667 ${players} at ${rate / 1000} KB/s, ${name}: every file once over the line, and in as soon as it is there`, async (t) => {
+  for (const p of await evening(t, { rate, players, drawn, here: drawn === live8 ? S(2) : HERE })) { once8(p, name); assert.ok(p.in < most, `in after ${p.in} s`); assert.ok(p.round > 0, 'the round of the tap was missed'); }
+});
+test('#7667 a round without the seat the files are at is left out while a later one has it: nothing is loaded for it, and the tile says that the game is ready', async (t) => {
+  const seen = [[3, 4], [5, 6], [3, 7], [3, 8]], [p] = await evening(t, { rate: 3e5, drawn: (i) => seen[Math.min(i, 3)] }); once8(p, 'left out'); assert.equal(p.round, 2); assert.ok(p.asked.every((x) => x.startsWith('3:')), p.asked.join(' ')); assert.ok(p.skip.has(1));
+  // the tile's words stand for a tap older than three minutes too (index.html, `loads`)
+  assert.match([...p.words].join(), /^Your game is ready\. You join the next round by yourself\.$/);
+});
+test('#7667 the seat of the files is in none of the next rounds: he does not wait for it, and the old load ends before the new one starts', async (t) => {
+  const [p] = await evening(t, { rate: 3e5, drawn: (i) => (i ? [5, 6] : [3, 4]) }); assert.ok(p.in < 220, `in after ${p.in} s`); assert.equal(p.from, S(5)); assert.equal(p.twice, 0); assert.ok(p.all < 2 * ALL8);
+});
+test('#7667 the seat falls silent while the round after it is left out: another one takes over, he is in', async (t) => {
+  const seen = [[3, 4], [5, 6], [3, 4]], [p] = await evening(t, { rate: 3e5, drawn: (i) => seen[Math.min(i, 2)], hang: (seat, s) => seat === '3' && s > 60 }); assert.ok(p.in && p.in < 330, `in after ${p.in} s`); assert.notEqual(p.from, HERE);
+});
+test('#7667 scripts that are here are not loaded again from the next round\'s first host', async () => {
+  const w = seats7(), o = { rounds: new Map(), loads: new Map() }; await round7(w, { ...o, hosters: at(5, 6) }).promise; const n = w.asked.length;
+  const st = round7(w, { ...o, roundId: 'r2', hosters: at(6, 5) }); await st.promise; assert.equal(st.ready, true); assert.equal(st.host, S(5)); assert.equal(w.asked.length, n, w.asked.slice(n).join(' '));
+});
+test('#7667 he who comes back: the seat he got the files from is asked first, on a page that had none kept yet the lobby\'s own as before', async () => {
+  const keep = (was, old) => { const k = { was, get: () => k.was, set: (_, x) => { k.was = x; }, old: () => old }; return k; }, later = () => [['n6'], ['n6']];
+  const hosters = async () => [5, 6, 3, 7].map((n) => ({ node: `n${n}`, origin: S(n) })), go = async (seats) => { const st = round7(seats7(), { hosters, later, seats }); await st.promise; return st.filesFrom; };
+  const first = keep('', false); assert.equal(await go(first), S(6), 'the seat of the next rounds'); assert.equal(first.was, S(6)); assert.equal(await go(keep(S(7), false)), S(7)); assert.equal(await go(keep('', true)), HERE);
+});
+test('#7667 the seats of the round before are drawn only after the next one was asked for: it starts no load and ends none', async () => {
+  const w = seats7({ 5: { every: 5, piece: 40 } }), o = { rounds: new Map(), loads: new Map() }; let draw; const late = new Promise((ok) => { draw = ok; });
+  const one = round7(w, { ...o, hosters: async () => { await late; return [{ origin: S(7) }]; } }), two = round7(w, { ...o, roundId: 'r2', hosters: at(5) });
+  for (let i = 0; i < 500 && !(two.load && two.load.came); i++) await sleep7(2); assert.ok(two.load.came > 0); draw(); await one.promise; await two.promise;
+  assert.equal(two.ready, true); assert.equal(two.load, null); assert.deepEqual(w.asked, ['load', 'fw', 'code', 'data', 'js', 'fw'].map((k) => `5:${k}`));
 });

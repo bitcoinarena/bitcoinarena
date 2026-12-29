@@ -68,7 +68,11 @@ for (const missed of [false, true])
       await g.facts(`slow line${missed ? ', two seats away for one mark' : ''}, ${Date.now() - t0} ms, ${n.reduce((a, b) => a + b, 0)} marks sent to seats`);
       assert.ok(g.log.every((x) => x.live)); assert.equal(g.finalSeats(), 7);
       // 43 before and after with nothing failed; with two seats away for one mark 69 before (each refusal, then the final mark offered again and again)
-      assert.deepEqual(n.slice(1), [6, 6, 6, 6, 6, 6], 'no mark is sent twice, none is left out'); assert.ok(n[0] <= 7);
+      if (!missed) { assert.deepEqual(n.slice(1), [6, 6, 6, 6, 6, 6], 'no mark is sent twice, none is left out'); assert.ok(n[0] <= 7); return; }
+      // kanban #7863: here the end mark may reach a seat twice, the same bytes (#7561, as in the first case); every other mark exactly once
+      for (const f of g.fronts) { assert.deepEqual([...new Set(f.marks)], [60, 120, 180, 240, 300, 360], 'none is left out'); assert.equal(f.marks.filter((t) => t < 360).length, 5, `no other mark twice: ${f.marks}`); }
+      for (const f of g.fronts.slice(1)) assert.ok(f.marks.length <= 7, `the end mark more than twice: ${f.marks}`);
+      assert.ok(n[0] <= 8, `${g.fronts[0].marks}`);
     } finally { await g.close(g.client); }
   });
 
@@ -96,6 +100,9 @@ for (const behind of [1500, 1501])
     const g = await start();
     try {
       await g.mark(60); cut(g.fronts[6], true); assert.ok((await g.mark(240)).live); cut(g.fronts[6], false);
+      // kanban #7863: a mark made while that seat's inputs are still on their way offers it the missed one only with the next mark. The round's clock is the test's: waiting here leaves the seat as far behind
+      await g.drive(240 + behind); const holds = () => g.client.peerFeed(g.bases[6]).ticks; await g.until(() => holds() >= 240 + behind, 3000);
+      assert.ok(holds() >= 240 + behind, `the seat that was away holds the inputs before tick ${holds()} only`);
       const m = await g.mark(240 + behind); assert.ok(m.live);
       await g.until(() => g.fronts[6].marks.length > (behind > 1500 ? 1 : 2), 3000); const offered = g.fronts[6].marks.length;
       await g.mark(1800); await g.mark(1860);

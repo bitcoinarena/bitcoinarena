@@ -2002,6 +2002,9 @@ export function openStore(path = ':memory:') {
   // (late-outcome.js ownIntakeMs reads those); an older tree names its columns, so it runs on this store as before
   if (!db.prepare('PRAGMA table_info(outcome_attestations)').all().some((c) => c.name === 'taken_ms'))
     db.exec('ALTER TABLE outcome_attestations ADD COLUMN taken_ms INTEGER');
+  // THE OTHER SETTLEMENT SEATS' SIGNED WORDS THAT THEY HELD IT IN TIME (kanban #6118, late-outcome.js), JSON; NULL where none were asked
+  if (!db.prepare('PRAGMA table_info(outcome_attestations)').all().some((c) => c.name === 'words'))
+    db.exec('ALTER TABLE outcome_attestations ADD COLUMN words TEXT');
   // A DONATION SEND'S LUD-21 VERIFY URL (kanban #3828): the proof the address issued the plan's invoice, handed with the plan; '' on every older row
   for (const t of ['winnings_sends', 'donation_sends'])
     if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'verify')) db.exec(`ALTER TABLE ${t} ADD COLUMN verify TEXT NOT NULL DEFAULT ''`);

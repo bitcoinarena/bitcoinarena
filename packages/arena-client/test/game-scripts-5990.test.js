@@ -172,3 +172,10 @@ test('the page says where the search ended, before the game opens; a draw that c
   let draw; const p = page({ committee: () => new Promise((ok) => { draw = ok; }) }); p.box.scriptsAtTap(R); p.window.ARENA_SCRIPTS_PICKED(B); draw([]); await settle(); assert.deepEqual(p.taps, []); assert.deepEqual(p.picks, [B]);
   const h = PAGE.slice(PAGE.indexOf('window.ARENA_HANDOFF = async (o) => {')), a = h.indexOf('window.ARENA_SCRIPTS_PICKED(pick.ok ? pick.hoster.origin : null)'); assert.ok(a > 0 && a < h.indexOf('goHosted(url, pick.hoster.origin, h)')); assert.match(PAGE, /ARENA_SCRIPTS_PICKED\(to\.origin\);\n\s*playFrame\(/);
 });
+
+test('#7690 stands: true once every script of the rounds is kept, or where nothing is loaded ahead', async () => {
+  const kept = new Map(), store = () => ({ getItem: (k) => kept.get(k) || null, setItem: (k, v) => kept.set(k, v) }), w = net(), want = { name: 'x', gameId: G, origin: A };
+  const s = gameScripts({ here: HERE, shares: () => true, store, fetcher: w.fetcher }); assert.equal(await s.stands([want]), false);
+  const p = s.tap(want); await settle(); for (const x of JS) await w.come(A + x); await p; assert.equal(await s.stands([want]), true); assert.equal(await s.stands([{ ...want, origin: B }]), false);
+  assert.equal(await gameScripts({ here: HERE, shares: () => false, store, fetcher: w.fetcher }).stands([{ ...want, origin: B }]), true, 'a browser that loads nothing ahead');
+});

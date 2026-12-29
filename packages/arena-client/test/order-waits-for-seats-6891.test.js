@@ -7,14 +7,17 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { postHandout, handoutRefusalWords } from '../src/join.js';
+import { postHandout, handoutRefusalWords, h2hLockRecheck } from '../src/join.js';
 import { identityProofDigest, forgetProofs } from '../src/seat-identity.js';
-import { identityBoundDigest } from '../../arena-protocol/src/identity-proof.js';
+import { identityBoundDigest, bindsIdentity } from '../../arena-protocol/src/identity-proof.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { encodeHandout, COMMITMENT_BYTES } from '../../arena-protocol/src/handout.js';
+import { VSS_SEALED_BYTES } from '../../arena-protocol/src/constants.js';
 
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const part = (from, to) => { const a = PAGE.indexOf(from), b = PAGE.indexOf(to, a); assert.ok(a > 0 && b > a, `index.html has no "${from.trim()}"`); return PAGE.slice(a, b); };
 const HANDOUT = part('        putP = reuse ? ', '        // AND A ROUND WHOSE STAKE GOES INTO A FEDERATION LOCK GETS ITS LOCK');
+const RECHECK = part('? await ARENACLIENT.h2hLockRecheck({ stake', '\n').slice(2);
 const GIVEN_UP = part('      const givenUp = ', '\n'), REPLACED = part("if (givenUp()) throw new Error('this join was replaced", '\n');
 const GOING = part('          const going = window.ARENA_JOIN;\n          if (going && going.state', "          // A MARKET'S ROW: joined by its pick sheet");
 const Async = Object.getPrototypeOf(async () => {}).constructor;
@@ -36,12 +39,12 @@ const seats = ({ silent = [], late = {}, bound = true } = {}) => async (u, o = {
 };
 
 /** One order through the page's lines, up to its lock. */
-function order(fetcher, { join = { state: 'joining', round: R }, w = { ARENA_JOIN: join }, waitMs = 2500, limitPrice = 51 } = {}) {
-  const C = { handoutRefusalWords, sharesNeededFor: () => 5, bindsIdentity: () => true,
+function order(fetcher, { join = { state: 'joining', round: R }, w = { ARENA_JOIN: join }, waitMs = 2500, limitPrice = 51, at = nodes, protocolVersion = 41 } = {}) {
+  const C = { handoutRefusalWords, sharesNeededFor: () => 5, bindsIdentity,
     postHandout: (s, n, o) => postHandout(s, n, { ...o, fetcher, waitMs, keys: keys.slice(0, 7), verify: (sig, m, k) => schnorr.verify(sig, m, k) }) };
   const locks = w.locks = w.locks || [], t0 = Date.now();
   const run = new Async('window', 'ARENACLIENT', 'named', 'stake', 'reuse', 'signerNodes', 'press', 'joinStep', 'thisJoin', 'console', 'lock', 'moreSeatsBeforeStake', `${GIVEN_UP}\nconst handedOut = {}; let putP;\n${HANDOUT}\n${REPLACED}\nlock();`);
-  const done = run(w, C, { roundIdHex: R, nodes, round: { protocolVersion: 41 } }, { body: new Uint8Array([1]) }, null, { signerNodes: keys.slice(0, 7) }, { chosen: { limitPrice } },
+  const done = run(w, C, { roundIdHex: R, nodes: at, round: { protocolVersion } }, { body: new Uint8Array([1]) }, null, { signerNodes: keys.slice(0, 7) }, { chosen: { limitPrice } },
     (name, f) => f(), join, { log() {}, error() {} }, () => locks.push({ round: R, ms: Date.now() - t0 }),
     async () => false /* kanban #7591: no further address to learn */);
   return { w, locks, done };
@@ -129,4 +132,36 @@ test('#6891 a full table and a closed round are named, when enough seats say so'
   const mixed = async (u, o) => { const i = Number(new URL(u).pathname.split('/')[1].slice(1)); return u.endsWith('/handout') && i <= 3 ? new Response(i <= 2 ? full : 'busy', { status: i <= 2 ? 409 : 503 }) : seats()(u, o); };
   assert.match(await words(mixed), /too few of this round's nodes .* try again/);
   assert.match(await words(mixed, { entryCloseMs: Date.now() - 1 }), /takes no more entries/);
+});
+
+// A LINK MAY NAME ADDRESSES THAT ARE NO SEATS (kanban #6891): each passes on the proof an honest seat gives for that seat's own host, and takes any handout. From
+// protocol 34 a proof names the host asked, so such an address is no seat: the page's one lock waits for the round's threshold of real ones
+const PASSED = Array.from({ length: 3 }, (_, i) => `https://box${i + 3}.example/s${i + 3}`);
+const HANDED = encodeHandout({ roundId: fromHex(R), playerPubkey: keys[8], ephemeralPubkey: keys[9], needed: 5, commitments: Array.from({ length: 5 }, () => new Uint8Array(COMMITMENT_BYTES).fill(2)),
+  shares: keys.slice(0, 7).map((k, i) => ({ signerNode: i, signerNodePubkey: k, sealed: new Uint8Array(VSS_SEALED_BYTES).fill(3) })) });
+const passedOn = (o) => (u, x) => (/^https:\/\/box/.test(u) && u.endsWith('/handout') ? Promise.resolve(new Response('taken', { status: 201 })) : seats(o)(u, x));
+test('two seats and three addresses that pass other seats\' proofs on: a new stake is not locked, in any paid version from 34 on', async () => {
+  for (const protocolVersion of [34, 40, 42]) {
+    forgetProofs();
+    const a = order(passedOn(), { at: [...nodes.slice(0, 2), ...PASSED], protocolVersion });
+    await a.done;
+    assert.deepEqual(a.locks, [], `protocol ${protocolVersion}`);
+    assert.match(a.w.ARENA_JOIN_REFUSED, /Nothing was locked/);
+  }
+  // the same five addresses, each the seat it says: locked
+  forgetProofs();
+  const real = order(passedOn(), { at: nodes.slice(0, 5) });
+  await real.done;
+  assert.equal(real.locks.length, 1);
+});
+test('and the question right before a head-to-head lock counts them as little', async () => {
+  globalThis.ARENA_CURVE = { verify: (s, m, k) => schnorr.verify(s, m, k) };
+  try {
+    // the page's own call, with the real question behind it
+    const ask = (at) => { forgetProofs();
+      return new Async('window', 'ARENACLIENT', 'named', 'stake', 'put', `return ${RECHECK}`)({ ARENA_H2H_LEAD_MS: () => 1000 }, { bindsIdentity, sharesNeededFor: () => 5, h2hLockRecheck: (o) => h2hLockRecheck({ ...o, fetcher: passedOn(), waitMs: 1000 }) },
+        { nodes: at, round: { protocolVersion: 42, entryCloseMs: Date.now() + 600000 } }, { body: HANDED }, null); };
+    assert.match(String(await ask([...nodes.slice(0, 2), ...PASSED])), /nothing was locked/);
+    assert.equal(await ask(nodes.slice(0, 5)), null);
+  } finally { delete globalThis.ARENA_CURVE; }
 });

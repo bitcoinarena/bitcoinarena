@@ -37,6 +37,7 @@ import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { feldmanGroup } from '../src/curve.js';
 import { assumeAssigned, assumeStakeSeen } from './assignment.js';
+import { handoutOwnerRefusal } from '../src/round.js';
 import { StakeSecrets, decodeShareAnswer, SEALED_ANSWER_BYTES } from '../src/stake-secret.js';
 import { dealHandout, encodeHandout } from '../../arena-protocol/src/handout.js';
 import { openShare } from '../../arena-protocol/src/seal.js';
@@ -536,4 +537,11 @@ test('a signer node that never replayed the run hands over nothing', async () =>
   const may = quiet.stakeSecrets.mayRelease(orid, wid);
   assert.equal(may.ok, false);
   assert.match(may.why, /this node signed no result for that run, so it releases nothing/);
+});
+
+test('from version 43 an entry names a handout of its own player key; below it nothing changes (kanban #7523)', () => {
+  const own = { playerPubkey: b32(5) }, other = { playerPubkey: b32(6) };
+  assert.equal(handoutOwnerRefusal(own, own, { protocolVersion: 43 }), null);
+  assert.match(handoutOwnerRefusal(own, other, { protocolVersion: 43 }), /another player key/);
+  assert.equal(handoutOwnerRefusal(own, other, { protocolVersion: 42 }), null, 'a round rule: seats of 42 judge it alike');
 });

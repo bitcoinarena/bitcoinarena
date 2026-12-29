@@ -8,9 +8,10 @@
 // hold. On the old source each fails: the measure is the FACTS line each prints.
 import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import * as PL from '../src/page-lock.js';
-import { stakeFor } from '../src/join.js';
+import { stakeFor, playerFor } from '../src/join.js';
 import { pageCurve } from '../src/page-curve.js';
 import { TRUCK_V3_CONFIG_HASH } from '../../nextblock/plugin/nextblock.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
@@ -170,11 +171,18 @@ test('#1162 a tab closed between the submission and the save leaves the lock kep
   assert.equal(second.log.filter((l) => l.lockSubmit).length, 0, 'a second lock was made over one still being made');
   h.fed.release();
   await new Promise((r) => setTimeout(r, 5));
-  // AN INTENT A CLOSED TAB LEFT (older than LOCK_INTENT_LIVE_MS, its transaction named): kept aside, never written over, and the round is locked anew
+  // AN INTENT A CLOSED TAB LEFT (older than LOCK_INTENT_LIVE_MS, its transaction named): no second stake while its outcome is open (kanban #7782);
+  // refused for good by the guardians: kept aside, never written over, and the round is locked anew
   const s3 = browser();
   const iKey = `arena.lock.intent.${toHex(rid)}.${toHex(player).slice(0, 16)}`;
   s3.setItem(iKey, JSON.stringify({ ...JSON.parse(intent), atMs: Date.now() - 300000, txid: '77'.repeat(32) }));
   const c = lockClient();
+  await assert.rejects(() => pageLocks(s3, c.LockClient, stake), /still being checked: no second stake/);
+  assert.equal(c.log.filter((l) => l.lockSubmit).length, 0);
+  assert.equal(JSON.parse(s3.getItem(iKey)).txid, '77'.repeat(32));
+  c.fed.set('77'.repeat(32), 'refused');
+  s3.setItem(iKey, JSON.stringify({ ...JSON.parse(s3.getItem(iKey)), submitted: { operation: 'op-dead', txid: '77'.repeat(32), with_fee: false,
+    outputs: [{ out_idx: 0, role: 'stake', computed_contract_id: 's0', computed_expiration: 1144, amount_msat: 1000000 }] } }));
   const m3 = await pageLocks(s3, c.LockClient, stake);
   await m3.accepted;
   assert.ok([...s3.m].some(([k, v]) => k.startsWith('arena.lock.orphan.') && v.includes('77'.repeat(32))), 'the closed tab\'s submitted transaction was written over');
@@ -283,4 +291,38 @@ test('#1254 a lock named in an entry no seat took is let go of when every seat a
   // a committed lock is never let go of
   PL.bindLockEntry(storage, { ...who, entryId: entryA }); PL.markLockCommitted(storage, { ...who, entryId: entryA });
   assert.equal(PL.releaseUntakenEntry(storage, { ...who, locks: answered([]), entries: { entryId: toHex(entryA), asked: 2, answered: 2, heldBy: [] } }), false);
+});
+
+test('#7545 a lock kept from an order of 100 sat is not put under an order of 500 sat, and is taken for one of 100', async () => {
+  const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+  const cut = (a, b) => { const i = html.indexOf(a), j = html.indexOf(b, i); assert.ok(i > 0 && j > i, a); return html.slice(i, j); };
+  // the page's own two pieces: what it asks of a kept lock, and what it does before anything is dealt or locked
+  const asks = cut('      const keptUseOf = (kept) =>', '      // handout run while the player pays');
+  const stops = cut('        { const other = keptUseOf(keptEarly);', '        // kanban #6656: only where every seat');
+  const press = (storage, orderMsat) => {
+    const window = {}, named = { roundIdHex: toHex(rid), round: { ...round, startTimeMs: BigInt(Date.now() + 60000), ...(orderMsat ? { orderStakeMsat: orderMsat } : {}) } };
+    const went = new Function('window', 'ARENACLIENT', 'named', 'keptSentEntry', 'closeMsOf', 'keptEarly', 'console', `${asks}\n${stops}\nreturn keptUseOf(keptEarly).use;`)(
+      window, PL, named, () => null, () => Date.now() + 1e6, PL.savedLock(storage, who), { error: () => {} });
+    return { went: went || null, said: window.ARENA_JOIN_REFUSED || null };
+  };
+  const order = { ...round, orderStakeMsat: 100000n };
+  const stake = await stakeFor({ ...order, id: rid }, { signerNodes: [0x21, 0x22].map((x) => pageCurve.pointX(b32(x))), curve: pageCurve, random: (k) => new Uint8Array(k).fill(9), playerPubkey: player, needed: 2 });
+  const storage = browser(), { LockClient } = lockClient();
+  const made = await PL.lockStake({ round: order, roundId: rid, invite: INVITE, seed, stake, claimKey, playerPubkey: player, LockClient, storage, keep: true, federationId: round.federationId });
+  await made.accepted;
+  const kept = PL.savedLock(storage, who);
+  assert.ok(kept.lock.fields.amountMsat < 100000n, 'the lock holds the stake less its fee: it is not what is compared');
+  assert.deepEqual(press(storage, 100000n), { went: 'reuse', said: null }, 'the same order goes on with its lock');
+  const no = press(storage, 500000n);
+  assert.equal(no.went, null, 'the join went on with a lock of 100 sat under an order of 500');
+  assert.match(no.said, /100 sat in this round was locked and not placed\. Nothing was locked for this one: tap again/);
+  // and tapping again is what helps: both doors of the page count the number up before the join, and the next number is another player key, with no lock kept
+  assert.equal(html.split("window.sessionStorage.setItem(k, String(orderIndex + 1));").length - 1, 2);
+  const next = playerFor({ ...round, id: rid }, { seed, curve: pageCurve, order: 1 }), first = playerFor({ ...round, id: rid }, { seed, curve: pageCurve, order: 0 });
+  assert.notEqual(toHex(next.pubkey), toHex(first.pubkey));
+  assert.equal(PL.keptLockUse(PL.savedLock(storage, { roundId: rid, playerPubkey: next.pubkey }), { orderMsat: 500000n }).use, 'new');
+  assert.equal(press(storage, null).went, 'reuse', 'a round that is no order has no amount to compare');
+  // a lock kept by an older page names no stake: taken as before
+  const k = [...storage.m.keys()].find((x) => x.startsWith('arena.lock.saved.')), old = JSON.parse(storage.m.get(k)); delete old.stakeMsat; storage.m.set(k, JSON.stringify(old));
+  assert.equal(press(storage, 500000n).went, 'reuse');
 });

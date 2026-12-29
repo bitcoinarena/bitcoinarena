@@ -1,0 +1,4 @@
+sync 021a50441a
+packages/arena-node/src/slash-release-run.js async function fallback(
+packages/arena-node/src/slash-release-run.js async function checkFallback(
+packages/arena-node/src/slash-release-run.js async function pass() {

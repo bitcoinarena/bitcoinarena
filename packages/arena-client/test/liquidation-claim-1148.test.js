@@ -207,3 +207,20 @@ test('#1264 a refusal that took nothing (window, validation, a tunnel\'s 429) is
   }
   assert.deepEqual(facts.claimedBefore, { taken: true, left: false });
 });
+
+test('kanban #6318: a seat\'s unsigned row with an object where a number or a string belongs does not stop the signed event beside it', async () => {
+  const odd = { toString: 1, valueOf: 1 };
+  const junk = [
+    { event: liquidation({ atMs: odd }), signatures: [] },
+    { event: liquidation({ atMs: 9, federation: odd }), signatures: [] },
+    { event: liquidation({ atMs: 9 }), signatures: [{ key: odd, sig: odd }] },
+    { event: liquidation({ atMs: 9 }), signatures: [{ key: keys[0], sig: odd }] },
+    { event: liquidation({ atMs: 9, deep: JSON.parse(`${'['.repeat(8000)}${']'.repeat(8000)}`) }), signatures: [] },
+  ];
+  for (const events of [[...junk, ...signed()], [...signed(), ...junk]]) {
+    const { calls, base } = rig();
+    await presentNotes({ ...base, events });
+    assert.deepEqual(posts(calls).map((c) => c[1]), ['http://arb.example/liquidation-claims']);
+    assert.deepEqual(liquidationDoors({ events, network: 'regtest', arbitration: SET, verify }), ['http://arb.example']);
+  }
+});

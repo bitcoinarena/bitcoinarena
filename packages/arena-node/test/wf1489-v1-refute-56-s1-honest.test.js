@@ -19,6 +19,7 @@ import { testAttestedGame } from './plugins/sign.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { sellId, YES, NO } from '../../arena-protocol/src/order-book.js';
+import { oneBook } from './one-book-fixture.js';
 import { UP_DOWN_OUTCOMES } from '../../arena-protocol/src/up-down.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
@@ -26,14 +27,22 @@ const UPDOWN = testAttestedGame({ name: 'btc-updown-15m-wf1489-3', outcomes: [..
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
 const ROUND = { gameId: UPDOWN.registration.gameId, simCoreHash: b32(0), configHash: b32(0), donationSetId: donationSetId(NETWORK), entryCloseMs: 900000n };
 const B = 500;
-const SELLS = 3000;
 const player = (n) => ({ ...LOSER, name: `s${n}`, key: b32(0xc0 + n), worldSecret: b32(0) });
 const cents = (c) => ({ price: BigInt(c) * 1000n });
 
+test('one seat: a filled entry sells; what it cannot back is refused, and while a batch is undecided at most 16 of its sells wait', () => {
+  const s = oneBook(), k = s.kNow();
+  const P = s.order(YES, 60);
+  s.certify(k, { orders: [P, s.order(NO, 55)] });
+  const kept = (from) => Array.from({ length: 100 }, (_, i) => s.ask('sell', s.sell(P, { sharesMsat: '9000000000000', cents: 90, nonce: from + i }))).filter((x) => x.ok).length;
+  assert.equal(s.ask('sell', s.sell(P, { sharesMsat: 1000, cents: 90, nonce: 1 })).ok, true);
+  assert.equal(kept(100), 0, 'the certified book shows it cannot back them');
+  s.sign(k + 1, { orders: [s.order(YES, 10)] });   // its fills may still back a sell, so the seat cannot tell yet
+  assert.equal(kept(1000), 15, 'with the honest one, 16 wait');
+});
 
-// HONEST + BOUND CHECK (not a failure test): an entry that bought YES sells it at every seat; oversized sells of it stop at 16 per seat.
-test('wf1489-v1-refute-56-s1 honest: a filled entry sells; its oversized sells are bounded per seat', { timeout: 170000 }, async () => {
-  const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
+test('two seats, over their doors: a filled entry sells, a sell it cannot back is refused, and the next batch carries the good one', { timeout: 170000 }, async () => {
+  const w = await lockRound({ n: 2, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
     serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
   for (const d of w.nodes) d.orderBook.intervalMs = B;
@@ -49,16 +58,11 @@ test('wf1489-v1-refute-56-s1 honest: a filled entry sells; its oversized sells a
     const P = await order(1, YES, 60); await order(2, NO, 55);
     const b = await batch(); assert.equal(b.certified, true, b.why);
     for (const d of w.nodes) { const L = d.orderBook.ledger(w.rid); assert.ok(L.positions.get(toHex(P.eid)).shares[YES] > 0n); }
-    const got = w.nodes.map((d) => d.orderBook.ask(w.rid, 'sell', sign(P, 1, 1000)));
-    console.log('  HONEST:', JSON.stringify(got.map((g) => g.ok ? 'ok' : g.why)));
-    assert.ok(got.every((g) => g.ok));
-    // string outcome '0' as a JSON client might send: same answer
-    const g2 = w.nodes[0].orderBook.ask(w.rid, 'sell', sign(P, 2, 1000, YES));
-    assert.ok(g2.ok);
-    let kept = 0; for (let i = 0; i < 100; i++) if (w.nodes[0].orderBook.ask(w.rid, 'sell', sign(P, 100 + i, '9000000000000')).ok) kept++;
-    console.log('  OVERSIZED KEPT AT SEAT 0:', kept);
-    assert.ok(kept <= 16);
-    const a = await batch(); console.log('  NEXT BATCH:', JSON.stringify({ certified: a.certified, sells: a.sells, why: a.why }));
+    const post = (sell) => Promise.all(w.nodes.map((d) => fetch(`http://127.0.0.1:${d.port}/sell?round=${toHex(w.rid)}`, { method: 'POST', body: JSON.stringify(sell) }).then((r) => r.ok)));
+    assert.deepEqual(await post(sign(P, 1, 1000)), [true, true]);
+    assert.deepEqual(await post(sign(P, 2, '9000000000000')), [false, false]);
+    const a = await batch();
     assert.equal(a.certified, true, a.why);
+    assert.equal(a.sells, 1);
   } finally { await w.close(); }
 });

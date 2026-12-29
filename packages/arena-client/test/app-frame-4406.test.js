@@ -142,7 +142,7 @@ test('in the frame the app cannot move the tab, type the words or keep a deleted
   assert.equal(/location\.assign\(/.test(hand), false, 'the hosted round is still opened by location.assign');
   assert.equal((hand.match(/goHosted\(url, pick\.hoster\.origin, h\)/g) || []).length, 3);   // the third: OPR's tile join, kanban #5121b (9e1fca7157)
   // in the frame the page opens the round; outside it the lobby's own play frame (kanban #5121/#5128, a815becdb0) or, where the game does not speak it, the tab
-  assert.match(PAGE, /const goHosted = \(url, hoster, h\) => \{ if \(window\.ARENA_FRAME\) window\.ARENA_FRAME\.openRound\(hoster, h\);\s+else if \(C\.frameSpeaks\(\{[^}]*\}\)\) playFrame\(url, hoster, h\); else location\.assign\(url\); \};/);
+  assert.match(PAGE, /const goHosted = \(url, hoster, h\) => \{ const leave = [^\n]*\n\s+if \(window\.ARENA_FRAME\) leave\(\(\) => window\.ARENA_FRAME\.openRound\(hoster, h\)\);\s+else if \(C\.frameSpeaks\(\{[^}]*\}\)\) playFrame\(url, hoster, h\); else leave\(\(\) => location\.assign\(url\)\); \};/);
   const restore = PAGE.slice(PAGE.indexOf('window.ARENA_RESTORE_SEED = (text) => {'), PAGE.indexOf('const got = ARENACLIENT.restoreSeed('));
   assert.match(restore, /if \(window\.ARENA_FRAME\) return \{ ok: false,/);
   assert.match(PAGE, /onDeleted: \(\) => \(window\.ARENA_FRAME \? window\.ARENA_FRAME\.signOut\(\) : location\.reload\(\)\)/);

@@ -305,7 +305,7 @@ test('auditorNet.entriesFor drops a seat that lists the same entry twice', async
 
 const settledRunOfFromServer = (answerOf) => {
   const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
-  const i0 = src.indexOf('const settledRunOf = async');
+  const i0 = src.indexOf('const notHeld = (contract)');
   const i1 = src.indexOf("  // OFFENCE (b)'S ROUND");
   assert.ok(i0 > 0 && i1 > i0, 'settledRunOf found in server.js');
   const keysHex = COMMITTEE.map(toHex);
@@ -315,8 +315,8 @@ const settledRunOfFromServer = (answerOf) => {
     return new Response(JSON.stringify({ entries: answerOf(i) }), { status: 200 });
   };
   const round = { pubkey: fill(77), get: () => null };
-  return new Function('toHex', 'readAuditRun', 'joinAuditRuns', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfSeat', 'auditEntries',
-    `${src.slice(i0, i1)}\nreturn settledRunOf;`)(toHex, readAuditRun, joinAuditRuns, () => keysHex, auditRunFetch, fetcher, round, (k) => urlOfKey.get(k), () => []);
+  return new Function('toHex', 'readAuditRun', 'joinAuditRuns', 'roundSeatKeys', 'auditRunFetch', 'fetch', 'round', 'urlOfSeat', 'auditEntries', 'judgeProofBytes',
+    `${src.slice(i0, i1)}\nreturn settledRunOf;`)(toHex, readAuditRun, joinAuditRuns, () => keysHex, auditRunFetch, fetcher, round, (k) => urlOfKey.get(k), () => [], { waits: () => false });
 };
 
 const RIGHT_RUN = toHex(runId(resultOf(SEATS[0])));

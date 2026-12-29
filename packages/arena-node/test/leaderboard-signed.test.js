@@ -75,6 +75,7 @@ function world(views, { clock = { now: DUE_MS } } = {}) {
       for (const x of refunds) { const c = fed.contracts.get(`${toHex(x.outpoint.txid)}:${x.outpoint.outIdx}`); if (!c || c.spent) return { accepted: false, error: 'an input is not spendable' }; }
       for (const x of refunds) fed.contracts.get(`${toHex(x.outpoint.txid)}:${x.outpoint.outIdx}`).spent = true;
       const txid = toHex(message);
+      payouts.forEach((p, i) => fed.contracts.set(`${txid}:${i}`, { key: toHex(p.payoutPk), msat: p.msat, spent: false }));   // as the real federation
       fed.submits.push({ txid, payouts: payouts.map((p) => [toHex(p.payoutPk), p.msat]) });
       return { txid, accepted: true };
     },

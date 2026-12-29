@@ -11,9 +11,9 @@ const HTML = readFileSync(new URL('../../../src/arena-ui/index.html', import.met
 const a = HTML.indexOf('window.ARENA_ROUND_RESULT_LINE = '), from = HTML.indexOf('window.ARENA_ORDER_OF = ') >= 0 ? HTML.indexOf('window.ARENA_ORDER_OF = ') : a, e = HTML.indexOf('\n    })();', HTML.indexOf('window.ARENA_ROUND_RESULT = ', a));
 /** The page's own functions, the orders this browser keeps, and every line the notice was given. `taken`: the record's own locks. */
 function page({ picks = [], taken = null } = {}) {
-  const said = [], el = { set textContent(v) { said.push(v); }, classList: { add() {}, remove() {} }, appendChild() {}, onclick: null };
+  const said = [], el = { set textContent(v) {}, appendChild(row) { if (!said.includes(row.textContent)) said.push(row.textContent); } };
   const window = { ARENA_ENTRY_TAKEN: () => taken, ARENA_BROWSER_STORE: () => ({ setItem() {} }), sessionStorage: { getItem: (k) => (k === 'arena.market.picks' ? JSON.stringify(picks) : null) } };
-  const document = { getElementById: () => el, createElement: () => ({ setAttribute() {} }) };
+  const document = { getElementById: () => el, createElement: () => ({ setAttribute() {}, appendChild() {} }) };
   new Function('window', 'document', 'setTimeout', 'clearTimeout', 'console', `const sats = (msat) => (BigInt(msat || 0) / 1000n).toLocaleString('en-US') + ' sat';
     const big = (v) => { try { return BigInt(v || 0); } catch { return 0n; } }; const donationWords = () => 'donation'; const said = new Set(); ${HTML.slice(from, e)}`)(window, document, () => 1, () => {}, { log() {}, error(x) { throw new Error(x); } });
   return { say: (rec, look, got) => { window.ARENA_ROUND_RESULT(rec, look, got); return (said.pop() || '').replace(/^Round [0-9a-f]{8}: /, ''); } };
@@ -27,12 +27,12 @@ const paid = (msat) => [{ final: true, payoutMsat: msat, stakeMsat: 0n, refundMs
 test('#6075 the loser reads that he lost and what came back; the winner that he won', () => {
   for (const taken of [LOCKS, null]) {
     const p = page({ picks: [pick()], taken });
-    assert.equal(p.say(REC, ...paid(33334n)), 'You lost this round: 33 sat of your 100 sat order were never spent and came back · +33 sat into your wallet');
+    assert.equal(p.say(REC, ...paid(33334n)), 'You lost. 33 of your 100 sat come back.');
     assert.equal(p.say(REC, ...paid(165000n)), 'You won: 165 sat payout · +165 sat into your wallet');
   }
 });
 test('#6075 an order that matched nobody, one with shares sold, and one this browser no longer holds: only what came back is said', () => {
-  assert.equal(page({ picks: [pick()], taken: LOCKS }).say(REC, ...paid(100000n)), 'Your order is settled: 100 sat of its 100 sat came back · +100 sat into your wallet');
+  assert.equal(page({ picks: [pick()], taken: LOCKS }).say(REC, ...paid(100000n)), 'Your stake is back.');
   assert.equal(page({ picks: [pick({ sells: [{ id: 's' }] })], taken: LOCKS }).say(REC, ...paid(40000n)), 'Your order is settled: 40 sat of its 100 sat came back · +40 sat into your wallet');
   assert.equal(page({ taken: LOCKS }).say(REC, ...paid(33334n)), 'Your order is settled: 33 sat of its 100 sat came back · +33 sat into your wallet');
 });

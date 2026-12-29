@@ -7,6 +7,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { WebSocket } from 'ws';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { encodeCheckpoint, decodeCheckpoint, checkpointId, joinSigned, splitSigned } from '../../arena-protocol/src/checkpoint.js';
 import { lockPort } from './lock-fixture.js';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { WINNER, wait } from './window-fixture.js';
@@ -56,6 +58,41 @@ test('#1489-v1-refute-53-s2-3: a signed first mark the seat does not hold reads 
     assert.ok(taken <= 4 * MIB, `a signed first mark made the seat read ${facts.takenMiB} MiB of one peer's /entry-void (no cap)`);
   } finally {
     evil.closeAllConnections(); evil.close();
+    await Promise.race([w.close(), wait(5000)]);
+  }
+});
+
+// kanban #7724 (a22 n00-outsider-play-5): the kept answer was keyed by the mark, so 20 first marks of one entry asked every
+// peer GET /entry-void 20 times. Now: one round of asks for an entry at a time, then a pause, whoever made the marks.
+test('#7724: many first marks of one entry ask a peer once a round - together and one after another - and again after the pause', { timeout: 100000 }, async () => {
+  let asked = 0;
+  const spy = createServer((req, res) => {
+    req.resume();
+    if (req.url.startsWith('/entry-void')) { asked++; setTimeout(() => { res.writeHead(404); res.end('none'); }, 300); return; }
+    res.writeHead(404); res.end('none');
+  });
+  await new Promise((r) => spy.listen(0, '127.0.0.1', r));
+  const port = lockPort();
+  const w = await lockRound({ port });
+  try {
+    const played = await lockAndPlay(w, WINNER, { noMarks: true });
+    w.a.verifier.peers = [`http://127.0.0.1:${spy.address().port}`];
+    const first = decodeCheckpoint(splitSigned(played.late[1]).body);
+    const mark = (i) => { const c = { ...first, stateHash: new Uint8Array(32).fill(50 + i) }; return joinSigned(encodeCheckpoint(c), ed25519.sign(checkpointId(c), played.session)); };
+    const together = await Promise.all(Array.from({ length: 10 }, (_, i) => sendFrame(w.a.port, mark(i))));
+    const askedTogether = asked;
+    for (let i = 10; i < 15; i++) await sendFrame(w.a.port, mark(i));
+    const askedRightAfter = asked;
+    await wait(2500);
+    await sendFrame(w.a.port, mark(15));
+    const facts = { askedTogether, askedRightAfter, askedAfterPause: asked, first: together[0].slice(0, 60) };
+    console.log('  FACTS:', JSON.stringify(facts));
+    assert.ok(!together.includes('timeout') && !together.includes('error'), 'setup: every mark was answered');
+    assert.equal(askedTogether, 1, `10 first marks of one entry at once made the seat ask the peer ${askedTogether} times`);
+    assert.ok(askedRightAfter <= 2, `5 more one after another made it ${askedRightAfter}`);
+    assert.equal(asked, askedRightAfter + 1, 'after the pause a new mark asks the peer again');
+  } finally {
+    spy.closeAllConnections(); spy.close();
     await Promise.race([w.close(), wait(5000)]);
   }
 });

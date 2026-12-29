@@ -202,6 +202,11 @@ export const addressesForShare = (listed, committee, share) => {
 };
 /** How long one ask of the lock set waits for the seats still out once a majority answered (kanban #3025). */
 export const H2H_STRAGGLER_MS = 500;
+// A SEAT'S ANSWER IN ITS FORM (kanban #6537): a field that is not what a seat sends is left out here, so nothing read later can throw
+const lockAnswerOf = (x) => (x && typeof x === 'object' ? { required: x.required === true, void: x.void === true,
+  certificate: typeof x.certificate === 'string' && /^[0-9a-f]+$/.test(x.certificate) ? x.certificate : null,
+  entries: Array.isArray(x.entries) && x.entries.every((e) => typeof e === 'string') ? x.entries : null,
+  certifiedAtMs: typeof x.certifiedAtMs === 'number' || typeof x.certifiedAtMs === 'string' ? x.certifiedAtMs : null } : null);
 // `prefer` (kanban #4372, audit #4138 h2h a10-2-2): this page's entry. A seat that signed both sides of a split served the page alone a second standing
 // certificate without the player, first; every other seat held the one with it, so the page never revealed and was signed FORFEIT. With `prefer`,
 // a standing certificate naming that entry ends the ask early; one that does not is kept as the answer only if no seat serves one that does.
@@ -211,7 +216,7 @@ export async function lockSetOfSeats({ roundIdHex, nodes, committee = null, veri
   // seat answering just inside the 5 s deadline held each poll - and the reveal - up to ~9 s past a certificate the page already had. With a
   // committee to check against, an answer whose certificate stands is taken as it arrives; the seats still in flight are not waited for
   const stands = (x) => {
-    if (!x || typeof x !== 'object' || !x.certificate || !/^[0-9a-f]+$/.test(String(x.certificate)) || !(committee && committee.length && typeof verify === 'function')) return null;
+    if (!x || !x.certificate || !(committee && committee.length && typeof verify === 'function')) return null;
     try {
       const st = lockSetCertificateStands(h2hFromHex(x.certificate), { roundId: h2hFromHex(roundIdHex), committee, threshold: lockSetThreshold(committee.length),
         entryCloseMs: BigInt(entryCloseMs), verify });
@@ -238,7 +243,7 @@ export async function lockSetOfSeats({ roundIdHex, nodes, committee = null, veri
         said[i] = await withDeadline(timeoutMs, async (signal) => {
           const r = await fetcher(`${String(node).replace(/\/+$/, '')}/lock-set?round=${roundIdHex}`, { signal, cache: 'no-store' });
           if (!r.ok) { try { r.body && r.body.cancel && await r.body.cancel(); } catch { /* gone */ } return null; }
-          return JSON.parse(await cappedText(r, H2H_REVEALS_CAP));
+          return lockAnswerOf(JSON.parse(await cappedText(r, H2H_REVEALS_CAP)));
         });
       } catch { said[i] = null; }
       if (!early) { const st = stands(said[i]); if (st) { const c = { entries: st.entries, atMs: st.atMs };
@@ -266,12 +271,11 @@ export async function lockSetOfSeats({ roundIdHex, nodes, committee = null, veri
   const byHost = new Map();   // entries key -> hosts serving it (unsigned path)
   for (const [i, x] of said.entries()) {
     if (!x || typeof x !== 'object') continue;
-    if (!x.certificate || !/^[0-9a-f]+$/.test(String(x.certificate))) continue;
+    if (!x.certificate) continue;
     if (committee && committee.length && typeof verify === 'function') {
-      const st = lockSetCertificateStands(h2hFromHex(x.certificate), { roundId: h2hFromHex(roundIdHex), committee, threshold: lockSetThreshold(committee.length),
-        entryCloseMs: BigInt(entryCloseMs), verify });
-      if (st.ok) { certified = { entries: st.entries, atMs: st.atMs }; break; }
-    } else if (Array.isArray(x.entries)) {
+      const st = stands(x);
+      if (st) { certified = { entries: st.entries, atMs: st.atMs }; break; }
+    } else if (x.entries) {
       const k = [...x.entries].sort().join(',');
       if (!byHost.has(k)) byHost.set(k, new Set());
       byHost.get(k).add(hostOf[i]);

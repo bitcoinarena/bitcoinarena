@@ -10,6 +10,7 @@
 // It does not step the core. There is no `step` in this package and no import
 // of one; a round is a list of inputs until something verifies it, and that
 // something is the checkpoints in step 3.
+import { keptWords } from './late-outcome.js';   // kanban #6118
 import { UNASSIGNED_ROUNDS, committeeTimeFrom } from './posted-ahead-refill.js';
 import { durably, transact, RELAY_ROW_COST, FEDERATION_PROOF_KEEP_MS } from './store.js';
 import { createInterner } from './intern.js';
@@ -1001,7 +1002,7 @@ export class Round {
           .map((r) => ({ attempt: r.entry.attempt, joinTick: r.entry.joinTick }));
         const fits = dayEntryFits({ day, entry: contract, held, nowMs: accepted ? day.entryOpenMs : now, slackMs: LATE_ENTRY_TICK_SLACK_MS });
         if (!fits.ok && !(accepted && /takes entries from|last entry was before|the round's clock is at/.test(fits.why))) throw new Error(fits.why);
-        if (!accepted && typeof this.dayGate === 'function') { const g = this.dayGate(contract.roundId); if (g && g.ok === false) throw new Error(g.why); }
+        if (!accepted && typeof this.dayGate === 'function') { const g = this.dayGate(contract.roundId); if (g && g.ok === false) throw g.door ? Object.assign(new Error(g.why), { doorStatus: g.status }) : new Error(g.why); }
       } else if (!day && contract.attempt !== undefined && contract.attempt !== null) throw new Error('an attempt index belongs to an entry of a day round only');
     }
 
@@ -2058,15 +2059,19 @@ export class Round {
       const stored = this.db.prepare(
         'SELECT bytes FROM checkpoints WHERE round_id = ? AND entry_id = ? AND tick = ?')
         .get(c.roundId, c.entryId, c.tick);
+      // whether a pair of this entry is held already, asked before this one is kept (kanban #6445)
+      const known = this.db.prepare('SELECT 1 FROM equivocations WHERE round_id = ? AND entry_id = ? LIMIT 1').get(c.roundId, c.entryId);
       const kept = this.db.prepare(
         'INSERT OR IGNORE INTO equivocations '
         + '(round_id, entry_id, tick, stored_bytes, offered_bytes, seen_ms) '
         + 'VALUES (?, ?, ?, ?, ?, ?)')
         .run(c.roundId, c.entryId, c.tick, stored.bytes, bytes, this.now());
       // AND PUBLISHED (§25.2,: "equivocation proofs, objections - direct, AND any public broadcast channel"):
-      // the first time this node holds the pair, whoever set `onEquivocation` (the server: the round's publication_relays[])
-      // is handed both signed marks. A pair held already is not handed again, so relays that relay do not loop.
-      if (kept.changes && typeof this.onEquivocation === 'function') {
+      // the first time this node holds a pair of this entry, whoever set `onEquivocation` (the server: the round's publication_relays[])
+      // is handed both signed marks. A pair held already is not handed again, so relays that relay do not loop - and ONE PAIR PROVES THE
+      // ENTRY'S FORK (kanban #6445): a player who signed a second mark at tick after tick had every seat dial every peer for each. Later pairs
+      // are stored and served (GET /equivocation), not sent; a peer the first one did not reach pulls it there.
+      if (!known && kept.changes && typeof this.onEquivocation === 'function') {
         try { this.onEquivocation({ roundId: c.roundId, entryId: c.entryId, tick: c.tick, stored: new Uint8Array(stored.bytes), offered: bytes }); }
         catch { /* publishing never undoes the keeping */ }
       }
@@ -6225,6 +6230,20 @@ export class Round {
       this.db.prepare('UPDATE outcome_attestations SET received_ms = ?, taken_ms = COALESCE(taken_ms, ?) WHERE body_id = ?').run(receivedMs, takenMs, Buffer.from(a.bodyId));
   }
 
+  /** kanban #6118: other seats' signed words on a body held here, [{ key, takenMs, sig }], each checked by the caller; one a key, the first kept. */
+  keepHeldWords(bodyId, words) {
+    const row = this.db.prepare('SELECT words FROM outcome_attestations WHERE body_id = ?').get(Buffer.from(bodyId));
+    if (!row) return;
+    const kept = keptWords(row.words), more = words.filter((w) => !kept.some((k) => k.key === w.key));
+    if (more.length) this.db.prepare('UPDATE outcome_attestations SET words = ? WHERE body_id = ?').run(JSON.stringify([...kept, ...more]), Buffer.from(bodyId));
+  }
+
+  /** kanban #6118: is a word of `key` (hex) kept on that body already? */
+  heldWordKept(bodyId, key) {
+    const row = this.db.prepare('SELECT words FROM outcome_attestations WHERE body_id = ?').get(Buffer.from(bodyId));
+    return !!row && keptWords(row.words).some((k) => k.key === key);
+  }
+
   /** kanban #3131: add the signatures of `bytes` (a copy over body `bodyId`) that the kept copy lacks. Answers how many were added. */
   mergeAttestationSignatures(bodyId, bytes) {
     const id = toHex(bodyId);
@@ -6532,7 +6551,7 @@ export class Round {
 
   /** Every standing attestation this seat holds for a round, oldest first. */
   outcomeAttestations(roundIdBytes) {
-    return this.db.prepare('SELECT body_id, outcome, observed_ms, bytes, received_ms, taken_ms FROM outcome_attestations WHERE round_id = ? ORDER BY received_ms, body_id')
+    return this.db.prepare('SELECT body_id, outcome, observed_ms, bytes, received_ms, taken_ms, words FROM outcome_attestations WHERE round_id = ? ORDER BY received_ms, body_id')
       .all(Buffer.from(roundIdBytes));
   }
 

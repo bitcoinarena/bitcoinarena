@@ -82,6 +82,15 @@ test('(a) an empty body is 400 and nothing is stored, the run still becomes FINA
       playerPubkey: signed.playerPubkey, claimed: { outcome: signed.outcome, score: signed.score } });
     const otherAt = await postObjection(w.a, w, honest.eid, other.bundle);
     const replays = w.a.verifier.objectionReplayCount - before;
+    // A SEAT WITHOUT THE LEVEL OF A DAY ROUND YET (kanban #5219): its first replay answers "not ready". That is no refusal and is not kept: the door
+    // replays again by itself, and the same post gets the answer of the run
+    const pool = w.a.verifier.pool, submit = pool.submit.bind(pool);
+    let missing = 1;
+    w.a.verifier.objectionReplays.clear();
+    pool.submit = (job) => (missing-- > 0 ? Promise.resolve({ ok: false, notReady: true, why: 'not ready: no level' }) : submit(job));
+    const waited = await postObjection(w.a, w, honest.eid, b.bundle);
+    pool.submit = submit;
+    assert.deepEqual([waited.status, (await waited.text()).trim()], [422, fairText], 'answered from a replay, not from the missing level');
     const stranger = await checkObjectionAt({ base: base(w.b), roundId: w.rid, entryId: honest.eid, bundle: b.bundle });
     const stored = [w.a, w.b].map((d) => d.round.objected(w.rid, honest.eid));
     skipTo(Number(stateAt(w.a, w, honest.eid).finalAfterMs) + 50);

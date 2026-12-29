@@ -7,9 +7,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { freshness } from '../../../tools/release/page-bundle.mjs';
+import { freshness, ARCHIVED } from '../../../tools/release/page-bundle.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const UI = join(ROOT, 'src/arena-ui');
@@ -34,4 +36,18 @@ test('#5017 the release page refuses a login bundle one byte off its build', () 
     assert.equal(nostr?.ok, false, JSON.stringify(nostr));
     assert.match(nostr.why, /is not the build of the commit's source/);
   } finally { rmSync(stage, { recursive: true, force: true }); }
+});
+
+test('#7855 the login bundle is built from what the release archives of the commit, not only from a whole tree', () => {
+  // the release page rebuilds in a stage that holds the ARCHIVED paths alone; packages/arena-client/nostr was not among them
+  const stage = mkdtempSync(join(tmpdir(), 'fresh-7855-'));
+  const paths = ARCHIVED.filter((p) => /^packages\/arena-(client|protocol)\/|^src\/arena-ui$/.test(p));
+  for (const f of execFileSync('git', ['-C', ROOT, 'ls-files', '-z', '--', ...paths], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\0').filter(Boolean)) {
+    if (!existsSync(join(ROOT, f))) continue;
+    mkdirSync(dirname(join(stage, f)), { recursive: true });
+    cpSync(join(ROOT, f), join(stage, f));
+  }
+  symlinkSync(join(ROOT, 'packages/arena-client/node_modules'), join(stage, 'packages/arena-client/node_modules'));
+  const nostr = freshness(stage).find((f) => f.name === 'arena-nostr.js');
+  assert.equal(nostr?.ok, true, JSON.stringify(nostr));
 });

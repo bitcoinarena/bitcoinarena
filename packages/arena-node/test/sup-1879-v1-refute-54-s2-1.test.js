@@ -81,7 +81,7 @@ test('a late fee lock one peer seat took is not carried by the honest seats into
     const seenG = w.nodes.map((d) => !!d.round.stakeSeen(g.eid));
     assert.match(feeAns[1], /^409 /, 'the honest seat refuses the late fee lock at its own door');
     await reveal(w, g, SCISSORS, sg);
-    await closeRound(w);
+    await closeRound(w, { sitOut: true });
     const got = { a: results(w, a.eid), g: results(w, g.eid) };
     console.log('  FACTS (refute-54-s2-1):', JSON.stringify({ feeAns, seenG, results: got }));
     const seenAfter = w.nodes.map((d) => !!d.round.stakeSeen(g.eid));

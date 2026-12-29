@@ -85,6 +85,12 @@ run('#3614 two quick taps on Buy: one order asked, and its progress stays on the
   c.on.go(); c.on.go(); await sleep(20); c.on.menu();
   assert.equal(c.asked().length, 1); assert.match(c.drawn.status.line, /^Placing your order/);
 });
+run('#3075 a window the seats have not ready yet is listed, but Buy is off and says so until they have', {}, async (c) => {
+  const A = c.live().A, listed = A.allRows; assert.equal(c.drawn.go.disabled, false, 'Buy is off in a window that is ready');
+  A.allRows = () => listed().map((r) => ({ ...r, joinable: false })); c.on.menu();
+  assert.deepEqual([c.drawn.go.disabled, c.drawn.go.text], [true, 'Opening…']);
+  A.allRows = listed; c.on.menu(); assert.equal(c.drawn.go.disabled, false);
+});
 run('#3792 a limit order of 10 shares at 60c is an order of 10 shares; a fraction is refused, not dropped', {}, async (c) => {
   c.on.mode('limit'); c.on.input('sh', '10'); c.on.input('lp', '60'); c.on.go();
   assert.deepEqual([c.asked()[0].size, c.asked()[0].price], [10, 60000]);

@@ -67,6 +67,10 @@ export function createSlashStarter({ asker = null, key, network, db, store, thre
   const filed = (id) => !!db.prepare('SELECT 1 FROM slash_starts WHERE proof_id = ?').get(id);
   const entryOf = (entries, bond) => entries.find((e) => toHex(e.txid) === toHex(bond.txid) && e.vout === bond.vout) || null;
 
+  // A TABLE'S LATER ROUND IS DRAWN BY ITS GAME'S MANIFEST (kanban #7759, proof-judge.js ready): held before the holds of a round are drawn
+  const drawable = async (said) => !said.roundId || !judge.ready || judge.ready(said.contract);
+  const NO_MANIFEST = 'this seat could not fetch that round\'s game manifest, and its committee is drawn by it: ask again later';
+
   /** A HOLDER'S CHECK of a filer's request: the bond, its hold and the transaction by this seat's own census, and last, since it costs a replay, the proof on this seat's own judge. */
   async function check(request) {
     let tx, prevouts, bytes, presig;
@@ -77,9 +81,19 @@ export function createSlashStarter({ asker = null, key, network, db, store, thre
     const entry = entryOf((await bondsAtTip()) || [], said.bond);
     if (!entry || entry.advert.bondScriptTemplateVersion !== BOND_TEMPLATE_V3) return { ok: false, why: 'no unspent template-3 bond of this census is that proof\'s' };
     if (entry.hold) return { ok: false, why: 'that bond was started already' };
+    const signed = { tx, prevouts, bond: bondOf(entry), nodeKey: entry.pubkey, censusKey: entry.advert.censusKey, presig, proofId: fraudProofHash(bytes), verify: verifySig };
+    // ONLY A SIGNED START MAKES THIS SEAT FETCH (kanban #7759): where the manifest is still to be fetched, the start's presig, over the output it pays,
+    // and the round's contract are checked first; whether that output is a hold of this bond is read after the draw, below
+    if (said.roundId && judge.waits && judge.waits(said.contract)) {
+      const first = checkSlashStart({ ...signed, holds: tx.outputs.slice(0, 1) });
+      if (!first.ok) return first;
+      const its = await judge.ofItsRound(said);
+      if (its) return { ok: false, why: its.why };
+    }
+    if (!(await drawable(said))) return { ok: false, why: NO_MANIFEST, wait: true };
     const { holds, why } = holdsFor(entry, said.roundId, said.contract);
     if (!holds.length) return { ok: false, why: why || 'that bond has no hold output here yet' };
-    const c = checkSlashStart({ tx, prevouts, bond: bondOf(entry), nodeKey: entry.pubkey, censusKey: entry.advert.censusKey, holds, presig, proofId: fraudProofHash(bytes), verify: verifySig });
+    const c = checkSlashStart({ ...signed, holds });
     if (!c.ok) return c;
     // kanban #4894: a SERVED_FOREIGN_FILE start carries the SLASH mark of its node, or a holder signs nothing (the census bar is read from it)
     if (said.kind === 'served-file') { const m = arbitrationCommitmentIn(tx.outputs); if (!m || toHex(m.hint) !== toHex(startHintOf(said, entry.pubkey))) return { ok: false, why: 'a SERVED_FOREIGN_FILE start carries the SLASH mark naming its node key' }; }
@@ -194,6 +208,7 @@ export function createSlashStarter({ asker = null, key, network, db, store, thre
   /** One filing: { ok, txid, signers } or { ok: false, why, refused }. */
   async function file({ bytes, said, entry, entries }) {
     const proofId = fraudProofHash(bytes), idHex = toHex(proofId);
+    if (!(await drawable(said))) return { ok: false, why: NO_MANIFEST, wait: true };
     const { presig, holdScript, why } = holdsFor(entry, said.roundId, said.contract);
     if (!presig) return { ok: false, why: why || 'this seat holds no slash_presig of that bond' };
     const fee = await feeFor(idHex);
@@ -259,7 +274,8 @@ export function createSlashStarter({ asker = null, key, network, db, store, thre
         skipped(p, `this seat's judge says ${verdict.verdict}: ${String(verdict.why).slice(0, 200)}`); continue;
       }
       let r; try { r = await file({ bytes: p.bytes, said, entry, entries }); } catch (e) { r = { ok: false, why: e.message }; }
-      log(r.ok ? `[slash] start filed against ${toHex(entry.pubkey).slice(0, 16)}: ${r.txid}, ${r.signers.length} holders, ${r.shares} shares` : `[slash] no start against ${toHex(entry.pubkey).slice(0, 16)} yet: ${r.why}${r.refused && r.refused.length ? ` (${r.refused.map((x) => x.why).join('; ')})` : ''}`);
+      if (r.wait) skipped(p, r.why);
+      else log(r.ok ? `[slash] start filed against ${toHex(entry.pubkey).slice(0, 16)}: ${r.txid}, ${r.signers.length} holders, ${r.shares} shares` : `[slash] no start against ${toHex(entry.pubkey).slice(0, 16)} yet: ${r.why}${r.refused && r.refused.length ? ` (${r.refused.map((x) => x.why).join('; ')})` : ''}`);
       done.push(r);
     }
     return done;

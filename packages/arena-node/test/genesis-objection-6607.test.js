@@ -104,30 +104,33 @@ test('two seats: an objection to the FORFEIT 0 of a run whose marks name GENESIS
 });
 
 /** What a holder's judge says to the signer of `signs` over a run whose marks name GENESIS while its uncommitted inputs win, objected to with `claims`. */
-async function judgedAt(protocolVersion, signs, claims) {
+async function judgedAt(protocolVersion, signs, claims, empty = null) {
   const config = { target: 1000, ticks: 120 }, core = { name: COUNTER.name, hash: COUNTER.hash, url: COUNTER.url, config, runTicks: 120 };
   const session = ed25519.utils.randomSecretKey(), seatSk = b32(0x41), seatPk = schnorr.getPublicKey(seatSk), rid = b32(0x0a);
   const entry = { roundId: rid, playerPubkey: b32(5), sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: b32(7), stakeMsat: 100000n, feeMsat: entryFeeMsat(100000n), donationMsat: 0n, joinTick: 0,
     worldSecret: b32(0x5e), vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32), stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
     feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32) };
   const eid = entryId(entry), contract = { simCoreHash: Uint8Array.from(Buffer.from(core.hash, 'hex')), protocolVersion };
+  // `empty` (kanban #7199): so many batches of no ticks and one mark at tick 0 that names the last of them, and no inputs beside them
+  const batches = [];
+  for (let k = 0; k < (empty || 0); k++) batches.push({ roundId: rid, entryId: eid, previousHash: k ? batchId(batches[k - 1]) : GENESIS, firstTick: 0, ticks: [], liquidations: [], loads: [] });
   const st = CORE.start(7, config), ticks = Array.from({ length: 120 }, (_, t) => ({ tick: t, words: [10, 0, 0, 0, 0] })), marks = [], receipts = [];
   let parent = NO_PREVIOUS;
-  for (let t = 1; t <= 120; t++) {
-    CORE.step(st, [10, 0, 0, 0, 0]);
+  for (let t = empty === null ? 1 : 0; t <= (empty === null ? 120 : 0); t++) {
+    if (t) CORE.step(st, [10, 0, 0, 0, 0]);
     if (t % 20) continue;
-    const m = { roundId: rid, entryId: eid, tick: t, stateHash: Uint8Array.from(Buffer.from(CORE.stateHash(st), 'hex')), inputChainHash: GENESIS, previousHash: parent };
+    const m = { roundId: rid, entryId: eid, tick: t, stateHash: Uint8Array.from(Buffer.from(CORE.stateHash(st), 'hex')), inputChainHash: batches.length ? batchId(batches.at(-1)) : GENESIS, previousHash: parent };
     parent = checkpointId(m); marks.push(joinSigned(encodeCheckpoint(m), ed25519.sign(parent, session)));
     const r = { checkpointId: parent, nodePubkey: seatPk, receivedAtMs: 1000n };
     receipts.push(...joinSignedReceipt(encodeCheckpointReceipt(r), schnorr.sign(receiptId(r), seatSk)));
   }
-  const transcript = encodeTranscript({ roundId: rid, entryId: eid, batches: [], marks }), t = decodeTranscript(transcript), th = transcriptHashFor(t, protocolVersion);
+  const transcript = encodeTranscript({ roundId: rid, entryId: eid, batches, marks }), t = decodeTranscript(transcript), th = transcriptHashFor(t, protocolVersion);
   const built = resultFrom({ answer: { ok: true, ...signs, coreHash: core.hash }, contract, entry, transcript: { ...t, hash: th }, entryId: eid, nodePubkey: seatPk, stopped: true });
   assert.equal(built.ok, true, built.why);
   const inputs = { ticks, liquidations: [], loads: [], samples: [], tapes: [] }, run = replay(inputs, entry, { core, seedWord: 7 });
   assert.equal(run.outcome, 'DELIVERED', 'fixture: the uncommitted inputs are a winning run');
-  const { bundle } = await buildObjectionBundle({ base: 'http://unused', roundId: rid, entryId: eid, signedRunId: runId(built.result), playerPubkey: entry.playerPubkey, protocolVersion,
-    claimed: claims, transcript, receipts: Uint8Array.from(receipts), inputs: new TextEncoder().encode(JSON.stringify(inputs)) });
+  const { bundle } = await buildObjectionBundle({ base: 'http://unused', fetcher: async () => new Response('this node holds no transcript of that run', { status: 404 }), roundId: rid, entryId: eid, signedRunId: runId(built.result), playerPubkey: entry.playerPubkey, protocolVersion,
+    claimed: claims, transcript, receipts: Uint8Array.from(receipts), inputs: empty !== null ? null : new TextEncoder().encode(JSON.stringify(inputs)) });
   const bond = { txid: b32(0xb0), vout: 0 }, signed = signResult(built.result, seatSk);
   const proof = encodeSlashProof({ roundId: rid, playerPubkey: entry.playerPubkey, nodePubkey: seatPk, transcriptHash: th, signedResultId: signed.resultId, bondTxid: bond.txid, bondVout: 0 });
   const audited = await checkObjectionBundle({ bundle, roundId: rid, entryId: eid, entry, contract, committee: [seatPk], signedResultId: runId(built.result), core, roundRandomness: b32(1),
@@ -159,4 +162,12 @@ test('an auditor of such a run agrees with the FORFEIT 0 and gets the state of t
   assert.equal(audited.replayedRunId, audited.signedRunId);
   assert.ok(at30);
   assert.equal(audited.replayed.hashes[0].stateHash, at30, 'without it the whole round is left unaudited (round-auditor.js finish)');
+});
+
+for (const empty of [0, 1, 3]) test(`kanban #7199: over one mark and ${empty} batches of no ticks a wrong signature can be objected to, and FORFEIT 0 cannot`, async () => {
+  const guilty = await judgedAt(42, WINS, FORFEITS, empty);
+  assert.equal(guilty.held.slashed, true, guilty.held.why);
+  const honest = await judgedAt(42, FORFEITS, WINS, empty);
+  assert.equal(honest.held.slashed, false);
+  assert.match(honest.held.why, /the replay gives FORFEIT 0/);
 });

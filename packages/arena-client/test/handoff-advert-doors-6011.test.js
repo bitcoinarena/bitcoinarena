@@ -19,7 +19,7 @@ const lines = html.split('\n');
 const doorsLine = lines.find((l) => /const handoffCommitteeWithDoors = \(ranks, drawn, max\) =>/.test(l));
 const withDoors = new Function('URL', `${doorsLine.trim()}; return handoffCommitteeWithDoors;`)(URL);
 // window.ARENA_HOSTED_COMMITTEE as the page defines it, run against the real seatEndpointsOf
-const from = lines.findIndex((l) => /window\.ARENA_HOSTED_COMMITTEE = async \(roundIdHex, round, nodes\) =>/.test(l));
+const from = lines.findIndex((l) => /window\.ARENA_HOSTED_COMMITTEE = async \(roundIdHex, round, nodes[^)]*\) =>/.test(l));
 const to = lines.findIndex((l, i) => i > from && l === '    };');
 const hostedSrc = lines.slice(from, to + 1).join('\n');
 

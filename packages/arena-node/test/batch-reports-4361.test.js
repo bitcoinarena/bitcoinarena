@@ -18,7 +18,7 @@ import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { bookBatchId, cancelId, sellId, YES, NO } from '../../arena-protocol/src/order-book.js';
 import { UP_DOWN_OUTCOMES } from '../../arena-protocol/src/up-down.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { proposalDigest } from '../src/order-batch.js';
+import { proposalDigest, SIG_SETS_PER_K } from '../src/order-batch.js';
 
 process.env.ARENA_DONATION_NETWORK = 'regtest';
 process.env.ARENA_TEST_NAMED_CLAIM_HEIGHT = '999999999';   // the version-40 market below locks as before the named claims
@@ -154,5 +154,21 @@ test('one bad item from one seat or one odd order is left out and the batches go
     assert.notEqual(w.nodes[0].orderBook.ask(w.rid, 'sell', { ...wrapped, price: 95000, sharesMsat: 1000, nonce: 7 }).status, 400, 'whole numbers are still a sell');
     const k = Math.floor(testNow() / B);
     assert.equal((await fetch(`${base(w.nodes[0])}/batch-proposal?round=${rid}&k=${k}`)).status, 200);
+
+    // #6457: a set kept for its signatures needs one beside the leader's, and two sets of one batch are kept at most
+    const F = w.nodes[0];
+    let far = k + 100;
+    while (F.orderBook.leads(w.rid, far)) far++;
+    const leader = w.nodes.find((d) => d.orderBook.leads(w.rid, far)), other = w.nodes.find((d) => d !== leader && d !== F);
+    const set = (n) => {
+      const orders = [n.toString(16).padStart(64, '0')], id = bookBatchId({ roundId: w.rid, k: BigInt(far), orderIds: orders });
+      const record = { k: String(far), orders, cancels: [], sells: [], leader: toHex(leader.round.pubkey), leaderSig: toHex(schnorr.sign(id, leader.round.identity.secret)) };
+      const sig = (d) => ({ seat: toHex(d.round.pubkey), signature: toHex(schnorr.sign(id, d.round.identity.secret)) });
+      return { record, byLeader: { record, sigs: [sig(leader)] }, byOther: { record, sigs: [sig(other)] } };
+    };
+    assert.equal(F.orderBook.takeSignature(w.rid, set(1).byLeader).status, 403, 'the leader\'s signature alone opens nothing');
+    for (let n = 1; n <= SIG_SETS_PER_K; n++) assert.equal(F.orderBook.takeSignature(w.rid, set(n).byOther).held, 2, `set ${n} is kept`);
+    assert.equal(F.orderBook.takeSignature(w.rid, set(SIG_SETS_PER_K + 1).byOther).status, 429, 'no further set of that batch');
+    assert.equal(F.orderBook.takeSignature(w.rid, set(1).byOther).held, 2, 'a kept set is still added to');
   } finally { await w.close(); }
 });

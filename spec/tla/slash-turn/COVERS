@@ -1,0 +1,8 @@
+sync 4067c7dd0c
+packages/arena-node/src/slash-turn.js export function onePlace(
+packages/arena-node/src/slash-turn.js export async function inItsTurn(
+packages/arena-node/src/server.js const slashLossesFor = async (
+packages/arena-node/src/server.js const slashLossesOver = async (
+packages/arena-node/src/slash-turn.js export function smallRead(
+packages/arena-node/src/server.js const settledRunOf = async (
+packages/arena-node/src/server.js const lossesFor = async (

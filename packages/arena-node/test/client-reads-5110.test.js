@@ -13,6 +13,7 @@ import { pathToFileURL } from 'node:url';
 import { supportedOfScript, clientRangeOf, clientReadsRound, gameMostOf, clientGate, rangeText } from '../src/client-reads.js';
 import { buildPackage, registrationOf } from '../../../tools/hosted-games/client.mjs';
 import { fromHex } from '../../arena-protocol/src/hash.js';
+import { SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const LOCK = JSON.parse(readFileSync(new URL('../../../apps.lock.json', import.meta.url), 'utf8'));
@@ -186,3 +187,72 @@ test('#6147 an asset is queued once: 40 scripts that each name all before them a
   assert.equal(r.from.length, 40);
   assert.equal(r.most, 40, 'the one script that reads to 40 is reached');
 });
+
+// kanban #7142: A SCRIPT WITH A VERY LONG VERSION LIST is read once, refused, and nothing throws.
+{
+const sha = (b) => createHash('sha256').update(b).digest('hex');
+const GID = new Uint8Array(32).fill(7);
+// a game entry as a seat holds it (as client-reads-5110.test.js builds one); `reads` counts how often its client is read for a range
+function entry(name, list) {
+  const dir = mkdtempSync(join(tmpdir(), 'a22-g6s1x0-1-'));
+  const js = Buffer.from(`const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([${list.join(',')}]);\n`);
+  writeFileSync(join(dir, 'a.js'), js);
+  const html = Buffer.from(`<!doctype html><title>${name}</title><script src="/asset/${sha(js)}"></script>`);
+  writeFileSync(join(dir, 'client.html'), html);
+  const count = { reads: 0 }, urls = [pathToFileURL(join(dir, 'client.html')).href];
+  const e = { manifest: { gameName: name, version: 1, clients: [fromHex(sha(html))] }, assets: [{ url: pathToFileURL(join(dir, 'a.js')).href, type: 'js', hash: sha(js) }],
+    get clientUrls() { count.reads++; return urls; } };
+  return { e, count, bytes: js.length };
+}
+const upTo40 = Array.from({ length: 40 }, (_, i) => i + 1);
+const many = (n) => [...upTo40, ...Array.from({ length: n }, (_, i) => 1000000 + i)];
+const gateOf = (e) => clientGate({ hosted: new Map([[Buffer.from(GID).toString('hex'), e]]), idOf: (c) => c.id, log: () => {} });
+const round = (i, v) => ({ id: i.toString(16).padStart(64, '0'), gameId: GID, protocolVersion: v });
+
+test('control: a client reading 1..40 is read once for 20 rounds, and a round of 41 is refused', () => {
+  const { e, count } = entry('honest', upTo40), gate = gateOf(e);
+  for (let i = 0; i < 20; i++) assert.match(String(gate.refusal(round(i, 41))), /cannot read protocol 41/);
+  assert.equal(count.reads, 1);
+  assert.equal(gameMostOf(e), 40);
+});
+
+test('a client with a very long version list is read once too, not at every ask', () => {
+  const { e, count, bytes } = entry('hostile', many(400000)), gate = gateOf(e);
+  const t0 = performance.now();
+  for (let i = 0; i < 20; i++) gate.refusal(round(i, 41));
+  const ms = performance.now() - t0;
+  console.log(`  [measured] ${bytes} bytes of script: 20 asks read the client ${count.reads} times, ${Math.round(ms)} ms on the calling thread`);
+  assert.equal(count.reads, 1, `the seat read and scanned the client ${count.reads} times for 20 asks (${Math.round(ms)} ms of its thread)`);
+});
+
+test('a round of a version that long list does not name is refused (#5110)', () => {
+  const { e } = entry('hostile', many(400000));
+  // such a list is past MAX_LIST_BYTES (kanban #6147), so the refusal names that
+  assert.match(String(gateOf(e).refusal(round(1, 41))), /pinned client is not read: .*list is longer than 4096 bytes/, 'the gate let a round pass that its game\'s client cannot read');
+});
+
+test('gameMostOf (the version floor of POST /round and of the grid door) does not throw on it', () => {
+  const { e } = entry('hostile', many(400000));
+  assert.doesNotThrow(() => gameMostOf(e));
+});
+
+test('only versions this build knows are kept, the highest of them found: a round of one the client names is read as before', () => {
+  const { e } = entry('newer', [...upTo40, 41, 42, 44, 500]), gate = gateOf(e);
+  assert.equal(gate.refusal(round(1, 41)), null);
+  assert.equal(gate.refusal(round(2, 42)), null);
+  assert.equal(gameMostOf(e), 42);
+  const r = clientRangeOf(e);
+  assert.deepEqual([r.known, r.most, r.from[0].most, r.versions.includes(44), r.versions.includes(500)], [true, 42, 42, false, false]);
+  assert.deepEqual(r.versions.filter((v) => v <= 40), SUPPORTED_PROTOCOL_VERSIONS.filter((v) => v <= 40));
+});
+
+test('a client that cannot be read is { known: false }, kept like any other answer, and nothing throws', () => {
+  const { e, count } = entry('broken', upTo40);
+  Object.defineProperty(e, 'assets', { get() { throw new Error('the assets do not read'); } });
+  const gate = gateOf(e);
+  for (let i = 0; i < 20; i++) assert.equal(gate.refusal(round(i, 41)), null);
+  assert.doesNotThrow(() => gameMostOf(e));
+  assert.equal(count.reads, 1);
+  assert.deepEqual([clientRangeOf(e).known, /could not be read: the assets do not read/.test(clientRangeOf(e).why)], [false, true]);
+});
+}

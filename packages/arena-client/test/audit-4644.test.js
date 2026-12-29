@@ -17,7 +17,7 @@ const sha = (b) => createHash('sha256').update(b).digest('hex');
 
 const toNodeSource = () => { const at = SRC.indexOf('const toNode = '); assert.ok(at > 0, 'toNode is in verify-page.js'); return SRC.slice(at, SRC.indexOf('\n', at)); };   // kanban #6937
 function goNodeSiteSource() {
-  const at = SRC.indexOf('const goNodeSite = async () => {');
+  const at = SRC.indexOf('const goNodeSite = async ({ skipped = false } = {}) => {');
   assert.ok(at > 0, 'goNodeSite is in verify-page.js');
   const end = SRC.indexOf('\n  const signed = ', at);
   assert.ok(end > at);
@@ -41,7 +41,7 @@ async function run(siteRegistrar) {
     stateOk: () => {}, stateBad: (t) => bad.push(t), get, sha256: async (b) => sha(Buffer.from(b)),
     EVIDENCE_SLACK: 65536, SERVED_FILE_NOTICE: '', reportServed: () => {},
     signedFile: async (url) => { const bytes = await get(url); const got = bytes ? sha(bytes) : null; return { bytes, got, signed: { ok: !!bytes, tuple: {} } }; },
-    fetch: async () => ({ ok: false }), federationForHandover: async () => null, handoverSecrets, handoverWallet, pocket: null, verifiedAt: new Map([[base, base]]), nwc: null, justCreated: false, takeNewWallet: () => ({}),
+    fetch: async () => ({ ok: false }), federationForHandover: async () => null, handoverSecrets, handoverWallet, store: { get: () => null }, POCKET_RUNS_KEY: 'k', LAST_FEDERATION_KEY: 'l.', fedHeld: null, pocketForWallet: () => false, pocketSaid: null, POCKET_PAUSED: [], isChromium: () => false, pocketAsked: false, newWalletMs: 0, pocket: null, verifiedAt: new Map([[base, base]]), nwc: null, justCreated: false, takeNewWallet: () => ({}),
     seed: new Uint8Array(32), hex: (u) => Buffer.from(u).toString('hex'), hostName: (e) => new URL(e).hostname, nodeName: (e) => new URL(e).hostname.split('.')[0], T: () => {},   // nodeName: kanban #5186 (2f806a498a) names the node in goNodeSite's words
     TextEncoder, document: { createElement: () => ({ click() { assigned.push(this.href); }, remove() {} }), body: { appendChild() {} } },   // kanban #6937: the move is a link's
     window: { addEventListener: (t, f) => listeners.add(f), removeEventListener: (t, f) => listeners.delete(f) },

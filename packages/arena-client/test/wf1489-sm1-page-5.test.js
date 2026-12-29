@@ -63,7 +63,7 @@ const tx = (n) => n.toString(16).padStart(2, '0').repeat(32);
 /** A lock client over `fed` (txid -> 'pending' | 'accepted'). `slow`: the guardians have not reached the transaction yet and this tab's
  * acceptance wait never ends (the tab is reloaded before it does). `wallet` (kanban #2459): the 2.0 lock client's operation log, kept in the
  * wallet's own store across a reload (tag -> the submission); lockSubmit keeps the submission under its tag before it hands the transaction
- * on, lockSubmittedFor(tag) finds it again. Without `wallet`: an older lock client, with no lockSubmittedFor. */
+ * on, lockKeptUnder(tag) finds it again (kanban #7782). Without `wallet`: an older lock client, with no lockKeptUnder. */
 function lockClient(fed, { slow = false, first = 1, closesDuringSubmit = false, wallet = null } = {}) {
   const log = [];
   let n = first - 1;
@@ -80,7 +80,7 @@ function lockClient(fed, { slow = false, first = 1, closesDuringSubmit = false, 
       const exp = 1000 + delta;
       const outputs = [{ out_idx: 0, role: 'stake', computed_contract_id: 's1', computed_expiration: exp, amount_msat: Number(stakeMsat) }];
       if (hash) outputs.push({ out_idx: 1, role: 'fee', computed_contract_id: 'f1', computed_expiration: exp, amount_msat: Number(feeMsat) });
-      const answer = JSON.stringify({ operation: `op${n}`, txid, block_count_at_lock: 1000, expiry_delta: delta, with_fee: !!hash, outputs });
+      const answer = JSON.stringify({ operation: `op${n}`, txid, block_count_at_lock: 1000, expiry_delta: delta, with_fee: !!hash, outputs, claim_pk: toHex(CLAIM) });
       if (wallet && tag) wallet.set(tag, answer);   // the operation log's entry, in the same commit as the transaction it hands on
       fed.set(txid, slow ? 'pending' : 'accepted');
       // THE TAB IS CLOSED WHILE THE SUBMISSION IS ON ITS WAY: the guardians got the transaction (and accept it), the page never hears the answer
@@ -94,15 +94,14 @@ function lockClient(fed, { slow = false, first = 1, closesDuringSubmit = false, 
         ids_match: true, computed_expiration: o.computed_expiration, stored_expiration: o.computed_expiration, amount_msat: o.amount_msat });
       return JSON.stringify({ stake: one(s.outputs[0]), fee: s.with_fee ? one(s.outputs[1]) : null, donations: [] });
     }
-    async lockSubmittedFor(tag) {
-      if (!wallet) throw new Error('lockSubmittedFor is not a function of an older lock client');
+    async lockKeptUnder(tag) {
       return wallet.has(tag) ? wallet.get(tag) : 'null';
     }
     async lockStatus(txid) {
       return JSON.stringify({ block_count: 1001, stored: fed.get(txid) === 'accepted' ? { contract_id: 's1', blocks_left: 143 } : null });
     }
   }
-  if (!wallet) delete Fake.prototype.lockSubmittedFor;
+  if (!wallet) delete Fake.prototype.lockKeptUnder;
   return { LockClient: Fake, log };
 }
 const dealt = () => stakeFor({ ...round, id: rid }, { signerNodes: [0x21, 0x22].map((x) => pageCurve.pointX(b32(x))), curve: pageCurve,
@@ -138,14 +137,16 @@ test('wf1489-sm1-page-5: a lock submitted by a tab closed before lockSubmit answ
   // THE NEXT PAGE, MORE THAN LOCK_INTENT_LIVE_MS LATER (the intent's own clock moved back by that much: the browser's storage is what a reload finds)
   storage.setItem(intentKey, JSON.stringify({ ...intent, atMs: Date.now() - PL.LOCK_INTENT_LIVE_MS - 1000 }));
   const rec = PL.lockRecordOf(storage, who);
-  // THE NEXT PLAY: a new lock, accepted at once
+  // THE NEXT PLAY (kanban #7782, was: a second stake beside the first): the first lock is the round's stake, nothing more is paid
   const b = lockClient(fed, { first: 2, wallet });
-  const second = await pageLocks(storage, b.LockClient, await dealt());
-  await second.accepted;
+  await assert.rejects(pageLocks(storage, b.LockClient, await dealt()), /the federation holds it: no second stake is sent/);
+  assert.deepEqual([b.log.length, fed.size], [0, 1], 'one stake in all');
+  const keptNow = PL.savedLock(storage, who);
+  assert.deepEqual([keptNow && keptNow.state, keptNow && toHex(keptNow.lock.outpoint.txid), (await pageReloads(storage, new b.LockClient())).use], ['accepted', tx1, 'reuse']);
   const stored = JSON.parse(await new b.LockClient().lockStatus(tx1)).stored;
   const namedAnywhere = [...storage.m].some(([k, v]) => k.startsWith('arena.lock.') && v.includes(tx1));
   const facts = { afterClose: { state: rec.state, txid: rec.record && rec.record.txid }, firstTx: tx1.slice(0, 8), firstStored: !!stored,
-    secondTx: toHex(second.outpoint.txid).slice(0, 8), firstNamedInBrowser: namedAnywhere,
+    firstNamedInBrowser: namedAnywhere,
     orphans: [...storage.m].filter(([k]) => k.startsWith('arena.lock.orphan.')).map(([, v]) => ({ txid: JSON.parse(v).txid })) };
   console.log('  FACTS sm1-page-5:', JSON.stringify(facts));
   assert.ok(stored, 'the first lock holds the stake in the federation');
@@ -166,7 +167,7 @@ test('wf1489-sm1-page-5 (kanban #2459): a lock client that cannot find the unans
   assert.equal(intent.submitting, true, 'the intent says the transaction was handed on before the lock client was asked');
   storage.setItem(intentKey, JSON.stringify({ ...intent, atMs: Date.now() - PL.LOCK_INTENT_LIVE_MS - 1000 }));
   const b = lockClient(fed, { first: 2 });
-  await assert.rejects(pageLocks(storage, b.LockClient, await dealt()), /cannot find it: no second lock is made/);
+  await assert.rejects(pageLocks(storage, b.LockClient, await dealt()), /An earlier try to pay for this round did not finish, so this browser does not pay for it again\. Nothing new was paid/);
   assert.equal(fed.size, 1, 'no second stake went to the guardians');
   assert.equal(b.log.length, 0);
   assert.equal(PL.lockRecordOf(storage, who).state, 'intent', 'the intent stays where it was');

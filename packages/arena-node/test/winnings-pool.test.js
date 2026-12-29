@@ -17,6 +17,13 @@ import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { netStakeMsat } from '../../arena-protocol/src/payout.js';
 import { sendableInvoiceMsat, lowestLiveGateway } from '../../arena-protocol/src/winnings-send.js';
 import { toHex, sha256, fromHex } from '../../arena-protocol/src/hash.js';
+import { nameAddress as nameAddress_a7213 } from './lock-round-fixture.js';
+import { skipTo } from './test-clock.js';
+import { testNow } from './test-clock.js';
+import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
+import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
+import { donationSetId } from '../../arena-protocol/src/donation.js';
+import { MARKET } from './plugins/market/index.js';
 
 const nameAddress = (w, played) => nameAddressAt([w.a, w.b], played);
 const lnurl = (port, lie) => lnurlFixture(port, lie);
@@ -125,3 +132,73 @@ test('the first address stands at every signer node: the same bytes again are 20
     }
   } finally { await w.close(); }
 });
+
+// kanban #7213: POST /payout-address KEEPS THE ADDRESS AND NOTHING AROUND IT.
+{
+const nameAddress = nameAddress_a7213;
+const ROUND = { gameId: MARKET.registration.gameId, simCoreHash: b32(0), configHash: b32(0), donationSetId: donationSetId(TEST_DONATION_SET_KEYS_REGTEST.recipients), entryCloseMs: 60000n };
+const player = (n) => ({ ...LOSER, name: `p${n}`, key: b32(0x40 + n), worldSecret: b32(0) });
+const PAD = 2 * 1024 * 1024, ENTRIES = 3;
+
+test('POST /payout-address keeps no more of a stranger\'s body than an address needs', { timeout: 118000 }, async () => {
+  const w = await lockRound({ n: 2, stakeMsat: 1_000_000n, round: ROUND, endMs: testNow() + 900000,
+    serveOpts: { plugins: [NEXTBLOCK, MARKET.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], entryCloseGraceMs: 15000 } });
+  try {
+    skipTo(Number(w.c.committeeTimeMs) + 100);
+    // control: an ordinary address is taken at both seats
+    const honest = await lockAndPlay(w, player(0), { noMarks: true, pick: 0 });
+    await nameAddress(w.nodes, honest);
+    const base = `http://127.0.0.1:${w.nodes[0].port}`;
+    const kept = () => Number(w.nodes[0].round.db.prepare('SELECT COALESCE(SUM(LENGTH(signature)), 0) AS n FROM payout_address').get().n);
+    const before = kept();
+    assert.ok(before > 64 && before < 400, `setup: the honest address is kept in ${before} bytes`);
+    const statuses = [], served = [];
+    for (let i = 0; i < ENTRIES; i++) {
+      const x = await lockAndPlay(w, player(1 + i), { noMarks: true, pick: 0, only: [], stakeHeld: false, lockFirst: false });
+      assert.ok(!w.nodes[0].round.stakeLock(x.eid), 'setup: the stranger\'s entry holds no lock');
+      const signed = Buffer.concat([Buffer.alloc(PAD, 0x0a), Buffer.from('stranger@pay.example')]);
+      const r = await fetch(`${base}/payout-address?entry=${toHex(x.eid)}`, { method: 'POST', body: Buffer.concat([signed, Buffer.from(ed25519.sign(signed, x.session))]) });
+      statuses.push(r.status); await r.text();
+      const g = await fetch(`${base}/payout-address?entry=${toHex(x.eid)}`);
+      served.push((await g.arrayBuffer()).byteLength);
+    }
+    const grew = kept() - before;
+    console.log('  FACTS:', JSON.stringify({ entries: ENTRIES, padBytes: PAD, statuses, storedBytes: grew, servedBytesPerGet: served }));
+    assert.ok(grew < 4096 * ENTRIES, `${ENTRIES} free entries without a lock made the seat keep ${grew} bytes of address padding (statuses ${statuses}), and each GET /payout-address answers ${served} bytes`);
+  } finally { await w.close(); }
+});
+
+// WHAT MUST STAY: every form of address this door takes - name@host on a public name, any case, dots, dashes and underscores, port 443 written
+// out, as long as a DNS name can make it, and the operator's own local host - is taken and served byte for byte; anything around it is not
+test('every form of address the door takes is kept and served as sent; a signed text with anything around the address is refused', { timeout: 118000 }, async () => {
+  const host = [63, 63, 63, 61].map((n) => 'h'.repeat(n)).join('.'), longest = `${'n'.repeat(64)}@${host}:443`;
+  const forms = ['satoshi@getalby.com', 'Satoshi@GetAlby.com', 'v1.5_a-b@strike.me', 'x@getalby.com:443', 'winner@127.0.0.1:4433', longest];
+  const around = ['winner@pay.example\n', ' winner@pay.example', 'winner@pay.example\r\n', '﻿winner@pay.example'];
+  const w = await lockRound({ n: 2, stakeMsat: 1_000_000n, round: ROUND, endMs: testNow() + 900000,
+    serveOpts: { plugins: [NEXTBLOCK, MARKET.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], entryCloseGraceMs: 15000, lnurlLocalHosts: ['127.0.0.1:4433'] } });
+  try {
+    skipTo(Number(w.c.committeeTimeMs) + 100);
+    const base = `http://127.0.0.1:${w.nodes[0].port}`;
+    let n = 10;
+    const entryNow = () => lockAndPlay(w, player(n++), { noMarks: true, pick: 0, only: [], stakeHeld: false, lockFirst: false });
+    const post = async (x, text, size = null) => {
+      let signed = Buffer.from(text, 'utf8'); if (size !== null) signed = Buffer.alloc(size - 64, 0x61);
+      const r = await fetch(`${base}/payout-address?entry=${toHex(x.eid)}`, { method: 'POST', body: Buffer.concat([signed, Buffer.from(ed25519.sign(signed, x.session))]) });
+      return { status: r.status, text: (await r.text()).trim() };
+    };
+    for (const address of forms) {
+      const x = await entryNow();
+      assert.equal((await post(x, address)).status, 201, address);
+      const got = await (await fetch(`${base}/payout-address?entry=${toHex(x.eid)}`)).json();
+      assert.equal(got.signed, address);
+    }
+    const x = await entryNow();
+    for (const text of around) assert.deepEqual(await post(x, text), { status: 400, text: 'what is signed is the Lightning address alone, with nothing before or after it' }, JSON.stringify(text));
+    assert.equal((await post(x, `fed1${'q'.repeat(200)}`)).status, 400, 'a federation invite is no Lightning address, as before');
+    assert.equal((await post(x, '', 1025)).status, 413);
+    assert.equal((await post(x, '', 1024)).status, 400, 'read whole, and refused as no address');
+    assert.equal(w.nodes[0].round.payoutAddress(x.eid), null);
+    assert.equal((await post(x, 'winner@pay.example')).status, 201);
+  } finally { await w.close(); }
+});
+}

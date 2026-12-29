@@ -16,6 +16,7 @@
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
 import { clientOf, hostedRound, PLAY_MIN_PROTOCOL } from './hosted-client.js';
 import { assetRefsOf } from './plugin-check.js';
 import { protocolMostOf, mostOfGame } from './game-protocol-most.js';
@@ -91,14 +92,19 @@ function assetBytes(entry, hash) {
 
 const kept = new WeakMap();   // entry -> its range (an entry is made once per hosted version; a changed client file is not served anyway)
 
+const spoken = new Set(SUPPORTED_PROTOCOL_VERSIONS);
+const mostOf = (versions) => { let m = null; for (const v of versions) if (m === null || v > m) m = v; return m; };   // never spread into Math.max (kanban #7142)
+
 /**
  * THE RANGE A GAME VERSION'S PINNED CLIENT READS. `entry` a hosted game (plugins.js hostedPlugins) or a registration ({ manifest, clientUrls,
  * assets }). -> { known: true, client, versions: [..], most, from: [{ asset, most }], queued } or { known: false, client|null, why, refused? }
- * (queued: the assets walked; refused: a script of the client is past a limit of supportedOfScript).
+ * (queued: the assets walked; refused: a script of the client is past a limit of supportedOfScript). versions: only those this build knows.
+ * A client that cannot be read is { known: false } and kept like any other answer, so it is not read again on every ask (kanban #7142).
  */
 export function clientRangeOf(entry) {
   if (entry && typeof entry === 'object' && kept.has(entry)) return kept.get(entry);
-  const out = rangeOf(entry);
+  let out;
+  try { out = rangeOf(entry); } catch (e) { out = { known: false, client: null, why: `the pinned client could not be read: ${String((e && e.message) || e).slice(0, 200)}` }; }
   if (entry && typeof entry === 'object') kept.set(entry, out);
   return out;
 }
@@ -111,10 +117,11 @@ function rangeOf(entry) {
   const budget = { left: MAX_LIST_SCRIPT_BYTES };
   let versions = null, refused = null;
   const read = (asset, bytes) => {
-    const v = supportedOfScript(bytes, budget);
+    let v = supportedOfScript(bytes, budget);
     if (!v) return;
     if (v.refused) { refused = `script ${asset.slice(0, 8)} of client ${c.hash.slice(0, 8)}: ${v.refused}`; return; }
-    from.push({ asset, most: v.size ? Math.max(...v) : null });
+    v = new Set([...v].filter((x) => spoken.has(x)));
+    from.push({ asset, most: mostOf(v) });
     versions = versions ? new Set([...versions].filter((x) => v.has(x))) : v;
   };
   for (const h of queue) {

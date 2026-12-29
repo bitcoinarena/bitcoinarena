@@ -16,6 +16,11 @@ import { peerAnswer } from '../../arena-protocol/src/peer-answer.js';
 
 /** A game whose signed manifest names a DAY duty shape plays day rounds (arena-protocol day-round.js dayShapeOf; manifest-info.js DUTY_KIND.DAY = 4). */
 export const dayGameOf = (manifest) => !!manifest && Array.isArray(manifest.duty) && manifest.duty.some((x) => x && Number(x.kind) === 4);
+/** When a day round takes its first entry (arena-protocol day-round.js: its start + the template's entry open, in seconds); 0 for any other round, or with no manifest at hand. */
+export function dayEntriesOpenMs(contract, manifest) {
+  const shape = manifest && Array.isArray(manifest.duty) ? manifest.duty.find((x) => x && Number(x.kind) === 4) : null;
+  return shape && contract ? Number(contract.startTimeMs) + Number(shape.entryOpenAfterS || 0) * 1000 : 0;
+}
 /** How far ahead of now a day round entry's run starts: the hand-over and the game's load. */
 export const DAY_JOIN_LEAD_MS = 20000;
 

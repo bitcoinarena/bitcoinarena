@@ -222,6 +222,22 @@ function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, ver
   return { ok: true, entry };
 }
 
+/**
+ * THE CURVE'S PART OF ONE ENTRY'S CHECK, AHEAD OF THE HEADERS (kanban #6993): the bond's output key rebuilt and its signatures verified, all of it a function of the entry's own bytes. Decides nothing and
+ * answers nothing: a caller whose `verify` and `bond.tweakPoint` keep their answers (committee.js onceEach) finds them there when readEntryFromEvidence asks, with every check in its place. A carried bond
+ * and a slash_presig are left to that check, as is whatever does not read.
+ */
+export function evidenceAhead(item, { contract, bond, verify }) {
+  try {
+    const network = networkOf(contract.networkId), b = proofOf(item); if (!network || !b || !b.transaction || (item.reaffirm && item.reaffirm.transaction)) return;
+    const tx = parseTransaction(b.transaction), c = committedSigned(tx); if (!c) return;
+    recognizeBond(tx, c.advert.bondVout, c.advert, { network, bond });
+    if (c.signature instanceof Uint8Array) verify(c.signature, c.id, c.advert.nodePubkey);
+    const u = proofOf(item.update), read = u && u.transaction ? readAdvertUpdate(u.transaction, { network }) : null;
+    if (read && read.ok) verify(read.signature, read.advertId, c.advert.nodePubkey);
+  } catch { /* the check itself says why */ }
+}
+
 /** Does any bond of this evidence name a census key? Only then has a client any standing key to read, and a census without one costs it nothing. */
 export function evidenceNamesCensusKey(evidence) {
   // AN ENTRY THAT DOES NOT READ NAMES NO KEY (kanban #3244, 1.9's #2160 on 2.0): one provider's odd-length hex or string branch threw here,

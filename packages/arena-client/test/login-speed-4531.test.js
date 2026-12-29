@@ -38,10 +38,10 @@ test('#4531 no node file is downloaded before the move to the node\'s guarded /s
   assert.ok(g.indexOf('if (redirectMode)') < g.indexOf('fullCheck = checkPick('));
 });
 
-test('#4531 the handover carries the federation the verified records name, read within FED_PICK_MS from the checked census', () => {
+test('#4531 the handover carries the federation the verified records name, read within FED_PICK_MS (and the wait for the guardians\' keys) from the checked census', () => {
   assert.equal(FED_PICK_MS, 5000);
   const f = VP.slice(VP.indexOf('const readFederation = async'), VP.indexOf('const goNodeSite = async'));
-  assert.match(f, /federationStatuses\(\{ nodes, census: ch\.entries, verify: pageCurve\.verify, censusHeight: ch\.height \}\)/);
+  assert.match(f, /federationStatuses\(\{ nodes, census: ch\.entries, verify: pageCurve\.verify, censusHeight: ch\.height, guardianKeysOf: fedKeys\.guardianKeysOf \}\)/);
   assert.match(f, /depositFederation\(\{ lobbyInvite: null, statuses, known: federationIsKnown \}\)/);
   assert.match(VP, /if \(ch && ch\.ok && ch\.entries\) checkedCensus = ch;/);
   assert.match(VP, /keys: new Set\(entries\.map\(\(e\) => hex\(e\.pubkey\)\)\), entries, round: id/);
@@ -54,7 +54,7 @@ test('#6928 the page reads its whole own directory only where the app runs from 
     return [read.length, picked.join()]; };
   assert.deepEqual(await go(true), [0, 'n']); assert.deepEqual(await go(false), [1, 'n'], 'the framed lobby, or a browser without service workers: read ahead as before');
   // what decides is where it was: the page's own arena-client.js against the node's release before every sign-in, and every file before the framed app gets its address
-  assert.equal((VP.match(/await checkOwnDirectory\(new Map\(ownFiles\(\)\.filter/g) || []).length, 4);
+  assert.equal((VP.match(/await checkOwnDirectory\(new Map\(ownFiles\(\)\.filter/g) || []).length, 5);   // the fifth: a node looked at in place of one without rounds for a pocket (kanban #6586)
   assert.match(VP, /const own = await checkOwnDirectory\(checked\.files, location\.href\);\n    if \(!own\.ok\) \{ launchError\(picked, own\); return; \}/);
   assert.match(VP, /if \(redirectMode && checked && checked\.listText\) goNodeSite\(\); else runApp\(\);/);
 });

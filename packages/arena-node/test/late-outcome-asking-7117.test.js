@@ -55,8 +55,10 @@ test('#7117 "held none" counts by key: signed by a settlement seat over this rou
   assert.equal(count(none(a), none(b), none(c)), 3);
   assert.equal(count(none(a), none(a, { saidMs: D + 9 })), 1, 'one seat at two addresses counted twice');
   assert.equal(count(none(outside), none(own)), 0, 'an outside node, or this seat itself, counted');
-  assert.equal(count(none(outside, { key: a.pk }), none(a, { roundId: other }), none(a, { deadlineMs: D + 1 }), none(a, { saidMs: D - 1 }), none(a, { held: { key: toHex(a.pk) } })), 0);
-  assert.equal(count(null, {}, 'x', { round: toHex(rid), deadlineMs: String(D), held: null, against: [] }, { none: { key: 5 } }, { none: { ...none(a).none, sig: 'zz' } }), 0, 'an answer nobody signed counted');
+  assert.equal(count(none(outside, { key: a.pk }), none(a, { roundId: other }), none(a, { deadlineMs: D + 1 }), none(a, { saidMs: D - 1 })), 0);
+  assert.equal(count(none(a, { held: { key: toHex(a.pk) } }), none(b, { held: { key: toHex(c.pk) } }), none(c)), 3, 'a held word nobody checked took a seat\'s signed answer away (kanban #7765)');
+  assert.equal(saidNotHeld([none(a), none(b)], { roundId: rid, deadlineMs: D, seats, own: own.pk, gave: [toHex(a.pk)] }), 1, 'a seat whose word stands was counted as one that can give none');
+  assert.equal(count(null, {}, 'x', { round: toHex(rid), deadlineMs: String(D), held: null, against: [] }, { none: { key: 5 } }, { none: { ...none(a).none, key: { toString: 1 } } }, { none: { ...none(a).none, sig: 'zz' } }), 0, 'an answer nobody signed counted');
 });
 
 test('#7117 a hundred VOID markets no seat answers for, 2 s each, keep a new one waiting under 30 s', async () => {

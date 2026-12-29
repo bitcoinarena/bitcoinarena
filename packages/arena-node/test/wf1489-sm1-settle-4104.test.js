@@ -13,12 +13,55 @@ import assert from 'node:assert/strict';
 import { lockPort, TWO_GATEWAYS } from './lock-fixture.js';
 import { lockRound, lockAndPlay, closeRound, untilSettled, proposerOf } from './lock-round-fixture.js';
 import { LOSER, b32, wait } from './window-fixture.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { openStore } from '../src/store.js';
+import { Round } from '../src/round.js';
+import { WinningsSend } from '../src/winnings-send.js';
+import { HOSTED } from './plugins/hosted.js';
+import { toHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
+
+const RID = b32(0x11), ENTRY = b32(0x21), PREIMAGE = b32(0x41), SETTLED = 'b0'.repeat(32), RESEND = 'c1'.repeat(32);
+const BUILT = { txid: SETTLED, claimPk: Uint8Array.from([2, ...b32(5)]), named: false, plan: { payouts: [{ sent: { paymentHash: toHex(sha256(PREIMAGE)) } }] } };
+
+/** One seat with a send whose attempt 0 is SENDING and whose attempt 1 is agreed, over a federation that holds a gateway's claim of attempt 0 (or none). */
+function seat({ claimed = true, attempt1 = 'PLANNED' } = {}) {
+  const round = new Round(openStore(':memory:'), () => 1_790_000_000_000, { plugins: HOSTED });
+  round.db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, 1)').run(RID, Buffer.from('round'));
+  round.db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 1)').run(ENTRY, RID, Buffer.from('entry'));
+  round.putWinnings({ entryId: ENTRY, roundId: RID, owedMsat: 1000n, state: 'OWED', why: 'the round is FINAL' });
+  round.lockSettlement = () => ({ state: 'ACCEPTED', txid: SETTLED });
+  for (const attempt of [0, 1]) round.putSendPlan({ entryId: ENTRY, roundId: RID, attempt, address: 'w@pay.example', invoice: `inv${attempt}`, paymentHash: toHex(sha256(PREIMAGE)),
+    invoiceMsat: 1000n, payoutMsat: 1000n, owedMsat: 1000n, gatewayUrl: `http://gw${attempt}`, gatewayPk: '02' + 'cd'.repeat(32), expiration: 900, why: 'agreed' });
+  round.markSend({ entryId: ENTRY, attempt: 0, state: 'SENDING', txid: SETTLED, outIdx: 0, why: 'asked' });
+  if (attempt1 === 'FUNDING') round.markSend({ entryId: ENTRY, attempt: 1, state: 'FUNDING', txid: RESEND, outIdx: 0, why: 'handed to the guardians, who refused it: its input was spent' });
+  const asked = [];
+  const port = {
+    status: async () => ({ blockCount: 1000, stored: null }),
+    sendClaimed: async (at) => (claimed && toHex(at.txid) === SETTLED ? { claimed: true, preimage: PREIMAGE } : { claimed: false }),
+    settle: async ({ signature }) => ({ txid: RESEND, message: '00'.repeat(32), ...(signature ? { accepted: false, error: 'its input is spent' } : {}) }),
+    send: async ({ gateway }) => { asked.push(gateway); return { sent: false, why: 'nothing to pay from' }; },
+  };
+  const sender = new WinningsSend({ round, port, curve: {}, random: () => b32(1), peersFor: () => [] });
+  sender.sign = async () => ({ ok: true, signature: new Uint8Array(64) });
+  return { pass: () => sender.sendAll(RID, BUILT), asked, winnings: () => round.winnings(ENTRY).state, states: () => round.sendAttemptsOf(RID).map((r) => r.state) };
+}
+
+for (const attempt1 of ['PLANNED', 'FUNDING']) test(`one seat: the gateway claimed attempt 0 while attempt 1 is ${attempt1}: the send is PAID and no gateway is asked again`, async () => {
+  const s = seat({ attempt1 });
+  for (let pass = 0; pass < 3; pass++) await s.pass();
+  assert.deepEqual({ states: s.states(), winnings: s.winnings(), asked: s.asked }, { states: ['PAID', attempt1], winnings: 'PAID', asked: [] });
+});
+
+test('one seat, control: with no claim at the federation nothing is called PAID', async () => {
+  const s = seat({ claimed: false });
+  await s.pass();
+  assert.ok(!s.states().includes('PAID'));
+  assert.equal(s.winnings(), 'OWED');
+});
 
 const WALKER = { ...LOSER, name: 'walker', key: b32(0x21) };
 
-test('wf1489 sm1-settle-1: a send whose expired contract the gateway claimed while its re-send was in flight ends PAID', async () => {
+test('two seats: a send whose expired contract the gateway claimed while its re-send was in flight ends PAID', async () => {
   const port = lockPort();
   // BOTH GATEWAYS DOWN (kanban #4330 step 3): each share's attempt 0 goes through the first seated gateway of its own order (ruling #4359)
   port.gatewayDown = new Set(TWO_GATEWAYS.map((g) => g.url));
@@ -65,7 +108,7 @@ test('wf1489 sm1-settle-1: a send whose expired contract the gateway claimed whi
     assert.equal((await port.sendClaimed(at0)).claimed, true, 'the federation holds the gateway\'s claim of attempt 0');
 
     // the proposer's passes go on (each sweep would)
-    for (let i = 0; i < 6; i++) { await sendAll.get(p)(w.rid, built); await wait(100); }
+    for (let i = 0; i < 6 && p.winnings.rowOf(w.rid, entryHex, 0).state !== 'PAID'; i++) { await sendAll.get(p)(w.rid, built); await wait(100); }
     const rows = p.round.sendAttemptsOf(w.rid).filter((r) => toHex(r.entryId) === entryHex).map((r) => ({ attempt: r.attempt, state: r.state, why: String(r.why).slice(0, 90) }));
     console.log('  MEASURED wf1489-sm1-settle-1:', JSON.stringify(rows));
     assert.ok(rows.some((r) => r.state === 'PAID'),

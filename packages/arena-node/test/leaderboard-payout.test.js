@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { randomBytes } from 'node:crypto';
 import { openStore } from '../src/store.js';
+import { Round } from '../src/round.js';
 import { createFundingBook } from '../src/funding-book.js';
 import { createReservePayouts, PAYOUT, PLAN_EXPIRY_BLOCKS, leaderboardAmounts, planIdOf, nonceOf, askDigestOf, commitmentListOf, recordDigestOf } from '../src/reserve-payout.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
@@ -130,7 +131,7 @@ const SECRET_OF = new Map(Array.from({ length: 7 }, (_, i) => { const sk = Uint8
 const FEES = { ppm: 100n, baseMsat: 1000n };
 const LB = 'cc'.repeat(32);
 
-function world({ reserves = [20000000n, 20000000n] } = {}) {
+function world({ reserves = [20000000n, 20000000n], create = () => createReservePayouts } = {}) {
   const fed = { contracts: new Map(), submits: [] };
   const reserveRows = reserves.map((m, i) => ({ outpoint: `${String(i + 1).padStart(2, '0').repeat(32)}:0`, amountMsat: String(m), verifiedMs: i + 1 }));
   for (const r of reserveRows) fed.contracts.set(r.outpoint, { key: toHex(KEY), msat: BigInt(r.amountMsat), spent: false });
@@ -159,13 +160,15 @@ function world({ reserves = [20000000n, 20000000n] } = {}) {
     const s = { inbox: [], down: false };
     // THE WINNERS (kanban #1153): each seat's winners book over the season's rounds as five seats of each round's draw signed them
     const db = openStore(':memory:');
+    s.rounds = new Round(db);   // the seat's own donation rows, as GET /donations reads them
     s.book = createWinnersBook({ db, paramsOf: async () => ({ ok: true, ...WIN, rounds: undefined }), collect: async () => answersOf(SIGNED),
       seatsOf: drawOf(new Map(), [1, 2, 3, 4, 5, 6, 7, 8, 9]), verify, now: () => WIN.toMs + FREEZE_GRACE_MS });
-    s.api = createReservePayouts({ db, me: NODE_KEYS[i], heightNow: () => chain.tip, curve, random: rand, network: 'testnet4', passed: () => [], sign: (d) => schnorr.sign(d, SECRET_OF.get(NODE_KEYS[i])),
+    s.db = db;
+    s.api = create(i)({ db, me: NODE_KEYS[i], heightNow: () => chain.tip, curve, random: rand, network: 'testnet4', passed: () => [], sign: (d) => schnorr.sign(d, SECRET_OF.get(NODE_KEYS[i])),
       leaderboards: () => due, winners: s.book,
       reserveRows: () => [...reserveRows, ...state.kept.filter((k) => k.seat === i && k.row.recipientPk === toHex(KEY)).map((k) => ({ outpoint: k.row.outpoint, amountMsat: k.row.amountMsat, verifiedMs: 99 }))],
       portOf: async () => port, payRequest: async () => ({ ok: false }), invoiceFor: async () => ({ ok: false }),
-      keepRow: (row) => { const o = `${toHex(row.outpoint.txid)}:${row.outpoint.outIdx}`; if (!state.kept.some((k) => k.seat === i && k.row.outpoint === o))
+      keepRow: (row) => { s.rounds.putDonationOutputsOnce([row]); const o = `${toHex(row.outpoint.txid)}:${row.outpoint.outIdx}`; if (!state.kept.some((k) => k.seat === i && k.row.outpoint === o))
         state.kept.push({ seat: i, row: { outpoint: o, amountMsat: String(row.amountMsat), recipientPk: toHex(row.recipientPk), federationId: toHex(row.federationId), senderOnContract: !!row.senderOnContract, item: row.item } }); },
       broadcast: (rec) => { for (const o of seats) if (o !== s) o.inbox.push(rec); },
       guardians: () => new Map([[FED, { members: NODE_KEYS, key: KEY, needed: 5, signer: { id: i + 1, share: DEAL.shares[i].share },
@@ -224,7 +227,7 @@ test('over the 10 % cap the payout is SHORT for good: nothing is signed or paid'
 
 // kanban #6328 (audit #6135): the rule of #4334 for a leaderboard payout too. Attempt 0 is signed and handed to nobody; whatever its holder does later, at most
 // one transaction of the payout lands. `share`: how many of the co-signers gave a share of attempt 0
-async function attemptZeroKept({ over, share = 5 }) {
+async function attemptZeroKept({ over, share = 5, then = null, until = 640 }) {
   const w = world({ reserves: [20000000n, 20000000n, 20000000n] }), from = NODE_KEYS[0], signAs = (d) => toHex(schnorr.sign(d, SECRET_OF.get(from)));
   const ask = (a) => { const x = { ...a, from }; return { ...x, sig: signAs(askDigestOf(x)) }; };
   w.chain.tip = 600;
@@ -244,7 +247,9 @@ async function attemptZeroKept({ over, share = 5 }) {
   w.seats[0].down = true;
   // the others go on: attempt 0 expires, the guardian on turn plans the next one
   let expired = null;
-  for (let h = 601; h <= 640 && !w.fed.submits.length; h++) {
+  if (then) then({ w, tx, signature });
+  for (let h = 601; h <= until && (then || !w.fed.submits.length); h++) {
+    w.at = h;
     if (h === 600 + PLAN_EXPIRY_BLOCKS) w.seats[5].down = w.seats[6].down = false;
     for (const s of w.seats.slice(1).filter((x) => !x.down)) {
       await s.api.round({ height: h });
@@ -271,8 +276,202 @@ test('#6328 an attempt nobody gave a share of binds nothing: the later one pays 
   assert.deepEqual(w.seats[1].api.stateOf(LB).plan.refunds.map((x) => x.outpoint), [w.reserveRows[0].outpoint]);
 });
 
+// kanban #7605: the kept attempt 0 lands after all, late: here in the moment the transaction of `against` (attempt 1, or the next payout) is handed in, so that
+// the federation refuses that one
+const NEXT = 'dd'.repeat(32);
+const lateTx = (against, attempt) => ({ w, tx, signature }) => {
+  const { settle } = w.port, nonce = toHex(nonceOf(against, attempt));
+  w.port.settle = async (a) => { if (a.signature && toHex(a.nonce) === nonce && !w.late) { w.late = true; assert.equal((await settle({ ...tx, signature })).accepted, true, 'attempt 0 lands'); } return settle(a); };
+};
+const said = (w, id) => w.seats.slice(1).map((s) => { const r = s.api.stateOf(id); return r ? `${r.state}/${(r.plan && r.plan.attempt) || 0}` : '-'; }).join(' ');
+const pageRows = (w, who) => w.seats.slice(1).map((_, i) => w.state.kept.filter((k) => k.seat === i + 1 && k.row.recipientPk === toHex(refundKeyOf(fromHex(who)))
+  && w.fed.contracts.has(k.row.outpoint)).length).join(' ');
+
+test('#7605 the kept attempt lands as the next one is handed in: every seat says paid, with that transaction, and the winner\'s page lists the prize', async () => {
+  const { w } = await attemptZeroKept({ over: 2, then: lateTx(LB, 1), until: 680 });
+  assert.equal(w.late, true);
+  assert.deepEqual([said(w, LB), pageRows(w, A)], [Array(6).fill('PAID/0').join(' '), '1 1 1 1 1 1']);
+  for (const s of w.seats.slice(1)) assert.equal(s.api.stateOf(LB).txid, w.fed.submits[0].txid);
+  assert.deepEqual([w.fed.submits.length, paidTo(w, A)], [1, 1000000n], 'paid once');
+});
+
+test('#7605 the first winner, who kept the attempt, collects at once: the others are told all the same', async () => {
+  const { w } = await attemptZeroKept({ over: 2, until: 680, then: ({ w, tx, signature }) => { lateTx(LB, 1)({ w, tx, signature });
+    const { settle } = w.port; w.port.settle = async (a) => { const r = await settle(a); if (w.late) w.fed.contracts.get(`${w.fed.submits[0].txid}:0`).spent = true; return r; }; } });
+  assert.deepEqual([said(w, LB), pageRows(w, C)], [Array(6).fill('PAID/0').join(' '), '1 1 1 1 1 1']);
+});
+
+test('#7605 the kept attempt lands while it reads expired and nothing else is planned: every seat says paid', async () => {
+  const { w } = await attemptZeroKept({ over: 2, until: 680, then: ({ w, tx, signature }) => { const { round } = w.seats[1].api;
+    w.seats[1].api.round = async (o) => { const r = await round(o); if (!w.late && w.seats.slice(1, 5).every((s) => s.api.stateOf(LB).state === PAYOUT.EXPIRED)) { w.late = true; assert.equal((await w.port.settle({ ...tx, signature })).accepted, true); } return r; }; } });
+  assert.equal(w.late, true);
+  assert.deepEqual([said(w, LB), pageRows(w, A), paidTo(w, A)], [Array(6).fill('PAID/0').join(' '), '1 1 1 1 1 1', 1000000n]);
+});
+
+// the next payout of the federation, due once attempt 0 expired; it is asked before the first one and takes attempt 0's reserve output, the oldest by then
+const nextPayout = (more = () => {}) => (x) => { more(x); const { w } = x, { round } = w.seats[1].api;
+  w.seats[1].api.round = async (o) => { if (w.due.length === 1 && w.at === 600 + PLAN_EXPIRY_BLOCKS + 1) { w.due.unshift({ ...w.due[0], id: NEXT }); w.reserveRows[2].verifiedMs = 0; } return round(o); }; };
+
+test('#7605 another payout took the kept attempt\'s input: that attempt can never land, and its winners are paid by the next one', async () => {
+  const { w, tx, signature } = await attemptZeroKept({ over: 2, until: 700, then: nextPayout() });
+  assert.deepEqual([said(w, NEXT), said(w, LB)], [Array(6).fill('PAID/0').join(' '), Array(6).fill('PAID/1').join(' ')]);
+  assert.equal((await w.port.settle({ ...tx, signature })).accepted, false);
+  assert.deepEqual([w.fed.submits.length, paidTo(w, A), pageRows(w, A)], [2, 2000000n, '2 2 2 2 2 2'], 'each payout once');
+});
+
+test('#7605 the kept attempt lands on an input the next payout had signed for: the first is paid, and the next does not wait for ever', async () => {
+  const { w } = await attemptZeroKept({ over: 2, until: 700, then: nextPayout(lateTx(NEXT, 0)) });
+  assert.equal(w.late, true);
+  assert.deepEqual([said(w, LB), said(w, NEXT)], [Array(6).fill('PAID/0').join(' '), Array(6).fill('PAID/1').join(' ')]);
+  assert.deepEqual([w.fed.submits.length, paidTo(w, A), pageRows(w, A)], [2, 2000000n, '2 2 2 2 2 2'], 'each payout once');
+});
+
 // ---- 4. A HELD PLAN ASKED AGAIN (kanban #6588, #7008): what is signed is the kept plan's own list, whatever list the ask carries ----
 const asSeat0 = (a) => { const x = { ...a, from: NODE_KEYS[0] }; return { ...x, sig: toHex(schnorr.sign(askDigestOf(x), SECRET_OF.get(x.from))) }; };
+// ACCEPTED IS NOT LANDED (kanban #7605, #7756): the real tool answers accepted once one guardian queued the transaction, also when another over the same input is
+// ordered first
+const queued = (against, attempt) => ({ w, tx, signature }) => {
+  const { settle } = w.port, nonce = toHex(nonceOf(against, attempt));
+  w.port.settle = async (a) => { if (a.signature && toHex(a.nonce) === nonce && !w.late) { w.late = true; assert.equal((await settle({ ...tx, signature })).accepted, true); return { ...(await settle(a)), accepted: true, error: null }; } return settle(a); };
+};
+test('#7605 the next payout is only queued and the kept attempt is ordered first: both reach their winners, once, and the landed attempt is dead at no seat', async () => {
+  const { w } = await attemptZeroKept({ over: 2, until: 760, then: nextPayout(queued(NEXT, 0)) });
+  assert.equal(w.late, true);
+  const dead = w.seats.flatMap((s) => s.db.prepare('SELECT dead_by FROM reserve_payout_signed WHERE proposal = ? AND attempt = 0').all(LB)).filter((x) => x.dead_by);
+  assert.equal(dead.length, 0, 'a seat that calls the landed attempt dead would sign a second payment of it');
+  assert.deepEqual([said(w, LB), said(w, NEXT)], [Array(6).fill('PAID/0').join(' '), Array(6).fill('PAID/1').join(' ')]);
+  assert.deepEqual([w.fed.submits.length, paidTo(w, A), pageRows(w, A)], [2, 2000000n, '2 2 2 2 2 2'], 'each payout once');
+});
+
+// WHAT A TREE FROM BEFORE #7605 AND #7756 LEFT BEHIND: signed attempts without their plan, and a payout booked paid that was only queued
+test('#7605 an attempt signed before its plan was kept lands under the next one: its plan is made again, every seat says paid and lists the prize', async () => {
+  const { w } = await attemptZeroKept({ over: 2, until: 700, then: (x) => { lateTx(LB, 1)(x); const { settle } = x.w.port;
+    x.w.port.settle = async (a) => { if (a.signature && !x.w.late) for (const s of x.w.seats) x.w.nulled = (x.w.nulled || 0) + s.db.prepare('UPDATE reserve_payout_signed SET plan = NULL WHERE proposal = ? AND attempt = 0').run(LB).changes; return settle(a); }; } });
+  assert.deepEqual([w.late, w.nulled], [true, 5]);
+  assert.equal(listed(w, A), '1 1 1 1 1 1');
+  assert.deepEqual([said(w, LB), pageRows(w, A), w.fed.submits.length, paidTo(w, A)], [Array(6).fill('PAID/0').join(' '), '1 1 1 1 1 1', 1, 1000000n]);
+});
+
+// THE WINNER'S LIST as GET /donations serves it, whether or not an output is behind a row
+const listed = (w, who) => w.seats.slice(1).map((s) => s.rounds.donationsFor(toHex(refundKeyOf(fromHex(who)))).length).join(' ');
+// `old`: the seats that run the tree from before and book the queued payout paid; the others never say paid
+for (const [name, old] of [['every seat', [0, 1, 2, 3, 4, 5, 6]], ['some seats', [1, 2]]]) test(`#7756 a payout booked paid that was only queued, its input taken by the kept attempt, at ${name}: open again, both reach their winners once and the list has each once`, async () => {
+  let said0 = null;
+  const { w } = await attemptZeroKept({ over: 2, until: 790, then: nextPayout(({ w, tx, signature }) => {
+    const { settle } = w.port, nonce = toHex(nonceOf(NEXT, 0));
+    w.port.settle = async (a) => {
+      if (!a.signature || toHex(a.nonce) !== nonce || w.late) return settle(a);
+      w.late = true; const txid = toHex(fromHex((await settle({ ...a, signature: null })).message));
+      assert.equal((await settle({ ...tx, signature })).accepted, true);
+      w.booked = 0; w.phantom = `${txid}:${a.payouts.length - 1}`;
+      w.seats.forEach((s, seat) => {
+        if (!old.includes(seat)) return;
+        const n = s.db.prepare("UPDATE reserve_payouts SET state = 'PAID', txid = ? WHERE proposal = ?").run(txid, NEXT).changes; w.booked += n;
+        if (!n) return;
+        const r = s.db.prepare('SELECT plan_id, plan FROM reserve_payouts WHERE proposal = ?').get(NEXT);
+        said0 = { proposal: NEXT, planId: r.plan_id, federation: FED, state: 'PAID', plan: JSON.parse(r.plan), txid, preimage: null, refundTxid: null, why: null, claimTxid: null, claimMsat: null };
+        // what that tree booked with it: a row a winner, then the change
+        s.rounds.putDonationOutputs(a.payouts.map((p, i) => ({ outpoint: { txid: fromHex(txid), outIdx: BigInt(i) }, entryId: fromHex(NEXT), roundId: new Uint8Array(32), federationId: fromHex(FED),
+          recipientPk: p.payoutPk, amountMsat: p.msat, contractId: i < a.payouts.length - 1 ? `leaderboard:${NEXT}:${i}` : `payout-change:${NEXT}`, senderOnContract: false })));
+        w.state.kept.push({ seat, row: { outpoint: w.phantom, amountMsat: String(a.payouts.at(-1).msat), recipientPk: toHex(KEY), federationId: FED, senderOnContract: false, item: 'payout change' } });
+      });
+      return { txid, accepted: true, error: null };
+    };
+  }) });
+  assert.ok(w.booked >= Math.min(old.length, 5), `booked paid at ${w.booked} seats`);
+  assert.equal(said(w, LB), Array(6).fill('PAID/0').join(' '));
+  assert.match(said(w, NEXT), /^(PAID\/[1-9]\d* ?){6}$/);
+  assert.deepEqual([w.fed.submits.length, paidTo(w, A), pageRows(w, A)], [2, 2000000n, '2 2 2 2 2 2'], 'each payout once');
+  assert.equal(listed(w, A), '2 2 2 2 2 2', 'no row beside it for an output that never was');
+  // A SEAT THAT STILL HOLDS THE FALSE PAID SAYS IT AGAIN, to a seat as it stands right after the reopening (EXPIRED, the same plan: the one state that record
+  // could move): refused, and no row comes back
+  const from = NODE_KEYS[0], again = { ...said0, from }, record = { ...again, sig: toHex(schnorr.sign(recordDigestOf(again), SECRET_OF.get(from))) };
+  w.seats[1].db.prepare("UPDATE reserve_payouts SET state = 'EXPIRED', plan = ?, plan_id = ?, attempt = 0, txid = NULL WHERE proposal = ?").run(JSON.stringify(said0.plan), said0.planId, NEXT);
+  assert.match((await w.seats[1].api.learn(record)).why, /shows no output of that payout's transaction/);
+  assert.deepEqual([w.seats[1].api.stateOf(NEXT).state, listed(w, A)], ['EXPIRED', '2 2 2 2 2 2']);
+  for (const s of w.seats.slice(1)) assert.ok(!s.api.stateOf(NEXT).plan.refunds.some((x) => x.outpoint === w.phantom), 'the change that was never made is spent by nobody');
+});
+
+// seat 0 hands its payout in, one guardian queues it, and no session orders it yet
+async function queuedOnly() {
+  const w = world(), { settle } = w.port;
+  w.port.settle = async (a) => { if (!a.signature) return settle(a); w.queued = a; return { txid: toHex(fromHex((await settle({ ...a, signature: null })).message)), accepted: true, error: null }; };
+  w.land = async () => assert.equal((await settle(w.queued)).accepted, true);
+  const [out] = await w.seats[0].api.round({ height: 600 });
+  assert.ok(w.queued, 'it was handed in');
+  return { w, out };
+}
+test('#7605 a payout the federation has queued and not ordered is not paid: no seat says so, no row is made; it is paid on the first pass after it landed', async () => {
+  const { w, out } = await queuedOnly();
+  await w.deliver();
+  assert.deepEqual([out.ok, w.seats[0].api.stateOf(LB).state, w.state.kept.length], [false, PAYOUT.SUBMITTING, 0], out.why);
+  for (const s of w.seats.slice(1)) assert.equal(s.api.stateOf(LB).state, PAYOUT.PLANNED);
+  await w.land();
+  await w.seats[0].api.round({ height: 600 }); await w.deliver();
+  for (const s of w.seats) assert.equal(s.api.stateOf(LB).state, PAYOUT.PAID);
+  assert.deepEqual([w.fed.submits.length, paidTo(w, A)], [1, 1000000n]);
+});
+
+test('#7756 one guardian says PAID while another transaction took the inputs: no seat books it; the same word is looked at again, and booked once it is true', async () => {
+  const { w } = await queuedOnly(), from = NODE_KEYS[0];
+  await w.deliver();
+  const input = w.fed.contracts.get(w.seats[0].api.stateOf(LB).plan.refunds[0].outpoint);
+  input.spent = true;                                                    // by whatever transaction
+  const rec = { ...w.seats[0].api.stateOf(LB), state: PAYOUT.PAID, from };
+  const word = { ...rec, sig: toHex(schnorr.sign(recordDigestOf(rec), SECRET_OF.get(from))) };
+  for (const s of w.seats.slice(1)) { const r = await s.api.learn(word); assert.deepEqual([r.ok, r.status, s.api.stateOf(LB).state], [false, 503, PAYOUT.PLANNED], r.why); }
+  assert.equal(w.state.kept.length, 0, 'no winner is shown a prize that is not there');
+  input.spent = false; await w.land();
+  for (const s of w.seats.slice(1)) { await s.api.round({ height: 601 }); assert.equal(s.api.stateOf(LB).state, PAYOUT.PAID); }
+  assert.equal(w.fed.submits.length, 1);
+});
+
+// A SEAT THAT HEARS OF A FEDERATION IT HAS NO SHARE OF: seat 0 of FED, and FED2 whose one guardian LIAR says what it likes
+const FED2 = 'b2'.repeat(32), LIAR = toHex(pk(66)), OP = (n) => `${n.toString(16).padStart(64, '0')}:0`;
+function hearing() {
+  const own = { down: false };   // the federation of this seat's own payout does not answer
+  const log = [], votes = { list: [] };
+  const port2 = { status: async (at) => { log.push(`${toHex(at.txid)}:${at.outIdx}`); return { stored: null }; }, fees: async () => FEES,
+    settle: async (a) => ({ message: toHex(sha256(new TextEncoder().encode(a.refunds.map((x) => toHex(x.outpoint.txid)).join()))) }) };
+  const w = world({ create: (i) => (o) => createReservePayouts(i ? o : { ...o, passed: () => { log.push('vote'); return votes.list; },
+    guardians: () => new Map([...o.guardians(), [FED2, { members: [LIAR], key: null }]]), portOf: async (f) => (f === FED2 ? port2 : own.down ? { ...(await o.portOf(f)), fees: async () => { throw new Error('federation down'); } } : o.portOf(f)) }) });
+  const word = (n, { first = n * 1000, inputs = 1, attempt = 0, state = PAYOUT.SENT } = {}) => {
+    const proposal = n.toString(16).padStart(64, 'e'), refunds = Array.from({ length: inputs }, (_, i) => ({ outpoint: OP(first + i), amountMsat: '1000' }));
+    const plan = { kind: 'pay', proposal, federation: FED2, reserveKey: toHex(KEY), amountSats: '1', lnurl: 'a@b.c', invoice: 'x', invoiceMsat: '1000', paymentHash: hx(1), gatewayUrl: 'https://g.example/', gatewayPk: '03' + hx(2),
+      expiration: '9', contractMsat: '1000', changeMsat: '0', refunds, nonce: toHex(nonceOf(proposal, attempt)), ...(attempt ? { attempt: String(attempt) } : {}) };
+    const rec = { proposal, planId: planIdOf(plan), federation: FED2, state, plan, txid: toHex(sha256(new TextEncoder().encode(refunds.map((x) => x.outpoint.split(':')[0]).join()))), from: LIAR };
+    return { ...rec, sig: toHex(schnorr.sign(recordDigestOf(rec), sk(66))) };
+  };
+  return { own, w, api: w.seats[0].api, log, votes, word };
+}
+test('#7605 one guardian\'s four records of many made-up inputs: the seat\'s own vote and payout go first, and the pass reads little for them', async () => {
+  const { w, api, log, word } = hearing();
+  const big = await api.learn(word(9, { inputs: 2000 }));
+  assert.deepEqual([big.ok, big.status, log.filter((x) => x !== 'vote').length], [false, 413, 0], 'larger than any transaction: refused unread');
+  for (let n = 1; n <= 4; n++) assert.equal((await api.learn(word(n, { inputs: 400 }))).status, 503);
+  log.length = 0;
+  const submit = w.fed.submits.push.bind(w.fed.submits); w.fed.submits.push = (x) => { log.push('paid'); return submit(x); };
+  await api.round({ height: 600 });
+  const first = log.findIndex((x) => x.includes(':')), reads = log.filter((x) => x.includes(':')).length;
+  console.log('reads for heard records in one pass:', reads);
+  assert.equal(w.fed.submits.length, 1);
+  assert.ok(first > log.indexOf('paid') && first > log.indexOf('vote') && log.includes('paid') && log.includes('vote'), 'the honest payout and vote before the first look');
+  assert.ok(reads >= 4 && reads <= 128, `${reads} reads`);
+});
+test('#7605 a full guardian\'s slots: an old record posted again pushes no newer one out, a newer one takes the oldest\'s place, and both attempts of a payout are looked at', async () => {
+  const looked = async (order) => {
+    const { api, log, votes, word } = hearing();
+    votes.list = [1, 2, 3, 4, 5].map((n) => ({ id: word(n).proposal, decidableAt: 100 + n }));
+    for (const [n, attempt = 0, state] of order) await api.learn(word(n, { attempt, first: n * 1000 + attempt, state }));
+    votes.list = []; log.length = 0;
+    await api.round({ height: 200 });
+    return [...new Set(log.filter((x) => x.includes(':')).map((x) => parseInt(x.slice(48, 64), 16)).filter((x) => x < 9000))].sort();
+  };
+  assert.deepEqual(await looked([[2], [3], [4], [5], [1]]), [2000, 3000, 4000, 5000], 'the old one again');
+  assert.deepEqual(await looked([[1], [2], [3], [4], [5]]), [2000, 3000, 4000, 5000], 'the newest comes in');
+  assert.deepEqual(await looked([[1, 1], [1, 0]]), [1000, 1001], 'the earlier attempt again');
+});
+
 const askTx = (s, plan) => s.api.commit({ plan, kind: 'tx', ...asSeat0({ ask: 'commit', kind: 'tx', planId: planIdOf(plan), txid: null }) });
 // seat 0 opens the genuine plan at its co-signers on its turn and gets no shares: they hold it PLANNED
 async function heldPlan() {
@@ -332,4 +531,12 @@ test('#6588 a first ask whose winners are not its winners id\'s opens no plan', 
   assert.equal(r.ok, false); assert.match(r.why, /winners id is not its winners/);
   assert.equal(s.api.stateOf(LB), null, 'nothing kept');
   assert.equal((await askTx(s, plan)).ok, true, 'the genuine plan opens');
+});
+
+test('#7756 the federation of this seat\'s own payout is down, and every pass ends there: a heard record of another federation is still looked at', async () => {
+  const { own, api, log, word } = hearing();
+  assert.equal((await api.learn(word(1))).status, 503);
+  own.down = true; log.length = 0;
+  for (let i = 0; i < 5; i++) await assert.rejects(api.round({ height: 600 }), /federation down/);
+  assert.ok(log.some((x) => x.includes(':')), 'never looked at');
 });

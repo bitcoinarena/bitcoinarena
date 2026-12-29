@@ -556,6 +556,16 @@ test('#6529: more keys than one transaction holds are paid in several batches, e
   assert.deepEqual([r.paid, back.pays.length, kept.paidNonces.length], [401, 0, 401], r.why);
 });
 
+// ---- KANBAN #6318 (the arbiter's side): ONE SEAT'S FIELD OF ANOTHER TYPE ----
+test('#6318: a field of another type in one seat\'s listing is left out, and the listing the majority makes is read as before', async () => {
+  const odd = { toString: 1, valueOf: 1 };
+  const row = (extra = {}) => ({ federation: FED, alarm: { state: 'CONFIRMED', kind: 'unbacked-spend', txid: 'ee'.repeat(32), session: null }, spentSet: null, ...extra });
+  const bad = row({ alarm: { state: 'CONFIRMED', kind: 'unbacked-spend', txid: odd, session: odd }, issuedHashes: [odd], spentSet: { copies: 7 } });
+  const got = await liquidationFromSeats(FED, [bad, row(), row(), { federation: odd }], { seatCount: 3, clocks: REGTEST_CLOCKS,
+    verifyHalt: async () => ({ ok: false }), verifyTheft: async () => ({ ok: true, markHeight: 1000 }) });
+  assert.deepEqual([got.ok, got.haltBy, got.issuedHashes], [true, 'theft', null], got.why);
+});
+
 // ---- KANBAN #6459: THE LEDGER THE CENSUS-KEY ESCROWS PAY ----
 test('#6459: the accepted ledger holds this halt\'s claims only, none the spent set holds, and none while no spent set stands in an open window', async () => {
   const rows = [rowOf(1, keyOf(1)), rowOf(2, keyOf(2)), { ...rowOf(3, keyOf(3)), haltHeight: 400, height: 420 }];

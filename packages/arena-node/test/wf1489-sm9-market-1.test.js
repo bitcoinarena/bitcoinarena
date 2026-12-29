@@ -15,6 +15,7 @@ import { testAttestedGame } from './plugins/sign.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { cancelId, sellId, YES, NO } from '../../arena-protocol/src/order-book.js';
+import { oneBook } from './one-book-fixture.js';
 import { UP_DOWN_OUTCOMES } from '../../arena-protocol/src/up-down.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
@@ -25,8 +26,24 @@ const B = 500;
 const player = (n) => ({ ...LOSER, name: `s${n}`, key: b32(0xc0 + n), worldSecret: b32(0) });
 const cents = (c) => ({ price: BigInt(c) * 1000n });
 
-test('wf1489 sm9 market 1: a sell placed after the entry\'s cancel was batched can be cancelled (or the cancel is refused, not answered "in the next batch")', { timeout: 170000 }, async () => {
-  const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
+test('one seat: once a batch carried an entry\'s cancel, its door takes no sell of that entry and promises no second cancel', () => {
+  const s = oneBook();
+  const A = s.order(YES, 60), other = s.order(NO, 45);
+  s.certify(10, { orders: [A, other] });
+  assert.ok(s.sharesOf(A)[YES] > 0n, 'setup: A holds shares to sell');
+  const first = s.sell(A, { sharesMsat: 1000, cents: 70, nonce: 1 });
+  assert.equal(s.ask('sell', first).ok, true, 'control: before its cancel A may sell');
+  const c = s.cancel(A);
+  assert.equal(s.ask('cancel', c).ok, true);
+  assert.match(s.ask('sell', s.sell(A, { sharesMsat: 1000, cents: 70, nonce: 2 })).why, /cancel is waiting for a batch: a cancelled entry sells nothing more/);
+  s.certify(11, { cancels: [c] });
+  assert.match(s.ask('sell', s.sell(A, { sharesMsat: 1000, cents: 70, nonce: 3 })).why, /cancel is in batch 11: a cancelled entry sells nothing more/);
+  assert.match(s.ask('cancel', c).why, /already carried by batch 11/);
+  assert.equal(s.ask('sell', s.sell(other, { sharesMsat: 1000, cents: 70, nonce: 1, outcome: NO })).ok, true, 'another entry of the market still sells');
+});
+
+test('two seats, over their doors: after a batch carried an entry\'s cancel, POST /sell and a second POST /cancel of it are refused', { timeout: 170000 }, async () => {
+  const w = await lockRound({ n: 2, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 1800000,
     serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
   const rid = toHex(w.rid);
@@ -62,25 +79,10 @@ test('wf1489 sm9 market 1: a sell placed after the entry\'s cancel was batched c
     const bc = await batch();
     assert.equal(bc.certified, true);
     assert.equal(bc.cancels, 1);
-    // A changes its mind and offers again: either the sell rests (and must be cancellable), or - kanban #2283, the cancel is final for
-    // its entry - every seat refuses it and no batch carries it
-    const again = await sell(signSell(A, 5000n, 70000n, 2n));
-    console.log('  MEASURED sell after the batched cancel answers:', JSON.stringify([...new Set(again)]));
+    // A changes its mind and offers again: every seat's door refuses it, no batch carries it, and a second cancel is promised nothing (kanban #2283)
+    assert.deepEqual([...new Set(await sell(signSell(A, 5000n, 70000n, 2n)))], [409]);
     const bs = await batch();
-    if (again.every((st) => st >= 400)) assert.ok(bs.empty || !bs.sells, 'a sell every seat refused is in no batch');
-    else { assert.equal(bs.certified, true); assert.equal(bs.sells, 1); }
-    const soldBefore = pos(A).shares[NO];
-    // A cancels that sell: every seat answers - but does any batch carry it?
-    const second = await cancel(A);
-    console.log('  MEASURED second cancel answers:', JSON.stringify([...new Set(second.map((x) => `${x.status} ${x.body}`))]));
-    const accepted = second.some((x) => x.status >= 200 && x.status < 300);
-    // a buyer for Up at 0.75 arrives
-    await order(5, YES, 75);
-    await batch();
-    await batch();
-    const soldAfter = pos(A).shares[NO];
-    console.log('  MEASURED A sold after its accepted cancel:', String(soldAfter - soldBefore), 'msat of shares');
-    // THE INVARIANT: a cancel the door accepted ("inNextBatch") takes the entry's resting sell out; a sell nobody can cancel must be refused at the door
-    if (accepted) assert.equal(soldAfter - soldBefore, 0n, 'the seats answered A\'s cancel "in the next batch", and its resting sell filled after it');
+    assert.ok(bs.empty || !bs.sells, 'a sell every seat refused is in no batch');
+    assert.deepEqual([...new Set((await cancel(A)).map((x) => x.status))], [409], 'a seat accepted a cancel no batch will carry');
   } finally { await w.close(); }
 });

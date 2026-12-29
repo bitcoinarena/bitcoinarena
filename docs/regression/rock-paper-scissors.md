@@ -14,7 +14,7 @@ MISSING line gets its own check first.
   candidate (one file at a time, `timeout 180`, `--test-timeout=120000`, on the test machine).
 - **MISSING** means no repeatable check was found in this repo; the note says why when known.
 
-Faults: 68. With a check: 39. MISSING: 29.
+Faults: 68. With a check: 40. MISSING: 28.
 
 | Card | What the player saw | Cause | Fixed in | Check |
 |---|---|---|---|---|
@@ -46,7 +46,7 @@ Faults: 68. With a check: 39. MISSING: 29.
 | #2861 | No reveal; round VOID | Opponent bot could not enter a round the player joined 12 s before close | 9ed8c20a74 | `packages/arena-client/test/h2h-lock-set-2561.test.js`<br>`packages/arena-client/test/h2h-lead-3789.test.js` |
 | #2869 | After a host reboot the bot got no rounds; 'The next round opens in a moment' for minutes | Bot did not come back after the reboot | 6993b3fe43, 74c387fb17 | `packages/arena-node/test/claim-key-again-2869.test.js` |
 | #2901 | Paid RPS rounds did not play | Stake lock accepted by the guardians ~11.7 s after the entry; 0 seats verified it before entry close | f32be853f3, ffb7c56210 | `packages/arena-node/test/lock-set-idle-2901.test.js`<br>`packages/arena-node/test/store-indexes-2901.test.js` |
-| #2909 | First paid tap refused ('Move them over with Move') when the sats sat in the other federation | Page refused before moving the sats itself | 2da91831fd | **MISSING** (the 2.0 line has no tap refusal on this path; the 1.9 test was not ported) |
+| #2909 | First paid tap refused ('Move them over with Move') when the sats sat in the other federation | Page refused before moving the sats itself | 2da91831fd | `packages/arena-client/test/entry-before-lock-7803.test.js` (2.0 moves the stake over at the tap; it has no refusal here) |
 | #2914 | About 11 % of two-entry rounds split VOID/FORFEIT across seats | A seat closing at entry close pulled the lock-set certificate once, before it had formed | 7e45582abf | `packages/arena-node/test/lock-set-settle-wait-2914.test.js` |
 | #2933 | 'PAID' badge read as a payment; score showed one round; round state mixed two rounds | Badge shows the entry price; client state not reset per round | open | **MISSING** |
 | #2941 | A NOT PLAYED round's stake came back ~11 min later while the page said 'at once' | Stake returns by forfeit after the objection window; page text wrong | open | **MISSING** |

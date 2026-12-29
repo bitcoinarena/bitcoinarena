@@ -39,7 +39,8 @@ test('kanban #5529: a seat outside the committee says so, at every time of the d
 test('kanban #5529: a committee seat without a level keeps its answers', () => {
   const s = seat(committee[3]);
   assert.match(s.entryOpen(rid, START + 1000).why, /takes entries from start_time \+ 600 s/);
-  assert.deepEqual(s.entryOpen(rid, START + ENTRY_OPEN_AFTER_MS), { ok: false, status: 503, why: 'this seat does not hold the day\'s attested level yet' });
+  // kanban #5219, #5363: said as "being prepared" and marked for the door (POST /entry answers it with this status)
+  assert.deepEqual(s.entryOpen(rid, START + ENTRY_OPEN_AFTER_MS), { ok: false, status: 503, why: 'this seat does not hold the day\'s attested level yet: it is being prepared', door: true });
   assert.deepEqual(s.entryOpen(rid, START + VOID_AFTER_MS), { ok: false, status: 503, why: 'the day round is VOID: no attested level by start_time + 3,600 s' });
 });
 

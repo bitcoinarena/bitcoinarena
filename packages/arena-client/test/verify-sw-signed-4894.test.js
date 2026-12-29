@@ -103,7 +103,7 @@ test('#4894 a signed answer whose bytes the list does not name: stopped, the tup
   const r = await sw.answer(req('a.js', true), { files: false, sleep: async (ms) => { waits.push(ms); }, onReport: (p) => { sending = p; } });
   assert.equal(r.status, 409);
   const page = await r.text();
-  assert.match(page, /This node sent a changed file\. We stopped it and reported it\. If the node is slashed, your stake in this round is paid back\./);
+  assert.match(page, /This node sent a changed file\. We stopped it and reported it\. Please choose another node\./);
   const link = /href="([^"]+)"/.exec(page)[1].replace(/&amp;/g, '&');
   assert.ok(link.startsWith('https://login.example/login.html#arena-evidence='), 'the stop page hands the evidence back to the login page');
   const handed = JSON.parse(decodeURIComponent(link.split('#arena-evidence=')[1]));

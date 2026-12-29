@@ -57,7 +57,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { bitcoindRpc, blocksOver, blockCache, headersFrom, MAX_HEADERS } from '../src/chain-rpc.js';
-import { arbitrationMembers, judgeProof, judgeAuditProof, judgeDoubleProof, judgeTableProof, judgeAbandoned, buildAbandonedSlash, buildSlash, slashPays, slashHold, slashReader, bondKey, readAuditRun, joinAuditRuns, settledEntries, slashLosses, tableReading, runsFirst, canOwe, memberSign, assemble, post, coreForRound, serveArbiter, payOutSlash, buildEscrowPegin, intentLanded, writeJsonAtomic, resumeIntent, resumeSlashIntent, txidOf, liquidationFromSeats, verifyHaltRecord, haltProofFromSeats, resultOfRun } from '../src/arbiter.js';
+import { arbitrationMembers, judgeProof, judgeAuditProof, judgeDoubleProof, judgeTableProof, judgeAbandoned, buildAbandonedSlash, buildSlash, slashPays, slashHold, slashReader, bondKey, readAuditRun, joinAuditRuns, settledEntries, slashLosses, tableReading, runsFirst, canOwe, memberSign, assemble, post, coreForRound, serveArbiter, payOutSlash, buildEscrowPegin, intentLanded, writeJsonAtomic, resumeIntent, resumeSlashIntent, txidOf, liquidationFromSeats, verifyHaltRecord, haltProofFromSeats, haltAnswers, resultOfRun } from '../src/arbiter.js';
 import { wsClientConfig } from '../src/federation-endpoints.js';
 import { createTrustedGuardianKeys, recordInviteSource } from '../../arena-protocol/src/trusted-guardian-keys.js';
 import { createLiquidationClaims, payOutLiquidation, escrowCoverageMsat } from '../src/liquidation-claims.js';
@@ -1136,7 +1136,7 @@ async function verifyHaltProof(fid, rows) {
   const tip = Number(await rpc('getblockcount'));
   const now = await censusRead(tip);
   if (!now.ok) return { ok: false, why: `no census at the tip: ${now.why}` };
-  const said = (await Promise.all(seats.map(async (s) => { try { return await (await fetch(`${s}/halt-observations?federation=${fid}`, { signal: AbortSignal.timeout(15000) })).json(); } catch { return null; } }))).filter(Boolean);
+  const said = await haltAnswers(seats, fid);
   return haltProofFromSeats({ said, record: v.record, censusSeats: (now.entries || []).map((e) => e.pubkey).filter(Boolean), abandonBlocks: liqClocks.abandonBlocks,
     verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } } });
 }

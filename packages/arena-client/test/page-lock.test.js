@@ -823,7 +823,7 @@ test('a winner\'s tab closed before withdrawing: the old timer\'s collect strand
   const other = await lookOwed({ ...ask(tabStorage()), client: fed.tab() });
   assert.equal(other.final, true);
   assert.equal(other.owedMsat, 0n);
-  assert.match(owedLine(other), /^Payout 978000 msat: no longer in the federation - your key collected it before .* · Stake 980000 msat: no longer in the federation - back to your key before$/);
+  assert.match(owedLine(other), /^Payout 978000 msat: no longer in the federation - your key collected it before .* · Stake 980000 msat: no longer in the federation$/);
 
   // A PASTED INVOICE FOR THE OWED SUM. Before the rule: collected, then the withdraw fails - the
   // money in the tab (the same hole as run 15, by another door).
@@ -1019,7 +1019,9 @@ test('the page withdraws nothing on a timer: its interval functions look, the pa
   const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   const spends = /redeemPayout|returnStake|refundKept|withdrawCollected|withdrawPlayerWallet|collectOwed|collectAndWithdraw|\.refund\(|\.redeem\(|\.withdraw\(/;
   const timed = [...page.matchAll(/setInterval\((\w+), \d+\)/g)].map((m) => m[1]);
-  assert.ok(timed.includes('lookThePayout'), `the look is not on a timer (${timed.join(', ')})`);
+  assert.ok(timed.includes('lookTheMoney'), `the look is not on a timer (${timed.join(', ')})`);
+  assert.match(page, /async function lookTheMoney\(\) \{\n\s+try \{ await lookThePayout\(\); \}/, 'winnings first (#7781)');
+  timed.push('lookThePayout', 'settleTheUnanswered');   // what the timed look calls spends as little
   // WINNINGS-AUTO (RULED 2026-10-01): the timed look collects what is owed into the player wallet by itself - and
   // that one call is the only money it moves: it redeems, never withdraws (the spends below stay off every timer)
   const look = page.slice(page.search(/function lookThePayout\(/), page.indexOf('\n    }\n', page.search(/function lookThePayout\(/)));

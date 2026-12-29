@@ -202,7 +202,7 @@ test('headers that end before the beacon is deep enough name no committee', () =
 });
 
 // ---- the page's own function, over what the seats serve (GET /headers, /census, /committee) ----
-import { clientCommittee, clientSettlementSignerNodes, BOND_TERMS, checkedCensusFor } from '../../arena-client/src/committee.js';
+import { clientCommittee, clientSettlementSignerNodes, settlementSignerNodesFrom, BOND_TERMS, checkedCensusFor } from '../../arena-client/src/committee.js';
 import * as pageCommittee from '../../arena-client/src/committee.js';
 import { federationStatuses } from '../../arena-client/src/federations.js';
 import { buildFederationRecord, encodeFederationRecord, federationRecordId, joinSignedRecord } from '../../arena-protocol/src/federation-record.js';
@@ -296,6 +296,72 @@ test('an explorer outside the network: the census block must be its block; a tip
   assert.deepEqual([tip.explorer.census.ok, tip.explorer.tip.ok, !!tip.explorer.tip.mismatch], [true, false, true]);
 });
 
+test('the explorer is asked for both blocks at once, and its word on the newest one is not waited for (kanban #6928)', async () => {
+  const { displayHash } = await import('../../arena-client/src/explorer-check.js');
+  const { rid, view, ev, contract } = setup(), headers = headersOf(view), headerBytes = Buffer.concat(headers.map((h) => Buffer.from(h))), tipHeight = view.firstHeight + headers.length - 1;
+  const asks = async (tipMs, censusSays = null) => {
+    const at = []; const t0 = Date.now(), fetcher = async (url, o) => {
+      const h = /block-height\/(\d+)$/.exec(url); if (h) { at.push(Number(h[1])); await new Promise((r) => setTimeout(r, Number(h[1]) === tipHeight ? tipMs : 100)); return new Response(Number(h[1]) !== tipHeight && censusSays ? censusSays : displayHash(blockHashOf(headers[Number(h[1]) - view.firstHeight]))); }
+      const body = url.endsWith('/headers') ? headerBytes : url.includes('/census?') ? Buffer.from(JSON.stringify(ev)) : url.endsWith('/census-objection') ? '{}' : null; return body ? new Response(body) : new Response('no', { status: 404 }); };
+    const got = await clientCommittee(toHex(rid), contract, ['https://seat-a.example', 'https://seat-b.example'], { curve: pageCurve, fetcher, anchorAt: { hash: blockHashOf(headers[0]), height: view.firstHeight }, compare: false, explorer: `https://e${tipMs}${censusSays ? 'x' : ''}.explorer` });
+    return { got, at, ms: Date.now() - t0 }; };
+  const quick = await asks(50); assert.equal(quick.at.length, 2); assert.equal(quick.got.explorer.tip.ok, true);
+  const slow = await asks(6000); assert.equal(slow.got.ok, true, slow.got.why); assert.deepEqual([slow.got.explorer.census.ok, slow.got.explorer.tip.ok, slow.got.explorer.tip.unreachable], [true, false, true]); assert.ok(slow.ms < 3000, `${slow.ms} ms`);
+  const wrong = await asks(6000, 'ee'.repeat(32)); assert.equal(wrong.got.ok, false); assert.match(wrong.got.why, /the census does not stand outside the network/);
+});
+
+// THE SEATS' QUESTIONS BESIDE THE HEADERS (kanban #6928). `say(path, role, seat, n)` answers the nth ask of a path at a seat; the headers take HEADERS_MS, everything else 60 ms.
+// A name of its own per run (the explorer's): the agreed chain is kept by it, and a chain in hand asks nothing early
+const HEADERS_MS = 400; let runs6928 = 0;
+async function early6928(say) {
+  const { displayHash } = await import('../../arena-client/src/explorer-check.js'), { encodeSeatingCertificate, signSeating } = await import('../../arena-protocol/src/seating.js');
+  const { roster, rid, view, ev, contract } = setup(), headers = headersOf(view), headerBytes = Buffer.concat(headers.map((h) => Buffer.from(h)));
+  const drawn = (role) => roster.committeeFor(rid, role).drawn.map((e) => e.pubkey), secretOf = new Map([1, 2, 3, 4, 5, 6].map((n) => [toHex(keyFor(n)), new Uint8Array(32).fill(n)]));
+  const cert = (role) => { const x = { roundId: rid, role, seated: drawn(role) }; return toHex(encodeSeatingCertificate({ ...x, signatures: x.seated.map((k) => ({ nodePubkey: k, signature: signSeating(x, (m) => schnorr.sign(m, secretOf.get(toHex(k)))) })) })); };
+  const RIGHT = { seating: (role) => new Response(JSON.stringify({ cert: cert(role), index: 0 })), committee: (role) => new Response(Buffer.concat(drawn(role).map((k) => Buffer.from(k)))) };
+  const t0 = Date.now(), asks = [], nth = new Map(), name = `https://e6928-${++runs6928}.explorer`;
+  const fetcher = async (url) => {
+    const h = /block-height\/(\d+)$/.exec(url); if (h) return new Response(displayHash(blockHashOf(headers[Number(h[1]) - view.firstHeight])));
+    const u = new URL(url), path = u.pathname.slice(1), role = u.searchParams.get('role'), seat = u.hostname.split('.')[0], k = `${seat} ${path} ${role}`, n = (nth.get(k) || 0) + 1; nth.set(k, n); asks.push({ path, role, seat, n, at: Date.now() - t0 });
+    await new Promise((r) => setTimeout(r, path === 'headers' ? HEADERS_MS : 60));
+    if (path === 'headers') return new Response(headerBytes); if (path === 'census') return new Response(JSON.stringify(ev));
+    return say(path, role, seat, n, RIGHT) || (RIGHT[path] ? RIGHT[path](role) : new Response('no', { status: 404 }));
+  };
+  const nodes = ['a', 'b', 'c', 'd'].map((x) => `https://seat-${x}.example`), opts = { curve: pageCurve, fetcher, anchorAt: { hash: blockHashOf(headers[0]), height: view.firstHeight }, explorer: name };
+  const got = await clientCommittee(toHex(rid), contract, nodes, opts); return { got, asks, ms: Date.now() - t0, drawn, of: (path, seat, role = 'settlement') => asks.filter((x) => x.path === path && x.role === role && (!seat || x.seat === seat)) };
+}
+const THREE_WRONG = () => new Response(Buffer.concat([1, 2, 3].map((n) => Buffer.from(keyFor(n)))));
+
+test('the seating and the seats\' committee are asked beside the headers, once each, and the draw is there one answer after them (kanban #6928)', async () => {
+  const r = await early6928(() => null); assert.equal(r.got.ok, true, r.got.why);
+  for (const path of ['seating', 'committee']) for (const role of ['game', 'settlement']) { const x = r.of(path, null, role); assert.equal(x.length, 4, `${path} ${role}`); assert.ok(x.every((y) => y.at < HEADERS_MS - 100), `${path} ${role} asked at ${x.map((y) => y.at)}`); }
+  assert.deepEqual(r.got.seats.map((s) => s.agrees), [true, true, true, true]); assert.deepEqual(keys(r.got.committees.settlement), keys(r.drawn('settlement')));
+  assert.ok(r.got.ms.total - r.got.ms.chainAndCensus < 200, `${r.got.ms.total - r.got.ms.chainAndCensus} ms after headers and census`);
+});
+
+test('a committee answer older than the seating is asked again before it counts; a seat that says it twice is named (kanban #6928)', async () => {
+  const old = await early6928((path, role, seat, n) => (path === 'committee' && seat === 'seat-b' && n === 1 ? THREE_WRONG() : null));
+  assert.equal(old.of('committee', 'seat-b').length, 2); assert.equal(old.of('committee', 'seat-a').length, 1); assert.deepEqual(old.got.seats.map((s) => s.agrees), [true, true, true, true]);
+  const liar = await early6928((path, role, seat) => (path === 'committee' && seat === 'seat-b' ? THREE_WRONG() : null));
+  assert.deepEqual(liar.got.seats.map((s) => s.agrees), [true, false, true, true]); assert.match(liar.got.seats[1].why, /names another settlement committee/);
+  // it lies, then stalls: its word stands, and it does not hold the join
+  const stalls = await early6928((path, role, seat, n) => (path === 'committee' && seat === 'seat-b' ? (n === 1 ? THREE_WRONG() : new Promise(() => {})) : null));
+  assert.equal(stalls.got.seats[1].agrees, false); assert.ok(stalls.ms < HEADERS_MS + 3000, `${stalls.ms} ms`);
+});
+
+test('no seating yet when it was asked early: asked again after the draw, and the certificate that stands by then is taken (kanban #6928)', async () => {
+  const r = await early6928((path, role, seat, n) => (path === 'seating' && n === 1 ? new Response('no seating certificate for that round', { status: 404 }) : null));
+  assert.equal(r.got.ok, true, r.got.why); assert.equal(r.got.seating.settlement.missing, undefined); assert.deepEqual(keys(r.got.seating.settlement.seated), keys(r.drawn('settlement')));
+  assert.equal(r.of('seating', 'seat-a').length, 2); assert.ok(r.of('seating', 'seat-a')[1].at >= HEADERS_MS - 50, 'after the draw');
+  const never = await early6928((path) => (path === 'seating' ? new Response('no seating certificate for that round', { status: 404 }) : null)); assert.equal(never.got.seating.settlement.missing, true, 'and none is made up');
+});
+
+test('seats that did not hold the round yet when they were asked early are compared all the same (kanban #6928)', async () => {
+  const r = await early6928((path, role, seat, n) => (path === 'committee' && n === 1 ? new Response('no', { status: 404 }) : null)); assert.deepEqual(r.got.seats.map((s) => s.agrees), [true, true, true, true]);
+  const liars = await early6928((path, role, seat, n) => (path === 'committee' ? (n === 1 ? new Response('no', { status: 404 }) : THREE_WRONG()) : null)); assert.deepEqual(liars.got.seats.map((s) => s.agrees), [false, false, false, false]);
+  await assert.rejects(async () => settlementSignerNodesFrom(liars.got), /4 seats name other seats/);
+});
+
 // THE PAGE READS STANDING KEYS ONLY FOR A CENSUS THAT NEEDS THEM (kanban #1048): a census of template 1 and 2 bonds asks nothing new. tools/census-key-regtest.mjs checks the keys themselves.
 test('a census holding a template-3 bond reads the standing keys, and one without asks nothing', async () => {
   const { view, ev, contract, rid } = setup();
@@ -336,4 +402,28 @@ test('a record up to the tip this page checked stands, however old the census is
   const old = HEIGHT - 1200, st = await read(TIP - 2, old); assert.equal(st.status, 'OPEN', st.why); assert.equal(st.seats, 3, 'the seats that served it'); assert.equal(pageCommittee.checkedTipFor(census), TIP);
   const above = await read(TIP + 1, old); assert.equal(above.status, 'unverified'); assert.match(above.why, /above the chain tip/);
   assert.equal((await read(TIP - 2, old, census.slice())).status, 'unverified', 'a census this page did not check has no tip: the slack, as before'); assert.equal((await read(TIP + 1, HEIGHT)).status, 'OPEN', 'within the slack, as before');
+});
+// THE CENSUS'S SIGNATURES WHILE THE HEADERS ARE AWAITED (kanban #6993). A census of its own per run: one already checked by this client is not checked again
+// and a clock of its own per run: the chain an earlier case agreed on (other bonds, the same network, no explorer) is kept for 3 minutes and would be taken here
+let runs6993 = 0;
+async function ahead6993({ bonds, headersMs = 500, spoil = (x) => x, curve = {} }) {
+  const d = daemon(bonds, OVER), view = chainWith(bonds, d.contract), ev = d.roster.censusEvidenceFor(d.rid), contract = decodeRoundContract(new Uint8Array(d.round.get(d.rid).contract)), headers = headersOf(view), bytes = Buffer.concat(headers.map((h) => Buffer.from(h)));
+  assert.equal(ev.ok, true, ev.why); const said = [], t0 = Date.now(); let here = null;
+  const counting = { ...pageCurve, verify: (...a) => { said.push({ k: `v${a.map(toHex).join('|')}`, at: Date.now() - t0 }); return pageCurve.verify(...a); }, bondTweakPoint: (...a) => { said.push({ k: `t${a.map(toHex).join('|')}`, at: Date.now() - t0 }); return pageCurve.bondTweakPoint(...a); }, ...curve };
+  const fetcher = async (url) => { if (url.endsWith('/headers')) { await new Promise((r) => setTimeout(r, headersMs)); here = Date.now() - t0; return new Response(bytes); } return url.includes('/census?') ? new Response(JSON.stringify(spoil(structuredClone(ev)))) : new Response('no', { status: 404 }); };
+  const got = await clientCommittee(toHex(d.rid), contract, ['https://seat-a.example', 'https://seat-b.example'], { curve: counting, fetcher, anchorAt: { hash: blockHashOf(headers[0]), height: view.firstHeight }, compare: false, explorer: null, nowMs: Date.now() + 1200000 + 600000 * ++runs6993 });
+  return { got, said, here, roster: d.roster, rid: d.rid };
+}
+test('#6993 what the curve is asked for the census is asked before the headers are here, once each, and the committee is the seat\'s', async () => {
+  const r = await ahead6993({ bonds: BONDS.slice(0, 5) }); assert.equal(r.got.ok, true, r.got.why);
+  assert.ok(r.said.length >= 5, `${r.said.length}`); assert.ok(r.said.every((x) => x.at < r.here), `headers at ${r.here}, asked at ${r.said.map((x) => x.at)}`); assert.equal(new Set(r.said.map((x) => x.k)).size, r.said.length, 'nothing twice');
+  assert.deepEqual(keys(r.got.committees.settlement), keys(r.roster.committeeFor(r.rid, 'settlement').committee.map((e) => e.pubkey)));
+});
+test('#6993 headers first, census after: nothing is lost by it, every check is made then', async () => {
+  const r = await ahead6993({ bonds: BONDS.slice(1, 6), headersMs: 0 }); assert.equal(r.got.ok, true, r.got.why); assert.ok(r.said.length >= 5); assert.equal(new Set(r.said.map((x) => x.k)).size, r.said.length);
+});
+test('#6993 a census that does not stand is refused as before: an entry left out, one that does not read, and a curve that throws', async () => {
+  const out = await ahead6993({ bonds: [BONDS[0], BONDS[1], BONDS[2], BONDS[4], BONDS[5]], spoil: (e) => ({ ...e, entries: e.entries.slice(1) }) }); assert.equal(out.got.ok, false); assert.match(out.got.why, /hashes to|only 0|no node/);
+  const odd = await ahead6993({ bonds: [BONDS[0], BONDS[1], BONDS[3], BONDS[4], BONDS[5]], spoil: (e) => { e.entries[0].transaction = 'abc'; return e; } }); assert.equal(odd.got.ok, false);
+  const bad = await ahead6993({ bonds: [BONDS[0], BONDS[2], BONDS[3], BONDS[4], BONDS[5]], curve: { bondTweakPoint: () => { throw new Error('no curve today'); } } }); assert.equal(bad.got.ok, false);
 });

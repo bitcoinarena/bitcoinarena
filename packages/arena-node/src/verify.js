@@ -716,9 +716,11 @@ export class Verifier {
    * the entry went VOID and a walk-away had its stake back. That rule decides it as it does once a batch is stored: FORFEIT, score 0, over the same
    * canonical transcript. NOT WHERE THIS SEAT MAY BE THE ONE THAT MISSED THE RUN (down after the first mark, or cut off from the player): while any
    * peer shows a receipt for a mark this seat has not got, or a threshold of them cannot be reached, nothing is decided here, as before.
+   * WHAT COUNTS IS THE TICKS the carried marks commit to, not the batches: a batch may carry none, and a run of such batches holds no input either.
+   * NOR WHILE THIS SEAT CANNOT SAY YET (`notReady`: no level of the day round here, replay.js): it is asked again, and decides then.
    */
-  #genesisRun(roundIdBytes, entryId, contract, canonical) {
-    if (!canonical || !decidesGenesisRun(contract.protocolVersion) || decodeTranscript(canonical.bytes).batches.length) return false;
+  #genesisRun(roundIdBytes, entryId, contract, canonical, answer) {
+    if (!canonical || answer.notReady || !decidesGenesisRun(contract.protocolVersion) || decodeTranscript(canonical.bytes).batches.some((b) => b.ticks.length)) return false;
     const carried = this.carried.get(`${hex(roundIdBytes)}:${hex(entryId)}`);
     const line = this.round.startLine(roundIdBytes, entryId);
     if (!carried || !line) return false;
@@ -805,7 +807,7 @@ export class Verifier {
       const world = await this.#worldOf(roundIdBytes, entryId, entry, options.roundRandomness, canonical);
       if (world.answer) { answer = world.answer; options = { ...options, roundRandomness: world.hash }; }
     }
-    if (!answer.ok && this.#genesisRun(roundIdBytes, entryId, contract, canonical)) answer = { ok: true, outcome: 'FORFEIT', score: 0, coreHash: this.#coreOf(roundIdBytes)?.hash };
+    if (!answer.ok && this.#genesisRun(roundIdBytes, entryId, contract, canonical, answer)) answer = { ok: true, outcome: 'FORFEIT', score: 0, coreHash: this.#coreOf(roundIdBytes)?.hash };
     if (!answer.ok) return { entryId, stored: false, why: answer.why };
     if (!canonical) return { entryId, stored: false, why: noCanonical };
     // §13B AT ANY TICK (RULED 2026-10-04): "a player who publishes two different checkpoints for the
@@ -2725,7 +2727,8 @@ export class Verifier {
             objected: false, transcript: form, source: null, entry, options: { roundRandomness: options.roundRandomness, marks: options.marks || [], ...(ticksAsked ? { hashTicks: options.hashTicks } : {}) } });
           if (content) {
             this.objectionReplays.set(key, job);
-            job.catch(() => this.objectionReplays.delete(key));
+            // no level of that day round here yet (replay.js `notReady`, kanban #5219): that is no answer to keep, the next check replays
+            job.then((a) => { if (a && a.notReady) this.objectionReplays.delete(key); }, () => this.objectionReplays.delete(key));
             if (this.objectionReplays.size > 256) this.objectionReplays.delete(this.objectionReplays.keys().next().value);
           }
           return job;
@@ -2798,7 +2801,7 @@ export class Verifier {
         const carriedAt = typeof this.round.carriedStamp === 'function' ? this.round.carriedStamp(roundIdBytes, entryIdBytes) : null;
         const world = await this.#worldOf(roundIdBytes, entryIdBytes, found.entry, beacon.hash, this.#canonicalOf(roundIdBytes, entryIdBytes));   // kanban #6143
         if (world.answer) answer = world.answer;
-        if (!answer.ok && this.#genesisRun(roundIdBytes, entryIdBytes, contract, this.#canonicalOf(roundIdBytes, entryIdBytes)))   // kanban #7199
+        if (!answer.ok && this.#genesisRun(roundIdBytes, entryIdBytes, contract, this.#canonicalOf(roundIdBytes, entryIdBytes), answer))   // kanban #7199
           answer = { ok: true, outcome: 'FORFEIT', score: 0, coreHash: this.#coreOf(roundIdBytes)?.hash };
         if (!answer.ok) report.refused.push(answer.why);
         else {

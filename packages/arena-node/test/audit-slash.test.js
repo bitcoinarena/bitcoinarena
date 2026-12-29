@@ -152,6 +152,7 @@ test('a contradicted AUDIT is filed by the seat as AUDIT_CONTRADICTED, listed, s
     assert.equal(seat().read(complete).kind, 'audit');
     assert.equal((await seat({ auditSetOf: () => ({ eligible: new Map(), total: 1n }) })(complete)).verdict, false, 'a node outside the set');
     assert.equal((await seat({ auditSetOf: () => null })(complete)).verdict, undefined, 'no set read yet: this seat cannot say');
+    assert.equal((await seat({ replayRunOf: () => async () => ({ ok: false, notReady: true, why: 'not ready: no level' }) })(complete)).verdict, undefined, 'no level of that day round yet (kanban #5219): this seat cannot say');
 
     // PATH B ON THE AUDITOR'S BOND, PAID AS EVERY SLASH (§5A.3): one escrow; the round settled on the run the AUDIT vouched for, so the contradicted
     // entry's player has the real loss, read off the round's entries

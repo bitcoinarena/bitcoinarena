@@ -9,30 +9,50 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { lockPort } from './lock-fixture.js';
-import { lockRound, lockAndPlay, closeRound, untilSettled, nameAddress } from './lock-round-fixture.js';
-import { WINNER, LOSER, b32, wait, rand, secretScalar } from './window-fixture.js';
+import { lockRound } from './lock-round-fixture.js';
+import { LOSER, b32, rand, secretScalar, contractFor } from './window-fixture.js';
 import { toHex, sha256 } from '../../arena-protocol/src/hash.js';
-import { encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
+import { encodeEntryContract, encodeRoundContract, entryId, roundId } from '../../arena-protocol/src/contracts.js';
 import { dealHandout } from '../../arena-protocol/src/handout.js';
 import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
 import { feldmanGroup } from '../src/curve.js';
 import { netStakeMsat } from '../../arena-protocol/src/payout.js';
 import { entryFeeMsat, entryFeeBpsOf } from '../../arena-protocol/src/fee.js';
 import { entryGiftsInFee, entryFeeBpsForRound } from '../../arena-protocol/src/reserves.js';
+import { verifyStakeLock } from '../src/stake-lock-signer-node.js';
 import { pluginForRound } from '../src/plugins.js';
 import { refundKeyOf, lockFieldsToJson } from '../../arena-protocol/src/stake-lock.js';
-import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 
 const gameFeeBps = (w) => { const f = pluginForRound(w.c, w.a.round.plugins); if (!f.ok) return undefined;
   return entryGiftsInFee(w.c, f.plugin.manifest) ? entryFeeBpsForRound(w.c, f.plugin.manifest) : entryFeeBpsOf(f.plugin.manifest); };
 
-test('a paying entry with no handout (vssSharesRef zero) is refused, or its lost stake is claimed at settlement', async () => {
-  const port = lockPort();
-  const w = await lockRound({ port, serveOpts: { doorSweepMs: 250, winningsEveryMs: 500 } });
+test('one seat: a stake lock is verified only for an entry whose handout this seat holds; the federation is not asked before', async () => {
+  const contract = { ...contractFor([b32(1), b32(2)]), custody: 'FEDERATION' };
+  const rid = roundId(contract), who = b32(0x21), point = new Uint8Array(33).fill(2);
+  const lockOf = async (vssSharesRef, handouts = []) => {
+    const entry = { roundId: rid, playerPubkey: who, sessionPubkey: b32(3), stakeCommitment: b32(4), stakeMsat: contract.stakeMsat, feeMsat: entryFeeMsat(contract.stakeMsat), donationMsat: 0n,
+      joinTick: 0, worldSecret: b32(0xc1), vssSharesRef, stakePoint: point, feePreimage: b32(6), stakeLockOutpoint: { txid: b32(7), outIdx: 0n }, feeLockOutpoint: { txid: b32(8), outIdx: 1n },
+      claimKeyAttestationRef: b32(0x9a) };
+    let asked = 0;
+    const port = { status: async () => { asked++; return { blockCount: 1000, stored: null }; }, contractId: async () => 'c' };
+    const round = { get: () => ({ contract: encodeRoundContract(contract) }), entry: () => encodeEntryContract(entry), handout: (ref) => (handouts.includes(toHex(ref)) ? {} : null) };
+    const fields = { paymentImage: { kind: 'point', bytes: point }, amountMsat: netStakeMsat(entry), claimPk: point, refundPk: refundKeyOf(who), expiration: 1200 };
+    const said = await verifyStakeLock({ round, port, entryIdBytes: entryId(entry), fields, claimPk: point });
+    return { ...said, asked };
+  };
+  const none = await lockOf(new Uint8Array(32));
+  assert.deepEqual([none.ok, none.asked], [false, 0]);
+  assert.match(none.why, /published no shares/);
+  const unknown = await lockOf(b32(0x55));
+  assert.deepEqual([unknown.ok, unknown.asked], [false, 0]);
+  assert.match(unknown.why, /accepted no handout for that entry/);
+  const held = await lockOf(b32(0x55), [toHex(b32(0x55))]);
+  assert.equal(held.asked, 1, `control: with its handout held the federation is asked: ${held.why}`);
+});
+
+test('two seats, over their doors: POST /lock refuses the stake of an entry that names no handout', async () => {
+  const w = await lockRound();
   try {
-    const won = await lockAndPlay(w, WINNER);
-    await nameAddress([w.a, w.b], won);
     // THE ATTACKER'S ENTRY: a real stake point P (he knows p), a real stake and fee lock - but no handout posted, no shares named
     const who = { ...LOSER, name: 'noshares', key: b32(0x21) };
     const session = ed25519.utils.randomSecretKey();
@@ -69,17 +89,6 @@ test('a paying entry with no handout (vssSharesRef zero) is refused, or its lost
       doors.push({ entry: j, lock: l, fee: f, seen: !!d.round.stakeSeen(eid) });
     }
     console.log('  FACTS (doors):', JSON.stringify(doors));
-    const refused = doors.every((x) => !x.seen);
-    if (refused) return;   // the safe answer at the door: no seat staked an entry whose P it can never open
-    const results = (d) => d.round.results(w.rid, eid).map((r) => decodePlayerResult(splitSignedResult(r.bytes).body));
-    for (const stop = Date.now() + 60000; Date.now() < stop && !(results(w.a).length && results(w.b).length); await wait(250));
-    console.log('  FACTS (walk-away):', JSON.stringify({ a: results(w.a).map((r) => [r.outcome, r.score]), b: results(w.b).map((r) => [r.outcome, r.score]) }));
-    await closeRound(w);
-    const st = await untilSettled(w, 60000);
-    const key = `${toHex(outpoint.txid)}:${outpoint.outIdx}`;
-    const claimed = port.settlements.some((x) => (x.claims || []).some((c) => `${toHex(c.outpoint.txid)}:${c.outpoint.outIdx}` === key));
-    console.log('  FACTS (settled):', JSON.stringify({ state: st.state, why: String(st.why).slice(0, 200), lockClaimed: claimed, lockStillHeld: port.locks.has(key) }));
-    assert.equal(st.state, 'ACCEPTED', `a staked entry with no shares holds the whole round's settlement: ${st.why}`);
-    assert.ok(claimed, 'the no-shares loser\'s stake lock is not claimed');
+    for (const x of doors) { assert.match(x.lock[1], /published no shares/); assert.equal(x.seen, false, 'a seat counted a stake it can never open'); }
   } finally { await w.close(); }
 });

@@ -11,6 +11,10 @@ import { priceAttestationStands, priceSampleId, sampleTick } from '../../arena-p
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { PriceFeed, closeSampleK } from '../src/price-feed.js';
+import { msForTicks } from '../../arena-protocol/src/tick.js';
+import { ASK_RESULTS_EVERY_MS } from '../src/price-feed.js';
+import { FETCH_READINGS_MAX_BYTES } from '../src/price-feed.js';
+import { collectGarbage } from '../src/memory-release.js';
 
 const CONTRACT_HEX = readFileSync(new URL('../../arena-client/test/page-collect-other-seeds.test.js', import.meta.url), 'utf8').match(/CONTRACT_HEX = '([0-9a-f]+)'/)[1];
 const b32 = (n) => new Uint8Array(32).fill(n);
@@ -216,3 +220,118 @@ test('#2932 a seat does not sign tape moments it did not read blind: an unread m
   const honest = Array(64).fill(8290000);
   assert.equal(other.sign(ask(honest)).ok, true);
 });
+
+// kanban #7105: ONLY A PEER RESULT THAT CHECKS IS KEPT, ONE PER COMMITTEE KEY.
+{
+const CONTRACT_HEX = readFileSync(new URL('../../arena-client/test/page-collect-other-seeds.test.js', import.meta.url), 'utf8').match(/CONTRACT_HEX = '([0-9a-f]+)'/)[1];
+const b32 = (n) => new Uint8Array(32).fill(n);
+const START = 1791700000000, EVIL = 6;
+
+// seven seats on one open protocol-5 price round; every answer goes through a real Response, so the seat's own byte cap applies
+function network({ evilResult }) {
+  const clock = { t: 0, p: 8297000 };
+  const keys = [1, 2, 3, 4, 5, 6, 7].map((n) => { const secret = b32(n + 40); return { secret, pubkey: schnorr.getPublicKey(secret) }; });
+  const base = decodeRoundContract(fromHex(CONTRACT_HEX));
+  const bytes = encodeRoundContract({ ...base, protocolVersion: 5, nodes: keys.map((k) => k.pubkey), startTimeMs: BigInt(START) });
+  const contract = decodeRoundContract(bytes), rid = roundIdOf(contract), rh = toHex(rid);
+  const seats = [];
+  const fetcher = async (url, o) => {
+    const i = Number(/^seat(\d)\//.exec(url)[1]);
+    const q = /\/price-samples\?round=([0-9a-f]{64})&ks=([0-9,]+)$/.exec(url);
+    let got;
+    if (q && i === EVIL) got = { round: rh, samples: [], tape: null, result: evilResult() };
+    else if (q) got = seats[i].list(q[1], 0, q[2].split(',').map(Number));
+    else got = seats[i].reading(JSON.parse(o.body));
+    return new Response(JSON.stringify(got), { status: got.ok === false ? got.status : 200 });
+  };
+  keys.forEach((k, i) => {
+    const round = { identity: k, pubkey: k.pubkey, db: new DatabaseSync(':memory:'), get: (id) => (toHex(id) === rh ? { contract: bytes, state: 0, closed_ms: null } : null),
+      openRounds: () => [{ roundId: rid, contract: bytes }] };
+    seats.push(new PriceFeed(round, { priceRound: () => true, readPrice: async () => clock.p, now: () => clock.t, fetcher, log: () => {},
+      peersFor: () => keys.map((_, j) => `seat${j}`).filter((u) => u !== `seat${i}`) }));
+  });
+  return { clock, seats, contract, rh };
+}
+
+// `silent`: the seats that post no closing reading
+async function playToTheEnd(net, silent) {
+  const kClose = closeSampleK(Number(net.contract.blockTicks));
+  for (const k of [0, kClose]) {
+    net.clock.t = START + (k - 1) * 5000 + 300;
+    for (const s of net.seats) await s.read();
+    for (const [i, s] of net.seats.entries()) if (!(k === kClose && silent.includes(i))) await s.beat();
+  }
+  net.clock.t = START + Number(msForTicks(BigInt(net.contract.blockTicks)).ms) + 1000;
+}
+
+let n = 0;
+const pad = Array.from({ length: Math.floor((FETCH_READINGS_MAX_BYTES - 4096) / 3) }, () => []);
+const junk = () => ({ key: `made-up ${n++}`, resultId: 'x', signature: 'x', counted: pad });
+
+test('control: with an honest answer of no result, no peer result is kept beyond the committee', async () => {
+  const net = network({ evilResult: () => undefined });
+  await playToTheEnd(net, [EVIL]);
+  for (let i = 0; i < 12; i++) { await net.seats[0].result(net.rh); net.clock.t += ASK_RESULTS_EVERY_MS; }
+  assert.ok((net.seats[0].peerResults.get(net.rh) || new Map()).size <= 7);
+  net.clock.t += 60000;
+  assert.equal((await net.seats[0].result(net.rh)).ok, true);
+});
+
+test('one seat that withholds its closing reading and names a new key in each answer: at most a committee of peer results is kept', async () => {
+  const net = network({ evilResult: junk }), victim = net.seats[0];
+  await playToTheEnd(net, [EVIL]);
+  let refused = 0;
+  for (let i = 0; i < 12; i++) { const got = await victim.result(net.rh); if (!got.ok) refused++; net.clock.t += ASK_RESULTS_EVERY_MS; }
+  const size = victim.peerResults.get(net.rh).size;
+  assert.ok(size <= 7, `${size} peer results kept for one round of 7 seats after 12 asks (${refused} refused: not yet)`);
+});
+
+test('a round whose closing sample never stands (two honest seats were offline): the kept peer results do not grow with every ask', async () => {
+  const net = network({ evilResult: junk }), victim = net.seats[0];
+  await playToTheEnd(net, [4, 5, EVIL]);
+  await victim.result(net.rh); net.clock.t += ASK_RESULTS_EVERY_MS;
+  await collectGarbage(); const before = process.memoryUsage().heapUsed;
+  for (let i = 0; i < 40; i++) { await victim.result(net.rh); net.clock.t += ASK_RESULTS_EVERY_MS; }
+  await collectGarbage(); const grown = process.memoryUsage().heapUsed - before;
+  const size = victim.peerResults.get(net.rh).size;
+  assert.ok(size <= 7, `${size} peer results kept after 41 asks, heap grown by ${(grown / 1048576).toFixed(1)} MB in ${(40 * ASK_RESULTS_EVERY_MS) / 1000} s of round time; W is ${Number(net.contract.objectionWindowMs) / 1000} s`);
+});
+
+// WHAT MUST STAY (kanban #7105): two silent seats of seven and the price still comes; a good answer is not replaced by a bad one; what is kept
+// is the checked form; the readings a kept result counts are taken again on a later pass
+test('two seats of seven post no closing reading (one of them answering junk): the other five still get their price, and keep one checked result a key', async () => {
+  const net = network({ evilResult: junk });
+  await playToTheEnd(net, [5, EVIL]);
+  const results = [];
+  for (let i = 0; i < 4 && results.filter((r) => r && r.ok).length < 5; i++) {
+    for (let k = 0; k < 5; k++) results[k] = await net.seats[k].result(net.rh);
+    for (const s of net.seats) s.endsAsked.clear();
+    net.clock.t += 60000;
+  }
+  assert.equal(results.filter((r) => r.ok).length, 5, JSON.stringify(results.map((r) => r.ok || r.why)));
+  assert.equal(new Set(results.map((r) => r.resultId)).size, 1);
+});
+
+test('a junk answer under an honest seat\'s key does not replace its checked result, and only the checked fields are kept', async () => {
+  let said = () => undefined;
+  const net = network({ evilResult: () => said() }), [victim, signer] = net.seats;
+  await playToTheEnd(net, [EVIL]);
+  await signer.result(net.rh);        // the first ask starts the wait for the seventh reading
+  net.clock.t += 60000;
+  const theirs = await signer.result(net.rh);
+  assert.equal(theirs.ok, true, theirs.why);
+  const signed = signer.list(net.rh, 0, [0, closeSampleK(Number(net.contract.blockTicks))]).result;
+  assert.ok(signed && signed.key, 'fixture: the signer serves the result it signed');
+  said = () => ({ ...signed, extra: 'e'.repeat(200000) });   // the honest result, padded
+  victim.endsAsked.clear();
+  await victim.result(net.rh);
+  const held = () => [...victim.peerResults.get(net.rh)];
+  assert.deepEqual(held().map(([k]) => k), [signed.key]);
+  assert.deepEqual(Object.keys(held()[0][1]).sort(), ['close', 'got', 'id', 'open', 'signer']);
+  assert.ok(JSON.stringify(held()[0][1], (k, v) => (typeof v === 'bigint' ? String(v) : v)).length < 10000);
+  said = () => ({ key: signed.key, resultId: 'f'.repeat(64), signature: '0'.repeat(128), counted: { open: [], close: [] } });
+  victim.endsAsked.clear(); victim.firstResultAsk.clear();
+  await victim.result(net.rh);
+  assert.equal(held().find(([k]) => k === signed.key)[1].id, theirs.resultId);
+});
+}
