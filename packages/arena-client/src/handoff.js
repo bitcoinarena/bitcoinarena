@@ -48,7 +48,7 @@ import { checkHostingReady } from '../../arena-protocol/src/hosting.js';
 import { startDeadlineOf } from '../../arena-protocol/src/first-mark.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { provenKeyAt } from './seat-identity.js';
-import { dayGameOf } from './day-entry.js';
+import { dayGameOf, dayEntriesOpenMs } from './day-entry.js';
 import { cutSignedResults, splitSignedResult, decodePlayerResult, resultId, RESULTS_FOR_FINAL } from '../../arena-protocol/src/result.js';
 
 export const HANDOFF_VERSION = 1;
@@ -901,6 +901,24 @@ const hostedSats = (r) => (r.free ? 0 : r.stakeMsat !== undefined ? Number(BigIn
 const HOSTED_OPEN_MS = 3000;
 
 /**
+ * A DAY ROUND WHOSE ENTRIES ARE NOT OPEN YET WAITS BEHIND ONE WHOSE ENTRIES ARE (kanban #6965, by reading): it is listed as joinable from its committee's
+ * time, its entries open later (its start + the template's entry open), so a tap could take it and be refused while another round of the day stood open.
+ * `rows` without such rounds as long as a day round with open entries is among them; else all of them, and the page says when the first one opens.
+ * `games`: the listed games with their manifests.
+ */
+export function hostedEntriesOpen(rows, games, nowMs = Date.now()) {
+  const all = (rows || []).filter(Boolean);
+  const opensMs = (r) => {
+    const c = r.contract; if (!c) return 0;
+    const id = c.gameId instanceof Uint8Array ? toHex(c.gameId) : String(c.gameId).toLowerCase();
+    const g = (games || []).find((x) => x && String(x.id).toLowerCase() === id);
+    return dayEntriesOpenMs(c, g && g.manifest);
+  };
+  const open = (r) => { const at = opensMs(r); return at > 0 && at <= Number(nowMs) && Number(r.entryCloseMs) > Number(nowMs) + HOSTED_OPEN_MS; };
+  return all.some(open) ? all.filter((r) => !(opensMs(r) > Number(nowMs))) : all;
+}
+
+/**
  * THE KINDS A HOSTED GAME OFFERS (kanban #5122, the owner 2026-12-15: "wie in 1.9 die Runde automatisch auswaehlen"): free first, then each stake,
  * of the rows still open for more than 3 s. [{ stakeSats }]. The player picks a kind; the page picks the round (hostedPick).
  */
@@ -976,6 +994,12 @@ export const HOSTED_ARRIVING_WORDS = 'Your sats are still arriving - you join as
  */
 export const HOSTED_LEAVE_MS = 30000, HOSTED_LEAVE_NEEDS_MS = 50000;
 export const HOSTED_LEAVE_REST_MS = 25000;
+/**
+ * WHETHER A STAKED ENTRY WOULD REACH ITS GAME TOO LATE (kanban #7630): from the entry to the first mark go 25 s for the game's page and 10 s for its node (as above). With less than that to
+ * the last moment the first mark counts, the seats sign the run as lost; so the entry is not sent.
+ */
+export const HOSTED_ENTRY_NEEDS_MS = 35000;
+export const hostedEntryTooLate = ({ startByMs, nowMs = Date.now() }) => Number(startByMs) - nowMs < HOSTED_ENTRY_NEEDS_MS;
 export const hostedLeaveAtMs = ({ startMs, startByMs, againMs = null }) => (againMs === null || !(Number(againMs) >= 0) ? -Infinity
   : Math.min(Number(startMs) - HOSTED_LEAVE_MS, Number(startByMs) - HOSTED_LEAVE_NEEDS_MS, againMs > 0 ? Number(startMs) - 1.5 * againMs - HOSTED_LEAVE_REST_MS : Infinity));
 export const HOSTED_STAY_WORDS = 'The game opens by itself shortly before the start.';

@@ -2323,6 +2323,19 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
   pocket_tickets_v40 before the schema runs. Its rows are kept, and 42 never counts them. The new table's hoster index is pocket_tickets_open.
 - GET /pocket-tickets?claim= returns every row for that claim key, each signed again by this seat.
 
+#### Rounds of another browser (frame-earlier.js, frame-dues.js; localStorage arena.wallet.earlier.<player> and arena.wallet.due.<player>.<round>.<order>, kanban #6892)
+- Why: the rows a frame collects by live in the browser that paid. The seed alone finds them again: GET /settled of every node names the payout and refund keys.
+- The look: not due -> due (six hours after the last one; a wallet made here counts as looked at) -> running -> not due. It runs in slices of 8 ms and only until 2.5 s after the
+  lobby's last ask `earlier`, which the lobby sends while no game runs, no tile or order is under way and nothing was touched for three seconds. A failed look is tried again after a minute.
+- A round becomes a row with `found` when more than a third of seven seats list it (each list signed by a node the login page verified), and it is on this wallet's network and in its
+  federation. At most 40 found rows at once. A row this browser made itself is never marked `found`.
+- A found row: coming (owed or just collected) | waiting (its lock comes back at the expiry, also when another device had the payout) -> over (nothing owed or waiting) -> dropped and remembered for nine days.
+- Two devices: the federation pays a contract out once. The device that comes second answers `elsewhere` { what, msat } from its own history, the forfeit the seats keep, or the lock's
+  expiry; it never says won here or lost.
+- A look counts once two thirds of the nodes answered it and every round found has its contract; else it is made again after 5 minutes, then 10, 20 ... at most six hours.
+- A round's contract: its id where that holds the fields, else its series' template, else the same fields from more than half of the seats asked and more than a third of seven.
+- Limits: seven days, and the 500 newest rounds of a seat (about six days on the test network). The seats do not name the fee lock, so it comes back only in the browser that made it.
+
 #### Wallet frame pocket (wallet-frame.js; localStorage arena.wallet.pockets and arena.wallet.tickets)
 - The pocket per round: none -> funded (the ticket stands at the threshold, the notes are sent, the scope is signed) -> spent (pocket.spent)
   or returned (notes received with the round named). collected is a flag, set after the round key's payout is collected into the main wallet.
@@ -2528,7 +2541,15 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
 - Pocket, slash bar and certified prices are round rules (contract.protocolVersion >= 42).
 - The rules that belong to no round follow versionInForce at the census height: the gateway's Lightning-key proof per epoch and the
   signed-guardian body.
-- The login page hands over a pocket by default on testnet4 (?pocket=0 opts out for that visit); never on mainnet.
+- Whether the login page hands over a pocket says one word for the test network (verify-pocket.js POCKET_SWITCH): `asked` only for ?pocket=1, `new-chrome` for wallets
+  made from then on in Chrome and those that run on one already, `on` for all; the way back is `paused` after `new-chrome` and `all-paused` after `on`: the same wallets, with
+  free games only. With a pocket no node gets the seed: a node without a round it can pay is skipped, and where none has one the hand-over says so. Never on mainnet.
+- Who still hands the seed over, and until when: under `new-chrome` and `paused` a wallet the relay says has never run on a pocket (made before the switch), and one made in
+  another browser than Chrome. It ends with the word `on`. A wallet that runs on a pocket leaves that word at the relay (wallet-point.js pocketWord), and a new one is handed over
+  only once the relay keeps it. A browser that does not know a wallet asks, for 15 s: `runs` - a pocket; `none` - as before, and noted here as old; no answer - the player stays at the
+  login page and is told to try again, no seed goes and nothing is noted. A wallet noted as old stays that while the relay is silent, and moves when it says `runs`.
+- `all-paused` is for after `on` only: before it, it would move every wallet. And after `on` it is the only way back, never `paused` or `new-chrome`: a browser that noted a wallet as
+  old earlier does not hear that it went on a pocket elsewhere since, and while the relay is silent it would hand that wallet's seed to a node.
 
 #### The version in force at a height: one read (in-force-read.js; spec ruling on #5939, #3921, #4393)
 - There is one version in force at a height, and every rule reads it from the same census: the ROUND census of that height - the census a

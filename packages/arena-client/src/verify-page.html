@@ -117,6 +117,8 @@ button.big{font-size:17px;padding:14px 22px;width:100%}
 #steps-fill{height:100%;width:4%;background:var(--accent);transition:width .3s}#steps-fill.bad{background:var(--bad)}
 #steps-fill.wait{background-image:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);background-size:48px 100%;background-repeat:no-repeat;animation:steps-wait 1.2s linear infinite}
 @keyframes steps-wait{from{background-position:-48px 0}to{background-position:calc(100% + 48px) 0}}@media (prefers-reduced-motion:reduce){#steps-fill.wait{animation:none}}
+#nostr-act img{width:240px;max-width:100%;height:auto}#nostr-newkey{overflow-wrap:anywhere;user-select:all}#nostr-ways p button{width:100%}
+a.btn{display:inline-block;font-weight:600;padding:10px 16px;border-radius:10px;background:var(--accent);color:#111;text-decoration:none}
 #steps-state.bad{color:var(--bad);font-weight:600}
 ol#create-steps{list-style:none;padding:0;margin:8px 0;font-size:13px}
 ol#create-steps li{padding:3px 0;color:var(--mute)}
@@ -129,7 +131,7 @@ ol#words li{background:#0e1527;border:1px solid var(--line);border-radius:8px;pa
 ol#words .n{color:var(--mute);display:inline-block;min-width:24px}
 #words-ask label{display:flex;gap:10px;align-items:center}
 #words-ask label span{min-width:70px}
-@media (max-width:480px){main{padding:12px}.card{padding:14px}}
+@media (max-width:480px){main{padding:12px}.card{padding:14px}.crumbs{flex-wrap:wrap}.crumbs span.done::before{content:none}}
 /* compact on a phone (no scrolling up to the sign-in, wallet connect visible): one slim node line, the
    header and the breadcrumb in one row, slim create button, compact inputs, Nostr Wallet Connect right under Sign in; one row per node */
 .bar{flex-wrap:nowrap;align-items:center;padding:6px 12px;gap:6px;overflow:hidden;white-space:nowrap}
@@ -238,6 +240,14 @@ button.info::before{content:"";position:absolute;inset:-14px -12px}
       <div class="track"><div id="steps-fill"></div></div>
       <ol id="create-steps" class="hidden"></ol>
       <p id="steps-state" class="mute" aria-live="polite"></p>
+      <div id="nostr-act" class="hidden">
+        <p id="nostr-act-text" class="hidden" aria-live="polite"></p>
+        <img id="nostr-qr" class="hidden" alt="QR code for your signer app">
+        <div id="nostr-app-row" class="hidden"><a id="nostr-open" class="btn">Open my signer app</a> <button id="nostr-link-copy" type="button">Copy link</button> <span id="nostr-link-copied" class="mute small" aria-live="polite"></span></div>
+        <a id="nostr-auth" class="hidden" target="_blank" rel="noopener noreferrer">Allow this login</a>
+        <p id="nostr-left" class="hidden"></p>
+        <p><button id="nostr-stop" type="button" class="link">&larr; Back</button></p>
+      </div>
       <div id="steps-actions" class="hidden"><button id="steps-again" type="button" class="primary">Try again</button> <button id="steps-close" type="button">Close</button></div>
     </div>
   </div>
@@ -273,18 +283,49 @@ button.info::before{content:"";position:absolute;inset:-14px -12px}
       </div>
       <div id="signin-main">
         <h2 id="signin-title">Existing users</h2>
+        <div id="signin-fields">
         <label for="name">Username <span class="mute">(not shown to other players)</span></label>
         <input id="name" autocomplete="username" spellcheck="false">
         <label for="pin">Password <span class="mute">(at least 6 characters)</span></label>
         <input id="pin" type="password" autocomplete="current-password">
         <p class="mute small hint" id="pin-hint">Never leaves this device. <button type="button" class="info" aria-label="About your password" aria-expanded="false" data-tip="The nodes keep only encrypted pieces of your wallet backup and limit wrong guesses. This page cannot change the password. Keep it safe - with your username it opens your wallet.">&#9432;</button></p>
-        <div class="row"><button id="signin" type="button">Sign in</button> <button id="create" type="button" class="primary">Create my wallet</button>
+        <div class="row"><button id="signin" type="button">Sign in</button> <button id="create" type="button" class="primary">Create my wallet</button> <button id="nostr-go" type="button">Login with Nostr</button>
         <details id="nwc-box"><summary class="nwc-go">Nostr Wallet Connect</summary>
           <label for="nwc-in">Your wallet's connection link (nostr+walletconnect://…)</label>
           <input id="nwc-in" type="password" autocomplete="off" spellcheck="false" placeholder="nostr+walletconnect://…">
           <p class="mute small hint">From your Lightning wallet's "connect an app" page (Alby Hub, Coinos, Primal, …). It pays deposits and entries; kept encrypted in your backup, set up once.</p>
         </details></div>
-        
+        </div>
+        <div id="nostr-box" class="hidden">
+          <div id="nostr-ways">
+            <p class="mute small">Your Nostr account opens your wallet here, on every device.</p>
+            <p><button id="nostr-app" type="button">Signer app (QR code or link)</button></p>
+            <p><button id="nostr-ext" type="button">Browser extension</button></p>
+            <details id="nostr-bunker-box"><summary>Bunker address</summary>
+              <label for="nostr-bunker">The address your signer app gives you</label>
+              <input id="nostr-bunker" type="password" autocomplete="off" spellcheck="false" placeholder="bunker://…">
+              <p><button id="nostr-bunker-go" type="button">Connect</button></p>
+            </details>
+            <details id="nostr-nsec-box"><summary>Secret key (nsec)</summary>
+              <label for="nostr-nsec">Your Nostr secret key</label>
+              <input id="nostr-nsec" type="password" autocomplete="off" spellcheck="false" placeholder="nsec1…">
+              <p class="mute small hint">Used on this device only, never sent and never kept. A signer app or extension is safer.</p>
+              <p><button id="nostr-nsec-go" type="button">Open with my key</button></p>
+            </details>
+            <p><button id="nostr-new" type="button">New to Nostr? Create an account</button></p>
+          </div>
+          <div id="nostr-key" class="hidden">
+            <h2>Your new Nostr key</h2>
+            <p class="mute small">This key is your account and opens your wallet. It is shown once. Keep it safe and give it to nobody: nobody can replace it.</p>
+            <p id="nostr-newkey" class="note"></p>
+            <div class="row"><button id="nostr-key-saved" type="button" class="primary">I saved it</button> <button id="nostr-key-copy" type="button">Copy</button> <span id="nostr-copied" class="mute small" aria-live="polite"></span></div>
+          </div>
+          <div id="nostr-ask" class="hidden">
+            <p class="note warn">Another wallet is open or remembered on this device. Open the wallet of your Nostr account instead? Without its password or words you cannot open the other one again.</p>
+            <div class="row"><button id="nostr-ask-no" type="button" class="primary">Keep the other wallet</button> <button id="nostr-ask-yes" type="button">Open my Nostr wallet</button></div>
+          </div>
+          <p><button id="nostr-back" type="button" class="link">&larr; Back</button></p>
+        </div>
         <label class="check"><input id="remember" type="checkbox" checked> Keep me signed in on this device</label>
         <details id="restore"><summary>Restore with your 12 or 24 words</summary>
           <label for="words-in">Your 12 or 24 words</label>
@@ -296,7 +337,7 @@ button.info::before{content:"";position:absolute;inset:-14px -12px}
       <div id="words-box" class="hidden">
         <p id="words-note" class="hidden"></p>
         <div id="words-shown">
-          <h2>Your 12 words</h2>
+          <h2 id="words-title">Your 12 words</h2>
           <p class="mute small">Write them down, in order. They are shown once, and they open your wallet even without any server.</p>
           <ol id="words"></ol>
           <div class="row"><button id="words-done" type="button">I wrote them down</button> <button id="words-copy" type="button">Copy</button> <span id="words-copied" class="mute small"></span> <button id="words-later" type="button" class="link">Verify later</button></div>

@@ -5,9 +5,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { pageCurve } from '../src/page-curve.js';
+import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
 import { openPlayerWallet, walletStoreFor, walletSecretFor, setElsewhereSettleMs, healDue, healNote, healWallet, walletRestoring, restoringWords, HEAL_WORDS, HEAL_AGAIN_MS } from '../src/page-lock.js';
 
 setElsewhereSettleMs(5);
+// EACH PAGE KEEPS ITS OWN STORAGE: a wallet page goes on looking for thirty seconds after its test is over (its own timers). With one `localStorage` for the file, the page of an earlier test looked into the
+// storage of the running one, found the read-back owed there and began it itself, in its stand-in wallet that never ends, holding the read-back's lock: "60 min" in one run of seven (measured 2026-12-28)
+const pageStorage = new AsyncLocalStorage(); Object.defineProperty(globalThis, 'localStorage', { get: () => pageStorage.getStore(), configurable: true });
+// the relay (kanban #7593): it answers at once and keeps nothing; no test asks the real one. `known`: this copy has looked before, and nobody else used the wallet - these tests are about other reasons to read
+globalThis.WebSocket = class extends EventTarget { constructor() { super(); setTimeout(() => this.onopen && this.onopen(), 0); } close() {} send(t) { const m = JSON.parse(t); setTimeout(() => this.onmessage && this.onmessage({ data: JSON.stringify(m[0] === 'REQ' ? ['EOSE', m[1]] : ['OK', m[1].id, true, '']) }), 0); } };
+const known = (s) => s.setItem(`arena.wallet.seen.${hex(pageCurve.pointX(identitySecretFor(seed))).slice(0, 16)}.${hex(fed).slice(0, 16)}`, 'none');
 // a federation on the list: the wallet page takes no other one from a login page (kanban #7351)
 const fed = new Uint8Array(Buffer.from('337ae01ad1e9bb35b5628faad3457e62d69d036efe8a34bcfc20cb31b42bb75e', 'hex')), seed = new Uint8Array(32).fill(0x24), secret = walletSecretFor(seed, fed), INVITE = 'fed11qgqpw9thwvaz7te3xgmjuvpwxqhrzw' + 'q'.repeat(20), hex = (b) => Buffer.from(b).toString('hex');
 const FRESH = '01020000', FRESH_PENDING = '00020000', RECOVER_PENDING = '0003010100', RECOVERED = '01020100', wait = (ms) => new Promise((r) => setTimeout(r, ms)), realNow = Date.now.bind(Date); let shift = 0; Date.now = () => realNow() + shift;
@@ -106,7 +115,7 @@ test('#6824 the lobby reads its own wallets back at a quiet moment and says so; 
 });
 test('#6824 the player\'s own wallet page: no lobby says it is quiet there, so it does, after three minutes without a tap; it shows the words and the note, and the balance after', async () => {
   const W = world({ here: { aa02: 500 } }), s = W.s, set = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true }), made = [], every = [], taps = [], heard = [], { inviteForGuardians } = await import('../../arena-node/src/invite.js'), real = globalThis.setInterval;
-  s.setItem('arena.wallet.invite', inviteForGuardians(fed, [{ url: 'wss://g.example/', peer: 0 }])); s.setItem(`arena.frame.opened.${hex(seed).slice(0, 16)}`, '1'); set('localStorage', s); set('location', { origin: 'https://login.example', href: 'https://login.example/wallet.html' });
+  s.setItem('arena.wallet.invite', inviteForGuardians(fed, [{ url: 'wss://g.example/', peer: 0 }])); s.setItem(`arena.frame.opened.${hex(seed).slice(0, 16)}`, '1'); known(s); pageStorage.enterWith(s); set('location', { origin: 'https://login.example', hostname: 'localhost', href: 'https://login.example/wallet.html' });
   set('document', { cookie: '', referrer: '', addEventListener: (n, f, late) => { if (late === true) taps.push(f); }, getElementById: () => null, body: { appendChild() {} }, createElement: () => { const e = { style: {}, appendChild() {} }; made.push(e); return e; } });
   const win = { opener: null, addEventListener: (t, f) => { if (t === 'message') heard.push(f); } }; win.top = win; win.parent = win; set('window', win); globalThis.setInterval = (f, ms) => { every.push([ms, f]); return 0; };
   let sat = 500, go = null, reads = 0; const page = await import('../src/wallet-page.js');
@@ -137,7 +146,7 @@ test('#6019 a read-back that began and failed: asked for again in the same page 
 });
 test('#6019 the player\'s own wallet page: a withdrawal is under way and he taps "Read everything": nothing is emptied, he is told why, and tapped again after it is through it is read', async () => {
   const W = world({ here: { aa02: 500 }, state: RECOVERED, pays: true }), s = W.s, set = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true }), made = [], every = [], taps = [], heard = [], { inviteForGuardians } = await import('../../arena-node/src/invite.js'), real = globalThis.setInterval;
-  s.setItem('arena.wallet.invite', inviteForGuardians(fed, [{ url: 'wss://g.example/', peer: 0 }])); s.setItem(`arena.frame.opened.${hex(seed).slice(0, 16)}`, '1'); set('localStorage', s); set('location', { origin: 'https://login.example', href: 'https://login.example/wallet.html' });
+  s.setItem('arena.wallet.invite', inviteForGuardians(fed, [{ url: 'wss://g.example/', peer: 0 }])); s.setItem(`arena.frame.opened.${hex(seed).slice(0, 16)}`, '1'); known(s); pageStorage.enterWith(s); set('location', { origin: 'https://login.example', hostname: 'localhost', href: 'https://login.example/wallet.html' });
   set('document', { cookie: '', referrer: '', addEventListener: (n, f, late) => { if (late === true) taps.push(f); }, getElementById: () => null, body: { appendChild() {} }, createElement: () => { const e = { style: {}, appendChild() {} }; made.push(e); return e; } });
   const win = { opener: null, addEventListener: (t, f) => { if (t === 'message') heard.push(f); } }; win.top = win; win.parent = win; set('window', win); globalThis.setInterval = (f, ms) => { every.push([ms, f]); return 0; };
   let ended = null; const page = await import('../src/wallet-page.js?own-6019');
@@ -153,7 +162,7 @@ test('#6019 the player\'s own wallet page: a withdrawal is under way and he taps
 });
 test('#6019 #6824 a healing read-back that began and failed, in a page that stays open: it is asked for again by the page itself, within a quarter of an hour, and read', async () => {
   const W = world({ here: { aa02: 500 }, state: FRESH }), s = W.s, set = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true }), made = [], every = [], taps = [], heard = [], { inviteForGuardians } = await import('../../arena-node/src/invite.js'), real = globalThis.setInterval;
-  s.setItem('arena.wallet.invite', inviteForGuardians(fed, [{ url: 'wss://g.example/', peer: 0 }])); s.setItem(`arena.frame.opened.${hex(seed).slice(0, 16)}`, '1'); set('localStorage', s); set('location', { origin: 'https://login.example', href: 'https://login.example/wallet.html' });
+  s.setItem('arena.wallet.invite', inviteForGuardians(fed, [{ url: 'wss://g.example/', peer: 0 }])); s.setItem(`arena.frame.opened.${hex(seed).slice(0, 16)}`, '1'); known(s); pageStorage.enterWith(s); set('location', { origin: 'https://login.example', hostname: 'localhost', href: 'https://login.example/wallet.html' });
   set('document', { cookie: '', referrer: '', addEventListener: (n, f, late) => { if (late === true) taps.push(f); }, getElementById: () => null, body: { appendChild() {} }, createElement: () => { const e = { style: {}, appendChild() {} }; made.push(e); return e; } });
   const win = { opener: null, addEventListener: (t, f) => { if (t === 'message') heard.push(f); } }; win.top = win; win.parent = win; set('window', win); globalThis.setInterval = (f, ms) => { every.push([ms, f]); return 0; };
   let ended = null; const page = await import('../src/wallet-page.js?heal-6019');
@@ -170,7 +179,7 @@ test('#6019 #6824 a healing read-back that began and failed, in a page that stay
 });
 test('#6019 the wallet page: sats that are in the wallet some seconds after it was opened are shown without a tap (a wallet read back on a new device said 0 sat)', async () => {
   const W = world({ here: {}, state: RECOVERED }), s = W.s, set = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true }), made = [], every = [], taps = [], heard = [], { inviteForGuardians } = await import('../../arena-node/src/invite.js'), real = globalThis.setInterval;
-  s.setItem('arena.wallet.invite', inviteForGuardians(fed, [{ url: 'wss://g.example/', peer: 0 }])); s.setItem(`arena.frame.opened.${hex(seed).slice(0, 16)}`, '1'); set('localStorage', s); set('location', { origin: 'https://login.example', href: 'https://login.example/wallet.html' });
+  s.setItem('arena.wallet.invite', inviteForGuardians(fed, [{ url: 'wss://g.example/', peer: 0 }])); s.setItem(`arena.frame.opened.${hex(seed).slice(0, 16)}`, '1'); known(s); pageStorage.enterWith(s); set('location', { origin: 'https://login.example', hostname: 'localhost', href: 'https://login.example/wallet.html' });
   set('document', { cookie: '', referrer: '', addEventListener: (n, f, late) => { if (late === true) taps.push(f); }, getElementById: () => null, body: { appendChild() {} }, createElement: () => { const e = { style: {}, appendChild() {} }; made.push(e); return e; } });
   const win = { opener: null, addEventListener: (t, f) => { if (t === 'message') heard.push(f); } }; win.top = win; win.parent = win; set('window', win); globalThis.setInterval = (f, ms) => { every.push([ms, f]); return 0; };
   let ended = null; const page = await import('../src/wallet-page.js?shows-6019');

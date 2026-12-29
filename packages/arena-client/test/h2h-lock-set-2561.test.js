@@ -90,3 +90,18 @@ test('#2861 busy seats: a certificate 15 s after the close still opens the revea
   assert.equal(f.reveals.length, 3, 'revealed once the late certificate came');
   assert.ok(got.certified && !got.void);
 });
+
+test('#6537: an answer whose fields are not what a seat sends is left out, and the reveal goes on the seats\' certificate', async () => {
+  const odd = { toString: null, valueOf: null };
+  const cert = certOf([MINE, THEIRS]);
+  for (const answer of [{ required: true, certificate: odd }, { required: true, certificate: null, entries: [odd], certifiedAtMs: odd }, { required: true, certificate: 'abc' }]) {
+    // s0 answers at once, the others certify from their second ask on
+    const f = seats((node, i) => (node === 'http://s0' ? answer : { required: true, certificate: i ? cert : null }));
+    const got = await go(f);
+    assert.deepEqual(got.certified && got.certified.entries, [toHex(MINE), toHex(THEIRS)].sort(), JSON.stringify(Object.keys(answer)));
+    assert.equal(f.reveals.length, 3);
+    // and without a committee to check against, the same answer beside seats that name no set rejects nothing
+    const open = seats((node) => (node === 'http://s0' ? answer : { required: false }));
+    assert.equal((await go(open, { committee: null })).certified, null);
+  }
+});

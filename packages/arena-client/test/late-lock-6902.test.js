@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { Client } from '../src/client.js';
-import { handoffStartByMs } from '../src/handoff.js';
+import { handoffStartByMs, hostedEntryTooLate, notTakenWords } from '../src/handoff.js';
 import { decodeEntryContract, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
@@ -20,11 +20,11 @@ const b32 = (n) => new Uint8Array(32).fill(n), RID = toHex(b32(0x31)), CORE = b3
 const FIELDS = { paymentImage: { kind: 'point', bytes: new Uint8Array(33).fill(2) }, amountMsat: 100000n, claimPk: new Uint8Array(33).fill(3), refundPk: new Uint8Array(33).fill(2), expiration: 900144 };
 
 /** One paid entry; the round starts in `startIn` s, seat i takes the lock from `from[i]` s on. All answers in seconds from the tap. */
-async function enter({ stay = null, hang = [], startIn = 90, from = [0, 0, 0, 0, 70, 70, 70], accepted = null, joinTick = 0 } = {}) {
+async function enter({ stay = null, hang = [], startIn = 90, from = [0, 0, 0, 0, 70, 70, 70], accepted = null, joinTick = 0, openS = 0, known = null, saved = null } = {}) {
   const t0 = Date.now(), at = () => (Date.now() - t0) / 1000, w = { took: {}, played: null, failed: null, why: null };
   const srv = createServer((req, res) => { const m = /^\/n(\d+)\/(entry|lock-claim|lock|fee-lock)/.exec(req.url), chunks = []; req.on('data', (c) => chunks.push(c)); req.on('end', () => {
     const i = m && Number(m[1]); if (!m) { res.writeHead(404); return res.end('no'); }
-    if (m[2] === 'entry') { res.writeHead(201); return res.end(Buffer.from(entryId(decodeEntryContract(new Uint8Array(Buffer.concat(chunks)))))); }
+    if (m[2] === 'entry') { w.posts = (w.posts || 0) + 1; res.writeHead(201); return res.end(Buffer.from(entryId(decodeEntryContract(new Uint8Array(Buffer.concat(chunks)))))); }
     if (/lock$/.test(m[2]) && hang.includes(i)) return;
     if (m[2] === 'lock') { if (at() < from[i]) { res.writeHead(503); return res.end('this seat cannot reach the federation'); } if (w.took[i] === undefined) w.took[i] = at(); }
     res.writeHead(201); return res.end('taken'); }); });
@@ -34,11 +34,11 @@ async function enter({ stay = null, hang = [], startIn = 90, from = [0, 0, 0, 0,
     feePreimage: new Uint8Array(32), stakeLockOutpoint: { txid: b32(1), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32) };
   const lock = { fields: FIELDS, needed: 5, ...(accepted ? { accepted } : {}) }; if (accepted) accepted.catch(() => {});
   let client = null; const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']), pub = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
-  const C = { toHex, fromHex, entryId, encodeEntryContract, handoffStartByMs, dayGameOf: () => null, dayBoardStale: () => false, dayClockRefusal: () => false,
-    Client: { at: async (d, o) => { client = new Client({ base: base(0), core: {}, sign: o.sign, verify: () => true }); client.peers = nodes.slice(1); client.stakeLock = lock; client.openRound = async () => {}; return client; } } };
+  const store = {}, C = { savedLock: (st, who) => (st === store && toHex(who.roundId) === toHex(entry.roundId) && toHex(who.playerPubkey) === toHex(entry.playerPubkey) ? saved : null), toHex, fromHex, entryId, encodeEntryContract, handoffStartByMs, hostedEntryTooLate, dayGameOf: () => null, dayBoardStale: () => false, dayClockRefusal: () => false,
+    Client: { at: async (d, o) => { client = new Client({ base: base(0), core: {}, sign: o.sign, verify: () => true }); client.peers = nodes.slice(1); client.stakeLock = lock; client.openRound = () => new Promise((r) => setTimeout(r, openS * 1000)); return client; } } };
   const committee = nodes.map((endpoint, i) => ({ node: toHex(b32(i + 1)), endpoint })), join = { round: RID, state: 'joining' }, waits = [];
   const window = { ARENA_ROUND: round, ARENA_CHAIN: { headers: [1], bonds: [1] }, ARENA_ENTRY: entry, ARENA_NODES: nodes, ARENA_JOIN: join, ARENA_GAMES_FULL: [{ id: toHex(round.gameId), name: 'nextblock', manifest: { clients: ['cc'.repeat(32)] } }],
-    ARENA_HOSTED_COMMITTEE: async () => committee, ARENA_ENTRY_SEATS: (r, cs) => cs.map((c) => c.map((node) => ({ node, at: [committee.find((x) => x.node === node).endpoint] }))), ARENA_HOSTED_SESSION_KEY: async () => ({ priv: pair.privateKey, pub, pkcs8Hex: '30'.repeat(48) }), ARENA_HOSTER_KEEP: (x) => { w.kept = x; },
+    ARENA_HOSTED_COMMITTEE: async () => committee, ARENA_ENTRY_SEATS: (r, cs) => cs.map((c) => c.map((node) => ({ node, at: [committee.find((x) => x.node === node).endpoint] }))), ARENA_HOSTED_SESSION_KEY: async () => ({ priv: pair.privateKey, pub, pkcs8Hex: '30'.repeat(48) }), ARENA_HOSTER_KEEP: (x) => { w.kept = x; }, ...(known ? { ARENA_LOCK_STATE: () => w.state || known, ARENA_LOCK_ENTRY: (r, state, o) => { w.state = state; (w.told ||= []).push([state, !!(o && o.closeMs)]); }, ARENA_BROWSER_STORE: () => store } : {}),
     ...(stay ? { ARENA_HOSTED_STAY: async (o, startMs) => { w.stayed = { at: at(), startIn: (startMs - t0) / 1000, committee: o.committee.length, threshold: o.threshold, entry: o.entryIdHex, startBy: (o.startByMs - t0) / 1000, locking: o.locking }; return stay(); } } : {}),
     ARENA_HANDOFF: async (o) => { w.entry = o.entryIdHex; w.played = at(); w.startBy = (o.startByMs - t0) / 1000; w.wait = join.lockWait; return { ok: true }; } };
   new Function('window', 'ARENACLIENT', 'location', 'console', 'prepRound', GO)(window, C, { hostname: 'x' }, { log() {}, warn() {}, error() {} }, () => ({ signer: Promise.resolve({ signerNodes: committee.map((c) => c.node) }) }));
@@ -59,6 +59,17 @@ test('#6902 the measured case: the fifth seat takes the lock at 70 s, before the
 test('#6902 whatever the seats do, an entry whose stake can still count has its game open before the run begins', async () => {
   for (const [name, o] of [['two seats back at 95 s, near the deadline', { from: [0, 0, 0, 0, 95, 95, 95] }], ['no seat takes it before the deadline', { from: [0, 0, 0, 999, 999, 999, 999] }], ['starts in 40 s', { startIn: 40 }], ['a run that has started, its join 30 s on', { startIn: -20, joinTick: 3000 }]]) {
     const r = await enter(o); facts(name, r); assert.equal(r.failed, null, `${name}: ${r.why}`); assert.ok(r.played !== null && r.played <= r.startBy - 15 - 8, `${name}: ${r.played} of ${r.startBy}`); }
+});
+test('#7630 a home seat silent until the run could no longer start: no entry goes out, the lock stays free, and the player reads why', async () => {
+  const late = { from: [0, 0, 0, 0, 0, 0, 0], startIn: -5, joinTick: 2100, known: 'no' };   // planned 30 s ahead, its door 45 s from the tap
+  const r = await enter({ ...late, openS: 18 });
+  assert.equal(r.posts, undefined, 'no seat was sent the entry'); assert.equal(r.played, null); assert.equal(r.state, 'no'); assert.equal(r.kept, undefined, 'nothing waits on it after a reload');
+  assert.match(notTakenWords(r.why, { closeMs: Date.now(), locked: true, entry: r.state }), /^The round closed before its nodes had your entry/);
+  const ok = await enter({ ...late, openS: 2 }); assert.equal(ok.failed, null, ok.why); assert.equal(ok.state, 'in'); assert.ok(ok.played !== null, 'a home seat that answers: as before');
+  const two = await enter({ ...late, openS: 18, saved: { entry: 'ab'.repeat(32), committedTo: null } });   // another tab of this browser named its entry in the same lock
+  assert.equal(two.posts, undefined); assert.equal(two.state, 'maybe'); assert.match(two.why, /another tab of this browser has entered this round/); assert.deepEqual(two.told, [['maybe', false]], 'the shared record is not marked refused');
+  const mine = await enter({ ...late, openS: 18, saved: { entry: null, committedTo: null } }); assert.deepEqual(mine.told, [['no', true]]);
+  const out = await enter({ ...late, openS: 18, known: 'maybe' }); assert.equal(out.failed, null, out.why); assert.ok(out.posts >= 1, 'an entry that may be out is sent again');
 });
 test('#6902 seats that take the lock at once: the game opens at once, with no words', async () => {
   const r = await enter({ from: [0, 0, 0, 0, 0, 999, 999] }); assert.equal(r.failed, null); assert.ok(r.played < 5, `${r.played}`); assert.deepEqual(r.waits, []);

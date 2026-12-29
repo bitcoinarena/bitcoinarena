@@ -387,6 +387,13 @@ for (const free of [false, true]) {
     st = { ...NOT_YET(), ready: true }; await s.run(3000); assert.deepEqual(s.w.joined, []); assert.match(s.text() + s.mine.textContent, /Nothing was paid/);
   });
 }
+test('#7782 a stake for the picked round is kept already: "Nothing was paid" is not said, neither on the tile nor before a stake', async () => {
+  const kept = { ['arena.lock.saved.' + B + '.0']: '{}' }, box = { vault: () => ({ length: 1, key: () => Object.keys(kept)[0], getItem: (k) => kept[k] }) }; box.window = box;
+  vm.runInNewContext(cut('    window.ARENA_ROUND_TRIED = (round) => {', '    window.ARENA_ROUND_BEGUN = (round) => {'), box);
+  assert.equal(box.ARENA_PAID_WORDS(A), 'Nothing was paid'); assert.match(box.ARENA_PAID_WORDS(B), /^Nothing new was paid\. .*comes back to your wallet by itself$/);
+  const s = await picked([nb(B, -12000), nb(A, 80000)], B, { win: { ARENA_PAID_WORDS: box.ARENA_PAID_WORDS } }); await s.run(3000);
+  const said = s.text() + s.mine.textContent; assert.match(said, /closes too soon to start in it\. Nothing new was paid\./); assert.doesNotMatch(said, /Nothing was paid/); assert.deepEqual(s.w.joined, []);
+});
 test('#7779 the picked round is out of the list for one paint: it is waited for, then joined', async () => {
   let st = NOT_YET(); const rounds = [nb(A, 80000), nb(B, 140000)], s = await picked(rounds, B, { round: () => st }); await s.run(1000);
   const b = rounds.pop(); st = { ...NOT_YET(), ready: true }; await s.run(2000); assert.deepEqual(s.w.joined, []); assert.doesNotMatch(s.text() + s.mine.textContent, /Nothing was paid/);
@@ -457,8 +464,8 @@ test('#7779 the page and the lock call the same try fresh', async () => {
 });
 test('#7779 a round chosen from the list before its seating is waited for, its seats are asked, and it opens; one held back for another reason is refused', async () => {
   const go = async ({ back, opensAt = Infinity, entryCloses = 150000 }) => {
-    let now = T, handler = null; const w = { asked: [], opened: [], joined: [] }, set = new Set(), row = { ...heldBack(B, entryCloses).row, ...(back.row || {}) };
-    const window = { ARENA_LOBBY_ROWS: [], ARENA_LOBBY_UNOFFERED: [{ id: B, why: back.why, row }], ARENA_LOBBY_ACT: { join: (id) => w.joined.push(id) }, ARENA_HOSTED_ROUND: (id, o) => { w.opened.push(o ? o.no : id); return true; }, ARENA_SEATED_NOW: set };
+    let now = T, handler = null; const w = { asked: [], opened: [], joined: [], early: [] }, set = new Set(), row = { ...heldBack(B, entryCloses).row, ...(back.row || {}) };
+    const window = { ARENA_LOBBY_ROWS: [], ARENA_LOBBY_UNOFFERED: [{ id: B, why: back.why, row }], ARENA_LOBBY_ACT: { join: (id) => w.joined.push(id) }, ARENA_HOSTED_ROUND: (id, o) => { w.opened.push(o ? o.no : id); return true; }, ARENA_SEATED_NOW: set, ARENA_HOSTED_EARLY: (r) => { assert.equal(r, row); w.early.push(now - T); } };
     const el = { parentNode: null, closest: (q) => (q === '.row' ? el : null) }, body = { children: [el], addEventListener: (n, f) => { handler = f; } }; el.parentNode = body;
     const box = { window, body, console: { log() {}, warn(m) { throw new Error(m); } }, close() {}, Date: { now: () => now }, drawn: [{ row: { round: B, endMs: T + 200000 } }], picked: { g: { name: 'nextblock' } },
       setTimeout: (f, ms) => setImmediate(() => { now += ms; if (set.has(B)) { window.ARENA_LOBBY_ROWS = [{ id: B, joinable: true }]; window.ARENA_LOBBY_UNOFFERED = []; } f(); }),
@@ -469,9 +476,40 @@ test('#7779 a round chosen from the list before its seating is waited for, its s
   };
   const ok = await go({ back: { why: 'not seated' }, opensAt: 41000 });
   assert.deepEqual(ok.opened, [B], 'opened, no word of refusal'); assert.ok(ok.at >= 41000 && ok.at < 46000, String(ok.at)); assert.ok(ok.asked[0] >= 37000, 'nobody is asked before its seating'); assert.ok(ok.asked.every((x, i) => !i || x - ok.asked[i - 1] >= 2000));
+  assert.equal(ok.early[0], 0, 'its files are asked for at the click, not when its seats are ready (kanban #7797)');
   assert.deepEqual((await go({ back: { why: 'not drawn' }, opensAt: 41000 })).opened, [B]);
-  const no = await go({ back: { why: 'not played' } }); assert.match(no.opened[0], /not open to your wallet: not played/); assert.equal(no.at, 0);
+  const no = await go({ back: { why: 'not played' } }); assert.deepEqual(no.early, [], 'nothing is loaded for a round he cannot have'); assert.match(no.opened[0], /not open to your wallet: not played/); assert.equal(no.at, 0);
   const never = await go({ back: { why: 'not seated' } }); assert.equal(never.join.state, 'refused'); assert.match(never.opened[0], /did not open this round in time. Nothing was paid/); assert.ok(never.at >= never.closes && never.at <= never.closes + 1000, 'said once its entry is closed');
+});
+test('#7797 the files of a picked round are loaded from its drawn seats while it is waited for; its own load takes them over, nothing is asked for twice, and nothing is joined before', async () => {
+  const row = (w) => ({ id: B, joinable: true, free: false, stakeMsat: '100000', entryCloseMs: w.now + 90000, startTimeMs: w.now + 95000, contract: { gameId: Buffer.from(G, 'hex') } });
+  let there = [], hosters = 0; const how = [], s = lobby({ listed: () => there, client: { lobbyStakeSats: () => 100 }, win: { ARENA_HOSTED_COMMITTEE: async (id, c, n, o) => { how.push(!!(o && o.ahead)); return []; }, ARENA_HOSTERS_OF: async () => { hosters += 1; return [{ origin: SEAT }]; } } });
+  const early = s.window.ARENA_HOSTED_EARLY(row(s.w)); assert.equal(early.ready, false); await flush();
+  assert.equal(s.window.ARENA_HOSTED_EARLY(row(s.w)), early, 'asked every second, loaded once');
+  for (let i = 0; i < 12 && !early.ready; i++) { await s.server.send(4 * MB); await s.run(400); }
+  assert.equal(early.ready, true); assert.deepEqual(s.w.joined, []); assert.deepEqual(how, [true], 'drawn, not certified');
+  const asked = s.server.asked ? s.server.asked.length : null;
+  there = [row(s.w)]; s.window.ARENA_LOBBY_ROWS = there; assert.equal(s.window.ARENA_HOSTED_ROUND(B), true); await s.run(1000);
+  assert.deepEqual(s.w.joined, [B]); assert.deepEqual(how, [true, false], 'the join asks for the certified seats itself'); assert.equal(hosters, 2);
+  assert.equal(s.server.asked ? s.server.asked.length : null, asked, 'no file came twice');
+  assert.equal(lobby({ version: 14 }).window.ARENA_HOSTED_EARLY(row(s.w)), null, 'a version that is joined as before');
+});
+test('#7797 while a picked round is waited for its loading screen shows the files as they come, and the tile never says that he should tap again', async () => {
+  const row = (w) => ({ id: B, free: false, entryCloseMs: w.now + 400000, contract: { gameId: Buffer.from(G, 'hex') } });
+  const s = lobby({ listed: () => [], client: { lobbyStakeSats: () => 100 }, win: { ARENA_HOSTED_WANT: { round: B } } });
+  const box = () => s.mine.all().find((x) => x.classes.has('arena-tile-steps')), words = () => box().firstChild.textContent;
+  await s.run(2000); assert.equal(words(), 'Your round is not open yet - you join it as soon as it opens.'); assert.ok(!box().classes.has('bad')); assert.match(s.text(), /not open yet/);
+  s.window.ARENA_HOSTED_EARLY(row(s.w)); await flush(); await s.server.send(4 * MB); await s.run(2000);
+  assert.match(s.text(), /4\.0 (of [\d.]+ )?MB/); const at = Number(s.one('arena-load-bar').getAttribute('aria-valuenow')); assert.ok(at > 4 && at < 80, String(at));
+  for (let i = 0; i < 12; i++) { await s.server.send(4 * MB); await s.run(1000); }
+  assert.ok(Number(s.one('arena-load-bar').getAttribute('aria-valuenow')) >= 80); assert.match(s.text(), /not open yet/); assert.deepEqual(s.w.joined, []);
+  s.back(); await s.run(1000); assert.equal(s.layer(), null, 'the way back gives it up'); assert.deepEqual(s.w.joined, []);
+});
+test('#7797 a draw that fails is asked for again after 15 s, not every second', async () => {
+  const row = (w) => ({ id: B, free: false, entryCloseMs: w.now + 400000, contract: { gameId: Buffer.from(G, 'hex') } }); let asked = 0;
+  const s = lobby({ client: { lobbyStakeSats: () => 100 }, win: { ARENA_HOSTED_COMMITTEE: async (id, c, n, o) => { if (o && o.ahead) asked += 1; throw new Error('no committee yet'); }, ARENA_HOSTERS_OF: async () => [{ origin: SEAT }] } });
+  for (let i = 0; i < 14; i++) { s.window.ARENA_HOSTED_EARLY(row(s.w)); await flush(); await s.run(1000); } assert.equal(asked, 1);
+  for (let i = 0; i < 3; i++) { s.window.ARENA_HOSTED_EARLY(row(s.w)); await flush(); await s.run(1000); } assert.equal(asked, 2);
 });
 test('#7779 a kept try of a round is seen, whatever became of it, and only of that round', () => {
   const at = (kept) => { const window = {}, keys = Object.keys(kept), S = { length: keys.length, key: (i) => keys[i], getItem: (k) => kept[k] };

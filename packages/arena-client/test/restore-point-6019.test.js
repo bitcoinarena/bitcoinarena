@@ -10,6 +10,8 @@ import * as LOCK from '../src/page-lock.js';
 import { restorePoints, pointEvent, pointOfEvent, pointKeys } from '../src/wallet-point.js';
 import { checkpointRow, pointBytes, pointOf, pointText, pointOfText, POINT_NOTES_MAX, POINT_STEP } from '../src/restore-point.js';
 import { pageCurve } from '../src/page-curve.js';
+import { readBorn, BORN_MARGIN } from '../src/wallet-born.js';
+import { inviteForGuardians } from '../../arena-node/src/invite.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
 const { markSeedRecover, useRestorePoints, askFullRead, readAgainDue, walletSecretFor } = LOCK;
@@ -158,6 +160,15 @@ test('#6019 the page closed after the last slice, before the read\'s end was wri
     assert.equal(await (await page(P)).readAgainDue(s, seed, seedOf(FED), { bad }), due, `generation ${g}`);
   }
 });
+test('#7016 #7595 a lobby that holds the phrase itself: its full read leaves the point, the next place starts there and holds what a full read finds; it never starts at a point itself', async () => {
+  const R = relay(), seed = seedOf(37), r = rng(37), held = [], items = history(r, { length: 90, held }), log = []; useRestorePoints({ ...R.points(), learnOnly: true }); await open(clientOf(items, { slice: 10, log }), tab(), seed); await settle(); assert.equal(log[0], 0); assert.equal(R.kept.size, 1);
+  items.push(...history(r, { length: 40, held, tag: 'later' })); log.length = 0; const again = await open(clientOf(items, { slice: 10, log }), tab(), seed); await settle(); assert.equal(log[0], 0, 'the lobby reads all of it'); assert.equal(await again.balanceMsat(), String(truth(items).length));
+  log.length = 0; useRestorePoints(R.points()); const frame = await open(clientOf(items, { slice: 10, log }), tab(), seed); assert.ok(log[0] >= 80, `from item ${log[0]}`); assert.equal(await frame.balanceMsat(), String(truth(items).length)); useRestorePoints(null);
+});
+test('#7016 the lobby\'s page sets it with the phrase\'s wallet only, never with a pocket', async () => {
+  const { readFileSync } = await import('node:fs'), page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'), line = page.split('\n').find((l) => l.includes('ARENACLIENT.useRestorePoints({'));
+  for (const [pocket, set] of [[null, 1], [{}, 0]]) { const got = []; new Function('window', 'ARENACLIENT', line)({ ARENA_POCKET: pocket, ARENA_CURVE: 7 }, { restorePoints: (o) => ({ load: () => o.curve(), save: () => 1 }), useRestorePoints: (b) => got.push(b) }); assert.equal(got.length, set); if (set) assert.deepEqual([got[0].learnOnly, got[0].load()], [true, 7]); }
+});
 test('#6019 no way out, no points: a page that sets no relay learns none and uses none; the name of a record is the wallet\'s own; a forgotten phrase leaves none', async () => {
   const R = relay(), seed = seedOf(35), items = history(rng(35), { length: 60 }), s = tab(); useRestorePoints(null); await open(clientOf(items, { slice: 10 }), s, seed); assert.equal(rowIn(s, 'point'), null); useRestorePoints(R.points()); const t = tab(); t.setItem(`arena.ledger.${toHex(seedOf(FED))}`, '[]'); await open(clientOf(items, { slice: 10 }), t, seed); await settle();
   useRestorePoints(null); const log = []; await open(clientOf(items, { slice: 10, log }), carry(t, tab()), seed); assert.equal(log[0], 0);
@@ -181,3 +192,31 @@ test('#6019 the button on the wallet\'s own page asks for the full read first, t
   const b = made.find((e) => /Read everything/.test(String(e.textContent))); assert.ok(b, 'the button'); await b.onclick(); assert.deepEqual(seen, ['1']); assert.ok(made.some((e) => /full balance/.test(String(e.textContent)))); assert.equal(b.disabled, false);
 });
 const rowOfInvite = (s) => s.getItem('arena.wallet.invite');
+
+test('#6019 a wallet made just now leaves its first point: the next place reads from there and finds all that came since; never over a point that is there', async () => {
+  for (let i = 0; i < 40; i++) {
+    const R = relay(), r = rng(900 + i), before = history(r, { own: 0 }), a = tab(), b = tab(), n = before.length - 3; useRestorePoints(R.points());
+    assert.equal(await LOCK.keepFirstPoint(a, seedOf(1), seedOf(FED), n), true); assert.deepEqual({ ...pointIn(a) }, { n, open: [], g: 0, rules: 1 });
+    const items = [...before, ...history(r, { tag: 'since' })], log = [], second = await open(clientOf(items, { log }), b, seedOf(1)); assert.deepEqual(second.found, truth(items)); assert.equal(log[0], n, 'not from the first item');
+    await settle(); const p = pointIn(b); assert.ok(p.n >= n); assert.equal(await LOCK.keepFirstPoint(tab(), seedOf(1), seedOf(FED), items.length), false, 'the relay has one'); assert.equal(await LOCK.keepFirstPoint(b, seedOf(1), seedOf(FED), items.length), false); assert.deepEqual(pointIn(b), p);
+  }
+  useRestorePoints(relay().points()); for (const n of [0, -1, 1.5, NaN, null, undefined]) { const t = tab(); assert.equal(await LOCK.keepFirstPoint(t, seedOf(1), seedOf(FED), n), false); assert.equal(t.length, 0); }
+  useRestorePoints(null); assert.equal(await LOCK.keepFirstPoint(tab(), seedOf(1), seedOf(FED), 5), false);
+});
+test('#6019 the relay is silent when the wallet is made: the point is kept here and told later', async () => {
+  const R = relay(), a = tab(); R.silent = true; useRestorePoints(R.points()); assert.equal(await LOCK.keepFirstPoint(a, seedOf(1), seedOf(FED), 50), true); assert.equal(R.kept.size, 0);
+  R.silent = false; assert.equal(await readAgainDue(a, seedOf(1), seedOf(FED)), false, 'and it is no reason to read again'); assert.equal((await R.points().load(who(seedOf(1)))).point.n, 50);
+});
+// seven guardians, each with its answers: { count } an honest one, null silent, { count, modules } other modules
+const guardians = (list) => class { constructor(url) { this.at = Number(/g(\d)/.exec(url)[1]); setTimeout(() => (list[this.at] ? this.onopen && this.onopen() : 0), 0); } close() {}
+  send(t) { const g = list[this.at], m = JSON.parse(t), [, mod, what] = /^module_(\d)_(.*)$/.exec(m.method), mint = (g.modules || [1]).includes(Number(mod)); const result = what === 'recovery_count' ? (mint ? g.count : mod === '3' ? 8 : undefined) : mint ? 'ab'.repeat(32) : undefined;
+    setTimeout(() => this.onmessage && this.onmessage({ data: JSON.stringify({ id: m.id, ...(result === undefined ? { error: 'no' } : { result }) }) }), 0); } };
+test('#6019 where a new wallet\'s read may start: the smallest answer less a slice, of enough guardians, or nothing at all', async () => {
+  const invite = inviteForGuardians(seedOf(FED), Array.from({ length: 7 }, (_, i) => ({ peer: i, url: `wss://g${i}.example` }))), ask = (list, o = {}) => readBorn({ invite, nominal: 7, threshold: 5, ...o }, { WebSocketCtor: guardians(list), waitMs: 120, graceMs: 40 }), N = 1_600_000, all = Array.from({ length: 7 }, (_, i) => ({ count: N + i }));
+  assert.equal(await ask(all), N - BORN_MARGIN);
+  assert.equal(await ask([null, null, null, null, ...all.slice(4)]), N + 4 - BORN_MARGIN, 'three are enough');
+  assert.equal(await ask([null, null, null, null, null, ...all.slice(5)]), null, 'two could lie together');
+  assert.equal(await ask([{ count: 9e9 }, { count: 9e9 }, ...all.slice(2)]), N + 2 - BORN_MARGIN, 'two that name too much change nothing');
+  assert.equal(await ask([...all.slice(0, 6), { count: N, modules: [2] }]), null, 'not agreed which module it is'); assert.equal(await ask([...all.slice(0, 6), { count: N, modules: [1, 2] }]), N - BORN_MARGIN, 'one with two such modules says nothing');
+  assert.equal(await ask(all.map(() => ({ count: BORN_MARGIN }))), null); for (const o of [{ nominal: NaN }, { threshold: 8 }, { nominal: 3, threshold: 2 }, { invite: 'junk' }]) assert.equal(await ask(all, o), null);
+});

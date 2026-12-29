@@ -176,5 +176,11 @@ export function gameScripts({ here, fetcher = (...a) => globalThis.fetch(...a), 
       return got.every((x) => x.status === 'fulfilled');
     } catch (e) { say('no scripts beside the tap: ' + (e && e.message ? e.message : e)); return false; }
   };
-  return { tap, picked, ahead, aside, free: lineFree };
+  /** Whether nothing is left to load ahead of these rounds' games: every script of each is kept, or this browser or line takes none (kanban #7690). */
+  const stands = async (wants) => {
+    if (!shares() || now() < slowUntil || lineSpared(line())) return true;
+    for (const w of wants) { if (ownLoader(w.name) || badUntil.get(w.origin) > now()) continue; let list; try { list = await listOf(w.gameId); } catch { continue; } const b = book(); if (list.some((p) => !b.kept[w.origin + p])) return false; }
+    return true;
+  };
+  return { tap, picked, ahead, aside, free: lineFree, stands };
 }

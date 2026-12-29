@@ -34,7 +34,7 @@ test('#6259 words and a running bar from the moment the frame is there; gone whe
 test('#6259 the frame\'s load, its first word and leaving it take the bar away; under the frame, above the lobby', () => {
   assert.match(PAGE, /const done = \(\) => \{ uncover\(\); unbar\(\);/);
   assert.match(PAGE, /if \(event\.source === f\.contentWindow\) uncover\(\);/);
-  assert.match(PAGE, /another address: the game's \*\/ \} uncover\(\); loaded = true; watch\.loaded\(\); \}\);/);
+  assert.match(PAGE, /another address: the game's \*\/ \} uncover\(\); loaded = true; watch\.loaded\(\); setTimeout\(/);
   const z = (sel) => Number(new RegExp(`${sel} \\{[^}]*z-index: (\\d+)`).exec(PAGE)[1]);
   assert.ok(z('#arena-frame-cover') < z('#arena-play-frame'));
   assert.match(PAGE, /html\.arena-frame-cover #arena-play-frame, html\.arena-frame-cover #arena-play-wrap \{ background: transparent; \}/);

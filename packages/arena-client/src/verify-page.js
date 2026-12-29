@@ -29,14 +29,17 @@ import { gatherHints } from './bootstrap.js';
 import { phraseFromSeed, seedFromPhrase, newShortWallet } from './bip39.js';
 import { rememberLogin, recallLogin, forgetLogin, idbKv } from './remember-login.js';   // kanban #4887
 import { parseConnection } from './nwc.js';   // kanban #4887
+import { nostrPanel } from './verify-nostr.js';   // kanban #7855
 import { handoffCheck, handoffPlayUrl, handoffBackOf } from './handoff.js';
 import { confirmOfSearch, confirmRelayIn, confirmRelayOut, returnedOfSearch } from './confirm-relay.js';   // kanban #4501, #4506
 // kanban #4405 (ruling 12713 Q4 (a)): the census checked in the page, by the page's own round check (headers of two chain sources agreeing)
 import { clientCommittee, checkedCensusFor } from './committee.js';
-import { federationStatuses, pickFederation, depositFederation, federationIsKnown } from './federations.js';   // kanban #4531, #7351
+import { federationStatuses, pickFederation, depositFederation, federationIsKnown, inviteFederationId, createTrustedGuardianKeys, TRUSTED_KEYS_WAIT_MS } from './federations.js';   // kanban #4531, #7351
+import { takesDeposits } from '../../arena-protocol/src/known-federations.js';   // kanban #7202
 import { pageCurve } from './page-curve.js';
+import { pocketWord } from './wallet-point.js';
 import { provenKeyAt } from './seat-identity.js';   // kanban #4618
-import { installPocket, pocketFlag, withoutPocket, handoverWallet, pocketForNode } from './verify-pocket.js';   // kanban #4895, #5086, #5412
+import { installPocket, pocketFlag, withoutPocket, handoverWallet, pocketForNode, pocketNodeElsewhere, POCKET_SWITCH, POCKET_PAUSED, POCKET_RUNS_KEY, pocketForWallet, runsOf, walletSays, isChromium, keptFederation, LAST_FEDERATION_KEY } from './verify-pocket.js';   // kanban #4895, #5086, #5412
 import { pairedMessage } from './wallet-frame.js';
 import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { servedFileStands, SERVED_FILE_HEADER, SERVED_FILE_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
@@ -309,7 +312,7 @@ async function signedFile(url, { base, path, node, most, ms = 60000 }) {
 // file goes to several census seats other than the accused (all others up to EVIDENCE_FANOUT, so at least 3 where there are 3), again with
 // backoff until one confirms it holds the offence, and is kept in this origin's IndexedDB (survives reload and close) until its 30-day window
 // ends; every visit resumes what no seat confirmed yet. No payout target travels: reporting earns nothing (owner decision 2026-12-14).
-export const SERVED_FILE_NOTICE = 'This node sent a changed file. We stopped it and reported it. If the node is slashed, your stake in this round is paid back.';
+export const SERVED_FILE_NOTICE = 'This node sent a changed file. We stopped it and reported it. Please choose another node.';
 export const EVIDENCE_FANOUT = 16;
 export const EVIDENCE_BACKOFF_MS = [0, 1000, 2000, 4000, 8000, 16000, 32000, 60000];
 const EVIDENCE_ID = 'served-evidence';
@@ -841,9 +844,10 @@ function startLogin() {
   // THE WALLET FRAME (kanban #4895, verify-pocket.js; on testnet only for ?pocket=1 - #7592): the wallet sealed into the hand-over under a key in this origin's
   // cookie, so the frame inside the node's page opens it in the same tab; ?pair=1 is the pairing popup where the browser refuses storage access
   let ownWallet = null;   // kanban #6019: the remembered login, for this origin's own wallet page alone (below)
+  const pocketAsked = new URLSearchParams(location.search).get('pocket') === '1', pocketSaid = pocketWord({ curve: pageCurve });
   const pocket = installPocket(   // kanban #5090: imported, always a function; `pocket` is startLogin's own const
     { win: window, on: pocketFlag({ search: location.search, store, testnet: auto }),
-    pairing: () => (seed || ownWallet ? { seedHex: hex(seed || ownWallet.seed), nwc, nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), ...(ownWallet ? { federation: ownWallet.federation } : {}) } : null) });
+    pairing: () => (seed || ownWallet ? { seedHex: hex(seed || ownWallet.seed), nwc, nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), ...(ownWallet ? { federation: ownWallet.federation, before: ownWallet.before } : {}) } : null) });
   if (/[?&]pocket=/.test(location.search)) { try { history.replaceState(null, '', location.pathname + withoutPocket(location.search) + location.hash); } catch { /* the address keeps it for this visit */ } }   // kanban #6937
   // THE ROOT IS THE LOGIN PAGE (kanban #4531, the owner 2026-12-13: arena-verify.github.io/ showed a white "Open your login page"): with no
   // frame (the redirect to the node's guarded /site/, the default here) the app never runs from this page's directory, so only arena-client.js
@@ -997,7 +1001,9 @@ function startLogin() {
   };
   // LOG OUT (kanban #4887): the remembered login forgotten here; the node's own copy (its /site/ keeps the wallet and the connection) is
   // cleared by its registrar, which comes back here with ?logout=1 - only a node whose registrar knows the log out is sent there
+  let nostrIn = null;   // "Login with Nostr" (kanban #7855): ended by a log-out, a node change and any other login
   const logOut = async () => {
+    if (nostrIn) nostrIn.close();
     if (rememberKv) await forgetLogin(rememberKv);
     try { await forgetLogin(idbKv({ db: 'arena-wallet-frame' })); } catch { /* the wallet page kept none here (kanban #5414) */ }
     seed = null; nwc = null; ownWallet = null;
@@ -1017,22 +1023,26 @@ function startLogin() {
   // the federation is picked after the tap, so it is handed over then. Nothing of it goes to a node
   const showMyWallet = (r) => {
     const b = $('my-wallet'); if (!b) return;
-    b.className = r && pocket && pocket.on ? 'link' : 'hidden';
+    b.className = 'hidden';
     b.onclick = async () => {
       const w = window.open(new URL('wallet.html', location.href).href, '_blank');
       if (!w) { say('my-wallet-state', 'Your browser blocked the new tab.'); return; }
       say('my-wallet-state', 'Opening\u2026');
       const federation = await federationForHandover([...verifiedAt.values()]).catch(() => null);
-      if (!federation) { w.close(); say('my-wallet-state', 'No node named the wallet\'s federation yet. Try again in a moment.'); return; }
-      ownWallet = { seed: r.seed, federation }; say('my-wallet-state', '');
-      try { w.postMessage(pairedMessage({ seedHex: hex(r.seed), nwc: r.nwc || null, nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), federation }), location.origin); } catch { /* it asks by itself once it has loaded */ }
+      const at = keptFederation({ store, print: (await sha256(r.seed)).slice(0, 16), pick: federation, open: fedsRead, idOf: inviteFederationId, takes: takesDeposits });   // kanban #7202: where his sats are
+      const fed = at.federation || fedHeld;   // none named just now: the one this wallet had (kanban #7094)
+      if (!fed) { w.close(); say('my-wallet-state', 'No node named the wallet\'s federation yet. Try again in a moment.'); return; }
+      ownWallet = { seed: r.seed, federation: fed, before: at.before }; say('my-wallet-state', '');   // both: it opens in the old one and goes on once that is empty
+      try { w.postMessage(pairedMessage({ seedHex: hex(r.seed), nwc: r.nwc || null, nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), federation: ownWallet.federation, before: ownWallet.before }), location.origin); } catch { /* it asks by itself once it has loaded */ }
     };
+    // only for a wallet that runs on a pocket: another one's sats are moved by the copy at its node, which tells nobody (kanban #5414)
+    if (r && pocket && pocket.on) sha256(r.seed).then((h) => { if (pocketForWallet({ asked: pocketAsked, runs: runsOf(store.get(POCKET_RUNS_KEY + h.slice(0, 16))), relay: 'none' })) { b.className = 'link'; if (!pocketAsked) pocketSaid.tell(r.seed).catch(() => { /* at the next load */ }); } }).catch(() => { /* not shown */ });
   };
   rememberedP.then(showMyWallet, () => {});
   // "Change node" (kanban #4530), in the node bar on every step and below the sign-in: the page again, with the list - the frame and the
   // wallet this tab holds go with the old page
-  const changeNode = () => { const q = new URLSearchParams(location.search); q.set('choose', '1'); q.delete('returned'); q.delete('via'); location.assign(`${location.pathname}?${q.toString()}`); };
-  $('back-to-list').onclick = () => { if (auto) changeNode(); else listNodes(); };
+  const changeNode = () => { if (nostrIn) nostrIn.close(); const q = new URLSearchParams(location.search); q.set('choose', '1'); q.delete('returned'); q.delete('via'); location.assign(`${location.pathname}?${q.toString()}`); };
+  $('back-to-list').onclick = () => { if (nostrIn) nostrIn.close(); if (auto) changeNode(); else listNodes(); };
   $('bar-change').onclick = changeNode;
   // THE TESTNET PAGE PICKS BY ITSELF (kanban #4530, owner 2026-12-11 "Die testnet url soll automatisch unseren signierten releases trusten, soll
   // also automatisch auf die Node seite uebergehen"): on a testnet host, once the census is checked against the chain and is testnet4's, the
@@ -1410,7 +1420,7 @@ function startLogin() {
   const setMode = (m) => {
     if (m === 'choice') m = 'signin';
     $('signin-choice').className = m === 'signin' ? '' : 'hidden';
-    $('signin-main').className = '';
+    $('signin-main').className = ''; $('signin-fields').className = ''; $('nostr-box').className = 'hidden';
     $('signin').className = m === 'signin' ? 'primary' : 'hidden';
     $('create').className = m === 'create' ? 'primary' : 'hidden';
     $('restore').className = m === 'signin' ? '' : 'hidden';
@@ -1430,13 +1440,21 @@ function startLogin() {
   // to the node). A browser keeps a framed page's storage and service worker apart per top site, so the node's own origin is set up only by
   // a page opened as itself. ?redirect=0 keeps the framed lobby; a browser without service workers gets it too.
   const redirectMode = auto && new URLSearchParams(location.search).get('redirect') !== '0' && typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
+  let fedsRead = [];   // the federations of the last reading, on the reviewed list (kanban #7202)
+  // HELD TO THE GUARDIANS' OWN KEYS (kanban #7094): read without them, one seat's unsigned record saying HALTED took a federation out of the pick, and a wallet was handed over without one.
+  // The keys come from the guardians' own configs, which the federation id commits to; where they do not answer in time, a federation whose record STANDS as OPEN and that only another,
+  // unproven record speaks against is kept as `fedHeld`: named when there is nothing else to name (naming is no deposit - the lobby and the wallet frame judge that by themselves)
+  const fedKeys = createTrustedGuardianKeys(); let fedHeld = null;
   const readFederation = async (nodes) => {
     const ch = checkedCensus; if (!ch || !ch.entries || !nodes.length) return null;
     try {
-      const all = await Promise.race([federationStatuses({ nodes, census: ch.entries, verify: pageCurve.verify, censusHeight: ch.height }), new Promise((res) => setTimeout(() => res(null), FED_PICK_MS))]);
+      const all = await Promise.race([federationStatuses({ nodes, census: ch.entries, verify: pageCurve.verify, censusHeight: ch.height, guardianKeysOf: fedKeys.guardianKeysOf }), new Promise((res) => setTimeout(() => res(null), FED_PICK_MS + TRUSTED_KEYS_WAIT_MS))]);
       // THE FEDERATION OF THE MAIN WALLET (kanban #7351): on the reviewed list and at least drain_blocks old; a page on this device (a devnet's) takes the lowest load
       const statuses = all ? [...all.values()].filter((f) => f && f.invite) : [];
-      const pick = localOk ? pickFederation(statuses, { need: 'deposit' }) : depositFederation({ lobbyInvite: null, statuses, known: federationIsKnown });
+      if (all) fedsRead = statuses.filter((f) => localOk || federationIsKnown(f.federation));   // kanban #7202
+      const pickOf = (statuses) => (localOk ? pickFederation(statuses, { need: 'deposit' }) : depositFederation({ lobbyInvite: null, statuses, known: federationIsKnown }));
+      const pick = pickOf(statuses), held = pick && pick.invite ? null : pickOf(statuses.map((f) => (f.heldBy && !f.loadRefusesDeposit ? { ...f, allows: { ...f.allows, deposit: true } } : f)));
+      if (all) fedHeld = held && typeof held.invite === 'string' ? held.invite : null;
       if (pick && typeof pick.invite === 'string') T(`the wallet's federation for the handover: ${String(pick.federation || '').slice(0, 16)}`);
       return pick && typeof pick.invite === 'string' ? pick.invite : null;
     } catch { return null; }
@@ -1455,7 +1473,7 @@ function startLogin() {
   // THE WAY TO A NODE (kanban #6937): this page names itself to nobody (no-referrer), but on this one move the browser tells the node's page the origin it comes
   // from - this login page's public one, no path, no search - so that page takes a hand-over or a log out only from here
   const toNode = (url) => { const a = document.createElement('a'); a.href = url; a.referrerPolicy = 'strict-origin'; document.body.appendChild(a); a.click(); a.remove(); };
-  const goNodeSite = async () => {
+  const goNodeSite = async ({ skipped = false } = {}) => {
     const c = checked, n = picked, base = c.base;
     crumb('lobby'); stateOk(`Checking that ${nodeName(n.endpoint)} is safe…`); progress(15, `Checking that ${nodeName(n.endpoint)} is safe…`);
     // kanban #4894: each signed by the node picked, or refused
@@ -1479,7 +1497,12 @@ function startLogin() {
     // guardians; their signed records are read from the verified nodes and the OPEN one of lowest load is handed over (an invite only - the
     // app reads the records again and checks the invite names that federation). At most FED_PICK_MS a read; none found, none handed
     const fedP = step(federationForHandover([...verifiedAt.values()]));
-    let pocketOn = !!(pocket && pocket.on);
+    const print = (await sha256(seed)).slice(0, 16), who = seed;
+    // a wallet this browser does not know may run on a pocket elsewhere (kanban #5414): where it matters, the relay is asked before its seed goes anywhere; no answer, and he stays here
+    const runs = pocket && pocket.on ? await step(walletSays({ asked: pocketAsked, made: newWalletMs > 0, note: store.get(POCKET_RUNS_KEY + print), chromium: isChromium(), says: (ms) => pocketSaid.says(who, ms), tell: () => pocketSaid.tell(who) })) : { on: false };
+    if (runs.note) store.set(POCKET_RUNS_KEY + print, runs.note);
+    if (runs.stop) { stopped = true; progress(null); stateBad(runs.stop); return; }
+    const pocketOn = runs.on;
     const pocketP = pocketOn ? step(pocketForNode({ base, readJson: (u) => getJson(u, { ms: 8000 }), readBytes: (u) => get(u, { ms: 8000 }) })) : null;
     if (!(await guardP).every(Boolean)) {
       stopped = true; progress(null); stateBad(`${nodeName(n.endpoint)} did not pass the safety check, so we stopped. Please choose another node.`); return;
@@ -1489,16 +1512,30 @@ function startLogin() {
     // player key - the claim key - never reaches the hoster) - the wallet goes sealed, now with its federation, for the wallet frame of this origin.
     // The faucet welcome still comes (kanban #4895 part 4): the lobby receives it into the tab's pocket wallet and hands it at once to the main
     // wallet (ARENA_POCKET_SWEEP), so it lands at the login page's origin
-    // kanban #5412 (decision (a1)): the pocket only for a node that offers rounds of protocol 42+ - on a node of older rounds only, the seed goes
-    // as before the pocket (an older round takes no pocket ticket, and a tab without the seed could pay nothing there)
-    if (pocketOn) {
+    // kanban #5412 (decision (a1)): a pocket pays only rounds of protocol 42+. A node without them is skipped for one that has them; none has, and the player plays free games: the seed
+    // goes to no node (kanban #6586)
+    let free = pocketOn && POCKET_PAUSED.includes(POCKET_SWITCH.testnet4) ? 'paused' : null;
+    if (pocketOn && !free) {
       const pf = await pocketP;
-      pocketOn = pf.on;
-      T(`#5412 ${pf.on ? `the pocket: round ${pf.round.slice(0, 8)} runs protocol ${pf.protocol}` : `no pocket at this node (${pf.why}) - the wallet goes as before`}`);
+      T(`#5412 ${pf.on ? `the pocket: round ${pf.round.slice(0, 8)} runs protocol ${pf.protocol}` : `no pocket at this node: ${pf.why}`}`);
+      if (!pf.on) {
+        const other = skipped ? null : await pocketNodeElsewhere({ nodes: [...verifiedAt].filter(([k]) => k !== n.node && (!censusKeys || censusKeys.has(k))).map(([node, endpoint]) => ({ node, endpoint })),
+          check: async (x) => { const l = await checkPick(x, { localOk, network: listNetwork, light: true }); if (!l.ok) return l; const own = await checkOwnDirectory(new Map(ownFiles().filter((f) => l.files.has(f)).map((f) => [f, l.files.get(f)])), location.href); return own.ok ? l : own; }, fits: (b) => pocketForNode({ base: b, readJson: (u) => getJson(u, { ms: 8000 }), readBytes: (u) => get(u, { ms: 8000 }) }) });
+        if (other) { stopped = true; T(`#6586 on to ${hostName(other.n.endpoint)}, whose rounds a pocket can pay`); picked = other.n; checked = other.c; return goNodeSite({ skipped: true }); }
+        free = 'norounds';
+      }
     }
     const fresh = takeNewWallet();
-    if (pocketOn) { const pr = await pocket.prepare({ federation, ...fresh }); if (!pr || !pr.ok) T(`#4895 the wallet was not sealed for the frame: ${(pr && pr.why) || 'no answer'}`); }
-    const handover = { alt, ...(federation ? { federation } : {}), ...handoverWallet({ on: pocketOn, seedHex: hex(seed), nwc }), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
+    // none named just now: the one this wallet was last handed over with, else the one only an unproven record speaks against (kanban #7094)
+    if (federation) store.set(LAST_FEDERATION_KEY + print, federation);
+    let walletFed = federation || store.get(LAST_FEDERATION_KEY + print) || fedHeld;
+    if (pocketOn) {
+      // kanban #7202: the wallet stays in the federation it began with; this page remembers which, for the frame at a node he was not at yet
+      const mainFed = keptFederation({ store, print, pick: federation, open: fedsRead, idOf: inviteFederationId, takes: takesDeposits });
+      const at = mainFed.federation || walletFed; walletFed = mainFed.before || at;
+      const pr = await pocket.prepare({ federation: at, before: mainFed.before, elsewhere: !!mainFed.elsewhere && !fresh.made, ...fresh }); if (!pr || !pr.ok) T(`#4895 the wallet was not sealed for the frame: ${(pr && pr.why) || 'no answer'}`);
+    }
+    const handover = { alt, ...(walletFed ? { federation: walletFed } : {}), ...handoverWallet({ on: pocketOn, seedHex: hex(seed), nwc, free }), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
       // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
       node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText, ...(c.trust ? { trust: c.trust } : {}),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...(pocket && pocketOn ? pocket.handover() : {}) };
@@ -1510,6 +1547,7 @@ function startLogin() {
     toNode(`${base}/site/verify-sw.html?h=${h}#arena-handover=${made}`);
   };
   const signed = async (s, how) => {
+    if (nostrIn) nostrIn.close();
     if (!(seedMade && hex(seedMade) === hex(s))) newWalletMs = 0;   // signed in to another wallet than the one just made
     seed = s; say('signin-state', how);
     // kanban #4887: kept on this device (the box is ticked by default), sealed under a key this browser cannot hand out
@@ -1546,9 +1584,9 @@ function startLogin() {
   };
   const stateOk = (t) => { say('signin-state', t); $('signin-state').className = ''; if (stepsOpen()) { say('steps-state', t); $('steps-state').className = 'mute'; } };
   const stateBad = (t) => { say('signin-state', t); $('signin-state').className = 'errcard'; if (stepsOpen()) stepsFail(t); };
-  const stepsList = () => {
+  const stepsList = (title = null, again = null) => {
     const list = $('create-steps'); list.replaceChildren(); list.className = '';
-    openSteps('Signing in', () => $('signin').click());
+    if (title) openSteps(title, again); else openSteps('Signing in', () => $('signin').click());
     // kanban #5186: the player reads `x` (plain words); `detail` (servers, hosts) goes to the console only
     const step = (x, detail) => { if (detail) console.log(`[arena] #5186 ${detail}`); for (const li of list.querySelectorAll('li.now')) li.className = 'done'; list.append(el('li', { cls: 'now', text: x })); stepsProgress(); };
     const fail = (why) => { for (const li of list.querySelectorAll('li.now')) { li.className = 'fail'; li.textContent += ` - ${why}`; } };
@@ -1658,12 +1696,13 @@ function startLogin() {
   };
   // THE 24 WORDS, SHOWN ONCE, THEN ASKED BACK (kanban #4532): a numbered grid with a copy button; "I wrote them down" asks three of them at
   // random; "Verify later" goes on without
-  const showWords = (s, shown = null) => {
+  const showWords = (s, shown = null, { created = true, taken = () => {} } = {}) => {
     const words = shown || phraseFromSeed(s).phrase.split(' ');
+    say('words-title', `Your ${words.length} words`);
     $('words').replaceChildren(...words.map((w, i) => el('li', {}, el('span', { cls: 'n', text: String(i + 1) }), el('span', { text: w }))));
     $('words-box').className = 'words'; $('words-shown').className = ''; $('words-verify').className = 'hidden'; $('signin-main').className = 'hidden';
     $('words-copy').onclick = async () => { try { await navigator.clipboard.writeText(words.join(' ')); say('words-copied', 'Copied.'); } catch { say('words-copied', 'Copy is not allowed here - write them down.'); } };
-    const done = () => { $('words-box').className = 'hidden'; $('words').replaceChildren(); setMode('signin'); justCreated = true; signed(s, 'Account created.'); };
+    const done = () => { $('words-box').className = 'hidden'; $('words').replaceChildren(); setMode('signin'); if (created) justCreated = true; taken(); signed(s, created ? 'Account created.' : 'Opened with your Nostr account.'); };
     $('words-later').onclick = done;
     $('words-done').onclick = () => {
       const ask = [...crypto.getRandomValues(new Uint32Array(words.length))].map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]).slice(0, 3).map(([, i]) => i).sort((a, b) => a - b);
@@ -1686,6 +1725,17 @@ function startLogin() {
     nwc = tn.uri;
     signed(r.seed, 'Opened with your words.');
   };
+  // LOGIN WITH NOSTR (kanban #7855, verify-nostr.js): it ends in a seed, which goes the way the words' seed goes; a new wallet's words are offered
+  let nostrSteps = null, linked = null;   // the wallet link this device remembers for the very wallet the Nostr login gives
+  nostrIn = nostrPanel({ $, store,
+    ready: () => { if (refusal) return false; const tn = typedNwc(); if (tn.why) stateBad(tn.why); return !tn.why; },
+    opened: () => { say('signin-state', ''); $('signin-state').className = ''; for (const id of ['signin-choice', 'signin-fields', 'restore', 'signin-back']) $(id).className = 'hidden'; say('signin-title', 'Login with Nostr'); },
+    closed: () => setMode(store.get(MODE_KEY) || 'choice'),
+    bar: { open: (title, again) => { say('signin-state', ''); nostrSteps = stepsList(title, again); return { step: nostrSteps.step, fill: (p) => { $('steps-fill').style.width = `${p}%`; $('steps-fill').className = 'wait'; } }; },
+      fail: (why) => { nostrSteps.fail(why); stateBad(why); }, close: closeSteps },
+    known: async (s) => { linked = null; const r = seed ? { seed, nwc } : ownWallet || (rememberKv ? await recallLogin(rememberKv) : null); if (r && hex(r.seed) === hex(s)) linked = r.nwc || null; return !!r && hex(r.seed) !== hex(s); },
+    finish: (s, made, more) => { nwc = typedNwc().uri || linked; if (made) { $('words-note').className = 'hidden'; showWords(s, null, more); } else signed(s, 'Opened with your Nostr account.'); },
+  });
   // 6. the app, in a frame of its own origin, from this page's own directory; 7. what crosses
   // A LOBBY THAT CANNOT START HERE (kanban #4531, owner 2026-12-12 07:53 local on seat2: "Not started: this page's own directory holds another
   // file than the release the node runs - arena-client.js: expected dfe4031e…, got 3ce2319a…"): its own card - which node, which file, what

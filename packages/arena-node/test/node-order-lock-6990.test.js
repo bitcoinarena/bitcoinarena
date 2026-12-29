@@ -395,6 +395,7 @@ test('pocket mode: the frame is handed the seats\' list, before the pocket is fu
   const signer = () => clientSettlementSignerNodes(w.rhex, named.round, named.nodes, { curve: pageCurve, fetcher: net.fetcher, anchorAt: net.anchorAt });
   const names = { window, ARENACLIENT: lib, named, prepRound: () => ({ signer: signer() }), joinStep: (_name, f) => f(), player: { order: 0 },
     donation: {}, donationTarget: null, vault: () => null, seed: b32(0x51), wasm: {}, onStep: () => {}, txStep: () => {}, location: { hostname: 'arena.example' },
+    pocketFull: null,   // kanban #7307: declared above the funding, no order of its own amount here
     sessionStorage: { setItem: () => {} }, console: { log: () => {} } };
   const run = (body) => new Function(...Object.keys(names), `return (async () => { ${body} })();`)(...Object.values(names));
   await run(between('if (window.ARENA_POCKET) {\n            // THE TICKET', '// NOT SPENDABLE YET IS SAID'));

@@ -81,7 +81,7 @@ test('#5989 the federation is read beside the sign-in, from census nodes only, a
   x = mk(); x.ctx.says(null); x.ctx.start(); await x.reads[0]; await wait(1); x.ctx.says('later'); assert.equal(await x.ctx.take(), 'later', 'none found: read again');
 });
 
-const go = () => { const at = SRC.indexOf('const goNodeSite = async () => {'); return SRC.slice(at, SRC.indexOf('\n  const signed = ', at)); };
+const go = () => { const at = SRC.indexOf('const goNodeSite = async ({ skipped = false } = {}) => {'); return SRC.slice(at, SRC.indexOf('\n  const signed = ', at)); };
 const lineOf = (start) => { const at = SRC.indexOf(start); assert.ok(at > 0, start); return SRC.slice(at, SRC.indexOf('\n', at)); };   // the page's own
 async function move({ bad = null, newWalletMs = 0 }) {
   const assigned = [], stopped = [], sealed = []; let now = 0, most = 0;
@@ -92,6 +92,7 @@ async function move({ bad = null, newWalletMs = 0 }) {
     signedFile: async (url) => { now++; most = Math.max(most, now); await wait(url === bad ? 40 : 10); now--; return { bytes: new Uint8Array(1), got: url === bad ? 'x' : 's', signed: { ok: true, tuple: {} } }; },
     fetch: async () => ({ ok: false }), federationForHandover: async () => 'invite', getJson: async () => null, get: async () => null,
     pocketForNode: async () => ({ on: true, round: '00'.repeat(32), protocol: 42 }), pocket: { on: true, prepare: async (o) => { sealed.push(o); return { ok: true }; }, handover: () => ({}) },
+    fedsRead: [], store: { get: () => null, set() {} }, keptFederation: ({ pick }) => ({ federation: pick, before: null, keep: pick }), POCKET_RUNS_KEY: 'k', LAST_FEDERATION_KEY: 'l.', walletSays: async () => ({ on: true, note: null }), pocketSaid: { tell: async () => true }, POCKET_PAUSED: [], isChromium: () => true, pocketAsked: true, inviteFederationId: () => null, takesDeposits: () => true, POCKET_SWITCH: { testnet4: 'asked' },
     handoverWallet: () => ({}), verifiedAt: new Map(), nwc: null, justCreated: false, seed: new Uint8Array(1), hex: () => '', hostName: String, nodeName: String, T() {},
     location: { origin: '', pathname: '', search: '' }, setTimeout, console, TextEncoder, sha256: async () => 's',
     document: { createElement: () => ({ click() { assigned.push(this.href); }, remove() {} }), body: { appendChild() {} } },   // kanban #6937: the move is a link's

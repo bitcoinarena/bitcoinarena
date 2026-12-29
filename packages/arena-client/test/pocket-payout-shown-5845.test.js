@@ -9,6 +9,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { framedRoundOf, noteFramedRound, collectFramedRound, framedSawFinal, framedHold, FRAMED_AFTER_FINAL_ASKS } from '../src/pocket-lobby.js';
+import * as PLB from '../src/pocket-lobby.js';
+import { earlierLine } from '../src/stake-back-words.js';
 import { walletFrameServer, WALLET_FRAME_PROTO } from '../src/wallet-frame.js';
 import { encodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -130,7 +132,7 @@ test('#5845 the node page keeps a framed round open and shows what the frame cre
   const of = html.indexOf('window.ARENA_FRAMED_LOOK(older, lo)', older);
   assert.ok(older > 0 && of > older && of < html.indexOf('ARENACLIENT.collectIntoPlayerWallet({ look: lo, ...roundAsk(older, lco) })', older), 'older round: framed step first');
   // a held round returns before any markCollectDone; a collected one names the credited amount
-  const fn = html.slice(html.indexOf('window.ARENA_FRAMED_LOOK = async'), html.indexOf('window.ARENA_FRAMED_LOOK = async') + 5000);
+  const fn = html.slice(html.indexOf('window.ARENA_FRAMED_LOOK = async'), html.indexOf('window.ARENA_FRAMED_LOOK = async') + 7000);
   assert.match(fn, /ARENACLIENT\.framedSawFinal\(/);
   assert.match(fn, /ARENACLIENT\.framedHold\(/);
   assert.match(fn, /markCollectDone\(/);
@@ -140,13 +142,14 @@ test('#5845 the node page keeps a framed round open and shows what the frame cre
 const HTML = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'), cut = (a, b) => { const i = HTML.indexOf(a), e = HTML.indexOf(b, i); assert.ok(i > 0 && e > i, a); return HTML.slice(i, e); };
 /** The page's own framed step and its result line; `answer` what the frame says to a collect. */
 function page(answer, framed = { [`${RID}:0`]: { contractHex: '00', order: 0 } }) {
-  const done = [], results = [], win = { ARENA_POCKET: { state: { paired: true }, collect: async () => answer() }, ARENA_POCKET_FRAMED: framed, ARENA_COLLECT: { roundIdHex: RID }, ARENA_OWED: { payout: { state: 'none' } } };
-  const C = { framedRoundOf, collectFramedRound, framedSawFinal, framedHold, markCollectDone: (v, r, d) => { done.push(d.payout); return true; }, toHex: () => 'cc', encodeRoundContract: () => null };
+  const done = [], results = [], back = new Map(), win = { ARENA_POCKET: { state: { paired: true }, collect: async () => answer() }, ARENA_POCKET_FRAMED: framed, ARENA_COLLECT: { roundIdHex: RID }, ARENA_OWED: { payout: { state: 'none' } } };
+  const C = { framedRoundOf, collectFramedRound, framedSawFinal, framedHold, backByItselfLine: PLB.backByItselfLine, earlierLine, roundEndMs: () => 0n, markCollectDone: (v, r, d) => { done.push(d.payout); return true; }, toHex: () => 'cc', encodeRoundContract: () => null };
   new Function('window', 'ARENACLIENT', 'collectNote', 'vault', 'stakeBack', 'backKey', 'sessionStorage', 'paintHistory',
     `const sats = (msat) => (BigInt(msat || 0) / 1000n).toLocaleString('en-US') + ' sat'; const big = (v) => { try { return BigInt(v || 0); } catch { return 0n; } }; ${cut('window.ARENA_ROUND_RESULT_LINE = ', 'window.ARENA_ROUND_RESULT = ')} ${cut('window.ARENA_FRAMED_LOOK = async', '    // the stake as lookOwed reads it')}`)(
-    win, C, () => {}, () => ({}), new Map(), (r) => `${r.roundIdHex}:${Number(r.order) || 0}`, { setItem() {} }, () => {});
+    win, C, () => {}, () => ({}), back, (r) => `${r.roundIdHex}:${Number(r.order) || 0}`, { setItem() {} }, () => {});
   win.ARENA_ROUND_RESULT = (rec, look, credited) => results.push(win.ARENA_ROUND_RESULT_LINE(look, credited, null, null));
-  return { win, done, results, look: (rec = {}) => win.ARENA_FRAMED_LOOK({ roundIdHex: RID, order: 0, ...rec }, { final: true, payout: { state: 'none' }, stake: { state: 'none' }, inTabMsat: 0n }) };
+  win.ARENA_ROUND_SAY = (rec, line) => { if (!results.includes(line)) results.push(line); };
+  return { win, done, results, back, look: (rec = {}) => win.ARENA_FRAMED_LOOK({ roundIdHex: RID, order: 0, ...rec }, { final: true, payout: { state: 'none' }, stake: { state: 'none' }, inTabMsat: 0n }) };
 }
 const paid = (payoutMsat, stakeMsat = '0', refundMsat = '0') => ({ payoutMsat, stakeMsat, refundMsat });
 test('#6823 the frame does not answer, or its wallet is stopped: the round stays open, and no "No payout" stands anywhere', async () => {
@@ -196,4 +199,48 @@ test('#6823 called off with no settlement ever: the stake back is said once no w
   const back = { ok: true, collected: true, creditedMsat: '100000', final: false, open: true, paid: paid('0', '100000') }, r = { contractHex: '00', order: 0 }, f = { collect: async () => back };
   await collectFramedRound(f, r, { nowMs: 1000 }); assert.equal(framedHold(r).state, 'hold'); Object.assign(back, { collected: false, creditedMsat: '0' }); await collectFramedRound(f, r, { nowMs: 500_000 }); assert.equal(framedHold(r).state, 'hold');
   await collectFramedRound(f, r, { nowMs: 601_000 }); assert.deepEqual([framedHold(r).state, framedHold(r).stakeMsat, framedHold(r).creditedMsat], ['collected', 100000n, 100000n]);
+});
+const BACK = { msat: '100000', block: 1831, now: 1690, blockSecs: 600 }, waits = (back) => ({ ok: true, collected: false, creditedMsat: '0', final: false, open: true, lost: false, paid: paid('0'), back });
+test('#6892 a round called off: the player reads that his stake comes back by itself and when, in the panel, in the notice once and with the pending money', async () => {
+  const p = page(() => waits(BACK)); p.win.ARENA_CALLED_OFF = new Set([`${RID}:0`]); assert.equal(await p.look(), 'hold'); assert.equal(await p.look(), 'hold');
+  const line = 'This round was called off. Your stake of 100 sat comes back by itself in about 23h 30m (at block 1,831, now 1,690)'; assert.equal(p.win.ARENA_COLLECT_LINE, line); assert.deepEqual(p.results, [line]); assert.deepEqual(p.done, [], 'the record stays open');
+  const row = p.back.get(`${RID}:0`); assert.deepEqual([row.rid, row.order, row.backMsat, row.payMsat, row.feeMsat], [RID, 0, 100000n, 0n, 0n], 'on the pending chip, a row as the chip adds them up (kanban #7032)'); assert.equal(p.win.ARENA_BACK_LINES.get(`${RID}:0`), line, 'and its line');
+});
+test('#6892 no result twenty minutes after the end: said with an if, and by the pace the chain really has; before that nothing of it', async () => {
+  const p = page(() => waits({ ...BACK, blockSecs: 120 })); await p.look({ round: {} }); assert.equal(p.win.ARENA_COLLECT_LINE, 'This round has no result yet. If it stays without one, your stake of 100 sat comes back by itself in about 4h 42m (at block 1,831, now 1,690)'); assert.deepEqual(p.results, []);
+  const e = page(() => waits(BACK)); await e.look(); assert.match(e.win.ARENA_COLLECT_LINE, /^What this round pays you/); assert.equal(e.back.size, 0);
+});
+test('#6892 the stake is back: the wait goes from the pending chip and the line; a made-up answer is no line', async () => {
+  let a = waits(BACK); const p = page(() => a); p.win.ARENA_CALLED_OFF = new Set([`${RID}:0`]); await p.look(); a = { ok: true, collected: true, creditedMsat: '100000', final: false, open: false, paid: paid('0', '0', '100000'), back: null };
+  p.win.ARENA_POCKET_FRAMED[`${RID}:0`].nextMs = 0; assert.equal(await p.look(), 'done'); assert.equal(p.back.size + p.win.ARENA_BACK_LINES.size, 0); assert.equal(p.win.ARENA_COLLECT_LINE, 'Your stake of 100 sat came back');
+  for (const back of [{ ...BACK, msat: 'x' }, { ...BACK, block: 1e400 }, { ...BACK, blockSecs: 0 }, 'soon', {}]) { const q = page(() => waits(back)); q.win.ARENA_CALLED_OFF = new Set([`${RID}:0`]); await q.look(); assert.match(q.win.ARENA_COLLECT_LINE, /^What this round pays you/); }
+});
+test('#6892 collected on another device: said as that, not as won here, lost or still coming', async () => {
+  for (const [what, line] of [['payout', 'You won: your payout of 180 sat was collected on another device of yours'], ['stake', 'Your stake of 180 sat came back on another device of yours']]) {
+    const p = page(() => ({ ok: true, collected: false, creditedMsat: '0', final: what === 'payout', open: what !== 'payout', lost: false, paid: paid(what === 'payout' ? '180000' : '0'), back: null, elsewhere: { what, msat: '180000' } }));
+    assert.equal(await p.look(), 'done'); assert.deepEqual([p.done, p.results, p.win.ARENA_COLLECT_LINE], [[line], [line], line]);
+  }
+});
+test('#6892 rounds of another device: each is said once, a stake that waits stands on the pending chip until it is on its way, and the page asks only while nothing goes on', async () => {
+  const { earlierLine } = await import('../src/stake-back-words.js'), said = [], back = new Map([['mine', 5n]]), win = { ARENA_ROUND_SAY: (rec, line, what) => { if (!said.some((x) => x[0] === what)) said.push([what, line]); }, ARENA_BACK_LINES: new Map([['mine', 'x']]) };
+  new Function('window', 'ARENACLIENT', 'stakeBack', 'backKey', cut('window.ARENA_EARLIER_FOUND = ', '    // the stake as lookOwed reads it'))(win, { earlierLine }, back, (r) => `${r.roundIdHex}:${r.order}`);
+  const w = { round: RID, order: 0, state: 'waiting', msat: '90000', back: BACK }, k = `earlier ${RID}:0`; win.ARENA_EARLIER_FOUND([w]); win.ARENA_EARLIER_FOUND([w]);
+  assert.deepEqual(said, [['earlier-waiting', 'We found your stake of 90 sat of an earlier round. It comes back by itself in about 23h 30m (at block 1,831, now 1,690).']]); const at = back.get(k); assert.deepEqual([at.rid, at.order, at.backMsat, at.payMsat, at.feeMsat], [RID, 0, 90000n, 0n, 0n]);
+  win.ARENA_EARLIER_FOUND([{ ...w, state: 'coming', back: null }]); assert.deepEqual(said[1], ['earlier-coming', 'We found 90 sat of an earlier round, they are on their way into your wallet.']); assert.deepEqual([[...back.keys()], [...win.ARENA_BACK_LINES.keys()]], [['mine'], ['mine']], 'the lines of this browser stay');
+  const quiet = (o = {}, tile = null, own = false) => new Function('window', 'document', 'performance', 'touchedMs', `return (${cut('idle: () => document', ',\n          onEarlier').slice('idle: '.length)})()`)({ ...o }, { visibilityState: o.hidden ? 'hidden' : 'visible', body: { classList: { contains: () => own } }, querySelector: () => tile }, { now: () => o.age ?? 60000 }, o.touched || 0);
+  assert.equal(quiet(), true); for (const [o, tile, own] of [[{ hidden: true }], [{ age: 5000 }], [{ touched: Date.now() - 1000 }], [{ ARENA_PLAY_FRAME_END: () => {} }], [{ ARENA_ORDER_BUSY_UNTIL: Date.now() + 5000 }], [{ ARENA_ROUND: {}, ARENA_STARTED: 1 }], [{ ARENA_OPR_IN_PLAY: () => true }], [{}, {}], [{}, null, true]]) assert.equal(quiet(o, tile, own), false, JSON.stringify(o));
+});
+test('#7032 the wallet bar adds up what the pocket writes: a called-off round of this tab and a waiting stake of another device, each once; without them nothing is due', async () => {
+  const p = page(() => waits(BACK)), own = new Uint8Array(32).fill(1), OTHER = 'cd'.repeat(32), noted = []; p.win.ARENA_CALLED_OFF = new Set([`${RID}:0`]); p.win.ARENA_STAKE_BACK = p.back;
+  const C = { toHex, fromHex: (h) => new Uint8Array(Buffer.from(h, 'hex')), savedCollects: () => noted, landedMsat: () => ({ stake: 0n, payout: 0n }), earlierLine };
+  new Function('window', 'ARENACLIENT', 'vault', 'collectSeed', cut('window.ARENA_DUE_NOW = () => {', '      const st = lookThePending.st'))(p.win, C, () => ({}), () => own);
+  const due = () => { const d = p.win.ARENA_DUE_NOW(); return [d.msat, Object.fromEntries(d.each), p.win.ARENA_PENDING_SATS]; };
+  assert.deepEqual(due(), [0n, {}, 0]); assert.equal(await p.look({ seed: own }), 'hold'); assert.deepEqual(due(), [100000n, { [`${RID}:0`]: 100000n }, 100]);
+  const found = { round: OTHER, order: 2, state: 'waiting', msat: '90000', back: BACK }; p.win.ARENA_EARLIER_FOUND([found]); p.win.ARENA_EARLIER_FOUND([found]); assert.deepEqual(due(), [190000n, { [`${RID}:0`]: 100000n, [`${OTHER}:2`]: 90000n }, 190]);
+  noted.push({ roundIdHex: RID, order: 0, done: { payout: 'x' } }); assert.deepEqual(due(), [90000n, { [`${OTHER}:2`]: 90000n }, 90], 'a round marked done is not due'); p.win.ARENA_EARLIER_FOUND([]); assert.deepEqual(due(), [0n, {}, 0]);
+});
+test('#6892 the payout was collected on another device, the stake is still locked: the round stays open and the player reads when the stake comes', async () => {
+  let a = { ok: true, collected: false, creditedMsat: '0', final: false, open: false, lost: false, paid: paid('0'), back: { ...BACK, msat: '90000' }, elsewhere: { what: 'payout', msat: '180000' }, stakeOpen: true, settled: true }; const p = page(() => a);
+  assert.equal(await p.look(), 'hold'); assert.deepEqual(p.done, []); assert.equal(p.win.ARENA_COLLECT_LINE, 'Your stake of 90 sat comes back by itself in about 23h 30m (at block 1,831, now 1,690)');
+  a = { ...a, collected: true, creditedMsat: '90000', paid: paid('0', '0', '90000'), back: null, elsewhere: null, stakeOpen: false, final: true }; p.win.ARENA_POCKET_FRAMED[`${RID}:0`].nextMs = 0; assert.equal(await p.look(), 'done'); assert.deepEqual(p.done, ['Your stake of 90 sat came back']);
 });

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE LOGIN PAGE CLAIMS ITS STAKES BACK BY ITSELF (kanban #4894 spec 14810 point 3 and 14814 point 7', kanban #4895 protocol 42). When a node
-// that hosted the player's pockets is slashed for SERVED_FOREIGN_FILE, its whole bond pays back the affected players' open pockets. The login
+// that hosted the player's pockets is slashed for SERVED_FOREIGN_FILE, the affected players may claim their open pockets from its bond. No page promises that it pays (spec on kanban #7234). The login
 // page - never the node's page - does it:
 //   1. it reads the slashes the seats hold (GET /served-file-proofs: every proof with `slashed` true names a slashed node);
 //   2. for each slashed node it makes its own claim key for that node (pocket.js pocketClaimSecret: one per seed and hoster) and asks the seats

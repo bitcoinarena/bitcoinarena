@@ -77,3 +77,16 @@ test('#6259 each step creeps short of the next, and nothing moves under reduced 
   for (let i = 0; i < 3; i++) assert.ok(s[i][0] < s[i][1] && s[i][1] < s[i + 1][0], 'step ' + i);
   assert.match(PAGE, /@media \(prefers-reduced-motion: reduce\) \{ \.arena-wait \.t i \{ animation: none !important;/);
 });
+
+test('#7016 only an older federation is still read back, the lobby\'s own wallet is open: no "Restoring your wallet"', () => {
+  const A = 'aa'.repeat(32), B = 'bb'.repeat(32), p = page();
+  p.box.recovery = { federation: B, done: 1, total: 4, percent: 25 };
+  p.window.ARENA_LEDGER_LOBBY = { federation: A }; p.window.ARENA_WALLETS = new Map([[B, {}]]); p.window.ARENA_WALLET_BALANCE = { sats: 100 };
+  assert.equal(p.see(0).hidden, false, 'the lobby\'s own wallet is not open yet');
+  assert.match(p.see(0).label, /Restoring your wallet/);
+  p.window.ARENA_WALLETS.set(A, {});
+  assert.equal(p.see(0).hidden, true, 'it is open');
+  p.box.recovery = { federation: A, done: 1, total: 4, percent: 25 };
+  assert.equal(p.see(0).hidden, false, 'its own wallet is read back');
+  assert.match(p.see(0).label, /Restoring your wallet/);
+});

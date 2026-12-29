@@ -41,6 +41,7 @@ mod store;
 use fedimint_api_client::api::{DynModuleApi, FederationApiExt};
 use fedimint_client::transaction::{
     ClientInput, ClientInputBundle, ClientOutput, ClientOutputBundle, TransactionBuilder,
+    TxSubmissionStates, TxSubmissionStatesSM,
 };
 use fedimint_client::{Client, ClientHandle, RootSecret};
 use fedimint_connectors::ConnectorRegistry;
@@ -99,6 +100,12 @@ fn ecash_info_of(ecash: &str) -> Result<(u64, Option<String>), JsError> {
 /// every session of this wallet, so `paySubmittedFor` finds what `paySubmit` kept without a scan of the log.
 fn pay_operation_of(tag: &str) -> OperationId {
     let h = <sha256::Hash as fedimint_core::bitcoin::hashes::Hash>::hash(format!("blwp-pay-submit:{tag}").as_bytes());
+    OperationId(<sha256::Hash as fedimint_core::bitcoin::hashes::Hash>::to_byte_array(h))
+}
+
+/// A TAGGED STAKE LOCK'S OPERATION ID (kanban #7782): as `pay_operation_of`, under its own prefix.
+fn lock_operation_of(tag: &str) -> OperationId {
+    let h = <sha256::Hash as fedimint_core::bitcoin::hashes::Hash>::hash(format!("blwp-lock-submit:{tag}").as_bytes());
     OperationId(<sha256::Hash as fedimint_core::bitcoin::hashes::Hash>::to_byte_array(h))
 }
 
@@ -1343,6 +1350,9 @@ impl LockClient {
         Ok(mint.blwp_add_tweaks(&tweaks) as u32)
     }
 
+    /// The lock transaction handed on, answered at once (`lockAccepted` awaits the rest). TAGGED (kanban #7782): with a `tag` the
+    /// operation's id is taken from it and the answer is kept as the operation's meta, as `paySubmit` does, so `lockKeptUnder(tag)`
+    /// names this transaction later. A tag already used is refused.
     #[wasm_bindgen(js_name = lockSubmit)]
     #[allow(clippy::too_many_arguments)]
     pub async fn lock_submit(
@@ -1355,6 +1365,7 @@ impl LockClient {
         refund_pk: String,
         expiry_delta: u32,
         donations: String,
+        tag: Option<String>,
     ) -> Result<String, JsError> {
         let api = self.client.api().with_module(self.lnv2);
         // step 1: (a) the count - kept or read; (b) building; (c) finalize and submit, the mint's tweaks, the store
@@ -1412,22 +1423,8 @@ impl LockClient {
             })
             .collect::<Vec<_>>();
         let bundle = ClientOutputBundle::new_no_sm(outputs).into_dyn(self.lnv2);
-        let operation = OperationId::new_random();
-        let t_c = perf_now();
-        let change = self
-            .client
-            .finalize_and_submit_transaction(operation, "blwp-lock-client", |_| (), TransactionBuilder::new().with_outputs(bundle))
-            .await
-            .map_err(js)?;
-        let t_d = perf_now();
-        let (store_commits, store_ms) = take_store();
-        let mint: Vec<serde_json::Value> = fedimint_mintv2_client::BLWP_OUTPUT_TIMING
-            .lock()
-            .map(|mut g| g.drain(..).map(|(asked, ready, wait)| serde_json::json!({ "notes": asked, "tweaksReady": ready, "tweakWaitMs": r1(wait) })).collect())
-            .unwrap_or_default();
-        let timing = serde_json::json!({ "countMs": r1(t_b - t_a), "countKept": count_kept, "buildMs": r1(t_c - t_b),
-            "finalizeMs": r1(t_d - t_c), "mintOutputs": mint, "storeCommits": store_commits, "storeMs": r1(store_ms) });
-        let txid = change.txid();
+        let tagged = tag.filter(|t| !t.is_empty());
+        let operation = tagged.as_deref().map_or_else(OperationId::new_random, lock_operation_of);
         let built: Vec<serde_json::Value> = contracts
             .iter()
             .enumerate()
@@ -1439,11 +1436,98 @@ impl LockClient {
                 })
             })
             .collect();
-        Ok(serde_json::json!({
-            "operation": operation.fmt_full().to_string(), "txid": txid.to_string(), "block_count_at_lock": count,
-            "expiry_delta": expiry_delta, "with_fee": with_fee, "outputs": built, "timing": timing,
-        })
-        .to_string())
+        let answer = move |txid: TransactionId| {
+            serde_json::json!({
+                "operation": operation.fmt_full().to_string(), "txid": txid.to_string(), "block_count_at_lock": count,
+                "expiry_delta": expiry_delta, "with_fee": with_fee, "outputs": built.clone(),
+            })
+        };
+        // kept in the same database write as the transaction; an untagged lock keeps nothing, as before
+        let meta_of = {
+            let answer = answer.clone();
+            move |range: fedimint_core::OutPointRange| match &tagged {
+                Some(t) => serde_json::json!({ "blwp_lock_tag": t, "claim_pk": claim.to_string(), "refund_pk": refund.to_string(),
+                    "submitted": answer(range.txid()) }),
+                None => serde_json::Value::Null,
+            }
+        };
+        let t_c = perf_now();
+        let change = self
+            .client
+            .finalize_and_submit_transaction(operation, "blwp-lock-client", meta_of, TransactionBuilder::new().with_outputs(bundle))
+            .await
+            .map_err(js)?;
+        let t_d = perf_now();
+        let (store_commits, store_ms) = take_store();
+        let mint: Vec<serde_json::Value> = fedimint_mintv2_client::BLWP_OUTPUT_TIMING
+            .lock()
+            .map(|mut g| g.drain(..).map(|(asked, ready, wait)| serde_json::json!({ "notes": asked, "tweaksReady": ready, "tweakWaitMs": r1(wait) })).collect())
+            .unwrap_or_default();
+        let timing = serde_json::json!({ "countMs": r1(t_b - t_a), "countKept": count_kept, "buildMs": r1(t_c - t_b),
+            "finalizeMs": r1(t_d - t_c), "mintOutputs": mint, "storeCommits": store_commits, "storeMs": r1(store_ms) });
+        let mut said = answer(change.txid());
+        said["timing"] = timing;
+        Ok(said.to_string())
+    }
+
+    /// THE LOCK `lockSubmit` MADE UNDER `tag` (kanban #7782): its answer (without `timing`) and the claim and refund keys, or "null" when
+    /// this store's operation log holds none. IT SPEAKS FOR THIS STORE ONLY: a store emptied, recovered or restored since holds no log of
+    /// what went out before it, and answers "null" too. NOT NAMED `lockSubmittedFor`: pages and frozen games kept in browsers ask that name and
+    /// take "null" for "it never went out"; without the name they refuse. Any failure is an error. Spends nothing, asks no guardian.
+    #[wasm_bindgen(js_name = lockKeptUnder)]
+    pub async fn lock_submitted_for(&self, tag: String) -> Result<String, JsError> {
+        if tag.is_empty() {
+            return Err(js("no tag to look up"));
+        }
+        let Some(entry) = self.client.operation_log().get_operation(lock_operation_of(&tag)).await else {
+            return Ok("null".to_owned());
+        };
+        let meta: serde_json::Value = entry.try_meta().map_err(js)?;
+        if meta.get("blwp_lock_tag").and_then(|v| v.as_str()) != Some(tag.as_str()) {
+            return Err(js("the operation under that tag names another tag"));
+        }
+        let mut said = meta.get("submitted").cloned().ok_or_else(|| js("the operation keeps no submission"))?;
+        if said.get("txid").and_then(|v| v.as_str()).is_none() {
+            return Err(js("the operation keeps no transaction id"));
+        }
+        said["claim_pk"] = meta["claim_pk"].clone();
+        said["refund_pk"] = meta["refund_pk"].clone();
+        Ok(said.to_string())
+    }
+
+    /// THE LOCKS OF A REFUND KEY, WITH OR WITHOUT A TAG (kanban #7782): this store's lock operations whose transaction, kept by the
+    /// client's own submission state, holds an outgoing contract back to `refund_pk`. A JSON list, newest first, of `{ operation, txid,
+    /// outputs: [{ out_idx, role, computed_contract_id, computed_expiration, amount_msat, claim_pk }] }`; a payout contract
+    /// (expiration 0) is not a lock. Whether the guardians took one is `lockStatus`'s to say. This store only, as `lockKeptUnder`.
+    #[wasm_bindgen(js_name = locksByRefundKey)]
+    pub async fn locks_by_refund_key(&self, refund_pk: String) -> Result<String, JsError> {
+        let refund = PublicKey::from_str(&refund_pk).map_err(js)?;
+        let mut found: Vec<serde_json::Value> = Vec::new();
+        let mut last = None;
+        loop {
+            let page = self.client.operation_log().paginate_operations_rev(50, last.clone()).await;
+            for (key, entry) in &page {
+                if entry.operation_module_kind() != "blwp-lock-client" { continue; }
+                let (active, inactive) = self.client.executor().get_operation_states(key.operation_id).await;
+                for state in active.iter().map(|(s, _)| s).chain(inactive.iter().map(|(s, _)| s)) {
+                    let Some(TxSubmissionStatesSM { state: TxSubmissionStates::Created(tx), .. }) =
+                        state.as_any().downcast_ref::<TxSubmissionStatesSM>() else { continue };
+                    let outputs: Vec<serde_json::Value> = tx.outputs.iter().enumerate().filter_map(|(i, o)| {
+                        let Some(LightningOutput::V0(LightningOutputV0::Outgoing(c))) = o.as_any().downcast_ref::<LightningOutput>() else { return None };
+                        if c.refund_pk != refund || c.expiration == 0 { return None; }
+                        let role = match c.payment_image { PaymentImage::Point(_) => "stake", PaymentImage::Hash(_) => "fee" };
+                        Some(serde_json::json!({ "out_idx": i, "role": role, "computed_contract_id": c.contract_id().0.to_string(),
+                            "computed_expiration": c.expiration, "amount_msat": c.amount.msats, "claim_pk": c.claim_pk.to_string() }))
+                    }).collect();
+                    if !outputs.is_empty() {
+                        found.push(serde_json::json!({ "operation": key.operation_id.fmt_full().to_string(), "txid": tx.tx_hash().to_string(), "outputs": outputs }));
+                    }
+                }
+            }
+            if page.len() < 50 { break; }
+            last = page.last().map(|(k, _)| k.clone());
+        }
+        Ok(serde_json::Value::Array(found).to_string())
     }
 
     /// A PAYMENT TO KEYS AND NOTHING ELSE (an in-game item's purchase): one transaction from this wallet's e-cash whose

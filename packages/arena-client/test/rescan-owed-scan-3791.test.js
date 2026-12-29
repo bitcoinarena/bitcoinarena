@@ -24,6 +24,9 @@ const RESCAN = HTML.slice(HTML.indexOf('    window.ARENA_RESCAN = async (onStep 
 // the page's own answer for a round of the wallet frame, asked for each row (kanban #5845): null here, where no pocket stands
 const FRAMED_AT = HTML.indexOf('    window.ARENA_FRAMED_LOOK = async');
 const FRAMED = HTML.slice(FRAMED_AT, HTML.indexOf('\n    };\n', FRAMED_AT) + '\n    };\n'.length);
+// stakes whose answer never came are settled first (kanban #7781)
+const UNANSWERED_AT = HTML.indexOf('    const unansweredPause = new Map();');
+const UNANSWERED = HTML.slice(UNANSWERED_AT, HTML.indexOf('\n    }\n', HTML.indexOf('    async function settleTheUnanswered(')) + '\n    }\n'.length);
 const CONTRACT_HEX = readFileSync(new URL('./page-collect-other-seeds.test.js', import.meta.url), 'utf8').match(/CONTRACT_HEX = '([0-9a-f]+)'/)[1];
 
 const store = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k),
@@ -51,7 +54,7 @@ test('#3791 Rescan asks the seats again: a refunded round this browser keeps no 
   const BL = { ...PL, roundLocks, toHex, fromHex };
   const params = ['ARENACLIENT', 'vault', 'collectSeed', 'window', 'lookThePayout', 'crypto', 'rescanWanted', 'payoutAsking', 'payoutAskingSince',
     'keptRecords', 'withRecordPhrase', 'lookRound', 'collectNote', 'lookSaid', 'noteStakeBack', 'backKey', 'stakeBack', 'roundAsk', 'paintHistory'];
-  const { scan, rescan } = pageFunction(PAGE, params, [SCAN, FRAMED, RESCAN], 'return { scan: findTheRoundsOwed, rescan: window.ARENA_RESCAN };')(
+  const { scan, rescan } = pageFunction(PAGE, params, [SCAN, FRAMED, UNANSWERED, RESCAN], 'return { scan: findTheRoundsOwed, rescan: window.ARENA_RESCAN };')(
     BL, () => L, () => seed, window, () => {}, { getRandomValues: (a) => a }, false, false, 0,
     () => PL.recordsToCollect(L, { tabSeed: seed }), (r, fn) => fn(), async (r) => { looked.push(r.roundIdHex); return { look, LockClient: null }; },
     () => {}, () => 'looked', () => {}, (r) => r.roundIdHex + ':' + (Number(r.order) || 0), new Map(), () => ({}), () => {});

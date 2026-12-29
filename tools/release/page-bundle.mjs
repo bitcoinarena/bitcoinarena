@@ -42,7 +42,7 @@ const sha = (b) => createHash('sha256').update(b).digest('hex');
 const b64sha = (s) => `'sha256-${createHash('sha256').update(Buffer.from(s, 'utf8')).digest('base64')}'`;
 const walk = (dir) => readdirSync(dir).sort().flatMap((n) => { const p = join(dir, n); return statSync(p).isDirectory() ? walk(p) : [p]; });
 // what the page is assembled from, of the commit
-const ARCHIVED = ['LICENSE', 'apps.lock.json', 'apps.files.json', 'src/arena-ui', 'tools/build-arena-page.mjs', 'packages/arena-client/src',
+export const ARCHIVED = ['LICENSE', 'apps.lock.json', 'apps.files.json', 'src/arena-ui', 'tools/build-arena-page.mjs', 'packages/arena-client/src', 'packages/arena-client/nostr',
   'packages/arena-client/tools', 'packages/arena-client/dist', 'packages/arena-client/package.json', 'packages/arena-protocol/src', 'packages/arena-node/src'];
 
 // THE POLICIES (spec §24C.2; kanban #3996 rulings 12080 Q2/Q4 as amended by #3978's 12083 (1), comment 12084). Nothing but the bundle's own

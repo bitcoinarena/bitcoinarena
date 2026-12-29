@@ -113,21 +113,18 @@ test('wf1489-sm1-page-2: a lock the guardians accept after the reload read it "n
   const first = await pageLocks(storage, a.LockClient, await dealt());
   const tx1 = toHex(first.outpoint.txid);
   assert.equal(PL.savedLock(storage, who).state, 'submitted');
-  // THE RELOAD: three reads, not stored yet -> refused, and the page makes a new lock
-  const use = await pageReloads(storage, new a.LockClient());
-  // THE NEXT PLAY: a new lock, accepted at once
+  // THE RELOAD: not stored yet and no word from the guardians -> still being checked (kanban #7789), and the next PLAY makes no second lock
+  await assert.rejects(PL.reconcileKeptLock(storage, { ...who, client: new a.LockClient(), waitMs: 1, limitMs: 100 }), /still being checked/);
   const b = lockClient(fed, { first: 2 });
-  const second = await pageLocks(storage, b.LockClient, await dealt());
-  await second.accepted;
+  await assert.rejects(dealt().then((stake) => pageLocks(storage, b.LockClient, stake)));
+  assert.equal(fed.size, 1, 'one stake went out');
   // THE GUARDIANS' CONSENSUS REACHES THE FIRST TRANSACTION: its stake is locked under this player's refund key
   fed.set(tx1, 'accepted');
   const stored = JSON.parse(await new a.LockClient().lockStatus(tx1)).stored;
   // what the page's lock records hold (the kept record, an intent, an orphan): the only places the collect or a person can find a lock's outpoint
   const namedAnywhere = [...storage.m].some(([k, v]) => k.startsWith('arena.lock.') && v.includes(tx1));
-  const facts = { reloadUse: use.use, firstTx: tx1.slice(0, 8), firstStored: !!stored, secondTx: toHex(second.outpoint.txid).slice(0, 8),
-    keptRecordTx: toHex(PL.savedLock(storage, who).lock.outpoint.txid).slice(0, 8), firstNamedInBrowser: namedAnywhere,
-    orphans: [...storage.m.keys()].filter((k) => k.startsWith('arena.lock.orphan.')).length };
-  console.log('  FACTS sm1-page-2:', JSON.stringify(facts));
+  const facts = { firstTx: tx1.slice(0, 8), firstStored: !!stored, firstNamedInBrowser: namedAnywhere };
+  assert.equal((await pageReloads(storage, new a.LockClient())).use, 'reuse', 'held now: the join goes on with it');
   assert.ok(stored, 'the first lock holds the stake in the federation');
   assert.ok(namedAnywhere, `a stake lock the guardians hold (${tx1.slice(0, 16)}…) is named in no lock record of this browser: written over by the next PLAY after a 6 s "not stored" read - its expiry refund can never be made (${JSON.stringify(facts)})`);
 });

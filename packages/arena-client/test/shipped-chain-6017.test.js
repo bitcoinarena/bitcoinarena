@@ -153,6 +153,25 @@ test('#6017 where the file is: beside the script, beside the document of a page 
   assert.equal(H.chainBaseUrl(s, '', ''), null);
 });
 
+test('#7690 the file whose first byte comes with its last, as the guard hands it on: used after more than a third of the wait, no seat read whole', async () => {
+  // the guard checks the whole file before the page gets a byte of it: 3.4 s at 500 KB/s against a third of 10 s
+  const r = await load([chain, chain, chain, chain], { pinned: chain.slice(0, 180), anchor, file: async () => { await new Promise((ok) => setTimeout(ok, 1000)); return new Response(H.packChain(chain.slice(0, 180))); } });
+  assert.equal(r.got.ok, true, r.got.why);
+  assert.deepEqual(r.asks.flat().filter((x) => x === null), [], 'no seat gave its whole chain');
+});
+
+test('#7690 the file is asked for with the page: once, used by the first read, and not at all where a young chain is stored', async () => {
+  assert.equal(typeof H.chainFileAhead, 'function');
+  const pin = { sha256: 'ab'.repeat(32), headers: 1 }; let asks = 0; const fetcher = async () => { asks++; return { ok: false }; };
+  H.setChainStore({ get: async () => null, set: async () => {} }); H.setChainBases({ [KEY]: pin }, fetcher);
+  assert.equal(await H.chainFileAhead(), true); assert.equal(await H.chainFileAhead(), false); assert.equal(asks, 1);
+  H.setChainStore({ get: async () => ({ at: Date.now(), bytes: new Uint8Array(80) }), set: async () => {} }); H.setChainBases({ [KEY]: pin }, fetcher);
+  assert.equal(await H.chainFileAhead(), false, 'a young chain is stored'); assert.equal(asks, 1);
+  H.setChainStore({ get: async () => null, set: async () => {} }); H.setChainBases({ [KEY]: pin, other: pin }, fetcher);
+  assert.equal(await H.chainFileAhead(), false, 'two networks: it cannot tell which'); assert.equal(asks, 1);
+  H.setChainStore(null); H.setChainBases(null);
+});
+
 // THE FILE THIS TREE SHIPS, not a stand-in: testnet4's pin and chain-<sha256>.bin as committed (tools/chain-base.mjs), against seats that hold exactly that chain
 const REAL_KEY = H.agreedChainKey(NETWORK_ID_TESTNET4), PIN = CHAIN_BASES[REAL_KEY];
 const fileAt = PIN && new URL(`../../../src/arena-ui/chain-${PIN.sha256}.bin`, import.meta.url);

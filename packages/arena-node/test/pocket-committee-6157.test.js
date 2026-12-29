@@ -11,6 +11,8 @@ import { encodeRoundContract, decodeRoundContract, roundId } from '../../arena-p
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
 import { walletSecretFor } from '../../arena-client/src/page-lock.js';
+import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
+import { pageCurve } from '../../arena-client/src/page-curve.js';
 import { toHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
@@ -86,7 +88,8 @@ const page = await import('../../arena-client/src/wallet-page.js');
 page.useFrameHooks({ openWallet: async () => ({ balanceMsat: async () => '5000000000', sendEcash: async (m) => { wallet.sent += BigInt(m); return JSON.stringify({ ecash: `notes:${m}:${asked.length}` }); }, receiveEcash: async () => '{}' }) });
 await new Promise((r) => setTimeout(r, 50));
 for (const k of Object.keys(NETS)) keepAgreedChain(agreedChainKey(NETS[k]), { ok: true, headers: world[k].headers, anchor: blockHashOf(world[k].headers[0]) });
-await tell({ origin: SELF, source: null, data: { proto: 'arena-wallet/1', t: 'paired', seed: '09'.repeat(32), nwc: `nostr+walletconnect://${'ab'.repeat(32)}?relay=wss://relay.example&secret=${'cd'.repeat(32)}`, nodes: NODES.map((n) => ({ node: hexOf(n), endpoint: `http://node${n}` })) } });
+const pair = (seed = '09') => tell({ origin: SELF, source: null, data: { proto: 'arena-wallet/1', t: 'paired', seed: seed.repeat(32), nwc: `nostr+walletconnect://${'ab'.repeat(32)}?relay=wss://relay.example&secret=${'cd'.repeat(32)}`, nodes: NODES.map((n) => ({ node: hexOf(n), endpoint: `http://node${n}` })) } });
+await pair();
 let asks = 0;
 async function fund(r, seats, { order = 0 } = {}) {
   net = { rid: r.rid, evidence: r.evidence, seated: null, signs: [], silent: [], ...seats }; asked.length = 0; wallet.sent = 0n;
@@ -150,14 +153,17 @@ test('#6157 bonds counted under the network\'s floor, by the round or by one of 
   const ok = roundOf({ rules: rules({}) }), seated = ok.drawn.slice(0, 7); paid(await fund(ok, { seated, signs: seated }), 'rules at the floor');
 });
 test('#6157 a round of another federation than the wallet\'s: nothing is sent', async () => {
-  const mine = b32(0x5f); store.set('arena.wallet.invite', inviteForGuardians(mine, [{ url: 'wss://g.example/', peer: 0 }]));
-  store.set(`arena.wallet.recovered.${toHex(mine).slice(0, 16)}.${toHex(sha256(walletSecretFor(b32(9), mine))).slice(0, 16)}`, '1');   // read back here before: not being restored
+  // the player's own key for the federation of his main wallet (wallet-page.js inviteOf, kanban #7202), read once when the frame opens: another account,
+  // as a frame already open reads it no more
+  const mine = b32(0x5f), OWN = `arena.wallet.invite.${toHex(pageCurve.pointX(identitySecretFor(b32(10)))).slice(0, 16)}`; store.set(OWN, inviteForGuardians(mine, [{ url: 'wss://g.example/', peer: 0 }]));
+  store.set(`arena.wallet.recovered.${toHex(mine).slice(0, 16)}.${toHex(sha256(walletSecretFor(b32(10), mine))).slice(0, 16)}`, '1');   // read back here before: not being restored
   try {
+    await pair('0a');   // the frame opens in that federation
     const r = roundOf(), seated = r.drawn.slice(0, 7);
     kept(await fund(r, { seated, signs: NODES }), /another federation/, 'the fixture\'s federation');
     const own = roundOf({ federationId: mine }), sit = own.drawn.slice(0, 7);
     paid(await fund(own, { seated: sit, signs: sit }), 'the wallet\'s own');
-  } finally { store.delete('arena.wallet.invite'); }
+  } finally { store.delete(OWN); await pair(); }
 });
 test('#6152 #6142 the pocket left as notes: the wallet connection pays nothing on top at the page\'s word', async () => {
   const r = roundOf(), seated = r.drawn.slice(0, 7); let relays = 0;

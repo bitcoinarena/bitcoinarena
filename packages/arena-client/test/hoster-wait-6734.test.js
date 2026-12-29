@@ -303,3 +303,9 @@ test('#7690 the game asks for its files where the lobby loaded them, also when t
     assert.equal(foundAt(p.went[0]), RANKS[files].origin, `files at ${files}, host ${host}: ${p.went[0].url.replace(/#.*/, '')}`); }
   fresh(); const home = page({ answers: () => true, extra: { ARENA_FILES_FROM: { round: 'cd'.repeat(32), origin: RANKS[3].origin, host: RANKS[3].origin, againMs: 0 } } }); await home.hand(order(30000)); assert.doesNotMatch(home.went[0].url, /files=/, 'another round\'s word counts nothing');
 });
+test('#7712 after a reload in the wait the game is still told where its files came from; a seat that is not of the round is not named', async () => {
+  fresh(); const mem = new Map(), o = order(30000), p = page({ answers: () => true, mem, extra: { ARENA_FILES_FROM: { round: RID, origin: RANKS[2].origin, host: RANKS[3].origin, againMs: 0 } } }); p.window.ARENA_HOSTER_KEEP(o);
+  const kept = JSON.parse(mem.get(KEY)); assert.equal(kept.filesHost, RANKS[3].origin);
+  fresh(); const q = page({ answers: () => true, mem }); await q.hand(kept); assert.match(q.went[0].url, new RegExp('files=' + encodeURIComponent(RANKS[2].origin) + '#'));
+  fresh(); const r = page({ answers: () => true }); await r.hand({ ...kept, filesAt: 'https://elsewhere.example' }); assert.doesNotMatch(r.went[0].url, /files=/);
+});

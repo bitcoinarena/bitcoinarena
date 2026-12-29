@@ -65,14 +65,15 @@ export class EntryVotes {
   // The entry to the home seat and, when it refuses or is silent, to `others`: one more seat at a time while they refuse, all addresses once one
   // is silent for `headMs`. Answers the home seat from here: the first proven seat that took it, else `home`. Throws the refusal of three seats
   // (`agreed`), or, once every address has answered or timed out, the seats' reason, else the home seat's word; `unheard`: not its refusal.
+  // `waitedMs`: how long the home seat was waited for before, with this same post (a free entry, kanban #7690)
   // `homeTries` 1: a home seat known to sit outside the round is not waited for until it is ready (kanban #5956)
-  async take({ home, homeTries, others, keys, verify, fetcher, bound = false, headMs = ENTRY_HOME_HEAD_MS }) {
+  async take({ home, homeTries, others, keys, verify, fetcher, bound = false, headMs = ENTRY_HOME_HEAD_MS, waitedMs = 0 }) {
     this.home = home;
     const atHome = this.ask(home, homeTries).then(() => home);
     // the home seat's yes and nothing else: its no leaves the others to speak
     const homeTakes = atHome.catch(() => new Promise(() => {}));
     let timer;
-    const soon = await Promise.race([atHome.catch(() => 'no'), new Promise((res) => { timer = setTimeout(res, headMs, null); })]);
+    const soon = await Promise.race([atHome.catch(() => 'no'), new Promise((res) => { timer = setTimeout(res, Math.max(0, headMs - waitedMs), null); })]);
     clearTimeout(timer);
     if (!others.length || soon === home) return atHome;
 

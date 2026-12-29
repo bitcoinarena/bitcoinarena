@@ -428,14 +428,14 @@ const agreedReads = new Map();   // keep key -> the agreed read under way (kanba
  * ONE FILE'S WHOLE CHAIN, AS A BASE FOR THE SEATS' DELTA READS (kanban #6017): mined and holding the client's anchor, or null. It is
  * not taken as agreed by itself - agreedChain weighs only the seats' answers that link onto it.
  */
-async function oneWholeRead(p, { timeoutMs = 10000, ask, anchor } = {}) {
+async function oneWholeRead(p, { timeoutMs = 10000, ask, anchor, silentMs = timeoutMs / 3 } = {}) {
   const anchors = Array.isArray(anchor) ? anchor : [anchor];
   if (!anchors.length || anchors.some((a) => !(a instanceof Uint8Array) || a.length !== 32)) return null;
   const stop = new AbortController();
   const started = Date.now();
   let timer;
   const arm = (ms) => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), ms); if (timer.unref) timer.unref(); };
-  arm(timeoutMs / 3);   // not a byte in a third of the limit: every seat is asked instead (critic 12-22: one silent seat, asked alone first, cost its limit twice)
+  arm(silentMs);   // not a byte in a third of the limit: every seat is asked instead (critic 12-22: one silent seat, asked alone first, cost its limit twice)
   const onProgress = () => arm(Math.max(0, Math.min(timeoutMs, started + Math.max(timeoutMs, HEADER_READ_CAP_MS) - Date.now())));
   try {
     const headers = await Promise.race([p(ask, { signal: stop.signal, onProgress }),
@@ -466,8 +466,25 @@ export const chainBaseUrl = (sha, scriptAt = SCRIPT_AT, documentAt = typeof docu
   try { return new URL(/\/asset\/[0-9a-f]{64}$/.test(at) ? `/asset/${sha}` : `chain-${sha}.bin`, at).href; } catch { return null; }
 };
 /** for tests: other pins, and what is asked for the file (null: the compiled ones, over fetch) */
-export function setChainBases(bases, fetcher) { chainBases = bases || CHAIN_BASES; chainBaseFetch = fetcher || null; shippedReads.clear(); }
+export function setChainBases(bases, fetcher) { chainBases = bases || CHAIN_BASES; chainBaseFetch = fetcher || null; shippedReads.clear(); shippedAhead.clear(); }
 const shippedReads = new Map();   // network key -> the one read of the file in this page
+const shippedAhead = new Map();   // network key -> its bytes asked for before anything needed them (chainFileAhead): { answer, on }
+const askShipped = (pin, signal) => { const url = chainBaseUrl(pin.sha256); if (!url && !chainBaseFetch) return null;
+  // its name is its hash, so a copy the browser holds is never out of date
+  return (chainBaseFetch || fetch)(url || `chain-${pin.sha256}.bin`, { ...(signal ? { signal } : {}), cache: 'force-cache', credentials: 'omit' }); };
+/**
+ * THE SHIPPED FILE ASKED FOR WITH THE PAGE (kanban #7690, measured on a new wallet at 500 KB/s: 675 KB, 2.8 of the 7.6 s from the tap to the game, begun only by the tapped round's
+ * committee). Bytes alone: who needs the chain reads them through shippedChain, which checks them as before. Nothing where this browser stored a chain that is young enough, or the page
+ * ships files for more than one network (it cannot tell here which one). Answers whether it asked; never throws.
+ */
+export async function chainFileAhead({ nowMs = Date.now() } = {}) {
+  const keys = Object.keys(chainBases); if (keys.length !== 1) return false; const key = keys[0];
+  try { const st = store(), rec = st ? await Promise.race([st.get(STORE_KEY(key)), new Promise((ok) => setTimeout(() => ok(null), STORED_WAIT_MS))]) : null;
+    if (rec && nowMs - rec.at < STORED_KEPT_MS && rec.at <= nowMs + 60000) return false; } catch { /* no store: asked */ }
+  if (shippedReads.has(key) || shippedAhead.has(key)) return false;
+  const answer = Promise.resolve().then(() => askShipped(chainBases[key])); answer.catch(() => {});
+  shippedAhead.set(key, answer); return true;
+}
 /**
  * The file's form: the first header's previous hash, then each header without its own (48 of its 80 bytes) - that hash is the header before it,
  * hashed, and hashes do not compress. unpackChain(packChain(h)) is h.
@@ -492,16 +509,16 @@ function shippedChain(key, opts) {
   const pin = Object.prototype.hasOwnProperty.call(chainBases, key) ? chainBases[key] : null;
   if (!pin) return null;
   if (!shippedReads.has(key)) shippedReads.set(key, oneWholeRead(async (ask, { signal, onProgress }) => {
-    const url = chainBaseUrl(pin.sha256);
-    if (!url && !chainBaseFetch) return null;
     const size = 32 + pin.headers * 48;
-    // its name is its hash, so a copy the browser holds is never out of date
-    const r = await (chainBaseFetch || fetch)(url || `chain-${pin.sha256}.bin`, { signal, cache: 'force-cache', credentials: 'omit' });
-    if (!r.ok) return null;
+    const early = shippedAhead.get(key); shippedAhead.delete(key);
+    let r = early ? await early.catch(() => null) : null; if (!r || !r.ok) r = await askShipped(pin, signal);   // the one asked for with the page, else asked here
+    if (!r || !r.ok) return null;
     onProgress();
     const bytes = await bytesUpTo(r, size + 4096, onProgress);   // the bound allows for a content-length counted over a compressed answer
     return bytes.length === size && toHex(sha256(bytes)) === pin.sha256 ? unpackChain(bytes) : null;
-  }, opts));
+    // THE PAGE'S OWN FILE MAY BE SILENT FOR THE WHOLE LIMIT (kanban #7690): the guard hands a file on only once all of it is there and checked, so its first
+    // byte comes with its last. At 500 KB/s, beside the wallet's code, that was 3.4 s: over the third, thrown away, and one seat's whole chain read instead
+  }, { ...opts, silentMs: (opts && opts.timeoutMs) || 10000 }));
   return shippedReads.get(key);
 }
 async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, anchor, proven, keep, held: heldBase, heldFrom, back = DELTA_BACK_BLOCKS } = {}) {

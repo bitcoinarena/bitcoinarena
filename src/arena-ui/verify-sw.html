@@ -146,6 +146,8 @@ window.ARENA_LOGOUT_HERE = () => {
             sessionStorage.setItem('arena.player.seed.from', 'pocket');
           }
           localStorage.removeItem('arena.nwc');
+          // kanban #6586: no stake from this pocket, and why - one of two words; the lobby has the sentence
+          if (handover.free === 'norounds' || handover.free === 'paused') sessionStorage.setItem('arena.pocket.free', handover.free); else sessionStorage.removeItem('arena.pocket.free');
         } else if (hex64(handover.seed)) {
           sessionStorage.setItem('arena.player.seed', handover.seed); sessionStorage.setItem('arena.player.seed.from', 'imported');
           let list = []; try { list = JSON.parse(localStorage.getItem('arena.seeds') || '[]'); } catch { list = []; }

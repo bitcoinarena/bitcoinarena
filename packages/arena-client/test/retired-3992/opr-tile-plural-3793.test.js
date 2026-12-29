@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const HTML = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+const HTML = readFileSync(new URL('../../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const a = HTML.indexOf('              const setChip = (x, n, word'); assert.ok(a > 0, 'index.html holds the OPR setChip');
 const b = HTML.indexOf("setChip(ch[1]", a); const end = HTML.indexOf('};', b) + 2;
 const SRC = HTML.slice(a, end);

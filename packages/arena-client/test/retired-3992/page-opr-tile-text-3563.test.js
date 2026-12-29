@@ -6,8 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-const RULES = readFileSync(new URL('../../orange-pill-run/client/src/rules.js', import.meta.url), 'utf8');
+const PAGE = readFileSync(new URL('../../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+const RULES = readFileSync(new URL('../../../orange-pill-run/client/src/rules.js', import.meta.url), 'utf8');
 
 test('the Orange Pill Run tile names the free round and its leaderboard, no prize, as the rules do', () => {
   const at = PAGE.indexOf('<div class="name">Orange Pill Run</div>');

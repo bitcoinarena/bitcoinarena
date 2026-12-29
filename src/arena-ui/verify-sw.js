@@ -147,7 +147,7 @@ const ARENA_SW = (() => {
   const save = async (cfg) => { const t = JSON.stringify(cfg); const c = await caches.open(STORE); await c.put(KEY, new Response(t, { headers: { 'content-type': 'application/json' } })); try { await idbPut(KEY, t); } catch { /* the Cache alone, as before */ } };
   const scopePath = () => new URL(self.registration ? self.registration.scope : self.location.href).pathname.replace(/[^/]*$/, '');
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const NOTICE = 'This node sent a changed file. We stopped it and reported it. If the node is slashed, your stake in this round is paid back.';   // kanban #4894
+  const NOTICE = 'This node sent a changed file. We stopped it and reported it. Please choose another node.';   // kanban #4894
   const stopPage = (why, path, ev = null) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Stopped</title>`
     + `<body style="margin:0;background:#2a0b0b;color:#fff;font:16px/1.5 system-ui,sans-serif"><div style="max-width:560px;margin:40px auto;padding:24px;border:2px solid #ff6b5e;border-radius:16px;background:#3a1212">`
     + `<h1 style="margin:0 0 8px;color:#ff6b5e">Stopped</h1><p>This node served a file that is not in its signed Bitcoin Arena release, so this page does not run it.</p>`

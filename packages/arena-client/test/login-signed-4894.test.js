@@ -124,7 +124,7 @@ test('#4894 reported by itself to several seats but never the accused, again wit
   assert.equal(r.confirmed, true); assert.deepEqual(r.by, ['https://seat3.example']); assert.equal(r.asked, 3, 'three seats, the accused left out');
   assert.ok(!asked.some((u) => u.startsWith(ORIGIN)), 'never sent to the accused');
   assert.deepEqual(waits, [1000, 2000], 'backoff between tries until a seat holds it');
-  assert.equal(V.SERVED_FILE_NOTICE, 'This node sent a changed file. We stopped it and reported it. If the node is slashed, your stake in this round is paid back.');
+  assert.equal(V.SERVED_FILE_NOTICE, 'This node sent a changed file. We stopped it and reported it. Please choose another node.');
   assert.ok(V.EVIDENCE_FANOUT >= 3);
 });
 
