@@ -66,17 +66,22 @@ test('#6411: frames behind a waiting first mark pause the socket, and every one 
   const socks = [];
   try {
     const post = async (path, body) => new Uint8Array(await (await fetch(`http://127.0.0.1:${node.port}${path}`, { method: 'POST', body })).arrayBuffer());
-    const session = ed25519.utils.randomSecretKey();
     const rid = await post('/round', encodeRoundContract(contract));
     assert.equal(rid.length, 32, `setup: the round: ${Buffer.from(rid)}`);
-    const e = { roundId: rid, playerPubkey: b32(6), sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: 0, worldSecret: b32(0x5e),
-      vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32), stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
-      feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32) };
-    const eid = await post('/entry', encodeEntryContract(e));
-    assert.equal(eid.length, 32, `setup: the free entry: ${Buffer.from(eid)}`);
-    assumeStakeSeen(node.round, e);
+    // each waiting mark has its own entry: a peer's answer about an entry is kept for a second, so a second mark of it is not asked about (kanban #7724)
+    let players = 6;
+    const enter = async () => {
+      const session = ed25519.utils.randomSecretKey();
+      const e = { roundId: rid, playerPubkey: b32(players++), sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: 0, worldSecret: b32(0x5e),
+        vssSharesRef: new Uint8Array(32), stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32), stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
+        feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32) };
+      const eid = await post('/entry', encodeEntryContract(e));
+      assert.equal(eid.length, 32, `setup: the free entry: ${Buffer.from(eid)}`);
+      assumeStakeSeen(node.round, e);
+      return (hash) => { const c = { roundId: rid, entryId: eid, tick: 0, stateHash: hash, inputChainHash: b32(9), previousHash: NO_PREVIOUS }; return joinSigned(encodeCheckpoint(c), ed25519.sign(checkpointId(c), session)); };
+    };
+    const marks = [await enter(), await enter(), await enter()];
     node.verifier.peers = Array.from({ length: PEERS }, (_, i) => `http://127.0.0.1:${peer.address().port}/${i}`);
-    const mark = (hash) => { const c = { roundId: rid, entryId: eid, tick: 0, stateHash: hash, inputChainHash: b32(9), previousHash: NO_PREVIOUS }; return joinSigned(encodeCheckpoint(c), ed25519.sign(checkpointId(c), session)); };
     const open = async () => { const ws = new WebSocket(`ws://127.0.0.1:${node.port}/play`); socks.push(ws); await new Promise((r, j) => { ws.on('open', r); ws.on('error', j); }); return ws; };
 
     // 64 MiB each time: frames no door here can take (their bytes are let go, the socket is read on), and frames of a size it takes (kept, so the socket is paused)
@@ -86,7 +91,7 @@ test('#6411: frames behind a waiting first mark pause the socket, and every one 
       let sent = 0, answered = 0;
       flooder.on('message', () => { answered++; });
       answering = false;
-      flooder.send(mark(b32(hash++)));
+      flooder.send(marks[hash - 100](b32(hash++)));
       const flood = (async () => { for (let i = 0; i < FRAMES && flooder.readyState === 1; i++) { await new Promise((r) => flooder.send(junk, () => r())); sent++; } })();
       const held = (await settled(() => sent, () => asks === hash - 100 && (paused || sent === FRAMES))) - before, sentWhileWaiting = sent, answeredWhileWaiting = answered;
       assert.equal(asks, hash - 100, 'setup: the first mark is asked about at the peer');
@@ -105,7 +110,7 @@ test('#6411: frames behind a waiting first mark pause the socket, and every one 
     player.on('message', (d, bin) => got.push(bin ? 'mark' : d.toString().split(' ')[0]));
     const SMALL = 400;
     answering = false;
-    player.send(mark(b32(hash)));
+    player.send(marks[2](b32(hash)));
     for (let i = 0; i < SMALL; i++) player.send(i === SMALL - 1 ? 'hello' : 'nonce');
     await settled(() => player.bufferedAmount, () => asks === 3);
     assert.equal(got.length, 0, 'setup: the mark is still waiting');
