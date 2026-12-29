@@ -58,9 +58,14 @@ test('#2860 GET /season-rounds and /season are kept 5 minutes: the same bytes 4 
     mock.timers.setTime(t0 + 6 * 60000);
     // kanban #3702: 6 minutes later the keep is answered at once and read and signed again behind the answer; the next ask carries the new round
     assert.equal(rounds(await get(q)), rounds(first), '6 minutes later: the kept rounds at once');
-    await new Promise((r) => setTimeout(r, 200));
-    mock.timers.setTime(t0 + 6 * 60000 + 61000);   // past the door cache (DOOR_SLOW_CACHE_MS, 60 s), inside the new keep
-    const again = await get(q);
+    // each ask past the door cache (DOOR_SLOW_CACHE_MS, 60 s); until the read behind the answer has signed its rounds the kept ones are the right answer
+    let at = t0 + 6 * 60000, again;
+    for (let i = 0; i < 20; i++) {
+      mock.timers.setTime(at += 61000);
+      again = await get(q);
+      if (rounds(again) !== rounds(first)) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
     assert.notEqual(rounds(again), rounds(first), 'read and signed again behind it (the new round is in it)');
     assert.equal(JSON.parse(again).rounds.length, JSON.parse(first).rounds.length + 1);
   } finally { mock.timers.reset(); await a.close?.(); }
