@@ -33,16 +33,19 @@ test('a cancel two seats took at their player door before the margin reaches eve
     const e = await lockAndPlay(w, player(90), { noMarks: true, pick: 1 });
     await lockAndPlay(w, player(91), { noMarks: true, pick: 0 });
     const close = Number(w.c.entryCloseMs), hex = toHex(e.eid);
-    // a seat's hand-on POST /cancel takes one normal tunnel round trip (60 ms; the code budgets 50-100 ms for it)
+    // a seat's hand-on POST /cancel takes one normal tunnel round trip (60 ms; the code budgets 50-100 ms for it), on the test's clock: it leaves once both
+    // seats took the cancel, 830 ms before the close, and lands 770 ms before it, inside the margin, however slow the machine (kanban #7792)
+    const both = () => [0, 1].every((i) => w.nodes[i].round.cancelled(e.eid));
     globalThis.fetch = (url, init = {}) => {
       const u = String(url);
-      if (/\/cancel\?entry=/.test(u)) return new Promise((r) => setTimeout(r, 60)).then(() => realFetch(url, init));
-      return realFetch(url, init);
+      if (!/\/cancel\?entry=/.test(u)) return realFetch(url, init);
+      return (async () => { while (!both() && !init.signal?.aborted) await wait(5); if (both()) skipTo(close - 770); return realFetch(url, init); })();
     };
     skipTo(close - 830);   // the player's own door is open (it shuts at close - 800 ms)
     const sig = ed25519.sign(cancelId({ roundId: w.rid, entryId: e.eid }), e.session);
     const said = await Promise.all([0, 1].map((i) => realFetch(`http://127.0.0.1:${w.nodes[i].port}/cancel?entry=${hex}`,
       { method: 'POST', body: sig }).then((r) => r.status)));
+    for (const stop = performance.now() + 10000; performance.now() < stop && !w.nodes.every((d) => d.round.cancelled(e.eid)); await wait(50));
     releaseClock();
     await wait(Math.max(0, close - testNow()) + 2600);
     const heldAt = w.nodes.map((d) => !!d.round.cancelled(e.eid));
