@@ -12,7 +12,8 @@
 // point, the apps' pins, node, NODE_OPTIONS and every ARENA_* variable. Not checked: ignored files, linked folders, git repositories inside this one, other variables, and a file changed and changed back while a test runs. --again runs the
 // named files anew (give it once). --each stops a file that runs longer and keeps it as red. --for stops the whole call in time: the file
 // it cuts is not kept, and runs last the next time. The state folder defaults to run-tests/ in the worktree's git folder.
-// Exit: 0 every file green, 1 a file red, 2 nothing could be run, 3 files left.
+// Exit: 0 every file green, 1 a file red, 2 nothing could be run, 3 files left (also when one is red), 4 none red and none left, but a file
+// has a skipped or todo test: it is not complete, and the summary names each with its reason (kanban #7553).
 import { readFileSync, writeFileSync, appendFileSync, openSync, closeSync, mkdirSync, lstatSync, statSync, readlinkSync, existsSync, globSync, realpathSync } from 'node:fs';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -24,12 +25,17 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const oneLine = (text) => String(text).replace(/\s+/g, ' ').trim().slice(0, 300);
 const errorLine = (text) => oneLine(String(text).split('\n').find((l) => /Error\b/.test(l)) ?? '');
 
-/** This file is also the reporter each test run loads (--test-reporter): a JSON line for every failure, and one for the counts. */
+/** This file is also the reporter each test run loads (--test-reporter): a JSON line for every failure, every skipped or todo test and
+ *  group, and one for the counts. */
 export default async function* report(events) {
   let said = '';
   for await (const { type, data } of events) {
     if (type === 'test:stderr') said ||= errorLine(data.message);
-    else if (type === 'test:fail' && !data.todo && data.details.error.failureType !== 'subtestsFailed') {
+    const how = data.skip !== undefined && data.skip !== false ? 'skipped' : data.todo !== undefined && data.todo !== false ? 'todo' : null;
+    if (how && (type === 'test:pass' || type === 'test:fail')) {
+      const why = typeof data.skip === 'string' ? data.skip : data.todo;
+      yield `${JSON.stringify({ how, name: oneLine(data.name), why: (typeof why === 'string' && oneLine(why)) || 'no reason given' })}\n`;
+    } else if (type === 'test:fail' && !data.todo && data.details.error.failureType !== 'subtestsFailed') {
       const e = data.details.error, why = oneLine(e.cause?.message ?? e.cause ?? e.message);
       // a file that did not load says only "test failed": the error it printed says why
       yield `${JSON.stringify({ first: `${data.name}: ${why === 'test failed' && said ? said : why}` })}\n`;
@@ -39,6 +45,9 @@ export default async function* report(events) {
     }
   }
 }
+
+/** A file with a test that did not run or may fail: a skipped group counts no test, so the names are asked too. */
+const incomplete = (r) => r.skipped > 0 || r.skips?.length > 0;
 
 const jsonLines = (path) => (existsSync(path) ? readFileSync(path, 'utf8') : '').split('\n').flatMap((line) => {
   try { return line ? [JSON.parse(line)] : []; } catch { return []; }   // a line cut short by a kill is no result
@@ -188,7 +197,7 @@ async function main() {
 
     const lines = jsonLines(out), counts = lines.find((l) => l.passed !== undefined);
     const r = { file: t.path, ran: !!counts || child.why === 'each', passed: 0, failed: 0, skipped: 0, ...counts,
-      seconds: Math.round((Date.now() - began) / 100) / 10, first: lines.find((l) => l.first)?.first ?? '', stamp: t.stamp };
+      seconds: Math.round((Date.now() - began) / 100) / 10, first: lines.find((l) => l.first)?.first ?? '', skips: lines.filter((l) => l.how), stamp: t.stamp };
     const printed = readFileSync(text, 'utf8');
     if (child.why === 'each') Object.assign(r, { failed: Math.max(1, r.failed), first: `stopped after ${each} s` });
     else if (!counts || (code !== 0 && !r.failed)) {
@@ -198,7 +207,7 @@ async function main() {
     if (stampOf(t, treeStamp(t.root, own)) !== t.stamp) return console.log(`--  ${t.key}: the tree changed while it ran, its result is not kept`);
     keep(r);
     done.set(t.path, r);
-    console.log(`${r.failed ? 'RED' : 'ok '} ${r.seconds} s  ${t.key}`);
+    console.log(`${r.failed ? 'RED' : incomplete(r) ? 'inc' : 'ok '} ${r.seconds} s  ${t.key}`);
   }
 
   let started = 0;
@@ -222,10 +231,19 @@ async function main() {
     const r = done.get(t.path);
     console.log(`${[r.passed, r.failed, r.skipped].map((n) => String(n).padStart(4)).join('  ')}  ${String(r.seconds).padStart(6)}  ${t.key}${r.failed ? `\n        first: ${r.first}` : ''}`);
   }
-  const left = tests.length - finished.length;
-  console.log(`${finished.length - red.length} green, ${red.length} red, ${left} left${red.length ? `; logs: ${logs}` : ''}`);
+  const left = tests.length - finished.length, partial = finished.filter((t) => incomplete(done.get(t.path)));
+  if (partial.length) console.log('\nskipped or todo, so not checked:');
+  for (const t of partial) {
+    const { skips } = done.get(t.path);
+    // a result kept by a runner that did not keep the names
+    if (!skips?.length) console.log(`  ${t.key}: names not kept (--again)`);
+    for (const s of skips ?? []) console.log(`  ${t.key}: ${s.how}: ${s.name}: ${s.why}`);
+  }
+  const green = finished.filter((t) => !done.get(t.path).failed && !incomplete(done.get(t.path))).length;
+  const not = partial.length ? `, ${partial.length} file${partial.length > 1 ? 's' : ''} not complete` : '';
+  console.log(`${green} green, ${red.length} red, ${left} left${not}${red.length ? `; logs: ${logs}` : ''}`);
   if (left) console.log('call again with the same arguments for the files left');
-  process.exitCode = left ? 3 : red.length ? 1 : 0;
+  process.exitCode = left ? 3 : red.length ? 1 : partial.length ? 4 : 0;
 }
 
 // imported by node's test runner this is only the reporter above
