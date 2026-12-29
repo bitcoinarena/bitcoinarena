@@ -11554,9 +11554,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // the seats split their verdicts (VOID here, DELIVERED there) and the paid round never settled. This seat counts as a holder: when the peers that answered
       // plus this seat reach the threshold, the entry can be seated only with this seat's copy, so it waits and pulls the lock on the next pass. One peer's
       // junk still waits for nothing in a 7-seat round (one peer plus this seat stays under 5), and junk fields never wait at all.
-      // A LOCK THE CERTIFIED SET NAMES (kanban #7116) is waited for only when no peer handed it yet, or this seat could not check it for a moment: one this
-      // seat's own rules refuse is held by the seats that counted it, and this seat still signs the round's results
-      if (inSet) why = round.stakeSeen(eid) ? null : mine || (answers.length ? null : 'the certified lock set names it, and no peer handed its locks yet');
+      // A LOCK THE CERTIFIED SET NAMES (kanban #7116) is waited for while this seat could not check it for a moment, or while so few peers handed locks that
+      // all of them can be wrong (the slots less the threshold). Past that, one this seat's own rules refuse is held by the seats that counted it, and
+      // this seat still signs the round's results
+      if (inSet) {
+        const slots = slotsForRole(decodeRoundContract(new Uint8Array(round.get(rid).contract)), 'settlement');
+        why = round.stakeSeen(eid) ? null : mine || (answers.length > slots - roundThreshold(slots) ? null : why || 'the certified lock set names it, and too few peers handed its locks yet');
+      }
       else if (why) {
         let needed = Infinity;
         try { needed = roundThreshold(slotsForRole(decodeRoundContract(new Uint8Array(round.get(rid).contract)), 'settlement')); } catch { /* no threshold read: no wait */ }

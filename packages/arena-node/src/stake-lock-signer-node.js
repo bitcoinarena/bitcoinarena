@@ -546,11 +546,11 @@ function returnedHere(round, outpoint, { certified = false, entryId: claimant = 
 // A WAITING STAKE LOCK THAT IS GOING BACK IS NEVER COUNTED BY ITS FEE LOCK (kanban #4750, audit #1489 wf20-c1-pat-entry-2): a stake lock verified
 // for an entry and still waiting for its fee lock that this seat since kept as a refused round's lock (POST /refused-lock), or signed back to its
 // player (fate RETURNING), would otherwise be counted - played and settled - while the committee holds a Cancel of it. Answers why, or null.
-function waitingStakeBack(round, entryIdBytes) {
+function waitingStakeBack(round, entryIdBytes, certified = false) {   // `certified`: as returnedHere's (kanban #7116)
   const waiting = round.stakeLock ? round.stakeLock(entryIdBytes) : null;
   if (!waiting || (round.stakeSeen && round.stakeSeen(entryIdBytes))) return null;
   let back;
-  try { const [t, i] = String(waiting.outpoint).split(':'); back = returnedHere(round, { txid: Buffer.from(t, 'hex'), outIdx: BigInt(i) }, { entryId: entryIdBytes }); } catch { back = 'it cannot be read back'; }
+  try { const [t, i] = String(waiting.outpoint).split(':'); back = returnedHere(round, { txid: Buffer.from(t, 'hex'), outIdx: BigInt(i) }, { certified, entryId: entryIdBytes }); } catch { back = 'it cannot be read back'; }
   return back ? `the stake lock of that entry is not counted here: ${back}` : null;
 }
 
@@ -822,7 +822,7 @@ export async function verifyFeeLock({ round, port, entryIdBytes, fields, claimPk
   if (otherStakedUnderKey(round, entry, entryIdBytes, 'fee', { peerStakedLower: true, except: feeBackFrom }))   // kanban #3369, as for the stake
     return { ok: false, why: 'another entry of that player key already has a fee lock in this round: one player key, one fee lock (kanban #1215)' };
   { const back = returnedHere(round, outpoint, { certified, entryId: entryIdBytes }); if (back) return { ok: false, why: back }; }
-  { const back = waitingStakeBack(round, entryIdBytes); if (back) return { ok: false, why: back }; }   // kanban #4750
+  { const back = waitingStakeBack(round, entryIdBytes, certified); if (back) return { ok: false, why: back }; }   // kanban #4750
   // (kanban #2752) fields that can never be the entry's fee lock cost no federation question (a stock lock here; an Arena lock in arenaLockStands)
   if (claimPk instanceof Uint8Array && !namedClaims(contract) && !fields.arena) { const pre = lockFieldsMatchEntry({ lock: fields, entry, kind: 'fee', claimPk, expiryBlocks: contract.stakeExpiryBlocks }); if (!pre.ok) return pre; }
   const feeNamersAsked = askNamers(namersAtPeers, entry, 'fee', outpoint);   // beside the federation (kanban #1692, #1758)
@@ -854,7 +854,7 @@ export async function verifyFeeLock({ round, port, entryIdBytes, fields, claimPk
   if (namedFirstByAnother(round, entry, entryIdBytes, 'fee', outpoint, feeNamers)) return { ok: false, why: feeNamedFirstWhy };
   if (feeTaken()) return { ok: false, why: 'that fee lock already pays the fee of another entry in this round: one lock is one entry' };
   { const back = returnedHere(round, outpoint, { certified, entryId: entryIdBytes }); if (back) return { ok: false, why: back }; }
-  { const back = waitingStakeBack(round, entryIdBytes); if (back) return { ok: false, why: back }; }   // kanban #4750, again after the awaits
+  { const back = waitingStakeBack(round, entryIdBytes, certified); if (back) return { ok: false, why: back }; }   // kanban #4750, again after the awaits
   if (typeof round.contractIdHeldByAnother === 'function' && round.contractIdHeldByAnother(id, entryIdBytes, feeHolder(), outpoint)) return { ok: false, why: 'a lock with that contract id already stakes another entry at this signer node: its forfeit would cancel this lock too (one contract id, one lock - kanban #4350)' };   // kanban #4350, #4772: a refused round's kept lock too
   if (namedFirstByAnother(round, entry, entryIdBytes, 'fee', outpoint, feeNamers)) return { ok: false, why: feeNamedFirstWhy };
   if (typeof round.pocketLockRefusal === 'function') { const why = round.pocketLockRefusal(entryIdBytes, entry, contract); if (why) return { ok: false, why }; }   // kanban #6149

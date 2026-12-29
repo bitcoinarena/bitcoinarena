@@ -29,12 +29,14 @@ const START_DEADLINE = 300, BLOCK_TICKS = 600, ROCK = 0, PAPER = 1;
 const SPAN_MS = Number(msForTicks(2 * START_DEADLINE + BLOCK_TICKS).ms);
 const url = (d, path) => `http://127.0.0.1:${d.port}${path}`;
 const until = async (ok, ms) => { for (const stop = Date.now() + ms; Date.now() < stop; await wait(100)) if (await ok()) return true; return !!(await ok()); };
+const realFetch = globalThis.fetch;
 let k = 0x51;
 const player = () => ({ name: `p${k}`, key: b32(k++), worldSecret: new Uint8Array(32), ticks: 0, words: () => [0, 0, 0, 0, 0] });
 
 // `handedTo`: the seats (asker order) the second player's locks reach, `firstTo`: the first player's (null: every seat), `late`: only after the entry close; `naming`: seats whose view names its entry anyway;
-// `noFee`: a round whose gate mints no fee lock, every seat stays up and the last of each seat's peers hands a fee lock nobody owes
-async function story(handedTo, { firstTo = null, late = false, naming = [], noFee = false } = {}) {
+// `noFee`: a round whose gate mints no fee lock, every seat stays up and the last of each seat's peers hands a fee lock nobody owes;
+// `before({ S, w, port, winner })`: run right before the round's end
+async function story(handedTo, { firstTo = null, late = false, naming = [], noFee = false, before = async () => {} } = {}) {
   const port = lockPort(); port.moduleVersion = async () => ({ major: 1, minor: 100 }); if (noFee) port.feeRule = null;
   const w = await lockRound({ n: 7, port, minScore: 2, endMs: testNow() + SPAN_MS + 4000,
     serveOpts: { plugins: [NEXTBLOCK, RPS], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], finality: { everyMs: 500 }, audit: { h2hEveryMs: 0, everyMs: 0 } },
@@ -57,7 +59,7 @@ async function story(handedTo, { firstTo = null, late = false, naming = [], noFe
       for (const [door, f] of noFee ? [['lock', p.fields]] : [['lock', p.fields], ['fee-lock', fee]]) { const r = await fetch(url(S[i], `/${door}?entry=${toHex(p.eid)}`), { method: 'POST', body: JSON.stringify(lockFieldsToJson(f)) }); await r.text(); said.push(r.status); }
       return said.join('/'); }));
     await wait(2500);                                              // the entries' own hand-on has run
-    for (const i of naming) { const view = S[i].lockSets.viewOf; S[i].lockSets.viewOf = (r, c) => [...new Set([...view(r, c), lid])].sort(); }
+    for (const i of naming) { const view = S[i].lockSets.viewOf; S[i].lockSets.viewOf = (r, c) => [...new Set([...view(r, c), firstTo ? toHex(winner.eid) : lid])].sort(); }
     const moves = async () => { const said = [];   // what the seats answer to a move now
       for (const d of w.nodes) { const r = await fetch(url(d, `/reveal?entry=${toHex(winner.eid)}`), { method: 'POST', body: JSON.stringify(winner.body) }); await r.text();
         const shown = await (await fetch(url(d, `/reveals?round=${rid}`))).json(); said.push([r.status, shown.reveals.length]); }
@@ -74,6 +76,7 @@ async function story(handedTo, { firstTo = null, late = false, naming = [], noFe
     for (const p of [winner, loser]) revealed.push(await Promise.all(w.nodes.map(async (d) => { const r = await fetch(url(d, `/reveal?entry=${toHex(p.eid)}`), { method: 'POST', body: JSON.stringify(p.body) }); await r.text(); return r.status; })));
     const odd = w.nodes[6]; if (noFee) odd.round.feeLock = () => ({ fields: '{"claimPk":1}', verifiedMs: 0 });
     if (!noFee) await last.close();                                            // one seat goes down after the moves
+    await before({ S, w, port, winner });
     skipTo(endMs + 100);
     for (const d of six) say(d.port, `close ${rid}`).catch(() => {});
     const own = (d, p) => d.round.results(w.rid, p.eid).map((r) => decodePlayerResult(splitSignedResult(r.bytes).body)).filter((x) => toHex(x.nodePubkey) === toHex(d.round.pubkey)).map((x) => `${x.outcome} ${x.score}`)[0] || null;
@@ -92,13 +95,26 @@ async function story(handedTo, { firstTo = null, late = false, naming = [], noFe
     const plans = await Promise.all(six.map(async (d) => { try { const r = d.settlements.entriesOnRecord(w.rid, w.c); return r.ok ? r.entries.length : r.why; } catch (e) { return e.message; } }));
     const facts = { handed, beforeClose, early, certified, revealed, locksHeld: six.map((d) => !!d.round.stakeSeen(loser.eid)), firstHeld: six.map((d) => !!d.round.stakeSeen(winner.eid)), signed, final, entriesInSettlement: plans, states, asked, odd: six.indexOf(odd) };
     return facts;
-  } finally { try { await w.close(); } catch { /* the last seat is closed already */ } }
+  } finally { globalThis.fetch = realFetch; try { await w.close(); } catch { /* the last seat is closed already */ } }
 }
 const noMoveYet = (f) => assert.ok(f.early.every(([status, shown]) => status === 409 && shown === 0), `no seat takes or shows a move before it holds the certified set: ${JSON.stringify(f.early)}`);
 
-for (const [name, firstTo] of [['two seats missed one player\'s locks', null], ['three seats each missed one player\'s locks', [0, 1, 2, 4, 5, 6]]])
+// the winner's locks are at four seats, a fifth names the entry and goes down; the two that lack them keep the stake as a refused round's (kanban #4229)
+const keptAsRefused = async ({ S, w, port, winner }) => { const contractId = await port.contractId(winner.fields);
+  for (const i of [4, 5]) S[i].round.putRefusedLock({ lockId: new Uint8Array(randomBytes(32)), handoutId: winner.entry.vssSharesRef, roundId: w.rid, outpoint: winner.outpoint, fields: lockFieldsToJson(winner.fields), contractId }); };
+// ...or at their first look one seat hands another lock and the other holders are not reached
+const wrongAtFirst = async ({ S, winner }) => { const left = new Map(S.slice(0, 4).map((d) => [String(d.port), 2]));
+  globalThis.fetch = async (u, o) => { const at = new URL(String(u && u.url ? u.url : u)), n = left.get(at.port);
+    if (!(n > 0) || at.pathname !== '/order-locks' || at.searchParams.get('entry') !== toHex(winner.eid)) return realFetch(u, o);
+    left.set(at.port, n - 1);
+    if (at.port !== String(S[0].port)) throw new Error('not reached');
+    const said = await (await realFetch(u, o)).json(); said.stake.amountMsat = String(BigInt(said.stake.amountMsat) - 1n);
+    return new Response(JSON.stringify(said), { headers: { 'content-type': 'application/json' } }); }; };
+const FIVE = [0, 1, 2, 3, 6], ALL = [0, 1, 2, 3, 4, 5, 6], FOUR = { firstTo: [0, 1, 2, 3], naming: [6] };
+for (const [name, handedTo, more] of [['two seats missed one player\'s locks', FIVE, {}], ['three seats each missed one player\'s locks', FIVE, { firstTo: [0, 1, 2, 4, 5, 6] }],
+  ['two seats missed the winner\'s locks and keep the stake as refused', ALL, { ...FOUR, before: keptAsRefused }], ['two seats missed the winner\'s locks and are handed a wrong one first', ALL, { ...FOUR, before: wrongAtFirst }]])
   test(`${name}: the set is certified, they take the locks after the close, and the round is paid`, { timeout: 100000 }, async () => {
-    const f = await story([0, 1, 2, 3, 6], { firstTo });
+    const f = await story(handedTo, more);
     assert.ok(f.beforeClose && f.handed.every((s) => s === '201/201'), `setup: ${JSON.stringify(f.handed)}`);
     noMoveYet(f);
     assert.deepEqual(f.certified, [2, 2, 2, 2, 2, 2], 'every seat certified both entries');
