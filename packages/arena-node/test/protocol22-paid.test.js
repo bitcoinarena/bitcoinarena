@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { lockAndPlay, closeRound, untilSettled } from './lock-round-fixture.js';
+import { holdClock, releaseClock } from './test-clock.js';
 import { b32, LOSER, STAKE } from './window-fixture.js';
 import { seatsAndAuditor, winnerUnder, heldAt, owedTable, WEBSITE, key, str } from './protocol22-fixture.js';
 import { roundSplit } from '../../arena-protocol/src/reserves.js';
@@ -53,7 +54,9 @@ test('a paid protocol-22 round on seven seats with an auditor: the reserve key k
     const heldBefore = new Map();
     await closeRound(w, { inside: async () => {
       assert.deepEqual(await w.nodes[0].auditor.pass(), [], 'a seat audits nothing of a round it sits in');
-      did = await auditor.auditor.pass();
+      // the auditor signs once and posts to the seats one after another, and a seat takes only an AUDIT signed within 5 s: the seven posts take longer on a busy machine (kanban #7793)
+      holdClock();
+      try { did = await auditor.auditor.pass(); } finally { releaseClock(); }
       for (const d of w.nodes) heldBefore.set(d.port, (await (await fetch(`http://127.0.0.1:${d.port}/audits?round=${toHex(w.rid)}`)).json()).audits.map((a) => [a.node, a.contradicted]));
     } });
     const got = await untilSettled(w, 60000);

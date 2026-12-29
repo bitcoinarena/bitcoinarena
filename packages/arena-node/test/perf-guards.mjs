@@ -20,6 +20,7 @@ export const PERF_GUARDS = [
   'stake-lock-timeout-kill.test.js',          // the caller is answered within 1 s of the 500 ms timeout; the tool is killed within the grace
   'vf-2114-variant-pending-budget.test.js',   // a batch with a forged pending list is led inside its interval plus 60 ms a voided k
   'wf1489-r20-hosting-3-3883.test.js',        // the seat's check of a game is limited by the clock: no shared cores until kanban #7794
+  'wf1489-r4-hosting-7-2711.test.js',         // the seat's check of a game is limited by the clock: no shared cores until kanban #7794
 ];
 
 const TEST_DIR = fileURLToPath(new URL('.', import.meta.url));

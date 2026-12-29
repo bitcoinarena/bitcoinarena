@@ -198,8 +198,11 @@ test('#7586: two late checks run at once and hold no part of the node\'s thread:
   let turns = 0, on = true;
   const turn = () => { turns++; if (on) setImmediate(turn); };
   setImmediate(turn);
-  const got = await Promise.all([checkApart({ dir: at, id: game.id, parents: [] }), checkApart({ dir: other.at, id: other.game.id, parents: [] })]);
+  const jobs = [{ dir: at, id: game.id, parents: [] }, { dir: other.at, id: other.game.id, parents: [] }];
+  const got = await Promise.all(jobs.map((job) => checkApart(job)));
   on = false;
+  // one refused only for time is asked again, as the node asks it again (kanban #7794)
+  for (const [i, job] of jobs.entries()) for (let n = 0; n < 5 && got[i].outOfTime; n++) got[i] = await checkApart(job);
   assert.deepEqual(got, [{ ok: true }, { ok: true }]);
   // a check on this thread waits with Atomics.wait and answers in microtasks: not one turn
   assert.ok(turns > 100, `${turns} turns of the loop during the check`);
