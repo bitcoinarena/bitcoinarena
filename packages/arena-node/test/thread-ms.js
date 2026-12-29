@@ -6,6 +6,10 @@
 /** Milliseconds of processor time this thread has used so far. */
 export const threadMs = () => { const c = process.threadCpuUsage(); return (c.user + c.system) / 1000; };
 
+/** Milliseconds this thread has worked or waited so far, without the time in which it had work and the machine did not run it. For a limit on an answer that must
+ *  not WAIT for anything either: a timer or a build awaited is idle time of the event loop, a slow machine is not. */
+export const workedOrWaitedMs = () => threadMs() + performance.eventLoopUtilization().idle;
+
 /** Watches for the longest stretch of work after which the event loop came round again: `stop()` answers it in this thread's processor time. */
 export function longestHold() {
   let worst = 0, last = threadMs(), next = null;
