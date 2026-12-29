@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #6953: a game that is played at its node's own address opens by a full change of page, and the lobby's own step back in the browser's history (keepStep, each
 // second and after each click) ended that move: the player stayed in the lobby. Run here: the page's own lines, in a browser that behaves as measured in Chrome - a step
 // in the history ends a move under way, and answers with a popstate a moment later.
