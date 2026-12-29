@@ -6612,7 +6612,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     .filter(({ entryId }) => { const seen = round.stakeSeen(entryId); return !!seen && BigInt(Math.floor(Number(seen.seenMs))) < c.entryCloseMs; })
     .map(({ entryId }) => toHex(entryId)).slice(0, LOCK_SET_MAX_ENTRIES);
   // version 40 (kanban #4201, rulings #4428 / #4431 (d)): an entry a threshold of views names, not in this seat's own view - existence and fields at its federation
-  const lockSetVerifyEntry = lockSetEntryCheck({ round, peersOf: (rid) => verifier.peersOf(rid), portOf: (fid) => portOfFederation(fid) });
+  const lockSetVerifyEntry = lockSetEntryCheck({ round, peersOf: (rid) => verifier.peersOf(rid), portOf: (fid) => portOfFederation(fid), claimKeyOf: (rid) => claimKeyOf(rid) });
   const lockSets = new LockSetBook({ round, peersOf: (rid) => verifier.peersOf(rid), roundOf: lockSetRound, viewOf: lockSetView, verifyEntry: lockSetVerifyEntry, log: (l) => console.log(l), doorWaitMs: H2H_DOOR_TIME_KEPT_MS });   // kanban #4342
   verifier.lockSets = lockSets;
   verifier.unsignedRevealGames = unsignedRevealGames;   // kanban #4885
@@ -11477,7 +11477,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (hc && typeof hc.entryCloseMs === 'bigint') closedAt = hc.entryCloseMs - 1n;
       }
       let vouchedMs = null;
-      if (closedAt !== null && BigInt(Math.floor(Number(round.now()))) > closedAt) {
+      // OR THE ROUND'S CERTIFIED LOCK SET NAMES THE ENTRY (kanban #7116, #7470; ruling 2026-12-29): the set that decides who plays also decides whose locks
+      // the settlement counts - a threshold signed it, and an honest seat names only a stake it saw before the close. A seat short of these locks
+      // takes them from any peer, each checked at its own federation as ever (at the lock's own height, #1992). An entry the set does not name, or
+      // a round without a set (or with a contested one), keeps the threshold of timely seats below; one whose stake is counted here already needs none.
+      const inSet = !pick && closedAt !== null && BigInt(Math.floor(Number(round.now()))) > closedAt && !round.stakeSeen(eid) && !!certifiedMembers(rid)?.has(entryHex.toLowerCase());
+      if (inSet) {
+        if (reached) reached.needed = 1;
+        answers = answers.filter((l) => l.stake || l.fee);
+        vouchedMs = Number(closedAt);
+      } else if (closedAt !== null && BigInt(Math.floor(Number(round.now()))) > closedAt) {
         const needed = roundThreshold(slotsForRole(decodeRoundContract(new Uint8Array(round.get(rid).contract)), 'settlement'));   // 2.0: the settlement role's slots
         if (reached) reached.needed = !pick && oneWordEnough && closeMs !== null ? 1 : needed;   // kanban #4839: #2483's one signed word, else the threshold
         // each kind this seat lacks, held by that peer and verified there by the close (older builds name no time: not counted)
@@ -11526,9 +11535,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         try { if (locks.stake) stakeF = lockFieldsFromJson(locks.stake); if (locks.fee) feeF = lockFieldsFromJson(locks.fee); }
         catch (e) { why = `its lock fields: ${e.message}`; continue; }   // junk fields: that peer's fault
         try {
-          if (stakeF && !round.stakeLock(eid)) { const g = await takeStakeLock(eid, stakeF); if (!g.ok) { why = `its stake lock: ${g.why}`; if (ownFault(g, stakeF)) mine = why; } }
-          if (feeF && round.feeLock && !round.feeLock(eid)) { const g = await takeFeeLock(eid, feeF); if (!g.ok) { why = `its fee lock: ${g.why}`; if (ownFault(g, feeF)) mine = why; } }
+          if (stakeF && !round.stakeLock(eid)) { const g = await takeStakeLock(eid, stakeF, {}, undefined, { certified: inSet }); if (!g.ok) { why = `its stake lock: ${g.why}`; if (ownFault(g, stakeF)) mine = why; } }
+          if (feeF && round.feeLock && !round.feeLock(eid)) { const g = await takeFeeLock(eid, feeF, undefined, { certified: inSet }); if (!g.ok) { why = `its fee lock: ${g.why}`; if (ownFault(g, feeF)) mine = why; } }
         } catch (e) { why = e.message; mine = why; }
+        if (inSet && round.stakeSeen(eid)) { why = null; break; }   // counted: what a peer adds (a fee lock the entry does not owe) changes nothing
         // DONE ONLY ONCE THIS SEAT HOLDS ITS LOCKS (kanban #2667, #1489 r2-gossip-1): one peer answering {} (200, no stake, no fee) left `why` null and
         // ended the loop, so the honest peers' locks were never read and the entry passed this seat's door unlocked (VOID 0 here, DELIVERED at the
         // threshold, no settlement plan). An answer that leaves a lock missing moves on to the next peer
@@ -11544,7 +11554,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // the seats split their verdicts (VOID here, DELIVERED there) and the paid round never settled. This seat counts as a holder: when the peers that answered
       // plus this seat reach the threshold, the entry can be seated only with this seat's copy, so it waits and pulls the lock on the next pass. One peer's
       // junk still waits for nothing in a 7-seat round (one peer plus this seat stays under 5), and junk fields never wait at all.
-      if (why) {
+      // A LOCK THE CERTIFIED SET NAMES (kanban #7116) is waited for while this seat could not check it for a moment, or while so few peers handed locks that
+      // all of them can be wrong (the slots less the threshold). Past that, one this seat's own rules refuse is held by the seats that counted it, and
+      // this seat still signs the round's results
+      if (inSet) {
+        const slots = slotsForRole(decodeRoundContract(new Uint8Array(round.get(rid).contract)), 'settlement');
+        why = round.stakeSeen(eid) ? null : mine || (answers.length > slots - roundThreshold(slots) ? null : why || 'the certified lock set names it, and too few peers handed its locks yet');
+      }
+      else if (why) {
         let needed = Infinity;
         try { needed = roundThreshold(slotsForRole(decodeRoundContract(new Uint8Array(round.get(rid).contract)), 'settlement')); } catch { /* no threshold read: no wait */ }
         if (mine && answers.length + 1 >= needed) why = mine;
@@ -11625,6 +11642,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const found = pluginForRound(c, hosted), peers = verifier.peersOf(rid).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
     const lastMs = BigInt(windowsOf(c).finalAfterMs);
     let every = finality.everyMs ?? 2000;
+    // the certified lock set first (kanban #7470): it names whose locks are taken below. The decide waits for the same one (verify.js #headToHeadClose)
+    if (held().size && lockSetRound(rid) && !shuttingDown) await lockSets.settle(rid);
     for (;;) {
       const look = await lookAtMembers({ roundId: rid, roundHex: toHex(rid), peers, slots: c.settlementSlots, needed: roundThreshold(c.settlementSlots),
         players: found.plugin.manifest.players, held: held(), viewOf: asksPeers, certified: certifiedMembers(rid),
