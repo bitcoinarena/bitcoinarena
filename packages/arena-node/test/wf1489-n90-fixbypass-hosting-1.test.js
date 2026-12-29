@@ -8,6 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { connect } from 'node:net';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 
@@ -15,11 +16,14 @@ test('n90-hosting-1: unread GET /replay/client.js answers pile up in the seat, o
   const s = await serve(openStore(), { port: 0 });
   const N = 60;
   const sockets = [];
+  const answers = [];
+  const onAsk = ({ request, response, server }) => { if (server.address()?.port === s.port && request.url === '/replay/client.js') answers.push(response); };
   try {
     const one = Buffer.from(await (await fetch(`http://127.0.0.1:${s.port}/replay/client.js`)).arrayBuffer());
     global.gc && global.gc();
     await new Promise((ok) => setTimeout(ok, 200));
     const m0 = process.memoryUsage();
+    subscribe('http.server.request.start', onAsk);
     await Promise.all(Array.from({ length: N }, () => new Promise((ok, no) => {
       const k = connect(s.port, '127.0.0.1', () => { k.write('GET /replay/client.js HTTP/1.1\r\nHost: x\r\n\r\n'); k.pause(); ok(); });
       k.on('error', no); sockets.push(k);
@@ -30,6 +34,9 @@ test('n90-hosting-1: unread GET /replay/client.js answers pile up in the seat, o
     const extMb = Math.round(((m1.external + m1.arrayBuffers) - (m0.external + m0.arrayBuffers)) / 2 / 1048576);
     const fileMb = +(one.length / 1048576).toFixed(1);
     console.log('  FACTS:', JSON.stringify({ fileMb, unreadAsks: N, rssGrewMb: grewMb, externalGrewMb: extMb }));
-    assert.ok(grewMb < 4 * fileMb, `${N} unread GET /replay/client.js asks of one ${fileMb} MB file grew the seat by ${grewMb} MB RSS: every ask read and kept its own copy`);
-  } finally { for (const k of sockets) k.destroy(); await s.close(); }
+    // no empty pass: every ask reached the door and was handed the file
+    assert.equal(answers.filter((r) => r.statusCode === 200 && r.writableEnded).length, N, `not all ${N} unread asks were answered by the door`);
+    // the buffers, not the RSS of the whole process: RSS also moves where no copy of the file is held (kanban #7884)
+    assert.ok(extMb < 4 * fileMb, `${N} unread GET /replay/client.js asks of one ${fileMb} MB file grew the seat's buffers by ${extMb} MB (RSS by ${grewMb} MB): every ask read and kept its own copy`);
+  } finally { unsubscribe('http.server.request.start', onAsk); for (const k of sockets) k.destroy(); await s.close(); }
 });
