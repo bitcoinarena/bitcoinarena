@@ -35,10 +35,12 @@ test('a cancel two seats took at their player door before the margin reaches eve
     const close = Number(w.c.entryCloseMs), hex = toHex(e.eid);
     // a seat's hand-on POST /cancel takes one normal tunnel round trip (60 ms; the code budgets 50-100 ms for it), on the test's clock: it leaves once both
     // seats took the cancel, 830 ms before the close, and lands 770 ms before it, inside the margin, however slow the machine (kanban #7792)
+    let handedOn = 0;
     const both = () => [0, 1].every((i) => w.nodes[i].round.cancelled(e.eid));
     globalThis.fetch = (url, init = {}) => {
       const u = String(url);
       if (!/\/cancel\?entry=/.test(u)) return realFetch(url, init);
+      handedOn++;
       return (async () => { while (!both() && !init.signal?.aborted) await wait(5); if (both()) skipTo(close - 770); return realFetch(url, init); })();
     };
     skipTo(close - 830);   // the player's own door is open (it shuts at close - 800 ms)
@@ -49,6 +51,7 @@ test('a cancel two seats took at their player door before the margin reaches eve
     releaseClock();
     await wait(Math.max(0, close - testNow()) + 2600);
     const heldAt = w.nodes.map((d) => !!d.round.cancelled(e.eid));
+    assert.ok(handedOn > 0, 'no hand-on went through the slowed way: not the case the test names');
     console.log('  audit-entry-a5-1-1:', JSON.stringify({ said, heldAt }));
     assert.deepEqual(said, [201, 201], 'the player door before the margin takes the cancel');
     assert.equal(new Set(heldAt).size, 1, `the seats hold different tables: ${JSON.stringify(heldAt)}`);
