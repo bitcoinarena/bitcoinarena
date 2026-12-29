@@ -155,7 +155,8 @@ test('3. an objection received at end + 604.9 s suspends the run and no FINAL is
     const signedA = await w.finalBy('agrees', 5);
     await w.finalBy('dissents', 4);
     // THE HOLDER'S OWN WATCH SIGNS, GATHERS AND - THE RUN FINAL - FILES THE LATE OBJECTION BY ITSELF.
-    await until(() => w.holder.round.slashProofs(w.rid, w.runs.dissents.eid).length);
+    // One signer after another once FINAL lands, so waited for until all five are in (measured under load: 2, then 5).
+    await until(() => w.holder.round.slashProofs(w.rid, w.runs.dissents.eid).length >= 5);
     const after = { agrees: stateOf(w, w.runs.agrees.eid), dissents: stateOf(w, w.runs.dissents.eid) };
     const filed = w.holder.round.slashProofs(w.rid, w.runs.dissents.eid).length;
     console.log('  FACTS (3):', big({ inTime: inTime.status, atInTime: [a.state, a.filedAtMs - Number(E)], late: late.status,
@@ -168,12 +169,7 @@ test('3. an objection received at end + 604.9 s suspends the run and no FINAL is
     assert.equal(d.lateObjection, true);
     assert.equal(after.dissents.state, 'FINAL', after.dissents.why);
     // FILED AGAINST THE SIGNERS (5A.3B step 1), by the holder itself once the run was FINAL.
-    // filed one signer after another once FINAL lands, so read until all five are in (measured under load: 2, then 5)
-    const filedNow = () => w.holder.round.slashProofs(w.rid, w.runs.dissents.eid).length;
-    await until(() => filedNow() >= 5);
-    const proofs = filedNow();
-    console.log('  FACTS (3, slash):', big({ proofs }));
-    assert.ok(proofs >= 5, `the late objection was not filed against the five signers: ${proofs} proof(s)`);
+    assert.ok(filed >= 5, `the late objection was not filed against the five signers: ${filed} proof(s)`);
   } finally { await w.close(); }
 });
 
