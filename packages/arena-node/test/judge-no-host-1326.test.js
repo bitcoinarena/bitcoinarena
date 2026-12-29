@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -103,18 +104,19 @@ async function tableWorld() {
   slot.views.clear();
   const games = new Map([GAME, ...OTHERS].map((g) => [toHex(g.gameId), g]));
   const asked = [];   // the games a package was asked for
-  const peer = createServer((req, res) => {
+  // the packages stand at three peers, the second and third hand them over a while later (kanban #7794); `asked` counts the first peer's asks
+  const peers = [0, 1000, 5000].map((laterMs) => createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
-    if (url.pathname === '/plugin') asked.push(url.searchParams.get('game'));
+    if (url.pathname === '/plugin' && !laterMs) asked.push(url.searchParams.get('game'));
     if (url.pathname === '/series-template' && url.searchParams.get('id') === toHex(seriesId(template))) return res.end(seriesLineOf(template, encodeRoundContract));
     const g = url.pathname === '/plugin' ? games.get(url.searchParams.get('game')) : null;
-    if (g) return res.end(JSON.stringify(packageOf(g)));
+    if (g) { if (laterMs) await delay(laterMs); return res.end(JSON.stringify(packageOf(g))); }
     res.writeHead(404); return res.end();
-  });
-  await new Promise((r) => peer.listen(0, '127.0.0.1', r));
+  }));
+  for (const p of peers) await new Promise((r) => p.listen(0, '127.0.0.1', r));
   const seats = [];
   const seat = async (more = {}) => {
-    const d = await serve(openStore(':memory:'), { plugins: [], port: 0, ...opts, pluginsDir: mkdtempSync(join(tmpdir(), 'arena-judge-table-')), peers: [`http://127.0.0.1:${peer.address().port}`],
+    const d = await serve(openStore(':memory:'), { plugins: [], port: 0, ...opts, pluginsDir: mkdtempSync(join(tmpdir(), 'arena-judge-table-')), peers: peers.map((p) => `http://127.0.0.1:${p.address().port}`),
       stakeLocks: slot.port, chainFor: slot.chainFor, randomnessFor: slot.randomnessFor, ...more });
     d.round.putSeriesPublicationSig(sid, toHex(pubTxid), pubSig);
     seats.push(d); return d;
@@ -145,7 +147,7 @@ async function tableWorld() {
   const bondOf = (i) => entries.find((e) => toHex(e.pubkey) === toHex(KEYS[i]));
   const rounds = [1, 2].map((n) => seriesRound(template, n));
   { const census = (await seat()).roster.censusFor(roundId(rounds[0]), null, { posted: rounds[0] }); assert.equal(census.ok, true, census.why); entries = census.entries; }
-  const close = async () => { for (const d of seats) await d.close(); await new Promise((r) => peer.close(r)); releaseManifest(GID); };
+  const close = async () => { for (const d of seats) await d.close(); for (const p of peers) await new Promise((r) => p.close(r)); releaseManifest(GID); };
   return { template, rounds, seat, drawn, draws, proofAgainst, bondOf, close, asked, games };
 }
 const honest = async (w, c) => {
