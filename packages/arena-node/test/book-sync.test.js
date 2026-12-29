@@ -134,8 +134,9 @@ test('a seat that missed a batch certificate reads the other seats\' batches bef
     const samples = []; for (let t = startMs - 60000n; t <= w.c.entryCloseMs; t += 10000n) samples.push({ atMs: t, price: t < startMs + 60000n ? 8295000n : 8299000n });
     const att = combine(['A', 'B'].map((l) => attestWindow({ samples, roundId: w.rid, window: { startMs, endMs: w.c.entryCloseMs }, attestor: UPDOWN_ATTESTOR_KEYS[l] })), { attestors: ATTESTORS, threshold: 2 });
     await Promise.all(w.nodes.map((d) => fetch(`${base(d)}/outcome?round=${rid}`, { method: 'POST', body: att.bytes })));
-    const o = await (await fetch(`${base(w.a)}/outcome?round=${rid}`)).json();
-    skipTo(Number(o.finalAtMs) + 100);
+    // each seat's objection window runs from the moment IT took the outcome: the latest of the seven, not seat A's (kanban #7792)
+    const finals = await Promise.all(w.nodes.map(async (d) => Number((await (await fetch(`${base(d)}/outcome?round=${rid}`)).json()).finalAtMs)));
+    skipTo(Math.max(...finals) + 100);
     // 5. A LAGGING SEAT THAT HEARS NO OTHER SEAT says "not yet" - before the fix it answered "no order filled", and the combiner
     // counted it out
     { const ob = lagging[0].orderBook, was = ob.fetcher;
