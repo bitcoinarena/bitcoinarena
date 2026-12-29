@@ -43,9 +43,10 @@ test('audit entry r2-1: a pool pick locked at one seat in the last second before
     // the attacker's pick: entry (and handout) to both seats, its locks to seat a only, 1.2 s before the entry close - in time at seat a's door
     skipTo(Number(w.c.entryCloseMs) - 1200);
     const t0 = testNow();
+    // the clock runs on from the moment seat a took the stake lock: its hand-on counts from there in real time, the close comes 1.2 s after it
+    w.a.http.on('request', (req, res) => { if (req.method === 'POST' && req.url.startsWith('/lock?')) res.once('finish', releaseClock); });
     const late = await lockAndPlay(w, player(2), { noMarks: true, pick: 0, only: [0] });
     const lockedBeforeCloseMs = Number(w.c.entryCloseMs) - testNow();
-    releaseClock();
     // the seats' own background passes: seat a's hand-on (1.5-2 s later) and the close pull
     await wait(4000);
     await closePickRound(w);
