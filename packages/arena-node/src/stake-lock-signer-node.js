@@ -593,6 +593,27 @@ const expirationOf = async (port, outpoint, st, fields) => {
   return { st, ok: false };
 };
 
+/**
+ * A STOCK LOCK AT THE FEDERATION, EXISTENCE AND FIELDS ONLY (kanban #7116, rulings #4428 / #4431 (d)): the other half of arenaLockStands, which answers
+ * null for a round on the stock contract. The contract at the entry's outpoint is the one handed over (its id hashes every field), its fields are the
+ * entry's, and the federation still holds it unexpired. No freshness: the caller has a threshold of signed views as the evidence of the time.
+ * Answers { ok: true, contractId, height }, { ok: false, why }, or null when this seat could not tell (no claim key here, a read across a block).
+ */
+export async function stockLockStands({ contract, entry, kind, fields, outpoint, port, claimPk }) {
+  if (!(claimPk instanceof Uint8Array)) return null;
+  const expiryBlocks = contract.stakeExpiryBlocks;
+  const pre = lockFieldsMatchEntry({ lock: fields, entry, kind, claimPk, expiryBlocks });
+  if (!pre.ok) return pre;
+  const [st, id] = await Promise.all([port.status(outpoint), contractIdOfFields(port, fields)]);
+  if (!st || !st.stored) return { ok: false, why: `the federation holds no lock at the entry's ${kind}_lock_outpoint` };
+  if (String(id) !== String(st.stored.contractId)) return { ok: false, why: `the lock at that outpoint is not the ${kind} contract handed over: its id is another` };
+  const ex = await expirationOf(port, outpoint, st, fields);
+  if (!ex.ok) return null;
+  const at = heightToCheckAt(ex.st, fields, contract, true);
+  if (!at.ok) return { ok: false, why: `that ${kind} lock has expired at the federation` };
+  return { ok: true, contractId: String(id), height: ex.st.blockCount };
+}
+
 // `timing` (kanban #605): an object the caller reads afterwards - ms spent asking the federation, checking gifts and reading the fee gate
 // A LOCK A CERTIFIED BATCH ALREADY NAMES IS NOT VERIFIED FOR THE FIRST TIME HERE (kanban #1992, state audit 2026-11-12): a seat that caught up
 // more than 12 blocks after an order was locked replayed it (order-batch.js replayOrder), and the first-verification freshness rule refused its
