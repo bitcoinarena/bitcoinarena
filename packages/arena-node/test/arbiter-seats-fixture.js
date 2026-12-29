@@ -35,6 +35,9 @@ import { encodeCheckpointReceipt, receiptId, joinSignedReceipt } from '../../are
 import { encodeTranscript, decodeTranscript, transcriptHashFor } from '../../arena-protocol/src/transcript.js';
 import { buildObjectionBundle } from '../src/objection-bundle.js';
 
+// THE FALSE ROUND'S DRIVE IS SHORT: every run of the service replays it, and these tests ask what a proof does to a bond, not how a long run replays (kanban #7793)
+const SHORT = { ...LOSER, ticks: 100 };
+
 /** `door(i, path)` answers [status, body, headers] for seat i's GET; null never answers. */
 export async function seatDoors(w, door) {
   const secrets = [w.holder.round.identity.secret, ...w.others];
@@ -73,7 +76,7 @@ export async function falseRound({ auditor = null } = {}) {
     endpoint: 'ws://auditor', region: 'eu-west', capacityClass: 1, softwareHash: b32(2), settlementCapabilities: 0, lightningCapabilities: 0, bondTxid: new Uint8Array(32), bondVout: 0,
     bondScriptTemplateVersion: 1, payoutPubkey: b32(3), guardianOf: [{ federationId: c.federationId, guardianKey: Uint8Array.from([0x02, ...b32(0x7a)]) }], timestamp: 1788700000000n },
   { previousTxid: b32(0xaf), previousVout: 0, outputKey: bondFor(auditorKey) })] }));
-  const w = await sevenSignerNodes(WINDOW_MS, undefined, { finality: { everyMs: 100 }, endMs: testNow() + 4000, coinbase: COINBASE, extraFor });
+  const w = await sevenSignerNodes(WINDOW_MS, undefined, { finality: { everyMs: 100 }, endMs: testNow() + 4000, coinbase: COINBASE, extraFor, play: { agrees: SHORT, dissents: SHORT } });
   w.sign('dissents', (r) => ({ outcome: 'DELIVERED', score: r.score + 1000 }));
   const eid = w.runs.dissents.eid, { rid } = w;
   const contract = decodeRoundContract(new Uint8Array(w.holder.round.get(rid).contract));
@@ -147,7 +150,7 @@ export async function falseRound({ auditor = null } = {}) {
     const key = schnorr.getPublicKey(secret), advert = w.adverts.get(toHex(key));
     const session = ed25519.utils.randomSecretKey();
     const Z = { ...other(0x77), sessionPubkey: ed25519.getPublicKey(session), joinTick: 0 }, zid = entryId(Z);
-    const seed = w.slot.randomnessFor({ contract }).hash, who = { ...LOSER, key: Z.playerPubkey }, { words } = playFor(who, seed);
+    const seed = w.slot.randomnessFor({ contract }).hash, who = { ...SHORT, key: Z.playerPubkey }, { words } = playFor(who, seed);
     const input = { roundId: rid, entryId: zid, previousHash: GENESIS_HASH, firstTick: 0, ticks: Array.from({ length: who.ticks }, (_, i) => words(i)), liquidations: [], loads: bedFrom(0) };
     const run = loaded(init(seedWordForEntry(Z, seed)));
     for (let i = 0; i < who.ticks; i++) step(run, ...words(i));
