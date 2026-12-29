@@ -27,7 +27,7 @@ const roundAt = (lead) => ({ protocolVersion: 40, networkId: new Uint8Array(32).
     exposureReference: 1000, corridorHalfWidth: 40, spawnFreeRadius: 20, timeFloor: 30, timeCeil: 150, minScore: 0, rankNumerator: 3, rankDenominator: 4, nodes: SECRETS.map((s) => schnorr.getPublicKey(s)) });
 
 /** The seats and one virtual clock. `online(ms since the start)`, `liars` seats that say VOID before the close, `voidAll` an honest VOID after close + 5 s, `jump` the page sleeps once. */
-function world({ leadMs, online = () => true, liars = [], voidAll = false, jump = null, entries = [MINE, YOURS], served = {}, once = null, timeless = [], slowTime = [] }) {
+function world({ leadMs, online = () => true, liars = [], voidAll = false, jump = null, entries = [MINE, YOURS], served = {}, doorMs = 10000, once = null, timeless = [], slowTime = [] }) {
   const w = { t: START, taken: new Map(), posts: 0 }; const close = w.close = START + leadMs;
   const set = lockSetOf({ roundId: fromHex(RID), entries });
   const cert = toHex(encodeLockSetCertificate({ set, sigs: SECRETS.slice(0, 5).map((sk) => ({ key: schnorr.getPublicKey(sk), atMs: BigInt(close + 1500), sig: schnorr.sign(lockSetSignatureId({ setId: lockSetId(set), atMs: BigInt(close + 1500) }), sk) }))
@@ -55,7 +55,7 @@ function world({ leadMs, online = () => true, liars = [], voidAll = false, jump 
     if (u.pathname === '/reveal') { w.posts++; const d = w.t - close; if (w.firstPost === undefined) w.firstPost = d;
       if (d < 1500) return res(409, 'that round\'s lock set is not certified yet - ask again shortly');
       if (d <= 5000) return res(409, 'not yet: the table\'s set is not final (kanban #4224) - ask again shortly');
-      if (d > 10000) return res(409, 'the reveal window closed');
+      if (d > doorMs) return res(409, 'the reveal window closed');
       const id = u.searchParams.get('entry'); if (!entries.includes(id)) return res(409, 'that entry is not in the round\'s certified lock set');
       w.taken.set(i, id); return res(201, '{}'); }
     return res(404, 'x');
@@ -271,4 +271,14 @@ test('#7816 a table is closed for good only by more than half of the seats, neve
       assert.equal(await keptMoveOver({ round: RID, nodes: NODES.slice(0, seats), fetcher }), over, `${saying} of ${seats} say ${JSON.stringify(word)}`);
     }
   }
+});
+
+test('#6105 a table with 20 s to open the move: a page whose line comes back 17 s after the close still opens it; with 10 s it has stopped asking by then', async () => {
+  const away = 17_000, lead = 2000;
+  const line = (w) => { const real = w.fetcher; w.fetcher = async (url, init) => (url.includes('/reveal') && w.t < w.close + away ? Promise.reject(new Error('no line')) : real(url, init)); return w; };
+  const long = line(world({ leadMs: lead, doorMs: 20_010 })), rv = await long.pump(keptMoveReveal(args(long, { windowMs: 20_010 })));
+  assert.ok(long.taken.size >= 4, `${long.taken.size} seats hold it: ${rv.seats.map((x) => `${x.status} ${x.why || ''}`).join(' | ')}`);
+  const short = line(world({ leadMs: lead })), none = await short.pump(keptMoveReveal(args(short)));
+  assert.equal(short.taken.size, 0); assert.equal(none.seats.filter((x) => x.status === 201).length, 0);
+  assert.ok(short.t <= short.close + 17_000, `asked until ${short.t - short.close} ms after the close`);
 });

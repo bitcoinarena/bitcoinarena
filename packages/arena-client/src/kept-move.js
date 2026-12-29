@@ -23,7 +23,7 @@ import { moveCommitment, revealSignerOfPkcs8, revealMove, lockSetOfSeats, lockSe
 /** The salt's tag, as the hosted client writes it (tools/hosted-games/rps.js SALT_TAG): salt = SHA-256(tag || session secret || round id). */
 export const KEPT_MOVE_SALT_TAG = 'ARENA/v1/HostedRpsSalt';
 const KEPT_MOVE_ASK_MS = 4000, KEPT_MOVE_IDS_MAX = 16, KEPT_MOVE_LOCK_SET_MAX = 512 * 1024, KEPT_MOVE_ENTRY_MAX = 64 * 1024, KEPT_MOVE_EVERY_MS = 400, KEPT_MOVE_AWAY_MS = 3000;
-const KEPT_MOVE_POST_MS = 1000, KEPT_MOVE_DOOR_MS = 13000, KEPT_MOVE_MOVES = 3;
+const KEPT_MOVE_POST_MS = 1000, KEPT_MOVE_WINDOW_MS = 10000, KEPT_MOVE_DOOR_SPARE_MS = 3000, KEPT_MOVE_MOVES = 3;
 // GIVEN UP BY HOW LONG IT WAS, NEVER BY THIS DEVICE'S DATE (kanban #6083): a date some seconds or minutes ahead ended the looking before the table had closed
 const KEPT_MOVE_LOOK_MS = 600000, KEPT_MOVE_SURE_MS = 30000;
 // HOW LONG SOMETHING TOOK is counted by a clock nothing sets: a hosted page moves Date.now() to the seats' time, and a correction forward shut the door's seconds early
@@ -213,15 +213,15 @@ export async function keptMoveCertificate({ roundIdHex, entryIdHex, move = null,
  * is shut. It answers as soon as more than half of the seats hold the move; the others are still asked behind it.
  * `committee` the drawn seats' keys (hex), `verify` BIP-340. -> { seats: [{ node, status, why }], certified }, or { notCertified | void: true, why } with nothing sent
  */
-export async function keptMoveReveal({ roundIdHex, entryIdHex, move, salt, nodes, committee, verify, entryCloseMs, sign, fetcher = fetch, now = () => Date.now(), mono = keptMoveMono, onWait = null,
+export async function keptMoveReveal({ roundIdHex, entryIdHex, move, salt, nodes, committee, verify, entryCloseMs, windowMs = KEPT_MOVE_WINDOW_MS, sign, fetcher = fetch, now = () => Date.now(), mono = keptMoveMono, onWait = null,
   sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)) }) {
   if (!Array.isArray(committee) || !committee.length || typeof verify !== 'function') throw new Error('a paid move is opened only against the round\'s drawn seats');
   const { listed } = seatsByHost(nodes);
   const set = await keptMoveCertificate({ roundIdHex, entryIdHex, move, salt, nodes: listed, committee, verify, entryCloseMs, fetcher, now, mono, onWait, sleep });
   if (!set.certified) return { seats: [], ...set };
   const certified = set.certified, entry = set.entry || entryIdHex;
-  // no certificate is older than the close, so the door (close + 10 s) is shut by then whatever this device's clock says
-  const shutAt = mono() + KEPT_MOVE_DOOR_MS, last = new Map(), held = new Set(), need = Math.floor(listed.length / 2) + 1;
+  // no certificate is older than the close, so the door (close + the round's own window, kanban #6105: 10 s, or 20) is shut by then whatever this device's clock says
+  const shutAt = mono() + windowMs + KEPT_MOVE_DOOR_SPARE_MS, last = new Map(), held = new Set(), need = Math.floor(listed.length / 2) + 1;
   const again = (x) => x.status === 0 || x.status === 404 || x.status === 408 || x.status === 425 || x.status === 429 || x.status >= 500 || (x.status === 409 && /not certified yet|ask again|try again/i.test(String(x.why || '')));
   const seatsNow = () => listed.map((node) => last.get(node) || { node, status: 0, why: 'not answered yet' });
   return new Promise((done) => {
@@ -268,7 +268,7 @@ export async function keptMoveOpen({ handoff, entryHex = null, drawn = null, ver
     if (!over && mono() - t0 > KEPT_MOVE_SURE_MS && await keptMoveOver({ round: handoff.round, nodes, fetcher })) { over = true; continue; }
     await sleep(KEPT_MOVE_AWAY_MS);
   }
-  const reveal = ({ entry, move, salt }) => keptMoveReveal({ roundIdHex: handoff.round, entryIdHex: entry, move, salt, nodes, entryCloseMs: contract.entryCloseMs, verify, fetcher, now, mono, sleep, committee: keys, sign: revealSignerOfPkcs8(handoff.session) });
+  const reveal = ({ entry, move, salt }) => keptMoveReveal({ roundIdHex: handoff.round, entryIdHex: entry, move, salt, nodes, entryCloseMs: contract.entryCloseMs, windowMs: doorMs - Number(contract.entryCloseMs), verify, fetcher, now, mono, sleep, committee: keys, sign: revealSignerOfPkcs8(handoff.session) });
   if (onSeen) { try { onSeen({ openMs: Number(contract.entryCloseMs) + LOCK_SET_WINDOW_MS + LOCK_SET_FINAL_AFTER_MS, entry: got.found.entry }); } catch { /* the page's own */ } }
   let rv = await reveal(got.found);
   if (rv.notCertified) {   // the table plays without that entry: another one of this session key may be at it
