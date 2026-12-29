@@ -122,11 +122,13 @@ export const DUTY_TEMPLATE = Object.freeze({ protocolVersion: 3, configHash: new
 // reveal deadline and the earliest settlement - is its entry close + 2 x startDeadlineTicks + blockTicks (first-mark.js roundEndMs): 600 + 2 x 300 ticks
 // was 20 s after the close; 301 + 2 x 150 is 10.015 s, just over the protocol's least head-to-head reveal window (manifest.js H2H_REVEAL_MIN_MS, which
 // round.js holds a round to: 300 + 2 x 150 would be 9,998 ms and refused). No core is asked
+// 901 + 2 x 150 IS 20.017 s (kanban #6105): the seats take a move from 5 s after the close, so 10 s left 5 s for it, and a page that was away 6 s
+// (a reload on a slow line) was signed as a no-show. Both moves in: decided at once, as before; only who waits for one that never comes waits longer.
 // (round.js: a head-to-head round's run length is not checked against a core). ARENA_RPS_BLOCK_TICKS / ARENA_RPS_START_TICKS change it.
 // A NEXT BLOCK DAY'S MINIMUM SCORE WITH NO HELD DAY TO CARRY (kanban #3380): the spec's reference of 1 point (SCORE_SCALE, 1e-5 points - the 11-18
 // day's 100000); the built-in 0 is below every Next Block manifest's minimum, and every seat refused the 11-23 grid for it
 export const NEXTBLOCK_SHAPE = Object.freeze({ minScore: SCORE_SCALE });
-export const RPS_TICKS = Object.freeze({ blockTicks: Number(process.env.ARENA_RPS_BLOCK_TICKS) || 301, startDeadlineTicks: Number(process.env.ARENA_RPS_START_TICKS) || 150 });
+export const RPS_TICKS = Object.freeze({ blockTicks: Number(process.env.ARENA_RPS_BLOCK_TICKS) || 901, startDeadlineTicks: Number(process.env.ARENA_RPS_START_TICKS) || 150 });
 
 /**
  * THE PROTOCOL AN APP'S DAYS ARE RAISED TO (kanban #1486): ARENA_DUTY_PROTOCOL_<APP> (RPS, NEXTBLOCK, UPDOWN) names the lowest version this
