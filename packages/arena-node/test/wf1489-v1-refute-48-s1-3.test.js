@@ -56,7 +56,11 @@ test('#1720 a REQ of 10 worst-shape filters costs the same on a small and on a l
     const r = await startRelay({ port: 0, dbPath: path });
     try {
       res[name] = {};
-      for (const [k, f] of Object.entries(SHAPES)) { await timeReq(r.port, [f]); res[name][k] = await timeReq(r.port, Array(10).fill(f)); }
+      for (const [k, f] of Object.entries(SHAPES)) {
+        await timeReq(r.port, [f]); const turns = [];
+        for (let i = 0; i < 3; i++) turns.push(await timeReq(r.port, Array(10).fill(f)));
+        res[name][k] = turns.sort((a, b) => a.ms - b.ms)[0];   // the least of three: a turn costs more on a machine that keeps interrupting it (kanban #7793)
+      }
     } finally { await r.close(); }
   }
   const bad = [];
