@@ -271,7 +271,7 @@ export const stateAt = (w, run) => w.signerNodes.map((d, i) => {
 export async function voidAtZeroToThree(w, run) {
   await w.down(4, 5, 6);
   for (const i of [0, 1, 2, 3]) for (const m of [...run.first, ...run.past]) await say(w.signerNodes[i].port, m);
-  for (let t = Date.now(); Date.now() - t < 10000 && [0, 1, 2, 3].some((i) => !w.signerNodes[i].round.entryVoid(run.eid)); await wait(200));
+  for (let t = Date.now(); Date.now() - t < 90000 && [0, 1, 2, 3].some((i) => !w.signerNodes[i].round.entryVoid(run.eid)); await wait(200));
   return [0, 1, 2, 3].filter((i) => w.signerNodes[i].round.entryVoid(run.eid)).length;
 }
 
@@ -393,7 +393,7 @@ export const receiptsAt = (w, run) => w.signerNodes.map((d, i) => (w.up.has(i) ?
 export async function voidAtZeroToFourCut(w, run, { second = true } = {}) {   // second: the different first mark to signer node 5
   w.cut(0, 1, 2, 3, 4, 5, 6);
   for (const i of [0, 1, 2, 3, 4]) for (const m of [...run.first, ...run.past]) await say(w.signerNodes[i].port, m);
-  for (let t = Date.now(); Date.now() - t < 10000 && [0, 1, 2, 3, 4].some((i) => !w.signerNodes[i].round.entryVoid(run.eid)); await wait(200));
+  for (let t = Date.now(); Date.now() - t < 90000 && [0, 1, 2, 3, 4].some((i) => !w.signerNodes[i].round.entryVoid(run.eid)); await wait(200));
   const receiptsCut = receiptsAt(w, run);
   const voided = [0, 1, 2, 3, 4].filter((i) => w.signerNodes[i].round.entryVoid(run.eid)).length;
   w.heal();

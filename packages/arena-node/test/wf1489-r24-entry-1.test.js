@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32, rand, secretScalar } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { holdClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { RPS, RPS_CORE_HASH, RPS_CONFIG_HASH, RPS_GAME_ID } from './plugins/rps/index.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
@@ -60,6 +60,7 @@ test('#1489 r24 entry-1: strangers filling the global held-aside map do not keep
   const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 5 * LOCKLESS_HOLD_MS });
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);
+    holdClock();   // the entries stay open until the test has made them all, however slow the machine (kanban #7792)
     const cap = LOCKLESS_PER_SEAT * 2;
     for (let i = 0; i < cap; i++) { try { await lockAndPlay(w, mk(0x41 + i), { ...hid(i), only: [] }); } catch { /* refused */ } }
     const d0 = w.nodes[0];

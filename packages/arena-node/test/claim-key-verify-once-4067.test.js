@@ -17,6 +17,7 @@ import { makeAbandon, makeProposal, encodeAttemptMessage, decodeAttemptMessage, 
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
+import { longestHold } from './thread-ms.js';
 
 const curve = { ...feldmanGroup, tweakPoint };
 const rand = (n) => new Uint8Array(randomBytes(n));
@@ -92,16 +93,14 @@ async function stuck(cur) {
   return { c, live, e };
 }
 
-/** One run of member i, with the longest stretch the loop was held (a 2 ms ticker's largest gap) and the CPU it took. */
+/** One run of member i, with the longest stretch the loop was held (processor time) and the CPU it took. */
 async function measured(c, i) {
-  let hold = 0, last = performance.now();
-  const tick = setInterval(() => { const n = performance.now(); hold = Math.max(hold, n - last - 2); last = n; }, 2);
+  const watch = longestHold();
   const c0 = process.cpuUsage();
   const said = await c.dkgs[i].run(c.nodes, c.peersOf(i), K5);
   await new Promise((r) => setTimeout(r, 5));
   const u = process.cpuUsage(c0);
-  clearInterval(tick);
-  return { said, hold, cpuMs: (u.user + u.system) / 1000 };
+  return { said, hold: watch.stop(), cpuMs: (u.user + u.system) / 1000 };
 }
 
 // kanban #4083: the live count again (no cap by count any more); a bundle serves the last attempts only, so a run takes few messages

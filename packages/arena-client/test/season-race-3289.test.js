@@ -7,6 +7,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchSeason } from '../src/season-view.js';
+import { fastClock } from './fast-clock.js';
+
+fastClock();   // the seats' waits are counted on the test's clock: the time this machine takes is not in them (kanban #7792)
 
 const key = (n) => n.toString(16).padStart(2, '0').repeat(32);
 const good = { node: key(0x01), game: { name: 'nextblock', ids: [key(0x0a)] }, days: 7, from: '2026-10-08T00:00:00.000Z', to: '2026-10-15T00:00:00.000Z',

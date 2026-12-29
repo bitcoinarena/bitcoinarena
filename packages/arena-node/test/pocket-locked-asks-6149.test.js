@@ -11,6 +11,7 @@ import { createSlashClaimBook } from '../src/served-file-claims.js';
 import { openStore } from '../src/store.js';
 import { pocketLockedDigest, pocketLockedAskDigest } from '../../arena-protocol/src/pocket.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { longestHold } from './thread-ms.js';
 
 const key = (n) => { const sk = taggedHash('ARENA/test/PocketAsks', new TextEncoder().encode(String(n))), pub = schnorr.getPublicKey(sk); return { sk, pub, hex: toHex(pub) }; };
 const ME = key('me'), SEATS = Array.from({ length: 7 }, (_, i) => key(`seat-${i}`)), PLAYER = key('player'), ROUND = 'cd'.repeat(32), NETWORK = new Uint8Array(32).fill(3);
@@ -132,8 +133,7 @@ test('1,001 claims judged by another census give the loop back within 100 ms, an
   const db = openStore(':memory:'), book = createSlashClaimBook({ db, peers: () => [] }), proof = 'ab'.repeat(32);
   const claim = (n, census) => ({ ticket: { id: toHex(taggedHash('ARENA/test/Id', new TextEncoder().encode(String(n)))), amountMsat: '1' }, raw: { ticket: { pad: 'x'.repeat(1500) }, sigs: [] }, payTo: '51', sig: '00', atMs: 1000 + n, stamp: { seat: 'gone', atMs: 1000 + n, sig: '00' }, census, locked: null });
   for (let n = 0; n < 1001; n++) book.take(proof, claim(n, 'old'));
-  let worst = 0, last = performance.now();
-  const beat = setInterval(() => { const t = performance.now(); worst = Math.max(worst, t - last - 5); last = t; }, 5);
+  const watch = longestHold();
   const t0 = performance.now();
   const judging = book.rejudge(proof, 'new', { stands: () => false, restamp: (c) => ({ atMs: 5_000_000, stamp: { seat: 'me', atMs: 5_000_000, sig: toHex(schnorr.sign(taggedHash('x', fromHex(c.ticket.id)), ME.sk)) } }) });
   await wait(30);
@@ -141,7 +141,7 @@ test('1,001 claims judged by another census give the loop back within 100 ms, an
   await judging;
   const took = performance.now() - t0;
   await wait(20);
-  clearInterval(beat);
+  const worst = watch.stop();
   console.log(`6149 measured: 1,001 claims judged and stamped again in ${Math.round(took)} ms, longest hold ${Math.round(worst)} ms`);
   assert.ok(worst < 100, `the loop was held ${Math.round(worst)} ms`);
   const all = book.claims(proof);

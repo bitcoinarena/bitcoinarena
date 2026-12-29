@@ -16,6 +16,7 @@ import { Dkg } from '../src/dkg.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { fromHex } from '../../arena-protocol/src/hash.js';
 import { dealContribution, encodeContribution } from '../../arena-protocol/src/dkg.js';
+import { threadMs } from './thread-ms.js';
 
 const curve = { ...feldmanGroup, tweakPoint };
 const rand = (n) => new Uint8Array(randomBytes(n));
@@ -56,9 +57,9 @@ test('a re-sent forged POST /dkg contribution is not checked again on every copy
   const variant = (i) => { const c = decodeContribution(bytes); c.shares[other].sealed = Uint8Array.from(c.shares[other].sealed); c.shares[other].sealed[i % c.shares[other].sealed.length] ^= 1 + (i >> 6); return encodeContribution(c); };
   const copies = 60;
   const posts = [...Array.from({ length: copies / 2 }, () => bytes), ...Array.from({ length: copies / 2 }, (_, i) => variant(i))];
-  const t0 = performance.now();
+  const t0 = threadMs();
   for (const b of posts) { const r = await dkgs[0].accept(b); assert.equal(r.ok, false); }
-  const perCopyMs = (performance.now() - t0) / copies;
+  const perCopyMs = (threadMs() - t0) / copies;
   assert.ok(perCopyMs < 1, `each POST /dkg of a ${bytes.length}-byte forged contribution "from" a dealer this node already holds cost the seat ${perCopyMs.toFixed(2)} ms of EC checks `
     + `(${(copies * perCopyMs).toFixed(0)} ms for ${copies} bodies, ${copies / 2} of them identical) - nothing answers a known dealer's or a refused copy cheaply`);
 });

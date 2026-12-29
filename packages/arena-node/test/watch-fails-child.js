@@ -9,7 +9,7 @@ import { Round } from '../src/round.js';
 import { Verifier } from '../src/verify.js';
 import { resultFinality } from '../src/finality.js';
 import { b32, wait, say as tell, WINNER, LOSER } from './window-fixture.js';
-import { skipTo } from './test-clock.js';
+import { holdClock, releaseClock, skipTo } from './test-clock.js';
 import { once, money, asked, inPass, passes, answers, nothing, until, forfeitReopened, pushFinal, paidFinal, closesOf } from './close-leaves-pass-fixture.js';
 import { lockRound, lockAndPlay, closeRound, untilSettled } from './lock-round-fixture.js';
 import { seven, signRun } from './no-quorum-fixture.js';
@@ -236,6 +236,7 @@ async function paidAfter(fail, { rps = false, arm = null } = {}) {
   const { settleRound } = Verifier.prototype;
   Verifier.prototype.settleRound = function (...args) { replays++; return settleRound.apply(this, args); };
   const w = await (rps ? rpsRound() : lockRound({ leadMs: 3000 }));
+  holdClock();   // the round does not end before both have played, however slow the machine (kanban #7792)
   try {
     for (const d of w.nodes) d.settlements.retryUnsettled = async () => [];   // the close and its watch alone
     if (rps) {
@@ -254,6 +255,7 @@ async function paidAfter(fail, { rps = false, arm = null } = {}) {
       await lockAndPlay(w, LOSER);
     }
     if (arm) for (const d of w.nodes) arm(d, () => threw.push(d));
+    releaseClock();
     await closeRound(w, { inside: () => resultsHeld(w) });
     const got = await untilSettled(w, 15000, { every: true });
     await wait(1500);
@@ -297,10 +299,12 @@ CASES['who is in the round, never learned'] = async () => {
 /** `arm(seat)` once both have played, `inside` in the objection window; `window: false` closes the round and waits for nothing. */
 async function paying(arm, { inside = null, window = true, finality = null } = {}) {
   const w = await lockRound({ leadMs: 3000, ...(finality ? { serveOpts: { finality } } : {}) });
+  holdClock();   // as in paidAfter
   for (const d of w.nodes) d.settlements.retryUnsettled = async () => [];
   await lockAndPlay(w, WINNER, { address: true });
   await lockAndPlay(w, LOSER);
   for (const d of w.nodes) arm?.(d, w);
+  releaseClock();
   await closeRound(w, { window, inside: async () => { await resultsHeld(w); await inside?.(w); } });
   return w;
 }

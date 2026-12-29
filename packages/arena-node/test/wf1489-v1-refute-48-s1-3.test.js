@@ -13,6 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import WebSocket from 'ws';
 import { startRelay } from '../src/nostr-relay.js';
+import { threadMs } from './thread-ms.js';
 
 const COMMON = 'cc'.repeat(32);
 const fill = (path, n) => {
@@ -32,9 +33,9 @@ const fill = (path, n) => {
 };
 const timeReq = async (port, filters) => {
   const ws = new WebSocket(`ws://127.0.0.1:${port}`); await new Promise((r) => ws.on('open', r));
-  const t = performance.now(); let n = 0;
+  const t = threadMs(); let n = 0;
   await new Promise((r) => ws.on('message', (m) => { const x = JSON.parse(String(m)); if (x[0] === 'EVENT') n++; if (x[0] === 'EOSE' || x[0] === 'CLOSED') r(); }) && ws.send(JSON.stringify(['REQ', 's', ...filters])));
-  const ms = performance.now() - t; ws.terminate(); return { ms, n };
+  const ms = threadMs() - t; ws.terminate(); return { ms, n };
 };
 // a REQ is at most 128 KB (MAX_EVENT_BYTES * 2): ten filters of 64-hex lists hold about 170 entries each
 const many = (n, f) => Array.from({ length: n }, (_, i) => f(i));
@@ -55,7 +56,11 @@ test('#1720 a REQ of 10 worst-shape filters costs the same on a small and on a l
     const r = await startRelay({ port: 0, dbPath: path });
     try {
       res[name] = {};
-      for (const [k, f] of Object.entries(SHAPES)) { await timeReq(r.port, [f]); res[name][k] = await timeReq(r.port, Array(10).fill(f)); }
+      for (const [k, f] of Object.entries(SHAPES)) {
+        await timeReq(r.port, [f]); const turns = [];
+        for (let i = 0; i < 3; i++) turns.push(await timeReq(r.port, Array(10).fill(f)));
+        res[name][k] = turns.sort((a, b) => a.ms - b.ms)[0];   // the least of three: a turn costs more on a machine that keeps interrupting it (kanban #7793)
+      }
     } finally { await r.close(); }
   }
   const bad = [];

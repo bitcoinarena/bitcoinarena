@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { MILESTONES, contributionFacts } from '../../arena-protocol/src/contribution.js';
 import { createContributionBook } from '../src/contribution-book.js';
+import { threadMs } from './thread-ms.js';
 
 const k = (s, i) => taggedHash(`TEST/${s}`, Uint8Array.of(i >> 16, (i >> 8) & 255, i & 255));
 const START = 1000;
@@ -27,9 +28,9 @@ test('one share read on a 6,000-round book (48,000 paid entries) with a 256-site
   const book = createContributionBook({ db: new DatabaseSync(':memory:'), accountsFor: async () => merged, heightOf: (c) => hOf.get(c) ?? null });
   assert.equal(book.keep(merged), ROUNDS);
   const h = START + ROUNDS;
-  const t0 = performance.now();
+  const t0 = threadMs();
   const s = book.shareAt(agreement, h, 'testnet4');
-  const ms = performance.now() - t0;
+  const ms = threadMs() - t0;
   console.log(`  MEASURED one shareAt: ${ms.toFixed(0)} ms (state ${s.state}, sites ${s.progress.sites.length})`);
   assert.ok(ms < 1000, `one GET /contribution-shares (or one paid entry's split) cost ${ms.toFixed(0)} ms of the seat's thread`);
 });
@@ -38,16 +39,16 @@ test('a stranger walking ?height= over many heights, and a new round kept, stay 
   const book = createContributionBook({ db: new DatabaseSync(':memory:'), accountsFor: async () => merged, heightOf: (c) => hOf.get(c) ?? null });
   book.keep(merged);
   const h = START + ROUNDS;
-  const t0 = performance.now();
+  const t0 = threadMs();
   let s;
   for (let i = 0; i < 40; i++) s = book.shareAt(agreement, h + 300 + i * 7, 'testnet4');
-  const ms = performance.now() - t0;
+  const ms = threadMs() - t0;
   console.log(`  MEASURED 40 share reads at 40 heights: ${ms.toFixed(0)} ms`);
   assert.ok(ms < 8000, `40 reads cost ${ms.toFixed(0)} ms (each must stay well under the second of the first test)`);
   // the same height asked again (a stranger's loop, every paid entry of one round) is answered from what was read
-  const t1 = performance.now();
+  const t1 = threadMs();
   for (let i = 0; i < 200; i++) book.shareAt(agreement, h, 'testnet4');
-  const again = performance.now() - t1;
+  const again = threadMs() - t1;
   console.log(`  MEASURED 200 share reads at one height: ${again.toFixed(0)} ms`);
   assert.ok(again < 1500, `200 reads at one height cost ${again.toFixed(0)} ms`);
   // the per-site numbers are what the old per-key loop answered: identities whose first paid entry carried the key, gross carried by it

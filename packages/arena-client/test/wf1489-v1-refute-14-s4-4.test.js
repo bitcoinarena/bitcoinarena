@@ -14,6 +14,9 @@ import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { decodeRoundContract, encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { signedSeats } from './settled-signed.js';   // kanban #2108: seats sign their /settled answers
+import { fastClock } from './fast-clock.js';
+
+fastClock();   // the seats' waits are counted on the test's clock: the time this machine takes is not in them (kanban #7792)
 
 const CONTRACT_HEX = readFileSync(new URL('./page-collect-other-seeds.test.js', import.meta.url), 'utf8').match(/CONTRACT_HEX = '([0-9a-f]+)'/)[1];
 const base = decodeRoundContract(fromHex(CONTRACT_HEX));
