@@ -21,6 +21,7 @@ import { testAttestedGame } from './plugins/sign.js';
 import { serve } from '../src/server.js';
 import { openStore } from '../src/store.js';
 import { opts } from './window-fixture.js';
+import { operatorFunding, freeOrOperatorFunding } from '../src/funding.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const seats = [1, 2, 3, 4, 5, 6, 7].map((n) => { const sk = b32(n + 40); return { sk, pk: schnorr.getPublicKey(sk) }; });
@@ -127,5 +128,42 @@ test('the door: POST /game-outcome reaches the hook - 400 without a round or a J
     assert.equal(notJson.status, 400);
     assert.equal(notHeld.status, 404); assert.match(notHeld.text, /holds no such round/);
     assert.equal(noDraw.status, 409); assert.match(noDraw.text, /no settlement committee of source round [0-9a-f]{16} is drawn here/);
+  } finally { await d.close(); }
+});
+
+// A paid market round is stored only where the seat's operator named it: its author alone chooses the source round that decides it
+for (const [name, fundingRule] of [['operatorFunding', operatorFunding], ['freeOrOperatorFunding', freeOrOperatorFunding]]) {
+  test(`POST /round stores no paid market on a game its operator did not name (${name})`, async () => {
+    const funded = fundingRule();
+    const d = await serve(openStore(':memory:'), { plugins: [MARKET.registration], port: 0, ...opts, funded, roundClock: () => Number(S) - 1000000 });
+    try {
+      const M = market({ stakeMsat: 100000n });
+      const post = async () => { const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(M) }); return { status: r.status, text: (await r.text()).trim() }; };
+      const unnamed = await post();
+      assert.equal(unnamed.status, 402, unnamed.text);
+      assert.match(unnamed.text, /nobody has funded/);
+      assert.ok(!d.round.get(roundId(M)));
+      // named by the operator, the same bytes pass that check: the 402 was the funding rule's
+      funded.nameRound(roundId(M));
+      const named = await post();
+      assert.notEqual(named.status, 402, named.text);
+    } finally { await d.close(); }
+  });
+}
+
+// The encoder refuses such a contract, so its bytes are made by hand: a series round's, and the 34 that name a source round
+test('POST /round stores no market on a game as a round of a series, also where the operator funds everything', async () => {
+  const d = await serve(openStore(':memory:'), { plugins: [MARKET.registration], port: 0, ...opts, funded: () => true, roundClock: () => Number(S) - 1000000 });
+  const post = async (body) => { const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body }); return { status: r.status, text: await r.text() }; };
+  try {
+    for (const stakeMsat of [0n, 100000n]) {
+      const { sourceRoundId, ...plain } = market({ stakeMsat }), whole = encodeRoundContract({ ...plain, sourceRoundId }), source = whole.slice(-34);
+      assert.deepEqual(Buffer.concat([encodeRoundContract(plain), source]), Buffer.from(whole));
+      const series = { ...plain, seriesId: b32(0x5e), roundIndex: 3 };
+      const said = await post(Buffer.concat([encodeRoundContract(series), source]));
+      assert.equal(said.status, 400, said.text);
+      assert.match(said.text, /a market on a game is no round of a series/);
+      assert.ok(!d.round.get(roundId(series)));
+    }
   } finally { await d.close(); }
 });
