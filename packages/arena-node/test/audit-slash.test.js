@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
-import { sevenSignerNodes, object, opts, wait, b32, WINDOW_MS } from './window-fixture.js';
+import { sevenSignerNodes, object, opts, b32, WINDOW_MS, holdersRerun, until } from './window-fixture.js';
 import { testNow, skipTo } from './test-clock.js';
 import { CLOCK } from './block-clock.js';
 import { assumeAssigned } from './assignment.js';
@@ -74,12 +74,11 @@ test('a contradicted AUDIT is filed by the seat as AUDIT_CONTRADICTED, listed, s
     assert.equal((await object(w, eid)).status, 201);
     // THE HOLDER'S OWN RE-RUN IS THE FIFTH (kanban #7568): waited for itself, not for 8 s. A guess at the CI reds, not reproduced:
     // on a loaded machine it came later, the fixtures' clock was skipped on without it, and the entry stood SUSPENDED or not yet FINAL
-    while (!w.holder.round.reruns(w.rid, eid).some((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey))) await wait(50);
+    assert.ok(await holdersRerun(w, eid), 'the holder never re-ran the suspended result');
     w.rerunBy('dissents', 4);
     const f = await w.finalNow('dissents');
     assert.equal(f.state, 'FINAL', f.why);
-    let stop = Date.now() + 10000;
-    while (Date.now() < stop && !w.holder.round.auditSlashProofs(w.rid).length) await wait(100);
+    await until(() => w.holder.round.auditSlashProofs(w.rid).length);
 
     // WHAT THE SEAT FILED
     const filed = w.holder.round.auditSlashProofs(w.rid);

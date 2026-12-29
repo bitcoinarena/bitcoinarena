@@ -4,6 +4,8 @@
 // (M3.3-32) and publication-finality.test.js (P2): one daemon on a seven-signer node
 // round whose other six keys the test holds. Its rounds are FEDERATION, the one custody
 // (§23.6); the paid fake Lightning its hold-invoice tests ran on went with them.
+// also for a file started by a bare `node --test`: after 8 s of standstill every request on a kept connection failed with ECONNRESET (kanban #7846)
+import '../../../tools/test-keep-alive.mjs';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { CLOCK } from './block-clock.js';
 import { testNow, skipTo } from './test-clock.js';
@@ -574,6 +576,19 @@ export async function objectionBundleFor(w, eid, opts = {}) {
   return buildObjectionBundle({ base: `http://127.0.0.1:${w.holder.port}`, roundId: w.rid, entryId: eid, signedRunId: against,
     playerPubkey: anyResult.playerPubkey, claimed, objectorSecret: opts.objectorSecret, transcript: opts.transcript || null,
     receipts: opts.receipts || null });
+}
+
+/** What `done()` gives, waited for until it is something. A seat's watch asks again at every tick, so on a loaded machine what it writes comes late, not never
+ *  (kanban #7828: a GitHub runner's replay worker took 20 s). The 90 s are the end of a test whose seat never writes it, before the test's own limit. */
+export async function until(done) {
+  for (const stop = performance.now() + 90_000; performance.now() < stop; await wait(50)) { const got = done(); if (got) return got; }
+  return done();
+}
+
+/** The holder's own signed re-run of `eid`, waited for; null when it never signs one. */
+export async function holdersRerun(w, eid) {
+  const own = await until(() => w.holder.round.reruns(w.rid, eid).find((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey)));
+  return own ? decodeRerunResult(splitSignedRerun(own.bytes).body) : null;
 }
 
 export const object = async (w, eid, block = CLOCK.tipAt(Date.now()), opts = {}) => {

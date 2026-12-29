@@ -17,14 +17,13 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { serve } from '../src/server.js';
 import { openStore } from '../src/store.js';
 import { resultFinality } from '../src/finality.js';
-import { b32, rand, wait, sevenSignerNodes, object, contractFor, presentDay, WINDOW_MS } from './window-fixture.js';
+import { b32, rand, sevenSignerNodes, object, contractFor, presentDay, WINDOW_MS, holdersRerun, until } from './window-fixture.js';
 import { testNow, skipTo } from './test-clock.js';
 import { blockClock } from './block-clock.js';
 import { lockPort, bondedChainSlot, bondedChainFor } from './lock-fixture.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { decodeRerunResult, splitSignedRerun, runOf } from '../../arena-protocol/src/rerun.js';
 import { splitSignedResult, decodePlayerResult, encodePlayerResult, joinSignedResult, resultId } from '../../arena-protocol/src/result.js';
 import { HOSTED } from './plugins/hosted.js';
 
@@ -38,13 +37,6 @@ async function holderSigns(w, eid) {
   if (got.status !== 200) return `${got.status} ${await got.text()}`;
   const back = await fetch(`http://127.0.0.1:${w.holder.port}/final-sig?${q}`, { method: 'POST', body: new Uint8Array(await got.arrayBuffer()) });
   return `${back.status} ${await back.text()}`;
-}
-async function holdersRerun(w, eid, ms = 15000) {
-  for (const stop = Date.now() + ms; Date.now() < stop; await wait(100)) {
-    const own = w.holder.round.reruns(w.rid, eid).find((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey));
-    if (own) return decodeRerunResult(splitSignedRerun(own.bytes).body);
-  }
-  return null;
 }
 const roundAhead = () => sevenSignerNodes(WINDOW_MS, undefined, { endMs: testNow() + 4000 });
 
@@ -163,7 +155,8 @@ test('3. an objection received at end + 604.9 s suspends the run and no FINAL is
     const signedA = await w.finalBy('agrees', 5);
     await w.finalBy('dissents', 4);
     // THE HOLDER'S OWN WATCH SIGNS, GATHERS AND - THE RUN FINAL - FILES THE LATE OBJECTION BY ITSELF.
-    for (const stop = Date.now() + 20000; Date.now() < stop && !w.holder.round.slashProofs(w.rid, w.runs.dissents.eid).length; await wait(200));
+    // One signer after another once FINAL lands, so waited for until all five are in (measured under load: 2, then 5).
+    await until(() => w.holder.round.slashProofs(w.rid, w.runs.dissents.eid).length >= 5);
     const after = { agrees: stateOf(w, w.runs.agrees.eid), dissents: stateOf(w, w.runs.dissents.eid) };
     const filed = w.holder.round.slashProofs(w.rid, w.runs.dissents.eid).length;
     console.log('  FACTS (3):', big({ inTime: inTime.status, atInTime: [a.state, a.filedAtMs - Number(E)], late: late.status,
@@ -176,11 +169,7 @@ test('3. an objection received at end + 604.9 s suspends the run and no FINAL is
     assert.equal(d.lateObjection, true);
     assert.equal(after.dissents.state, 'FINAL', after.dissents.why);
     // FILED AGAINST THE SIGNERS (5A.3B step 1), by the holder itself once the run was FINAL.
-    // filed one signer after another once FINAL lands, so read until all five are in (measured under load: 2, then 5)
-    let proofs = 0;
-    for (const stop = Date.now() + 15000; Date.now() < stop && (proofs = w.holder.round.slashProofs(w.rid, w.runs.dissents.eid).length) < 5;) await wait(200);
-    console.log('  FACTS (3, slash):', big({ proofs }));
-    assert.ok(proofs >= 5, `the late objection was not filed against the five signers: ${proofs} proof(s)`);
+    assert.ok(filed >= 5, `the late objection was not filed against the five signers: ${filed} proof(s)`);
   } finally { await w.close(); }
 });
 
@@ -203,8 +192,8 @@ test('3b. a committee that lies as one is still filed: the holder signed the fal
     const late = await object(w, eid, undefined, { claimed: { outcome: shape.outcome, score: shape.score } });
     const d = stateOf(w, eid);
     await w.finalBy('dissents', 5);
-    let proofs = 0;
-    for (const stop = Date.now() + 20000; Date.now() < stop && (proofs = w.holder.round.slashProofs(w.rid, eid).length) < 6;) await wait(200);
+    await until(() => w.holder.round.slashProofs(w.rid, eid).length >= 6);
+    const proofs = w.holder.round.slashProofs(w.rid, eid).length;
     const after = stateOf(w, eid);
     const against = w.holder.round.slashProofs(w.rid, eid).map((p) => toHex(p.nodePubkey));
     console.log('  FACTS (3b):', big({ late: late.status, atLate: [d.state, d.lateObjection], after: [after.state, after.lateObjection], proofs, againstItself: against.includes(toHex(me)) }));

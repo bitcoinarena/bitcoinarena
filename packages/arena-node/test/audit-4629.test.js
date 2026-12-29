@@ -28,6 +28,7 @@ import { ticksForMs } from '../../arena-protocol/src/tick.js';
 import { MARK_LAG_TICKS } from '../src/round.js';
 import { OPR_CORE_HASH, OPR_CONFIG_HASH } from '../../orange-pill-run/plugin/opr.js';
 import { encodeTranscript } from '../../arena-protocol/src/transcript.js';
+import { fastClock } from '../../arena-client/test/fast-clock.js';
 
 const ROOT = new URL('../../../', import.meta.url).pathname;
 const req = createRequire(import.meta.url);
@@ -46,16 +47,14 @@ function dayContract(startMs = DAY0, blockTicks = RUN) {
   return c;
 }
 
-/** Plays one on-time run in the built hosted script on a virtual clock; `hang` the seat that takes sockets and never answers (or null). */
+// one clock for the page, its seats and the wait below, which goes to the next timer due: a 20 s limit of the silent seat never moves it past what is due
+// before (kanban #7846: on a clock moved by the timers that ended, the honest seats' messages were stamped with the silent seat's waits)
+fastClock();
+
+/** Plays one on-time run in the built hosted script, in its contract's own day; `hang` the seat that takes sockets and never answers (or null). */
 async function playRun(hang) {
-  let off = 0; const vnow = () => Date.now() + off;
-  // long timers (the 20 s socket timeout, the 1.5 s retry pause, the board's waits) pass in 20 ms of real time and move the clock by their length,
-  // but never while an honest seat's answer is on its way: held up for 20 ms on a busy runner, it came after its own time limit and the message was
-  // sent twice (kanban #7692)
-  let onTheWay = 0;
-  const soon = (f) => { onTheWay++; setTimeout(() => { onTheWay--; f(); }, 1); };
-  const long = (f, ms) => { const t = setInterval(() => { if (onTheWay) return; clearInterval(t); off += ms; f(); }, 20); return t; };
-  const vSetTimeout = (f, ms = 0) => (ms >= 1000 ? long(f, ms) : setTimeout(f, ms));
+  const off = Number(DAY0) - 300 - Date.now(), vnow = () => Date.now() + off;
+  const soon = (f) => setTimeout(f, 1);
   class VDate extends Date { constructor(...a) { if (a.length) super(...a); else super(vnow()); } static now() { return vnow(); } }
   const contract = dayContract(DAY0), rid = toHex(roundId(contract));
   const session = ed25519.utils.randomSecretKey(), pub = ed25519.getPublicKey(session);
@@ -86,18 +85,18 @@ async function playRun(hang) {
       const reply = at.length % 2 === 1 && at.length !== 2 ? '0' : new Uint8Array(SIGNED_RECEIPT_BYTES).fill(0x11).buffer;
       soon(() => this.onmessage && this.onmessage({ data: reply })); }
     close() {} }
-  const startMs = vnow() + 300;
+  const startMs = Number(DAY0);
   const W = { document: doc, addEventListener() {}, getComputedStyle: () => ({ getPropertyValue: () => '' }), matchMedia: () => ({ matches: false }), devicePixelRatio: 1,
-    requestAnimationFrame: (f) => setTimeout(() => f(vnow()), 5), setTimeout: vSetTimeout, clearTimeout, console, fetch: fetchStub, Response, AbortSignal, TextEncoder, Uint8Array, Promise, Math, Date: VDate, JSON, BigInt,
+    requestAnimationFrame: (f) => setTimeout(() => f(vnow()), 16), setTimeout, clearTimeout, console, fetch: fetchStub, Response, AbortSignal, TextEncoder, Uint8Array, Promise, Math, Date: VDate, JSON, BigInt,
     WebSocket: FakeWS, crypto: { subtle: { sign: async (_a, _k, bytes) => ed25519.sign(bytes, session) } },
     location: { host: 'x', pathname: '/play/' + rid, hash: '' }, localStorage: null, sessionStorage: null,
     ARENACLIENT: lib,
     ARENA_HOSTED: { ready: Promise.resolve(), handoff: { round: rid, entry: eid, hoster: 'aa'.repeat(32), rank: 1, committee: seats.map((s) => ({ node: 'aa'.repeat(32), endpoint: s })) },
-      seats, round: { ...contract, startTimeMs: BigInt(startMs), gameVerifySlots: 7 }, sessionPub: pub, sessionPubHex: toHex(pub), sessionKey: {}, step: (s, x) => steps.push([s, x]), back() {} } };
+      seats, round: contract, sessionPub: pub, sessionPubHex: toHex(pub), sessionKey: {}, step: (s, x) => steps.push([s, x]), back() {} } };
   W.window = W; W.globalThis = W;
   runInNewContext(readFileSync(ROOT + OPR_SCRIPT, 'utf8'), W);
   const O = () => W.ARENA_OPR_HOSTED;
-  for (let i = 0; i < 1200 && !(O().stopped || (O().result && O().result.receipts != null)); i++) await new Promise((r) => setTimeout(r, 50));
+  while (!(O().stopped || (O().result && O().result.receipts != null)) && vnow() < startMs + 600_000) await new Promise((r) => setTimeout(r, 50));
   assert.equal(O().stopped, undefined, `stopped: ${O().stopped}`);
   assert.ok(O().result && O().result.receipts != null, 'the run finished');
   const s2 = got.get('s2');
