@@ -32,13 +32,14 @@ import { lobbyListingId } from '../../arena-protocol/src/lobby-listing.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { HOSTED } from './plugins/hosted.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
+import { longestHold, threadMs } from './thread-ms.js';
 
 const pageChecks = (body) => body.rounds.every((x) => schnorr.verify(fromHex(x.sig), lobbyListingId({ roundId: fromHex(x.id),
   nodePubkey: fromHex(body.node), nowMs: BigInt(body.nowMs), phase: x.phase, assignedHere: !!x.assignedHere,
   joined: Number(x.joined), playing: Number(x.playing) }), fromHex(body.node)));
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
-const busy = (ms) => { for (const t = performance.now(); performance.now() - t < ms;); };
+const busy = (ms) => { for (const t = threadMs(); threadMs() - t < ms;); };
 
 /** A seat with four series, its clock the test's; `ask(q)` a question nobody asked before, `same(q)` the very question again. */
 async function seat(second = '?next=1') {
@@ -128,11 +129,10 @@ test('#7539 rows that one question brings are prepared a few at a time: the loop
     const players = w.s.round.playersOf.bind(w.s.round);
     await w.ask(SOON);                       // marks them; the tick prepares them, each row 25 ms here
     w.s.round.playersOf = (rid) => { busy(25); return players(rid); };
-    let worst = 0, at = performance.now(), on = true;
-    const watch = (async () => { while (on) { await new Promise((r) => setImmediate(r)); const now = performance.now(); worst = Math.max(worst, now - at); at = now; } })();
+    const watch = longestHold();
     const n = w.s.listingSignatures();
     for (let i = 0; i < 60 && w.s.listingSignatures() === n; i++) await delay(50);
-    await delay(300); on = false; await watch;
+    await delay(300); const worst = watch.stop();
     const rows = w.s.listingSignatures() - n;
     assert.ok(rows >= 8, `only ${rows} rows were signed: the case did not come about`);
     assert.ok(worst < 25 * rows / 2, `the loop stood ${Math.round(worst)} ms for ${rows} rows of 25 ms`);

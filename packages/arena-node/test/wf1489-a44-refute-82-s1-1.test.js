@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockRound, lockAndPlay, standing } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow, closePickRound } from './test-clock.js';
+import { closePickRound, holdClock, releaseClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -30,6 +30,7 @@ test("#1489 a44-refute-82-s1-1 an unlocked order sorted before a pool pick stops
   const w = await lockRound({ stakeMsat: STAKE, round: ROUND, endMs: testNow() + 900000,
     serveOpts: { plugins: [NEXTBLOCK, MARKET.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
+  holdClock();   // the entries stay open until the test has made them all, however slow the machine (kanban #7792)
   const realFetch = globalThis.fetch;
   try {
     await lockAndPlay(w, player(0), { noMarks: true, pick: 0 });
@@ -43,14 +44,8 @@ test("#1489 a44-refute-82-s1-1 an unlocked order sorted before a pool pick stops
     w.a.verifier.peers = peers;
     // a stranger's order entry, posted to both seats with no lock anywhere (the /entry door takes it before any lock): entriesOf is ORDER BY
     // entry_id and pullPickLocks returns (not continues) on the first unseen entry that is no plain pick - one such entry below the pick suffices
-    const lateHex = toHex(late.eid);
-    let below = false;
-    // up to 45 tries (kanban #3919: 9 left a pick with a low entry id without an order below it - red in a full run)
-    for (let n = 3; n < 48 && !below && process.env.NO_ORDER !== '1'; n++) {
-      const o = await lockAndPlay(w, player(n), { noMarks: true, pick: 1, order: { price: 55_000n }, only: [] });
-      if (toHex(o.eid) < lateHex) below = true;
-    }
-    assert.ok(below, 'no order sorted below the pick');
+    if (process.env.NO_ORDER !== '1') await lockAndPlay(w, player(3), { noMarks: true, pick: 1, order: { price: 55_000n }, only: [], below: late.eid });
+    releaseClock();
     await closePickRound(w);
     const at = w.c.entryCloseMs + 1n;
     await Promise.all(w.nodes.map((d) => post(d, w.rid, signedBy({ roundId: w.rid, outcome: 0, observedAtMs: at }, [A0, A2]))));

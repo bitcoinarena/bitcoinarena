@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockRound, lockAndPlay, standing } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow, closePickRound } from './test-clock.js';
+import { closePickRound, holdClock, releaseClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -27,6 +27,7 @@ test("#1489 a44-refute-82-s1-2 the seat holding the locks unreachable for 15 s a
   const w = await lockRound({ stakeMsat: STAKE, round: ROUND, endMs: testNow() + 900000,
     serveOpts: { plugins: [NEXTBLOCK, MARKET.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST] } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
+  holdClock();   // the entries stay open until the test has made them all, however slow the machine (kanban #7792)
   const realFetch = globalThis.fetch;
   try {
     await lockAndPlay(w, player(0), { noMarks: true, pick: 0 });
@@ -49,6 +50,7 @@ test("#1489 a44-refute-82-s1-2 the seat holding the locks unreachable for 15 s a
       if (url.startsWith(aLocks) && new URL(url).searchParams.get('entry') === lateHex) askedClose += 1;
       return url.includes('/order-locks') && Date.now() < downUntil ? Promise.reject(new Error('ECONNREFUSED (seat restarting)')) : realFetch(u, ...r);
     };
+    releaseClock();
     await closePickRound(w);
     // seat a stayed unreachable until every seat's close pull had run, all four passes (closePickRound)
     assert.ok(askedClose > 0, `seat b's close pull never asked seat a for ${lateHex}`);

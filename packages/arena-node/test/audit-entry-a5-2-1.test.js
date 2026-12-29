@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockRound, lockAndPlay, standing } from './lock-round-fixture.js';
 import { b32, LOSER, wait } from './window-fixture.js';
-import { skipTo, testNow, closePickRound } from './test-clock.js';
+import { closePickRound, holdClock, releaseClock, skipTo, testNow } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { attestorSign } from './plugins/sign.js';
 import { encodeAttestation } from '../../arena-protocol/src/attested.js';
@@ -35,6 +35,7 @@ test('audit entry r2-1: a pool pick locked at one seat in the last second before
   const w = await lockRound({ stakeMsat: STAKE, round: ROUND, endMs: testNow() + 900000,
     serveOpts: { plugins: [NEXTBLOCK, MARKET.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], entryCloseGraceMs: 15000 } });   // every live seat's (main.js ENTRY_CLOSE_GRACE_MS)
   skipTo(Number(w.c.committeeTimeMs) + 100);
+  holdClock();   // the entries stay open until the test has made them all, however slow the machine (kanban #7792)
   try {
     // two picks placed in full at both seats, well before the close
     await lockAndPlay(w, player(0), { noMarks: true, pick: 0 });
@@ -42,6 +43,8 @@ test('audit entry r2-1: a pool pick locked at one seat in the last second before
     // the attacker's pick: entry (and handout) to both seats, its locks to seat a only, 1.2 s before the entry close - in time at seat a's door
     skipTo(Number(w.c.entryCloseMs) - 1200);
     const t0 = testNow();
+    // the clock runs on from the moment seat a took the stake lock: its hand-on counts from there in real time, the close comes 1.2 s after it
+    w.a.http.on('request', (req, res) => { if (req.method === 'POST' && req.url.startsWith('/lock?')) res.once('finish', releaseClock); });
     const late = await lockAndPlay(w, player(2), { noMarks: true, pick: 0, only: [0] });
     const lockedBeforeCloseMs = Number(w.c.entryCloseMs) - testNow();
     // the seats' own background passes: seat a's hand-on (1.5-2 s later) and the close pull
