@@ -16,6 +16,7 @@ export const PERF_GUARDS = [
   'audit-4688.test.js',                       // one POST /first-mark holds the seat's thread under 1 s
   'audit-4730.test.js',                       // one landed batch of a watched round holds the seat's thread under 100 ms
   'audit-4798.test.js',                       // one contribution share read under 1 s, 40 under 8 s, 200 at one height under 1.5 s
+  'judge-no-host-1326.test.js',               // the seat's check of a game is limited by the clock: no shared cores until kanban #7794
   'stake-lock-timeout-kill.test.js',          // the caller is answered within 1 s of the 500 ms timeout; the tool is killed within the grace
   'vf-2114-variant-pending-budget.test.js',   // a batch with a forged pending list is led inside its interval plus 60 ms a voided k
   'wf1489-r20-hosting-3-3883.test.js',        // the seat's check of a game is limited by the clock: no shared cores until kanban #7794
