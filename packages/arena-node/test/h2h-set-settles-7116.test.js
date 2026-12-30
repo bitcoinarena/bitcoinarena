@@ -83,7 +83,8 @@ async function story(handedTo, { firstTo = null, late = false, naming = [], noFe
     const fin = (p) => six.map((d) => { try { return resultFinality(d.round, w.rid, p.eid).state; } catch (e) { return e.message; } });
     await until(() => six.every((d) => own(d, winner) && own(d, loser) && d.round.results(w.rid, winner.eid).length >= 6 && d.round.results(w.rid, loser.eid).length >= 6), 20000);
     const signed = { winner: six.map((d) => own(d, winner)), loser: six.map((d) => own(d, loser)) };
-    await wait(1500);
+    // both runs published at every seat before the clock passes the deadline of the postings: 1.5 s were too short on a busy runner (kanban #7793)
+    await until(() => six.every((d) => [winner, loser].every((p) => d.round.postings(w.rid, p.eid).length >= w.needed)), 20000);
     skipTo(Math.max(Number(win.finalAfterMs), endMs + 605000) + 300);   // no auditor sits in this round: the 600 s window, FINAL from end + 605 s
     await until(() => [...fin(winner), ...fin(loser)].every((s) => s === 'FINAL'), 12000);
     const final = { winner: fin(winner), loser: fin(loser) };

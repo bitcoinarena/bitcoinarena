@@ -45,7 +45,7 @@ const dir = mkdtempSync(join(env.SERIES_DIR || '/srv/arena', 'series-regtest-'))
 const stores = ports.map((_, i) => join(dir, `node-${i + 1}.db`));
 const keys = stores.map((p) => { const db = openStore(p); const k = nodeIdentity(db).pubkey; db.close(); return k; });
 
-// ---- one series: today's, both nodes its committee
+// ---- one series, both nodes its committee
 const base = {
   networkId: NETWORK_ID_REGTEST, configHash: TRUCK_CONFIG_HASH, censusConfirmations: 1, gameVerifySlots: 2, settlementSlots: 2,
   gameId: NEXTBLOCK_GAME_ID, simCoreHash: TRUCK_CORE_HASH, committeeTimeMs: 0n, randomnessRule: 'bitcoin-block-hash', startTimeMs: 0n, entryCloseMs: 0n,
@@ -55,10 +55,12 @@ const base = {
   bondMinSats: 50000n, blockTicks: RUN_82_TICKS, exposureReference: 1000, corridorHalfWidth: 40, spawnFreeRadius: 20,
   timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4, nodes: keys,
 };
-const t = seriesTemplate(base, seriesIndexAt(NETWORK_ID_REGTEST, Date.now()) - 1);          // the series running now
-const other = seriesTemplate(base, seriesIndexAt(NETWORK_ID_REGTEST, Date.now()));          // tomorrow's: not held
+// the round after the next two, its entry still open: in the day's last minutes that is a round of the next day's series (kanban #7793)
+const soon = Date.now() + 3 * Number(ROUND_PERIOD_MS), day = seriesIndexAt(NETWORK_ID_REGTEST, soon + 1) - 1;
+const t = seriesTemplate(base, day);              // the series that round is in
+const other = seriesTemplate(base, day + 1);      // the day after's: not held
 writeFileSync(join(dir, 'series.txt'), toHex(encodeRoundContract(t)) + '\n');
-const i = Math.ceil((Date.now() - Number(t.startTimeMs)) / Number(ROUND_PERIOD_MS)) + 2;    // a round whose entry is still open
+const i = Math.floor((soon - Number(t.startTimeMs)) / Number(ROUND_PERIOD_MS));
 out({ step: 'series', seriesId: toHex(seriesId(t)).slice(0, 16), start: new Date(Number(t.startTimeMs)).toISOString(), i });
 
 const start = (k, withSeries) => {
