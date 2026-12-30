@@ -317,7 +317,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     <dt>Protocol reserves</dt><dd>The network's own fund, 2% of every paid round, paid out only to proposals the nodes vote for. See <a href="#reserves">Protocol reserves</a>.</dd>
     <dt>Objection window</dt><dd>10 minutes after a result in which anyone can prove it wrong (a head-to-head round may name 60 s). See <a href="#cheat">When a node cheats</a>.</dd>
     <dt>Protocol version</dt><dd>The rule set a round runs on, written in the round. Old and new versions run side by side; a node serves only rounds of versions it speaks. The newest is 42: 40 is the 2.0 rule set, 41 adds the rule that a node drawn for a round must be able to host its game, and 42 adds the pocket, the committee-certified price sample, the gateway's Lightning-key proof and node-signed guardian entries. See <a href="#versions">Protocol versions</a>.</dd>
-    <dt>Pocket</dt><dd>From protocol 42: the e-cash for one paid entry, its stake and fees, that the login page hands a node's page just before you enter. Your words and your main balance stay at the login page. See <a href="#pocket">The pocket</a>.</dd>
+    <dt>Pocket</dt><dd>From protocol 42, and off by default: the e-cash for one paid entry, its stake and fees, that the login page hands a node's page just before you enter. Your words and your main balance then stay at the login page. See <a href="#pocket">The pocket</a>.</dd>
     <dt>Pocket ticket</dt><dd>The round's seats' signature that a pocket at a node is covered by that node's bond. It names a claim key that only your login page holds.</dd>
     <dt>Home base</dt><dd>The node you start from: your lobby, wallet and balance. You choose it on the login page and can change it any time.</dd>
     <dt>Host</dt><dd>The node that serves a round's game. Each round is hosted by a random node; you are taken there and back automatically.</dd>
@@ -329,12 +329,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     <li><b>Open</b> <a href="https://testnet.bitcoinarena.io/">testnet.bitcoinarena.io</a>. It opens the login page, which shows its steps at the top: Trust, Home base, Check, Sign in, Lobby.</li>
     <li><b>Trust the page</b>: it shows its own checksum. Compare it with the one in FINGERPRINTS.md on GitHub; if they differ, do not continue.</li>
     <li><b>Choose your home base</b>: the node you start from, fastest first. Before it sends you there, the page checks that the node runs a signed release. Every page file a node serves carries the node's signature, and the page refuses a file without one.</li>
-    <li><b>Sign in</b> with a username and a password (at least 6 characters), or press <b>Create my wallet</b>. A new wallet shows its 12 words; write them down. <b>Restore with your 12 or 24 words</b> brings an older wallet back.
+    <li><b>Sign in</b> with a username and a password (at least 6 characters). A new player presses <b>Create my wallet</b>; the new wallet shows its 12 words, write them down. Or press <b>Login with Nostr</b> (see <a href="#nostr-account">Your Nostr key is your account</a>). <b>Restore with your 12 or 24 words</b> brings an older wallet back. <b>Keep me signed in on this device</b> is ticked at first; clear it on a computer that is not yours.
       <div class="note"><b>Keep your password and your words safe.</b> Nobody can recover your wallet without them.</div></li>
     <li><b>Deposit</b>: pick an amount and pay the Lightning invoice, by QR code or from a wallet connected with Nostr Wallet Connect. On testnet the page links a test wallet with a faucet.</li>
     <li><b>Join a round</b>. The lobby shows each round's stake and federation. Your stake is locked in the federation, and play starts once the nodes have checked the lock.</li>
     <li><b>Get paid</b>. Winnings and refunds land in your wallet on their own, shown as <i>pending</i> until redeemed. <b>Withdraw</b> any time with a Lightning invoice.</li>
   </ol>
+  <p>While something loads, a progress bar shows what the page is doing.</p>
   <h3 id="settings">Settings</h3>
   <p>The gear opens Settings: balance, Deposit, Withdraw, Move, your lobby name (up to 24 characters), the federations you confirmed, your seed phrase and the community link.</p>
 
@@ -372,10 +373,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <p>The committee signs the settlement together, 5 of 7. There is no pool wallet. Winnings can also go straight to a Lightning address (<code>POST /payout-address</code>).</p>
 
   <h3 id="pocket">The pocket (protocol 42)</h3>
-  <p>In a round of protocol 42 a node's page never holds your words, your main balance or your wallet connection. They stay at the login page, which runs a small <b>wallet frame</b> inside the node's page. For each paid entry the frame sends that page a <b>pocket</b>: the stake and that round's fees (at most the stake plus 2 %, at least 20 sat), no more. The entry's round key is made and used in the frame. What the pocket still holds after the lock goes back to your main wallet at once, and the frame collects your winnings into it every minute. The balance you see is your main wallet plus what is in play.</p>
+  <p>The pocket is <b>off by default</b>. Without it the login page hands the node's page your wallet, and your Nostr Wallet Connect link if you set one. On testnet4 you can switch it on: open the login page with <code>?pocket=1</code>. It counts for that visit only.</p>
+  <p>With the pocket on, in a round of protocol 42 a node's page never holds your words, your main balance or your wallet connection. They stay at the login page, which runs a small <b>wallet frame</b> inside the node's page. For each paid entry the frame sends that page a <b>pocket</b>: the stake and that round's fees (at most the stake plus 2 %, at least 20 sat), no more. The entry's round key is made and used in the frame. What the pocket still holds after the lock goes back to your main wallet at once, and the frame collects your winnings into it every minute. The balance you see is your main wallet plus what is in play.</p>
   <p>Before it sends a pocket, the frame asks the round's seats for a <b>pocket ticket</b> and pays only when a threshold of them signed it. A seat signs only while the open tickets at that node, over every round, stay within the node's bond; past it the answer is "this host is full, choose another". So a bad node can take at most what its bond pays back (<a href="#cheat">When a node cheats</a>). The ticket names a <b>claim key</b> only your login page holds.</p>
   <p>Once the stake is locked, the frame signs your entry with the round key. You do not tap for it. The frame signs only an entry of a round and key it holds a ticket for, never above the ticket's amount, and one entry per ticket; the same entry it signs again after a retry or a reload. The round's seats refuse an entry paid from a pocket without this signature. If that happens after your stake was locked, the stake comes back when its lock runs out: reload the page before you join another round.</p>
-  <p>Open <code>wallet.html</code> on the login page by itself to reach your main wallet: its balance, a Lightning withdraw, and your claims on a slashed node. A round below 42 keeps the old hand-over. On testnet4 the pocket is on by default; <code>?pocket=0</code> on the login page turns it off for that browser and <code>?pocket=1</code> turns it on again. Mainnet keeps the old hand-over for now.</p>
+  <p>Open <code>wallet.html</code> on the login page by itself to reach your main wallet: its balance, a Lightning withdraw, and your claims on a slashed node. With the pocket on, no node gets your wallet: the login page takes you to a node with a protocol 42 round, and when no node has one you can only play free games. Mainnet keeps the old hand-over for now.</p>
 
   <h2 id="games">The games</h2>
   <p>Four games run on testnet4.</p>
@@ -419,7 +421,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <h2 id="nostr">Nostr</h2>
   <p>Nostr is optional. With it you can:</p>
   <ul>
-    <li><b>Log in</b> with a browser extension, a phone signer such as Amber, or an nsec. Your wallet follows you to other devices.</li>
+    <li><b>Log in</b> on the login page with <b>Login with Nostr</b>: a browser extension, a phone signer such as Amber, a secret key (nsec) or a new account. Your wallet follows you to other devices.</li>
     <li><b>Pay from your own wallet</b> with Nostr Wallet Connect.</li>
     <li><b>Run a node</b> with your Nostr key as the owner key, signing in to the owner area with an extension or remote signer.</li>
     <li><b>See results and badges</b>: nodes can publish each round's result and award badges such as First win and Leaderboard top 3. The badges are First win, Five rounds, Perfect run (Tick Tock, 1000 points or more) and Leaderboard top 3 (<code>GET /badges?player=</code>, <code>GET /badge-definitions</code>). Both are off by default: <code>ARENA_NOSTR_PUBLISH</code> takes the relays to publish to (a comma list of <code>wss://</code> URLs), <code>ARENA_NOSTR_BADGES=1</code> turns the badges on. Our relay is <code>wss://relay.bitcoinarena.io</code>.</li>
@@ -487,9 +489,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <p><b>The limit:</b> five nodes lying together can sign a false result. The objection window is there for that, and after it the proof still costs each signer its bond. See <a href="#cheat">When a node cheats</a>. The federation's guardians have their own, separate 5 of 7 (<a href="#federations">Federations</a>). Check any round with <code>GET /committee</code> and <code>GET /roles</code>.</p>
 
   <h3 id="nostr-account">Your Nostr key is your account</h3>
-  <p>On 2.0 you sign in on the login page with a username and a password (see <a href="#start">Start playing</a>); the Nostr login described here is the lobby's own wallet screen.</p>
-  <p>No sign-up, email or password. Log in with a browser extension, a remote signer such as Amber, or a pasted nsec; the page can make a key for you. With an extension or signer the key never reaches the page.</p>
-  <p>Your wallet's seed comes from the key, or is stored encrypted to it on Nostr relays, so logging in on another device brings the wallet back. The key also gives you your name and picture, Wallet Connect payments, and badges. Nodes publish settled results on Nostr.</p>
+  <p>No sign-up, email or password. On the login page press <b>Login with Nostr</b> and choose one way:</p>
+  <ul>
+    <li><b>Signer app (QR code or link)</b>: scan the code with your signer app, such as Amber, or open the app on this device, and confirm there. You can paste its <b>Bunker address</b> instead. The key stays in the app.</li>
+    <li><b>Browser extension</b>: confirm in your extension. The key stays there.</li>
+    <li><b>Secret key (nsec)</b>: the key is used on this device only, never sent and never kept. A signer app or extension is safer.</li>
+    <li><b>New to Nostr? Create an account</b>: the page makes a new key and shows it once. Keep it safe: nobody can replace it.</li>
+  </ul>
+  <p>A username and a password work too (see <a href="#start">Start playing</a>).</p>
+  <p>Your wallet's seed comes from the key, or is stored encrypted to it on Nostr relays, so logging in on another device brings the wallet back. The key also gives you your name and picture, Wallet Connect payments, and badges. A node can publish settled results on Nostr; that is off by default.</p>
   <p><b>The limit:</b> nobody can restore your account. Lose the key and the seed, and the wallet is gone. Money and rounds never run on Nostr. See <a href="#nostr">Nostr</a> for details.</p>
 
   <h3 id="bonds-on-bitcoin">Bonds on Bitcoin</h3>
