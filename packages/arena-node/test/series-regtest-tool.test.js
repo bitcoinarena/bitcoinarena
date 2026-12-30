@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -18,8 +18,12 @@ const CWD = new URL('..', import.meta.url).pathname;
 
 test('series-regtest.mjs: the genuine round at both seats, every round and door that is not the series refused by name', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'series-regtest-'));
+  // two minutes before midnight UTC, whenever this runs: the round the tool picks is then the next day's (kanban #7793: red from 23:55:30Z on, green all day)
+  const day = 86400000, ahead = Math.ceil(Date.now() / day) * day - 120000 - Date.now(), clock = join(dir, 'clock.mjs');
+  writeFileSync(clock, `const real = Date.now.bind(Date), D = Date; const now = () => real() + ${ahead};
+globalThis.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(now()); } static now() { return now(); } };\n`);
   const r = await new Promise((done) => execFile(process.execPath, [TOOL], { cwd: CWD, timeout: 110000,
-    env: { ...process.env, CHAIN: '0', RT: dir, SERIES_DIR: dir } }, (err, stdout, stderr) => done({ code: err ? err.code : 0, stdout, stderr })));
+    env: { ...process.env, CHAIN: '0', RT: dir, SERIES_DIR: dir, NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --import ${clock}` } }, (err, stdout, stderr) => done({ code: err ? err.code : 0, stdout, stderr })));
   assert.equal(r.code, 0, r.stderr.slice(-600));
   const lines = Object.fromEntries(r.stdout.trim().split('\n').map((l) => JSON.parse(l)).map((o) => [o.step, o]));
   assert.deepEqual(lines['two processes'].ports, [23421, 23431], 'below the ephemeral range');
