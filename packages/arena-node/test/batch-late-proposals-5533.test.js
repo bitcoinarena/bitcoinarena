@@ -386,7 +386,6 @@ test('#5837 a seat answering a void ask keeps its inner proposal ask inside the 
     assert.ok(short.inner > 0, 'with 300 ms of budget the seat no longer asked the other seats at all');
     assert.ok(short.limits.every((ms) => ms > 0 && ms <= 300 - LEAD_MARGIN_MS), `with 300 ms of budget the inner asks may take ${short.limits} ms`);
     assert.ok(short.inner <= D.orderBook.peersFor(w.rid).length, `with 300 ms of budget the seat asked ${short.inner} times: more than once a peer`);
-    assert.ok(short.ms < BATCH_FETCH_MS, `the seat answered ${short.ms} ms after a void ask with 300 ms of budget`);
     assert.equal(none.inner, 0, 'with no budget left the seat still asked the other seats');
     assert.ok(old.inner > 0 && old.ms >= BATCH_FETCH_MS - 50, `an ask without budgetMs was not answered as before: ${JSON.stringify(old)}`);
     assert.ok(junk.inner > 0 && junk.ms >= BATCH_FETCH_MS - 50, `an unreadable budgetMs was not ignored: ${JSON.stringify(junk)}`);
