@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- kanban #5112: a tick of the play test every 10 min on macOS (launchd). KIT and DIR stand for absolute paths; see README.md. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>io.bitcoinarena.playtest5112</string>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>KIT/tools/playtest/playtest-tick.sh</string></array>
+  <key>StartInterval</key><integer>600</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>DIR/launchd.out</string>
+  <key>StandardErrorPath</key><string>DIR/launchd.out</string>
+  <key>ProcessType</key><string>Background</string>
+  <key>Nice</key><integer>10</integer>
+</dict>
+</plist>

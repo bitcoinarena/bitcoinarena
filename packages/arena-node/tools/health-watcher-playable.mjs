@@ -68,10 +68,24 @@ export function seatedAt(lists, game, startMs) {
   return listed ? false : null;
 }
 
+/** kanban #7007: one step of the play test as it is said: PASS only with its word (PLAYED, PLAYED AND PAID, LOAD ONLY), whatever a step's kit told. */
+export function playStepWords(x) {
+  if (x.void) return `${x.name} DOES NOT COUNT (a seat restarted) ${x.word || ''}`.trim();
+  const open = x.step === 'money' ? 'PENDING-MONEY' : 'PENDING';
+  if (!x.word) return `${x.name} ${x.ok ? 'ran' : x.pending ? open : 'FAIL'} (an older kit: how far is not told)`;
+  return `${x.name} ${x.ok ? 'PASS' : x.pending ? open : 'FAIL'} ${x.word}`;
+}
+/** Two questions. `stopped`: a kit that writes at every tick wrote nothing for an hour. `stale`: no run has ended for 26 h, however often it writes. */
+export function playSilence(t, nowMs) {
+  const ended = Math.max(Number(t.endMs) || 0, Number(t.atMs) || 0), wrote = Math.max(Number(t.writtenMs) || 0, ended);
+  return { wrote, ended, stopped: !!t.writtenMs && nowMs - wrote > 3600000, stale: nowMs - ended > 26 * 3600000 };
+}
+
 /** One line per game and day for the pass's log. */
-export function playableLines(f) {
+export function playableLines(f, nowMs = f.nowMs || Date.now()) {
   const t = f.playtest && f.playtest.kind === 'playtest-5112' ? f.playtest : null;
-  const pt = t ? [`play test ${new Date(Number(t.atMs)).toISOString().slice(5, 16)}Z (${t.trigger}): ${t.ok ? `PASS ${(t.steps || []).length} steps` : `FAIL ${(t.failed || []).map((x) => x.name).join(', ')}`}`] : [];
+  const s = t ? playSilence(t, nowMs) : null;
+  const pt = t ? [`play test ${new Date(Number(t.atMs)).toISOString().slice(5, 16)}Z (${t.trigger}): ${s.stopped ? `STOPPED, nothing written since ${new Date(s.wrote).toISOString().slice(5, 16)}Z; its last run: ` : s.stale ? `NO RUN ENDED since ${new Date(s.ended).toISOString().slice(5, 16)}Z; the last one: ` : ''}${(t.steps || []).map(playStepWords).join(', ') || 'no step'}`] : [];
   return [...gameLines(f), ...pt];
 }
 function gameLines(f) {
@@ -168,17 +182,19 @@ export function playableProblems(f, { problems, streak, confirm = 2, nowMs = f.n
     // it; a line the newest run did not test is still seen (alert false), so its alert stays open.
     const tested = new Set((t.steps || []).map((x) => String(x.name)));
     for (const x of t.failed || []) {
-      const key = `playtest:${x.name}`;
+      // kanban #6079: a red money verdict comes later than its run, so it is an alert of its own
+      const key = `playtest:${x.name}${x.step === 'money' ? ':money' : ''}`;
       streak(key, true);
       problems.push({ key, ticket: '5112', title: `daily play test FAILED: ${x.name} (${t.trigger}, ${hm(at)}Z)`,
-        lines: [`${x.name} at ${x.step}: ${String(x.why || '?').slice(0, 200)}${x.shot ? ` (shot ${x.shot})` : ''}`],
+        lines: [`${x.name}${x.word ? ` ${x.word}` : ''} at ${x.step}: ${String(x.why || '?').slice(0, 200)}${x.shot ? ` (shot ${x.shot})` : ''}`],
         tried: ['nothing (read-only)'], needs: 'the failing game checked as a player (the step and the screenshot on the test laptop)', alert: true });
     }
     for (const name of PLAYTEST_LINES) if (!tested.has(name)) problems.push({ key: `playtest:${name}`, ticket: '5112', title: `play test: ${name} not in the newest run`, alert: false });
-    if (nowMs - Number(t.endMs || at) > 26 * 3600000) {
+    const silence = playSilence(t, nowMs);
+    if (silence.stopped || silence.stale) {
       const key = 'playtest-stale';
       const n = streak(key, true);
-      problems.push({ key, ticket: '5112', title: `daily play test: no run since ${new Date(at).toISOString().slice(0, 16)}Z`, lines: [], tried: ['nothing'], needs: 'the test laptop\'s launchd io.bitcoinarena.playtest5112 checked', alert: n >= confirm });
+      problems.push({ key, ticket: '5112', title: silence.stopped ? `daily play test STOPPED: nothing written since ${new Date(silence.wrote).toISOString().slice(0, 16)}Z` : `daily play test: no run since ${new Date(silence.ended).toISOString().slice(0, 16)}Z`, lines: [], tried: ['nothing'], needs: 'the test laptop\'s launchd io.bitcoinarena.playtest5112 checked', alert: n >= confirm });
     }
   }
   return problems;
