@@ -42,7 +42,7 @@ test('kanban #7118: a start for another offence is signed without a mark, and re
   for (const hints of [[MARK], [PLAIN, MARK]]) {
     const got = await answer('abandoned', ...hints);
     assert.equal(got.ok, false);
-    assert.match(got.why, /only a SERVED_FOREIGN_FILE start carries a SLASH mark/);
+    assert.match(got.why, hints.length === 1 ? /only a SERVED_FOREIGN_FILE start carries a SLASH mark/ : /the hold and its OP_RETURN as outputs/);   // kanban #7215: a second OP_RETURN is no start's shape
   }
 });
 

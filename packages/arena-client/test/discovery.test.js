@@ -740,6 +740,7 @@ test('no file in the client reads an address off the page', () => {
       if (file === 'wallet-point.js' && r === 'globalThis.WebSocket') continue;   // the restore points' relay (#6019): an injectable default, the relay's address is the module's own constant or the caller's
       // the marks and batches this tab signed, kept for its own reload (kanban #6126): this run's bytes, no address
       if (file === 'client.js' && r === 'globalThis.sessionStorage') continue;
+      if (file === 'committee.js' && r === 'globalThis.ARENA_BROWSER_STORE') continue;   // the player's chosen explorer (#6375), read in a try: no store, the network's default
       guilty.push(`${file}: ${r}`);
     }
     for (const m of text.matchAll(/(?<![\w$.])location\s*\.\s*([\w$]+)/g)) guilty.push(`${file}: location.${m[1]}`);

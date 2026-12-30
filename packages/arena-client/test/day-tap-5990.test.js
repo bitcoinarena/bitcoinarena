@@ -73,7 +73,7 @@ test('ahead: one seat after the other, four of seven, a silent or levelless one 
   assert.equal(await D.dayBoardsAhead(of((i) => (i < 5 ? null : ok(i)))), null);
 });
 
-test('#7690 a silent first seat does not hold a free entry: the round\'s other seats take it, the same bytes, each asked once; a staked one waits as before', { timeout: 60000 }, async () => {
+test('#7690 a silent first seat does not hold a free entry: the round\'s other seats take it, the same bytes, each asked once; a staked one goes to all of them at once', { timeout: 60000 }, async () => {
   const { Client } = await import('../src/client.js'), { entryId, encodeEntryContract } = await import('../../arena-protocol/src/contracts.js');
   const b32 = (n) => new Uint8Array(32).fill(n), out = () => ({ txid: b32(0), outIdx: 0n });
   const ENTRY = { roundId: b32(0x41), playerPubkey: b32(0x42), sessionPubkey: b32(0x43), stakeCommitment: b32(0), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: 0, worldSecret: b32(0), vssSharesRef: b32(0),
@@ -104,7 +104,7 @@ test('#7690 a silent first seat does not hold a free entry: the round\'s other s
   const few = await go({ homeMs: 1500, peersOk: 4 }); assert.equal(few.r, 'in'); assert.ok(few.ms >= 1495, `four of seven are too few: the first seat is waited for (${few.ms} ms)`); once(few);
   assert.match((await go({ homeMs: 150, peersOk: 0, homeSays: 'no' })).r, /refused the entry: no/, 'a refusal nobody bears against stands');
   const beside = (o) => o.posts.filter((p) => p.n !== 1).every((p) => p.ms >= 995);
-  const paid = await go({ homeMs: 1000, lock: true }); assert.equal(paid.r, 'in'); assert.ok(beside(paid), 'a staked entry: nobody else before the home seat answered'); once(paid);
+  const paid = await go({ homeMs: 1000, lock: true }); assert.equal(paid.r, 'in'); assert.ok(paid.posts.every((p) => p.ms < 500), `a staked entry: every seat at once, ${paid.posts.map((p) => p.ms)} ms`); assert.equal(paid.base, at(1), 'the home seat stays'); once(paid);
   const unknown = await go({ homeMs: 1000, seats: false }); assert.equal(unknown.r, 'in'); assert.ok(beside(unknown), 'seats not known: as before'); once(unknown);
 });
 test('#7690 a committee drawn after the entry went out: its seats count from then on, the grace is not waited out', async () => {

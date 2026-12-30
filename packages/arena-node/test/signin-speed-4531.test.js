@@ -175,16 +175,34 @@ test('#4531 a repeat sign-in from the kept servers asks no seat and opens the wa
 test('#4531 the page: kept servers first, the seats in parallel with a short wait and a quorum, kept again after sign-in and create', () => {
   const VP = readFileSync(new URL('../../arena-client/src/verify-page.js', import.meta.url), 'utf8');
   const sv = VP.slice(VP.indexOf('  const servers = async ('), VP.indexOf('  // ONE THING AT A TIME'));
-  assert.match(sv, /W\.syncServersFrom\(\{ seats: others, localOk, census: censusKeys, \.\.\.how \}\)/);   // #7431: the first ask and the later ones
+  assert.match(sv, /W\.syncServersFrom\(\{ seats: others, localOk, census: mayHoldShares\(\), \.\.\.how \}\)/);   // #7431: the first ask and the later ones
   assert.match(sv, /found\(\{ ms: SYNC_FIND_MS, most: SYNC_SEATS_ASKED, quorum: SYNC_SEATS_QUORUM \}\)/);
   assert.doesNotMatch(sv, /ms: 8000/, 'no 8 s wait for a kept seat');
   assert.match(sv, /Promise\.race\(\[pre, /, 'the kept seats not seen this visit are waited for only briefly');
   const si = VP.slice(VP.indexOf("  $('signin').onclick = async () => {"), VP.indexOf("  $('create').onclick = async () => {"));
-  assert.match(si, /W\.keptAccountServers\(\{ name, store, census: censusKeys, localOk \}\)/);
+  assert.match(si, /W\.keptAccountServers\(\{ name, store, census: mayHoldShares\(\), localOk \}\)/);
   assert.ok(si.indexOf('W.keptAccountServers(') < si.indexOf('await servers()'), 'the kept servers are tried before any seat is asked');
   assert.match(si, /W\.signInPortableWallet\(\{ name, pin, servers: set, ms: SIGNIN_PROBE_MS,/);
   assert.match(si, /W\.forgetAccountServers\(\{ name, store \}\)/);
   assert.match(si, /W\.keepAccountServers\(\{ name, store, servers: set, set: /);
   const cr = VP.slice(VP.indexOf("  $('create').onclick = async () => {"), VP.indexOf('  // THE 24 WORDS, SHOWN ONCE'));
   assert.match(cr, /W\.keepAccountServers\(\{ name, store, servers: found, set: made\.set \}\)/);
+});
+
+test('a wallet\'s shares go to the checked census\'s nodes', async () => {
+  const VP = readFileSync(new URL('../../arena-client/src/verify-page.js', import.meta.url), 'utf8');
+  const a = VP.indexOf('  const mayHoldShares = '), code = VP.slice(a, VP.indexOf('  // ONE THING AT A TIME', a));
+  const HOME = 'aa'.repeat(32), LINK = 'bb'.repeat(32), CHECKED = 'cc'.repeat(32), at = (k) => `https://${k.slice(0, 2)}.example`;
+  const run = async ({ censusKeys = null, localOk = false, picked = LINK }) => {
+    let ask = null; const two = [{ host: 'a' }, { host: 'b' }];   // enough at the first ask (#7431)
+    const W = { syncServersFrom: async (o) => { ask = o; return two; }, atVerifiedAddress: (l) => l };
+    const { may, done } = new Function('W', 'censusKeys', 'localOk', 'knownNodeKeys', 'picked', 'verifiedAt', 'store', 'onTestnet', 'NODES_KEY', 'SYNC_FIND_MS', 'SYNC_SEATS_ASKED', 'SYNC_SEATS_QUORUM', 'SYNC_PRE_MS', 'SYNC_WAIT_MS', 'SYNC_AGAIN_MS', 'testnetPage', 'NO_CENSUS_WORDS', '$', `${code}; return { may: mayHoldShares(), done: servers() };`)(
+      W, censusKeys, localOk, () => new Set([HOME]), { node: picked, endpoint: at(picked) }, new Map([LINK, HOME, CHECKED].map((k) => [k, at(k)])), { get: () => null }, () => false, 'k', 1, 8, 3, 1, 30, 10, false, 'no census', () => ({ className: '', classList: { add() {}, remove() {} } }));
+    const said = await done.then(() => null, (e) => e.message);
+    return { said, may: may && [...may], seats: ask && ask.seats, census: ask && ask.census && [...ask.census] };
+  };
+  // #7431: without a checked census no list is read and no wallet is made
+  for (const picked of [LINK, HOME]) assert.deepEqual(await run({ picked }), { said: 'no census', may: [HOME], seats: null, census: null });
+  assert.deepEqual(await run({ censusKeys: new Set([CHECKED, HOME]) }), { said: null, may: [CHECKED, HOME], seats: [at(HOME), at(CHECKED)], census: [CHECKED, HOME] });
+  assert.deepEqual(await run({ localOk: true }), { said: 'no census', may: null, seats: null, census: null }, 'a page on this device: no limit on kept servers, as before');
 });

@@ -96,7 +96,7 @@ async function door(fetcher, root, path, { method = 'GET', body = null, ms = SYN
     const init = { method, headers: body ? { 'content-type': 'application/json' } : {}, ...(body ? { body: JSON.stringify(body) } : {}) };
     if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') init.signal = AbortSignal.timeout(ms);
     const r = await fetcher(`${root}${path}`, init);
-    let b = null; try { b = peerAnswer(await r.json()); } catch { b = null; }   // kanban #6739
+    let b = null; try { b = peerAnswer(await r.json()); } catch { b = null; }   // kanban #6209: an object readable as text, or none
     const ra = r.headers && typeof r.headers.get === 'function' ? Number(r.headers.get('retry-after')) : NaN;
     return { status: r.status, body: b, retryAfter: Number.isFinite(ra) ? ra : null };
   } catch (e) { return { status: 0, body: null, why: String((e && e.message) || e) }; }

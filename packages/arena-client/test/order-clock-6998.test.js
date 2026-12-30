@@ -11,16 +11,16 @@ const cut = (from, to) => { const a = PAGE.indexOf(from); assert.ok(a > 0, from)
 const OPEN = Date.parse('2026-12-23T02:30:00Z'), PERIOD = 900000;
 
 /** One order's join at `at` ms from the opening by the seats' clock, on a device whose clock is `skew` ms off. -> { locked, funded, why } */
-async function order(at, { skew = 0, seatsSay = true, handoutSays = true, period = PERIOD, fundingMs = 0, nodes = ['https://s1', 'https://s2', 'https://s3'], silent = [], seen = null } = {}) {
+async function order(at, { skew = 0, seatsSay = true, handoutSays = true, period = PERIOD, fundingMs = 0, nodes = ['https://s1', 'https://s2', 'https://s3'], silent = [], seen = null, expiry = 0, signed = null, hang = false } = {}) {
   const w = { locked: 0, funded: 0, asked: 0 }; let now = OPEN + at; const Clock = class extends Date { static now() { return now + skew; } };
   const round = { entryCloseMs: BigInt(OPEN + PERIOD), federationId: new Uint8Array(32) }, named = { round, roundIdHex: 'ab'.repeat(32), nodes };
-  const window = { ARENA_JOIN: { round: named.roundIdHex, state: 'joining' }, ...(seen ? { ARENA_LOCK_MS_SEEN: seen } : {}) };
-  const C = { marketForRound: () => ({ periodMs: BigInt(period) }), toHex: () => 'aa', fromHex: () => new Uint8Array(32), isLateJoinRound: () => false, sharesNeededFor: () => 5, lockLine: () => '',
+  const window = { ARENA_JOIN: { round: named.roundIdHex, state: 'joining' }, ARENA_HOSTERS_OF: () => [], ARENA_HOSTED_COMMITTEE: () => (hang ? new Promise(() => {}) : Promise.resolve([])), ARENA_CURVE: {}, ...(seen ? { ARENA_LOCK_MS_SEEN: seen } : {}) };
+  const C = { seatsClockOff: async () => signed, marketForRound: () => ({ periodMs: BigInt(period) }), toHex: () => 'aa', fromHex: () => new Uint8Array(32), isLateJoinRound: () => false, sharesNeededFor: () => 5, lockLine: () => '',
     lockStake: async () => { w.locked += 1; w.lockedAt = now - OPEN; return { outpoint: { txid: 0, outIdx: 0 }, fields: {}, feeGate: { why: '' } }; } };
   const fetch = async (u, o = {}) => { w.asked += 1; if (!seatsSay) throw new Error('down'); if (silent.some((n) => u.startsWith(n + '/'))) return new Promise((_, no) => { const end = setTimeout(() => no(new Error('no answer')), 1500); if (o.signal) o.signal.addEventListener('abort', () => { clearTimeout(end); no(new Error('aborted')); }); }); return Response.json({ nowMs: now, wants: {} }); };
   const src = `${PAGE.includes('const MARKET_OPEN_ROOM_MS') ? cut('    const MARKET_OPEN_ROOM_MS', '    // NOR WHEN NO NODE WILL HOST IT') : ''}
     return (async () => { const pays = true, thisJoin = window.ARENA_JOIN, reuse = null, stake = {}, claimKey = null, player = { pubkey: 'k' }, signerNodes = null, committedTo = null, namedIn = null, depositEl = null, stageEl = null;
-      const press = { chosen: { limitPrice: 60000 } }, givenUp = () => false, vault = () => null, noHomeFor = () => null, hosterWord = async () => {}; let stakeLock = null;
+      const press = { chosen: { limitPrice: 60000, orderExpiryMs: ${expiry} } }, givenUp = () => false, vault = () => null, noHomeFor = () => null, hosterWord = async () => {}; let stakeLock = null;
       ${cut('      const marketHere = (() => {', '      // AN ORDER\'S OWN AMOUNT')}
       const put = { ok: true, seatCloseAtMs: ${handoutSays} ? Number(named.round.entryCloseMs) + (Date.now() - seatsNow()) : null }, funding = fund();
       if (reuse) {
@@ -65,12 +65,46 @@ test('#6998 a device 10 min fast, 400 s into the window by the seats: the order 
   assert.equal(none.locked, 0, 'no seat said its close: the device\'s own, as before');
 });
 
-test('#6998 a retry with the lock already made, or a handout without a close: the seats are asked, and the order\'s end is on their clock', async () => {
-  const line = cut('        if (chosen.limitPrice && Number(chosen.orderExpiryMs) > 0 && named.seatsAheadMs === undefined)', '\n');
-  const Ahead = Object.getPrototypeOf(async () => {}).constructor, ask = async (named, ahead) => { await new Ahead('chosen', 'named', 'seatsAheadMs', line)({ limitPrice: 60000, orderExpiryMs: 1 }, named, async () => ahead); return named.seatsAheadMs; };
-  assert.equal(await ask({ nodes: [] }, -120000.4), -120000);
-  assert.equal(await ask({ nodes: [] }, null), undefined, 'no seat said a time: nothing is moved');
-  assert.equal(await ask({ nodes: [], seatsAheadMs: 7 }, 99), 7, 'the handout\'s word stands');
+/** The page's own look for the time an order's end is signed by, right before the order is made. `signed`: what the round's seats sign, null when too few answer. */
+async function orderTime({ page = null, signed = null, named = {}, chosen = {}, keptEntry = null, pickKept = null } = {}) {
+  const Async = Object.getPrototypeOf(async () => {}).constructor, w = { asks: 0, unsigned: 0 }, window = { ARENA_SEATS_AHEAD: page, ARENA_HOSTERS_OF: () => [], ARENA_HOSTED_COMMITTEE: async () => [], ARENA_CURVE: {} };
+  const C = { seatsClockOff: async () => { w.asks += 1; return signed; } }, pick = { limitPrice: 60000, orderExpiryMs: 1, orderLifeMs: 60000, ...chosen };
+  const helper = PAGE.includes('    const orderAheadMs = async') ? cut('    const orderAheadMs = async', '    // NOR WITH A CLOCK THE GAME CANNOT PLAY BY') : '';
+  // a page from before #7538 asked in another place, by one unsigned answer: its own lines are played, so that it fails on what it does
+  const look = helper ? cut('        // kanban #6998, #7538: with no close said', '        // kanban #4901: an order confirmed') : cut('        // kanban #4901: an order confirmed', '        let { sessionPubkey, keyPkcs8');
+  const src = helper + look + "\n return 'made';";
+  w.made = await new Async('window', 'ARENACLIENT', 'named', 'chosen', 'keptEntry', 'pickKept', 'refuseEntry', 'fetch', 'console', 'seatsAheadMs', src)(window, C, named, pick, keptEntry, pickKept, (why) => { window.ARENA_JOIN_REFUSED = why; }, async () => { w.unsigned += 1; throw new Error('down'); }, { log() {} }, async () => { w.unsigned += 1; return null; }) === 'made';
+  return { ...w, ahead: named.seatsAheadMs, why: window.ARENA_JOIN_REFUSED || null, life: pick.orderLifeMs };
+}
+test('#7538 a retry with the lock already made: the end is on the page\'s signed time of the seats, nobody is asked', async () => {
+  const o = await orderTime({ page: -120000.4 }); assert.deepEqual([o.made, o.ahead, o.asks, o.unsigned], [true, -120000, 0, 0]);
+});
+test('#7538 the page does not know it yet: the round\'s seats sign their time', async () => {
+  const o = await orderTime({ signed: { offMs: 300000, seats: 5 } }); assert.deepEqual([o.made, o.ahead, o.asks, o.unsigned], [true, 300000, 1, 0]);
+});
+test('#7538 no signed time, a slow line: no order with a guessed end, the words say what happened, and its life is not used up', async () => {
+  const o = await orderTime(); assert.deepEqual([o.made, o.ahead, o.life], [false, undefined, 60000]); assert.match(o.why, /was not sent\. Your earlier stake comes back to your wallet by itself$/); assert.doesNotMatch(o.why, /buy again/);
+});
+test('#7538 the handout\'s word stands, an entry made before keeps its end, and an order until the close needs no time', async () => {
+  for (const x of [{ named: { seatsAheadMs: 7 } }, { keptEntry: {} }, { pickKept: {} }, { chosen: { orderExpiryMs: 0 } }]) { const o = await orderTime(x); assert.deepEqual([o.made, o.asks], [true, 0]); }
+});
+
+test('#7538 an order with an end and no time of the seats: nothing is locked, and two taps make one lock, not two', async () => {
+  const first = await order(300000, { handoutSays: false, expiry: OPEN + 360000 });
+  assert.deepEqual([first.locked, first.named.seatsAheadMs], [0, undefined]); assert.match(first.why, /^The nodes did not give their time\. Nothing was placed/);
+  const second = await order(310000, { handoutSays: false, expiry: OPEN + 370000, signed: { offMs: 120000, seats: 5 }, skew: -120000 });
+  assert.deepEqual([first.locked + second.locked, second.named.seatsAheadMs, second.why], [1, 120000, null]);
+});
+test('#7538 the time just asked for also judges the close: 5 s after it by the seats nothing is locked, on a device 2 min slow', async () => {
+  const o = await order(PERIOD + 5000, { handoutSays: false, expiry: OPEN + PERIOD, signed: { offMs: 120000, seats: 5 }, skew: -120000 });
+  assert.equal(o.locked, 0); assert.match(o.why, /Nothing was placed/);
+});
+test('#7538 a committee that does not come is waited for 5 s, not a minute', async () => {
+  const t = performance.now(), o = await order(300000, { handoutSays: false, expiry: OPEN + 360000, hang: true });
+  assert.equal(o.locked, 0); assert.ok(performance.now() - t < 7000);
+});
+test('#7538 a normal order, whose seats named the close, and one until the close ask nobody', async () => {
+  for (const x of [{ expiry: OPEN + 360000 }, { handoutSays: false }]) { const o = await order(300000, x); assert.deepEqual([o.locked, o.why], [1, null]); }
 });
 
 test('#6998 a right clock: the words and the signed end as before, and no seat time, no shift', async () => {

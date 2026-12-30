@@ -10,6 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockRound } from './lock-round-fixture.js';
+import { returnSig } from './refused-lock-fixture.js';
 import { feldmanGroup } from '../src/curve.js';
 import { rand, secretScalar } from './window-fixture.js';
 import { dealHandout, encodeHandout, handoutId } from '../../arena-protocol/src/handout.js';
@@ -28,7 +29,7 @@ test('#1489 r1120b-refute-4-s2-1: refusedReturn hands stake and fee lock at once
   try {
     const base = (d) => `http://127.0.0.1:${d.port}`;
     const seed = rand(32);
-    const player = playerFor({ ...w.c, id: w.rid }, { seed, curve: pageCurve }).pubkey;
+    const { pubkey: player, secret } = playerFor({ ...w.c, id: w.rid }, { seed, curve: pageCurve });
     const deal = async () => {
       const e = rand(32);
       const dealt = await dealHandout({ preimage: secretScalar(), signerNodes: w.c.nodes, roundId: w.rid, playerPubkey: player,
@@ -73,7 +74,9 @@ test('#1489 r1120b-refute-4-s2-1: refusedReturn hands stake and fee lock at once
       return listed.filter((l) => l.outpoint === `${toHex(txid)}:1`).map((l) => l.entryId);
     };
     const ids = [await feeIdAt(w.a), await feeIdAt(w.b)];
-    const forfeitAt = async (eid) => { const f = await fetch(`${base(w.a)}/forfeit?round=${toHex(w.rid)}&entry=${eid}`); return { status: f.status, why: f.status === 200 ? '' : (await f.text()).slice(0, 200) }; };
+    // asked as the page asks: with the signature of the key the lock goes back to (kanban #7819)
+    const askSig = (eid) => returnSig(w, new Uint8Array(Buffer.from(eid, 'hex')), { outpoint: { txid, outIdx: 1n }, fields: fee }, secret);
+    const forfeitAt = async (eid) => { const f = await fetch(`${base(w.a)}/forfeit?round=${toHex(w.rid)}&entry=${eid}&sig=${askSig(eid)}`); return { status: f.status, why: f.status === 200 ? '' : (await f.text()).slice(0, 200) }; };
     const feeBack = ids[0].length ? await forfeitAt(ids[0][0]) : { status: 0, why: 'not listed at seat a' };
     console.log('  FACTS r1120b-refute-4-s2-1:', JSON.stringify({ stake: { state: look.stake.state, how: look.stake.how, why: look.stake.why }, feeIds: ids.map((x) => x.map((i) => String(i).slice(0, 12))), feeBack }));
     assert.ok(ids[0].length && ids[1].length, 'the fee lock is not kept at both seats');

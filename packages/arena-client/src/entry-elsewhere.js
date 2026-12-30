@@ -2,7 +2,9 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE HOME SEAT IS ONE SEAT (kanban #7028). After the stake is locked the entry went to it alone: one that refused it or stayed silent ended
 // the join, and a try again went to it again. The same bytes go to the round's other seats then - a seat takes an entry twice as once, and
-// one lock is still one entry. A home seat that takes it within ENTRY_HOME_HEAD_MS: nobody else is asked.
+// one lock is still one entry. A home seat that takes it within ENTRY_HOME_HEAD_MS: nobody else is asked. AN ENTRY WITH A STAKE LOCK goes to all
+// seats at once instead (`atOnce`); who the home seat is from here is decided the same way. AN EARLY POST CAN ONLY HELP: its yes is its
+// seat's the moment it comes. Nothing waits for one, and any other end of it says nothing: a seat that has not said yes by its turn is asked then as ever.
 import { seatsOf, seatVoice } from './seat-identity.js';
 
 export const ENTRY_HOME_HEAD_MS = 3000;
@@ -19,7 +21,9 @@ const reasonWithoutTimes = (e) => e.message.replace(/\d+/g, '');   // seats give
 // WHAT EACH SEAT SAID TO THE ENTRY: one seat of the round is one voice, whatever addresses it has. An address that proved no key of the round
 // has none, the home seat's included: its words may be shown and its yes is something to wait on, but it ends nothing and bears nothing out.
 export class EntryVotes {
-  asked = new Map();   // address -> its post, made once
+  early = new Map();   // address -> its post made before its turn (`atOnce`)
+  asked = new Map();   // address -> its answer, asked for once: at its turn
+  unheard = new Set(); // addresses one of whose posts brought no word on the entry (silence, a 5xx): they may have it, whatever a later one says
   said = new Map();    // address -> { url, voice: TOOK | REFUSES | null, error }
   seats = [];          // [{ key, urls }], those that proved their key; none are asked to while the home seat answers in time
   /** `post(url, tries)` answers for a taken entry and throws for anything else. */
@@ -27,8 +31,26 @@ export class EntryVotes {
 
   ask(url, tries) {
     const say = (voice, error) => { this.said.set(url, { url, voice, error }); if (error) throw error; };
-    if (!this.asked.has(url)) this.asked.set(url, this.post(url, tries).then(() => say(TOOK), (e) => say(entryRefused(e) && !entryNotReady(e) ? REFUSES : null, e)));
+    if (!this.asked.has(url)) this.asked.set(url, this.#posted(url, tries).then(() => say(TOOK), (e) => say(entryRefused(e) && !entryNotReady(e) ? REFUSES : null, e)));
     return this.asked.get(url);
+  }
+
+  #send(url, tries) { return this.post(url, tries).catch((e) => { if (!entryRefused(e)) this.unheard.add(url); throw e; }); }
+
+  // the seat's turn: its no is the one of the post made now, a yes the first of the two
+  #posted(url, tries) {
+    if (this.said.get(url)?.voice === TOOK) return Promise.resolve();
+    const post = this.#send(url, tries), early = this.early.get(url);
+    return early ? Promise.race([post, early.catch(() => post)]) : post;
+  }
+
+  /** Whether every address the entry went to refused every post of it, so that no seat has it. One that took it, or said nothing within `ms`, has not. */
+  async refusedByAll(ms) {
+    const posts = [...this.early, ...this.asked];
+    const all = Promise.all(posts.map(([u, post]) => post.then(() => { throw new Error('taken'); }, (e) => { if (this.unheard.has(u)) throw e; }))).then(() => true, () => false);
+    let timer;
+    const late = new Promise((res) => { timer = setTimeout(res, ms, false); });
+    try { return await Promise.race([all, late]); } finally { clearTimeout(timer); }
   }
 
   /** What the seats of one voice said; a seat has a voice once all its addresses answered or timed out, and none when they disagree. */
@@ -67,9 +89,10 @@ export class EntryVotes {
   // (`agreed`), or, once every address has answered or timed out, the seats' reason, else the home seat's word; `unheard`: not its refusal.
   // `waitedMs`: how long the home seat was waited for before, with this same post (a free entry, kanban #7690)
   // `homeTries` 1: a home seat known to sit outside the round is not waited for until it is ready (kanban #5956)
-  async take({ home, homeTries, others, keys, verify, fetcher, bound = false, headMs = ENTRY_HOME_HEAD_MS, waitedMs = 0 }) {
+  async take({ home, homeTries, others, keys, verify, fetcher, bound = false, headMs = ENTRY_HOME_HEAD_MS, waitedMs = 0, atOnce = false }) {
     this.home = home;
     const atHome = this.ask(home, homeTries).then(() => home);
+    if (atOnce) for (const url of others) { const post = this.#send(url, 1); post.then(() => { this.said.set(url, { url, voice: TOOK }); }, () => {}); this.early.set(url, post); }
     // the home seat's yes and nothing else: its no leaves the others to speak
     const homeTakes = atHome.catch(() => new Promise(() => {}));
     let timer;
@@ -91,7 +114,7 @@ export class EntryVotes {
     return new Promise((resolve, reject) => {
       let open = 0, homeError = null, held = false, wait = null, done = false;
       const end = (how, value) => { done = true; clearTimeout(timer); clearTimeout(wait); how(value); };
-      const agreed = () => this.of(REFUSES).length >= ENOUGH;
+      const agreed = () => this.of(REFUSES).length >= ENOUGH && this.of(TOOK).length < ENOUGH;   // as against()
       const refuse = () => end(reject, Object.assign(this.refusal() || homeError, { agreed: agreed(), unheard: !entryRefused(homeError) }));
       const settle = () => {
         // the home seat's silence is not its refusal (kanban #3673): no verdict before it has said or timed out

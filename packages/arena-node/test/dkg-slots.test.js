@@ -15,10 +15,14 @@ const rand = (n) => new Uint8Array(randomBytes(n));
 const curve = { ...feldmanGroup, tweakPoint };
 
 function node(signerNodes, me) {
-  const epochs = new Map();
+  const epochs = new Map(), attempts = new Map();
+  const row = (id, kind, k) => `${Buffer.from(id).toString('hex')}|${kind}|${k}`;
   const round = { identity: { secret: rand(32) }, pubkey: signerNodes[me],
     epoch: (id) => epochs.get(Buffer.from(id).toString('hex')) || null,
     putEpoch: (row) => { epochs.set(Buffer.from(row.epochId).toString('hex'), row); },
+    // the rows a deal is kept with, its proof among them (#6273, ruling 22072): written once, as the seat's store keeps them
+    dkgAttempt: (id, kind, k) => attempts.get(row(id, kind, k)) ?? null,
+    keepDkgAttempt: (id, kind, k, text) => { const at = row(id, kind, k); if (!attempts.has(at)) attempts.set(at, String(text)); return attempts.get(at); },
     contributionsOf: () => [] };
   return new Dkg(round, { curve, random: rand });
 }

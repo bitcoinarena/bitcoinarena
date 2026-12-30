@@ -10,8 +10,8 @@
 // The nodes' /committee answers are still read, and only compared: a seat naming another set is named in the answer.
 // Kept per census and committee time: every round of a series shares them, so a series' second join asks nothing new.
 import { verifySeating, seatingLater, seatingStanding } from '../../arena-protocol/src/seating.js';
-import { slotsForRole } from '../../arena-protocol/src/sortition.js';
-import { committeeFromChain, evidenceAhead, absenceFromChain, censusKeyRecordFromEvidence, censusKeyRecordDueFromItem, evidenceNamesCensusKey } from '../../arena-protocol/src/client-committee.js';
+import { slotsForRole, drawsSignedOnly } from '../../arena-protocol/src/sortition.js';
+import { committeeFromChain, evidenceAhead, absenceFromChain, censusKeyRecordFromEvidence, censusKeyRecordDueFromItem, evidenceNamesCensusKey, evidenceIsSigned } from '../../arena-protocol/src/client-committee.js';
 import { dropsAbsent } from '../../arena-protocol/src/presence.js';
 import { blockHashOf, TESTNET4_ANCHOR_HEIGHT } from '../../arena-protocol/src/chain.js';
 import { networkOf, SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
@@ -29,6 +29,7 @@ import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { agreedChain, agreedChainKey, httpProvider, headerSources, keepAgreedChain, keptAgreedChain, pageStore, STORED_WAIT_MS } from './headers.js';
 import { fetchRound } from './join.js';
 import { explorerAgrees } from './explorer-check.js';
+import { explorerBaseFor } from './balance-view.js';
 import { chainAnchorsFor } from './directory.js';
 import { readWithOneRetry, READ_MS } from './reread.js';
 import { noteAdverts } from './seat-identity.js';
@@ -317,7 +318,7 @@ export const CENSUS_PROVIDERS_TO_LOCK = 2;
  * One provider alone answers { ok: false, lookOnly: true }. Not yet here: §25.1's completeness from BIP158 filters since a census checkpoint
  * (no filter source in the browser yet).
  */
-export async function evidenceFor(roundIdHex, contract, nodes, { fetcher, skip = new Set(), providers = CENSUS_PROVIDERS_TO_LOCK, have = [], stored = true, hedgeMs = CENSUS_HEDGE_MS, random = Math.random }) {
+export async function evidenceFor(roundIdHex, contract, nodes, { fetcher, skip = new Set(), providers = CENSUS_PROVIDERS_TO_LOCK, have = [], stored = true, hedgeMs = CENSUS_HEDGE_MS, random = Math.random, verify = null }) {
   const key = toHex(contract.censusRoot);
   if (keptCensus.has(key) && !skip.size) return { ok: true, entries: keptCensus.get(key), from: 'kept' };
   // ONE READ OF A CENSUS AT A TIME (kanban #3289, measured on the live page: 56 GET /census in one load, every seat asked by each of four
@@ -327,11 +328,11 @@ export async function evidenceFor(roundIdHex, contract, nodes, { fetcher, skip =
     const going = censusReads.get(key);
     if (going) { const got = await going.catch(() => null); if (got && got.ok) return got; }
     // the copy kept from an earlier visit first: the caller hashes it against the round's root as it does a seat's (kanban #5990)
-    const read = (async () => (stored && await storedCensus(key)) || readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, hedgeMs, random }))();
+    const read = (async () => (stored && await storedCensus(key)) || readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, hedgeMs, random, verify }))();
     censusReads.set(key, read);
     try { return await read; } finally { if (censusReads.get(key) === read) censusReads.delete(key); }
   }
-  return readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, have, hedgeMs, random });
+  return readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, have, hedgeMs, random, verify });
 }
 /** after this silence of a seat (no answer, no further byte) the next one is asked beside it; doubled after each such silence */
 export const CENSUS_HEDGE_MS = 800;
@@ -359,7 +360,7 @@ function storeCensus(key, entries, tooOld) {
 }
 const dropStoredCensus = (key) => { const st = pageStore(); if (st) censusWrites = censusWrites.then(() => st.set(STORED_CENSUS(key), null)).catch(() => {}); };
 const censusReads = new Map();    // census root -> the read under way
-async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, have = [], hedgeMs, random }) {
+async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, have = [], hedgeMs, random, verify }) {
   // TWO SEATS ASKED, MORE ONLY ON SILENCE, A FAILURE OR A LIST THAT DOES NOT STAND (kanban #5990, #6017: every seat was asked at once, and the twelve lists
   // nobody used came down all the same). Still `providers` distinct seats, each list checked as before: only who is asked first and how much is downloaded
   // for nothing differ. A silent seat (no answer, no further byte) has the next one asked beside it after hedgeMs (kanban #3010: a slow seat never holds the
@@ -382,7 +383,7 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
       const tooOld = (Array.isArray(j.tooOld) ? j.tooOld : []).slice(0, 64).filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))
         && (x.speaks === undefined || (Array.isArray(x.speaks) && x.speaks.length <= 64 && x.speaks.every((v) => Number.isSafeInteger(v) && v >= 0 && v < 65536))))
         .map((x) => ({ node: String(x.node), speaks: Array.isArray(x.speaks) ? x.speaks.slice() : [] }));
-      roots.add(root); got.push({ from: u, entries: peerRows(j.entries), tooOld });
+      roots.add(root); got.push({ from: u, entries: peerRows(j.entries), tooOld });   // kanban #6629: an entry that is no object is none
     } catch (e) { refused.push(`${u}: ${e.message}`); }
   };
   let queue = []; const seen = new Set(roots);
@@ -424,7 +425,7 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
   }
   if (got.length < providers) return { ok: false, lookOnly: true, from: got[0].from, entries: got[0].entries, refused,
     why: `only ${got.length} provider handed over the census - a bond list one provider serves alone is enough to look, not to lock (${refused.join('; ') || 'no other answered'})` };
-  return { ok: true, entries: unionOfEntries(got.map((g) => g.entries)), from: got.map((g) => g.from).join(' + '), fromNodes: got.map((g) => g.from), lists: got.map((g) => g.entries), answers: got, refused };
+  return { ok: true, entries: unionOfEntries(got.map((g) => g.entries), verify), from: got.map((g) => g.from).join(' + '), fromNodes: got.map((g) => g.from), lists: got.map((g) => g.entries), answers: got, refused };
 }
 /**
  * Census entries from several providers, joined by bond; the first copy of each bond is kept. A seat's GET /census entry is the bond's evidence
@@ -448,16 +449,47 @@ const txidKeyOf = (t) => {
 // keyed 'raw:0' while the entry is read as a plain bond, so one seat's copy of an honest list differed in key only, the union held the bond
 // twice, the root threw 'duplicate outpoint' and the honest co-provider was skipped with it. A re-affirmation that does not decode keys as ''
 const reaffirmKeyOf = (r) => { if (!r || typeof r !== 'object') return ''; const k = txidKeyOf(r.transaction); return k.startsWith('raw:') ? '' : k; };
+// A SIGNATURE IS NOT UNDER THE TXID, so the seats asked could agree to blank an honest node's and take it out of this page's draw. A bond that comes
+// unsigned, or in copies that differ, is read from the explorer: a party outside the network, whose copy counts when it hashes to the same txid.
+// EVERY ONE IN DOUBT, with no number to run into: whoever posts more outputs than are asked would hide one. In turns, and no further once a whole
+// turn went unanswered; an explorer that does not answer is said and proves nothing, as for the headers (readChain).
+const WITNESS_TURN = 32, WITNESS_MS = 8000;   // as long as explorerAgrees waits
+const witnessKept = new Map();    // txid -> the transaction as the explorer has it
+async function witnessesFrom(base, doubted, { fetcher }) {
+  const shown = new Map();
+  for (let i = 0; i < doubted.length; i += WITNESS_TURN) {
+    const before = shown.size;
+    await Promise.all(doubted.slice(i, i + WITNESS_TURN).map(async (key) => {
+      try {
+        if (!witnessKept.has(key)) {
+          const r = await fetcher(`${base}/tx/${toHex(fromHex(key).reverse())}/hex`, { signal: AbortSignal.timeout(WITNESS_MS) });
+          if (!r.ok) throw new Error(`answered ${r.status}`);
+          const said = new TextDecoder().decode(await bytesUpTo(r, 1 << 20)).trim().toLowerCase();
+          if (txidKeyOf(said) !== key) throw new Error('handed another transaction');
+          witnessKept.set(key, said);
+          if (witnessKept.size > 1024) witnessKept.delete(witnessKept.keys().next().value);
+        }
+        shown.set(key, witnessKept.get(key));
+      } catch (err) { console.warn(`[arena] the explorer did not show bond ${key.slice(0, 16)}: ${err.message}`); }
+    }));
+    if (shown.size === before) break;
+  }
+  return shown;
+}
 const bondKeyOf = (e) => (e && e.transaction !== undefined
   ? `t:${txidKeyOf(e.transaction)}:${reaffirmKeyOf(e.reaffirm)}`
   : e && e.txid !== undefined && e.vout !== undefined
     ? `o:${Array.isArray(e.txid) || e.txid instanceof Uint8Array ? toHex(Uint8Array.from(e.txid)) : String(e.txid)}:${e.vout}`
     : `j:${JSON.stringify(e)}`);
-export function unionOfEntries(lists) {
+// OF TWO COPIES THAT DIFFER, THE ONE ITS NODE SIGNED (`verify`: BIP-340): the draw leaves out an output its node did not sign, and a seat can blank the
+// signature of a true bond without changing its txid - the first copy alone would let one seat take an honest node out of this page's draw
+export function unionOfEntries(lists, verify = null) {
   const byBond = new Map();
   for (const list of lists) for (const e of list || []) {
     const k = bondKeyOf(e);
+    const had = byBond.get(k);
     if (!byBond.has(k)) byBond.set(k, e);
+    else if (verify && had && e && had.transaction !== e.transaction && !evidenceIsSigned(had, verify) && evidenceIsSigned(e, verify)) byBond.set(k, e);
   }
   return [...byBond.values()];
 }
@@ -728,7 +760,7 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
   // THE TERMS EVERY BOND HERE IS REBUILT WITH, AND THE KEYS A TEMPLATE-3 BOND MAY NAME: read only when this census holds such a bond, so a network with none asks nothing new
   const checked = onceEach(curve);
   const bondTerms = { arbitrationKeys: g.arbitrationKeys, arbitrationK: g.arbitrationK, bondMaturity: g.bondMaturity, tweakPoint: checked.tweakPoint, combine: curve.bondCombine };
-  const chainP = chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer }), evidenceP = evidenceFor(roundIdHex, contract, nodes, { fetcher });   // the headers are asked first, as before
+  const chainP = chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer }), evidenceP = evidenceFor(roundIdHex, contract, nodes, { fetcher, verify: curve.verify });   // the headers are asked first, as before
   const drawP = Promise.all([chainP, evidenceP]);
   // headers and census in hand already (another round of this census): the draw is there at once, and nothing is asked before it
   let drawn = false; drawP.then(() => { drawn = true; }, () => { drawn = true; });
@@ -788,7 +820,7 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
     // A STORED COPY THAT DOES NOT HASH TO THE ROOT IS THROWN OUT AND THE SEATS ARE ASKED (kanban #5990)
     if (!got.ok && evidence.from === 'stored' && refusedWhy.test(String(got.why))) {
       dropStoredCensus(toHex(contract.censusRoot));
-      evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip, stored: false });
+      evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip, stored: false, verify: curve.verify });
       continue;
     }
     // A CENSUS THAT CANNOT BE COMMITTED IS A PROVIDER'S FAULT TOO (kanban #1708): a union with one outpoint twice (any encoding of one bond)
@@ -810,9 +842,28 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
     }
     for (const n of faulty) skip.add(n);
     // the lists that stand on their own are kept: only as many seats more are asked as are missing
-    evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip, have: (evidence.answers || []).filter((x) => !skip.has(x.from)) });
+    evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip, verify: curve.verify, have: (evidence.answers || []).filter((x) => !skip.has(x.from)) });
   }
   if (!got.ok) return { ...got, censusRefused };
+  if (evidence.from !== 'kept' && drawsSignedOnly(contract)) {
+    const [first, ...others] = evidence.lists || [], written = (e) => String(e && e.transaction).toLowerCase(), same = new Set((first || []).map(written));
+    // the largest first: an explorer that stops answering has then said the most of the draw's weight
+    const unsigned = got.checkedCensus.entries.filter((e) => e.nodeSigned === false).sort((a, b) => (b.bondSats > a.bondSats ? 1 : b.bondSats < a.bondSats ? -1 : 0)).map((e) => toHex(e.txid));
+    const doubted = [...new Set([...unsigned, ...others.flat().filter((e) => e && !same.has(written(e))).map((e) => txidKeyOf(e.transaction))])];
+    let named = null; try { named = globalThis.ARENA_BROWSER_STORE().getItem('arena.explorer'); } catch { /* the default */ }
+    const base = explorer || explorerBaseFor(network, named);
+    if (doubted.length && base) {
+      const shown = await witnessesFrom(base, doubted, { fetcher });
+      const entries = evidence.entries.map((e) => { const t = shown.get(txidKeyOf(e.transaction)); return t ? { ...e, transaction: t } : e; });
+      const again = tryEntries(entries, null);
+      if (again.ok) {
+        const was = new Set(unsigned), hidden = again.checkedCensus.entries.filter((e) => e.nodeSigned !== false && was.has(toHex(e.txid))).length;
+        // seats that hid a signature are not believed about the bonds the explorer did not show, nor is a list of theirs kept from an earlier visit
+        if (hidden && shown.size < doubted.length) { dropStoredCensus(toHex(contract.censusRoot)); return { ok: false, censusRefused, why: `the seats asked hid the signature of ${hidden} bond(s), and the explorer did not show every bond in doubt: no committee is derived from their list` }; }
+        got = again; evidence = { ...evidence, entries };
+      }
+    }
+  }
   // A ROUND WRITTEN BELOW THE VERSION IN FORCE AT ITS CENSUS HEIGHT IS NOT JOINED (kanban #4189, ruling #4393 2): the seats refuse it as a new
   // round by the same words; read off the census this page just checked. A series round is the seats' to judge (its run-out reads a census
   // 1,008 blocks earlier, which this page does not hold).

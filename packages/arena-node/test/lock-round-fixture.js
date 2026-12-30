@@ -34,7 +34,7 @@ import { resultFinality } from '../src/finality.js';
 import { FINAL, PROVISIONALLY_FINAL } from '../../arena-protocol/src/objection.js';
 import { verifiedFinal } from '../src/verdict.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
-import { b32, rand, RANDOMNESS, STAKE, WINDOW_MS, GENESIS_HASH, wordsAt, playFor, warmPlay, contractFor, presentDay, say, secretScalar, opts, wait } from './window-fixture.js';
+import { claimLocks, b32, rand, RANDOMNESS, STAKE, WINDOW_MS, GENESIS_HASH, wordsAt, playFor, warmPlay, contractFor, presentDay, say, secretScalar, opts, wait } from './window-fixture.js';
 import { encodeRoundContract, roundId, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { dealHandout, encodeHandout, handoutId } from '../../arena-protocol/src/handout.js';
 import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
@@ -106,7 +106,7 @@ export const curve = { ...feldmanGroup, tweakPoint };
 // `round`: fields of the round's contract over the fixture's (another game's id, core, config and run length).
 // `alignCloseMs`: the round shifted forward so its entry close lands on that period's grid (a market's own clock), `closeResidueMs` after it;
 // `stakeExpiryFor(contract)`: the round's own lock span (lock-expiry.js), from its final times
-export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPort(), serveOpts = {}, n = 2, endMs = testNow() + 3000, round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null, leadMs = null, serves = null } = {}) {
+export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPort(), serveOpts = {}, n = 2, endMs = testNow() + 3000, round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null, leadMs = null, serves = null, startBeforeCloseMs = null } = {}) {
   const address = lnurl(port);
   // A CHAIN THAT BONDS THE ROUND'S TWO SIGNER NODES (RULED 2026-09-25: a paying round opens only on a node that reads the
   // chain). Both signer nodes are running daemons, so the round's claim key is their own live DKG, as before.
@@ -141,7 +141,7 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
     const hostedGames = (serveOpts.plugins || HOSTED).map((p) => p.gameId);
     // the time the caller's `endMs` counts from: before the nodes' start for two of them (they keep the caller's end), after it for more
     const countsFrom = n > 2 ? testNow() : booting;
-    return await openLockRound({ a, b, nodes, port, slot, lnurl: address, hostedGames, close }, { minScore, stakeMsat, endMs, countsFrom, round, alignCloseMs, closeResidueMs, stakeExpiryFor });
+    return await openLockRound({ a, b, nodes, port, slot, lnurl: address, hostedGames, close }, { minScore, stakeMsat, endMs, countsFrom, round, alignCloseMs, closeResidueMs, stakeExpiryFor, startBeforeCloseMs });
   } catch (e) { try { await close(); } catch { /* the failure is the one to report */ } throw e; }
 }
 
@@ -161,7 +161,7 @@ export async function untilEverySeatHolds(nodes, holds, run, what) {
  * `on` is what lockRound stood - its nodes, lock port, chain slot and address - and the round is built, bonded, opened and
  * keyed on them as lockRound's first. Answers the same object lockRound does, for this round.
  */
-export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow() + 3000, countsFrom = testNow(), round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null } = {}) {
+export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow() + 3000, countsFrom = testNow(), round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null, startBeforeCloseMs = null } = {}) {
   const { nodes, slot } = on;
   const [a] = nodes;
   const n = nodes.length;
@@ -210,6 +210,11 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
   if (alignCloseMs) {
     const p = BigInt(alignCloseMs), off = (((drafted.entryCloseMs - BigInt(closeResidueMs)) % p) + p) % p, shift = off === 0n ? 0n : p - off;
     drafted = { ...drafted, committeeTimeMs: drafted.committeeTimeMs + shift, startTimeMs: drafted.startTimeMs + shift, entryCloseMs: drafted.entryCloseMs + shift };
+  }
+  // a round with late entry: it starts this long before its entries close
+  if (startBeforeCloseMs !== null) {
+    const startTimeMs = drafted.entryCloseMs - BigInt(startBeforeCloseMs);
+    drafted = { ...drafted, startTimeMs, committeeTimeMs: startTimeMs - MIN_ENTRY_WINDOW_MS - 1000n };
   }
   if (stakeExpiryFor) drafted = { ...drafted, stakeExpiryBlocks: stakeExpiryFor(drafted) };
   // ONLY THE TWO FIELDS THE CHAIN DICTATES (RULED 2026-09-25): the census root its bonds derive to, and a committee time
@@ -405,10 +410,7 @@ export async function lockAndPlay(w, who, { session: fixedSession = null, feeLoc
     const joined = await fetch(`${base}/entry`, { method: 'POST', body: encodeEntryContract(entry), ...(pf ? { headers: { [ENTRY_PROOF_HEADER]: toHex(pf) } } : {}) });
     assert.equal(joined.status, 201, await joined.text());
     // THE PLAYER'S CLAIM ON THE ENTRY'S LOCKS, as the page sends it with its entry (kanban #1897, #1938): signed by the stake point
-    if (lockClaim) {
-      const claimed = await fetch(`${base}/lock-claim?entry=${toHex(eid)}`, { method: 'POST', body: schnorr.sign(lockClaimDigest(eid), preimage) });
-      assert.equal(claimed.status, 201, await claimed.text());
-    }
+    if (lockClaim) await claimLocks(base, eid, preimage);
     // PICK (a): THE STAKE COUNTS WHICHEVER LOCK COMES LAST - the fee lock may be handed first.
     const handFee = async () => {
       const fee = await fetch(`${base}/fee-lock?entry=${toHex(eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(feeFields)), ...(lockHeaders ? { headers: lockHeaders } : {}) });
@@ -496,7 +498,7 @@ export async function lockAndPlay(w, who, { session: fixedSession = null, feeLoc
     }
   }
   // `late`: the run's batch and first mark, for a test that sends them after the start deadline (§15's same door)
-  const played = { eid, entry, fields, outpoint, feeOutpoint, session, late: [signedBatchOf(input, (id) => ed25519.sign(id, session)), signedMark], forked, donated, reserved };
+  const played = { eid, entry, handout: dealt.handout, handoutBytes: encodeHandout(dealt.handout), preimage, claim: schnorr.sign(lockClaimDigest(eid), preimage), fields, feeFields, outpoint, feeOutpoint, session, late: [signedBatchOf(input, (id) => ed25519.sign(id, session)), signedMark], forked, donated, reserved };
   if (address) await nameAddress((w.nodes || [w.a, w.b]).filter((_, i) => !unreached.includes(i)), played, address === true ? ADDRESS : address);
   return played;
 }

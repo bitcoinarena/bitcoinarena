@@ -11,6 +11,7 @@ import { checkMarketCode } from '../../arena-protocol/src/market-check.js';
 import * as sandbox from '../src/market-sandbox.js';
 import * as supervisor from '../src/core-supervisor.js';
 import * as apart from '../src/core-compile-apart.js';
+import { coreBudget } from '../src/core-depth.js';
 
 const BYPASS = `function decide(reads, market) {
   const parts = ['constr', 'uctor'];
@@ -52,8 +53,8 @@ test('#4871: the compile child starts confined too', () => {
   assert.ok(mode === 'bwrap' || mode === 'node', mode);
   assert.ok(confined(args), 'the compile child runs without node\'s permission model');
   assert.ok(args.includes('--max-old-space-size=96'));
-  const r = apart.compileApart(new Map([['core.mjs', 'export const DECIDE = { name: "k15", decide() { return "DRAW"; } };']]), { maxOldGenerationSizeMb: 128 }, 20000);
-  assert.deepEqual(r, { ok: true });
+  const r = apart.prepareApart(new Map([['core.mjs', 'export const DECIDE = { name: "k15", decide() { return "DRAW"; } };']]), { heap: { maxOldGenerationSizeMb: 128 }, ms: 20000, budget: coreBudget() });
+  assert.equal(r.ok, true, r.why);
 });
 
 test('#4871: isolation fails closed - auto steps from bwrap to the permission model, never to plain', () => {

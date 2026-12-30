@@ -53,13 +53,19 @@ function giftsRoom(feeMsat, split) {
  */
 function rowCaps({ payees, feeClaimed, stakeClaimed, stakeFees, giftsClaimed, remainder }) {
   const spendable = stakeClaimed - stakeFees;
-  const remainderNodes = !remainder || spendable <= 0n ? 0n : (spendable * REMAINDER_NODES_PERCENT) / 100n;
+  // A POOL MARKET HAS NO WALK-AWAY REMAINDER (#6641; lock-settlement.js attestedLockSettlement): where nobody won, nothing is claimed, and where
+  // somebody did, the stakes are the winners' - so no seat or donation key has room in them, whatever `remainder` says
+  const pool = !!(payees.market && payees.market.pool);
+  const remainderNodes = !remainder || pool || spendable <= 0n ? 0n : (spendable * REMAINDER_NODES_PERCENT) / 100n;
   let donationCap = remainderNodes > 0n ? spendable - remainderNodes : null;
   if (payees.gifts) donationCap = (donationCap || 0n) + giftsClaimed;
   else if (payees.gifts === null) donationCap = null;
   if (payees.market) {
     const total = BigInt(payees.market.nodeBps) + BigInt(payees.market.donationBps);
     donationCap = total > 0n ? ((feeClaimed + stakeClaimed) * BigInt(payees.market.donationBps)) / total : 0n;
+    // A POOL MARKET'S DONATION COMES FROM ITS FEE LOCKS ALONE (#6641; lock-settlement.js feeSettlement): its stakes go to the winners, so none of
+    // them is room for it. No rate and no rounding is read - an honest donation is what the fee locks hold less the nodes' and reserves' parts
+    if (payees.market.pool) donationCap = feeClaimed;
   }
   return { spendable, remainderNodes, nodeCap: feeClaimed + remainderNodes, donationCap };
 }
@@ -90,33 +96,47 @@ function readRows({ spends, entryKeys, payees, playersFirst, paid = null, remain
     else { stakeClaimed += msat; if (payees.fees) stakeFees += lnv2FeeMsat(payees.fees, msat); }
   }
   const unread = [];
-  let why = null, left = 0n, nodeRow = 0n, donated = 0n, either = 0n, qualifierPaid = false;
+  // A SPEND WITH NO LOCK (#6641): its lock was funded outside the sessions read (a filer picks the first one), so what the transaction claims and whom that
+  // lock refunds are unknown here. No cap and no key is judged then - only an output no settlement makes, whatever its locks hold
+  const cut = spends.find((s) => !s.lock);
+  if (cut) unread.push(`the lock ${low(cut.outpoint).slice(0, 20)} this transaction spends is not read here, so what it claims and whom it may pay cannot be judged`);
+  let why = null, left = 0n, nodeRow = 0n, donated = 0n, either = 0n, keptPaid = 0n, ownKey = 0n, qualifierPaid = false;
   const bad = (msat, says) => { left += msat; if (why === null) why = says; };
   for (const o of first.outputs || []) {
     const msat = BigInt(o.amount_msat || 0);
     if (o.kind !== 'outgoing') { bad(msat, `output ${o.out_idx} is ${o.kind ? `a ${o.kind} output` : `an output of module ${o.module}`}, which no settlement makes`); continue; }
     const refund = low(o.refund_pk), claim = low(o.claim_pk);
-    if (agg && refund.slice(2) === agg) continue;
+    if (agg && refund.slice(2) === agg) { ownKey += msat; continue; }
+    // (the set's key is read off the first lock named: with that one unread, a send cannot be told from the set's own)
+    if (cut && !agg) continue;
     if (claim !== refund) { bad(msat, `output ${o.out_idx} is a send refunding to ${refund.slice(0, 18)}, not to the signer set's key`); continue; }
+    if (cut) continue;
     if (paid && paid.has(o.out_idx)) { qualifierPaid = true; continue; }
     const gives = !!(donation && donation.has(refund)) || !!(game && game.has(refund)), serves = !!(node && node.has(refund));
     const kept = sites.has(refund) || !!(reserve && reserve.has(refund));
     // (with a list unread here, a player's key may stand on it too: the second reading leaves that output unread)
     if (!paid && qualifiers.has(refund) && (playersFirst || (allRead && !(gives || serves || kept)))) { qualifierPaid = true; continue; }
-    if (kept) continue;
+    if (kept) { keptPaid += msat; continue; }
     if (gives && serves) { either += msat; continue; }
     if (gives) { donated += msat; continue; }
     if (serves) { nodeRow += msat; continue; }
     if (!allRead) { unread.push(`output ${o.out_idx} pays ${refund.slice(0, 18)}, which no payee read here names`); continue; }
     bad(msat, `output ${o.out_idx} pays ${msat} msat to ${refund.slice(0, 18)}, ${paid && qualifiers.has(refund) ? 'a player it owes nothing' : 'a key the round may not pay'}`);
   }
+  if (cut) return { why, left, unread };
   // THE REMAINDER ROOM (#1143 1): 75 % of the claimed stake after its input fees, where nobody qualified
   const { spendable, remainderNodes, nodeCap, donationCap } = rowCaps({ payees, feeClaimed, stakeClaimed, stakeFees, giftsClaimed, remainder: remainder === null ? !qualifierPaid : remainder });
-  // A LIST THAT IS UNREAD MAY NAME THE OTHER'S KEYS (kanban #7454): what a row holds over its cap may be the other row's, so it is unread, not false
-  if ((node === null || donation === null || game === null) && ((node !== null && nodeRow > nodeCap) || (donationCap !== null && donated > donationCap))) {
+  // A LIST THAT IS UNREAD MAY NAME THE OTHER'S KEYS (kanban #7454): what a row holds over its cap may be the other row's, so it is unread, not false. The
+  // reserve's too (#6641): a donation set or the node row may hold the reserve key, and unread here its part is counted with theirs.
+  if ((node === null || donation === null || game === null || reserve === null) && ((node !== null && nodeRow > nodeCap) || (donationCap !== null && donated > donationCap))) {
     unread.push(`the node row is paid ${nodeRow} msat and the donation sets ${donated}, and with a list of keys unread nothing says which of the two a key was paid as`);
     return { why, left, unread };
   }
+  // THE SPLIT UNREAD (#6641): no cap holds what the donation sets are paid here, so a claim that pays them is not judged - never passed as clean. One line
+  // says so already where an output is unread.
+  if (payees.gifts === null && donationCap === null && donated + either > 0n && !unread.length)
+    unread.push(`the donation sets are paid ${donated + either} msat, and the fee split that caps them cannot be read here`);
+  const beforeCaps = left;
   if (node !== null && nodeRow > nodeCap)
     bad(nodeRow - nodeCap, `the node row is paid ${nodeRow} msat and the fee locks the transaction claims hold ${feeClaimed}`
       + `${qualifierPaid ? ' (it pays a qualifier: no remainder room)' : `, the remainder room ${remainderNodes}`}`);
@@ -126,8 +146,23 @@ function readRows({ spends, entryKeys, payees, playersFirst, paid = null, remain
         : payees.gifts ? `the donation sets are paid ${donated} msat, and the developers' part of the fee locks${remainderNodes > 0n ? ' and a walk-away\'s remainder give' : ' gives'} them at most ${donationCap}`
           : `the donation set is paid ${donated} msat and a walk-away's remainder gives it at most ${spendable - remainderNodes}`);
     const nodeLeft = over(nodeCap, nodeRow), donationLeft = over(donationCap, donated);
-    if (either > nodeLeft + donationLeft)
-      bad(either - nodeLeft - donationLeft, `keys of both the node row and a donation set are paid ${either} msat, and the two leave them ${nodeLeft} and ${donationLeft}`);
+    if (either > nodeLeft + donationLeft) {
+      const says = `keys of both the node row and a donation set are paid ${either} msat, and the two leave them ${nodeLeft} and ${donationLeft}`;
+      if (reserve === null) unread.push(`${says}, and with the reserve key unread nothing says it was not paid as the reserves'`);
+      else bad(either - nodeLeft - donationLeft, says);
+    }
+  }
+  // A POOL MARKET'S STAKES ARE ITS WINNERS' (#6641): all it pays anybody else - node row, donation sets, websites, reserves and whatever the signer set's
+  // key keeps or gets back - comes out of its fee locks TOGETHER, not each within them. An honest pool makes no output with the signer set's key
+  // (attestedLockSettlement takes no sends, and feeSettlement pays a market's donation to keys). What a row's cap above counted is not counted twice.
+  // With a list unread, what the outputs to an unread key may be is unknown, and so is the sum: unread, never passed as clean
+  if (payees.market && payees.market.pool) {
+    const others = nodeRow + donated + either + keptPaid + ownKey;
+    if (others > feeClaimed) {
+      const says = `the pool market's claim pays ${others} msat to others than its winners, more than the fee locks it claims hold (${feeClaimed})`;
+      if (allRead) bad(over(others - feeClaimed, left - beforeCaps), says);
+      else unread.push(`${says}, and with a list of keys unread it cannot be judged`);
+    }
   }
   return { why, left, unread };
 }
@@ -171,8 +206,8 @@ export function claimPayees({ spends, entryKeys, payees, paid = null, remainder 
 
 /**
  * LEVEL 2 OVER A READ: every accepted claim of round `roundId` (hex) in the reader's `spends`, by transaction. Answers
- * [{ offence, level: 2, txid, session, why, offenders }] for each false one, the named signers its offenders; a transaction whose lock's funding was not
- * read (no lock, no named keys) is not judged. `read`, an array when given, gets one line per claim read: { txid, outputs, false, why, unread }.
+ * [{ offence, level: 2, txid, session, why, offenders }] for each false one, the named signers its offenders; a transaction that spends a lock whose funding
+ * was not read (no lock, no named keys) is not judged by its caps or keys. `read`, an array when given, gets one line per claim read: { txid, outputs, false, why, unread }.
  */
 export function unpayableClaims({ spends, roundId, entries, payees, read = null }) {
   const round = low(roundId);
@@ -182,6 +217,8 @@ export function unpayableClaims({ spends, roundId, entries, payees, read = null 
     if (!byTx.has(low(s.txid))) byTx.set(low(s.txid), []);
     byTx.get(low(s.txid)).push(s);
   }
+  // such a transaction's spends without a lock go with it: readRows then says it cannot be judged (#6641)
+  for (const s of spends || []) if (!s.lock && byTx.has(low(s.txid))) byTx.get(low(s.txid)).push(s);
   const entryKeys = entryPayeeKeys(entries);
   const out = [];
   for (const [txid, list] of byTx) {

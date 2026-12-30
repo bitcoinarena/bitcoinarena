@@ -8,7 +8,7 @@
 // a run length of 90 and 91, and decide installed and not, over 16 loads. A fresh thread could not fix that - the core makes its
 // own warm-up inside one call.
 //
-// So the overflow is never reached. core-host.js hands every core file through instrumentCore() before it is compiled: every
+// So the overflow is never reached. Every core file goes through instrumentCore() (in core-compile-child.js) before it is compiled: every
 // function body the core wrote (declarations, expressions, arrows, methods, getters, setters, class field initializers) counts
 // one level on entry and gives it back on exit, and the level past DEPTH_MAX throws a RangeError at once - the same depth on
 // every seat, every load and every tier, so a core that catches it reads the same number everywhere. DEPTH_MAX sits far below
@@ -105,13 +105,19 @@ export const DRIVER_EXPORTS = ['tick', 'startBegins', 'mark', 'levelSeedBegins',
 const ENTER = `${RESERVED}e();try{`, LEAVE = `}catch(${RESERVED}u){${RESERVED}c(${RESERVED}u);throw ${RESERVED}u;}finally{${RESERVED}x();}`;
 const LEAVE_V40 = `}catch(${RESERVED}u){${RESERVED}c(${RESERVED}u);throw ${RESERVED}R(${RESERVED}u);}finally{${RESERVED}x();}`;
 
+const tooBig = () => new Error(`the core is too large: its files may hold ${CORE_SOURCE_MAX} bytes, ${CORE_TOKENS_MAX} tokens and ${CORE_FUNCTIONS_MAX} functions `
+  + `together (a default value or a class field counts as a function), and ${CORE_INSTRUMENTED_MAX} bytes once instrumented`);
+/** Why these sources (an iterable of texts) are refused for their length alone, or null: asked before anything is made of them. */
+export function sourceRefusal(texts, budget) {
+  let length = 0;
+  for (const text of texts) length += text.length;
+  return length > budget.bytes ? tooBig().message : null;
+}
 /** The core file `text` with its depth counted; throws when it cannot be read or names what the count uses. */
 export function instrumentCore(text, rel = 'core', budget = coreBudget(), { v40 = false } = {}) {
   const arrows = [];
   const pluses = [], plusEqs = [];   // kanban #4453: where each `+` and `+=` token starts (a comment between operands may hold one)
   const LEAVE_ = v40 ? LEAVE_V40 : LEAVE, $ = RESERVED;
-  const tooBig = () => new Error(`the core is too large: its files may hold ${CORE_SOURCE_MAX} bytes, ${CORE_TOKENS_MAX} tokens and ${CORE_FUNCTIONS_MAX} functions `
-    + `together (a default value or a class field counts as a function), and ${CORE_INSTRUMENTED_MAX} bytes once instrumented`);
   budget.bytes -= text.length;
   if (budget.bytes < 0) throw tooBig();
   // the parse stops once the arrows and `function`s it has seen (never more than the file's functions) pass what is left, or its tokens

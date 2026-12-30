@@ -66,7 +66,7 @@ function world({ misbehave = () => undefined } = {}) {
         if (own !== undefined) return own;
         return serve(seats[seatOf(u)], url, o && o.body ? new Uint8Array(o.body) : new Uint8Array());
       } });
-    f.message = async () => namedForfeitMessage({ contract, lock, roundId: RID, pubkey: stores[k].pubkey });
+    f.message = async () => ({ ...namedForfeitMessage({ contract, lock, roundId: RID, pubkey: stores[k].pubkey }), stakes: () => null });
     seats.push(f);
   }
   return { seats, stores, seatKeys, lock, contract };

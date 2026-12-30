@@ -6,49 +6,57 @@
 // keeps a part of the pool from transcripts, but nothing keeps a part from slash proofs, and pruneRelayed never deletes a slash proof
 // (no round read from its bytes). So once the pool is full every honest transcript (and every real slash proof) gets 507, for ever.
 // Safe behaviour: junk proofs from one stranger cannot shut the transcript door, and are not kept for ever.
+// The door now takes a proof only for a held round, against a seat of its committee, with that seat's own signature: the junk is refused.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 
 process.env.ARENA_RELAY_MOST = String(512 * 1024);   // a small pool so the test is quick; the live 256 MiB fills the same way
 const { serve } = await import('../src/server.js');
-const { openStore } = await import('../src/store.js');
 const { pruneRelayed, DAY_MS } = await import('../src/transcript-prune.js');
-const { transcriptBytesHash } = await import('../../arena-protocol/src/posting.js');
-const { encodeTranscript } = await import('../../arena-protocol/src/transcript.js');
-const { SIGNED_CHECKPOINT_BYTES } = await import('../../arena-protocol/src/checkpoint.js');
 // 2.0 (kanban #1489 port of #1917): PUT /slash takes a complete fraud proof (5A.3B), its id H(fraud_proof)
 const { encodeSlashProof, joinSlashEvidence, encodeFraudProof, fraudProofHash } = await import('../../arena-protocol/src/slash.js');
 const fraudOf = (evidence) => { const bytes = encodeFraudProof({ evidence }); return { id: toHex(fraudProofHash(bytes)), bytes }; };
 const { encodePlayerResult, joinSignedResult, resultId } = await import('../../arena-protocol/src/result.js');
 const { toHex } = await import('../../arena-protocol/src/hash.js');
+const { decodeTranscript, transcriptHashFor } = await import('../../arena-protocol/src/transcript.js');
+const { HOSTED } = await import('./plugins/hosted.js');
+const { BOND, playedRound } = await import('./forfeit-round.js');
 
-test('a stranger fills the relay pool with unsigned junk slash proofs; honest transcripts get 507 and the junk is never pruned', { todo: 'kanban #1489: after the v1+a45 merge the made-up marks / slash proofs / missing bond advert of this test are refused by the stricter a45 checks before the pool; the flood is still blocked, the test data must become real signed data' }, async () => {
-  const db = openStore(':memory:');
+test('a stranger fills the relay pool with unsigned junk slash proofs; honest transcripts get 507 and the junk is never pruned', async () => {
+  const w = playedRound(), db = w.stores[0], accused = w.seats[1];
+  const honest = accused.canonicalTranscript(w.rid, w.player.eid).bytes;
   const r = (n) => new Uint8Array(randomBytes(n));
-  const rid = r(32), honestEntry = r(32);
-  db.prepare('INSERT INTO rounds (round_id, contract, opened_ms) VALUES (?, ?, 0)').run(rid, r(8));
-  db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(honestEntry, rid, r(8));
-  const seat = await serve(db, { port: 0 });
-  const port = seat.port;
-  const putAt = async (path, bytes) => { const x = await fetch(`http://127.0.0.1:${port}${path}`, { method: 'PUT', body: bytes }); await x.text(); return x.status; };
-  const junkProof = () => {
-    const res = { roundId: r(32), playerPubkey: r(32), outcome: 'DELIVERED', score: 1, transcriptHash: r(32), simCoreHash: r(32), nodePubkey: r(32) };
-    const proof = { roundId: r(32), playerPubkey: r(32), nodePubkey: r(32), transcriptHash: r(32), signedResultId: resultId(res), bondTxid: r(32), bondVout: 0 };
+  const seat = await serve(db, { port: 0, plugins: HOSTED, advertsFor: () => new Map([[toHex(accused.pubkey), { nodePubkey: accused.pubkey, bondTxid: BOND.txid, bondVout: BOND.vout }]]) });
+  const url = (path) => `http://127.0.0.1:${seat.port}${path}`;
+  const putAt = async (path, bytes) => { const x = await fetch(url(path), { method: 'PUT', body: bytes }); await x.text(); return x.status; };
+  const pooled = () => db.prepare('SELECT COUNT(*) AS n FROM relayed').get().n;
+  // a proof with a made-up signature: of a round of its own, or (every id being public) of the held round against one of its seats
+  const named = transcriptHashFor(decodeTranscript(honest), w.contract.protocolVersion);
+  const junkProof = (roundId, nodePubkey) => {
+    const res = { roundId, playerPubkey: w.player.entry.playerPubkey, outcome: 'DELIVERED', score: 1, transcriptHash: named, simCoreHash: r(32), nodePubkey };
+    const proof = { roundId, playerPubkey: res.playerPubkey, nodePubkey, transcriptHash: res.transcriptHash, signedResultId: resultId(res), bondTxid: BOND.txid, bondVout: BOND.vout };
     return fraudOf(joinSlashEvidence(encodeSlashProof(proof), joinSignedResult(encodePlayerResult(res), r(64))));
   };
   try {
-    let kept = 0, status = 201;
-    while (status === 201 && kept < 100000) { const p = junkProof(); status = await putAt(`/slash/${p.id}`, p.bytes); if (status === 201) kept++; }
-    console.log(`junk slash proofs kept from a stranger: ${kept} (last ${status}), pool ${db.prepare('SELECT SUM(LENGTH(bytes)) AS n FROM relayed').get().n} of ${process.env.ARENA_RELAY_MOST}`);
-    const honest = encodeTranscript({ roundId: rid, entryId: honestEntry, batches: [], marks: Array.from({ length: 4 }, () => r(SIGNED_CHECKPOINT_BYTES)) });
-    const got = await putAt(`/transcript/${toHex(transcriptBytesHash(honest))}`, honest);
+    const answers = [];
+    for (let i = 0; i < 100; i++) {
+      for (const p of [junkProof(r(32), r(32)), junkProof(w.rid, accused.pubkey)]) answers.push(await putAt(`/slash/${p.id}`, p.bytes));
+    }
+    console.log(`junk slash proofs from a stranger sent: ${answers.length}, answered ${[...new Set(answers)].join(' ')}, kept ${pooled()}`);
+    assert.equal(answers.length, 200);
+    assert.deepEqual(answers.filter((s) => !(s >= 400 && s < 500)), [], 'every junk proof is refused');
+    assert.equal(pooled(), 0, 'the pool holds none of them');
+    const path = `/transcript/${toHex(named)}`;
+    const got = await putAt(path, honest);
     console.log(`honest transcript after the slash flood: ${got}`);
-    // a year on, after the hourly prune, the junk is still there
+    assert.equal(got, 201, `an honest transcript was refused with ${got} after a stranger's unsigned slash proofs`);
+    const back = await fetch(url(path));
+    assert.equal(toHex(new Uint8Array(await back.arrayBuffer())), toHex(honest));
+    // a year on, after the hourly prune, the door is still open
     const pr = pruneRelayed({ db, nowMs: Date.now() + 365 * DAY_MS });
-    const later = await putAt(`/transcript/${toHex(transcriptBytesHash(honest))}`, honest);
+    const later = await putAt(path, honest);
     console.log(`prune a year later deleted ${pr.deleted}; honest transcript then: ${later}`);
-    assert.equal(got, 201, `an honest transcript was refused with ${got} after a stranger's unsigned slash proofs filled the pool`);
-    assert.equal(later, 201, `still refused (${later}) a year later: the prune never deletes a relayed slash proof`);
+    assert.ok(later === 200 || later === 201, `refused (${later}) a year later`);
   } finally { await seat.close(); }
 });

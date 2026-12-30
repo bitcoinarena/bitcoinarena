@@ -161,6 +161,14 @@ test('row (a): five seats\' claim off the correct table slashes each named signe
   // claims naming different signer sets are false by themselves
   const mixed = claimSpends({ one_signer_set: false, body_id: null });
   assert.equal(caseA({ spends: mixed, rebuiltBodyId: OTHER_BODY }).held.slashed, true);
+  // #6641: a spend of that claim whose lock was funded below the first session shown has no lock: the read part alone is not judged, it cannot be said
+  const cut = { ...claimSpends()[0], outpoint: `${'0e'.repeat(32)}:0`, lock: null, named_keys: null, body_id: null };
+  const unread = caseA({ spends: [...claimSpends(), cut] }).held;
+  assert.equal(unread.slashed, undefined, unread.why);
+  assert.match(unread.why, /is not read here/);
+  // another transaction's lock-less spend changes nothing, and mixed signer sets are false whatever is unread
+  assert.equal(caseA({ spends: [...claimSpends(), { ...cut, txid: 'ab'.repeat(32) }] }).held.slashed, true);
+  assert.equal(caseA({ spends: [...mixed, cut], rebuiltBodyId: OTHER_BODY }).held.slashed, true);
   // A TABLE NOT SHOWN CORRECT: one msat off F, or a row without its threshold of FINALs
   assert.match(caseA({ table: shaved() }).held.why, /not a correct table/);
   assert.match(caseA({ shownFinals: finals().slice(1) }).held.why, /not shown to be exactly F/);
@@ -232,6 +240,13 @@ test('row (a) level 2: a claim paying a key on no list slashes each named signer
     assert.equal(got.row, NAMED_ROW_PAYEE);
     return slashHoldsOnNamedClaim({ got, read: readOf(out), contract, committee, advert: { ...advert, nodePubkey: accused.pubkey }, verify, payees: p, ownEntries: own });
   };
+  // #6641: a spend of that claim whose lock was funded below the first session shown has no lock: the claim cannot be judged here, it is not false
+  {
+    const cut = { ...spends[0], outpoint: `${'0e'.repeat(32)}:0`, lock: null, named_keys: null };
+    const honest = judge({ out: [...spends, cut] });
+    assert.equal(honest.slashed, undefined, honest.why);
+    assert.match(honest.why, /is not read here/);
+  }
   const held = judge();
   assert.equal(held.slashed, true, held.why);
   assert.equal(held.offence, OFF_TABLE_CLAIM);

@@ -20,7 +20,7 @@ const { readFileSync } = await import('node:fs');
 const HTML = readFileSync(PAGE, 'utf8');
 const cut = (from, end) => { const a = HTML.indexOf(from); assert.ok(a > 0, from); const b = HTML.indexOf(end, a); assert.ok(b > a, end); return HTML.slice(a, b + end.length); };
 const STORAGE_SLICE = cut(STORE, STORE_END);
-const POCKET_SLICE = cut('    const pocketKept = ', 'made) : proof);');
+const POCKET_SLICE = cut('    const pocketKept = ', 'version: Number(version) }) : proof);');
 const JOIN_SLICE = cut("      if (joinAs.way === 'move') {",
   "        window.ARENA_HIDDEN = { round: named.roundIdHex, entryIdHex: sent.entryId, move: hidden.move };\n        return { way: 'move', was: pressed.hiding };\n      }");
 
@@ -30,7 +30,7 @@ test('an entry the seats hold has its move and salt in sessionStorage before the
   const window = { sessionStorage, ARENA_CURVE: {}, ARENA_ORDER_PRESSED_AT: 0 };
   const R = 'ab'.repeat(32), E = 'cd'.repeat(32);
   const nodes = ['http://s1', 'http://s2', 'http://s3', 'http://s4', 'http://s5', 'http://s6', 'http://s7'];
-  const named = { roundIdHex: R, nodes, round: { settlementSlots: 7, entryCloseMs: 10_000_000n, gameId: new Uint8Array(32) } };
+  const named = { roundIdHex: R, nodes, round: { protocolVersion: 42, settlementSlots: 7, entryCloseMs: 10_000_000n, gameId: new Uint8Array(32) } };
   const atSeats = [];
   let seatAnswered = null;
   const seatHasIt = new Promise((r) => { seatAnswered = r; });

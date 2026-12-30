@@ -14,6 +14,11 @@ import { donationSetId as idOfDonationSet } from '../../arena-protocol/src/donat
 import { assumeAssigned } from './assignment.js';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
+import { lostForfeitAllowed } from '../src/forfeit.js';
+import { resultFrom, signResult } from '../src/verdict.js';
+import { FAILED } from '../../arena-protocol/src/payout.js';
+import { joinSignedResult } from '../../arena-protocol/src/result.js';
+import { decodeEntryContract, decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { encodeCheckpoint, checkpointId, NO_PREVIOUS, joinSigned } from '../../arena-protocol/src/checkpoint.js';
 import { encodeInputBatch, batchId } from '../../arena-protocol/src/batch.js';
 import { GENESIS } from '../../arena-protocol/src/transcript.js';
@@ -102,3 +107,41 @@ test('#3680 an old-version round keeps today\'s rule: the 44 s lock is no Void, 
 
 // the first whole ms at which the round clock reads tick `t` (60 ticks a second: 50/3 ms a tick)
 function msAt(t) { let ms = Math.floor((t * 50) / 3); while (Number(ticksForMs(BigInt(ms)).ticks) < t) ms++; return ms; }
+
+// A LOCK REPAIRED LATE, AFTER THIS SEAT SIGNED: the replayed round's lock pull (#7861) can end after the signature and write a late seen time. The
+// seat's own signed result stands - a late-stake ENTRY_VOID beside it would let this seat sign the stake back, even for a signed loser.
+test('#3680 v39: a late stake seen AFTER this seat signed its own result writes no ENTRY_VOID; with no result it does', () => {
+  const run = (signed) => {
+    let now = 1234;
+    const r = new Round(openStore(), () => now, { plugins: HOSTED });
+    const c = contract(39, 100000n);
+    const rid = r.open(c);
+    assumeAssigned(r, rid, c.nodes);
+    const eid = r.enter({ roundId: rid, playerPubkey: b32(5), sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: b32(7),
+      stakeMsat: 100000n, feeMsat: entryFeeMsat(100000n, 1000), donationMsat: 0n, joinTick: 0, worldSecret: b32(0x5e), vssSharesRef: new Uint8Array(32),
+      stakePoint: new Uint8Array(33), feePreimage: new Uint8Array(32), stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n },
+      feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32) });
+    if (signed) {   // a signed loser, kept as verify.js keeps this seat's own result
+      const entry = decodeEntryContract(new Uint8Array(r.db.prepare('SELECT contract FROM entries WHERE entry_id = ?').get(Buffer.from(eid)).contract));
+      const built = resultFrom({ answer: { ok: true, outcome: FAILED, score: 0, coreHash: Buffer.from(TRUCK_CORE_HASH).toString('hex') },
+        contract: decodeRoundContract(new Uint8Array(r.get(rid).contract)), entry, entryId: eid, nodePubkey: new Uint8Array(r.pubkey),
+        transcript: { roundId: entry.roundId, entryId: eid, hash: b32(0x09) } });
+      assert.ok(built.ok, built.why);
+      const s = signResult(built.result, r.identity.secret);
+      r.putResult(rid, eid, r.pubkey, s.resultId, joinSignedResult(built.encoded, s.signature));
+      assert.ok(r.hasResult(rid, eid, r.pubkey));
+    }
+    now = Number(START) + 44000;
+    r.putStakeSeen({ entryId: eid, paidMsat: 100000n, atMs: now });
+    assert.equal(Number(r.stakeSeen(eid).seenMs), now, 'the late seen time is kept');
+    assert.ok(BigInt(now) > r.stakeDeadlineMs(eid), 'it is past the start deadline');
+    return { void: r.entryVoid(eid), forfeit: lostForfeitAllowed(r, rid, eid) };
+  };
+  const after = run(true);
+  assert.equal(after.void, null, 'no ENTRY_VOID beside this seat\'s own signed result');
+  assert.doesNotMatch(after.forfeit.why ?? '', /ENTRY_VOID/);
+  assert.notEqual(after.forfeit.allowed, true, 'the stake does not go back by ENTRY_VOID');
+  const control = run(false);
+  assert.equal(control.void?.evidenceKind, 'late-stake');
+  assert.equal(control.forfeit.allowed, true);
+});

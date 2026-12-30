@@ -119,24 +119,18 @@ test('#1503 skeptic 2: after a SOCKET DROP the client\'s resume never signs a ba
   } finally { await s.home.close(); await s.peer.close(); }
 });
 
-// kanban #1857: the honest side of the same rule - a reloaded tab that KEPT its own batch ids (the page's storage, beside
-// the session key) takes its own batches back and resumes after them, and still never signs the home seat's tail.
-test('#1857: a reloaded tab that kept its own batch ids resumes after them, and the home seat\'s tail is still not signed', { todo: 'kanban #1489 merge19v1: the 1.9 line keeps #1567 (resume-forged-1567), which closes the same hole by ending the run as a node fault on a tail the client never signed; #1857 resumes after the client\'s own batches instead - a liveness difference, not the hole (the two cases above are green)' }, async () => {
+// kanban #1857, as #1567 answers it on this line: a reloaded tab has no list of its own batches, so it takes a served batch
+// only with the session key's signature over it. The home seat's unsigned tail is a node fault: named, the run ended, and
+// not even the player's own first batch is sent out again on that seat's word.
+test('#1857: a reloaded tab names the home seat\'s unsigned tail as a node fault and publishes nothing', async () => {
   const s = await stage();
+  const client = new Client({ base: `http://127.0.0.1:${s.home.port}`, core, sign: (id) => ed25519.sign(id, s.key), verify });
   try {
-    const mem = new Map();
-    const store = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => { mem.set(k, String(v)); } };
-    const hex = (u) => Buffer.from(u).toString('hex');
-    store.setItem(`arena-own-batches:${hex(s.eid)}`, JSON.stringify({ took: hex(batchId(honest(s.rid, s.eid))) }));
-    const client = new Client({ base: `http://127.0.0.1:${s.home.port}`, core, sign: (id) => ed25519.sign(id, s.key), verify, ownBatchStore: store });
-    const got = await client.resumeAfterReload({ roundId: s.rid, entryId: s.eid, blockTicks: BLOCK_TICKS });
-    assert.equal(got.nextTick, 60, 'the run resumes after the player\'s own batch');
-    assert.equal(got.batches, 1);
-    assert.equal(client.published.length, 1, 'only the player\'s own batch is signed again');
-    assert.equal(hex(client.batchHead), hex(batchId(honest(s.rid, s.eid))));
-    assert.equal(client.batchesDisowned, 1);
-    const said = await feedPeer(s.peer, client);
-    assert.deepEqual(said, ['0'], 'the peer already held the player\'s own batch');
-    assert.equal(s.peer.round.transcript(s.rid, s.eid).ticks.length, 60);
-  } finally { await s.home.close(); await s.peer.close(); }
+    await assert.rejects(client.resumeAfterReload({ roundId: s.rid, entryId: s.eid, blockTicks: BLOCK_TICKS }), /ticks 60\.\.119 .*never signed/);
+    assert.equal(client.nodeFault && client.nodeFault.firstTick, 60, 'the fault names the forged batch, not the player\'s own');
+    assert.equal(client.ended, true);
+    assert.equal(client.published.length, 0);
+    assert.deepEqual(await feedPeer(s.peer, client), []);
+    assert.equal(s.peer.round.transcript(s.rid, s.eid).ticks.length, 60, 'the honest peer keeps the player\'s own 60 ticks');
+  } finally { client.close(); await s.home.close(); await s.peer.close(); }
 });

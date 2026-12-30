@@ -27,7 +27,7 @@ import { tableAnchorOf, feeOfKnownGame } from '../../arena-protocol/src/known-ga
 import { heldGame, releaseManifest } from '../../arena-protocol/src/game-registry.js';   // kanban #7342
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 import { timerPasses, faultOf } from './timer-pass.js';
-import { seriesWriter, seriesEndIn, seriesCountOf, writeGuarded, writeInOneCommit, eachSeriesApart, gridAheadRefusal } from './series-writer.js';
+import { seriesWriter, seriesEndIn, seriesCountOf, writeGuarded, writeInOneCommit, eachSeriesApart, gridAheadRefusal, stakesOpenAtMs } from './series-writer.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
 import { SERIES_WRITE_AHEAD_MS, seriesRoundCheck, seriesId, seriesRound, ROUNDS_PER_SERIES, roundsPerSeries, isGridSeries, seriesLeadIsValid, findSeriesPublication, seriesPublicationOutput, seriesPublicationSigned, seriesPublicationMessage } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine, readSeriesLines, seriesLineOf } from './series-line.js';
@@ -82,7 +82,7 @@ import { createReserveAudit } from './reserve-audit.js';
 import { createReserveSpendWatch, spendWatchReads } from './reserve-spend-watch.js';
 import { theftTools } from './theft-evidence.js';
 import { readBody, readClaims } from './stake-lock-port.js';
-import { namedClaims, namedClaimKeys, arenaLockContractId } from '../../arena-protocol/src/arena-lock.js';
+import { namedClaims, namedClaimKeys } from '../../arena-protocol/src/arena-lock.js';
 import { signerSetKey } from './named-settlement.js';
 import { capacityView, capacityPlea, bondIncentive, pressureOf, guardianWeights as capacityGuardianWeights, gatewayWeights as capacityGatewayWeights } from '../../arena-protocol/src/capacity.js';
 import { GATEWAY_MINIMUMS, GATEWAY_EPOCH_BLOCKS, pegInPastCap } from '../../arena-protocol/src/gateway-seats.js';
@@ -180,7 +180,7 @@ import { entryFeeMsat, feeBpsOf, entryFeeBpsOf, donationInFee } from '../../aren
 import { cancelId, BATCH_MS } from '../../arena-protocol/src/order-book.js';
 import { runsCancelReady, cancelListAnswer, carryCancelReady, cancelDecisionMs, cancelReadyCutMs } from './cancel-ready.js';   // kanban #4181, rulings #4422/#4425
 import { PEER_READ_MS } from './peer-ask.js';   // kanban #4587: a signing READY pass ends before the READY cut
-import { OrderBook, sourcePoolLeft } from './order-batch.js';
+import { OrderBook, sourcePoolLeft, marketRates } from './order-batch.js';
 import { orderTickRounds } from './order-tick-rounds.js';
 import { createPolymarketRouter } from './polymarket.js';
 import { PriceFeed, priceRefusalAsJson } from './price-feed.js';
@@ -406,7 +406,7 @@ import { receiptsNeeded as roundThreshold, donationKeysForNetworkId } from '../.
 import { authorityAt, donationSetSignedBy, donationSetInForce, encodeDonationSetBody, encodeAuthorityRotation, donationSetBodyId, authorityRotationId } from '../../arena-protocol/src/authority.js';
 import { donationSetId, donationOutputsExpected, encodeDonationSet, vestedShares } from '../../arena-protocol/src/donation.js';
 import { timed, watchLoop } from './slow.js';
-import { resultFinality, finalSignatureNow, finalRerunResult, objectionWaitEndsMs, NO_RUN } from './finality.js';
+import { resultFinality, finalSignatureNow, finalRerunResult, objectionWaitEndsMs, beforeFinalAfter, NO_RUN } from './finality.js';
 import { standingOf, marketStandingOf, settledOutcomeOf } from './standing.js';
 import { bookSettlement } from '../../arena-protocol/src/book-ledger.js';
 import { outageOutcome } from '../../arena-protocol/src/entry-void.js';
@@ -414,7 +414,7 @@ import { ENTRY_VOID, netStakeMsat, withGoneStakes } from '../../arena-protocol/s
 import { FINAL, PROVISIONALLY_FINAL, SUSPENDED } from '../../arena-protocol/src/objection.js';
 import { SIGNED_POSTING_BYTES, decodeTranscriptPosting, splitSignedPosting } from '../../arena-protocol/src/posting.js';
 import { carriesName } from './published-transcript.js';
-import { decodeTranscript, checkTranscript, transcriptHash as hashOfTranscriptObj } from '../../arena-protocol/src/transcript.js';   // the relay door's check (kanban #1532, #2242)
+import { decodeTranscript, checkTranscript, transcriptHash as hashOfTranscriptObj, transcriptHashFor } from '../../arena-protocol/src/transcript.js';   // the relay door's check (kanban #1532, #2242)
 import { federationIsBonded } from '../../arena-protocol/src/federation.js';
 import { hostedPlugins, hostOneMore, pluginForRound, advertisedAppsCheck, payoutRuleOfRound, runLengthFitsAsync, noteRunLength, setDayLevelSource } from './plugins.js';
 import { lateGames, askAgain, updateRefusals } from './late-games.js';
@@ -449,7 +449,7 @@ import { fileURLToPath } from 'node:url';
 import { readTranscript } from './transcript-read.js';
 import { SIGNED_RERUN_BYTES, rerunResultId, decodeRerunResult, splitSignedRerun, encodeRerunResult, joinSignedRerun } from '../../arena-protocol/src/rerun.js';
 import { decodeFinalSig, splitSignedFinalSig, finalSigFault, SIGNED_FINAL_SIG_BYTES } from '../../arena-protocol/src/final-sig.js';
-import { verifyStakeLock, verifyFeeLock, lockFieldsFromJson, roundMintsFees, federationTakesNoBaseFee } from './stake-lock-signer-node.js';
+import { verifyStakeLock, verifyFeeLock, lockFieldsFromJson, roundMintsFees, federationTakesNoBaseFee, roundLockForm } from './stake-lock-signer-node.js';
 import { lockSetEntryCheck } from './lock-set-entry-check.js';
 import { refundKeyOf, lockFieldsToJson, lockMatchesEntry } from '../../arena-protocol/src/stake-lock.js';
 import { encodeClaimKeyAttestation, claimKeyAttestationId, decodeClaimKeyAttestation, claimKeyIsAttested } from '../../arena-protocol/src/claim-key.js';
@@ -469,8 +469,9 @@ import { slashOwing, entriesForSlash } from './slash-owing.js';
 import os from 'node:os';
 import { createNodeFactsBook, measureFacts, measureBandwidth, measureOrigin, signFacts, FACTS_EVERY_MS, PROBE_BYTES } from './node-facts.js';
 import { StakeSecrets, encodeShareAnswer, SEALED_ANSWER_BYTES } from './stake-secret.js';
-import { Dkg, runAgainIn, DEAL_SIG_HEADER, KEY_EPOCH_MOST } from './dkg.js';
-import { KEY_EPOCH_SHORT_MS as KEY_EPOCH_SHORT_DEFAULT_MS, KEY_EPOCH_HEADER, KEY_EPOCH_OPEN_HEADER, parseOpenEpoch, keyEpochToJoin, keyEpochTrigger } from './key-epochs.js';
+import { Dkg, runAgainIn, DEAL_SIG_HEADER, DEAL_PROOF_HEADER } from './dkg.js';
+import { KEY_EPOCH_SHORT_MS as KEY_EPOCH_SHORT_DEFAULT_MS, KEY_EPOCH_HEADER, KEY_EPOCH_OPEN_HEADER, parseOpenEpoch, keyEpochToJoin, keyEpochTrigger,
+  keyEpochSlotAt, KEY_EPOCH_JOIN_PART } from './key-epochs.js';
 import { reserveEpochId, decodeContribution, epochId as plainEpochId } from '../../arena-protocol/src/dkg.js';
 import { createEarlyReseat } from './early-reseat-seat.js';   // kanban #4455, #4470
 import { reservesEntryExpected, entryFeeBpsForRound, entryPaysReserves, paysReserves } from '../../arena-protocol/src/reserves.js';
@@ -1163,7 +1164,7 @@ const ruleSwitches = [
   'ARENA_CENSUS_KEY_FIRST_HEIGHT', 'ARENA_CENSUS_KEY_0', 'ARENA_BOND_MIN_GUARDIAN', 'ARENA_BOND_LOCK_HEIGHT',
   'ARENA_TEST_SEATING_HOLD', 'ARENA_HOSTING_PROBE_BYTES', 'ARENA_SERVED_FILE_VERSION_IN_FORCE',
   'ARENA_PAGE_CHECK_EACH_OPERATOR', 'ARENA_PAGE_CHECK_PUBLISHERS', 'ARENA_RELEASE_VERSION', 'ARENA_DEVNET_FOREIGN_FILE',
-  'ARENA_SEEN_REACH', 'ARENA_DKG_QUALIFIED', 'ARENA_REACH_ALLOW_PRIVATE',
+  'ARENA_SEEN_REACH', 'ARENA_DKG_QUALIFIED', 'ARENA_REQUIRE_DEAL_PROOF', 'ARENA_REACH_ALLOW_PRIVATE',
   'ARENA_HANDOUTS_LOOSE_CEILING', 'ARENA_HANDOUTS_UNENTERED_MAX', 'ARENA_HANDOUT_ENTRY_GRACE_MS',
   'ARENA_UNENTERED_GRACE_MS', 'ARENA_NO_ENTRY_SETTLE_WAIT_MS', 'ARENA_ENTRY_CLOSE_GRACE_MS',
   'ARENA_SILENT_AFTER_MS', 'ARENA_KEY_EPOCH_SHORT_MS', 'ARENA_ALARM_CONFIRM_SEATS',
@@ -1372,6 +1373,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   claimKeyFor = null,
   // kanban #4051: the claim key forms among the qualified set (ARENA_DKG_QUALIFIED=0 turns it off); `dkgTiming` { deadlineMs, stepMs } for tests
   dkgQualified = process.env.ARENA_DKG_QUALIFIED !== '0', dkgTiming = null,
+  requireDealProof = process.env.ARENA_REQUIRE_DEAL_PROOF === '1',   // #6273: a deal without its dealer's proof is not taken (dkg.js refusesUnproven)
   // THE SIGNED DONATION SETS ITS OPERATOR HANDED THIS SIGNER NODE (M3.2 6e, §22A,
   // §27A.4), and any authority rotations: each checked here before it is ever
   // served. None by default: a signer node with none serves no set.
@@ -3664,9 +3666,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     epochOf: (nodes) => (earlyReseat ? earlyReseat.epochOf(nodes) : plainEpochId(nodes)),
     plainEpochOf: plainEpochId,   // kanban #4463: another table's formed key of the same members stays found
     // THE ROUND'S CLAIM KEY FORMS AMONG THE MEMBERS WHO DID THEIR PART (kanban #4051, ruling #4050 comment 12366): 5-of-|Q|, no signed byte changed
-    qualified: dkgQualified,
+    qualified: dkgQualified, requireDealProof,
     // kanban #4056: the attempts' clock is the seat's own (its round store's), the one the contract's seating and entry close are read on
     now: () => Number(round.now()),
+    keyEpochShortMs: Number(process.env.ARENA_KEY_EPOCH_SHORT_MS || KEY_EPOCH_SHORT_DEFAULT_MS),   // kanban #6202: as the watch below
     ...(dkgTiming || {}),
   });
   // kanban #4490: the round's one key for its seats and its lock set view (round.js seatedEntriesOf, onKeyEntriesOf)
@@ -5492,6 +5495,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         else if (g.gifts) { gifts = g.gifts.split; gameDonationKeys = new Set(g.gifts.recipients.game.map((r) => hex33(r.recipientPk)).filter(Boolean)); }
       } catch { gifts = null; gameDonationKeys = null; }
     }
+    // AN ATTESTED MARKET WHOSE BOOK SAID NOTHING (kanban #6641): three or more outcomes, or a ledger this seat does not read. Its fee locks hold the
+    // donation and giftsFor answers none for it, so the game's set and the rates are the hosted manifest's; where they cannot be read, unread, never empty
+    if (gameDonationKeys === undefined) {
+      try {
+        const game = contract.gameId instanceof Uint8Array ? hosted.get(toHex(contract.gameId)) : null;
+        if (!game || !game.manifest) gameDonationKeys = null;
+        else if (donationInFee(game.manifest)) {
+          const { nodeBps, donationBps } = marketRates(game.manifest, feesFor(contract));
+          gameDonationKeys = new Set(game.donationSet.map((r) => hex33(r.recipientPk)).filter(Boolean));
+          // three or more outcomes is never a book (order-batch.js market), so a pool: its donation is held to its fee locks. Two may be a book
+          // whose ledger this seat does not read, which keeps a book's cap
+          market = { nodeBps, donationBps, pool: (marketOfRound(game.manifest, contract).outcomes || []).length > 2 };
+        }
+      } catch { gameDonationKeys = null; market = undefined; }
+    }
     // THE GUARDIANS' FEE RULE (#1143 1: the remainder room as the planner rounds it), for a round of one federation
     let fees;
     try { if (!takesAnyFederation(contract)) fees = await (await settlements.portForFederation(toHex(contract.federationId))).fees(); } catch { fees = undefined; }
@@ -6497,7 +6515,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // interval exists (marks come with events), so none is skipped
     tickOf: (rid, beta) => { const c = contractOfRound(rid); return c && Number(c.protocolVersion) >= AUDIT_TICK_VERSION && Number(c.blockTicks) > 0 ? auditTick({ beta, runTicks: Number(c.blockTicks), checkpointEvery: 0 }) : null; },
     // counted for the owner area (kanban #1002), taken or not
-    object: async (rid, eid) => { const took = await auditNet.object(rid, eid); try { auditDesk.noteObjection(rid, eid, took); } catch { /* the count is not worth an audit */ } return took; },
+    object: async (rid, eid, given) => { const took = await auditNet.object(rid, eid, given); try { auditDesk.noteObjection(rid, eid, took); } catch { /* the count is not worth an audit */ } return took; },
     now: () => round.now(), log: (m) => console.log(m),
   });
   // AN AUDIT COUNTS BY ITS POSTING ON THE ROUND'S RELAYS (§13A.1 RULED 2026-11-07 (2), kanban #1331 part 2): once a paid round with auditors has
@@ -6920,12 +6938,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
    */
   // a paying round's key that formed only from 30 s before its entry close is not its key while it still takes entries (ruling #4055 (5));
   // after the close no entry and no lock can come, and the key is the committee's for what follows (a forfeit, a settlement)
-  function claimKeyVoid(row) {
+  function claimKeyVoid(row, claimPk) {
     const c = decodeRoundContract(new Uint8Array(row.contract));
     if (!(c.stakeMsat > 0n) || Number(round.now()) >= Number(c.entryCloseMs)) return false;
     // kanban #4095 (ruling #4440 3): from the activation, by the attempt the key formed in - live when its window ended by the cut-off, at
     // every seat alike, never by when this seat kept its share
-    return claimKeyFormedLate({ entryCloseMs: Number(c.entryCloseMs), formedAtMs: dkg.formedAtMs(c.nodes), formedWindowEndMs: dkg.formedWindowEndMs(c.nodes), protocolVersion: c.protocolVersion });
+    return claimKeyFormedLate({ entryCloseMs: Number(c.entryCloseMs), formedAtMs: dkg.formedAtMs(c.nodes, { claimPk }), formedWindowEndMs: dkg.formedWindowEndMs(c.nodes, { claimPk }), protocolVersion: c.protocolVersion });
   }
   // kanban #4461 (ruling #4472 2): the refusal of a lock to another key than a round's pinned one, by name - null when the round holds no lock yet
   function roundKeyChangedWhy(rid, lockPk) {
@@ -6938,6 +6956,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       return `this round's key is key epoch ${Number.isInteger(e) ? e : '?'} (${toHex(pinned).slice(0, 16)}); the committee's key changed since - join the next round`;
     } catch { return null; }
   }
+  // #6273 (ruling 22263): the key a round of that contract keeps from its opening, {} for the served one (dkg.js keyAtOpening)
+  const keptKeyOf = (c) => (typeof dkg.keyAtOpening === 'function' ? dkg.keyAtOpening(c.nodes, stakesOpenAt(c)) : {});
+  // when a round opens for stakes, by the period of its series held here (series-writer.js)
+  function stakesOpenAt(c) {
+    const id = c.seriesId instanceof Uint8Array ? toHex(c.seriesId) : null;
+    return stakesOpenAtMs(c, id ? pastSeries.get(id) || series.find((t) => toHex(seriesId(t)) === id) || null : null);
+  }
+  // #6273 (ruling 22274): stakes laid hours ahead at one seat would tie every round of a day to a key that is retired before those rounds open
+  function stakeAheadRefusal(rid) {
+    const c = round.contractOf(rid), opens = c ? stakesOpenAt(c) : 0;
+    return Number(round.now()) < opens ? `that round starts at ${new Date(Number(c.startTimeMs)).toISOString()} and takes stakes from ${new Date(opens).toISOString()}: ask again then` : null;
+  }
   function claimKeyOf(rid) {
     try {
       if (claimKeyFor) return claimKeyFor(rid);
@@ -6945,12 +6975,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // THE DOOR KEEPS A ROUND TO ONE KEY (kanban #4461, ruling #4472 2): once the round holds a verified lock, its key is the round's (the lowest key
       // epoch among its locks, roundLockKeyOf) - a lock to the key a later epoch serves is refused ("this round's key ... join the next round"),
       // and the claim key a page asks for is that one, so no player locks to a key the round does not settle by
-      const nodesOf = r ? decodeRoundContract(new Uint8Array(r.contract)).nodes : null;
+      const contract = r ? decodeRoundContract(new Uint8Array(r.contract)) : null, nodesOf = contract ? contract.nodes : null;
       const pinned = r ? roundLockKeyOf(round, rid, dkg, nodesOf) : null;
-      const held = r ? dkg.signerNodeFor(nodesOf, pinned ? { claimPk: pinned } : {}) : null;
+      const kept = r && !pinned ? keptKeyOf(contract) : {}, named = pinned || kept.claimPk;
+      if (kept.retired) { claimKeyAgain(rid); return null; }   // it opened after the key was retired: no stake on that one, the next key epoch's is awaited
+      const held = r ? dkg.signerNodeFor(nodesOf, named ? { claimPk: named } : {}) : null;
       if (pinned && !(held && held.ok)) return null;   // the round's key no longer signs here: no lock is taken for it (ruling #4472 4)
       // A PAYING ROUND WHOSE KEY FORMED ONLY AFTER ITS VOID TIME (kanban #4056, ruling #4055 (5)): VOID - no key is attested or locked to for it
-      if (held && held.ok && claimKeyVoid(r)) return null;
+      if (held && held.ok && claimKeyVoid(r, held.pool.groupPublicKey)) return null;
       if (held && held.ok) return held.pool.groupPublicKey;
       // ASKED FOR A KEY THIS SIGNER NODE DOES NOT HOLD, IT MAKES IT AGAIN (kanban #2869, measured 2026-11-15 23:46Z, round ac3f97a3: second-host seats 4
       // and 5 refused a market order's locks with "this signer node holds no claim key for that round" - their run had ended "no key after 30
@@ -7105,12 +7137,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (e.ok && toHex(e.epochId) === hex) { found = { rid: fromHex(next), anchor: tableAnchorOf(c) }; break; }
         // kanban #4450: a later key epoch a fellow member opened - this node joins it by the clock the members name (keyEpochWatch)
         if (e.ok) {
-          let later = null;
-          for (let k = e.keyEpoch + 1; k <= Math.min(KEY_EPOCH_MOST, e.keyEpoch + 4) && !later; k++) {
-            const x = dkg.epochFor(c.nodes, { keyEpoch: k });
-            if (x.ok && toHex(x.epochId) === hex) later = k;
-          }
-          if (later !== null) { keyEpochWatchSoon(); break; }
+          // kanban #6202: the only one that can be opened now is the running slot's (its number is the clock's, not the last one + 1)
+          const slot = keyEpochSlotAt(Number(round.now()), KEY_EPOCH_SHORT_MS);
+          const x = slot && slot.keyEpoch > e.keyEpoch ? dkg.epochFor(c.nodes, { keyEpoch: slot.keyEpoch }) : null;
+          if (x && x.ok && toHex(x.epochId) === hex) { keyEpochWatchSoon(); break; }
         }
       }
     } catch { return; }                    // `writers` is set further down
@@ -7184,7 +7214,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const ofEpoch = { keyEpoch: where.keyEpoch };
     if (dkg.signerNodeFor(signerNodes, ofEpoch).ok) return false;
     // kanban #4455 (1): an epoch FAILED here makes no attempt any more - a table's seat signs its STALLED word instead
-    if (dkg.qualified && dkg.epochFailed(where.epochId)) { stallTable(rid, contract).catch(() => {}); return false; }
+    // #6273: but one run while its late read of the peers' bundles is due (once a start) - dkg.run makes nothing else for it
+    if (dkg.qualified && dkg.epochFailed(where.epochId) && !(typeof dkg.lateReadDue === 'function' && dkg.lateReadDue(key))) { stallTable(rid, contract).catch(() => {}); return false; }
     const peersOf = () => {
       const found = new Set();
       for (const role of ['settlement', 'game']) {
@@ -7201,6 +7232,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     let tries = 0, waitMs = CLAIM_KEY_EVERY_MS, had = -1;
     const attempt = async () => {
       let said;
+      // kanban #6202: the slot of this key epoch is over (or a newer one is open) - its run ends, FAILED if it made no key
+      const newest = ofEpoch.keyEpoch > 0 ? dkg.epochFor(signerNodes) : null;
+      if (newest && newest.ok && newest.keyEpoch !== ofEpoch.keyEpoch) {
+        claimKeyRuns.delete(key);
+        if (dkg.endKeyEpoch(where.epochId)) stallTable(rid, contract, ofEpoch).catch(() => {});
+        return;
+      }
       // the threshold of the round's settlement slots, not of how many nodes it names (kanban #675)
       try { said = await dkg.run(signerNodes, peersOf(), { needed: roundThreshold(contract.settlementSlots), ...claimKeyTiming(contract, begunAtMs) }); } catch (e) { said = { ok: false, why: e.message }; }
       tries++;
@@ -7236,12 +7274,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
    * A TABLE KEY NO LONGER ATTESTED BY THRESHOLD IS MADE AGAIN UNDER THE NEXT KEY EPOCH (kanban #4450, spec ruling #4450 comment 13470).
    * Live (#4449, 2026-12-05 from 15:38Z): the paid RPS table's key was 5-of-5 and one holder (an outside node) answered 500 for good -
    * every paid entry failed "claim key confirmed by only 4 of 5", and without that share the key could sign nothing.
-   * Every KEY_EPOCH_WATCH_MS this seat asks the members of each paid table it holds (a table a player waited at, wantedTables) for their
+   * Every KEY_EPOCH_WATCH_MS this seat asks the members of each paid table it holds (one a player waited at, wantedTables, or whose key it holds) for their
    * GET /claim-key of the table's next round and counts the attestations of its current key as a page does (claimKeyIsAttested, its own
-   * included). Short of the threshold for KEY_EPOCH_SHORT_MS (30 min) on end, it opens the next key epoch - a new DKG by the attempt rules
-   * among the same seated members, its clock the next whole minute (D = it + 30 s) - and makes its key. Every seat names its newest open
-   * epoch beside its attestation (x-claim-key-epoch-open: epoch:clock) and the epoch of the key it attests (x-claim-key-epoch); a member
-   * that hears of a newer open epoch joins it at once, and takes an earlier clock for the same epoch while its own D has not come. A seat
+   * included). Short of the threshold for KEY_EPOCH_SHORT_MS (30 min) on end, it opens the running slot's key epoch (kanban #6202, ruling 22024;
+   * key-epochs.js: number and start are the clock's, slots of 31 min) - a new DKG by the attempt rules among the same seated members, D = the
+   * slot's start + 30 s - and makes its key; a slot too far on is left for the next one. Every seat names its newest open epoch beside its
+   * attestation (x-claim-key-epoch-open: epoch:clock) and the epoch of the key it attests (x-claim-key-epoch); a member whose key is short too
+   * joins the running slot's epoch as soon as one names it, and reads no other number or start. At each slot's start the tables that are
+   * short are watched at once (keyEpochSlotTimer), so that every member has begun before D and all count the same attempts. A seat
    * that holds a formed key of a newer epoch attests only it (claimKeyOf serves the newest formed); a lock made to an older key settles by
    * that key (settlement and forfeit pick the share of the key the lock names) or goes back by expiry. Fewer than threshold live members:
    * no new key forms, no key has threshold attestations, the page locks nothing and the table's paid rounds take no stake until its
@@ -7253,23 +7293,50 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   let keyEpochPass = null;
   let keyEpochSoonTimer = null;
   /** The epoch headers of this seat's GET /claim-key for a committee: the epoch of the key it attests, and its newest open epoch with its clock. */
-  function keyEpochHeaders(nodes) {
+  function keyEpochHeaders(nodes, claimPk = null) {
     try {
-      const served = dkg.servedKeyEpochOf(nodes);
+      // kanban #6202: a round pinned to an older key is answered with that key - the number is that key's, not the newest one's
+      const of = claimPk ? dkg.claimKeyEpoch(nodes, claimPk) : null;
+      const served = Number.isInteger(of) ? of : dkg.servedKeyEpochOf(nodes);
       const open = dkg.keyEpochOf(nodes);
       const clock = open > 0 ? dkg.keyEpochClockOf(nodes, open) : null;
       return { [KEY_EPOCH_HEADER]: String(served), ...(open > 0 && clock !== null ? { [KEY_EPOCH_OPEN_HEADER]: `${open}:${clock}` } : {}) };
     } catch { return {}; }
   }
-  async function keyEpochWatchTable(rid, contract, { nowMs = Number(round.now()) } = {}) {
+  /** Whether a round has another key than the one this seat serves, by its own locks (kanban #6202) or kept from its opening (#6273): its members then attest the round's key, which says nothing about the served one. */
+  function lockedToOther(rid, contract) {
+    const nodes = contract.nodes;
+    const now = dkg.signerNodeFor(nodes, { served: true }), own = now.ok ? roundLockKeyOf(round, rid, dkg, nodes) || keptKeyOf(contract).claimPk : null;
+    return !!own && toHex(own) !== toHex(now.pool.groupPublicKey);
+  }
+  /**
+   * THE ROUND A TABLE'S KEY IS WATCHED BY (kanban #6202): the next one, or the first after it with the same members that is not locked to another key. Rounds are
+   * entered up to a day ahead, so after a new key the next ones may name the older key for hours. { rid, contract }; null: none among the next KEY_WATCH_ROUNDS.
+   */
+  const KEY_WATCH_ROUNDS = 256;
+  function keyWatchRound(w, rid, contract) {
+    if (!lockedToOther(rid, contract)) return { rid, contract };
+    const same = contract.nodes.map(toHex).join();
+    for (const id of w.startingWithin(round.now(), 2 * 86400000).slice(0, KEY_WATCH_ROUNDS)) {
+      const row = round.get(fromHex(id)), c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null;
+      if (c && c.nodes.map(toHex).join() === same && !lockedToOther(fromHex(id), c)) return { rid: fromHex(id), contract: c };
+    }
+    return null;
+  }
+  async function keyEpochWatchTable(rid, contract) {
     const nodes = contract.nodes;
     const where = dkg.epochFor(nodes, { served: true });
     if (!where.ok) return { ok: false, why: where.why };
     const baseHex = toHex(where.baseId);
+    // nothing is counted, joined or opened on a round locked to another key (keyWatchRound) - looked at again after the answers, a lock may have come
+    const notCounted = { ok: false, why: 'that round is locked to another key than the served one' };
+    if (lockedToOther(rid, contract)) return notCounted;
     const picked = roster.committeeFor(rid, 'settlement');
     if (!picked.ok) return { ok: false, why: picked.why };
     const pairs = endpointKeysOf(picked.committee, round.pubkey, addressBook.endpointOf);
     const ridHex = toHex(rid);
+    // #6273: a formed seat has no runs, so the watch tells the peers the proofs kept here (no proof: no request)
+    if (typeof dkg.passOn === 'function') dkg.passOn(nodes, pairs.map((p) => p.url)).catch(() => {});
     const answers = await Promise.allSettled(pairs.map(async ({ url, key }) => {
       const r = await fetch(`${url}/claim-key?round=${ridHex}`, { signal: AbortSignal.timeout(5000) });
       const open = parseOpenEpoch(r.headers.get(KEY_EPOCH_OPEN_HEADER));
@@ -7278,49 +7345,63 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const e = Number(r.headers.get(KEY_EPOCH_HEADER));
       return { key, open, bytes, keyEpoch: Number.isInteger(e) && e >= 0 ? e : 0 };
     }));
-    // JOIN: the newest epoch a member opened past this node's own, by the earliest clock named for it
+    if (lockedToOther(rid, contract)) return notCounted;
+    const nowMs = Number(round.now());       // read after the answers: a slot may have begun meanwhile
+    // COUNT: the attestations of the key this node serves, as a page counts them - and of any other key a member attests of this epoch or a
+    // newer one (kanban #6202): a seat that missed a newer epoch opens nothing while threshold members attest its key. A key counts under the
+    // epoch its attesters name, as at a page.
+    const held = dkg.signerNodeFor(nodes, { served: true });
+    const servedEpoch = dkg.servedKeyEpochOf(nodes);
+    // #6273 (ruling 22223): a retired served key counts as no key, whoever attests it
+    const retired = held.ok && typeof dkg.retired === 'function' && dkg.retired(nodes);
+    const byKey = new Map();                 // claim key hex @ epoch -> { claimPk, keyEpoch, signatures }
+    const count = (claimPk, keyEpoch, sig) => { const k = `${toHex(claimPk)}@${keyEpoch}`; if (!byKey.has(k)) byKey.set(k, { claimPk, keyEpoch, signatures: [] }); byKey.get(k).signatures.push(sig); };
+    if (held.ok && !retired) {
+      const own = { roundId: new Uint8Array(rid), claimPk: held.pool.groupPublicKey, signerNodePubkey: round.pubkey };
+      count(own.claimPk, servedEpoch, { signerNodePubkey: round.pubkey, signature: schnorr.sign(claimKeyAttestationId(own), round.identity.secret) });
+    }
+    for (const a of answers) {
+      if (a.status !== 'fulfilled' || !a.value.bytes || a.value.bytes.length !== 164 || (held.ok && a.value.keyEpoch < servedEpoch)) continue;
+      try {
+        const at = decodeClaimKeyAttestation(a.value.bytes.subarray(0, 100));
+        if (toHex(at.roundId) !== ridHex || (retired && toHex(at.claimPk) === toHex(held.pool.groupPublicKey))) continue;
+        count(at.claimPk, a.value.keyEpoch, { signerNodePubkey: at.signerNodePubkey, signature: a.value.bytes.subarray(100) });
+      } catch { /* not counted */ }
+    }
+    const attestedOf = ({ claimPk, signatures }) => claimKeyIsAttested({ roundId: new Uint8Array(rid), claimPk, signatures, signerNodes: round.signerNodes(rid),
+      settlementSlots: contract.settlementSlots, verify: (sg, m, k) => schnorr.verify(sg, m, k) });
+    const standing = [...byKey.values()].filter((k) => attestedOf(k).ok);
+    for (const k of standing) if (k.keyEpoch > servedEpoch) dkg.noteKeyEpoch(where.baseId, k.keyEpoch, k.claimPk);
+    const said = held.ok ? attestedOf(byKey.get(`${toHex(held.pool.groupPublicKey)}@${servedEpoch}`) || { claimPk: held.pool.groupPublicKey, signatures: [] }) : { ok: false };
+    // JOIN: the running slot's epoch, if a member names it - while the served key is attested only if f + 1 do (ruling 22174; a newer key just made is
+    // joined: its share is had so). One answer a member: `pairs` holds each once
     const join = keyEpochToJoin(answers.map((a) => (a.status === 'fulfilled' ? a.value.open : null)),
-      { openNow: dkg.keyEpochOf(nodes), clockOf: (e) => dkg.keyEpochClockOf(nodes, e) });
+      { openNow: dkg.keyEpochOf(nodes), nowMs, attested: said.ok, among: nodes.length - roundThreshold(contract.settlementSlots) + 1, shortMs: KEY_EPOCH_SHORT_MS });
     if (join) {
       const o = dkg.openKeyEpoch(nodes, join.keyEpoch, join.clockMs);
       if (o.ok && o.fresh) console.log(`[claim-key] ${baseHex.slice(0, 16)}: a member opened key epoch ${join.keyEpoch} - joined (clock ${new Date(o.seatingCloseMs).toISOString()})`);
     }
-    // COUNT: the attestations of this node's current key, as a page counts them
-    const held = dkg.signerNodeFor(nodes, { served: true });
     if (!held.ok) { if (dkg.keyEpochOf(nodes) > 0) makeClaimKey(rid); return { ok: true, held: false }; }
-    const claimPk = held.pool.groupPublicKey;
-    const servedEpoch = dkg.servedKeyEpochOf(nodes);
-    const own = { roundId: new Uint8Array(rid), claimPk, signerNodePubkey: round.pubkey };
-    const signatures = [{ signerNodePubkey: round.pubkey, signature: schnorr.sign(claimKeyAttestationId(own), round.identity.secret) }];
-    for (const a of answers) {
-      if (a.status !== 'fulfilled' || !a.value.bytes || a.value.bytes.length !== 164) continue;
-      if (a.value.keyEpoch !== servedEpoch) continue;
-      try {
-        const at = decodeClaimKeyAttestation(a.value.bytes.subarray(0, 100));
-        if (toHex(at.roundId) !== ridHex || toHex(at.claimPk) !== toHex(claimPk)) continue;
-        signatures.push({ signerNodePubkey: at.signerNodePubkey, signature: a.value.bytes.subarray(100) });
-      } catch { /* not counted */ }
-    }
-    const said = claimKeyIsAttested({ roundId: new Uint8Array(rid), claimPk, signatures, signerNodes: round.signerNodes(rid),
-      settlementSlots: contract.settlementSlots, verify: (sg, m, k) => schnorr.verify(sg, m, k) });
     const was = keyEpochShort.get(baseHex) || null;
-    const step = keyEpochTrigger({ short: was, servedEpoch, openEpoch: dkg.keyEpochOf(nodes), attested: said.ok, nowMs, shortMs: KEY_EPOCH_SHORT_MS });
+    const step = keyEpochTrigger({ short: was, servedEpoch, openEpoch: dkg.keyEpochOf(nodes), attested: standing.length > 0, retired, nowMs, shortMs: KEY_EPOCH_SHORT_MS });
     if (step.short) keyEpochShort.set(baseHex, step.short); else keyEpochShort.delete(baseHex);
     if (keyEpochShort.size > 4096) keyEpochShort.delete(keyEpochShort.keys().next().value);
-    // OPEN THE NEXT EPOCH: 30 minutes short, and no newer epoch already open here (one still forming is given its own time)
+    // OPEN THE SLOT'S EPOCH: 30 minutes short, and the slot not too far on (a slot that made no key is followed by the next one)
     if (step.open) {
       const o = dkg.openKeyEpoch(nodes, step.open.keyEpoch, step.open.clockMs);
-      if (o.ok) console.log(`[claim-key] ${baseHex.slice(0, 16)}: key epoch ${servedEpoch} attested by ${said.attested} of ${said.needed} needed since `
+      if (o.ok) console.log(`[claim-key] ${baseHex.slice(0, 16)}: key epoch ${servedEpoch}${retired ? ' retired (a dealer proven crooked, #6273),' : ''} attested by ${said.attested} of ${said.needed} needed since `
         + `${new Date(was ? was.since : nowMs).toISOString()} - opened key epoch ${step.open.keyEpoch} (clock ${new Date(o.seatingCloseMs).toISOString()}, kanban #4450)`);
     }
     if (dkg.keyEpochOf(nodes) > servedEpoch) makeClaimKey(rid);
     return { ok: true, attested: said.attested, needed: said.needed, short: step.short ? step.short.since : null };
   }
-  async function keyEpochWatch() {
-    if (keyEpochPass || shuttingDown || claimKeyFor || !dkg.canDeal || !wantedTables.size) return;
+  /** One watch of every paid table this seat holds; `shortOnly` (a slot's start) only those whose key is short of threshold or not held, side by side. */
+  async function keyEpochWatch({ shortOnly = false } = {}) {
+    if (keyEpochPass || shuttingDown || claimKeyFor || !dkg.canDeal) return;
     keyEpochPass = (async () => {
       let list = [];
       try { list = writers; } catch { return; }    // `writers` is set further down
+      const side = [], seen = new Set();
       for (const w of list) {
         if (shuttingDown) return;
         try {
@@ -7331,13 +7412,37 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           if (!row) continue;
           const c = decodeRoundContract(new Uint8Array(row.contract));
           const table = tableAnchorOf(c);
-          if (!table || !wantedTables.has(toHex(table.anchorId)) || !(c.stakeMsat > 0n)) continue;
+          if (!table || !(c.stakeMsat > 0n)) continue;
           if (!c.nodes.some((k) => toHex(k) === toHex(round.pubkey))) continue;
-          await keyEpochWatchTable(fromHex(next), c);
+          // kanban #6202: wantedTables is in memory only - a table whose key is held here was wanted before a restart, and is again
+          if (!wantedTables.has(toHex(table.anchorId))) {
+            if (!dkg.signerNodeFor(c.nodes, { served: true }).ok) continue;
+            wantedTables.add(toHex(table.anchorId));
+          }
+          const by = keyWatchRound(w, fromHex(next), c);
+          if (!by) continue;
+          if (!shortOnly) { await keyEpochWatchTable(by.rid, by.contract); continue; }
+          const w0 = dkg.epochFor(c.nodes, { served: true });
+          if (w0.ok && !seen.has(toHex(w0.baseId)) && (keyEpochShort.has(toHex(w0.baseId)) || !dkg.signerNodeFor(c.nodes, { served: true }).ok)) {
+            seen.add(toHex(w0.baseId));
+            side.push(keyEpochWatchTable(by.rid, by.contract).catch((e) => console.error(`[claim-key] key epoch watch: ${e.message}`)));
+          }
         } catch (e) { console.error(`[claim-key] key epoch watch: ${e.message}`); }
       }
+      await Promise.all(side);
     })().finally(() => { keyEpochPass = null; });
     return keyEpochPass;
+  }
+  /** kanban #6202: the short tables watched as a slot begins, after a pass that is running - every member before the epoch's D (30 s). */
+  let keyEpochSlotTimer = null;
+  function keyEpochSlotNext() {
+    const now = Number(round.now()), slot = keyEpochSlotAt(now, KEY_EPOCH_SHORT_MS);
+    keyEpochSlotTimer = setTimeout(async () => {
+      if (shuttingDown) return;
+      try { if (keyEpochPass) await keyEpochPass; await keyEpochWatch({ shortOnly: true }); } catch { /* the next watch */ }
+      if (!shuttingDown) keyEpochSlotNext();
+    }, slot ? Math.max(slot.endMs - now, 0) + 200 : 3600000);
+    if (keyEpochSlotTimer.unref) keyEpochSlotTimer.unref();
   }
   function keyEpochWatchSoon() {
     if (keyEpochSoonTimer) return;
@@ -7351,12 +7456,19 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
    * if its epoch failed, the words of every seat pulled and checked, and the trigger evaluated - f+1 words, the block at H, the draw on the
    * census at H less the excluded; a new reseat seats the table's rounds without entries anew (seatedOfRound) and their key is made at once.
    */
-  async function stallTable(rid, contract) {
+  async function stallTable(rid, contract, ofEpoch = {}) {
     const table = tableAnchorOf(contract);
     if (!table || !(contract.stakeMsat > 0n) || !earlyReseat) return null;
     if (!contract.nodes.some((k) => toHex(k) === toHex(round.pubkey))) return null;
-    const stall = dkg.stalledOf(contract.nodes);
+    const stall = dkg.stalledOf(contract.nodes, ofEpoch);
     if (!stall.ok) return null;
+    // kanban #6202: a newer epoch that made no key stalls nothing while the key served here is not short of threshold at this seat's own watch - and short
+    // since before that epoch could last be joined, not for one bad pass
+    const served = dkg.epochFor(contract.nodes, { served: true });
+    if (served.ok && dkg.signerNodeFor(contract.nodes, { served: true }).ok) {
+      const short = keyEpochShort.get(toHex(served.baseId));
+      if (!short || short.keyEpoch !== served.keyEpoch || Number(round.now()) - short.since < KEY_EPOCH_SHORT_MS * KEY_EPOCH_JOIN_PART) return null;
+    }
     const anchorHex = toHex(table.anchorId);
     let cert = null, certIndex = 0;
     try { if (seating) { cert = seating.certOf(table.anchorId, 'settlement', rid); certIndex = seating.certRoundOf(rid, 'settlement') || 0; } } catch { cert = null; }
@@ -7366,15 +7478,19 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
    * kanban #4470 (spec ruling #4470 comment 13636 (ii)): A FORMED KEY BELOW THRESHOLD ATTESTATIONS FOR 30 MIN IS STALLED. A seated member
    * of a paid table that holds its share of the served key asks the key's holders for their GET /claim-key of the round, counts as a page
    * does (claimKeyIsAttested), and after UNATTESTED_MS short on end signs STALLED (unattested) naming the holders that never attested
-   * (earlyReseat.attestStep) - the settlement certificate beside it as for #4455's word. Words of either kind trigger alike.
+   * (earlyReseat.attestStep) - the settlement certificate beside it as for #4455's word. Words of either kind trigger alike. `w`: the table's
+   * writer - the key is asked for by a round not locked to another one (keyWatchRound, kanban #6202).
    */
-  async function unattestedTable(rid, contract) {
+  async function unattestedTable(next, nextContract, w) {
+    const by = keyWatchRound(w, next, nextContract);
+    if (!by) return null;
+    const { rid, contract } = by;
     const table = tableAnchorOf(contract);
     if (!table || !(contract.stakeMsat > 0n) || !earlyReseat || claimKeyFor || !dkg.canDeal) return null;
     const nodes = contract.nodes;
     if (!nodes.some((k) => toHex(k) === toHex(round.pubkey))) return null;
     const held = dkg.signerNodeFor(nodes, { served: true });
-    if (!held.ok) return null;
+    if (!held.ok || (typeof dkg.retired === 'function' && dkg.retired(nodes))) return null;   // #6273: nobody is to attest a retired key; the watch opens the next epoch
     const hs = dkg.holdersOf(nodes);
     if (!hs.ok) return null;
     const picked = roster.committeeFor(rid, 'settlement');
@@ -7391,11 +7507,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return earlyReseat.signWord({ anchorHex, nodes, stall: step.stall, cert, certIndex });
   }
   let earlyReseatPass = null;
-  async function earlyReseatWatchTable(rid, contract) {
+  async function earlyReseatWatchTable(rid, contract, w) {
     const table = tableAnchorOf(contract);
     const anchorHex = toHex(table.anchorId);
     await stallTable(rid, contract);
-    try { await unattestedTable(rid, contract); } catch (e) { console.error(`[reseat] unattested watch: ${e.message}`); }   // kanban #4470
+    try { await unattestedTable(rid, contract, w); } catch (e) { console.error(`[reseat] unattested watch: ${e.message}`); }   // kanban #4470
     let drawn = [];
     try { const picked = roster.committeeFor(rid, 'settlement'); if (picked.ok) drawn = (picked.drawn || picked.committee).map((e) => e.pubkey); } catch { drawn = []; }
     const ctx = { anchorHex, seriesId: contract.seriesId, roundIndex: contract.roundIndex, ownNodes: contract.nodes.map(toHex), drawn, slots: contract.settlementSlots };
@@ -7424,7 +7540,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           if (!row) continue;
           const c = decodeRoundContract(new Uint8Array(row.contract));
           if (!tableAnchorOf(c) || !(c.stakeMsat > 0n)) continue;
-          await earlyReseatWatchTable(fromHex(next), c);
+          await earlyReseatWatchTable(fromHex(next), c, w);
         } catch (e) { console.error(`[reseat] early reseat watch: ${e.message}`); }
       }
     })().finally(() => { earlyReseatPass = null; });
@@ -7442,6 +7558,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   }
   const keyEpochTimer = setInterval(() => { keyEpochWatch().catch(() => {}); }, KEY_EPOCH_WATCH_MS);
   if (keyEpochTimer.unref) keyEpochTimer.unref();
+  keyEpochSlotNext();
 
   /**
    * THE SEATS' FINAL SIGNATURES ON ONE RUN (§13A, WINDOW-10-SPEC): once this seat may sign - its window's close + 5 s
@@ -7855,7 +7972,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // WHICH ROUND IS HEAD-TO-HEAD (kanban #1068, #1071): declared here, filled in below. A close sweep can fire while the server is still being set up
   // (measured 2026-11-03 on a restarted seat: "Cannot access 'headToHeadRound' before initialization" from afterClose, and the seat exited); until then a close
   // waits (kanban #1587, below) - it is no longer closed as before #1071.
-  let headToHeadRound = () => null, headToHeadReady = false, relayedRound = () => null, pullPickLocks = async () => {}, lockTakenStatement = null;   // lockTakenStatement: kanban #2483
+  let headToHeadRound = () => null, headToHeadReady = false, relayedRound = () => null, pullPickLocks = async () => {}, pullRoundLocks = async () => false, lockTakenStatement = null;   // lockTakenStatement: kanban #2483
   // NO CLOSE LOGIC RUNS BEFORE THE SEAT CAN LEARN WHO IS IN A ROUND (kanban #1587): the start's own close sweep runs inside serve(), before
   // `headToHeadReady`, and a seat restarted past a head-to-head round's end signed VOID 0 over the one entry it held while the threshold signed
   // FAILED / DELIVERED - final, one result per entry. A close asked for before then waits for it; and one round's close logic runs once at a time
@@ -7918,7 +8035,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // until the result window ends (kanban #6116)
     return Promise.resolve().then(async () => {
       const h2h = headToHeadReady ? headToHeadRound(roundIdBytes) : null;
-      if (!h2h) return true;
+      // A REPLAYED ROUND'S LOCKS THIS SEAT MISSED, BEFORE IT SIGNS (kanban #7861): without them it signs the entry VOID. At most 12 s, and only
+      // when an entry here lacks one. A seat shut down in that time signs nothing: its pull ended before it had asked for every lock.
+      // A pool's picks were asked for above (pullPickLocks): no second pass here, and the close does not wait for that one
+      if (!h2h) {
+        if (relayedRound(roundIdBytes)) {
+          let t = null;
+          await Promise.race([pullRoundLocks(roundIdBytes).catch((e) => console.error(`[entry] ${e.message}`)), new Promise((go) => { t = setTimeout(go, 12000); })]);
+          clearTimeout(t);
+        }
+        if (shuttingDown) return false;
+        return true;
+      }
       const known = await membersKnown(roundIdBytes, h2h).catch((e) => {
         if (BigInt(round.now()) < BigInt(windowsOf(h2h).finalAfterMs)) throw e;
         console.error(`[entry] ${e.message}`);
@@ -10873,11 +11001,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const doorBeforeClose = (rid, atMs, atUntilMs) => Number.isFinite(atUntilMs) && Number.isFinite(Number(atMs)) && Number(atMs) < atUntilMs - H2H_DOOR_TIME_KEPT_MS;
   // `atMs` (kanban #1805): the time the door (POST /lock, POST /fee-lock) checked the round's lock close, before any await; kept as the lock's
   // verified_ms. A repair from peers and a replayed order pass none: their rows carry the time they are written (or the vouched time, keepLockTimes).
-  const takeStakeLock = async (eid, fields, timing = {}, atMs = undefined, { certified = false } = {}) => {
+  const takeStakeLock = async (eid, fields, timing = {}, atMs = undefined, { certified = false, tooLate = null } = {}) => {
     const stored = round.entry(eid);
     if (!stored) return { ok: false, status: 404, why: 'this node holds no such entry' };
     const atUntilMs = atMs === undefined ? undefined : doorTimeUntilOf(stored);   // kanban #1822
     const se = decodeEntryContract(stored);
+    { const why = stakeAheadRefusal(se.roundId); if (why) return { ok: false, why }; }
     // kanban #4342: a door time before the close holds this seat's lock-set view until the federation answers (bounded: close + H2H_DOOR_TIME_KEPT_MS
     // in LockSetBook#ownView, so an answer that never comes holds it no longer)
     const doorEnd = doorBeforeClose(se.roundId, atMs, atUntilMs) ? lockSets.doorBegin(se.roundId) : () => {};
@@ -10891,7 +11020,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (ef.ok) { const t = Date.now(); reserveKey = await reserveKeyFor(toHex(ef.federationId)); timing.reserveKeyMs = Date.now() - t; } split = roundSplitBps(feesFor(rcx)); }
     try {
       const t = Date.now(); const port = (await portOfEntryBytes(stored)) || stakeLocks; timing.portMs = Date.now() - t;
-      return await verifyStakeLock({ round, port, entryIdBytes: new Uint8Array(eid), fields, claimPk, donationRecipients, reserveKey, split, timing, atMs, atUntilMs, namersAtPeers, namedGate: (c, fid) => namedClaimGate.refusalNow(c, fid), certified });
+      return await verifyStakeLock({ round, port, entryIdBytes: new Uint8Array(eid), fields, claimPk, donationRecipients, reserveKey, split, timing, atMs, atUntilMs, namersAtPeers, namedGate: (c, fid) => namedClaimGate.refusalNow(c, fid), certified, tooLate });
     } catch (e) { return { ok: false, why: `the federation could not be asked: ${e.message}`, ...(e && e.ofFields ? { ofFields: true } : {}) }; } finally { doorEnd(); }
   };
   // PAST THE LOCKLESS CAP, AN ENTRY WAITS FOR ITS STAKE LOCK INSTEAD OF BEING REFUSED (kanban #2174, a44 refute of #1745): the cap counted every
@@ -11031,13 +11160,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       return lockMatchesEntry({ lock: fields, entry: contract, kind: 'stake', claimPk, height: st.blockCount, expiryBlocks: rc.stakeExpiryBlocks }).ok;
     } catch { return false; }
   };
-  const takeFeeLock = async (eid, fields, atMs = undefined, { certified = false } = {}) => {
+  const takeFeeLock = async (eid, fields, atMs = undefined, { certified = false, tooLate = null } = {}) => {
     const stored = round.entry(eid);
     if (!stored) return { ok: false, status: 404, why: 'this node holds no such entry' };
+    { const why = stakeAheadRefusal(decodeEntryContract(stored).roundId); if (why) return { ok: false, why }; }
     const claimPk = claimKeyOf(decodeEntryContract(stored).roundId);
     const atUntilMs = atMs === undefined ? undefined : doorTimeUntilOf(stored);   // kanban #1822
     const doorEnd = doorBeforeClose(decodeEntryContract(stored).roundId, atMs, atUntilMs) ? lockSets.doorBegin(decodeEntryContract(stored).roundId) : () => {};   // kanban #4342
-    try { return await verifyFeeLock({ round, port: (await portOfEntryBytes(stored)) || stakeLocks, entryIdBytes: new Uint8Array(eid), fields, claimPk, atMs, atUntilMs, namersAtPeers, namedGate: (c, fid) => namedClaimGate.refusalNow(c, fid), certified }); }
+    try { return await verifyFeeLock({ round, port: (await portOfEntryBytes(stored)) || stakeLocks, entryIdBytes: new Uint8Array(eid), fields, claimPk, atMs, atUntilMs, namersAtPeers, namedGate: (c, fid) => namedClaimGate.refusalNow(c, fid), certified, tooLate }); }
     catch (e) { return { ok: false, why: `the federation could not be asked: ${e.message}`, ...(e && e.ofFields ? { ofFields: true } : {}) }; } finally { doorEnd(); }
   };
   // WHEN THIS SEAT TOOK A LOCK, SIGNED (kanban #2483, refutes #2225 on the honest path): a seat that verified a head-to-head lock before the
@@ -11324,7 +11454,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   });
   // AN ENTRY THE ROUND ACCEPTED, FROM A PEER AND PAST THIS SEAT'S DOOR (kanban #1071, entry-relay.js, §17): the threshold's signed results named it, so none of the door's
   // refusals apply. Everything about the entry itself is still checked. Answers { ok } or { ok: false, why }: not yet.
-  const peerGet = (url) => fetch(url, { signal: AbortSignal.timeout(4000) });
+  const peerGet = (url, stop = null) => fetch(url, { signal: stop ? AbortSignal.any([stop, AbortSignal.timeout(4000)]) : AbortSignal.timeout(4000) });
   // A BOOK'S SELL OR CANCEL HANDED TO THE ROUND'S OTHER SEATS (ruling #4432 (d), kanban #4261): fire and forget, 3 s each, marked as a hand-on. Each seat
   // takes it at its own door (the player's signature, its own clock: nothing after the close) and hands on only what was fresh there, so it stops after a hop
   const handBookEventOn = (rid, path, body) => {
@@ -11416,25 +11546,46 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     while (refusedLockAsks.size > 4096) refusedLockAsks.delete(refusedLockAsks.keys().next().value);
     return rec.p;
   };
-  const takeEntryParts = async (rid, entryHex, from, { pick = null, reached = null } = {}) => {
+  // `pull` (kanban #7861), from one pullRoundLocks: { payoutOnlyWithLock, addresses }. In a pull the ask of one entry ends as soon as its outcome is decided, so
+  // a seat that is silent or slow costs no time; no seat is left out of the next ask.
+  const takeEntryParts = async (rid, entryHex, from, { pick = null, reached = null, pull = null } = {}) => {
     const eid = fromHex(entryHex), entry = decodeEntryContract(round.entry(eid));
     if (entry.stakeMsat === 0n) return null;
     // `count` (kanban #4116): { asked, answered } - a peer that sent its locks (200) or said it verified none (404) answered
-    const ofPeers = async (path, read, count = null) => (await Promise.all([...new Set(from)].map(async (base) => {   // each seat once: a count is read off these (kanban #1783)
-      if (count) count.asked += 1;
-      try {
-        const r = await peerGet(`${base}${path}`);
-        if (!r.ok) { try { await r.body?.cancel(); } catch { /* gone */ } if (count && r.status === 404) count.answered += 1; return null; }
-        const body = await read(r); if (count && body) count.answered += 1; return body;
-      } catch { return null; }
-    }))).filter(Boolean);
+    // `decided(got, out)`, in a pull only (kanban #7861): asked after each ask that ends, with the answers so far and the number of seats still out.
+    // true: the outcome stands and the asks still out are aborted. A seat not waited for stays in `asked` and is not in `answered`
+    const ofPeers = async (path, read, count = null, decided = null) => {
+      const bases = [...new Set(from)], got = bases.map(() => null), stop = decided ? new AbortController() : null;   // each seat once: a count is read off these (kanban #1783)
+      let out = bases.length, done = null;
+      const early = new Promise((go) => { done = go; });
+      const all = Promise.all(bases.map(async (base, i) => {
+        if (count) count.asked += 1;
+        try {
+          const r = await peerGet(`${base}${path}`, stop?.signal);
+          if (!r.ok) { try { await r.body?.cancel(); } catch { /* gone */ } if (count && r.status === 404 && !stop?.signal.aborted) count.answered += 1; return; }
+          const body = await read(r);
+          if (stop?.signal.aborted) return;
+          if (count && body) count.answered += 1;
+          got[i] = body;
+        } catch { /* no answer */ } finally {
+          out -= 1;
+          if (stop && !stop.signal.aborted && decided(got.filter(Boolean), out)) { stop.abort(); done(); }
+        }
+      }));
+      await Promise.race([all, early]);
+      return got.filter(Boolean);   // in the order of `from`
+    };
     let why = null;
     if (!round.stakeLock(eid) || (round.feeLock && !round.feeLock(eid))) {
-      let answers = await ofPeers(`/order-locks?entry=${entryHex}`, (r) => peerJsonUpTo(r, LOCKS_MAX_BYTES), reached);   // capped (#1870, #1901)
-      // `reached.holders` / `reached.needed` (kanban #4839): how many answering peers named a lock of it, and how many peers' word this pass
-      // would take a lock on (1 unless the lock-close threshold below applies) - POST /refused-lock waits only while the unanswered peers could
-      // still make that count
-      if (reached) { reached.holders = answers.filter((l) => l && (l.stake || l.fee)).length; reached.needed = 1; }
+      // A FEE LOCK ONLY WHERE THE ENTRY OWES ONE (kanban #7861), by the entry door's own rule (roundMintsFees). A rule that cannot be read: owed
+      let owesFee = !!round.feeLock && entry.feeMsat !== 0n;
+      if (owesFee && !round.feeLock(eid)) {
+        try {
+          const rc = decodeRoundContract(new Uint8Array(round.get(rid).contract)), g = pluginForRound(rc, hosted), sp = roundSplitBps(feesFor(rc));
+          owesFee = (await roundMintsFees({ contract: rc, port: (await portOfEntryBytes(round.entry(eid))) || stakeLocks, feeBps: g.ok ? entryFeeBpsForRound(rc, g.plugin.manifest, sp) : undefined, split: sp })).mints;
+        } catch { owesFee = true; }
+      }
+      const lacks = ['stake', ...(owesFee ? ['fee'] : [])].filter((k) => !(k === 'stake' ? round.stakeLock(eid) : round.feeLock(eid)));
       // OR ONE COMMITTEE SEAT'S SIGNED WORD THAT IT TOOK THAT VERY LOCK BEFORE THE CLOSE (kanban #2483, refutes #2225 on the honest path): the
       // peers exclude this seat, so with a threshold above n - 1 (2-of-2) no lock missing here at the close could ever be taken - an honest
       // lock that reached one seat before the close left that seat playing the entry and this one signing VOID, the round never settled.
@@ -11456,11 +11607,6 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // pulled them and paid the late pick 495,000 msat. A lock new to this seat is taken from a peer only while this seat's OWN door would
       // still take it (lockAfterCloseRefusal at its own clock): the peer only carries the fields, this seat checks them and the time itself.
       const signedBefore = (a, k) => !pick && oneWordEnough && closeMs !== null && !!a && !!a[k] && takenBeforeClose(rid, eid, k, a[k], a.taken && a.taken[k], closeMs);
-      const lateKinds = ['stake', 'fee'].filter((k) => lockAfterCloseRefusal(round.entry(eid), eid, k));
-      if (pick && lateKinds.length && answers.length) {
-        console.log(`[entry] ${entryHex.slice(0, 16)}: a pick's ${lateKinds.join(' and ')} lock new to this seat after its own door closed: not taken on a peer's word (kanban #2529)`);
-        answers = [];
-      }
       // PAST THE LOCK CLOSE, NOT FROM ONE SEAT (kanban #1783, #1551 refute 0, #1489): #1551 and #1260 refuse a lock new to a seat at its door once its round's
       // lock close passed (head-to-head: the entry close, when the moves turn public), but this repair took a lock from any single peer's GET /order-locks.
       // One seat that took a late lock (its operator, or a patched build) so handed it to every honest seat: the player locked only when the revealed move
@@ -11476,37 +11622,74 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const hc = headToHeadRound(entry.roundId);
         if (hc && typeof hc.entryCloseMs === 'bigint') closedAt = hc.entryCloseMs - 1n;
       }
-      let vouchedMs = null;
+      // OR ONCE A MOVE OF A HEAD-TO-HEAD ROUND IS HELD HERE (kanban #7861), whatever this seat's clock says: the door's rule (h2hLockRefusal)
+      let h2hHere = false; try { h2hHere = headToHeadReady && headToHeadRound(entry.roundId) !== null; } catch { h2hHere = false; }
+      const pastLockClose = () => closedAt !== null && (BigInt(Math.floor(Number(round.now()))) > closedAt || (h2hHere && round.revealsOf(entry.roundId).length > 0));
+      const inTime = (l, k) => l && l[k] && Number.isSafeInteger(l[`${k}VerifiedMs`]) && BigInt(l[`${k}VerifiedMs`]) <= closedAt;
+      // IN A PULL (kanban #7861) the ask ends once it is decided: every kind lacking and owed is named by the needed seats (in time past the lock
+      // close, with a time before it), or past the close the seats still out can no longer make that. A signed word (#2483) is waited for until it comes
       // OR THE ROUND'S CERTIFIED LOCK SET NAMES THE ENTRY (kanban #7116, #7470; ruling 2026-12-29): the set that decides who plays also decides whose locks
       // the settlement counts - a threshold signed it, and an honest seat names only a stake it saw before the close. A seat short of these locks
       // takes them from any peer, each checked at its own federation as ever (at the lock's own height, #1992). An entry the set does not name, or
       // a round without a set (or with a contested one), keeps the threshold of timely seats below; one whose stake is counted here already needs none.
-      const inSet = !pick && closedAt !== null && BigInt(Math.floor(Number(round.now()))) > closedAt && !round.stakeSeen(eid) && !!certifiedMembers(rid)?.has(entryHex.toLowerCase());
+      // Every peer is waited for then: a pull that stops once the threshold of timely seats is out of reach would drop the answers that count here
+      const inSet = !pick && pastLockClose() && !round.stakeSeen(eid) && !!certifiedMembers(rid)?.has(entryHex.toLowerCase());
+      let decided = null;
+      if (pull && lacks.length && !inSet) {
+        let needed = Infinity;
+        try { needed = roundThreshold(slotsForRole(decodeRoundContract(new Uint8Array(round.get(rid).contract)), 'settlement')); } catch { /* no threshold read: all are waited for */ }
+        if (needed !== Infinity) decided = (got, out) => {
+          const past = pastLockClose();
+          const times = (k) => got.filter((l) => (past ? inTime(l, k) : !!l[k] && Number.isSafeInteger(l[`${k}VerifiedMs`]) && l[`${k}VerifiedMs`] > 0)).map((l) => l[`${k}VerifiedMs`]).sort((x, y) => x - y);
+          const named = (k) => times(k).length;
+          // NOT ON A LATE TIME YET: where the needed-th smallest time so far would mark the stake late (round.js #lateStakeVoid, kept for good), the
+          // seats still out are asked first; the time of all answers then counts
+          if (lacks.every((k) => named(k) >= needed)) {
+            const by = round.stakeDeadlineMs(eid);
+            if (by === null || lacks.every((k) => BigInt(times(k)[needed - 1]) <= by)) return true;
+          }
+          if (!past) return false;
+          if (oneWordEnough && closeMs !== null) return got.some((l) => lacks.every((k) => signedBefore(l, k)));
+          return lacks.some((k) => named(k) + out < needed);
+        };
+      }
+      let answers = await ofPeers(`/order-locks?entry=${entryHex}`, (r) => peerJsonUpTo(r, LOCKS_MAX_BYTES), reached, decided);   // capped (#1870, #1901)
+      // `reached.holders` / `reached.needed` (kanban #4839): how many answering peers named a lock of it, and how many peers' word this pass
+      // would take a lock on (1 unless the lock-close threshold below applies) - POST /refused-lock waits only while the unanswered peers could
+      // still make that count
+      if (reached) { reached.holders = answers.filter((l) => l && (l.stake || l.fee)).length; reached.needed = 1; }
+      const lateKinds = ['stake', 'fee'].filter((k) => lockAfterCloseRefusal(round.entry(eid), eid, k));
+      if (pick && lateKinds.length && answers.length) {
+        console.log(`[entry] ${entryHex.slice(0, 16)}: a pick's ${lateKinds.join(' and ')} lock new to this seat after its own door closed: not taken on a peer's word (kanban #2529)`);
+        answers = [];
+      }
+      let vouchedMs = null;
+      const timeRule = pastLockClose();
       if (inSet) {
         if (reached) reached.needed = 1;
         answers = answers.filter((l) => l.stake || l.fee);
         vouchedMs = Number(closedAt);
-      } else if (closedAt !== null && BigInt(Math.floor(Number(round.now()))) > closedAt) {
+      } else if (timeRule) {
         const needed = roundThreshold(slotsForRole(decodeRoundContract(new Uint8Array(round.get(rid).contract)), 'settlement'));   // 2.0: the settlement role's slots
         if (reached) reached.needed = !pick && oneWordEnough && closeMs !== null ? 1 : needed;   // kanban #4839: #2483's one signed word, else the threshold
         // each kind this seat lacks, held by that peer and verified there by the close (older builds name no time: not counted)
-        const inTime = (l, k) => l && l[k] && Number.isSafeInteger(l[`${k}VerifiedMs`]) && BigInt(l[`${k}VerifiedMs`]) <= closedAt;
-        const lacks = ['stake', ...(round.feeLock ? ['fee'] : [])].filter((k) => !(k === 'stake' ? round.stakeLock(eid) : round.feeLock(eid)));
-        const timely = answers.filter((l) => lacks.every((k) => !l[k] || inTime(l, k)) && lacks.some((k) => inTime(l, k)));
+        // COUNTED PER KIND (kanban #7861): a seat that names one kind in time is no word for the other one
+        const times = lacks.map((k) => answers.filter((l) => inTime(l, k)).map((l) => l[`${k}VerifiedMs`]).sort((x, y) => x - y));
+        const count = times.length ? Math.min(...times.map((t) => t.length)) : 0, enough = count >= needed;
         // or one committee seat's signed word for each kind it serves (kanban #2483): taken at that seat's time
-        const signedOnes = timely.length < needed ? answers.filter((l) => lacks.every((k) => !l[k] || signedBefore(l, k)) && lacks.some((k) => signedBefore(l, k))) : [];
-        if (timely.length < needed && signedOnes.length) {
+        const signedOnes = !enough ? answers.filter((l) => lacks.every((k) => !l[k] || signedBefore(l, k)) && lacks.some((k) => signedBefore(l, k))) : [];
+        if (!enough && signedOnes.length) {
           const l = signedOnes[0];
           vouchedMs = Math.max(...lacks.filter((k) => l[k]).map((k) => l.taken[k].atMs));
           answers = [l];
-        } else if (timely.length < needed) {
-          if (answers.length) console.log(`[entry] ${entryHex.slice(0, 16)}: its locks are new to this seat past the round's lock close, and ${timely.length} of the ${needed} other seats needed took them by then: not taken (kanban #1783)`);
+        } else if (!enough) {
+          if (answers.length) console.log(`[entry] ${entryHex.slice(0, 16)}: its locks are new to this seat past the round's lock close, and ${count} of the ${needed} other seats needed took them by then: not taken (kanban #1783)`);
           answers = [];
         } else {
           // the time at least `needed` of them name: the latest of the earliest `needed`
-          const times = timely.map((l) => Math.max(...lacks.filter((k) => l[k]).map((k) => l[`${k}VerifiedMs`]))).sort((x, y) => x - y);
-          vouchedMs = times[needed - 1];
-          answers = timely;
+          vouchedMs = Math.max(...times.map((t) => t[needed - 1]));
+          // of each answer only what it names in time: a lock it names late is not taken from it
+          answers = answers.map((l) => ({ ...l, stake: inTime(l, 'stake') ? l.stake : null, fee: inTime(l, 'fee') ? l.fee : null })).filter((l) => lacks.some((k) => l[k]));
         }
       }
       // kanban #2255 (a45 refute of #1823): a check that failed HERE - the federation could not be asked, or the check threw - is this seat's
@@ -11522,9 +11705,29 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // lock there, which no peer can fake (the id hashes the expiration too) - and a second read still did not add up. That is this seat's read, not
       // the peer's lock: before this, a 2-of-2 seat dropped the player's real lock for good (VOID here, DELIVERED at the other seat), and the paid
       // round never settled. The federation vouched for these fields, so lockFieldsCouldBeReal is not asked of them.
-      const ownFault = (g, f) => !g.ok && (g.readStraddle === true
+      // and an answer that came after the lock close (kanban #7861): the lock is asked for again, by the rule that applies then
+      const ownFault = (g, f) => !g.ok && (g.readStraddle === true || g.askedLate === true
         || (/^the federation could not be asked/.test(String(g.why || '')) && (!g.ofFields || lockFieldsCouldBeReal(f))));
       let mine = null;
+      const asked = inSet ? { certified: true } : timeRule ? {} : { tooLate: pastLockClose };
+      // `reached.askedLate`: a lock of this pass was asked for before the close and answered after it, so it was not stored (kanban #7861)
+      const late = (g) => { if (g.askedLate === true && reached) reached.askedLate = true; };
+      // THE TIME THE OTHER SEATS NAME GOES INTO THE TAKE ITSELF (kanban #7861): a row written with the time now was marked late
+      // (round.js #lateStakeVoid, protocol 39) before keepLockTimes set the time right, and that mark stays. A pool round only:
+      // past the lock close it is vouchedMs; before it the same threshold of named times for each kind lacking, else now.
+      let atMs;
+      if (!h2hHere && !pick && (entry.limitPrice === undefined || entry.limitPrice === null)) {
+        let named = vouchedMs;
+        if (!timeRule) {
+          let needed = Infinity;
+          try { needed = roundThreshold(slotsForRole(decodeRoundContract(new Uint8Array(round.get(rid).contract)), 'settlement')); } catch { /* no threshold read: now */ }
+          const perKind = lacks
+            .map((k) => answers.filter((l) => l && l[k] && Number.isSafeInteger(l[`${k}VerifiedMs`]) && l[`${k}VerifiedMs`] > 0).map((l) => l[`${k}VerifiedMs`]).sort((x, y) => x - y))
+            .filter((times) => times.length);   // a kind no seat names at all: the entry owes none, or nobody holds it
+          if (perKind.length && perKind.every((times) => times.length >= needed)) named = Math.max(...perKind.map((times) => times[needed - 1]));
+        }
+        if (named !== null && named <= Math.floor(Number(round.now()))) atMs = named;   // never a time later than now
+      }
       for (const locks of answers) {
         why = null;
         // kanban #2529: a pick's lock is held to this seat's own door at its own clock (above), not to the peer's verifiedMs
@@ -11535,14 +11738,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         try { if (locks.stake) stakeF = lockFieldsFromJson(locks.stake); if (locks.fee) feeF = lockFieldsFromJson(locks.fee); }
         catch (e) { why = `its lock fields: ${e.message}`; continue; }   // junk fields: that peer's fault
         try {
-          if (stakeF && !round.stakeLock(eid)) { const g = await takeStakeLock(eid, stakeF, {}, undefined, { certified: inSet }); if (!g.ok) { why = `its stake lock: ${g.why}`; if (ownFault(g, stakeF)) mine = why; } }
-          if (feeF && round.feeLock && !round.feeLock(eid)) { const g = await takeFeeLock(eid, feeF, undefined, { certified: inSet }); if (!g.ok) { why = `its fee lock: ${g.why}`; if (ownFault(g, feeF)) mine = why; } }
+          if (stakeF && !round.stakeLock(eid)) { const g = await takeStakeLock(eid, stakeF, {}, atMs, asked); late(g); if (!g.ok) { why = `its stake lock: ${g.why}`; if (ownFault(g, stakeF)) mine = why; } }
+          if (feeF && owesFee && !round.feeLock(eid)) { const g = await takeFeeLock(eid, feeF, atMs, asked); late(g); if (!g.ok) { why = `its fee lock: ${g.why}`; if (ownFault(g, feeF)) mine = why; } }
         } catch (e) { why = e.message; mine = why; }
         if (inSet && round.stakeSeen(eid)) { why = null; break; }   // counted: what a peer adds (a fee lock the entry does not owe) changes nothing
         // DONE ONLY ONCE THIS SEAT HOLDS ITS LOCKS (kanban #2667, #1489 r2-gossip-1): one peer answering {} (200, no stake, no fee) left `why` null and
         // ended the loop, so the honest peers' locks were never read and the entry passed this seat's door unlocked (VOID 0 here, DELIVERED at the
         // threshold, no settlement plan). An answer that leaves a lock missing moves on to the next peer
-        if (!why && round.stakeLock(eid) && (!round.feeLock || round.feeLock(eid) || !answers.some((a) => a && a.fee))) break;
+        if (!why && round.stakeLock(eid) && (!owesFee || round.feeLock(eid) || !answers.some((a) => a && a.fee))) break;
       }
       if (!why && vouchedMs !== null && round.keepLockTimes) round.keepLockTimes(eid, vouchedMs);   // kanban #1783: seated as the seats that took it in time seat it
       // A LOCK NO THRESHOLD OF SEATS CLAIMS IS NO REASON TO WAIT (kanban #1823, audit #1489 r6-h2h-3): the last failing answer was the wait, so for an entry
@@ -11568,17 +11771,30 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         else if (answers.length < needed) why = null;
       }
     }
-    if (!round.payoutAddress(eid)) {
-      for (const named of await ofPeers(`/payout-address?entry=${entryHex}`, (r) => peerJsonUpTo(r, PEER_PART_BYTES))) {   // capped (#1870, #1901)
+    // in a pull of a round's missed locks an address is asked only for an entry whose stake lock is held here (kanban #7861)
+    if (!round.payoutAddress(eid) && (!pull?.payoutOnlyWithLock || round.stakeLock(eid))) {
+      // a peer's copy that passes this seat's own checks, or null
+      const passing = (named) => {
         try {
           const signed = new TextEncoder().encode(String(named.signed)), sig = fromHex(String(named.signature));
-          if (signed.length + sig.length > PAYOUT_ADDRESS_BODY_MOST || !verifyEd25519Compat(sig, signed, entry.sessionPubkey)) continue;
+          if (signed.length + sig.length > PAYOUT_ADDRESS_BODY_MOST || !verifyEd25519Compat(sig, signed, entry.sessionPubkey)) return null;
           const address = addressSigned(signed);   // a peer's copy too: padding was kept up to the read cap (kanban #7213)
-          if (address === null || payoutAddressRefusal(address, { localHosts: lnurlLocalHosts })) continue; // a peer's copy is held to the same door (kanban #2236)
-          round.putPayoutAddress({ entryId: eid, roundId: entry.roundId, address, signature: Buffer.concat([Buffer.from(signed), Buffer.from(sig)]) });
-          break;
-        } catch { /* the next peer's copy may stand */ }
-      }
+          if (address === null || payoutAddressRefusal(address, { localHosts: lnurlLocalHosts })) return null; // a peer's copy is held to the same door (kanban #2236)
+          return { address, signature: Buffer.concat([Buffer.from(signed), Buffer.from(sig)]) };
+        } catch { return null; }
+      };
+      const decided = pull ? (got) => got.some((named) => passing(named)) : null;   // in a pull the first copy that passes ends the ask (kanban #7861)
+      const pullAddress = async () => {
+        for (const named of await ofPeers(`/payout-address?entry=${entryHex}`, (r) => peerJsonUpTo(r, PEER_PART_BYTES), null, decided)) {   // capped (#1870, #1901)
+          const copy = passing(named);
+          if (!copy) continue;
+          try { round.putPayoutAddress({ entryId: eid, roundId: entry.roundId, ...copy }); break; } catch { /* the next peer's copy may stand */ }
+        }
+      };
+      // IN A PULL THE NEXT ENTRY'S LOCKS DO NOT WAIT FOR THIS ADDRESS (kanban #7861): where no seat has one, only every seat's answer ends the ask.
+      // pullRoundLocks takes them in turn (pull.address) and waits for all of them at its end
+      if (pull) pull.address(() => pullAddress().catch((err) => console.error(`[entry] ${entryHex.slice(0, 16)}: ${err.message}`)));
+      else await pullAddress();
     }
     return why;
   };
@@ -11598,13 +11814,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // entry that is no plain pick is passed over; a relayed round is left to membersKnown as a whole, before the loop.
   // NOT ONLY AT THE CLOSE (kanban #2198, #2293, a44-refute-82-2): a peer down across the close (a restart) failed all four passes and nothing
   // pulled again. `passes: 1` is one pass with no wait, run again each time the settlement finds another seat's bytes (settlement.js bookResync).
-  pullPickLocks = async (rid, { passes = 4 } = {}) => {
+  pullPickLocks = async (rid, { passes = 4, look = null } = {}) => {
     const peers = verifier.peersOf(rid).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
     if (!peers.length || relayedRound(rid)) return false;   // a relayed round's members have their own way (membersKnown)
     let taken = false;
-    try { return taken = await pullPickLocksOnce(rid, passes, peers); } finally { notePickPull(rid, taken); }
+    try { return taken = await pullPickLocksOnce(rid, passes, peers, look); } finally { notePickPull(rid, taken); }
   };
-  const pullPickLocksOnce = async (rid, passes, peers) => {
+  const pullPickLocksOnce = async (rid, passes, peers, look) => {
     let taken = false;
     for (let pass = 0; pass < passes && !shuttingDown; pass++) {
       if (pass) await new Promise((go) => { const t = setTimeout(go, 2000 * pass); if (t.unref) t.unref(); });
@@ -11615,7 +11831,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!plainPickRound(stored)) continue;   // an order (the book replays it) or a free entry: not this pull's, and no reason to stop it
         const ac = attestedRoundOf(rid);
         if (!ac || typeof ac.entryCloseMs !== 'bigint') continue;
-        const why = await takeEntryParts(rid, toHex(e), peers, { pick: { closeMs: ac.entryCloseMs } });   // kanban #2300
+        const why = await takeEntryParts(rid, toHex(e), peers, { pick: { closeMs: ac.entryCloseMs }, reached: look });   // kanban #2300
         if (round.stakeSeen(e)) taken = true;
         if (why || !round.stakeSeen(e)) short++;
       }
@@ -11623,6 +11839,100 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
     return taken;
   };
+  // THE LOCKS A SEAT MISSED WHILE IT WAS AWAY (kanban #7861): the hand-on at the lock door ends after some seconds, a restart takes minutes. One pass over
+  // the entries held here whose stake is not seen, four at a time, at most 256 drawn at random; takeEntryParts checks each lock with the federation and keeps the
+  // door's time rules (past the lock close only what a threshold of the other seats took in time, at their time). Answers whether one was taken.
+  // `look` = { asked, answered }, if given, counts the peers asked for a lacking entry's locks and those that answered (200, or 404: none).
+  const PULL_ADDRESSES_AT_ONCE = 32;
+  pullRoundLocks = async (rid, look = null) => {
+    const c = relayedRound(rid);
+    if (!c) return pullPickLocks(rid, { passes: 1, look });
+    if (c.stakeMsat === 0n) return false;
+    const all = round.entriesOf(rid).map(({ entryId: e }) => e).filter((e) => !round.entryVoid(e) && !round.stakeSeen(e));
+    // in random order: by id the same 256 would be first in every pull
+    for (let i = 0; i < Math.min(256, all.length); i++) { const j = i + Math.floor(Math.random() * (all.length - i)); [all[i], all[j]] = [all[j], all[i]]; }
+    const lacking = all.slice(0, 256);
+    if (!lacking.length) return false;
+    const peers = verifier.peersOf(rid).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
+    if (!peers.length) return false;
+    let taken = 0;
+    // the addresses of at most PULL_ADDRESSES_AT_ONCE entries are asked at once; the others wait their turn
+    const waiting = [], addresses = [];
+    let asking = 0;
+    const askNext = () => {
+      while (asking < PULL_ADDRESSES_AT_ONCE && waiting.length) {
+        const { ask, done } = waiting.shift();
+        asking++;
+        Promise.resolve(shuttingDown ? null : ask()).finally(() => { asking--; done(); askNext(); });
+      }
+    };
+    const pull = { payoutOnlyWithLock: true, address: (ask) => { addresses.push(new Promise((done) => { waiting.push({ ask, done }); askNext(); })); } };
+    const next = async () => {
+      for (let e = lacking.shift(); e && !shuttingDown; e = lacking.shift()) {
+        try { await takeEntryParts(rid, toHex(e), peers, { reached: look, pull }); } catch (err) { console.error(`[entry] ${toHex(e).slice(0, 16)}: ${err.message}`); }
+        if (!shuttingDown && round.stakeSeen(e)) taken++;
+      }
+    };
+    await Promise.all([next(), next(), next(), next()]);
+    await Promise.all(addresses);
+    if (taken) console.log(`[entry] ${toHex(rid).slice(0, 16)}: ${taken} entries' missed locks taken from the round's other seats (kanban #7861)`);
+    return taken > 0;
+  };
+  // EVERY ROUND WHOSE ENTRIES ARE STILL OPEN: once this process knows the round's other seats (its committee drawn), and once in the last minute before the
+  // entry close. Afterwards fewer than a threshold may hold a lock, and then no seat can take it any more. A round's close is read once.
+  // A LOOK NOBODY ANSWERED IS NOT DONE (kanban #7861; seats that restart together): entries lacked and no peer answered. It is made again after
+  // a minute, at most four more times a round; in the last minute at each look until a peer answers.
+  const locksPulled = new Map();   // round hex -> { closeMs, first, last, again, notBefore }
+  // ONE CHECK FOR ONE LOCK (kanban #7862): while a door checks a lock, a post of the same entry, kind and fields waits for it and gets its answer
+  // [status, words]. An entry of the table lasts as long as its check, also one that throws, so the next post starts anew.
+  const lockChecks = new Map();
+  const oneLockCheck = (kind, eid, fields, check) => {
+    const k = `${kind} ${toHex(eid)} ${JSON.stringify(lockFieldsToJson(fields))}`;
+    let answer = lockChecks.get(k);
+    if (!answer) { answer = (async () => check())().finally(() => lockChecks.delete(k)); lockChecks.set(k, answer); }
+    return answer;
+  };
+  // AT MOST FOUR ROUNDS AT ONCE, EACH ROUND ONCE (kanban #7861): a slow pull holds up neither another round's look nor the next look
+  const roundsPulling = new Map();   // round hex -> its pull in flight
+  const lockLookDue = (r) => {
+    const now = Number(round.now()), left = r.closeMs - now;
+    return !(left <= 0 || (r.first && (r.last || left > 60000)) || (left > 60000 && now < r.notBefore));
+  };
+  const pullLocksOf = async (rid, r) => {
+    const left = r.closeMs - Number(round.now());
+    r.first = true; if (left <= 60000) r.last = true;
+    const look = { asked: 0, answered: 0 };
+    await pullRoundLocks(rid, look).catch((e) => console.error(`[entry] ${e.message}`));
+    if (!look.asked || look.answered) return;
+    if (left <= 60000) r.last = false;
+    else if (r.again < 4) { r.again++; r.first = false; r.notBefore = Number(round.now()) + 60000; }
+  };
+  const pullOpenLocks = async () => {
+    let n = 0;
+    for (const rid of round.openRoundIds()) {
+      if (shuttingDown) return;
+      const k = toHex(rid);
+      let r = locksPulled.get(k);
+      if (!r) {
+        if (++n % 25 === 0) { await new Promise((go) => setImmediate(go)); if (shuttingDown) return; }
+        r = { closeMs: Number(lockRoundCloseMs(rid) ?? 0), first: false, last: false, again: 0, notBefore: 0 };
+        locksPulled.set(k, r);
+      }
+      if (roundsPulling.has(k) || !lockLookDue(r)) continue;
+      let peers = []; try { peers = verifier.peersOf(rid) || []; } catch { /* not drawn yet: the next look */ }
+      if (!peers.length) continue;
+      while (roundsPulling.size >= 4) await Promise.race(roundsPulling.values());
+      if (shuttingDown) return;
+      if (roundsPulling.has(k) || !lockLookDue(r)) continue;   // another look took it while this one waited
+      roundsPulling.set(k, pullLocksOf(rid, r).catch((e) => console.error(`[entry] ${e.message}`)).finally(() => roundsPulling.delete(k)));
+    }
+    await Promise.all(roundsPulling.values());
+    const open = new Set(round.openRoundIds().map((rid) => toHex(rid)));   // read again: this look waited
+    for (const k of locksPulled.keys()) if (!open.has(k)) locksPulled.delete(k);   // a round no longer open is read no more
+    return locksPulled.size;
+  };
+  // each live seat looks at its own moment, so seven that restart together do not ask together
+  if (closeAtEnd) { const look = () => { if (shuttingDown) return; pullOpenLocks().catch((e) => console.error(`[entry] ${e.message}`)); setTimeout(look, 12000 + Math.random() * 6000).unref(); }; setTimeout(look, 5000 + Math.random() * 15000).unref(); }
   // A SEAT SIGNS FOR A HEAD-TO-HEAD ROUND ONLY ONCE IT KNOWS WHO IS IN IT (kanban #1071): false when the wait ran out at the result window, and this seat stays silent
   const asksPeers = seatView((...a) => fetch(...a));   // the capped door (kanban #2637); seatView reads with jsonUpTo too
   // the entries the round's one certified lock set names (kanban #4130): null for a round below 28, without a certificate, or contested
@@ -11690,6 +12000,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }));
     return said.some(Boolean);
   };
+  // one check of a lock no entry here has staked, for POST /handout and POST /refused-lock and both lock forms (kanban #6252)
+  const lockFormOf = (rid, contract, fields) => roundLockForm({ contract, roundId: rid, fields, claimKey: () => claimKeyOf(rid), keyChanged: () => roundKeyChangedWhy(rid, fields.claimPk) });
   // A STAKE LOCK ALREADY MADE FOR THIS HANDOUT (kanban #1596, after #1485): what a lock-first client (tools/rps-opponent.mjs before #1596, the
   // lock-round fixture) shows with its handout, as STAKE_LOCK_HEADER = JSON { outpoint: "txid:index", fields, federation? }. Checked as POST
   // /refused-lock checks a lock: its image is this handout's A0, its refund key the handout player's, its claim key the round's, and the
@@ -11712,35 +12024,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (image.kind !== 'point' || !(image.bytes instanceof Uint8Array) || !handout.commitments[0] || toHex(image.bytes) !== toHex(handout.commitments[0]))
       return 'that lock\'s image is not this handout\'s A0';
     if (toHex(refundKeyOf(handout.playerPubkey)) !== toHex(fields.refundPk)) return 'that lock\'s refund key is not the handout player\'s';
-    // AN ARENA LOCK (kanban #5181): a round at or past its network's NAMED_CLAIM_HEIGHT locks to the round's settlement seats' keys and threshold
-    // (arena-lock.js, fields.claimKeys), never to one claim_pk - this check read fields.claimPk alone and threw on it (toHex(undefined)): every seat
-    // answered the page's re-posted handout 400 "Cannot read properties of undefined", and the order stayed at "Placing your order" for good
-    if (fields.arena) {
-      let rc = null; try { const row = round.get(handout.roundId); rc = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { rc = null; }
-      if (!rc || !namedClaims(rc)) return 'that lock is an Arena lock, and this round locks to the stock contract to one claim key';
-      const { seatKeys, threshold } = namedClaimKeys(rc);
-      if (!(fields.roundId instanceof Uint8Array) || toHex(fields.roundId) !== toHex(handout.roundId)) return 'that lock names another round than this handout\'s';
-      if (fields.claimKeys.length !== seatKeys.length || fields.claimKeys.some((k, i) => toHex(k) !== toHex(seatKeys[i]))) return 'that lock\'s claim keys are not this round\'s settlement seats in seat order';
-      if (fields.threshold !== threshold) return `that lock's threshold ${fields.threshold} is not the round's ${threshold}`;
-      try {
-        const port = (fed ? await portOfFederation(fed) : await portOfRid(handout.roundId)) || stakeLocks;
-        if (!port.arenaStatus) return 'this seat\'s federation tool reads no Arena lock';
-        const st = await port.arenaStatus(outpoint);
-        if (!st || !st.stored) return 'the federation holds no lock at that outpoint (not accepted yet, spent, or never made)';
-        if (toHex(arenaLockContractId(fields)) !== String(st.stored.contractId)) return 'the lock at that outpoint is not the contract shown';
-      } catch (e) { return `the federation could not be asked: ${e.message}`; }
-      return null;
-    }
-    if (!(fields.claimPk instanceof Uint8Array)) return 'that lock names no claim key';
-    const claimPk = claimKeyOf(handout.roundId);
-    if (!(claimPk instanceof Uint8Array) || toHex(claimPk) !== toHex(fields.claimPk)) return roundKeyChangedWhy(handout.roundId, fields.claimPk) || 'that lock names another claim key than this round\'s';
+    let rc = null; try { const row = round.get(handout.roundId); rc = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { rc = null; }
+    const form = lockFormOf(handout.roundId, rc, fields);
+    if (!form.ok) return form.why;
     try {
-      const port = (fed ? await portOfFederation(fed) : await portOfRid(handout.roundId)) || stakeLocks;
-      const [st, id] = await Promise.all([port.status(outpoint), port.contractId(fields)]);
-      if (!st || !st.stored) return 'the federation holds no lock at that outpoint (not accepted yet, spent, or never made)';
-      if (String(id) !== String(st.stored.contractId)) return 'the lock at that outpoint is not the contract shown';
+      const held = await form.heldAt((fed ? await portOfFederation(fed) : await portOfRid(handout.roundId)) || stakeLocks, outpoint);
+      // a stock lock whose id is the federation's passes here whatever the height sum says: it is off by one when a block lands between two reads (#2377)
+      return held.ok || held.no === 'count' ? null : { none: 'the federation holds no lock at that outpoint (not accepted yet, spent, or never made)',
+        other: 'the lock at that outpoint is not the contract shown' }[held.no] || held.why;
     } catch (e) { return `the federation could not be asked: ${e.message}`; }
-    return null;
   };
   // `lockMade`: the STAKE_LOCK_HEADER a client sent with the handout, or null.
   const takeHandout = async (bytes, { accepted = false, lockMade = null } = {}) => {
@@ -19807,16 +20099,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // AND EVERY LOCK'S STEPS, NOT ONLY A SLOW ONE'S (kanban #618, step-log.js): the federation's own steps (verifyStakeLock's timing) with them
         const steps = stepLog('lock', toHex(eid), { keep: txRecord.keep }).on(res); steps.at('entry');
         const lockTimed = (said) => { steps.took(timing).at(said.slice(0, 40)); };
-        const got = await takeStakeLock(eid, fields, timing, doorMs);
-        lockTimed(got.ok ? 'verified' : got.why.slice(0, 60));
-        if (!got.ok) return text(res, 409, got.why);
-        if (got.doorTimeDropped) return text(res, 409, DOOR_TIME_DROPPED('stake'));   // kanban #1847
-        handLocksOn(stored, eid);   // every round's (kanban #1216), a head-to-head lock before its close (kanban #1598), a pool's plain pick's too (kanban #1790)
-        // AN ORDER (comment 1127): tradable here once both its locks are verified - and only before its market's entry close
-        const lateOrder = orderLockAfterClose(stored);
-        if (decodeEntryContract(stored).limitPrice !== undefined && !lateOrder) orderBook.noteTradable(decodeEntryContract(stored).roundId);
-        return text(res, 201, `stake lock verified: contract ${got.contractId} holds ${got.paidMsat} msat`
-          + (got.waitsForFeeLock ? ' - counted once its fee lock is verified (this round mints fee locks)' : '') + (lateOrder ? ` - ${lateOrder}` : ''));
+        return text(res, ...await oneLockCheck('stake', eid, fields, async () => {   // the first post's door time stands (kanban #7862)
+          const got = await takeStakeLock(eid, fields, timing, doorMs);
+          lockTimed(got.ok ? 'verified' : got.why.slice(0, 60));
+          if (!got.ok) return [409, got.why];
+          if (got.doorTimeDropped) return [409, DOOR_TIME_DROPPED('stake')];   // kanban #1847
+          handLocksOn(stored, eid);   // every round's (kanban #1216), a head-to-head lock before its close (kanban #1598), a pool's plain pick's too (kanban #1790)
+          // AN ORDER (comment 1127): tradable here once both its locks are verified - and only before its market's entry close
+          const lateOrder = orderLockAfterClose(stored);
+          if (decodeEntryContract(stored).limitPrice !== undefined && !lateOrder) orderBook.noteTradable(decodeEntryContract(stored).roundId);
+          return [201, `stake lock verified: contract ${got.contractId} holds ${got.paidMsat} msat`
+            + (got.waitsForFeeLock ? ' - counted once its fee lock is verified (this round mints fee locks)' : '') + (lateOrder ? ` - ${lateOrder}` : '')];
+        }));
       }
 
       // AND THE PLAYER'S FEE LOCK (Pick A, F5): the entry's 2% locked to H(F),
@@ -19839,14 +20133,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         { const held = round.feeLock(eid);   // kanban #4313: the same fee lock handed again is answered from the stored row, as POST /lock's
           if (held && JSON.stringify(held.fields) === JSON.stringify(lockFieldsToJson(fields)))
             return text(res, 201, `fee lock verified: contract ${held.contractId} holds ${fields.amountMsat} msat - already verified here`); }
-        const got = await takeFeeLock(eid, fields, doorMs);
-        steps.at(got.ok ? 'verified' : 'refused');
-        if (!got.ok) return text(res, 409, got.why);
-        if (got.doorTimeDropped) return text(res, 409, DOOR_TIME_DROPPED('fee'));   // kanban #1847
-        handLocksOn(stored, eid);   // a fee lock that came after its stake lock's pass (kanban #1790)
-        const lateOrder = orderLockAfterClose(stored);
-        if (decodeEntryContract(stored).limitPrice !== undefined && !lateOrder) orderBook.noteTradable(decodeEntryContract(stored).roundId);
-        return text(res, 201, `fee lock verified: contract ${got.contractId} holds ${got.feeMsat} msat` + (lateOrder ? ` - ${lateOrder}` : ''));
+        return text(res, ...await oneLockCheck('fee', eid, fields, async () => {   // kanban #7862
+          const got = await takeFeeLock(eid, fields, doorMs);
+          steps.at(got.ok ? 'verified' : 'refused');
+          if (!got.ok) return [409, got.why];
+          if (got.doorTimeDropped) return [409, DOOR_TIME_DROPPED('fee')];   // kanban #1847
+          handLocksOn(stored, eid);   // a fee lock that came after its stake lock's pass (kanban #1790)
+          const lateOrder = orderLockAfterClose(stored);
+          if (decodeEntryContract(stored).limitPrice !== undefined && !lateOrder) orderBook.noteTradable(decodeEntryContract(stored).roundId);
+          return [201, `fee lock verified: contract ${got.contractId} holds ${got.feeMsat} msat` + (lateOrder ? ` - ${lateOrder}` : '')];
+        }));
       }
 
       // WHERE A PLAYER'S STAKE LOCK IS, BY ITS REFUND KEY (W5a). A player who
@@ -19882,21 +20178,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             lockFed = new Uint8Array(Buffer.from(body.federation, 'hex'));
           }
         } catch (e) { refusedBody(e); return text(res, 400, `that is not a lock: ${e.message}`); }
-        // A STRANGER'S UNCLAIMED COPY IN ANOTHER ROUND DOES NOT HOLD IT BACK (kanban #4136, round.js stakeLockHolding)
-        const stakedBy = round.stakeLockHolding(outpoint, rid, fields);
-        if (stakedBy || (round.feeLockAt && round.feeLockAt(outpoint)))
-          return text(res, 409, 'that lock stakes an entry at this signer node: it is settled with its round, never returned as refused');
         // A LOCK A PEER TOOK IN TIME FOR AN ENTRY HELD HERE IS PULLED, NEVER KEPT AS REFUSED (kanban #4079, state audit 2026-11-12, sm1-entry-1): a
         // head-to-head lock that reached seat 0 before the entry close and missed this seat is pulled at this seat's close (membersKnown ->
         // takeEntryParts: a threshold of peers, or #2483's signed word in a 2-of-2). But past the close + unenteredGraceMs this door kept that very
         // lock as refused first (the entry holds no lock here, its stake is not seen) - posted by any stranger, or by the player's own page while seat
-        // 0 was out of its reach - and returnedHere (#1639) then refused the close's repair: seat 0 played the entry, this seat signed it VOID, and
+        // 0 was out of its reach - and the lock doors (#1639) then refused the close's repair: seat 0 played the entry, this seat signed it VOID, and
         // the 2-of-2 never settled. So for an entry of this round held here that names the lock as its stake or fee lock and fits it (the player's
         // refund key; for a stake, the entry's stake point as the image) and lacks that lock, the peers are asked first with the close's own repair
         // (takeEntryParts, all its time and threshold rules); a lock it takes is settled with the round, refused here.
         // EVERY ROUND'S, NOT ONLY A HEAD-TO-HEAD ONE'S (kanban #4115, state audit 2026-12-04, sm1-entry-1204-1): #4079 asked the peers on
         // headToHeadRound only, so a pool's plain pick whose locks reached seats 0 and 1 before the close (the hand-on cut by a restart) was kept
-        // as refused at seat 2 past the close + grace, and returnedHere (#1639) refused seat 2's close pull (pullPickLocks): seats 0/1 counted the
+        // as refused at seat 2 past the close + grace, and the lock doors (#1639) refused seat 2's close pull (pullPickLocks): seats 0/1 counted the
         // pick, seat 2 did not, and no threshold signed one settlement. Now any plain pick held here unseen goes through the close's own repair
         // first: a pool's with pullPickLocks' { pick: { closeMs } } (the threshold and #2199 rules intact), a relayed round's as membersKnown does.
         if (headToHeadReady) {
@@ -19923,6 +20215,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             });
             if (round.stakeLockAt(outpoint) || (round.feeLockAt && round.feeLockAt(outpoint)))
               return text(res, 409, `that lock is the ${kind} lock of an entry this signer node holds, and a seat of the round took it in time: it is settled with the round, never returned as refused (kanban #4079)`);
+            // NOR ON A LOOK THE ENTRY CLOSE CUT (kanban #7861): the lock was asked for before the close and answered after it, so nothing was stored
+            // and nothing was learned. The next ask, begun after the close, goes by the threshold's rule.
+            if (reached.askedLate)
+              return text(res, 503, `that lock is the ${kind} lock of an entry this signer node holds, and it was answered only after the entry close, so whether it was taken in time is not yet read: try again (kanban #7861)`);
             // KEPT ONLY ON EVERY PEER'S ANSWER (kanban #4116, state audit 2026-12-04, sm1-entry-1204-2): the ask above reaching no peer (seat 0 out of
             // this seat's reach for a moment, a timeout, a throw) took nothing, and the door fell through and kept the lock as refused - returnedHere
             // (#1639) then refused the close's repair once seat 0 was back, and the 2-of-2 never settled: #4079's split again. A lock is kept here only
@@ -19937,55 +20233,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               return text(res, 503, `that lock is the ${kind} lock of an entry this signer node holds, and ${reached.asked - reached.answered} of the round's ${reached.asked} other seats could not be asked whether they took it in time: try again (kanban #4116)`);
           }
         }
-        // A HELD ENTRY'S OWN LOCK IS NOT RETURNED WHILE THE LOCK DOORS STILL TAKE IT (kanban #2547, state audit 2026-11-12): during a drain
-        // POST /lock and POST /fee-lock take the lock of an entry held here (offerRefusalOfRound with held: true, #1848), but this door read
-        // the drain as a refusal. With the page's hand-over in flight (it reached one seat, not yet this one) anyone handed that very lock
-        // here first - every field is public - and it was kept as refused: returnedHere (#1639) then refused it at /lock and at every
-        // repair, one seat staked the entry and this one never could, and the round's settlement and the lock's forfeit both stalled.
-        // So while the round is refused only for new entries (the drain), a lock an entry held here names as its stake or fee lock, and that
-        // the lock doors would still take for it (no lock close refusal), is settled with the round; once the lock doors close it is kept.
-        if (offerRefusalOfRound(rid) && !offerRefusalOfRound(rid, { held: true })) {
-          for (const kind of ['stake', 'fee']) {
-            const eid = round.firstEntryNamingLock(rid, kind, outpoint);
-            const stored = eid && round.entry(eid);
-            if (stored && !lockAfterCloseRefusal(stored, eid, kind) && !orderLockAfterClose(stored))
-              return text(res, 409, `that lock is the ${kind} lock of an entry this signer node holds, and its lock doors still take it: it is settled with the round, never returned as refused (kanban #1848, #2547)`);
-          }
-        }
-        // NOR THE LOCK OF AN ENTRY OF ANOTHER ROUND WHOSE LOCK DOORS STILL TAKE IT (kanban #3750, audit entry a8-3-1, gap in #2547/#1639): the
-        // claim key is the committee's DKG key (claimKeyOf), shared by every round of the same seats, and a non-h2h round takes a handout after
-        // its close - so a stranger forged a handout of an older closed round R2 with a live R1 player's public A0 and key, and handed that
-        // player's in-flight R1 stake lock to this seat's R2 return door first. It was kept as R2's refused lock, returnedHere (#1639) refused it
-        // at POST /lock for R1 for good, one seat staked the R1 entry and this one never could. The guard above reads only the asked round's
-        // entries. So an entry this seat holds in any other round that names this outpoint as its stake or fee lock, that the lock fits (the
-        // entry player's refund key; for a stake, the entry's stake point as its image), and whose round's lock doors still take it, keeps the
-        // lock for that round: refused here. Once those doors close it is no stake there and comes back here (or by its own round's door).
-        {
-          const ridHex = toHex(rid);
-          const img = fields.paymentImage || {};
-          for (const kind of ['stake', 'fee']) {
-            // AN UNCLAIMED STAKE COPY IN THE OTHER ROUND HOLDS NOTHING BACK (kanban #4136, round.js stakeLockHolding): a stranger's lockless copy of
-            // this round's player's A0 and key in a live round fits too; only an entry carrying its lock claim (#1897, the page always sends it) is the player's
-            const fits = (bytes, eid) => {
-              let e; try { e = decodeEntryContract(bytes); } catch { return false; }
-              if (toHex(e.roundId) === ridHex) return false;
-              if (kind === 'stake' && eid && !round.lockClaim(new Uint8Array(eid))) return false;
-              if (toHex(refundKeyOf(e.playerPubkey)) !== toHex(fields.refundPk)) return false;
-              if (kind === 'stake' && !(img.kind === 'point' && img.bytes instanceof Uint8Array && e.stakePoint && toHex(e.stakePoint) === toHex(img.bytes))) return false;
-              return true;
-            };
-            const f = typeof round.firstNamingOfLock === 'function' ? round.firstNamingOfLock(null, kind, outpoint, null, fits) : null;
-            if (!f) continue;
-            let e; try { e = decodeEntryContract(f.bytes); } catch { continue; }
-            const stored = round.entry(f.entryId);
-            if (!stored || offerRefusalOfRound(e.roundId, { held: true })) continue;
-            if (lockAfterCloseRefusal(stored, f.entryId, kind) || orderLockAfterClose(stored)) continue;
-            return text(res, 409, `that lock is the ${kind} lock of an entry this signer node holds in another round (${toHex(e.roundId).slice(0, 16)}), and that round's lock doors still take it: it is settled with that round, never returned as refused for this one (kanban #2547, #3750)`);
-          }
-        }
-        const claimPk = claimKeyOf(rid);
-        if (!(claimPk instanceof Uint8Array) || toHex(claimPk) !== toHex(fields.claimPk))
-          return text(res, 409, roundKeyChangedWhy(rid, fields.claimPk) || 'that lock names another claim key than this round\'s');
+        const form = lockFormOf(rid, rc, fields);
+        if (!form.ok) return text(res, 409, form.why);
         const image = fields.paymentImage || {};
         const hex = image.bytes instanceof Uint8Array ? toHex(image.bytes) : '';
         // THE STAKE: its image is A0 of the handout. ITS NODE-FEE LOCK (image H(F), the same transaction, the same refund key -
@@ -20051,30 +20300,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (round.entriesOf(rid).some(({ entryId, entry }) => players.has(toHex(entry.playerPubkey)) && enteredWith(entryId)))
           return text(res, 409, 'that player entered the round at this signer node: the stake is settled with the round');
         const lport = (lockFed ? await portOfFederation(lockFed) : await portOfRid(rid)) || stakeLocks;
-        const [st, id] = await Promise.all([lport.status(outpoint), lport.contractId(fields)]);
-        if (!st || !st.stored) return text(res, 409, 'the federation holds no lock at that outpoint: spent, or never made');
-        if (String(id) !== String(st.stored.contractId)) return text(res, 409, 'the lock at that outpoint is not the contract handed over: its id is another');
-        if (fields.expiration !== st.blockCount + st.stored.blocksLeft) return text(res, 409, 'that contract\'s expiration is not the one the federation holds');
-        // read again after the federation's awaits (kanban #4079): a lock door or the close's repair may have staked it meanwhile
-        if (round.stakeLockHolding(outpoint, rid, fields) || (round.feeLockAt && round.feeLockAt(outpoint)))   // kanban #4136: an unclaimed copy holds nothing
-          return text(res, 409, 'that lock stakes an entry at this signer node: it is settled with its round, never returned as refused (kanban #4079)');
-        // NOR A LOCK MADE FOR A LIVE ROUND WHOSE ENTRY IS STILL ON ITS WAY (kanban #7453, the way around #3750): a page deals its handout, locks, and posts the
-        // entry last, so in that gap no entry named the lock here - a stranger forged a handout of this older round from the lock's public fields, had it
-        // kept here as refused, and the player was staked nowhere. A handout of an open round this seat took BEFORE any of this round's for that key (a
-        // stake: for that very A0) says whose lock it is; the one of a stake truly refused here is older than any a stranger deals to hold it back.
-        {
-          const key = refundHex.slice(2), took = naming.filter((h) => h.refund === refundHex).map((h) => round.handoutAcceptedMs(h.id)).filter((x) => x !== null);
-          const stake = image.kind === 'point';
-          const live = took.length && (stake || feeTries === 0) ? round.openRoundsDealtTo(fromHex(key), { notRound: rid, byMs: Math.min(...took), a0Hex: stake ? hex : null })
-            .find((r) => { try { return !offerRefusalOfRound(r, { held: true }) && round.now() < Number(round.contractOf(r).entryCloseMs) + (Number(round.entryCloseGraceMs) || 0); } catch { return false; } }) : null;
-          if (live) return text(res, 409, `that lock was dealt for another round of these seats (${toHex(live).slice(0, 16)}) whose entries are open: it is settled with that round, never returned as refused for this one (kanban #7453)`);
-        }
-        // ONE CONTRACT ID, ONE LOCK, AT THIS DOOR TOO (kanban #4772, gap in #4350): a forfeit is the claim key's signature over the contract id alone
-        // and the claim key is the committee's in every round it seats. A player staked in a live round made a second lock with the very same fields
-        // (same contract id) at a fresh outpoint and handed it here for an older refused round of the same seats: kept, its return was a valid Cancel
-        // of his live stake lock. A lock whose contract id a stake or fee lock of any entry holds here is never kept as refused (no await from here on).
-        if (typeof round.contractIdStakedElsewhere === 'function' && round.contractIdStakedElsewhere(id, opHex))
-          return text(res, 409, 'a lock with that contract id stakes an entry at this signer node: its forfeit would cancel that lock too (one contract id, one lock - kanban #4350, #4772)');
+        const there = await form.heldAt(lport, outpoint);
+        if (!there.ok) return text(res, 409, there.why);
+        const id = there.contractId;
         // EVERY LOCK OF A HANDOUT KEPT ON ITS OWN, NEVER IN ANOTHER'S PLACE (kanban #1489, #1669, #1735, #1881). The image (A0), the
         // player's refund key and the round's claim key are public - and a fee lock is matched by its refund key alone, any hash -
         // so anyone can lock 1 sat with them. "The first kept lock stands" let such a lock, handed BEFORE the player's, take the
@@ -20100,7 +20328,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (asLarge >= REFUSED_LOCKS_PER_HANDOUT)
           return text(res, 409, `this signer node already keeps ${asLarge} locks for that handout at least as large (${amount} msat), all refunding to the same player: no more are kept`);
         const lockId = refusedLockOwnId(held.id, opHex);
-        const kept = { roundId: rid, outpoint, fields: lockFieldsToJson(fields), contractId: String(id) };
+        const kept = { roundId: rid, outpoint, fields: lockFieldsToJson(fields), contractId: id };
         round.putRefusedLock({ lockId, handoutId: held.id, ...kept });
         // AND UNDER EVERY OTHER HANDOUT THAT NAMES IT (kanban #2390): a forged handout copying A0 and the player's key, taken first at one seat, kept
         // the lock there under the forged handout's own id only - no other seat held that id and the forfeit gathered 1 of 2 commitments. The lock is
@@ -20141,7 +20369,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const kind = url.searchParams.get('lock') === 'fee' ? 'fee' : 'stake';
         if (url.pathname === '/forfeit-commit') {
           // SIGNED BY A SEAT OF THE ROUND (kanban #2386, #2389): the pair is drawn into that seat's own bucket and spent only on a list it signs
-          const got = await forfeits.commit(r8, e8, kind, { header: req.headers[SEND_PLAN_ASK_HEADER] || null, ask: url.searchParams.get('ask'), at: url.searchParams.get('at') });
+          const got = await forfeits.commit(r8, e8, kind, { header: req.headers[SEND_PLAN_ASK_HEADER] || null, ask: url.searchParams.get('ask'), at: url.searchParams.get('at'), sig: url.searchParams.get('sig') });
           if (!got.ok) return text(res, got.status || 409, got.why);
           // from protocol 26 the commit comes with the seat's signed word (§5A.3, kanban #1052); a round below it answers the same bytes and headers as before
           res.writeHead(200, { 'content-type': 'application/octet-stream', ...CORS, ...(got.word ? { 'x-settlement-commit': toHex(got.word) } : {}) });
@@ -20150,7 +20378,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (url.pathname === '/forfeit-share') {
           let list;
           try { list = decodeCommitments(new Uint8Array(await read(req, MOST_COMMITMENTS * COMMITMENT_BYTES))); } catch (e) { return text(res, e && e.tooLarge ? 413 : 400, e.message); }   // a committee's list at most (kanban #1672)
-          const got = await forfeits.share(r8, e8, list, kind, { header: req.headers[SEND_PLAN_ASK_HEADER] || null });   // kanban #2386, #2389
+          const got = await forfeits.share(r8, e8, list, kind, { header: req.headers[SEND_PLAN_ASK_HEADER] || null, sig: url.searchParams.get('sig') });   // kanban #2386, #2389
           if (!got.ok) return text(res, got.status || 409, got.why);
           res.writeHead(200, { 'content-type': 'application/octet-stream', ...CORS });
           return res.end(Buffer.from(encodeShare(got.share)));
@@ -20675,7 +20903,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const rid = Buffer.from(url.searchParams.get('round') || '', 'hex');
         const eid = Buffer.from(url.searchParams.get('entry') || '', 'hex');
         if (rid.length !== 32 || eid.length !== 32) return text(res, 400, 'a forfeit is asked for by a round id and an entry id');
-        const got = await forfeits.forfeit(new Uint8Array(rid), new Uint8Array(eid), url.searchParams.get('lock') === 'fee' ? 'fee' : 'stake');
+        const got = await forfeits.forfeit(new Uint8Array(rid), new Uint8Array(eid), url.searchParams.get('lock') === 'fee' ? 'fee' : 'stake', { sig: url.searchParams.get('sig') });   // `sig`: return-ask.js
         if (!got.ok) return text(res, got.status || 409, got.why);
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify({ signature: toHex(got.signature), contractId: toHex(got.message),
@@ -21044,7 +21272,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         out.set(sig, body.length);
         // kanban #4450: the key epoch of the key attested, and this seat's newest open epoch (a page and the members read them; a seat or page
         // on older code reads the same 164 bytes as before)
-        res.writeHead(200, { 'content-type': 'application/octet-stream', ...(claimKeyFor ? {} : keyEpochHeaders(decodeRoundContract(new Uint8Array(round.get(rid).contract)).nodes)), ...CORS });
+        res.writeHead(200, { 'content-type': 'application/octet-stream', ...(claimKeyFor ? {} : keyEpochHeaders(decodeRoundContract(new Uint8Array(round.get(rid).contract)).nodes, claimPk)), ...CORS });
         return res.end(Buffer.from(out));
       }
 
@@ -21913,8 +22141,27 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // HOW WELL A RELAYED PROOF CAN HOLD ABOUT THAT ENTRY, AS FAR AS A RELAY CAN TELL WITHOUT A REPLAY (kanban #2344, #2381): 2 for naming the
       // entry's canonical transcript this seat holds, 1 for carrying a signed result (or re-run) this seat holds for that entry. No entry: 0.
       const slashRankIn = (door, proof, eid) => (eid ? (slashCanonIn(proof, eid) ? 2 : 0) + (slashHeldIn(door, proof, eid) ? 1 : 0) : 0);
+      // AND WHETHER ANYBODY CAN JUDGE IT AT ALL (kanban #7599): the contract, the entry and the objection bundle stand beside the signed evidence, where whoever
+      // hands the proof in writes them, and a proof short of one is judged false everywhere (proof-judge.js, arbiter.js judgeProof). 16 for a bundle that names the
+      // accused's run and holds the transcript the proof names, 8 for the round's own contract, 4 for an entry of that player, over what the evidence is worth.
+      // Read, never replayed: a replay costs seconds and the door is anyone's. The rank only rises (0..31).
+      const SLASH_PARTS = 16 + 8 + 4;
+      const slashRankWhole = (door, got, eid, parts) => {
+        const proof = got.proof;
+        let n = slashRankIn(door, proof, eid), contract = null;
+        try { contract = decodeRoundContract(parts.contract); if (contractCheck.here(contract, proof.roundId).ok === true) n += 8; } catch { /* nobody reads it */ }
+        try {
+          const id = toHex(idOfEntry(decodeEntryContract(parts.entry)));
+          if (eid ? id === toHex(eid) : round.entriesOf(proof.roundId).some((e) => toHex(e.entryId) === id && toHex(e.entry.playerPubkey) === toHex(proof.playerPubkey))) n += 4;
+        } catch { /* nobody reads it */ }
+        try {
+          const b = decodeObjectionBundle(parts.bundle), signed = door === 'rerun' ? decodeRerunResult(splitSignedRerun(got.signedRerun).body).result : decodePlayerResult(splitSignedResult(got.signedResult).body);
+          if (toHex(b.objection.signedResultId) === toHex(runIdOf(signed)) && toHex(transcriptHashFor(decodeTranscript(b.transcript), contract && contract.protocolVersion)) === toHex(proof.transcriptHash)) n += 16;
+        } catch { /* no bundle to replay */ }
+        return n;
+      };
       const slashRankOfBytes = (eid, bytes) => {
-        try { const g = readEvidence(decodeFraudProof(new Uint8Array(bytes)).evidence); return g.kind === 'result' || g.kind === 'rerun' ? slashRankIn(g.kind, g.proof, eid) : -1; } catch { return -1; }
+        try { const parts = decodeFraudProof(new Uint8Array(bytes)), g = readEvidence(parts.evidence); return g.kind === 'result' || g.kind === 'rerun' ? slashRankWhole(g.kind, g, eid, parts) : -1; } catch { return -1; }
       };
       if (slashed && req.method === 'PUT') {
         const bytes = await read(req), u8 = new Uint8Array(bytes);
@@ -21948,7 +22195,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           return text(res, r.status, r.ok ? 'kept' : r.why);
         }
         if (toHex(fraudProofHash(u8)) !== slashed[1]) return text(res, 409, 'those bytes are not the proof that hash names');
-        let evidence, got, handed; try { ({ evidence, contract: handed } = decodeFraudProof(u8)); got = readEvidence(evidence); } catch (e) { refusedBody(e); return text(res, 400, e.message); }
+        let evidence, got, handed, parts; try { parts = decodeFraudProof(u8); ({ evidence, contract: handed } = parts); got = readEvidence(evidence); } catch (e) { refusedBody(e); return text(res, 400, e.message); }
         // 2.0 (kanban #1489 port of #1816): a result's or a re-run's proof is held to slashOursWhy - this seat holds the round, the accused is on its
         // committee, the evidence is its own signed word for that round and player; any other kind is kept only about a round this seat holds
         {
@@ -21985,8 +22232,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const slashId = Buffer.from(slashed[1], 'hex');
         const accused = got.proof && got.proof.nodePubkey instanceof Uint8Array ? got.proof.nodePubkey : new Uint8Array(32);
         const accRound = got.proof && got.proof.roundId instanceof Uint8Array ? got.proof.roundId : null;
-        const slashShareFull = () => {
-          const cost = relayRowCost(bytes.length);
+        const slashShareFull = (freed = 0) => {   // `freed`: the row that leaves for this one
+          const cost = relayRowCost(bytes.length) - freed;
           if (accRound && round.relayedSlashBytes({ roundId: accRound, accused }) + cost > RELAY_SLASH_ACCUSED_MOST)
             return 'this relay keeps no more slash proofs against that node in that round: its share is full';
           if (round.relayedSlashBytes({ accused }) + cost > RELAY_SLASH_NODE_MOST) return 'this relay keeps no more slash proofs against that node: its share over all rounds is full';
@@ -21994,21 +22241,25 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           return null;
         };
         if (got.kind === 'result' || got.kind === 'rerun') {
+          // one that fits no accused's share is not read any further: its bundle is anyone's bytes, and ranking it costs by its size (kanban #7599)
+          if (relayRowCost(bytes.length) > RELAY_SLASH_NODE_MOST && !round.relayHas(slashId)) return text(res, 507, 'this relay keeps no slash proof that large');
           // AT MOST ONE RELAYED PROOF PER (ROUND, ACCUSED NODE, PLAYER, DOOR) (kanban #2344, a45 refute s2 of #2248): keyed on the signed result id
           // too, the accused node's own fresh signed results filled RELAY_MOST. Another proof is 409 and not kept - unless it holds better than the
-          // kept one by what a relay can check (slashRankIn), so a squatter's junk proof cannot lock out the honest one; the rank only rises (0..3).
+          // kept one by what a relay can check (slashRankWhole), so a squatter's junk proof cannot lock out the honest one; the rank only rises.
           // the slot is the held entry the proof is about (kanban #2381; door byte 3 result, 4 re-run), else (round, accused node, player, door) (1, 2) at rank 0
           const eid = slashEntryOf(got.kind, got.proof);
           const slot = Buffer.concat([got.proof.roundId, got.proof.nodePubkey, eid || got.proof.playerPubkey, [got.kind === 'rerun' ? (eid ? 4 : 2) : (eid ? 3 : 1)]].map((b) => Buffer.from(b)));
           const was = round.relaySlashOf(slot);
           if (was && Buffer.from(was).equals(slashId)) return text(res, 200, 'already kept');
+          let leaves = false, freed = 0;   // a proof nobody can judge leaves the store with its place, or its bytes would hold the accused's whole share against the one that replaces it
           if (was) {
-            const keptBytes = round.relayGet(was);
-            if (!keptBytes || slashRankIn(got.kind, got.proof, eid) <= slashRankOfBytes(eid, keptBytes)) return text(res, 409, 'this relay already keeps a slash proof about that node and entry');
+            const keptBytes = round.relayGet(was), keptRank = keptBytes ? slashRankOfBytes(eid, keptBytes) : 0;
+            if (keptBytes && (keptRank & SLASH_PARTS) !== SLASH_PARTS && round.relaySlashIsOf(was, accused) && !round.relaySlashElsewhere(slot, was)) { leaves = true; freed = relayRowCost(keptBytes.length); }
+            if (!keptBytes || slashRankWhole(got.kind, got, eid, parts) <= keptRank) return text(res, 409, 'this relay already keeps a slash proof about that node and entry');
           }
-          if (!round.relayHas(slashId)) { const full = slashShareFull(); if (full) return text(res, 507, full); }
+          if (!round.relayHas(slashId)) { const full = slashShareFull(freed); if (full) return text(res, 507, full); }
           const of = { roundId: accRound, accused };
-          const kept = was ? round.relaySlashReplace(slot, was, slashId, bytes, of) : round.relaySlashPut(slot, slashId, bytes, of);
+          const kept = was ? round.relaySlashReplace(slot, was, slashId, bytes, of, { leaves }) : round.relaySlashPut(slot, slashId, bytes, of);
           if (kept === 'same') return text(res, 200, 'already kept');
           if (kept === 'other') return text(res, 409, 'this relay already keeps a slash proof about that node and entry');
         } else if (!round.relayHas(slashId)) {
@@ -22359,22 +22610,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const rerunAgreed = !!(standing && standing.rerun && standing.rerun.runId);
         if ((round.objected(rid, eid) && !rerunAgreed) || round.rerunObjectedAt(rid, eid) !== null)
           return text(res, 200, 'already objected');
-        if (standing && standing.noQuorumRerun && !rerunAgreed) return text(res, 409, 'that entry has no quorum: there is no agreed run to object to yet');
+        // NOT YET IS NOT NO (kanban #7788): an auditor takes a 4xx as this seat's verdict and never sends again. While the re-run can still agree it is 503
+        if (standing && standing.noQuorumRerun && !rerunAgreed) return text(res, standing.state === SUSPENDED ? 503 : 409, 'that entry has no quorum: there is no agreed run to object to yet');
         const against = standing && standing.rerun && standing.rerun.runId ? standing.rerun.runId : standing && standing.runId;
+        // AND WHILE THE COMMITTEE'S RESULT CAN STILL COME: 503 at once, nothing checked, stored or held (no pending row, so the entry reads as without it)
+        if (!against && standing && standing.state === null && !round.noQuorum(eid) && !round.entryVoid(eid) && beforeFinalAfter(round, rid, arrivedMs))
+          return text(res, 503, 'there is no signed result for that entry here yet: send the objection again');
         // ITS ARRIVAL ON DISK BEFORE ITS REPLAY (kanban #1173): while the check runs the entry is SUSPENDED here (finalityStep) - no FINAL signature, no P,
         // no ack. Before, it was stored only after the replay, with its arrival time, so a seat that went FINAL meanwhile flipped back after acting on it
         let objector = null;   // the key its wait for a level counts against (#5363)
         try { objector = toHex(decodeObjectionBundle(bundle).objection.objectorPubkey); } catch { /* the check refuses it by name */ }
         let drawn = false; try { drawn = !!objector && roundSeatKeys(round.contractOf(rid), rid).includes(objector); } catch { /* not told: it takes one of the four */ }
         const checked = await withPendingObjection(round, new Uint8Array(rid), new Uint8Array(eid), arrivedMs, () => verifier.checkObjection(new Uint8Array(rid), new Uint8Array(eid), bundle,
-          typeof against === 'string' ? new Uint8Array(Buffer.from(against, 'hex')) : against instanceof Uint8Array ? against : null)
+          typeof against === 'string' ? new Uint8Array(Buffer.from(against, 'hex')) : against instanceof Uint8Array ? against : null, { arrivedMs })
           .then((c) => (c.holds ? { ...c, taken: objectionIntake(round, rid, eid, /^[0-9a-f]{64}$/.test(blockHex) ? new Uint8Array(Buffer.from(blockHex, 'hex')) : null, bundle, arrivedMs, against ?? null) } : c)), { objector, drawn });
         console.log(`[objection] ${toHex(eid).slice(0, 16)} ${checked.holds ? 'holds' : `refused at ${checked.step}`}: ${checked.why}`
           + (checked.replayedRunId ? ` (replayed run ${checked.replayedRunId.slice(0, 16)} ${checked.replayed.outcome} ${checked.replayed.score}, `
             + `claimed ${checked.claimedRunId.slice(0, 16)}, signed run ${checked.signedRunId.slice(0, 16)})` : '')
           + `; objection replays here so far ${verifier.objectionReplayCount}`);
         if (checked.notReady) return text(res, 503, checked.why);   // this seat cannot say yet (kanban #5219)
-        if (!checked.holds) return text(res, 422, checked.why);
+        if (!checked.holds) return text(res, checked.later && beforeFinalAfter(round, rid, arrivedMs) ? 503 : 422, checked.why);   // no beacon or core yet (#7788)
         // TAKEN IN BEFORE THE PENDING ROW WENT (kanban #1173): no read between the two sees the entry unsuspended
         const taken = checked.taken;
         // AND TO THE ROUND'S PUBLICATION RELAYS (§25.2,: "It is sent to the seats and to the round's
@@ -22506,10 +22761,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           for (const d of reserveDkgs.values()) if (d.asksFor(e)) { door = d; break; }
         } catch { /* accept says what is wrong with it */ }
         // kanban #4090 (ruling #4353 1): the dealer's signature beside the deal - checked in take(); a signed deal is kept from anyone
-        const took = await door.accept(dealt, req.headers[DEAL_SIG_HEADER] || null);
+        const took = await door.accept(dealt, req.headers[DEAL_SIG_HEADER] || null, req.headers[DEAL_PROOF_HEADER] || null);
         // kanban #3852: a checked contribution not held yet is not kept from a post; this node's run fetches it from its dealer
         if (!took.ok && took.asksDealer) return text(res, 202, took.why);
-        if (!took.ok) return text(res, 409, took.why);
+        if (!took.ok) return text(res, 409, took.evidence ? `${took.why}\n${took.evidence}` : took.why);   // #6273: and what shows its dealer bad
         res.writeHead(took.fresh ? 201 : 200, { 'content-type': 'text/plain', ...CORS });
         return res.end(took.fresh ? 'taken' : 'already');
       }
@@ -22524,7 +22779,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         }
         // kanban #4090 (ruling #4353 1): this node's deal with its own signature beside it (a seat on older code reads the body as before)
         let dealSig = null; try { dealSig = dkg.dealSigHex(new Uint8Array(id), toHex(round.pubkey)); } catch { dealSig = null; }
-        res.writeHead(200, { 'content-type': 'application/octet-stream', ...(dealSig ? { [DEAL_SIG_HEADER]: dealSig } : {}), ...CORS });
+        let dealProof = null; try { dealProof = dkg.dealProofHex(decodeContribution(held.mine)); } catch { dealProof = null; }
+        res.writeHead(200, { 'content-type': 'application/octet-stream', ...(dealSig ? { [DEAL_SIG_HEADER]: dealSig } : {}), ...(dealProof ? { [DEAL_PROOF_HEADER]: dealProof } : {}), ...CORS });
         return res.end(Buffer.from(held.mine));
       }
 
@@ -23728,6 +23984,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       http, wss, round, host, verifier, ghosts, roster, stakeSecrets, lockSets,
       dkg, settlements, winnings, orderBook, dayLevels, paidPlayersInTheWay,
       // kanban #5839: how many pulls of a round's picks finished here and how many took a pick's locks ({ runs, taken }; read only)
+      pullOpenLocks,   // kanban #7861
+      pullRoundLocks: (rid, look) => pullRoundLocks(rid, look),   // kanban #7861: one round's pull, for its test
       pickPulls: (rid) => ({ ...(pickPullsOf.get(toHex(rid)) || { runs: 0, taken: 0 }) }),
       // the proof judge, and a game fetched only to judge with (kanban #1326)
       judge: { proofBytes: judgeProofBytes, gameOf: judgeGameOf, held: () => [...judgeGames.keys()], lossesFor: slashLossesFor, lossesOn: slashLossesOver },
@@ -23768,7 +24026,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         clearInterval(settleRecoverTimer); clearInterval(listingTimer); clearInterval(cancelHandOnTimer); clearInterval(transcriptPruneClock); clearInterval(unusedClock); clearInterval(donationBackfillClock); clearTimeout(donationBackfillTimer); clearInterval(donationBackfillClock); clearTimeout(donationBackfillTimer);
         attestedSweep.stop();
         if (marketsTimer) clearInterval(marketsTimer);
-        clearInterval(keyEpochTimer); if (keyEpochSoonTimer) clearTimeout(keyEpochSoonTimer); clearInterval(earlyReseatTimer);
+        clearInterval(keyEpochTimer); clearTimeout(keyEpochSlotTimer); if (keyEpochSoonTimer) clearTimeout(keyEpochSoonTimer); clearInterval(earlyReseatTimer);
         if (seatingTimer) clearInterval(seatingTimer);   // kanban #4784
         if (orderBatchTimeout) { clearTimeout(orderBatchTimeout); orderBatchTimeout = null; }
         if (priceTimeout) { priceTimeout(); priceTimeout = null; }
@@ -23786,6 +24044,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (exchangeKeeper) exchangeKeeper.stop();
         clearInterval(winningsTimer);
         if (auditTimer) clearInterval(auditTimer);
+        roundAuditor.stop();   // ends the posts under way at once; none of them reads the store
         clearInterval(doubleFilesTimer);
         clearInterval(lateTimer);
         nostr.stop();

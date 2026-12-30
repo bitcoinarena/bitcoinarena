@@ -228,12 +228,15 @@ export function decodeAttemptMessage(x) {
  * such door and is left out of Q), its own messages, and the dealings its newest proposal names (each checked by the id it is named by).
  */
 // kanban #4090 (ruling #4353 1): `dealSigs[i]` - the dealer's signature (hex) of `dealings[i]`, or null; a seat on older code ignores the field
-// kanban #4681: `complaints` - proven complaints against crooked signed deals ({ deal, sig, complaint }, each proven by its reader); a seat on
-// older code ignores the field
+// `complaints` - complaints against signed, proven deals ({ deal, sig, proof, complaint }, ruling 22072 on #6273), each proven by its reader; older
+// code ignores the field, and a record of older code holds no proof and counts nowhere
 export const BUNDLE_COMPLAINTS_MOST = 64;
-export const encodeBundle = ({ from, messages, dealings = [], dealSigs = null, complaints = null }) =>
+const hex128 = (x) => (typeof x === 'string' && /^[0-9a-f]{128}$/.test(x) ? x : null);
+export const encodeBundle = ({ from, messages, dealings = [], dealSigs = null, dealProofs = null, complaints = null }) =>
   JSON.stringify({ from: from ? toHex(from) : null, messages: messages.map(hexOut), dealings: dealings.map((d) => Buffer.from(d).toString('base64')),
     ...(dealSigs ? { dealSigs: dealings.map((_, i) => (typeof dealSigs[i] === 'string' && /^[0-9a-f]{128}$/.test(dealSigs[i]) ? dealSigs[i] : null)) } : {}),
+    // #6273, ruling 22072: `dealProofs[i]` - the dealer's proof (hex) that it knows dealing i's ephemeral secret, or null; older code ignores the field
+    ...(dealProofs && dealProofs.some(Boolean) ? { dealProofs: dealings.map((_, i) => hex128(dealProofs[i])) } : {}),
     ...(complaints && complaints.length ? { complaints: complaints.slice(0, BUNDLE_COMPLAINTS_MOST) } : {}) });
 export function decodeBundle(text) {
   const o = JSON.parse(text);
@@ -244,9 +247,9 @@ export function decodeBundle(text) {
   const from = typeof o.from === 'string' && /^[0-9a-f]{64}$/.test(o.from) ? o.from : null;
   const dealings = (o.dealings || []).map((d) => new Uint8Array(Buffer.from(String(d), 'base64')));
   const dealSigs = dealings.map((_, i) => (Array.isArray(o.dealSigs) && typeof o.dealSigs[i] === 'string' && /^[0-9a-f]{128}$/.test(o.dealSigs[i]) ? o.dealSigs[i] : null));
-  // kanban #4681: at most BUNDLE_COMPLAINTS_MOST, objects only - each is proven by the reader before it counts
+  const dealProofs = dealings.map((_, i) => (Array.isArray(o.dealProofs) ? hex128(o.dealProofs[i]) : null));
   const complaints = Array.isArray(o.complaints) ? o.complaints.slice(0, BUNDLE_COMPLAINTS_MOST).filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : [];
-  return { from, messages, dealings, dealSigs, complaints };
+  return { from, messages, dealings, dealSigs, dealProofs, complaints };
 }
 
 /** Whether one message's signature holds under its signer's key (`verify(sig, digest, key)`). */
@@ -282,6 +285,12 @@ export function proposalValid(p, { epochId, S, t, verify }) {
   if (new Set(dealers).size !== dealers.length || dealers.some((d) => !members.has(d))) return { ok: false, why: 'Q names a dealer twice or one outside the committee' };
   if (dealers.length < t) return { ok: false, why: `Q has ${dealers.length} members and the key needs ${t}` };
   if (!is(p.claimPk, 33)) return { ok: false, why: 'no claim key' };
+  // kanban #7305: ONE CHOICE OF MEMBERS HAS ONE WRITING. The digest hashes the lists as they stand, so the same proposal written in another order
+  // was a second valid one; every proposer has always sorted both lists (makeProposal) and stood in its own Q (dkg.js finishAttempts 2)
+  const rising = (list, before) => list.every((x, i) => i === 0 || before(list[i - 1], x));
+  if (!rising(p.q, (a, b) => cmp(a.dealer, b.dealer) < 0) || !rising(p.abandons, (a, b) => cmp(a.signer, b.signer) < 0))
+    return { ok: false, why: 'Q or the ABANDONs are not in their order' };
+  if (!dealers.includes(toHex(p.proposer))) return { ok: false, why: 'the proposer is not in its own Q' };
   if (p.k > 0) {
     const by = abandonedBy(p.abandons, { epochId, k: p.k - 1, members, verify });
     if (by.size < need) return { ok: false, why: `attempt ${p.k} carries ${by.size} ABANDON(${p.k - 1}) and needs ${need}: attempt ${p.k - 1} is not dead by proof` };

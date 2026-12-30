@@ -4432,7 +4432,7 @@
      "Players"
     ],
     "summary": "Get or make a lock forfeit",
-    "description": "Returns the forfeit of a qualifier's lock, or of a cancelled market order's stake and fee locks. If needed, the node makes it with the other signer nodes first.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none\n\nReturns: 200 JSON {signature, contractId, claimPk, kept}; 400/409\n\nSource: `packages/arena-node/src/server.js` line 18268.",
+    "description": "Returns the forfeit of a qualifier's lock, or of a cancelled market order's stake and fee locks. If needed, the node makes it with the other signer nodes first.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none\n\nReturns: 200 JSON {signature, contractId, claimPk, kept}; 400/403/409\n\nSource: `packages/arena-node/src/server.js` line 18268.",
     "operationId": "get_forfeit",
     "parameters": [
      {
@@ -4461,6 +4461,15 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "name": "sig",
+      "in": "query",
+      "required": false,
+      "description": "The refund key's signature of the ask, 128 hex. Not needed for the lock of an entry this seat holds staked, with the player's lock claim (POST /lock-claim); needed for every other lock.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
@@ -4472,6 +4481,12 @@
      },
      "400": {
       "description": "Malformed id or request.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "403": {
+      "description": "That lock goes back only on its refund key's signature.",
       "content": {
        "text/plain": {}
       }
@@ -4492,7 +4507,7 @@
      "Nodes"
     ],
     "summary": "Forfeit signing, round one",
-    "description": "Round one of the committee signing of a qualifier's lock forfeit.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none; node answers only for a forfeit it rebuilt itself\n\nReturns: 200 octet-stream nonce commitment; 400/409\n\nSource: `packages/arena-node/src/server.js` line 17748.",
+    "description": "Round one of the committee signing of a qualifier's lock forfeit.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none; node answers only for a forfeit it rebuilt itself\n\nReturns: 200 octet-stream nonce commitment; 400/403/409\n\nSource: `packages/arena-node/src/server.js` line 17748.",
     "operationId": "post_forfeit_commit",
     "parameters": [
      {
@@ -4521,6 +4536,15 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "name": "sig",
+      "in": "query",
+      "required": false,
+      "description": "The refund key's signature of the ask, 128 hex. Not needed for the lock of an entry this seat holds staked, with the player's lock claim (POST /lock-claim); needed for every other lock.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
@@ -4537,6 +4561,12 @@
      },
      "400": {
       "description": "Malformed id or request.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "403": {
+      "description": "That lock goes back only on its refund key's signature.",
       "content": {
        "text/plain": {}
       }
@@ -4677,7 +4707,7 @@
      "Nodes"
     ],
     "summary": "Forfeit signing, round two",
-    "description": "Round two of the forfeit signing.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none; same rule\n\nReturns: 200 octet-stream signature share; 400/409\n\nSource: `packages/arena-node/src/server.js` line 17748.",
+    "description": "Round two of the forfeit signing.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none; same rule\n\nReturns: 200 octet-stream signature share; 400/403/409\n\nSource: `packages/arena-node/src/server.js` line 17748.",
     "operationId": "post_forfeit_share",
     "parameters": [
      {
@@ -4703,6 +4733,15 @@
       "in": "query",
       "required": false,
       "description": "\"fee\" for the fee lock (a cancelled market order or a refunded market); omit for the stake lock.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "sig",
+      "in": "query",
+      "required": false,
+      "description": "The refund key's signature of the ask, 128 hex. Not needed for the lock of an entry this seat holds staked, with the player's lock claim (POST /lock-claim); needed for every other lock.",
       "schema": {
        "type": "string"
       }
@@ -4734,6 +4773,12 @@
      },
      "400": {
       "description": "Malformed id or request.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "403": {
+      "description": "That lock goes back only on its refund key's signature.",
       "content": {
        "text/plain": {}
       }
@@ -12824,7 +12869,7 @@
     },
     "responses": {
      "201": {
-      "description": "Kept for its return, with the forfeit link.",
+      "description": "Kept for its return, with the forfeit link. The return itself begins only on the refund key's signed ask there.",
       "content": {
        "text/plain": {}
       }

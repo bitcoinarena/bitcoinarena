@@ -67,8 +67,8 @@ test('#6902 the stake is asked back only once no seat has the entry; not while t
   w.ARENA_LOCK_ENTRY(R, 'no', { closeMs: 7 }); assert.deepEqual(said, [[7, 0]]); w.ARENA_LOCK_ENTRY(R, 'in'); assert.deepEqual(said, [[7, 0], [0, 0]]); assert.equal(w.ARENA_LOCK_STATE(R, t), 'in');
   w.ARENA_LOCK_MADE(R, 1); w.ARENA_LOCK_ENTRY(R, 'maybe', { order: 1 }); w.ARENA_LOCK_ENTRY(R, 'in', { order: 0 }); assert.equal(w.ARENA_LOCK_STATE(R, t), 'maybe', 'each order its own');
 });
-test('#6902 Next Block: out is not known, refused by the seat it goes in by is no, joined is in', () => {
-  const go = cut('      const known = (state) =>', '      const entryIdHex = '), at = (x) => { const i = go.indexOf(x); assert.ok(i > 0, x); return i; }; assert.ok(at("known('maybe')") < at('await client.join(entry)') && at('await client.join(entry)') < at("known('no')") && at("known('no')") < at("known('in')")); assert.match(go, /\^the node refused the entry\/\.test\(String\(e && e\.message\)\)\) known\('no'\)/);
+test('#6902 Next Block: out is not known, refused by every seat it went to is no, joined is in', () => {
+  const go = cut('      const known = (state) =>', '      const entryIdHex = '), at = (x) => { const i = go.indexOf(x); assert.ok(i > 0, x); return i; }; assert.ok(at("known('maybe')") < at('await client.join(entry)') && at('await client.join(entry)') < at("known('no')") && at("known('no')") < at("known('in')")); assert.match(go, /e\.nowhere && \/\^the node refused the entry\/\.test\(String\(e\.message\)\)\) known\('no'\)/);
   assert.match(PAGE, /window\.ARENA_LOCK_ENTRY\(rid, said\.ok \? 'in' : 'no'/, 'a move that settles later');
 });
 test('#6909 a lock kept from before a reload that names an entry: that entry may be in, so nothing is promised and nothing asked back until the seats answer', () => {

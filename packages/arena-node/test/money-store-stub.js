@@ -4,6 +4,8 @@
 export function moneyWriters() {
   const fates = new Map();
   return {
+    stakeLock: () => null,
+    lockClaim: () => null,
     lockFate: (outpoint) => fates.get(outpoint) ?? null,
     putLockFate(row) {
       if (!fates.has(row.outpoint)) fates.set(row.outpoint, row);

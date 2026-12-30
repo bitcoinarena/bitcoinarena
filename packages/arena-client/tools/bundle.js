@@ -271,7 +271,7 @@ out += '         keptAgreedChain: keptAgreedChain, agreedChainKey: agreedChainKe
 out += '         GENESIS: GENESIS, NO_PREVIOUS: NO_PREVIOUS,\n';
 out += '         encodeRoundContract: encodeRoundContract, roundId: roundId,\n';
 out += '         encodeEntryContract: encodeEntryContract, entryId: entryId,\n';
-out += '         entryProofDigest: entryProofDigest, entryProofHeadersFor: entryProofHeadersFor,\n';   // kanban #3824
+out += '         entryProofDigest: entryProofDigest, pocketEntryDigest: pocketEntryDigest, entryProofHeadersFor: entryProofHeadersFor,\n';   // kanban #3824
 // (watchGhosts, GHOST_BACKLOG, tickClock, ghostLabels, ghostLabelText, moveGlyphs, playersLine, newestPose, stakeLine: Tick Tock's ghosts,
 // put on ARENACLIENT by its own page script, packages/nextblock/page/ghost-page.js - §0A.2, kanban #525)
 out += '         parseEmergencyCode: parseEmergencyCode, emergencySecret: emergencySecret, signEmergencyDeparture: signEmergencyDeparture,\n';
@@ -331,7 +331,7 @@ out += '         playerWallet: playerWallet, openPlayerWallet: openPlayerWallet,
 out += '         withdrawPlayerWallet: withdrawPlayerWallet,\n';
 out += '         onStorageRefused: onStorageRefused, packWallets: packWallets, scanLostDeposits: scanLostDeposits, depositSeenKey: depositSeenKey, saveLock: saveLock, savedLock: savedLock, savedLockRaw: savedLockRaw, markLockCommitted: markLockCommitted, reopenUncheckedDone: reopenUncheckedDone, releaseUntakenEntry: releaseUntakenEntry, entryHeldAt: entryHeldAt, ownEntrySeated: ownEntrySeated, joinSaidRoundFull: joinSaidRoundFull, keptLockUse: keptLockUse,\n';
 // THE STAKE LOCK'S RECORD AS ONE STATE MACHINE (kanban #1162): a submitted lock read in the federation before reuse, the entry it is named in kept
-out += '         reconcileKeptLock: reconcileKeptLock, bindLockEntry: bindLockEntry, lockRecordOf: lockRecordOf, collectState: collectState, collectOrder: collectOrder, forfeitCheck: forfeitCheck, settlementAgreement: settlementAgreement, useWalletGate: useWalletGate, useOwnPhrase: useOwnPhrase, readBackOwed: readBackOwed, pocketReadState: pocketReadState, readWholeWallet: readWholeWallet, takePocketBacks: takePocketBacks,\n';
+out += '         reconcileKeptLock: reconcileKeptLock, bindLockEntry: bindLockEntry, lockRecordOf: lockRecordOf, holdJoin: holdJoin, joinOver: joinOver, collectState: collectState, collectOrder: collectOrder, forfeitCheck: forfeitCheck, settlementAgreement: settlementAgreement, useWalletGate: useWalletGate, useOwnPhrase: useOwnPhrase, readBackOwed: readBackOwed, pocketReadState: pocketReadState, readWholeWallet: readWholeWallet, takePocketBacks: takePocketBacks,\n';
 // AND THE ROUND'S CLOSE, which ends a reloaded tab's resume (keptLockUse beforeClose)
 out += '         roundEndMs: roundEndMs,\n';
 out += '         ledgerRows: ledgerRows, ledgerReadSavedStakes: ledgerReadSavedStakes, ledgerHistory: ledgerHistory,\n';

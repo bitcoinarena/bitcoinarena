@@ -143,7 +143,7 @@ export function seriesFirstRounds(db, { decode = decodeRoundContract } = {}) {
   };
 }
 
-/** Checked certificates kept (about 3 KB each): three times the largest 24 h window read in a live seat's backup (about 19,500, 2026-12-27, and rising). */
+/** Checked certificates kept (about 3 KB each): three times the largest 24 h window seen on a live seat (about 20,500, 2026-12-27). */
 export const PROVEN_KEPT_MAX = 60000;
 
 export function presenceBook({ round, roster, verify, log = () => {}, closeOfRound = null, rootOfRound = null, slotsOfRound = null, creatorOf = null, manifestOf = null }) {

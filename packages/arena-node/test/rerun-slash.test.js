@@ -171,7 +171,7 @@ test('re-run slash proofs are filed only on a second-objection VOID, refused by 
       released: new (w.holder.stakeSecrets.constructor)(at(w, inside), {}).mayRelease(w.rid, s.eid).ok,
       table: (({ ok, entries, why }) => (ok ? entries.map((e) => `${e.outcome}/${e.score}`) : why))(
         new LockSettlement(at(w, inside, mine), {}).entriesOnRecord(w.rid, null)),
-      forfeit: (await new Forfeit(at(w, inside, { stakeLock: () => ({ fields: {} }) }), {}).message(w.rid, s.eid)).why,
+      forfeit: (await new Forfeit(at(w, inside, { stakeLock: () => ({ outpoint: 'aa:0', fields: {} }), lockClaim: () => new Uint8Array(64) }), {}).message(w.rid, s.eid)).why,
     });
     const before = await money();
 
@@ -277,7 +277,7 @@ test('first-result proofs on a second-objection VOID: refused by name, deduped, 
       released: new (w.holder.stakeSecrets.constructor)(at(w, inside), {}).mayRelease(w.rid, s.eid).ok,
       table: (({ ok, entries, why }) => (ok ? entries.map((e) => `${e.outcome}/${e.score}`) : why))(
         new LockSettlement(at(w, inside, stake), {}).entriesOnRecord(w.rid, null)),
-      forfeit: (await new Forfeit(at(w, inside, { stakeLock: () => ({ fields: {} }) }), {}).message(w.rid, s.eid)).why,
+      forfeit: (await new Forfeit(at(w, inside, { stakeLock: () => ({ outpoint: 'aa:0', fields: {} }), lockClaim: () => new Uint8Array(64) }), {}).message(w.rid, s.eid)).why,
     });
     const before = await money();
     const firsts = firstResultSigners(w, s.eid).filter((k) => k !== toHex(forged.nodePubkey));
@@ -408,7 +408,7 @@ test('C3a: an entry still SUSPENDED is left out and the round settles without it
     const settlement = new LockSettlement(inWindow, {});
     assert.match(lockAfter(settlement, w.rid, s.eid).why, /left out of the round's settlement: still in its re-run window/);
     assert.equal(lockAfter(settlement, w.rid, s.agreesId).claimed, true);
-    const forfeitNow = await new Forfeit(at(w, D - 1, { stakeLock: () => ({ fields: {} }) }), {}).message(w.rid, s.eid);
+    const forfeitNow = await new Forfeit(at(w, D - 1, { stakeLock: () => ({ outpoint: 'aa:0', fields: {} }), lockClaim: () => new Uint8Array(64) }), {}).message(w.rid, s.eid);
     assert.match(forfeitNow.why, /no forfeit before the result is final/);
     assert.equal(new (w.holder.stakeSecrets.constructor)(inWindow, {}).mayRelease(w.rid, s.eid).ok, false);
     // THEN VOID (§13C at end + 1205 s): nothing claims or forfeits it; the lock returns at expiry, the forfeit refuses.
@@ -416,7 +416,7 @@ test('C3a: an entry still SUSPENDED is left out and the round settles without it
     assert.equal(resultFinality(voided, w.rid, s.eid).state, 'VOID');
     const afterVoid = lockAfter(new LockSettlement(voided, {}), w.rid, s.eid);
     assert.deepEqual([afterVoid.claimed, afterVoid.why], [false, 'VOID: nothing acts, and the lock returns to the player at its expiry']);
-    assert.match((await new Forfeit(at(w, D, { stakeLock: () => ({ fields: {} }) }), {}).message(w.rid, s.eid)).why,
+    assert.match((await new Forfeit(at(w, D, { stakeLock: () => ({ outpoint: 'aa:0', fields: {} }), lockClaim: () => new Uint8Array(64) }), {}).message(w.rid, s.eid)).why,
       /that entry is VOID \(§13C\): nothing is forfeited/);
     // THEN FORFEIT (§13C with proven equivocation): not claimed in C3a, by name.
     // (another seat's view, which held the proof by the deadline: this store's written VOID stands here, kanban #2326)
@@ -450,7 +450,7 @@ test('C3a: an entry PROVISIONALLY_FINAL on its re-run is left out too, and once 
     assert.equal(f.state, 'FINAL', f.why);
     const afterFinal = lockAfter(new LockSettlement(final, {}), w.rid, s.eid);
     assert.deepEqual([afterFinal.claimed, afterFinal.why], [false, 'claimed in the round\'s second settlement, not built yet']);
-    assert.match((await new Forfeit(at(w, s.win.ownFinalAfterMs + 100, { stakeLock: () => ({ fields: {} }) }), {}).message(w.rid, s.eid)).why,
+    assert.match((await new Forfeit(at(w, s.win.ownFinalAfterMs + 100, { stakeLock: () => ({ outpoint: 'aa:0', fields: {} }), lockClaim: () => new Uint8Array(64) }), {}).message(w.rid, s.eid)).why,
       /not a qualifier, so its stake lock is not forfeited|this signer node verified no stake lock|no share of the round's claim key/);
   } finally { await w.close(); }
 });

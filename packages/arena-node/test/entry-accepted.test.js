@@ -7,8 +7,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { lockRound, lockAndPlay, closeRound, untilSettled, standing } from './lock-round-fixture.js';
-import { b32 } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { b32, say } from './window-fixture.js';
+import { skipTo, testNow, holdClock, releaseClock } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { RPS, RPS_CORE_HASH, RPS_CONFIG_HASH, RPS_GAME_ID } from './plugins/rps/index.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
@@ -70,6 +70,7 @@ test('a seat short of an entry five seats hold takes it past its door and signs 
     assert.equal(own.state, 'ACCEPTED', `the short seat's own settlement: ${own.why}`);
   } finally { await w.close(); }
 });
+
 
 test('an entry fewer than five seats took is no member: ENTRY_VOID where it is held, the other entry VOID at every seat, no seat signs a loser', async () => {
   const w = await lockRound({ n: 7, serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + SEVEN_SEAT_LEAD_MS });

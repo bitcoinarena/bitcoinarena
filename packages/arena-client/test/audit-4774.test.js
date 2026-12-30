@@ -15,7 +15,8 @@ import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js'
 import { NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 const NEXTBLOCK_GAME_ID = new Uint8Array(32).fill(0x47);
 import { toHex } from '../../arena-protocol/src/hash.js';
-import { censusFromChain } from '../src/verify-page.js';
+import { censusFromChain, knownFirst, knownNodeKeys } from '../src/verify-page.js';
+import { BOOTSTRAP_HINTS } from '../src/bootstrap-hints-compiled.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const contractAt = (censusHeight) => ({
@@ -56,4 +57,35 @@ test('wf20 d2-reorg-client-1: the login page keeps the NEWEST checked census, no
     assert.equal(got.height, 120000, `the page took the census at height ${got.height} (nodes ${[...got.keys].map((k) => k.slice(0, 4)).join(',')}) over the newer one at 120000`);
     assert.ok(got.keys.has(HONEST1) && !got.keys.has(GONE));
   } finally { globalThis.fetch = was; }
+});
+
+// ---- WHO IS ASKED ----
+async function asked(nodes, rounds, { checks = () => true } = {}) {
+  const was = globalThis.fetch, hosts = [], ids = new Map(Object.values(rounds).flat().map((c) => [toHex(roundIdOf(c)), c]));
+  globalThis.fetch = async (url) => { const u = new URL(String(url));
+    if (u.pathname === '/rounds') { hosts.push(u.hostname); return new Response(JSON.stringify({ rounds: (rounds[u.origin] || []).map((c) => ({ id: toHex(roundIdOf(c)) })) })); }
+    const c = ids.get(u.searchParams.get('id')); return c ? new Response(encodeRoundContract(c)) : new Response('no', { status: 404 }); };
+  try { return { hosts, got: await censusFromChain(nodes, { check: async (id, c) => (checks(c) ? { ok: true } : { ok: false, why: 'does not check' }), entriesOf: () => [{ pubkey: b32(1) }] }) }; }
+  finally { globalThis.fetch = was; }
+}
+const N = Array.from({ length: 18 }, (_, i) => `https://n${i}.example`);
+
+test('the search for a census goes on past four nodes that list no round, or none that checks; it ends with one found and at 16 nodes', async () => {
+  const quiet = await asked(N.slice(0, 6), { [N[4]]: [contractAt(120000)] });
+  assert.deepEqual([quiet.got.ok, quiet.got.height, quiet.hosts.length], [true, 120000, 6]);
+  const old = [0, 1, 2, 3].map((i) => [N[i], [1, 2, 3].map((k) => contractAt(1000 + 10 * i + k))]);
+  const junk = await asked(N.slice(0, 5), { ...Object.fromEntries(old), [N[4]]: [contractAt(120000)] }, { checks: (c) => Number(c.censusHeight) === 120000 });
+  assert.equal(junk.got.height, 120000);
+  assert.deepEqual((await asked(N, { [N[3]]: [contractAt(5)] })).hosts.length, 4, 'one found among the first four: no more are asked');
+  const none = await asked(N, {});
+  assert.deepEqual([none.got.ok, none.hosts.length], [false, 16]);
+  // each node's first round before any node's second
+  const fair = await asked(N.slice(0, 4), { [N[0]]: [1, 2, 3].map(contractAt), [N[1]]: [4, 5, 6].map(contractAt), [N[3]]: [contractAt(120000)] });
+  assert.equal(fair.got.height, 120000);
+});
+
+test('the order in which the nodes are asked', () => {
+  const hint = BOOTSTRAP_HINTS[0].node, a = 'aa'.repeat(32), b = 'bb'.repeat(32);
+  assert.ok(knownNodeKeys().has(hint));
+  assert.deepEqual(knownFirst([{ node: a }, { node: hint }, { node: b }], new Set([hint])).map((x) => x.node), [hint, a, b]);
 });

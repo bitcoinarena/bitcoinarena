@@ -27,7 +27,7 @@ function registrar({ hash, guardSays, search = searchOf(hash), referrer = FROM_L
     history: { replaceState: (a, b, u) => moves.push(['replaceState', u]) },
     sessionStorage: { setItem: (k, v) => session.set(k, v), getItem: (k) => session.get(k) ?? null },
     localStorage: { setItem: (k, v) => local.set(k, v), getItem: (k) => local.get(k) ?? null },
-    decodeURIComponent, Array, String,
+    decodeURIComponent, URL, Array, String,
   };
   win.parent = framed ? { postMessage() {} } : win; ctx.window = win;
   vm.runInNewContext(SCRIPT, ctx);
@@ -36,12 +36,16 @@ function registrar({ hash, guardSays, search = searchOf(hash), referrer = FROM_L
 const SELF = 'ab'.repeat(32), SEED = 'cd'.repeat(32);
 const handover = (o = {}) => '#arena-handover=' + encodeURIComponent(JSON.stringify({ list: 'arena-page-hashes/1\n', release: 'r', bundle: 'b', selfHash: SELF, seed: SEED,
   nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { endpoint: 'http://10.0.0.1:1' }], back: `${LOGIN}/login.html?net=testnet`, alt: { 'seat-host.tail0000aa.ts.net/guardian-6': 'testnet.bitcoinarena.io', 'x/y': 'bad host/', }, federation: 'fed11' + 'q'.repeat(40), ...o }));
-const settle = () => new Promise((r) => setTimeout(r, 20));
+// THE REGISTRAR'S END, not a fixed time (its sha256 and the guard's answer take longer on a busy machine): it moves on, or it stands with a link to tap.
+// Then a moment more, so that anything it did after its end is seen too
+const settle = async (r) => { const until = Date.now() + 40000;
+  while (!r.replaced.length && !r.el.links.length) { assert.ok(Date.now() < until, `the registrar came to no end: ${r.el.textContent}`); await new Promise((res) => setTimeout(res, 5)); }
+  await new Promise((res) => setTimeout(res, 20)); };
 
 test('#4708 the registrar keeps the seed and the nodes only after the guard says it serves the signed files, then opens the lobby', async () => {
   const r = registrar({ hash: handover(), guardSays: (m) => ({ t: 'arena-sw-ready', files: 52, release: 'r', selfHash: m.selfHash }) });
   assert.deepEqual(r.moves[0], ['replaceState', '/site/verify-sw.html'], 'the fragment (the seed) leaves the address at once');
-  await settle();
+  await settle(r);
   assert.equal(r.posted[0].selfHash, SELF);
   assert.equal(r.session.get('arena.player.seed'), SEED);
   assert.deepEqual(JSON.parse(r.local.get('arena.nodes.testnet')), [{ endpoint: 'https://seat6.testnet.example.org', node: 'ef'.repeat(32) }], 'https addresses only');
@@ -55,13 +59,13 @@ test('#4708 another guard, or a refused one: nothing is kept, no move to the lob
   for (const says of [() => ({ t: 'arena-sw-ready', files: 52, selfHash: '00'.repeat(32) }), () => ({ t: 'arena-sw-refused', why: 'changed guard refused' })]) {
     const r = registrar({ hash: handover(), guardSays: says });
     // kanban #4531: the registrar retries a guard that is not this release's for ~4 s; kanban #5121b: then registers the guard afresh and asks ~4 s more
-    await new Promise((res) => setTimeout(res, 9500));
+    await settle(r);
     assert.equal(r.session.size + r.local.size, 0);
     assert.deepEqual(r.replaced, []);
     assert.match(r.el.textContent, /^Stopped/);
   }
   const bad = registrar({ hash: handover({ seed: 'x' }), guardSays: () => ({ t: 'arena-sw-ready', selfHash: SELF }) });
-  await settle();
+  await settle(bad);
   assert.equal(bad.session.size, 0); assert.deepEqual(bad.posted, []);
 });
 
@@ -117,22 +121,22 @@ test('#6937 the hand-over is taken only from the login page: anything else keeps
   const hash = handover(), other = handover({ release: 'x' });
   for (const [why, o] of Object.entries({ 'another page': { referrer: 'https://login.example/' }, 'no page named': { referrer: '' }, 'a like name': { referrer: `${LOGIN}.login.example/` }, 'framed': { framed: true },
     'no sha256': { search: '' }, 'the sha256 of another fragment': { search: searchOf(other) }, 'this device, on a public node': { referrer: 'http://localhost:8000/' } })) {
-    const r = registrar({ hash, guardSays: READY, ...o }); await settle();
+    const r = registrar({ hash, guardSays: READY, ...o }); await settle(r);
     assert.deepEqual([r.session.size, r.local.size, r.posted.length, r.replaced.length], [0, 0, 0, 0], why);
     assert.match(r.el.textContent, /^Please sign in again on the login page\./, why); toLogin(r, why); assert.deepEqual(r.moves, [['replaceState', '/site/verify-sw.html']], `${why}: the fragment leaves the address`);
   }
-  const ok = registrar({ hash, guardSays: READY }); await settle(); assert.equal(ok.session.get('arena.player.seed'), SEED); assert.deepEqual(ok.replaced, ['./']);
+  const ok = registrar({ hash, guardSays: READY }); await settle(ok); assert.equal(ok.session.get('arena.player.seed'), SEED); assert.deepEqual(ok.replaced, ['./']);
 });
 test('#6937 the addresses in a hand-over are kept only when they are the login page\'s own', async () => {
-  const r = registrar({ hash: handover({ back: 'https://login.example/login.html', wallet: 'https://login.example/wallet.html', login: 'https://login.example/login.html' }), guardSays: READY }); await settle();
+  const r = registrar({ hash: handover({ back: 'https://login.example/login.html', wallet: 'https://login.example/wallet.html', login: 'https://login.example/login.html' }), guardSays: READY }); await settle(r);
   assert.deepEqual(['arena.login.back', 'arena.wallet.frame', 'arena.wallet.login'].map((k) => r.local.get(k)), [undefined, undefined, undefined]); assert.equal(r.posted[0].back, '');
-  const own = registrar({ hash: handover({ wallet: `${LOGIN}/wallet.html`, login: `${LOGIN}/login.html` }), guardSays: READY }); await settle();
+  const own = registrar({ hash: handover({ wallet: `${LOGIN}/wallet.html`, login: `${LOGIN}/login.html` }), guardSays: READY }); await settle(own);
   assert.equal(own.local.get('arena.wallet.frame'), `${LOGIN}/wallet.html`); assert.equal(own.local.get('arena.login.back'), `${LOGIN}/login.html?net=testnet`);
 });
 test('#6937 a log out is taken only from the login page, and goes back only there', async () => {
   const hash = '#arena-logout=' + encodeURIComponent(`${LOGIN}/login.html?logout=1`);
-  const no = registrar({ hash, referrer: '' }); await settle(); assert.match(no.el.textContent, /^Nothing was changed here/); toLogin(no, 'log out'); assert.equal(no.session.size, 0); assert.deepEqual(no.replaced, []);
-  const yes = registrar({ hash }); await settle(); assert.equal(yes.el.textContent, 'Logged out on this node.'); assert.deepEqual(yes.replaced, [`${LOGIN}/login.html?logout=1`]);
+  const no = registrar({ hash, referrer: '' }); await settle(no); assert.match(no.el.textContent, /^Nothing was changed here/); toLogin(no, 'log out'); assert.equal(no.session.size, 0); assert.deepEqual(no.replaced, []);
+  const yes = registrar({ hash }); await settle(yes); assert.equal(yes.el.textContent, 'Logged out on this node.'); assert.deepEqual(yes.replaced, [`${LOGIN}/login.html?logout=1`]);
   assert.deepEqual(registrar({ hash: '#arena-logout=' + encodeURIComponent('https://login.example/') }).replaced, []);
 });
 test('#6937 the login page names its origin on the way to a node and nowhere else; the three lists of its origins are one', () => {

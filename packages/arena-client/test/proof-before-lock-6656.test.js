@@ -68,12 +68,13 @@ async function play({ bonds, rest = no, named: at0 = 0, pocket = false, headersH
   const settle = () => new Promise((r) => setTimeout(r, 60));   // the wallet's own time: the read ahead's answer lands in it
   // the round's signer list, which the pocket path waits for before it funds (#6990); `noInPrep`: the read ahead's answer lands in that wait
   window.PREP_SIGNER = async () => { if (noInPrep) { free(); await settle(); w.noCameInPrep = !!named.noHome; } return { signerNodes: [] }; };
+  if (pocket) window.ARENA_POCKET_FRAMED = { [`${RID}:0`]: { contractHex: 'aa', order: 0 } };
   if (pocket) window.ARENA_POCKET = { spent: async () => ({}), fund: async ({ receive }) => { w.funded++; free(); await settle();
     try { await receive('notes'); w.taken++; } catch (e) { w.back++; return { ok: false, why: `the pocket's notes were not taken here: ${e.message}`, returned: true }; }
     return { ok: true, amountMsat: 120000n }; } };
   const at = (d, o) => Client.at({ ...d, proved: window.ARENA_PROVED_CHAIN }, { ...o, verify, localOk: true }).then((c) => { window.ARENA_PROVED_CHAIN = c.provedChain; return c; });
-  const C = { toHex, fromHex, takeSeatedList: async () => {}, encodeRoundContract, Client: { at }, fetchRandomness: async () => {}, roundLocks: () => true, savedLock: () => null, savedLockRaw: () => null, checkedCensusFor: () => null, ledgerFederations: () => [],
-    joinFundingPlan: () => ({ coveredBy: 'here', mergeFirst: [] }), playerWallet: async () => ({ balanceMsat: async () => 0n, receiveEcash: async () => '{"state":"Success"}' }), locksForRound: async () => ({}), oneRoundNeedMsat: () => 100000n,
+  const C = { toHex, fromHex, holdJoin: () => {}, joinOver: () => () => true, takeSeatedList: async () => {}, encodeRoundContract, Client: { at }, fetchRandomness: async () => {}, roundLocks: () => true, savedLock: () => null, savedLockRaw: () => null, checkedCensusFor: () => null, ledgerFederations: () => [],
+    joinFundingPlan: () => ({ coveredBy: 'here', mergeFirst: [] }), playerWallet: async () => ({ balanceMsat: async () => 0n, receiveEcash: async () => { w.rowAtNotes = { ...window.ARENA_POCKET_FRAMED[`${RID}:0`] }; return '{"state":"Success"}'; } }), framedRoundOf: (f, rid, n) => (f || {})[`${rid}:${n}`] || null, locksForRound: async () => ({}), oneRoundNeedMsat: () => 100000n,
     notSpendableYet: () => false, fundPlayerWallet: async () => { if (!pocket) { free(); await settle(); } if (afterFunding) afterFunding(serve); }, isLateJoinRound: () => false, sharesNeededFor: () => 2, lockLine: () => '',
     lockStake: async () => { w.locked++; return { outpoint: { txid: b32(1), outIdx: 0 }, fields: {}, feeGate: { why: '' } }; } };
   const src = `${PAGE.includes('const noHomeFor = ') ? cut('    const noHomeFor = ', '    window.ARENA_WARM_SESSION = ') : ''}
@@ -154,4 +155,9 @@ test('#6656 the refused round is left out of the tile\'s choice for a minute, th
   assert.deepEqual(rows(w.noHome, [row(RID), row(next)]), [next]);
   assert.deepEqual(rows(w.noHome, [row(RID, true)]), [RID], 'a free round takes no stake');
   assert.deepEqual(rows(new Map([[RID, Date.now() - 61000]]), [row(RID)]), [RID]);
+});
+
+test('the row says that a ticket pays before its notes are taken, also after a reload', async () => {
+  const w = await play({ bonds: [good(0), good(1)], rest: no, pocket: true });
+  assert.equal(w.taken, 1); assert.deepEqual([w.rowAtNotes.ticketed, w.rowAtNotes.funded], [true, undefined]);
 });

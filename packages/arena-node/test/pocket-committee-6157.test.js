@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { chainOf, FIRST_TIME, SPACING } from '../../arena-protocol/tools/chainview.js';
 import { bondTransaction } from '../../arena-protocol/tools/bond.js';
+import { advertId } from '../../arena-protocol/src/advert.js';
 import { encodeRoundContract, decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
@@ -28,15 +29,25 @@ import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { bech32Decode, bech32Encode } from '../../arena-protocol/src/bech32.js';
 import { keepAgreedChain, agreedChainKey } from '../../arena-client/src/headers.js';
 import { anchorHeightFor } from '../../arena-client/src/committee.js';
+import { holdRoundGame } from '../../arena-client/src/games.js';
+import { signManifestWithSeed, devPubkeyOf } from '../src/owner-dev.js';
+import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT } from '../../arena-protocol/src/manifest.js';
+import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
+import { holdManifest, clearHeldGames } from '../../arena-protocol/src/game-registry.js';
 
 { const real = globalThis.setInterval; globalThis.setInterval = (...x) => { const t = real(...x); t.unref(); return t; }; }   // the frame's own look runs as long as its tab: not the test
 const b32 = (n) => new Uint8Array(32).fill(n), NODES = Array.from({ length: 12 }, (_, i) => i + 1), A = 1, B = 2, hexOf = (n) => toHex(keyFor(n));
+// two games of tables, each known by its signed manifest alone (#7935)
+const DEV = b32(0x77), BODY = { gameDevPubkey: devPubkeyOf(DEV), version: 1, parentManifestId: NO_PARENT, cores: [{ hash: b32(1), configs: [b32(0x10)] }], roundPeriodMs: 0n, payoutRule: PAYOUT_RULE.RANK_CURVE,
+  rankNumerator: 3, rankDenominator: 4, clients: [b32(0xc1)], gameDonationSetId: b32(0xd0), requiredProtocolVersion: 42, resultType: RESULT_TYPE.HEAD_TO_HEAD, players: 2, moveCount: 3, revealWindowMs: 10000n,
+  runTicksMax: 0, minScore: 2, roundFacts: { sharedWorld: [], seatsPerTable: 2 } };
+const DUEL = signManifestWithSeed({ ...BODY, gameName: 'duel' }, DEV), DUEL2 = signManifestWithSeed({ ...BODY, gameName: 'duel2' }, DEV), idBytes = (g) => Uint8Array.from(Buffer.from(g.gameId, 'hex'));
 const HEIGHT = 24, TIP = 36, verify = (s, m, k) => schnorr.verify(s, m, k);
 const NETS = { regtest: NETWORK_ID_REGTEST, testnet4: NETWORK_ID_TESTNET4 }, worldOf = (network) => { const g = genesisFor(network), first = Number(anchorHeightFor(NETS[network]) || 0);
-const bonds = NODES.map((n) => bondTransaction({ nodePubkey: keyFor(n), operatorId: `operator-${n}`, protocolVersions: [40, 41, 42], roles: ['game', 'verify', 'settlement'], hostedGames: [NEXTBLOCK_GAME_ID],
+const advertOf = (n) => ({ nodePubkey: keyFor(n), operatorId: `operator-${n}`, protocolVersions: [40, 41, 42], roles: ['game', 'verify', 'settlement'], hostedGames: [NEXTBLOCK_GAME_ID, idBytes(DUEL), idBytes(DUEL2)].sort((a, b) => (toHex(a) < toHex(b) ? -1 : 1)),
   endpoint: `ws://node${n}`, region: 'eu-west', capacityClass: 1, softwareHash: b32(2), settlementCapabilities: 0, lightningCapabilities: 0, bondTxid: new Uint8Array(32),
-  bondVout: 0, bondScriptTemplateVersion: 1, payoutPubkey: b32(3), guardianOf: [], timestamp: 1788700000000n },
-{ previousTxid: b32(0xa0 + n), previousVout: 0, network, outputKey: bondFor(keyFor(n), { maturity: g.bondMaturity, set: g.arbitrationKeys }) }));
+  bondVout: 0, bondScriptTemplateVersion: 1, payoutPubkey: b32(3), guardianOf: [], timestamp: 1788700000000n });
+const bonds = NODES.map((n) => bondTransaction(advertOf(n), { signature: schnorr.sign(advertId(advertOf(n)), b32(n)), previousTxid: b32(0xa0 + n), previousVout: 0, network, outputKey: bondFor(keyFor(n), { maturity: g.bondMaturity, set: g.arbitrationKeys }) }));
 const view = chainOf(Array.from({ length: TIP + 1 }, (_, h) => ({ transactions: h >= 1 && h <= bonds.length ? [bonds[h - 1]] : [] })), first), headers = view.blocks.map((b) => b.header);
 const byTxid = new Map(bonds.map((raw) => [toHex(parseTransaction(raw).txid), raw])), evidence = bonds.map((raw) => ({ transaction: toHex(raw), branch: [], position: 0 }));
 return { view, headers, byTxid, evidence, first }; };
@@ -70,6 +81,7 @@ globalThis.fetch = async (url, init = {}) => {
   const u = new URL(String(url)), n = Number(/^node(\d+)$/.exec(u.hostname)[1]), json = (o) => new Response(JSON.stringify(o), { status: 200 });
   if (net.silent.includes(n)) return new Promise((_, no) => { if (init.signal) init.signal.addEventListener('abort', () => no(new Error('no answer'))); });
   if (u.pathname === '/census') return json({ entries: net.evidence });
+  if (u.pathname === '/game-manifest' && net.manifest) { net.manifestAsks.push(n); const hex = net.manifest(n); return hex ? new Response(Uint8Array.from(Buffer.from(hex, 'hex')), { status: 200 }) : new Response('no', { status: 404 }); }
   if (u.pathname === '/seating' && net.seated) return json({ cert: certOf(net.rid, u.searchParams.get('role'), net.seated) });
   if (u.pathname === '/pocket-ticket') { asked.push(n);
     if (!net.signs.includes(n)) return new Response(JSON.stringify({ ok: false, why: 'this seat does not sit on that round' }), { status: 409 });
@@ -172,4 +184,42 @@ test('#6152 #6142 the pocket left as notes: the wallet connection pays nothing o
   await tell({ origin: HOST, source: parent, data: { proto: 'arena-wallet/1', id: 'p1', ask: 'pay', args: { round: toHex(r.rid), session: g.reply.scope.session, bolt11: BOLT11 } } });
   const said1 = said.find((m) => m.id === 'p1');
   assert.equal(said1.ok, false); assert.match(String(said1.why), /no wallet connection/); assert.equal(relays, 0, 'no relay was asked to pay');
+});
+
+// kanban #7935. The rounds of one table are drawn and
+// seated by the table's first round, which the game's SIGNED manifest says; the frame held no manifest and drew each round by itself - other seats than the round's
+let series = 0;
+/** A later round of a table: `r` as the frame gets it, `sit` the seats of the table's first round, `own` who a draw of the round itself would name. */
+function tableRound(game) {
+  for (;;) {
+    const r = roundOf({ gameId: idBytes(game), seriesId: b32(0x20 + (series += 1)), roundIndex: 3 });
+    holdManifest(game.manifest); const anchor = tableAnchorOf(r.c); clearHeldGames(); assert.ok(anchor && !anchor.first, 'a later round of a table');
+    const { headers, first } = world.testnet4, d = committeeFromChain({ contract: r.c, roundId: anchor.anchorId, headers, firstHeight: first, evidence: r.evidence, bond: bondSetFor('testnet4'), verify });
+    assert.equal(d.ok, true, d.why);
+    const drawn = d.drawn.settlement.map((k) => NODES.find((n) => hexOf(n) === toHex(k))), sit = drawn.slice(0, 7);
+    if (sit.filter((n) => n !== A && r.drawn.includes(n)).length < 5) return { ...r, rid: anchor.anchorId, sit };   // a draw of the round itself finds too few of them
+  }
+}
+test('#7935 a later round of a table, the game known by its signed manifest alone: the table\'s seats are asked, funded; the manifest is asked for once', async () => {
+  const game = DUEL, r = tableRound(game), manifestAsks = [];
+  paid(await fund(r, { seated: r.sit, signs: r.sit, manifest: () => game.hex, manifestAsks }), 'a table round');
+  assert.ok(asked.every((n) => r.sit.includes(n)), 'only the table\'s seats are asked'); assert.ok(manifestAsks.length >= 1 && manifestAsks.length <= 3, 'three seats at most');
+  const q = tableRound(game); holdManifest(game.manifest); manifestAsks.length = 0;
+  paid(await fund(q, { seated: q.sit, signs: q.sit, manifest: () => game.hex, manifestAsks }), 'the next one'); assert.equal(manifestAsks.length, 0, 'held: not asked again');
+  clearHeldGames();
+});
+test('#7935 seats that hand another game, one its developer did not sign, or junk are passed over; one honest seat is enough', async () => {
+  const game = DUEL2, other = signManifestWithSeed({ ...BODY, gameName: 'other' }, DEV), r = tableRound(game), manifestAsks = [];
+  const forged = game.hex.slice(0, -2) + (game.hex.endsWith('00') ? '01' : '00'), hand = (n) => [other.hex, forged, 'ffff', ''][n % 4];
+  paid(await fund(r, { seated: r.sit, signs: r.sit, manifest: (n) => (n === 12 ? game.hex : hand(n)), manifestAsks }), 'the last seat asked is honest');
+  clearHeldGames();
+  const q = tableRound(game); kept(await fund(q, { seated: q.sit, signs: q.sit, manifest: hand, manifestAsks }), /signed by \d of the round's seats/, 'no seat hands it: as before, nothing is sent');
+});
+test('#7935 an ask for an old round of the same game is under way and finds nothing: the stake asks for its own round, funded', async () => {
+  const game = DUEL, r = tableRound(game), real = globalThis.fetch; let let404 = null; const wait = new Promise((ok) => { let404 = ok; });
+  const old = holdRoundGame({ gameId: idBytes(game), roundHex: toHex(b32(0xee)), nodes: ['http://node1'], fetcher: async () => { await wait; return new Response('this node holds no such round', { status: 404 }); } });
+  globalThis.fetch = async (u, init) => { const x = await real(u, init); if (String(u).includes('/game-manifest')) let404(); return x; };
+  const late = setTimeout(let404, 2000);
+  try { paid(await fund(r, { seated: r.sit, signs: r.sit, manifest: () => game.hex, manifestAsks: [] }), 'its own ask'); assert.equal(await old, false); }
+  finally { clearTimeout(late); globalThis.fetch = real; clearHeldGames(); }
 });

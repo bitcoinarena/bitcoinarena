@@ -12,6 +12,7 @@
 // fee lock for their return (POST /refused-lock) and the forfeit returns them at once. A lock kept so is never verified for an entry afterwards.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { keyPair, returnSig } from './refused-lock-fixture.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
@@ -29,10 +30,11 @@ const memStorage = () => { const m = new Map(); return { get length() { return m
 
 test('#1489 sm3-entry-1 / #1839: a lock whose entry the seats hold is not let go of after a reload, and it comes back after the close', { timeout: 120000 }, async () => {
   const GRACE = 600000;
-  const w = await lockRound({ serveOpts: { unenteredGraceMs: GRACE } });
+  let refused = null;
+  const w = await lockRound({ leadMs: 600000, serveOpts: { entryCloseGraceMs: 15000, unenteredGraceMs: GRACE, refusedFor: () => refused } });
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);
-    const who = player('reloader', 0x71);
+    const who = { ...player('reloader', 0x71), ...keyPair() };
     // tab 1: the entry reaches every seat, then the tab is gone before its locks are handed
     const first = await lockAndPlay(w, who, { only: [], noMarks: true });
     const nodes = w.nodes.map((d) => `http://127.0.0.1:${d.port}`);
@@ -58,27 +60,33 @@ test('#1489 sm3-entry-1 / #1839: a lock whose entry the seats hold is not let go
       said.push({ entry: e.status, lock: l.status });
       await e.text(); await l.text();
     }
-    // THE RETURN PATH: past the close and its grace, each seat keeps the stake and the fee lock (no entry of his holds a verified lock there)
-    skipTo(Number(w.c.entryCloseMs) + GRACE + 1000);
     const hand = (base, fields, at) => fetch(`${base}/refused-lock?round=${toHex(w.rid)}`, { method: 'POST',
       body: JSON.stringify({ outpoint: `${toHex(at.txid)}:${at.outIdx}`, fields: lockFieldsToJson(fields) }) });
+    // A LOCK KEPT FOR ITS RETURN STAKES NO ENTRY AFTERWARDS (#1639; it would come back AND back a run): kept while the seat refused the round, handed as its entry's
+    // stake once the round is offered again, its lock doors open
+    const other = await lockAndPlay(w, player('refused for a while', 0x72), { only: [], noMarks: true });
+    refused = 'test: this signer node refuses the round';
+    const early = await hand(nodes[0], other.fields, other.outpoint); const earlyWhy = await early.text();
+    refused = null;
+    const late = await fetch(`${nodes[0]}/lock?entry=${toHex(other.eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(other.fields)) });
+    const lateWhy = await late.text();
+    const lateInTime = w.a.round.now() < Number(w.c.entryCloseMs);
+    // THE RETURN PATH: past the close and its grace, each seat keeps the stake and the fee lock (no entry of his holds a verified lock there)
+    skipTo(Number(w.c.entryCloseMs) + GRACE + 1000);
     const kept = [], feeKept = [];
     for (const base of nodes) {
       const r = await hand(base, first.fields, first.outpoint); kept.push([r.status, (await r.text()).slice(0, 120)]);
       const f = await hand(base, feeFields, first.feeOutpoint); feeKept.push([f.status, (await f.text()).slice(0, 120)]);
     }
     const hid = toHex(first.entry.vssSharesRef);
-    const fo = await fetch(`${nodes[0]}/forfeit?round=${toHex(w.rid)}&entry=${hid}`);
+    const fo = await fetch(`${nodes[0]}/forfeit?round=${toHex(w.rid)}&entry=${hid}&sig=${returnSig(w, hid, first, who.secret)}`);
     const fj = fo.status === 200 ? await fo.json() : { why: await fo.text() };
     const verifies = !!fj.signature && schnorr.verify(fromHex(fj.signature), fromHex(fj.contractId), w.claimPk.subarray(1));
     const listed = await (await fetch(`${nodes[0]}/stake-lock?round=${toHex(w.rid)}&refund=${toHex(refundKeyOf(who.key))}`)).json();
     const feeRow = listed.find((l) => l.outpoint === `${toHex(first.feeOutpoint.txid)}:${first.feeOutpoint.outIdx}`);
-    const ff = feeRow ? await fetch(`${nodes[0]}/forfeit?round=${toHex(w.rid)}&entry=${feeRow.entryId}`) : null;
+    const ff = feeRow ? await fetch(`${nodes[0]}/forfeit?round=${toHex(w.rid)}&entry=${feeRow.entryId}&sig=${returnSig(w, feeRow.entryId, feeRow, who.secret)}`) : null;
     const ffj = ff && ff.status === 200 ? await ff.json() : { why: ff ? await ff.text() : 'not listed' };
     const feeVerifies = !!ffj.signature && schnorr.verify(fromHex(ffj.signature), fromHex(ffj.contractId), w.claimPk.subarray(1));
-    // and the kept lock is not verified for the first entry afterwards (it would come back AND back a run)
-    const late = await fetch(`${nodes[0]}/lock?entry=${toHex(first.eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(first.fields)) });
-    const lateWhy = await late.text();
     console.log('  FACTS sm3-entry-1:', JSON.stringify({ seatsAnswered: `${locks.answered}/${locks.asked}`, locksListed: locks.length,
       entryHeldBy: `${entries.heldBy.length}/${entries.asked}`, releasedLocksOnly, released, entryAfter: after.entry ?? null, said, kept, feeKept,
       forfeit: [fo.status, verifies, String(fj.why || '').slice(0, 100)], feeForfeit: [ff && ff.status, feeVerifies, String(ffj.why || '').slice(0, 100)],
@@ -93,6 +101,8 @@ test('#1489 sm3-entry-1 / #1839: a lock whose entry the seats hold is not let go
     for (const [s, why] of feeKept) assert.equal(s, 201, `the fee lock of an entry with no verified lock is not kept for its return: ${why}`);
     assert.equal(fo.status, 200, fj.why); assert.equal(verifies, true, 'the stake\'s forfeit does not verify under the round\'s claim key');
     assert.equal(ff && ff.status, 200, ffj.why); assert.equal(feeVerifies, true, 'the fee lock\'s forfeit does not verify');
-    assert.equal(late.status, 409, 'a lock kept for its return was verified for an entry afterwards');
+    assert.equal(early.status, 201, earlyWhy);
+    assert.equal(lateInTime, true, 'the lock doors closed before the late lock');
+    assert.equal(late.status, 201, `a note of a refused round keeps no entry's lock out (kanban #7819): ${lateWhy}`);
   } finally { await w.close(); }
 });

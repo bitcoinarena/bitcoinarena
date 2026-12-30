@@ -20,12 +20,15 @@ import { runOf } from '../../arena-protocol/src/rerun.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { computePayoutTable, netStakeMsat } from '../../arena-protocol/src/payout.js';
-import { lockSettlement, lateLockSettlement } from '../../arena-protocol/src/lock-settlement.js';
-import { payoutRuleForRound } from '../../arena-protocol/src/manifest.js';
+import { lockSettlement, lateLockSettlement, attestedLockSettlement } from '../../arena-protocol/src/lock-settlement.js';
+import { claimPayees } from '../../arena-protocol/src/named-claim-payees.js';
+import { payoutRuleForRound, marketOfRound } from '../../arena-protocol/src/manifest.js';
 import { joinNamedClaimEvidence, namedClaimProofBody, NAMED_ROW_OFF_TABLE, NAMED_ROW_PAYEE } from '../../arena-protocol/src/named-claim-proof.js';
 import { encodeFraudProof, encodeSlashProof } from '../../arena-protocol/src/slash.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
+import { marketRates } from '../src/order-batch.js';
+import { donationInFee } from '../../arena-protocol/src/fee.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { takesAnyFederation } from '../../arena-protocol/src/constants.js';
@@ -228,6 +231,147 @@ test('#6641 a walk-away nobody wins over, with fee locks: the donation sets get 
     const plan = await r.settle();
     assert.ok(plan.remainder && plan.feeClaims.length === outcomes.length, 'one transaction claims the walk-away\'s stake and every fee lock');
     assert.deepEqual(await r.levelTwo(r.accepted(plan)), HONEST);
+  }
+});
+
+// AN ATTESTED MARKET THAT IS NO TWO-OUTCOME BOOK (kanban #6641 F1): no book's ledger names its rates or its game's keys, and giftsFor answers no gifts for it
+async function threeWay({ hosts = true, manifestHosted = true, sides = ['home', 'draw', 'away'], sites = {}, audited = false } = {}) {
+  const gameId = b32(0x77), c = { ...contract, gameId, marketKind: 'pool', configHash: b32(0), simCoreHash: b32(0) }, rid = roundIdOf(c);
+  const manifest = { gameName: 'three-way', resultType: 2, outcomes: sides, marketTerms: { nodeFeeBps: 50, donationBps: 50 } };
+  const E = [0, 1, 2].map((i) => ({ entryId: toHex(b32(0x81 + i)), pubkey: xonly(0x61 + i), stakeMsat: 1000000n, feeMsat: 10000n, donationMsat: 0n, feePreimage: b32(0x21 + i), ...(sites[i] ? { frontendPk: sites[i] } : {}) }));
+  const by = (f) => new Map(E.map((e, i) => [toHex(e.pubkey), f(e, i)]));
+  const out = (i, o) => ({ txid: b32(0x31 + i), outIdx: o });
+  const locks = by((e, i) => ({ outpoint: out(i, 0n), amountMsat: netStakeMsat(e), refundPk: refundKeyOf(e.pubkey) }));
+  const feeLocks = by((e, i) => ({ outpoint: out(i, 1n), amountMsat: e.feeMsat, preimage: e.feePreimage }));
+  const signerNodes = { gameVerify: committee, settlement: committee, ...(audited ? { auditReserveKey: RESERVE_KEY } : {}) };
+  const plan = attestedLockSettlement({ roundId: rid, table: { rows: E.map((e, i) => ({ entryId: e.entryId, won: i === 0, netMsat: netStakeMsat(e), payoutMsat: i === 0 ? 3n * netStakeMsat(e) : 0n })) }, entries: E, locks, feeLocks, fees: FEES,
+    signerNodes, contract: c, feeBps: 50, donation: { recipients: { network: NETWORK_SET, game: GAME_SET } } });
+  assert.equal(plan.ok, true, plan.why);
+  const round = { plugins: new Map([[toHex(gameId), { gameId, manifest }]]), entriesOf: () => E.map((entry) => ({ entryId: fromHex(entry.entryId), entry })), ...unwritten };
+  const settlements = new LockSettlement(round, { curve, donationTargetFor: () => ({ ok: true, target: { network: NETWORK_SET, game: GAME_SET } }), reserveKeyFor: async () => RESERVE_KEY });
+  assert.deepEqual(await settlements.giftsFor(c), { ok: true, gifts: null }, 'the settlement reads no gifts for a market');
+  const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
+  const from = src.indexOf('const namedPayeesFor = async (contract, rid) => {'), to = src.indexOf('settlements.payeesFor = namedPayeesFor;');
+  const scope = {
+    settlements: { signerNodesFor: () => signerNodes, portForFederation: async () => ({ fees: async () => FEES }), giftsFor: (x) => settlements.giftsFor(x), feesFor: null },
+    auditSetFor: () => ({ eligible: new Map() }), fedRecords: null, FEDERATION_CLOCKS, chain: 'regtest', refundKeyOf, toHex, fromHex,
+    donationSetFor: () => ({ ok: true, set: { recipients: NETWORK_SET } }), takesAnyFederation, round, reserveKeyFor: async () => RESERVE_KEY, payeeReserveKeysAt,
+    reserveEpochAtRound: () => 'e1', reserveEpochOf: () => 'e1', reserveKeys_: { keyOfEpoch: () => null }, orderBook: { ledger: () => ({ ok: false, why: 'the order book trades a two-outcome market (Up / Down)' }) },
+    hosted: new Map(hosts ? [[toHex(gameId), { donationSet: GAME_SET, ...(manifestHosted ? { manifest } : {}) }]] : []),
+    marketRates, donationInFee, marketOfRound, feesFor: () => null,
+  };
+  const payees = await new Function(...Object.keys(scope), `${src.slice(from, to)}\nreturn namedPayeesFor;`)(...Object.values(scope))(c, rid);
+  const outputs = plan.payouts.map((p, i) => ({ kind: 'outgoing', claim_pk: toHex(p.payoutPk), refund_pk: toHex(p.payoutPk), amount_msat: Number(p.msat), out_idx: i }));
+  const spends = plan.claims.map((x) => ({ outputs, agg_key: AGG, lock: { amount_msat: Number(x.amountMsat), refund_pk: toHex(refundKeyOf(x.pubkey || E[0].pubkey)), payment_image: x.kind === 'fee' ? { hash: '00' } : { point: '02' } } }));
+  const entryKeys = new Set(E.map((e) => toHex(refundKeyOf(e.pubkey))));
+  const keys = Object.keys(sites).length ? { players: entryKeys, sites: new Set(Object.values(sites).map((k) => toHex(k))) } : entryKeys;
+  const feesHeld = plan.claims.filter((x) => x.kind === 'fee').reduce((s, x) => s + Number(x.amountMsat), 0);
+  return { payees, plan, outputs, feesHeld, said: (change = (o) => o) => claimPayees({ spends: spends.map((s) => ({ ...s, outputs: change(s.outputs) })), entryKeys: keys, payees }) };
+}
+
+test('#6641 an honest settlement of a three-outcome market, its donation share paid from the fee locks, is not an off-table claim', async () => {
+  const r = await threeWay();
+  assert.ok(r.outputs.some((o) => o.refund_pk === toHex(GAME_SET[0].recipientPk)), 'the settlement pays the game\'s own key');
+  assert.deepEqual(r.said(), { false: false, unread: [] }, r.said().why);
+  // a stranger paid the game's share stays false
+  const bad = r.said((o) => o.map((x) => (x.refund_pk === toHex(GAME_SET[0].recipientPk) ? { ...x, claim_pk: toHex(STRANGER), refund_pk: toHex(STRANGER) } : x)));
+  assert.equal(bad.false, true);
+});
+
+test('#6641 the signers of a three-outcome market stay guilty who pay the losers\' stakes to the market\'s donation keys', async () => {
+  const r = await threeWay();
+  const dev = GAME_SET[0].recipientPk, winner = toHex(refundKeyOf(xonly(0x61)));
+  // under half of the pot, taken from the winner: the donation of a pool market is its fee locks' alone
+  const taken = 900000;
+  assert.ok(r.outputs.some((o) => o.refund_pk === winner && o.amount_msat > taken));
+  const said = r.said((o) => [...o.map((x) => (x.refund_pk === winner ? { ...x, amount_msat: x.amount_msat - taken } : x)), { kind: 'outgoing', ...to(dev), amount_msat: taken, out_idx: o.length }]);
+  assert.equal(said.false, true, 'the losers\' stakes left the round as donation');
+});
+
+test('#6641 a three-outcome market nobody won has no walk-away remainder: a seat paid the losers\' stakes is off the table', async () => {
+  const r = await threeWay();
+  const winner = toHex(refundKeyOf(xonly(0x61))), seat = refundKeyOf(committee[2]);
+  assert.ok(r.payees.nodeKeys.has(toHex(seat)));
+  // no player is paid, and under 75 % of the pot goes to a seat: a game round's walk-away would give the seats that, a pool market never
+  assert.ok(r.outputs.some((o) => o.refund_pk === winner && o.amount_msat > 1400000));
+  const said = r.said((o) => o.map((x) => (x.refund_pk === winner ? { ...x, amount_msat: 1400000, ...to(seat) } : x)));
+  assert.equal(said.false, true, 'the losers\' stakes left the round in the node row');
+  assert.match(said.why, /node row/);
+});
+
+// ALL THAT IS NOT THE WINNERS' FITS IN THE FEE LOCKS (#6641): `moved` takes msat off the winner's line and pays it to each [key, msat] of `to_`
+const WINNER = () => toHex(refundKeyOf(xonly(0x61)));
+const moved = (to_) => (o) => [...o.map((x) => (x.refund_pk === WINNER() ? { ...x, amount_msat: x.amount_msat - to_.reduce((s, [, m]) => s + m, 0) } : x)),
+  ...to_.map(([key, m], i) => ({ kind: 'outgoing', ...to(key), amount_msat: m, out_idx: o.length + i }))];
+const paid = (r, key) => r.outputs.filter(paidTo(key)).reduce((s, o) => s + o.amount_msat, 0);
+const WEBSITE = point(0x55);
+const EXCESS = /more than the fee locks/;
+
+test('#6641 a three-outcome market\'s node row and donation together stay within its fee locks, not each within them', async () => {
+  const r = await threeWay();
+  const seat = refundKeyOf(committee[2]), dev = GAME_SET[0].recipientPk;
+  const nodes = r.outputs.filter((o) => r.payees.nodeKeys.has(o.refund_pk)).reduce((s, o) => s + o.amount_msat, 0);
+  const donated = paid(r, NETWORK_SET[0].recipientPk) + paid(r, dev);
+  const said = r.said(moved([[seat, r.feesHeld - nodes], [dev, r.feesHeld - donated]]));
+  assert.equal(said.false, true, 'the node row and the donation each hold the whole fee: the losers\' stakes paid one of them');
+  assert.match(said.why, EXCESS);
+});
+
+test('#6641 the signers of a three-outcome market stay guilty who pay the losers\' stakes to a website of one entry', async () => {
+  const r = await threeWay({ sites: { 1: WEBSITE } });
+  assert.ok(paid(r, WEBSITE) > 0, 'the settlement pays the website');
+  const said = r.said(moved([[WEBSITE, 900000]]));
+  assert.equal(said.false, true, 'the losers\' stakes left the round as a website\'s share');
+  assert.match(said.why, EXCESS);
+});
+
+test('#6641 the signers of a three-outcome market stay guilty who pay the losers\' stakes to the reserves', async () => {
+  const r = await threeWay();
+  assert.ok(r.payees.reserveKeys.has(toHex(RESERVE_KEY)));
+  const said = r.said(moved([[RESERVE_KEY, 900000]]));
+  assert.equal(said.false, true, 'the losers\' stakes left the round to the reserves');
+  assert.match(said.why, EXCESS);
+});
+
+test('#6641 the signers of a three-outcome market stay guilty who pay the losers\' stakes to the signer set\'s own key', async () => {
+  const r = await threeWay();
+  const own = fromHex(`02${AGG}`);
+  const said = r.said(moved([[own, 900000]]));
+  assert.equal(said.false, true, 'the losers\' stakes stayed with the signer set');
+  assert.match(said.why, EXCESS);
+});
+
+test('#6641 the signers of a three-outcome market stay guilty who send the losers\' stakes away with the signer set\'s key only as the way back', async () => {
+  const r = await threeWay();
+  const said = r.said((o) => moved([[STRANGER, 900000]])(o).map((x) => (x.refund_pk === toHex(STRANGER) ? { ...x, refund_pk: `02${AGG}` } : x)));
+  assert.equal(said.false, true, 'the losers\' stakes left the round as a send');
+  assert.match(said.why, EXCESS);
+});
+
+test('#6641 an honest three-outcome settlement with a website and the reserves\' part keeps all but the winner\'s within its fee locks', async () => {
+  const r = await threeWay({ sites: { 0: WEBSITE, 1: WEBSITE }, audited: true });
+  assert.ok(paid(r, WINNER()) > 0 && paid(r, WEBSITE) > 0 && paid(r, RESERVE_KEY) > 0, 'a winner, a website and the reserves are paid');
+  assert.equal(r.outputs.filter((o) => o.refund_pk.slice(2) === AGG).length, 0);
+  assert.ok(r.outputs.filter((o) => o.refund_pk !== WINNER()).reduce((s, o) => s + o.amount_msat, 0) <= r.feesHeld);
+  assert.deepEqual(r.said(), { false: false, unread: [] }, r.said().why);
+});
+
+test('#6641 with the reserve key unread, a three-outcome market\'s stakes paid to a website or left with the signer set are unread, never clean', async () => {
+  for (const to of [WEBSITE, fromHex(`02${AGG}`)]) {
+    const r = await threeWay({ sites: { 1: WEBSITE } });
+    r.payees.reserveKeys = null;
+    const said = r.said(moved([[to, 900000]]));
+    assert.equal(said.false, false, said.why);
+    assert.match(said.unread.join(' '), /cannot be judged/);
+  }
+});
+
+
+test('#6641 a seat that cannot read a market\'s game keys or rates leaves them unread, and calls nothing false', async () => {
+  for (const how of [{ hosts: false }, { manifestHosted: false }]) {
+    const r = await threeWay(how);
+    assert.equal(r.payees.gameDonationKeys, null, JSON.stringify(how));
+    assert.equal(r.said().false, false, r.said().why);
   }
 });
 

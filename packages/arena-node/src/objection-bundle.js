@@ -26,12 +26,12 @@ export async function buildObjectionBundle({ base, roundId, entryId, signedRunId
   const q = `round=${hex(bytesOf(roundId))}&entry=${hex(bytesOf(entryId))}`;
   if (!transcript) {
     const r = await fetcher(`${base}/canonical?${q}`);
-    if (r.status !== 200) throw new Error(`GET /canonical ${r.status}: ${await textHead(r)}`);
+    if (r.status !== 200) throw Object.assign(new Error(`GET /canonical ${r.status}: ${await textHead(r)}`), { status: r.status });
     transcript = new Uint8Array(await r.arrayBuffer());
   }
   if (!receipts) {
     const r = await fetcher(`${base}/receipts?${q}`);
-    if (r.status !== 200) throw new Error(`GET /receipts ${r.status}: ${await textHead(r)}`);
+    if (r.status !== 200) throw Object.assign(new Error(`GET /receipts ${r.status}: ${await textHead(r)}`), { status: r.status });
     receipts = new Uint8Array(await r.arrayBuffer());
   }
   let th, decoded = null;
@@ -43,7 +43,7 @@ export async function buildObjectionBundle({ base, roundId, entryId, signedRunId
     // NO TICKS HELD OF A RUN WHOSE LAST MARK NAMES GENESIS (kanban #7199): there is nothing to carry, and the check judges it by its marks
     const nothing = r.status === 404 && decoded.marks.length > 0
       && hex(decodeCheckpoint(splitSigned(decoded.marks[decoded.marks.length - 1]).body).inputChainHash) === hex(GENESIS);
-    if (r.status !== 200 && !nothing) throw new Error(`GET /replay/transcript ${r.status}: ${await textHead(r)}`);
+    if (r.status !== 200 && !nothing) throw Object.assign(new Error(`GET /replay/transcript ${r.status}: ${await textHead(r)}`), { status: r.status });
     if (!nothing) {
       const j = await r.json();
       delete j.clock;                                                 // when the node saw it, not part of the run

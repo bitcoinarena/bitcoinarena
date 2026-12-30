@@ -15,7 +15,7 @@ import { pageCurve } from '../src/page-curve.js';
 import { contractFor } from '../../arena-node/test/window-fixture.js';
 import { CLAIM } from '../../arena-node/test/lock-fixture.js';
 import { roundId, entryId, encodeEntryContract, decodeEntryContract } from '../../arena-protocol/src/contracts.js';
-import { entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
+import { entryProofDigest, pocketEntryDigest } from '../../arena-protocol/src/entry-proof.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 
@@ -139,5 +139,36 @@ test('#6779 bytes that are not the kept entry, or a lock another entry has: noth
 });
 test('#6779 the page keeps the bytes before the post, for a paid entry only, and drops them when the post fails', () => {
   const go = PAGE.slice(PAGE.indexOf('window.ARENA_HOSTED_GO = async')), at = (s) => { const i = go.indexOf(s); assert.ok(i > 0, s); return i; };
-  assert.ok(at('if (paidEntry && client.stakeLock && clients.length) keep({ ...goingOf(entry), posting: ') < at('try { await client.join(entry); } catch')); assert.match(go, /catch \(e\) \{\n\s+if \(paidEntry\) keep\(null\);/);
+  assert.ok(at('if (paidEntry && client.stakeLock && clients.length) keep(posting = { ...goingOf(entry), order: framedOrder, draw: draw - 1, version: Number(round.protocolVersion), posting: ') < at('try { await client.join(entry); } catch')); assert.match(go, /catch \(e\) \{\n\s+if \(paidEntry\) keep\(null\);/);
+});
+/** Seats that take the entry only with its player's signature behind the session key's as they do for a ticket's entry. */
+const signedOnly = (net, frameKey) => ({ s: net.s, fetcher: async (u, o = {}) => {
+  if (new URL(u).pathname === '/entry' && o.method === 'POST') { const p = String(o.headers['x-arena-entry-proof']), body = new Uint8Array(o.body);
+    if (p.length !== 256 || !pageCurve.verify(fromHex(p.slice(128)), pocketEntryDigest(entryId(decodeEntryContract(body))), frameKey)) return new Response('error the entry carries no signature of its player', { status: 403 });
+    return net.fetcher(u, { ...o, headers: { ...o.headers, 'x-arena-entry-proof': p.slice(0, 128) } }); }
+  return net.fetcher(u, o); } });
+test('#7845 a run whose first post carried the player\'s signature carries it again after a reload, kept or made once more by the same wallet frame', async () => {
+  const secret = b32(0x77), key = pageCurve.pointX(secret), sigOf = (x) => toHex(pageCurve.signSchnorr(pocketEntryDigest(fromHex(x.kept.entryIdHex)), secret));
+  // kept with the entry: the frame is not asked, it may not be connected yet
+  const x = await staked(key), a = signedOnly(seats(), key); x.kept.playerSig = sigOf(x); assert.deepEqual(await again(x, a), { ok: true, locked: true });
+  // reloaded before the signature was kept: the frame is asked for the same bytes, with the order and the draw the entry was made with
+  const y = await staked(key), b = signedOnly(seats(), key), asked = []; y.kept.order = 2; y.kept.draw = 3;
+  const w = page({ store: y.store, fetcher: b.fetcher }); w.ARENA_POCKET_ENTRIES = { sign: async (...q) => { asked.push(q); return sigOf(y); } };
+  assert.equal((await w.ARENA_ENTRY_AGAIN(y.kept, 5, Date.now() + 6000)).ok, true); assert.equal(asked.length, 1);
+  assert.deepEqual([asked[0][0], asked[0][1], toHex(asked[0][2]), asked[0][3].choice, asked[0][3].keep], [RID, 2, y.kept.posting, 'run', { draw: 3 }]);
+  // the first post needed none (no ticket, a round of 42): posted as it was, without the frame
+  const n = await staked(key), d = seats(), u = page({ store: n.store, fetcher: d.fetcher }); n.kept.playerSig = ''; u.ARENA_POCKET_ENTRIES = { sign: async () => assert.fail('asked') };
+  assert.equal((await u.ARENA_ENTRY_AGAIN(n.kept, 5, Date.now() + 6000)).ok, true);
+  // the frame says no: nothing is posted, and its words are told; it never answers: not waited for past the margin
+  const z = await staked(key), c = signedOnly(seats(), key), v = page({ store: z.store, fetcher: c.fetcher }); v.ARENA_POCKET_ENTRIES = { sign: async () => { throw new Error('your wallet did not sign this entry'); } };
+  const no = await v.ARENA_ENTRY_AGAIN(z.kept, 5, Date.now() + 6000); assert.equal(no.ok, false); assert.match(no.why, /did not sign this entry/); assert.equal(c.s.reduce((n, s) => n + s.posts, 0), 0);
+  v.ARENA_POCKET_ENTRIES = { sign: () => new Promise(() => {}) }; const t0 = Date.now(); assert.equal((await v.ARENA_ENTRY_AGAIN(z.kept, 5, Date.now() + 500)).ok, false); assert.ok(Date.now() - t0 < 2000);
+});
+test('#7845 the page keeps the signature with the bytes, before the entry is out', async () => {
+  const src = cut('      const keepSigned = ', '      const makeKey = async'), kept = [];
+  const got = new Function('ARENACLIENT', 'kept', `let posting = null; ${src}; return { set: (p) => { posting = p; }, keepSigned };`)({ toHex, fromHex }, kept);
+  assert.equal(got.keepSigned('', (r) => kept.push(r)), null); assert.equal(kept.length, 0);
+  got.set({ entryIdHex: 'ab', posting: 'cd' }); assert.equal(got.keepSigned('', (r) => kept.push(r)), null); assert.equal(kept.pop().playerSig, '', 'none needed is kept too'); assert.equal(toHex(got.keepSigned('66'.repeat(64), (r) => kept.push(r))), '66'.repeat(64)); assert.deepEqual(kept, [{ entryIdHex: 'ab', posting: 'cd', playerSig: '66'.repeat(64) }]);
+  assert.match(PAGE, /keep\(posting = \{ \.\.\.goingOf\(entry\), order: \w+, draw: draw - 1, version: Number\(round\.protocolVersion\), posting: /);
+  assert.match(PAGE, /\.\.\.\(!window\.ARENA_POCKET_ENTRIES \|\| window\.ARENA_POCKET_ENTRIES\.unsigned\(roundIdHex, framedOrder, Number\(round\.protocolVersion\)\) \? \{ playerSig: '' \}/, 'a round of 42 without a ticket waits for no wallet after a reload');
 });

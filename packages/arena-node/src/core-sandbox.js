@@ -36,8 +36,8 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { coreTree, coreRelPath, coreBytesHashHex } from './core-hash.js';
-import { instrumentCore, coreBudget } from './core-depth.js';
-import { compileApart } from './core-compile-apart.js';
+import { coreBudget } from './core-depth.js';
+import { prepareApart } from './core-compile-apart.js';
 
 // A VERDICT THAT ONLY RAN OUT OF TIME is marked where a deadline, the machine's signal or a lingering trial thread is seen, and the
 // mark travels as data (kanban #7586): a core and a manifest write the text of a refusal, so no text is read for it.
@@ -470,14 +470,14 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
   // depth, so no thread - the kept one, a call's own, a seat's or a reload's - answers by where V8's stack overflowed
   // kanban #3052, #3067: one budget for all of the core's files - bytes and functions - before any of them is instrumented or compiled
   // (`budget`: the bounds; a test raises them to reach a compile the bounds would have refused, kanban #3389)
-  files = new Map([...files].map(([rel, text]) => [rel, instrumentCore(text, rel, budget, { v40 })]));
   const leftOf = (ms) => (Number.isFinite(until) ? Math.max(1, Math.min(ms, until - Date.now())) : ms);
-  // kanban #3389: COMPILED IN A PROCESS OF ITS OWN FIRST (core-compile-apart.js) - a heap overrun while V8 compiles aborts the
-  // process it happens in, so it happens in the child, and the core is refused here, before a thread of the seat compiles it
+  // READ, PREPARED AND COMPILED IN A PROCESS OF ITS OWN FIRST (core-compile-apart.js; kanban #3389, #7809, #6788): this thread reads no source,
+  // and waits for it no longer than for the load. A heap overrun while V8 compiles aborts that process, and the core is refused here
   {
     const loadBy = Math.min(Number.isFinite(until) ? until : Infinity, Number.isFinite(loadUntil) ? loadUntil : Infinity);
-    const apart = compileApart(files, heap, Number.isFinite(loadBy) ? Math.max(1, Math.min(loadMs, loadBy - Date.now())) : loadMs);
+    const apart = prepareApart(files, { heap, budget, v40, ms: Number.isFinite(loadBy) ? Math.max(1, Math.min(loadMs, loadBy - Date.now())) : loadMs });
     if (!apart.ok) throw timeError(apart.why, apart.outOfTime === true);
+    files = apart.files;
   }
   let kept = startThread({ files, entry }, opts);
   let ended = null;
@@ -614,7 +614,7 @@ export function sandboxFor(core, options) {
       // kanban #2710 (#1489 r4-hosting-6): nor one whose META ASK ran out of time - a seat busy at a core's first load (at start, or the
       // first ask after an idle sweep) missed ASK_MS there and the game was refused until a restart: every round of it unsigned
       // kanban #3843 (#1489 r30-hosting-1): nor one whose COMPILE APART (#3389, core-compile-apart.js) ran out of time - that child is
-      // bounded by the same loadMs (TRIAL_MS 1.5 s at registration), compileApart keeps no verdict for a timeout, and a refusal kept
+      // bounded by the same loadMs (TRIAL_MS 1.5 s at registration), prepareApart keeps no verdict for a timeout, and a refusal kept
       // here left that game version unhostable on the seat until a restart after one slow child spawn at a busy start
       // kanban #4215 (#1489 q91-game-hosting-2, ruling #4445 item 1): nor A HEAP DEATH AT LOAD - near the thread's heap limit V8's GC timing, not the
       // core, decides whether it dies, so one refusal kept here left that game version unhostable on this seat by a coin flip until a restart.
@@ -623,7 +623,8 @@ export function sandboxFor(core, options) {
       // it - the OOM killer's SIGKILL (or a TERM/INT/HUP sent from outside), or a process that could not be reached (spawn EAGAIN). One such
       // kill left that game version unhostable on the seat until a restart. A process that crashed on its own (SIGSEGV, SIGABRT, an exit
       // code) may be the core's doing and stays refused
-      if (/did not stop within \d+ ms \((loading|meta)\)|did not compile within \d+ ms in a process of its own|compile was stopped by the machine \(\w+\) in a process of its own|the core's thread died in (loading|meta) \(out of its heap\)|the core's thread died in (loading|meta) \(the core process (ended \(SIG(KILL|TERM|INT|HUP)\)|could not be reached \()|the core grew this node by \d+ MB in (loading|meta)/.test(e.message)) throw e;
+      // `outOfTime: false` is a final refusal whose words may quote the core's own source: they are not read for this
+      if (e.outOfTime !== false && /did not stop within \d+ ms \((loading|meta)\)|did not compile within \d+ ms in a process of its own|compile was stopped by the machine \(\w+\) in a process of its own|the core's thread died in (loading|meta) \(out of its heap\)|the core's thread died in (loading|meta) \(the core process (ended \(SIG(KILL|TERM|INT|HUP)\)|could not be reached \()|the core grew this node by \d+ MB in (loading|meta)/.test(e.message)) throw e;
       // kanban #2549 (refute of #1695): a refusal kept for the thread's life is bounded - whatever path built its text
       s = { refused: String(e && e.message).slice(0, WHY_MAX) };
     }

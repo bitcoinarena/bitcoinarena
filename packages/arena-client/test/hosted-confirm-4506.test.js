@@ -87,16 +87,17 @@ test('#4506 (2) the stake a hosted round asked for goes out with its entry proof
   w.ARENACLIENT.encodeEntryContract = (e) => e.id;
   assert.equal(await pocketProof(R, 1, entry, proof, { choice: 'c' }), proof, 'no pocket: the proof as it is');
   w.ARENA_POCKET_ENTRIES = { sign: async (...a) => { asks.push(a); return '5a'.repeat(64); } };
-  assert.equal(await pocketProof(R, 1, entry, proof, { choice: 'c' }), proof + '5a'.repeat(64));
-  assert.deepEqual(asks, [[R, 1, entry.id, { choice: 'c' }]]);
+  assert.equal(await pocketProof(R, 1, entry, proof, { choice: 'c' }, 42), proof + '5a'.repeat(64));
+  assert.equal(asks.length, 1); assert.deepEqual(asks[0].slice(0, 3), [R, 1, entry.id]);
+  assert.deepEqual({ ...asks[0][3] }, { choice: 'c', version: 42 });   // the round's protocol goes with it
   // and the asked stake's entry carries it to the seats, the index from the handoff record
   const asked = PAGE.slice(PAGE.indexOf("if (joinAs.way === 'asked') {"), PAGE.indexOf("if (joinAs.way === 'move') {"));
   assert.match(asked, /const proof = await window\.ARENA_ASKED_STAKE_PROOF\(entry, askedStake\)/);
   // kanban #5374: the stake lock goes out as lockFor (the same lock, with onCommitted/onHeld counting the seats that hold it)
   // behind it the wallet frame's signature, asked before the stake is marked as one that may stand (kanban #6083)
-  assert.match(asked, /const signed = await pocketProof\(named\.roundIdHex, player\.order \|\| 0, entry, proof, \{ choice: askedChoice \}\);[\s\S]*?maybe: true[\s\S]*?ARENACLIENT\.submitPick\(\{ entry, stakeLock: lockFor, nodes: named\.nodes, proof: signed \}\)/);
+  assert.match(asked, /const signed = await pocketProof\(named\.roundIdHex, player\.order \|\| 0, entry, proof, \{ choice: askedChoice \}, named\.round\.protocolVersion\);[\s\S]*?maybe: true[\s\S]*?ARENACLIENT\.submitPick\(\{ entry, stakeLock: lockFor, nodes: named\.nodes, proof: signed \}\)/);
   // signed before the round's row says that the entry may stand: not signed, it did not go out
-  const signs = asked.indexOf('const signed = await pocketProof(named.roundIdHex, player.order || 0, entry, proof, { choice: askedChoice });'); assert.ok(signs > 0 && signs < asked.indexOf('maybe: true'));
+  const signs = asked.indexOf('const signed = await pocketProof(named.roundIdHex, player.order || 0, entry, proof, { choice: askedChoice }, named.round.protocolVersion);'); assert.ok(signs > 0 && signs < asked.indexOf('maybe: true'));
   assert.match(PAGE, /window\.ARENA_STAKE_ASKED = \{ round: req\.round, session: req\.session, index: \(rec && rec\.index\) \|\| 0,/);
 });
 

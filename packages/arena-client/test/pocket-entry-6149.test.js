@@ -136,3 +136,4 @@ test('the page keeps the hidden move of an entry it sends again, whether the fra
   assert.equal(branch.split('forgetHidden(').length - 1, 1, 'the branch forgets a move nowhere else');
   assert.equal(branch.split('forgetUnsent();').length - 1, 2);
 });
+

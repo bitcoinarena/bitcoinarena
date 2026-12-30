@@ -22,12 +22,14 @@ const SERVERS = [1, 2, 3].map((i) => {
 });
 const A = 'https://a.example', B = 'https://b.example', C = 'https://c.example';
 
-const ALL = () => new Set(SERVERS.map((s) => s.node));
+// the seats asked are nodes of the checked census too
+const withSeats = (keys) => new Set([...keys, ...[A, B, C].map(key)]);
+const ALL = () => withSeats(SERVERS.map((s) => s.node));
 const key = (e) => `0${e.charCodeAt(8).toString(16)}`.repeat(32).slice(0, 64);   // a node key per seat name
 
 /** The page's own `servers` with the real list reading; `seats`: root -> () => ({ rows, after }). `known`: verified seats beside the picked one. */
 function page({ seats, known = [], kept = [], later = [], census = ALL(), last = null, testPage = true, waitMs = 1500 }) {
-  const at = SRC.indexOf('  const servers = async ('), end = SRC.indexOf('  // ONE THING AT A TIME', at);
+  const at = SRC.indexOf('  const mayHoldShares = '), end = SRC.indexOf('  // ONE THING AT A TIME', at);
   assert.ok(at > 0 && end > at);
   const asked = [], bar = new Set(), seen = [];
   const fetcher = async (url, init = {}) => {
@@ -40,7 +42,7 @@ function page({ seats, known = [], kept = [], later = [], census = ALL(), last =
   const verifiedAt = new Map(known.map((e) => [key(e), e]));
   const ctx = vm.createContext({ W: { syncServersFrom: (o) => { seen.push({ at: Date.now(), seats: [...o.seats] }); return W.syncServersFrom({ ...o, fetcher }); }, atVerifiedAddress: W.atVerifiedAddress },
     picked: { endpoint: A, node: key(A) }, verifiedAt, store: { get: (k) => (k === 'n' && kept.length ? JSON.stringify(kept) : k === 'c' && last ? JSON.stringify(last) : null) }, NODES_KEY: 'n', CENSUS_KEY: 'c', CENSUS_KEPT_MS: 60000, localOk: false, TESTNET_DEV: { network: 'tn' }, unusableHere: () => false,
-    nodeFacts: async () => null, NO_CENSUS_WORDS: V.NO_CENSUS_WORDS, testnetPage: testPage,
+    nodeFacts: async () => null, knownNodeKeys: () => new Set(), NO_CENSUS_WORDS: V.NO_CENSUS_WORDS, testnetPage: testPage,
     location: { search: '' }, URLSearchParams, URL, Set, Map, Promise, Date, Math, JSON, String, setTimeout, console: { log() {} },
     $: () => ({ className: '', classList: { add: (c) => bar.add(c), remove: (c) => bar.delete(c) } }),
     SYNC_FIND_MS: 200, SYNC_SEATS_ASKED: 8, SYNC_SEATS_QUORUM: 3, SYNC_PRE_MS: 0, SYNC_WAIT_MS: waitMs, SYNC_AGAIN_MS: 100 });
@@ -76,8 +78,15 @@ test('#7431 who counts is unchanged: one seat alone, or servers outside the cens
   assert.ok(Date.now() - t0 >= 700, `said no after ${Date.now() - t0} ms: it did not ask again`);
   assert.ok(alone.seen.length > 2, 'asked again');
   assert.equal(alone.bar.size, 0);
-  const out = page({ known: [B], seats: { [A]: all, [B]: all }, census: new Set(['00'.repeat(32)]), waitMs: 500 });
+  const out = page({ known: [B], seats: { [A]: all, [B]: all }, census: withSeats(['00'.repeat(32)]), waitMs: 500 });
   assert.equal((await out.ctx.servers()).length, 0);
+  assert.ok(out.seen.length > 0 && out.seen.every((s) => s.seats.length === 2), 'both were asked');
+});
+
+test('the seats asked are those of the checked census', async () => {
+  const p = page({ known: [B, C], seats: { [A]: () => ({ rows: [] }), [B]: all, [C]: all }, census: new Set([...every, key(B), key(C)]) });
+  assert.deepEqual(names(await p.ctx.servers()), every);
+  assert.ok(!p.asked.includes(A), 'the picked one is not asked');
 });
 
 test('#7431 enough at the first ask: asked once, no wait', async () => {
@@ -90,7 +99,7 @@ test('#7431 enough at the first ask: asked once, no wait', async () => {
 
 test('#7431 the seats are read under the checked census: the page\'s running check is waited for, and without one it says that, not that nodes are offline', async () => {
   const two = { [A]: all, [B]: all };
-  const late = page({ known: [B], seats: two, census: null, later: [{ at: 300, census: new Set(every.slice(0, 2)) }] });
+  const late = page({ known: [B], seats: two, census: null, later: [{ at: 300, census: withSeats(every.slice(0, 2)) }] });
   assert.deepEqual(names(await late.ctx.servers()), every.slice(0, 2), 'only its nodes');
   const never = page({ known: [B], seats: two, census: null, waitMs: 700 });
   const t0 = Date.now();

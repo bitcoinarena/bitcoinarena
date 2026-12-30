@@ -54,7 +54,7 @@ function seven() {
         return r;
       } });
     const bytes = { ok: true, message: MSG, claimPk: DEAL.groupPublicKey, needed: 5, nodes: NODES, signerNode: { id: DEAL.shares[k].id, share: DEAL.shares[k].share } };
-    f.message = async () => bytes;
+    f.message = async () => ({ ...bytes, stakes: () => null });
     seats.push(f);
   }
   return { seats, refusals };

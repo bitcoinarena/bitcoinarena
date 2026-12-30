@@ -431,7 +431,7 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
     try {
       const r = await fetcher(`${s}/donations?key=${pk}&since=${floorOf(s)}`, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
       if (!r.ok) return [];
-      // kanban #6739: types checked
+      // kanban #6872: a row's fields are read for their types where the answer comes in - one with no text form never ends the collect
       const rows = peerRows(peerAnswer(await readJsonUpTo(r, DONATIONS_BYTES_MAX))?.donations).filter((d) => /^[0-9a-f]{64}:\d+$/.test(String(d.outpoint))
         && /^[0-9a-f]{64}$/i.test(String(d.federationId)) && /^[1-9]\d{0,20}$/.test(String(d.amountMsat)));
       answered++;

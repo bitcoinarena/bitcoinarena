@@ -159,10 +159,12 @@ test('holders may be absent: the key stands on those that dealt, as long as they
   assert.ok(live.every((r) => r.deals === 5 && Number.isInteger(r.state.complete)), 'five of six made it');
 });
 
-test('a bad deal is named by a complaint anyone can check, and every honest node drops it and signs one record', async () => {
+// ruling 21954 on #6273: a deal a node cannot read is dropped by that node alone; nobody is told
+test('a deal one node cannot read is dropped by that node alone: four of five sign one record with it and the key stands', async () => {
   const w = network(Array.from({ length: 5 }, () => BOND));
   const evil = w.nodes[0];
-  const honest = evil.run;
+  const finishes = [];                             // what node 1's own finish job answered
+  w.nodes[1].build({ work: async (job) => { const out = await censusKeyWork(job); if (job.kind === 'finish') finishes.push(out); return out; } });
   await w.pass(1);
   const id = fromHex(w.nodes[1].run.status().run.runId);
   // node 0's deal, one envelope of node 1 turned into garbage, signed as it would be: a good signature on a bad share
@@ -172,16 +174,23 @@ test('a bad deal is named by a complaint anyone can check, and every honest node
   const bytes = encodeCensusDeal(deal);
   const wire = joinSignedCensusDeal(bytes, schnorr.sign(censusDealId(deal), evil.secret));
   for (const n of w.nodes) n.db.prepare('UPDATE census_key_deals SET wire = ? WHERE dealer = ?').run(Buffer.from(wire), Buffer.from(evil.key));
-  assert.ok(honest);
   await w.to(midpoint);
   await w.pass(2);
-  assert.deepEqual(w.nodes.map((n) => n.store.complaints(id).length > 0), [true, true, true, true, true], 'the complaint reached everyone');
   await w.to(midpoint + 1);
   await w.pass(3);
   const states = w.nodes.map((n) => n.run.status().run.state);
-  assert.equal(new Set(states.map((s) => s.recordId)).size, 1, 'one record, the bad deal out of it');
-  assert.equal(states[1].publicKey.length, 64);
-  assert.ok(states.every((s) => Number.isInteger(s.complete)));
+  assert.ok(w.nodes.every((n) => n.store.complaints(id).length === 0), 'no complaint kept anywhere');
+  assert.deepEqual(states.map((s) => s.bad), [[], [toHex(evil.key)], [], [], []], 'only the node that cannot read the deal drops it');
+  const readers = [0, 2, 3, 4].map((i) => states[i]);
+  assert.equal(new Set(readers.map((s) => s.recordId)).size, 1, 'four of five sign one record');
+  assert.ok(w.nodes[0].run.heldOf(toHex(id)).set.includes(toHex(evil.key)), 'with that deal in it');
+  assert.ok(readers.every((s) => Number.isInteger(s.complete)), 'the four keep their shares');
+  assert.equal(states[1].complete ?? null, null, 'the node that could not read it keeps no share');
+  assert.ok(finishes.length && finishes.every((f) => f.ok === false), 'its finish refused');
+  assert.match(finishes[0].why, /does not open here/);
+  await w.to(w.c.tip + CENSUS_KEY_POST_STEP + 2);
+  await w.pass();
+  for (const n of w.nodes) assert.deepEqual(n.scan.standing().map((k) => toHex(k.publicKey)), [readers[0].publicKey], `node ${n.index} reads the key as standing`);
 });
 
 test('nodes that differ at the midpoint sign different records: nothing reaches the threshold, the epoch fails and the newest stands', async () => {

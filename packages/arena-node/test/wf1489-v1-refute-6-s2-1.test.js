@@ -7,6 +7,7 @@
 // player's stake waits for its expiry while the page retries for ever.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { keyPair, returnSig } from './refused-lock-fixture.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { lockRound } from './lock-round-fixture.js';
 import { feldmanGroup } from '../src/curve.js';
@@ -21,7 +22,7 @@ async function split(label, attackerOf) {
   const w = await lockRound({ serveOpts: { refusedFor: () => refusing.why, unenteredGraceMs: 1e12 } });
   try {
     const base = (d) => `http://127.0.0.1:${d.port}`;
-    const key = rand(32); const e = rand(32);
+    const { key, secret } = keyPair(), e = rand(32);
     const dealt = await dealHandout({ preimage: secretScalar(), signerNodes: w.c.nodes, roundId: w.rid, playerPubkey: key,
       ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e), coefficients: Array.from({ length: w.needed - 1 }, () => scalarFrom32(rand(32)) % FIELD),
       needed: w.needed, curve: feldmanGroup });
@@ -53,7 +54,7 @@ async function split(label, attackerOf) {
     const tries = [];
     let got = false;
     for (const id of ids) for (const d of w.nodes) {
-      const f = await fetch(`${base(d)}/forfeit?round=${toHex(w.rid)}&entry=${id}`);
+      const f = await fetch(`${base(d)}/forfeit?round=${toHex(w.rid)}&entry=${id}&sig=${returnSig(w, id, { outpoint, fields }, secret)}`);
       const j = f.status === 200 ? await f.json() : { why: await f.text() };
       const ok = !!j.signature && String(j.contractId) === contractId && schnorr.verify(fromHex(j.signature), fromHex(j.contractId), w.claimPk.subarray(1));
       tries.push([id.slice(0, 8), f.status, ok, String(j.why || '').slice(0, 90)]);
