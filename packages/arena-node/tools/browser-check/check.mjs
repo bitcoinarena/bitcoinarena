@@ -62,6 +62,8 @@ const lobby = async ({ page }) => {
 const enter = async ({ page }) => {
   await press(playButton(page), 'Play');
   const game = page.frameLocator('#arena-play-frame');
+  await shown(game.locator('#rock'), 'the move in the game');
+  await page.waitForTimeout(500);   // no person is faster: a busy browser can still give a press on a frame it has just put up to the page around it
   await press(game.locator('#rock'), 'the move in the game');
   return game;
 };
