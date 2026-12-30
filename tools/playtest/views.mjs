@@ -33,7 +33,15 @@ export function roundsUrls(first, fallback = '') {
 }
 
 /** The rounds list from the first url that answers a JSON object with rounds; -> { d, url, tried: [why per url before it] }; throws naming every answer. */
-export async function roundsFrom(urls, { fetchFn = fetch, timeoutMs = 30000 } = {}) {
+export async function roundsFrom(urls, { fetchFn = fetch, timeoutMs = 30000, retryMs = 0, pauseMs = 5000 } = {}) {
+  // kanban #7007: the lists are asked again for retryMs before the start is given up (a line that drops packets for a moment)
+  for (const until = Date.now() + retryMs; ;) {
+    try { return await roundsOnce(urls, { fetchFn, timeoutMs }); } catch (e) { if (Date.now() + pauseMs >= until) throw e; }
+    await new Promise((r) => setTimeout(r, pauseMs));
+  }
+}
+
+async function roundsOnce(urls, { fetchFn, timeoutMs }) {
   const tried = [];
   for (const url of urls) {
     try {
