@@ -525,39 +525,45 @@ async function pageStateFrom(node, others, census, operatorOf) {
  */
 // A REGTEST CENSUS IS NO CHAIN'S WORD (kanban #4527): anyone mines regtest blocks on its public genesis - a ?node= link to two stranger hosts made
 // the page take their self-mined census as "checked" and hide every honest node. A regtest round counts only on a local page (`localOk`).
+// The nodes of the bundle's hints and of an earlier checked census, by node key (kanban #7064)
+export const knownNodeKeys = () => { let kept = []; try { kept = JSON.parse(store.get(NODES_KEY) || '[]') || []; } catch { kept = []; }
+  return new Set([...BOOTSTRAP_HINTS, ...(Array.isArray(kept) ? kept : [])].map((n) => String((n && n.node) || '').toLowerCase()).filter((k) => /^[0-9a-f]{64}$/.test(k))); };
+export const knownFirst = (facts, known = knownNodeKeys()) => [...facts.filter((f) => known.has(f.node)), ...facts.filter((f) => !known.has(f.node))];
 export async function censusFromChain(nodes, { fetcher = fetch, check = clientCommittee, entriesOf = checkedCensusFor, least = 2, localOk = false } = {}) {
   // THE NEWEST CHECKED CENSUS WINS (kanban #4774): the first round that checked used to decide - one lagging or lying node asked first named an
   // old real round and its stale census (nodes long unbonded listed, every node bonded since gone) beat the newer one an honest node names.
   // Every listed round (still at most 4) is checked; of those whose census checks, the highest census height is taken.
   // EVERYTHING AT ONCE (kanban #5989, measured 4 to 11.5 s on the live page: four nodes' lists, then up to four rounds, each read and checked after
-  // the one before): the same nodes are asked, the same first four rounds in the nodes' order are taken, and every one of them is still checked
-  // before the highest is chosen - only nothing waits for its neighbour. What is checked is the census (the chain, every bond, the root, an
+  // the one before): the lists of four nodes are read at once, and up to four of their rounds are read and checked at once - every one of them
+  // before the highest is chosen; nothing waits for its neighbour. What is checked is the census (the chain, every bond, the root, an
   // absent claim); who a round SEATS says nothing about its census and never decided here, so no seating or committee is asked for
-  const lists = await Promise.all(nodes.slice(0, 4).map(async (n) => {
-    const listed = await getJson(`${n}/rounds?next=1&ahead=7200000`, { ms: 8000 });
-    return ((listed && listed.rounds) || []).filter((r) => r && /^[0-9a-f]{64}$/.test(String(r.id))).slice(0, 3).map((r) => ({ id: r.id, n }));
-  }));
-  const tried = [];
-  for (const r of lists.flat()) if (tried.length < 4 && !tried.some((t) => t.id === r.id)) tried.push(r);
-  let best = null, lastWhy = null;
-  const checked = await Promise.all(tried.map(async ({ id, n }) => {
-    const b = await get(`${n}/round?id=${id}`, { ms: 8000 });
-    let c; try { c = b ? decodeRoundContract(b) : null; } catch { c = null; }
-    if (!c || hex(roundIdOf(c)) !== id) return null;   // a contract that does not hash to its id is nobody's
-    if (!localOk && hex(c.networkId) === hex(NETWORK_ID_REGTEST)) return null;   // kanban #4527
-    let got; try { got = await check(id, c, nodes, { curve: pageCurve, fetcher, least, compare: false, roles: [] }); } catch (e) { got = { ok: false, why: e.message }; }
-    return { id, c, got };
-  }));
-  for (const x of checked) {
-    if (!x) continue;
-    const { id, c, got } = x, entries = got && got.ok ? entriesOf(c) : null;
-    if (entries && entries.length) {
-      if (!best || Number(c.censusHeight) > best.height) best = { ok: true, height: Number(c.censusHeight), keys: new Set(entries.map((e) => hex(e.pubkey))), entries, round: id, network: hex(c.networkId) };   // kanban #4531: the entries, for the federation records
-    } else lastWhy = (got && got.why) || 'no census checked';
+  // four at a time (kanban #7064), at most 16 nodes and 4 rounds of each four, each node's first round before any node's second
+  const tried = []; let best = null, lastWhy = null;
+  for (let at = 0; at < Math.min(nodes.length, 16) && !best; at += 4) {
+    const four = nodes.slice(at, at + 4), now = [];
+    const lists = await Promise.all(four.map(async (n) => {
+      const listed = await getJson(`${n}/rounds?next=1&ahead=7200000`, { ms: 8000 });
+      return ((listed && listed.rounds) || []).filter((r) => r && /^[0-9a-f]{64}$/.test(String(r.id))).slice(0, 3).map((r) => ({ id: r.id, n }));
+    }));
+    for (const r of [0, 1, 2].flatMap((k) => lists.map((l) => l[k])).filter(Boolean)) if (now.length < 4 && !tried.includes(r.id)) { tried.push(r.id); now.push(r); }
+    const checked = await Promise.all(now.map(async ({ id, n }) => {
+      const b = await get(`${n}/round?id=${id}`, { ms: 8000 });
+      let c; try { c = b ? decodeRoundContract(b) : null; } catch { c = null; }
+      if (!c || hex(roundIdOf(c)) !== id) return null;   // a contract that does not hash to its id is nobody's
+      if (!localOk && hex(c.networkId) === hex(NETWORK_ID_REGTEST)) return null;   // kanban #4527
+      let got; try { got = await check(id, c, nodes, { curve: pageCurve, fetcher, least, compare: false, roles: [] }); } catch (e) { got = { ok: false, why: e.message }; }
+      return { id, c, got };
+    }));
+    for (const x of checked) {
+      if (!x) continue;
+      const { id, c, got } = x, entries = got && got.ok ? entriesOf(c) : null;
+      if (entries && entries.length) {
+        if (!best || Number(c.censusHeight) > best.height) best = { ok: true, height: Number(c.censusHeight), keys: new Set(entries.map((e) => hex(e.pubkey))), entries, round: id, network: hex(c.networkId) };   // kanban #4531: the entries, for the federation records
+      } else lastWhy = (got && got.why) || 'no census checked';
+    }
   }
   if (best) return best;   // kanban #4774
-  if (tried.length >= 4) return { ok: false, why: lastWhy || 'no census checked' };
-  return { ok: false, why: tried.length ? 'no round\'s census checked against the chain' : 'no node listed a round to check the census of' };
+  return { ok: false, why: tried.length ? lastWhy || 'no round\'s census checked against the chain' : 'no node listed a round to check the census of' };
 }
 
 /** The node list (§24C.6). -> { listed: [...], apart: [...], asked, chain }. `censusCheck`: censusFromChain (a test hands its own). */
@@ -589,7 +595,7 @@ export async function buildNodeList({ extra = [], localOk = false, censusCheck =
   // the chain decides who is a node (ruling 12713 Q4 (a)): with a checked census only its nodes are listed; without one the list is what nodes
   // announced, and says so
   onStep(`checking the ${nodes.length} nodes against the Bitcoin chain`, 45);
-  let chain; try { chain = await censusCheck(nodes.map((n) => n.endpoint), { localOk }); } catch (e) { chain = { ok: false, why: e.message }; }
+  let chain; try { chain = await censusCheck(knownFirst(nodes).map((n) => n.endpoint), { localOk }); } catch (e) { chain = { ok: false, why: e.message }; }
   onStep(chain && chain.ok ? `nodes checked against the Bitcoin chain (block ${chain.height})` : 'nodes not checked against the chain yet', 70);
   if (chain && chain.ok) nodes = nodes.filter((n) => chain.keys.has(n.node));
   const census = new Set(nodes.map((n) => n.node));
@@ -1267,7 +1273,7 @@ function startLogin() {
     let chainP = null, chainTries = 0, tapped = false;   // kanban #4901
     const checkChain = () => {
       if (chainP) return chainP;
-      chainP = censusFromChain([...facts.values()].map((f) => f.endpoint), { localOk }).then((ch) => {
+      chainP = censusFromChain(knownFirst([...facts.values()]).map((f) => f.endpoint), { localOk }).then((ch) => {
         // kanban #4774: a census older than the one this browser kept never replaces it (the kept one was checked against the chain too)
         if (ch && ch.ok && census && census.network === ch.network && Number(census.height) > ch.height) { T(`census at height ${ch.height} is older than the kept one (${census.height}): kept`); chainDone = true; return; }
         if (ch && ch.ok && ch.entries) checkedCensus = ch;   // kanban #4531
@@ -1346,6 +1352,8 @@ function startLogin() {
     say('nodes-state', `No node passed the check by itself (${failed.join('; ')}). Choose one.`);
   };
 
+  // who may hold a wallet's shares (kanban #7064); null: no limit
+  const mayHoldShares = () => censusKeys || (localOk ? null : knownNodeKeys());
   // 5. name + PIN, or the 24 words
   const servers = async ({ wait = true } = {}) => {
     // (kanban #4531, playtest 07:56 local: "fewer sync servers than the threshold opened a share" - the account's two seats answered, but one
@@ -1370,14 +1378,16 @@ function startLogin() {
     const seatsNow = () => {
       let kept = []; try { kept = JSON.parse(store.get(NODES_KEY) || '[]') || []; } catch { kept = []; }
       const by = new Map(), add = (node, e) => { const k = String(node || '').toLowerCase(), a = String(e || '').replace(/\/+$/, ''); if (k && a && !by.has(k)) by.set(k, a); };
-      add(picked.node, picked.endpoint);
-      for (const [node, e] of verifiedAt) add(node, e);
+      // kanban #7064
+      const may = mayHoldShares(), adds = (node, e) => { if (!may || may.has(String(node || '').toLowerCase())) add(node, e); };
+      adds(picked.node, picked.endpoint);
+      for (const [node, e] of verifiedAt) adds(node, e);
       for (const x of kept) add(x && x.node, x && x.endpoint);
       return [...new Set(by.values())];
     };
     const found = async (how) => {
       const others = seatsNow();
-      const list = await W.syncServersFrom({ seats: others, localOk, census: censusKeys, ...how });
+      const list = await W.syncServersFrom({ seats: others, localOk, census: mayHoldShares(), ...how });
       await Promise.race([pre, new Promise((res) => setTimeout(res, Math.max(0, t0 + SYNC_PRE_MS - Date.now())))]);
       const all = W.atVerifiedAddress(list, verifiedAt, { localOk });
       // kanban #4532: on testnet only the servers at an address this page verified - the others announce an address a public page cannot
@@ -1605,7 +1615,7 @@ function startLogin() {
         // A REPEAT SIGN-IN ASKS NO SEAT (kanban #4531, the owner 2026-12-13): the servers this account's wallet named at its last sign-in on
         // this device are tried first; too few of them answering, or the name not found there, falls back to the seats at once
         let r = null, set = null, fromKept = false;
-        let kept = W.keptAccountServers({ name, store, census: censusKeys, localOk });
+        let kept = W.keptAccountServers({ name, store, census: mayHoldShares(), localOk });
         const t1 = Date.now();
         for (const t0 = Date.now(); ;) {
           if (kept) { fromKept = true; set = kept; kept = null; st.step('Connecting to your wallet backups…', `using the ${set.length} sync servers this device keeps for this account`); }

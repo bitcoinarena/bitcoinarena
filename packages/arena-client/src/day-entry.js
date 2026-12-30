@@ -125,7 +125,7 @@ export function readDayBoards({ nodes, roundIdHex, needBoards, fetchJson, waitMs
     timer = setTimer(end, waitMs);
     for (const n of nodes) {
       const url = String(n).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + roundIdHex;
-      Promise.resolve().then(() => fetchJson(url, waitMs)).then(peerAnswer).catch(() => null).then((b) => {
+      Promise.resolve().then(() => fetchJson(url, waitMs)).then(peerAnswer).catch(() => null).then((b) => {   // kanban #6167
         if (done) return;
         if (b) {
           const level = !!(b.level && /^[0-9a-f]{64}$/.test(String(b.node || '')));

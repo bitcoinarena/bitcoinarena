@@ -5655,7 +5655,7 @@
    {
     "status": "201",
     "contentType": "text/plain",
-    "description": "Kept for its return, with the forfeit link."
+    "description": "Kept for its return, with the forfeit link. The return itself begins only on the refund key's signed ask there."
    },
    {
     "status": "400",
@@ -5725,7 +5725,7 @@
   "path": "/forfeit-commit",
   "params": "query round, entry, lock=fee (optional: the fee lock) (hex 32)",
   "auth": "none; node answers only for a forfeit it rebuilt itself",
-  "returns": "200 octet-stream nonce commitment; 400/409",
+  "returns": "200 octet-stream nonce commitment; 400/403/409",
   "purpose": "Round one of the committee signing of a qualifier's lock forfeit.",
   "audience": "node-to-node",
   "line": 17748,
@@ -5748,6 +5748,12 @@
     "required": false,
     "type": "string",
     "description": "\"fee\" for the fee lock (a cancelled market order or a refunded market); omit for the stake lock."
+   },
+   {
+    "name": "sig",
+    "required": false,
+    "type": "string",
+    "description": "The refund key's signature of the ask, 128 hex. Not needed for the lock of an entry this seat holds staked, with the player's lock claim (POST /lock-claim); needed for every other lock."
    }
   ],
   "body": null,
@@ -5761,6 +5767,11 @@
     "status": "400",
     "contentType": "text/plain",
     "description": "Malformed id or request."
+   },
+   {
+    "status": "403",
+    "contentType": "text/plain",
+    "description": "That lock goes back only on its refund key's signature."
    },
    {
     "status": "409",
@@ -5778,7 +5789,7 @@
   "path": "/forfeit-share",
   "params": "query round, entry, lock=fee (optional: the fee lock); body: encoded commitment list",
   "auth": "none; same rule",
-  "returns": "200 octet-stream signature share; 400/409",
+  "returns": "200 octet-stream signature share; 400/403/409",
   "purpose": "Round two of the forfeit signing.",
   "audience": "node-to-node",
   "line": 17748,
@@ -5801,6 +5812,12 @@
     "required": false,
     "type": "string",
     "description": "\"fee\" for the fee lock (a cancelled market order or a refunded market); omit for the stake lock."
+   },
+   {
+    "name": "sig",
+    "required": false,
+    "type": "string",
+    "description": "The refund key's signature of the ask, 128 hex. Not needed for the lock of an entry this seat holds staked, with the player's lock claim (POST /lock-claim); needed for every other lock."
    }
   ],
   "body": {
@@ -5818,6 +5835,11 @@
     "status": "400",
     "contentType": "text/plain",
     "description": "Malformed id or request."
+   },
+   {
+    "status": "403",
+    "contentType": "text/plain",
+    "description": "That lock goes back only on its refund key's signature."
    },
    {
     "status": "409",
@@ -7130,7 +7152,7 @@
   "path": "/forfeit",
   "params": "query round, entry (hex 32; entry may be a handout id for refused locks); lock=fee for a market order's fee lock (cancelled, or the market refunded)",
   "auth": "none",
-  "returns": "200 JSON {signature, contractId, claimPk, kept}; 400/409",
+  "returns": "200 JSON {signature, contractId, claimPk, kept}; 400/403/409",
   "purpose": "Returns the forfeit of a qualifier's lock, or of a cancelled market order's stake and fee locks. If needed, the node makes it with the other signer nodes first.",
   "audience": "player/page",
   "line": 18268,
@@ -7153,6 +7175,12 @@
     "required": false,
     "type": "string",
     "description": "\"fee\" for the fee lock (a cancelled market order or a refunded market); omit for the stake lock."
+   },
+   {
+    "name": "sig",
+    "required": false,
+    "type": "string",
+    "description": "The refund key's signature of the ask, 128 hex. Not needed for the lock of an entry this seat holds staked, with the player's lock claim (POST /lock-claim); needed for every other lock."
    }
   ],
   "body": null,
@@ -7166,6 +7194,11 @@
     "status": "400",
     "contentType": "text/plain",
     "description": "Malformed id or request."
+   },
+   {
+    "status": "403",
+    "contentType": "text/plain",
+    "description": "That lock goes back only on its refund key's signature."
    },
    {
     "status": "409",

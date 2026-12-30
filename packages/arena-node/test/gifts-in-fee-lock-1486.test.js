@@ -84,6 +84,7 @@ function seat(protocolVersion) {
   round.entryVoid = (eid) => (voids.has(toHex(eid)) ? { learned: 'own', why: 'outage' } : null);
   round.stakeLock = (eid) => (toHex(eid) === toHex(PLAYER) ? { outpoint: STAKE_AT, contractId: 'cd'.repeat(32), fields: fields(90000n) } : null);
   round.feeLock = (eid) => (toHex(eid) === toHex(PLAYER) ? { outpoint: FEE_AT, contractId: 'cd'.repeat(32), fields: fields(10000n) } : null);
+  round.lockClaim = (eid) => (toHex(eid) === toHex(PLAYER) ? new Uint8Array(64) : null);   // his page posted the claim
   const dkg = { signerNodeFor: () => ({ ok: true, signerNode: { id: 1 }, pool: { groupPublicKey: CLAIM_PK } }) };
   const forfeit = new Forfeit(round, { dkg, port: { contractId: async () => 'cd'.repeat(32) }, curve, random: (k) => crypto.getRandomValues(new Uint8Array(k)) });
   return { round, forfeit, voids };

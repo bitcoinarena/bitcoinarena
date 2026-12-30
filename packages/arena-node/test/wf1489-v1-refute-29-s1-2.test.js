@@ -2,18 +2,14 @@
 // kanban #1489 v1-refute-29 (#1517 recheck, #1706): the two halves of the fix, each held to its edge.
 //   1. inputsFormOf puts a live run's inputs in one form: rows at ticks no replay steps are dropped, rows are put in
 //      tick order, a row wider than its kind or a second row at one tick is refused by name.
-//   2. The seat-run check (objection-check.js 7a) only refuses when the seat's OWN run reproduces the marks: a seat whose
-//      stored ticks do not (here: one word of its store changed after it signed) replays the bundle carried, as before.
+//   2. A run's inputs are held to the run the seat stored (objection-check.js inputsDifferFromStored, #1952/#1990/#4746):
+//      a seat whose stored ticks differ (here: one word of its store changed after it signed) refuses them by name and
+//      replays nothing; a seat with the whole run replays them. Before #1952 the first seat replayed them (#1706).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockRound, lockAndPlay, closeRound } from './lock-round-fixture.js';
-import { WINNER, wait, say, playFor, loaded, RANDOMNESS, GENESIS_HASH } from './window-fixture.js';
-import { ed25519 } from '@noble/curves/ed25519.js';
-import { encodeCheckpoint, checkpointId, joinSigned, NO_PREVIOUS } from '../../arena-protocol/src/checkpoint.js';
+import { WINNER, wait, say } from './window-fixture.js';
 import { SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
-import { init, step } from '../../nextblock/src/sim.js';
-import { hash as stateHash } from '../../nextblock/src/state.js';
-import { seedWordForEntry } from '../../arena-protocol/src/seed.js';
 import { testNow } from './test-clock.js';
 import { resultFinality } from '../src/finality.js';
 import { runId } from '../src/verdict.js';
@@ -42,19 +38,13 @@ const until = async (ok, ms = 30000) => { for (const stop = Date.now() + ms; Dat
 const postObjection = (d, w, eid, body) => fetch(`${base(d)}/objection?round=${toHex(w.rid)}&entry=${toHex(eid)}`, { method: 'POST', body });
 const ownResult = (d, w, eid) => decodePlayerResult(splitSignedResult(d.round.results(w.rid, eid).find((r) => toHex(r.nodePubkey) === toHex(d.round.pubkey)).bytes).body);
 
-test('wf1489 v1-refute-29 s1: a seat whose own stored run does not reproduce the marks replays the bundle carried (no refusal by its own run)', { todo: 'kanban #1489 merge19v1: on the 1.9 line #1952/#1990 (item 66) binds a live run\'s objection inputs to the run this seat stored, which the session key signed - inputs that differ from it are refused before any replay (step inputs), so this reference-run path (#1706/#1878) is not reached; no copy costs a replay either way' }, async () => {
+test('wf1489 v1-refute-29 s1: inputs that differ from the run this seat stored are refused by name, before any replay (#1952, #1990)', async () => {
   const w = await lockRound({ endMs: testNow() + 4000 });
   try {
     const honest = await lockAndPlay(w, WINNER, { noMarks: true });
-    const play = playFor(WINNER, w.randomness);
-    const st = loaded(init(seedWordForEntry(honest.entry, w.randomness || RANDOMNESS)));
-    for (let t = 0; t < WINNER.ticks; t++) step(st, ...play.words(t));
-    const mark = { roundId: w.rid, entryId: honest.eid, tick: WINNER.ticks, stateHash: Uint8Array.from(stateHash(st).match(/../g).map((x) => parseInt(x, 16))),
-      inputChainHash: GENESIS_HASH, previousHash: NO_PREVIOUS, sessionPubkey: ed25519.getPublicKey(honest.session) };
-    const signedMark = joinSigned(encodeCheckpoint(mark), ed25519.sign(checkpointId(mark), honest.session));
     for (const d of [w.a, w.b]) {
       await say(d.port, honest.late[0]);
-      const rc = await say(d.port, signedMark);
+      const rc = await say(d.port, honest.late[1]);
       assert.equal(rc.length, SIGNED_RECEIPT_BYTES);
     }
     await closeRound(w, { window: false });
@@ -73,7 +63,11 @@ test('wf1489 v1-refute-29 s1: a seat whose own stored run does not reproduce the
     const replays = w.a.verifier.objectionReplayCount - before;
     console.log('  FACTS:', JSON.stringify({ status: r.status, text, replays }));
     assert.equal(r.status, 422);
-    assert.equal(text, 'the replay agrees with the signed result', 'the bundle was not replayed on its own evidence');
-    assert.equal(replays, 2, 'the seat\'s own run and then the bundle carried');
+    assert.match(text, /^that transcript's ticks are not the ones this seat stored for that entry/, 'the inputs were not held to the stored run');
+    assert.equal(replays, 0, 'a bundle that differs from the stored run costs no replay');
+    // the other seat's store is whole: the same bundle is replayed there and answered on its evidence
+    const atB = await postObjection(w.b, w, honest.eid, b.bundle);
+    assert.equal(atB.status, 422);
+    assert.equal((await atB.text()).trim(), 'the replay agrees with the signed result');
   } finally { await w.close(); }
 });

@@ -1647,7 +1647,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         return a && typeof a === 'object' ? a : null;
       };
       // ANOTHER ATTEMPT'S ANSWER (kanban #4900 Q1): its PRESENTs and signatures do not count in this one; a certificate is one whatever brought it
-      const otherAttempt = (w, a) => !!w.t.attempt && Number(a.attempt || 0) !== w.t.attempt;
+      const otherAttempt = (w, a) => !!w.t.attempt && (typeof a.attempt === 'number' ? a.attempt : 0) !== w.t.attempt;   // a number or none: any other form is no attempt (kanban #6484)
       /** `entries` [{ b, a, w }]: pass 1 reads each seat until its first failed verify, pass 2 the deferred rest, fewest failures per signer first. */
       const takePresentsAll = (entries, opts = {}) => {
         const deferred = new Map();   // b -> [{ w, list, once }]

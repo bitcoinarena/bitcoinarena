@@ -1,22 +1,30 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #3389: A CORE IS COMPILED IN A PROCESS OF ITS OWN FIRST, so a heap overrun while V8 compiles it ends that process, not the seat.
+// A CORE IS READ, PREPARED AND COMPILED IN A PROCESS OF ITS OWN FIRST (kanban #3389, #7809, #6788).
+//
+// READ AND PREPARED: instrumentCore (core-depth.js) ran on the seat's own thread, before any time limit was looked at, and a source inside
+// every size limit can take it many seconds. The seat now hands the source over unread, waits at most `ms`, and passes the text it
+// gets back on to the core's own process.
+//
+// COMPILED: a heap overrun while V8 compiles ends that process, not the seat.
 //
 // V8 cannot stop partway through generating bytecode: a heap overrun inside CompileModule goes to FatalProcessOutOfMemory and node's
 // handler calls abort() on the WHOLE process - the core thread's resourceLimits end JavaScript, not a compile (#3067, #3386; ending the
 // worker after the compile has begun does not help). core-depth.js bounds the input (bytes, functions) as the cheap first check, but
-// those bounds are measured guesses. Here every file loadCore is about to hand a core thread - instrumented, exactly the text the thread
+// those bounds are measured guesses. Here every file loadCore is about to hand a core thread - prepared, exactly the text the thread
 // compiles - is compiled first in a child node process whose old generation is SMALLER than the core thread's (APART_MARGIN): a core
 // whose compile fits the child fits the thread, and one that does not kills only the child, and is refused by name.
 //
 // The child gets source text on stdin and nothing else (no env, no argument from the core); it compiles, never links or evaluates.
-// A verdict is kept per (files, heap), so a core is compiled apart once per process, not at each thread loadCore starts. A child that
-// cannot be started at all is not the core's fault: the load goes on as before (said once in the log).
+// An answer is kept per (source, budget, rules, heap), so a core is prepared once per thread that loads it, not at each load. A child that
+// cannot be started at all is the machine's fault: this load fails for time and is asked again. It is never prepared on the seat's thread instead
+// (the core's own process, #3557, could not start there either).
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runnerCommand, stepDown } from './core-supervisor.js';
+import { CORE_INSTRUMENTED_MAX, sourceRefusal } from './core-depth.js';
 
 // kanban #4871 (prepub K-15): THE COMPILE CHILD IS CONFINED AS THE CORE PROCESS IS (core-supervisor.js runnerCommand). It ran as a plain node
 // process of the seat's user, with the seat's files and the network open, while it parsed a stranger's core. Now it starts in bubblewrap where
@@ -33,52 +41,70 @@ export function compileCommand(mb, mode = compileMode || asked()) {
 /** The child's old generation is this many MB below the core thread's (a quarter of it, at most 16): the thread also holds its
  *  lockdown and the driver, the child only the compile. */
 export const apartMb = (threadMb) => Math.max(4, Math.round(threadMb - Math.min(16, threadMb / 4)));
-const VERDICTS_MAX = 256;
-const verdicts = new Map();
-let saidNoChild = false;
+// JSON writes one character as at most six bytes
+const ANSWER_BYTES_MAX = 6 * CORE_INSTRUMENTED_MAX + (1 << 16);
+/** WHAT ONE THREAD KEEPS OF THE PREPARED TEXTS, in bytes of its heap. The 62 listed versions need 5.6 MB together (15 different cores and rules, the
+ *  largest 0.55 MB), so this is about three times that; and it is what one core at CORE_INSTRUMENTED_MAX needs, so every core is kept once. */
+const KEPT_MAX = 256, KEPT_BYTES_MAX = 2 * CORE_INSTRUMENTED_MAX;
+// V8 keeps a text with one character past U+00FF at two bytes for every character
+const heapBytes = (text) => (/[^\x00-\xff]/.test(text) ? 2 : 1) * text.length;
+const kept = new Map();   // key -> { answer, bytes }, the last asked last
+let keptBytes = 0;
+function keep(key, answer) {
+  const bytes = answer.files ? [...answer.files.values()].reduce((n, text) => n + heapBytes(text), 0) : 0;
+  kept.set(key, { answer, bytes });
+  keptBytes += bytes;
+  for (const [k, old] of kept) {
+    if (kept.size <= KEPT_MAX && keptBytes <= KEPT_BYTES_MAX) break;
+    kept.delete(k);
+    keptBytes -= old.bytes;
+  }
+  return answer;
+}
 
-/** Compiles `files` (Map rel -> text) in a child with the heap `heap` names (HEAP_LIMITS' shape) less APART margin, within `ms`.
- *  Answers { ok: true } or { ok: false, why }; `ok: true, unchecked: true` when no child could be started. */
-export function compileApart(files, heap, ms) {
+/** `files` (Map rel -> source) prepared (instrumentCore with `budget` and `v40`) and compiled in a child with the heap `heap` names (HEAP_LIMITS'
+ *  shape) less APART margin, within `ms`. Answers { ok: true, files: Map rel -> prepared text } or { ok: false, why, outOfTime? }. */
+export function prepareApart(files, { heap, ms, budget, v40 = false }) {
   const mb = apartMb(Number(heap && heap.maxOldGenerationSizeMb) || 128);
-  const h = createHash('sha256').update(String(mb));
-  for (const [rel, text] of files) h.update('\0').update(rel).update('\0').update(text);
+  const tooLong = sourceRefusal(files.values(), budget);
+  if (tooLong) return { ok: false, why: tooLong };
+  const h = createHash('sha256').update(JSON.stringify([mb, v40, budget, [...files].map(([rel, text]) => [rel, text.length])]));
+  for (const text of files.values()) h.update(text);
   const key = h.digest('hex');
-  if (verdicts.has(key)) return verdicts.get(key);
-  const input = JSON.stringify([...files]);
+  const had = kept.get(key);
+  if (had) { kept.delete(key); kept.set(key, had); return had.answer; }
+  const input = JSON.stringify({ files: [...files], budget, v40 });
   const run = () => {
     let cmd;
     try { cmd = compileCommand(mb); } catch (e) { return { error: { code: e.message }, status: null, signal: null, stdout: '', stderr: '' }; }
-    const got = spawnSync(cmd[0], cmd[1], { input, env: {}, encoding: 'utf8', timeout: Math.max(1, ms), maxBuffer: 1 << 16, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const got = spawnSync(cmd[0], cmd[1], { input, env: {}, encoding: 'utf8', timeout: Math.max(1, ms), maxBuffer: ANSWER_BYTES_MAX, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     got.mode = cmd[2];
     return got;
   };
   let r = run();
   // kanban #4871: bubblewrap's own refusal (no user namespaces here) is the machine's, not the core's - once, the permission model alone
-  if (r.mode === 'bwrap' && !compileMode && !/^COMPILED$/m.test(String(r.stdout || '')) && /^bwrap:/m.test(String(r.stderr || '')) && stepDown(asked(), 'bwrap')) {
+  if (r.mode === 'bwrap' && !compileMode && !r.stdout && /^bwrap:/m.test(String(r.stderr || '')) && stepDown(asked(), 'bwrap')) {
     compileMode = stepDown(asked(), 'bwrap');
     console.log(`[sandbox] bwrap could not start the compile child (${String(r.stderr).trim().slice(0, 120)}): it runs under node's permission model alone (kanban #4871)`);
     r = run();
   }
-  let verdict;
-  const out = String(r.stdout || '');
-  // NOT STARTED AT ALL (no status, no signal): not the core's fault. A child that died while it was still reading the core gives
-  // EPIPE here too, with its signal - that is a death, judged below.
-  if (r.error && r.error.code !== 'ETIMEDOUT' && r.status === null && r.signal === null) {
-    if (!saidNoChild) { saidNoChild = true; console.log(`[sandbox] a core could not be compiled apart (${r.error.code || r.error.message}): loaded without it`); }
-    return { ok: true, unchecked: true };
-  }
-  if (/^COMPILED$/m.test(out)) verdict = { ok: true };
-  else if (r.error && r.error.code === 'ETIMEDOUT') verdict = { ok: false, outOfTime: true, why: `the core did not compile within ${ms} ms in a process of its own` };
-  // A CHILD THE MACHINE KILLED IS NOT THE CORE'S FAULT (kanban #4301, audit #4138 q93-longrun-hosting-3): any signal was kept as "runs out of heap"
-  // and every later ask of that game version refused until a restart - one OOM-killer SIGKILL took the seat out of the game's committee. A death
-  // by a signal without V8's heap-limit text is the machine's: refused this time, not kept, asked again (as the #3843 timeout)
-  else if (/heap out of memory|Reached heap limit/i.test(String(r.stderr || '')) || (!r.signal && r.status !== 0)) {
-    verdict = { ok: false, why: `the core runs out of heap while it compiles (${mb} MB, in a process of its own: ${r.signal || `exit ${r.status}`})` };
-  } else if (r.signal) {
-    return { ok: false, outOfTime: true, why: `the core's compile was stopped by the machine (${r.signal}) in a process of its own` };
-  } else verdict = { ok: true };   // a compile error of the core's own: the core thread names it as before
-  if (verdicts.size >= VERDICTS_MAX) verdicts.clear();
-  if (!(r.error && r.error.code === 'ETIMEDOUT')) verdicts.set(key, verdict);   // a timeout may be the machine's load: asked again
-  return verdict;
+  if (r.error && r.error.code === 'ETIMEDOUT') return { ok: false, outOfTime: true, why: `the core did not compile within ${ms} ms in a process of its own` };
+  if (/heap out of memory|Reached heap limit|out of memory: Zone/i.test(String(r.stderr || '')))
+    return keep(key, { ok: false, why: `the core runs out of heap while it compiles (${mb} MB, in a process of its own: ${r.signal || `exit ${r.status}`})` });
+  const said = r.status === 0 ? answerOf(r.stdout, files) : null;
+  if (said) return keep(key, said);
+  // A CHILD THE MACHINE KILLED IS NOT THE CORE'S FAULT (kanban #4301): one that did not start, or ended without an answer and without V8's word
+  // that the heap ran out, is refused this time, not kept, and asked again. Under bubblewrap a kill inside is an exit code of 128 + the signal
+  const how = r.signal || (r.error && r.error.code) || `exit ${r.status}`;
+  return { ok: false, outOfTime: true, why: `the core's compile was stopped by the machine (${String(how).replace(/\W+/g, '_').slice(0, 60)}) in a process of its own` };
+}
+
+/** What the child said (core-compile-child.js), or null when that is no whole answer. Read by its place, the first line: the text in it is the core's and
+ *  may hold any word this child says. A compile error of the core's own is not judged here: the core thread names it. */
+function answerOf(stdout, files) {
+  let said;
+  try { said = JSON.parse(String(stdout).split('\n', 1)[0]); } catch { return null; }
+  if (typeof said.refused === 'string') return { ok: false, why: said.refused };
+  if (!Array.isArray(said.prepared) || said.prepared.length !== files.size) return null;
+  return { ok: true, files: new Map([...files.keys()].map((rel, i) => [rel, String(said.prepared[i])])) };
 }

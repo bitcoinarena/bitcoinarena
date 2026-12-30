@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -79,8 +79,11 @@ test('a deal that is not on its polynomial: a founder names it, the proof is in 
     writeFileSync(path, joinSignedCensusDeal(encodeCensusDeal(d), schnorr.sign(censusDealId(d), f.list[3].secret)));
     const first = await sign({ store: f.list[0].store, dir: f.dir });
     assert.equal(first.ok, false);
+    // ruling 21954 on #6273: that founder is told whose deal it is, writes nothing and signs nothing
     assert.deepEqual(first.complaints, [f.list[3].key]);
-    assert.equal(readdirSync(f.dir).filter((n) => n.startsWith('complaint-')).length, 1);
+    assert.equal(readdirSync(f.dir).filter((n) => n.startsWith('complaint-') || n.startsWith('statement-')).length, 0);
+    // the founders move that deal out of the folder and all sign again
+    renameSync(path, `${path}.out`);
     const said = [];
     for (const x of f.list) said.push(await sign({ store: x.store, dir: f.dir }));
     assert.deepEqual(said.map((s) => s.ok), [true, true, true, true]);

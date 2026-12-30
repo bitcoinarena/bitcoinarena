@@ -7,7 +7,6 @@ import { isMainThread, parentPort, workerData, Worker } from 'node:worker_thread
 import { randomBytes } from 'node:crypto';
 import { CensusDkg } from './dkg.js';
 import { feldmanGroup } from './curve.js';
-import { encodeCensusComplaint } from '../../arena-protocol/src/census-dkg.js';
 import { encodeCensusKeyRecord } from '../../arena-protocol/src/census-key.js';
 import { lagrangeOf } from '../../arena-protocol/src/census-dkg.js';
 import { signNodeShare340 } from '../../arena-protocol/src/frost-bip340.js';
@@ -17,7 +16,7 @@ const random = (n) => new Uint8Array(randomBytes(n));
 /**
  * `job`: { kind, key, secret, run, part, deals, statements }. `deals` is the plain bytes of the deals to read, dropped ones left out by the caller. `part` is a reshare dealer's part of the key.
  *   deal     this node's one deal
- *   check    answers each bad deal's complaint and every dealer it refuses
+ *   check    answers every dealer whose deal is bad here or refused
  *   sign     this node's signature on the record of the deals handed in
  *   finish   this node's shares, once `statements` show the threshold on the record of those deals
  *   frostShare  one node's part of a signature (census-sign.js): { id, held, groupPublicKey, nonces, message, commitments }, each commitment with its node's xs. A lambda over 683 shares is half a million products
@@ -39,7 +38,7 @@ export async function censusKeyWork(job) {
   }
   if (kind === 'check') {
     const seen = dkg.check();
-    return { ok: true, complaints: seen.complaints.map(encodeCensusComplaint), bad: [...dkg.bad.keys()], refused, ...(run.reshare && !seen.ok && seen.why ? { why: seen.why } : {}) };
+    return { ok: true, bad: [...dkg.bad.keys()], refused, ...(run.reshare && !seen.ok && seen.why ? { why: seen.why } : {}) };
   }
   if (kind === 'sign') {
     if (run.reshare) { const whole = dkg.reshareHolds(); if (!whole.ok) return whole; }

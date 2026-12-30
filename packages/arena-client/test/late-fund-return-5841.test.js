@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { framedRoundOf } from '../src/pocket-lobby.js';
 import { walletFrameClient, WALLET_FRAME_PROTO } from '../src/wallet-frame.js';
 
 const TRUSTED = 'https://arena-verify.github.io', session = 'ab'.repeat(32), ROUND = 'cd'.repeat(32);
@@ -34,10 +35,13 @@ test('#5841 the frame loads itself again while the stake is asked for: told at o
 });
 test('#5841 the page: a join given up while the wallet made the pocket takes no notes, and no sweep has the wallet between the notes and the lock', async () => {
   const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'), i = PAGE.indexOf('receive: async (ecash) => { await hosterWord(named);'), j = PAGE.indexOf("txStep('<- pocket');", i); assert.ok(i > 0 && j > i);
-  const src = PAGE.slice(i + 'receive: '.length, PAGE.lastIndexOf(' });', j)), took = [];
-  const make = (thisJoin, window) => new Function('hosterWord', 'named', 'noHomeFor', 'clockWrong', 'thisJoin', 'window', 'c', `return (${src});`)(async () => {}, { round: { entryCloseMs: 5000n } }, () => null, () => null, thisJoin, window, { receiveEcash: async (e) => { took.push(e); return '{"state":"Success"}'; } });
-  await assert.rejects(make({ cancelled: true }, {})('n1'), /given up/); assert.deepEqual(took, []);
-  const w = { ARENA_ORDER_BUSY_UNTIL: Date.now() - 1000 }, t0 = Date.now(); const join = { state: 'joining' }; assert.equal((await make(join, w)('n2')).state, 'Success'); assert.ok(w.ARENA_ORDER_BUSY_UNTIL >= t0 + 60000); assert.equal(w.ARENA_POCKET_FOR.join, join); assert.equal(w.ARENA_POCKET_FOR.untilMs, 20000); assert.deepEqual(took, ['n2']);
+  const src = PAGE.slice(i + 'receive: '.length, PAGE.lastIndexOf(' });', j)), took = [], RID = 'ab'.repeat(32);
+  // the page's own pocketRow, which the taking calls: the row of this entry says that a ticket pays it
+  const h = PAGE.lastIndexOf('const pocketRow = (what) => {', i), helper = PAGE.slice(h, PAGE.indexOf('const r = await window.ARENA_POCKET.fund(', h)); assert.ok(h > 0 && h + helper.length < i);
+  const framed = () => ({ ARENA_POCKET_FRAMED: { [`${RID}:0`]: { contractHex: 'aa', order: 0 } } }), row = (w) => w.ARENA_POCKET_FRAMED[`${RID}:0`];
+  const make = (thisJoin, window) => new Function('hosterWord', 'named', 'noHomeFor', 'clockWrong', 'thisJoin', 'window', 'c', 'ARENACLIENT', 'player', 'sessionStorage', `${helper} return (${src});`)(async () => {}, { roundIdHex: RID, round: { entryCloseMs: 5000n } }, () => null, () => null, thisJoin, window, { receiveEcash: async (e) => { took.push(e); return '{"state":"Success"}'; } }, { framedRoundOf }, { order: 0 }, { setItem() {} });
+  const left = framed(); await assert.rejects(make({ cancelled: true }, left)('n1'), /given up/); assert.deepEqual(took, []); assert.equal(row(left).ticketed, undefined, 'a join given up is not noted as paid'); assert.equal(left.ARENA_POCKET_FOR, undefined);
+  const w = { ...framed(), ARENA_ORDER_BUSY_UNTIL: Date.now() - 1000 }, t0 = Date.now(); const join = { state: 'joining' }; assert.equal((await make(join, w)('n2')).state, 'Success'); assert.ok(w.ARENA_ORDER_BUSY_UNTIL >= t0 + 60000); assert.equal(w.ARENA_POCKET_FOR.join, join); assert.equal(w.ARENA_POCKET_FOR.untilMs, 20000); assert.deepEqual(took, ['n2']); assert.equal(row(w).ticketed, true);
   const far = { ARENA_ORDER_BUSY_UNTIL: t0 + 600000 }; await make(null, far)('n3'); assert.equal(far.ARENA_ORDER_BUSY_UNTIL, t0 + 600000, 'never shortened');
 });
 test('#5841 the page: the sweep stays away while the join the pocket was funded for goes on, however long, and comes back with its end, its giving up or its lock', async () => {

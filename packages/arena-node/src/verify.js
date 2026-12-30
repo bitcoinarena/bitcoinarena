@@ -22,7 +22,8 @@ import { noQuorumGoesToRerun, TWO_ZERO_VERSION } from '../../arena-protocol/src/
 import { dissentsOn, dissentsFirstOn, dissentsFailOn, postsLateOn, LATE_POSTING_AFTER_MS } from './test-dissent.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { ReplayPool } from './pool.js';
-import { checkObjectionBundle, replayKeyOf, liveRunKeyOf } from './objection-check.js';
+import { checkObjectionBundle, replayKeyOf, liveRunKeyOf, namedIsWithin, cutPieceOf, NAMED_TRANSCRIPT_WAIT_MS } from './objection-check.js';
+import { canonicalMaxBytes } from '../../arena-protocol/src/audit-answers.js';
 // the held objection's bundle, read for the run it names when a contradicted AUDIT is filed (kanban #3911: used and never imported - the ReferenceError was caught,
 // the objected run read as none, and every AUDIT_CONTRADICTED was refused "no objection held against the run this AUDIT vouched for")
 import { decodeObjectionBundle } from '../../arena-protocol/src/objection.js';
@@ -47,7 +48,7 @@ import {
 import { verifyEd25519Strict, verifyEd25519Compat } from './ed25519.js';
 import { requiresRevealProof, revealProofHolds, revealProofNeeded, UNSIGNED_REVEAL_GAMES } from '../../arena-protocol/src/entry-proof.js';
 import { resultFinality as finalityOf, chainIndex, resultWindow } from './finality.js';
-import { holdsRun } from './finality.js';
+import { holdsRun, objectionWaitEndsMs } from './finality.js';
 
 let retryJobs = 0;                     // each re-tried close is its own pool job
 export const MOVED_TRIES = 5;           // how often one run's close is read again because the run changed under its replay (kanban #7400)
@@ -136,6 +137,13 @@ const headersOf = (view) => {
  */
 const beaconChecks = new Map();
 
+/** Whether some beacon would seed this round (kanban #7788): the same rule, asked with a block well after its committee time. */
+function beaconCanCome(contract, roundIdBytes) {
+  if (typeof contract.committeeTimeMs !== 'bigint' || !Number.isInteger(contract.censusConfirmations) || contract.censusConfirmations < 1) return false;
+  return committeeSeedFromBeacon(contract, { roundId: roundIdBytes, randomness: new Uint8Array(32).fill(1), height: Number(contract.censusHeight ?? 0) + 1000000,
+    timeMs: contract.committeeTimeMs + 86400000n }).ok;
+}
+
 function beaconFor(randomnessFor, contract, roundIdBytes, entry, entryId, chainFor) {
   const given = randomnessFor({ contract, roundIdBytes, entry, entryId });
   const hash = given && (given.hash || (given instanceof Uint8Array ? given : undefined));
@@ -143,7 +151,8 @@ function beaconFor(randomnessFor, contract, roundIdBytes, entry, entryId, chainF
   const seeded = committeeSeedFromBeacon(contract, {
     roundId: roundIdBytes, randomness: hash, height, timeMs: given && given.timeMs,
   });
-  if (!seeded.ok) return seeded;
+  // `later` (kanban #7788): only the beacon is missing or not the round's yet. A contract no beacon could ever satisfy has none
+  if (!seeded.ok) return { ...seeded, later: beaconCanCome(contract, roundIdBytes) };
 
   // AND AGAINST THIS NODE'S OWN CHAIN, exactly as the roster asks at joining.
   //
@@ -161,15 +170,15 @@ function beaconFor(randomnessFor, contract, roundIdBytes, entry, entryId, chainF
   // A VIEW STILL BEING READ IS NOT A VIEW, AND NOT "NO CHAIN" EITHER: this node has a chain and has not read this
   // round's part of it yet, so it says so and is asked again rather than passing the beacon unchecked.
   if (view && view.pending)
-    return { ok: false, why: 'this node is still reading its chain view for that round' };
+    return { ok: false, why: 'this node is still reading its chain view for that round', later: true };
   if (view && Array.isArray(view.blocks) && view.blocks.length) {
     const key = `${hex(roundIdBytes)}:${view.firstHeight}:${hash ? hex(hash) : 'none'}:${height}`;
     if (!beaconChecks.has(key)) {
       const headers = headersOf(view);
       const named = beaconFromChain(contract, headers);
-      if (!named.ok) return named;
+      if (!named.ok) return { ...named, later: beaconCanCome(contract, roundIdBytes) };   // the view grows, or its tip is replaced
       const agrees = beaconIsTheChains(contract, { hash, height, timeMs: given && given.timeMs }, headers);
-      if (!agrees.ok) return agrees;
+      if (!agrees.ok) return { ...agrees, later: true };
       beaconChecks.set(key, true);
       if (beaconChecks.size > 64) beaconChecks.delete(beaconChecks.keys().next().value);
     }
@@ -239,6 +248,10 @@ function namedTranscript(record) {
 export const OBJECTION_VARIANTS_PER_ENTRY = 3;
 /** How often one entry's reference run is asked of the committee seats while none is held (kanban #1878). */
 const OBJECTION_REFERENCE_RETRY_MS = 30000;
+/** While an objection waits for the transcript its signed result names (NAMED_TRANSCRIPT_WAIT_MS): asked again after each try, the next seat while one is slow. */
+const NAMED_TRANSCRIPT_RETRY_MS = 5000, NAMED_TRANSCRIPT_NEXT_PEER_MS = 1500;
+/** #namedBeyond's answer when the round's window had no time left to ask the seats once. */
+const NO_TIME_TO_ASK = Symbol('no time to ask');
 /** Entries whose objection-door memory (reference run, variants replayed) is kept at once; the oldest goes first. */
 const OBJECTION_MEMORY_ENTRIES = 512;
 async function peerFetch(url, waitMs = PEER_WAIT_MS, headers = undefined) {
@@ -1676,6 +1689,9 @@ export class Verifier {
         if (!answer.ok) { if (answer.status !== 404) down.push(`${peer}: ${answer.status}`); continue; }
         body = JSON.parse((await capped(answer, 65536 + byId.size * 1024)).toString('utf8'));
       } catch (e) { down.push(`${peer}: ${String(e && e.message || e).slice(0, 60)}`); continue; }
+      // kanban #7949: `heldUntilMs` and 'pending' are no answer yet
+      if (body && typeof body.heldUntilMs === 'number') { down.push(`${peer}: reveals held until ${body.heldUntilMs}`); continue; }
+      if (body && body.lockSet === 'pending') { down.push(`${peer}: lock set pending`); continue; }
       for (const r of (body && Array.isArray(body.reveals) ? body.reveals : [])) {
         if (!r || typeof r !== 'object' || typeof r.entry !== 'string' || (r.salt !== undefined && typeof r.salt !== 'string')) continue;   // kanban #4327: a row that is no object is no reveal - never a throw out of the pull
         const entry = byId.get(String(r.entry));
@@ -1720,11 +1736,12 @@ export class Verifier {
     return found.ok && found.attested === true;
   }
 
-  #coreOf(roundIdBytes) {
+  #coreOf(roundIdBytes, none = null) {
     const row = this.round.get(roundIdBytes);
     if (!row) return null;
     const contract = decodeRoundContract(new Uint8Array(row.contract));
     const found = pluginForRound(contract, this.plugins);
+    if (none && !found.ok) none.later = found.later === true;   // a core that did not load may the next time (#7788)
     // AND THE ROUND'S WORLD RULE: its config hash, census root and id, so the replay derives the world the page did
     return found.ok ? { ...found.core, config: found.config, runTicks: found.runTicks, items: itemUnlocksOf(found.plugin),
       world: { configHash: contract.configHash, censusRoot: contract.censusRoot, roundId: new Uint8Array(roundIdBytes),
@@ -2605,6 +2622,9 @@ export class Verifier {
    * the same pool as a close (first in its queue: it is objected). `signedResultId` is the run it is filed against.
    * AN AUDITOR'S REPLAY (§13A.1, kanban #725) runs the very same check: it holds the round but neither its entries nor a seat in it, so
    * it hands the entry contract (`given.entry`, checked against the entry id) and the committee it drew (`given.committee`).
+   * `later` beside holds:false (kanban #7788): this seat has no beacon or no loaded core YET, so it judged nothing; the door says 503 while the
+   * round's window is open. Not `notReady`: nothing is waited for here and the entry is not held.
+   * `given.arrivedMs`: when the bundle reached the door, on the round's clock (none: now).
    */
   async checkObjection(roundIdBytes, entryIdBytes, bundle, signedResultId, given = {}) {
     const row = this.round.get(roundIdBytes);
@@ -2614,9 +2634,9 @@ export class Verifier {
       : this.round.entriesOf(roundIdBytes).find((e) => hex(e.entryId) === hex(entryIdBytes));
     if (!found) return { holds: false, step: 'names', why: 'no such entry in that round' };
     const beacon = beaconFor(this.randomnessFor, contract, roundIdBytes, found.entry, entryIdBytes, this.chainFor);
-    if (!beacon.ok) return { holds: false, step: 'replay', why: `no beacon to replay under: ${beacon.why}` };
-    const core = this.#coreOf(roundIdBytes);
-    if (!core) return { holds: false, step: 'replay', why: 'this signer node holds no core for that round' };
+    if (!beacon.ok) return { holds: false, step: 'replay', why: `no beacon to replay under: ${beacon.why}`, later: beacon.later === true && this.randomnessFor !== NO_RANDOMNESS_SOURCE };
+    const none = {}, core = this.#coreOf(roundIdBytes, none);
+    if (!core) return { holds: false, step: 'replay', why: 'this signer node holds no core for that round', later: none.later === true };
     const world = await this.#worldOf(roundIdBytes, entryIdBytes, found.entry, beacon.hash, this.#canonicalOf(roundIdBytes, entryIdBytes));   // kanban #6143
     // THE DOOR IS OPEN TO ANYONE, SO ITS REPLAYS ARE BOUNDED (audit: every bundle that passed the cheap checks cost a
     // full replay, ~1.4 s measured live, first in the pool - a flood of copies would have starved the closes):
@@ -2672,7 +2692,7 @@ export class Verifier {
     this.objectionTurns.set(hex(entryIdBytes), mine);
     await tail;
     try {
-      return await checkObjectionBundle({
+      const at = {
         bundle, roundId: roundIdBytes, entryId: entryIdBytes, entry: found.entry, contract,
         committee: given.committee || this.round.signerNodes(roundIdBytes), signedResultId, core, roundRandomness: world.hash,
         verify: (sig, msg, key) => verifyKept(sig, msg, key), hashTicks: given.hashTicks || [],
@@ -2733,12 +2753,82 @@ export class Verifier {
           }
           return job;
         },
-      });
+      };
+      // PROVEN ONCE, NOT AGAIN (kanban #2596): after one piece of the signed result's run was refused, the next true beginning of it is refused before its
+      // replay, so pieces in a row do not hold the entry SUSPENDED one replay each. Anything else goes on to its own replay
+      const proven = !given.entry && !dissentsOn(entryIdBytes) && signedResultId instanceof Uint8Array && mem.named && mem.named.bytes && mem.named.proven
+        && mem.named.proven.run === hex(signedResultId) ? mem.named : null;
+      if (proven) at.knownPiece = async () => { const cut = await cutPieceOf({ ...at, named: proven.bytes, through: proven.proven.through }); return cut ? cut.why : null; };
+      const checked = await checkObjectionBundle(at);
+      // ONE THAT WOULD BE TAKEN MAY STILL BE A CUT PIECE of the run the signed result is over (kanban #2596). Not at an auditor: it holds no result
+      if (!checked.holds || given.entry || dissentsOn(entryIdBytes)) return checked;
+      const named = await this.#namedBeyond(roundIdBytes, entryIdBytes, contract, signedResultId, bundle, mem, given.arrivedMs ?? null);
+      if (named === NO_TIME_TO_ASK) return { holds: false, notReady: true, step: 'chain', why: 'the seats could not be asked in time for the transcript the signed result names' };
+      const cut = named && await cutPieceOf({ ...at, named });
+      if (cut && cut.notReady) return { holds: false, notReady: true, step: 'replay', why: cut.why };
+      if (cut && mem.named && mem.named.bytes === named) mem.named.proven = { run: hex(signedResultId), through: cut.through };
+      return cut ? { holds: false, step: 'chain', why: cut.why } : checked;
     } finally {
       release();
       if (this.objectionTurns.get(hex(entryIdBytes)) === mine) this.objectionTurns.delete(hex(entryIdBytes));
       { const n = (live.get(liveKey) || 1) - 1; if (n > 0) live.set(liveKey, n); else live.delete(liveKey); }
     }
+  }
+
+  /**
+   * THE TRANSCRIPT A SIGNED RESULT NAMES, where it may go on after the one an objection carries, or null. Only for a result a threshold of the committee
+   * signed. The bytes are this seat's own or any seat's (GET /canonical): the hash proves them. The asks are repeated for NAMED_TRANSCRIPT_WAIT_MS,
+   * once per entry and result and never past objectionWaitEndsMs of its arrival. EVERY SEAT IS ASKED ONCE WHATEVER THE CLOCK SAYS, each for PEER_DATA_WAIT_MS:
+   * a check that starts late, and each further objection, makes that one ask; only then, unanswered, the objection is judged without the bytes. An ask the
+   * window has no time for (three quarters of the way, objectionWaitEndsMs) answers NO_TIME_TO_ASK: nothing is taken, the signed result stands.
+   */
+  async #namedBeyond(roundIdBytes, entryIdBytes, contract, signedResultId, bundle, mem, arrivedMs = null) {
+    try {
+      if (!(signedResultId instanceof Uint8Array) || this.#headToHead(contract)) return null;
+      const committee = new Set(this.round.signerNodes(roundIdBytes).map((x) => hex(x))), run = hex(signedResultId);
+      const quorum = (rows, read) => {
+        const by = new Set(); let hash = null;
+        for (const row of rows) { try { const { result, ok } = read(row.bytes); if (hex(runId(result)) !== run || !committee.has(hex(result.nodePubkey)) || !ok()) continue; by.add(hex(result.nodePubkey)); hash = result.transcriptHash; } catch { /* names nothing */ } }
+        return by.size >= receiptsNeeded(contract.gameVerifySlots) ? hash : null;
+      };
+      const hash = quorum(this.round.results(roundIdBytes, entryIdBytes), (b) => { const x = splitSignedResult(b), result = decodePlayerResult(x.body); return { result, ok: () => schnorr.verify(x.signature, resultId(result), result.nodePubkey) }; })
+        || quorum(this.round.reruns(roundIdBytes, entryIdBytes), (b) => { const x = splitSignedRerun(b), re = decodeRerunResult(x.body); return { result: re.result, ok: () => schnorr.verify(x.signature, rerunResultId(re), re.result.nodePubkey) }; });
+      if (!hash || await namedIsWithin({ bundle, namedHash: hash, contract })) return null;
+      const want = hex(hash), had = mem.named && mem.named.want === want ? mem.named : null;
+      if (had && had.bytes) return had.bytes;
+      const kept = mem.named = had || { want, bytes: null, waited: false };
+      const good = (bytes) => carriesName(bytes, want, { protocolVersion: contract.protocolVersion, sessionPubkey: this.#sessionKeyOf(entryIdBytes) });
+      try { const own = this.round.canonicalTranscript(roundIdBytes, entryIdBytes); if (hex(own.hash) === want) return (kept.bytes = own.bytes); } catch { /* not held here */ }
+      const now = Number(this.round.now()), arrived = Number(arrivedMs ?? now), from = Date.now();
+      const ends = objectionWaitEndsMs(this.round, roundIdBytes, arrived), latest = objectionWaitEndsMs(this.round, roundIdBytes, arrived, 3n);
+      const until = from + (kept.waited || ends === null ? 0 : Math.min(NAMED_TRANSCRIPT_WAIT_MS, ends - now)), last = latest === null ? Infinity : from + latest - now;
+      kept.waited = true;
+      const sleep = (ms, end) => new Promise((go) => { setTimeout(go, Math.max(0, Math.min(ms, end - Date.now()))).unref?.(); });
+      for (let asked = false; !asked || Date.now() < until;) {
+        const asks = [], over = asked ? until : last;   // the first ask is a whole one
+        if (Date.now() >= last) return NO_TIME_TO_ASK;
+        for (const peer of this.peersOf(roundIdBytes)) {
+          if (kept.bytes || Date.now() >= over) break;
+          const ask = (async () => {
+            try {
+              const r = await peerFetch(`${peer}/canonical?round=${hex(roundIdBytes)}&entry=${hex(entryIdBytes)}`, Math.max(1, Math.min(last, Math.max(until, Date.now() + PEER_DATA_WAIT_MS)) - Date.now()), seatReadHeaders(this.round, roundIdBytes, entryIdBytes));
+              if (!r.ok) { await dropBody(r); return; }
+              const bytes = await peerBody(r, canonicalMaxBytes(contract.blockTicks));
+              if (!kept.bytes && good(bytes)) kept.bytes = bytes;
+            } catch { /* another seat may have it */ }
+          })();
+          asks.push(ask);
+          await Promise.race([ask, sleep(NAMED_TRANSCRIPT_NEXT_PEER_MS, over)]);   // a slow seat holds up no other
+        }
+        const all = Promise.all(asks);
+        for (let done = false; !kept.bytes && !done && Date.now() < over;) done = await Promise.race([all.then(() => true), sleep(250, over).then(() => false)]);
+        if (kept.bytes) break;
+        if (!asked && Date.now() >= last - 5) return NO_TIME_TO_ASK;   // cut short: no whole ask
+        asked = true;
+        await sleep(NAMED_TRANSCRIPT_RETRY_MS, until);
+      }
+      return kept.bytes;
+    } catch (e) { console.log(`[objection] ${hex(entryIdBytes).slice(0, 16)}: the transcript the signed result names was not read: ${e.message}`); return null; }
   }
 
   /** The beacon a proof's replay runs under, of a contract in the proof: a seat that does not hold the round reads the chain the same way (kanban #1065). */

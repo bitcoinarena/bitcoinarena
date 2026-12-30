@@ -5,8 +5,8 @@
 //
 //   WHEN           founding_window from the epoch's first height e x E, and only if the newest key has been named by a bond (censusKeyPlan). A holder of no share sits it out
 //   DEALS          first half: each holder deals once, signed by its node key, to every other holder, and any deal it missed is pulled from a few peers each pass
-//   THE MIDPOINT   the deal set is every valid deal held at it. The check runs there, in one batch, and a bad deal's complaint goes to the holders
-//   THE STATEMENT  one block later, so complaints heard meanwhile drop their deals everywhere first: a node signs the CensusKeyRecord of what it still holds, once for the run
+//   THE MIDPOINT   the deal set is every valid deal held at it. The check runs there, in one batch, and a bad deal is dropped by the holder that reads it so (ruling 21954 on #6273: nobody is told)
+//   THE STATEMENT  one block later: a node signs the CensusKeyRecord of what it still holds, once for the run
 //   THE RECORD     holders of the threshold on one hash make the key. Nodes that differ sign different hashes, no hash gets there, the key fails and the newest stands.
 //                  A node that signed another hash, or none, takes the agreed deal set from a peer that signed the agreed one, and keeps its shares
 //   THE ANCHOR     any holder, from its own wallet, in duty order: rank k posts from (k - 1) x 6 blocks after the record is complete. One that cannot pay says so and the next
@@ -27,7 +27,7 @@
 import { schnorr } from './schnorr.js';
 import { censusHeightOfEpoch, censusKeyAnchor, censusKeyDrawHeight, censusKeyEpochOf, censusKeyRecordId, censusKeyShares, censusKeyWindow, decodeCensusKeyRecord,
   encodeCensusKeyBody, encodeReshareList, reshareAnchor, reshareReadyId, reshareWindow } from '../../arena-protocol/src/census-key.js';
-import { censusComplaintHolds, censusDealId, censusDealValues, censusRecordAgreed, censusRunId, decodeCensusComplaint, decodeCensusDeal, joinSignedCensusDeal, reshareConstant, reshareDealers, splitSignedCensusDeal
+import { censusDealId, censusDealValues, censusRecordAgreed, censusRunId, decodeCensusDeal, joinSignedCensusDeal, reshareConstant, reshareDealers, splitSignedCensusDeal
  } from '../../arena-protocol/src/census-dkg.js';
 import { dutyOrder } from '../../arena-protocol/src/duty.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -42,8 +42,6 @@ export const CENSUS_KEY_POST_STEP = 6;
 export const RESHARE_POST_STEP = 1;
 /** How many deals a run keeps the verdict on: twice the most dealers it can have. */
 const DEAL_VALUES_KEPT = 2048;
-/** A complaint in hex is 464 characters; a longer one a peer lists is not looked at, and its text not kept. */
-const COMPLAINT_HEX_MAX = 512;
 /** How deep the scan follows a reorg (census-key-chain.js keepHashes): a reshare's record replaces the old shares only once it is buried deeper than that (kanban #1188). */
 export const CENSUS_KEY_REORG_DEPTH = 288;
 /**
@@ -149,7 +147,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     const runId = censusRunId({ networkId, epoch, censusHeight, holders, threshold });
     const run = { runId, networkId, epoch, censusHeight, holders, total, threshold, needed: threshold };
     const r = { run, peers: run.holders.map((h) => endpoints.get(h.key)).filter((u, i) => u && run.holders[i].key !== me), order: censusKeyPostOrder({ networkId, epoch, holders }),
-      window: null, state: store.runState(runId), heard: new Set(), refused: new Map(), kept: 0, values: new Map(), holder: holders.some((h) => h.key === me), dealer: holders.some((h) => h.key === me), part: null };
+      window: null, state: store.runState(runId), heard: new Set(), kept: 0, values: new Map(), holder: holders.some((h) => h.key === me), dealer: holders.some((h) => h.key === me), part: null };
     runs.set(memo, r);
     return r;
   }
@@ -170,7 +168,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     const run = { runId, networkId, epoch, censusHeight, holders, total, threshold, needed: threshold, reshare: { dealers: dealing.dealers, xs: dealing.xs, oldThreshold: target.threshold,
       oldCommitments: held ? held.commitments : null, groupPublicKey: Uint8Array.from([0x02, ...target.publicKey]) } };
     const r = { run, peers: run.holders.map((h) => endpoints.get(h.key)).filter((u, i) => u && run.holders[i].key !== me), order: censusKeyPostOrder({ networkId, epoch, holders }),
-      window, state: store.runState(runId), heard: new Set(), refused: new Map(), kept: 0, values: new Map(), holder: holders.some((h) => h.key === me), dealer, part: dealer ? reshareConstant({ xs: dealing.xs, shares: held.shares }) : null, target };
+      window, state: store.runState(runId), heard: new Set(), kept: 0, values: new Map(), holder: holders.some((h) => h.key === me), dealer, part: dealer ? reshareConstant({ xs: dealing.xs, shares: held.shares }) : null, target };
     runs.set(memo, r);
     return r;
   }
@@ -225,7 +223,8 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
    * Whether every public value of a deal readSignedDeal took is valid of its kind (kanban #6274), checked once per deal, also while the check runs: one that is
    * not is kept nowhere and is no side of a pair. Before, every holder kept it, the check at the midpoint threw on it, and the census made no key. A deal of
    * another size than the run's is not read further here: every check refuses it by its size, before its points.
-   * EVERY DEAL IS CHECKED, so that all holders count the same one.
+   * NO CAP ON A DEALER'S FAILED DEALS: each costs one check, and a dealer could use a cap up at one seat and not at another. Then its good deal would count
+   * at the one and not at the other, and the seats would sign different records.
    */
   function valuesOf(r, read) {
     if (read.deal.commitments.length !== r.run.needed) return { ok: true };
@@ -263,7 +262,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
   /**
    * A DEALER THAT SIGNED TWO DEALS FOR ONE RUN (kanban #4656). Before: the first deal a holder heard stood and nobody compared, so a dealer that gave deal A to some holders and deal B
    * to the rest split the deal sets, the holders signed different records and none reached the threshold - every epoch, on one seat's word. Now two valid deals of one dealer with
-   * different ids are kept as a proof anyone checks, the dealer is dropped from the set at every node as a proven complaint's is, and the proof is passed on.
+   * different ids are kept as a proof anyone checks, the dealer is dropped from the set at every node and the proof is passed on.
    */
   async function keepTwin(r, dealer, a, b) {
     if (!a || !b) return false;
@@ -286,25 +285,11 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     return kept.ok ? kept : { ...kept, status: 409 };
   }
 
-  /** POST /census-dkg/complaint: it proves itself, against the deal this node holds. */
-  async function takeComplaint(bytes) {
-    if (!active.size) return { ok: false, status: 409, why: NOT_IN_A_RUN };
-    let c; try { c = decodeCensusComplaint(bytes); } catch (e) { return { ok: false, status: 400, why: e.message }; }
-    const r = active.get(toHex(c.runId));
-    if (!r) return { ok: false, status: 409, why: 'that complaint belongs to another run' };
-    // A COMPLAINT KEPT BACK PAST THE CHECK (kanban #4814). Before: a complaint was taken at any height, so a holder that dealt itself a crooked share (no honest holder opens it)
-    // handed its proven complaint only to the seats that had not signed yet - they dropped its deal, the first ones kept it, two records, no threshold, every epoch. Now a
-    // complaint is taken only before the statements (tip < midpoint + 1, the block the check's complaints have to go round), and never one of a dealer against its own deal:
-    // a crooked share to itself harms only its own share, and dropping the deal on its word alone is that seat's switch over the run
-    if (toHex(c.node) === toHex(c.dealer)) return { ok: false, status: 409, why: 'a dealer\'s complaint against its own deal is not taken' };
-    if (Number(await tipHeight()) >= r.window.midpoint + 1) return { ok: false, status: 409, why: `the complaints of this run closed at ${r.window.midpoint + 1}` };
-    const wire = store.dealOf(r.run.runId, c.dealer);
-    if (!wire) return { ok: false, status: 409, why: 'this node holds no such deal' };
-    const proven = await censusComplaintHolds({ complaint: c, deal: decodeCensusDeal(splitSignedCensusDeal(wire).bytes), holders: r.run.holders, curve: feldmanGroup });
-    if (!proven.ok) return { ok: false, status: 409, why: proven.why };
-    store.keepComplaint(r.run.runId, c.dealer, c.node, bytes);
-    return { ok: true };
-  }
+  /**
+   * POST /census-dkg/complaint, which only code before ruling 21954 (#6273) sends: not judged, not kept, not handed on. The ones stored before stay in the store and
+   * count nowhere, so every node on this code has the same deal set whatever it once heard.
+   */
+  const takeComplaint = () => ({ ok: false, status: 409, why: 'this node takes no complaints' });
 
   /** POST /census-dkg/ready: { key, run, node, signature } in hex, one old holder's ReshareReady for the run going round now. */
   function takeReady(body) {
@@ -343,8 +328,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     if (!r) return null;
     const id = r.run.runId;
     return { run: runIdHex, epoch: r.run.epoch, dealers: store.dealers(id), tags: store.dealTags(id), twins: store.twinDealers(id), set: r.state.set || null, recordId: r.state.recordId || null,
-      statements: store.statements(id).map((s) => ({ node: toHex(s.node), recordId: toHex(s.recordId), signature: toHex(s.signature) })),
-      complaints: store.complaints(id).map((c) => toHex(c.bytes)) };
+      statements: store.statements(id).map((s) => ({ node: toHex(s.node), recordId: toHex(s.recordId), signature: toHex(s.signature) })) };
   }
 
   /** GET /census-dkg/deal?run=&dealer=[&twin=a|b]: the signed bytes, so a holder that missed a deal asks a peer and not the dealer; with `twin` one side of a dealer's proof (kanban #4656). */
@@ -362,13 +346,13 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
   const heardFrom = (heard, u, name) => heard.has(name) || heard.has(`${u} ${name}`);
   const hear = (heard, u, name, taken) => { heard.add(taken.ok ? name : `${u} ${name}`); };
 
-  /** What a few peers hold that this node does not: deals until the midpoint, statements and complaints always. */
+  /** What a few peers hold that this node does not: deals until the midpoint, statements always. */
   async function gather(r, { deals }) {
     const id = toHex(r.run.runId);
     await Promise.all(pickPeers(r).map(async (u) => {
       let held; try { held = await peerJson(`${u}/census-dkg?run=${id}`); } catch { return; }
-      // each statement and complaint is checked once: every peer lists all of them on every pass. AND A FEW NEW ONES PER ANSWER (kanban #4725): a statement only of a
-      // holder of this run and at most two new ones per holder, at most four new complaints per holder; the rest wait for the next pass (heard ones never count)
+      // each statement is checked once: every peer lists all of them on every pass. AND A FEW NEW ONES PER ANSWER (kanban #4725): a statement only of a
+      // holder of this run and at most two new ones per holder; the rest wait for the next pass (heard ones never count)
       const holderKeys = new Set(r.run.holders.map((h) => h.key)), perNode = new Map();
       for (const s of Array.isArray(held.statements) ? held.statements : []) {
         if (!s || typeof s !== 'object' || typeof s.node !== 'string' || typeof s.recordId !== 'string' || s.recordId.length !== 64 || !holderKeys.has(s.node)) continue;
@@ -376,15 +360,6 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
         if (heardFrom(r.heard, u, name) || (perNode.get(s.node) || 0) >= 2) continue;
         perNode.set(s.node, (perNode.get(s.node) || 0) + 1);
         hear(r.heard, u, name, takeStatement({ run: id, ...s }));
-      }
-      let complaintsLeft = 4 * holderKeys.size;
-      for (const c of Array.isArray(held.complaints) ? held.complaints : []) {
-        // a refused complaint is looked at again once this node keeps another deal: one heard before the deal it is about would else never count here
-        if (typeof c !== 'string' || c.length > COMPLAINT_HEX_MAX || r.heard.has(c) || r.refused.get(c) === r.kept) continue;
-        if (complaintsLeft-- <= 0) break;
-        const at = r.kept;
-        let bytes; try { bytes = fromHex(c); } catch { r.refused.set(c, at); continue; }
-        try { if ((await takeComplaint(bytes)).ok) r.heard.add(c); else r.refused.set(c, at); } catch { /* this node could not judge it now: the next pass does */ }
       }
       await compareDeals(r, u, held, deals);
       if (deals) await pullDeals(r, u, held.dealers || []);
@@ -466,7 +441,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     return got;
   };
   const plainDeals = (r, only = null) => {
-    const dropped = new Set([...(r.state.bad || []), ...store.complaints(r.run.runId).map((c) => c.dealer), ...store.twinDealers(r.run.runId)]);   // a dealer of two deals too (kanban #4656)
+    const dropped = new Set([...(r.state.bad || []), ...store.twinDealers(r.run.runId)]);   // a dealer of two deals too (kanban #4656)
     return store.deals(r.run.runId).filter((d) => (only ? only.includes(d.dealer) : !dropped.has(d.dealer))).map((d) => new Uint8Array(splitSignedCensusDeal(d.wire).bytes));
   };
 
@@ -490,11 +465,6 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     if (!seen || !seen.ok) return false;   // not marked done: the next pass runs it again (kanban #6274)
     setState(r, { checked: true, bad: seen.bad, ...(seen.why ? { why: seen.why } : {}) });
     log(`[census-key] epoch ${r.run.epoch}: checked ${store.dealers(r.run.runId).length} deals, ${seen.bad.length} bad${r.target && seen.bad.length ? `, named: ${seen.bad.map((d) => d.slice(0, 16)).join(' ')}` : ''}`);
-    for (const c of seen.complaints) {
-      const decoded = decodeCensusComplaint(c);
-      store.keepComplaint(r.run.runId, decoded.dealer, decoded.node, c);
-      await push(r, '/census-dkg/complaint', c);
-    }
   }
 
   async function signOnce(r) {
@@ -567,7 +537,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
   /** A reshare's runs over one generation of a key share what they named. */
   const generationName = (t) => `${t.key}:${t.generation.epoch}`;
   /**
-   * Who this run's checks named: this node's own reading of each part and share, and the complaints it heard, each one proven. AND A LISTED DEALER THAT DEALT
+   * Who this run's checks named: this node's own reading of each part and share. AND A LISTED DEALER THAT DEALT
    * NOTHING (kanban #4684): a reshare fails if one of its dealers withholds its deal, and before, an old holder could say ready every window, be listed, never deal
    * and so block every reshare of the key. Its deal is not held here by the run's end, so it is named; readyPass leaves it off the next list only where the others
    * still cover the old threshold, as it does a bad dealer.
@@ -577,7 +547,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     const dealt = new Set(store.dealers(r.run.runId));
     return r.run.reshare.dealers.map((h) => h.key).filter((k) => !dealt.has(k));
   };
-  const namedIn = (r) => [...new Set([...(r.state.bad || []), ...store.complaints(r.run.runId).map((c) => c.dealer), ...store.twinDealers(r.run.runId), ...silentDealers(r)])];
+  const namedIn = (r) => [...new Set([...(r.state.bad || []), ...store.twinDealers(r.run.runId), ...silentDealers(r)])];
 
   /** One run's steps, a keygen's or a reshare's: deals to the midpoint, the check there, the statement a block later, the record and its anchor. */
   async function step(r, tip) {

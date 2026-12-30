@@ -104,7 +104,7 @@ test('a scalar market staked on LONG only, plus one lockless SHORT entry: the re
   const view = Object.assign(Object.create(round), {
     entriesOf: () => entries,
     stakeSeen: (eid) => (seen.has(toHex(eid)) ? { paidMsat: STAKE, seenMs: 1 } : null),
-    stakeLock: lockOf, feeLock: lockOf, lockSettlement: () => null, fedLockSettlementsOf: () => [],
+    stakeLock: lockOf, feeLock: lockOf, lockClaim: () => new Uint8Array(64), lockSettlement: () => null, fedLockSettlementsOf: () => [],
   });
   // the settlement's view holds no fee locks (as scalar-settle.test.js: a market's fee locks need a donation target this seat does not name)
   const settlement = new LockSettlement(Object.assign(Object.create(view), { feeLock: () => null }), { dkg: { signerNodeFor: () => ({ ok: true, pool: { groupPublicKey: CLAIM } }) },

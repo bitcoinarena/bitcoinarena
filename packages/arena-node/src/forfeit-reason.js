@@ -140,7 +140,7 @@ function cutRun(bytes, receipts, joinTick, k) {
 }
 
 /**
- * WHAT THIS SEAT ANSWERS FOR ONE ENTRY'S FORFEIT: { reason }, { none: true } or { why }.
+ * WHAT A SEAT THAT HELD THE ROUND ANSWERS FOR ONE ENTRY'S FORFEIT, off its own record: { reason }, { none: true } or { why }.
  */
 export async function forfeitReasonHere({ round, roundId, entryId, contract, committee, sharedWorld = [], signedForfeit = false, runs = new Map() }) {
   const entries = round.entriesOf(roundId), mine = entries.find((e) => same(e.entryId, entryId));

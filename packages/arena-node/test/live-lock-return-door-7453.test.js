@@ -3,10 +3,11 @@
 // #3750 guards POST /refused-lock of an older closed round only with an ENTRY of the live round this seat already holds (with its lock claim).
 // A player locks first and posts the entry afterwards, and the lock's fields (A0, refund key, claim key, amount, expiration, outpoint) are public in
 // the federation from the moment it is made. In that gap a stranger with no sats deals, per seat, a handout of a closed round of the same seats with
-// the player's A0 and key, cut to open at that seat, and hands the lock to that round's return door. returnedHere (#1639) then refuses it at /lock.
+// the player's A0 and key, cut to open at that seat, and hands the lock to that round's return door. The seats then refused it at /lock (until kanban #7819).
 // SAFE: a lock made for a live round stakes the player's entry there, whatever a stranger handed to an older round's return door before.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { keptId } from './refused-lock-fixture.js';
 import { lockRound, openLockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32, rand, secretScalar } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
@@ -57,7 +58,8 @@ for (const dealtFirst of [false, true]) test(`a stranger\'s hand-over of a live 
         const hSaid = h.status === 201 ? '' : (await h.text()).slice(0, 200); if (h.status === 201) await h.arrayBuffer();
         const r = await fetch(`${base(d)}/refused-lock?round=${toHex(old.rid)}`, { method: 'POST',
           body: JSON.stringify({ outpoint: `${toHex(outpoint.txid)}:${outpoint.outIdx}`, fields: lockFieldsToJson(fields) }) });
-        stranger.push({ handout: h.status, hSaid, refusedLock: r.status, said: (await r.text()).slice(0, 200) });
+        const said = await r.text(), ask = await fetch(`${base(d)}/forfeit?round=${toHex(old.rid)}&entry=${keptId([r.status, said])}`); await ask.arrayBuffer();
+        stranger.push({ handout: h.status, hSaid, refusedLock: r.status, said: said.slice(0, 200), ask: ask.status });
       }
     };
     const enter = async (w, n) => { let why = null; try { await lockAndPlay(w, player(n), { noMarks: true }); } catch (e) { why = String(e.message).slice(0, 300); }
@@ -68,7 +70,8 @@ for (const dealtFirst of [false, true]) test(`a stranger\'s hand-over of a live 
     console.log('  FACTS g5s2x0-outsider-entry-1:', JSON.stringify({ control, stranger, victim }));
     assert.deepEqual(control, { why: null, staked: [true, true] }, 'control: a player nobody attacks is staked at both seats');
     assert.deepEqual(stranger.map((s) => s.handout), [201, 201], 'test setup: the forged handouts are taken');
-    if (dealtFirst) assert.deepEqual(stranger.map((s) => s.refusedLock), [409, 409], 'a lock dealt for a live round is not kept as an older one\'s');
+    assert.deepEqual(stranger.map((s) => s.refusedLock), [201, 201], 'test setup: the stranger had it kept as the older round\'s');
+    assert.deepEqual(stranger.map((s) => s.ask), [403, 403], 'a stranger began the return of a live player\'s lock at the older round');
     assert.deepEqual(victim.staked, [true, true], `the live player's stake lock stakes nothing: a stranger had it kept as a closed round's refused lock first. The player was told: ${victim.why}`);
   } finally { await old.close(); }
 });

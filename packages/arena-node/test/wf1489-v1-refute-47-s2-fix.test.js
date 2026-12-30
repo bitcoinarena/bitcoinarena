@@ -4,6 +4,7 @@
 // committee: a committee member's own signed result in a held round is kept (once, counted once); the same signer outside the
 // committee, a forged signature and an unheld round are refused; one accused node in one round is held to its share; and the prune
 // lets a slash proof go with its round (or, with no round read anywhere, a week after the door took it).
+// Kept is one proof per round, accused and player (kanban #2344): a second one is 409; the share then fills with other players' proofs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -17,6 +18,8 @@ const { encodeSlashProof, joinSlashEvidence, encodeFraudProof, fraudProofHash } 
 const fraudOf = (evidence) => { const bytes = encodeFraudProof({ evidence }); return { id: toHex(fraudProofHash(bytes)), bytes }; };
 const { encodePlayerResult, joinSignedResult, resultId } = await import('../../arena-protocol/src/result.js');
 const { toHex } = await import('../../arena-protocol/src/hash.js');
+const { encodeEntryContract } = await import('../../arena-protocol/src/contracts.js');
+const { playedRound } = await import('./forfeit-round.js');
 const { schnorr } = await import('@noble/curves/secp256k1.js');
 const { Round } = await import('../src/round.js');
 const { HOSTED } = await import('./plugins/hosted.js');
@@ -37,35 +40,46 @@ const contract = () => ({
 
 const r = (n) => new Uint8Array(randomBytes(n));
 const signer = () => { const sk = schnorr.utils.randomSecretKey ? schnorr.utils.randomSecretKey() : schnorr.utils.randomPrivateKey(); return { sk, pk: schnorr.getPublicKey(sk) }; };
-function proofOf(rid, who, { forge = false } = {}) {
-  const res = { roundId: rid, playerPubkey: r(32), outcome: 'DELIVERED', score: 1, transcriptHash: r(32), simCoreHash: r(32), nodePubkey: who.pk };
-  const proof = { roundId: rid, playerPubkey: res.playerPubkey, nodePubkey: who.pk, transcriptHash: res.transcriptHash, signedResultId: resultId(res), bondTxid: r(32), bondVout: 0 };
+function proofOf(rid, who, { forge = false, player = r(32) } = {}) {
+  const res = { roundId: rid, playerPubkey: player, outcome: 'DELIVERED', score: 1, transcriptHash: r(32), simCoreHash: r(32), nodePubkey: who.pk };
+  const proof = { roundId: rid, playerPubkey: res.playerPubkey, nodePubkey: who.pk, transcriptHash: res.transcriptHash, signedResultId: resultId(res), bondTxid: b32(0xb0), bondVout: 0 };
   const sig = forge ? r(64) : schnorr.sign(resultId(res), who.sk);
   return fraudOf(joinSlashEvidence(encodeSlashProof(proof), joinSignedResult(encodePlayerResult(res), sig)));
 }
 
-test('the slash door keeps a committee member\'s own signed proof of a held round, and refuses the rest', { todo: 'kanban #1489: after the v1+a45 merge the made-up marks / slash proofs / missing bond advert of this test are refused by the stricter a45 checks before the pool; the flood is still blocked, the test data must become real signed data' }, async () => {
+test('the slash door keeps a committee member\'s own signed proof of a held round, and refuses the rest', async () => {
   const db = openStore(':memory:');
   const member = signer(), stranger = signer();
   // 2.0: a held round is one whose contract reads (round.get), so the round is opened for real
   const rid = new Round(db, () => Date.now(), { plugins: HOSTED }).open(contract());
   db.prepare('INSERT INTO signer_nodes (round_id, pubkey) VALUES (?, ?)').run(rid, member.pk);
-  const seat = await serve(db, { port: 0, plugins: HOSTED });
+  // the round's players: a proof is kept only about one of them
+  const entry = playedRound().player.entry;
+  const players = Array.from({ length: 40 }, () => r(32));
+  for (const playerPubkey of players) db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, 0)').run(r(32), rid, encodeEntryContract({ ...entry, roundId: rid, playerPubkey }));
+  const [first, other, ...rest] = players;
+  const advert = (k) => [toHex(k), { nodePubkey: k, bondTxid: b32(0xb0), bondVout: 0 }];
+  const seat = await serve(db, { port: 0, plugins: HOSTED, advertsFor: () => new Map([advert(member.pk), advert(stranger.pk)]) });
   const put = async (p) => { const x = await fetch(`http://127.0.0.1:${seat.port}/slash/${p.id}`, { method: 'PUT', body: p.bytes }); await x.text(); return x.status; };
+  const rows = () => db.prepare('SELECT COUNT(*) AS n FROM relayed').get().n;
   try {
-    const good = proofOf(rid, member);
+    const good = proofOf(rid, member, { player: first });
     assert.equal(await put(good), 201, 'a committee member\'s own signed result was refused');
-    assert.equal(await put(good), 201, 'the same proof again');
+    assert.equal(await put(good), 200, 'the same proof again is the one already kept');
     const back = await fetch(`http://127.0.0.1:${seat.port}/slash/${good.id}`);
     assert.equal(toHex(new Uint8Array(await back.arrayBuffer())), toHex(good.bytes));
-    assert.equal(await put(proofOf(rid, stranger)), 422, 'a signer outside the committee');
-    assert.equal(await put(proofOf(rid, member, { forge: true })), 422, 'a signature that is not the accused\'s');
-    assert.equal(await put(proofOf(r(32), member)), 422, 'a round this relay does not hold');
-    // one accused in one round: its share (4 KiB) fills, then 507; the transcript side is untouched by it
+    assert.equal(await put(proofOf(rid, stranger, { player: other })), 422, 'a signer outside the committee');
+    assert.equal(await put(proofOf(rid, member, { forge: true, player: other })), 422, 'a signature that is not the accused\'s');
+    assert.equal(await put(proofOf(r(32), member, { player: other })), 422, 'a round this relay does not hold');
+    assert.equal(rows(), 1, 'nothing of the refused ones is kept');
+    // one place per round, accused and player
+    assert.equal(await put(proofOf(rid, member, { player: first })), 409, 'a second proof against the same node about the same player');
+    assert.equal(rows(), 1);
+    // one accused in one round: its share (4 KiB) fills with proofs about other players, then 507
     let kept = 1, status = 201;
-    while (status === 201 && kept < 1000) { status = await put(proofOf(rid, member)); if (status === 201) kept++; }
+    for (const player of [other, ...rest]) { status = await put(proofOf(rid, member, { player })); if (status !== 201) break; kept++; }
     assert.equal(status, 507);
-    assert.ok(kept * good.bytes.length <= 4 * 1024 + good.bytes.length, `kept ${kept} proofs against one accused in one round`);
+    assert.ok(kept > 1 && kept * good.bytes.length <= 4 * 1024 + good.bytes.length, `kept ${kept} proofs against one accused in one round`);
     const row = db.prepare('SELECT round_id, accused FROM relayed WHERE hash = ?').get(Buffer.from(good.id, 'hex'));
     assert.equal(toHex(new Uint8Array(row.round_id)), toHex(rid));
     assert.equal(toHex(new Uint8Array(row.accused)), toHex(member.pk));

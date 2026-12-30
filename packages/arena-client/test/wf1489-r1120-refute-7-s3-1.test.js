@@ -4,8 +4,9 @@
 // e851bc3e8) and the 2.0 branch worktree-health-199 (bdffdd82c + fe9313aa2). Neither carries the corrections this chain needed
 // (#3095 one row for a claimed lost deposit, #3098 the reissue row written when committed, #3111 the page bundle rebuilt). So on
 // both, the page bundle's recordReceived still drops 'returned' (no row: the #368 report unchanged), and the page source still has
-// the second plus row in scanLostDeposits' onClaimed and the poll-only reissue row. This checks every copy of the page this
-// repository ships; OTHER_TREES (':'-separated tree roots) names them, by default the sibling worktrees of this one.
+// the second plus row in scanLostDeposits' onClaimed and the poll-only reissue row. This checks the page of this
+// tree. RETIRED (kanban #3919): the two cases on sibling checkouts (<this tree>-main, <this tree>-20). One tree is the release, and it is
+// this one; its page is the only one it ships, and the same case runs on it. OTHER_TREES (':'-separated roots) still names further trees.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
@@ -14,15 +15,10 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 const here = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const trees = [here, ...(process.env.OTHER_TREES ? process.env.OTHER_TREES.split(':')
-  : [here + '-main', here + '-20'])];
+const trees = [here, ...(process.env.OTHER_TREES ? process.env.OTHER_TREES.split(':') : [])];
 
-// a default sibling (<this tree>-main, <this tree>-20: the author's checkouts of origin/main and the 2.0 branch) that this machine does
-// not have is skipped - a ticket worktree has neither; a tree OTHER_TREES names must be there
-const named = !!process.env.OTHER_TREES;
 for (const tree of trees) {
-  const absent = tree !== here && !named && !existsSync(tree + '/src/arena-ui/index.html');
-  test(`#3087 in every copy of the page: ${tree.split('/').pop()}`, { skip: absent && `no sibling tree ${tree} here (OTHER_TREES names the copies to check)` }, () => {
+  test(`#3087 in every copy of the page: ${tree.split('/').pop()}`, () => {
     assert.ok(existsSync(tree + '/src/arena-ui/index.html'), `the tree ${tree} is there`);
     const page = readFileSync(tree + '/src/arena-ui/index.html', 'utf8');
     const bundle = readFileSync(tree + '/src/arena-ui/arena-client.js', 'utf8');

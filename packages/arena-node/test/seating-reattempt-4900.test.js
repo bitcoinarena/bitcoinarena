@@ -23,7 +23,7 @@ const ALL = [0, 1, 2, 3, 4, 5, 6];
 
 // seat `me`; the peers: before the start (attempt 0) each signs `split[i]` (a list of indexes) and says no attempt; from attempt 1 on, those in `fresh`
 // answer with the attempt and sign ALL, the others keep answering as before (an older seat)
-function fixture({ me = 0, split, fresh = [1, 2, 3, 4, 5, 6], joined = 0, entryCloseMs = START + DAY - 300000n }) {
+function fixture({ me = 0, split, fresh = [1, 2, 3, 4, 5, 6], joined = 0, entryCloseMs = START + DAY - 300000n, odd = {} }) {
   const c = { ...contractFor(nodes.map((n) => n.pubkey)), startTimeMs: START, entryCloseMs, committeeTimeMs: 500n, protocolVersion: 2 };
   const bytes = encodeRoundContract(c), rid = roundIdOf(c);
   const db = new DatabaseSync(':memory:');
@@ -42,7 +42,7 @@ function fixture({ me = 0, split, fresh = [1, 2, 3, 4, 5, 6], joined = 0, entryC
     const presents = ROLES.flatMap((role) => ALL.filter((k) => k !== me).map((k) => presentOf(k, role)));
     const list = isFresh ? ALL : split[i];
     const sig = Object.fromEntries(ROLES.map((role) => [role, list && now >= CLOSE + 1000 && (isFresh ? now >= A1 + 61000 : true) ? sigOf(i, role, list) : null]));
-    const out = {}; for (const h of u.searchParams.get('rounds').split(',')) out[h] = { presents, sig, cert: { game: null, settlement: null }, ...(isFresh ? { attempt: n } : {}) };
+    const out = {}; for (const h of u.searchParams.get('rounds').split(',')) out[h] = { presents, sig, cert: { game: null, settlement: null }, ...(isFresh ? { attempt: n } : {}), ...(n >= 1 && i in odd ? { attempt: odd[i] } : {}) };
     return new Response(JSON.stringify({ rounds: out }), { status: 200 });
   };
   const logs = [];
@@ -52,7 +52,7 @@ function fixture({ me = 0, split, fresh = [1, 2, 3, 4, 5, 6], joined = 0, entryC
   const tick = async (at) => { now = at; await agent.tick(); if (agent.settled) await agent.settled(); };
   const mine = (role = 'game') => { const m = agent.mySignature(rid, role); return m ? m.seated : null; };
   const sigsOn = (list, role = 'game') => agent.sigsOf(rid, role).filter((x) => JSON.stringify(x.seated) === JSON.stringify(hx(list))).length;   // kanban #5107
-  return { agent, rid, tick, mine, logs, db, sigsOn };
+  return { agent, rid, tick, mine, logs, db, sigsOn, fresh, odd };
 }
 const run = async (f, ds) => { for (const d of ds) await f.tick(d); };
 // the split of 12-14 00:00Z: three lists, none with five signers (seat 0 itself signs all 7 it holds)
@@ -71,6 +71,25 @@ test('#4900 a day round whose first seating split gets a fresh seating 15 min af
   assert.equal(f.sigsOn([0, 1, 2, 3, 4, 5]), 0, 'no signature of the split lists is held in attempt 1');
   assert.ok(f.logs.some((x) => /seating attempt 1/.test(x)), 'the attempt is said');
   assert.equal(f.agent.batchOf([toHex(f.rid)]).rounds[toHex(f.rid)].attempt, 1, 'its batch door names the attempt');
+});
+
+// kanban #6484: `attempt` in a peer's answer is any JSON; one that no number can be made of ended the whole tick, of every round of the seat. Such a peer is
+// one that has not come to this attempt: the five others' signatures are held in the same tick, its own is not, and as every seated node signs the
+// certificate (verifySeating) there is none yet. Once it answers with the number, the certificate stands
+test('#6484 a peer that answers an attempt which is no number is not counted, and the others\' signatures are held in the same tick', async () => {
+  for (const said of [{ toString: 1 }, [{ valueOf: 1 }], 'x', '1', null, true]) {
+    const f = fixture({ split: SPLIT, fresh: [1, 2, 3, 4, 5], odd: { 6: said } });
+    await run(f, before);
+    await run(f, [A1 + 1000, A1 + 20000, A1 + 61000, A1 + 63000, A1 + 70000, A1 + 90000]);
+    const why = (role) => `${JSON.stringify(said)}, ${role}:\n` + f.logs.slice(-4).join('\n');
+    for (const role of ROLES) {
+      assert.equal(f.sigsOn(ALL, role), 6, `the seat's own signature of attempt 1 and the five others' are held - ${why(role)}`);
+      assert.equal(f.agent.certOf(f.rid, role), null, `no certificate without the seventh signature - ${why(role)}`);
+    }
+    f.fresh.push(6); delete f.odd[6];
+    await run(f, [A1 + 100000, A1 + 110000]);
+    for (const role of ROLES) assert.ok(f.agent.certOf(f.rid, role), `it answers with the number: a certificate of attempt 1 stands - ${why(role)}`);
+  }
 });
 
 test('#4900 a peer still answering the earlier attempt is not counted: two fresh signers and the old ones make no certificate', async () => {

@@ -22,6 +22,7 @@
  *           k. our timed jobs: one whose last three runs failed (live timers only, HW_TIMERS_SKIP leaves some out, kanban #6973)
  *           l. the explorer (HW_EXPLORER_URL, kanban #6980): no entry stored while the seats hold newer ones, or its list not answering
  *           j. once an hour each seated gateway claim at its seat: proof, e-cash, renewal (HW_CLAIMS, kanban #6969)
+ *           n. a seat's clock over 10 s off, or three quarters of the key epochs' numbers used (kanban #6202)
  *           m. each guardian database in RAM (HW_MIRRORS, kanban #6966): its mirror on disk not written for 5 min
  *           c2. per game, today's and tomorrow's held series read by the game's pinned client, the first round seated 30 min before its
  *              start, no grid held back and no round refused for its client (kanban #5114, tools/health-watcher-playable.mjs)
@@ -66,10 +67,11 @@ import { timersConfig, readTimerJobs, assessTimerJobs, timerJobsLine } from './h
 import { explorerConfig, readExplorer, assessExplorer, explorerLine } from './health-watcher-explorer.mjs';   // kanban #6980
 import { claimsConfig, readClaims, claimsDue, assessClaims, claimsLine } from './health-watcher-claims.mjs';   // kanban #6969
 import { mirrorsConfig, readMirrors, assessMirrors, mirrorsLine } from './health-watcher-mirrors.mjs';   // kanban #6966
-import { openWindows, applyPlanned, autoWindow, rollsIn } from './health-watcher-planned.mjs';
+import { openWindows, applyPlanned, autoWindow, rollsIn, coverNames } from './health-watcher-planned.mjs';
 import { botsConfig, gatherBots, botProblems, signalSend, BOT_KEYS } from './health-watcher-bots.mjs';   // kanban #3893
 import { walletConfig, readWallet, assessWallet, walletLine } from './health-watcher-wallet.mjs';   // kanban #4475
 import { silentConfig, watchSilent } from './health-watcher-silent.mjs';   // kanban #6104
+import { keyEpochConfig, assessKeyEpochs, clockOff } from './health-watcher-keyepochs.mjs';   // kanban #6202
 import { playableProblems, refusalHint, playableLines } from './health-watcher-playable.mjs';   // kanban #5114
 import { gatherShortfalls, shortfallProblems } from './health-watcher-shortfall.mjs';   // kanban #6095
 import { pubsConfig, gatherPubs, assessPubs, pubMemTxs, doResend, doCpfp, doPublicMine, lookScript, parseLook, callsScript, parseCalls, opsPublished, esploraCalls } from './health-watcher-pubs.mjs';
@@ -131,6 +133,7 @@ export function config(env = process.env, argv = []) {
     playtestFile: env.HW_PLAYTEST_FILE || `${H}/blwp-testnet4/ops/playtest-5112.json`,   // kanban #5112: the daily play test's last run (pushed by the test laptop)
     wallet: walletConfig(env),                          // the posting wallet's days of postings (./health-watcher-wallet.mjs, #4475)
     federations: federationsConfig(env),                // h. the federations' guardians (./health-watcher-federations.mjs, #6960)
+    keyEpochs: keyEpochConfig(env),                    // n. the seats' clocks and the key epochs' numbers (./health-watcher-keyepochs.mjs, #6202)
     hostMem: hostMemConfig(env),                        // i. the hosts' swap and largest processes (./health-watcher-hostmem.mjs, #6949)
     faults: faultsConfig(env),                          // m. the lasting faults in the seats' logs (./health-watcher-faults.mjs, #7620)
     faucets: faucetsConfig(env),                        // n. the welcome pools and the gateways' funds (./health-watcher-faucets.mjs, #5974, #5940)
@@ -182,7 +185,7 @@ export async function gather(io, cfg, state, nowMs) {
   // b. every seat's /identity, four at once
   const all = [...cfg.testHost.map((b) => ({ base: b, machine: 'testHost' })), ...cfg.mac.map((b) => ({ base: b, machine: 'mac' }))];
   for (let i = 0; i < all.length; i += 4) {
-    await Promise.all(all.slice(i, i + 4).map(async (s) => { const a = await io.identity(s.base); f.seats.push({ ...s, unit: cfg.unitOf(s.base), ok: !!a.ok, key: a.key || null, why: a.why || null }); }));
+    await Promise.all(all.slice(i, i + 4).map(async (s) => { const a = await io.identity(s.base); f.seats.push({ ...s, unit: cfg.unitOf(s.base), ok: !!a.ok, key: a.key || null, why: a.why || null, offMs: a.offMs ?? null }); }));
   }
   f.seats.sort((a, b) => all.findIndex((x) => x.base === a.base) - all.findIndex((x) => x.base === b.base));
   const units = [...new Set(f.seats.map((s) => s.unit).filter(Boolean))];
@@ -490,6 +493,7 @@ export function assess(f, prev, cfg) {
 
   // i. THE HOSTS' MEMORY (kanban #6949)
   assessHostMem(f.hostMem, cfg.hostMem, problems, streak, st, nowMs, cfg.confirm);
+  assessKeyEpochs(f.seats.map((s) => ({ base: s.base, name: coverNames(`seat-down:${s.base}`, cfg)[1] || String(s.base).replace(/^https?:\/\//, ''), offMs: s.offMs })), cfg.keyEpochs, problems, streak, nowMs, cfg.confirm);
 
   // m. A FAULT THAT LASTS (kanban #7620)
   assessFaults(f.faults, cfg.faults, problems, st, nowMs);
@@ -741,11 +745,11 @@ export function realIo(cfg) {
     get,
     identity: async (base, timeoutMs = 8000) => {
       try {
-        const r = await fetch(base + '/identity', { signal: AbortSignal.timeout(timeoutMs) });
+        const sentMs = Date.now(), r = await fetch(base + '/identity', { signal: AbortSignal.timeout(timeoutMs) }), offMs = clockOff({ dateMs: Date.parse(r.headers.get('date')), sentMs, gotMs: Date.now() });   // #6202
         if (!r.ok) return { ok: false, why: `HTTP ${r.status}` };
         const b = Buffer.from(await r.arrayBuffer());
-        if (b.length === 32) return { ok: true, key: b.toString('hex') };
-        try { const j = JSON.parse(b.toString()); return { ok: true, key: j.node || j.key || null }; } catch { return { ok: true, key: null }; }
+        if (b.length === 32) return { ok: true, key: b.toString('hex'), offMs };
+        try { const j = JSON.parse(b.toString()); return { ok: true, key: j.node || j.key || null, offMs }; } catch { return { ok: true, key: null, offMs }; }
       } catch (e) { return { ok: false, why: e.name === 'TimeoutError' ? `no answer in ${Math.round(timeoutMs / 1000)} s` : e.message }; }
     },
     units: async (units) => {

@@ -35,6 +35,8 @@ export function compiledSwitches(root = ROOT) {
 // RULED #5109 (comment 14897), the same kind: 1.9's gates of the three fixes 2.0 runs at protocol 42 - its protocol 39 (#3864, the certified
 // price sample), its protocol 34 (#3801, federation-record.js SIGNED_GUARDIAN_HEIGHT) and GATEWAY_LN_PROOF_FROM (#3739) - are 1.9 history:
 // carried as 1.9 ships them, read only for rounds below 40 (a round of 39 certifies its prices as on 1.9), never for a 2.0 seating or body.
+// RULED #6202 (comment 22024), another kind: key-epochs.js KEY_EPOCH_SLOTS_FROM_MS is no switch between two rules but the fixed moment from which
+// the slots of the key epochs are counted, the same in every seat; it is never moved.
 // Should 1.9 move any of these dates, 2.0 moves with it in the same turn.
 const HISTORY = Object.freeze(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'compiled-switches-3929.json'), 'utf8')));
 

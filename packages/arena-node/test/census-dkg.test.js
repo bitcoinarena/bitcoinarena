@@ -10,7 +10,7 @@ import { CensusDkg } from '../src/dkg.js';
 import { feldmanGroup } from '../src/curve.js';
 import { censusKeyShares, censusKeyRecordStands, censusKeyRecordId } from '../../arena-protocol/src/census-key.js';
 import {
-  censusRunId, dealCensusKey, decodeCensusDeal, encodeCensusDeal, acceptCensusDeal, checkDealsBatched, censusComplaintHolds, encodeCensusComplaint, decodeCensusComplaint,
+  censusRunId, dealCensusKey, decodeCensusDeal, encodeCensusDeal, acceptCensusDeal, checkDealsBatched, censusComplaintHolds, 
   makeCensusComplaint, censusRecordAgreed, reshareDealers, reshareConstant, lagrangeOf, censusPublicShare,
 } from '../../arena-protocol/src/census-dkg.js';
 import { signNodeShare340, verifyNodeShare340, aggregate340, nonceGenerate340 } from '../../arena-protocol/src/frost-bip340.js';
@@ -159,7 +159,8 @@ async function crooked(run, node, x, shift) {
   return made.deal;
 }
 
-test('a bad share is found by the batch, the deal named, the x named, and any stranger can check the complaint', async () => {
+// ruling 21954 on #6273: the node drops the deal and tells nobody
+test('a bad share is found by the batch, the deal dropped, its dealer and the x noted here, and no complaint is made', async () => {
   const c = census(bonds15);
   const run = runOf(c);
   const live = c.nodes.map((n) => new CensusDkg({ key: n.key, secret: n.secret, run, curve, random }));
@@ -170,17 +171,16 @@ test('a bad share is found by the batch, the deal named, the x named, and any st
   for (const b of [bad, ...others]) assert.equal((await victim.accept(b)).ok, true, 'a bad share passes the shape');
   const seen = victim.check();
   assert.equal(seen.ok, false);
-  assert.equal(seen.complaints.length, 1);
+  assert.deepEqual(seen.crooked, [toHex(c.nodes[3].key)]);
+  assert.equal('complaints' in seen, false, 'no complaint is made');
   assert.ok(seen.checks > 1 && seen.checks <= 2 * Math.ceil(Math.log2(15)) + 1, `${seen.checks} batches`);
-  const complaint = decodeCensusComplaint(encodeCensusComplaint(seen.complaints[0]));
-  assert.equal(toHex(complaint.dealer), toHex(c.nodes[3].key));
-  assert.equal(complaint.x, x);
-  const proven = await censusComplaintHolds({ complaint, deal: decodeCensusDeal(bad), holders: run.holders, curve });
-  assert.equal(proven.ok, true, proven.why);
+  assert.equal(victim.deals.has(toHex(c.nodes[3].key)), false, 'the deal is dropped here');
+  assert.equal(victim.bad.get(toHex(c.nodes[3].key)), `a bad share at x ${x}`);
+  // a node that can read its own shares of the same deal keeps it: nobody is told, so nobody else drops it
   const other = live[1];
   for (const b of [bad, ...others]) await other.accept(b);
-  assert.equal((await other.hearComplaint(complaint)).ok, true, 'a node the dealer treated well drops it too');
-  assert.equal(other.deals.has(toHex(c.nodes[3].key)), false);
+  assert.deepEqual(other.check().crooked, []);
+  assert.equal(other.deals.has(toHex(c.nodes[3].key)), true);
 });
 
 test('two dealers shifting one share by +e and -e cancel in a plain sum: the random batch names both', async () => {
@@ -193,8 +193,10 @@ test('two dealers shifting one share by +e and -e cancel in a plain sum: the ran
   await d.accept(encodeCensusDeal(await crooked(run, c.nodes[1], x, e)));
   await d.accept(encodeCensusDeal(await crooked(run, c.nodes[2], x, FIELD - e)));
   const named = d.check();
-  assert.equal(named.complaints.length, 2);
-  assert.deepEqual(named.complaints.map((k) => toHex(k.dealer)).sort(), [toHex(c.nodes[1].key), toHex(c.nodes[2].key)].sort());
+  // ruling 21954 on #6273: named to this node only
+  assert.equal(named.crooked.length, 2);
+  assert.deepEqual([...named.crooked].sort(), [toHex(c.nodes[1].key), toHex(c.nodes[2].key)].sort());
+  assert.equal(d.deals.size, 0, 'both deals dropped');
 });
 
 test('a false complaint does not stand, and it cannot be made for a share the node does not hold', async () => {

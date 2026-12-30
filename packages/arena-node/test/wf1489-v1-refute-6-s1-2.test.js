@@ -5,6 +5,7 @@
 // order the locks came in; GET /stake-lock lists both, and the committee signs the forfeit of the player's own lock at once.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { keyPair, returnSig } from './refused-lock-fixture.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { lockRound } from './lock-round-fixture.js';
 import { feldmanGroup } from '../src/curve.js';
@@ -19,7 +20,7 @@ test('#1669 an equal-amount lock handed first does not block the player\'s; both
   const w = await lockRound({ serveOpts: { refusedFor: () => refusing.why, unenteredGraceMs: 1e12 } });
   try {
     const base = (d) => `http://127.0.0.1:${d.port}`;
-    const key = rand(32); const e = rand(32);
+    const { key, secret } = keyPair(), e = rand(32);
     const dealt = await dealHandout({ preimage: secretScalar(), signerNodes: w.c.nodes, roundId: w.rid, playerPubkey: key,
       ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e), coefficients: Array.from({ length: w.needed - 1 }, () => scalarFrom32(rand(32)) % FIELD),
       needed: w.needed, curve: feldmanGroup });
@@ -46,7 +47,7 @@ test('#1669 an equal-amount lock handed first does not block the player\'s; both
     const op = `${toHex(outpoint.txid)}:0`;
     const ids = lists.map((l) => Object.fromEntries(l.map((x) => [x.outpoint, x.entryId])));
     const mineId = ids[0][op];
-    const f = mineId ? await fetch(`${base(w.nodes[0])}/forfeit?round=${toHex(w.rid)}&entry=${mineId}`) : null;
+    const f = mineId ? await fetch(`${base(w.nodes[0])}/forfeit?round=${toHex(w.rid)}&entry=${mineId}&sig=${returnSig(w, mineId, { outpoint, fields }, secret)}`) : null;
     const fj = f && f.status === 200 ? await f.json() : { why: f ? await f.text() : 'not listed' };
     const verifies = !!fj.signature && schnorr.verify(fromHex(fj.signature), fromHex(fj.contractId), w.claimPk.subarray(1));
     const contractId = String(await w.port.contractId(fields));

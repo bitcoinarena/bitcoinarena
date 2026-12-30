@@ -9,7 +9,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { compileApart, apartMb } from '../src/core-compile-apart.js';
+import { prepareApart, apartMb } from '../src/core-compile-apart.js';
+import { coreBudget } from '../src/core-depth.js';
 
 const SEAT = `
 import { loadCore } from '../src/core-sandbox.js';
@@ -37,11 +38,12 @@ test('#3389 a core that overruns the heap while it compiles is refused, and the 
   assert.equal(o.small, true, 'a normal core still loads under the same heap');
 });
 
-test('#3389 compileApart: a normal core compiles, a syntax error is left to the core thread, the child gets less heap than the thread', () => {
-  assert.deepEqual(compileApart(new Map([['core.mjs', 'export const A = 1;\n']]), { maxOldGenerationSizeMb: 128 }, 10000), { ok: true });
-  assert.equal(compileApart(new Map([['core.mjs', 'export const = ;\n']]), { maxOldGenerationSizeMb: 128 }, 10000).ok, true);
+const apart = (src, ms) => prepareApart(new Map([['core.mjs', src]]), { heap: { maxOldGenerationSizeMb: 128 }, ms, budget: coreBudget() });
+test('#3389 prepareApart: a normal core compiles, a source the compiler alone refuses is left to the core thread, the child gets less heap than the thread', () => {
+  assert.equal(apart('export const A = 1;\n', 10000).ok, true);
+  assert.equal(apart(`export const F = (${Array.from({ length: 66000 }, (_, i) => `a${i}`).join(',')}) => 0;`, 10000).ok, true, 'V8 takes at most 65,535 parameters');
   // a child not done in time is the machine's (kanban #7586): marked, so the game is asked again
-  const slow = compileApart(new Map([['core.mjs', 'export const B = 2;\n']]), { maxOldGenerationSizeMb: 128 }, 1);
+  const slow = apart('export const B = 2;\n', 1);
   assert.deepEqual([slow.ok, slow.outOfTime], [false, true], slow.why);
   assert.equal(apartMb(128), 112);
   assert.equal(apartMb(16), 12);

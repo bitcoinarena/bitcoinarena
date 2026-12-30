@@ -15,18 +15,19 @@
 // Safe behaviour: the six honest members form one key (the dealer left out), as they do when the equivocating dealer is silent.
 //
 // kanban #7583: from version 40 a dealer's signed deal takes the place of its unsigned one (model spec/tla/claim-key-deals). The doors below pass the
-// deal's signature header on as server.js does.
+// deal's signature header on as server.js does, and since #6273 (ruling 22072) its dealer's proof and a refusal's evidence.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { schnorr } from '../src/schnorr.js';
-import { Dkg, DEAL_SIG_HEADER, dealDigest } from '../src/dkg.js';
+import { Dkg, DEAL_SIG_HEADER, DEAL_PROOF_HEADER, dealDigest } from '../src/dkg.js';
 import { decodeAttemptMessage, decodeBundle, encodeAttemptMessage, encodeBundle, makeAbandon, makeProposal, makeSign } from '../src/dkg-attempts.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { LockSettlement, encodeCommitments, decodeCommitments, encodeShare } from '../src/settlement.js';
 import { moneyWriters } from './money-store-stub.js';
+import { keyEpochSlotStart } from '../src/key-epochs.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { dealContribution, encodeContribution, decodeContribution, contributionId, groupKeyOf, openMyContribution } from '../../arena-protocol/src/dkg.js';
 import { scalarFrom32, scalarTo32, FIELD } from '../../arena-protocol/src/shares.js';
@@ -45,7 +46,7 @@ function committee({ size = 7 } = {}) {
   const dkgs = [];
   // `serves(from)`: what the dealer hands member `from` instead of its own signed deal, { bytes, sig } (sig null: unsigned), or null
   const c = { attacker: null, serves: () => null, onAsk: null };
-  const deal = (r, sig) => new Response(r, sig ? { headers: { [DEAL_SIG_HEADER]: sig } } : {});
+  const deal = (r, sig, proof = null) => new Response(r, { headers: { ...(sig ? { [DEAL_SIG_HEADER]: sig } : {}), ...(proof ? { [DEAL_PROOF_HEADER]: proof } : {}) } });
   const fetcherOf = (from) => async (url, o = {}) => {
     const u = new URL(url); const i = Number(u.hostname.slice(1)); const method = o.method || 'GET';
     const d = dkgs[i];
@@ -54,14 +55,14 @@ function committee({ size = 7 } = {}) {
     if (u.pathname === '/dkg' && method === 'POST') {
       // the dealer tells a member it hands another deal nothing of its own one
       if (from === c.attacker && c.serves(i) && toHex(decodeContribution(new Uint8Array(o.body)).from) === toHex(dkgs[from].round.pubkey)) return new Response('not sent', { status: 500 });
-      const r = await d.accept(new Uint8Array(o.body), (o.headers || {})[DEAL_SIG_HEADER] || null);
-      return r.ok ? new Response('ok') : new Response(r.why, { status: r.asksDealer ? 202 : 409 });
+      const r = await d.accept(new Uint8Array(o.body), (o.headers || {})[DEAL_SIG_HEADER] || null, (o.headers || {})[DEAL_PROOF_HEADER] || null);
+      return r.ok ? new Response('ok') : new Response(r.evidence && !r.asksDealer ? `${r.why}\n${r.evidence}` : r.why, { status: r.asksDealer ? 202 : 409 });
     }
     if (u.pathname === '/dkg') {
       const other = i === c.attacker ? c.serves(from) : null;
       if (other) return deal(other.bytes, other.sig);
       const held = d.round.epoch(epoch);
-      return held && held.mine ? deal(held.mine, d.dealSigHex(epoch, toHex(d.round.pubkey))) : new Response('none', { status: 404 });
+      return held && held.mine ? deal(held.mine, d.dealSigHex(epoch, toHex(d.round.pubkey)), d.dealProofHex(decodeContribution(new Uint8Array(held.mine)))) : new Response('none', { status: 404 });
     }
     if (u.pathname === '/dkg-attempts' && method === 'POST') {
       const a = await d.answerProposal(epoch, String(o.body));
@@ -171,14 +172,14 @@ for (let rank = 0; rank < 7; rank++)
 
 /**
  * Seven members that dealt, before the deadline; member 1 keeps `copy`, an unsigned deal of member 0. `without`: it keeps no deal of member 0
- * yet. `keyEpoch`: in that key epoch of the committee, opened now.
+ * yet. `keyEpoch`: in that key epoch of the committee, opened a second into its slot (kanban #6202, ruling 22024: number and start are the slot's).
  */
 async function withCopy(opts = V40, { without = false, keyEpoch = 0 } = {}) {
   const c = committee();
   c.attacker = 0;
   let copy = null;
   c.serves = (i) => (i === 1 ? copy : null);
-  if (keyEpoch) for (const x of c.dkgs) assert.equal(x.openKeyEpoch(c.nodes, keyEpoch, c.clock.now).ok, true);
+  if (keyEpoch) { c.clock.now = keyEpochSlotStart(keyEpoch) + 1000; for (const x of c.dkgs) assert.equal(x.openKeyEpoch(c.nodes, keyEpoch, keyEpochSlotStart(keyEpoch)).ok, true); }
   await c.dkgs[0].deal(c.nodes, K5);
   copy = unsigned(await c.another(0));
   c.onAsk = (from, to, u, method) => {
@@ -297,17 +298,18 @@ test('a set signed while the signed deal is opened: the unsigned deal it names s
   assert.deepEqual(c.keeps(1, 0), kept(copy));
 });
 
-test('a complaint proven while the signed deal is opened: none of the dealer\'s deals takes the place of the one kept', async () => {
+// ruling 21954 on #6273: a `dealbad-` row is read by nothing
+test('a `dealbad-` row written while the signed deal is opened counts nowhere: the signed deal takes the place of the one kept', async () => {
   const { c, d, copy, own } = await withCopy();
   const said = await acceptWhile(d, own, () => d.keepAttempt(c.epoch(), `dealbad-${toHex(c.nodes[0])}`, 0, '{}'));
-  assert.match(said.why, /a proven complaint shows/);
-  assert.deepEqual(c.keeps(1, 0), kept(copy));
+  assert.equal(said.ok, true, said.why);
+  assert.deepEqual(c.keeps(1, 0), kept(own));
 });
 
-test('an earlier clock of the key epoch forgets the round\'s version while the signed deal is opened: no signature lands beside the unsigned deal', async () => {
-  const { c, d, copy, own } = await withCopy(V40, { keyEpoch: 1 });
+test('another start of the key epoch forgets the round\'s version while the signed deal is opened: no signature lands beside the unsigned deal', async () => {
+  const { c, d, copy, own } = await withCopy(V40, { keyEpoch: 100 }), start = keyEpochSlotStart(100);
   assert.equal(d.signedDealsOnly(c.epoch()), true);
-  const said = await acceptWhile(d, own, () => d.openKeyEpoch(c.nodes, 1, c.clock.now - 1000));
+  const said = await acceptWhile(d, own, () => { d.openKeyEpoch(c.nodes, 100, start - 1000); d.openKeyEpoch(c.nodes, 100, start); });   // the row is read with the slot's start only
   assert.equal(d.signedDealsOnly(c.epoch()), false, 'the version was forgotten');
   assert.match(said.why, /keeps another deal of that dealer, unsigned/);
   assert.deepEqual(c.keeps(1, 0), kept(copy));
@@ -372,11 +374,12 @@ test('a replace that fails half way keeps the unsigned deal without a signature,
   assert.deepEqual(c.keeps(1, 0), kept(own));
 });
 
-test('a signed deal whose share does not open replaces nothing: the member complains and the dealer is left out', async () => {
+// ruling 21954 on #6273: the member refuses it and writes nothing about its dealer
+test('a signed deal whose share does not open replaces nothing: the member refuses it, names nobody and keeps what it had', async () => {
   const { c, d, copy } = await withCopy();
   const crooked = await c.another(0, { crookedFor: 1 });
   assert.equal((await d.accept(crooked.bytes, crooked.sig)).ok, false);
-  assert.equal(d.dealerComplained(c.epoch(), toHex(c.nodes[0])), true);
+  assert.deepEqual(d.round.dkgAttemptsOfKind(c.epoch(), 'dealbad-'), []);
   assert.deepEqual(c.keeps(1, 0), kept(copy));
 });
 
@@ -432,15 +435,47 @@ test('a deal replaced while a member opens its share of a formed key: it keeps n
   c.clock.now += DEADLINE;
   for (const i of c.byRank) if (i !== H) await c.runOne(i, V40);
   assert.equal(c.dkgs[c.byRank[0]].signerNodeFor(c.nodes).ok, true, 'the key formed without H');
+  const own = { bytes: same.bytes, sig: c.dkgs[c.attacker].dealSigHex(c.epoch(), toHex(c.nodes[c.attacker])) };
+  const third = await c.another(c.attacker);
+  let landed = 0;
+  // the first share this run opens: the proofs beside the key's deals are checked with the same curve before that (#6273)
+  d.curve = new Proxy(curve, { get: (t, k) => {
+    if (k === 'ecdhShared' && !landed++) d.round.replaceContribution({ epochId: c.epoch(), dealer: c.nodes[c.attacker], was: same.bytes, bytes: third.bytes, sigText: JSON.stringify({ sig: third.sig, at: c.clock.now }) });
+    return t[k];
+  } });
+  assert.match((await c.runOne(H, V40)).why, /replaced while its share was opened/);
+  assert.ok(landed > 0);
+  assert.equal(d.signerNodeFor(c.nodes).ok, false);
+  // #7305: its next run takes the deal the key names back, beside its share of that key
+  await c.runOne(H, V40);
+  assert.equal(toHex(d.signerNodeFor(c.nodes).pool.groupPublicKey), toHex(c.dkgs[c.byRank[0]].signerNodeFor(c.nodes).pool.groupPublicKey));
+  assert.deepEqual(c.keeps(H, c.attacker), kept(own));
+});
+
+// The proof of a formed key names the deals it is made of (#7305): one replaced before this member read what it holds comes back with that proof
+test('a deal replaced while a member hears the proof of a formed key: it keeps its share beside the deal that made it', async () => {
+  const c = committee();
+  c.attacker = c.byRank[6];
+  const H = c.byRank[3], d = c.dkgs[H];
+  await c.dkgs[c.attacker].deal(c.nodes, K5);
+  const same = { bytes: new Uint8Array(c.dkgs[c.attacker].round.epoch(c.epoch()).mine), sig: null };
+  c.serves = (i) => (i === H ? same : null);                       // H holds the deal of the key, without its signature
+  c.onAsk = (from, to, u, method) => { if (to === H && method === 'POST' || from === H && to === c.byRank[0] && u.pathname === '/dkg-attempts') throw new Error('lost'); };
+  await c.runAll(V40); await c.runAll(V40);
+  c.clock.now += DEADLINE;
+  for (const i of c.byRank) if (i !== H) await c.runOne(i, V40);
+  assert.equal(c.dkgs[c.byRank[0]].signerNodeFor(c.nodes).ok, true, 'the key formed without H');
+  const own = { bytes: same.bytes, sig: c.dkgs[c.attacker].dealSigHex(c.epoch(), toHex(c.nodes[c.attacker])) };
   const third = await c.another(c.attacker);
   let landed = 0;
   d.curve = new Proxy(curve, { get: (t, k) => {
     if (typeof t[k] === 'function' && !landed++) d.round.replaceContribution({ epochId: c.epoch(), dealer: c.nodes[c.attacker], was: same.bytes, bytes: third.bytes, sigText: JSON.stringify({ sig: third.sig, at: c.clock.now }) });
     return t[k];
   } });
-  assert.match((await c.runOne(H, V40)).why, /replaced while its share was opened/);
+  assert.equal((await c.runOne(H, V40)).ok, true);
   assert.ok(landed > 0);
-  assert.equal(d.signerNodeFor(c.nodes).ok, false);
+  assert.equal(toHex(d.signerNodeFor(c.nodes).pool.groupPublicKey), toHex(c.dkgs[c.byRank[0]].signerNodeFor(c.nodes).pool.groupPublicKey));
+  assert.deepEqual(c.keeps(H, c.attacker), kept(own));
 });
 
 for (const replaced of [true, false])
@@ -481,14 +516,15 @@ test('a deal replaced while a member asks for the ABANDONs it needs before it si
   c.clock.now += DEADLINE + 1000;
   await c.runOne(T, V40);
   assert.equal(d.round.hasDkgAttempt(c.epoch(), 'sign', 0), true, 'it signed its own attempt 0, which no peer saw');
-  let landed = 0;
+  let landing = null;                                              // no peer's answer comes before the deal is replaced: with enough of them the asks end (#7820)
   c.onAsk = async (from, to, u, method) => {
     lost(from, to, u, method);
-    if (from === T && u.searchParams.get('abandon') === '0' && !landed++) assert.equal((await d.accept(own.bytes, own.sig)).ok, true);
+    if (from === T && u.searchParams.get('abandon') === '0') await (landing = landing || d.accept(own.bytes, own.sig));
   };
   c.clock.now += 2 * WINDOW;
   assert.equal((await d.answerProposal(c.epoch(), attemptWith(c, 2, copy, [c.byRank[2]]))).ok, true);
-  assert.ok(landed > 0, 'it asked for ABANDON(0)');
+  assert.ok(landing, 'it asked for ABANDON(0)');
+  assert.equal((await landing).ok, true);
   assert.deepEqual(c.keeps(T, c.attacker), kept(own));
   assert.equal(d.round.hasDkgAttempt(c.epoch(), 'sign', 2), false);
 });
@@ -530,7 +566,7 @@ for (const [field, ways] of [['recipients and places', Object.entries(NOT_WHOLE)
         for (let twice = 0; twice < 2; twice++) assert.deepEqual(await d.accept(deal.bytes, deal.sig), naked, what);
         assert.deepEqual(c.keeps(i, dealer), kept(deal), what);
         assert.equal(d.dealsOf(c.epoch()).length, 1, `${what}: only its own deal counts`);
-        assert.equal(d.dealerComplained(c.epoch(), toHex(c.nodes[dealer])), false);
+        assert.deepEqual(d.round.dkgAttemptsOfKind(c.epoch(), 'dealbad-'), []);   // ruling 21954 on #6273: no member writes such a row
       }
     }
   });
@@ -638,7 +674,7 @@ for (const [what, spoil] of Object.entries(MALFORMED)) {
       for (const x of i % 2 ? [bad, good, bad] : [good, bad]) assert.equal((await c.dkgs[i].accept(x.bytes, x.sig)).ok, x === good);
       assert.deepEqual(c.keeps(i, dealer), kept(good));
       assert.equal(c.dkgs[i].dealerEquivocated(c.epoch(), hex), false);
-      assert.equal(c.dkgs[i].dealerComplained(c.epoch(), hex), false);
+      assert.deepEqual(c.dkgs[i].round.dkgAttemptsOfKind(c.epoch(), 'dealbad-'), []);   // ruling 21954 on #6273: no member writes such a row
     }
     await goOn(c, c.byRank);
     for (const d of c.dkgs) assert.equal(d.holdersOf(c.nodes).holders.length, 7, 'its dealer is in the key');
@@ -665,7 +701,8 @@ for (const needed of [4, 6])
     assert.equal(d.dealerEquivocated(c.epoch(), toHex(c.nodes[c.attacker])), true, 'with a whole one beside it: the two-deals proof');
   });
 
-test('a deal whose only fault is an encrypted share is a deal: the others keep it, and the member it is crooked for complains', async () => {
+// ruling 21954 on #6273: only the member that cannot read the deal drops it, and it tells nobody
+test('a deal whose only fault is an encrypted share is a deal: the others keep it, and only the member it is crooked for drops it', async () => {
   const c = committee();
   for (const d of c.dkgs) await d.deal(c.nodes, K5);
   const bad = await c.another(0, { crookedFor: 1 });
@@ -676,7 +713,9 @@ test('a deal whose only fault is an encrypted share is a deal: the others keep i
   const said = await c.dkgs[1].take(bad.bytes, { sig: bad.sig });
   assert.equal(said.ok, false);
   assert.doesNotMatch(said.why, /not dealt to exactly this committee/);
-  assert.equal(c.dkgs[1].dealerComplained(c.epoch(), toHex(c.nodes[0])), true);
+  assert.deepEqual(c.keeps(1, 0), { bytes: null, sig: null });
+  assert.equal(c.dkgs[1].dealsOf(c.epoch()).length, 1, 'only its own deal counts');
+  for (const d of c.dkgs) assert.deepEqual(d.round.dkgAttemptsOfKind(c.epoch(), 'dealbad-'), []);
 });
 
 test('a deal that names another epoch or a dealer outside the committee is refused alike, and nothing is kept', async () => {

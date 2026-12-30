@@ -13,11 +13,75 @@
 //
 // Everything that touches the network, the census or the replay worker is injected, as drawn-attestor.js does.
 import { auditAlpha, isAuditor, auditResultsHash, encodeAudit, auditId, AUDIT_LEAD_MS, auditTickHash } from '../../arena-protocol/src/auditor.js';
+import { createHash } from 'node:crypto';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { auditsBlindOn } from './test-dissent.js';
 import { resultOfAnother } from './verdict.js';
+import { OBJECTION_POST_WAIT_MS, goesOnFrom } from './objection-check.js';
+import { decodeTranscript } from '../../arena-protocol/src/transcript.js';
+import { FINAL_TOLERANCE_MS } from '../../arena-protocol/src/window.js';
+import { BODY_MOST } from './body-read.js';
 import { answersUpTo, textHead, jsonShapeCheck, ownTurn, PEER_WAIT_MS } from './peer-read.js';
 import { auditRunMaxBytes, auditRunMaxStructural, AUDIT_RUN_MAX_ENTRIES, AUDIT_RUN_MAX_RECORD_HEX, entryReadBytes, canonicalMaxBytes, receiptsMaxBytes, replayTranscriptMaxBytes, BUNDLE_MIN_RATE } from '../../arena-protocol/src/audit-answers.js';
+
+/** THE OBJECTIONS OF ALL ROUNDS SHARE ONE LINE (kanban #7788). At most OBJECTIONS_LEAVING bodies leave it at a time, over all rounds, so each arrives
+ *  whole; a body that was read to its end leaves its place while its post waits on for the answer. One that is not taken keeps it no longer than
+ *  OBJECTION_SLACK_MS plus what it moved at OBJECTION_MIN_RATE bytes a second, or at a quarter of the rate the last bodies had, if that is more. */
+export const OBJECTIONS_LEAVING = 4, OBJECTION_SLACK_MS = 3000, OBJECTION_MIN_RATE = 32768;
+/** The bundles in memory: together at most OBJECTIONS_HELD_BYTES, OBJECTIONS_BUILDING built at a time, each with BODY_MOST free for it. A seat's door takes no
+ *  larger body, so a larger bundle is not sent. A round past that waits with nothing in memory. */
+export const OBJECTIONS_HELD_BYTES = 128 * 1024 * 1024, OBJECTIONS_BUILDING = 4;
+/** A seat that gave no verdict is sent to again after the first wait, doubled each time up to the second, as long as the window is open. */
+export const OBJECTION_AGAIN_MS = 5000, OBJECTION_AGAIN_MOST_MS = 60000;
+/** The last wait is shortened once, so that the body is there OBJECTION_LAST_MS before the end. */
+export const OBJECTION_LAST_MS = 5000;
+/** The posts one seat has under way or waiting for its answer: the node's fetch allows 8 requests a seat, and its other reads go there too. */
+export const OBJECTIONS_ASKING = 4;
+/** An answer that judges the objection. Not: the seat is busy or cannot say yet (408, 425, 429, 5xx), or does not hold the round or entry yet (404). */
+const isVerdict = (status) => status < 500 && ![404, 408, 425, 429].includes(status);
+
+/** A waiting line: `turn(x, signal)` is true at x's turn, false when `signal` ended first. Of those that `fits` the first by `order` goes next; `begin`
+ *  takes its place before the next is looked at, and whoever gives one back calls `next()`. */
+function waitingLine({ fits, order, begin }) {
+  const waiting = new Map();   // x -> its go(turn)
+  const next = () => {
+    for (;;) {
+      let first = null;
+      for (const x of waiting.keys()) if (fits(x) && (!first || order(x, first) < 0)) first = x;
+      if (!first) return;
+      begin(first); waiting.get(first)(true);
+    }
+  };
+  const turn = (x, signal) => new Promise((resolve) => {
+    const go = (mine) => { waiting.delete(x); signal.removeEventListener('abort', ended); resolve(mine); };
+    const ended = () => go(false);
+    if (signal.aborted) return resolve(false);
+    signal.addEventListener('abort', ended, { once: true });
+    waiting.set(x, go);
+    next();
+  });
+  return { turn, next, waiting };
+}
+
+/** Resolves after `ms`, or at once when `signal` ends. */
+const pause = (ms, signal) => new Promise((resolve) => {
+  const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+  const timer = setTimeout(done, ms);
+  if (signal.aborted) done(); else signal.addEventListener('abort', done, { once: true });
+});
+
+/** `bytes` as a request body that tells how far it was read: `moved(n)` bytes so far, `out()` once the connection took the last of them. */
+const toldBody = (bytes, moved, out) => {
+  let at = 0;
+  return new ReadableStream({
+    pull(c) {
+      if (at >= bytes.length) { bytes = null; c.close(); return out(); }
+      const part = bytes.slice(at, at + 16384);   // a copy: a part still queued does not keep the whole bundle
+      at += part.length; c.enqueue(part); moved(at);
+    },
+    cancel() { bytes = null; },
+  }, { highWaterMark: 0 });
+};
 
 export class RoundAuditor {
   /**
@@ -25,7 +89,8 @@ export class RoundAuditor {
    * `sign(digest)` its BIP-340 signature; `due()` the rounds whose window is open, [{ roundId (bytes), closeMs }];
    * `eligibleFor(roundId)` { eligible: Map(keyHex -> weight), total } or null; `entriesFor(roundId)` [{ entryId (bytes), runId (bytes) }],
    * the run each entry's committee signed, or null while that is not decided for every entry; `replay(roundId, entryId)` the run id (bytes) this node
-   * replays that entry to, or null; `object(roundId, entryId)` posts the objection, true once a seat took it; `post(bytes, signature,
+   * replays that entry to, or null; `object(roundId, entryId, { signal, closeMs })` posts the objection to every seat until each judged it or
+   * the window closed, true if a seat took it; the signal ends it, and it throws then unless one took it; `post(bytes, signature,
    * roundId)` hands the AUDIT to the round's seats, the number that took it.
    */
   // `tickOf(roundId, beta)`: the AUDIT's tick from the round's protocol on (kanban #1383), else null; `stateAt(roundId, entryId)`: the state (32 bytes)
@@ -33,6 +98,8 @@ export class RoundAuditor {
   constructor({ selfKey, prove, outputOf, sign, due, eligibleFor, entriesFor, replay, object, post, tickOf = () => null, stateAt = () => null, now = () => Date.now(), log = () => {} }) {
     Object.assign(this, { selfKey, prove, outputOf, sign, due, eligibleFor, entriesFor, replay, object, post, tickOf, stateAt, now, log });
     this.draws = new Map();   // round hex -> { drawn, pi }
+    this.posting = new Map(); // round hex -> its objection's run, beside the pass
+    this.stopping = new AbortController();
     this.done = new Map();    // round hex -> 'not drawn' | 'audited' | 'objected' | 'late' | 'could not replay'
   }
 
@@ -51,6 +118,25 @@ export class RoundAuditor {
     return out;
   }
 
+  /** A round's objection on its own run: no pass waits for its posts, and the round is not taken again while it runs. `said.taken` is null until it ended. */
+  async #objectBeside(roundId, id, entryId, said, closeMs) {
+    const { signal } = this.stopping;
+    let took = false;
+    try { took = await this.object(roundId, entryId, { signal, closeMs }); } catch (e) {
+      if (signal.aborted) return;   // the seat closes: not said to be refused, a start audits the round again
+      this.log(`[audit] ${id.slice(0, 16)}: objection: ${e && e.message}`);
+    }
+    this.done.set(id, 'objected');
+    said.taken = took;
+    this.log(`[audit] ${id.slice(0, 16)}: entry ${toHex(entryId).slice(0, 16)} replays to another run - objection ${took ? 'taken' : 'NOT taken'}`);
+  }
+
+  /** Resolves when every objection under way has ended. */
+  async settled() { while (this.posting.size) await Promise.allSettled([...this.posting.values()]); }
+
+  /** The seat closes: the posts under way are ended, those waiting are not begun. */
+  stop() { this.stopping.abort(new DOMException('the seat closes', 'AbortError')); return this.settled(); }
+
   /** One pass over the rounds due: each audited once, or objected to, or left. */
   // NO ROUND HOLDS THE OTHERS UP (kanban #4745): the pass used to replay the due rounds one after another, in database order, every entry
   // of one round before the next round's first. One game's slow-but-legal core (a replay just under the sandbox's CALL_MS, times its
@@ -63,7 +149,7 @@ export class RoundAuditor {
     const due = [...(this.due() || [])].sort((a, b) => Number(a.closeMs) - Number(b.closeMs));
     for (const r of due) {
       const id = toHex(r.roundId);
-      if (this.done.has(id) || jobs.some((j) => j.id === id)) continue;
+      if (this.done.has(id) || this.posting.has(id) || jobs.some((j) => j.id === id)) continue;
       if (this.now() > r.closeMs - AUDIT_LEAD_MS) { this.done.set(id, 'late'); continue; }
       const draw = this.drawOf(r.roundId);
       if (!draw.drawn) { this.done.set(id, 'not drawn'); continue; }
@@ -93,11 +179,9 @@ export class RoundAuditor {
   /** A round whose replays are over (kanban #4745: split out of pass): the objection, the AUDIT, or nothing. */
   async finish({ r, id, draw, entries, t, differs, missing }, did) {
     if (differs) {
-      let took = false;
-      try { took = await this.object(r.roundId, differs.entryId); } catch { took = false; }
-      this.done.set(id, 'objected');
-      this.log(`[audit] ${id.slice(0, 16)}: entry ${toHex(differs.entryId).slice(0, 16)} replays to another run - objection ${took ? 'taken' : 'NOT taken'}`);
-      did.push({ round: id, objected: toHex(differs.entryId), taken: took });
+      const said = { round: id, objected: toHex(differs.entryId), taken: null };
+      did.push(said);
+      this.posting.set(id, this.#objectBeside(r.roundId, id, differs.entryId, said, Number(r.closeMs)).finally(() => this.posting.delete(id)));
       return;
     }
     if (missing) { if (this.now() > r.closeMs - 2 * AUDIT_LEAD_MS) this.done.set(id, 'could not replay'); return; }
@@ -213,7 +297,8 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
   fetcher: seatFetch = fetch, now = () => Date.now(), log = () => {} }) {
   const fetcher = answersUpTo(seatFetch);
   const overCeiling = (e) => e && e.code === 'ANSWER_TOO_LARGE';
-  const bundleFetcherFor = (roundId) => {
+  // with `signal` (one of several seats read side by side) a seat that sends nothing is left after AUDIT_RUN_FIRST_BYTE_MS, and the signal ends the read
+  const bundleFetcherFor = (roundId, signal = null) => {
     const blockTicks = contractOf(roundId).blockTicks, committee = committeeFor(roundId).length;
     const ceilings = [['/canonical', canonicalMaxBytes(blockTicks)], ['/receipts', receiptsMaxBytes(blockTicks, committee)],
       ['/replay/transcript', replayTranscriptMaxBytes(blockTicks)]];
@@ -221,7 +306,7 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
       const path = new URL(url).pathname, at = ceilings.find(([p]) => path.endsWith(p));
       if (!at) throw new Error(`the auditor reads no ${path} for a bundle`);
       const [, ceiling] = at;
-      return fetchUpTo(seatFetch, ceiling)(url, init);
+      return signal ? fetchUpTo(seatFetch, ceiling, AUDIT_RUN_FIRST_BYTE_MS)(url, { ...init, signal }) : fetchUpTo(seatFetch, ceiling)(url, init);
     };
   };
   const kept = new Map();   // round hex -> { seat, entries: Map(entry hex -> { entry, runId, signed, replayed }) }
@@ -240,6 +325,8 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
   // no majority names costs no signature check.
   // Bounded: at most AUDIT_RUN_MAX_ENTRIES entries a seat, and committee.length results per seat and entry.
   const AUDIT_RUN_FIRST_BYTE_MS = 8000;
+  // how long one seat's bundle is read before the next seat is asked beside it
+  const BUNDLE_ALONE_MS = 2 * AUDIT_RUN_FIRST_BYTE_MS;
   // A PASS HOLDS THE LOOP IN SHORT PIECES (kanban #6091): 4,096 rows a seat are read in one answer
   const breathe = breather();
   const said = new Set();
@@ -340,7 +427,7 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
       }
       rows.push(agreed[0].row); runs.push(agreed[0].runs[0]);
     }
-    return rows.length ? { runs, rows, leftOut, few, majority } : { ...undecided('no seat\'s answer gives an entry to audit'), leftOut, few, majority };
+    return rows.length ? { runs, rows, voterAt, leftOut, few, majority } : { ...undecided('no seat\'s answer gives an entry to audit'), leftOut, few, majority };
   }
 
   async function entriesFor(roundId) {
@@ -349,44 +436,156 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
     const seats = seatList(roundId), runFetch = auditRunFetch(seatFetch, committee.length, AUDIT_RUN_FIRST_BYTE_MS);
     const { answers } = await readSeats(seats, committee.length, AUDIT_RUN_FIRST_BYTE_MS, (seat, _i, signal) => readSeat(roundId, committee, seat, runFetch, signal));
     const got = await decide(roundId, contract, committee, seats, answers);
-    const { runs, rows, leftOut, few, majority } = got;
+    const { runs, rows, voterAt, leftOut, few, majority } = got, behind = new Set();   // seats whose bundle did not count at one entry: asked last at all of them
     if (leftOut) sayOnce(roundId, 'left out', `${leftOut} entries left out: at most ${few} seats list each and ${majority} answer without it`);
     if (!runs) { sayOnce(roundId, `not decided${got.unheard ? ', seats unheard' : ''}`, `not decided: ${got.why}${got.unheard}`); return null; }
     const entries = new Map();
     for (const [i, run] of runs.entries()) {
       const signed = rows[i].results.map((b) => { try { return decodeResult(b); } catch { return null; } })
         .find((res) => res && toHex(res.runId) === toHex(run.runId));
-      entries.set(toHex(run.entryId), { entry: rows[i].entry, runId: run.runId, signed: signed ? signed.result : null, replayed: null, seats: rows[i].seats });
+      entries.set(toHex(run.entryId), { entry: rows[i].entry, runId: run.runId, signed: signed ? signed.result : null, replayed: null, seats: rows[i].seats, voterAt, behind, protocolVersion: contract.protocolVersion });
     }
-    kept.set(toHex(roundId), { entries, protocolVersion: contract.protocolVersion });
+    kept.set(toHex(roundId), { entries });
     if (kept.size > 256) kept.delete(kept.keys().next().value);
     return runs;
   }
 
-  // the bundle from the first of the entry's seats that hands it (kanban #4645: no longer one seat's answer for the whole round)
-  const bundleOf = async (roundId, entryId, k, claimed) => {
-    let last = null;
-    const bundleFetcher = bundleFetcherFor(roundId);
-    for (const base of k.seats) {
+  /** The parts of a bundle a seat hands out, as one hash: each part's length and bytes. */
+  const digestOf = (b) => {
+    const h = createHash('sha256');
+    for (const x of [b.transcript, b.receipts, b.inputs]) { h.update(`${x ? x.length : -1}:`); if (x) h.update(x); }
+    return h.digest('hex');
+  };
+  /** A SEAT'S BUNDLE IS USED ONLY AS CHECKED HERE (kanban #7788): the check of one entry's bundles for `bundleOf`. It throws for one that is not `fits`
+   *  by its answer, and the next seat is asked, each different bundle checked once; an answer that is about this node or round and not about
+   *  the bundle (`later`, `notReady`, step `names`) is the same for every seat's, so it is marked `ends`: no further seat is asked. */
+  const checkedBy = (roundId, entryId, k, fits) => {
+    const unfit = new Map();   // digest -> what was thrown for it
+    const judge = async (b) => {
+      const digest = digestOf(b);
+      if (unfit.has(digest)) throw unfit.get(digest);
       try {
-        return await buildBundle({ base, roundId, entryId, signedRunId: k.runId, playerPubkey: k.entry.playerPubkey, claimed, objectorSecret: secret,
-          atMs: BigInt(now()), fetcher: bundleFetcher, protocolVersion: kept.get(toHex(roundId)).protocolVersion });
+        const r = await check(roundId, entryId, b.bundle, k.runId, { entry: k.entry, committee: committeeFor(roundId), ...(k.hashTicks.length ? { hashTicks: k.hashTicks } : {}) });
+        if (!r || !fits(r)) throw Object.assign(new Error(r ? `${r.step}: ${r.why}` : 'no answer'), { ends: !r || r.notReady || r.later !== undefined || r.step === 'names', unfit: true });
+        k.digest = digest;
+        return r;
+      } catch (e) { unfit.set(digest, e); judge.why = e.message; throw e; }
+    };
+    return judge;
+  };
+
+  /** Whether a seat whose bundle did not come through had its say: it refused, or handed what no run is. Not: it was too slow, busy or down, or this node's check failed. */
+  const hadItsSay = (e) => !!e && (e.unfit || overCeiling(e) || (e.status >= 400 && e.status < 500 && ![408, 425, 429].includes(e.status)));
+
+  /** The entry's seats in the order they are asked for a bundle, and one seat's bundle. */
+  const inTurn = (k) => [...k.seats].sort((a, b) => k.behind.has(a) - k.behind.has(b));
+  const readBundle = (roundId, entryId, k, claimed, base, bundleFetcher) => buildBundle({ base, roundId, entryId, signedRunId: k.runId, playerPubkey: k.entry.playerPubkey, claimed,
+    objectorSecret: secret, atMs: BigInt(now()), fetcher: bundleFetcher, protocolVersion: k.protocolVersion });
+
+  // the bundle from the first of the entry's seats that hands one `judge` lets pass, with at most `most` bytes (kanban #4645: no longer one seat's answer for the whole round)
+  const bundleOf = async (roundId, entryId, k, claimed, judge, most = Infinity, missed = () => {}) => {
+    let last = null, big = 0;
+    const bundleFetcher = bundleFetcherFor(roundId);
+    for (const base of inTurn(k)) {
+      try {
+        const b = await readBundle(roundId, entryId, k, claimed, base, bundleFetcher);
+        if (b.bundle.length <= most) { await judge(b, base); return b; }
+        big = b.bundle.length;
       } catch (e) {
-        last = e;
+        last = e; missed(base, e);
+        if (e && e.ends) break;
         if (overCeiling(e)) log(`[audit] ${toHex(entryId).slice(0, 16)}: ${base}: answer over the protocol's largest honest size (${e.message}) - no answer`);
       }
     }
+    if (big && !last) throw Object.assign(new Error(`${big} bytes, a seat takes at most ${most}: not sent`), { tooBig: true });
     throw last || new Error('no seat hands the entry');
   };
 
-  /** The run this node's replay gives for one entry (bytes), or null when it could not replay it. */
+  /** The run this node's replay gives for one entry (bytes), or null when it could not replay it.
+   *  THE WHOLE RUN COUNTS, NOT A BEGINNING OF IT (kanban #7829): a true, receipted beginning replays too, to another run, and so does a run a player and one
+   *  seat made longer. The first bundle that gives the signed run is the answer. When it gives another, the seats vote, one vote a node key: a run
+   *  counts when more seats than can be dishonest handed it, and only then takes the place of its beginnings; of those left the signed one, else the
+   *  one with most votes, else the one with more marks. When no run has that many, the audit goes by the best there is, unless more seats than can be faulty were not heard. */
   async function replay(roundId, entryId, hashTicks = []) {
     const at = kept.get(toHex(roundId)), k = at && at.entries.get(toHex(entryId));
     if (!k || !k.signed) return null;
-    const b = await bundleOf(roundId, entryId, k, { outcome: k.signed.outcome, score: k.signed.score });
-    const r = await check(roundId, entryId, b.bundle, k.runId, { entry: k.entry, committee: committeeFor(roundId), ...(hashTicks.length ? { hashTicks } : {}) });
-    if (!r || !r.replayedRunId) { log(`[audit] ${toHex(entryId).slice(0, 16)}: not replayed - ${r ? `${r.step}: ${r.why}` : 'no answer'}`); return null; }
-    k.replayed = r.replayed;
+    k.hashTicks = hashTicks;
+    const claimed = { outcome: k.signed.outcome, score: k.signed.score }, signed = toHex(k.runId), order = inTurn(k), name = toHex(entryId).slice(0, 16);
+    const judge = checkedBy(roundId, entryId, k, (x) => x.replayedRunId), few = fewOf(committeeFor(roundId).length);
+    const runs = [];   // the different runs checked: { r, digest, transcript, voters: node keys, same: digests of transcript + inputs }
+    const asked = new Set(), heard = new Set(), lost = new Set();   // addresses asked; the keys that had their say; those that did not refuse: they lose if another run is chosen
+    const tOf = (x) => { try { return (x.t ||= decodeTranscript(x.transcript)); } catch { return { marks: [], batches: [] }; } };
+    const goesOn = (x, y) => x !== y && goesOnFrom(tOf(x), tOf(y)), counts = (x) => x.voters.size > few;
+    const better = (a, b) => b.voters.size - a.voters.size || tOf(b).marks.length - tOf(a).marks.length;
+    const chosen = () => {
+      const left = runs.filter((x) => counts(x) && !runs.some((y) => counts(y) && goesOn(x, y)));
+      return left.find((x) => x.r.replayedRunId === signed) || left.sort(better)[0];
+    };
+    /** Whether `more` further votes cannot change what is chosen. */
+    const certain = (more) => {
+      const x = chosen();
+      return !!x && more <= few && runs.every((y) => y === x || goesOn(y, x) || (x.r.replayedRunId === signed && !goesOn(x, y)) || y.voters.size + more <= few);
+    };
+    const say = (base, e = null) => {
+      const who = k.voterAt.get(base) || base, had = !e || hadItsSay(e);
+      asked.add(base);
+      if (had) heard.add(who);
+      if (!had || !e || !e.status) lost.add(who);
+    };
+    /** Takes one seat's bundle in, checked unless it cannot count or was; throws when it does not replay. The run it gives, or null. */
+    const look = async (b, base) => {
+      const same = digestOf({ transcript: b.transcript, inputs: b.inputs });
+      let x = runs.find((y) => y.same.has(same));
+      if (!x) {
+        const mine = { transcript: b.transcript };
+        if (runs.some((y) => counts(y) && goesOn(mine, y))) return say(base);
+        const r = await judge(b);
+        x = runs.find((y) => y.r.replayedRunId === r.replayedRunId);
+        if (!x) runs.push(x = { r, digest: k.digest, transcript: b.transcript, voters: new Set(), same: new Set() });
+        x.same.add(same);
+      }
+      say(base);
+      if (k.voterAt.has(base)) x.voters.add(k.voterAt.get(base));
+    };
+    const failed = (why) => { log(`[audit] ${name}: not replayed - ${why}`); return null; };
+    try { await bundleOf(roundId, entryId, k, claimed, look, Infinity, say); } catch (e) {
+      if (!judge.why) throw e;
+      return failed(judge.why);
+    }
+    let x = runs[0];
+    if (x.r.replayedRunId !== signed) {
+      const left = new Map();   // node key -> its addresses not asked yet, until it had its say
+      for (const s of order) { const key = k.voterAt.get(s); if (key && !asked.has(s) && !heard.has(key)) left.set(key, [...(left.get(key) || []), s]); }
+      const over = new AbortController(), reads = []; let turn = Promise.resolve(), ends = null;
+      const ask = async (key, urls) => {
+        for (const base of urls) {
+          let b = null;
+          try { b = await readBundle(roundId, entryId, k, claimed, base, bundleFetcherFor(roundId, over.signal)); } catch (e) { if (over.signal.aborted) return; say(base, e); }
+          if (b) await (turn = turn.then(async () => {   // one check at a time
+            if (!over.signal.aborted) try { await look(b, base); } catch (e) { if (e.ends) ends = e; else say(base, e); }
+          }));
+          if (b || heard.has(key)) break;
+        }
+        left.delete(key);
+        if (ends || certain(left.size)) over.abort();
+      };
+      // one after another: side by side on a slow line each falls behind the rate a read must keep. One that takes long does not hold up the next
+      for (const [key, urls] of [...left]) {
+        if (over.signal.aborted) break;
+        const done = new AbortController();
+        reads.push(ask(key, urls).finally(() => done.abort()));
+        await pause(BUNDLE_ALONE_MS, AbortSignal.any([done.signal, over.signal]));
+      }
+      await Promise.all(reads);
+      if (ends) return failed(ends.message);   // this node cannot judge now: the next pass takes the entry again
+      x = chosen();
+      const unheard = new Set(order.map((s) => k.voterAt.get(s)).filter((key) => key && !heard.has(key)));
+      if (x) { for (const s of order) { const who = k.voterAt.get(s) || s; if (lost.has(who) && !x.voters.has(who)) k.behind.add(s); } }
+      else if (unheard.size > few) return failed(`no run from more than ${few} seats, ${unheard.size} not heard`);   // the next pass asks again
+      else x = runs.sort(better)[0];
+    }
+    const { r } = x;
+    k.digest = x.digest; k.replayed = r.replayed; k.replayedRunId = r.replayedRunId;
     // the state at the AUDIT's tick (kanban #1383), kept for stateAt
     k.tickState = hashTicks.length && r.replayed && r.replayed.hashes && r.replayed.hashes[0] && r.replayed.hashes[0].stateHash ? fromHexStr(r.replayed.hashes[0].stateHash) : null;
     return fromHexStr(r.replayedRunId);
@@ -397,20 +596,155 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
     return k && k.tickState ? k.tickState : null;
   }
 
-  /** The §13A objection for an entry whose replay gave another run: the bundle claiming that run, to every seat. True once one took it. */
-  async function object(roundId, entryId) {
+  // THE ONE LINE ALL OBJECTIONS LEAVE BY. A round here is { roundId, entryId, k, endsMs, over, say, bundle, size, bodies: under way, building, rests, promise };
+  // a post { of: its round, seat, at: its place in the round's list, tries, startMs, moved, placed, under }. It waits in the line also while its round has no bundle
+  let leaving = 0, held = 0, building = 0;
+  const receiving = new Set();   // seats with a body under way: one that takes nothing holds up no more than one of ours
+  const asking = new Map();      // seat -> its posts under way or waiting for an answer
+  const holders = new Set();     // rounds with a bundle in memory
+  const promised = new Set();    // open seats a bundle is built for, one each, until that round's first body leaves
+  const paces = [];              // ms a byte the last bodies took to leave
+  const pace = () => (paces.length ? Math.min(...paces) : 0);
+  const tooLate = (x) => (now() + x.of.size * pace() > x.of.endsMs ? 1 : 0);
+  const open = (seat) => !receiving.has(seat) && (asking.get(seat) || 0) < OBJECTIONS_ASKING;
+  // what cannot arrive in time last; a seat's first body before another's next, so that seats which ask again keep no round from being heard; then
+  // the round that closes first, and its own committee first
+  const sooner = (a, b) => tooLate(a) - tooLate(b) || a.tries - b.tries || (a.of.endsMs === b.of.endsMs ? 0 : a.of.endsMs - b.of.endsMs);
+  const order = (a, b) => sooner(a, b) || a.at - b.at;
+  const unpromise = (o) => { promised.delete(o.promise); o.promise = null; };
+  const line = waitingLine({
+    // one that cannot arrive in time does not take from the bodies that are leaving: it goes when none is
+    fits: (x) => x.of.bundle && leaving < OBJECTIONS_LEAVING && open(x.seat) && (!leaving || !tooLate(x)), order,
+    begin: (x) => { leaving++; receiving.add(x.seat); asking.set(x.seat, (asking.get(x.seat) || 0) + 1); x.of.bodies++; unpromise(x.of); Object.assign(x, { placed: true, under: true, startMs: now(), moved: 0 }); },
+  });
+  const drop = (o) => { unpromise(o); if (holders.delete(o)) { held -= o.size; o.bundle = null; } };
+  /** Builds the bundle of the first post, by the line's order, that has none and whose seat could take it now. Without room for it, rounds give theirs up
+   *  that have no body under way and nothing to send now, or only what comes later in the order; each has sent a body since it was built (`promise`). */
+  function stock() {
+    while (building < OBJECTIONS_BUILDING) {
+      const first = new Map(); let x = null;   // a round's first post that could go now; the first of those without a bundle
+      for (const p of line.waiting.keys()) {
+        if (!open(p.seat)) continue;
+        const o = p.of;
+        if (!first.has(o) || order(p, first.get(o)) < 0) first.set(o, p);
+        if (!o.bundle && !o.building && !o.rests && !promised.has(p.seat) && (!x || order(p, x) < 0)) x = p;
+      }
+      if (!x) return;
+      const over = () => held + (building + 1) * BODY_MOST - OBJECTIONS_HELD_BYTES;
+      if (over() > 0) {
+        const less = [...holders].filter((o) => !o.bodies && !o.promise && (!first.has(o) || sooner(x, first.get(o)) < 0))
+          .sort((a, b) => first.has(a) - first.has(b) || (first.has(a) ? sooner(first.get(b), first.get(a)) : 0));
+        if (less.reduce((n, o) => n + o.size, 0) < over()) return;   // would not be enough: nothing is given up in vain
+        while (over() > 0) drop(less.shift());
+      }
+      build(x.of, x.seat);
+    }
+  }
+  // the seat that opened is looked at for a round without a bundle first: otherwise those with one could take it every time
+  const go = () => { stock(); line.next(); };
+  async function build(o, seat) {
+    o.building = true; building++; o.promise = seat; promised.add(seat);
+    const fromMs = now(), k = o.k; let made = null;
+    // the bytes the replay here was over are used as they are; others (receipts in another order, or more of them) only when they give the same run (kanban #7788)
+    const judge = checkedBy(o.roundId, o.entryId, k, (r) => r.replayedRunId === k.replayedRunId);
+    try { made = (await bundleOf(o.roundId, o.entryId, k, k.replayed, async (b) => { if (digestOf(b) !== k.digest) await judge(b); }, BODY_MOST)).bundle; } catch (e) {
+      if (!o.over.signal.aborted) o.say(`: ${e && e.message}`);
+      if (e && e.tooBig) o.over.abort();
+    }
+    o.building = false; building--; o.builtMs = now() - fromMs;
+    if (made && !o.over.signal.aborted) { o.bundle = made; o.size = made.length; held += o.size; holders.add(o); o.fails = 0; } else {
+      unpromise(o); o.rests = true; pause(waitFor(o, ++o.fails, o), o.over.signal).then(() => { o.rests = false; go(); });
+    }
+    go();
+  }
+  /** The wait before try `tries` (1, 2, ...) of round `o`; `who` had its shortened one (OBJECTION_LAST_MS) when `who.last` is set. */
+  const waitFor = (o, tries, who) => {
+    const left = o.endsMs - now(), wait = Math.min(OBJECTION_AGAIN_MS * 2 ** (tries - 1), OBJECTION_AGAIN_MOST_MS, left);
+    const last = left - OBJECTION_LAST_MS - o.size * pace() - o.builtMs;   // it may have to be built again
+    if (who.last || last <= 0 || last >= wait) return wait;
+    who.last = true; return last;
+  };
+  const leave = (x) => { if (x.placed) { x.placed = false; leaving--; go(); } };
+  const received = (x) => { if (x.under) { x.under = false; receiving.delete(x.seat); x.of.bodies--; go(); } };
+  /** x's post is over. */
+  const answered = (x) => {
+    const n = asking.get(x.seat) - 1;
+    if (n) asking.set(x.seat, n); else asking.delete(x.seat);
+    clearTimeout(x.timer); leave(x); received(x); go();
+  };
+  /** Gives x's place on as soon as its body falls behind (OBJECTION_SLACK_MS); its post goes on. */
+  const watch = (x) => {
+    const perByte = Math.min(1000 / OBJECTION_MIN_RATE, 4 * pace() || Infinity), left = x.startMs + OBJECTION_SLACK_MS + x.moved * perByte - now();
+    if (left <= 0) return leave(x);
+    x.timer = setTimeout(() => watch(x), Math.ceil(left));
+  };
+
+  /** The §13A objection for an entry whose replay gave another run: the bundle claiming that run, to every seat, all rounds over the one line above. A
+   * seat may hold its answer for a minute and more (OBJECTION_POST_WAIT_MS). Its verdict ends its part; one that gave none is sent to again until the
+   * round's window is over (`closeMs` and the tolerance a seat gives an arrival): then nothing more is sent, a body still leaving is ended, and only
+   * answers are waited for. True when a seat took it. Ended by `signal`, it throws unless one took it. */
+  async function object(roundId, entryId, { signal = new AbortController().signal, closeMs = Infinity } = {}) {
     const at = kept.get(toHex(roundId)), k = at && at.entries.get(toHex(entryId));
     if (!k || !k.replayed) return false;
-    const b = await bundleOf(roundId, entryId, k, k.replayed);
+    const endsMs = Number(closeMs) + Number(FINAL_TOLERANCE_MS), over = new AbortController(), end = () => over.abort();
+    // the clock decides, not the timer below: it can fire late (a machine that slept, a clock set forward), and none is set for a far end
+    const ended = () => { if (now() >= endsMs) end(); return over.signal.aborted; };
+    /** Whether there is time for one more try: waits before each but the first. */
+    const more = async (tries, who) => {
+      if (ended()) return false;
+      if (tries) await pause(waitFor(o, tries, who), over.signal);
+      return !ended();
+    };
+    const say = (what) => log(`[audit] ${toHex(entryId).slice(0, 16)}: objection${what}`);
+    const o = { roundId, entryId, k, endsMs, over, say, bundle: null, size: 0, bodies: 0, fails: 0, building: false, rests: false, promise: null, builtMs: 0, last: false };
     let took = false;
-    for (const seat of seatList(roundId)) {
+
+    /** One post to one seat: true when it gave its verdict. */
+    const send = async (x) => {
+      const post = new AbortController(), limit = AbortSignal.timeout(OBJECTION_POST_WAIT_MS);
+      const late = () => post.abort(limit.reason), closing = () => post.abort(signal.reason), unsent = () => post.abort(new DOMException('its window is over', 'AbortError'));
+      limit.addEventListener('abort', late, { once: true }); signal.addEventListener('abort', closing, { once: true }); over.signal.addEventListener('abort', unsent, { once: true });
+      if (signal.aborted) closing(); else if (over.signal.aborted) unsent();
+      const out = () => {
+        over.signal.removeEventListener('abort', unsent);
+        if (o.size >= 65536) { paces.push((now() - x.startMs) / o.size); if (paces.length > 8) paces.shift(); }
+        clearTimeout(x.timer); leave(x); received(x);
+      };
+      watch(x);
       try {
-        const r = await fetcher(`${seat}/objection?round=${toHex(roundId)}&entry=${toHex(entryId)}`, { method: 'POST', body: b.bundle, signal: AbortSignal.timeout(60000) });
+        const r = await fetcher(`${x.seat}/objection?round=${toHex(roundId)}&entry=${toHex(entryId)}`, { method: 'POST', signal: post.signal,
+          body: toldBody(o.bundle, (n) => { x.moved = n; }, out), duplex: 'half', headers: { 'content-length': String(o.size) } });
         if (r.status === 201 || r.status === 200) took = true;
-        log(`[audit] ${toHex(entryId).slice(0, 16)}: objection at ${seat}: ${r.status} ${await textHead(r, 120)}`);
-      } catch (e) { log(`[audit] ${toHex(entryId).slice(0, 16)}: objection at ${seat}: ${e.message}`); }
+        say(` at ${x.seat}: ${r.status} ${await textHead(r, 120).catch(() => '')}`);
+        return isVerdict(r.status);
+      } catch (e) { say(` at ${x.seat}: ${e && e.message}`); return false; } finally {
+        limit.removeEventListener('abort', late); signal.removeEventListener('abort', closing); over.signal.removeEventListener('abort', unsent);
+        answered(x);
+      }
+    };
+
+    const toSeat = async (seat, i) => {
+      const mine = { last: false };
+      for (let tries = 0; await more(tries, mine); tries++) {
+        const x = { of: o, seat, at: i, tries }, turn = line.turn(x, over.signal);
+        stock();
+        if (!await turn) return;
+        if (ended()) { answered(x); return; }
+        if (await send(x)) return;
+      }
+    };
+
+    signal.addEventListener('abort', end, { once: true });
+    if (signal.aborted) end();
+    const timer = endsMs - now() < 2 ** 31 ? setTimeout(end, endsMs - now()) : null;
+    try {
+      await Promise.all(seatList(roundId).map(toSeat));
+      if (signal.aborted && !took) throw signal.reason;
+      return took;
+    } finally {
+      clearTimeout(timer); signal.removeEventListener('abort', end); end();
+      drop(o); go();
     }
-    return took;
   }
 
   /** The AUDIT (its bytes and signature) to every seat of the round: the number that took it. */

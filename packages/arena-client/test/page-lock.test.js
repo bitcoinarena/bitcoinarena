@@ -49,6 +49,7 @@ import { TRUCK_68E2_HASH } from '../../nextblock/plugin/truck-cores.js';   // th
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 import { pointKey } from '../../arena-protocol/test/point-key-fixture.js';  // kanban #1675: fixture keys are curve points
+import { keepLock } from './kept-lock-fixture.js';
 import { signedSeats } from './settled-signed.js';   // kanban #2108: seats sign their /settled answers
 // The shape of a real invite (bech32m, prefix `fed1`, separator `1`): the first
 // rehearsal's page threw on its own invite because this constant had no separator.
@@ -2108,6 +2109,7 @@ test('a kept lock for a round the signer nodes refuse is handed to them, owed ba
     if (url.includes('/stake-lock')) return new Response(JSON.stringify(keeps && handed.length
       ? [{ entryId: 'aa'.repeat(32), outpoint: `${'d8'.repeat(32)}:0`, fields: lockFieldsToJson(fields), contractId: 'c9', refused: true },
         { entryId: 'bb'.repeat(32), outpoint: `${'d8'.repeat(32)}:1`, fields: lockFieldsToJson(feeFields), contractId: 'c8', refused: true }] : []), { status: 200 });
+    if (url.includes('lock=fee')) return new Response('no fee lock is kept under that id', { status: 409 });
     if (url.includes('/forfeit')) return new Response(JSON.stringify({ signature: 'ab'.repeat(64), contractId: 'c9', claimPk: toHex(CLAIM) }), { status: 200 });
     return new Response('no', { status: 404 });
   };
@@ -2126,7 +2128,8 @@ test('a kept lock for a round the signer nodes refuse is handed to them, owed ba
   assert.equal(look.stake.refused, true);
   assert.equal(look.stakeMsat, 100000n, 'the stake and its fee lock are not both owed back');
   // AND REDEEMED WITH NO SETTLEMENT
-  const got = await collectOwed({ look, client: wallet, ...ask, invite: INVITE, LockClient: { join: async () => wallet }, fetcher: seats() });
+  const tab = await keepLock(tabStorage(), { roundId: rid, playerPubkey: player.pubkey, lock: kept.lock, fee: kept.lock.feeLock });   // the page signs only for a lock in its record (kanban #7819)
+  const got = await collectOwed({ look, client: wallet, ...ask, storage: tab, invite: INVITE, LockClient: { join: async () => wallet }, fetcher: seats() });
   assert.equal(got.stake && got.stake.ok, true, JSON.stringify(got.stake, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
   assert.deepEqual(redeemed.sort(), [`${'d8'.repeat(4)}:0`, `${'d8'.repeat(4)}:1`]);
   // A ROUND THE SEATS OFFER: nothing kept, the expiry path as before

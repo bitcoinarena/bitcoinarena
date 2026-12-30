@@ -22,14 +22,32 @@ export const GRID_HORIZON_MS = 3n * 3600n * 1000n;
 export const GRID_CLOCK_TOLERANCE_MS = 10n * 60n * 1000n;
 
 /**
- * WHY A GRID'S ROUND IS NOT TAKEN YET (kanban #7411, spec ruling 21316), or null. A seat opens a grid's rounds GRID_HORIZON_MS before they start, and
- * takes them from another node no earlier. Taken like any other once it is inside the horizon. `template` the held series' (a series that is no grid is written 72 h ahead, and is not asked).
+ * WHY A GRID'S ROUND IS NOT TAKEN YET (kanban #7411, spec ruling 21316), or null. No seat writes it before GRID_HORIZON_MS, so no lobby lists it and no
+ * page asks for it: only somebody who derived it himself does, to lock a stake so early that the lock runs out before the round is played. Taken like
+ * any other once it is inside the horizon. `template` the held series' (a series that is no grid is written 72 h ahead, and is not asked).
  */
 export function gridAheadRefusal(contract, template, nowMs) {
   if (!contract || !template || !isGridSeries(template)) return null;
   const most = GRID_HORIZON_MS + GRID_CLOCK_TOLERANCE_MS;
   if (contract.startTimeMs <= BigInt(Math.floor(Number(nowMs))) + most) return null;
   return `that round starts at ${new Date(Number(contract.startTimeMs)).toISOString()}, further ahead than the ${Number(GRID_HORIZON_MS) / 3600000} h this seat opens a grid's rounds: ask again then`;
+}
+
+/** The least time before a grid round's start from which stakes are taken for it (#6273, ruling 22274), and the room for a player's clock beside two periods. */
+export const STAKES_AHEAD_MS = 600000, STAKES_CLOCK_MS = 120000;
+/**
+ * WHEN A ROUND OPENS FOR STAKES (#6273, ruling 22274), ms. A round of a series: its start less STAKES_AHEAD_MS, or less two of its game's periods when that is
+ * more (a page takes the soonest open round or the one after it: up to 30 min ahead at a 15 min market) - never before its committee time, which is one for the
+ * whole day. A series' first two rounds, and any round of none: from the committee time, as a page offers them however far ahead when no earlier grid runs.
+ * A round that lasts the whole day: its start, no entry is taken before it (day-round.js dayEntryFits, ruling 22293).
+ * `template` the held series', null when none is.
+ */
+export function stakesOpenAtMs(contract, template = null) {
+  const committee = Number(contract.committeeTimeMs), period = Number((template && template.seriesPeriodMs) || 90000n);
+  if (!(contract.seriesId instanceof Uint8Array)) return committee;
+  if (period >= 86400000) return Number(contract.startTimeMs);
+  if (!(Number(contract.roundIndex) >= 2)) return committee;
+  return Math.max(committee, Number(contract.startTimeMs) - Math.max(STAKES_AHEAD_MS, 2 * period + STAKES_CLOCK_MS));
 }
 
 /**

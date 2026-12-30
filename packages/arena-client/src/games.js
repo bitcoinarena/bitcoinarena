@@ -15,10 +15,10 @@
 //   (sessionStorage / localStorage) are the one the player already has.
 import { gameInfoDigest } from '../../arena-protocol/src/game-info.js';
 import { decodeManifest, gameIdOf, isAttested, developerSignedAsync, continuesFamilyAsync } from '../../arena-protocol/src/manifest.js';
-import { holdManifest, listingOf } from '../../arena-protocol/src/game-registry.js';
+import { heldGame, holdManifest, listingOf } from '../../arena-protocol/src/game-registry.js';
 import { KNOWN_GAME_ICONS } from './known-icons.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { answerJsonUpTo } from './reread.js';
+import { answerJsonUpTo, bytesUpTo } from './reread.js';
 import { peerAnswer, peerRows } from '../../arena-protocol/src/peer-answer.js';
 // ONE SEAT'S GAME LIST IS READ UP TO A BOUND (kanban #4125, audit #1489 r70-client-2): a gzip answer of ~100 KB on the wire inflated to ~100 MB
 // was held and parsed whole at every page load; GAMES_PER_SEAT counted rows only after it. Honest lists are far under it; over = that seat refused.
@@ -51,6 +51,33 @@ const webCryptoEd25519Verify = async (sig, msg, key) => {
 };
 // (kanban #3989: one key's signature, or a developer key set's threshold of distinct keys with none failing)
 const gameDeveloperSigned = async (m, verify) => (await developerSignedAsync(m, verify)).ok;
+
+/** How long one seat may take to hand the manifest of a round's game, how many are asked at once, and the longest answer read. */
+export const GAME_MANIFEST_MS = 3000, GAME_MANIFEST_ASKS = 3, GAME_MANIFEST_MOST = 64 * 1024;
+const manifestAsks = new Map();   // game id:round -> the ask under way. Never shared between rounds: an old round's seats answer 404, and that says nothing of another round
+/**
+ * THE MANIFEST OF ONE ROUND'S GAME IS HELD HERE (kanban #7935), asked by the round (GET /game-manifest, half a KB), not the whole list.
+ * Held only when it hashes to the round's own game id and its developer signed it, so one honest seat is enough and none can make one up.
+ * -> true once it is held; false when no seat handed one: the caller goes on as before.
+ */
+export function holdRoundGame({ gameId, roundHex, nodes, fetcher = fetch, verify = webCryptoEd25519Verify, ms = GAME_MANIFEST_MS } = {}) {
+  if (!(gameId instanceof Uint8Array) || gameId.length !== 32) return Promise.resolve(false);
+  if (heldGame(gameId)) return Promise.resolve(true);
+  const id = toHex(gameId), at = `${id}:${roundHex}`, running = manifestAsks.get(at); if (running) return running;
+  const one = async (node) => {
+    const r = await fetcher(`${String(node).replace(/\/+$/, '')}/game-manifest?round=${roundHex}`, { signal: AbortSignal.timeout(ms) });
+    if (!r || r.status !== 200) throw new Error('no manifest');
+    const m = decodeManifest(await bytesUpTo(r, GAME_MANIFEST_MOST));   // an over-long answer is no manifest
+    if (toHex(gameIdOf(m)) !== id || !(await gameDeveloperSigned(m, verify))) throw new Error('another game, or not its developer\'s');
+    holdManifest(m); return true;
+  };
+  const ask = (async () => {
+    const all = [...new Set((nodes || []).map(String))];
+    for (let i = 0; i < all.length; i += GAME_MANIFEST_ASKS) if (await Promise.any(all.slice(i, i + GAME_MANIFEST_ASKS).map(one)).catch(() => false)) return true;
+    return false;
+  })().finally(() => manifestAsks.delete(at));
+  manifestAsks.set(at, ask); return ask;
+}
 
 /**
  * THE GAMES THE NAMED NODES HOST: [{ id, name, title, icon, attested, known, manifest, manifestHex, nodes }], the pinned
@@ -85,7 +112,7 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
     const { r, body, e } = answers[k];
     if (e) { refused.push(`${node}: ${e.message}`); continue; }
     if (!r.ok) { refused.push(`${node}: answered ${r.status}`); continue; }
-    if (!body) { refused.push(`${node}: its answer is no listing`); continue; }
+    if (!body) { refused.push(`${node}: its answer is no listing`); continue; }   // kanban #7107: counted as no answer
     answered.add(node);
     const listed = peerRows(body.games);
     const isKnown = (g) => /^[0-9a-f]{64}$/i.test(String(g && g.id)) && listingOf(String(g.id).toLowerCase(), census).listed === true;

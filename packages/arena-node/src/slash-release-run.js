@@ -23,6 +23,8 @@ import { BOND_TEMPLATE_V3, holdOutputKey, panelThreshold } from '../../arena-pro
 import { arbitrationCommitmentIn, holdSlashSpend } from '../../arena-protocol/src/arbitration-tx.js';
 import { CARRIER_PEG_IN_USES, carrierPegInId, fallbackCarriers } from '../../arena-protocol/src/census-key.js';
 import { decodeSlashPayoutTable, fraudProofHash, slashDistribution, slashPayoutTableId, TWO_RESULTS } from '../../arena-protocol/src/slash.js';
+import { isTaprootOutput } from '../../arena-protocol/src/chain.js';
+import { SLASH_START_FEE_MIN } from '../../arena-protocol/src/slash-start.js';
 import { carrierSlices, fallbackWitness, releaseWitness, signedHoldSpend, slashEscrowOutput, slashHoldSpend, startFeeRate } from '../../arena-protocol/src/slash-release.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { carrierMarginOf, carrierPayoutFeeOf } from '../../arena-protocol/src/slash-presig.js';
@@ -150,6 +152,16 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     const spent = typeof prevoutsOf === 'function' ? await Promise.resolve(prevoutsOf(start, height)).catch(() => null) : null;
     return Array.isArray(spent) && spent.length === tx.inputs.length && spent.slice(1).every((o) => o && typeof o.value === 'bigint' && o.script instanceof Uint8Array) ? spent.slice(1) : null;
   }
+  /**
+   * WHO FILED IT AND WHAT IT IS OWED: the fee the start really paid, never more than its coin (kanban #7215): what an output of the start gave back is not repaid again. Nobody is owed where that
+   * output would not relay (not P2TR, or under dust): a release or a fallback carrying it never would.
+   */
+  const filerOf = (tx, prevouts) => {
+    if (!prevouts || !prevouts[1]) return null;
+    const sum = (list) => list.reduce((n, x) => n + BigInt(x.value), 0n), paid = sum(prevouts) - sum(tx.outputs);
+    const script = prevouts[1].script, sats = paid < prevouts[1].value ? paid : prevouts[1].value;
+    return isTaprootOutput(script) && sats >= SLASH_START_FEE_MIN ? { script, sats } : null;
+  };
   /** A start can be built on when its proof and its fee inputs are read. */
   const whole = (info) => !!info && !!info.bytes && info.rate !== null;
   async function readStart(e) {
@@ -167,7 +179,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     if (!coins && !feeUnread.has(start)) { feeUnread.add(start); log(`[slash] start ${start.slice(0, 16)}: this seat cannot read what its fee input spent (no transaction index, and its Bitcoin node names no previous outputs of block ${e.hold.height}). It builds no table and no escrow spend for that start; the start counts for its round all the same`); }
     const prevouts = coins && [{ value: BigInt(e.bondSats), script: e.script }, ...coins];
     const info = { start, raw, tx, height: e.hold.height, holdScript: tx.outputs[0].script, proofId: said ? said.proofId : null, slashHeight: said ? said.slashHeight : null,
-      rate: prevouts ? startFeeRate({ startRaw: raw, prevouts }) : null, filer: prevouts && prevouts[1] ? { script: prevouts[1].script, sats: prevouts[1].value } : null, bytes: null, read: null };
+      rate: prevouts ? startFeeRate({ startRaw: raw, prevouts }) : null, filer: filerOf(tx, prevouts), bytes: null, read: null };
     if (before && before.bytes && before.start === start) Object.assign(info, { bytes: before.bytes, read: before.read });
     else if (info.proofId) {
       // WHO SIGNED THE START HAS JUDGED ITS PROOF: the census key's holders of that height are asked for it before every other seat

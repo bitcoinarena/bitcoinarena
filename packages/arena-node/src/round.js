@@ -3306,26 +3306,41 @@ export class Round {
   }
 
   /**
+   * The last time on the round clock at which an entry's stake may be seen held here: a bigint in ms, or null where no start deadline holds for it
+   * (no such entry or round, a version before 39, a free round, a round whose entries play no marks, or a contract that cannot be read).
+   */
+  stakeDeadlineMs(entryIdBytes) {
+    try {
+      const e = this.db.prepare('SELECT round_id, contract FROM entries WHERE entry_id = ?').get(Buffer.from(entryIdBytes));
+      if (!e) return null;
+      const roundId = new Uint8Array(e.round_id);
+      const row = this.get(roundId);
+      if (!row) return null;
+      const rc = decodeRoundContract(new Uint8Array(row.contract));
+      if (!timesByRoundClock(rc.protocolVersion) || !(rc.stakeMsat > 0n) || this.#neverReceipted(roundId)) return null;
+      const joinTick = decodeEntryContract(new Uint8Array(e.contract)).joinTick;
+      return rc.startTimeMs + msForTicks(Number(joinTick) + startDeadlineOf(rc)).ms;
+    } catch { return null; }
+  }
+
+  /**
    * A STAKE SEEN HELD ONLY AFTER THE ENTRY'S START DEADLINE ON THE ROUND CLOCK IS ENTRY_VOID HERE (2026.0.39, RULED 2026-11-25, kanban #3704,
    * audit #3680): the deadline is start_time + (join_tick + start_deadline) x tick_ms; the seat's stake-seen time is the one stake_seen holds.
    * The run does not play behind everybody; the stake goes back by forfeit or expiry (§23.2). Only a staked round whose entries play marks
-   * (a head-to-head or attested round has no start deadline), only from version 39. Answers whether it is that Void.
+   * (a head-to-head or attested round has no start deadline), only from version 39. Answers whether it is that Void. Where this seat already signed
+   * its own result for the entry, no Void is written and the answer is false; a Void written before stays.
    */
   #lateStakeVoid(entryIdBytes) {
     try {
-      const e = this.db.prepare('SELECT round_id, contract FROM entries WHERE entry_id = ?').get(Buffer.from(entryIdBytes));
       const seen = this.stakeSeen(entryIdBytes);
-      if (!e || !seen) return false;
-      const roundId = new Uint8Array(e.round_id);
-      const row = this.get(roundId);
-      if (!row) return false;
-      const rc = decodeRoundContract(new Uint8Array(row.contract));
-      if (!timesByRoundClock(rc.protocolVersion) || !(rc.stakeMsat > 0n) || this.#neverReceipted(roundId)) return false;
-      const joinTick = decodeEntryContract(new Uint8Array(e.contract)).joinTick;
-      const deadlineMs = rc.startTimeMs + msForTicks(Number(joinTick) + startDeadlineOf(rc)).ms;
-      if (BigInt(seen.seenMs) <= deadlineMs) return false;
+      if (!seen) return false;
+      const deadlineMs = this.stakeDeadlineMs(entryIdBytes);
+      if (deadlineMs === null || BigInt(seen.seenMs) <= deadlineMs) return false;
       if (!this.entryVoid(entryIdBytes)) {
-        this.putEntryVoid({ entryId: Buffer.from(entryIdBytes), roundId: Buffer.from(roundId), firstMark: new Uint8Array(0), evidenceKind: 'late-stake',
+        const e = this.db.prepare('SELECT round_id FROM entries WHERE entry_id = ?').get(Buffer.from(entryIdBytes));
+        // NEVER BESIDE THIS SEAT'S OWN SIGNED RESULT: a lock repaired late (#7861) would let it sign the stake back, even for a signed loser
+        if (this.hasResult(e.round_id, Buffer.from(entryIdBytes), this.pubkey)) return false;
+        this.putEntryVoid({ entryId: Buffer.from(entryIdBytes), roundId: Buffer.from(e.round_id), firstMark: new Uint8Array(0), evidenceKind: 'late-stake',
           why: `the stake was seen held here at ${seen.seenMs}, after the entry's start deadline ${deadlineMs} on the round clock (2026.0.39)` });
       }
       return true;
@@ -3532,14 +3547,18 @@ export class Round {
   }
 
   /**
-   * A dealer's signed deal in the place of the unsigned one kept of it (kanban #7583): only over the deal `was` the caller read, and the deal and
+   * A dealer's signed deal in the place of the one kept of it (kanban #7583, #7305): only over the deal `was` the caller read, and the deal and
    * its signature's row land together or not at all. True when the row changed.
    */
   replaceContribution({ epochId, dealer, was, bytes, sigText }) {
     return transact(this.db, () => {
       const changed = this.db.prepare('UPDATE dkg_contributions SET bytes = ?, accepted_ms = ? WHERE epoch_id = ? AND dealer = ? AND bytes = ?')
         .run(Buffer.from(bytes), this.now(), Buffer.from(epochId), Buffer.from(dealer), Buffer.from(was)).changes > 0;
-      if (changed) this.keepDkgAttempt(epochId, `dealsig-${toHex(dealer)}`, 0, sigText);
+      if (changed) {   // over the signature of a deal kept before (kanban #7305): beside another deal than its own it is refused by every member
+        const kind = `dealsig-${toHex(dealer)}`;
+        this.keepDkgAttempt(epochId, kind, 0, sigText);
+        this.db.prepare('UPDATE dkg_attempts SET bytes = ? WHERE epoch_id = ? AND kind = ? AND k = 0').run(Buffer.from(String(sigText), 'utf8'), Buffer.from(epochId), kind);
+      }
       return changed;
     }, { durable: true });   // on the disk like a signature kept beside a first deal (keepDkgAttempt)
   }
@@ -3601,9 +3620,15 @@ export class Round {
     return this.keyEpochRow(epochId);
   }
 
-  /** kanban #4450: move a claim-key epoch's seating close to an earlier one a member names (the caller checks D has not come). */
-  lowerKeyEpochClock(epochIdBytes, seatingCloseMs) {
-    return durably(this.db, () => this.db.prepare('UPDATE claim_key_epochs SET seating_close_ms = ? WHERE epoch_id = ? AND seating_close_ms > ?')
+  /** kanban #6202: the claim keys of a committee this node holds no share of, by the epoch threshold members attested them under: [{ keyEpoch, key hex }]. */
+  knownKeyEpochs(baseIdBytes) {
+    return this.db.prepare("SELECT k, bytes FROM dkg_attempts WHERE epoch_id = ? AND kind = 'known' ORDER BY k").all(Buffer.from(baseIdBytes))
+      .map((r) => ({ keyEpoch: Number(r.k), key: Buffer.from(r.bytes).toString('utf8') }));
+  }
+
+  /** kanban #6202: give a claim-key epoch's row the start of its slot (the caller checks that no key is kept for it). */
+  setKeyEpochClock(epochIdBytes, seatingCloseMs) {
+    return durably(this.db, () => this.db.prepare('UPDATE claim_key_epochs SET seating_close_ms = ? WHERE epoch_id = ? AND seating_close_ms <> ?')
       .run(Math.floor(seatingCloseMs), Buffer.from(epochIdBytes), Math.floor(seatingCloseMs)).changes > 0);
   }
 
@@ -3641,8 +3666,8 @@ export class Round {
   /** Every contribution this node accepted for an epoch, in dealer order. */
   /** This node's attempt rows of an epoch whose kind starts with `prefix` (kanban #4113: 'proof', 'evid-'): [{ kind, k, text }]. */
   dkgAttemptsOfKind(epochIdBytes, prefix) {
-    return this.db.prepare("SELECT kind, k, bytes FROM dkg_attempts WHERE epoch_id = ? AND kind >= ? AND kind < ? ORDER BY kind, k")
-      .all(Buffer.from(epochIdBytes), prefix, prefix + '\uffff').map((r) => ({ kind: r.kind, k: Number(r.k), text: Buffer.from(r.bytes).toString('utf8') }));
+    return this.db.prepare("SELECT kind, k, bytes, at_ms FROM dkg_attempts WHERE epoch_id = ? AND kind >= ? AND kind < ? ORDER BY kind, k")
+      .all(Buffer.from(epochIdBytes), prefix, prefix + '\uffff').map((r) => ({ kind: r.kind, k: Number(r.k), text: Buffer.from(r.bytes).toString('utf8'), atMs: Number(r.at_ms) }));
   }
 
   contributionsOf(epochIdBytes) {
@@ -4347,29 +4372,6 @@ export class Round {
     return r ? { handoutId: new Uint8Array(r.handout_id), roundId: new Uint8Array(r.round_id) } : null;
   }
 
-  /** Is a lock at that outpoint kept as refused for this very round (any of its rows)? (kanban #7453) */
-  refusedLockIn(outpointStr, roundIdBytes) {
-    return !!this.db.prepare('SELECT 1 FROM refused_locks WHERE outpoint = ? AND round_id = ? LIMIT 1').get(String(outpointStr), Buffer.from(roundIdBytes));
-  }
-
-  /**
-   * THE OPEN ROUNDS A PLAYER KEY WAS DEALT A HANDOUT IN HERE BY `byMs`, but one round (kanban #7453): `a0Hex` given, only those of that very stake point.
-   * Read in SQL by their places in the encoding (handout.js: a type byte, a u16, the round id, the key; the dealer's key, two u16, the first commitment), so none is decoded.
-   */
-  openRoundsDealtTo(playerPubkey, { notRound, byMs, a0Hex = null }) {
-    // every one, each round once (kanban #7453): a limit read before the stake point let 64 free handouts under the player's key hide his own
-    return this.db.prepare('SELECT DISTINCT h.round_id FROM rounds r JOIN handouts h ON h.round_id = r.round_id WHERE r.state = ? AND h.accepted_ms <= ? AND substr(h.bytes, 36, 32) = ? AND r.round_id IS NOT ? '
-      + 'AND (? IS NULL OR substr(h.bytes, 104, 33) = ?)')
-      .all(OPEN, Number(byMs), Buffer.from(playerPubkey), Buffer.from(notRound), a0Hex, a0Hex === null ? null : Buffer.from(a0Hex, 'hex'))
-      .map((r) => new Uint8Array(r.round_id));
-  }
-
-  /** When this seat took a handout, or null. */
-  handoutAcceptedMs(handoutIdBytes) {
-    const r = this.db.prepare('SELECT accepted_ms FROM handouts WHERE handout_id = ?').get(Buffer.from(handoutIdBytes));
-    return r ? Number(r.accepted_ms) : null;
-  }
-
   /** The refused-round locks of one round that refund to `refundHex`, shaped as stakeLocksFor's (entryId = the lock's own id).
    *  BOUNDED AND IN A FIXED ORDER (kanban #1881): each handout's locks ranked largest first (ties to the lower outpoint), at most
    *  `perHandout` of each, listed rank by rank over the handouts - a flood of a stranger's smaller locks never pushes the player's
@@ -4432,21 +4434,29 @@ export class Round {
       entry: one('SELECT round_id FROM entries WHERE entry_id = ?') };
   }
   /** kanban #4350: does a stake or fee lock of ANOTHER entry (any round) hold this contract id here? Its forfeit would cancel this one too. */
-  // kanban #4772: AND A REFUSED ROUND'S KEPT LOCK AT ANOTHER OUTPOINT (POST /refused-lock): its return is the same Cancel. `outpoint` ("txid:idx",
-  // or {txid, outIdx}) is the lock being taken - a refused row at that very outpoint is returnedHere's (#1639) to judge, not this rule's.
-  contractIdHeldByAnother(contractId, entryIdBytes, exceptEntryId = null, outpoint = null) {
+  // A FEE LOCK ALONE STAKES NOTHING (kanban #7819, as #6661 for the player key): an entry's fee lock counts here only beside its stake lock. A lock kept as refused
+  // is not asked: only its return, once begun, shuts the others with its id out (returnBegun).
+  contractIdHeldByAnother(contractId, entryIdBytes, exceptEntryId = null) {
     const id = String(contractId), e = Buffer.from(entryIdBytes), x = exceptEntryId ? Buffer.from(exceptEntryId) : e;
-    const op = outpoint && typeof outpoint === 'object' ? `${Buffer.from(outpoint.txid).toString('hex')}:${outpoint.outIdx}` : String(outpoint || '');
     return !!(this.db.prepare('SELECT 1 FROM stake_locks WHERE contract_id = ? AND entry_id != ? AND entry_id != ? LIMIT 1').get(id, e, x)
-      || this.db.prepare('SELECT 1 FROM fee_locks WHERE contract_id = ? AND entry_id != ? AND entry_id != ? LIMIT 1').get(id, e, x)
-      || this.db.prepare('SELECT 1 FROM refused_locks WHERE contract_id = ? AND outpoint != ? LIMIT 1').get(id, op));
+      || this.db.prepare('SELECT 1 FROM fee_locks f JOIN stake_locks s ON s.entry_id = f.entry_id WHERE f.contract_id = ? AND f.entry_id != ? AND f.entry_id != ? LIMIT 1').get(id, e, x));
   }
-  /** kanban #4772 (gap in #4350): does a stake or fee lock of any entry here, at another outpoint than `outpointStr`, hold this contract id?
-   *  A refused round's lock with that id is never kept nor returned: its forfeit would be a valid Cancel of that staked lock too. */
+  /** kanban #4772 (gap in #4350): does a lock at another outpoint than `outpointStr` that stakes an entry here hold this contract id? The return of one is a
+   *  valid Cancel of the other. A fee lock stakes its entry only beside a stake lock (kanban #7819): else anybody's copy held back a counted fee's own return. */
   contractIdStakedElsewhere(contractId, outpointStr) {
-    const id = String(contractId), op = String(outpointStr || '');
+    const id = String(contractId), op = String(outpointStr);
     return !!(this.db.prepare('SELECT 1 FROM stake_locks WHERE contract_id = ? AND outpoint != ? LIMIT 1').get(id, op)
-      || this.db.prepare('SELECT 1 FROM fee_locks WHERE contract_id = ? AND outpoint != ? LIMIT 1').get(id, op));
+      || this.db.prepare('SELECT 1 FROM fee_locks f JOIN stake_locks s ON s.entry_id = f.entry_id WHERE f.contract_id = ? AND f.outpoint != ? LIMIT 1').get(id, op));
+  }
+  /** Is the lock at that outpoint the fee lock of an entry with a stake lock here (kanban #7819)? */
+  feeOfStakedAt({ txid, outIdx }) {
+    return !!this.db.prepare('SELECT 1 FROM fee_locks f JOIN stake_locks s ON s.entry_id = f.entry_id WHERE f.outpoint = ? LIMIT 1').get(`${Buffer.from(txid).toString('hex')}:${outIdx}`);
+  }
+  /** Has this seat begun the return of the lock at `outpointStr`, or of any lock with its contract id (kanban #7819)? Its player may hold a Cancel of all of them. */
+  returnBegun(contractId, outpointStr) {
+    if ((this.lockFate(outpointStr) || {}).state === 'RETURNING') return true;
+    return ['refused_locks', 'fee_locks', 'stake_locks'].some((t) => !!this.db.prepare(`SELECT 1 FROM ${t} l JOIN lock_fates f ON f.outpoint = l.outpoint WHERE l.contract_id = ? AND f.state = 'RETURNING' LIMIT 1`)
+      .get(String(contractId)));
   }
   stakeLock(entryIdBytes) {
     const r = this.db.prepare('SELECT outpoint, fields, contract_id, verified_ms FROM stake_locks WHERE entry_id = ?').get(Buffer.from(entryIdBytes));
@@ -6889,14 +6899,26 @@ export class Round {
 
   /**
    * A BETTER-HOLDING PROOF TAKES THE SLOT (kanban #2344): the slot named `accused` points at `proofId` instead of `wasId`, and its bytes are
-   * kept beside the old ones (nothing is removed). Returns 'kept', or 'other' when the slot no longer names `wasId` (a racing PUT took it).
+   * kept beside the old ones, or in their stead when nobody can judge the old proof (`leaves`, kanban #7599). Returns 'kept', or 'other' when the slot no longer
+   * names `wasId` (a racing PUT took it).
    */
-  relaySlashReplace(accused, wasId, proofId, bytes, of = {}) {
+  relaySlashReplace(accused, wasId, proofId, bytes, of = {}, { leaves = false } = {}) {
     return transact(this.db, () => {
       const n = this.db.prepare('UPDATE relayed_slash SET proof_id = ? WHERE accused = ? AND proof_id = ?').run(proofId, accused, wasId).changes;
+      if (n && leaves) this.db.prepare('DELETE FROM relayed WHERE hash = ?').run(wasId);
       if (n) this.relayPut(proofId, bytes, of);
       return n ? 'kept' : 'other';
     });
+  }
+
+  /** Is that relayed row counted in this accused node's share? (One fetched for a start is in none.) */
+  relaySlashIsOf(proofId, node) {
+    return !!this.db.prepare('SELECT 1 FROM relayed WHERE hash = ? AND accused = ?').get(proofId, node);
+  }
+
+  /** Does another slot than `accused` name this relayed proof? (Its slot follows what this seat holds of the round, relaySlashPut.) */
+  relaySlashElsewhere(accused, proofId) {
+    return !!this.db.prepare('SELECT 1 FROM relayed_slash WHERE proof_id = ? AND accused <> ?').get(proofId, accused);
   }
 
   /** The id of the slash proof kept as a relay in this slot (relaySlashPut's key: round || accused node || player || door), or null. */

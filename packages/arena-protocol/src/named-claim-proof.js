@@ -174,6 +174,9 @@ export function slashHoldsOnNamedClaim({ got, read, contract, committee, advert,
     if (!found.offenders.includes(accused)) return no('the accused is not a named signer of that claim');
     let why = found.why;
     if (!spends.some((s) => s.one_signer_set === false)) {
+      // A SPEND OF IT WITHOUT A LOCK (#6641: funded below the first session shown): read without it the claim holds too little, so it cannot be said
+      const cut = read.spends.find((s) => nlow(s.txid) === txid && !s.lock);
+      if (cut) return { slashed: undefined, why: `whether transaction ${txid.slice(0, 16)} is false cannot be said: the lock ${nlow(cut.outpoint)} is not read here` };
       const own = claimAgainstFinals({ spends: (read.spends || []).filter((s) => s.lock && nlow(s.lock.round_id) === nhex(rid)), txid, proved: reading.proved, roundId: rid, contract,
         payoutShares: rule.payoutShares, fees: feesOf(home), payees, entries: [...(ownEntries || []), ...got.entries] });
       if (own.false === null) return { slashed: undefined, why: `transaction ${txid.slice(0, 16)} is not the shown table's, and whether it is false cannot be said: ${own.why}` };
@@ -187,7 +190,9 @@ export function slashHoldsOnNamedClaim({ got, read, contract, committee, advert,
     if (!payees || !Array.isArray(ownEntries) || !ownEntries.length) return { slashed: undefined, why: 'this seat does not hold the round\'s entries and payees, so it cannot read who that claim may pay' };
     if (got.entries.some((e) => nhex(e.roundId) !== nhex(rid))) return no('an entry shown is of another round');
     const said = [];
-    const found = unpayableClaims({ spends, roundId: nhex(rid), entries: [...ownEntries, ...got.entries], payees, read: said }).find((x) => x.txid === txid);
+    // A SPEND OF IT WITHOUT A LOCK (#6641: funded below the first session shown) goes along: what the claim holds is not all read, so it cannot be said
+    const unlocked = read.spends.filter((s) => nlow(s.txid) === txid && !s.lock);
+    const found = unpayableClaims({ spends: [...spends, ...unlocked], roundId: nhex(rid), entries: [...ownEntries, ...got.entries], payees, read: said }).find((x) => x.txid === txid);
     // A PAYEE UNREAD HERE IS NO ANSWER (kanban #6609): said false, a seat that could not read the game's keys for a moment would keep a true proof as false
     const unread = !found && said.find((x) => x.txid === txid && x.unread.length);
     if (unread) return { slashed: undefined, why: `whether transaction ${txid.slice(0, 16)} pays only keys the round may pay cannot be read here: ${unread.unread[0]}` };

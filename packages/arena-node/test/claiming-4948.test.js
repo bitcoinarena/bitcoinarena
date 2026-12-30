@@ -67,7 +67,7 @@ function seatOn(db, { id = 1, locks = 3 } = {}) {
   ls.planOf = async () => ({ ok: true, anyFed: true, split: { settlements: [{ federation: FED }] } });
   ls.confirmSoon = () => {};
   const forfeit = new Forfeit(round, { curve, random });
-  forfeit.message = async () => ({ ...m, outpoint: `${toHex(b32(0x52))}:9` });
+  forfeit.message = async () => ({ ...m, stakes: () => null, outpoint: `${toHex(b32(0x52))}:9` });
   return { round, ls, forfeit, m };
 }
 const ackable = (s) => { s.m.contract = { ...s.m.contract, protocolVersion: 22 }; s.m.ackTable = { roundId: RID, rows: [] }; return s; };

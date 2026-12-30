@@ -83,7 +83,7 @@ export function drawnForRole(contract, role) {
 
 /** Whether a round's draw counts only node-signed census entries (kanban #3743): protocol 2026.0.34 or later. */
 export const SIGNED_DRAW_VERSION = 34;
-const drawsSignedOnly = (contract) => { const v = Number(contract && contract.protocolVersion); return Number.isInteger(v) && v >= SIGNED_DRAW_VERSION; };
+export const drawsSignedOnly = (contract) => { const v = Number(contract && contract.protocolVersion); return Number.isInteger(v) && v >= SIGNED_DRAW_VERSION; };
 
 export function selectCommittee({ entries, contract, role, exclude, committeeSeed, count }) {
   // EVERY NUMBER THAT DECIDES THE COMMITTEE COMES OFF THE CONTRACT.

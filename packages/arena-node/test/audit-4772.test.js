@@ -12,6 +12,7 @@
 // forfeit of the live lock's contract id is signed through another round's return.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { keyPair, returnSig } from './refused-lock-fixture.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { lockRound, openLockRound } from './lock-round-fixture.js';
@@ -99,7 +100,7 @@ async function enterStaked(w, who, preimage) {
   return { eid, entry, fields, outpoint };
 }
 
-test('audit-4772: a second lock with a staked lock\'s contract id is not kept by another round\'s refused-lock door, and its forfeit is no Cancel of the live stake', { timeout: 240000 }, async () => {
+test('audit-4772: a second lock with a staked lock\'s contract id, kept by another round\'s refused-lock door, does not go back: no Cancel of the live stake', { timeout: 240000 }, async () => {
   const w = await lockRound({});
   try {
     // OLD: an earlier round of the same two seats (same committee, same claim key), its entries closed long ago, nobody entered it
@@ -108,7 +109,7 @@ test('audit-4772: a second lock with a staked lock\'s contract id is not kept by
     skipTo(Number(w.c.committeeTimeMs) + 20);
     // THE PLAYER (attacker) stakes in the live round at both seats
     const P = secretScalar();
-    const who = { name: 'cheat', key: b32(0x6d), worldSecret: new Uint8Array(32), ticks: 0, words: () => [0, 0, 0, 0, 0] };
+    const who = { name: 'cheat', ...keyPair(), worldSecret: new Uint8Array(32), ticks: 0, words: () => [0, 0, 0, 0, 0] };
     const live = await enterStaked(w, who, P);
     for (const d of w.nodes) assert.ok(d.round.stakeLock(live.eid), 'the live stake lock is verified at every seat');
     const X = String(w.a.round.stakeLock(live.eid).contractId);
@@ -132,7 +133,7 @@ test('audit-4772: a second lock with a staked lock\'s contract id is not kept by
     const named = kept.map(([, said]) => (said.match(/entry=([0-9a-f]{64})/) || [])[1]).find(Boolean) || null;
     let forfeit = null;
     if (named) {
-      const f = await fetch(`${base(w.a)}/forfeit?round=${toHex(old.rid)}&entry=${named}`);
+      const f = await fetch(`${base(w.a)}/forfeit?round=${toHex(old.rid)}&entry=${named}&sig=${returnSig(old, named, { outpoint: op, fields: live.fields }, who.secret)}`);
       forfeit = f.status === 200 ? { status: 200, ...(await f.json()) } : { status: f.status, why: (await f.text()).slice(0, 200) };
     }
     // A FORFEIT IS A CANCEL OF EVERY CONTRACT WITH THAT ID: does it verify over the LIVE stake lock's contract id under its claim key?
@@ -141,8 +142,9 @@ test('audit-4772: a second lock with a staked lock\'s contract id is not kept by
     const facts = { handoutOld: hOld.map(([s]) => s), kept, liveContractId: X,
       liveStillStaked: w.nodes.map((d) => !!d.round.stakeLock(live.eid)), forfeit: forfeit && { status: forfeit.status, contractIdIsLive: forfeit.contractId === X, why: forfeit.why }, cancelsLive };
     console.log('  FACTS audit-4772:', JSON.stringify(facts));
-    for (const [i, [s, said]] of kept.entries())
-      assert.notEqual(s, 201, `seat ${i} kept, for OLD's refused-round return, a lock whose contract id ${X.slice(0, 16)} is the stake lock of the live entry it holds staked (${said}) - one contract id, one lock (#4350)`);
+    // the door keeps it, the note decides nothing (kanban #7819): the signing refuses, also on the player's own signature
+    assert.deepEqual(kept.map(([s]) => s), [201, 201], kept.join('\n'));
+    assert.equal(forfeit.status, 409, forfeit.why); assert.match(forfeit.why, /contract id stakes an entry/);
     assert.equal(cancelsLive, false, 'the committee signed, through OLD\'s return door, a forfeit over the live stake lock\'s contract id: a Cancel of a stake that is still in play');
   } finally { await w.close(); }
 });
