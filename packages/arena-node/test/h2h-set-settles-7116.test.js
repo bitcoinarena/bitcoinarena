@@ -10,7 +10,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { lockRound, lockAndPlay, standing } from './lock-round-fixture.js';
 import { lockPort } from './lock-fixture.js';
 import { b32, say, wait } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { holdClock, releaseClock, skipTo, testNow } from './test-clock.js';
 import { askerOrder } from '../src/payout.js';
 import { resultFinality } from '../src/finality.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
@@ -64,11 +64,13 @@ async function story(handedTo, { firstTo = null, late = false, naming = [], noFe
       for (const d of w.nodes) { const r = await fetch(url(d, `/reveal?entry=${toHex(winner.eid)}`), { method: 'POST', body: JSON.stringify(winner.body) }); await r.text();
         const shown = await (await fetch(url(d, `/reveals?round=${rid}`))).json(); said.push([r.status, shown.reveals.length]); }
       return said; };
+    holdClock();                                                   // however slow the machine: the locks are handed in on their side of the close, and the moves asked before the set can be certified (kanban #7793)
     skipTo(late ? closeMs + 5 : closeMs - 2000);
     const handed = (await Promise.all([hand(loser, handedTo), hand(winner, firstTo || [])])).flat();
     const beforeClose = testNow() < closeMs;
     if (!late) skipTo(closeMs + 20);
     const early = await moves();
+    releaseClock();
     let ls; await until(async () => { ls = await Promise.all(w.nodes.map(async (d) => (await fetch(url(d, `/lock-set?round=${rid}`))).json())); return ls.every((s) => s.certificate); }, 9000);
     const certified = six.map((d) => { const c = d.lockSets.certified(w.rid); return c ? c.entries.map(String).includes(lid) && c.entries.length : null; });
     skipTo(closeMs + 5100);
@@ -96,7 +98,7 @@ async function story(handedTo, { firstTo = null, late = false, naming = [], noFe
     const plans = await Promise.all(six.map(async (d) => { try { const r = d.settlements.entriesOnRecord(w.rid, w.c); return r.ok ? r.entries.length : r.why; } catch (e) { return e.message; } }));
     const facts = { handed, beforeClose, early, certified, revealed, locksHeld: six.map((d) => !!d.round.stakeSeen(loser.eid)), firstHeld: six.map((d) => !!d.round.stakeSeen(winner.eid)), signed, final, entriesInSettlement: plans, states, asked, odd: six.indexOf(odd) };
     return facts;
-  } finally { globalThis.fetch = realFetch; try { await w.close(); } catch { /* the last seat is closed already */ } }
+  } finally { releaseClock(); globalThis.fetch = realFetch; try { await w.close(); } catch { /* the last seat is closed already */ } }
 }
 const noMoveYet = (f) => assert.ok(f.early.every(([status, shown]) => status === 409 && shown === 0), `no seat takes or shows a move before it holds the certified set: ${JSON.stringify(f.early)}`);
 
@@ -116,7 +118,7 @@ for (const [name, handedTo, more] of [['two seats missed one player\'s locks', F
   ['two seats missed the winner\'s locks and keep the stake as refused', ALL, { ...FOUR, before: keptAsRefused }], ['two seats missed the winner\'s locks and are handed a wrong one first', ALL, { ...FOUR, before: wrongAtFirst }]])
   test(`${name}: the set is certified, they take the locks after the close, and the round is paid`, { timeout: 100000 }, async () => {
     const f = await story(handedTo, more);
-    assert.ok(f.beforeClose && f.handed.every((s) => s === '201/201'), `setup: ${JSON.stringify(f.handed)}`);
+    assert.ok(f.beforeClose && f.handed.every((s) => s === '201/201'), `setup: before the close ${f.beforeClose}, handed ${JSON.stringify(f.handed)}`);
     noMoveYet(f);
     assert.deepEqual(f.certified, [2, 2, 2, 2, 2, 2], 'every seat certified both entries');
     assert.deepEqual(f.signed, { winner: Array(6).fill('DELIVERED 2'), loser: Array(6).fill('FAILED 0') });
@@ -127,7 +129,7 @@ for (const [name, handedTo, more] of [['two seats missed one player\'s locks', F
 
 test('no fee lock owed: one peer that hands one anyway keeps no seat from signing', { timeout: 100000 }, async () => {
   const f = await story([0, 1, 2, 3, 4, 5, 6], { noFee: true });
-  assert.ok(f.beforeClose && f.handed.every((s) => s === '201'), `setup: ${JSON.stringify(f.handed)}`);
+  assert.ok(f.beforeClose && f.handed.every((s) => s === '201'), `setup: before the close ${f.beforeClose}, handed ${JSON.stringify(f.handed)}`);
   const others = (list) => list.filter((_, i) => i !== f.odd);
   assert.ok(others(f.certified).every((n) => n === 2), JSON.stringify(f.certified));
   assert.ok(others(f.signed.winner).every((s) => s === 'DELIVERED 2') && others(f.signed.loser).every((s) => s === 'FAILED 0'), JSON.stringify(f.signed));
@@ -135,7 +137,7 @@ test('no fee lock owed: one peer that hands one anyway keeps no seat from signin
 
 test('locks handed over only after the close count nowhere, also when two views name the entry', { timeout: 100000 }, async () => {
   const f = await story([0, 1, 2, 3, 4, 5, 6], { late: true, naming: [5, 6] });
-  assert.ok(!f.beforeClose && f.handed.every((s) => !s.startsWith('201')), `no door takes them: ${JSON.stringify(f.handed)}`);
+  assert.ok(!f.beforeClose && f.handed.every((s) => !s.startsWith('201')), `no door takes them: before the close ${f.beforeClose}, handed ${JSON.stringify(f.handed)}`);
   noMoveYet(f);
   assert.ok(f.certified.every((n) => n !== 2 && !n), `the entry is in no certified set: ${JSON.stringify(f.certified)}`);
   assert.deepEqual(f.locksHeld, Array(6).fill(false), 'no seat takes the locks from a peer later');
