@@ -66,6 +66,7 @@ import { faucetsConfig, faucetsDue, readFaucets, assessFaucets, faucetsLine } fr
 import { timersConfig, readTimerJobs, assessTimerJobs, timerJobsLine } from './health-watcher-timers.mjs';   // kanban #6973
 import { explorerConfig, readExplorer, assessExplorer, explorerLine } from './health-watcher-explorer.mjs';   // kanban #6980
 import { claimsConfig, readClaims, claimsDue, assessClaims, claimsLine } from './health-watcher-claims.mjs';   // kanban #6969
+import { readUnsettled, assessUnsettled } from './unsettled-rounds.mjs';   // kanban #8214
 import { mirrorsConfig, readMirrors, assessMirrors, mirrorsLine } from './health-watcher-mirrors.mjs';   // kanban #6966
 import { openWindows, applyPlanned, autoWindow, rollsIn, coverNames } from './health-watcher-planned.mjs';
 import { botsConfig, gatherBots, botProblems, signalSend, BOT_KEYS } from './health-watcher-bots.mjs';   // kanban #3893
@@ -140,6 +141,7 @@ export function config(env = process.env, argv = []) {
     timers: timersConfig(env),                          // k. our timed jobs (./health-watcher-timers.mjs, #6973)
     explorer: explorerConfig(env),                      // l. the explorer (./health-watcher-explorer.mjs, #6980)
     claims: claimsConfig(env),                          // j. the seated gateway claims (./health-watcher-claims.mjs, #6969)
+    unsettled: { minutes: n('HW_UNSETTLED_MINUTES', 20) },   // o. paid rounds not settled in time (./unsettled-rounds.mjs, #8214)
     mirrors: mirrorsConfig(env),                        // m. the mirrors of the guardian databases in RAM (./health-watcher-mirrors.mjs, #6966)
     pubs: pubsConfig(env, H),
     bots: botsConfig(env),                              // g. the testnet LNDs and the test bots' top-ups (./health-watcher-bots.mjs, kanban #3893)                           // f. the round publications on both chains (./health-watcher-pubs.mjs)
@@ -258,6 +260,8 @@ export async function gather(io, cfg, state, nowMs) {
   // j. the seated gateway claims (kanban #6969), read only: the seats due this pass
   const claimSeats = io.claims ? claimsDue(cfg.claims, state.gwClaims, nowMs) : [];
   f.claims = claimSeats.length ? await io.claims(claimSeats).catch((e) => claimSeats.map((x) => ({ ...x, error: e.message }))) : null;
+  // o. paid rounds not settled in time (kanban #8214), read only: one list request per seat
+  f.unsettled = await readUnsettled(io.get, cfg.listSeats, nowMs, { minutes: cfg.unsettled.minutes, clear: state.unsettled?.clear, first: state.unsettled?.first }).catch((e) => ({ error: e.message }));
   // m. when each guardian database in RAM was last mirrored to disk (kanban #6966), read only
   f.mirrors = io.mirrors && cfg.mirrors.groups.length ? await io.mirrors(cfg.mirrors).catch((e) => cfg.mirrors.groups.map((x) => ({ name: x.name, error: e.message }))) : null;
   return f;
@@ -509,6 +513,9 @@ export function assess(f, prev, cfg) {
 
   // j. THE GATEWAY CLAIMS (kanban #6969)
   assessClaims(f.claims, cfg.claims, problems, streak, st, nowMs, cfg.confirm);
+
+  // o. PAID ROUNDS NOT SETTLED IN TIME (kanban #8214)
+  assessUnsettled(f.unsettled, { ...cfg.unsettled, confirm: cfg.confirm }, problems, streak, st, nowMs);
 
   // m. THE MIRRORS (kanban #6966)
   assessMirrors(f.mirrors, cfg.mirrors, problems, streak, st, nowMs, cfg.confirm);
