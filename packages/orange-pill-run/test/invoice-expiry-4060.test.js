@@ -9,7 +9,6 @@ import { mkdtempSync, writeFileSync, readFileSync, chmodSync, existsSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { lncliInvoices } from '../server/opr-invoices.mjs';
-import { world, openRound, keypair, logOf } from './server-helpers.mjs';
 
 /** A stand-in lncli with lnd's invoice states in a file: addinvoice (OPEN), lookupinvoice, cancelinvoice (only an OPEN one); pay() settles an
  *  OPEN invoice only, as lnd refuses to pay a cancelled one. Every call's arguments are kept. */
@@ -73,51 +72,5 @@ test('#4060 cancel() is lncli cancelinvoice of the hash; a bad hash is refused',
   await assert.rejects(s.invoices.cancel('--help'), /no hash/);
 });
 
-// 2.0 IS FREE ONLY (kanban #4061, ruling 13778 (a)): the service refuses any entry fee, so the paid-run cases below have no path on 2.0; kept as on 1.9
-test.skip('#4060 a paid run: lnd is asked for a 30 s invoice; a payment within it counts', async () => {
-  const s = standInLnd();
-  const w = world({ start: '2026-11-23T01:00:00Z', invoices: s.invoices }); const r = await openRound(w); const p = keypair();
-  const a = await w.opr.startAttempt(p.pk, { round: r.id });
-  assert.equal(a.ok, true); assert.equal(a.expiresMs - a.startedMs, 30000);
-  assert.equal(expiryOf(s.calls().find((c) => c.includes('addinvoice'))), '--expiry=30');
-  assert.equal(s.pay(a.invoice, w.clock.now() + 10000), true);
-  w.clock.add(12000); await w.opr.tick();
-  assert.equal((await w.opr.checkAttempt(p.pk, a.attempt)).state, 'started');
-});
-
-test.skip('#4060 an entry still open when the run is marked "entry not paid" is cancelled: a late payment is never taken', async () => {
-  const s = standInLnd();   // the stand-in never expires an invoice: as an lnd whose invoice outlived payBy (made late, or its clock behind)
-  const w = world({ start: '2026-11-23T01:00:00Z', invoices: s.invoices }); const r = await openRound(w); const p = keypair();
-  const a = await w.opr.startAttempt(p.pk, { round: r.id });
-  w.clock.add(36000); await w.opr.tick();
-  assert.equal((await w.opr.checkAttempt(p.pk, a.attempt)).state, 'entry-not-paid');
-  const hash = Object.keys(s.book())[0];
-  assert.equal(s.book()[hash].state, 'CANCELED', 'the invoice of a run that no longer counts is still open');
-  assert.equal(s.calls().filter((c) => c.includes('cancelinvoice')).length, 1);
-  assert.equal(s.pay(a.invoice, w.clock.now()), false, 'a payment at 36 s was taken');
-  w.clock.add(60000); await w.opr.tick();
-  assert.equal((await w.opr.checkAttempt(p.pk, a.attempt)).state, 'entry-not-paid');
-  assert.equal(s.calls().filter((c) => c.includes('cancelinvoice')).length, 1, 'cancelled once');
-  const sub = await w.opr.submitChecked(p.pk, { attempt: a.attempt, token: a.token, log: logOf(9) });
-  assert.equal(sub.ok, false); assert.match(sub.why, /entry not paid/);
-  assert.equal(w.opr.potOf(r.id), 0);
-  // no run is left "entry not paid" with a settled invoice
-  const unpaid = w.opr.db.prepare("SELECT paid_hash FROM attempts WHERE state = 'unpaid'").all();
-  for (const u of unpaid) assert.notEqual(s.book()[u.paid_hash]?.state, 'SETTLED');
-});
-
-test.skip('#4060 an invoice lnd already expired (CANCELED) is not cancelled again; a failed cancel is logged, the run still "entry not paid"', async () => {
-  const s = standInLnd();
-  const w = world({ start: '2026-11-23T01:00:00Z', invoices: s.invoices }); const r = await openRound(w); const p = keypair();
-  const a = await w.opr.startAttempt(p.pk, { round: r.id });
-  await s.invoices.cancel(Object.keys(s.book())[0]);   // lnd expired it at 30 s
-  w.clock.add(36000); await w.opr.tick();
-  assert.equal((await w.opr.checkAttempt(p.pk, a.attempt)).state, 'entry-not-paid');
-  assert.equal(s.calls().filter((c) => c.includes('cancelinvoice')).length, 1, 'only the expiry\'s own cancel');
-  const w2 = world({ start: '2026-11-23T01:00:00Z', invoices: { ...s.invoices, cancel: async () => { throw new Error('cancel refused'); } } });
-  const r2 = await openRound(w2); const p2 = keypair();
-  const a2 = await w2.opr.startAttempt(p2.pk, { round: r2.id });
-  w2.clock.add(36000); await w2.opr.tick();
-  assert.equal((await w2.opr.checkAttempt(p2.pk, a2.attempt)).state, 'entry-not-paid');
-  assert.ok(w2.lines.some((l) => /not cancelled: cancel refused/.test(l)));
-});
+// The three paid-run cases of this file are retired: test/retired-4061/invoice-expiry-paid-4060.test.js (kanban #4061, ruling 13778 (a): 2.0 is free only,
+// the service refuses any entry fee, so a paid run has no path here). They stand there as on 1.9.
