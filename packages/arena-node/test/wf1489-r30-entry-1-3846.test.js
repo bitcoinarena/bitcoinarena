@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockRound } from './lock-round-fixture.js';
+import { threadMs } from './thread-ms.js';
 import { feldmanGroup } from '../src/curve.js';
 import { rand, secretScalar } from './window-fixture.js';
 import { dealHandout, encodeHandout } from '../../arena-protocol/src/handout.js';
@@ -40,10 +41,10 @@ test('wf1489-r30-entry-1: a stranger\'s POST /refused-lock walks every handout o
     const timeAsk = async (n) => {
       const ms = [];
       for (let i = 0; i < n; i++) {
-        const t = process.hrtime.bigint();
+        const t = threadMs();   // this thread's own time, the node's and the asker's: a busy machine makes no ask dearer (kanban #7793)
         const r = await fetch(`${base}/refused-lock?round=${toHex(w.rid)}`, { method: 'POST', body: JSON.stringify(fake()) });
         await r.text();
-        ms.push(Number(process.hrtime.bigint() - t) / 1e6);
+        ms.push(threadMs() - t);
       }
       ms.sort((a, b) => a - b); return ms[Math.floor(ms.length / 2)];
     };
@@ -54,6 +55,6 @@ test('wf1489-r30-entry-1: a stranger\'s POST /refused-lock walks every handout o
     const big = await timeAsk(5);
     console.log('  FACTS wf1489-r30-entry-1:', JSON.stringify({ took, held: w.a.round.handoutCount(w.rid), smallMs: small.toFixed(1), bigMs: big.toFixed(1), seats: w.c.nodes.length }));
     assert.equal(took, 400, 'the door did not take the free handouts - the attack needs them');
-    assert.ok(big < Math.max(8, small * 4), `one unauthenticated POST /refused-lock took ${big.toFixed(1)} ms with 8192 handouts held (${small.toFixed(1)} ms with ${took}): the door walks every handout of the round per ask`);
+    assert.ok(big < Math.max(8, small * 4), `one unauthenticated POST /refused-lock took ${big.toFixed(1)} ms of the thread with 8192 handouts held (${small.toFixed(1)} ms with ${took}): the door walks every handout of the round per ask`);
   } finally { await w.close(); }
 });
