@@ -3,7 +3,8 @@
 // One stage for one flow: made-up seats, chain, wallet and page, and a browser that reaches nothing outside this machine.
 import { createRequire } from 'node:module';
 import { servePage } from './page.mjs';
-import { standUpSeats, seatKey } from './seats.mjs';
+import { toHex } from '../../../arena-protocol/src/hash.js';
+import { standUpSeats, seatKey, pubOf } from './seats.mjs';
 import { makeWorld } from './world.mjs';
 import { doorsOf } from './doors.mjs';
 import { standUpWallet } from './wallet.mjs';
@@ -22,7 +23,14 @@ export const openBrowser = () => chromium.launch({ executablePath: (process.env.
 export async function setStage({ browser, width = 390, height = 800, rounds = [], silent = [], balanceSats = 5000, walletOpens = true, namedLocks = false, html, slowdown = 1 }) {
   const world = { games: [], rounds: [], answers: {} };
   const seats = await standUpSeats({ count: COUNT, world, silent });
-  const made = makeWorld({ keys: Array.from({ length: COUNT }, (_, i) => seatKey(i)), endpoints: seats.seats.map((s) => s.replace('http', 'ws')), rounds });
+  // The draw is another one in every run, and the page offers a round only while 5 of its 7 drawn seats answer: drawn again until each round has them
+  const draw = () => makeWorld({ keys: Array.from({ length: COUNT }, (_, i) => seatKey(i)), endpoints: seats.seats.map((s) => s.replace('http', 'ws')), rounds });
+  const mute = new Set(silent.map((i) => toHex(pubOf(seatKey(i))))), offered = (r) => Object.values(r.committees).every((c) => c.filter((k) => !mute.has(toHex(k))).length >= 5);
+  let made = draw();
+  for (let n = 1; !made.rounds.every(offered); n++) {
+    if (n === 10) throw new Error(`10 draws and none left every round 5 answering seats: too many seats are silent (${silent.join(', ')})`);
+    made = draw();
+  }
   const doors = doorsOf(made);
   Object.assign(world, { games: made.games, rounds: made.rounds, answers: doors.answers });
   const wallet = await standUpWallet({ balanceSats, federation: made.federation.id, opens: walletOpens });
