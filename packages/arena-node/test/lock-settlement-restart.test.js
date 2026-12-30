@@ -303,19 +303,44 @@ test('W6 (b)+(c): the signer nodes died before sending, and after the restart th
   } finally { await w.close(); }
 });
 
-test('W6 mixed: the signer nodes died before sending and the loser\'s lock then left the federation by itself (a refund after expiry) with no payout stored - the signer nodes keep SUBMITTING with the reason and do not retry', async () => {
+test('W6 one lock gone: the signer nodes died before sending and the loser\'s lock then left the federation by itself (a refund after expiry) - the signed settlement can never land, and the round settles on the lock that stands, never on the signed txid (kanban #1146 A, #8190)', async () => {
   const w = await lockRoundOnDisk();
   try {
     const { lost, signedTxid } = await playAndDie(w, 'before');
     const before = standingOf(w, lost, signedTxid);
     w.port.locks.delete(key(lost.outpoint));
     await w.restart();
+    await until(() => ['a', 'b'].every((n) => (rowAt(w[n], w) || {}).state === 'ACCEPTED'));
+    const after = standingOf(w, lost, signedTxid), row = rowAt(w.a, w);
+    const took = w.port.settlements.map((s) => s.claims.map((c) => key(c.outpoint)));
+    console.log(`  one lock gone, before the restart ${JSON.stringify(before)}`);
+    console.log(`  one lock gone, after it          ${JSON.stringify(after)}; handed in ${JSON.stringify(took)}`);
+    assert.equal(after.a.state, 'ACCEPTED', after.a.why);
+    assert.equal(after.b.txid, after.a.txid, 'the signer nodes hold two settlements');
+    assert.notEqual(row.txid, signedTxid, 'a settlement that never landed was written ACCEPTED');
+    assert.ok(w.port.accepted.has(row.txid), 'the federation never took the settlement the row calls ACCEPTED');
+    assert.equal(w.port.accepted.has(signedTxid), false);
+    assert.ok(w.sent.every((x) => x.txid !== signedTxid), 'the settlement given up was handed in again');
+    assert.ok(took.length && took.every((c) => !c.includes(key(lost.outpoint))), 'a settlement claims the lock that is gone');
+  } finally { await w.close(); }
+});
+
+test('W6 mixed: the signer nodes died before sending and every claimed lock then left the federation with no payout stored - the signer nodes keep SUBMITTING with the reason and do not retry', async () => {
+  const w = await lockRoundOnDisk();
+  try {
+    const { lost, signedTxid } = await playAndDie(w, 'before');
+    const before = standingOf(w, lost, signedTxid);
+    const claims = w.a.round.settlementTxidsOf(w.rid).find((x) => x.txid === signedTxid).claims;
+    assert.ok(claims.length > 1 && claims.includes(key(lost.outpoint)));
+    for (const c of claims) assert.ok(w.port.locks.delete(c), `${c} was not held`);
+    await w.restart();
     await wait(3000);
     const after = standingOf(w, lost, signedTxid);
     console.log(`  mixed, before the restart ${JSON.stringify(before)}`);
     console.log(`  mixed, after it          ${JSON.stringify(after)}`);
     assert.equal(after.a.state, 'SUBMITTING', `a picture the federation does not settle was written ${after.a.state}`);
-    assert.match(after.a.why, /gone|payout/, 'the row does not say why it waits');
+    assert.equal(rowAt(w.a, w).txid, signedTxid);
+    assert.match(after.a.why, /neither in nor out/, 'the row does not say why it waits');
     assert.equal(after.submissions, before.submissions, 'a settlement was retried over a picture that is neither in nor out');
   } finally { await w.close(); }
 });
