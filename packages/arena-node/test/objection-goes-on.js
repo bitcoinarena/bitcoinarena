@@ -3,7 +3,7 @@
 // seats of the committee as keys and two GET doors: the seat holds the round, the entry and the signed results, and of the run what `holds` says.
 import { BODY_MOST } from '../src/body-read.js';
 import { cappedFetch } from '../src/fetch-routes.js';
-import { test } from 'node:test';
+import { test as everyTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -41,6 +41,11 @@ import { seedWordForEntry } from '../../arena-protocol/src/seed.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { init, step } from '../../nextblock/src/sim.js';
 import { hash as stateHash } from '../../nextblock/src/state.js';
+
+// One file of them all runs longer than a check on GitHub waits for a file: objection-goes-on-1 to -4.test.js each run every fourth one of these
+const [PART, PARTS] = (process.env.OBJECTION_GOES_ON_PART || '0/1').split('/').map(Number);
+let turn = 0;
+const test = (...args) => (turn++ % PARTS === PART ? everyTest(...args) : undefined);
 
 // a beacon under which the scripted winner DELIVERS at protocol 42 (under RANDOMNESS, with no prices, its run ends FAILED/0)
 const BEACON = b32(0x9c), tape = playFor(WINNER, BEACON);
