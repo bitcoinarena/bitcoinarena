@@ -141,3 +141,9 @@ test('release.yml\'s fresh install expects the wizard\'s first step, on every sy
   assert.equal(expected.length, 2, 'the Linux/macOS smoke and the Windows smoke');
   assert.deepEqual(expected, [STEPS[0], STEPS[0]]);
 });
+
+test('#8394 the .deb gives every user the right to read the whole release before it is packed', () => {
+  const text = readFileSync(new URL('../../../tools/release/package.sh', import.meta.url), 'utf8');
+  const unpacked = text.indexOf('tar -xzf "$OUT/$R.tar.gz" -C "$P/opt/bitcoin-arena-node"'), readable = text.indexOf('chmod -R a+rX "$P/opt/bitcoin-arena-node"'), packed = text.indexOf('dpkg-deb', unpacked);
+  assert.ok(unpacked > 0 && readable > unpacked && packed > readable);
+});
