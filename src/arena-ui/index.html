@@ -6834,7 +6834,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         };
         const before = why(); if (before) return { ok: false, why: before };
         if (say) slow = setTimeout(() => say('Waiting for your wallet to answer ...'), 1000);
-        if (!named) { const r = await pocket.ready(waitMs).catch(() => null), late = why(); return late ? { ok: false, why: late } : r && !r.ok && pocket.hosterKnown && !pocket.hosterKnown() ? r : { ok: true }; }   // kanban #8415: only a connected frame that names no node refuses here
+        if (!named) { const gone = () => !!pocket.hosterKnown && !pocket.hosterKnown(), r = gone() ? await pocket.ready(waitMs) : null; return r && !r.ok && gone() ? r : { ok: true }; }   // kanban #8415: only a connected frame that names no node refuses here; any other goes on as before, with no wait
         const r = await pocket.ready(waitMs); if (!r.ok) return { ok: false, why: r.why || 'the wallet is not connected' };  for (const end = Date.now() + sayMs; tab() === s; await new Promise((go) => setTimeout(go, 250))) { if (pocket.owns(s)) { const late = why(); return late ? { ok: false, why: late } : { ok: true }; } if (Date.now() >= end) break; }
         return { ok: false, why: 'the wallet has not said that this pocket is yours' };
       } catch (e) { return { ok: false, why: String((e && e.message) || e) }; } finally { clearTimeout(slow); }
