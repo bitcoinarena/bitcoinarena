@@ -20,12 +20,19 @@
     "rock-paper-scissors@20": 42,
     "rock-paper-scissors@21": 42,
     "orange-pill-run@4": 42,
-    "btc-updown-15m@34": 42
+    "btc-updown-15m@34": 42,
+    "btc-updown-15m@35": 42,
+    "nextblock@13": 42,
+    "nextblock@14": 42,
+    "nextblock@15": 42,
+    "nextblock@16": 42,
+    "nextblock@17": 42,
+    "nextblock@18": 42
   },
   "apps": {
     "arena-app-next-block": {
       "repo": "bitcoinarena/arena-app-next-block",
-      "commit": "89cce1359ac2ecd57b2cdfbcaf62b2f01274c7ed",
+      "commit": "36e798a9a6d98a6be1c862cfedfd0c43e35be08f",
       "paths": [
         "/*",
         "!/unity/",
@@ -50,7 +57,7 @@
     },
     "arena-app-rock-paper-scissors": {
       "repo": "bitcoinarena/arena-app-rock-paper-scissors",
-      "commit": "6300973034a40a734e2f04f2c6efa6f11a40a27a",
+      "commit": "997a92f595547f35e70cbf5bc5e9a80f832b3b00",
       "copy": "packages/rock-paper-scissors",
       "paths": [
         "/*"
@@ -58,7 +65,7 @@
     },
     "arena-app-up-or-down": {
       "repo": "bitcoinarena/arena-app-up-or-down",
-      "commit": "644a797cdfd886c2154c0d9233a020e57abfafe4",
+      "commit": "aee6ff85fe0cb7323504f843500a29330eb31f3d",
       "copy": "packages/btc-updown",
       "paths": [
         "/*"

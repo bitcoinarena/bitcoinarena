@@ -1,0 +1,30 @@
+{
+ "game": "orange-pill-run",
+ "client": "57f1a6f699600b0c3cb0b7d4882c15679edd2d4f961715e69cedb03eba2e05c4",
+ "assets": [
+  {
+   "hash": "d8832a9024b75d11e24016d15629b8b4f344977cabc9829a9ee51a24aaab3f61",
+   "type": "js",
+   "size": 97437,
+   "file": "assets/d8832a9024b75d11e24016d15629b8b4f344977cabc9829a9ee51a24aaab3f61.js"
+  },
+  {
+   "hash": "d556903af3fd17c50da652b8682e3f7a3f625d49b4eb074557b89f4967aece25",
+   "type": "js",
+   "size": 1458682,
+   "file": "assets/d556903af3fd17c50da652b8682e3f7a3f625d49b4eb074557b89f4967aece25.js"
+  },
+  {
+   "hash": "855a58277c8d3df892ccee5046c360770fbd35888b016dceb566a88d12324ec6",
+   "type": "js",
+   "size": 32322,
+   "file": "assets/855a58277c8d3df892ccee5046c360770fbd35888b016dceb566a88d12324ec6.js"
+  },
+  {
+   "hash": "a25dc3f3680d0e14d62a6edd9a19dc5a85982bc416082fd09dcc90f4dcbb597a",
+   "type": "js",
+   "size": 369138,
+   "file": "assets/a25dc3f3680d0e14d62a6edd9a19dc5a85982bc416082fd09dcc90f4dcbb597a.js"
+  }
+ ]
+}
