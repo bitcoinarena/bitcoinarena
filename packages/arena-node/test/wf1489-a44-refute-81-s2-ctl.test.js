@@ -26,6 +26,9 @@ const b32 = (n) => new Uint8Array(32).fill(n);
 const STAKE = 1_000_000n;
 const TERMS = { nodeFeeBps: 50, donationBps: 50, question: 'Where does BTC/USD close?', resolveAfterCloseMs: 60000n, deadlineAfterResolveMs: 60000n, sourceRule: 'median of three test feeds' };
 const player = (n) => ({ ...LOSER, name: `s${n}`, key: b32(0x58 + n), worldSecret: b32(0) });
+// HOW LONG BEFORE THE DEADLINE THE POST TO SEAT A IS MADE in mode 'latency', on the shared clock: a control must not depend on the machine's
+// speed, and with 20 ms of lead a loaded runner reached seat b only after the deadline (kanban #8251).
+const LEAD_MS = 10000;
 
 // a link from seat a to seat b: `mode` 'latency' lets `ms` of the shared clock pass in transit, 'down' drops the connection (b restarting)
 function link(bPort, mode, ms = 0) {
@@ -70,8 +73,8 @@ async function run(tag, mode, ms) {
     state.now = mode;
     let atA, atA2 = null, atB = null;
     if (mode === 'latency') {
-      // THE STRANGER times his post to land at seat a 20 ms before D; the seat-to-seat link takes longer than that
-      skipTo(deadlineMs - 20);
+      // THE STRANGER times his post to land at seat a just before D; in this control the seat-to-seat link adds no time
+      skipTo(deadlineMs - LEAD_MS);
       atA = await post(w.a);
     } else {
       // THE DAEMON reaches seat a a second before D, while seat b is restarting; a's one hand-on is lost
