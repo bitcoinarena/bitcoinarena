@@ -16,6 +16,17 @@ export function holdClock() { held = testNow(); }
 /** The clock runs on from the instant it stood at. */
 export function releaseClock() { if (held !== null) { offset = held - Date.now(); held = null; } }
 
+/**
+ * While `work` runs the clock goes by the turns of this process: a step for each turn that ran, so a machine that stands still for seconds costs one step and
+ * no window of the work is over before the work had its turns (kanban #8400). A clock that is held already is left to its holder.
+ */
+export async function clockByTurns(work, stepMs = 50) {
+  if (held !== null) return work();
+  holdClock();
+  const turns = setInterval(() => skipBy(stepMs), stepMs);
+  try { return await work(); } finally { clearInterval(turns); releaseClock(); }
+}
+
 /** Move the clock forward to `ms` (never back). Returns the offset now in force. */
 export function skipTo(ms) {
   const d = Number(ms) - testNow();

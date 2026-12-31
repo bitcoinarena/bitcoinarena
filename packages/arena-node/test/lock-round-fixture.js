@@ -18,7 +18,7 @@ import { assumeAssigned } from './assignment.js';
 import { lockPort, bondedChainSlot, bondedChainFor } from './lock-fixture.js';
 import { askerOrder } from '../src/payout.js';
 import { testInvoice } from './bolt11-fixture.js';
-import { testNow, skipTo } from './test-clock.js';
+import { testNow, skipTo, clockByTurns } from './test-clock.js';
 import { DKG_VOID_BEFORE_ENTRY_CLOSE_MS, attemptClockRules } from '../src/dkg-attempts.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { MIN_ENTRY_WINDOW_MS, bindsHandout } from '../../arena-protocol/src/constants.js';
@@ -160,8 +160,10 @@ export async function untilEverySeatHolds(nodes, holds, run, what) {
  * A ROUND OPENED ON SIGNER NODES ALREADY STANDING (a second round on the same two nodes, of another game):
  * `on` is what lockRound stood - its nodes, lock port, chain slot and address - and the round is built, bonded, opened and
  * keyed on them as lockRound's first. Answers the same object lockRound does, for this round.
+ * Its key has 30 s of the round's clock to form in: those go by the turns the seats had, not by the machine's time.
  */
-export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow() + 3000, countsFrom = testNow(), round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null, startBeforeCloseMs = null } = {}) {
+export const openLockRound = (on, options) => clockByTurns(() => openRound(on, options));
+async function openRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow() + 3000, countsFrom = testNow(), round = {}, alignCloseMs = null, closeResidueMs = 0, stakeExpiryFor = null, startBeforeCloseMs = null } = {}) {
   const { nodes, slot } = on;
   const [a] = nodes;
   const n = nodes.length;
