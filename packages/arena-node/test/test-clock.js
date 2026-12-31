@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE FIXTURES' SHARED CLOCK THAT SKIPS (§13A, WINDOW-10-SPEC, RULED 2026-10-01): the objection window is exactly
 // 600 s of wall time from the round's end, and no test waits ten real minutes. Every fixture daemon reads this clock as
-// its round store's (`roundClock`): the wall clock plus an offset that only grows. `skipTo(ms)` moves every daemon in the
+// its round store's (`roundClock`): the wall clock plus an offset; the clock itself never goes back. `skipTo(ms)` moves every daemon in the
 // process to that instant at once - one network, one time - and nothing in between happens: the windows close as they
 // would ten minutes later. One clock per process; node --test runs each file in its own.
 let offset = 0, held = null;
@@ -15,6 +15,17 @@ export function holdClock() { held = testNow(); }
 
 /** The clock runs on from the instant it stood at. */
 export function releaseClock() { if (held !== null) { offset = held - Date.now(); held = null; } }
+
+/**
+ * While `work` runs the clock goes by the turns of this process: a step for each turn that ran, so a machine that stands still for seconds costs one step and
+ * no window of the work is over before the work had its turns (kanban #8400). A clock that is held already is left to its holder.
+ */
+export async function clockByTurns(work, stepMs = 50) {
+  if (held !== null) return work();
+  holdClock();
+  const turns = setInterval(() => skipBy(stepMs), stepMs);
+  try { return await work(); } finally { clearInterval(turns); releaseClock(); }
+}
 
 /** Move the clock forward to `ms` (never back). Returns the offset now in force. */
 export function skipTo(ms) {
