@@ -13,7 +13,7 @@ import { scriptsOf, xvCss } from '../../../tools/hosted-games/client.mjs';
 const ROOT = new URL('../../../', import.meta.url).pathname, lib = scriptsOf('btc-updown-15m').find((s) => s.key === 'client');
 const STALE = ['03464721', 'c644a5ed', '89b93f40', 'da745bfc', '182b1d4e', '74049eb0'], stale = STALE.some((s) => lib.hash.startsWith(s));
 
-test('v35 the library carries the fixes made since v34 froze its own', { todo: stale && `the build step has not taken a new library: ${lib.hash.slice(0, 8)}` }, () => {
+test('v35 the library carries the fixes made since v34 froze its own', () => {
   assert.equal(stale, false, `the library is the stale ${lib.hash.slice(0, 8)}`);
   const src = lib.bytes.toString('utf8');
   for (const [what, card] of [['updateOfNativeBond', '#5538'], ['HEADER_READ_CAP_MS', '#5373'], ['get.delta = true', '#5378'], ['agreedChainOnce', '#6023'], ['agreedReads', '#6023']])

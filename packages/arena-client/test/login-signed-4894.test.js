@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import * as V from '../src/verify-page.js';
 import * as pubs from '../../arena-installer/src/release-publishers.js';
@@ -51,12 +52,20 @@ function node({ header = (path, b, sums) => signed(path, b, sums), serve = (_p, 
 function signed(path, b, sums, { secret = NODE_SECRET, timeMs = Date.now() } = {}) {
   return servedFileHeader({ origin: ORIGIN, path, bodyHash: Buffer.from(sha(b), 'hex'), releaseId: Buffer.from(sha(sums), 'hex'), timeMs, nodeKey: schnorr.getPublicKey(secret), sign: (d) => schnorr.sign(d, secret) });
 }
-async function withPage(fetcher, P, fn) {
+// THE LOGIN PAGE WITH THE SIGNATURE REQUIRED (kanban #5231 turns it on): the same module with its one flag handed in as true
+registerHooks({ load(url, context, next) {
+  const got = next(url, context);
+  if (!url.endsWith('/verify-page.js?signatures-required')) return got;
+  const parts = String(Buffer.from(got.source)).split('const SIGNED_FILES_REQUIRED = false;');
+  assert.equal(parts.length, 2, 'the flag is on now: the strict case below reads the page itself, and the case of today goes (kanban #5231)');
+  return { ...got, source: parts.join('const SIGNED_FILES_REQUIRED = true;') };
+} });
+async function withPage(fetcher, P, fn, page = V) {
   const store = new Map();
   const oldFetch = globalThis.fetch;
   globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
   globalThis.fetch = fetcher;
-  try { await V.trustPublishers([P.p]); return await fn(store); } finally { globalThis.fetch = oldFetch; Reflect.deleteProperty(globalThis, 'localStorage'); }
+  try { await page.trustPublishers([P.p]); return await fn(store); } finally { globalThis.fetch = oldFetch; Reflect.deleteProperty(globalThis, 'localStorage'); }
 }
 const pickOf = () => ({ endpoint: ORIGIN, node: NODE });
 
@@ -68,24 +77,44 @@ test('#4894 the login page takes a signed node: the release id it holds signatur
   assert.equal(r.verified, 3);
 });
 
-test('#4894 the login page refuses an unsigned file, another key\'s, a forged one and one more than 5 minutes off', { todo: 'kanban #4914 (eadd474eef): SIGNED_REQUIRED is false on the live page until every seat signs its files - back on with kanban #5231' }, async () => {
-  const cases = [
-    ['no header', () => null, /did not sign a file of its page \(no x-arena-served-file/],
-    ['another key', (p, b, s) => signed(p, b, s, { secret: OTHER_SECRET }), /another key/],
-    ['forged', (p, b, s) => { const h = signed(p, b, s); return h.slice(0, -4) + (h.endsWith('0000') ? '1111' : '0000'); }, /does not stand/],
-    ['other release', (p, b) => signed(p, b, Buffer.from('other sums')), /another release/],
-    ['stale', (p, b, s) => signed(p, b, s, { timeMs: Date.now() - 6 * 60000 }), /minutes off/],
-  ];
-  for (const [what, header, why] of cases) {
-    const n = node({ header: (p, b, s) => (p.endsWith('/arena-client.js') ? header(p, b, s) : signed(p, b, s)) });
-    const r = await withPage(n.fetcher, n.P, () => V.checkPick(pickOf(), { localOk: true }));
+const NOT_SIGNED = [
+  ['no header', () => null, /did not sign a file of its page \(no x-arena-served-file/],
+  ['another key', (p, b, s) => signed(p, b, s, { secret: OTHER_SECRET }), /another key/],
+  ['forged', (p, b, s) => { const h = signed(p, b, s); return h.slice(0, -4) + (h.endsWith('0000') ? '1111' : '0000'); }, /does not stand/],
+  ['stale', (p, b, s) => signed(p, b, s, { timeMs: Date.now() - 6 * 60000 }), /minutes off/],
+];
+const OTHER_RELEASE = ['other release', (p, b) => signed(p, b, Buffer.from('other sums')), /another release/];
+const nodeWith = (header, serve) => node({ serve, header: (p, b, s) => (p.endsWith('/arena-client.js') ? header(p, b, s) : signed(p, b, s)) });
+
+test('#4894 with the signature required the login page refuses an unsigned file, another key\'s, a forged one and one more than 5 minutes off', async () => {
+  const strict = await import('../src/verify-page.js?signatures-required');
+  for (const [what, header, why] of [...NOT_SIGNED, OTHER_RELEASE]) {
+    const n = nodeWith(header);
+    const r = await withPage(n.fetcher, n.P, () => strict.checkPick(pickOf(), { localOk: true }), strict);
     assert.equal(r.ok, false, what); assert.equal(r.path, 'arena-client.js', what); assert.match(r.why, why, what);
     assert.equal(r.servedFile, undefined, `${what}: nothing unsigned is evidence`);
   }
   // a pick without a key: nothing is taken
   const n = node();
-  const r = await withPage(n.fetcher, n.P, () => V.checkPick({ endpoint: ORIGIN }, { localOk: true }));
+  const r = await withPage(n.fetcher, n.P, () => strict.checkPick({ endpoint: ORIGIN }, { localOk: true }), strict);
   assert.equal(r.ok, false); assert.match(r.why, /knows no key/);
+});
+
+// TODAY (kanban #4914): not every seat signs its files yet, so a file without a good signature is taken on its hash alone - it is the signed
+// release's file, byte for byte. Changed bytes are refused all the same; without a signature they are no evidence against the node. This case
+// goes red when the flag is turned on (kanban #5231) and goes then.
+test('#4894 today the login page takes a file without a good signature on its hash alone, and refuses changed bytes', async () => {
+  const check = (n, pick = pickOf()) => withPage(n.fetcher, n.P, () => V.checkPick(pick, { localOk: true }));
+  for (const [what, header] of NOT_SIGNED) {
+    const r = await check(nodeWith(header));
+    assert.equal(r.ok, true, `${what}: ${r.why}`); assert.equal(r.verified, 3, what);
+    const changed = await check(nodeWith(header, (p, b) => (p === 'arena-client.js' ? Buffer.from('steal()') : b)));
+    assert.equal(changed.ok, false, `${what}: changed bytes taken`); assert.equal(changed.path, 'arena-client.js', what);
+    assert.match(changed.why, /not the one the signed list names/, what); assert.equal(changed.servedFile, undefined, `${what}: no evidence without a signature`);
+  }
+  assert.equal((await check(node(), { endpoint: ORIGIN })).ok, true, 'a pick without a key');
+  const other = await check(nodeWith(OTHER_RELEASE[1]));
+  assert.equal(other.ok, false); assert.match(other.why, OTHER_RELEASE[2]);
 });
 
 test('#4894 a signed foreign file is SERVED_FOREIGN_FILE evidence: the tuple stands alone, kept once and posted to the seats', async () => {

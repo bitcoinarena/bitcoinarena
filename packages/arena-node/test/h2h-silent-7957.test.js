@@ -260,7 +260,7 @@ test('a round waiting for the place for a large answer gives up at its cutoff, a
   assert.equal((await third).length, 1);
 });
 
-// side by side: each waits up to a real minute
+// side by side: each waits up to a minute and a half of real time
 describe('over most of a window', { concurrency: true }, () => {
 test('a round first read before its results were agreed is read again although new rounds keep coming', async () => {
   const all = rounds(90), honest = all[0], empty = new Set(all.map((r) => r.id));
@@ -291,10 +291,10 @@ test('three seats that drip past the large size in one round do not make another
 });
 
 test('two rounds whose large answers take longer than one turn are both audited: a turn grows', async () => {
-  const all = rounds(2), closeAt = Date.now() + 60_000;
+  const all = rounds(2), closeAt = Date.now() + 90_000;   // two turns cut off and two whole reads take 47 s, a window of 60 s leaves 48 s to read
   const { auditor } = bench({ rounds: all, padded: () => 10 * MB, closeMs: () => closeAt,
     slow: (_id, _seat, sent) => (sent < 8 * MB + 65536 ? undefined : new Promise((go) => setTimeout(go, 400))) });   // about 12 s past the large size
-  await drive(auditor, () => auditor.done.size >= 2, 70_000);
+  await drive(auditor, () => auditor.done.size >= 2, 100_000);
   assert.deepEqual(saidOf(auditor), { audited: 2 });
 });
 });

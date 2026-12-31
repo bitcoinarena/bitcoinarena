@@ -262,11 +262,14 @@ for (const [name, forfeit, left] of [['forfeit', true, 100], ['refund', false, 0
   console.log('  CRIT', name, JSON.stringify({ first: [a.stake.state, String(a.owedMsat), a.final], asked: f.asked, stakeFinal: got.stake && got.stake.final, state: st, next: [b.stake.state, String(b.owedMsat), b.final], bHeld: !f.spent.has(B_AT) }));
   assert.equal(st.state, 'open', 'the record is closed with a lock unread'); assert.equal(b.final, false, 'final with 980 sat still stored'); assert.equal(b.owedMsat, 980000n);
 });
-test('CRIT Q2 a lock one seat names that can never be read: the loser\'s look ends', { todo: 'card: a lock that can never be read' }, async () => {
+// The safe side: a lock nobody could read may still hold the player's stake, so the round is not closed. That the look then never ends, and that
+// the line does not say why, is kanban #8069: with its change this case states the new end.
+test('CRIT Q2 a lock one seat names that can never be read: the loser\'s look stays open and says it waits', async () => {
   const f = fed(100); f.dead.add(FAKE_AT); f.spent.add(REAL_AT);
   const o = await PL.lookOwed({ round, roundId: rid, seed, curve: pageCurve, nodes: ['http://liar.test', 'http://honest.test'], fetcher: liarSeats(), storage: mem(), client: f.client });
   console.log('  CRIT Q2', JSON.stringify({ stake: o.stake.state, why: o.stake.why, final: o.final, line: PL.owedToLine(o) }));
-  assert.equal(o.final, true);
+  assert.equal(o.final, false, 'closed with a lock unread');
+  assert.deepEqual([o.stake.state, o.stake.why, PL.owedToLine(o)], ['waiting', 'the federation could not be read', 'Waiting for the seats']);
 });
 for (const kept of [true, false]) test(`CRIT Q3 unsettled round, ${kept ? '8 days, lock kept' : '61 days, none kept'}: one failed read does not drop the row`, async () => {
   const f = fed(0); f.dead.add(REAL_AT); f.dead.add(B_AT);

@@ -109,7 +109,7 @@ test('seven signer nodes: postings from keys that are not assigned, or about ano
     w.post('agrees', 4);
     w.post('agrees', 3, {}, [rand(32), rand(32), rand(32)]);           // three strangers
     w.post('agrees', 6, { transcriptHash: b32(0x77) });                // the fifth and sixth signer node, about another transcript
-    await wait(700);
+    // counted at once: a moment later the holder posts the transcript itself, a true fifth
     const may = mayRelease(w, 'agrees');
     assert.equal(may.ok, false, 'strangers or postings of another transcript made the run final');
     const f = resultFinality(w.holder.round, w.rid, w.runs.agrees.eid);
