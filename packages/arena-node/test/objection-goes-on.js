@@ -42,7 +42,7 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { init, step } from '../../nextblock/src/sim.js';
 import { hash as stateHash } from '../../nextblock/src/state.js';
 
-// One file of them all runs longer than a check on GitHub waits for a file: objection-goes-on-1 to -4.test.js each run every fourth one of these
+// One file of them all runs longer than a check on GitHub waits for a file: objection-goes-on-1 to -8.test.js each run every eighth one of these
 const [PART, PARTS] = (process.env.OBJECTION_GOES_ON_PART || '0/1').split('/').map(Number);
 let turn = 0;
 // the emergency stop of a case and nothing else: it checks no speed (17 s on an idle machine at GitHub, over 55 s on a slow one)
