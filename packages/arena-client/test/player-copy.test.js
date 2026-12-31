@@ -9,7 +9,7 @@
 // template's `${...}` are not text anybody reads.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 
 const SIGNER_NODE = /\bsigner[ -]nodes?\b/i;
 // code, not copy: a module path and a node's door (`/seating?round=`) are never on a screen
@@ -118,8 +118,21 @@ test('no string the player can be shown says signer node: the page', () => {
   assert.deepEqual(hits, [], `the page still says signer node:\n${hits.join('\n')}`);
 });
 
-// AN APP FROM ITS OWN REPOSITORY (apps.lock.json `copy`, e.g. packages/nextblock) is reworded there, with its next version: listed here, not failed
-test('the apps\' own page parts say seat too (reworded in their own repositories)', (t) => {
-  const hits = gamePageHits(true);
-  if (hits.length) t.todo(`${hits.length} line(s) in app repositories still say signer node:\n${hits.join('\n')}`);
+// AN APP FROM ITS OWN REPOSITORY (apps.lock.json `copy`, e.g. packages/nextblock) is reworded there, with its next version (kanban #3538). The lines
+// that still say signer node at the commit the lock names: a new one fails here, and one that is reworded leaves the list.
+const APP_LINES = {
+  nextblock: [
+    'unity-page.js: "Securing your run with the signer nodes … keep this tab open"',
+    'unity-page.js: " signer nodes hold all of it"',
+    'unity-page.js: " signer nodes hold all of it … keep this tab open"',
+    'unity-page.js: " signer nodes - keep this tab open ("',
+    'unity-page.js: "Your run is not reaching the signer nodes: the last   s are not sent yet . Only what reach"',
+    'unity-page.js: "The signer nodes got   of your run; the last   s never reached them, so the run counts onl"',
+    'unity-page.js: "[arena] the run reaches the signer nodes again"',
+  ],
+};
+test('the apps\' own page parts say signer node in the known lines only (reworded in their own repositories)', () => {
+  const placed = (app) => existsSync(new URL(`../../${app}/page/`, import.meta.url));
+  const known = Object.entries(APP_LINES).filter(([app]) => placed(app)).flatMap(([app, lines]) => lines.map((l) => `${app}/${l}`));
+  assert.deepEqual(gamePageHits(true).sort(), known.sort());
 });
