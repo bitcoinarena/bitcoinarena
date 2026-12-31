@@ -2634,3 +2634,36 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
 - Test: `packages/arena-node/test/sm5242-ballot-depth-version.test.js`. A proposal published under 41 is decided at depth 1, and a
   repeal there takes cooldown 0. One published under 42 is decided 3 deep, a repeal there needs cooldown 2, and a too-short activation
   is never counted. A census that cannot be read gives a 503 and no decision.
+
+## 17. Seats: a settlement that can never land, a run read for a resume (kanban #1205)
+
+#### A settlement row given up (settlement.js; the round's row, a federation's row, a late entry's row; memory `releasedDead`, `doorAsked`; kanban #8190)
+
+A settlement spends all its claimed locks at once. When one of them is gone and another is still held in a read made after that, it can never land.
+
+| From | Event | To |
+|---|---|---|
+| SUBMITTING on T | T can never land, no other known txid of the scope can | REFUSED, the reason marked "it can never land"; the gone stake locks are kept |
+| SUBMITTING on T | T can never land, another known txid still may | SUBMITTING on that txid |
+| SUBMITTING on T | a read fails, or the row or its txids changed during the reads | unchanged, asked again |
+| REFUSED, "it can never land" | the same txid is built again | unchanged: not signed, not submitted, no word at a door |
+| REFUSED, "it can never land" | another txid is signed | SUBMITTING on that txid |
+
+- A door frees only this seat's own SUBMITTING row, by this seat's own reads, at most once in 10 seconds per scope.
+- `releasedDead` keeps the asking going after a release that changed the next build. It is lost in a restart; the row is not.
+
+#### An open run read for a resume (verify.js `catchUpMarks`, resume-read.js; memory `caughtUp`; kanban #8094)
+
+| State | Event | Next |
+|---|---|---|
+| none | a read signed by the entry's own player | waiting |
+| waiting | one second since the last pull, and fewer than four pulls on the seat | pulling |
+| waiting | no room, or the round closed | none; the read is answered with the run held |
+| pulling | the peers' batches and receipted marks are taken, or the pull fails | none, removed after 5 seconds |
+
+- One pull runs and at most one waits per entry. A read waits at most 8 seconds and is never refused for it.
+- Only batches the player signed are taken, and nothing is taken after the round closed. A restart loses only the turn.
+
+#### A forfeit share (forfeit.js)
+
+The signer list is checked before the lock is marked RETURNING: a list that cannot sign moves nothing.
