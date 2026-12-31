@@ -97,10 +97,11 @@ for (const mode of ['control', 'before', 'race', 'n5', 'n6'])
       }
       // race, n5 and n6: no test call asks another seat (a seat asked to settle() frees its own row without the doors). In race only the
       // seats' own timers run; in n5 and n6 the asker retries with its settle() (after n6's restart its timers are gone)
+      // the asker is known only once the first signed settlement was sent: until then nothing is asked (kanban #8190)
       const own = mode === 'race' || mode === 'n5' || mode === 'n6';
       for (const stop = Date.now() + 40000; Date.now() < stop && !(await read());) {
         await wait(2000); skipTo(testNow() + 30000);
-        if (mode === 'n5' || mode === 'n6') await w.nodes[asker].settlements.settle(w.rid).then((g) => { F.asked = `${g.state || ''} ${String(g.why || '').slice(0, 230)}`; }, (e) => { F.asked = `threw ${e.message}`; });
+        if ((mode === 'n5' || mode === 'n6') && asker !== null) await w.nodes[asker].settlements.settle(w.rid).then((g) => { F.asked = `${g.state || ''} ${String(g.why || '').slice(0, 230)}`; }, (e) => { F.asked = `threw ${e.message}`; });
       }
       if (!own && !st.some((s) => s.startsWith('ACCEPTED'))) { F.asked = []; for (const d of w.nodes) F.asked.push(await d.settlements.settle(w.rid).then((g) => `${g.state || ''} ${String(g.why || '').slice(0, 230)}`, (e) => `threw ${e.message}`)); F.asked = [...new Set(F.asked)]; }
       F.rows = w.nodes.map((d) => { const r = d.round.lockSettlement(w.rid); return r ? r.state : '-'; }).join();
