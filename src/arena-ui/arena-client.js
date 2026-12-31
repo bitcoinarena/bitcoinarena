@@ -45003,8 +45003,9 @@ function startPocketLobby({ win = globalThis.window, doc = globalThis.document, 
   const after = (r) => { if (r && r.balance && r.balance.ok) { last = r.balance; seen(last); try { onBalance(last); } catch { /* the page's own fault */ } } else read().catch(() => {}); return r; };
   const notPaired = () => ({ ok: false, why: m.state.stopped && !m.state.needsTap ? m.state.stopped : m.state.needsTap ? 'tap "Connect your wallet" first: your wallet stays at your login page and this node asks it for each stake'
     : 'your wallet at the login page is not connected yet - try again in a moment' });
+  const hosterKnown = () => !(m.state.paired && m.state.hoster === null);
   return {
-    mount: m, state: m.state, balance: () => last, read,
+    mount: m, state: m.state, balance: () => last, read, hosterKnown,
     free: (round = null) => freeWords(session, round),
     fund: async (o) => (freeWords(session, contractOf(o && o.contractHex)) ? { ok: false, why: freeWords(session) } : m.state.paired ? await sameRefusal() || after(await pocket().fund(o)) : notPaired()),
     spent: async (round, order) => (m.state.paired ? after(await pocket().spent(round, { order })) : notPaired()),
@@ -45019,8 +45020,8 @@ function startPocketLobby({ win = globalThis.window, doc = globalThis.document, 
     ready: async (ms = null) => {
       if (ms === null) await m.ready;
       else if (!m.state.paired && !m.state.needsTap) await Promise.race([m.ready, new Promise((res) => setTimeout(res, ms))]);
-      for (const end = Date.now() + Math.min(ms === null ? HOSTER_WAIT_MS : ms, HOSTER_WAIT_MS); m.state.paired && m.state.hoster === null && Date.now() < end;) await new Promise((res) => setTimeout(res, 50));
-      if (m.state.paired && m.state.hoster === null) return { ok: false, why: NO_HOSTER_WORDS };
+      for (const end = Date.now() + Math.min(ms === null ? HOSTER_WAIT_MS : ms, HOSTER_WAIT_MS); !hosterKnown() && Date.now() < end;) await new Promise((res) => setTimeout(res, 50));
+      if (!hosterKnown()) return { ok: false, why: NO_HOSTER_WORDS };
       return m.state.paired ? { ok: true } : notPaired();
     },
     sessionSecret: async (round, index = 0, draw = 0) => {
@@ -45033,7 +45034,12 @@ function startPocketLobby({ win = globalThis.window, doc = globalThis.document, 
     lock: async (contractHex, order, raw) => (m.state.paired ? m.client.lock(String(contractHex), order, raw) : notPaired()),
     entrySig: async (round, order, entry) => (m.state.paired ? pocket().entrySig(round, order, entry) : { ...notPaired(), wait: true }),
     paidEntry: async (round, order, contractHex, entry) => (m.state.paired ? pocket().paidEntry(round, order, contractHex, entry) : { ...notPaired(), wait: true }),
-    framedKeys: async () => { if (!m.state.paired) { if (m.state.stopped) throw new Error(m.state.stopped); return false; } const h = await m.client.hello(); return !!(h && h.ok && h.framedKeys); },
+    framedKeys: async () => {
+      if (!m.state.paired) { if (m.state.stopped) throw new Error(m.state.stopped); return false; }
+      const h = await m.client.hello();
+      if (h && !h.ok && !hosterKnown() && !/^no such ask/.test(String(h.why))) throw new Error(NO_HOSTER_WORDS);
+      return !!(h && h.ok && h.framedKeys);
+    },
     entrySig: async (round, order, entry) => (m.state.paired ? pocket().entrySig(round, order, entry) : { ...notPaired(), wait: true }),
     connect: (el) => m.overlay(el),
     stop: () => { clearInterval(timer); clearInterval(idleTimer); },
