@@ -1,0 +1,64 @@
+name: dry run of the update
+
+# AN UPDATE FROM THE LAST RELEASE, ON REAL AND FRESH MACHINES (kanban #7931, release gate 6). A node of the old release, updated by the OLD
+# release's own updater to a package of the node release workflow's dry run, on Linux, macOS and Windows (tools/release/update-test.mjs).
+# It runs on a push to a branch named dryrun-update*, so it does not have to be on the default branch. It publishes nothing, signs nothing
+# and uploads nothing. The package of a dry run has no release signature: the script goes around that one check and says so.
+
+on:
+  push:
+    branches: ['dryrun-update*']
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  OLD_TAG: v2026.1.9.31
+  # THE RUN OF "node release" (workflow_dispatch) WHOSE PACKAGE IS TESTED: its id, set here before the push. Its artifact is "assets".
+  DRY_RUN_ID: ''
+
+jobs:
+  update:
+    name: update from the old release (${{ matrix.asset }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, asset: linux-x64, ext: tar.gz }
+          - { os: macos-latest, asset: darwin-arm64, ext: tar.gz }
+          - { os: windows-latest, asset: windows-x64, ext: zip }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: fetch the old release and the dry run's package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ matrix.asset }}
+          EXT: ${{ matrix.ext }}
+        run: |
+          set -eu
+          [ -n "$DRY_RUN_ID" ] || { echo "DRY_RUN_ID is empty: set it in this workflow to the run whose package is tested"; exit 1; }
+          gh release download "$OLD_TAG" -R "$GITHUB_REPOSITORY" -D old -p "bitcoin-arena-node-*-${ASSET}.${EXT}" -p SHA256SUMS
+          gh run download "$DRY_RUN_ID" -R "$GITHUB_REPOSITORY" -n assets -D new
+      - name: update and check
+        shell: bash
+        env:
+          ASSET: ${{ matrix.asset }}
+          EXT: ${{ matrix.ext }}
+        run: |
+          set -eu
+          # systemd's user services, as a logged-in Linux user has them (a runner has no login session)
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo loginctl enable-linger "$USER"
+            export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            for i in $(seq 1 30); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
+          fi
+          node tools/release/update-test.mjs --old old --new new --asset "$ASSET" --ext "$EXT"
