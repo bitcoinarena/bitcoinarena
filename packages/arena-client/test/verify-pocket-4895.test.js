@@ -752,3 +752,37 @@ test('#8375 the login page really run: the drawn pocket\'s point comes back with
   assert.ok(!('pocketBorn' in (await tabOn(old)).handover)); const three = await tabOn(own); assert.deepEqual([three.handover.pocketSeed, three.handover.pocketAgain, three.handover.pocketBorn], [own, true, { federation: F, n: 7 }]);
   await say(three, own, 0); assert.ok(!('pocketBorn' in (await tabOn(own)).handover));
 });
+
+// kanban #8415: a node typed by its address is not on the node list, and the frame finds its hoster only by the page's origin in the list it was handed
+import { walletFrameServer as server8415, nodesForWallet as nodes8415, sealWallet as seal8415, openSealedWallet as open8415, WALLET_FRAME_PROTO as PROTO8415 } from '../src/wallet-frame.js';
+const k8415 = (c) => c.repeat(64), listed8415 = () => new Map([[k8415('a'), 'https://a.example'], [k8415('b'), 'https://b.example']]);
+const session8415 = async (nodes, origin) => {
+  const f = server8415({ nodes, parentOrigin: origin, keys: { sessionSecret: () => new Uint8Array(32).fill(7) }, identity: { pubkey: new Uint8Array(32) }, wallet: {}, committeeOf: async () => null, verify: () => false });
+  return { hoster: f.hoster, a: await f.handle({ proto: PROTO8415, id: 1, ask: 'pocket.session', args: { round: k8415('1'), index: 0, draw: 0 } }, origin) };
+};
+test('#8415 a typed node that is not on the list: its frame has a hoster and answers the session ask; the list itself is not changed', async () => {
+  const at = listed8415(), typed = { node: k8415('c'), endpoint: 'https://mine.example' };
+  const r = await session8415(nodes8415(at, typed), 'https://mine.example');
+  assert.equal(r.hoster, k8415('c'));
+  assert.equal(r.a.ok, true); assert.equal(r.a.secret, '07'.repeat(32));
+  assert.deepEqual([...at], [...listed8415()], 'verifiedAt is only read');
+  assert.equal((await session8415(nodes8415(at, null), 'https://mine.example')).hoster, null, 'not chosen: not handed');
+});
+test('#8415 a typed second name of a listed node: both addresses are handed, each hosts its own page', async () => {
+  const nodes = nodes8415(listed8415(), { node: k8415('a'), endpoint: 'https://second.example' });
+  for (const o of ['https://a.example', 'https://second.example']) assert.equal((await session8415(nodes, o)).hoster, k8415('a'), o);
+  assert.equal(nodes.length, 3);
+});
+test('#8415 the chosen node at another key of the same origin wins; a listed one chosen is marked in place; no pick is as before', () => {
+  const at = listed8415(), plain = [...at].map(([node, endpoint]) => ({ node, endpoint }));
+  assert.deepEqual(nodes8415(at, null), plain);
+  assert.deepEqual(nodes8415(at, { node: k8415('b'), endpoint: 'https://b.example' }), [plain[0], { ...plain[1], keep: true }]);
+  assert.deepEqual(nodes8415(at, { node: k8415('c'), endpoint: 'https://a.example' }).map((n) => n.node), [k8415('c'), k8415('b')]);
+});
+test('#8415 the chosen node is not dropped from the sealed wallet for its length', async () => {
+  const at = new Map(Array.from({ length: 120 }, (_, i) => [i.toString(16).padStart(64, '0'), `https://n${i}.example`]));
+  const long = { node: k8415('c'), endpoint: `https://${'x'.repeat(400)}.example` }, key = k8415('2');
+  const got = await open8415(key, await seal8415(key, { seed: k8415('3'), nodes: nodes8415(at, long) }));
+  assert.ok(got.nodes.length < 121, 'some had to go');
+  assert.ok(got.nodes.some((n) => n.endpoint === long.endpoint));
+});
