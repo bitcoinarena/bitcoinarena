@@ -33,6 +33,8 @@ for what in $WHAT; do
         P=$WORK/deb-$arch
         mkdir -p "$P/opt/bitcoin-arena-node" "$P/usr/bin" "$P/usr/share/applications" "$P/DEBIAN"
         tar -xzf "$OUT/$R.tar.gz" -C "$P/opt/bitcoin-arena-node"
+        # every user may read what root installs: runtime/tor is the packer's alone in the archive (0700), and the setup copies the release as the user (#8394)
+        chmod -R a+rX "$P/opt/bitcoin-arena-node"
         install -m 0755 "$HERE/pkg/linux/bitcoin-arena-node-setup" "$P/usr/bin/bitcoin-arena-node-setup"
         cat > "$P/usr/share/applications/bitcoin-arena-node.desktop" <<EOF
 [Desktop Entry]
