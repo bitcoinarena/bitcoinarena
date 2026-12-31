@@ -8,7 +8,8 @@
 // browser cannot hand out (remember-login.js); else the sealed wallet the hand-over left at the node (ciphertext, from the parent) opened by the
 // wallet key in OUR OWN ORIGIN'S COOKIE - readable where third-party cookies are allowed, else after the Storage Access API on the player's
 // first paid tap, which the lobby lays over this frame; refused, that same tap opens the login page as the pairing popup (?pair=1), which
-// posts the wallet to this frame, our own origin as target. A login tab that opened this one (top.opener) is still asked too.
+// posts the wallet to this frame, our own origin as target. A login tab that opened this one (top.opener) is still asked too, and a login page
+// that is the page on top, with the lobby as a frame in it, is asked without a tap (kanban #5414).
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { identitySecretFor, playerSecretFor } from '../../arena-protocol/src/player-key.js';
 import { matchProofId } from '../../arena-protocol/src/match.js';
@@ -203,6 +204,11 @@ const lockClient = () => { if (!lockLoading) lockLoading = (async () => { if (RO
 useRestorePoints(restorePoints({ curve: pageCurve }));   // kanban #6019
 const MARKS = usedMarks({ curve: pageCurve }), RUNS = pocketWord({ curve: pageCurve }), BORN_LATE_MS = 600000;
 const PLAIN_KEY = 'arena.wallet.plain.';   // + player: '1' this copy was opened as new, never read back; 'look' something of it was taken elsewhere: read back at the next quiet moment
+// THE OPENS AS NEW UNDER WAY IN THIS DOCUMENT (kanban #8110), by wallet and federation: the frame may start twice for one wallet, and the second start would take what the first is just
+// writing for a doubt and read everything back. It waits until that open has ended, well or badly, and judges then
+const OPENING_NEW = new Map();
+// The same opens until the relay's word is noted (`seen`, which follows the open). A second start asked the relay before that note was there: it waits for it and asks again
+const NOTED_NEW = new Map();
 function mainWalletOf(seedHex, player, invite, made = null) {   // `invite`: of the one federation this wallet is in for as long as this page runs it
   let opened = null, deposits = null, rechecking = null, recheckedMs = 0, healing = null, quietAt = 0, held = { feds: [], atMs: 0 };   // `held`: where the lobby says its own wallet still has sats of a pocket
   const doubt = () => { try { return localStorage.getItem(RECHECK_KEY + player) === '1'; } catch { return false; } };
@@ -218,9 +224,9 @@ function mainWalletOf(seedHex, player, invite, made = null) {   // `invite`: of 
   const mark = `arena.frame.opened.${seedHex.slice(0, 16)}`;
   const nothingKept = () => !(phraseWalletEntries(localStorage, seedHex, toHex(where().federationId)) > 0);
   const asNew = () => !localStorage.getItem(mark) && madeJustNow(made) && nothingKept();
-  let decided = false;   // the open under way has chosen: what it writes meanwhile is no doubt
+  let decided = false, asNewNow = false; const place = `${seedHex} ${fedOf(invite)}`;   // decided: the open under way has chosen: what it writes meanwhile is no doubt; asNewNow: it is the one in OPENING_NEW
   const toRecover = () => {
-    if (asNew()) return true;
+    if (OPENING_NEW.has(place) || asNew()) return true;
     if (!localStorage.getItem(mark) || nothingKept()) { markSeedRecover(localStorage, seedHex); localStorage.setItem(mark, '1'); }
     return false;
   };
@@ -229,7 +235,8 @@ function mainWalletOf(seedHex, player, invite, made = null) {   // `invite`: of 
     if (!opened) opened = (async () => {
       if (hooks.openWallet) { tellHow(localStorage.getItem(mark) ? 'again' : 'full'); return hooks.openWallet(fromHex(seedHex)); }   // a test page's own wallet (test entry only, kanban #5094)
       const lock = await lockClient(), w = where();
-      const isNew = toRecover(); decided = true;
+      for (let other; (other = OPENING_NEW.get(place));) await other.catch(() => { /* judged afresh below */ });
+      const isNew = toRecover(); decided = true; if (isNew) { asNewNow = true; OPENING_NEW.set(place, opened); }
       const t = Date.now(), b = WIRE.bytes, full = !isNew && !!walletRestoring(localStorage, fromHex(seedHex), w.federationId); tellHow(isNew ? 'new' : full ? 'full' : 'again');
       if (full) await leave().catch(() => { /* told when it has ended */ });
       const c = await openPlayerWallet({ ...w, seed: fromHex(seedHex), LockClient: lock.LockClient, storage: localStorage });
@@ -244,7 +251,7 @@ function mainWalletOf(seedHex, player, invite, made = null) {   // `invite`: of 
       readAgainDue(localStorage, fromHex(seedHex), w.federationId).then((due) => { if (due) recheck(IDLE.get(player)); }).catch(() => {});   // kanban #6019: read in full on another device since
       resumeDeposits({ client: c, storage: localStorage, federationId: w.federationId }).catch(() => {});   // paid before a reload: its history row, and its record gone once it is claimed
       return c;
-    })().catch((e) => { opened = null; decided = false; throw e; });
+    })().catch((e) => { opened = null; decided = false; throw e; }).finally(() => { if (asNewNow) { asNewNow = false; OPENING_NEW.delete(place); } });
     return opened;
   };
   const open = () => alive(openNow);
@@ -270,8 +277,13 @@ function mainWalletOf(seedHex, player, invite, made = null) {   // `invite`: of 
   let looked = null, tellHow; const howP = new Promise((ok) => { tellHow = ok; });   // 'new', 'full' (read back whole at this open) or 'again'
   const checked = () => { if (!looked) looked = (async () => {
     const asking = lookUsed(), opening = openNow(), how = await Promise.race([howP, opening.then(() => howP)]);
-    if (how !== 'again') { opening.then(async () => { const l = await asking; found = l.heard ? l.key : null; readOn(); }).catch(() => { /* opened again later */ }); return; }   // up to date from here on
-    const l = await asking; found = l.heard ? l.key : null; deaf = !l.heard;
+    if (how !== 'again') {   // up to date from here on
+      const noted = opening.then(async () => { const l = await asking; found = l.heard ? l.key : null; readOn(); }).catch(() => { /* opened again later */ });
+      if (how === 'new') { NOTED_NEW.set(place, noted); noted.finally(() => { if (NOTED_NEW.get(place) === noted) NOTED_NEW.delete(place); }); }
+      return;
+    }
+    // (the wait is short: the open has ended when 'again' is reached after it, and each relay read ends by itself, wallet-point.js POINT_READ_MS)
+    const first = NOTED_NEW.get(place), l = first ? await first.then(lookUsed) : await asking; found = l.heard ? l.key : null; deaf = !l.heard;
     // (a name it could not leave after its last read: the other copy never heard that it was read, and may have been used since without a word)
     if (l.other || (l.others && row('untold') !== null)) { console.log(`[arena] #7593 the main wallet is read on: ${l.heard ? 'another copy of it was used since' : 'the relay does not say whether another copy was used'}`); recheck(IDLE.get(player)); }
     else if (row('untold') !== null) used();
@@ -403,6 +415,7 @@ function start({ seedHex, nwc, nodes, federation, before = null, elsewhere = fal
   try { settleFederation(player, seedHex, federation, before); } catch { /* no room: this visit opens where it was */ }
   const invite = inviteOf(player);   // read once: another tab may move the wallet on, and this one goes on with the federation it has open
   if (!mine || mine.seedHex !== seedHex) {
+    mineBy = how;
     const store = storeOf(toHex(identity.pubkey).slice(0, 16)); let pockets; try { pockets = loadPockets(store, Date.now(), pocketLedger(store)); } catch { pockets = new Map(); }
     mine = { seedHex, store, pockets, save: () => { try { savePockets(store, pockets); } catch { /* this visit only */ } } };
   }
@@ -619,7 +632,7 @@ function start({ seedHex, nwc, nodes, federation, before = null, elsewhere = fal
     keys, collect, dues, sent, earlier: () => (main.restoring() || broken.why ? { done: false, found: [] } : earlier.ask()), takeLock: (o) => takeSavedLock(localStorage, o), parentWindow: window.parent, persist: own.save,
     // THE TICKETS FUNDED AND WHAT WAS PAID, SHARED BY EVERY TAB AND FRAME OF THIS ORIGIN, UNDER ONE LOCK (state machine audit #5152 F3/F5)
     ledger: pocketLedger(own.store), lock: LOCK });
-  server.nodes = nodes; own1 = server; server.place = `arena-wallet-place-${player}`; server.money = earlierServer && earlierServer.place === server.place ? earlierServer.money : moneyCount(); server.travel = travel; server.travelHeld = travelHeld; server.way = () => placeWay(player); server.away = () => !!todaysOf(player); server.holds = (feds) => main.lobbyHolds(feds); server.moved = () => !!movedTo(); server.follow = follow;
+  server.nodes = nodes; server.openFed = main.federation; own1 = server; server.place = `arena-wallet-place-${player}`; server.money = earlierServer && earlierServer.place === server.place ? earlierServer.money : moneyCount(); server.travel = travel; server.travelHeld = travelHeld; server.way = () => placeWay(player); server.away = () => !!todaysOf(player); server.holds = (feds) => main.lobbyHolds(feds); server.moved = () => !!movedTo(); server.follow = follow;
   tell({ paired: true, hoster: server.hoster, keepWhy, how, wantsSealed: true });
   sayPocket().catch(() => { /* with the next look */ });
   main.checked();   // read back from the federation from the first moment on: until it is, no pocket is funded (restoring)
@@ -691,10 +704,19 @@ function ownPage(now) {
   };
 }
 
+// WHO THIS TAB IS, SAYS THE LOGIN PAGE ON TOP (kanban #8110): the sealed wallet at the node is one for all tabs, the last sign-in's. Once the page on top has named its account, no other one
+// starts here; one that a sealed wallet started before that gives way to it. null: no such page, or it has not answered
+let topSeed = null, mineBy = null;   // mineBy: what brought the account the frame runs now
+const notTops = (seed) => topSeed !== null && topSeed !== seed;
+const BY_SEALED = ['kept-key', 'cookie', 'storage-access'];
+// this account runs already and the hand-over brings nothing it lacks: one that runs without a federation takes the hand-over that names one
+const runs = (w) => !!server && mine.seedHex === w.seed && (!!server.openFed() || !(w.federation || w.before));
 async function paired(w, how) {
-  if (server && mine.seedHex === w.seed) return;   // another account signed in: the frame is its from here on (kanban #5414)
+  if (notTops(w.seed)) return;
+  if (runs(w)) return;   // another account signed in: the frame is its from here on (kanban #5414)
   try { localStorage.setItem(NODES_KEY, JSON.stringify(w.nodes || [])); } catch { /* kept for this visit only */ }
   if (kv) { try { await rememberLogin(kv, { seed: fromHex(w.seed), nwc: w.nwc || null }); } catch (e) { keepWhy = `not kept: ${(e && e.message) || e}`; } }
+  if (notTops(w.seed) || runs(w)) return;   // meanwhile the page on top answered, or a hand-over beside this one started this account: not a second time (kanban #8110)
   start({ seedHex: w.seed, nwc: w.nwc || null, nodes: w.nodes || [], federation: w.federation || null, before: w.before || null, elsewhere: w.elsewhere === true, made: w.made }, how);
 }
 // THE WALLET KEY IN OUR OWN ORIGIN'S COOKIE: readable here where the browser allows third-party cookies, or once storage access is granted
@@ -709,13 +731,22 @@ async function fromCookie(how) {
 }
 // A NEWER SEALED WALLET (another hand-over: a newer node list), opened by the kept key: the frame starts again with its nodes
 let keptSeed = null;
+// is the lobby itself a frame of the login page (kanban #5414)? Where the lobby is the page on top, nothing of that way is used
+const lobbyFramed = () => window.top !== window && window.top !== window.parent;
+let fedTried = null;   // the account and federation a wallet without one was started again for: once, for a federation this wallet does not take would start it with every hand-over
 async function refresh() {
   if (!keyKv || !sealed) return false;
   let k = null; try { k = await recallLogin(keyKv); } catch { k = null; }
   const w = k && k.seed ? await openSealedWallet(toHex(k.seed), sealed) : null;
   if (!w) return false;
+  if (notTops(w.seed)) return true;   // another tab's: left as it is
   const was = JSON.stringify(server ? server.nodes || [] : []);
-  if (server && mine.seedHex === w.seed && JSON.stringify(w.nodes) === was) return true;
+  if (server && mine.seedHex === w.seed && JSON.stringify(w.nodes) === was) {
+    // A WALLET THAT RUNS WITHOUT A FEDERATION TAKES THE SEALED ONE (kanban #5414): the answer that paired it may have named none, and every balance ask fails until it has one
+    const named = w.federation || w.before, tried = `${w.seed} ${named}`;
+    if (!lobbyFramed() || server.openFed() || !named || fedTried === tried) return true;
+    fedTried = tried;
+  }
   if ((server ? mine.seedHex : keptSeed) !== w.seed) { await paired(w, 'kept-key'); return true; }   // the hand-over is another account's: kept from now on instead of the one before
   try { localStorage.setItem(NODES_KEY, JSON.stringify(w.nodes)); } catch { /* this visit only */ }
   // the running server's pockets stay (review #4916 F2: a node-list refresh dropped a funded pocket's in-play line and its NWC cap)
@@ -774,19 +805,28 @@ async function answer(d, ev, again = 0, cameMs = Date.now()) {
   return { ...reply, why: `${reply.why}. Your wallet is in an earlier federation just now: tap "${BACK_HOME}" to play`, way };
 }
 
+// THE LOGIN PAGE ABOVE THE LOBBY (kanban #5414): it may be the page in the address bar, the lobby a frame in it. Then window.top is that page and is asked for the wallet, with
+// our own origin as target: the browser delivers it to nobody else. Where the lobby is on top (it is the parent) nothing is asked of it
+let topAsk = null;   // { win, nonce }: the window asked by this load of the frame
+
 window.addEventListener('message', async (ev) => {
   const d = ev.data;
-  // the pairing: from our own origin only (the login page over the opener, or the pairing popup)
+  // the pairing: from our own origin only (the login page over the opener or on top, or the pairing popup)
   if (d && d.proto === WALLET_FRAME_PROTO && d.t === WALLET_MSG.paired && walletOriginOf(ev.origin) === walletOriginOf(SELF) && /^[0-9a-f]{64}$/.test(String(d.seed || ''))) {
+    // the page on top answers with the nonce of its ask, and that nonce is taken from that window only; after another way paired the frame it changes nothing,
+    // but for a sealed wallet, which may be another tab's (kanban #8110)
+    const fromTop = !!topAsk && ev.source === topAsk.win;
+    if (topAsk && (fromTop ? d.nonce !== topAsk.nonce || topSeed !== null || (!!server && !BY_SEALED.includes(mineBy)) : d.nonce === topAsk.nonce)) return;
+    if (fromTop) topSeed = d.seed;
     // the popup also hands its origin's wallet key: the sealed wallet the hand-over left at the node opens with it (its federation, kept for next time)
-    let fed = typeof d.federation === 'string' ? d.federation : null, made = null, before = typeof d.before === 'string' ? d.before : null, elsewhere = false;
+    let fed = typeof d.federation === 'string' ? d.federation : null, made = fromTop && Number.isSafeInteger(d.made) ? d.made : null, before = typeof d.before === 'string' ? d.before : null, elsewhere = lobbyFramed() && d.elsewhere === true;
     if (/^[0-9a-f]{64}$/.test(String(d.walletKey || ''))) {
-      // the message names no time of creation: the hand-over's own word is in the sealed wallet (kanban #6019: Safari pairs this way, and every new player there got the full restore)
+      // a popup's message names no time of creation (the page on top's does, kanban #8110): the hand-over's own word is in the sealed wallet (kanban #6019: Safari pairs this way, every new player there got the full restore)
       const w = sealed ? await openSealedWallet(String(d.walletKey), sealed) : null;
-      if (w && w.seed === d.seed) { fed = fed || w.federation; made = w.made; before = before || w.before; elsewhere = w.elsewhere === true; }
+      if (w && w.seed === d.seed) { fed = fed || w.federation; made = w.made; before = before || w.before; elsewhere = elsewhere || w.elsewhere === true; }
       if (keyKv) { try { await rememberLogin(keyKv, { seed: fromHex(String(d.walletKey)) }); } catch { /* asked again next time */ } }
     }
-    await paired({ seed: d.seed, nwc: d.nwc || null, nodes: d.nodes || [], federation: fed, before, elsewhere, made }, ev.source === window.parent ? 'opener' : 'popup');
+    await paired({ seed: d.seed, nwc: d.nwc || null, nodes: d.nodes || [], federation: fed, before, elsewhere, made }, fromTop ? 'top' : ev.source === window.parent ? 'opener' : 'popup');
     return;
   }
   // the sealed wallet the hand-over left at the node (ciphertext), from the parent; opened by the wallet key in our own origin's cookie
@@ -819,5 +859,10 @@ window.addEventListener('message', async (ev) => {
   if (keptSeed && window.top === window) { start({ seedHex: keptSeed, nwc: kept.nwc || null, nodes }, 'kept'); }
   tell({ paired: false, kept: !!kv, keepWhy, wantsSealed: true, fresh: true });   // fresh: a new document - what was asked of the one before is not answered any more (kanban #6823)
   let opener = null; try { opener = window.top.opener; } catch { opener = null; }
-  if (opener) { try { opener.postMessage({ proto: WALLET_FRAME_PROTO, ask: 'pair', nonce: toHex(crypto.getRandomValues(new Uint8Array(16))) }, SELF); } catch { /* the opener is gone */ } }
+  const pairAsk = () => ({ proto: WALLET_FRAME_PROTO, ask: 'pair', nonce: toHex(crypto.getRandomValues(new Uint8Array(16))) });
+  if (opener) { try { opener.postMessage(pairAsk(), SELF); } catch { /* the opener is gone */ } }
+  if (lobbyFramed()) {
+    const ask = pairAsk(); topAsk = { win: window.top, nonce: ask.nonce };
+    try { window.top.postMessage(ask, SELF); } catch { /* no page above */ }
+  }
 })();

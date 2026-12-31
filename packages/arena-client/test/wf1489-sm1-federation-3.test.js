@@ -40,10 +40,10 @@ function openMoneyWith(lobbyStatus, withdrawFrom) {
   const window = { ArenaText, ArenaBits, ARENA_TRACK: () => {}, ARENA_FED_STATUS: st(H, lobbyStatus), ARENA_FED_LOADS: new Map([[H, st(H, lobbyStatus)], [O, st(O, 'OPEN')]]) };
   const did = [];
   const ARENACLIENT = { federationSays, depositDonationMsat: () => 0n, marketForRound: () => null };
-  const fn = pageFunction(PAGE, ['document', 'window', 'ARENACLIENT', 'moneyContext', 'openWithdraw', 'showDepositOffer', 'depositWait', 'donationBps', 'vault'],
+  const fn = pageFunction(PAGE, ['document', 'window', 'ARENACLIENT', 'moneyContext', 'openWithdraw', 'showDepositOffer', 'depositWait', 'donationBps', 'vault', 'sessionStorage'],
     [OPEN], 'return { openMoney };');
   const api = fn(document, window, ARENACLIENT, () => ({ ok: true, round: { stakeMsat: 1n }, invite: inviteOf(withdrawFrom), seed: 's', gateways: [], withdrawFrom: { federation: withdrawFrom, invite: inviteOf(withdrawFrom), sats: 4000 } }),
-    () => did.push('withdraw'), () => {}, () => null, () => 0, () => ({}));
+    () => did.push('withdraw'), () => {}, () => null, () => 0, () => ({}), { getItem: () => null }); // no pocket mark: a plain wallet tab
   return { ...api, did };
 }
 

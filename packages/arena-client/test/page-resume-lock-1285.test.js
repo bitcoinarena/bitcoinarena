@@ -26,7 +26,7 @@ function page({ seeds, own = true, duringClaim = async () => {}, claimMs = 150, 
   const facts = { opened: [], swept: [], bTookDuringClaim: {}, heldAtSweep: {}, markAtSweep: {}, claimErrors: [] };
   const L = store(seeds);
   const sessionStorage = globalThis.sessionStorage = { getItem: (k) => (k === 'arena.player.seed' ? Q : null) };
-  const window = { ARENA_POCKET: { owns: () => own }, sessionStorage, ARENA_WALLETS: new Map(), ARENA_READ_BALANCE: () => {}, ARENA_PHRASES_HELD_HERE: new Set(),
+  const window = { ARENA_POCKET: { owns: () => own }, sessionStorage, ARENA_WALLETS: new Map(), ARENA_READ_BALANCE: () => {}, ARENA_PHRASES_HELD_HERE: new Set(), ARENA_LOCK_TAKEN: () => { facts.toldBeforeReload = !facts.reloaded; },
     ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }), ARENA_MONEY_ALERT: { credited() {}, lost() {}, settled() {} }, ...(holdClaimMs ? { ARENA_HOLD_CLAIM_MS: holdClaimMs } : {}) };
   const client = { receiveEcash: async () => ({}) };
   let resumed;
@@ -71,6 +71,11 @@ test('#1285 a phrase another tab takes between the lock list and its open is ski
   assert.equal(bTook, true, 'the fixture: tab B holds P2 before its open');
   assert.ok(!w.facts.opened.includes('52'), 'a phrase another tab took after the lock list was read was opened here');
   assert.deepEqual(w.facts.swept, ['50']);
+});
+
+test('#8372 a phrase taken from the deposit resume: the wallets are told before the reload, which a lost guard stops', async () => {
+  const w = page({ seeds: [Q, P], duringClaim: async (hex) => { await navigator.locks.request(lockName(hex), { steal: true }, () => {}); } });
+  await w.done(); assert.equal(w.facts.reloaded, true); assert.equal(w.facts.toldBeforeReload, true);
 });
 
 test('#1285 a claim that does not end lets the phrase go after the bound; resumeDeposits says waiting, not lost', async () => {

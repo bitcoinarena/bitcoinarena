@@ -26,9 +26,9 @@ function withdraw({ inTabMsat = 0n, playerPay = { ok: false, why: 'the pay did n
     withdrawLine: () => '', makeInvoice: async () => ({ ok: true, invoice: 'lnbcrt1' }),
   };
   const r = { roundIdHex: 'ab'.repeat(32), round: { federationId: new Uint8Array(32) }, invite: 'fed1x', seed: new Uint8Array(32) };
-  const fn = pageFunction(PAGE, ['window', 'ARENACLIENT', 'newestKept', 'wallet', 'roundWallet', 'roundAsk', 'dropTabEmpty', 'paintWallet', 'vault', 'payoutAsking', 'console'],
+  const fn = pageFunction(PAGE, ['window', 'ARENACLIENT', 'newestKept', 'wallet', 'roundWallet', 'roundAsk', 'dropTabEmpty', 'paintWallet', 'vault', 'payoutAsking', 'console', 'sessionStorage'],
     html.slice(at, end), 'return window.ARENA_WITHDRAW;')(window, ARENACLIENT, () => r, { connected: false }, async () => ({ client: 'ROUND-WALLET', LockClient: {} }),
-    () => ({ round: r.round, roundId: new Uint8Array(32), seed: r.seed }), () => {}, () => {}, () => ({}), false, { log: () => {} });
+    () => ({ round: r.round, roundId: new Uint8Array(32), seed: r.seed }), () => {}, () => {}, () => ({}), false, { log: () => {} }, { getItem: () => null });   // no pocket mark: a plain wallet tab
   return { fn, calls, window };
 }
 globalThis.__fs = await import('node:fs');

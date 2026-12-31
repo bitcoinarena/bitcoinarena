@@ -81,3 +81,12 @@ test('kanban #4903: the mark runs before the early wallet open and before the ba
   const sum = html.slice(html.indexOf('window.ARENA_SUM_BALANCES = () =>'), html.indexOf('ARENACLIENT.seedRecovers(vault(), seed)'));
   assert.match(sum, /window\.ARENA_MARK_SIGNED_IN\(\)/);
 });
+
+test('kanban #8110: a pocket seed the login page handed back is marked to recover like a signed-in one', () => {
+  const session = new Map([['arena.player.seed', SEED], ['arena.player.seed.from', 'pocket'], ['arena.player.seed.recover', '1']]);
+  const p = page(session);
+  assert.equal(p.window.ARENA_MARK_SIGNED_IN(), true);
+  assert.equal(seedRecovers(p.ls, fromHex(SEED)), true);
+  assert.equal(session.has('arena.player.seed.recover'), false, 'noted once');
+});
+

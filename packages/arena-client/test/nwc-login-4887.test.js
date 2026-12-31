@@ -53,7 +53,7 @@ test('#4887 the login page: NWC at sign-in and create, the login remembered and 
   assert.match(js, /nwc = newNwc \|\| r\.nwc \|\| null;/);
   assert.match(js, /await rememberLogin\(rememberKv, \{ seed: s, nwc \}\)/);
   assert.match(js, /signed\(r\.seed, 'Signed in - remembered on this device/);
-  assert.match(js, /loggingOut \? forgetLogin\(rememberKv\)/);
+  assert.match(js, /loggingOut \? logoutArrives\(\{ search: location\.search, kvs: \[\(\) => rememberKv, /);
   // kanban #4895, #5086: the seed and the connection go through handoverWallet - as before with the pocket flag off, neither with it on
   assert.match(js, /\.\.\.handoverWallet\(\{ on: pocketOn, seedHex: hex\(who\), nwc, free \}\), \.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText/);
   assert.match(readFileSync(new URL('../src/verify-pocket.js', import.meta.url), 'utf8'), /return \{ seed: seedHex, \.\.\.\(nwc \? \{ nwc \} : \{\}\) \};/);
@@ -105,12 +105,15 @@ const logOut = ([name, file, re], { list, seed = POCKET, from = 'pocket', throws
   const real = { get: localStorage.getItem, set: localStorage.setItem };
   if (throws === 'set') localStorage.setItem = (k, v) => { if (k === 'arena.seeds') throw new Error('full'); real.set(k, v); };
   if (throws === 'get') localStorage.getItem = (k) => { if (k === 'arena.seeds') throw new Error('blocked'); return real.get(k); };
+  if (throws === 'aside') localStorage.setItem = (k, v) => { if (k.startsWith('arena.seeds.broken.')) throw new Error('full'); real.set(k, v); };   // the copy cannot be written
+  if (throws === 'lost') localStorage.setItem = (k, v) => { if (!k.startsWith('arena.seeds.broken.')) real.set(k, v); };   // the copy does not read back
   const sessionStorage = storage({ 'arena.player.seed': seed, 'arena.player.seed.from': from, 'arena.nostr.showWords': '1' });
   const ctx = vm.createContext({ window: { ARENA_BROWSER_STORE: () => localStorage }, localStorage, sessionStorage, JSON, String, Array, Date, URL, location: { assign() {}, reload() {} } });
   vm.runInContext(re.exec(read(file))[1], ctx); ctx.window[name]();
   return { L: localStorage.m, S: sessionStorage.m };
 };
 const entry = { hex: POCKET, from: 'pocket', player: PLAYER, at: 1 }, brought = { hex: BROUGHT, from: 'imported' };
+const copies = (L) => [...L].filter(([k]) => /^arena\.seeds\.broken\.\d+$/.test(k)).map(([, v]) => v);
 
 for (const f of LOG_OUTS) {
   test(`#8232 ${f[0]}: the pocket stays in the list with its player, the imported wallet goes, the tab and the wallet frame are forgotten`, () => {
@@ -134,7 +137,7 @@ for (const f of LOG_OUTS) {
     }
   });
   test(`#8232 ${f[0]}: the list cannot be read or written: the tab keeps its pocket seed, the rest of the log out goes on`, () => {
-    for (const how of [{ list: [brought], throws: 'set' }, { list: [entry], throws: 'get' }, { list: '{broken' }]) {
+    for (const how of [{ list: [brought], throws: 'set' }, { list: [entry], throws: 'get' }, { list: '{broken', throws: 'aside' }]) {
       const { L, S } = logOut(f, how);
       assert.equal(S.get('arena.player.seed'), POCKET, JSON.stringify(how));
       assert.equal(S.get('arena.player.seed.from'), 'pocket');
@@ -237,3 +240,87 @@ test('#4888 a wallet made on the login page gets the faucet\'s start grant in th
   assert.match(sw, /if \(handover\.welcome === true && !localStorage\.getItem\('arena\.welcome\.pending'\)\) localStorage\.setItem\('arena\.welcome\.pending', '1'\);/);
 });
 
+
+// kanban #8241: a log out leaves no kept pocket that names no player for the next person, whichever tab logs out
+import { pocketMode as cbMode } from '../src/pocket-lobby.js';
+const CB2 = 'b7'.repeat(32);
+for (const f of LOG_OUTS) {
+  test(`#8241 CB1 ${f[0]}: another player's new tab gets no pocket of an OTHER tab of the player who logged out (entry without a player)`, () => {
+    const [L, T] = signedIn([entry, { hex: CB2, from: 'pocket', at: 2 }]); out(f, L, T);
+    L.setItem('arena.seeds', JSON.stringify(JSON.parse(L.getItem('arena.seeds')).filter((x) => x.hex === CB2)));
+    signsIn(L); const b = storage(); keeper(L, b); assert.equal(b.getItem('arena.player.seed'), null);
+  });
+  test(`#8241 CB2 ${f[0]}: another player's new tab gets no pocket noted for the player who logged out`, () => {
+    const [L, T] = signedIn([entry]); out(f, L, T); signsIn(L); const b = storage(); keeper(L, b); assert.equal(b.getItem('arena.player.seed'), null);
+  });
+  test(`#8241 CB3 control ${f[0]}: last week's entry without player and out, still signed in: a new tab takes it, in pocket mode`, () => {
+    const [L] = signedIn([{ hex: POCKET, from: 'pocket' }]); const b = storage(); keeper(L, b);
+    assert.equal(b.getItem('arena.player.seed'), POCKET); assert.equal(cbMode({ session: b, local: L }), true);
+  });
+  test(`#8241 ${f[0]}: a log out in a tab WITHOUT a pocket marks a kept nameless pocket too, and leaves one that names its player alone`, () => {
+    const nameless = { hex: CB2, from: 'pocket', at: 2 }, plain = { hex: 'e3'.repeat(32), from: 'made' };
+    const { L } = logOut(f, { list: [nameless, entry, plain, brought], seed: 'f4'.repeat(32), from: 'minted' });
+    assert.deepEqual(JSON.parse(L.get('arena.seeds')), [{ ...nameless, out: 1 }, entry, plain]);
+  });
+  // kanban #8262: a log out never writes over a list it could not read - every pocket's only key may be in that text
+  const cut = `[{"hex":"${POCKET}","from":"pocket"},{"hex":"${CB2}","from":"pocket"`, noList = `{"a":1,"was":["${POCKET}","${CB2}"]}`;
+  const other = { seed: 'f4'.repeat(32), from: 'minted' };
+  const out1 = (L) => JSON.parse(L.get('arena.seeds')).map((x) => [x.hex, x.from, x.out]);
+  test(`#8262 ${f[0]}: a list that does not parse, a pocket tab logs out: the text stands under arena.seeds.broken.<time>, the fresh list holds its pocket marked out, the tab's seed is gone`, () => {
+    const { L, S } = logOut(f, { list: cut });
+    assert.deepEqual(copies(L), [cut], 'byte for byte in the copy');
+    assert.deepEqual(out1(L), [[POCKET, 'pocket', 1]]);
+    assert.equal(S.has('arena.player.seed'), false); assert.equal(S.has('arena.player.seed.from'), false);
+    assert.equal(L.has('arena.nwc'), false);
+  });
+  test(`#8262 ${f[0]}: a list that parses but is no array, a tab WITH a pocket logs out: the text is set aside, the fresh list holds its pocket marked out`, () => {
+    for (const list of [noList, '7']) {
+      const { L, S } = logOut(f, { list });
+      assert.deepEqual(copies(L), [list]);
+      assert.deepEqual(out1(L), [[POCKET, 'pocket', 1]]);
+      assert.equal(S.has('arena.player.seed'), false); assert.equal(S.has('arena.player.seed.from'), false);
+      assert.equal(L.has('arena.nwc'), false);
+    }
+  });
+  test(`#8262 ${f[0]}: a list that cannot be parsed or is no array, a tab WITHOUT a pocket logs out: the text is set aside, the fresh list is []`, () => {
+    for (const list of [cut, noList, '7']) {
+      const { L, S } = logOut(f, { list, ...other });
+      assert.deepEqual(copies(L), [list]);
+      assert.equal(L.get('arena.seeds'), '[]');
+      assert.equal(L.has('arena.nwc'), false); assert.equal(S.has('arena.player.seed'), false);
+    }
+  });
+  test(`#8262 control ${f[0]}: the copy cannot be written or does not read back: the text stands under arena.seeds, the pocket tab keeps its seed`, () => {
+    for (const list of [cut, noList]) for (const throws of ['aside', 'lost']) {
+      const { L, S } = logOut(f, { list, throws });
+      assert.equal(L.get('arena.seeds'), list, throws); assert.deepEqual(copies(L), []);
+      assert.equal(S.get('arena.player.seed'), POCKET); assert.equal(S.get('arena.player.seed.from'), 'pocket');
+      assert.equal(L.has('arena.nwc'), false);
+      const plain = logOut(f, { list, throws, ...other });
+      assert.equal(plain.L.get('arena.seeds'), list); assert.equal(plain.S.has('arena.player.seed'), false); assert.equal(plain.L.has('arena.nwc'), false);
+    }
+  });
+  test(`#8262 control ${f[0]}: a damaged list and a fresh list that cannot be written: a tab WITHOUT a pocket is still logged out`, () => {
+    const { L, S } = logOut(f, { list: cut, throws: 'set', ...other });
+    assert.equal(L.get('arena.seeds'), cut);
+    assert.equal(S.has('arena.player.seed'), false); assert.equal(L.has('arena.nwc'), false);
+  });
+  test(`#8262 ${f[0]}: a pocket logged out over a damaged list, the page loads again: the next player's new tab does not take it`, () => {
+    for (const list of [cut, noList]) {
+      const [L, T] = signedIn([]); L.setItem('arena.seeds', list); out(f, L, T);
+      keeper(L, T).beat();   // the same tab's page loads again, and its first beat
+      L.removeItem(HELD(POCKET));   // that tab is closed
+      signsIn(L); L.setItem('arena.pocket.player', 'e'.repeat(64));   // another player signs in
+      const b = storage(); keeper(L, b);
+      assert.equal(b.getItem('arena.player.seed'), null, list);
+      assert.deepEqual(JSON.parse(L.getItem('arena.seeds')).map((x) => [x.hex, x.out]), [[POCKET, 1]]);
+    }
+  });
+  test(`#8262 control ${f[0]}: no list or an empty one, a pocket tab logs out: the fresh list holds its pocket, marked out`, () => {
+    for (const list of [undefined, '', '[]']) {
+      const { L, S } = logOut(f, { list });
+      assert.deepEqual(JSON.parse(L.get('arena.seeds')).map((x) => [x.hex, x.from, x.out]), [[POCKET, 'pocket', 1]]);
+      assert.equal(S.has('arena.player.seed'), false);
+    }
+  });
+}

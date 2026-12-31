@@ -748,6 +748,7 @@ test('no file in the client reads an address off the page', () => {
       if (file === 'committee.js' && r === 'globalThis.ARENA_BROWSER_STORE') continue;   // the player's chosen explorer (#6375), read in a try: no store, the network's default
       guilty.push(`${file}: ${r}`);
     }
+    if (file === 'logout-arrives.js') continue;   // the login page's own (#8110), not in the client: takes the word logout out of the page's address, nothing of it is sent
     for (const m of text.matchAll(/(?<![\w$.])location\s*\.\s*([\w$]+)/g)) guilty.push(`${file}: location.${m[1]}`);
   }
   assert.deepEqual(guilty, []);

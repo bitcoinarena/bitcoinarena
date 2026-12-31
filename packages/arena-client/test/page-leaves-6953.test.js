@@ -51,3 +51,61 @@ test('the page that stays steps again: after a move that threw, the browser\'s b
 test('a game in the lobby\'s own frame leaves nothing: the steps go on', () => {
   const b = chosenThenRound({ frame: true }); b.window.ARENA_ROUND = {}; b.go(); b.run(1500); assert.deepEqual(b.did, ['push', 'frame', 'go -1']);
 });
+
+// kanban #8110: the lobby tells the login page around it when a game runs, so that back does not throw it away. Without that page around it (no stage) it says nothing
+const HEADPART = cut("    var staged = false, from = '';", '    if (top) { d.write(NOTICE');
+const PLAYFRAME = cut('      const playFrame = (url, hoster, h,', '      const gameOfHandoff = (h) =>');
+
+function loaded(staged) {
+  const posted = [], parent = { postMessage: (m, to) => posted.push([m, to]) }, window = { parent, top: parent, ARENA_OUR_LOGIN: () => true, addEventListener() {}, removeEventListener() {} };
+  new Function('framed', 'guarded', 'window', 'location', 'd', HEADPART)(true, staged, window, { ancestorOrigins: ['https://login.example'], origin: 'https://lobby.example', hostname: 'lobby.example' }, {});
+  return { window, posted };
+}
+// the page's own playFrame, with a document that only takes what it is given
+function frameFor(window) {
+  const el = () => ({ style: {}, classList: { add() {}, remove() {} }, setAttribute() {}, appendChild() {}, remove() {}, addEventListener() {}, contentWindow: {} });
+  const document = { getElementById: () => null, createElement: el, body: el(), documentElement: el() };
+  const C = { frameSaysUp: () => false, frameWatch: () => ({ end() {}, said() {}, loaded() {} }) };
+  return new Function('window', 'document', 'C', 'frameScrollsOf', 'gameOfHandoff', 'close', 'confirmPage', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', `${PLAYFRAME}\nreturn playFrame;`)(
+    window, document, C, () => false, () => null, () => {}, () => {}, () => 0, () => {}, () => 0, () => {});
+}
+
+test('#8110 the lobby says when a game runs', () => {
+  const said = (posted) => posted.map(([m, to]) => { assert.equal(to, 'https://login.example'); assert.equal(m.t, 'arena-stage/1'); assert.equal(m.ask, 'play'); return m.framed ? [m.on, 'framed'] : [m.on]; });
+  const l = loaded(true);
+  assert.deepEqual(said(l.posted), [[false]], 'every load of the lobby');
+  // a game at its node's own address: said before the page leaves; the page stays after all: said
+  for (const breaks of [false, true]) {
+    const words = [], b = chosenThenRound({ breaks }); b.window.ARENA_STAGE_PLAY = (on, framed) => { words.push([on, ...(framed ? ['framed'] : [])]); b.did.push('say ' + on); }; b.window.ARENA_ROUND = {};
+    if (breaks) { assert.throws(() => b.go(), /no such address/); assert.deepEqual(words, [[true], [false]]); }
+    else { b.go(); b.run(2000); assert.deepEqual(words, [[true]]); assert.deepEqual(b.did.slice(-2), ['say true', 'move']); b.fire('popstate'); assert.deepEqual(words, [[true], [false]], 'back while it was leaving: it stays'); b.fire('popstate'); assert.equal(words.length, 2, 'a later back says nothing'); }
+  }
+  // a game framed in the lobby, and its end
+  l.posted.length = 0;
+  frameFor(l.window)('https://seat.example/play', 'https://seat.example', { game: 'aa', round: 'r1' });
+  assert.deepEqual(said(l.posted), [[true, 'framed']]);
+  l.window.ARENA_PLAY_FRAME_END();
+  assert.deepEqual(said(l.posted), [[true, 'framed'], [false]]);
+  // a back in the lobby while a framed game runs does not end the protection, also with a leave still counted
+  const words = [], b = chosenThenRound(); b.window.ARENA_STAGE_PLAY = (on) => words.push(on); b.window.ARENA_ROUND = {}; b.go(); b.stop(); words.length = 0;
+  b.window.ARENA_PLAY_FRAME_END = () => {}; b.fire('popstate'); b.run(61000); assert.deepEqual(words, []);
+});
+
+test('#8110 a minute gone by does not drop the hold: no play false is said; a move that threw, the browser\'s back and a page given back still say it', () => {
+  const staged = (o) => { const b = chosenThenRound(o), words = []; b.window.ARENA_STAGE_PLAY = (on) => words.push(on); b.window.ARENA_ROUND = {}; return { b, words }; };
+  // a game's page that takes more than a minute: the lobby steps again, the page around it keeps its hold, and a new leave starts clean
+  const slow = staged(); slow.b.go(); slow.b.stop(); slow.b.run(61000); assert.deepEqual(slow.words, [true]); assert.equal(slow.b.steps(), 1);
+  slow.b.go(); slow.b.run(2000); assert.deepEqual(slow.words, [true, true]); assert.deepEqual(slow.b.went, ['https://seat.example/play']);
+  const thrown = staged({ breaks: true }); assert.throws(() => thrown.b.go(), /no such address/); assert.deepEqual(thrown.words, [true, false]);
+  for (const [name, e] of [['popstate', {}], ['pageshow', { persisted: true }]]) { const x = staged(); x.b.go(); x.b.stop(); x.b.fire(name, e); assert.deepEqual(x.words, [true, false], name); }
+  const next = staged(); next.b.go(); next.b.stop(); next.b.go(); assert.deepEqual(next.words, [true, false, true]);
+});
+
+test('#8110 without the stage nothing is posted', () => {
+  const l = loaded(false);
+  assert.equal(l.window.ARENA_STAGE_PLAY, undefined); assert.equal(l.window.ARENA_TO_LOGIN, undefined);
+  frameFor(l.window)('https://seat.example/play', 'https://seat.example', { game: 'aa', round: 'r1' });
+  l.window.ARENA_PLAY_FRAME_END();
+  assert.deepEqual(l.posted, []);
+  const b = chosenThenRound(); b.window.ARENA_ROUND = {}; b.go(); b.run(2000); b.fire('popstate'); assert.deepEqual(b.went, ['https://seat.example/play']);
+});

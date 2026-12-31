@@ -44,7 +44,8 @@ test('a closing federation: each kept wallet goes with its own key into its own,
 });
 
 test('the wallet frame and the login addresses are the login page\'s own; any other kept from before is dropped at the load', () => {
-  const src = lifted('    window.ARENA_OUR_LOGIN = function (u) {', '    })();\n');
+  // kanban #5414: the addresses are named in the page's first script, the drop of the kept ones stays where it was - both as the page has them
+  const src = lifted('    window.ARENA_OUR_LOGIN = function (u) {', '    };\n') + lifted('    (function () {\n      var S = window.ARENA_BROWSER_STORE(); if (!S) return;', '    })();\n');
   const load = (kept, hostname = 'seat1.example') => { const S = storageOf(kept); vm.runInNewContext(src, { window: { ARENA_BROWSER_STORE: () => S }, URL, location: { hostname }, String }); return [...S.m.keys()]; };
   const kept = (o) => ({ 'arena.wallet.frame': `${o}/wallet.html`, 'arena.wallet.login': `${o}/login.html`, 'arena.wallet.sealed': 'v1.x', 'arena.login.back': `${o}/login.html?net=testnet` });
   assert.equal(load(kept(OURS)).length, 4); assert.deepEqual(load(kept(OTHER)), []); assert.deepEqual(load({ ...kept(OURS), 'arena.wallet.frame': `${OTHER}/wallet.html` }), ['arena.login.back']);
@@ -77,6 +78,34 @@ test('#6938 another player signs in on the same tab: the pocket before is neithe
   assert.match(session.getItem('arena.player.seed'), /^[0-9a-f]{64}$/); assert.notEqual(session.getItem('arena.player.seed'), old); assert.equal(session.getItem('arena.player.seed.from'), 'pocket');
   assert.deepEqual(JSON.parse(local.getItem('arena.seeds')), [{ hex: old, from: 'pocket', player: A }]);
   const his = open(A, tab()); await assert.rejects(his.sweep({ haveMsat: 1n }), /curve is not loaded/, 'its own player: on as before'); his.stop(); assert.equal(reloads, 1);
+});
+
+// kanban #8261: a tab of the pocket `old` whose kept row is `row`, `player` signed in on it; fund, sweep and key each asked once. `asked` names what reached the wallet
+async function askedOnTab(row, player) {
+  const old = '11'.repeat(32), asked = []; let reloads = 0;
+  const local = storageOf({ 'arena.wallet.frame': `${OURS}/wallet.html`, 'arena.wallet.login': `${OURS}/login.html`, 'arena.seeds': JSON.stringify([{ hex: old, from: 'pocket', ...row }]) });
+  const session = storageOf({ 'arena.player.seed': old, 'arena.player.seed.from': 'pocket' });
+  const p = startPocketLobby({ win: { location: { reload: () => { reloads += 1; } } }, doc: {}, session, local, curveOf: () => { asked.push('pocket used'); return null; },
+    mount: () => ({ client: { hello: async () => ({ ok: true, player }), balance: async () => ({ ok: false }), key: async () => { asked.push('key'); return { ok: true }; } }, state: { paired: true }, ready: Promise.resolve() }) });
+  const said = [];
+  for (const ask of [() => p.sweep({ haveMsat: 1n }), () => p.fund({}), () => p.key('00')]) said.push(await ask().catch((e) => ({ ok: true, why: e.message })));
+  p.stop();
+  return { old, asked, reloads, said, seed: session.getItem('arena.player.seed'), from: session.getItem('arena.player.seed.from'), rows: JSON.parse(local.getItem('arena.seeds')) };
+}
+
+test('#8261 a pocket marked out and naming nobody, the next player signs in on its tab: neither funded nor emptied nor named for him, the tab takes a new one, the row stays out and nameless', async () => {
+  const r = await askedOnTab({ out: 1 }, '0b'.repeat(32));
+  assert.deepEqual(r.said.map((x) => x.ok), [false, false, false]); for (const x of r.said) assert.match(x.why, /another player signed in/);
+  assert.deepEqual(r.asked, [], 'the wallet frame was asked for nothing'); assert.equal(r.reloads, 1);
+  assert.match(r.seed, /^[0-9a-f]{64}$/); assert.notEqual(r.seed, r.old); assert.equal(r.from, 'pocket');
+  assert.deepEqual(r.rows, [{ hex: r.old, from: 'pocket', out: 1 }]);
+});
+
+test('#8261 control: a pocket naming nobody and not marked out is named and served as before', async () => {
+  const B = '0b'.repeat(32), r = await askedOnTab({}, B);
+  assert.match(r.said[0].why, /curve is not loaded/); assert.match(r.said[1].why, /curve is not loaded/); assert.equal(r.said[2].ok, true); assert.ok(r.asked.includes('key'));
+  assert.equal(r.reloads, 0); assert.equal(r.seed, r.old);
+  assert.deepEqual(r.rows, [{ hex: r.old, from: 'pocket', player: B }]);
 });
 
 // the page's sum (ARENA_SUM_BALANCES) over one browser's kept list, with the page's own ownPocket lines before it: this tab's phrase `me` holds 100 sat,

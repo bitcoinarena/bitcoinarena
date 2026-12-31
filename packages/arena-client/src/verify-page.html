@@ -78,6 +78,11 @@ li.node .page{margin:4px 0}
 .note.warn{background:rgba(245,185,66,.12);border:1px solid var(--warn);color:var(--warn)}
 #auto-state:not(:empty){background:var(--card);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;padding:10px 12px;margin:10px 0}
 #app iframe{width:100%;height:80vh;border:1px solid var(--line);border-radius:12px}
+body.staged{overflow:hidden}body.staged>:not(#stage){display:none!important}
+#stage{position:fixed;inset:0;display:flex;flex-direction:column;background:var(--card)}
+#stage-strip{flex:none;display:flex;flex-wrap:wrap;gap:0 12px;padding:4px 12px;font-size:12px;line-height:1.4;border-bottom:1px solid var(--accent)}
+#stage-node{overflow-wrap:anywhere}
+#stage-frame{flex:1;min-height:0;width:100%;border:0}
 .top{display:flex;align-items:center;gap:10px;margin:4px 0 6px}
 .top .logo{width:24px;height:24px;border-radius:6px}.top h1{font-size:15px;white-space:nowrap}
 .top h1{margin:0}

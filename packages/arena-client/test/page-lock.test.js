@@ -1054,7 +1054,7 @@ test('the page withdraws nothing on a timer: its interval functions look, the pa
   // the withdraw panel's Withdraw button - the panel is React's (kanban #564, WithdrawPanel), whose go() alone calls the `send` rule the
   // page hands it - never on a timer (above).
   const fromWallet = [...page.matchAll(/ARENACLIENT\.withdrawPlayerWallet\(/g)].map((m) => m.index);
-  const settingsAt = page.indexOf("        send: async ({ amountMsat, invoice, onStep }) => window.ARENA_MONEY_OUT(async () => ARENACLIENT.withdrawPlayerWallet(");
+  const settingsAt = page.indexOf("        send: async ({ amountMsat, invoice, onStep }) => window.ARENA_MONEY_OUT(");
   const inside = (i, at, end) => at >= 0 && i > at && i < page.indexOf(end, at);
   // AND A ZAP OR A TIP: the zap box's pay(), reached only from its Zap press - send(), which the React card's Zap button alone calls
   // (onGo: () => send(), kanban #564) - one call, inside it

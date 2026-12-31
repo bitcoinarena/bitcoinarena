@@ -448,8 +448,9 @@ const FROM_PRESS = cut('      let press = named.press = ', '      let back = noP
 /** A paid press (`thisJoin`: a join that only goes on with a kept stake) on a pocket that names a player, the wallet frame not connected. */
 async function pressOnNamedPocket(thisJoin) {
   const w = bank(), r = roundAt(0), storage = browser(), out = { said: '', done: null, on: false, mine: 0 };
-  const Client = w.client(), session = new Map([['arena.player.seed', toHex(seed)]]);
+  const Client = w.client(), session = new Map([['arena.player.seed', toHex(seed)], ['arena.player.seed.from', 'pocket']]);
   storage.setItem('arena.seeds', JSON.stringify([{ hex: toHex(seed), from: 'pocket', player: '12'.repeat(32) }]));
+  storage.setItem('arena.wallet.frame', 'https://frame.example'); storage.setItem('arena.wallet.login', 'login');   // kanban #8261: a signed-in pocket tab
   const window = { ARENA_CURVE: pageCurve, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: Client }), ARENA_LINK_PRESSED: thisJoin ? '' : toHex(r.id), ARENA_STAKES_OURS() {},
     ARENA_POCKET: { ready: async () => ({ ok: false, why: 'the wallet is not connected yet' }), owns: () => false, framedKeys: async () => false, free: () => '' } };
   window.ARENA_STAKES = (id, round, ownKeys = {}) => stakesOf(storage, id, { tab16: toHex(seed).slice(0, 16), closeMs: Number(r.round.entryCloseMs), oneEntry: true, ownKeys });

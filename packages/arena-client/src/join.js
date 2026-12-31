@@ -1605,10 +1605,10 @@ export function restoreSeed({ text, session, kept, now = Date.now(), liveRun = f
   }
   if (session) { session.setItem(TAB_SEED_KEY, hex); session.setItem(SEED_FROM, 'imported'); }
   if (kept) {
-    let list = [];
-    try { list = JSON.parse(kept.getItem('arena.seeds') || '[]'); } catch { list = []; }
-    if (!Array.isArray(list)) list = [];
-    if (!list.some((x) => x && x.hex === hex)) { list.push({ hex, from: 'imported', at: Number(now) }); kept.setItem('arena.seeds', JSON.stringify(list)); }
+    let text = null, list = null; try { text = kept.getItem('arena.seeds'); list = JSON.parse(text || '[]'); } catch { /* unreadable: below */ }
+    // kanban #8262: a list that cannot be read is copied aside unchanged first; without that copy it is not written over
+    if (!Array.isArray(list)) { list = null; try { const aside = 'arena.seeds.broken.' + Number(now); if (text !== null) { kept.setItem(aside, text); if (kept.getItem(aside) === text) list = []; } } catch { /* no copy */ } }
+    if (list && !list.some((x) => x && x.hex === hex)) { list.push({ hex, from: 'imported', at: Number(now) }); kept.setItem('arena.seeds', JSON.stringify(list)); }
   }
   return { ok: true, hex, from: got.from, previous };
 }

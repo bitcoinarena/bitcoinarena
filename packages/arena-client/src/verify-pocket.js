@@ -49,6 +49,13 @@ export async function pocketNodeElsewhere({ nodes, check, fits }) {
  * Under `new-chrome` another browser never gets a pocket for a wallet that runs on one, and never hands its seed over: it is told to open it in Chrome.
  */
 export const POCKET_SWITCH = Object.freeze({ testnet4: 'new-chrome' });
+/**
+ * THE SAFARI WORD (kanban #5414, #8110): may a browser for which canStage is true (below) show the lobby in a frame of the login page, and then count like Chrome for the switch above? `'off'`:
+ * never on, such a browser stays what it is without it. `'on'`. `'paused'`, the way back: who has a pocket there keeps it, in the frame, and a wallet made now takes the way of before. Once it was
+ * `'on'` in a public page it is set to `'paused'`, never back to `'off'`. This line alone decides it, for a build - no address, no storage and no other word does; Chrome and every browser that can
+ * run neither way never read it. Only stageWay and stageNew (below) read it, and any other value counts as `'off'`.
+ */
+export const POCKET_STAGE = 'off';
 export const POCKET_WORDS = Object.freeze(['asked', 'new-chrome', 'on', 'paused', 'all-paused']);
 /** The words under which a wallet that runs on a pocket has only free games. */
 // NOT TO BE USED YET (kanban #5414): under 'paused' a wallet this browser has no note of is asked for at one relay, and that relay's "nothing there" hands its seed to the node's page, in Chrome too
@@ -57,32 +64,38 @@ export const POCKET_PAUSED = Object.freeze(['paused', 'all-paused']);
 export const POCKET_RUNS_KEY = 'arena.login.pocket.';
 /** Chrome and the browsers built on it, by what they say of themselves; not on an iPhone or iPad, where every browser is Safari's engine. */
 export const isChromium = (nav = globalThis.navigator) => !!(nav && nav.userAgentData && Array.isArray(nav.userAgentData.brands) && nav.userAgentData.brands.some((b) => b && b.brand === 'Chromium'));
+/** Can this browser show the lobby in a frame of the login page (verify-stage.js), and is it not Chrome? By what it has: https, ancestorOrigins (the node's page sees who frames it), a service worker, Web Locks (without them no pocket seed is made, stage-pocket-seed.js). */
+export const canStage = (win) => !!(win && win.location && win.location.protocol === 'https:' && win.location.ancestorOrigins && win.navigator && win.navigator.serviceWorker && win.navigator.locks && typeof win.navigator.locks.request === 'function' && !isChromium(win.navigator));
+/** Does this browser show the lobby in that frame? Under the Safari word `'on'` and `'paused'`. */
+export const stageWay = (win, word = POCKET_STAGE) => (word === 'on' || word === 'paused') && canStage(win);
+/** Does a wallet made now in this browser count like one made in Chrome? Only under `'on'`. */
+export const stageNew = (win, word = POCKET_STAGE) => word === 'on' && canStage(win);
 /**
  * Does THIS wallet run on a pocket? `made` it was made on this page just now, `runs` it was on one here before, `asked` ?pocket=1 on this visit, `relay` what the relay says of it (wallet-point.js
- * pocketWord). `on` and `all-paused`: every wallet does. `new-chrome` and `paused`, its way back: those that run on one and the ones made in Chrome from now on. The others still hand their
+ * pocketWord). `stage` a wallet made now in this browser counts like one made in Chrome, as it can run one in a frame (stageNew). `on` and `all-paused`: every wallet does. `new-chrome` and `paused`, its way back: those that run on one and the ones made in Chrome from now on. The others still hand their
  * seed over until the word is `on`: only a wallet the relay SAYS has never been on a pocket ('none'), or one made just now in another browser. `relay` null: it did not answer, and that moves
  * no wallet to a pocket: it goes on as before the switch, which hands its seed to the node (walletSays below names the price). Not asked at all: a pocket. `all-paused` is for after `on` only: before it, it would move every wallet.
  */
-export function pocketForWallet({ word = POCKET_SWITCH.testnet4, asked = false, made = false, runs = false, chromium = false, relay = undefined }) {
+export function pocketForWallet({ word = POCKET_SWITCH.testnet4, asked = false, made = false, runs = false, chromium = false, stage = false, relay = undefined }) {
   if (word === 'on' || word === 'all-paused') return true;
   if (word !== 'new-chrome' && word !== 'paused') return !!asked;
-  return runs || (made ? chromium : relay === 'runs' || relay === undefined);
+  return runs || (made ? chromium || stage : relay === 'runs' || relay === undefined);
 }
 /** What this browser notes of a wallet under POCKET_RUNS_KEY: '1' it runs on a pocket; 'new' it was made for one, and the relay does not know yet; 'old' the relay said once that it runs on none. */
 export const runsOf = (note) => note === '1' || note === 'new';
 /**
- * MAY THIS WALLET GO TO A NODE NOW, AND HOW (kanban #5414)? `note` this browser's (above), `says(ms)` and `tell(ms)` the relay (wallet-point.js pocketWord). A wallet not known here is asked for
+ * MAY THIS WALLET GO TO A NODE NOW, AND HOW (kanban #5414)? `stage` this browser can run a pocket in a frame (stageWay), `stageNew` a wallet made now in it goes on one (stageNew). `note` this browser's (above), `says(ms)` and `tell(ms)` the relay (wallet-point.js pocketWord). A wallet not known here is asked for
  * at the relay, with the short wait: silent, it goes on as before the switch and nothing new is noted. A wallet made for a pocket goes only when the relay keeps that word: else his next browser
  * would hand its seed over. Under `new-chrome` and `paused` ?pocket=1 counts for nothing: a test link moves no wallet for good. -> { on, note: what to note, or null } or { stop: the player's words }: then no seed goes, no pocket is made and nothing is noted but `new`
  */
-export async function walletSays({ word = POCKET_SWITCH.testnet4, asked = false, made = false, note = null, chromium = false, says, tell }) {
-  const who = { word, asked, made, runs: runsOf(note), chromium }, staged = word === 'new-chrome' || word === 'paused';
+export async function walletSays({ word = POCKET_SWITCH.testnet4, asked = false, made = false, note = null, chromium = false, stage = false, stageNew = stage, says, tell }) {
+  const who = { word, asked, made, runs: runsOf(note), chromium, stage: stageNew }, staged = word === 'new-chrome' || word === 'paused';
   
   // A WALLET NOT MADE NOW AND WITHOUT A NOTE OF A POCKET IS ASKED FOR AT THE RELAY, IN EVERY BROWSER (kanban #5414): only 'runs' moves it.
   // THE PRICE: a wallet that runs on a pocket, opened in a browser without its note (a second browser, the same one after its data was cleared, a framed lobby), hands its seed over as before
   // the switch when the one relay says "nothing there" wrongly OR does not answer within 3 s. One relay is no gate for a sign-in: no answer moves nothing and notes nothing new.
   let relay; if (staged && !who.made && !who.runs) { relay = await says(3000).catch(() => null); if (relay === null && note === 'old') relay = 'none'; }
-  if (word === 'new-chrome' && !chromium && relay === 'runs') return { stop: 'This wallet lives in the browser where you made it (Chrome, Edge or Brave on a computer or Android). Open it there to play for sats.' };
+  if (word === 'new-chrome' && !chromium && !stage && relay === 'runs') return { stop: 'This wallet lives in the browser where you made it (Chrome, Edge or Brave on a computer or Android). Open it there to play for sats.' };
   const on = pocketForWallet({ ...who, relay });
   if (!on) return { on, note: relay === 'none' ? 'old' : null };
   const isNew = staged && (made || note === 'new');
@@ -205,10 +218,11 @@ export function handoverSecrets({ pocketOn, seedHex, nwc }) {
  * Install the login page's side. `win` the window; `pairing()` -> { seedHex, nwc, nodes, federation } or null; `on` the flag. Returns:
  *   prepare()   (after sign-in) the wallet key made or read, the wallet sealed under it for the hand-over: { ok, why };
  *   handover()  what the hand-over carries for the frame: { wallet: <wallet.html at this origin>, login: <this page>, walletSealed };
+ *   way         how the lobby opens (verify-stage.js): 'move', or 'stage' where stageWay says so (kanban #5414, #8110); never read from an address or a storage;
  *   pairOnly    this page is the pairing popup (?pair=1 with an opener);
  *   pairOpener() hands the seed to the opener (the frame that opened it) and its frames, our origin as target, then closes.
  */
-export function installPocket({ win = globalThis.window, pairing, on }) {
+export function installPocket({ win = globalThis.window, pairing, on, way = 'move' }) {
   const self = walletOriginOf(win.location.href);
   const q = new URLSearchParams(win.location.search);
   const pairOnly = !!(on && q.get('pair') === '1' && win.opener);
@@ -216,18 +230,19 @@ export function installPocket({ win = globalThis.window, pairing, on }) {
   // the frames of this origin inside a verified node's page ask over top.opener
   win.addEventListener('message', (ev) => {
     // the wallet key too (kanban #5414): the frame opens the next hand-over's sealed wallet with it, whose ever account that is
-    const a = pairingAnswer(ev, { selfOrigin: self, pairing: () => { const p = pairing(); return p && { ...p, walletKey: walletKeyOf(win.document.cookie) }; } });
+    // and on the stage what the sealing knows, as pairOpener names it: this answer may reach the frame before the sealed wallet does, and it must know the federation, and that the wallet was made just now (kanban #8110)
+    const a = pairingAnswer(ev, { selfOrigin: self, pairing: () => { const p = pairing(); return p && { ...p, ...(way === 'stage' ? { ...extra, made: fresh && fresh.seed === p.seedHex ? fresh.made : null } : {}), walletKey: walletKeyOf(win.document.cookie) }; } });
     if (a && ev.source) { try { ev.source.postMessage(a, self); } catch { /* that frame is gone */ } }
   });
   let sealed = null;
-  let extra = {};
+  let extra = {}, fresh = null;   // fresh: the latest sealing's word that its wallet was made just now, and that wallet's seed (kanban #8110)
   // A SEALING THAT FAILED IS SAID SO (kanban #5095): { ok, why } - it was a bare false the sign-in ignored, and the node page then had no wallet
   const prepare = async (more = {}) => {
     const p0 = pairing(); if (!p0 || !p0.seedHex) return { ok: false, why: 'no signed-in wallet to seal' };
     const { made = null, ...keep } = more;   // the mark of a new wallet is for this one sealing (kanban #6019)
     extra = { ...extra, ...keep }; const p = { ...p0, ...extra };
     try { sealed = await sealWallet(walletKeyCookie(win.document, { secure: win.location.protocol === 'https:' || win.location.hostname === 'localhost' || win.location.hostname.endsWith('.localhost') }),
-      { seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [], federation: p.federation || null, before: p.before || null, elsewhere: !!p.elsewhere, made }); } catch (e) { sealed = null; return { ok: false, why: `the wallet could not be sealed for the node: ${(e && e.message) || e}` }; }
+      { seed: p.seedHex, nwc: p.nwc || null, nodes: p.nodes || [], federation: p.federation || null, before: p.before || null, elsewhere: !!p.elsewhere, made }); fresh = sealed ? { seed: p.seedHex, made } : null; } catch (e) { sealed = null; fresh = null; return { ok: false, why: `the wallet could not be sealed for the node: ${(e && e.message) || e}` }; }
     return sealed ? { ok: true, why: null } : { ok: false, why: 'the wallet could not be sealed for the node' };
   };
   const handover = () => ({ wallet: new URL('wallet.html', win.location.href).href, login: loginAddress(win.location), ...(sealed ? { walletSealed: sealed } : {}) });
@@ -243,5 +258,5 @@ export function installPocket({ win = globalThis.window, pairing, on }) {
     setTimeout(() => { try { win.close(); } catch { /* not ours to close */ } }, 50);
     return sent > 0;
   };
-  return { on: true, pairOnly, prepare, handover, pairOpener };
+  return { on: true, way, pairOnly, prepare, handover, pairOpener };
 }

@@ -12,6 +12,13 @@ import { pocketFlag, withoutPocket, handoverWallet, installPocket, loginAddress,
 import { mountWalletFrame, balanceLabel, sealWallet, openSealedWallet, walletKeyOf, WALLET_FRAME_PROTO, WALLET_FRAME_KEY, WALLET_LOGIN_KEY, WALLET_SEALED_KEY } from '../src/wallet-frame.js';
 
 const kv = () => { const m = new Map(); return { get: (k) => m.get(k) ?? null, set: (k, v) => { m.set(k, v); return true; }, m }; };
+import * as VP from '../src/verify-pocket.js';
+import { stageWindow } from './stage-window.js';
+import { createStage } from '../src/verify-stage.js';
+import * as SP from '../src/stage-pocket-seed.js';
+import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
+import { pageCurve } from '../src/page-curve.js';
+const { stagePocketSeed, stagePocketPrint, STAGE_POCKET_KEY } = SP;   // kanban #8110: the real one, run inside goNodeSite
 function fakeWin(href, { opener = null } = {}) {
   const listeners = { message: [] }, clicks = [];
   const opened = [];
@@ -87,6 +94,42 @@ test('#4895 the login page answers a pairing ask of its own origin only, to the 
   assert.equal(got.length, 0, 'a node page asking gets nothing');
   w.fire({ origin: 'https://arena-verify.github.io', source, data: { proto: WALLET_FRAME_PROTO, ask: 'pair', nonce: 'n' } });
   assert.equal(got.length, 1); assert.equal(got[0].o, 'https://arena-verify.github.io', 'posted with our own origin as target'); assert.equal(got[0].m.seed, seed);
+});
+
+test('#5414 the answer to a frame\'s ask names what the sealing knows: federation and before', async () => {
+  const w = fakeWin('https://arena-verify.github.io/login.html'), got = [];
+  const p = installPocket({ win: w.win, on: true, way: 'stage', pairing: () => ({ seedHex: 'ab'.repeat(32), nwc: null, nodes: [{ node: 'cd'.repeat(32), endpoint: 'https://seat1' }] }) });
+  const ask = () => w.fire({ origin: 'https://arena-verify.github.io', source: { postMessage: (m) => got.push(m) }, data: { proto: WALLET_FRAME_PROTO, ask: 'pair', nonce: 'n' } });
+  ask();
+  assert.equal(got[0].federation, null); assert.equal('before' in got[0], false);
+  assert.equal((await p.prepare({ federation: 'fed-now', before: 'fed-before', elsewhere: true })).ok, true);
+  ask();
+  assert.equal(got[1].federation, 'fed-now'); assert.equal(got[1].before, 'fed-before'); assert.equal(got[1].elsewhere, true);
+  assert.match(got[1].walletKey, /^[0-9a-f]{64}$/);
+  // without the frame way the answer is the one of before: the federation travels in the sealed wallet alone
+  const v = fakeWin('https://arena-verify.github.io/login.html'), said = [], q = installPocket({ win: v.win, on: true, pairing: () => ({ seedHex: 'ab'.repeat(32), nwc: null, nodes: [] }) });
+  await q.prepare({ federation: 'fed-now', before: 'fed-before', elsewhere: true });
+  v.fire({ origin: 'https://arena-verify.github.io', source: { postMessage: (m) => said.push(m) }, data: { proto: WALLET_FRAME_PROTO, ask: 'pair', nonce: 'n' } });
+  assert.deepEqual([said[0].federation, 'before' in said[0], 'elsewhere' in said[0]], [null, false, false]);
+});
+
+test('#8110 the answer to a frame\'s ask names a wallet made just now: on the stage way only, for that sealing and that wallet only', async () => {
+  const asked = { proto: WALLET_FRAME_PROTO, ask: 'pair', nonce: 'n' }, first = 'ab'.repeat(32);
+  for (const way of ['stage', 'move']) {
+    let seed = first;
+    const posted = [], got = [], w = fakeWin('https://arena-verify.github.io/login.html', { opener: { frames: [], postMessage: (m) => posted.push(m) } });
+    const p = installPocket({ win: w.win, on: true, way, pairing: () => ({ seedHex: seed, nwc: null, nodes: [] }) });
+    const ask = () => { w.fire({ origin: 'https://arena-verify.github.io', source: { postMessage: (m) => got.push(m) }, data: asked }); return got.at(-1); };
+    assert.equal('made' in ask(), false);
+    assert.equal((await p.prepare({ federation: 'fed-now', made: 123 })).ok, true);
+    assert.equal(ask().made, way === 'stage' ? 123 : undefined);
+    assert.equal(p.pairOpener(), true); assert.equal('made' in posted[0], false, 'the popup\'s message names none');
+    seed = 'cd'.repeat(32);
+    assert.equal('made' in ask(), false, 'another wallet signed in and not sealed yet: not its mark');
+    seed = first;
+    assert.equal((await p.prepare({ federation: 'fed-now' })).ok, true);
+    assert.equal('made' in ask(), false, 'the next sealing names none');
+  }
 });
 
 test('#4895 the pairing popup posts to its opener (the frame) and its frames with our origin as target, then closes', async () => {
@@ -171,26 +214,33 @@ test('#5086 with the wallet frame on the hand-over carries no seed and no NWC; o
 const PAGE = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
 const cut = (from, to) => { const at = PAGE.indexOf(from), end = PAGE.indexOf(to, at); assert.ok(at > 0 && end > at, `${from} is in verify-page.js`); return PAGE.slice(at, end); };
 const SEED = 'ab'.repeat(32), SECRET = 'cd'.repeat(32), NWC = `nostr+walletconnect://${'12'.repeat(32)}?relay=wss%3A%2F%2Frelay.example&secret=${SECRET}`;
-async function leaves({ flag, node, word = 'on', others = {}, made = 0, relay = 'none', chromium = true, runs = null, tells = true, stops = false, fed = 'fed1invite', held = null, kept = {}, second = null, tune = null, code = 'goNodeSite()' }) {
+async function leaves({ tab = null, flag, node, word = 'on', others = {}, made = 0, relay = 'none', chromium = true, runs = null, tells = true, stops = false, fed = 'fed1invite', held = null, kept = {}, second = null, tune = null, code = 'goNodeSite()', way, place = null, safari = way === 'stage' ? 'on' : 'off' }) {
   const base = 'https://seat1.example', sha = (b) => createHash('sha256').update(b).digest('hex'), bytes = new TextEncoder().encode('signed'), moved = [], bad = [], told = [], noted = [];
   const w = fakeWin('https://arena-verify.github.io/login.html?net=testnet');
-  const pocket = installPocket({ win: w.win, on: flag, pairing: () => ({ seedHex: SEED, nwc: NWC, nodes: [{ node: '11'.repeat(32), endpoint: base }] }) });
+  const page = stageWindow('https://arena-verify.github.io/login.html?net=testnet'); if (place) page.win.sessionStorage.setItem('arena.login.place', JSON.stringify(place)); if (tab) for (const [k, v] of tab) page.kept.set(k, v);
+  const pocket = installPocket({ win: w.win, on: flag, ...(way ? { way } : {}), pairing: () => ({ seedHex: SEED, nwc: NWC, nodes: [{ node: '11'.repeat(32), endpoint: base }] }) });
   const file = { sha256: sha(bytes), size: bytes.length }, checkedAt = (at) => ({ ok: true, base: at, bundle: 'b1', files: new Map([['verify-sw.js', file], ['verify-sw.html', file]]), listText: 'list', release: { version: 'v' } });
-  const ctx = vm.createContext({ checked: { base, bundle: 'b1', files: new Map([['verify-sw.js', file], ['verify-sw.html', file]]), listText: 'list', release: { version: 'v' } }, picked: { endpoint: base, node: '11'.repeat(32) },
+  const asBrowser = { location: { protocol: 'https:', ancestorOrigins: { length: 0 } }, navigator: { serviceWorker: {}, locks: { request() {} }, ...(chromium ? { userAgentData: { brands: [{ brand: 'Chromium' }] } } : {}) } };
+  const ctx = vm.createContext({ window: asBrowser, stageNew: (win) => VP.stageNew(win, safari), stage: createStage({ win: page.win }), checked: { base, bundle: 'b1', files: new Map([['verify-sw.js', file], ['verify-sw.html', file]]), listText: 'list', release: { version: 'v' } }, picked: { endpoint: base, node: '11'.repeat(32) },
     signedFile: async () => ({ bytes, got: file.sha256, signed: { ok: true, tuple: {} } }), sha256: async (b) => sha(b), EVIDENCE_SLACK: 0, SIGNED_FILES_REQUIRED: true, SERVED_FILE_NOTICE: '', reportServed() {},
     pocketNodeElsewhere, POCKET_SWITCH: { testnet4: word }, censusKeys: new Set(['11'.repeat(32), ...Object.keys(others)]), checkPick: async (x) => (others[x.node] === 'bad' ? { ok: false, why: 'x' } : checkedAt(x.endpoint)), checkOwnDirectory: async () => ({ ok: true }), ownFiles: () => [], localOk: false, listNetwork: 'testnet4',
     pocket, pocketForNode: async ({ base: at }) => ((at === base ? node : others[Object.keys(others).find((k) => at === `https://${k.slice(0, 2)}.example`)] === 'fits') ? { on: true, round: 'ee'.repeat(32), protocol: 42 } : { on: false, why: 'older rounds only' }), handoverWallet, federationForHandover: async () => { if (second) await second.wait; return fed; }, fedHeld: held, LAST_FEDERATION_KEY, fedsRead: [], store: { get: (k) => (k.startsWith(POCKET_RUNS_KEY) ? runs : kept[k] || null), set(k, v) { if (k.startsWith(POCKET_RUNS_KEY)) noted.push(v); else kept[k] = v; } }, POCKET_PAUSED, pocketSaid: { says: async (s, ms) => { told.push(`asked ${Buffer.from(s).toString('hex') === SEED}${ms ? ` ${ms}` : ''}`); const h = Buffer.from(s).toString('hex'); if (second && h === second.seed) return second.relay; if (second && !second.done) { second.done = true; setTimeout(() => { ctx.seed = Uint8Array.from(Buffer.from(second.seed, 'hex')); if (second.go) vm.runInContext('goNodeSite()', ctx); setTimeout(second.free, 40); }, 5); } return relay; }, tell: async () => { told.push('told'); return tells; } }, keptFederation, POCKET_RUNS_KEY, walletSays: (o) => walletSays({ ...o, word }), isChromium: () => chromium, pocketAsked: false, newWalletMs: made, seedMade: made ? Uint8Array.from(Buffer.from(SEED, 'hex')) : null, isB: 0, inviteFederationId: () => new Uint8Array(32), takesDeposits: () => true, takeNewWallet: () => ({ made: 5 }),
     get: async () => null, getJson: async () => null, fetch: async () => ({ ok: false }), seed: Uint8Array.from(Buffer.from(SEED, 'hex')), nwc: NWC, justCreated: true, verifiedAt: new Map([['11'.repeat(32), base], ...Object.keys(others).map((k) => [k, `https://${k.slice(0, 2)}.example`])]),
     hex: (u) => Buffer.from(u).toString('hex'), W: { walletMarkOf: () => '00'.repeat(32) }, crumb() {}, progress() {}, say() {}, $: () => ({}), stateOk() {}, stateBad: (t) => bad.push(t), T() {}, hostName: String, nodeName: String, URL, TextEncoder,
     document: { createElement: () => ({ click() { moved.push(this.href); }, remove() {} }), body: { appendChild() {} } }, location: { origin: 'https://arena-verify.github.io', pathname: '/login.html', search: '?net=testnet', assign: (u) => moved.push(u) } });
+  // kanban #8110: the staged pocket's seed is made and kept by the real stage-pocket-seed.js, in this run's store, under locks of this page alone
+  const heldLocks = new Set(), locks = { request: async (name, o, fn) => { if (o.ifAvailable && heldLocks.has(name)) return fn(null); heldLocks.add(name); return fn({ name }); } };
+  Object.assign(ctx, { stagePocketSeed: (o) => stagePocketSeed({ ...o, heldMore: () => new Promise(() => {}) }), stagePocketPrint, stagePocketHas: SP.stagePocketHas, stagePocketKeep: SP.stagePocketKeep, identitySecretFor, pageCurve, stagedPockets: new Map(), navLocks: () => locks, crypto: globalThis.crypto, sessionStorage: page.win.sessionStorage });
   if (tune) tune(ctx);
   await vm.runInContext(`${cut('const madeNow = ', '\n')}\n${cut('const toNode = ', '\n')}\n${cut('const goNodeSite = async ({ skipped = false } = {}) => {', '\n  const signed = ')}\n${code}`, ctx);
   if (code !== 'goNodeSite()') for (let i = 0; i < 100 && !moved.length && !bad.length; i++) await new Promise((ok) => setTimeout(ok, 10));   // signed() does not wait for the hand-over
   if (second) { await new Promise((ok) => setTimeout(ok, 150)); return { bad, noted, told, key: walletKeyOf(w.win.document.cookie), moved: moved.map((m) => JSON.parse(decodeURIComponent(m.split('#arena-handover=')[1]))) }; }
   if (stops) { assert.equal(moved.length, 0, 'nothing goes to a node'); return { bad, noted, told, moved }; }
-  assert.deepEqual(bad, []); assert.equal(moved.length, 1, 'moved once');
+  assert.deepEqual(bad, []);
+  const inFrame = page.frame(); if (inFrame) { assert.equal(moved.length, 0, 'the login page stays'); moved.push(inFrame.src); }
+  assert.equal(moved.length, 1, 'moved once');
   const url = decodeURIComponent(moved[0]), handover = JSON.parse(decodeURIComponent(moved[0].split('#arena-handover=')[1]));
-  return { url, handover, told, noted, key: walletKeyOf(w.win.document.cookie) };
+  return { url, handover, told, noted, kept, key: walletKeyOf(w.win.document.cookie), framed: !!inFrame, raw: moved[0], page, ctx };
 }
 // a secret in any of the forms it could be written in: hex in either case, base64 (its middle, whatever stands before it), and as numbers
 const forms = (hexed) => { const b = Buffer.from(hexed, 'hex'); return [hexed, hexed.toUpperCase(), b.toString('base64').slice(0, 40), b.toString('base64url').slice(0, 40), [...b].join(',')]; };
@@ -201,6 +251,26 @@ test('#5086 the login page really run with the pocket on: neither the seed nor t
   assert.equal(handover.pocket, 1); assert.ok(!('seed' in handover) && !('nwc' in handover), Object.keys(handover).join(' '));
   const inside = await openSealedWallet(key, handover.walletSealed);
   assert.deepEqual([inside.seed, inside.nwc, inside.federation], [SEED, NWC, 'fed1invite'], 'sealed under the key that stays in the login page\'s cookie');
+});
+
+test('#5414 the way \'stage\': the same page in a frame, the login page stays, no secret in it, and the place this node named; a wallet without a pocket moves as before', async () => {
+  const place = { origin: 'https://seat1.example', search: '?game=next-block' };
+  const { framed, url, handover, key, raw } = await leaves({ flag: true, node: true, way: 'stage', place });
+  assert.equal(framed, true); assert.match(raw, /^https:\/\/seat1\.example\/site\/verify-sw\.html\?h=[0-9a-f]{64}#arena-handover=/);
+  for (const f of [...forms(SEED), ...forms(SECRET), 'nostr+walletconnect', key]) assert.ok(!url.includes(f), `the frame's address holds ${f.slice(0, 24)}`);
+  assert.equal(handover.pocket, 1); assert.ok(!('seed' in handover) && !('nwc' in handover)); assert.equal(handover.search, '?game=next-block');
+  assert.ok(!('search' in (await leaves({ flag: true, node: true, way: 'stage', place: { ...place, origin: 'https://seat2.example' } })).handover), 'another node\'s place');
+  const old = await leaves({ flag: true, node: true, way: 'stage', word: 'new-chrome', chromium: false, relay: 'none' }); assert.equal(old.framed, false); assert.equal(old.handover.seed, SEED);
+});
+
+test('#5414 without that way nothing is different: it moves, and the hand-over is the one of before, byte for byte', async () => {
+  for (const way of [undefined, 'move', 'Stage']) {
+    const { framed, raw, handover } = await leaves({ flag: true, node: true, way, place: { origin: 'https://seat1.example', search: '?a=1' } }), { walletSealed, selfHash, ...rest } = handover;
+    assert.equal(framed, false); assert.match(walletSealed, /^v1\./); assert.match(selfHash, /^[0-9a-f]{64}$/);
+    assert.equal(JSON.stringify(rest), JSON.stringify({ alt: {}, federation: 'fed1invite', pocket: 1, welcome: true, list: 'list', release: 'v', bundle: 'b1', node: '11'.repeat(32), nodes: [{ node: '11'.repeat(32), endpoint: 'https://seat1.example' }],
+      back: 'https://arena-verify.github.io/login.html?net=testnet', wallet: 'https://arena-verify.github.io/wallet.html', login: 'https://arena-verify.github.io/login.html?net=testnet' }));
+    assert.equal(raw, `https://seat1.example/site/verify-sw.html?h=${createHash('sha256').update(encodeURIComponent(JSON.stringify(handover))).digest('hex')}#arena-handover=${encodeURIComponent(JSON.stringify(handover))}`);
+  }
 });
 
 test('#7094 no federation named just now: the wallet goes on with the one it was last handed over with, else with the one only an unproven record speaks against, a pocket or not', async () => {
@@ -244,6 +314,27 @@ test('#6586 the login page really run with the pocket on at a node whose rounds 
   const on = await leaves({ flag: true, node: false, others: { [a]: 'none', [b]: 'bad', [c]: 'fits' } }); assert.ok(on.url.startsWith('https://44.example/site/verify-sw.html'), on.url.slice(0, 60)); assert.deepEqual([on.handover.pocket, on.handover.free, on.handover.node, secrets(on.url)], [1, undefined, c, []]);
   for (const others of [{}, { [a]: 'none', [b]: 'bad' }, { [a]: 'none', [b]: 'none', [c]: 'none', [d]: 'fits' }]) { const r = await leaves({ flag: true, node: false, others }); assert.ok(r.url.startsWith('https://seat1.example/')); assert.deepEqual([r.handover.pocket, r.handover.free, !!r.handover.walletSealed, 'seed' in r.handover, secrets(r.url)], [1, 'norounds', true, false, []]); }
 });
+// kanban #8110: in the stage a reload stays at the node this tab showed last - the pocket and the running round lie at that node's address
+test('#8110 the login page really run on the stage: the kept node without a fitting round is not left; with nothing kept, another kept, or no stage, as before', async () => {
+  const [a, other] = ['44', '99'].map((x) => x.repeat(32)), here = '11'.repeat(32);
+  const run = async ({ kept, way = 'stage', unread = false }) => {
+    const looked = [];
+    const r = await leaves({ flag: true, node: false, way, others: { [a]: 'fits' }, tune: (c) => {
+      c.stage = { ...c.stage, nodeKept: () => (kept ? { node: kept, endpoint: 'https://seat1.example' } : null) };
+      const look = c.pocketNodeElsewhere; c.pocketNodeElsewhere = (x) => { looked.push(1); return look(x); };
+      if (unread) { const ask = c.pocketForNode; c.pocketForNode = async (x) => (x.base === 'https://seat1.example' ? { on: false, why: 'the node lists no round' } : ask(x)); }
+    } });
+    return { at: new URL(r.url.split('#')[0]).host, free: r.handover.free, node: r.handover.node, looked: looked.length, seed: 'seed' in r.handover };
+  };
+  const stayed = { at: 'seat1.example', free: 'norounds', node: here, looked: 0, seed: false };
+  assert.deepEqual(await run({ kept: here }), stayed);
+  assert.deepEqual(await run({ kept: here, unread: true }), stayed, 'its list did not read');
+  for (const [why, how] of [['nothing kept', { kept: null }], ['another node picked by hand', { kept: other }], ['no stage', { kept: here, way: 'move' }]]) {
+    const r = await run(how);
+    assert.deepEqual([r.at, r.node, r.looked], ['44.example', a, 1], why);
+  }
+});
+
 test('#5414 the switch: one word for the test network alone; paused is the way back, with the wallet at the login page and no seed to a node', async () => {
   assert.deepEqual(Object.keys(POCKET_SWITCH), ['testnet4'], 'mainnet has none'); assert.equal(POCKET_SWITCH.testnet4, 'new-chrome', 'new wallets in Chrome, and those that run on a pocket already');
   const flag = (word, search = '', testnet = true) => pocketFlag({ search, store: kv(), testnet, word }); for (const w of POCKET_WORDS) assert.equal(flag(w, '?pocket=1', false), false, `never on mainnet: ${w}`);
@@ -466,4 +557,179 @@ test('#5414 a second wallet signs in while the hand-over is hashed: nothing of t
   let hashed = 0;
   const r = await leaves({ flag: true, node: true, stops: true, tune: (c) => { const h = c.sha256; c.sha256 = async (b) => { if (new TextDecoder().decode(b).startsWith('%7B')) { hashed++; c.seed = BB; } return h(b); }; } });
   assert.deepEqual([hashed, r.moved], [1, []]);
+});
+
+// kanban #5414: THE SAFARI WORD (POCKET_STAGE, 'off'). With it a browser that can show the lobby in a frame of the login page counts like Chrome, under the same switch word; without it that browser is as every other one
+const winOf = ({ brands = null, origins = true, proto = 'https:', sw = true, locks = { request() {} } } = {}) => ({ location: { protocol: proto, ...(origins ? { ancestorOrigins: { length: 0 } } : {}) }, navigator: { ...(brands ? { userAgentData: { brands: brands.map((brand) => ({ brand })) } } : {}), ...(sw ? { serviceWorker: {} } : {}), ...(locks ? { locks } : {}) } });
+test('#5414 canStage: https, ancestorOrigins, a service worker, Web Locks and not Chromium - asked of the browser, never of its name', () => {
+  assert.equal(VP.canStage(winOf()), true, 'as Safari');
+  assert.deepEqual([winOf({ brands: ['Chromium'] }), winOf({ origins: false }), winOf({ proto: 'http:' }), winOf({ sw: false }), {}, undefined, winOf({ locks: null }), winOf({ locks: {} })].map((w) => VP.canStage(w)), [false, false, false, false, false, false, false, false]);
+});
+test('#5414 the Safari word is off, and no switch word brings it: `stage` alone makes a browser count like Chrome for a new wallet', () => {
+  assert.equal(VP.POCKET_STAGE, 'off'); assert.ok(!POCKET_WORDS.includes('new')); assert.equal(pocketFlag({ search: '', store: kv(), testnet: true, word: 'new' }), false);
+  const p = (word, o) => pocketForWallet({ word, relay: 'none', ...o });
+  assert.deepEqual([p('new-chrome', { made: true, stage: true }), p('new-chrome', { made: true }), p('new-chrome', { made: true, chromium: true }), p('paused', { made: true, stage: true }), p('asked', { made: true, stage: true }), p('new-chrome', { stage: true }), p('new-chrome', { runs: true }), p('new-chrome', { relay: 'runs' })], [true, false, true, true, false, false, true, true]);
+});
+test('#5414 a browser that can run the frame: a new wallet goes on a pocket and no seed leaves, at the next sign-in without asking the relay; one not known here is asked for, as in Chrome', async () => {
+  const asked = [], go = (o) => walletSays({ word: 'new-chrome', stage: true, says: async (ms) => { asked.push(ms); return o.relay; }, tell: async () => true, ...o });
+  const first = await go({ made: true, relay: null }); assert.deepEqual(first, { on: true, note: '1' });
+  assert.deepEqual(await go({ note: first.note, relay: null }), { on: true, note: '1' }); assert.equal(asked.length, 0, 'nobody is asked');
+  for (const note of [null, 'old']) for (const relay of ['none', null, 'runs']) assert.deepEqual(await go({ note, relay }), await go({ note, relay, stage: false, chromium: true }), `as Chrome: ${note} ${relay}`);
+  assert.deepEqual(await go({ relay: 'runs' }), { on: true, note: '1' }); assert.deepEqual(await go({ relay: 'none' }), { on: false, note: 'old' }); assert.deepEqual(await go({ relay: null }), { on: false, note: null });
+  assert.ok(asked.every((ms) => ms === 3000));
+  assert.ok(!('seed' in handoverWallet({ on: first.on, seedHex: SEED })));
+  assert.deepEqual(await go({ made: true, tell: async () => false }), { stop: 'We could not set up your wallet just now. Try again in a moment.', note: 'new' });
+});
+test('#5414 neither way here: a wallet that runs on a pocket reads which browser to use, the relay is not written; with the frame way it opens', async () => {
+  let told = 0; const go = (o) => walletSays({ word: 'new-chrome', chromium: false, stage: false, says: async () => 'runs', tell: async () => { told += 1; return true; }, ...o });
+  for (const note of [null, 'old']) assert.match((await go({ note })).stop, /lives in the browser where you made it/, `note ${note}`);
+  assert.equal(told, 0, 'the relay is not written');
+  for (const note of ['1', 'new']) assert.deepEqual(await go({ note }), { on: true, note: '1' }, `it ran on a pocket here: ${note}`);
+  for (const note of [null, 'old']) assert.deepEqual(await go({ note, stage: true }), { on: true, note: '1' }, 'the frame way');
+  assert.deepEqual(await go({ chromium: true }), { on: true, note: '1' }, 'Chrome');
+  assert.deepEqual(await go({ word: 'paused' }), { on: true, note: '1' }, 'as today: paused');
+});
+test('#8110 the way \'stage\' hands the frame a pocket seed kept at the login page: made once, never the wallet\'s, and the same one again after a quit', async () => {
+  const kept = {}, first = await leaves({ flag: true, node: true, way: 'stage', kept });
+  assert.equal(first.framed, true);
+  assert.match(first.handover.pocketSeed, /^[0-9a-f]{64}$/); assert.notEqual(first.handover.pocketSeed, SEED);
+  assert.ok(!('pocketAgain' in first.handover), 'a new pocket is not recovered');
+  assert.ok(!('seed' in first.handover) && !('nwc' in first.handover));
+  const lists = Object.keys(kept).filter((k) => k.startsWith(STAGE_POCKET_KEY) && !k.endsWith('.tab'));
+  assert.equal(lists.length, 1, 'one list, for this player at this node'); assert.ok(kept[lists[0]].includes(first.handover.pocketSeed), 'kept before it is handed over');
+  // the address of the frame is the hash of the hand-over: the pocket's seed is in the fragment only, as every hand-over
+  assert.ok(!first.raw.split('#')[0].includes(first.handover.pocketSeed));
+  // a quit: a new page and a new tab, the same store. The kept pocket is taken again and said to be one to recover
+  const again = await leaves({ flag: true, node: true, way: 'stage', kept });
+  assert.equal(again.handover.pocketSeed, first.handover.pocketSeed); assert.equal(again.handover.pocketAgain, true);
+  // a browser that moves to the node (no stage) gets no pocket seed from the login page
+  const moves = await leaves({ flag: true, node: true, kept: {} }); assert.equal(moves.framed, false); assert.ok(!('pocketSeed' in moves.handover));
+  // no locks in this browser: nothing is framed and nothing leaves
+  const none = await leaves({ flag: true, node: true, way: 'stage', stops: true, tune: (c) => { c.navLocks = () => null; } });
+  assert.equal(none.bad.length, 1); assert.match(none.bad[0], /could not be opened here/);
+});
+// a wallet with `n` pockets kept at one node, and the browser quit: the list this very page writes, one tab after the other
+async function severalPockets(n) {
+  const kept = {}, seeds = [], locks = new Set(), one = { request: async (name, o, fn) => { if (o.ifAvailable && locks.has(name)) return fn(null); if (o.ifAvailable) locks.add(name); return fn({ name }); } };
+  for (let i = 0; i < n; i++) seeds.push((await leaves({ flag: true, node: true, way: 'stage', kept, tune: (c) => { c.navLocks = () => one; } })).handover.pocketSeed);
+  assert.equal(new Set(seeds).size, n);
+  return { kept, seeds };
+}
+const TAB_POCKET = 'arena.login.stage.pocket.tab';
+test('#8110 after a quit the frame is handed every other pocket kept at this node too, with the player key the wallet frame itself says; only in the stage, only when there are some', async () => {
+  const { kept, seeds } = await severalPockets(3), r = await leaves({ flag: true, node: true, way: 'stage', kept });
+  assert.equal(r.framed, true); assert.deepEqual([r.handover.pocketSeed, r.handover.pocketMore], [seeds[0], seeds.slice(1)]);
+  // the key wallet-page.js makes of the same seed (its line is read here, so that the two stay one)
+  const line = /secret = (identitySecretFor\(seed\));\s*const identity = \{ pubkey: (pageCurve\.pointX\(secret\))/.exec(readFileSync(new URL('../src/wallet-page.js', import.meta.url), 'utf8')); assert.ok(line);
+  assert.equal(r.handover.pocketPlayer, Buffer.from(pageCurve.pointX(identitySecretFor(Uint8Array.from(Buffer.from(SEED, 'hex'))))).toString('hex'));
+  assert.ok(!('seed' in r.handover) && !('nwc' in r.handover) && !r.raw.includes(SEED)); assert.ok(!seeds.some((s) => r.raw.split('#')[0].includes(s)), 'in the fragment only');
+  // no `pocketMore` is handed without others; the player's key goes with the pocket (kanban #8306)
+  for (const o of [{ way: 'stage', kept: {} }, { kept }]) { const x = await leaves({ flag: true, node: true, ...o }); assert.ok(!('pocketMore' in x.handover)); assert.equal(x.handover.pocketPlayer, o.way === 'stage' ? r.handover.pocketPlayer : undefined); }
+});
+test('#8110 the lobby\'s own rule: a pocket handed with that player key is this player\'s, one with another key is not', async () => {
+  const { kept } = await severalPockets(2), { handover } = await leaves({ flag: true, node: true, way: 'stage', kept });
+  const owns = /const owns = (\(hex\) => \{.*\});\n/.exec(readFileSync(new URL('../src/pocket-lobby.js', import.meta.url), 'utf8')), entry = /const entryOf = (.*);\n/.exec(readFileSync(new URL('../src/pocket-lobby.js', import.meta.url), 'utf8')); assert.ok(owns && entry);
+  const says = (owner, player) => new Function('owner', 'keptPhrases', 'session', 'SEED_KEY', 'POCKET_SEED_FROM', `const entryOf = ${entry[1]}; return ${owns[1]};`)(owner, () => [{ hex: handover.pocketSeed, from: 'pocket', player: owner }, { hex: handover.pocketMore[0], from: 'pocket', player }], { getItem: () => handover.pocketSeed }, 'k', 'pocket')(handover.pocketMore[0]);
+  const hello = Buffer.from(pageCurve.pointX(identitySecretFor(Uint8Array.from(Buffer.from(SEED, 'hex'))))).toString('hex');
+  assert.equal(says(hello, handover.pocketPlayer), true); assert.equal(says(hello, '00'.repeat(32)), false);
+});
+test('#8110 the stage shows no hand-over whose further pockets or player are not what they must be', () => {
+  const H = 'ab'.repeat(32), good = { pocket: 1, pocketSeed: H, pocketMore: [H], pocketPlayer: H };
+  const shows = (o) => { const w = stageWindow('https://arena-verify.github.io/login.html'); return createStage({ win: w.win }).show({ url: 'https://seat1.example/site/verify-sw.html', handover: { ...good, ...o }, node: null }); };
+  assert.equal(shows({}), true); assert.equal(shows({ pocketMore: Array(8).fill(H) }), true);
+  for (const o of [{ pocketMore: Array(9).fill(H) }, { pocketMore: [] }, { pocketMore: H }, { pocketMore: [H, 'x'] }, { pocketMore: [null] }, { pocketPlayer: 'x' }, { pocketPlayer: undefined }, { seed: H }, { nwc: 'x' }]) assert.equal(shows(o), false, JSON.stringify(Object.keys(o)));
+});
+test('#8110 a pocket taken back in the lobby is this tab\'s pocket after a reload of the login page; a print it does not keep here, or a word of another page, changes nothing', async () => {
+  const { kept, seeds } = await severalPockets(3), at = 'https://seat1.example', r = await leaves({ flag: true, node: true, way: 'stage', kept }), lobby = r.page.frame().contentWindow;
+  const own = await stagePocketPrint(seeds[0]), x = await stagePocketPrint(seeds[2]), noted = () => r.page.kept.get(TAB_POCKET), settle = () => new Promise((ok) => setTimeout(ok, 30));
+  const say = async (print, from = lobby, origin = at) => { r.page.say(from, origin, { t: 'arena-stage/1', ask: 'pocket', print }); await settle(); return lobby.told.at(-1)?.[0]; };
+  assert.equal(noted(), undefined, 'others are handed: not before the frame says so');
+  assert.equal((await say(own)).ok, true); assert.equal(noted(), own); lobby.told.length = 0;
+  await say(x, {}); await say(x, lobby, 'https://other.example'); assert.equal(noted(), own, 'another source'); assert.equal(lobby.told.length, 0);
+  for (const bad of ['', null, 5, x.toUpperCase() + '0', seeds[2]]) assert.deepEqual(await say(bad), { t: 'arena-stage-answer/1', ask: 'pocket', ok: false, why: 'pocket' });
+  await say('0'.repeat(16)); assert.equal(noted(), own, 'a print of no pocket kept here');
+  // the same pocket kept for another node or another player is in another list: its print is refused
+  const list = Object.keys(kept).find((k) => k.startsWith(STAGE_POCKET_KEY)), elsewhere = '6e'.repeat(32); kept[`${list.slice(0, -16)}${'0'.repeat(16)}`] = JSON.stringify([{ hex: elsewhere, at: 1 }]);
+  await say(await stagePocketPrint(elsewhere)); assert.equal(noted(), own, 'another node\'s');
+  // another wallet signed in meanwhile
+  const was = r.ctx.seed; r.ctx.seed = Uint8Array.from(Buffer.from('ef'.repeat(32), 'hex')); await say(x); assert.equal(noted(), own, 'another player signed in'); r.ctx.seed = was;
+  assert.equal((await say(x)).ok, true); assert.equal(noted(), x);
+  assert.ok(r.page.frame(), 'the lobby stays');
+  const again = await leaves({ flag: true, node: true, way: 'stage', kept, tab: new Map(r.page.kept) }); assert.equal(again.handover.pocketSeed, seeds[2]);
+});
+test('#8110 with others handed the tab\'s print is noted only when the frame says so; a reload before that is handed them again', async () => {
+  const { kept, seeds } = await severalPockets(3), at = 'https://seat1.example', stage = { flag: true, node: true, way: 'stage', kept }, own = await stagePocketPrint(seeds[0]);
+  const first = await leaves(stage); assert.deepEqual(first.handover.pocketMore, seeds.slice(1)); assert.equal(first.page.kept.get(TAB_POCKET), undefined);
+  const r = await leaves({ ...stage, tab: new Map(first.page.kept) }); assert.deepEqual([r.handover.pocketSeed, r.handover.pocketMore], [seeds[0], seeds.slice(1)]);
+  r.page.say(r.page.frame().contentWindow, at, { t: 'arena-stage/1', ask: 'pocket', print: own }); await new Promise((ok) => setTimeout(ok, 30));
+  assert.equal(r.page.kept.get(TAB_POCKET), own);
+  const after = await leaves({ ...stage, tab: new Map(r.page.kept) }); assert.equal(after.handover.pocketSeed, seeds[0]); assert.ok(!('pocketMore' in after.handover));
+  // none other: noted at once
+  const one = await severalPockets(1), x = await leaves({ ...stage, kept: one.kept }); assert.equal(x.page.kept.get(TAB_POCKET), await stagePocketPrint(one.seeds[0]));
+});
+test('#8110 the word for a pocket another tab holds notes nothing', async () => {
+  const { kept, seeds } = await severalPockets(3), at = 'https://seat1.example', x = await stagePocketPrint(seeds[1]);
+  const held = new Set([`arena.stage.pocket.${x}`]), other = { request: async (name, o, fn) => { if (o.ifAvailable && held.has(name)) return fn(null); held.add(name); return fn({ name }); } };
+  const r = await leaves({ flag: true, node: true, way: 'stage', kept, tune: (c) => { c.navLocks = () => other; } }), lobby = r.page.frame().contentWindow;
+  assert.deepEqual(r.handover.pocketMore, [seeds[2]]);
+  r.page.say(lobby, at, { t: 'arena-stage/1', ask: 'pocket', print: x }); await new Promise((ok) => setTimeout(ok, 30));
+  assert.equal(r.page.kept.get(TAB_POCKET), undefined);
+});
+test('#8110 a tab that comes with another tab\'s note and is handed others keeps no note: its reload is handed them again', async () => {
+  const { kept, seeds } = await severalPockets(3), own = await stagePocketPrint(seeds[0]), stage = { flag: true, node: true, way: 'stage', kept };
+  const held = new Set([`arena.stage.pocket.${own}`]), other = { request: async (name, o, fn) => { if (o.ifAvailable && held.has(name)) return fn(null); held.add(name); return fn({ name }); } };
+  const r = await leaves({ ...stage, tab: new Map([[TAB_POCKET, own]]), tune: (c) => { c.navLocks = () => other; } });
+  assert.deepEqual([r.handover.pocketSeed, r.handover.pocketMore], [seeds[1], [seeds[2]]]);
+  assert.equal(r.page.win.sessionStorage.getItem(TAB_POCKET), null, 'the other tab\'s print is taken away');
+  // the first tab is closed and this one reloads before the frame's word
+  const again = await leaves({ ...stage, tab: new Map(r.page.kept) });
+  assert.deepEqual([again.handover.pocketSeed, again.handover.pocketMore], [seeds[0], seeds.slice(1)]);
+});
+test('#5414 the login page hands walletSays the way it has: the frame browser stays and frames the node, a wallet of before and every other browser move as before', async () => {
+  const place = { origin: 'https://seat1.example', search: '?a=1' }, at = { flag: true, node: true, word: 'new-chrome', chromium: false };
+  for (const o of [{ made: Date.now() }, { runs: '1' }, { relay: 'runs' }]) {
+    const r = await leaves({ ...at, way: 'stage', place, ...o }); assert.deepEqual([r.framed, r.handover.pocket, 'seed' in r.handover, secrets(r.url), r.noted], [true, 1, false, [], ['1']], JSON.stringify(Object.keys(o)));
+  }
+  for (const o of [{ way: 'stage', place }, { made: Date.now() }]) { const r = await leaves({ ...at, ...o }); assert.deepEqual([r.framed, r.handover.seed, 'search' in r.handover], [false, SEED, false]); }
+});
+test('#5414 a second wallet signs in while the hand-over of the first is hashed: no frame is shown for the first one', async () => {
+  let hashed = 0, shown = 0;
+  await leaves({ flag: true, node: true, way: 'stage', stops: true, tune: (c) => { c.stage = { placeAt: () => '', show: () => { shown += 1; return true; } }; const h = c.sha256; c.sha256 = async (b) => { const r = await h(b); if (new TextDecoder().decode(b).startsWith('%7B')) { hashed += 1; c.seed = Uint8Array.from(Buffer.from('ef'.repeat(32), 'hex')); } return r; }; } });
+  assert.deepEqual([hashed, shown], [1, 0]);
+});
+test('#5414 the login page chooses the way `stage` only by the Safari word, and only where the browser can: no switch word and no address does', () => {
+  const way = (safari, word, w) => { let got; vm.runInNewContext(cut('const pocket = installPocket(', '\n  if (/[?&]pocket='), { installPocket: (o) => { got = o.way; }, window: w, pocketFlag: () => true, stageWay: (win) => VP.stageWay(win, safari), POCKET_SWITCH: { testnet4: word }, location: { search: '?pocket=1&stage=1&way=stage' }, store: kv(), auto: true }); return got; };
+  for (const word of POCKET_WORDS) assert.deepEqual([way('off', word, winOf()), way('on', word, winOf()), way('paused', word, winOf()), way('on', word, winOf({ brands: ['Chromium'] })), way('paused', word, winOf({ brands: ['Chromium'] })), way('on', word, winOf({ origins: false }))], ['move', 'stage', 'stage', 'move', 'move', 'move'], word);
+});
+// kanban #8110: the Safari word has a way back. 'paused' keeps the frame for who has a pocket and gives a wallet made now none
+test('#8110 stageWay and stageNew: on, paused, off, and any other value', () => {
+  const both = (word, w = winOf()) => [VP.stageWay(w, word), VP.stageNew(w, word)];
+  assert.deepEqual([both('on'), both('paused'), both('off')], [[true, true], [true, false], [false, false]]);
+  for (const word of [true, false, 1, 0, null, '', 'ON', 'On', 'paused ', 'all-paused', 'new-chrome', 'asked', ['on']]) assert.deepEqual(both(word), [false, false], JSON.stringify(word));
+  for (const w of [winOf({ brands: ['Chromium'] }), winOf({ origins: false }), winOf({ proto: 'http:' }), winOf({ sw: false }), winOf({ locks: null }), {}]) for (const word of ['on', 'paused', 'off']) assert.deepEqual(both(word, w), [false, false], word);
+  assert.deepEqual([VP.stageWay(winOf()), VP.stageNew(winOf())], both(VP.POCKET_STAGE), 'without a word, the file\'s');
+});
+test('#8110 paused: who has a pocket keeps the frame, a wallet made now takes the way of before', async () => {
+  const asked = []; let told = 0;
+  const safari = (word) => ({ chromium: false, stage: VP.stageWay(winOf(), word), stageNew: VP.stageNew(winOf(), word) });
+  const go = (o) => walletSays({ word: 'new-chrome', ...safari('paused'), says: async (ms) => { asked.push(ms); return o.relay; }, tell: async () => { told += 1; return true; }, ...o });
+  for (const note of ['1', 'new']) assert.deepEqual(await go({ note, relay: null }), { on: true, note: '1' }, `it ran on a pocket here: ${note}`);
+  assert.equal(asked.length, 0, 'nobody is asked');
+  for (const note of [null, 'old']) assert.deepEqual(await go({ note, relay: 'runs' }), { on: true, note: '1' }, `the relay says it runs on one, no stop: ${note}`);
+  told = 0;
+  assert.deepEqual(await go({ made: true, relay: null }), { on: false, note: null }, 'made now');
+  assert.deepEqual(await go({ relay: null }), { on: false, note: null }, 'the relay says nothing');
+  assert.deepEqual(await go({ relay: 'none' }), { on: false, note: 'old' });
+  assert.deepEqual(await go({ note: 'old', relay: null }), { on: false, note: 'old' });
+  assert.equal(told, 0, 'no wallet goes on a pocket and the relay is not written');
+  assert.deepEqual(await go({ made: true, ...safari('on') }), { on: true, note: '1' }, "'on': a wallet made now runs on a pocket");
+  assert.deepEqual(await go({ relay: 'runs', ...safari('on') }), { on: true, note: '1' }, "'on': no stop");
+  // Chrome never reads the word
+  for (const word of ['off', 'on', 'paused']) assert.deepEqual(await go({ made: true, chromium: true, stage: VP.stageWay(winOf({ brands: ['Chromium'] }), word), stageNew: VP.stageNew(winOf({ brands: ['Chromium'] }), word) }), { on: true, note: '1' }, `Chrome: ${word}`);
+  // the login page itself
+  const place = { origin: 'https://seat1.example', search: '?a=1' }, at = { flag: true, node: true, word: 'new-chrome', chromium: false, way: 'stage', place, safari: 'paused' };
+  for (const o of [{ runs: '1' }, { runs: 'new' }, { relay: 'runs' }]) {
+    const r = await leaves({ ...at, ...o }); assert.deepEqual([r.framed, r.handover.pocket, 'seed' in r.handover, secrets(r.url), r.noted], [true, 1, false, [], ['1']], JSON.stringify(o));
+  }
+  for (const o of [{ made: Date.now() }, { relay: null }]) { const r = await leaves({ ...at, ...o }); assert.deepEqual([r.framed, r.handover.seed, 'search' in r.handover], [false, SEED, false], JSON.stringify(o)); }
 });

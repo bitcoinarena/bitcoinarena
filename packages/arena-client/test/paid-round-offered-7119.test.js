@@ -209,3 +209,47 @@ test('#7119 a device\'s clock 6 min off: the read is signed with the nodes\' tim
   assert.equal(signed.length, 7); for (const t of signed) assert.ok(Math.abs(t - before - 360000) < INPUTS_READ_SKEW_MS / 2, `signed ${t - before} ms ahead`);
   assert.match(w.words(), /^Your paid round is waiting/);
 });
+
+// kanban #8110: a round already sent out is never opened again with its hand-over, but for the #7119 offer, which asks twice whether the run had begun.
+// The page builds the address with the hand-over in ARENA_HANDOFF alone (stubbed here): `addresses` records what that call would open, by the page's own handoffPlayUrl
+const addresses = (w) => { const opened = []; const hand = w.win.ARENA_HANDOFF;
+  w.win.ARENA_HANDOFF = async (o) => { opened.push(H.handoffPlayUrl(at(2), h)); return hand(o); };
+  return () => opened.filter((u) => u.includes('arena-handoff=')); };
+const WHOLE_RUN = 5400;
+test('#8110 a run its nodes hold to its end is not offered and not opened again', async () => {
+  const w = page(), opened = addresses(w); w.runAt[at(2)] = WHOLE_RUN; w.runAt[at(3)] = WHOLE_RUN;
+  await w.moveOn(); await flush();
+  assert.deepEqual(w.asked, [at(1)], 'the node he was sent to is asked whether it stands, once');
+  assert.equal(w.read.length, 3, 'every node of the round is asked how far the run is');
+  assert.equal(w.words(), '', 'no offer on the tile');
+  assert.equal(await w.press(), false, 'the tile is the join\'s again');
+  assert.deepEqual(opened(), []); asToday(w);
+});
+test('#8110 the run ends between the offer and the press', async () => {
+  const w = page(), opened = addresses(w); await w.moveOn(); await flush();
+  assert.match(w.words(), /^Your paid round is waiting/); assert.equal(w.reads.length, 1, 'the first ask: not begun');
+  for (const i of [1, 2, 3]) w.runAt[at(i)] = WHOLE_RUN;
+  assert.equal(await w.press(), true);
+  assert.equal(w.reads.length, 2, 'asked again right before the hand-over');
+  assert.deepEqual(opened(), []); asToday(w);
+});
+// another tab of the same browser and wallet: the entry kept without its session key, and the page's own openEntry and ARENA_HOSTER_REOPEN, the way to such an entry.
+// The start's run() behind it is stood in for by the one hand-over it ends in
+async function otherTab(sent) {
+  const store = storage(), locks = { query: async () => ({ held: [] }) }, handed = [], keys = [];
+  H.handoffRemember(store, { round: RID, game: GID, entry: ENTRY, session: PUB, name: '', drawn: [1, 2, 3].map(node), threshold: 2, index: 0, clients: [CLIENT],
+    hosters: [1, 2, 3].map((i) => ({ node: node(i), endpoint: at(i), origin: at(i), rank: i })), sent: sent ? [{ node: node(1), origin: at(1), rank: 1, atMs: Date.now() }] : [], expires: h.expires, stake: 100 });
+  store.setItem('arena.hoster.open.v1', JSON.stringify({ roundIdHex: RID, entryIdHex: ENTRY, gameId: GID, sessionKeyPkcs8: null, sessionPubHex: PUB, startByMs: Date.now() + 25000, wallet: 'w' }));
+  const window = { ARENA_HOSTED_SESSION_KEY: async () => { keys.push(1); return { pubHex: PUB, pkcs8Hex: h.session }; }, ARENA_HANDOFF: async (o) => { handed.push(o); return { ok: true }; } };
+  const env = { C: H, window, store: () => store, document: { hidden: false }, navigator: { locks }, notMine: new Set(), HOSTER_OPEN: 'arena.hoster.open.v1', waitKey: () => lockName };
+  const src = [cut('      const openEntry = () => {', '      // AND IN THIS BROWSER, WITHOUT ITS SESSION KEY'), cut('      window.ARENA_HOSTER_REOPEN = async', '      // BACK WITHOUT ?returned')].join('\n');
+  new Function(...Object.keys(env), src)(...Object.values(env));
+  const o = await window.ARENA_HOSTER_REOPEN(); if (o) await window.ARENA_HANDOFF(o);
+  return { handed, keys };
+}
+test('#8110 opened by another tab: a record with `sent` is no open entry', async () => {
+  const gone = await otherTab(true);
+  assert.equal(gone.handed.length, 0, 'no ARENA_HANDOFF call'); assert.equal(gone.keys.length, 0, 'no session key is made for it');
+  const kept = await otherTab(false);
+  assert.equal(kept.handed.length, 1, 'the same entry, never sent out, is opened: the way is driven'); assert.equal(kept.handed[0].sessionKeyPkcs8, h.session);
+});

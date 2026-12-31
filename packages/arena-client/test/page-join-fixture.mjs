@@ -98,6 +98,8 @@ export async function join(way, { round = null, claimKey = F.claimKey, kept = nu
     ...(pocket || frameSeed ? { ARENA_POCKET: { ready: async () => ({ ok: true }), owns: () => true, framedKeys: async () => !!frameSeed, key: async (_, order) => ({ ok: true, order, player: toHex(playerFor({ ...named.round, id: F.fill(7) }, { seed: frameSeed, curve: F.curve, order }).pubkey) }), fund: async () => { moved.push('pocket'); return { ok: true, amountMsat: 1n }; }, spent: async () => ({}) } } : {}),
   });
   Object.assign(window, more);
+  // kanban #8249: the page's own check of whose pocket pays stands above the join; the join here asks the page's, not a stand-in
+  if (!window.ARENA_POCKET_MINE) { const mine = TEXT.match(/^( *)window\.ARENA_POCKET_MINE = async[\s\S]*?\n\1\};\n/m); if (mine) new Function('window', 'sessionStorage', 'vault', mine[0])(window, window.sessionStorage, () => disk || window.sessionStorage); }
   if (on.core) Object.assign(window, { ARENA_LOAD_CORE: async (hash) => { await during('core'); await beat(); steps.push('loaded ' + hash); }, ARENA_USE_CORE: (hash) => { steps.push('taken ' + hash); return { ok: true }; } });
   const notices = []; if (listed) window.ARENA_LOBBY_ROWS = [{ id: RID, contract: named.round }]; if (lobby || listed || more.noticed) Object.assign(window, { ARENA_ROW_SEARCH: new Map([[RID, '?node=https://seat.example']]), ARENA_SHOW_NOTICE: (title, words, link, act) => { notices.push(words); return more.noticed && more.noticed(words, act); } });
   if (on.items) Object.assign(window, { ARENA_ITEMS_MANIFEST_OF: () => SOLD, ARENA_ITEMS_FOR_ENTRY: async () => (await during('items')) || [] });

@@ -121,5 +121,5 @@ test('#5129 the configuration survives a WebKit that dropped the Cache Storage e
 test('#5129 the registrar clears the kept configuration in both stores before a hand-over', () => {
   assert.match(REG, /const forget = \(\) => Promise\.all\(\[caches\.delete\('arena-verify-sw'\)[^\n]*indexedDB\.deleteDatabase\('arena-verify-sw'\)/);
   assert.match(REG, /const ready = \(handover \? forget\(\) : Promise\.resolve\(\)\)/);
-  assert.match(REG, /try \{ await forget\(\); \} catch/);
+  assert.match(REG, /try \{ await within\(forget\(\), 5000\); \} catch/);
 });

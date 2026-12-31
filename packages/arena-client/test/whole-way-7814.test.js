@@ -42,7 +42,7 @@ const HAND = { handForMs: 600000 / SPEED, handUntilMs: 0 };
 let tx = 0; const tabs = [], broke = []; test.after(() => { for (const w of tabs) w.close(); });
 test.afterEach(() => assert.deepEqual(broke.splice(0).map((e) => String(e.stack)), [], 'a join broke off'));
 /** One browser (`disk`), its federation (`fed`) and the round's seats (`held`: the entries they have; `owns`: the entry each lock stakes). */
-const browser = () => ({ disk: new Map(), locks: new Map(), pockets: new Set(), players: new Map(), fed: new Map(), tags: new Map(), byRefund: new Map(), owns: new Map(), held: new Map(), cancels: [], cancelStatus: 202 });
+const browser = () => ({ disk: new Map([['arena.wallet.frame', 'https://frame.example'], ['arena.wallet.login', 'login']]), locks: new Map(), pockets: new Set(), players: new Map(), fed: new Map(), tags: new Map(), byRefund: new Map(), owns: new Map(), held: new Map(), cancels: [], cancelStatus: 202 });
 const kept = (b) => [...b.disk].filter(([k]) => /^arena\.lock\.(saved|intent)/.test(k)).map(([k, v]) => [k, JSON.parse(v)]);
 // told as in with three of seven (orderPlacedSeats); it trades once five hold its lock
 const trades = (b) => [...b.held].filter(([, h]) => h.locked.size >= 5 && !h.cancelled).length;

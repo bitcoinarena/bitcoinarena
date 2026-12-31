@@ -220,10 +220,10 @@ function makeTab({ storage, locks, bus, clock, owedMsat = 10890n, inTabMsat = 0n
 
   const withdraw = pageFunction(
     PAGE,
-    ['window', 'ARENACLIENT', 'newestKept', 'wallet', 'roundWallet', 'roundAsk', 'dropTabEmpty', 'paintWallet', 'vault', 'payoutAsking', 'console'],
+    ['window', 'ARENACLIENT', 'newestKept', 'wallet', 'roundWallet', 'roundAsk', 'dropTabEmpty', 'paintWallet', 'vault', 'payoutAsking', 'console', 'sessionStorage'],
     [WITHDRAW_SRC],
     'return window.ARENA_WITHDRAW;',
-  )(window, ARENACLIENT, () => records[records.length - 1], { connected: false }, roundWallet, roundAsk, () => {}, () => {}, vault, false, { log: () => {} });
+  )(window, ARENACLIENT, () => records[records.length - 1], { connected: false }, roundWallet, roundAsk, () => {}, () => {}, vault, false, { log: () => {} }, { getItem: () => null }); // no pocket mark: a plain wallet tab
 
   const fire = (target, ev) => { for (const fn of [...(target.get(ev) || [])]) fn(); };
   return {

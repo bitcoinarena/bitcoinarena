@@ -92,3 +92,38 @@ test('Settings has the restore field wired to restoreSeed; the round page has no
   const refund = bits.slice(bits.indexOf('export class RefundKey'), bits.indexOf('export class BackToArena'));
   assert.doesNotMatch(refund, /use my seed|<input|restore\(/, 'the refund line has a restore field');
 });
+
+// kanban #8262: the kept list is the only place a pocket's key stands; a list that cannot be read is set aside unchanged, never written over
+const POCKETS = `[{"hex":"${'a1'.repeat(32)}","from":"pocket"},{"hex":"${'b2'.repeat(32)}","from":"pocket"}`;
+const DAMAGED = [POCKETS, `{"0":"${'a1'.repeat(32)}","1":"${'b2'.repeat(32)}"}`];   // does not parse; parses to no array
+
+test('#8262 a list that does not parse, holding two pockets: after the restore the damaged text stands unchanged under arena.seeds.broken.<time>, and the fresh list holds the new entry', () => {
+  for (const damaged of DAMAGED) {
+    const { session, kept } = browser();
+    kept.setItem('arena.seeds', damaged);
+    assert.equal(restoreSeed({ text: WORDS, session, kept, now: NOW }).ok, true);
+    assert.equal(kept.getItem('arena.seeds.broken.' + NOW), damaged, 'no copy of the damaged list');
+    assert.deepEqual(JSON.parse(kept.getItem('arena.seeds')), [{ hex: NEW, from: 'imported', at: NOW }]);
+  }
+});
+
+test('#8262 the copy cannot be written: the damaged text is still under arena.seeds, byte for byte; the restore went on', () => {
+  for (const damaged of DAMAGED) for (const how of ['throws', 'keeps nothing']) {
+    const { session, kept } = browser();
+    kept.setItem('arena.seeds', damaged);
+    const set = kept.setItem;
+    kept.setItem = (k, v) => { if (!k.startsWith('arena.seeds.broken.')) set(k, v); else if (how === 'throws') throw new Error('QuotaExceededError'); };
+    const got = restoreSeed({ text: WORDS, session, kept, now: NOW });
+    assert.deepEqual({ ok: got.ok, hex: got.hex, previous: got.previous }, { ok: true, hex: NEW, previous: OLD });
+    assert.equal(kept.getItem('arena.seeds'), damaged, 'the damaged list was written over');
+    assert.equal(session.getItem('arena.player.seed'), NEW);
+    assert.equal(session.getItem('arena.player.seed.from'), 'imported');
+  }
+});
+
+test('#8262 control: a good list gets the entry as before and no copy is made', () => {
+  const { session, kept } = browser();
+  assert.equal(restoreSeed({ text: WORDS, session, kept, now: NOW }).ok, true);
+  assert.equal(kept.getItem('arena.seeds'), JSON.stringify([{ hex: OLD, from: 'minted', at: NOW - 60000 }, { hex: NEW, from: 'imported', at: NOW }]));
+  assert.deepEqual([...kept.m.keys()].filter((k) => k.startsWith('arena.seeds.broken.')), []);
+});
