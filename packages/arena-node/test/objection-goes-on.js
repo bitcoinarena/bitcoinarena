@@ -53,7 +53,8 @@ const K = WINNER.ticks / 2, cat = (l) => new Uint8Array(Buffer.concat(l));
 /** `holds`: marks (each with the batches under it) the seat took. `ran`: marks the run has. `cut`: marks in the bundle. `peers`: how many answer, `shows`: marks they show. `signs`: null, the replay's answer; `over`: marks its transcript has. */
 async function posted({ holds = 0, ran = 3, cut = 1, peers = 6, shows = ran, signs = null, over = ran, serves = null, wrong = false, next = [], late = false, fat = false, servesNext = false, early = null }) {
   const others = Array.from({ length: 6 }, () => { const sk = schnorr.utils.randomSecretKey(); return { sk, pk: schnorr.getPublicKey(sk) }; });
-  // `serves`: ms after the post from which the peers that answer hand out the transcript the result names (null: never)
+  // `serves`: ms after the post from which the peers that answer hand out the transcript the result names (null: never), or { fromAsk: n }:
+  // from the n-th GET /canonical after the post on, whatever the time (kanban #8252: a slow door ate 7 s before the first ask)
   let marks = [], receipts = [], signReceipt = null, asked = 0, namedBytes = null, postedAt = Infinity, canonicalAsks = 0, dropped = null;
   // `early` (kanban #7788): what happens at the door before this seat can judge; it gets the parts and answers for the case
   let noBeacon = false; const doors = [], puts = [];
@@ -69,7 +70,7 @@ async function posted({ holds = 0, ran = 3, cut = 1, peers = 6, shows = ran, sig
         // `fat`: the first seat announces one byte more than a canonical transcript of the round can have, and stays open
         if (fat && i === 0 && at === '/canonical' && postedAt !== Infinity) { if (!dropped) dropped = new Promise((go) => { r.on('close', () => go(true)); });
           r.writeHead(200, { 'content-length': canonicalMaxBytes(RUN_TICKS) + 1 }); return r.write(new Uint8Array(1000)); }
-        if (at === '/canonical' && serves !== null && namedBytes && Date.now() - postedAt >= serves) return r.end(Buffer.from(wrong ? cat([namedBytes, new Uint8Array(1)]) : namedBytes));
+        if (at === '/canonical' && serves !== null && namedBytes && (serves.fromAsk ? canonicalAsks >= serves.fromAsk : Date.now() - postedAt >= serves)) return r.end(Buffer.from(wrong ? cat([namedBytes, new Uint8Array(1)]) : namedBytes));
         r.statusCode = 404; return r.end('no'); });
       await new Promise((go) => s.listen(0, '127.0.0.1', go)); doors.push(s);
     }
@@ -160,7 +161,7 @@ const CASES = [
   ['b: the run cut to its second mark, at a seat that holds nothing of the run', { cut: 2, serves: 0 }, refused(GOES_ON)],
   ['b2: the run cut to its second mark, at a seat that holds it to there', { cut: 2, holds: 2, serves: 0 }, refused(GOES_ON)],
   ['b3: the same, one seat of six has the transcript', { cut: 2, holds: 2, serves: 0, peers: 1 }, refused(GOES_ON)],
-  ['b4: the same, the bytes come 7 s later', { cut: 2, holds: 2, serves: 7000 }, waited(refused(GOES_ON))],
+  ['b4: the same, the bytes come when the seats are asked a second time', { cut: 2, holds: 2, serves: { fromAsk: 7 } }, waited(refused(GOES_ON))],
   ['c1: the first mark, at a seat that holds the run', { holds: 3 }, refused(HELD)],
   ['c2: the run cut to its second mark, at a seat that holds the run', { cut: 2, holds: 3 }, refused(HELD)],
   ['d1: a walk-away signed as a loss, at a seat that holds its one mark', { ran: 1, holds: 1, signs: LOSS }, atOnce(taken)],
