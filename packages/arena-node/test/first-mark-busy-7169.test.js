@@ -7,7 +7,7 @@
 // A player who sent his first mark to A only and held the peer's budget for that second gets VOID (stake and fee lock back) for a run he
 // walked away from. The budget is free again right after, for the whole rest of the round.
 // SAFE: a peer that said "busy, try again" is offered the mark again, takes it, and the walk-away ends as the control does - never VOID.
-import { testNow, skipTo } from './test-clock.js';
+import { testNow, skipTo, holdClock, releaseClock } from './test-clock.js';
 import { request } from 'node:http';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { test } from 'node:test';
@@ -44,11 +44,12 @@ const until = async (fn, ms = 20000) => { for (let t = Date.now(); Date.now() - 
 
 // two seats, 2 of 2, on one bonded chain (one-signer-node-refused.test.js)
 async function seats(endIn) {
+  holdClock();   // the round cannot end while the machine is slow (kanban #8397); it runs on once the peer has answered, or at the close
   const slot = bondedChainSlot(lockPort());
   const port = slot.port;
   const mk = () => serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...opts, stakeLocks: port, poolCurve: curve, finality: { everyMs: 100 }, chainFor: slot.chainFor, randomnessFor: slot.randomnessFor });
   let a, b;
-  const close = async () => { for (const d of [a, b]) if (d) try { await d.close(); } catch { /* down */ } };
+  const close = async () => { releaseClock(); for (const d of [a, b]) if (d) try { await d.close(); } catch { /* down */ } };
   try {
     a = await mk(); b = await mk();
     for (const [d, o] of [[a, b], [b, a]]) { const there = [`http://127.0.0.1:${o.port}`]; d.verifier.peers = there; d.stakeSecrets.peers = there; d.dkg.peers = there; }
@@ -129,6 +130,7 @@ async function walkAway({ full }) {
     await until(() => Object.values(w.a.round.firstMarkOffers(run.eid)).includes('receipted'), 9000);
     const lastAnswer = Object.values(w.a.round.firstMarkOffers(run.eid));
     const stillOpen = testNow() < Number(roundEndMs(w.c));
+    releaseClock();
     await Promise.all([say(w.a.port, `close ${toHex(w.rid)}`), say(w.b.port, `close ${toHex(w.rid)}`)]);
     await until(() => [w.a, w.b].every((d) => d.round.results(w.rid, run.eid).length >= 2 && d.round.postings(w.rid, run.eid).length >= 2), 10000);
     skipTo(Number(roundEndMs(w.c)) + 605000 + 100);                        // past the result window

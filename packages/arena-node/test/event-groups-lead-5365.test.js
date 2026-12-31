@@ -70,7 +70,7 @@ async function market(keyBase, extra) {
       return { a, k, L, carried: carried(L, k) };
     } finally { L.orderBook.fetcher = fetcher; L.orderBook.peersFor = peersFor; delete L.orderBook.proposal; }
   };
-  const take = (ev, seats) => { for (const d of seats) assert.ok(d.orderBook.ask(w.rid, ev.kind, ev.body).ok, `seat did not take the ${ev.kind}`); };
+  const take = (ev, seats) => { for (const d of seats) { const got = d.orderBook.ask(w.rid, ev.kind, ev.body); assert.ok(got.ok, `seat did not take the ${ev.kind}: ${got.why}`); }; };
   // a proposal handing over the signed ids only: the bodies of these events are left out
   const withoutBodies = (...evs) => (p) => ({ ...p, cancels: p.cancels.filter((c) => !evs.some((e) => e.kind === 'cancel' && e.body.entry === c.entry)),
     sells: p.sells.filter((s) => !evs.some((e) => e.kind === 'sell' && e.body.nonce === s.nonce && e.body.entry === s.entry)) });
@@ -82,6 +82,11 @@ async function market(keyBase, extra) {
   const b0 = await leaderOf(k0).orderBook.lead(w.rid, k0);
   assert.equal(b0.certified, true, b0.why);
   assert.equal(b0.orderIds.length, 5);
+  // a seat takes P's sell only once it holds the batch that gave P the shares; one whose certificate was lost on the way fetches it (kanban #8397)
+  for (const by = Date.now() + 30000; w.nodes.some((d) => !carried(d, k0)); await wait(50)) {
+    assert.ok(Date.now() < by, `batch ${k0}'s certificate did not reach all seats`);
+    for (const d of w.nodes) if (!carried(d, k0)) await d.orderBook.sync(w.rid, { force: true });
+  }
   return { w, base, batch, take, withoutBodies, sell, cancel, P, Q, leaderOf, carried };
 }
 
