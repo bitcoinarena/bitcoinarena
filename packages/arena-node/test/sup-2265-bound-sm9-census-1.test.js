@@ -39,7 +39,7 @@ const NETB = new Uint8Array(32).fill(0x4e), NET = toHex(NETB);
 const hashAt = (h) => `00${String(h).padStart(6, '0')}`.padEnd(64, 'f');
 const vote = (who, idBytes, choice, height, txid) => ({ payload: encodeVote({ proposalId: idBytes, choice, seq: SEQ(), signature: schnorr.sign(voteMessage(idBytes, choice, SEQ.last), who.secret) }), height, txid });
 
-test('wf1489-sm9-census-1: a proposal first posted after its activation does not change the config of rounds this seat already served', { todo: 'kanban #2265 open on 1.9 bound reading: needs a ruling (a bound proposal is taken at any time, #2125)' }, async () => {
+test('wf1489-sm9-census-1: a proposal first posted after its activation does not change the config of rounds this seat already served', async () => {
   const PUB = 200;
   const S = SCHEDULES.regtest[CLASS.DESIGN] || SCHEDULES.regtest.DESIGN;
   const activation = PUB + S.review + S.voting + S.cooldown;

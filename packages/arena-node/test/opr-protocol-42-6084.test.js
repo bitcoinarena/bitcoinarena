@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #6084: Orange Pill Run at protocol 42. Version 3 stays at 40 (its frozen library reads no further): a node writes and takes its days at 40 whatever the network has in
-// force. Version 4 reads 42, is pinned at 42, and its day round is a day round at 42: entered, played, receipted and replayed by a seat's own code.
+// force. Version 4 reads 42, is pinned at 42, and its day round is a day round at 42: entered, played, receipted and replayed by a seat's own code. Version 4 is signed (#8393): the cases
+// judge the signed registration and the package in hosted-v4.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { buildPackage, registrationOf, scriptsOf, clientHash } from '../../../tools/hosted-games/client.mjs';
-import { bodyOf } from '../../../tools/manifest-v40.mjs';
+import { scriptsOf, clientHash } from '../../../tools/hosted-games/client.mjs';
 import { oprRegistration, OPR_CORE_HASH, OPR_CONFIG_HASH } from '../../orange-pill-run/plugin/opr.js';
 import { clientRangeOf, clientReadsRound, gameMostOf } from '../src/client-reads.js';
 import { protocolMostOf, mostOfGame } from '../src/game-protocol-most.js';
@@ -36,16 +34,17 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { dayGameOf, dayEntryOf } from '../../arena-client/src/day-entry.js';
 import { pocketPaysRound } from '../../arena-client/src/pocket-lobby.js';
 import { GAME as V3 } from '../../orange-pill-run/plugin/orange-pill-run-v3.js';
+import { GAME as V4 } from '../../orange-pill-run/plugin/orange-pill-run-v4.js';
 import { OPR_TEST_MANIFEST, dayContract } from '../../arena-protocol/test/day-round-3990.test.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n), DAY0 = 1796083200000n, ROOT = new URL('../../../', import.meta.url).pathname;
-const packed = () => { const out = mkdtempSync(join(tmpdir(), 'opr6084-')); buildPackage('orange-pill-run', out); return registrationOf(out); };
-const body = await bodyOf('orange-pill-run'), V4 = { ...oprRegistration({ ...body, signatures: [] }), ...packed() };
+const body = V4.manifest, HOSTED_V4 = JSON.parse(readFileSync(ROOT + 'packages/orange-pill-run/hosted-v4/hosted.json', 'utf8'));
 
 test('#6084 version 4\'s body: on version 3, the same developer, core, config and day shape - only its client is new', () => {
   assert.equal(body.version, 4); assert.equal(toHex(body.parentManifestId), toHex(gameIdOf(V3.manifest))); assert.equal(toHex(body.gameDevPubkey), toHex(V3.manifest.gameDevPubkey));
   assert.deepEqual(body.cores, V3.manifest.cores, 'the core of the live version'); assert.deepEqual(body.duty, V3.manifest.duty); assert.deepEqual(body.roundFacts, V3.manifest.roundFacts); assert.equal(body.requiredProtocolVersion, 40);
-  assert.deepEqual(body.clients.map(toHex), [clientHash('orange-pill-run')]); assert.notEqual(clientHash('orange-pill-run'), toHex(V3.manifest.clients[0]));
+  assert.deepEqual(body.clients.map(toHex), [HOSTED_V4.client]); assert.notEqual(HOSTED_V4.client, toHex(V3.manifest.clients[0]));
+  assert.equal(clientHash('orange-pill-run'), HOSTED_V4.client, 'the tree still builds the signed client');
 });
 test('#6084 the pinned client\'s range is what a seat goes by: version 3 reads to 40, version 4 to 42, and the pin says the same', () => {
   assert.equal(clientRangeOf(V3).most, 40); assert.equal(gameMostOf(V3), 40); assert.match(clientReadsRound(V3, { protocolVersion: 42 }).why, /cannot read protocol 42/);
@@ -68,7 +67,7 @@ test('#6084 the client library: it reads a day round and its entry at 42, and ha
   assert.ok(lib.GENESIS instanceof Uint8Array);
 });
 const lib = scriptsOf('orange-pill-run').find((s) => s.key === 'client'), stale = ['74049eb0', '182b1d4e', 'da745bfc', '89b93f40', '03464721', '2bc16982'].some((s) => lib.hash.startsWith(s));
-test('#6084 the build takes the library Next Block v16 is proven with', { todo: stale && `not taken yet: ${lib.hash.slice(0, 8)}` }, () => {
+test('#6084 the build takes the library Next Block v16 is proven with', () => {
   assert.equal(stale, false, `the library is the older ${lib.hash.slice(0, 8)}`); const src = lib.bytes.toString('utf8');
   for (const [what, card] of [['updateOfNativeBond', '#5538'], ['HEADER_READ_CAP_MS', '#5373'], ['get.delta = true', '#5378'], ['agreedChainOnce', '#6023'], // (#6074's marker is in the player's own publishing client; a game's small build (#6928) leaves that out, as the game never calls it)
     ...(/\nclass Client\b/.test(src) ? [['its address answered', '#6074']] : [])]) assert.ok(src.includes(what), `${card}: the library has no ${what}`);

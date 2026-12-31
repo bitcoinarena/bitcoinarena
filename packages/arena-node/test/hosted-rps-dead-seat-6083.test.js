@@ -106,7 +106,7 @@ test('#6083 a refused stake leaves nothing behind: the player picks again and ma
 });
 // THE LIBRARY v21 FREEZES (kanban #6083, as #6025 for Next Block): v20's 03464721 has none of this. To do until the build step takes the new one
 const PIN = LIBS_RPS.find((l) => l[0] === 'client'), OLD = /^(03464721|da745bfc|89b93f40|182b1d4e|74049eb0)/.test(PIN[2]);
-test('#6083 the frozen client library can open a kept move and asks past a silent seat', { todo: OLD && `the build step has not taken a new library: ${PIN[2].slice(0, 8)}` }, () => {
+test('#6083 the frozen client library can open a kept move and asks past a silent seat', () => {
   const src = readFileSync(new URL('../../../' + PIN[1], import.meta.url), 'utf8');
   for (const f of ['keptMoveFind: keptMoveFind', 'keptMoveReveal: keptMoveReveal', 'function firstOfSeats']) assert.ok(src.includes(f), `the library has no ${f}`);
 });

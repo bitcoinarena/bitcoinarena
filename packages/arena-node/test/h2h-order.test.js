@@ -30,7 +30,7 @@ const handoutOf = async (w, k) => {
   return encodeHandout(dealt.handout);
 };
 
-test('#2043: the bot locks only after the seats took its handout with time left on their clock', async (t) => {
+test('#2043: the bot locks only after the seats took its handout with time left on their clock', async () => {
   const w = await lockRound({ stakeMsat: 0n, serveOpts: { plugins: [NEXTBLOCK, RPS], h2hHandoutLeadMs: 900 }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 25000 });
   const nodes = w.nodes.map((d) => `http://127.0.0.1:${d.port}`);
   const close = Number(w.c.entryCloseMs);
@@ -44,8 +44,6 @@ test('#2043: the bot locks only after the seats took its handout with time left 
     const a = await order(1);
     console.log('  FACTS (#2043 in time):', JSON.stringify({ ok: a.ok, why: a.why, seatLeftMs: a.put.seatCloseAtMs - Date.now(), ownLeftMs: close - Date.now(), locked }));
     assert.equal(a.ok, true, a.why);
-    // 2.0 (kanban #1489): the seats' clock comes with #1892 (x-entry-close-in-ms, arena-client seatCloseAtMs), ported in this batch's client area
-    if (!Number.isFinite(a.put.seatCloseAtMs)) t.todo('needs #1892 on 2.0: the seats say how long they still take entries (x-entry-close-in-ms)');
     assert.ok(Number.isFinite(a.put.seatCloseAtMs), 'the seats said how long they still take entries');
     assert.equal(locked, 1);
 

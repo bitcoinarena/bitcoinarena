@@ -88,6 +88,22 @@ test('ARENA_DUP_DROP is taken on test networks and testnet4, refused on mainnet'
   for (const chain of ['bitcoin-testnet4', 'bitcoin-devnet', 'bitcoin-regtest']) assert.doesNotThrow(() => checkRuleSwitches({ [name]: '1' }, chain));
 });
 
+// kanban #6273: the deal proof rule is switched on by the operators on testnet4 as well. Taken on testnet4 and the test networks,
+// refused on mainnet and an unnamed or unknown network
+test('ARENA_REQUIRE_DEAL_PROOF is taken on test networks and testnet4, refused on mainnet', () => {
+  const name = 'ARENA_REQUIRE_DEAL_PROOF';
+  for (const network of ['regtest', 'devnet', 'testnet4']) assert.doesNotThrow(() => checkRuleSwitches({ ARENA_DONATION_NETWORK: network, [name]: '1' }));
+  for (const chain of ['bitcoin-testnet4', 'bitcoin-devnet', 'bitcoin-regtest']) assert.doesNotThrow(() => checkRuleSwitches({ [name]: '1' }, chain));
+  for (const network of ['mainnet', '', 'unknown']) assert.throws(() => checkRuleSwitches({ ARENA_DONATION_NETWORK: network, [name]: '1' }), new RegExp(name));
+  assert.throws(() => checkRuleSwitches({ ARENA_DONATION_NETWORK: 'testnet4', [name]: '1' }, 'bitcoin-mainnet'), new RegExp(name));
+  for (const network of ['regtest', 'devnet', 'testnet4', 'mainnet', '', 'unknown']) {
+    assert.doesNotThrow(() => checkRuleSwitches({ ARENA_DONATION_NETWORK: network, [name]: '' }));
+    assert.doesNotThrow(() => checkRuleSwitches({ ARENA_DONATION_NETWORK: network }));
+  }
+  assert.doesNotThrow(() => checkRuleSwitches({ [name]: '' }, 'bitcoin-mainnet'));
+  assert.doesNotThrow(() => checkRuleSwitches({}, 'bitcoin-mainnet'));
+});
+
 // kanban #5413: the settings a live testnet4 seat starts with (names as the seats set them, values made up) pass the start check, both
 // as main.js runs it (process env only) and as serve() runs it (the seat's chain)
 test('a testnet4 seat started with its live settings passes the rule-switch check', () => {

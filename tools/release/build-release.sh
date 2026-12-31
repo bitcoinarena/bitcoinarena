@@ -81,7 +81,7 @@ git -C "$ROOT" archive "$REF" LICENSE apps.lock.json apps.files.json packages/ar
   packages/arena-node/tools/testnet4-advert-update.mjs packages/arena-node/tools/regtest-bond.mjs packages/arena-node/tools/polymarket-adapter.mjs \
   packages/arena-node/tools/arena-order.mjs packages/arena-node/tools/market-order.mjs packages/arena-node/tools/entry-locks.mjs packages/arena-protocol packages/arena-client/src packages/arena-web/dist \
   packages/arena-sdk packages/node_modules/arena-sdk packages/arena-donor/package.json packages/arena-donor/src packages/arena-donor/bin packages/arena-attestor/package.json packages/arena-attestor/src \
-  packages/orange-pill-run/app.json packages/orange-pill-run/package.json packages/orange-pill-run/plugin packages/orange-pill-run/src/sim packages/orange-pill-run/hosted packages/orange-pill-run/hosted-v2 \
+  packages/orange-pill-run/app.json packages/orange-pill-run/package.json packages/orange-pill-run/plugin packages/orange-pill-run/src/sim packages/orange-pill-run/hosted packages/orange-pill-run/hosted-v2 packages/orange-pill-run/hosted-v3 packages/orange-pill-run/hosted-v4 \
   | tar -x -C "$STAGE"
 # THE FRONTEND BUNDLE (kanban #3996, spec §24C.2): tools/release/page-bundle.mjs <out> --version <version> --ref <commit> wrote <out>/app
 # (the files PAGE-SHA256SUMS lists, nothing else: the directory its cid names) and beside it <out>/PAGE-SHA256SUMS and <out>/PAGE-POINTER,
