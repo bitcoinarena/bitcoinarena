@@ -363,9 +363,9 @@ async function hanging() {
   return peer;
 }
 
-test('one silent node costs one pass one wait, not two for every run; it is asked again in the next pass', async () => {
-  // twelve short runs: what is counted here does not depend on their length
-  const t = await table([5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], 100);
+test('one silent node costs one pass one wait, not two for every run; it is asked again in the next pass', { timeout: 240_000 }, async () => {   // it counts asks, not time: with twelve runs a slow machine needed over 120 s (kanban #7793)
+  // nine short runs, one more than the eight asks allowed below; what is counted here does not depend on their length
+  const t = await table([5, 6, 7, 8, 9, 10, 11, 12, 13], 100);
   const { nodes, c, rid } = t;
   const silent = await hanging(), back = await hanging(), cut = await hanging();
   try {
@@ -408,8 +408,8 @@ test('one silent node costs one pass one wait, not two for every run; it is aske
 
     fresh();
     const first = await onePost([silent.url, ...nodes.slice(1, 5).map(url)]);
-    assert.deepEqual([first.passes, first.gathered, first.published], [1, 12, 24], 'every run asked for and posted in the first pass');
-    assert.equal(at.eids.filter((eid) => holds(seat, rid, eid)).length, 12);
+    assert.deepEqual([first.passes, first.gathered, first.published], [1, 9, 18], 'every run asked for and posted in the first pass');
+    assert.equal(at.eids.filter((eid) => holds(seat, rid, eid)).length, 9);
     const asked = silent.asked.filter((u) => u === '/results' || u === '/postings').length;
     assert.ok(asked >= 1 && asked <= 8, `the silent node was asked ${asked} times in one pass`);
 
@@ -421,8 +421,8 @@ test('one silent node costs one pass one wait, not two for every run; it is aske
     });
     assert.ok(before >= 1 && before <= 8, `asked ${before} times while it said nothing`);
     assert.equal(next.passes, 2);
-    assert.equal(back.asked.slice(before).filter((u) => u === '/postings').length, 12, 'asked again in the next pass, for every run');
-    assert.equal(at.eids.filter((eid) => holds(seat, rid, eid, nodes[4])).length, 12, 'its posting of every run is taken');
+    assert.equal(back.asked.slice(before).filter((u) => u === '/postings').length, 9, 'asked again in the next pass, for every run');
+    assert.equal(at.eids.filter((eid) => holds(seat, rid, eid, nodes[4])).length, 9, 'its posting of every run is taken');
 
     // ONE CONNECTION CUT costs no wait and holds back that one run, not every run behind it
     fresh();
@@ -430,7 +430,7 @@ test('one silent node costs one pass one wait, not two for every run; it is aske
     let posted = -1;
     const third = await onePost([cut.url], (pass) => { if (pass === 2) posted = at.eids.filter((eid) => holds(seat, rid, eid)).length; });
     assert.equal(cut.cutOnce, null, 'the connection was cut');
-    assert.deepEqual([posted, third.passes], [11, 2], 'the other eleven are posted in the same pass, the one in the next');
+    assert.deepEqual([posted, third.passes], [8, 2], 'the other eight are posted in the same pass, the one in the next');
   } finally { silent.close(); back.close(); cut.close(); await shut(nodes); }
 });
 
