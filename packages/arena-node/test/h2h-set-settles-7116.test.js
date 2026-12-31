@@ -81,17 +81,17 @@ async function story(handedTo, { firstTo = null, late = false, naming = [], noFe
     for (const d of six) say(d.port, `close ${rid}`).catch(() => {});
     const own = (d, p) => d.round.results(w.rid, p.eid).map((r) => decodePlayerResult(splitSignedResult(r.bytes).body)).filter((x) => toHex(x.nodePubkey) === toHex(d.round.pubkey)).map((x) => `${x.outcome} ${x.score}`)[0] || null;
     const fin = (p) => six.map((d) => { try { return resultFinality(d.round, w.rid, p.eid).state; } catch (e) { return e.message; } });
-    await until(() => six.every((d) => own(d, winner) && own(d, loser) && d.round.results(w.rid, winner.eid).length >= 6 && d.round.results(w.rid, loser.eid).length >= 6), 20000);
+    await until(() => six.every((d) => own(d, winner) && own(d, loser) && d.round.results(w.rid, winner.eid).length >= w.needed && d.round.results(w.rid, loser.eid).length >= w.needed), 20000);
     const signed = { winner: six.map((d) => own(d, winner)), loser: six.map((d) => own(d, loser)) };
     // both runs published at every seat before the clock passes the deadline of the postings: 1.5 s were too short on a busy runner (kanban #7793)
     await until(() => six.every((d) => [winner, loser].every((p) => d.round.postings(w.rid, p.eid).length >= w.needed)), 20000);
     skipTo(Math.max(Number(win.finalAfterMs), endMs + 605000) + 300);   // no auditor sits in this round: the 600 s window, FINAL from end + 605 s
     await until(() => [...fin(winner), ...fin(loser)].every((s) => s === 'FINAL'), 12000);
     const final = { winner: fin(winner), loser: fin(loser) };
-    // up to 28 s, the clock moved on so a silent seat's turn to combine passes to the next
+    // up to 28 s, the clock moved on so a silent seat's turn to combine passes to the next (not with noFee: that case asserts nothing about the settlement)
     let states = [];
     const read = async () => { states = await Promise.all(six.map(async (d) => { const s = await standing(d, w); return { state: s.state, why: String(s.why || '').slice(0, 170) }; })); return states.some((s) => s.state === 'ACCEPTED'); };
-    for (const stop = Date.now() + 28000; Date.now() < stop && !(await read()); ) { await wait(2000); skipTo(testNow() + 30000); }
+    for (const stop = Date.now() + 28000; !noFee && Date.now() < stop && !(await read()); ) { await wait(2000); skipTo(testNow() + 30000); }
     const asked = states.some((s) => s.state === 'ACCEPTED') ? null : await six[0].settlements.settle(w.rid).then((g) => ({ ok: g.ok, state: g.state, why: String(g.why || '').slice(0, 700) }), (e) => ({ threw: e.message }));
     const plans = await Promise.all(six.map(async (d) => { try { const r = d.settlements.entriesOnRecord(w.rid, w.c); return r.ok ? r.entries.length : r.why; } catch (e) { return e.message; } }));
     const facts = { handed, beforeClose, early, certified, revealed, locksHeld: six.map((d) => !!d.round.stakeSeen(loser.eid)), firstHeld: six.map((d) => !!d.round.stakeSeen(winner.eid)), signed, final, entriesInSettlement: plans, states, asked, odd: six.indexOf(odd) };
