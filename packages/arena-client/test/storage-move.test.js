@@ -65,7 +65,11 @@ test('the move runs before anything reads a key: only the frame script (#4406) a
   // opaque origin has not) and holds the rest of the page until the boot; it reads no key of the browser's own storage
   const framing = before.length && /\bid="arena-frame"/.test(before[0][1]) ? before.shift() : null;
   assert.ok(framing, 'the frame script does not come first');
-  assert.equal(/(localStorage|sessionStorage)\.(getItem|key|length)|indexedDB/.test(framing[2]), false, 'the frame script reads the browser\'s storage');
+  // ONE READ IS LET THROUGH (kanban #8337): the cover drawn when the login page did not answer asks whether this tab still has a seed. It stands inside
+  // ARENA_TO_LOGIN, which nothing calls while the page loads, so the move is long done. The same read anywhere else, or a second one, is refused
+  const toLogin = framing[2].indexOf('window.ARENA_TO_LOGIN = function'), asks = "window.sessionStorage.getItem('arena.player.seed')", asked = framing[2].indexOf(asks);
+  if (asked >= 0) assert.ok(toLogin >= 0 && asked > toLogin && asked < framing[2].indexOf("a.textContent = 'Open the login page'"), 'the seed is asked for outside the way to the login page');
+  assert.equal(/(localStorage|sessionStorage)\.(getItem|key|length)|indexedDB/.test(framing[2].replace(asks, "''")), false, 'the frame script reads the browser\'s storage');
   assert.ok(before.length <= 1, `${before.length} scripts run before the move`);
   for (const [, attrs, body] of before) {
     assert.equal(/\bsrc\s*=/.test(attrs), false, `a loaded script runs before the move: <script${attrs}>`);
