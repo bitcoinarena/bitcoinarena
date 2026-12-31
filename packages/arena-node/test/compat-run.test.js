@@ -371,3 +371,26 @@ test('release-triggered runs skip unchanged and unversioned products, but manual
   await run({ ...options, results: fresh.results, releasesOnly: false });
   assert.equal(calls, 2);
 });
+
+// kanban #7854: the test site answers 302 to the login page on another host. A stand-in browser shows the order, no Chromium needed.
+test('the extension is allowed for the host the address ends on; a failure at "open login" leaves the wallet\'s row alone', async () => {
+  const packageFile = join(mkdtempSync(join(tmpdir(), 'compat-pkg-')), 'x.crx');
+  writeFileSync(packageFile, crx({ 'manifest.json': '{"name":"nos2x","version":"2.5.2"}' }));
+  const allowed = [];
+  let at = null;
+  const page = {
+    goto: async (u) => { at = u === 'https://site.test/' ? 'https://login.test/verify.html' : u; if (allowed.length) throw new Error('no login page'); },
+    url: () => at, close: async () => {},
+  };
+  const worker = { evaluate: async (_f, a) => { allowed.push(a.host); } };
+  const browser = { launchPersistentContext: async () => ({ setDefaultTimeout: () => {}, serviceWorkers: () => [worker], newPage: async () => page, close: async () => {} }) };
+  const old = resultRow({ name: 'nos2x', version: '2.5.1', kind: 'Browser extension', checks: { login: 'ok' }, date: '2026-12-01' });
+  const { results, report } = await run({
+    products: [{ name: 'nos2x', kind: 'Browser extension', check: 'extension', adapter: 'nos2x', versionFrom: { chrome: 'x' } }],
+    results: [old], secrets: {}, versionOf: async () => '2.5.2',
+    checkers: { extension: (p, o) => checkExtension(p, { ...o, site: 'https://site.test/', packageFile, browser }) },
+  });
+  assert.deepEqual(allowed, ['login.test']);
+  assert.deepEqual(results, [old]);
+  assert.deepEqual(report.ours.map((x) => x.why), ['browser: open login: no login page']);
+});
