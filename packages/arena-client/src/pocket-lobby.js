@@ -32,6 +32,9 @@ import { runsPocketRule, POCKET_VERSION } from '../../arena-protocol/src/constan
  * pocket is no longer funded (returned, or spent already - the frame answers its state), the frame holds no pocket of that round, or the round
  * has ended (its contract's end, else SPENT_FALLBACK_MS from the first ask). At most SPENT_MOST_ASKS asks.
  */
+/** kanban #8415: said at the join when the wallet frame names no node for this page, and how long a newer list of nodes is waited for first. */
+export const NO_HOSTER_WORDS = 'your wallet does not know this node: go back to the login page and choose it again. Nothing was staked';
+export const HOSTER_WAIT_MS = 3000;
 export const SPENT_FIRST_WAIT_MS = 2000;
 export const SPENT_MOST_WAIT_MS = 60000;
 export const SPENT_FALLBACK_MS = 2 * 3600 * 1000;
@@ -721,6 +724,10 @@ export function startPocketLobby({ win = globalThis.window, doc = globalThis.doc
     ready: async (ms = null) => {
       if (ms === null) await m.ready;
       else if (!m.state.paired && !m.state.needsTap) await Promise.race([m.ready, new Promise((res) => setTimeout(res, ms))]);
+      // kanban #8415: a wallet that names no node for this page refuses every ask - the session key too, which is asked only after the lock. So the join stops here.
+      // A kept, older list of nodes may be what it runs on just now, the newer one on its way: that is waited for a moment. A frame that says no `hoster` at all: as before
+      for (const end = Date.now() + Math.min(ms === null ? HOSTER_WAIT_MS : ms, HOSTER_WAIT_MS); m.state.paired && m.state.hoster === null && Date.now() < end;) await new Promise((res) => setTimeout(res, 50));
+      if (m.state.paired && m.state.hoster === null) return { ok: false, why: NO_HOSTER_WORDS };
       return m.state.paired ? { ok: true } : notPaired();
     },
     /**

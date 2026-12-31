@@ -241,3 +241,16 @@ test('#8259 the join still in place through the later waits, or none of this rou
   for (const stakeMsat of [100000n, 0n]) assert.deepEqual((await handedAfter('ARENA_HOSTED_COMMITTEE', () => {}, { stakeMsat })).handed, [PAID], `join kept, stake ${stakeMsat}`);
   for (const start of [null, otherJoin()]) assert.deepEqual((await handedAfter('ARENA_HOSTED_COMMITTEE', replaced, { stakeMsat: 0n, start })).handed, [PAID], 'no join of this round');
 });
+
+// kanban #8415: connected, but the frame names no node for this page: it would refuse the session key, which is asked only after the lock
+import { NO_HOSTER_WORDS as noHoster8415 } from '../src/pocket-lobby.js';
+const lobby8415 = (state) => { const p = startPocketLobby({ win: {}, doc: {}, session: store(), local: store(), mount: () => ({ client: {}, state, ready: Promise.resolve() }) }); p.stop(); return p; };
+test('#8415 a connected frame that names no node for this page: ready refuses in the player\'s words, so the join stops before a lock', async () => {
+  for (const ms of [null, 0, 200]) assert.deepEqual(await lobby8415({ paired: true, hoster: null }).ready(ms), { ok: false, why: noHoster8415 }, String(ms));
+});
+test('#8415 the newer node list on its way is waited for; a hoster named, or a frame that says no such field, is ready as before', async () => {
+  const late = { paired: true, hoster: null }; setTimeout(() => { late.hoster = 'aa'.repeat(32); }, 80);
+  assert.deepEqual(await lobby8415(late).ready(), { ok: true });
+  assert.deepEqual(await lobby8415({ paired: true, hoster: 'aa'.repeat(32) }).ready(), { ok: true });
+  assert.deepEqual(await lobby8415({ paired: true }).ready(), { ok: true });
+});
