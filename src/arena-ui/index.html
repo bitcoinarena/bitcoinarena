@@ -16251,6 +16251,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (going) return tapped && !going.tapped ? going.catch(() => {}).then(() => combineIn(main, fedHex, invite, { legacy, force, tapped })) : going;
         mergeSaid(fedHex, 'merging');
         let waits = false;   // something here waits for the tap
+        let younger = 0;   // ms until a string made for another pocket of this player may be taken here: looked at once more then
+        // A MERGE BEGUN BEFORE THE WALLET FRAME HAS SAID WHO IS SIGNED IN passes the player's own older pocket over (othersPocket), and it begins only once in a page: so it runs once more as soon as the frame has
+        const mine = String(sessionStorage.getItem('arena.player.seed') || ''), unsaid = !!window.ARENA_POCKET && !ownPocket(mine);
         const run = (async () => {
           const L = vault(); const cur = sessionStorage.getItem('arena.player.seed') || '';
           // one pass at a time: several wallets of this merge finish together, and each kept copy is received once
@@ -16270,10 +16273,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               }
               if (rec.state !== 'kept') continue;
               // handed over to another tab's phrase (#615): that tab's to receive - for two minutes; then any tab's merge (the asking tab closed)
-              if (rec.to && rec.to !== cur.slice(0, 16) && Date.now() - Number(rec.at || 0) < 120000) continue;
+              if (rec.to && rec.to !== cur.slice(0, 16) && Date.now() - Number(rec.at || 0) < 120000) { if (ownPocket(rec.to)) younger = Math.max(younger, 120000 - (Date.now() - Number(rec.at || 0))); continue; }
               if (othersString(rec, cur)) continue;   // kanban #8238: made for or sent by a pocket that is not this tab's to take
-              // kanban #6937: made for this wallet, or gone back to the one that sent it; any other waits for the tap
-              if (!tapped && !ARENACLIENT.ecashIsFor(rec, cur) && !ownPocket(rec.fromKey)) { waits = true; continue; }
+              // kanban #6937: made for this wallet or for another pocket of this player, or gone back to the one that sent it; any other waits for the tap
+              if (!tapped && !ARENACLIENT.ecashIsFor(rec, cur) && !ownPocket(rec.fromKey) && !ownPocket(rec.to)) { waits = true; continue; }
               let before = null; try { before = BigInt(await main.balanceMsat()); } catch { before = null; }
               // EACH KEPT COPY ON ITS OWN: one the federation does not take (or a receive that throws) no longer stops the others, and is named
               if (window.ARENA_NOTE_MERGE_ARRIVING) window.ARENA_NOTE_MERGE_ARRIVING(fedHex, rec);   // kanban #3779: not for a copy another receive holds
@@ -16478,6 +16481,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const guard = setTimeout(() => { if (combiningBy.get(fedHex) === run) { combiningBy.delete(fedHex); mergeSaid(fedHex, 'stuck', 'the merge did not finish in a minute'); } }, 60000);
         run.finally(() => { clearTimeout(guard); if (combiningBy.get(fedHex) === run) combiningBy.delete(fedHex); }).catch(() => {});
         run.tapped = tapped;
+        if (unsaid) { const again = () => { if (ownPocket(mine)) combineIn(main, fedHex, invite, { legacy }).catch(() => { /* its state says it */ }); else { const t = setTimeout(again, 1000); if (t && t.unref) t.unref(); } }; run.catch(() => {}).then(again); }
+        run.catch(() => {}).then(() => { if (younger) { const t = setTimeout(() => combineIn(main, fedHex, invite, { legacy }).catch(() => { /* its state says it */ }), younger + 100); if (t && t.unref) t.unref(); } });
         combiningBy.set(fedHex, run);
         return run;
       }
@@ -16753,7 +16758,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               // kanban #6937: another phrase's wallet, or a string not made for this one, comes in only by the tap (in pocket mode a kept pocket's only)
               if (f && m > 0n) { const seg = k.split('.'), wallet = k.startsWith('arena.wallet.known.'); let rec = null; if (!wallet) try { rec = ARENACLIENT.readEcashTransfer(L2, k); } catch { rec = null; }
                 const h16 = wallet ? seg[4] : String((rec && rec.fromKey) || '').slice(0, 16);
-                if (!comes(h16) && !(rec && ARENACLIENT.ecashIsFor && ARENACLIENT.ecashIsFor(rec, curHex))) { waitBy.set(f, (waitBy.get(f) || 0n) + m); if (!pocketOnly || !wallet || pocket16.has(h16)) { waitFrom.add(h16.slice(0, 8)); movable += m; } } }
+                if (!comes(h16) && !(rec && comes(String(rec.to || '').slice(0, 16))) && !(rec && ARENACLIENT.ecashIsFor && ARENACLIENT.ecashIsFor(rec, curHex))) { waitBy.set(f, (waitBy.get(f) || 0n) + m); if (!pocketOnly || !wallet || pocket16.has(h16)) { waitFrom.add(h16.slice(0, 8)); movable += m; } } }
               // kanban #3779: a remembered balance of a phrase another live tab holds is held there
               if (f && m > 0n && k.startsWith('arena.wallet.known.')) { const ph = k.split('.')[4]; if (ph !== curHex && liveElsewhere(ph)) heldBy.set(f, (heldBy.get(f) || 0n) + m); }
             }
