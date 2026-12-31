@@ -47,7 +47,8 @@ const RPS_HEX = toHex(RPS_GAME_ID);
 const url = (d, p) => `http://127.0.0.1:${d.port}${p}`;
 const get = async (d, p) => (await fetch(url(d, p))).json();
 const nap = () => new Promise((ok) => setTimeout(ok, 50));
-async function until(what, ask, tries = 400) {
+// 75 s: a late game is asked again at once, but each ask has the seat's 1.5 s for the load, and a machine that stands still cuts many in a row (30 seen)
+async function until(what, ask, tries = 1500) {
   for (let i = 0; i < tries; i++) { if (await ask()) return; await nap(); }
   assert.fail(`not seen: ${what}`);
 }
@@ -230,7 +231,7 @@ test('#7586: the auditors ask again for the rounds this seat held while their ga
   assert.ok(shared, 'the two games were never hosted in one round of asks');
 });
 
-test('#7586: a seat takes the prices of a round it held while its game was off', { timeout: 60000 }, async () => {
+test('#7586: a seat takes the prices of a round it held while its game was off', { timeout: 115000 }, async () => {
   // a round plays against the price by its game's name
   const game = testGame({ name: 'nextblock', cores: TALLY.cores, runTicksMax: TALLY_RUN_TICKS });
   const { dir, refused } = await lateInstall(game);
@@ -264,7 +265,7 @@ test('#7586: a seat takes the prices of a round it held while its game was off',
   } finally { await node.close(); }
 });
 
-test('#7586: the owner installs a game by hand while it is off for time: out of time again it stays installed, hosted it is taken up at once', { timeout: 60000 }, async () => {
+test('#7586: the owner installs a game by hand while it is off for time: out of time again it stays installed, hosted it is taken up at once', { timeout: 115000 }, async () => {
   const { dir, refused } = await lateInstall(RPS), kept = join(dir, RPS_HEX, 'package.json');
   const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
   const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1, settings: { sources: [], takeMarkets: false } };
