@@ -271,7 +271,7 @@ test('#5414 without that way nothing is different: it moves, and the hand-over i
   for (const way of [undefined, 'move', 'Stage']) {
     const { framed, raw, handover } = await leaves({ flag: true, node: true, way, place: { origin: 'https://seat1.example', search: '?a=1' } }), { walletSealed, selfHash, ...rest } = handover;
     assert.equal(framed, false); assert.match(walletSealed, /^v1\./); assert.match(selfHash, /^[0-9a-f]{64}$/);
-    assert.equal(JSON.stringify(rest), JSON.stringify({ alt: {}, federation: 'fed1invite', pocket: 1, pocketPlayer: PLAYER, welcome: true, list: 'list', release: 'v', bundle: 'b1', node: '11'.repeat(32), nodes: [{ node: '11'.repeat(32), endpoint: 'https://seat1.example' }],
+    assert.equal(JSON.stringify(rest), JSON.stringify({ alt: {}, federation: 'fed1invite', pocket: 1, pocketPlayer: PLAYER, welcome: true, list: 'list', release: 'v', bundle: 'b1', node: '11'.repeat(32), nodes: [{ node: '11'.repeat(32), endpoint: 'https://seat1.example', keep: true }],   // `keep`: the node he chose (#8415)
       back: 'https://arena-verify.github.io/login.html?net=testnet', wallet: 'https://arena-verify.github.io/wallet.html', login: 'https://arena-verify.github.io/login.html?net=testnet' }));
     assert.equal(raw, `https://seat1.example/site/verify-sw.html?h=${createHash('sha256').update(encodeURIComponent(JSON.stringify(handover))).digest('hex')}#arena-handover=${encodeURIComponent(JSON.stringify(handover))}`);
   }
