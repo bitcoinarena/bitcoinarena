@@ -2789,6 +2789,13 @@
     "type": "integer",
     "description": "1: every round of the node's current listing window: per series the next 72 and every round starting within 20 min (kanban #2790; the window is built in the background every 45 s). Without it, a bare /rounds is next=8.",
     "example": 1
+   },
+   {
+    "name": "with",
+    "required": false,
+    "type": "string",
+    "description": "contracts: two fields more, contracts {round id: the contract's bytes, base64} and series {series id: its line}, of the rounds open for entry, the soonest first, at most 48 rounds and 192 KB (kanban #5990). Not signed: a contract hashes to its round's id and a line to its series' id. What is missing is read from GET /round and GET /series-template.",
+    "example": "contracts"
    }
   ],
   "body": null,
@@ -3582,6 +3589,42 @@
     "status": "503",
     "contentType": "text/plain",
     "description": "Federation or invoice decoder unavailable."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/entry-ids",
+  "params": "query round=64 hex",
+  "auth": "none",
+  "returns": "200 application/octet-stream: the ids, 32 bytes each; 404",
+  "purpose": "The ids of the entries this node holds of a round. A node that was away compares them with its own and fetches the ones it missed with GET /entry. At most 4,096 ids; an answer is kept for 2 seconds.",
+  "audience": "node-to-node",
+  "line": 19373,
+  "summary": "Ids of a round's entries",
+  "query": [
+   {
+    "name": "round",
+    "required": true,
+    "type": "string",
+    "description": "Round id, 64 hex (32 bytes)."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/octet-stream",
+    "description": "The entry ids one after another, 32 bytes each; empty for a round without entries."
+   },
+   {
+    "status": "404",
+    "contentType": "text/plain",
+    "description": "Round not held."
    }
   ],
   "headers": [],
@@ -6986,6 +7029,46 @@
     "status": "400",
     "contentType": "text/plain",
     "description": "No series id or not 64 hex."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/round-publication",
+  "params": "query round=64 hex",
+  "auth": "none",
+  "returns": "200 JSON {round, publication {transaction, branch, position}, sig?, unsigned?}; 400/404/429/503",
+  "purpose": "The proof that a round this node holds, or its series, was published in a block; a reader checks it against its own headers before it trusts the round's draw. unsigned: true = the series creator's signature counts for this round and this node knows none for the transaction handed out, so ask another node. 429 after 60 asks a minute; 503 with retry-after while the node is still reading its chain.",
+  "audience": "node-to-node",
+  "line": 21099,
+  "summary": "Get the proof of a round's publication",
+  "query": [
+   {
+    "name": "round",
+    "required": true,
+    "description": "round id, 64 hex"
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{round, publication {transaction, branch, position}, sig (the creator's signature over a series' publication, where one is kept)}."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Not a round id."
+   },
+   {
+    "status": "404",
+    "contentType": "text/plain",
+    "description": "Round not held, or its publication not in a block yet."
    }
   ],
   "headers": [],
@@ -10704,6 +10787,44 @@
     "status": "400",
     "contentType": "text/plain",
     "description": "No valid player key."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/item-purchase/check",
+  "params": "body JSON",
+  "auth": "none",
+  "returns": "200 JSON {ok, root, node, signature | why}; 400/503",
+  "purpose": "Asked before a buyer pays: would this seat keep a purchase with these values? It judges the list of served rounds the buyer brings and what the record's door asks before that list. A yes is signed with the node key and is valid at this seat's POST /item-purchase. Keeps nothing.",
+  "audience": "player/page",
+  "line": 18426,
+  "summary": "Ask whether a purchase would be kept",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "{gameDevPubkey, gameName, itemId, priceSat, playerPubkey, gameId, federationId, servedFromMs, servedToMs, servedRoot, drawn, series, served: [{roundId, committee, contract, finals}]}, at most 6 MiB."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{ok: true, root, node, signature} or {ok: false, root, why}."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Not a purchase check, or a window that does not end now."
+   },
+   {
+    "status": "503",
+    "contentType": "text/plain",
+    "description": "This seat is judging another purchase; ask again."
    }
   ],
   "headers": [],

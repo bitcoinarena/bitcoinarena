@@ -67,3 +67,16 @@ test('#5183 an arbiter peg-in kept as \'nothing\' by an older version is done: l
   assert.deepEqual(t.calls(), [], 'no payout asked of the tool');
   assert.equal(v.reserves, undefined);
 });
+
+test('#8032 a slash part whose reserve key waits is not paid, the other federation goes on and the slash stays open', async () => {
+  const t = tool();
+  const v = slashState([pegIn(FED, { claimedMsat: '1000000' }), pegIn(FED2, { claimedMsat: '10000' })]);
+  const asked = [];
+  const payee = (federation, key) => { asked.push([federation, key]); return { why: `reserve key of ${federation.slice(0, 16)} waits` }; };
+  const r = await payOutSlash({ proof: 'ab'.repeat(32), v, set, rpc, bin: t.bin, dirOf: () => t.dir, payee });
+  assert.match(r.why, /reserve key of aaaa.* waits/);
+  assert.deepEqual(asked, [[FED, RESERVE]], 'nothing to pay asks for no key');
+  assert.deepEqual([v.stages[0].pegIns[0].paidTxid, v.stages[0].pegIns[1].paidNothing], [undefined, true]);
+  assert.ok(!v.settled && !v.stages[0].done);
+  assert.deepEqual(t.calls(), [], 'no payout asked of the tool');
+});

@@ -26,7 +26,7 @@ import { closingPaid, escrowSlices, escrowWitness, slashEscrowOutput, slashEscro
 import { serializeSpend, tapSighash } from '../../arena-protocol/src/bond-spend.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
-import { gatherCensusSignature } from './census-sign.js';
+import { gatherCensusSignature, signingGeneration } from './census-sign.js';
 import { isStandardPegInScript } from './pegin-script.js';
 import { createSlashKeep } from './slash-keep.js';
 import { keptVerifierOf } from './verified.js';
@@ -522,7 +522,8 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
       ...(closes ? { proofs: b.outputs.closing.proofs.map(toHex) } : {}) };
     const g = generationOf(ctx, at), mine = heldKey(ctx.censusKey, g ? g.epoch : null), own = mine ? signer() : null;
     if (own) giveShare(w, prop.outputs_id);
-    const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: ctx.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), own, commitments: g && mine ? mine.commitments : null, fetchFn });
+    // version 2 signs with the generation of its height (kanban #6134), version 1 with the newest (kanban #6184): `urls` stays the holders of the start, `generation` names whom to ask first
+    const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: ctx.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), generation: await signingGeneration({ keyHex, ...(g && { height: at }), generationAt, holdersOf, urlOf, me }), own, commitments: g && mine ? mine.commitments : null, fetchFn });
     if (!got.ok) return got;
     const raw = serializeSpend({ ...b.spend.tx, witnesses: [escrowWitness({ escrow: ctx.output, path: 'fallback', signature: got.signature })] });
     const r = await sendRaw(raw, parseTransaction(raw).txid, 'escrow fallback');

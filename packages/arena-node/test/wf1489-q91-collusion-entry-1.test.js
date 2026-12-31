@@ -36,15 +36,19 @@ test('q91-collusion-entry-1: a certified order\'s stake lock posted to POST /ref
   const w = await lockRound({ n: 7, stakeMsat: 10_000n, round: ROUND, endMs: testNow() + 3600000,
     serveOpts: { plugins: [NEXTBLOCK, UPDOWN.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST], orderBatchTimer: false } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
+  const { fetch } = globalThis;
   try {
     for (const d of w.nodes) d.orderBook.intervalMs = 1000;
     const d = w.nodes[MISSED];
+    // d is away until after the entry close: nothing reaches its doors, also not what the other seats hand on (kanban #6087, #7865)
+    let away = true;
+    globalThis.fetch = (url, ...more) => (away && String(url).startsWith(`http://127.0.0.1:${d.port}/`) ? Promise.reject(new Error('seat d is away')) : fetch(url, ...more));
     const o1 = await lockAndPlay(w, player(1), { noMarks: true, pick: YES, order: { price: 55_000n }, unreached: [MISSED] });
-    await lockAndPlay(w, player(2), { noMarks: true, pick: NO, order: { price: 50_000n } });
+    await lockAndPlay(w, player(2), { noMarks: true, pick: NO, order: { price: 50_000n }, unreached: [MISSED] });
     assert.equal(!!d.round.entry(o1.eid), false, 'precondition: seat d never got order 1');
     const B = 1000;
     let k = Math.floor(testNow() / B);
-    while (d.orderBook.leads(w.rid, k)) k += 1;
+    while (d.orderBook.leads(w.rid, k) || d.orderBook.leads(w.rid, k - 1)) k += 1;   // nor the batch before: its leader's set would still be waited for
     while (testNow() < (k + 1) * B) await wait(5);
     const leader = w.nodes.find((x) => x.orderBook.leads(w.rid, k));
     const got = await leader.orderBook.lead(w.rid, k);
@@ -55,6 +59,7 @@ test('q91-collusion-entry-1: a certified order\'s stake lock posted to POST /ref
 
     // seat d is back only after the entry close + the unentered grace (120 s), before its book read ran
     skipTo(Number(w.c.entryCloseMs) + 120000 + 500);
+    away = false;
     const dBase = `http://127.0.0.1:${d.port}`;
     let posted = null;
     if (!CONTROL) {
@@ -79,5 +84,5 @@ test('q91-collusion-entry-1: a certified order\'s stake lock posted to POST /ref
     console.log('  FACTS (q91-collusion-entry-1):', JSON.stringify(facts));
     assert.ok(d.round.stakeLock(o1.eid), `seat d can never hold the stake lock of an order a certified batch names: it kept that lock for its return `
       + `(${JSON.stringify(posted)}) and refuses it at the replay - ${JSON.stringify(facts.atD)}`);
-  } finally { await w.close(); }
+  } finally { globalThis.fetch = fetch; await w.close(); }
 });

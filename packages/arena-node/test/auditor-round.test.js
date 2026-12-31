@@ -71,6 +71,12 @@ test('1. five seats signed the run the replay gives: the AUDIT is posted inside 
     assert.deepEqual([again.status, (await again.text()).trim()], [200, 'already held']);
     const stranger = await fetch(`${base}/audit`, { method: 'POST', body, headers: { 'x-audit-seat': key, 'x-audit-forward': '00'.repeat(64) } });
     assert.deepEqual([stranger.status, (await stranger.text()).trim()], [403, 'a forwarded AUDIT counts only from a seat of its round']);
+    // A THROW INSIDE THE DOOR IS NOT A NO (kanban #7818): 503, so the auditor asks again; 400 would count as a refusal
+    w.holder.round.db.exec('ALTER TABLE audits RENAME TO audits_away');
+    try {
+      const broken = await fetch(`${base}/audit`, { method: 'POST', body: body.slice() });
+      assert.equal(broken.status, 503, await broken.text());
+    } finally { w.holder.round.db.exec('ALTER TABLE audits_away RENAME TO audits'); }
     // AFTER THE CLOSE nothing more is taken
     skipTo(Number(win.closeMs) + 10);
     const late = await fetch(`${base}/audit`, { method: 'POST', body: body.slice() });

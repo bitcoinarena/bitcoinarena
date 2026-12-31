@@ -26,7 +26,7 @@ export function contractName(contract) {
 }
 
 /** Is `contract` round `roundIndex` of the series `template` describes? The template's own cut is left out: it is one node's, not the series'. */
-function isRoundOf(contract, template) {
+export function isRoundOf(contract, template) {
   const { seriesCutFrom: _cut, ...whole } = template; void _cut;
   const c = seriesRoundCheck(contract, [whole]);
   return c.ok ? { ok: true } : { ok: false, why: c.why };

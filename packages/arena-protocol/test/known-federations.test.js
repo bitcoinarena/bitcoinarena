@@ -23,7 +23,8 @@ test('337ae01a on testnet4 and the regtest test federation are known, by hex or 
 
 test('federation B on testnet4 is known too, and takes no new deposits (kanban #6048)', () => {
   assert.equal(federationIsKnown(TN4_B), true);
-  assert.deepEqual({ ...knownFederation(TN4_B), guardianNodes: undefined }, { name: 'Arena testnet4 B', network: 'testnet4', nominal: 7, threshold: 5, noNewDeposits: true, guardianNodes: undefined });   // its nodes: federation-guardian-nodes-8017.test.js
+  assert.deepEqual({ ...knownFederation(TN4_B), guardianNodes: undefined, configKeys: undefined }, { name: 'Arena testnet4 B', network: 'testnet4', nominal: 7, threshold: 5, noNewDeposits: true, guardianNodes: undefined, configKeys: undefined });   // its nodes: federation-guardian-nodes-8017.test.js; its guardians' keys: counted below
+  assert.equal(knownFederation(TN4_B).configKeys.length, 7);
   assert.equal(takesDeposits(TN4_B), false);
 });
 
@@ -31,7 +32,8 @@ test('B\'s successor 4dc88be7 is known (kanban #326 step 5): a CRITICAL B\'s fun
   const B2 = '4dc88be70830d3619fd8742eaf639ab297774850cc68a203aad5b10a21e1fe98';
   assert.equal(federationIsKnown(B2), true);
   // B takes no new deposits and opens no new rounds (kanban #807): its money and rounds stay where they are
-  assert.deepEqual({ ...knownFederation(B2), guardianNodes: undefined }, { name: 'Arena testnet4 B2', network: 'testnet4', nominal: 7, threshold: 5, noNewDeposits: true, noNewRounds: true, guardianNodes: undefined });
+  assert.deepEqual({ ...knownFederation(B2), guardianNodes: undefined, configKeys: undefined }, { name: 'Arena testnet4 B2', network: 'testnet4', nominal: 7, threshold: 5, noNewDeposits: true, noNewRounds: true, guardianNodes: undefined, configKeys: undefined });
+  assert.equal(knownFederation(B2).configKeys.length, 7);
 });
 
 test('anything else is not known', () => {

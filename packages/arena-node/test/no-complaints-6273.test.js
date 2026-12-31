@@ -169,6 +169,16 @@ test('#6273 (c) claim key: a deal bad for one member: the five others make the k
   namesNobody(c);
 });
 
+test('#6273 (c) claim key: fewer than five readers: no key, the round is VOID past the cut-off, nobody is named', async () => {
+  const c = committee();
+  const deal = await giveDeal(c, { victims: [1, 2, 3] });
+  await c.steps(24);
+  await c.askAll();
+  assert.equal(c.holders().length, 0, 'no member holds a share, so none can attest a key and no stake is taken');
+  for (const i of c.present) assert.deepEqual([c.said[i].ok, c.said[i].void], [false, true], c.said[i].why);
+  noPoints(c, deal.ephemeralPubkey);
+  namesNobody(c);
+});
 
 test('control (d) claim key: seven honest members make one key as before', async () => {
   const c = committee({ silent: -1 });

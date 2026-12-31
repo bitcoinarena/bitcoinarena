@@ -7,14 +7,18 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import {
   slashHoldsOnRelease, slashHoldsOnReleaseTable, slashHoldsOnEscrowSpend, escrowTableSpend, encodeSlashEscrowOutputs, decodeSlashEscrowOutputs, slashEscrowOutputsId, encodeSlashPayoutTable, decodeSlashPayoutTable, slashPayoutTableId, buildSlashPayoutTable, slashDistribution,
-  encodeSlashProof, decodeSlashProof, affectedEntries, RELEASE_WITHOUT_PROOF, RELEASE_OFF_TABLE, joinReleaseSlashEvidence, splitReleaseSlashEvidence, encodeFraudProof, fraudProofHash,
+  encodeSlashProof, decodeSlashProof, affectedEntries, RELEASE_WITHOUT_PROOF, RELEASE_OFF_TABLE, joinReleaseSlashEvidence, splitReleaseSlashEvidence, joinTableSlashEvidence, encodeFraudProof, fraudProofHash,
 } from '../../arena-protocol/src/slash.js';
 import { createProofJudge } from '../src/proof-judge.js';
+import { signSettlementAck, settlementAckId, encodeSettlementTable, settlementTableId } from '../../arena-protocol/src/settlement-ack.js';
+import { settlementNonce } from '../../arena-protocol/src/lock-settlement.js';
+import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
+import { netStakeMsat } from '../../arena-protocol/src/payout.js';
 import { coreForRound } from '../src/arbiter.js';
 import { replay } from '../src/replay.js';
 import { playedRound, accuse, SEED, HOSTED, BOND } from './forfeit-round.js';
-import { encodeRoundContract, decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
-import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
+import { encodeRoundContract, decodeRoundContract, entryId, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
+import { NEXTBLOCK, NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
@@ -467,4 +471,27 @@ test('a release on a FORFEIT\'s proof that is cleared later slashes no panel mem
   assert.match(cleared.why, /need not have been known then/);
   assert.equal((await said(undefined)).verdict, undefined);
   assert.equal((await said(true)).verdict, false, 'and a release on a proof that holds is no offence');
+});
+
+// NOR IS IT JUDGED ON WHAT THIS SEAT'S CERTIFICATES DO NOT SAY (kanban #7761): its signers may have held another one, or counted every drawn seat as before
+test('a release on a table\'s proof that no certificate held here bears out slashes no panel member', async () => {
+  const contract = contractOf(), rid = roundIdOf(contract), seats = Array.from({ length: 9 }, (_, i) => person(i + 40)), signers = seats.slice(0, 5);
+  const entry = { roundId: rid, playerPubkey: b32(0xa1), sessionPubkey: b32(0x0b), stakeCommitment: b32(0x0c), stakeMsat: 100000n, feeMsat: 10000n, donationMsat: 0n, joinTick: 0, worldSecret: b32(1), vssSharesRef: EMPTY,
+    stakePoint: refundKeyOf(b32(0x11)), feePreimage: b32(0x20), stakeLockOutpoint: { txid: b32(0x30), outIdx: 0n }, feeLockOutpoint: { txid: b32(0x30), outIdx: 1n }, claimKeyAttestationRef: EMPTY };
+  const acked = { roundId: rid, rows: [{ entryId: entryId(entry), pubkey: entry.playerPubkey, amountMsat: netStakeMsat(entry), outcome: 'DELIVERED', score: contract.minScore }], claimPk: refundKeyOf(b32(0xcc)), nonce: settlementNonce(rid),
+    claims: [{ entryId: entryId(entry), outpoint: entry.feeLockOutpoint, amountMsat: entry.feeMsat, kind: 'fee' }], payouts: [{ payoutPk: refundKeyOf(b32(0xdd)), msat: entry.feeMsat }] };
+  const ack = { roundId: rid, payoutTableId: settlementTableId(acked), settlementTxid: b32(0xfa) }, acks = signers.map((p) => signSettlementAck(ack, p.key, (m) => schnorr.sign(m, p.secret)));
+  const nested = encodeFraudProof({ contract: encodeRoundContract(contract), evidence: joinTableSlashEvidence(encodeSlashProof({ roundId: rid, playerPubkey: EMPTY, nodePubkey: signers[0].key, transcriptHash: ack.payoutTableId,
+    signedResultId: settlementAckId(ack), bondTxid: BOND.txid, bondVout: BOND.vout }), { signedAck: acks[0], acks, table: encodeSettlementTable(acked), entries: [entry] }) });
+  const release = signedRelease({ outputs: [commits(fraudProofHash(nested)), ...pays] });
+  const complete = encodeFraudProof({ contract: encodeRoundContract(contract), evidence: joinReleaseSlashEvidence(encodeSlashProof(proofOf(release, fraudProofHash(nested), { roundId: rid })), { release, prevouts, fraudProof: nested }) });
+  const entries = [{ pubkey: accused.key, txid: advert.bondTxid, vout: advert.bondVout, advert }, { pubkey: signers[0].key, ...BOND, advert: {} }];
+  const by = (sat) => seatOn({ committeeOf: () => ({ ok: true, committee: seats.map((p) => p.key) }), seatingsOf: () => (sat ? [sat.map((p) => p.key)] : []), censusOf: () => ({ ok: true, entries }),
+    manifestOf: () => NEXTBLOCK.manifest, clientOf: async () => ({ fees: async () => null, txid: async () => b32(0xfb) }) });
+  assert.equal((await by(seats.slice(0, 7))(nested)).verdict, true, 'the control: five who sat acked a transaction that is not its table\'s');
+  assert.equal((await by([...seats.slice(0, 3), ...seats.slice(5)])(nested)).verdict, undefined, 'the control: three of them sat');
+  assert.equal((await by(seats.slice(0, 7))(complete)).verdict, false, 'a release on a proof that holds is no offence');
+  const cleared = await by([...seats.slice(0, 3), ...seats.slice(5)])(complete);
+  assert.equal(cleared.verdict, undefined, cleared.why);
+  assert.equal((await by(null)(complete)).verdict, undefined);
 });

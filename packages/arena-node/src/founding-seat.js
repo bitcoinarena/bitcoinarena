@@ -159,10 +159,14 @@ export function guardingOpenOf({ entries = [], held = [], except = null }) {
  */
 export function openGuardingOf({ entries = [], held = [], except = null }) {
   const open = new Set((held || []).filter((r) => r && (r.status === 'OPEN' || r.status === 'OVERLOADED')).map((r) => lower(r.federation)));
+  // ONLY A NODE THE HELD RECORD SEATS IS A GUARD (kanban #8032): guardian_of is the node's own word; an OPEN one held without a record's guardians counts for nobody
+  const records = new Map((held || []).filter((r) => r && r.record && Array.isArray(r.record.guardians)).map((r) => [lower(r.federation), r.record]));
   const byOp = new Map();
   for (const e of entries || []) for (const g of (e && e.advert && e.advert.guardianOf) || []) {
     const f = toHex(g.federationId);
     if (f === lower(except) || !open.has(f)) continue;
+    const node = toHex(e.pubkey);
+    if (!records.get(f)?.guardians.some((x) => x && x.nodePubkey && toHex(x.nodePubkey) === node)) continue;
     const op = opOf(e);
     if (!byOp.has(op)) byOp.set(op, new Set());
     byOp.get(op).add(f);

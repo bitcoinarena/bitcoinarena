@@ -35,7 +35,7 @@ import { networkOf, namesNoDraw, SEATED_GUARDIAN_VERSION } from '../../arena-pro
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { guardianPayoutKeyOf } from '../../arena-protocol/src/guardian-payout.js';
 import { timed } from './slow.js';
-import { contractName } from './round-contract.js';
+import { contractName, isRoundOf } from './round-contract.js';
 import { committeeSeedFromBeacon, beaconFromChain, beaconIsTheChains } from '../../arena-protocol/src/beacon.js';
 import { findPublication, publicationIsBeforeBeacon, publicationLeadHolds, headerTimeMs } from '../../arena-protocol/src/publication.js';
 import { seriesPublicationPayload, seriesPublicationSigned, findSeriesPublication as findSeriesPublicationIn } from '../../arena-protocol/src/series.js';
@@ -50,7 +50,8 @@ import { commitmentsOf } from '../../arena-protocol/src/tx.js';
 const commitmentsKept = new WeakMap();      // block object -> Set of its transactions' commitment payloads (hex)
 /** Read a block's commitments ahead of the first chain check that asks for them (kanban #6104). */
 export const warmCommitments = (block) => { blockCommitments(block); };
-function blockCommitments(block) {
+export const commitmentsRead = (block) => commitmentsKept.has(block);
+export function blockCommitments(block) {
   let got = commitmentsKept.get(block);
   if (!got) {
     got = new Set();
@@ -511,6 +512,7 @@ export class Roster {
     // answer that cannot change. A census is fixed at the round's own `censusHeight` - blocks mined above it are not
     // in it - so it is kept per round and per view start, and only when it matched the root the round names.
     this.censuses = new Map();
+    this.censusBases = new Map();   // kanban #8068: chain censuses before the hosting filter, see censusFor
     this.chainChecks = new Map();                // series or round : beacon : view extent -> { tip: the view tip block hash, answer } (kanban #5243)
     this.publishedChecks = new Map();            // kanban #4315: series or round : beacon : view extent -> published below its beacon
     // AND THE SEED AND THE COMMITTEE THE SAME WAY, per round and per view.
@@ -522,6 +524,7 @@ export class Roster {
     // budget of their own - one seat's invented rounds used up the shared one, and this seat's own draws of genuine rounds it does not
     // hold (a market's source round, a season account's, a seating certificate's) stayed pending
     this.servedDerived = [];
+    this.checkDerived = [];   // kanban #7968
   }
 
   // A ROUND THIS SEAT DOES NOT HOLD COSTS A BOUNDED NUMBER OF CENSUS DERIVATIONS (kanban #3863, audit #1489 r41-gossip-1, high): a draw of a
@@ -537,7 +540,8 @@ export class Roster {
   static FOREIGN_DERIVE_WINDOW_MS = 60_000;
   #foreignDeriveAllowed(served = false) {
     const now = Date.now();
-    const spent = served ? this.servedDerived : this.foreignDerived;   // kanban #4208
+    // kanban #4208; POST /item-purchase/check has a third of its own (kanban #7968): a stranger's ask takes nothing from GET /served or a hand-in
+    const spent = served === 'check' ? this.checkDerived : served ? this.servedDerived : this.foreignDerived;
     while (spent.length && now - spent[0] >= Roster.FOREIGN_DERIVE_WINDOW_MS) spent.shift();
     if (spent.length >= Roster.FOREIGN_DERIVE_MAX) return false;
     spent.push(now);
@@ -546,6 +550,8 @@ export class Roster {
 
   /** How many derived censuses are kept: a round is asked about while it settles, and then never again. */
   static CENSUS_KEPT = 64;
+  // kanban #8068: more than the heights one records' ask walks (64), so that walking them in a circle does not miss every time
+  static CENSUS_BASES_KEPT = 256;
   // PER-ROUND ANSWERS (a seed, a committee) FOR A SERIES' WORTH OF ROUNDS (2026-09-30: ~440 listed rounds of
   // series 3cfbe516 missed a 64-entry cache on every listing and were drawn again each time).
   static PER_ROUND_KEPT = 4096;
@@ -946,7 +952,22 @@ export class Roster {
     const readFrom = isOldTestnet4Id(contract.networkId) && contract.seriesId instanceof Uint8Array && isOldTestnet4Series(contract.seriesId)
       && view.firstHeight < OLD_TESTNET4_SERIES_CENSUS_FROM
       ? { firstHeight: OLD_TESTNET4_SERIES_CENSUS_FROM, blocks: view.blocks.slice(OLD_TESTNET4_SERIES_CENSUS_FROM - view.firstHeight) } : view;
-    let census = censusOfView(view, contract, { network, readFrom, standingKeys, hosting: this.hosting });
+    // THE CHAIN CENSUS IS DERIVED ONCE, THE HOSTING ROOT IS ASKED EVERY TIME (kanban #8068): while the governing root was not judged yet,
+    // hostingCensus answered "not yet", nothing was kept and every ask derived the same census again (a seat stood still for minutes). This
+    // base is NOT checked as any round's own: kept apart from this.censuses and the store, and never written to. Its key is all that
+    // deriveCensus reads - of the contract `reads`, sumsBonds and the census height (not the series) - the view's start, the block at that
+    // height and the standing keys. A failed derivation is not kept, nor one of a view without that block.
+    const baseKey = memKey ? `${reads}:${contract.sumsBonds === true}:${contract.censusHeight}:${view.firstHeight}:${readFrom.firstHeight}:${keysName}@${hashOfBlock(atBlock)}` : null;
+    let base = baseKey ? this.censusBases.get(baseKey) : null;
+    if (!base) {
+      base = censusOfView(view, contract, { network, readFrom, standingKeys });
+      if (baseKey && base.ok) {
+        this.censusBases.set(baseKey, base);
+        if (this.censusBases.size > Roster.CENSUS_BASES_KEPT) this.censusBases.delete(this.censusBases.keys().next().value);
+      }
+    }
+    // asked live: hosting.verdict() is also what starts the judging of a root
+    let census = hostingCensus(base, view, contract, this.hosting);
     if (!census.ok) return census;
 
     // AND IT HAS TO BE THIS ROUND'S CENSUS - when it is being asked for as this round's.
@@ -1222,13 +1243,20 @@ export class Roster {
    * on the census at the contract's height and the beacon (committeeFor `posted`, GET /served's own budget #4208), its contract published below
    * its beacon (publishedBelowBeacon) - and the threshold its committee signs by. { keys: Set of hex, threshold } or null.
    */
-  servedDraw(rid, contractBytes) {
+  servedDraw(rid, contractBytes, { template = null, check = false } = {}) {
     if (!(contractBytes instanceof Uint8Array)) return null;
     let c; try { c = decodeRoundContract(contractBytes); } catch { return null; }
     if (toHex(roundIdOfContract(c)) !== toHex(rid)) return null;
+    if (template && c.seriesId !== undefined && c.seriesId !== null) {
+      let t; try { t = template(toHex(c.seriesId)); } catch { t = null; }
+      if (!t) return null;
+      if (!isRoundOf(c, t).ok) return { keys: new Set(), threshold: null };   // a certain no: nobody is drawn, not "cannot say", which leaves the reader's own copy standing
+      const mine = this.#held(rid);
+      if (mine && contractName(mine) !== contractName(c)) return null;
+    }
     const out = new Set();
     for (const role of ['game', 'settlement']) {
-      const p = this.committeeFor(rid, role, { posted: c, served: true });
+      const p = this.committeeFor(rid, role, { posted: c, served: check ? 'check' : true });
       if (!p || !p.ok) return null;
       for (const e of p.drawn || p.committee) out.add(toHex(e.pubkey).toLowerCase());
     }

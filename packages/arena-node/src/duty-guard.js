@@ -642,6 +642,17 @@ export function dayDueFromMs(slot, rank, cap = DUTY_DAY_RANK_CAP, clock = null) 
   return at + cap * c.fallbackMs + Math.min((rank - cap) * c.pastCapStepMs, c.fallbackMs - c.pastCapStepMs);
 }
 
+// AFTER A HELD POSTING WAS GIVEN UP at `letGoMs` (kanban #6108; absent: none was): a node's own posting of that day waits rank steps from that
+// moment - rank 0 none, never more than one hour less one step - beside the day's rule, which still holds. THE STEP IS FITTED INTO WHAT IS LEFT
+// before the day's last posting (12:00Z of `slot`): the time left less 2 min over `cap`, the order's last rank, never longer than the day's step, not under 60 s
+export function letGoStepOver({ nowMs, letGoMs, rank, clock = null, slot, cap = DUTY_DAY_RANK_CAP }) {
+  if (letGoMs === undefined) return true;
+  const c = clock || UTC_CLOCK;
+  const left = slot * c.dayMs + c.postByMs - letGoMs - 2 * 60000;
+  const step = Math.min(c.pastCapStepMs, Math.max(60000, left / cap));
+  return Number(nowMs) >= letGoMs + Math.min(rank * step, c.fallbackMs - c.pastCapStepMs);
+}
+
 // THE EMERGENCY GRID'S WAIT FROM WHEN IT IS DUE, PER RANK (kanban #3338, feedback #388): the duty node at once, the next ranks 20 min apart
 // up to the cap, then one DUTY_PAST_CAP_STEP_MS step per rank. It was min(rank, cap) x 20 min, so every rank past the cap was due in the
 // same minute: on 2026-11-22 the nodes ranked 7, 20 and 30 posted three nextblock emergency grids in one block (162694). A pass reads the

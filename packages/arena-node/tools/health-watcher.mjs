@@ -75,6 +75,7 @@ import { silentConfig, watchSilent } from './health-watcher-silent.mjs';   // ka
 import { keyEpochConfig, assessKeyEpochs, clockOff } from './health-watcher-keyepochs.mjs';   // kanban #6202
 import { playableProblems, refusalHint, playableLines } from './health-watcher-playable.mjs';   // kanban #5114
 import { gatherShortfalls, shortfallProblems } from './health-watcher-shortfall.mjs';   // kanban #6095
+import { gatherCensusNumbers, censusNumberProblems } from './health-watcher-census-number.mjs';   // kanban #7945
 import { pubsConfig, gatherPubs, assessPubs, pubMemTxs, doResend, doCpfp, doPublicMine, lookScript, parseLook, callsScript, parseCalls, opsPublished, esploraCalls } from './health-watcher-pubs.mjs';
 
 const H = process.env.HOME || '/home/arena';
@@ -197,6 +198,7 @@ export async function gather(io, cfg, state, nowMs) {
   // c. who posted each day: the seat that has seen the most postings
   for (const b of cfg.dutySeats) { const a = await io.get(b, '/duty', 15000); if (a.ok) f.duty.push(a.body); }
   f.shortfalls = await gatherShortfalls(io, cfg, f);
+  f.censusNumbers = await gatherCensusNumbers(io, f);
   // d. our pending transactions and the tip
   for (const b of cfg.pendingSeats) { const a = await io.get(b, '/pending', 20000); if (a.ok) f.pending.push(a.body); }
   // the drawn nodes that answer: our seats' keys, and - only while some app's next hour looks bad - the census nodes' /owner/version
@@ -416,6 +418,9 @@ export function assess(f, prev, cfg) {
 
   // c3. ROUNDS THAT ENDED VOID SHORT OF ATTESTOR WORDS (kanban #6095, the seats' GET /duty attestShortfalls)
   shortfallProblems(f, st, { problems, nowMs, seatName, appName });
+
+  // c4. ONE NUMBER AT EVERY SEAT FOR THE CENSUS KEY'S PROOFS (kanban #7945, the seats' GET /census-key)
+  censusNumberProblems(f, { problems, seatName, streak, confirm: cfg.confirm });
 
   // d. PENDING TRANSACTIONS AND MINER C
   // f. the round publications first: their mempool ones join the pending txs for miner C

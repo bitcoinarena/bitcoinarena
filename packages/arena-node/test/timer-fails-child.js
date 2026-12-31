@@ -216,7 +216,7 @@ const PLACES = {
       seriesGrid: true, seriesPeriodMs: 8000n, seriesCount: 225 };
     const key = toHex(roundId(seriesRound(t, 0))), real = Round.prototype.seriesPublicationRule;
     let read = 0;
-    const d = await seat(store(), { chainFor: () => ({ blocks: [], firstHeight: 0 }), gridSeriesFile: join(mkdtempSync(join(tmpdir(), 'timer-fails-')), 'grid') });
+    const d = await seat(store(), { chain: 'bitcoin-regtest', chainTip: async () => 0, chainFor: () => ({ blocks: [{ header: new Uint8Array(80), transactions: [] }], firstHeight: 0 }), gridSeriesFile: join(mkdtempSync(join(tmpdir(), 'timer-fails-')), 'grid') });
     // the roster and the door of the series ask the same: only the pass itself is meant
     const fault = breaks(d.round, 'seriesPublicationRule', { when: (c) => toHex(roundId(c)) === key && /server\.js/.test(new Error().stack.split('\n')[3]),
       then: (c) => { read++; return real.call(d.round, c); } });

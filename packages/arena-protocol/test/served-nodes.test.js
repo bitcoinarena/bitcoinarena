@@ -4,8 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign, verify as edVerify, createPublicKey } from 'node:crypto';
-import { servedNodes, servedNodesRoot, servedNodesDiffer, SERVED_WINDOW_MS } from '../src/served-nodes.js';
+import { servedNodes, servedNodesRoot, servedNodesDiffer, mergeServedRounds, SERVED_WINDOW_MS } from '../src/served-nodes.js';
 import { signFinalSig } from '../src/final-sig.js';
+import { toHex } from '../src/hash.js';
 
 const edKey = () => { const { privateKey, publicKey } = generateKeyPairSync('ed25519'); return { key: privateKey, pub: new Uint8Array(publicKey.export({ type: 'spki', format: 'der' }).subarray(-32)) }; };
 const verify = (sig, digest, key) => edVerify(null, Buffer.from(digest), createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(key)]), format: 'der', type: 'spki' }), Buffer.from(sig));
@@ -60,7 +61,6 @@ test('a claimed list that leaves a node out, adds one, or miscounts is shown exa
 });
 
 test('seats that each hold only their own rounds merge into one list: the same root whichever seats answer first, a forged FINAL adds nothing', async () => {
-  const { mergeServedRounds } = await import('../src/served-nodes.js');
   const rA = { roundId: b32(0x21), committee: NODES.slice(0, 3).map((n) => n.pub) };
   const rB = { roundId: b32(0x22), committee: NODES.slice(2, 5).map((n) => n.pub) };
   const fA = NODES.slice(0, 3).map((n) => final(n, rA.roundId, 1, TO - 100n));
@@ -87,4 +87,27 @@ test('seats that each hold only their own rounds merge into one list: the same r
   assert.deepEqual(most.rounds[0].committee.map((k) => Buffer.from(k).toString('hex')), rA.committee.map((k) => Buffer.from(k).toString('hex')), 'the committee most seats name');
   const tooBig = mergeServedRounds([[{ roundId: b32(0x23), committee: Array.from({ length: 10 }, (_, i) => b32(0x40 + i)), finals: [] }]]);
   assert.equal(tooBig.rounds.length, 0, 'no round names more than its draw, 9');
+});
+
+test('strict: only a copy that passes the committee check says the threshold (kanban #7598)', () => {
+  const keys = new Set(NODES.slice(0, 2).map((n) => toHex(n.pub)));
+  const drawn = (rid, contract) => ({ keys, threshold: contract[0] });
+  const rid = b32(0x31);
+  const good = { roundId: rid, committee: [NODES[0].pub], finals: [], contract: Uint8Array.of(2) };
+  const refused = { roundId: rid, committee: [NODES[4].pub], finals: [], contract: Uint8Array.of(7) };
+  const of = (strict) => mergeServedRounds([[], [refused], [good]], { drawn, ...(strict === undefined ? {} : { strict }) }).rounds;
+  assert.equal(of(true)[0].signersMin, 2);
+  assert.equal(of(undefined)[0].signersMin, 7, 'not strict: as before');
+  assert.equal(of(false)[0].signersMin, 7);
+});
+
+test('strict: the own copy is judged by the draw like any other; without a draw answer it needs its own contract (kanban #7598)', () => {
+  const id = new Uint8Array(32).fill(0x61), own = new Uint8Array(32).fill(0x62), other = new Uint8Array(32).fill(0x63);
+  const row = [[{ roundId: id, committee: [own], finals: [] }]];
+  const of = (drawn, strict) => mergeServedRounds(row, { drawn, strict }).rounds.length;
+  assert.equal(of(() => new Set([toHex(other)]), true), 0, 'the draw answered and does not hold the committee');
+  assert.equal(of(() => new Set([toHex(own)]), true), 1, 'drawn');
+  assert.equal(of(() => null, true), 0, 'no answer and no contract: no threshold, not counted');
+  assert.equal(of(() => { throw new Error('no chain'); }, true), 0, 'a draw that fails is no answer');
+  assert.equal(of(() => null, false), 1, 'not strict: as before');
 });

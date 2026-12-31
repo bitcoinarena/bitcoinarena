@@ -15,9 +15,10 @@ import { encodeAttestation } from '../../arena-protocol/src/attested.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { testAttestedGame, attestorSign } from './plugins/sign.js';
 import { lockRound, lockAndPlay, closeRound } from './lock-round-fixture.js';
+import { lockPort } from './lock-fixture.js';
 import { marketExpiryBlocks } from '../../arena-protocol/src/lock-expiry.js';
 import { LOSER } from './window-fixture.js';
-import { skipTo, skipBy, testNow } from './test-clock.js';
+import { skipTo, skipBy, testNow, holdClock, releaseClock } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
@@ -48,7 +49,8 @@ function link(bPort, mode, ms = 0) {
   return new Promise((ok) => srv.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${srv.address().port}`, seen, close: () => new Promise((d) => { srv.closeAllConnections?.(); srv.close(() => d()); }) })));
 }
 
-async function run(tag, mode, ms) {
+async function run(tag, mode, ms, { cross = false } = {}) {
+  let crossed = false;
   const M = testAttestedGame({ name: `btc-close-s2-${tag}`, outcomes: ['above 100k', 'between', 'below 90k'], marketTerms: TERMS });
   const ROUND = { gameId: M.registration.gameId, simCoreHash: b32(0), configHash: b32(0), donationSetId: donationSetId(TEST_DONATION_SET_KEYS_REGTEST.recipients), entryCloseMs: 60000n };
   const [A0, , A2] = M.attestors;
@@ -74,8 +76,14 @@ async function run(tag, mode, ms) {
     let atA, atA2 = null, atB = null;
     if (mode === 'latency') {
       // THE STRANGER times his post to land at seat a just before D; in this control the seat-to-seat link adds no time
-      skipTo(deadlineMs - LEAD_MS);
-      atA = await post(w.a);
+      if (cross) {
+        // kanban #7977: the clock passes D at seat b between its check that the attestation is timely and the time it files it at
+        skipTo(deadlineMs - 1000); holdClock(); skipTo(deadlineMs - 5);
+        const was = w.b.round.marketState.bind(w.b.round);
+        w.b.round.marketState = (rid) => { if (!crossed && l.seen.some((s) => s.startsWith('POST /outcome'))) { crossed = true; skipBy(10); } return was(rid); };
+        atA = await post(w.a); releaseClock();
+        assert.ok(crossed, 'the clock passed the deadline inside seat b\'s taking');
+      } else { skipTo(deadlineMs - LEAD_MS); atA = await post(w.a); }
     } else {
       // THE DAEMON reaches seat a a second before D, while seat b is restarting; a's one hand-on is lost
       skipTo(deadlineMs - 1000);
@@ -95,8 +103,82 @@ async function run(tag, mode, ms) {
     assert.match(atA, /^20[01]/, 'seat a took the attestation before the deadline');
     assert.ok(l.seen.some((s) => s.startsWith('POST /outcome')), 'seat a handed it on to seat b through the link');
     assert.equal(states[0], states[1], `the two seats of one market decide it differently: seat a ${states[0]}, seat b ${states[1]}`);
+    if (cross) assert.deepEqual(states, ['FINAL', 'FINAL'], 'taken before the deadline at both');
   } finally { await l.close(); await w.close(); }
 }
 
 test('#1489 a44-refute-81-s2-CONTROL zero latency: a stranger times his post to land at seat a just before the deadline; the hand-on reaches seat b after it - FINAL at a, VOID at b', { timeout: 170000 }, () => run('ctl', 'latency', 0));
 
+// kanban #7977: one moment judges an outcome and files it - the deadline passing between the two decided the market differently
+test('kanban #7977: the deadline passes while seat b takes the hand-on - filed at the moment it was judged, FINAL at both', { timeout: 170000 }, () => run('cross', 'latency', 0, { cross: true }));
+
+// two seats of one market, entries closed, and how to post an outcome to one of them and read its state and rows
+async function market(tag, terms, extra = {}) {
+  const M = testAttestedGame({ name: `btc-close-7977-${tag}`, outcomes: ['above 100k', 'between', 'below 90k'], marketTerms: terms });
+  const ROUND = { gameId: M.registration.gameId, simCoreHash: b32(0), configHash: b32(0), donationSetId: donationSetId(TEST_DONATION_SET_KEYS_REGTEST.recipients), entryCloseMs: 60000n, ...extra };
+  const [A0, , A2] = M.attestors;
+  // a round of 40 locks to an Arena lock: the fixture's federation answers the module version a threshold of guardians would
+  const port = lockPort(); port.moduleVersion = async () => ({ major: 1, minor: 100 });
+  const w = await lockRound({ port, stakeMsat: STAKE, round: ROUND, endMs: testNow() + 900000, stakeExpiryFor: (c) => marketExpiryBlocks(c, terms).blocks,
+    serveOpts: { plugins: [NEXTBLOCK, M.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST] } });
+  skipTo(Number(w.c.committeeTimeMs) + 100);
+  // (a round of 40 takes Arena-lock stakes only; the outcome is judged without any, so none are placed there)
+  if (!extra.protocolVersion) for (const [i, pick] of [0, 1].entries()) await lockAndPlay(w, player(i), { noMarks: true, pick });
+  await closeRound(w, { window: false });
+  const post = (d, outcome) => {
+    const body = { roundId: w.rid, outcome, observedAtMs: w.c.entryCloseMs + 60000n };
+    return fetch(`http://127.0.0.1:${d.port}/outcome?round=${toHex(w.rid)}`, { method: 'POST', body: encodeAttestation({ ...body, signatures: [A0, A2].map((a) => attestorSign(a, body)) }) })
+      .then(async (r) => `${r.status} ${(await r.text()).slice(0, 120)}`);
+  };
+  const stateOf = async (d) => { const o = await (await fetch(`http://127.0.0.1:${d.port}/outcome?round=${toHex(w.rid)}`)).json(); return o.market || o.state; };
+  return { w, post, stateOf };
+}
+
+// kanban #7977: the common cut is read at the door and the outcome filed by holdOutcome - one moment for both
+test('kanban #7977: a contradicting outcome crosses the common cut between seat a\'s door and its filing - VOID at both seats', { timeout: 170000 }, async () => {
+  const { w, post, stateOf } = await market('cut', { ...TERMS, deadlineAfterResolveMs: 3600000n }, { protocolVersion: 40, marketKind: 'pool' });
+  try {
+    assert.equal(w.c.protocolVersion, 40, 'the round has a common cut (from protocol 40)');
+    const resolveMs = Number(w.c.entryCloseMs) + 60000, cutMs = resolveMs + Number(w.c.objectionWindowMs);
+    skipTo(resolveMs + 30000);
+    assert.match(await post(w.a, 0), /^20[01]/);
+    await post(w.b, 0);
+    assert.deepEqual([await stateOf(w.a), await stateOf(w.b)], ['ATTESTED', 'ATTESTED']);
+    skipTo(cutMs - 1000); holdClock(); skipTo(cutMs - 5);
+    // seat a: the clock passes the cut right after the first reading that follows its look at the round for the contradiction
+    const get = w.a.round.get.bind(w.a.round), now = w.a.round.now.bind(w.a.round);
+    let armed = false, crossed = false, sent = false;
+    w.a.round.get = (rid) => { if (sent && !crossed) armed = true; return get(rid); };
+    w.a.round.now = () => { const t = now(); if (armed && !crossed) { crossed = true; skipBy(10); } return t; };
+    sent = true;
+    const atB = await post(w.b, 1);                  // seat b takes it before the cut and hands it on to seat a
+    releaseClock();
+    assert.match(atB, /^20[01]/, 'seat b took the contradiction before the cut');
+    assert.ok(crossed, 'the clock passed the cut inside seat a\'s taking');
+    assert.equal(w.a.round.outcomeAttestations(w.rid).length, 2, 'seat b handed it on to seat a');
+    // past the deadline and its hand-on grace: every seat has its last word (from 40 the attestors that signed both count toward neither)
+    skipTo(resolveMs + 3600000 + 600000);
+    assert.deepEqual([await stateOf(w.a), await stateOf(w.b)], ['VOID', 'VOID'], 'the two seats of one market decide the contradiction the same');
+  } finally { releaseClock(); await w.close(); }
+});
+
+// kanban #7977, the control: the last millisecond before the deadline is in time, the deadline itself is late
+test('kanban #7977: at the deadline an outcome is late, one millisecond before it is taken and filed at that moment', { timeout: 170000 }, async () => {
+  const { w, post } = await market('edge', TERMS);
+  try {
+    const deadlineMs = Number(w.c.entryCloseMs) + 120000;
+    skipTo(deadlineMs - 1000); holdClock(); skipTo(deadlineMs);
+    assert.match(await post(w.b, 0), /^409 .*deadline/);
+    assert.equal(w.b.round.outcomeAttestations(w.rid).length, 0, 'nothing filed');
+    releaseClock();
+  } finally { releaseClock(); await w.close(); }
+  const early = await market('edge1', TERMS);
+  try {
+    const deadlineMs = Number(early.w.c.entryCloseMs) + 120000;
+    skipTo(deadlineMs - 1000); holdClock(); skipTo(deadlineMs - 1);
+    assert.match(await early.post(early.w.b, 0), /^20[01]/);
+    const [row] = early.w.b.round.outcomeAttestations(early.w.rid);
+    assert.deepEqual([Number(row.received_ms) - deadlineMs, Number(row.taken_ms) - deadlineMs], [-1, -1]);
+    releaseClock();
+  } finally { releaseClock(); await early.w.close(); }
+});

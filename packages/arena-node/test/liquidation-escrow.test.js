@@ -24,7 +24,8 @@ import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { tweakPoint } from '../src/curve.js';
 import { createCensusSigner } from '../src/census-sign.js';
 import { censusKeyWork } from '../src/census-key-work.js';
-import { createSlashRelease } from '../src/slash-release-run.js';
+import { gathersOf, handedOver } from './census-sign-gathered.js';
+const { createSlashRelease } = await import('../src/slash-release-run.js');   // after the spy above
 
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const tag = (n) => taggedHash('ARENA/test/LiquidationRun', Uint8Array.of(n));
@@ -104,7 +105,7 @@ function chain(tip) {
 
 /** The holders' seats, each with its own store and run, on one chain; `ledger()` the one claims ledger of federation L as the claims door answers it. */
 /** `walletv2`: each carrier's client has ONE peg-in address per federation, as walletv2's does (kanban #1093): deposits are kept per outpoint, and a claim asked without one reads "the balance grew". */
-function world({ ledger, tip = START_HEIGHT + 1, walletv2 = false, recordsAt = () => RECORDS }) {
+function world({ ledger, tip = START_HEIGHT + 1, walletv2 = false, recordsAt = () => RECORDS, generationAt = undefined }) {
   const start = startOf();
   const c = chain(tip);
   c.add(start.hex, 0, BOND, hold.script, START_HEIGHT);
@@ -125,7 +126,7 @@ function world({ ledger, tip = START_HEIGHT + 1, walletv2 = false, recordsAt = (
   const live = { entries: [{ pubkey: accused.key, txid: bond.txid, vout: bond.vout, bondSats: String(BOND), script: fromHex(`5120${'94'.repeat(32)}`), hold: { txid: toHex(start.txid), vout: 0, height: START_HEIGHT }, advert },
     ...holders.map(([p], i) => ({ pubkey: p.key, txid: b32(10 + i), vout: 0, bondSats: String(BOND), advert }))] };
   const rawTx = async (txid) => (txid === start.hex ? start.raw : txid === display(feeCoin.txid) ? feeFunding : c.rawTx(txid));
-  const holderList = holders.map(([p, xs]) => ({ key: p.hex, shares: xs.length }));
+  const holderList = holders.map(([p, xs]) => ({ key: p.hex, shares: xs.length, ...(generationAt && { ids: xs }) }));
   const judge = Object.assign(async () => ({ verdict: true, why: 'a theft' }), { read: () => ({ ok: true, kind: 'theft', roundId: null, contract: null, federationId: fromHex(fedL), nodePubkey: accused.key }) });
   for (const [p, xs] of holders) {
     const shares = { shares: new Map(xs.map((x) => [x, dealt.share(x)])) };
@@ -161,7 +162,7 @@ function world({ ledger, tip = START_HEIGHT + 1, walletv2 = false, recordsAt = (
       tipHeight: async () => c.tip, entriesAtTip: async () => live.entries, rawTx, unspent: async (t, v) => !!(await c.txOut(t, v)), txOut: c.txOut,
       fetchProof: async () => proofBytes, judge, panelsOf: () => ({ ok: false }), seatsOf: async () => [], lossesFor: async () => ({ ok: false, why: 'no round' }),
       federations: async () => RECORDS, federationsAt: async (h) => recordsAt(h), portFor: async (fid) => portOf(fid), scriptOf: scriptOfAddress, reserveKeyOf: async (fid) => reserveKey(fid), urlOf,
-      heldKey: (k) => (toHex(k) === census.hex ? shares : null), thresholdOf: (k) => (k === census.hex ? THRESHOLD : null), holdersOf: async (k) => (k === census.hex ? holderList : []),
+      heldKey: (k) => (toHex(k) === census.hex ? shares : null), thresholdOf: (k) => (k === census.hex ? THRESHOLD : null), holdersOf: async (k) => (k === census.hex ? holderList : []), generationAt,
       signer: () => s.signer, send: c.send, stepMs: 0, fetchFn, log: (l) => logs.push(l), claimsOf: async (fid) => (fid === fedL ? ledger() : null) });
     s.signer = createCensusSigner({ key: p.key, work: censusKeyWork, held: (k) => (toHex(k) === census.hex ? shares : null), rosterOf: () => ({ total: 5, threshold: THRESHOLD }), check: (request) => s.run.checkOther(request) });
     seats.set(p.hex, s);
@@ -444,4 +445,21 @@ test('#4957 a record an older version kept with the word "nothing" is shown the 
   const rows = carried();
   assert.ok(rows.length);
   for (const row of rows) { assert.equal(row.paidTxid, null); assert.equal(row.paidNothing, true); }
+});
+
+test('the liquidation escrow spend is asked with the generation its holders sign with (kanban #6184)', async () => {
+  const before = gathersOf('liquidation-escrow').length;   // the cases above ask too
+  const w = world({ ledger: () => ({ accepted: [claim(1, 300_000_000)], coveredMsat: new Map(), afterWindow: false }), generationAt: () => ({ epoch: 3, height: 1 }) });
+  w.c.tip = START_HEIGHT + clocks.fallbackBlocks - 1;
+  await w.passAll();
+  assert.equal(w.c.mempool.length, 1, `the fallback went out: ${w.logs.join(' | ')}`);
+  w.c.mine();
+  w.live.entries = w.live.entries.filter((e) => !e.hold);
+  await w.passAll();
+  w.c.tip += clocks.fallbackBlocks;
+  const spent = await w.passAll();
+  assert.equal(w.c.mempool.length, 1, `${JSON.stringify(spent.map((x) => x.why || x.path))} ${[...new Set(w.logs)].join(' | ')}`);
+  const mine = gathersOf('liquidation-escrow').slice(before);
+  assert.ok(mine.length, 'the spend was asked for');
+  for (const g of mine) handedOver(g, { epoch: 3, layout: holders.map(([p, xs]) => [p.hex, xs]), urlOf: (k) => `http://seat-${k}` });
 });

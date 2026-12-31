@@ -64,8 +64,8 @@ test('wf1489 r41 gossip-1: one seat\'s GET /served answer of invented rounds cos
   // the test calls the seat's own servedDraw
   const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
   const rosterSrc = readFileSync(new URL('../src/roster.js', import.meta.url), 'utf8');
-  assert.match(src, /const drawnOfServed = \(rid, contractBytes\) => roster\.servedDraw\(rid, contractBytes\);/, 'server.js draws a /served round with roster.servedDraw');
-  assert.match(rosterSrc, /servedDraw\(rid, contractBytes\) \{[\s\S]{0,400}this\.committeeFor\(rid, role, \{ posted: c, served: true \}\)/, 'roster.servedDraw draws a /served round on its posted contract');
+  assert.match(src, /const drawnOfServed = \(rid, contractBytes, opts\) => roster\.servedDraw\(rid, contractBytes, opts\);/, 'server.js draws a /served round with roster.servedDraw');
+  assert.match(rosterSrc, /servedDraw\(rid, contractBytes, \{ template = null(?:, check = false)? \} = \{\}\) \{[\s\S]{0,900}?this\.committeeFor\(rid, role, \{ posted: c, served: (?:true|check \? 'check' : true) \}\)/, 'roster.servedDraw draws a /served round on its posted contract');
   assert.match(src, /mergeServedRounds\(held\.filter\(Boolean\), \{ bonded: bondedNodeKeys\(\), drawn: drawnOfServed \}\)/, 'servedRoundsBetween merges with drawnOfServed');
   const drawnOfServed = (rid, contractBytes) => roster.servedDraw(rid, contractBytes);
 

@@ -22,6 +22,7 @@ import { foundingRecordHeight } from '../../arena-protocol/src/guardian-founding
 import { decodeFederationRecord, highestVerified, splitSignedRecord, verifyFederationRecord, loadReserveOf } from '../../arena-protocol/src/federation-record.js';
 import { federationsOf, MIRROR_ROWS_PER_ANSWER, MIRROR_CENSUS_PER_ANSWER, MIRROR_CENSUS_PER_PASS } from './federation-records.js';
 import { answersUpTo } from './peer-read.js';
+import { guardianNodesOf, guardianCensus, pinnedThreshold } from '../../arena-protocol/src/known-federations.js';
 
 /** How many seats are asked at a time, and how long each has. */
 const ASK_AT_ONCE = 8, ASK_MS = 8000;
@@ -35,6 +36,7 @@ export { highestVerified };
  * chain is unread. An answer is kept per trigger height: a seat that started a founding again in the same trigger must not name another one.
  */
 export function foundingPressureReader({ point, bandPoint = undefined, bondMinGuardian, held = () => null, seats = () => [], censusAt, inviteFederationId, networkId = null, fetcher = fetch,
+  nodesOf = guardianNodesOf,
   verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } } }) {
   const answers = new Map();
   // ONE SEAT'S ANSWER IS NOT A LIST OF CHAIN READS (kanban #4616, the #1818/#2339 rule of the /federations mirror): a record's height is its
@@ -45,10 +47,16 @@ export function foundingPressureReader({ point, bandPoint = undefined, bondMinGu
   // bonds not: cheap, junk stops here), and a seat's records reach the chain at most MIRROR_CENSUS_PER_ANSWER new heights, the pass
   // MIRROR_CENSUS_PER_PASS (this seat's own records are not counted), newest first. Only such a record whose census is unread holds the draw
   const capped = answersUpTo((...a) => fetcher(...a));
+  // A LISTED FEDERATION'S RECORD COUNTS ONLY ON ITS OWN GUARDIAN NODES' ENTRIES AND TO ITS PINNED THRESHOLD (kanban #8022), as a kept record
+  const judged = (fid, hex, census) => {
+    const v = verifyFederationRecord(fromHex(hex), { census: guardianCensus(fid, census, nodesOf), verify, inviteFederationId, networkId, bandPoint });
+    const need = pinnedThreshold(fid, nodesOf);
+    return v.ok && need !== null && v.signers < need ? { ok: false, why: `${v.signers} of them signed it, and this federation needs ${need}` } : v;
+  };
   const selfStands = (hex, r) => {
     if (!Array.isArray(r.guardians)) return false;
     const own = r.guardians.map((g) => ({ pubkey: g.nodePubkey, advert: { guardianOf: [{ federationId: r.federationId, guardianKey: g.peerKey }] } }));
-    try { return verifyFederationRecord(fromHex(hex), { census: own, verify, inviteFederationId, networkId, bandPoint }).ok; } catch { return false; }
+    try { return judged(r.federationId, hex, own).ok; } catch { return false; }
   };
   // found: federation -> record hex -> { r, own, bases }
   async function asked(height, fids) {
@@ -115,7 +123,7 @@ export function foundingPressureReader({ point, bandPoint = undefined, bondMinGu
         if (!mayRead(x)) continue;   // past this pass's census reads: not checked, not counted
         const entriesThere = await censusOf(x.r.height);
         if (!entriesThere) throw new Error(`the census at ${x.r.height} is not read yet, so a record of federation ${fid.slice(0, 16)} cannot be checked: no draw yet`);
-        const v = verifyFederationRecord(fromHex(hex), { census: entriesThere, verify, inviteFederationId, networkId, bandPoint });
+        const v = judged(fromHex(fid), hex, entriesThere);
         if (v.ok) good.push(v);
       }
       const best = highestVerified(good);

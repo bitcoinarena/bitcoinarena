@@ -447,6 +447,28 @@ test('a peer that answers with no object, or with lists of anything, stops nobod
   }
 });
 
+// ruling 21954 on #6273: a complaint in a peer's list is not read; only the node that cannot read the deal drops it
+test('a complaint in a peer\'s list is not read: only the node that cannot read the deal drops it, and four readers of five needed make no key', async () => {
+  const x = await six(), at = runOf(x.w).holders.find((h) => h.key === toHex(x.honest[0].key)).ids[0];
+  const crooked = signedBy(x.evil, encodeCensusDeal({ ...x.deal, sealed: x.deal.sealed.map((e) => (e.x === at ? { ...e, bytes: new Uint8Array(VSS_SEALED_BYTES).fill(9) } : e)) }));
+  const deal = decodeCensusDeal(crooked.slice(0, -64)), made = makeCensusComplaint({ deal, x: at, secret: x.honest[0].secret, nonce: 12345n, curve: feldmanGroup });
+  assert.equal((await censusComplaintHolds({ complaint: made, deal, holders: runOf(x.w).holders, curve: feldmanGroup })).ok, true);
+  let listed = 0;
+  const doors = doorsOf(x, (u) => (u.pathname === '/census-dkg'
+    ? { ok: true, status: 200, json: async () => (listed++, { dealers: [], tags: {}, twins: [], statements: [], complaints: [toHex(encodeCensusComplaint(made))] }) } : { ok: false, status: 404 }));
+  for (const n of x.honest) { n.build({ fetchFn: doors }); await n.scan.pass(); await n.run.pass(); assert.equal((await n.run.takeDeal(crooked)).ok, true); }
+  await x.w.to(midpoint + 1);
+  await x.w.pass(4);
+  assert.ok(listed > 0, 'the list with the complaint was asked for');
+  for (const n of x.honest) assert.deepEqual(n.store.complaints(x.id), []);
+  const states = x.honest.map((n) => n.run.status().run.state);
+  assert.deepEqual(states.map((s) => s.bad), [[toHex(x.evil.key)], [], [], [], []]);
+  assert.equal(new Set(states.slice(1).map((s) => s.recordId)).size, 1, 'the four that read the deal sign one record');
+  assert.notEqual(states[0].recordId, states[1].recordId);
+  x.w.c.mine(WINDOW);
+  await x.w.pass(3);
+  for (const n of x.honest) assert.deepEqual([n.run.status().run.state.failed, n.run.status().run.state.complete ?? null], [true, null]);
+});
 
 // ruling 21954 on #6273: no complaint is taken or read, so the five that read the deal keep it
 test('a complaint is not read, before its deal is here or after it: the five that read the deal make the key with it', async () => {

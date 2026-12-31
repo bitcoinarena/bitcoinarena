@@ -124,7 +124,7 @@ const OTHER_BODY = 'cc'.repeat(32);
 const xhex = (s) => toHex(s.pubkey);
 const op = (o) => `${toHex(o.txid)}:${String(o.outIdx)}`;
 const sessions = { config: Uint8Array.from([1, 2, 3]), firstSession: 3, sessions: [Uint8Array.from([4]), Uint8Array.from([5, 6])] };
-const lock = { round_id: toHex(ROUND) };
+const lock = { round_id: toHex(ROUND), claim_keys: committee.map(toHex) };
 const readOf = (spends, over = {}) => ({ mode: 'arena-claim-read', federation_id: toHex(TEST_FEDERATION_ID), first_session: 3, sessions: 2, unverified: [], spends, ...over });
 // the accepted claim: every lock of the honest table, named by seats 1..5, its body id another than the correct table's
 const claimSpends = (over = {}) => entries.map((e) => ({ session: 4, txid: SPEND, outpoint: op(e.stakeLockOutpoint), kind: 'claim', signers: [0, 1, 2, 3, 4],

@@ -216,6 +216,20 @@ test('a seat that never wrote the check-in keeps its certificate, built from the
   assert.equal(f.agent.certRoundOf(f.ridAfter, 'settlement'), c.roundIndex, 'the door names the check-in\'s index though this seat has no row of it');
 });
 
+test('a judge is told the seating of the table\'s first round and of each check-in up to the round, whichever of them is still here (kanban #7761)', () => {
+  const f = reseatFixture(), at = f.contractIn.roundIndex, hex = (list) => list.map((n) => toHex(n.pubkey));
+  const told = (index, role) => f.agent.seatingsOf({ ...f.contractIn, roundIndex: index }, f.ridIn, role).map((seats) => seats.map(toHex));
+  const first = hex(f.seat7), newList = [...nodes.slice(0, 6), nodes[7]];
+  assert.deepEqual(told(at), [first]);
+  assert.deepEqual(told(at, 'gameVerify'), [], 'no certificate of that role');
+  assert.equal(f.agent.keepCert(f.ridIn, 'settlement', f.certFor(f.ridIn, newList)).ok, true);
+  assert.deepEqual(told(at - 1), [first], 'the round before the check-in');
+  for (const index of [at, at + 1]) assert.deepEqual(told(index), [first, hex(newList)]);
+  f.round.db.prepare('DELETE FROM seat_certs WHERE round_id = ?').run(f.rid0);
+  f.agent.forget(toHex(f.rid0));
+  assert.deepEqual(told(at), [hex(newList)], 'the first one pruned');
+});
+
 test('a seat restarted with no row of the check-in still knows the table\'s later seating (kanban #1020)', () => {
   const f = reseatFixture();
   const list = [...nodes.slice(0, 6), nodes[7]];

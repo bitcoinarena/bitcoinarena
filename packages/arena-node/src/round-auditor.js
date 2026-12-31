@@ -37,12 +37,23 @@ export const OBJECTION_AGAIN_MS = 5000, OBJECTION_AGAIN_MOST_MS = 60000;
 export const OBJECTION_LAST_MS = 5000;
 /** The posts one seat has under way or waiting for its answer: the node's fetch allows 8 requests a seat, and its other reads go there too. */
 export const OBJECTIONS_ASKING = 4;
+/** A seat that gave no list or bundle while the others did is LATE for this long (kanban #7818): its answer is still asked for beside theirs, but
+ *  once LATE_GRACE_MS are over it is waited for only where theirs do not decide the round. */
+export const LATE_MS = 600000, LATE_GRACE_MS = 1000, LATE_BEHIND_MS = 2000;
+/** An AUDIT's post waits this long for a seat's answer. THE LINE HOLDS ROUNDS (kanban #7818): at most AUDITS_SENDING rounds are being sent at once, the
+ *  round that closes first before the others, and an AUDIT is signed when its round's turn comes, since a seat takes one signed at most 5 s before it
+ *  arrives. A turn ends once more than half of the seats took it, every seat answered, or after AUDIT_TURN_MS. */
+export const AUDIT_POST_WAIT_MS = 8000, AUDITS_SENDING = 2, AUDIT_TURN_MS = 5000, AUDIT_NEAR_MS = 60000;
+/** A seat that gave no verdict is asked again with the same bytes after these waits, only while they were signed less than AUDIT_SAME_MS ago. Then it is
+ *  left: it takes the AUDIT from the relays. While fewer than a majority took one, a fresh one goes to the others (not to a seat that answered 400 or 403 to two of them, or another verdict but 409 to one), AUDIT_AGAIN_MS later, doubled each
+ *  time up to OBJECTION_AGAIN_MOST_MS. */
+export const AUDIT_RETRY_AFTER_MS = [1000, 1500], AUDIT_SAME_MS = 4000, AUDIT_AGAIN_MS = 1000, AUDIT_READ_AGAIN_MS = 30_000;
 /** An answer that judges the objection. Not: the seat is busy or cannot say yet (408, 425, 429, 5xx), or does not hold the round or entry yet (404). */
 const isVerdict = (status) => status < 500 && ![404, 408, 425, 429].includes(status);
 
 /** A waiting line: `turn(x, signal)` is true at x's turn, false when `signal` ended first. Of those that `fits` the first by `order` goes next; `begin`
  *  takes its place before the next is looked at, and whoever gives one back calls `next()`. */
-function waitingLine({ fits, order, begin }) {
+export function waitingLine({ fits, order, begin }) {
   const waiting = new Map();   // x -> its go(turn)
   const next = () => {
     for (;;) {
@@ -131,6 +142,40 @@ export class RoundAuditor {
     this.log(`[audit] ${id.slice(0, 16)}: entry ${toHex(entryId).slice(0, 16)} replays to another run - objection ${took ? 'taken' : 'NOT taken'}`);
   }
 
+  /** A round's AUDIT on its own run (kanban #7818): no replay waits for its lists or its posts. Where `entries` were decided before every seat
+   *  answered, it is signed only once the full read gave the same; else the round is left for the next pass. */
+  async #auditBeside(r, id, draw, entries, tickHash, did) {
+    const { signal } = this.stopping;
+    if (entries.whole) {
+      const same = await unlessAborted(entries.whole, signal);
+      if (signal.aborted) return;
+      if (!same) { this.log(`[audit] ${id.slice(0, 16)}: the full read of the lists gives another round: no AUDIT, taken again`); return; }
+      if (this.now() > r.closeMs - AUDIT_LEAD_MS) { this.done.set(id, 'late'); return; }
+    }
+    const resultsHash = auditResultsHash(entries.map((e) => ({ entryId: e.entryId, resultDigest: e.runId })));
+    const signed = () => {
+      const audit = { roundId: r.roundId, resultsHash, nodePubkey: this.selfKey, atMs: BigInt(this.now()), vrfProof: draw.pi, ...(tickHash ? { tickHash } : {}) };
+      return { bytes: encodeAudit(audit), signature: this.sign(auditId(audit)) };
+    };
+    const said = { round: id, audited: entries.length, seats: null };
+    did.push(said);
+    let n = 0, changed = false;
+    // whether the lists still give what was signed (kanban #7818). No answer, or none decided, says nothing against it: the sending goes on
+    const again = async () => {
+      let now = null;
+      try { now = await this.entriesFor(r.roundId); } catch (e) { this.log(`[audit] ${id.slice(0, 16)}: ${e && e.message}`); }
+      if (!now) return true;
+      changed = toHex(auditResultsHash(now.map((e) => ({ entryId: e.entryId, resultDigest: e.runId })))) !== toHex(resultsHash) || (!!now.whole && !await now.whole);
+      return !changed;
+    };
+    try { n = await this.post(signed, r.roundId, { signal, untilMs: Number(r.closeMs) - AUDIT_LEAD_MS, again }); } catch (e) { this.log(`[audit] ${id.slice(0, 16)}: AUDIT: ${e && e.message}`); }
+    if (signal.aborted) return;   // the seat closes: a start audits the round again
+    said.seats = n;
+    if (changed) { this.log(`[audit] ${id.slice(0, 16)}: the lists give another round than was signed - AUDIT taken by ${n} seat(s), the round is audited anew`); return; }
+    this.done.set(id, 'audited');
+    this.log(`[audit] ${id.slice(0, 16)}: ${said.audited} entr${said.audited === 1 ? 'y' : 'ies'} replayed, all as signed - AUDIT taken by ${n} seat(s)`);
+  }
+
   /** Resolves when every objection under way has ended. */
   async settled() { while (this.posting.size) await Promise.allSettled([...this.posting.values()]); }
 
@@ -145,15 +190,17 @@ export class RoundAuditor {
   // other round per entry of its own; and a round is left (late) as soon as its own clock passes close - AUDIT_LEAD_MS, before any further
   // replay of it is started.
   async pass() {
-    const did = [], jobs = [];
+    const did = [], jobs = [], posts = [];
     const due = [...(this.due() || [])].sort((a, b) => Number(a.closeMs) - Number(b.closeMs));
     for (const r of due) {
+      if (this.stopping.signal.aborted) return did;   // the seat closes: nothing more is begun
       const id = toHex(r.roundId);
       if (this.done.has(id) || this.posting.has(id) || jobs.some((j) => j.id === id)) continue;
       if (this.now() > r.closeMs - AUDIT_LEAD_MS) { this.done.set(id, 'late'); continue; }
       const draw = this.drawOf(r.roundId);
       if (!draw.drawn) { this.done.set(id, 'not drawn'); continue; }
-      const entries = await this.entriesFor(r.roundId);
+      let entries = null;
+      try { entries = await this.entriesFor(r.roundId); } catch (e) { this.log(`[audit] ${id.slice(0, 16)}: ${e && e.message}`); }   // this round at the next pass, the others go on
       if (!entries || !entries.length) continue;   // not all signed yet: the next pass
       // THE REPLAYED TICK (§13A.1 RULED 2026-11-09, kanban #1383): each replay also hands its state at t, from the auditor's own VRF output
       let t = null; try { t = this.tickOf(r.roundId, this.outputOf(draw.pi)); } catch { t = null; }
@@ -162,22 +209,29 @@ export class RoundAuditor {
     let open = jobs;
     while (open.length) {
       for (const j of open) {
+        if (this.stopping.signal.aborted) return did;
         if (this.now() > j.r.closeMs - AUDIT_LEAD_MS) { this.done.set(j.id, 'late'); j.over = true; continue; }
         const e = j.entries[j.next++];
         let got = null;
         try { got = await this.replay(j.r.roundId, e.entryId, j.t === null ? [] : [j.t]); } catch { got = null; }
         if (!got) j.missing = true;
         else if (toHex(got) !== toHex(e.runId) && !auditsBlindOn(e.entryId)) j.differs = e;   // the test fault (test-dissent.js `blind`, kanban #3901)
-        if (j.missing || j.differs || j.next >= j.entries.length) { j.over = true; await this.finish(j, did); }
+        if (j.missing || j.differs || j.next >= j.entries.length) { j.over = true; await this.finish(j, did, posts); }
       }
       open = open.filter((j) => !j.over);
+    }
+    // the posts go on beside the next pass; this one waits for them no longer than one answer may take
+    if (posts.length) {
+      const over = new AbortController();
+      await Promise.race([Promise.all(posts), pause(AUDIT_POST_WAIT_MS, AbortSignal.any([over.signal, this.stopping.signal]))]);
+      over.abort();
     }
     for (const m of [this.draws, this.done]) for (const k of [...m.keys()].slice(0, Math.max(0, m.size - 2048))) m.delete(k);
     return did;
   }
 
   /** A round whose replays are over (kanban #4745: split out of pass): the objection, the AUDIT, or nothing. */
-  async finish({ r, id, draw, entries, t, differs, missing }, did) {
+  async finish({ r, id, draw, entries, t, differs, missing }, did, posts) {
     if (differs) {
       const said = { round: id, objected: toHex(differs.entryId), taken: null };
       did.push(said);
@@ -192,16 +246,19 @@ export class RoundAuditor {
       if (states.some((x) => !x.stateHash)) { if (this.now() > r.closeMs - 2 * AUDIT_LEAD_MS) this.done.set(id, 'could not replay'); return; }
       tickHash = auditTickHash({ t, entries: states });
     }
-    const audit = { roundId: r.roundId, resultsHash: auditResultsHash(entries.map((e) => ({ entryId: e.entryId, resultDigest: e.runId }))),
-      nodePubkey: this.selfKey, atMs: BigInt(this.now()), vrfProof: draw.pi, ...(tickHash ? { tickHash } : {}) };
-    const bytes = encodeAudit(audit), signature = this.sign(auditId(audit));
-    let n = 0;
-    try { n = await this.post(bytes, signature, r.roundId); } catch { n = 0; }
-    this.done.set(id, 'audited');
-    this.log(`[audit] ${id.slice(0, 16)}: ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} replayed, all as signed - AUDIT taken by ${n} seat(s)`);
-    did.push({ round: id, audited: entries.length, seats: n });
+    const run = this.#auditBeside(r, id, draw, entries, tickHash, did).finally(() => this.posting.delete(id));
+    this.posting.set(id, run); posts.push(run);
   }
 }
+
+/** `promise`'s value, or false once `signal` ends; nothing stays listening. */
+const unlessAborted = (promise, signal) => new Promise((resolve) => {
+  const done = (v) => { signal.removeEventListener('abort', ended); resolve(v); };
+  const ended = () => done(false);
+  if (signal.aborted) return resolve(false);
+  signal.addEventListener('abort', ended, { once: true });
+  promise.then(done, ended);
+});
 
 // a seat answer read up to `ceiling` bytes, its deadline PEER_WAIT_MS plus the ceiling at BUNDLE_MIN_RATE; a signal in `init` replaces it.
 // With `firstByteMs` the read is also left as soon as it falls behind that plus the bytes received at BUNDLE_MIN_RATE (peer-read.js), and a
@@ -251,26 +308,46 @@ export function breather() {
 /** THE SEATS OF ONE ROUND READ, FOR BOTH AUDITORS (kanban #5872: a seat may send for as long as it keeps the minimum rate): every seat is waited
  *  for `allowanceMs`; after that the reads still running are stopped once more than half of the round's seats have answered AND no more than can
  *  be dishonest are still sending. `read(seat, i, signal)` gives one answer, or null. A stopped seat is a silent one (`left`); a later read of the
- *  round in the same pass gets it as `skip`, does not ask it again and counts it as still sending. { answers (in the seats' order), left } */
-export async function readSeats(seats, committeeSize, allowanceMs, read, skip = new Set()) {
+ *  round in the same pass gets it as `skip`, does not ask it again and counts it as still sending. { answers (in the seats' order), left }.
+ *  With `early` { isLate(seat), decides(answers) }: once only late seats are still sending and what the others answered decides the round, that is
+ *  given at once, with `full`, the promise of { answers, left } of the read, which goes on (kanban #7818). The read also says which seats were
+ *  `slow`: those whose answer came more than LATE_BEHIND_MS after more than half of the committee had answered. Measured against the other
+ *  seats' answers, not the clock, so a slow line of the reading node names none. */
+export async function readSeats(seats, committeeSize, allowanceMs, read, skip = new Set(), early = null) {
   const stop = new AbortController(), running = new Set(seats), left = new Set(skip);
-  let heard = 0, waited = false;
+  let heard = 0, waited = false, graceOver = false, judging = false, judged = 0, full = null, tell, behindTimer = null, behind = false;
+  const slow = [];
+  const sooner = new Promise((go) => { tell = go; });
+  const sofar = seats.map(() => null);
+  // THE LATE SEATS ALONE ARE STILL SENDING (kanban #7818): what the others answered is judged, and again with each further answer until it decides
+  const enoughEarly = async () => {
+    if (!early || judging) return;
+    judging = true;
+    try {
+      while (graceOver && running.size && heard > judged && heard > Math.min(seats.length, committeeSize) / 2 && [...running].every(early.isLate)) {
+        judged = heard;
+        if (await early.decides([...sofar])) { tell({ answers: [...sofar], left: new Set([...left, ...running]), full }); break; }
+      }
+    } catch { /* the full read says why */ } finally { judging = false; }
+  };
   const enough = () => {
     if (!waited || heard <= Math.min(seats.length, committeeSize) / 2 || running.size + skip.size > fewOf(committeeSize)) return;
     for (const seat of running) left.add(seat);
     stop.abort(new DOMException('the other seats answered', 'TimeoutError'));
   };
+  const grace = early ? setTimeout(() => { graceOver = true; enoughEarly(); }, LATE_GRACE_MS) : null;
   const allowance = setTimeout(() => { waited = true; enough(); }, allowanceMs);
-  try {
-    const answers = await Promise.all(seats.map(async (seat, i) => {
-      const a = skip.has(seat) ? null : await read(seat, i, stop.signal);
-      running.delete(seat);
-      if (a) heard++;
-      enough();
-      return a;
-    }));
-    return { answers, left };
-  } finally { clearTimeout(allowance); }
+  full = Promise.all(seats.map(async (seat, i) => {
+    const a = skip.has(seat) ? null : await read(seat, i, stop.signal);
+    running.delete(seat);
+    sofar[i] = a;
+    if (a) heard++;
+    if (a && behind) slow.push(seat);
+    if (!behindTimer && heard > Math.min(seats.length, committeeSize) / 2) behindTimer = setTimeout(() => { behind = true; }, LATE_BEHIND_MS);
+    enough(); enoughEarly();
+    return a;
+  })).then((answers) => ({ answers, left, slow })).finally(() => { clearTimeout(allowance); clearTimeout(grace); clearTimeout(behindTimer); });
+  return Promise.race([full, sooner]);
 }
 
 // EVERY SEAT ANSWER READ UP TO THE LARGEST AN HONEST SEAT SENDS (kanban #5525, #4621's rule for this auditor): a seat streaming a padded
@@ -308,6 +385,13 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
       const [, ceiling] = at;
       return signal ? fetchUpTo(seatFetch, ceiling, AUDIT_RUN_FIRST_BYTE_MS)(url, { ...init, signal }) : fetchUpTo(seatFetch, ceiling)(url, init);
     };
+  };
+  const lateSeats = new Map();   // address -> until when it is late, not renewed while it is
+  const isLate = (seat) => (lateSeats.get(seat) || 0) > now();
+  const noteLate = (seat) => {
+    if (isLate(seat)) return;
+    lateSeats.delete(seat); lateSeats.set(seat, now() + LATE_MS);
+    if (lateSeats.size > 1024) lateSeats.delete(lateSeats.keys().next().value);
   };
   const kept = new Map();   // round hex -> { seat, entries: Map(entry hex -> { entry, runId, signed, replayed }) }
   const fromHexStr = (s) => Uint8Array.from(Buffer.from(String(s), 'hex'));
@@ -430,12 +514,22 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
     return rows.length ? { runs, rows, voterAt, leftOut, few, majority } : { ...undecided('no seat\'s answer gives an entry to audit'), leftOut, few, majority };
   }
 
+  const readWhole = new Set();   // round hex: its full read gave another round than the early one, so no early decision for it again
   async function entriesFor(roundId) {
     const contract = contractOf(roundId), committee = committeeFor(roundId);
     if (!contract || !committee || !committee.length) return null;
     const seats = seatList(roundId), runFetch = auditRunFetch(seatFetch, committee.length, AUDIT_RUN_FIRST_BYTE_MS);
-    const { answers } = await readSeats(seats, committee.length, AUDIT_RUN_FIRST_BYTE_MS, (seat, _i, signal) => readSeat(roundId, committee, seat, runFetch, signal));
-    const got = await decide(roundId, contract, committee, seats, answers);
+    const hex = toHex(roundId);
+    let early = null;
+    const read = await readSeats(seats, committee.length, AUDIT_RUN_FIRST_BYTE_MS, (seat, _i, signal) => readSeat(roundId, committee, seat, runFetch, signal),
+      new Set(), readWhole.has(hex) ? null : { isLate, decides: async (some) => { const x = await decide(roundId, contract, committee, seats, some); if (x.runs) early = x; return !!x.runs; } });
+    // late only beside a majority that answered (a seat unheard, or far behind the others): a slow line of this node's own makes no seat late
+    const noteSeats = ({ answers, slow }) => {
+      if (answers.filter(Boolean).length > committee.length / 2) seats.forEach((s, i) => { if (!answers[i]) noteLate(s); });
+      slow.forEach(noteLate);
+    };
+    if (!read.full) noteSeats(read);
+    const got = read.full ? early : await decide(roundId, contract, committee, seats, read.answers);
     const { runs, rows, voterAt, leftOut, few, majority } = got, behind = new Set();   // seats whose bundle did not count at one entry: asked last at all of them
     if (leftOut) sayOnce(roundId, 'left out', `${leftOut} entries left out: at most ${few} seats list each and ${majority} answer without it`);
     if (!runs) { sayOnce(roundId, `not decided${got.unheard ? ', seats unheard' : ''}`, `not decided: ${got.why}${got.unheard}`); return null; }
@@ -447,6 +541,24 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
     }
     kept.set(toHex(roundId), { entries });
     if (kept.size > 256) kept.delete(kept.keys().next().value);
+    // decided before every seat answered (kanban #7818): good to object, and to AUDIT only if the full read gives the same entries and runs
+    if (read.full) {
+      const named = (list) => list.map((x) => `${toHex(x.entryId)} ${toHex(x.runId)}`).join();
+      runs.whole = read.full.then(async (whole) => {
+        const { answers } = whole;
+        noteSeats(whole);
+        const all = await decide(roundId, contract, committee, seats, answers);
+        if (all.runs && named(all.runs) === named(runs)) {
+          // every seat that answered has its say now, the late ones too: a vote on another run than the signed one is theirs as well
+          for (const [i, run] of all.runs.entries()) Object.assign(entries.get(toHex(run.entryId)), { seats: all.rows[i].seats, voterAt: all.voterAt });
+          return true;
+        }
+        readWhole.add(hex);
+        if (readWhole.size > 1024) readWhole.delete(readWhole.values().next().value);
+        return false;
+      }).catch((e) => { log(`[audit] ${hex.slice(0, 16)}: ${e && e.message}`); return false; });
+      for (const k of entries.values()) k.whole = runs.whole;
+    }
     return runs;
   }
 
@@ -478,21 +590,23 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
   const hadItsSay = (e) => !!e && (e.unfit || overCeiling(e) || (e.status >= 400 && e.status < 500 && ![408, 425, 429].includes(e.status)));
 
   /** The entry's seats in the order they are asked for a bundle, and one seat's bundle. */
-  const inTurn = (k) => [...k.seats].sort((a, b) => k.behind.has(a) - k.behind.has(b));
+  const inTurn = (k) => [...k.seats].sort((a, b) => (k.behind.has(a) || isLate(a)) - (k.behind.has(b) || isLate(b)));
   const readBundle = (roundId, entryId, k, claimed, base, bundleFetcher) => buildBundle({ base, roundId, entryId, signedRunId: k.runId, playerPubkey: k.entry.playerPubkey, claimed,
     objectorSecret: secret, atMs: BigInt(now()), fetcher: bundleFetcher, protocolVersion: k.protocolVersion });
 
   // the bundle from the first of the entry's seats that hands one `judge` lets pass, with at most `most` bytes (kanban #4645: no longer one seat's answer for the whole round)
   const bundleOf = async (roundId, entryId, k, claimed, judge, most = Infinity, missed = () => {}) => {
     let last = null, big = 0;
+    const slow = [];   // late once a later seat's bundle is taken
     const bundleFetcher = bundleFetcherFor(roundId);
     for (const base of inTurn(k)) {
       try {
         const b = await readBundle(roundId, entryId, k, claimed, base, bundleFetcher);
-        if (b.bundle.length <= most) { await judge(b, base); return b; }
+        if (b.bundle.length <= most) { await judge(b, base); slow.forEach(noteLate); return b; }
         big = b.bundle.length;
       } catch (e) {
         last = e; missed(base, e);
+        if (!hadItsSay(e) && !(e && e.ends)) slow.push(base);
         if (e && e.ends) break;
         if (overCeiling(e)) log(`[audit] ${toHex(entryId).slice(0, 16)}: ${base}: answer over the protocol's largest honest size (${e.message}) - no answer`);
       }
@@ -510,7 +624,7 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
     const at = kept.get(toHex(roundId)), k = at && at.entries.get(toHex(entryId));
     if (!k || !k.signed) return null;
     k.hashTicks = hashTicks;
-    const claimed = { outcome: k.signed.outcome, score: k.signed.score }, signed = toHex(k.runId), order = inTurn(k), name = toHex(entryId).slice(0, 16);
+    const claimed = { outcome: k.signed.outcome, score: k.signed.score }, signed = toHex(k.runId), name = toHex(entryId).slice(0, 16);
     const judge = checkedBy(roundId, entryId, k, (x) => x.replayedRunId), few = fewOf(committeeFor(roundId).length);
     const runs = [];   // the different runs checked: { r, digest, transcript, voters: node keys, same: digests of transcript + inputs }
     const asked = new Set(), heard = new Set(), lost = new Set();   // addresses asked; the keys that had their say; those that did not refuse: they lose if another run is chosen
@@ -554,6 +668,10 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
     }
     let x = runs[0];
     if (x.r.replayedRunId !== signed) {
+      // NO VOTE WITHOUT THE LATE SEATS (kanban #7818): an entry decided early is voted on only once the full read is in and gives the same round;
+      // where it gives another one there is no vote in this pass
+      if (k.whole && !await k.whole) return failed('the full read of the lists gives another round');   // the next pass takes the entry again
+      const order = inTurn(k);
       const left = new Map();   // node key -> its addresses not asked yet, until it had its say
       for (const s of order) { const key = k.voterAt.get(s); if (key && !asked.has(s) && !heard.has(key)) left.set(key, [...(left.get(key) || []), s]); }
       const over = new AbortController(), reads = []; let turn = Promise.resolve(), ends = null;
@@ -747,18 +865,68 @@ export function auditorNet({ seatsFor, votersFor = null, committeeFor, contractO
     }
   }
 
-  /** The AUDIT (its bytes and signature) to every seat of the round: the number that took it. */
-  async function post(bytes, signature, roundId) {
-    const body = new Uint8Array(bytes.length + 64); body.set(bytes); body.set(signature, bytes.length);
-    let n = 0;
-    for (const seat of seatList(roundId)) {
-      try {
-        const r = await fetcher(`${seat}/audit`, { method: 'POST', body, signal: AbortSignal.timeout(8000) });
-        if (r.status === 201 || r.status === 200) n++;
-        else log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} refused the AUDIT: ${r.status} ${await textHead(r, 160)}`);
-      } catch (e) { log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat}: ${e.message}`); }
-    }
-    return n;
+  // rounds whose AUDIT holds a place in the line. Fewer turns taken go first (kanban #7818): a round without a majority comes back, and by the
+  // close time alone it passed every later one that never had a turn
+  // - but one that comes back within AUDIT_NEAR_MS of its last moment goes first, once: by its turns alone it closed before its second one
+  let sending = 0;
+  const hadNear = new Set();   // round hex: that turn was given
+  const near = (x) => !hadNear.has(x.round) && x.untilMs - now() < AUDIT_NEAR_MS;
+  const auditLine = waitingLine({ fits: () => sending < AUDITS_SENDING, order: (a, b) => near(b) - near(a) || a.turns - b.turns || a.untilMs - b.untilMs,
+    begin: (x) => {
+      sending++;
+      if (!x.turns || !near(x)) return;   // its first turn is not that one: the 409 of it is what it comes back from
+      hadNear.add(x.round); if (hadNear.size > 1024) hadNear.delete(hadNear.values().next().value);
+    } });
+  /** A round's AUDIT to its seats until `untilMs`, the last moment one may be posted: the number that took one (kanban #7818). `signed()` gives
+   *  { bytes, signature } as of now; the seats of one turn get the same bytes, side by side. */
+  async function post(signed, roundId, { signal, untilMs, again = async () => true }) {
+    const over = new AbortController(), ends = AbortSignal.any([over.signal, signal]), name = toHex(roundId).slice(0, 16);
+    const timer = setTimeout(() => over.abort(), Math.max(0, untilMs - now()));
+    const seats = seatList(roundId), majority = Math.floor(seats.length / 2) + 1, took = new Set(), no = new Map();   // no: seat -> its refusals that count towards 'for good'
+    const forGood = (seat) => no.get(seat) >= 2;
+    let other = false, readAt = -Infinity;   // other: a seat of this turn said 409
+    const toSeat = async (seat, body, signedAt) => {
+      for (let tries = 0; ; tries++) {
+        try {
+          const r = await fetcher(`${seat}/audit`, { method: 'POST', body, signal: AbortSignal.any([signal, AbortSignal.timeout(AUDIT_POST_WAIT_MS)]) });
+          if (r.status === 201 || r.status === 200) return true;
+          log(`[audit] ${name}: ${seat} refused the AUDIT: ${r.status} ${await textHead(r, 160)}`);
+          // 409 is an AUDIT signed too long ago or a run not agreed yet: a fresh one may be taken. 400 or 403 can be a passing fault (a seat of
+          // before #7818 says 400 to anything thrown): for good only when a second, freshly signed AUDIT gets it too. Any other verdict is for good
+          if (isVerdict(r.status)) { if (r.status === 409) other = true; else no.set(seat, (no.get(seat) || 0) + (r.status === 400 || r.status === 403 ? 1 : 2)); return false; }
+        } catch (e) { if (!tries) log(`[audit] ${name}: ${seat}: ${e.message}`); }
+        if (tries >= AUDIT_RETRY_AFTER_MS.length) return false;
+        await pause(AUDIT_RETRY_AFTER_MS[tries], signal);
+        if (signal.aborted || now() - signedAt >= AUDIT_SAME_MS || now() > untilMs) return false;
+      }
+    };
+    try {
+      for (let turns = 0; now() <= untilMs && await auditLine.turn({ untilMs, turns, round: toHex(roundId) }, ends); turns++) {
+        let held = true, limit = null;
+        const release = () => { if (!held) return; held = false; sending--; auditLine.next(); };
+        try {
+          if (now() > untilMs || signal.aborted) break;
+          other = false;
+          const signedAt = now(), { bytes, signature } = signed();
+          const body = new Uint8Array(bytes.length + 64); body.set(bytes); body.set(signature, bytes.length);
+          limit = setTimeout(release, AUDIT_TURN_MS);
+          await Promise.all(seats.filter((seat) => !took.has(seat) && !forGood(seat)).map(async (seat) => {
+            if (await toSeat(seat, body, signedAt)) took.add(seat);
+            if (took.size >= majority) release();
+          }));
+        } finally { clearTimeout(limit); release(); }
+        // never a fresh one while a majority holds the first
+        const left = untilMs - now();
+        if (took.size >= majority || took.size + seats.filter(forGood).length >= seats.length || signal.aborted || left <= AUDIT_AGAIN_MS) break;
+        await pause(Math.min(AUDIT_AGAIN_MS * 2 ** turns, OBJECTION_AGAIN_MOST_MS, left - AUDIT_AGAIN_MS / 2), ends);
+        // 409 is also 'other results' (kanban #7818): an entry that reached the seats after the read. The lists are read again, outside the line
+        if (other && !ends.aborted && now() - readAt >= AUDIT_READ_AGAIN_MS) {
+          readAt = now();
+          if (await unlessAborted(again(), ends) === false) break;
+        }
+      }
+      return took.size;
+    } finally { clearTimeout(timer); over.abort(); }
   }
   return { entriesFor, replay, object, post, stateAt };
 }

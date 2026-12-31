@@ -1037,3 +1037,30 @@ test('#7703 another node\'s emergency grid in the mempool holds the others back 
   for (; nowMs < NEXT + 12 * H && first === null; nowMs += 30 * MIN) { at(); await duty.look(); if (dayPosts(w).length) first = (nowMs - NEXT) / H; }
   assert.equal(first, 8);
 });
+
+test('#8030 the node\'s poster picks no federation without a list of its guardians\' nodes, said once; regtest picks every one', async () => {
+  const { createDutyPoster } = await import('../src/duty-poster.js');
+  const { NETWORK_ID_REGTEST } = await import('../../arena-protocol/src/genesis-ids.js');
+  const listed = '337ae01ad1e9bb35b5628faad3457e62d69d036efe8a34bcfc20cb31b42bb75e', unlisted = '17'.repeat(32);
+  const federations = [listed, unlisted].map((federation) => ({ federation, status: 'OPEN' }));
+  const seat = { port: 1, host: '127.0.0.1', endpoint: null, heldTemplates: () => [], nameFunded: () => {}, donationSetAt: () => new Uint8Array(32), nodeKey: KEYS[0] };
+  const picked = async (network, env = {}) => {
+    const said = [];
+    const poster = createDutyPoster({ walletCall: () => async () => { throw new Error('no wallet'); }, networkIdHex: () => toHex(network), censusEntriesAt: async () => [],
+      dutyCensus: async () => ({ ok: false, why: 'none' }), chainBlocks: async () => ({ blocks: [] }), dir: mkdtempSync(join(tmpdir(), 'duty-')), nodeSecret: new Uint8Array(32).fill(7),
+      log: (line) => said.push(line), call: async () => { throw new Error('no chain'); }, env,
+      fetchFn: async (u) => (String(u).endsWith('/federations') ? new Response(JSON.stringify({ federations })) : new Response('', { status: 404 })) });
+    poster.attach(seat);
+    try { await poster.fedsNow(); return { feds: await poster.fedsNow(), said: said.filter((l) => /whose guardians this node knows/.test(l)) }; }
+    finally { poster.stop(); }
+  };
+  const live = await picked(NETWORK_ID_TESTNET4);
+  assert.deepEqual(live.feds, [listed]);
+  assert.equal(live.said.length, 1, live.said.join('\n'));
+  assert.match(live.said[0], /1717171717171717/);
+  // named by the operator: not picked either
+  assert.deepEqual((await picked(NETWORK_ID_TESTNET4, { ARENA_DUTY_FEDERATIONS: unlisted })).feds, [listed]);
+  const reg = await picked(NETWORK_ID_REGTEST);
+  assert.deepEqual(reg.feds, [listed, unlisted]);
+  assert.deepEqual(reg.said, []);
+});

@@ -798,9 +798,13 @@ export class Forfeit {
     { const by = shareAsker({ own: local, header, check: () => this.#askedBy(header, PLAN_ASK.FORFEIT_SHARE, roundIdBytes, entryIdBytes, m, encodeCommitments(commitments)) });
       if (!by.ok) return by;
       const no = spendRefusal(pair, by.by); if (no) return no; }
+    // The signer list is judged before the lock is marked.
+    if (m.named) {
+      const form = checkSigners(m.claimKeys, m.threshold, commitments.map((c) => Number(c.id) - 1));
+      if (!form.ok) return refuse(`a forfeit's signer list: ${form.why}`);
+    } else if (commitments.length < m.needed) return refuse(`${commitments.length} commitments, and this round's key signs at ${m.needed}`);
     { const r = this.#returning(roundIdBytes, m, 'a forfeit share given'); if (!r.ok) return refuse(r.why); }
     if (m.named) return this.#shareNamed(m, pair, commitments);
-    if (commitments.length < m.needed) return refuse(`${commitments.length} commitments, and this round's key signs at ${m.needed}`);
     const key = listKey(commitments);
     // a pair spent on another list answers its own status (kanban #1699, #1764): the asker tells a poisoned pair from a withheld share
     if (pair.list && pair.list !== key) return refuse('this signer node signed that forfeit over another list, and keeps no second pair', BOUND_ELSEWHERE);
@@ -819,8 +823,6 @@ export class Forfeit {
   #shareNamed(m, pair, commitments) {
     if (!pair.named) return refuse('this signer node committed to no named forfeit of that lock');
     const signers = commitments.map((c) => Number(c.id) - 1);
-    const form = checkSigners(m.claimKeys, m.threshold, signers);
-    if (!form.ok) return refuse(`a forfeit's signer list: ${form.why}`);
     const key = listKey(commitments);
     if (pair.list && pair.list !== key) return refuse('this signer node signed that forfeit over another list, and keeps no second pair', BOUND_ELSEWHERE);
     if (pair.share === null) {

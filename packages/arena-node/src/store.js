@@ -980,6 +980,12 @@ export function openStore(path = ':memory:') {
       height  INTEGER PRIMARY KEY,
       hash    TEXT NOT NULL
     );
+    -- The epoch this seat's ARENA_REQUIRE_CENSUS_DEAL_PROOF named when it last ran, and the epoch it sits out for a change of it (census-key-form.js, kanban #7945). One row.
+    CREATE TABLE IF NOT EXISTS census_key_form (
+      id          INTEGER PRIMARY KEY CHECK (id = 1),
+      from_epoch  INTEGER,
+      sits_out    INTEGER
+    );
 
     -- A DONATION OUTPUT THIS SIGNER NODE VERIFIED (2026-10-03, FEDERATION.md "Donations in the federation"): a
     -- payout contract in the player's lock transaction paying one recipient key its share. One output is one entry's.
@@ -1909,6 +1915,10 @@ export function openStore(path = ':memory:') {
     db.exec(`CREATE INDEX IF NOT EXISTS ${t}_of_player ON ${t} (round_id, player)`);
   }
   db.exec('CREATE INDEX IF NOT EXISTS pocket_tickets_heard_by_seat ON pocket_tickets_heard (first_seat, expiry_ms)');
+  // A CENSUS DEAL'S PROOF AND THE HEIGHT IT CAME AT (kanban #6287), in its own row, so none of the three is ever there without the others; a row from before has neither
+  for (const [c, type] of [['proof', 'BLOB'], ['height', 'INTEGER']]) {
+    if (!db.prepare('PRAGMA table_info(census_key_deals)').all().some((x) => x.name === c)) db.exec(`ALTER TABLE census_key_deals ADD COLUMN ${c} ${type}`);
+  }
   // A RELAYED COPY NAMES ITS ROUND AND ENTRY (kanban #1725, #1795, refute of #1532): the relay door bounds what one entry and one round
   // may park there, and keeps a reserve for transcripts a held result names and for slash proofs, so it needs them without reading
   // every blob. `named` is 1 when a held result or posting of that entry names the transcript's hash. A row from before gets them

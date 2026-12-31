@@ -3041,6 +3041,15 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     sigsOf: (rid, role) => db.prepare('SELECT node, seated FROM seat_sigs WHERE round_id = ? AND role = ?').all(rid, role).map((r) => {
       let seated = null; try { seated = JSON.parse(r.seated); } catch { seated = null; } return { node: r.node, seated }; }),
     takePresent, presentsOf, mySignature, certOf: (rid, role, at = rid) => certOf(seatRoundOf(at, role), role), keepCert, equivocationOf, takePresents, batchOf, batchJsonOf,
+    /**
+     * EVERY SEATING WITH A CERTIFICATE HERE THAT CAN HAVE SEATED THE ROUND (kanban #7761), as lists of node keys: of the round itself, or of its table's first round and each check-in up to it.
+     * One that another took the place of is told too (kept from protocol 22 on): what a seat signed it signed, whichever stands.
+     */
+    seatingsOf: (contract, rid, role = 'settlement') => {
+      const a = anchorOf(contract), first = a ? a.anchorId : rid, key = `${toHex(first)}:${role}`, later = a ? (reseats.get(key) || []).filter((x) => x.index <= contract.roundIndex) : [];
+      const lists = [{ rid: first, seated: certs.get(key) }, ...later].flatMap((x) => [...(x.seated ? [x.seated.join()] : []), ...copiesOf(x.rid, role).map(listOf)]);
+      return [...new Set(lists)].map((list) => list.split(',').map(fromHex));
+    },
     /** The round whose certificate seats `rid`: itself, its table's first, or a later check-in (kanban #1020). */
     seatRoundOf: (rid, role = 'settlement') => seatRoundOf(rid, role),
     /** The table round a door's certificate is on, and its index (kanban #1020): 0 for the table's first. */

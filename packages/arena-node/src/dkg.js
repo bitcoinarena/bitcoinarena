@@ -21,11 +21,11 @@
 import {
   epochId, dealContribution, acceptContribution, openMyContribution,
   groupKeyOf, combineShares, encodeContribution, decodeContribution,
-  dealerIsProven, contributionSetOf, encodeAgreement, agreementId, splitSignedAgreement, agreementHolds, confirmationId, contributionId,
+  dealerIsProven, proveDealer, contributionSetOf, encodeAgreement, agreementId, splitSignedAgreement, agreementHolds, confirmationId, contributionId,
 } from '../../arena-protocol/src/dkg.js';
 import {
   dealCensusKey, acceptCensusDeal, openCensusDeal, checkDealsBatched, makeCensusComplaint, censusComplaintHolds, encodeCensusComplaint, decodeCensusComplaint, censusSetId, censusRecordOf,
-  censusRecordAgreed, combineCensusKey, censusPointsHold, censusShareHolds, encodeCensusDeal, decodeCensusDeal, checkReshareDeals } from '../../arena-protocol/src/census-dkg.js';
+  censusRecordAgreed, combineCensusKey, censusPointsHold, censusShareHolds, encodeCensusDeal, decodeCensusDeal, checkReshareDeals, censusDealId } from '../../arena-protocol/src/census-dkg.js';
 import { censusKeyRecordId } from '../../arena-protocol/src/census-key.js';
 import { schnorr } from './schnorr.js';
 import { signOnce } from './sign-memo.js';
@@ -2357,6 +2357,9 @@ export class Dkg {
  * The caller keeps censusKeyWindow: deals in the first half, `statement` from the midpoint, on every valid deal held then.
  * These messages reach no route of the daemon yet.
  */
+/** What the dealer's proof of a census deal is bound to (#6273, ruling 22072). */
+export const censusDealProven = (deal) => ({ scopeId: deal.runId, from: deal.from, ephemeralPubkey: deal.ephemeralPubkey, dealId: censusDealId(deal) });
+
 export class CensusDkg {
   constructor({ key, secret, run, curve, random, part = null }) {
     Object.assign(this, { key, secret, run, curve, random, part });
@@ -2372,11 +2375,30 @@ export class CensusDkg {
     const { runId, holders, needed, reshare } = this.run;
     if (reshare && this.part === null) return { ok: false, why: 'a reshare deals the node\'s part of the key, and none was given' };
     const scalar = () => { for (;;) { const v = scalarFrom32(this.random(32)); if (v > 0n && v < FIELD) return v; } };
+    const ephemeralSecret = scalarTo32(scalar());
     const made = await dealCensusKey({ holders, dealers: this.dealers, runId, from: this.key, needed, secret: scalarTo32(reshare ? this.part : scalar()),
-      coefficients: Array.from({ length: needed - 1 }, scalar), ephemeralSecret: scalarTo32(scalar()), proofNonce: scalar(), curve: this.curve });
+      coefficients: Array.from({ length: needed - 1 }, scalar), ephemeralSecret, proofNonce: scalar(), curve: this.curve });
     if (!made.ok) return made;
     this.own = encodeCensusDeal(made.deal);
-    return { ok: true, bytes: this.own };
+    this.ownProof = proveDealer({ ...censusDealProven(made.deal), ephemeralSecret, curve: this.curve });
+    return { ok: true, bytes: this.own, proof: this.ownProof };
+  }
+
+  /**
+   * THIS HOLDER'S COMPLAINT ABOUT A DEAL WHOSE SHARE FOR IT IS BAD, { ok, complaint: bytes or null }. It shows the secret this node shares with the deal's ephemeral key,
+   * so it is made only of a proven deal (#6273, ruling 22072).
+   */
+  async complain(bytes, proof) {
+    const deal = decodeCensusDeal(bytes), none = (why) => ({ ok: true, complaint: null, why });
+    if (!dealerIsProven({ ...censusDealProven(deal), proof, curve: this.curve })) return none('its dealer has not proven it');
+    const points = censusPointsHold(deal, this.curve);
+    if (!points.ok) return none(points.why);   // no deal at all: every reader drops it by itself
+    const took = await this.accept(bytes), held = this.deals.get(toHex(deal.from));
+    if (!took.ok || !held || !this.me) return none(took.why || 'this node holds no share of it');
+    const wrong = held.unopened ?? (held.shares.find((s) => !censusShareHolds(s, { commitments: deal.commitments, curve: this.curve })) || {}).x;
+    if (wrong === undefined) return none('every share of it is good here');
+    const nonce = (() => { for (;;) { const v = scalarFrom32(this.random(32)); if (v > 0n && v < FIELD) return v; } })();
+    return { ok: true, complaint: encodeCensusComplaint(makeCensusComplaint({ deal, x: wrong, secret: this.secret, nonce, curve: this.curve })) };
   }
 
   /** Take a deal. Its envelopes are opened now; whether they lie on its polynomial is `check`'s, in one batch. */
@@ -2474,12 +2496,12 @@ export class CensusDkg {
     if (!record || toHex(censusKeyRecordId(record)) !== toHex(agreed.recordId)) return { ok: false, why: 'the agreed record is not the deals this node holds: fetch the rest from any holder' };
     if (reshare && held.length !== reshare.dealers.length) return { ok: false, why: `${held.length} of the ${reshare.dealers.length} dealers of that reshare dealt: each part is a term over exactly that set, so the run goes again without the absent` };
     // the agreed set may hold a deal this node could not read: it then keeps no share of that key, not a wrong one
-    if (this.me && held.some((h) => !h.shares)) return { ok: false, why: 'a deal of the agreed set does not open here: this node keeps no share of that key' };
+    if (this.me && held.some((h) => !h.shares)) return { ok: false, final: true, why: 'a deal of the agreed set does not open here: this node keeps no share of that key' };
     const key = combineCensusKey({ opened: held.map((h) => ({ deal: h.deal, shares: h.shares })), holders: this.dealers, threshold: reshare ? reshare.oldThreshold : threshold, curve: this.curve });
     if (!key.ok) return key;
     if (reshare && toHex(key.groupPublicKey) !== toHex(reshare.groupPublicKey)) return { ok: false, why: 'the parts of that reshare do not add up to the key' };
     if (key.shares.size && checkDealsBatched({ opened: [{ deal: { from: this.key, commitments: key.commitments }, shares: [...key.shares].map(([x, value]) => ({ x, value })) }], random: this.random, curve: this.curve }).bad.length)
-      return { ok: false, why: 'this node\'s shares are not on the agreed key\'s polynomial: it keeps none of them' };
+      return { ok: false, final: true, why: 'this node\'s shares are not on the agreed key\'s polynomial: it keeps none of them' };
     return { ...key, record, recordId: agreed.recordId, have: agreed.have, equivocated: agreed.equivocated };
   }
 }

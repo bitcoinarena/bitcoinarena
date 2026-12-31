@@ -56,7 +56,7 @@ test('#1383 the auditor: it replays every entry at its tick and signs their hash
   const make = (stateAt) => new RoundAuditor({ selfKey: node, prove: () => pi, outputOf: (p) => vrf.verify(vrfPublicKey(node), auditAlpha(roundId), p),
     sign: (d) => schnorr.sign(d, secret), due: () => [{ roundId, closeMs: CLOSE }], eligibleFor: () => ({ eligible: new Map([[toHex(node), 1n]]), total: 1n }),
     entriesFor: async () => [{ entryId: E1, runId: RUN }, { entryId: E2, runId: RUN }], replay: async (rid, eid, ticks) => { asked.push(ticks); return RUN; },
-    object: async () => false, post: async (b) => { posted.push(b); return 1; }, tickOf: (rid, b) => auditTick({ beta: b, runTicks: RUN_TICKS }), stateAt, now: () => 1_900_000 });
+    object: async () => false, post: async (signed) => { posted.push(signed().bytes); return 1; }, tickOf: (rid, b) => auditTick({ beta: b, runTicks: RUN_TICKS }), stateAt, now: () => 1_900_000 });
   const did = await make((rid, eid) => stateOf(eid, T)).pass();
   assert.deepEqual(did.map((x) => x.audited), [2]);
   assert.deepEqual(asked, [[T], [T]], 'each entry replayed at the AUDIT\'s tick');

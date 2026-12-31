@@ -161,3 +161,22 @@ for (const table of ['market_orders', 'market_book_events']) {
     assert.deepEqual(lookedAt(rounds, 1600), [1, 2, 3]);
   });
 }
+
+test('a timer that fires before the round clock is at the cutoff waits the rest: each turn is led once (kanban #7994)', { timeout: 60000 }, async () => {
+  const db = openStore(':memory:');
+  let lag = 0, held = null;
+  const seat = await serve(db, { port: 0, orderBatchMs: 500, roundClock: () => held ?? Date.now() - lag });
+  const turns = [];   // the turn each tick asks about, for the one round with an order
+  const leads = seat.orderBook.leads.bind(seat.orderBook);
+  seat.orderBook.leads = (r, k) => { turns.push(k); return leads(r, k); };
+  const ticked = async (n) => { const end = Date.now() + 15000; while (turns.length < n) { assert.ok(Date.now() < end, `the order-batch tick stopped after ${turns.length}`); await wait(5); } };
+  try {
+    db.prepare(PUT_ORDER).run('one', rid(1));
+    await ticked(2);
+    lag = 20;   // the timer under way now fires 20 ms before the round clock is at its cutoff
+    await ticked(5);
+    assert.deepEqual(turns.slice(0, 5), [0, 1, 2, 3, 4].map((i) => turns[0] + i), 'turns in a row, none twice');
+    held = Date.now() - lag;   // a clock that stands still is not waited for without end
+    await ticked(turns.length + 2);
+  } finally { await seat.close(); }
+});

@@ -50,6 +50,7 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
   censusEntriesAt, censusNamedAt, verify, sharesMax = undefined, maxBlocksPerPass = 64, keepHashes = 288, log = () => {} }) {
   let keys = [];
   let generations = new Map();          // key hex -> [{ epoch, censusHeight, height }] oldest first, the records that named who holds it
+  let recordsOf = new Map();            // epoch -> the record of its new key
   let lists = new Map();                // `${key hex}:${run}` -> { height, present }
   let plans = new Map();                // epoch -> the plan, until the chain or the keys move
   let running = false;
@@ -67,14 +68,16 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
     // KEY 0'S FIRST GENERATION IS GENESIS, standing in for the record it has no need of: epoch 0, and no census height, since its holders are named there (kanban #1050)
     generations = new Map(censusKey0 ? [[toHex(censusKey0.publicKey), [{ epoch: 0, censusHeight: null, height: 0 }]]] : []);
     lists = new Map();
+    recordsOf = new Map();
     for (const a of rows) {
       if (a.kind === 'R') {
         const list = decodeReshareList(a.body);
         lists.set(`${toHex(list.key)}:${list.run}`, { height: a.height, present: list.signatures.map((s) => toHex(s.key)) });
         continue;
       }
-      const { record } = decodeCensusKeyBody(a.body);
+      const { record, signatures } = decodeCensusKeyBody(a.body);
       const k = toHex(record.publicKey);
+      if (a.kind === 'K') recordsOf.set(record.epoch, { recordId: toHex(a.id), signatures });
       generations.set(k, [...(generations.get(k) || []), { epoch: record.epoch, censusHeight: record.censusHeight, height: a.height }]);
     }
     plans = new Map();
@@ -166,12 +169,48 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
     return { stands: stands.ok, kind: 'R', why: stands.ok ? null : stands.why };
   }
 
-  /** Answers whether the chain moved. */
-  async function followReorg() {
+  // A SCAN THAT CANNOT GO ON SAYS SO (kanban #8092): the first pass that ends on a height with no hash and every 30th in a row, a pass running every few seconds
+  let silent = 0, silentAt = null;
+  function noAnswer(height) {
+    silent += 1;
+    if (silent === 1 || silent % 30 === 0) log(`[census-key] no answer for the block hash at ${height}: the scan waits (passes in a row: ${silent})`);
+  }
+
+  /** Answers whether the chain moved, or null, with nothing forgotten, when the node gave no hash at a height its `tip` covers. */
+  async function followReorg(tip) {
     const top = store.scanTop();
-    if (!top || String(await blockHashAt(top.height)) === top.hash) return false;
+    if (!top) return false;
+    // NO HASH UNDER THE TIP IS NO ANSWER, NOT ANOTHER CHAIN (kanban #8092): above the tip the chain is shorter there, and the walk goes on down
+    const stands = async (height, hash) => {
+      const said = await blockHashAt(height);
+      if (said === null && height <= tip) { silentAt = height; return null; }
+      return String(said) === hash;
+    };
+    const atTop = await stands(top.height, top.hash);
+    if (atTop === null) return null;
+    if (atTop) return false;
+    // HALVED, NOT WALKED (kanban #8092): the kept rows, highest first, are one chain, so going down "stands" turns from no to yes once. About 9 reads for 288 rows,
+    // where a walk needed an unbroken row of answers as long as the fork. The index of the first row that stands, rows.length when none does, null on no answer
+    const first = async (rows, hashOf) => {
+      let lo = 0, hi = rows.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1, there = await stands(rows[mid].height, hashOf(rows[mid]));
+        if (there === null) return null;
+        if (there) hi = mid; else lo = mid + 1;
+      }
+      return lo;
+    };
     let keep = null;
-    for (const k of store.scanHashes()) if (String(await blockHashAt(k.height)) === k.hash) { keep = k.height; break; }
+    const kept = store.scanHashes(), i = await first(kept, (k) => k.hash);
+    if (i === null) return null;
+    if (i < kept.length) keep = kept[i].height;
+    else {
+      // PAST ALL THE KEPT HASHES (kanban #8092): a standing anchor whose own block is still there keeps everything up to it, one block's hash fixing every block below
+      const anchors = store.anchors({ refused: 0 }).reverse(), j = await first(anchors, (a) => a.blockHash);
+      if (j === null) return null;
+      // its scan row is written before the rows above go: a stop between the two is searched down to it next pass
+      if (j < anchors.length) { keep = anchors[j].height; store.scanned(keep, anchors[j].blockHash, [], keepHashes); }
+    }
     store.forgetAbove(keep);
     refresh();
     log(`[census-key] the chain moved under the scan: read again from ${keep === null ? firstHeight : keep + 1}`);
@@ -185,15 +224,19 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
     let read = 0;
     try {
       const tip = Number(await tipHeight());
-      await followReorg();
+      if ((await followReorg(tip)) === null) { noAnswer(silentAt); return { read }; }
       const top = store.scanTop();
       let height = top ? top.height + 1 : firstHeight;
       let below = top ? top.hash : null;
       while (height <= tip && read < maxBlocksPerPass) {
-        const hash = String(await blockHashAt(height));
+        const answer = await blockHashAt(height);
+        if (answer === null) { noAnswer(height); break; }     // under the tip: no answer, and the next pass asks again (kanban #8092)
+        const hash = String(answer);
         // ONE CHAIN A PASS (kanban #4857): the block below must still be the one kept for it once this height's hash is read, or a reorg landed between two reads
         // of this pass and this height is of another branch. The pass stops unwritten; the next one's followReorg sees the kept top moved and walks down from it
-        if (below !== null && String(await blockHashAt(height - 1)) !== below) { log(`[census-key] the chain moved under the pass at ${height}: stopped`); break; }
+        const under = below === null ? null : await blockHashAt(height - 1);
+        if (below !== null && under === null) { noAnswer(height - 1); break; }
+        if (below !== null && String(under) !== below) { log(`[census-key] the chain moved under the pass at ${height}: stopped`); break; }
         const raw = await blockAt(hash);
         const bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.length);
         const found = bytes.includes(MARK_K) || bytes.includes(MARK_R) ? censusKeyAnchorsInBlock(raw, height) : [];
@@ -210,8 +253,9 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
         if (refused > 8) log(`[census-key] ${refused - 8} more anchors refused at ${height}`);
         store.scanned(height, hash, out, keepHashes);
         if (out.some((a) => a.stands)) refresh();
-        below = hash; read += 1; height += 1;
+        below = hash; read += 1; height += 1; silent = 0;
       }
+      if (height > tip) silent = 0;
       try { await readFailing(); } catch (e) { log(`[census-key] the failed epochs were not read: ${e.message}`); }
     } finally { running = false; }
     return { read };
@@ -278,6 +322,8 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
     standing: () => keys,
     /** How many blocks deep the scan follows a reorg: a record shallower than this can still be taken off (kanban #1188). */
     keepHashes,
+    /** The record the chain keeps of the new key of an epoch, { recordId, signatures }, or null: two can be complete, and only this one makes the key (kanban #6287). */
+    recordOf: (epoch) => recordsOf.get(epoch) || null,
     /** The highest height read, null before the first. */
     scannedTo: () => { const t = store.scanTop(); return t ? t.height : null; },
     /** The newest record of a key on the chain, a reshare's or its own, or null. */
@@ -287,7 +333,7 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
       const g = generationAt(keyHex, height);
       if (!g) return [];
       const shares = g.censusHeight === null ? censusKey0Shares(censusKey0) : (await sharesOf(g.epoch, g.censusHeight)).shares;
-      return [...shares.holders].sort((a, b) => b.shares - a.shares || (a.key < b.key ? -1 : 1)).map((h) => ({ key: h.key, shares: h.shares }));
+      return [...shares.holders].sort((a, b) => b.shares - a.shares || (a.key < b.key ? -1 : 1)).map((h) => ({ key: h.key, shares: h.shares, ids: h.ids }));
     },
     /** The generation a key was in at a height, { epoch, censusHeight, height }, or null: a reshare's shares do not add up with those before it (kanban #6134). */
     generationAt,

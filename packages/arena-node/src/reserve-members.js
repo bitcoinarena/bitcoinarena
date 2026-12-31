@@ -6,6 +6,7 @@
 // 7), the reserve epoch refused "two signer nodes of that committee are one key", A never got a reserve key, and GET /reserves
 // answered 400 on all 14 seats.
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { guardianNodesOf } from '../../arena-protocol/src/known-federations.js';
 
 //
 // ONLY A GUARDIAN THE FEDERATION'S RECORD NAMES (kanban #1204 RES-1): an advert's guardian_of is the node's own word, and one bonded
@@ -15,7 +16,7 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 // that record names its node key AND the guardian key its advert gives; one node per guardian key. A federation whose record this seat
 // does not hold (guardiansOf answers null) is read as before.
 /** { federation hex: [entry, ...] } - each node once per federation, its first entry kept (the census order). */
-export function reserveMembersOf(entries, { guardiansOf = null } = {}) {
+export function reserveMembersOf(entries, { guardiansOf = null, nodesOf = guardianNodesOf } = {}) {
   const out = {};
   const seen = {};
   const keysSeen = {};
@@ -23,6 +24,8 @@ export function reserveMembersOf(entries, { guardiansOf = null } = {}) {
   const namedOf = (f) => {
     if (!named.has(f)) {
       let gs = null; try { gs = typeof guardiansOf === 'function' ? guardiansOf(f) : null; } catch { gs = null; }
+      const listed = nodesOf(f);   // a listed federation's record that names anybody outside its list, or nobody, is no record
+      if (listed && Array.isArray(gs) && !(gs.length && gs.every((g) => listed.includes(toHex(g.nodePubkey))))) gs = null;
       named.set(f, Array.isArray(gs) ? new Map(gs.map((g) => [toHex(g.nodePubkey), toHex(g.peerKey)])) : null);
     }
     return named.get(f);
@@ -31,6 +34,8 @@ export function reserveMembersOf(entries, { guardiansOf = null } = {}) {
     const f = toHex(g.federationId), node = toHex(e.pubkey);
     (seen[f] = seen[f] || new Set());
     if (seen[f].has(node)) continue;
+    const listed = nodesOf(f);
+    if (listed && !listed.includes(node)) continue;
     const rec = namedOf(f);
     if (rec) {
       const key = g.guardianKey ? toHex(g.guardianKey) : null;

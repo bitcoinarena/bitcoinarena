@@ -28,9 +28,10 @@ export async function censusKeyWork(job) {
     if (!commitments.every((c) => Array.isArray(c.xs))) return { ok: false, why: 'that commitment list does not name every signer\'s shares' };
     return { ok: true, z: signNodeShare340({ id, held, lambda: lagrangeOf(commitments.flatMap((c) => c.xs), [...held.keys()]), groupPublicKey, nonces, message, commitments, curve: feldmanGroup }) };
   }
-  const { kind, key, secret, run, part = null, deals = [], statements = [] } = job;
+  const { kind, key, secret, run, part = null, deals = [], statements = [], proof = null } = job;
   const dkg = new CensusDkg({ key, secret, run, part, curve: feldmanGroup, random });
   if (kind === 'deal') return dkg.deal();
+  if (kind === 'complain') return dkg.complain(deals[0], proof);
   const refused = [];
   for (const bytes of deals) {
     const took = await dkg.accept(bytes);
@@ -48,7 +49,7 @@ export async function censusKeyWork(job) {
   }
   if (kind === 'finish') {
     const done = dkg.finish(statements);
-    if (!done.ok) return { ok: false, why: done.why, have: done.have };
+    if (!done.ok) return { ok: false, why: done.why, have: done.have, final: done.final === true };
     return { ok: true, publicKey: done.groupPublicKey.subarray(1), negated: done.negated, shares: done.shares, commitments: done.commitments,
       record: encodeCensusKeyRecord(done.record), recordId: done.recordId };
   }

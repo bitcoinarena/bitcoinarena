@@ -55,7 +55,8 @@ export function createClaimWords({ me, sign, verify, bearersOf, basesOf, post, n
   async function reached(proofHex, digest, list, reach, every = false) {
     const keys = await keysOf(proofHex), good = new Map();
     for (const w of (Array.isArray(list) ? list : []).slice(0, WORDS_READ)) {
-      const said = { seat: String(w?.seat || '').toLowerCase(), sig: String(w?.sig || '').toLowerCase() };
+      if (typeof w?.seat !== 'string') continue;   // an object there threw out of the whole list, the honest words with it (kanban #6184)
+      const said = { seat: w.seat.toLowerCase(), sig: typeof w.sig === 'string' ? w.sig.toLowerCase() : '' };
       if (good.has(said.seat) || !keys.some((k) => k.shares.has(said.seat))) continue;
       if (!signed(digest, said)) { if (every) continue; return null; }
       good.set(said.seat, said);

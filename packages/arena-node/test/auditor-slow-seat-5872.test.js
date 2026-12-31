@@ -180,7 +180,7 @@ function roundAuditorOf(seats, rounds = [RID], n = 7, decoded = () => {}) {
   });
   const auditor = new RoundAuditor({ selfKey: self, prove: () => new Uint8Array(81), outputOf: () => new Uint8Array(64), sign: () => new Uint8Array(64),
     due: () => due, eligibleFor: () => ({ eligible: new Map([[toHex(self), 1n]]), total: 1n }), ...net,
-    object: async (...a) => { objected.push(a); return true; }, post: async (bytes, _signature, rid) => { posted.set(toHex(rid), toHex(decodeAudit(bytes).resultsHash)); return 7; } });
+    object: async (...a) => { objected.push(a); return true; }, post: async (signed, rid) => { posted.set(toHex(rid), toHex(decodeAudit(signed().bytes).resultsHash)); return 7; } });
   return async () => {
     await auditor.pass();
     return { rounds: rounds.map((r) => {

@@ -115,6 +115,12 @@ export const objectsAtThreshold = (v) => { const n = Number(v); return Number.is
 /** THE SIGNATURE OF A PAID ENTRY (kanban #7234): a round rule from this version on. Not active: no build lists a version above 42. */
 export const PLAYER_SIGNED_ENTRY_VERSION = 43;
 export const signsPaidEntry = (v) => { const n = Number(v); return Number.isInteger(n) && n >= PLAYER_SIGNED_ENTRY_VERSION; };
+/** THE MARKS A RE-RUN READS (kanban #7271): a round rule from this version on. Not active: no build lists a version above 42. */
+export const RERUN_CARRIED_MARKS_VERSION = 43;
+export const rerunsCarriedMarks = (v) => { const n = Number(v); return Number.isInteger(n) && n >= RERUN_CARRIED_MARKS_VERSION; };
+/** THE LOCKS OF A GAME ROUND (kanban #7411): a round rule from this version on. Not active: no build lists a version above 42. */
+export const LOCK_OUTLIVES_ROUND_VERSION = 43;
+export const locksOutliveRound = (v) => { const n = Number(v); return Number.isInteger(n) && n >= LOCK_OUTLIVES_ROUND_VERSION; };
 /**
  * THE HELD REST OF A SLASH (kanban #6134; spec ruling comment 19724): an escrow keeps what is unsure for 30 days, so a census names a key until its hold is spent + 31 days
  * (census-key-held.js). For rounds of 44 and later, and for censuses with 44 in force. Not in SUPPORTED_PROTOCOL_VERSIONS: no build lists it before all of #6134 is in, so it is in

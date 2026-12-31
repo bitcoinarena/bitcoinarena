@@ -70,7 +70,7 @@ const HONEST = ackedTable(REAL.minScore), FALSE_TABLE = ackedTable(600);
 
 /** The judge as server.js wires it, `check` its reading of whose contract that is. */
 const judge = (check) => createProofJudge({ contractIs: check.check,
-  committeeOf: () => ({ ok: true, committee }),
+  committeeOf: () => ({ ok: true, committee }), seatingsOf: () => [committee],
   censusOf: () => ({ ok: true, entries: [{ pubkey: seats[0].pubkey, txid: BOND, vout: 3, advert: { nodePubkey: seats[0].pubkey } }] }),
   coreOf: () => null, beaconOf: () => ({ ok: false, why: 'not asked' }), replayRunOf: () => null,
   manifestOf: () => NEXTBLOCK.manifest,

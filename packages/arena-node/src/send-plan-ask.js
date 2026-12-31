@@ -23,7 +23,9 @@ export const SEND_PLAN_ASK_HEADER = 'x-send-plan-ask';
  */
 export const PLAN_ASK = Object.freeze({ PROPOSE: 1, RESEND: 2, KEPT: 3, PAID: 4, COMMIT: 5, SHARE: 6,
   // THE SETTLEMENT'S AND THE FORFEIT'S NONCE PAIRS, as the send's (kanban #2386, #2389): a commit ask and a share ask, each signed by its seat
-  SETTLE_COMMIT: 7, SETTLE_SHARE: 8, FORFEIT_COMMIT: 9, FORFEIT_SHARE: 10 });
+  SETTLE_COMMIT: 7, SETTLE_SHARE: 8, FORFEIT_COMMIT: 9, FORFEIT_SHARE: 10,
+  // THE ACK ASK (kanban #7903): signed by the seat that asks.
+  SETTLE_ACK: 11 });
 
 /**
  * A SEND'S NONCE PAIR IS DRAWN AND SPENT BY ONE ASKER (kanban #2308, #2322): POST /send-commit is signed (kind 5) over these bytes - the
@@ -41,6 +43,11 @@ export function sendCommitAskBody({ kind, entry, attempt, hash, ask, at }) {
  */
 export function settleCommitAskBody({ txid, federation = null, ask, at }) {
   return `settle-commit|${String(txid || '').toLowerCase()}|${federation ? String(federation).toLowerCase() : ''}|${String(ask).toLowerCase()}|${Number(at)}`;
+}
+
+/** AN ACK ASK (kanban #7903): POST /settle-ack signed (kind 11, a late loser's entry as the late entry) over the txid the asker built, its federation and whether it is the fallback. */
+export function settleAckAskBody({ txid, federation = null, fallback = false }) {
+  return `settle-ack|${String(txid || '').toLowerCase()}|${federation ? String(federation).toLowerCase() : ''}|${fallback ? 1 : 0}`;
 }
 
 /** A FORFEIT'S, the same (kanban #2386, #2389): POST /forfeit-commit signed (kind 9, the entry as the late entry) over the lock kind, ask id and clock; /forfeit-share (kind 10) over its list. */
