@@ -13,7 +13,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { decodeRoundContract, decodeEntryContract, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { encodePlayerResult, decodePlayerResult, joinSignedResult, splitSignedResult, resultId } from '../../arena-protocol/src/result.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
-import { encodeSlashProof, encodeFraudProof, decodeFraudProof, joinSlashEvidence, orderedResultIds, joinDoubleSlashEvidence, encodeAuditSlashProof, joinAuditSlashEvidence, fraudProofHash } from '../../arena-protocol/src/slash.js';
+import { encodeSlashProof, encodeFraudProof, decodeFraudProof, joinSlashEvidence, splitSlashEvidence, orderedResultIds, joinDoubleSlashEvidence, encodeAuditSlashProof, joinAuditSlashEvidence, fraudProofHash } from '../../arena-protocol/src/slash.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { deriveCensus } from '../../arena-protocol/src/census.js';
 import { bondSetFor } from '../src/curve.js';
@@ -67,7 +67,7 @@ export const holderDoors = (w, { audit = (body) => body } = {}) => seatDoors(w, 
 /**
  * A round of seven seats that settled FINAL on a false run: C's claimed win, which took what A was owed (B lost). `w` its nodes; `rows` its entries as GET /audit-run
  * hands them; `players` key hex -> name; `allListed` the holder's five proofs against the false signers, by name; `proofs` name -> bytes; `doubleOf(secret)` and
- * `puppetOf(secret)` file two more kinds of proof against a signer, and answer the name. With `auditor` (a secret) an eighth node is bonded to audit and nothing
+ * `puppetOf(secret)` file two more kinds of proof against a signer, `againOf(proof, secret, is)` one of the five again, and answer the name. With `auditor` (a secret) an eighth node is bonded to audit and nothing
  * else, and `auditOf()` files two proofs against it: `pays` for vouching for the false run the round settled on, `free` for a run it did not settle on.
  */
 export async function falseRound({ auditor = null } = {}) {
@@ -145,6 +145,16 @@ export async function falseRound({ auditor = null } = {}) {
     }
   };
 
+  // THE HOLDER'S PROOF AGAINST A SIGNER, its false result signed again by the signer: another name for the same offence, drawn until `is` takes it
+  const againOf = (proof, secret, is) => {
+    const told = decodeFraudProof(proofs.get(proof)), { proofBytes, signedResult } = splitSlashEvidence(told.evidence);
+    const lie = decodePlayerResult(splitSignedResult(signedResult).body);
+    for (;;) {
+      const bytes = encodeFraudProof({ ...told, evidence: joinSlashEvidence(proofBytes, signedBy(secret)(lie)) });
+      if (is(toHex(fraudProofHash(bytes)))) return named(bytes);
+    }
+  };
+
   // A SIGNER'S PROOF AGAINST ITSELF, for a player of its own no seat lists: its receipt, its false result, the puppet's objection
   const puppetOf = async (secret) => {
     const key = schnorr.getPublicKey(secret), advert = w.adverts.get(toHex(key));
@@ -187,5 +197,5 @@ export async function falseRound({ auditor = null } = {}) {
     };
     return { node: toHex(auditorKey), pays: await file(falseRun), free: await file(strayRun) };
   };
-  return { w, rows, players, allListed, view, contract, proofs, doubleOf, puppetOf, auditOf };
+  return { w, rows, players, allListed, view, contract, proofs, doubleOf, againOf, puppetOf, auditOf };
 }
