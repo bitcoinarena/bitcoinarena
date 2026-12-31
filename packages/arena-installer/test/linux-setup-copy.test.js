@@ -101,7 +101,10 @@ test('a copy that fails is said in plain words and never taken for a whole one',
     assert.match(r.stderr, /could not copy its files.*disk is full/s);
     assert.match(r.stderr, /No space left on device/);
     assert.ok(!existsSync(join(m.releases, NAME)), 'no release folder from half a copy');
-    assert.deepEqual(readdirSync(m.releases), [], 'the half copy does not keep the disk full');
+
+    // still full: the same side folder again, no second half copy
+    assert.equal(m.start().status, 1);
+    assert.deepEqual(readdirSync(m.releases), [`.${NAME}.copying`]);
   } finally { m.unlock(); }
 });
 
@@ -110,11 +113,15 @@ test('a half copy left by a start that was cut off is not used', () => {
   m.put(NAME);
   m.lock();
   try {
-    const left = join(m.releases, `.${NAME}.copying.1`);
-    mkdirSync(join(left, 'runtime'), { recursive: true });
+    // half an installer, read-only as the copy under /opt was
+    const left = join(m.releases, `.${NAME}.copying`);
+    mkdirSync(join(left, 'packages/arena-installer/bin'), { recursive: true });
+    writeFileSync(join(left, 'packages/arena-installer/bin/arena-install.mjs'), 'half a fi', { mode: 0o444 });
+    mode(left, 0o555);
     const r = m.start();
     assert.match(r.stdout, /\?t=stub-token/, r.stdout + r.stderr);
     assert.ok(startedFrom(r).endsWith(join('releases', NAME)), `started from ${startedFrom(r)}`);
+    assert.deepEqual(readdirSync(m.releases), [NAME], 'the half copy was completed and renamed');
   } finally { m.unlock(); }
 });
 

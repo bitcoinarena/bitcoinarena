@@ -168,7 +168,8 @@ jobs:
           for i in $(seq 1 30); do grep -q '?t=' inst.log && break; sleep 1; done
           link=$(grep -oE 'http://127.0.0.1:31918/\?t=[A-Za-z0-9_-]+' inst.log)
           cookie=$(curl -s -o /dev/null -D - "$link" | grep -i set-cookie | grep -oE 'arena_wizard=[^;]+')
-          curl -sf -H "cookie: $cookie" http://127.0.0.1:31918/api/state | grep -q '"step":"chain"'
+          state=$(curl -s -H "cookie: $cookie" http://127.0.0.1:31918/api/state || true)   # a fresh node's first step (state.js STEPS)
+          echo "$state" | grep -q '"step":"start"' || { echo "the wizard answered: $state"; exit 1; }
           "$R/runtime/cloudflared" --version
           # the custody gateway (slice 5), built on the test host for this system: it runs here (glibc, architecture, signing)
           if [ -e "$R/runtime/custody/gatewayd" ]; then "$R/runtime/custody/gatewayd" --version; else echo "no custody binaries in this asset"; fi
@@ -196,7 +197,8 @@ jobs:
           $link = $null; for ($i = 0; $i -lt 30; $i++) { $m = Select-String -Path inst.log -Pattern 'http://127.0.0.1:31918/\?t=[A-Za-z0-9_-]+' -ErrorAction SilentlyContinue; if ($m) { $link = $m.Matches[0].Value; break }; Start-Sleep 1 }
           if (-not $link) { Get-Content inst.log, inst.err; exit 1 }
           $s = New-Object Microsoft.PowerShell.Commands.WebRequestSession; Invoke-WebRequest -UseBasicParsing -WebSession $s $link | Out-Null
-          if (-not ((Invoke-WebRequest -UseBasicParsing -WebSession $s http://127.0.0.1:31918/api/state).Content -match '"step":"chain"')) { exit 1 }
+          $state = (Invoke-WebRequest -UseBasicParsing -WebSession $s http://127.0.0.1:31918/api/state).Content   # a fresh node's first step (state.js STEPS)
+          if (-not ($state -match '"step":"start"')) { "the wizard answered: $state"; exit 1 }
           "fresh install of $(Get-Content $R\VERSION) on windows-x64: seat and installer run"
 
   # THE INSTALLER PACKAGES (2026-10-19: "for windows we want an exe, for macOS OS we want a deb ... a small gui version

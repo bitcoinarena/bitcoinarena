@@ -1,6 +1,8 @@
 #!/bin/sh
 # BITCOIN ARENA ON LINUX: THE SETUP. Installed by bitcoin-arena-node_<version>_<arch>.deb as /usr/bin/bitcoin-arena-node-setup, and in the
-# desktop's menu as "Bitcoin Arena". The release is under /opt/bitcoin-arena-node/<release> (read-only; the node's services run it from there):
+# desktop's menu as "Bitcoin Arena". The release is under /opt/bitcoin-arena-node/<release>, owned by root. The installer writes into its
+# release (the apps; an update unpacks beside it), so for a user who cannot write it the setup copies it once to <the node's home>/releases/
+# <release> and the installer and the node's services run from that copy; a newer .deb's release is copied beside it.
 #   no node yet      the installer runs, its one-time link opens in the browser; with a desktop a small window (zenity) shows its
 #                    progress with Open in browser / Stop, without one the terminal does
 #   a node installed `bitcoinarena status`, with Owner page / Restart (zenity), or printed
@@ -18,6 +20,7 @@ CMD="$H/bin/bitcoinarena${INST:+-$INST}"
 [ -x "$CMD" ] || [ ! -x "$H/bin/arenanode${INST:+-$INST}" ] || CMD="$H/bin/arenanode${INST:+-$INST}"
 gui() { [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v zenity >/dev/null 2>&1; }
 installed() { [ -x "$CMD" ] && [ -f "$H/arena.conf" ]; }
+fail() { echo "$1" >&2; if gui; then zenity --error --no-markup --title "Bitcoin Arena setup" --width 560 --text "$1" >/dev/null 2>&1; fi; exit 1; }
 
 if installed; then
   if gui; then
@@ -35,7 +38,21 @@ if installed; then
 fi
 
 # no node yet: the installer, from the newest release (an installed node needs none here)
-[ -n "$REL" ] || { echo "no Bitcoin Arena release under /opt/bitcoin-arena-node"; exit 1; }
+[ -n "$REL" ] || { echo "no Bitcoin Arena release under $OPT"; exit 1; }
+# a release this user cannot write: the copy in the node's home. Copied under a side name and renamed when whole, so that half a copy is
+# never taken for a release. A start after a cut-off one copies over the same side folder, so there is never a second half copy. A home
+# made here is the owner's alone, as the installer makes it
+if [ ! -w "$REL" ]; then
+  COPY="$H/releases/${REL##*/}"
+  if [ ! -d "$COPY" ]; then
+    SIDE="$H/releases/.${REL##*/}.copying"
+    echo "Bitcoin Arena: copying the release to $COPY"
+    ERR=$({ (umask 077 && mkdir -p "$SIDE") && chmod -R u+w "$SIDE" && cp -a "$REL/." "$SIDE" && chmod -R u+w "$SIDE" && mv "$SIDE" "$COPY"; } 2>&1) ||
+      fail "Bitcoin Arena could not copy its files to $H/releases: the disk is full or the folder cannot be written. It needs about $(( $(du -sk "$REL" | cut -f1) / 1024 + 1 )) MB there. Free some space and start bitcoin-arena-node-setup again.
+$(printf '%s\n' "$ERR" | tail -n 3)"
+  fi
+  REL=$COPY
+fi
 LOG="$HOME/.cache/bitcoin-arena-node-setup.log"
 # prepub K-21 (kanban #4877): the installer writes its one-time link (?t=<token>) here - the owner's alone
 mkdir -p "$(dirname "$LOG")"; : > "$LOG"; chmod 600 "$LOG"
