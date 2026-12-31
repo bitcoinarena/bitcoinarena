@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #8337: the lobby in the login page's frame (staged: window.ARENA_TO_LOGIN exists) makes no wallet of its own - after a delete the login
 // page is asked, and the start screen's ways to a seed make nothing. Reuses the helpers of frame-mint-8306.test.js; every line of the page is lifted.
 import { readFileSync, writeFileSync } from 'node:fs';

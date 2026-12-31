@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // critic c8337: the seed writers the change left with a real random source, run from the page's own text in a staged tab without a seed
 import test from 'node:test'; import assert from 'node:assert/strict'; import vm from 'node:vm'; import { readFileSync } from 'node:fs';
 import { tabSeed } from '../src/join.js'; import { presenceProofFor, identityProofFor } from '../src/identity.js'; import { feldmanGroup } from '../../arena-node/src/curve.js';

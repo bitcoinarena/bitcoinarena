@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #8110: a log out from the lobby forgets every login the login page's origin keeps, and the word "logout" leaves the address
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
