@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const PORT = 8470;
 export const WANTED = [['Next Block', /^nextblock$/, 18], ['Rock Paper Scissors', /rockpaperscissors|^rps$/, 21],
-  ['Up or Down', /^up(or)?down$/, 35], ['Orange Pill Run', /orangepillrun/, 4]];
+  ['Up or Down', /up(or)?down/, 35], ['Orange Pill Run', /orangepillrun/, 4]];
 const ROOT_NAME = /^bitcoin-arena-node-.*\.(tar\.gz|zip)$/;
 
 export const sha256File = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
@@ -136,8 +136,13 @@ async function run({ oldAsset, newAsset, home }) {
     const changed = changedSettings(confBefore, conf(), oldRel, newRel);
     check('settings kept', !changed.length, changed.length ? `changed or gone: ${changed.join(', ')}` : `${Object.keys(confBefore).length} keys of arena.conf`);
     check('seed kept', sha256File(join(home, 'seed.hex')) === seedBefore);
-    const page = await fetch(`${base}/app/`, { signal: AbortSignal.timeout(30000) }).then(async (p) => ({ status: p.status, text: await p.text() }), (e) => ({ status: e.message, text: '' }));
-    check('page at /app/', page.status === 200 && /<html/i.test(page.text), `answered ${page.status}, ${page.text.length} characters`);
+    // the page the package brings: the list of its files is served as packed, and its own index.html under /site/
+    const got2 = async (path) => fetch(base + path, { signal: AbortSignal.timeout(30000) }).then(async (p) => ({ status: p.status, body: Buffer.from(await p.arrayBuffer()) }), (e) => ({ status: e.message, body: Buffer.alloc(0) }));
+    const sum = (b) => createHash('sha256').update(b).digest('hex');
+    const list = await got2('/release/page-hashes'), index = await got2('/site/');
+    const packed = join(newRel, 'app', 'PAGE-SHA256SUMS');
+    check('page list', list.status === 200 && sum(list.body) === sha256File(packed), `answered ${list.status}, ${list.body.length} bytes`);
+    check('page at /site/', index.status === 200 && sum(index.body) === sha256File(join(newRel, 'app', 'index.html')), `answered ${index.status}, ${index.body.length} bytes`);
   } catch (e) {
     check('the run', false, mask(e.stack || e.message));
   }
