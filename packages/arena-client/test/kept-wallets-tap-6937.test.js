@@ -76,7 +76,7 @@ test('#6938 another player signs in on the same tab: the pocket before is neithe
   const said = [await p.sweep({ haveMsat: 1n }), await p.fund({}), await p.key('00')]; p.stop();
   assert.deepEqual(said.map((r) => r.ok), [false, false, false]); assert.match(said[0].why, /another player signed in/); assert.deepEqual(asked, [], 'the wallet frame was asked for nothing'); assert.equal(reloads, 1);
   assert.match(session.getItem('arena.player.seed'), /^[0-9a-f]{64}$/); assert.notEqual(session.getItem('arena.player.seed'), old); assert.equal(session.getItem('arena.player.seed.from'), 'pocket');
-  assert.deepEqual(JSON.parse(local.getItem('arena.seeds')), [{ hex: old, from: 'pocket', player: A }]);
+  assert.deepEqual(JSON.parse(local.getItem('arena.seeds')).map((x) => [x.hex, x.from, x.player]), [[old, 'pocket', A], [session.getItem('arena.player.seed'), 'pocket', B]], 'the new one is kept with its player\'s name (kanban #8379)');
   const his = open(A, tab()); await assert.rejects(his.sweep({ haveMsat: 1n }), /curve is not loaded/, 'its own player: on as before'); his.stop(); assert.equal(reloads, 1);
 });
 
@@ -98,7 +98,7 @@ test('#8261 a pocket marked out and naming nobody, the next player signs in on i
   assert.deepEqual(r.said.map((x) => x.ok), [false, false, false]); for (const x of r.said) assert.match(x.why, /another player signed in/);
   assert.deepEqual(r.asked, [], 'the wallet frame was asked for nothing'); assert.equal(r.reloads, 1);
   assert.match(r.seed, /^[0-9a-f]{64}$/); assert.notEqual(r.seed, r.old); assert.equal(r.from, 'pocket');
-  assert.deepEqual(r.rows, [{ hex: r.old, from: 'pocket', out: 1 }]);
+  assert.deepEqual(r.rows[0], { hex: r.old, from: 'pocket', out: 1 }); assert.deepEqual(r.rows.slice(1).map((x) => [x.hex, x.player]), [[r.seed, '0b'.repeat(32)]]);
 });
 
 test('#8261 control: a pocket naming nobody and not marked out is named and served as before', async () => {
@@ -131,12 +131,12 @@ async function sumOf(kept, { owns, pending = [], me = '11'.repeat(32), asked = 0
 const ME = '11'.repeat(32), MINE = '22'.repeat(32), HIS = '33'.repeat(32), NONE = '44'.repeat(32), PLAIN = '55'.repeat(32), A = '0a'.repeat(32), B = '0b'.repeat(32);
 const meEntry = { hex: ME, from: 'pocket', player: A }, his = { hex: HIS, from: 'pocket', player: B, sat: 5000 }, none = { hex: NONE, from: 'pocket', sat: 700 };
 
-test('#8238 a kept pocket of another player is neither shown nor offered; one that names nobody waits for the tap as before', async () => {
+test('#8238 a kept pocket of another player is neither shown nor offered, and neither is one that names nobody (kanban #8379)', async () => {
   const nothing = { sats: 100, merging: 0, waiting: 0, movable: 0, from: [] };
   const shown = async (...a) => { const { kept, ...r } = await sumOf(...a); return r; };
   assert.deepEqual(await shown([meEntry, his], { owns: [ME] }), nothing);
   assert.deepEqual(await shown([meEntry, his], { owns: [ME], asked: 1 }), nothing, 'while a tap runs too');
-  assert.deepEqual(await shown([meEntry, his, none], { owns: [ME] }), { sats: 800, merging: 700, waiting: 700, movable: 700, from: ['44444444'] });
+  assert.deepEqual(await shown([meEntry, his, none], { owns: [ME] }), nothing); assert.deepEqual(await shown([meEntry, his, none], {}), nothing, 'without the pocket module too');
   assert.ok((await sumOf([meEntry, his], { owns: [ME] })).kept.includes(`arena.wallet.known.${F.slice(0, 16)}.${HIS.slice(0, 16)}`), 'the noted balance stays kept');
   // no pocket module at all: an entry that names a player is not counted; a plain kept phrase is as before
   assert.deepEqual(await shown([{ hex: ME }, his, { hex: PLAIN, sat: 40 }], {}), { sats: 140, merging: 40, waiting: 40, movable: 40, from: ['55555555'] });

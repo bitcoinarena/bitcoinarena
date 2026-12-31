@@ -303,7 +303,7 @@ test('#6937 by themselves come this phrase\'s own older wallet and a kept pocket
   await b.runIn(FED); assert.equal(b.main.msat, 8000n); assert.equal(b.wallets.get(SEEDS.poor).msat, 7000n, 'another player\'s pocket');
 });
 
-test('#8238 a kept pocket of another player is never opened and nothing leaves it, not by the tap either; one that names nobody is moved by the tap', async () => {
+test('#8238 a kept pocket of another player is never opened and nothing leaves it, not by the tap either; the same for one that names nobody (kanban #8379)', async () => {
   const A = '0a'.repeat(32), B = '0b'.repeat(32), pocket = (hex, player) => ({ hex, from: 'pocket', ...(player ? { player } : {}) });
   const browserOf = (owns) => {
     const b = browser({ balances: { rich: 5000, poor: 7000 }, blwp: { cur: 3000, rich: 2000 } });
@@ -313,8 +313,8 @@ test('#8238 a kept pocket of another player is never opened and nothing leaves i
   };
   const b = browserOf([CUR]), known = `arena.wallet.known.${F16}.${RICH}`; b.store.set(known, '5000');
   await b.runIn(FED); await b.run();
-  assert.equal(b.main.msat, 10000n, 'the tab\'s own older wallet and the pocket that names nobody');
-  assert.deepEqual(b.opened.filter((x) => x.startsWith('rich')), []); assert.deepEqual([b.wallets.get(SEEDS.rich).msat, b.ancestors.get(SEEDS.rich).msat], [5000n, 2000n]);
+  assert.equal(b.main.msat, 3000n, 'the tab\'s own older wallet alone');
+  assert.deepEqual(b.opened.filter((x) => /^(rich|poor)/.test(x)), []); assert.equal(b.wallets.get(SEEDS.poor).msat, 7000n); assert.deepEqual([b.wallets.get(SEEDS.rich).msat, b.ancestors.get(SEEDS.rich).msat], [5000n, 2000n]);
   assert.equal(b.store.get(known), '5000', 'the noted balance stays kept');
   // no pocket module at all: an entry that names a player is another's, the tap leaves it
   const c = browserOf(null); c.store.set('arena.seeds', JSON.stringify([pocket(SEEDS.rich, B), { hex: SEEDS.poor }]));
@@ -335,7 +335,7 @@ test('#8238 a kept string another player\'s pocket sent is not received by the t
   const B = '0b'.repeat(32);
   assert.deepEqual(await run({}, B), [0, 1, false], 'another player\'s pocket sent it: kept, and not said to wait for this player\'s tap');
   assert.deepEqual(await run({ to: CUR }, B), [1000, 0, false], 'made for this wallet');
-  assert.deepEqual(await run({}, null), [1000, 0, false], 'a pocket that names nobody: the tap takes it');
+  assert.deepEqual(await run({}, null), [0, 1, false], 'a pocket that names nobody sent it: kept (kanban #8379)');
   assert.deepEqual(await run({}, B, true), [1000, 0, false], 'this player\'s own pocket');
 });
 
@@ -401,7 +401,7 @@ test('#8238 its own player signs in again: the same string comes into his pocket
   assert.deepEqual(b.pendingKeys(), []);
 });
 
-test('#8238 a pocket a log out left without a mark: its wallet and a string made for it are not summed, offered or moved, tap or not, with and without the pocket module; an unmarked pocket without `out` still waits for the tap', async () => {
+test('#8238 a pocket that names nobody, left by a log out or by a closed tab (kanban #8379): its wallet and a string made for it are not summed, offered or moved, tap or not, with and without the pocket module', async () => {
   const POOR = SEEDS.poor.slice(0, 16);
   for (const module of [true, false]) {
     const what = `pocket module ${module}`, rec = forPocket(RICH, Date.now() - 200000);
@@ -412,14 +412,12 @@ test('#8238 a pocket a log out left without a mark: its wallet and a string made
     const seeds = b.store.get('arena.seeds');
     await b.runIn(FED);
     assert.equal(b.main.msat, 0n, what);
-    assert.equal(b.store.get(`arena.wallet.known.${F16}.${POOR}`), '7000', 'the unmarked pocket without out is read: ' + what);
-    assert.equal(b.state()[F16].state, 'waits for your tap', what);
-    assert.deepEqual(sumOf(b), { by: [7000n], waiting: [7000n], waitFrom: [POOR.slice(0, 8)], movable: 7000n }, what);
+    assert.equal(b.store.get(`arena.wallet.known.${F16}.${POOR}`), undefined, 'the one without `out` is not opened either: ' + what);
+    assert.deepEqual(sumOf(b), { by: [], waiting: [], waitFrom: [], movable: 0n }, what);
     assert.deepEqual(onWayOf(b), [], 'on its way: ' + what);
     await everyMove(b);
-    assert.equal(b.main.msat, 7000n, 'only the unmarked pocket without out moved: ' + what);
-    assert.equal(b.wallets.get(SEEDS.rich).msat, 5000n, what);
-    assert.deepEqual(b.opened.filter((x) => x.startsWith('rich')), [], what);
+    assert.deepEqual([b.main.msat, b.wallets.get(SEEDS.rich).msat, b.wallets.get(SEEDS.poor).msat], [0n, 5000n, 7000n], what);
+    assert.deepEqual(b.opened.filter((x) => /^(rich|poor)/.test(x)), [], what);
     assert.ok(!b.log.some((l) => l.includes('ecash:w:')), 'the string was received: ' + what);
     assert.equal(b.store.get(WKEY), JSON.stringify(rec), what);
     assert.equal(b.store.get('arena.seeds'), seeds, what);
@@ -541,4 +539,54 @@ test('#8238 a string made for another player\'s pocket is not taken after two mi
   home.store.set('arena.seeds', JSON.stringify([{ hex: SEEDS.none }]));
   await home.runIn(FED);
   assert.equal(home.main.msat, 3000000n, 'the sender\'s own tab takes it home');
+});
+
+// The merge begins when this tab's wallet opens, which may be before the wallet frame has said who is signed in: until then the player's own older pocket reads as another's
+const beforeHello = (over = {}) => {
+  const A = '0a'.repeat(32), b = browser({ balances: { rich: 3000000 }, tapped: false, ...over }), frame = { mine: [] };
+  b.store.set('arena.seeds', JSON.stringify([{ hex: SEEDS.rich, from: 'pocket', player: A }, { hex: SEEDS.cur, from: 'pocket', player: A }]));
+  b.window.ARENA_POCKET = { owns: (h) => frame.mine.includes(String(h).slice(0, 16)) };
+  return { b, frame };
+};
+const settled = async (f, ms = 5000) => { for (const end = Date.now() + ms; !f() && Date.now() < end;) await new Promise((r) => setTimeout(r, 50)); };
+test('an older pocket of the player comes over by itself, once, when the wallet frame says who he is only after the merge ran', async () => {
+  const { b, frame } = beforeHello();
+  await b.runIn(FED);
+  assert.equal(b.main.msat, 0n); assert.deepEqual(b.opened, []);
+  frame.mine = [CUR, RICH]; await settled(() => b.main.msat === 3000000n);
+  assert.equal(b.main.msat, 3000000n); assert.equal(b.log.filter((l) => l.startsWith('send ')).length, 1); assert.deepEqual(b.pendingKeys(), []);
+});
+test('the wallet frame says another player, or nothing: the older pocket is not opened and nothing leaves it', async () => {
+  for (const mine of [[CUR], []]) {
+    const { b, frame } = beforeHello(); await b.runIn(FED); frame.mine = mine; await new Promise((r) => setTimeout(r, 2500));
+    assert.equal(b.main.msat, 0n); assert.deepEqual(b.opened, []); assert.equal(b.wallets.get(SEEDS.rich).msat, 3000000n);
+  }
+});
+// the welcome, kept for the pocket it was asked for and not received there: the player logged out first. It has no sender
+const welcomeFor = (to, ageMs) => ({ pending: [{ key: `arena.ecash.pending.${F16}.1.welcome`, rec: { v: 3, state: 'kept', ecash: 'ecash:w:3000000', msat: '3000000', fed: FED, to, at: Date.now() - ageMs, from: 'faucet welcome' } }], balances: {} });
+test('a string made for the player\'s own older pocket comes by itself, shown as on its way and not as waiting for a tap', async () => {
+  const { b, frame } = beforeHello(welcomeFor(RICH, 300000)); frame.mine = [CUR, RICH];
+  assert.deepEqual(sumOf(b), { by: [3000000n], waiting: [], waitFrom: [], movable: 0n });
+  await b.runIn(FED); assert.equal(b.main.msat, 3000000n); assert.deepEqual(b.pendingKeys(), []); assert.equal(b.state()[F16].state, 'merged');
+});
+test('a string made for another player\'s pocket, for one that names nobody or one a log out marked, does not come by itself', async () => {
+  for (const row of [{ player: '0b'.repeat(32) }, {}, { out: 1 }]) {
+    const { b, frame } = beforeHello(welcomeFor(RICH, 300000)); b.store.set('arena.seeds', JSON.stringify([{ hex: SEEDS.rich, from: 'pocket', ...row }, { hex: SEEDS.cur, from: 'pocket', player: '0a'.repeat(32) }]));
+    frame.mine = [CUR]; await b.runIn(FED); assert.equal(b.main.msat, 0n); assert.equal(b.pendingKeys().length, 1);
+  }
+});
+test('the same string less than two minutes old is left to the tab it was made for, and comes once the two minutes are over', async () => {
+  const { b, frame } = beforeHello(welcomeFor(RICH, 118500)); frame.mine = [CUR, RICH]; await b.runIn(FED); assert.equal(b.main.msat, 0n);
+  await settled(() => b.main.msat > 0n); assert.equal(b.main.msat, 3000000n);
+});
+test('the same string, the wallet frame answering only after the merge ran', async () => {
+  for (const age of [300000, 118500]) {
+    const { b, frame } = beforeHello(welcomeFor(RICH, age)); await b.runIn(FED); assert.equal(b.main.msat, 0n);
+    frame.mine = [CUR, RICH]; await settled(() => b.main.msat > 0n); assert.equal(b.main.msat, 3000000n); assert.deepEqual(b.pendingKeys(), []);
+  }
+});
+test('the device\'s clock set back a month while such a string waits: the merge does not run over and over', async () => {
+  const { b, frame } = beforeHello(welcomeFor(RICH, -30 * 86400000)); frame.mine = [CUR, RICH]; let runs = 0;
+  const asks = b.window.ARENA_POCKET.owns; b.window.ARENA_POCKET.owns = (h) => { runs += 1; return asks(h); };
+  await b.runIn(FED); const first = runs; await new Promise((r) => setTimeout(r, 300)); assert.equal(runs, first); assert.equal(b.pendingKeys().length, 1);
 });

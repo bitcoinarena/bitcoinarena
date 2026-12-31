@@ -44901,8 +44901,12 @@ function pocketEntries({ pocket, framed, session, own = null, now = () => Date.n
 
 const OTHER_BACK_KEY = 'arena.pocket.other.back';
 
-function otherPlayerPocket({ win, session }) {
-  if (!win || typeof win.ARENA_TO_LOGIN !== 'function') { session.removeItem(SEED_KEY); keepPocketSeed(session); if (win && win.location) win.location.reload(); return undefined; }
+function otherPlayerPocket({ win, session, local = null, player = null }) {
+  if (!win || typeof win.ARENA_TO_LOGIN !== 'function') {
+    session.removeItem(SEED_KEY); const hex = keepPocketSeed(session);
+    if (local && HEX64P.test(String(player))) try { const l = JSON.parse(local.getItem('arena.seeds') || '[]'); if (Array.isArray(l)) local.setItem('arena.seeds', JSON.stringify([...l, { hex, from: POCKET_SEED_FROM, player, at: Date.now() }])); } catch { /* not kept now: the lobby notes it */ }
+    if (win && win.location) win.location.reload(); return undefined;
+  }
   if (session.getItem(OTHER_BACK_KEY)) return 'this play wallet is noted for another player in this browser, so nothing is paid from it here: sign in again in a new tab';
   session.setItem(OTHER_BACK_KEY, '1');
   win.ARENA_TO_LOGIN('again', win.ARENA_LOGIN_PAGE_URL ? win.ARENA_LOGIN_PAGE_URL() : undefined);
@@ -44911,7 +44915,7 @@ function otherPlayerPocket({ win, session }) {
 
 function startPocketLobby({ win = globalThis.window, doc = globalThis.document, session = globalThis.sessionStorage, local = globalThis.localStorage,
   curveOf = () => (globalThis.window ? globalThis.window.ARENA_CURVE : null), onBalance = () => {}, onState = () => {}, onEarlier = () => {}, idle = () => false, everyMs = 15000, quietMs = 1000, mount = mountWalletFrame, quiet = null, holds = () => [], nameLeft = null,
-  onOtherPlayer = () => otherPlayerPocket({ win, session }) } = {}) {
+  onOtherPlayer = (player) => otherPlayerPocket({ win, session, local, player }) } = {}) {
   if (!pocketMode({ session, local })) return null;
   let m = null;
   const holding = () => { try { return holds().filter((f) => HEX64P.test(String(f))).slice(0, 8); } catch { return []; } };
@@ -44953,7 +44957,7 @@ function startPocketLobby({ win = globalThis.window, doc = globalThis.document, 
     note();
     const me = entryOf(keptPhrases(), session.getItem(SEED_KEY));
     if (other || (me && (me.out || (me.player && me.player !== owner)))) {
-      if (!other) { other = true; otherWords = onOtherPlayer(); }
+      if (!other) { other = true; otherWords = onOtherPlayer(owner); }
       return { ok: false, why: typeof otherWords === 'string' ? otherWords : 'another player signed in on this tab: it opens again with a pocket of its own' };
     }
     if (session.getItem(OTHER_BACK_KEY)) session.removeItem(OTHER_BACK_KEY);

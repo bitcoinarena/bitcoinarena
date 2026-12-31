@@ -160,10 +160,9 @@ test('#8249 the note names another player: his new tab does not take the pocket,
   assert.deepEqual(list(L), [entry]);
 });
 
-test('#8249 a nameless kept pocket is as before: taken where a wallet frame is kept; one marked out never', () => {
-  for (const note of [null, A]) {
-    assert.equal(taken(kept([{ hex: PA, from: 'pocket' }], { note })), PA);
-    assert.equal(taken(kept([{ hex: PA, from: 'pocket' }], { note, framed: false })), null);
+test('#8249 a nameless kept pocket is never taken (kanban #8379: nothing shows whose it is), and one marked out neither', () => {
+  for (const note of [null, '', A]) {
+    for (const player of [undefined, null, '', 'x']) for (const framed of [true, false]) assert.equal(taken(kept([{ hex: PA, from: 'pocket', player }], { note, framed })), null);
     assert.equal(taken(kept([{ hex: PA, from: 'pocket', out: 1 }], { note })), null);
   }
   assert.equal(taken(kept([{ hex: PA, from: 'pocket', player: A, out: 1 }], { note: A })), null);

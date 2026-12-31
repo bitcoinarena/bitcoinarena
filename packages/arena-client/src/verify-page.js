@@ -1610,7 +1610,7 @@ function startLogin() {
       else try { sessionStorage.removeItem(TAB_KEY); } catch { /* the old note stays: a reload may be handed no others */ }
       if (seed !== who) return;
       // the other pockets of this wallet here, for the lobby to collect, with the player key the wallet frame says too (wallet-page.js start): public, and what the lobby compares
-      staging = { pocketSeed: ps.seed, ...(ps.again ? { pocketAgain: true, ...(ps.born ? { pocketBorn: ps.born } : {}) } : {}), pocketPlayer: hex(pageCurve.pointX(identitySecretFor(who))), ...(ps.more ? { pocketMore: ps.more } : {}) };
+      staging = { pocketSeed: ps.seed, ...(ps.again ? { pocketAgain: true, ...(ps.born ? { pocketBorn: ps.born } : {}) } : {}), ...(ps.more ? { pocketMore: ps.more } : {}) };
       pocketBorn = (b) => stagePocketBorn({ ...b, store, locks: navLocks(), player: W.walletMarkOf(who), origin: new URL(base).origin, drew: !ps.again && b.print === tabPrint, page: stagedPockets });   // kanban #8375
       // a pocket the lobby took back is this tab's from now on: its lock is kept for the page's life and the next load hands it. Only one kept here for this player at
       // this node, and none another tab has
@@ -1619,7 +1619,9 @@ function startLogin() {
         if (kept && seed === who) try { sessionStorage.setItem(TAB_KEY, print); } catch { /* a reload takes the first free one */ }
       };
     }
-    const handover = { alt, ...(store.get(`arena.sync.unread.${unreadId}`) ? { unread: unreadId } : {}), ...(walletFed ? { federation: walletFed } : {}), ...handoverWallet({ on: pocketOn, seedHex: hex(who), nwc, free }), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
+    const handover = { alt, ...(store.get(`arena.sync.unread.${unreadId}`) ? { unread: unreadId } : {}), ...(walletFed ? { federation: walletFed } : {}), ...handoverWallet({ on: pocketOn, seedHex: hex(who), nwc, free }),
+      // kanban #8379: whose the pocket is, so that it is kept under his name from the moment it is made: the public key the wallet frame says at its hello
+      ...(pocketOn ? { pocketPlayer: hex(pageCurve.pointX(identitySecretFor(who))) } : {}), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
       // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
       node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText, ...(c.trust ? { trust: c.trust } : {}),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...(pocket && pocketOn ? pocket.handover() : {}), ...(place ? { search: place } : {}), ...staging };

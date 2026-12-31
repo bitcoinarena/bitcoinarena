@@ -581,8 +581,13 @@ const OTHER_BACK_KEY = 'arena.pocket.other.back';
  * (window.ARENA_TO_LOGIN) nothing is made here and the seed stays: the tab goes back to the login page, once. WHY (kanban #8306): the frame's
  * storage goes when the browser is quit, so only the login page may make a play wallet there. Says other words for the refusal, else nothing
  */
-export function otherPlayerPocket({ win, session }) {
-  if (!win || typeof win.ARENA_TO_LOGIN !== 'function') { session.removeItem(SEED_KEY); keepPocketSeed(session); if (win && win.location) win.location.reload(); return undefined; }
+export function otherPlayerPocket({ win, session, local = null, player = null }) {
+  if (!win || typeof win.ARENA_TO_LOGIN !== 'function') {
+    session.removeItem(SEED_KEY); const hex = keepPocketSeed(session);
+    // `player`, whose pocket the new one is, kept with it at once (kanban #8379)
+    if (local && HEX64P.test(String(player))) try { const l = JSON.parse(local.getItem('arena.seeds') || '[]'); if (Array.isArray(l)) local.setItem('arena.seeds', JSON.stringify([...l, { hex, from: POCKET_SEED_FROM, player, at: Date.now() }])); } catch { /* not kept now: the lobby notes it */ }
+    if (win && win.location) win.location.reload(); return undefined;
+  }
   // it went back once and was handed the same pocket again: not a second time
   if (session.getItem(OTHER_BACK_KEY)) return 'this play wallet is noted for another player in this browser, so nothing is paid from it here: sign in again in a new tab';
   session.setItem(OTHER_BACK_KEY, '1');
@@ -600,7 +605,7 @@ export function otherPlayerPocket({ win, session }) {
 export function startPocketLobby({ win = globalThis.window, doc = globalThis.document, session = globalThis.sessionStorage, local = globalThis.localStorage,
   curveOf = () => (globalThis.window ? globalThis.window.ARENA_CURVE : null), onBalance = () => {}, onState = () => {}, onEarlier = () => {}, idle = () => false, everyMs = 15000, quietMs = 1000, mount = mountWalletFrame, quiet = null, holds = () => [], nameLeft = null,
   // another player signed in on this tab (kanban #6938, #8306)
-  onOtherPlayer = () => otherPlayerPocket({ win, session }) } = {}) {
+  onOtherPlayer = (player) => otherPlayerPocket({ win, session, local, player }) } = {}) {
   if (!pocketMode({ session, local })) return null;
   let m = null;
   // the federations this tab's own wallet still holds sats of a pocket in (kanban #7202): the main wallet does not leave one of them while they are on their way back to it
@@ -654,7 +659,7 @@ export function startPocketLobby({ win = globalThis.window, doc = globalThis.doc
     note();
     const me = entryOf(keptPhrases(), session.getItem(SEED_KEY));
     if (other || (me && (me.out || (me.player && me.player !== owner)))) {
-      if (!other) { other = true; otherWords = onOtherPlayer(); }
+      if (!other) { other = true; otherWords = onOtherPlayer(owner); }
       return { ok: false, why: typeof otherWords === 'string' ? otherWords : 'another player signed in on this tab: it opens again with a pocket of its own' };
     }
     // this player's pocket: a later one of another may go back to the login page again (kanban #8306)
